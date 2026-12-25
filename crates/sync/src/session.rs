@@ -16,6 +16,7 @@ use crate::book::{Changes, Notice, MergeOffer};
 use crate::group::{Group, KeepCopy, Kept, ResetNotice, Seen};
 use crate::home::AtHome;
 use crate::keys::{b64, random, sha256, GroupKey, RoomName, Sealed};
+use crate::parting::Parting;
 use crate::profile::{Here, NeededPlugin, Plays, SignInCheck};
 use crate::room::{Asked, Direct, Heard, Member, Refusal, Relay, Replaces, RoomKind, To, DIRECT, PAYLOAD_MOST};
 
@@ -161,14 +162,14 @@ impl Peer {
 /// The group's kept copy.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Copy {
+pub(crate) struct Copy {
     #[serde(default)]
     contacts: Contacts,
     /// What the contacts are, for a device that has not met them yet.
     #[serde(default, deserialize_with = "lenient")]
     kinds: BTreeMap<String, DeviceKind>,
     v: u32,
-    read_by: u32,
+    pub(crate) read_by: u32,
     changes: Changes,
     keep: KeepCopy,
 }
@@ -356,6 +357,10 @@ pub struct Session {
     removing: Option<String>,
     /// The group went on to a new key without this device, which nobody unpaired: they had not met yet.
     left_out: bool,
+    /// The room of the group's note of who left, while this device reads it.
+    notes: Option<RoomName>,
+    /// A member that never said who it is left since that note was read: it may have written there.
+    visited: bool,
     /// The kept copy was last too large to save.
     too_large: bool,
     /// When a kept copy the server refused is read and saved again (Unix ms), and how often it was
@@ -427,6 +432,8 @@ impl Session {
             playing_at: Cell::new(None),
             on_server: OnServer::Unknown,
             left_out: false,
+            notes: None,
+            visited: false,
             too_large: false,
             copy_again: (None, 0),
             parts: BTreeMap::new(),
@@ -497,7 +504,6 @@ impl Session {
     /// Joins the group's room; the device then says who it is and catches up.
     pub fn connect(&self, relay: &dyn Relay) {
         relay.join(&self.room(), RoomKind::Group);
-        self.connect_partings(relay);
     }
 
     /// The group's other devices, with when each was last seen: those in the room first, then the most
@@ -625,7 +631,6 @@ impl Session {
     /// The group meets on `server` from now on. The client connects the session there.
     pub(crate) fn moved(&mut self, server: String) {
         self.kept.group.server = server;
-        self.drop_partings_elsewhere();
         // An off marker on the server it leaves says nothing there.
         self.kept.group.keep.replaces = None;
         self.elsewhere_now();
@@ -638,10 +643,9 @@ impl Session {
         if self.keeps_copy() {
             relay.copy_off(&self.room(), self.group().key.copy_secret(), self.off_marker(), None);
         }
-        relay.leave(&self.room());
+        self.leave_rooms(relay);
         self.start_over();
         self.kept.group.server = server;
-        self.drop_partings_elsewhere();
         self.save();
     }
 
@@ -661,15 +665,15 @@ impl Session {
         self.playing_at.set(None);
         self.on_server = OnServer::Unknown;
         self.too_large = false;
+        (self.notes, self.visited) = (None, false);
     }
 
     /// Leaves the group for none, telling its devices: only the profiles stay here.
-    pub(crate) fn leave_for_good(self, relay: &dyn Relay) {
+    pub(crate) fn leave_for_good(self, relay: &dyn Relay, now_ms: i64) {
         let store = self.store.clone();
-        let mut kept = self.leave(relay);
+        let mut kept = self.leave(relay, now_ms);
         kept.unpaired = true;
         kept.home = None;
-        kept.partings.clear();
         kept.group.alone();
         kept.save(&store);
     }
@@ -878,10 +882,6 @@ impl Session {
     /// Saves the kept copy in place of the one this device last knew; unread, it is read first, and the
     /// answer's merge saves. Too large, it is not saved, and the event says so once.
     fn put_copy(&mut self, relay: &dyn Relay) -> Option<SyncEvent> {
-        self.put_copy_naming(relay, self.contacts())
-    }
-
-    fn put_copy_naming(&mut self, relay: &dyn Relay, contacts: Contacts) -> Option<SyncEvent> {
         let replaces = match self.on_server {
             OnServer::Unreadable | OnServer::Reading => return None,
             OnServer::Unknown | OnServer::Writers(_) => {
@@ -891,7 +891,7 @@ impl Session {
             OnServer::Known(replaces) => replaces,
         };
         let kinds = self.group().seen.iter().map(|s| (s.device.clone(), s.kind)).collect();
-        let copy = Copy { contacts, kinds, v: VERSION, read_by: 1, changes: self.kept.book.state(), keep: self.group().keep.clone() };
+        let copy = Copy { contacts: self.contacts(), kinds, v: VERSION, read_by: 1, changes: self.kept.book.state(), keep: self.group().keep.clone() };
         let (key, room) = (&self.group().key, self.room());
         let (secret, blob) = (key.copy_secret(), key.seal(Sealed::Copy, &serde_json::to_vec(&copy).expect("a copy serializes")));
         let was = std::mem::replace(&mut self.too_large, blob.len() > COPY_BYTES);
@@ -985,7 +985,9 @@ impl Session {
     }
 
     pub(crate) fn receive(&mut self, relay: &dyn Relay, heard: Heard, servers: Profiles<'_>, here: &Here, now_ms: i64) -> Outcome {
-        let Some(heard) = self.parting_heard(relay, heard) else { return Outcome::default() };
+        if self.notes.as_ref() == Some(heard.room()) {
+            return self.note_heard(relay, heard, now_ms);
+        }
         let room = self.room();
         match heard {
             Heard::Joined { room: r, members, .. } if r == room => {
@@ -1001,7 +1003,6 @@ impl Session {
                 }
                 // Read with the copy off too: a copy still there was turned off where the server never heard.
                 self.read_copy(relay);
-                self.partings_again(relay);
                 Outcome::default()
             }
             Heard::Arrived { room: r, member } if r == room => {
@@ -1020,9 +1021,10 @@ impl Session {
                     } else {
                         self.on_server = OnServer::Unknown;
                     }
-                } else if unknown && self.keeps_copy() {
+                } else if unknown {
                     self.read_copy(relay);
                 }
+                self.visited |= unknown;
                 let Some(card) = self.members.remove(&member) else { return Outcome::default() };
                 self.kept.group.saw(&card.device, &card.name, card.kind, now_ms);
                 self.save();
@@ -1043,6 +1045,7 @@ impl Session {
             Heard::Retired { room: r, blob } if r == room => self.retired(relay, &blob, now_ms),
             Heard::Copy { room: r, blob } if r == room => self.copy(relay, blob, servers, here, now_ms),
             Heard::OffMarker { room: r, marker } if r == room => {
+                self.read_note(relay);
                 // Replies to earlier opt-outs may arrive after more toggles. They cannot
                 // replace a newer local opt-out or retire approvals made after them.
                 let prior = self.kept.prior_off.iter().position(|&approved| approved == marker);
@@ -1257,6 +1260,7 @@ impl Session {
     /// back into it.
     fn copy(&mut self, relay: &dyn Relay, blob: Option<Vec<u8>>, servers: Profiles<'_>, here: &Here, now_ms: i64) -> Outcome {
         let Some(blob) = blob else {
+            self.read_note(relay);
             self.on_server = OnServer::Known(self.group().keep.replaces.map_or(Replaces::Nothing, Replaces::Off));
             let events = self.keeps_copy().then(|| self.put_copy(relay)).flatten().into_iter().collect();
             return Outcome { events, ..Outcome::default() };
@@ -1391,27 +1395,71 @@ impl Session {
         (check, self.spread(relay, &changes))
     }
 
-    /// Leaves the group, telling its devices. What is still to be said there is in the partings kept, for
-    /// a session that follows.
-    pub(crate) fn leave(mut self, relay: &dyn Relay) -> Kept {
-        // No session may follow, or on another server: the copy as last known is written at once.
-        if self.keeps_copy() && !self.alone() && matches!(self.on_server, OnServer::Known(_)) {
-            let mut contacts = self.contacts();
-            contacts.insert(self.group().device.clone(), None);
-            self.put_copy_naming(relay, contacts);
-        }
-        self.part(relay);
-        relay.leave(&self.room());
-        self.kept.partings.iter().for_each(|p| relay.leave(&p.key.room()));
+    /// Leaves the group. The devices connected now are told, and the others by the parting this stores
+    /// (parting.rs).
+    pub(crate) fn leave(mut self, relay: &dyn Relay, now_ms: i64) -> Kept {
+        self.part(relay, now_ms);
         self.kept
+    }
+
+    fn part(&mut self, relay: &dyn Relay, now_ms: i64) {
+        self.say(relay, To::Everyone, &Said::Bye);
+        self.leave_rooms(relay);
+        if !self.alone() {
+            let access = crate::auth::key(&self.store, self.server()).map(|key| key.access());
+            crate::parting::remember(&self.store, Parting::new(self.group(), access, now_ms));
+        }
+    }
+
+    fn leave_rooms(&mut self, relay: &dyn Relay) {
+        relay.leave(&self.room());
+        if let Some(notes) = self.notes.take() {
+            relay.leave(&notes);
+        }
+    }
+
+    /// Without a kept copy, the devices that left while this one was away are in the group's note
+    /// (parting.rs). A device that finds every other one connected has missed nobody.
+    fn read_note(&mut self, relay: &dyn Relay) {
+        let visited = std::mem::take(&mut self.visited);
+        if self.alone() || !visited && self.peers.len() >= self.group().seen.len() {
+            return;
+        }
+        let notes = self.key().departures_room();
+        relay.join(&notes, RoomKind::Group);
+        self.notes = Some(notes);
+    }
+
+    fn note_heard(&mut self, relay: &dyn Relay, heard: Heard, now_ms: i64) -> Outcome {
+        let mut out = Outcome::default();
+        match heard {
+            Heard::Joined { room, .. } => relay.get_copy(&room),
+            Heard::Copy { room, blob } => {
+                relay.leave(&room);
+                self.notes = None;
+                let left = blob.map(|blob| crate::parting::left(self.key(), &blob)).unwrap_or_default();
+                let known = self.group().departed.len();
+                self.learn(left.into_iter().map(|id| (id, None)).collect(), now_ms, &mut out);
+                if self.group().departed.len() != known {
+                    // The first copy may just have gone up with the device still in it.
+                    out.events.extend(self.keeps_copy().then(|| self.put_copy(relay)).flatten());
+                    self.save();
+                }
+            }
+            // Read again when the group's room is joined next.
+            Heard::Refused { room, .. } | Heard::Closed { room } | Heard::OffMarker { room, .. } | Heard::Retired { room, .. } => {
+                relay.leave(&room);
+                self.notes = None;
+            }
+            _ => {}
+        }
+        out
     }
 
     /// Reset pairing: this device leaves the group and starts a new one of its own, with a new key. The
     /// other devices keep their data and stop syncing with it.
-    pub fn reset(&mut self, relay: &dyn Relay) {
-        if self.part(relay) {
-            relay.get_copy(&self.room());
-        }
+    pub fn reset(&mut self, relay: &dyn Relay, now_ms: i64) {
+        self.part(relay, now_ms);
         self.start_over();
         self.save();
         relay.join(&self.room(), RoomKind::Group);
@@ -1435,6 +1483,7 @@ impl Session {
         self.on_server = OnServer::Unknown;
         self.playing_at.set(None);
         self.members.clear();
+        (self.notes, self.visited) = (None, false);
     }
 }
 
@@ -1492,8 +1541,8 @@ impl Session {
 }
 
 mod compact;
-pub(crate) mod parting;
 mod rotation;
+pub(crate) use rotation::rotated;
 
 #[cfg(test)]
 mod tests;

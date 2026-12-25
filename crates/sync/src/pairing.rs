@@ -540,12 +540,11 @@ impl Welcomed {
     }
 
     pub(crate) fn join_profiles(self, previous: Option<(Session, &dyn Relay)>, store: Arc<Settings>, servers: Profiles<'_>, here: &Here, now_ms: i64) -> Option<(Session, Outcome)> {
-        let (book, mut partings, rejoining) = match previous {
+        let (book, rejoining) = match previous {
             Some((session, relay)) => {
-                let kept = session.leave(relay);
-                (kept.book, kept.partings, false)
+                (session.leave(relay, now_ms).book, false)
             }
-            None => (Kept::previous_book(&store), Vec::new(), true),
+            None => (Kept::previous_book(&store), true),
         };
         let mut out = Outcome::default();
         let book = servers.edit(&mut out, |current| {
@@ -556,17 +555,12 @@ impl Welcomed {
         })?;
         let mut group = *self.group;
         // Back in a group it left: this device is its member again, and says itself that its old id is gone.
-        partings.retain(|p| {
-            let elsewhere = p.key != group.key;
-            if !elsewhere {
-                group.departed.insert(p.device.clone());
-                group.pins.remove(&p.device);
-                group.seen.retain(|d| d.device != p.device);
-            }
-            elsewhere
-        });
-        let mut session = Session::with(Kept { partings, ..Kept::new(group, book) }, store, true);
-        session.drop_partings_elsewhere();
+        for before in crate::parting::back_in(&store, &group.key) {
+            group.pins.remove(&before);
+            group.seen.retain(|d| d.device != before);
+            group.departed.insert(before);
+        }
+        let session = Session::with(Kept::new(group, book), store, true);
         session.save_pairing();
         Some((session, out))
     }

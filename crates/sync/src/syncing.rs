@@ -25,6 +25,7 @@ use crate::home::{Found, Home, Look};
 use crate::link::{Ended, Link, RoomState, SocketId, Sockets};
 use crate::pairing::{alone, AdmitStep, Admitting, Came, Confirmation, JoinStep, Joining, PairingRefused, Welcomed};
 use crate::room::{Direct, DIRECT};
+use crate::parting::{self, Parting, Then};
 use crate::presence::{Pings, Presence, Reach};
 use crate::profile::{Here, NeededPlugin, SignInCheck};
 use crate::jam::{JamHeard, JamRoom};
@@ -345,6 +346,32 @@ struct InJam {
     share_wake_us: i64,
 }
 
+/// A group this device left that is still to be told (parting.rs), and the connection for that.
+struct Leaving {
+    parting: Parting,
+    /// None between tries.
+    link: Option<Link>,
+    /// While connected, when this try ends; else when the next starts.
+    at: i64,
+    failures: u32,
+}
+
+/// How long one try at telling a group left may take.
+const LEAVING_US: i64 = 60 * 1_000_000;
+/// The wait after one that failed, doubling up to the longest: its server may be gone for good.
+const LEAVING_AGAIN_US: i64 = 10 * 60 * 1_000_000;
+const LEAVING_AGAIN_MAX_US: i64 = 6 * 60 * 60 * 1_000_000;
+
+impl Leaving {
+    fn give_up(&mut self, now: i64) {
+        if let Some(link) = self.link.take() {
+            link.leave_all();
+        }
+        self.at = now + (LEAVING_AGAIN_US << self.failures.min(8)).min(LEAVING_AGAIN_MAX_US);
+        self.failures += 1;
+    }
+}
+
 /// Sync while it runs.
 struct Running {
     tasks: Arc<dyn Tasks>,
@@ -355,13 +382,14 @@ struct Running {
     jam: Option<InJam>,
     /// Finding or naming the group in a private server's home room.
     home: Option<Home>,
+    leaving: Vec<Leaving>,
     /// Tells the timer task to end.
     stop: Arc<AtomicBool>,
 }
 
 impl Running {
     fn links(&self) -> impl Iterator<Item = &Link> {
-        self.paired.iter().map(|p| &p.link).chain(self.pair.iter().filter_map(Pair::link)).chain(self.jam.iter().map(|j| &j.link)).chain(self.home.iter().map(|h| &h.link))
+        self.paired.iter().map(|p| &p.link).chain(self.pair.iter().filter_map(Pair::link)).chain(self.jam.iter().map(|j| &j.link)).chain(self.home.iter().map(|h| &h.link)).chain(self.leaving.iter().filter_map(|l| l.link.as_ref()))
     }
 
     /// Stops looking in the home room.
@@ -567,7 +595,7 @@ impl Syncing {
             me: me.clone(),
         });
         // The client is told nothing yet: it has no sync to read until this returns.
-        if syncing.sync_on() && (paired(&syncing.settings) || !matches!(first, GroupStart::BeforePlayer) && syncing.seeks_home(&syncing.inner(), nori_time::device_us())) {
+        if syncing.sync_on() && (paired(&syncing.settings) || !matches!(first, GroupStart::BeforePlayer) && (syncing.has_left() || syncing.seeks_home(&syncing.inner(), nori_time::device_us()))) {
             syncing.start(&mut syncing.inner(), first);
         }
         syncing
@@ -619,7 +647,7 @@ impl Syncing {
         let now = Syncing::now(&inner);
         self.pump(&mut inner, now, &mut tells);
         let sync_on = self.sync_on();
-        if inner.running.as_ref().is_some_and(|r| r.pair.is_none() && r.jam.is_none() && r.home.is_none() && (r.paired.is_none() || !sync_on)) {
+        if inner.running.as_ref().is_some_and(|r| r.pair.is_none() && r.jam.is_none() && r.home.is_none() && (r.leaving.is_empty() || !sync_on) && (r.paired.is_none() || !sync_on)) {
             self.stop(&mut inner);
         }
         Syncing::tell_remote(&mut inner, &mut tells, now);
@@ -642,7 +670,7 @@ impl Syncing {
     fn start(&self, inner: &mut Inner, first: GroupStart) {
         let tasks = (self.executor)();
         let now = tasks.now_us();
-        let running = Running { unix_offset: nori_time::unix_ms() * 1000 - tasks.now_us(), tasks: tasks.clone(), paired: None, pair: None, jam: None, home: None, stop: Arc::default() };
+        let running = Running { unix_offset: nori_time::unix_ms() * 1000 - tasks.now_us(), tasks: tasks.clone(), paired: None, pair: None, jam: None, home: None, leaving: Vec::new(), stop: Arc::default() };
         let (me, wake, stop) = (self.me.clone(), self.wake.clone(), running.stop.clone());
         tasks.spawn(Box::pin(timers(me, tasks.clone(), wake, stop)));
         let me = self.me.clone();
@@ -653,6 +681,10 @@ impl Syncing {
             }
         })));
         inner.running = Some(running);
+        // The startup worker ends as soon as the player is ready, which then does this.
+        if !matches!(first, GroupStart::BeforePlayer) {
+            self.see_off(inner.running.as_mut().expect("just made"), now);
+        }
         self.open_session(inner, now, first);
         self.look_home(inner, now);
     }
@@ -712,10 +744,7 @@ impl Syncing {
         if !resting {
             match start {
                 GroupStart::JustPaired => session.connect(&link),
-                _ => {
-                    link.restore_group(&session.room(), &session.group().device, &session.group().seen, matches!(start, GroupStart::BeforePlayer));
-                    session.connect_partings(&link);
-                }
+                _ => link.restore_group(&session.room(), &session.group().device, &session.group().seen, matches!(start, GroupStart::BeforePlayer)),
             }
         }
         Paired { session, link, resting }
@@ -743,7 +772,11 @@ impl Syncing {
             [j.link.due_at(), j.link.urgent_at(), ping, p.let_go_at()].into_iter().flatten().min()
         });
         let home = r.home.as_ref().and_then(|h| [link_due(&h.link), h.again_at(), p.let_go_at()].into_iter().flatten().min());
-        [session, pair, jam, home].into_iter().flatten().min()
+        let leaving = r.leaving.iter().filter_map(|l| match &l.link {
+            Some(link) => [link_due(link), Some(l.at), p.let_go_at()].into_iter().flatten().min(),
+            None => p.reconnects().then_some(l.at),
+        }).min();
+        [session, pair, jam, home, leaving].into_iter().flatten().min()
     }
 
     fn woken_ping(&self, inner: &Inner) -> i64 {
@@ -767,9 +800,18 @@ impl Syncing {
                 link.tick();
                 link.check_urgent();
             }
-            for link in running.paired.iter().map(|p| &p.link).chain(running.pair.iter().filter_map(Pair::link)).chain(running.home.iter().map(|h| &h.link)) {
+            for link in running.paired.iter().map(|p| &p.link).chain(running.pair.iter().filter_map(Pair::link)).chain(running.home.iter().map(|h| &h.link)).chain(running.leaving.iter().filter_map(|l| l.link.as_ref())) {
                 if p.pings() == Pings::Timer {
                     link.keep_alive();
+                }
+            }
+            let unix_offset = running.unix_offset;
+            for l in &mut running.leaving {
+                if l.link.is_some() && (now >= l.at || !p.wants(now)) {
+                    l.give_up(now);
+                } else if l.link.is_none() && now >= l.at && p.reconnects() {
+                    l.link = Some(s.leaving_link(&mut l.parting, unix_offset, now));
+                    l.at = now + LEAVING_US;
                 }
             }
             if let Some(home) = running.home.as_mut() {
@@ -1029,6 +1071,34 @@ impl Syncing {
                     running.leave_home();
                 }
             }
+            for l in &mut running.leaving {
+                let Some(link) = &l.link else { continue };
+                let mut then = Then::Wait;
+                for h in link.heard() {
+                    any = true;
+                    let before = l.parting.key.clone();
+                    then = l.parting.heard(link, h);
+                    match then {
+                        Then::Wait => {}
+                        Then::Moved => parting::update(&self.settings, &before, Some(&l.parting)),
+                        Then::Later => break,
+                        Then::Done => {
+                            parting::update(&self.settings, &before, None);
+                            break;
+                        }
+                    }
+                }
+                let unreached = !presence.reconnects() && matches!(link.room(&l.parting.key.room()), Some(RoomState::Waiting { .. }));
+                if then == Then::Done {
+                    link.leave_all();
+                    l.link = None;
+                    // Told: nothing starts it again.
+                    l.at = i64::MAX;
+                } else if then == Then::Later || unreached {
+                    l.give_up(now);
+                }
+            }
+            running.leaving.retain(|l| l.at != i64::MAX);
             if !any {
                 break;
             }
@@ -1065,6 +1135,41 @@ impl Syncing {
                 Some(Look { server: session.server().to_string(), key, stays: Some(at.clone()) })
             }
         }
+    }
+
+    /// Whether a group this device left is still to be told.
+    fn has_left(&self) -> bool {
+        !parting::load(&self.settings).is_empty()
+    }
+
+    /// Takes up what is stored of the groups this device left: tells those not told yet, and stops for one
+    /// it is in again.
+    fn see_off(&self, running: &mut Running, now: i64) {
+        if !self.sync_on() {
+            return;
+        }
+        parting::drop_old(&self.settings, (now + running.unix_offset) / 1000);
+        let stored = parting::load(&self.settings);
+        running.leaving.retain(|l| {
+            let stays = stored.iter().any(|p| p.key == l.parting.key);
+            if let Some(link) = l.link.as_ref().filter(|_| !stays) {
+                link.leave_all();
+            }
+            stays
+        });
+        for parting in stored {
+            if !running.leaving.iter().any(|l| l.parting.key == parting.key) {
+                running.leaving.push(Leaving { parting, link: None, at: now, failures: 0 });
+            }
+        }
+    }
+
+    /// A connection to the server of the group `parting` left, telling it.
+    fn leaving_link(&self, parting: &mut Parting, unix_offset: i64, now: i64) -> Link {
+        let access = auth::key(&self.settings, &parting.server).map(|key| key.access()).or_else(|| parting.access.clone());
+        let link = Link::new(parting.server.clone(), access, self.sockets.clone(), self.sockets_made.clone(), now, now + unix_offset);
+        parting.start(&link);
+        link
     }
 
     /// Whether a device in no group is to look for its own now.
@@ -1131,6 +1236,7 @@ impl Syncing {
                     Some(Paired { session, link, .. }) => welcomed.join_profiles(Some((session, &link)), self.settings.clone(), Profiles::Stored(&self.settings), &here, unix_ms),
                     None => welcomed.join_profiles(None, self.settings.clone(), Profiles::Stored(&self.settings), &here, unix_ms),
                 };
+                self.see_off(running, now);
                 let Some((mut session, out)) = joined else { return };
                 session.settled(&room, unix_ms);
                 self.outcome(out, tells);
@@ -1249,6 +1355,7 @@ impl Syncing {
                     Some(Paired { session, link, .. }) => welcomed.join_profiles(Some((session, &link)), self.settings.clone(), servers, &here, unix_ms),
                     None => welcomed.join_profiles(None, self.settings.clone(), servers, &here, unix_ms),
                 };
+                self.see_off(running, now);
                 let Some((mut session, out)) = joined else {
                     *view = PairingView::Refused { reason: PairingRefused::SyncOff };
                     return;
@@ -1417,16 +1524,20 @@ impl Syncing {
         self.with(|s, inner, now| {
             // A group just made is written on the settings' own thread: the session held here says paired
             // before the database does.
-            let wanted = s.sync_on() && (inner.running.as_ref().is_some_and(|r| r.paired.is_some() || r.pair.is_some()) || paired(&s.settings) || s.seeks_home(inner, now));
+            let wanted = s.sync_on() && (inner.running.as_ref().is_some_and(|r| r.paired.is_some() || r.pair.is_some()) || paired(&s.settings) || s.has_left() || s.seeks_home(inner, now));
             let jam = inner.running.as_ref().is_some_and(|r| r.jam.is_some());
             match (wanted, inner.running.is_some()) {
                 (true, false) => s.start(inner, GroupStart::Resume),
-                (true, true) if inner.running.as_ref().is_some_and(|r| r.paired.is_none()) => s.open_session(inner, now, GroupStart::Resume),
+                (true, true) if inner.running.as_ref().is_some_and(|r| r.paired.is_none()) => {
+                    s.see_off(inner.running.as_mut().expect("running"), now);
+                    s.open_session(inner, now, GroupStart::Resume);
+                }
                 (false, true) if !jam => s.stop(inner),
                 (false, true) => {
                     // The jam stays; only sync stops.
                     let r = inner.running.as_mut().expect("running");
                     r.leave_home();
+                    r.leaving.drain(..).filter_map(|l| l.link).for_each(|link| link.leave_all());
                     r.paired.take().iter().for_each(|p| p.link.leave_all());
                     if let Some(pair) = r.pair.take() {
                         if let Some(link) = pair.link() {
@@ -1468,10 +1579,13 @@ impl Syncing {
 
     /// The platform has a route again. A resting phone stays asleep.
     pub fn network_back(&self) {
-        self.with(|_, inner, _| {
+        self.with(|_, inner, now| {
             if inner.presence.reconnects() {
                 for link in inner.running.iter().flat_map(Running::links) {
                     link.network_back();
+                }
+                for l in inner.running.iter_mut().flat_map(|r| &mut r.leaving).filter(|l| l.link.is_none()) {
+                    l.at = l.at.min(now);
                 }
             }
         });
@@ -1654,19 +1768,20 @@ impl Syncing {
     /// Reset pairing: this device leaves its group for one of its own, with a new key. One that holds an
     /// auth key leaves for no group and lets go of the key, which would only lead it back.
     pub fn reset(&self) {
-        self.with(|s, inner, _| {
+        self.with(|s, inner, now| {
+            let unix_ms = Syncing::unix_ms(inner, now);
             let Some(running) = inner.running.as_mut() else { return };
-            if !auth::held(&s.settings) {
-                if let Some(p) = running.paired.as_mut() {
-                    p.session.reset(&p.link);
+            if auth::held(&s.settings) {
+                running.leave_home();
+                // Before the key goes: the group left is still to be told on its server.
+                if let Some(p) = running.paired.take() {
+                    p.session.leave_for_good(&p.link, unix_ms);
                 }
-                return;
+                auth::forget(&s.settings);
+            } else if let Some(p) = running.paired.as_mut() {
+                p.session.reset(&p.link, unix_ms);
             }
-            auth::forget(&s.settings);
-            running.leave_home();
-            if let Some(p) = running.paired.take() {
-                p.session.leave_for_good(&p.link);
-            }
+            s.see_off(running, now);
         });
     }
 

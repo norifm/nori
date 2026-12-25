@@ -217,6 +217,11 @@ impl Hub {
         self.0.lock().unwrap().busy = on;
     }
 
+    /// Every kept copy and off marker ran out.
+    pub fn forget_copies(&self) {
+        self.0.lock().unwrap().copies.clear();
+    }
+
     /// The server is private from now on: only devices that hold `auth_key` get in.
     pub fn private(&self, auth_key: &str) {
         self.0.lock().unwrap().access = Some(crate::keys::AuthKey::parse(auth_key).expect("an auth key").access());

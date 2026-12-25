@@ -300,7 +300,7 @@ fn reset_pairing_starts_a_group_of_one_and_says_what_the_others_keep() {
     let notice = pixel.session().reset_notice();
     assert_eq!(notice, ResetNotice { others: 1 });
     let before = pixel.session().room();
-    pixel.act(|s, l| s.reset(l));
+    pixel.act(|s, l| s.reset(l, NOW));
     settle(&mut [&mut pixel, &mut mac], NOW + 1);
     assert_ne!(pixel.session().room(), before, "a new key");
     assert_eq!(mac.take_events().last(), Some(&SyncEvent::DeviceLeft { name: "Pixel".into() }));
@@ -308,90 +308,6 @@ fn reset_pairing_starts_a_group_of_one_and_says_what_the_others_keep() {
     mac.edit(NOW + 2, |s| s[0].name = "Changed".into());
     settle(&mut [&mut pixel, &mut mac], NOW + 2);
     assert_eq!(pixel.names(), ["Home"], "and syncs with this one no more");
-}
-
-#[test]
-fn a_device_away_while_another_leaves_the_group_learns_it_when_it_is_back() {
-    let hub = Hub::new(NOW);
-    let (mut pixel, mut mac) = two(&hub);
-    let mut ipad = Device::new(&hub, "iPad", phone(), vec![]);
-    pair(&mut mac, &mut ipad, NOW);
-    settle(&mut [&mut pixel, &mut mac, &mut ipad], NOW);
-    mac.link.drop_connection();
-    ipad.link.drop_connection();
-    settle(&mut [&mut pixel], NOW + 1);
-    pixel.act(|s, l| s.reset(l));
-    settle(&mut [&mut pixel], NOW + 2);
-    for d in [&mut mac, &mut ipad] {
-        d.take_events();
-        d.act(|s, l| s.connect(l));
-    }
-    settle(&mut [&mut pixel, &mut mac, &mut ipad], NOW + 3);
-    for (d, other) in [(&mut mac, "iPad"), (&mut ipad, "MacBook")] {
-        assert_eq!(d.session().devices().iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), [other], "the group goes on without the Pixel");
-        assert_eq!(d.take_events().iter().filter(|e| **e == SyncEvent::DeviceLeft { name: "Pixel".into() }).count(), 1, "told once");
-        assert_eq!(d.names(), ["Home"], "and keeps its data");
-    }
-}
-
-/// The app closes before it reached the server, and the other device stays connected all along: it hears
-/// no goodbye and comes back to no copy.
-#[test]
-fn a_device_that_left_while_it_was_offline_tells_the_group_after_a_restart() {
-    let hub = Hub::new(NOW);
-    let (mut pixel, mut mac) = two(&hub);
-    let dir = nori_testdir::TempDir::new("left-offline");
-    pixel.store.open(dir.path().join("pixel").to_str().unwrap()).unwrap();
-    let old = pixel.session().room();
-    pixel.link.drop_connection();
-    settle(&mut [&mut mac], NOW + 1);
-    pixel.act(|s, l| s.reset(l));
-    pixel.link.drop_connection();
-    pixel.link.heard();
-    settle(&mut [&mut mac], NOW + 1);
-    assert_eq!(mac.session().devices().len(), 1, "nothing said so yet");
-    pixel.store.writer.flush();
-    pixel.session = Session::open(pixel.store.clone());
-    pixel.act(|s, l| s.connect(l));
-    settle(&mut [&mut pixel, &mut mac], NOW + 2);
-    assert!(mac.session().devices().is_empty());
-    assert_eq!(mac.take_events().iter().filter(|e| **e == SyncEvent::DeviceLeft { name: "Pixel".into() }).count(), 1);
-    assert!(pixel.session().kept.partings.is_empty(), "done, and not said again at the next start");
-    assert_ne!(pixel.session().room(), old);
-    mac.edit(NOW + 3, |s| s[0].name = "Changed".into());
-    settle(&mut [&mut pixel, &mut mac], NOW + 3);
-    assert_eq!(pixel.names(), ["Home"]);
-}
-
-/// The copy a leaving device read is saved over before its own save arrives, or refused for a while.
-#[test]
-fn a_leaving_device_writes_again_over_a_newer_copy_and_waits_out_a_refusal() {
-    let hub = Hub::new(NOW);
-    let (mut pixel, mut mac) = two(&hub);
-    let (old, key) = (pixel.session().room(), pixel.session().key().clone());
-    let secret = key.copy_secret();
-    mac.link.drop_connection();
-    settle(&mut [&mut pixel], NOW + 1);
-    pixel.act(|s, l| s.reset(l));
-    let refused = |asked, reason| Heard::Refused { room: old.clone(), asked, reason };
-    for heard in [refused(Asked::Send, Refusal::Limit), refused(Asked::Join, Refusal::Unavailable), refused(Asked::GetCopy, Refusal::Unavailable)] {
-        pixel.act(|s, l| s.heard(l, heard, &[], &phone(), NOW));
-        assert!(pixel.session().kept.partings.len() == 1);
-    }
-    // Another save of the same state comes between the read and the write.
-    pixel.act(|s, l| s.connect_partings(l));
-    let read = hub.copy(&old).unwrap();
-    let plain = key.open(Sealed::Copy, &read).unwrap();
-    let other = hub.link();
-    other.join(&old, RoomKind::Group);
-    other.swap_copy(&old, secret, Replaces::Copy(sha256(&read)), key.seal(Sealed::Copy, &plain));
-    pixel.act(|s, l| s.heard(l, Heard::Copy { room: old.clone(), blob: Some(read) }, &[], &phone(), NOW));
-    settle(&mut [&mut pixel], NOW + 2);
-    assert!(pixel.session().kept.partings.is_empty());
-    mac.act(|s, l| s.connect(l));
-    settle(&mut [&mut pixel, &mut mac], NOW + 3);
-    assert!(mac.session().devices().is_empty());
-    assert_eq!(mac.names(), ["Home"]);
 }
 
 /// The server still counts a lost connection in the room when the device it was comes back to say it left.
@@ -411,53 +327,6 @@ fn a_departure_in_the_copy_ends_a_connection_not_yet_noticed_as_lost() {
     pixel.link.drop_connection();
     settle(&mut [&mut mac], NOW + 1);
     assert!(mac.session().contacts()[&gone].is_none(), "its next save keeps it gone");
-}
-
-#[test]
-fn a_device_that_leaves_and_pairs_back_at_once_is_in_the_group_under_its_new_id_only() {
-    let hub = Hub::new(NOW);
-    let (mut pixel, mut mac) = two(&hub);
-    let old = pixel.session().group().device.clone();
-    pixel.link.drop_connection();
-    settle(&mut [&mut mac], NOW + 1);
-    pixel.act(|s, l| s.reset(l));
-    // The server is not reached before the new pairing.
-    pixel.link.heard();
-    assert_eq!(pixel.session().kept.partings.len(), 1);
-    pair(&mut mac, &mut pixel, NOW + 2);
-    settle(&mut [&mut pixel, &mut mac], NOW + 3);
-    assert_eq!(pixel.session().key(), mac.session().key());
-    assert!(pixel.session().kept.partings.is_empty());
-    for d in [&pixel, &mac] {
-        assert_eq!(d.session().devices().len(), 1);
-        assert!(d.session().devices()[0].online && d.session().devices()[0].device != old);
-    }
-    mac.edit(NOW + 4, |s| s[0].name = "Changed".into());
-    settle(&mut [&mut pixel, &mut mac], NOW + 4);
-    assert!(pixel.names().contains(&"Changed"));
-}
-
-#[test]
-fn a_device_that_left_follows_the_group_to_the_key_it_missed() {
-    let hub = Hub::new(NOW);
-    let (mut pixel, mut mac) = two(&hub);
-    let mut ipad = Device::new(&hub, "iPad", phone(), vec![]);
-    pair(&mut mac, &mut ipad, NOW);
-    settle(&mut [&mut pixel, &mut mac, &mut ipad], NOW);
-    pixel.link.drop_connection();
-    ipad.link.drop_connection();
-    settle(&mut [&mut mac], NOW + 1);
-    let lost = ipad.session().group().device.clone();
-    assert!(mac.act(|s, l| s.remove_device(l, &lost)));
-    settle(&mut [&mut mac], NOW + 2);
-    mac.link.drop_connection();
-    pixel.act(|s, l| s.reset(l));
-    pixel.act(|s, l| s.connect(l));
-    settle(&mut [&mut pixel], NOW + 3);
-    mac.act(|s, l| s.connect(l));
-    settle(&mut [&mut pixel, &mut mac], NOW + 4);
-    assert!(mac.session().devices().is_empty());
-    assert!(pixel.session().kept.partings.is_empty());
 }
 
 #[test]

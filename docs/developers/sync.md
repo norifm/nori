@@ -24,6 +24,7 @@ The plan behind it, with the owner's decisions, is `docs/research/sync-server.md
 | `pairing.rs` | The code, the new device's side (`Joining`), the other device's side (`Admitting`) |
 | `short.rs` | The short code to type: its room, the key both devices agree on from it, and the link handed over under that key (`Showing`, `Seeking`) |
 | `group.rs` | The group as a device keeps it, and where it is kept |
+| `parting.rs` | What a device that left a group still has to tell it (`Parting`) |
 | `auth.rs` | The auth keys of private servers, as a device keeps them |
 | `home.rs` | How a device with an auth key finds its owner's group (`Home`) |
 | `session.rs` | A paired device in its group's room (`Session`) |
@@ -143,8 +144,9 @@ paired device may still be listed after it went to sleep, and a jam's guests che
 |---|---|---|
 | The group key | 256 random bits | `getrandom` |
 | The group room's name | HKDF-SHA256 of the key | `hkdf`, `sha2` |
-| What the group's devices say, its parts, and the kept copy | XChaCha20-Poly1305 under a key from HKDF | `chacha20poly1305` |
+| What the group's devices say, its parts, and the kept copy or note of departures | XChaCha20-Poly1305 under a key from HKDF | `chacha20poly1305` |
 | The kept copy's write secret | HKDF-SHA256 of the key | `hkdf` |
+| The room and write secret of the note of departures | HKDF-SHA256 of the key | `hkdf` |
 | The group key sent to a new device | HPKE (RFC 9180): X25519, HKDF-SHA256, ChaCha20-Poly1305 | `hpke`, `x25519-dalek` |
 | The commitment and the three words | SHA-256 of their parts, each after its length | `sha2` |
 | The kept copy's name on the server | SHA-256 of the sealed copy | `sha2` |
@@ -385,8 +387,22 @@ The notice names the device that removed it (`SyncEvent::Unpaired`), even after 
 It survives restart until the user closes it or pairs again (`Syncing::unpaired_by`). Closing the
 notice leaves the device unpaired.
 
-**Unpair this device** tells the connected devices, and marks this one as gone in the encrypted copy
-for those that are away. With the copy off, a device that was away keeps listing it: unpair it there.
+**Unpair this device** tells the connected devices with a message. For those that are away, the device
+that left writes it where they read it when they are back (`parting.rs`). Moving to another group does
+the same.
+
+- With an encrypted copy, it marks itself as gone there. Older versions of nori read that too.
+- Without one, it adds its ID to a note in a second room, whose name and write secret also come from
+  the group key. The note holds only the IDs of devices that left, sealed with that key. A device opens
+  that room when it joins the group's room and another device is missing, reads the note and leaves.
+  This costs one extra short connection, and only in a group without a copy.
+
+What is left to say is in `app_kv` under `syncPartings`, apart from the group, and has a connection of its
+own to the server the group was on. It is therefore finished after a restart, in a group on another server
+and in no group. For a private server it holds the access value derived from the auth key, not the key,
+until it is done. A try lasts up to a minute. The next follows after ten minutes, then ever later up to
+six hours, and none wakes a phone in the background. The server deletes a copy or a note 8 weeks after the
+last connection to its room, so a device away for longer keeps listing the one that left: unpair it there.
 
 A paired device is trusted to add or remove other devices. This cannot undo earlier access,
 erase downloads, or invalidate sign-ins already copied to the lost device. Revoke exposed sign-ins
