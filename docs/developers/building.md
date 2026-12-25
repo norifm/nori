@@ -418,7 +418,8 @@ which reloads the page once.
 ### Web image
 
 `.github/workflows/web.yml` publishes `ghcr.io/norifm/nori-web` for `linux/amd64` and `linux/arm64`
-with the tags `latest` and the commit SHA. To copy only the static files into another image, build
+with the tags `latest` and the commit SHA. Each module builds on its own runner (`web/build.sh --module`), and
+the player deploys without waiting for the image. To copy only the static files into another image, build
 `web/Dockerfile` with `--target files`.
 
 The default image runs Caddy as a non-root user on port `8080` (`PORT`). It serves the compressed
@@ -472,9 +473,9 @@ For a bind mount, give uid 1000 write access to `/var/lib/nori-sync`.
 
 ### Publish the public web player
 
-Merge a web change into `master`. After the **Web image** workflow publishes the image, it checks
-that the public relay supports the player and deploys the same build to `app.norifm.com`. To retry,
-run the workflow on `master`. Keep `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` in the
+Merge a web change into `master`. Once the **Web image** workflow has built the player, it checks
+that the public relay supports it and deploys it to `app.norifm.com`, whether or not the image was
+published. To retry, run the workflow on `master`. Keep `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` in the
 `web-production` GitHub environment and restrict deployments to the `master` branch.
 To check a production build of a PR, run **Web image** on its branch with `player_only` selected.
 Download the `web-player` artifact within a day. That run skips both publication steps.
@@ -953,7 +954,7 @@ The workflows are in `.github/workflows/`:
 | Desktop and CLI release (`host-release.yml`) | By hand, or from another workflow | The desktop and terminal packages |
 | macOS rendering checks (`macos-render.yml`) | By hand | The desktop's Metal pixel tests, on a Mac runner |
 | Web image (`web.yml`) | Changes to web build inputs on master, or a manual run | The [web image](#web-image) and, on master, the [public player](#publish-the-public-web-player) |
-| Nix (`nix.yml`) | From Checks for flake or Nix packaging changes, or by hand | Evaluates the flake and builds the desktop and CLI packages in parallel |
+| Nix (`nix.yml`) | From Checks for flake or Nix packaging changes, or by hand | Evaluates the flake and builds the desktop (without optimizations) and CLI packages in parallel |
 | Caches (`caches.yml`) | After builds, when a PR closes, and every six hours | Removes superseded and unused caches, and prepares the system packages for Checks |
 | Backfill Linux bundles, Backfill macOS disk images | By hand | Adds bundles or DMGs to an older release |
 
@@ -979,6 +980,8 @@ job takes the latest available cache for its platform and Rust version. When the
 
 `tools/ci-mtime.py` records Git blob and tree IDs alongside the cache. It restores timestamps for
 unchanged files and directories so Cargo can reuse build scripts that watch a whole directory.
+Before a job that builds everything in its cache saves it, `tools/ci-sweep.py` deletes what that build didn't use:
+each change to a manifest or `Cargo.lock` would otherwise leave another copy of the crates above it.
 Linux and Windows jobs pack the target directory with a 2 GiB zstd window, so copies of Rust metadata and
 code shared by test executables compress together.
 

@@ -10,15 +10,18 @@
 # brotli, python3, node 22.12 or later with npm, and a clang that targets wasm32 for SQLite's C
 # (tools/wasm-clang.sh finds one).
 # `web/build.sh --shell` builds the shell again over the modules already in web/dist/pkg.
+# `web/build.sh --module NAME` builds only that module, for CI to build each on its own runner before --shell.
 # `web/build.sh --check` skips release LTO and precompression, and runs wasm-opt at -O0.
 set -euo pipefail
 shell_only=false
 check_only=false
+only=
 case "${1:-}" in
   --shell) shell_only=true ;;
   --check) check_only=true ;;
+  --module) only="${2:?usage: web/build.sh --module player-codecs|player|core}" ;;
   "") ;;
-  *) echo "usage: web/build.sh [--shell|--check]" >&2; exit 2 ;;
+  *) echo "usage: web/build.sh [--shell|--check|--module NAME]" >&2; exit 2 ;;
 esac
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$here/.."
@@ -110,6 +113,23 @@ if $check_only; then
   export CARGO_PROFILE_WEB_CODEGEN_UNITS="${CARGO_PROFILE_WEB_CODEGEN_UNITS:-16}"
 fi
 
+# One of the three modules, by name.
+build_module() {
+  case "$1" in
+    player-codecs) module player-codecs --features rust-codecs ;;
+    player) module player ;;
+    core) module core --no-default-features ;;
+    *) echo "no web module $1" >&2; return 2 ;;
+  esac
+}
+
+if [ -n "$only" ]; then
+  jobs=()
+  build_module "$only"
+  wait "${jobs[@]}"
+  exit
+fi
+
 if $shell_only; then
   prepare_shell
   typecheck &
@@ -120,9 +140,9 @@ else
   (prepare_shell; build_shell) &
   jobs=("$!")
   # Let the largest module optimize and compress while Cargo builds the smaller ones.
-  module player-codecs --features rust-codecs
-  module player
-  module core --no-default-features
+  build_module player-codecs
+  build_module player
+  build_module core
   for job in "${jobs[@]}"; do wait "$job"; done
   typecheck &
   checker=$!

@@ -731,13 +731,14 @@ impl<S: Send + 'static> Openings<S> {
         let me = self.clone();
         crate::spawn("nori-open", move || {
             let _turn = lock(&me.turn);
+            let wanted = || me.wanted.load(Ordering::SeqCst) == id;
+            // Turns come in any order: what is done by now may be the one that took this one's place.
+            if !wanted() {
+                return;
+            }
             let left = lock(&me.done).take();
             if let Some((_, Ok(left))) = left {
                 close(left);
-            }
-            let wanted = || me.wanted.load(Ordering::SeqCst) == id;
-            if !wanted() {
-                return;
             }
             // A panic opening it is logged by the hook, and leaves the first screen rather than none.
             let opened = std::panic::catch_unwind(std::panic::AssertUnwindSafe(open)).unwrap_or_else(|_| Err("it stopped opening".into()));
@@ -876,6 +877,23 @@ mod tests {
             assert!(root.download_location(Some(&song)).is_err());
             assert_eq!(store.downloaded("track"), Some(song));
         }
+    }
+
+    /// The thread of an opening that another took the place of may get its turn only once that one is open.
+    #[test]
+    fn a_late_opening_leaves_the_one_after_it_open() {
+        let openings = Arc::new(Openings::<&str>::default());
+        let (told, tells) = std::sync::mpsc::channel();
+        openings.start(2, || Ok("new"), |_| {}, move || told.send(()).unwrap());
+        tells.recv_timeout(nori_testdir::STUCK).unwrap();
+        // Its thread waits for its turn, asked for before the other.
+        let turn = openings.turn.lock().unwrap();
+        let (closed, closes) = std::sync::mpsc::channel();
+        openings.start(1, || Ok("old"), move |s| closed.send(s).unwrap(), || {});
+        openings.wanted.store(2, Ordering::SeqCst);
+        drop(turn);
+        assert_eq!(closes.recv_timeout(nori_testdir::STUCK), Err(std::sync::mpsc::RecvTimeoutError::Disconnected), "it closes nothing");
+        assert_eq!(openings.take(2), Some(Ok("new")));
     }
 
     /// What a session says while it opens comes with it, in order; another session's is given back,

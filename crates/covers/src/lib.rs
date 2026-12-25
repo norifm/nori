@@ -15,7 +15,7 @@ pub mod scale;
 
 pub use decode::{format, header, Decoder, Error as DecodeError, Format, Header};
 pub use disk::{DiskCache, Key};
-pub use loader::{Config, Error, Loader, Paint, Rgba, Shown, Ticket};
+pub use loader::{Config, Error, Loader, Paint, Rgba, Shown, Ticket, Tile};
 pub use memory::{stand_in, Image, MemoryCache, Sized};
 pub use picture::{picture_read_most, profile_picture_file_kept, profile_picture_kept, square_picture, PictureError};
 pub use scale::{Alpha, Target};

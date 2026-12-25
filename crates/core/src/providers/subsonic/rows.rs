@@ -9,7 +9,7 @@ use super::server::request;
 use crate::cache_policy::{Page, Read};
 use crate::client::{Client, NetResult, Write};
 use crate::providers::Answer;
-use crate::transport::Outcome;
+use crate::transport::{NetError, Outcome};
 use crate::Core;
 
 /// The queued writes' endpoint of a [`RowEdit`], which no server has.
@@ -78,6 +78,25 @@ impl RowEdit {
     }
 }
 
+/// The rows of `ids` the removals `edits` take out, one after the other, by their numbers in `ids`, and
+/// each removal as it is meant in this list.
+fn rows_out(edits: &[RowEdit], ids: &[String]) -> Vec<(usize, RowEdit)> {
+    let mut left = ids.to_vec();
+    let mut numbers: Vec<usize> = (0..ids.len()).collect();
+    let out = edits.iter().filter_map(|edit| {
+        let (row, _) = edit.within(&left)?;
+        let edit = RowEdit::new(&left, row, None)?;
+        left.remove(row as usize);
+        Some((numbers.remove(row as usize), edit))
+    });
+    out.collect()
+}
+
+/// The playlist and row a queued [`ROW`] keeps.
+fn kept_params(id: &str, edit: &RowEdit) -> Vec<(String, String)> {
+    vec![("playlistId".to_string(), id.to_string()), ("row".to_string(), serde_json::to_string(edit).expect("a plain record"))]
+}
+
 impl Core {
     /// The edits of playlist `id` the server has not taken yet, oldest first.
     fn rows_waiting(&self, id: &str) -> Vec<RowEdit> {
@@ -118,18 +137,75 @@ impl Client {
     /// can't be reached. One at a time: the next is worked out against the list this one leaves.
     pub(crate) async fn playlist_row(&self, id: &str, edit: RowEdit) -> NetResult<()> {
         let _one = self.row_edits.lock().await;
-        let params = vec![("playlistId".to_string(), id.to_string()), ("row".to_string(), serde_json::to_string(&edit).expect("a plain record"))];
-        if self.core.pending_any()? {
-            self.queue_behind(ROW, &params).await?;
-        } else {
-            match self.row_sent(&params).await {
-                // Sent again, it finds out whether the first was taken.
-                Err(e) if self.outcome_of(&e).await != Outcome::Refused => {
-                    self.core.pending_add(ROW, &params)?;
+        self.row_changed(id, &edit).await?;
+        self.rows_written(id)
+    }
+
+    /// Takes several rows out of server playlist `id`: `edits`, each removal meant in the list the one before
+    /// leaves. The server gets them in one request. Some servers answer OK and take out none or a few, so
+    /// the list is read again and what is still there goes one by one.
+    pub(crate) async fn playlist_rows_out(&self, id: &str, edits: Vec<RowEdit>) -> NetResult<()> {
+        let _one = self.row_edits.lock().await;
+        let made = self.rows_taken_out(id, edits).await;
+        // Also when one failed: those before it are gone.
+        self.rows_written(id)?;
+        made
+    }
+
+    async fn rows_taken_out(&self, id: &str, mut edits: Vec<RowEdit>) -> NetResult<()> {
+        let at_once = !self.offline() && !self.core.pending_any()?;
+        if let Some(ids) = if at_once { self.server_rows(id).await.ok() } else { None } {
+            // As meant in the server's list, which may have another row of the same song by now.
+            let (mut rows, meant): (Vec<_>, Vec<_>) = rows_out(&edits, &ids).into_iter().unzip();
+            edits = meant;
+            if rows.is_empty() {
+                return Ok(());
+            }
+            // From the end, for a server that takes them out one after the other.
+            rows.sort_unstable_by(|a, b| b.cmp(a));
+            let mut params = vec![("playlistId".to_string(), id.to_string())];
+            params.extend(rows.iter().map(|row| ("songIndexToRemove".to_string(), row.to_string())));
+            let sent = self.write_status("updatePlaylist", &params, self.send("updatePlaylist", params.clone(), false, 0).await);
+            let lost = match &sent {
+                Err(NetError::Transport { .. }) => true,
+                Err(e) => self.outcome_of(e).await != Outcome::Refused,
+                Ok(()) => false,
+            };
+            if let Ok(now) = self.server_rows(id).await {
+                edits = rows_out(&edits, &now).into_iter().map(|(_, edit)| edit).collect();
+            }
+            if lost {
+                // The server may still be at it: sent now, a row's number could be another song's by the time
+                // it is taken out. Queued, each is looked for again first.
+                for edit in &edits {
+                    self.core.pending_add(ROW, &kept_params(id, edit))?;
                 }
-                sent => sent?,
+                return Ok(());
             }
         }
+        for edit in &edits {
+            self.row_changed(id, edit).await?;
+        }
+        Ok(())
+    }
+
+    /// Sends or queues one edit, with [`Client::row_edits`] held.
+    async fn row_changed(&self, id: &str, edit: &RowEdit) -> NetResult<()> {
+        let params = kept_params(id, edit);
+        if self.core.pending_any()? {
+            return self.queue_behind(ROW, &params).await;
+        }
+        match self.row_sent(&params).await {
+            // Sent again, it finds out whether the first was taken.
+            Err(e) if self.outcome_of(&e).await != Outcome::Refused => {
+                self.core.pending_add(ROW, &params)?;
+                Ok(())
+            }
+            sent => sent,
+        }
+    }
+
+    fn rows_written(&self, id: &str) -> NetResult<()> {
         if let Some(key) = self.playlist_key(id) {
             self.core.playlist_written(&key, false)?;
         }
@@ -211,7 +287,9 @@ mod tests {
     use crate::client::NetProfile;
     use crate::menus::PlaylistEdit;
     use crate::sources::PlaylistChange;
-    use crate::transport::FailureKind;
+    use crate::transport::{Exchange, FailureKind, Network, Transport, TransportError, TransportResponse};
+    use parking_lot::Mutex;
+    use std::sync::Arc;
 
     fn ids(s: &str) -> Vec<String> {
         s.chars().map(String::from).collect()
@@ -335,5 +413,146 @@ mod tests {
             assert_eq!(wrote(&fake), vec!["songIdToAdd=x&songIdToAdd=y"; sent], "the server has {now}");
             assert!(!c.core.pending_any().unwrap());
         }
+    }
+
+    /// A server with playlist "p", which answers as told.
+    #[derive(Default)]
+    struct Server {
+        rows: Mutex<Vec<String>>,
+        asked: Mutex<Vec<String>>,
+        /// Answers OK to several rows at once and takes out none.
+        ignores: bool,
+        /// Whether the first change was made when its answer is lost.
+        loses: Mutex<Option<bool>>,
+        /// Added elsewhere once the list was read.
+        adds: Mutex<Option<String>>,
+        away: Mutex<bool>,
+    }
+
+    #[async_trait::async_trait]
+    impl Transport for Server {
+        async fn get(&self, url: String, _: u32) -> Result<TransportResponse, TransportError> {
+            let failed = |kind| Err(TransportError::Failed { kind, detail: None });
+            if *self.away.lock() {
+                return failed(FailureKind::Connect);
+            }
+            let mut rows = self.rows.lock();
+            let body = if url.contains("getPlaylist") {
+                let body = list(&rows.concat());
+                rows.extend(self.adds.lock().take());
+                body
+            } else {
+                let mut out: Vec<usize> = url.split('&').filter_map(|p| p.strip_prefix("songIndexToRemove=")?.parse().ok()).collect();
+                let loses = self.loses.lock().take();
+                if loses != Some(false) && !(self.ignores && out.len() > 1) {
+                    out.sort_unstable();
+                    out.iter().rev().for_each(|&row| drop(rows.remove(row)));
+                }
+                if loses.is_some() {
+                    self.asked.lock().push(url);
+                    return failed(FailureKind::Timeout);
+                }
+                OK.into()
+            };
+            self.asked.lock().push(url);
+            Ok(TransportResponse { status: 200, body: body.into_bytes(), headers: Vec::new() })
+        }
+        async fn send(&self, request: Exchange) -> Result<TransportResponse, TransportError> {
+            self.get(request.url, request.timeout_ms).await
+        }
+        fn address_changed(&self) {}
+        fn network(&self) -> Network {
+            if *self.away.lock() { Network::Offline } else { Network::Unmetered }
+        }
+    }
+
+    impl Server {
+        fn left(&self) -> String {
+            self.rows.lock().concat()
+        }
+        fn requests(&self) -> usize {
+            self.asked.lock().len()
+        }
+    }
+
+    const SEEN: &str = "abcadefghijkal";
+    /// Ten rows, two of them `a`'s; its first stays.
+    const OUT: [u32; 10] = [12, 11, 10, 9, 7, 6, 5, 3, 2, 1];
+
+    fn connected(server: Server, rows: &str) -> (Arc<Client>, Arc<Server>) {
+        *server.rows.lock() = ids(rows);
+        let server = Arc::new(server);
+        let core = Core::new(String::new(), "t".into(), Arc::default()).unwrap();
+        core.configure(crate::ServerConfig { url: "h".into(), user: "u".into(), password: "p".into(), ..Default::default() }).unwrap();
+        let c = Client::new(core, server.clone(), Default::default());
+        c.set_profile(NetProfile { url: "h".into(), ..Default::default() });
+        (c, server)
+    }
+
+    fn take_all_out(c: &Arc<Client>) {
+        block(c.clone().playlist_rows_removed(crate::Playlist { id: "p".into(), ..Default::default() }, ids(SEEN), &OUT)).unwrap();
+    }
+
+    /// Several rows go in one request and leave the list that taking them out one by one leaves, whatever
+    /// was changed elsewhere since it was seen.
+    #[test]
+    fn rows_taken_out_together_leave_what_one_by_one_leaves() {
+        for now in [SEEN, "xabcadefghijkal", "abcadefghijkalaz", "bcdefghijkal", "lkjihgfedacba", "al"] {
+            let (one, by_one) = connected(Server::default(), now);
+            let mut seen = ids(SEEN);
+            for row in OUT {
+                take_out(&one, &seen.concat(), row);
+                seen.remove(row as usize);
+            }
+            let (c, server) = connected(Server::default(), now);
+            take_all_out(&c);
+            assert_eq!(server.left(), by_one.left(), "from {now}");
+            assert!(server.requests() <= 3, "{:?}", server.asked.lock());
+            if now == SEEN {
+                assert_eq!((server.left().as_str(), by_one.requests(), server.requests()), ("adhl", 20, 3));
+            }
+        }
+    }
+
+    #[test]
+    fn a_server_ignoring_several_rows_gets_them_one_by_one() {
+        let (c, server) = connected(Server { ignores: true, ..Default::default() }, SEEN);
+        take_all_out(&c);
+        assert_eq!((server.left().as_str(), server.requests()), ("adhl", 23));
+    }
+
+    /// An answer lost: rows already out are not taken out twice, and those left wait as what was meant.
+    #[test]
+    fn rows_taken_out_together_without_an_answer_go_once() {
+        for made in [true, false] {
+            let (c, server) = connected(Server { loses: Mutex::new(Some(made)), ..Default::default() }, SEEN);
+            take_all_out(&c);
+            assert_eq!(server.left(), if made { "adhl" } else { SEEN });
+            assert_eq!(c.core.pending_any().unwrap(), !made);
+            assert!(c.core.pending_list().unwrap().iter().all(|p| p.endpoint == ROW));
+            block(c.flush_pending()).unwrap();
+            assert_eq!(server.left(), "adhl");
+            assert!(!c.core.pending_any().unwrap());
+        }
+    }
+
+    #[test]
+    fn rows_taken_out_offline_wait_one_by_one() {
+        let (c, server) = connected(Server::default(), SEEN);
+        *server.away.lock() = true;
+        take_all_out(&c);
+        assert_eq!(c.core.pending_list().unwrap().iter().filter(|p| p.endpoint == ROW).count(), OUT.len());
+        *server.away.lock() = false;
+        server.rows.lock().insert(0, "x".into());
+        block(c.flush_pending()).unwrap();
+        assert_eq!(server.left(), "xadhl");
+    }
+
+    /// Added by another device between the read and the change.
+    #[test]
+    fn a_song_added_as_rows_are_taken_out_stays() {
+        let (c, server) = connected(Server { adds: Mutex::new(Some("z".into())), ..Default::default() }, SEEN);
+        take_all_out(&c);
+        assert_eq!((server.left().as_str(), server.requests()), ("adhlz", 3));
     }
 }
