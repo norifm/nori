@@ -1187,7 +1187,19 @@ pub(crate) mod tests {
             assert!(block(c.kept_playlist_written(written.clone())).is_err(), "{bad}");
         }
         holds(&["one"]);
-        assert_eq!(shown(), ["one"], "not the empty answer; a fresh copy stands by");
+        assert_eq!(shown(), ["one"], "a fresh copy stands by");
+        wire.unroute("id=p1");
+        wire.answer(r#"{"subsonic-response":{"status":"ok","playlist":{}}}"#);
+        assert!(block(c.kept_playlist_written(written.clone())).is_err());
+        assert_eq!(shown(), ["one"], "the empty answer is not kept");
+        // A change still waiting to be sent: the answer does not have it, and is not the page's for long.
+        holds(&["one", "two", "three"]);
+        c.core.pending_add("updatePlaylist", &[("playlistId".into(), "p1".into()), ("songIdToAdd".into(), "four".into())]).unwrap();
+        block(c.kept_playlist_written(written.clone())).unwrap();
+        assert!(!c.read_stored(page.clone()).unwrap().fresh);
+        c.core.db.lock().execute("DELETE FROM pending", []).unwrap();
+        holds(&["one"]);
+        assert_eq!(shown(), ["one"]);
         wire.unroute("id=p1");
         wire.fail(FailureKind::Connect);
         assert!(block(c.kept_playlist_written(written)).is_err(), "never from the copy");

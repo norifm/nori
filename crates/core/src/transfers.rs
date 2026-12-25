@@ -799,13 +799,15 @@ impl Client {
         }
         // Asked now, never a kept copy: songs missing from it lose their downloads. The answer is kept as the
         // playlist's page, which its open screen reads next. A source with nothing for it gives a page naming none.
+        let waits = c.core.pending_any()?;
         let answer = c.read_fetch(Read::PlaylistById { id: id.clone() }, None, None).await?;
         let answer = answer.and_then(|page| match page {
             Page::PlaylistPage { v } if !v.playlist.id.is_empty() => Some(v.songs),
             _ => None,
         });
-        // Unless it is no playlist, or a plugin account's, which may not list the change yet: the page is asked for again.
-        if answer.is_none() || !c.core.provider().subsonic_api() {
+        // Unless it is no playlist, or may not list the change yet (a plugin account's, or the change still waits
+        // here to be sent): the page is asked for again.
+        if waits || answer.is_none() || !c.core.provider().subsonic_api() {
             if let Some(key) = c.playlist_key(id) {
                 c.core.playlist_written(&key, false)?;
             }

@@ -55,7 +55,8 @@ pub(super) fn page(parser: Parser, r: Response) -> NetResult<Page> {
         Parser::OneSong => Page::OneSong { v: r.songs().into_iter().next() },
         Parser::Playlists => Page::Playlists { v: listed(r.playlists, "playlists")?.playlist.into_iter().filter(|p| !crate::jam_share::is_jam_playlist(&p.playlist.name)).map(|p| p.with_cover(&r.kind).playlist).collect() },
         Parser::Playlist => {
-            let p = listed(r.playlist, "playlist")?.with_cover(&r.kind);
+            // One naming none is no playlist either: kept, it would empty the page.
+            let p = listed(r.playlist.filter(|p| !p.playlist.id.is_empty()), "playlist")?.with_cover(&r.kind);
             Page::PlaylistPage { v: PlaylistDetail::new(p.playlist, dated_songs(p.entry)) }
         }
         Parser::PlaylistSongs => Page::Songs { v: dated_songs(listed(r.playlist, "playlist")?.entry) },
