@@ -6,7 +6,7 @@ mod letters;
 mod network;
 mod rhythm;
 
-pub use letters::{LetterListener, LetterModel, Sung, LETTERS};
+pub use letters::{LetterListener, LetterModel};
 
 use std::sync::Arc;
 

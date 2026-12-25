@@ -5,6 +5,7 @@ use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::hash::Hash;
 
+pub(crate) use nori_model::letters::fold;
 use nori_model::{is_provider_id, Album, Playlist, SearchResult, Song};
 
 /// No song, album, artist or playlist.
@@ -188,38 +189,6 @@ impl QueryWords {
 /// `text` in lower case, its Latin letters without their accents ([`fold`]).
 pub(crate) fn folded(text: &str) -> String {
     text.chars().map(fold).collect()
-}
-
-/// `c` in lower case, a Latin letter without its accent.
-pub(crate) fn fold(c: char) -> char {
-    match c {
-        'À'..='Æ' | 'à'..='æ' | 'Ā'..='ą' => 'a',
-        'Ç' | 'ç' | 'Ć'..='č' => 'c',
-        'Ð' | 'ð' | 'Ď'..='đ' => 'd',
-        'È'..='Ë' | 'è'..='ë' | 'Ē'..='ě' => 'e',
-        'Ĝ'..='ģ' => 'g',
-        'Ĥ'..='ħ' => 'h',
-        'Ì'..='Ï' | 'ì'..='ï' | 'Ĩ'..='ĳ' => 'i',
-        'Ĵ' | 'ĵ' => 'j',
-        'Ķ'..='ĸ' => 'k',
-        'Ĺ'..='ł' => 'l',
-        'Ñ' | 'ñ' | 'Ń'..='ŋ' => 'n',
-        'Ò'..='Ö' | 'Ø' | 'ò'..='ö' | 'ø' | 'Ō'..='œ' => 'o',
-        'Ŕ'..='ř' => 'r',
-        'ß' | 'Ś'..='š' | 'ſ' => 's',
-        'Þ' | 'þ' | 'Ţ'..='ŧ' => 't',
-        'Ù'..='Ü' | 'ù'..='ü' | 'Ũ'..='ų' => 'u',
-        'Ŵ' | 'ŵ' => 'w',
-        'Ý' | 'ý' | 'ÿ' | 'Ŷ'..='Ÿ' => 'y',
-        'Ź'..='ž' => 'z',
-        c => {
-            let mut lower = c.to_lowercase();
-            match (lower.next(), lower.next()) {
-                (Some(l), None) => l,
-                _ => c,
-            }
-        }
-    }
 }
 
 /// The server could not be asked and the offline answer stays; `reason` as `SearchSession::failed` gave it.

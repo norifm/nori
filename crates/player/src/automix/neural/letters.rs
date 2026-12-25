@@ -12,14 +12,8 @@ use wide::f32x8;
 
 use super::network::{Linear, Weights};
 use crate::automix::mel::Bank;
+use crate::automix::sung::{Sung, EVENTS, KINDS, RATE};
 
-/// What the network tells apart: no letter, the space before a word, a to z and the apostrophe.
-pub const LETTERS: &str = "_ abcdefghijklmnopqrstuvwxyz'";
-pub const KINDS: usize = 29;
-/// Frames of letters in a second of song.
-pub const RATE: f64 = 2. * FPS;
-/// Frames of everything after the first layers in a second.
-const FPS: f64 = 22050. / 512.;
 const BANDS: usize = 80;
 /// Frames read at once, and those at each edge that are read again with what is beyond it.
 const PIECE: usize = 4096;
@@ -175,15 +169,6 @@ impl LetterModel {
     }
 }
 
-/// What is heard of a whole song.
-#[derive(Debug, Default, Clone, PartialEq)]
-pub struct Sung {
-    /// At [`RATE`], how likely each of [`LETTERS`] is, as logarithms.
-    pub letters: Vec<[f32; KINDS]>,
-    /// At half that rate, logits for someone singing and for a syllable that starts.
-    pub events: Vec<[f32; 2]>,
-}
-
 /// Hears a song as it is decoded.
 pub struct LetterListener {
     model: Arc<LetterModel>,
@@ -308,7 +293,7 @@ impl Spectrum {
     /// The frames up to the end, with silence behind it.
     fn finish(&mut self, out: &mut Vec<[f32; BANDS]>) {
         let seconds = (self.first + self.kept.len() - self.window.len() / 2) as f64 / self.rate;
-        let frames = (seconds * FPS) as usize * 2;
+        let frames = (seconds * EVENTS) as usize * 2;
         self.kept.resize(self.start(frames + 1) + self.window.len() - self.first, 0.);
         while self.made < frames {
             self.two(out);
@@ -353,7 +338,7 @@ mod tests {
             let begun = std::time::Instant::now();
             let sung = heard(&model, rate);
             println!("{rate} Hz: 30 s in {:.0} ms", begun.elapsed().as_secs_f64() * 1000.);
-            assert_eq!((sung.letters.len(), sung.events.len()), (2 * (30. * FPS) as usize, (30. * FPS) as usize));
+            assert_eq!((sung.letters.len(), sung.events.len()), (2 * (30. * EVENTS) as usize, (30. * EVENTS) as usize));
             let letters: Vec<f32> = sung.letters.iter().step_by(97).flatten().copied().collect();
             let events: Vec<f32> = sung.events.iter().step_by(97).flatten().map(|v| 1. / (1. + (-v).exp())).collect();
             assert_eq!(told.len(), letters.len() + events.len());
