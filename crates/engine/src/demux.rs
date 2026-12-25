@@ -588,7 +588,8 @@ impl Stream {
         source.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
         let (source, id3_bytes) = past_id3(source, sized && from_ms > 0).map_err(|e| e.to_string())?;
         // Asked once the first bytes are read: a song still arriving learns its length with them.
-        let byte_len = source.byte_len();
+        // Entered further in, what is left says nothing of the whole song's bitrate.
+        let byte_len = source.byte_len().filter(|_| behind == 0);
         let file_len = byte_len.map(|n| n + id3_bytes);
         let mut source: Box<dyn MediaSource> = if sized { source } else { Box::new(Unsized(source)) };
         // A FLAC song's stream info, which an output decoding its packets reads first.

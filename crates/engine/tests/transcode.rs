@@ -115,6 +115,7 @@ pub(crate) struct Rig {
     pub(crate) card: Card,
     pub(crate) events: Arc<Mutex<Vec<Event>>>,
     store: Option<Arc<Store>>,
+    analyses: Arc<Analyses>,
     _dir: nori_testdir::TempDir,
 }
 
@@ -142,9 +143,21 @@ impl Rig {
         let events = Arc::new(Mutex::new(Vec::new()));
         let seen = events.clone();
         let config = Config { memory_mb: 128, settings: settings(&prefs, Default::default()), ..Config::default() };
-        let engine = common::Running(Engine::start_on(library, CoreApp::new(core.session.clone(), analyses), CoreQueue(core.session.clone()), Box::new(card.clone()), None, config, clock.clone(), move |e| seen.lock().push(e)));
+        let engine = common::Running(Engine::start_on(library, CoreApp::new(core.session.clone(), analyses.clone()), CoreQueue(core.session.clone()), Box::new(card.clone()), None, config, clock.clone(), move |e| seen.lock().push(e)));
         engine.queue_changed();
-        Rig { engine, time: Stepper::new(clock, card.pull.clone()), card, events, store, _dir: dir }
+        Rig { engine, time: Stepper::new(clock, card.pull.clone()), card, events, store, analyses, _dir: dir }
+    }
+
+    /// Steps the clock until `done`, with songs fetched ahead and measured before each step: on a device that
+    /// is over long before the next song, but the virtual clock would overtake it.
+    pub(crate) fn until_settled(&self, secs: u64, mut done: impl FnMut() -> bool) -> bool {
+        self.time.until(Duration::from_secs(secs), || {
+            while self.store.as_ref().is_some_and(|s| s.fetching_ahead()) || self.analyses.measuring_as_they_come() {
+                self.store.iter().for_each(|s| s.wait_ahead());
+                self.analyses.wait_arrivals();
+            }
+            done()
+        })
     }
 
     /// Plays `a` from `from_ms` until `b` is heard; returns the seconds of `a`'s 440 Hz heard.

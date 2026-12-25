@@ -551,17 +551,17 @@ fn an_entered_song_ends_as_one_read_through() {
                 }
             });
             rig.engine.play_at(0, 0);
-            assert!(rig.time.until(Duration::from_secs(20), || rig.card.secs() >= 2.0), "{what}: a plays");
+            assert!(rig.until_settled(20, || rig.card.secs() >= 2.0), "{what}: a plays");
             for ms in [45_000, 36_000, 50_300] {
                 rig.engine.go_to(0, ms);
             }
             for ms in [36_000, 41_000, secs * 1000 - 6_500, secs * 1000 - 7_000] {
                 let before = rig.card.secs();
-                assert!(rig.time.until(Duration::from_secs(60), || rig.card.secs() >= before + 0.7), "{what}: plays on before {ms}");
+                assert!(rig.until_settled(60, || rig.card.secs() >= before + 0.7), "{what}: plays on before {ms}");
                 rig.engine.go_to(0, ms);
             }
             let from = rig.card.secs();
-            assert!(rig.time.until(Duration::from_secs(60), || rig.card.secs() >= from + 10.0), "{what}: over the end");
+            assert!(rig.until_settled(60, || rig.card.secs() >= from + 10.0), "{what}: over the end");
             assert!(!rig.events.lock().iter().any(|e| matches!(e, Event::Error { .. })), "{what}");
             assert_eq!(rig.engine.status().underruns, 0, "{what}");
             // 30 s in lies before every place, and past what the start loads.

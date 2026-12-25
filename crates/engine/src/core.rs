@@ -423,8 +423,9 @@ fn refused_reading(resolver: &dyn ResolveStream, moved: &Moved, address: &str) {
 /// The addresses lately served as HLS playlists, newest last, with what was learned of them.
 type Playlists = Arc<Mutex<Vec<(String, Arc<hls::Playlist>)>>>;
 
-/// Playlists kept: the songs playing and coming up.
-const PLAYLISTS_KEPT: usize = 4;
+/// Playlists kept: the songs playing and coming up, and those looked at meanwhile. A song entered at a segment
+/// can't go on without its own.
+const PLAYLISTS_KEPT: usize = 32;
 
 /// Past this a stream's answer is logged: at a song's start it is what the listener waits for.
 const SLOW_ANSWER: std::time::Duration = std::time::Duration::from_secs(1);
