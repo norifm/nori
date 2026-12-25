@@ -48,7 +48,7 @@ pub mod report;
 pub mod share;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use parking_lot::{Mutex, RwLock};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -234,6 +234,8 @@ pub struct Core {
     /// Ratings set this session via Subsonic `setRating`, by item id (over `user_rating` on older records).
     ratings: Mutex<std::collections::HashMap<String, u8>>,
     remote: Mutex<std::sync::Weak<remote::Remote>>,
+    /// Star writes on their way to the source ([`Client::star_marked`]).
+    starring: AtomicU32,
     cache_revision: AtomicU64,
     /// Scopes paired-library validators to this open database.
     #[cfg(not(target_arch = "wasm32"))]
@@ -406,6 +408,7 @@ impl Core {
             playlists_here: Mutex::default(),
             ratings: Mutex::default(),
             remote: Mutex::default(),
+            starring: AtomicU32::new(0),
             cache_revision: AtomicU64::new(0),
             #[cfg(not(target_arch = "wasm32"))]
             favorites_version: Default::default(),

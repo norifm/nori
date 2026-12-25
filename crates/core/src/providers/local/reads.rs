@@ -51,6 +51,11 @@ pub(crate) fn page(core: &Core, read: Read, folders: &[String]) -> Result<Option
                 (AlbumSort::Random, None) => albums(c, "ORDER BY random() LIMIT ?1 OFFSET ?2", params![size, offset])?,
                 (AlbumSort::Starred, None) => albums(c, "AND starred=1 ORDER BY name_key LIMIT ?1 OFFSET ?2", params![size, offset])?,
                 (AlbumSort::ByGenre, None) => Vec::new(),
+                (AlbumSort::NewReleases, None) => albums(
+                    c,
+                    &format!("AND ({}) BETWEEN 1 AND ?3 ORDER BY ({}) DESC, coalesce(i.created, '') DESC, name_key LIMIT ?1 OFFSET ?2", items::ALBUM_RELEASED_DAY, items::ALBUM_RELEASED_DAY),
+                    params![size, offset, crate::cache_policy::today_number()],
+                )?,
                 (sort, None) => c.prepare_cached(&crate::browse::albums_sql("i.server=sid()", sort, false))?.query_map(params![offset, size], |r| items::album(r, 0)).and_then(|rows| db::decoded(rows, "local albums"))?,
             };
             Page::Albums { v }

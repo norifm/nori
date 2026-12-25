@@ -627,7 +627,7 @@ fn home(client: &std::sync::Arc<nori_core::client::Client>, rows: Vec<HomeRow>, 
         }
     }
     if mixes && !client.offline_mode() && client.mixes_anywhere() {
-        match client.mix_favourites_stored() {
+        match client.mix_favourites_kept() {
             Ok(f) if f.fresh => {}
             stored => {
                 let _ = block_on(client.mix_favourites_refresh(stored.ok().and_then(|f| f.digest)));

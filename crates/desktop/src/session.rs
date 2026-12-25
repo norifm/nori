@@ -578,7 +578,7 @@ impl Session {
     /// Gathers [`Facts`](crate::settings::Facts) on a worker (asks the server for music folders).
     pub fn facts(&self) {
         let (core, client, store, db, send) = (self.core.clone(), self.client.clone(), self.store.clone(), self.db.clone(), self.sender());
-        let cover_bytes = self.covers.as_ref().and_then(|l| l.disk()).map_or(0, |d| d.bytes());
+        let cover_bytes = self.covers.as_ref().map_or(0, |l| l.disk_bytes());
         nori_host::spawn("nori-facts", move || {
             let index = core.index_size().unwrap_or_default();
             // Every profile's: they share this computer's download folder.

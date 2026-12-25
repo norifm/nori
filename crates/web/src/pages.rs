@@ -479,8 +479,12 @@ async fn read_value(client: &std::sync::Arc<Client>, ask: Ask, shown: &mut dyn F
                 return Ok(json!({ "songs": songs(core, &p.songs), "exhausted": p.exhausted }));
             };
             // A genre's or a decade's page lists all its songs, as it did before it had views, so Find and Play
-            // reach every one: its pages read on to the last.
+            // reach every one: read at once from the index, and without one its pages read on to the last.
             let filter = nori_core::browse::scoped(scope, filter);
+            if core.rules().indexed && offset == 0 {
+                let all = core.songs_filtered_whole(&sort, reversed, favorites, &filter).map_err(|e| net_error(e.into()))?;
+                return Ok(json!({ "songs": songs(core, &all), "exhausted": true }));
+            }
             let (mut all, mut offset) = (Vec::new(), offset);
             loop {
                 let p = client.songs_listed_filtered(sort.clone(), reversed, favorites, filter.clone(), offset).await.map_err(net_error)?;

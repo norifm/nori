@@ -2163,8 +2163,8 @@ impl Handle {
             }
             Chore::ClearLyrics => self.core.lyrics_cache_clear(),
             Chore::ClearCovers => {
-                if let Some(d) = self.covers.as_ref().and_then(|l| l.disk()) {
-                    d.clear();
+                if let Some(l) = &self.covers {
+                    l.clear_disk();
                 }
             }
         }
