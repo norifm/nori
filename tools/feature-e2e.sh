@@ -2597,7 +2597,7 @@ jam_checks() {
   check "the invite is the sync server's" bash -c '[[ "$1" == "$2/jam#s="* ]]' _ "$link" "$sync_address"
   adb shell input keyevent KEYCODE_BACK
   check "back returns from the invite to the room drawer" wait_until 10 on_screen 'text="Your Jam"'
-  check "the invite content is replaced" off_screen 'text="Copy link"'
+  check "the invite content is replaced" wait_until 10 off_screen 'text="Copy link"'
   adb shell input keyevent KEYCODE_BACK
   if on_screen 'content-desc="Close sheet"'; then tapnode content-desc "Close sheet"; fi
   # Its own invite opened here is refused: this phone stays the host, on its own profile.
