@@ -7,6 +7,7 @@
   import { untrack } from "svelte";
   import { unlessElsewhere } from "../rpc";
   import { player } from "../state/player.svelte";
+  import { remote } from "../state/remote.svelte";
   import { W } from "../words";
 
   /** `full`: the full player's, beside the cover; `side`: the side sheet's; `phone`: in the cover's place. */
@@ -18,8 +19,8 @@
   const shown = $derived(player.shown && player.shown.song === player.song?.key ? player.shown : null);
   const failed = $derived(player.lyrics?.state === "failed" && player.lyrics.song === player.song?.key);
   const synced = $derived(!!shown?.lyrics.synced);
-  /** Lines play from where they are sung on a click, unless a jam guest asks the host for all it plays. */
-  const taps = $derived(synced && !player.now?.asks);
+  /** Lines play from where they are sung on a click, unless this jam guest may not seek. */
+  const taps = $derived(synced && remote.can("seek"));
   /** Where the sung line rests, as a share of the height. */
   const rest = $derived(look === "full" ? 0.36 : look === "side" ? 1 / 3 : 0.38);
 

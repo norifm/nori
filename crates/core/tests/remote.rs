@@ -4711,8 +4711,17 @@ fn a_guest_can_stop_listening_and_rejoin_the_live_song() {
     gus.remote.clone().listen(false);
     button(Some(JamAudio::Paused));
     assert_eq!(leads.last(), Some(None));
-    host.remote.clone().played(Playing { playing: false, index: Some(0), ..Default::default() });
+    // While the host is paused too, the guest may come back, and hears the host's play.
+    let host_plays = |on| host.remote.clone().played(Playing { playing: on, index: Some(0), rate: 1.0, ..Default::default() });
+    host_plays(false);
+    gus.until("the host's pause", |r| r.jam_playing().filter(|m| !m.playing));
+    button(Some(JamAudio::Paused));
+    gus.remote.clone().listen(true);
     button(Some(JamAudio::HostPaused));
+    host_plays(true);
+    button(Some(JamAudio::Listening));
+    gus.remote.clone().listen(false);
+    button(Some(JamAudio::Paused));
     host.playing(&["s1", "s2"], 1);
     host.remote.clone().played(Playing { playing: true, index: Some(1), position_ms: 41_000, rate: 1.0, ..Default::default() });
     button(Some(JamAudio::Paused));

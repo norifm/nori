@@ -2365,7 +2365,8 @@ impl Inner {
                 _ => here || listening && there,
             };
         let audio = st.jam.as_ref()?.along.as_ref().map(|_| match role {
-            Role::Guest if !there && !st.buffering && st.index.is_some() => JamAudio::HostPaused,
+            // Only of one listening: another can turn listening on now, and hears the host's play.
+            Role::Guest if listening && !there && !st.buffering && st.index.is_some() => JamAudio::HostPaused,
             Role::Guest if paused_here => JamAudio::Paused,
             Role::Guest if matches!(self.guest, GuestJam::Paused) => JamAudio::Paused,
             _ if listening => JamAudio::Listening,
