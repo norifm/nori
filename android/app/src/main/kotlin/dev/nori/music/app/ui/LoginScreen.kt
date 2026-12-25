@@ -35,13 +35,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import dev.nori.music.ffi.settings.ServerKind
@@ -315,7 +313,7 @@ fun LoginScreen(vm: SettingsViewModel, initial: SavedServer? = null, kind: Serve
 
     // Reading the form - the headers typed, the addresses trimmed, whether it can be sent, the schemes
     // offered for an address typed without one - is the core's (settings.rs, providers).
-    val ready by androidx.compose.runtime.produceState(false, p.kind, p.url, p.user, p.apiKey) { value = vm.serverReady(p) }
+    val ready by produceState(false, p.kind, p.url, p.user, p.apiKey) { value = vm.serverReady(p) }
     val schemes = remember(p.url) { dev.nori.music.ffi.settings.serverUrlSchemes(p.url) }
 
     /** One of the form's options, a row of its card: typed, a switch, or an entry opening its sheet. */
@@ -485,7 +483,7 @@ fun LoginScreen(vm: SettingsViewModel, initial: SavedServer? = null, kind: Serve
 private fun CertSheet(set: Boolean, close: () -> Unit, import: suspend (android.net.Uri, String) -> dev.nori.music.ffi.cert.CertException?, removed: () -> Unit) {
     var password by remember { mutableStateOf("") }
     var failed by remember { mutableStateOf<dev.nori.music.ffi.cert.CertException?>(null) }
-    val scope = androidx.compose.runtime.rememberCoroutineScope { dev.nori.music.caught }
+    val scope = rememberCoroutineScope()
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
             failed = import(uri, password)

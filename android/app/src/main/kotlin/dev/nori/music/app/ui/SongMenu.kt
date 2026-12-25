@@ -33,7 +33,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -42,7 +41,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
@@ -602,7 +600,7 @@ private val PICKED_COVER = 40.dp
 fun TrackInfo(song: Song, actions: ActionsViewModel) {
     // Which rows there are, in what order and how each reads is nori-core's (`fmt::track_info`).
     val rows = remember(song, say) { say.trackInfo(song) }
-    val groups by androidx.compose.runtime.produceState(emptyList<dev.nori.music.ffi.plugins.InfoGroup>(), song) { value = actions.pluginSongInfo(song) }
+    val groups by produceState(emptyList<dev.nori.music.ffi.plugins.InfoGroup>(), song) { value = actions.pluginSongInfo(song) }
     val uri = androidx.compose.ui.platform.LocalUriHandler.current
     DetailsSheet(rows) {
         // Asked as the sheet opens: the plugins' lines come in under nori's own, never in place of them.

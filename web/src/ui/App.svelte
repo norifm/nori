@@ -63,7 +63,8 @@
 
   /** Longest a start waits for a new build to arrive, ms: on a slow network the page starts as it is. */
   const UPDATE_WAIT_MS = 8000;
-  /** Longest a start waits to learn whether there is one, ms. */
+  /** Longest a start waits to learn whether there is one, and for the host's settings where a profile is
+   * signed in, ms. */
   const UPDATE_CHECK_MS = 1500;
 
   /** Whether `worker`, installing or waiting, is ready to take over within the wait. */
@@ -84,14 +85,25 @@
     if (!("serviceWorker" in navigator)) return false;
     // Refused for a certificate the browser was told to accept, or a proxy's sign-in page in its place:
     // nori runs without it.
-    const reg = await navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).catch((e) => void console.warn("No service worker", e));
+    const registering = navigator.serviceWorker
+      .register("sw.js", { updateViaCache: "none" })
+      .then((reg) => ((facts.serviceWorker = true), reg))
+      .catch((e) => void console.warn("No service worker", e));
+    // One limit over registering and the check: registering waits behind the last start's own check, which a
+    // host that does not answer holds for a minute.
+    const late = new Promise<void>((r) => setTimeout(r, UPDATE_CHECK_MS));
+    const reg = await (navigator.serviceWorker.controller ? Promise.race([registering, late]) : registering);
     if (!reg) return false;
-    facts.serviceWorker = true;
+    // No build runs the page (a first visit, a forced reload): none to replace, so nothing to wait for.
+    if (!navigator.serviceWorker.controller) {
+      void reg.update().catch(() => {});
+      return false;
+    }
     // Offline the running build goes on, and on a network that drops the check: a build found later takes over
     // at the next start.
-    if (!reg.waiting) await Promise.race([reg.update().catch(() => {}), new Promise((r) => setTimeout(r, UPDATE_CHECK_MS))]);
+    if (!reg.waiting) await Promise.race([reg.update().catch(() => {}), late]);
     const next = reg.installing ?? reg.waiting;
-    if (!next || !navigator.serviceWorker.controller || !(await installed(next))) return false;
+    if (!next || !(await installed(next))) return false;
     const taken = new Promise((r) => navigator.serviceWorker.addEventListener("controllerchange", r, { once: true }));
     next.postMessage("take over");
     if (!(await Promise.race([taken.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), UPDATE_WAIT_MS))]))) return false;
@@ -345,8 +357,10 @@
   }
 
   async function start() {
-    if (await updated()) return;
+    // Asked beside the check for a new build, so a host that does not answer is waited for once, not twice.
     const configReady = hostConfig.load();
+    const configLate = new Promise<boolean>((r) => setTimeout(r, UPDATE_CHECK_MS, false));
+    if (await updated()) return;
     player.listen();
     remote.follow();
     sync.follow((open) => void synced(open).catch(() => {}));
@@ -384,7 +398,7 @@
     // Signed in here before, nori opens though its host does not answer, as on another network.
     // An invitation needs to know the host's relay.
     const before = !invitation && (JSON.parse(await ask<string>("profiles")) as Profiles).saved.length > 0;
-    const told = await Promise.race([configReady.then(() => true), ...(before ? [new Promise<boolean>((r) => setTimeout(r, 1500, false))] : [])]);
+    const told = await Promise.race([configReady.then(() => true), ...(before ? [configLate] : [])]);
     if (hostConfig.syncServer) await ask("sync_default", hostConfig.syncServer);
     if (!told) void configReady.then(() => hostConfig.syncServer && ask("sync_default", hostConfig.syncServer)).catch(() => {});
     const relay = publicApp ? publicRelay : hostConfig.syncServer;

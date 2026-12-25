@@ -1,7 +1,6 @@
 package dev.nori.music.app.ui
 
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -84,7 +83,6 @@ import androidx.compose.ui.unit.Dp
 import dev.nori.music.app.vm.SongSort
 import dev.nori.music.app.vm.SongsViewModel
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.flow.drop
 import dev.nori.music.app.vm.GenresViewModel
@@ -235,8 +233,9 @@ internal fun OrderBar(orders: List<String>, chosen: Int, direction: SortDirectio
 @Composable
 private fun OrderPill(orders: List<String>, chosen: Int, direction: SortDirection, onOrder: (Int) -> Unit) {
     var open by remember { mutableStateOf(false) }
+    val sorted = say.sortByOrder(orders[chosen])
     Box {
-        BarPill(true, { open = true }, Modifier.semantics { contentDescription = say.sortByOrder(orders[chosen]) }) {
+        BarPill(true, { open = true }, Modifier.semantics { contentDescription = sorted }) {
             Text(orders[chosen], style = BAR_TEXT)
             when (direction) {
                 SortDirection.ASCENDING -> Icon(Iconoir.ArrowUp, null, Modifier.padding(start = 4.dp).size(14.dp))
@@ -710,7 +709,7 @@ private fun AlbumGrid(vm: AlbumsViewModel, albums: List<dev.nori.music.ffi.model
         // every row scrolled.
         val list = rememberLazyGridState()
         val context = androidx.compose.ui.platform.LocalContext.current
-        androidx.compose.runtime.LaunchedEffect(list, albums) {
+        LaunchedEffect(list, albums) {
             androidx.compose.runtime.snapshotFlow { list.firstVisibleItemIndex }.collect { first ->
                 val from = minOf(first + 6, albums.size)
                 prefetchCovers(context, albums.subList(from, minOf(from + 12, albums.size)).map { vm.cover(it.coverArt, CoverSize.CARD) })
@@ -718,7 +717,7 @@ private fun AlbumGrid(vm: AlbumsViewModel, albums: List<dev.nori.music.ffi.model
         }
         // The next page a screenful before the end, from a snapshot observer rather than from item composition.
         // Looked at again with every page: one Find keeps nothing of leaves the end where it was.
-        androidx.compose.runtime.LaunchedEffect(list, albums.size, read) {
+        LaunchedEffect(list, albums.size, read) {
             androidx.compose.runtime.snapshotFlow { (list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= albums.size - 12 }.collect { if (it) vm.loadMore() }
         }
         // Two columns, counted rather than measured: an adaptive grid gave a wide phone a third column,
@@ -927,8 +926,9 @@ private fun <T> BarOverList(load: Load<T>, bar: @Composable () -> Unit, list: @C
 /** The bar of a list with one order: a tap turns it around, and [way] tells a screen reader which way it runs. */
 @Composable
 private fun DirectionBar(label: String, reversed: Boolean, reverse: () -> Unit, find: String, way: String? = null, onFind: (String) -> Unit) {
+    val sorted = say.sortByOrder(label)
     FindRow(find, onFind) {
-        BarPill(true, reverse, Modifier.semantics { contentDescription = say.sortByOrder(label); if (way != null) stateDescription = way }) {
+        BarPill(true, reverse, Modifier.semantics { contentDescription = sorted; if (way != null) stateDescription = way }) {
             Text(label, style = BAR_TEXT)
             Icon(if (reversed) Iconoir.ArrowDown else Iconoir.ArrowUp, null, Modifier.padding(start = 4.dp).size(14.dp))
         }

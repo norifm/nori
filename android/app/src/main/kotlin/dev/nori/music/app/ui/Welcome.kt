@@ -28,7 +28,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -108,8 +107,8 @@ fun WelcomePages(vm: SettingsViewModel, launchRoute: MutableState<LaunchRoute?>?
 private fun WelcomeSources(vm: SettingsViewModel, plugins: dev.nori.music.app.vm.PluginsViewModel, flow: WelcomeFlow, onPair: () -> Unit) {
     val providers by vm.providers.collectAsStateWithLifecycle()
     val offers by plugins.providerOffers.collectAsStateWithLifecycle()
-    val scope = androidx.compose.runtime.rememberCoroutineScope { dev.nori.music.caught }
-    androidx.compose.runtime.LaunchedEffect(Unit) { plugins.loadOffers() }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(Unit) { plugins.loadOffers() }
     val installing = (flow.page as? WelcomePage.Installing)?.left.orEmpty()
     val sources = remember(providers, offers) { dev.nori.music.ffi.welcomeSources(providers.map { it.kind }, offers.map { it.id }) }
     val next = {
@@ -341,7 +340,7 @@ private fun AnswerStep(vm: SettingsViewModel, step: SetupStep, chosen: SetupAnsw
     val scheme = MaterialTheme.colorScheme
     val answers = remember(step) { dev.nori.music.ffi.settings.setupAnswers(step) }
     val playhead = remember { androidx.compose.animation.core.Animatable(0f) }
-    val scope = androidx.compose.runtime.rememberCoroutineScope { dev.nori.music.caught }
+    val scope = rememberCoroutineScope()
     val pick = { a: SetupAnswer ->
         vm.setupAnswer(a)
         if (!AppMotion.reduce) scope.launch {
@@ -548,7 +547,7 @@ private fun PairStep(vm: SettingsViewModel) {
     val finish = rememberFinish(vm)
     if (!v.read) return
     val draft = rememberServerDraft(sync, v)
-    val asks = androidx.compose.runtime.rememberCoroutineScope()
+    val asks = rememberCoroutineScope()
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(bottom = 160.dp)) {
             StepTitle(SetupStep.PAIR)

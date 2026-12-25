@@ -129,14 +129,14 @@ impl Plugins {
         if kept(&self.folder(id), spec).is_file() {
             return AssetState::Ready;
         }
-        self.fetches.0.lock().expect("not poisoned").get(&(id.to_string(), spec.name.clone())).cloned().unwrap_or(AssetState::Missing)
+        self.fetches.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&(id.to_string(), spec.name.clone())).cloned().unwrap_or(AssetState::Missing)
     }
 
     fn asset_is(&self, id: &str, name: &str, state: AssetState) {
         let key = (id.to_string(), name.to_string());
         match &state {
-            AssetState::Ready | AssetState::Missing => self.fetches.0.lock().expect("not poisoned").remove(&key),
-            s => self.fetches.0.lock().expect("not poisoned").insert(key, s.clone()),
+            AssetState::Ready | AssetState::Missing => self.fetches.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&key),
+            s => self.fetches.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key, s.clone()),
         };
         self.side.asset(id, name, state);
     }
@@ -149,7 +149,7 @@ impl Plugins {
             AssetState::Fetching { .. } => return,
             _ => {}
         }
-        let Some(transport) = self.transport.lock().expect("not poisoned").clone() else { return self.asset_is(id, name, AssetState::Failed) };
+        let Some(transport) = self.transport.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone() else { return self.asset_is(id, name, AssetState::Failed) };
         let mobile = store::Store::new(&self.folder(id)).get(MOBILE).is_some();
         if transport.network() == Network::Offline || (transport.network() == Network::Metered && !mobile) {
             return self.asset_is(id, name, AssetState::WaitingForWifi);
@@ -188,7 +188,7 @@ impl Plugins {
 
     /// Fetches the assets that wait for Wi-Fi again (the network or the profile changed).
     pub(crate) fn fetch_waiting(&self) {
-        let waiting: Vec<(String, String)> = self.fetches.0.lock().expect("not poisoned").iter().filter(|(_, s)| **s == AssetState::WaitingForWifi).map(|(k, _)| k.clone()).collect();
+        let waiting: Vec<(String, String)> = self.fetches.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().filter(|(_, s)| **s == AssetState::WaitingForWifi).map(|(k, _)| k.clone()).collect();
         for (id, name) in waiting {
             self.fetch_asset(&id, &name);
         }

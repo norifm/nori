@@ -419,7 +419,9 @@ impl Fetching {
     /// Fetches on the engine's `clock` (which a test moves): their arrival rates are measured on it, and it
     /// is told when their loaders take bytes in.
     pub fn timed<C: Clock + Sync>(clock: C) -> Fetching {
-        let epoch = Instant::now() - Duration::from_micros(clock.now_us().max(0) as u64);
+        // Windows' `Instant` can't go below its start, which a clock counting from boot read a moment later would.
+        let now = Instant::now();
+        let epoch = now.checked_sub(Duration::from_micros(clock.now_us().max(0) as u64)).unwrap_or(now);
         Fetching { clock: Some((epoch, Box::new(clock))), ..Fetching::default() }
     }
 

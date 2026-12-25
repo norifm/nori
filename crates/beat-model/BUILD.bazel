@@ -1,0 +1,12 @@
+# Generated from Cargo manifests by tools/bazel/generate.py.
+load("//tools/bazel:workspace.bzl", "workspace_crate")
+
+workspace_crate({'name': 'nori-beat-model',
+ 'edition': '2021',
+ 'version': '1.3.7',
+ 'targets': [{'name': 'nori_beat_model', 'kind': 'lib', 'root': 'src/lib.rs', 'test': False}],
+ 'features': {'tests': [], 'desktop': [], 'desktop-tests': []},
+ 'local': [],
+ 'registry': [],
+ 'resources': [],
+ 'aliases': {}})

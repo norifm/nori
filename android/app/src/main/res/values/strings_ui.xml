@@ -929,6 +929,7 @@
     <!-- The home page's shelves. -->
     <string name="home_row_recent">Recently played</string>
     <string name="home_row_newest">Recently added</string>
+    <string name="home_row_new_releases">New releases</string>
     <string name="home_row_frequent">Most played albums</string>
     <string name="home_row_top_songs">Most played songs</string>
     <string name="home_row_random">Random</string>

@@ -232,7 +232,7 @@ struct EqualizerPage: View {
         .accessibilityChildren {
             // Each band as a slider for VoiceOver, the curve being drawn.
             ForEach(bands.indices, id: \.self) { i in
-                Slider(value: Binding(get: { (bands[i]["gain"] as? NSNumber)?.doubleValue ?? 0 }, set: { set(i, x: points[safe: i]?["x"] as? Double ?? 0, db: $0) }), in: gains, step: 1).accessibilityLabel(named(bands[i]))
+                Slider(value: Binding(get: { (bands[safe: i]?["gain"] as? NSNumber)?.doubleValue ?? 0 }, set: { set(i, x: points[safe: i]?["x"] as? Double ?? 0, db: $0) }), in: gains, step: 1).accessibilityLabel(named(bands[i]))
             }
         }
     }

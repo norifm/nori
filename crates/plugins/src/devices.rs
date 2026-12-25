@@ -6,7 +6,7 @@
 
 use nori_time::Duration;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::bluetooth::{Bluetooth, BtDevice};
 use crate::host::Side;
@@ -116,7 +116,7 @@ pub(crate) struct Controls {
 
 impl Controls {
     fn lock(&self) -> std::sync::MutexGuard<'_, Vec<Control>> {
-        self.held.lock().expect("not poisoned")
+        self.held.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// `plugin` no longer controls anything; whether it did.
@@ -130,7 +130,7 @@ impl Controls {
     /// Starts offering `device`, unless a plugin controls it or an offer or a retry timer is already
     /// under way.
     fn start_offer(&self, device: &str) -> bool {
-        let mut map = self.attempts.lock().expect("not poisoned");
+        let mut map = self.attempts.lock().unwrap_or_else(PoisonError::into_inner);
         let a = map.entry(device.to_string()).or_default();
         if a.offering || a.waiting || self.of(device).is_some() {
             return false;
@@ -142,7 +142,7 @@ impl Controls {
     /// Claims the scheduled retry for `device` if `schedule` is still current and waiting, and no plugin
     /// controls it.
     fn retry_due(&self, device: &str, schedule: u64) -> bool {
-        let mut map = self.attempts.lock().expect("not poisoned");
+        let mut map = self.attempts.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(a) = map.get_mut(device) else { return false };
         if a.schedule != schedule || !a.waiting || a.offering || self.of(device).is_some() {
             return false;
@@ -153,19 +153,19 @@ impl Controls {
     }
 
     fn waiting_on(&self, device: &str, schedule: u64) -> bool {
-        self.attempts.lock().expect("not poisoned").get(device).is_some_and(|a| a.schedule == schedule && a.waiting)
+        self.attempts.lock().unwrap_or_else(PoisonError::into_inner).get(device).is_some_and(|a| a.schedule == schedule && a.waiting)
     }
 
     /// The active offer of `device` ended without scheduling a retry.
     fn finish_offer(&self, device: &str) {
-        if let Some(a) = self.attempts.lock().expect("not poisoned").get_mut(device) {
+        if let Some(a) = self.attempts.lock().unwrap_or_else(PoisonError::into_inner).get_mut(device) {
             a.offering = false;
         }
     }
 
     /// Ends the active offer of `device` and, if tries remain, schedules the next wait atomically.
     fn schedule_retry(&self, device: &str) -> Option<(Duration, u64)> {
-        let mut map = self.attempts.lock().expect("not poisoned");
+        let mut map = self.attempts.lock().unwrap_or_else(PoisonError::into_inner);
         let a = map.entry(device.to_string()).or_default();
         a.offering = false;
         let wait = OFFER_AGAIN.get(a.tries).copied()?;
@@ -176,7 +176,7 @@ impl Controls {
 
     /// `device` lost its channel, having held it for a good while or not; how many it has lost in a row.
     fn lost_channel(&self, device: &str, held_long: bool) -> u32 {
-        let mut map = self.attempts.lock().expect("not poisoned");
+        let mut map = self.attempts.lock().unwrap_or_else(PoisonError::into_inner);
         let a = map.entry(device.to_string()).or_default();
         a.losses = if held_long { 1 } else { a.losses + 1 };
         a.losses
@@ -184,7 +184,7 @@ impl Controls {
 
     /// `device` starts again with no channels lost.
     fn forgive(&self, device: &str) {
-        if let Some(a) = self.attempts.lock().expect("not poisoned").get_mut(device) {
+        if let Some(a) = self.attempts.lock().unwrap_or_else(PoisonError::into_inner).get_mut(device) {
             a.losses = 0;
         }
     }
@@ -197,7 +197,7 @@ impl Controls {
     /// `device` has all its tries again, canceling any sleeping retry timer.
     fn fresh_tries(&self, device: &str) {
         let was = {
-            let mut map = self.attempts.lock().expect("not poisoned");
+            let mut map = self.attempts.lock().unwrap_or_else(PoisonError::into_inner);
             let a = map.entry(device.to_string()).or_default();
             let was = a.waiting;
             a.tries = 0;
@@ -213,7 +213,7 @@ impl Controls {
     /// `device` disconnected: clears its offer, tries, losses and any sleeping retry timer.
     fn disconnected(&self, device: &str) {
         let was = {
-            let mut map = self.attempts.lock().expect("not poisoned");
+            let mut map = self.attempts.lock().unwrap_or_else(PoisonError::into_inner);
             let a = map.entry(device.to_string()).or_default();
             let was = a.waiting;
             a.offering = false;
@@ -231,7 +231,7 @@ impl Controls {
     /// Cancels every waiting retry timer (watching stopped).
     fn clear_retries(&self) {
         let had = {
-            let mut map = self.attempts.lock().expect("not poisoned");
+            let mut map = self.attempts.lock().unwrap_or_else(PoisonError::into_inner);
             let mut had = false;
             for a in map.values_mut() {
                 had |= a.waiting;
@@ -258,7 +258,7 @@ impl Controls {
     /// `plugin` controls `device`, unless another already does; whether it does now. Its offer ends in
     /// the same step, so no other offer starts between.
     fn take(&self, device: &BtDevice, plugin: &str, now_us: i64) -> bool {
-        let mut map = self.attempts.lock().expect("not poisoned");
+        let mut map = self.attempts.lock().unwrap_or_else(PoisonError::into_inner);
         let mut c = self.lock();
         let taken = match c.iter().find(|c| c.device.id == device.id) {
             Some(c) => c.plugin == plugin,
@@ -569,7 +569,7 @@ impl Plugins {
     fn output_device(&self, device: &BtDevice, connected: bool) {
         let audio = device.services.iter().any(|s| AUDIO.iter().any(|a| s.eq_ignore_ascii_case(a)));
         if audio && self.bluetooth_outputs.load(Ordering::Relaxed) {
-            let heard = self.output_connected.read().expect("not poisoned").clone();
+            let heard = self.output_connected.read().unwrap_or_else(PoisonError::into_inner).clone();
             if let Some(heard) = heard.filter(|_| connected) {
                 heard();
             }
@@ -593,7 +593,7 @@ impl Plugins {
     /// (the client plays on one connecting); None stops it.
     pub fn hear_outputs_connect(&self, heard: Option<Arc<dyn Fn() + Send + Sync>>) {
         let now = heard.is_some();
-        let was = std::mem::replace(&mut *self.output_connected.write().expect("not poisoned"), heard).is_some();
+        let was = std::mem::replace(&mut *self.output_connected.write().unwrap_or_else(PoisonError::into_inner), heard).is_some();
         if now != was {
             self.rewatch();
         }
@@ -606,9 +606,9 @@ impl Plugins {
     pub(crate) fn rewatch(&self) {
         let Some(platform) = self.radio.platform() else { return };
         let enabled: Vec<String> = self.running().into_iter().filter(|i| i.manifest.reaches_devices()).map(|i| i.manifest.id.clone()).collect();
-        let outputs_heard = self.hears(Hook::DeviceConnected) || self.output_connected.read().expect("not poisoned").is_some();
+        let outputs_heard = self.hears(Hook::DeviceConnected) || self.output_connected.read().unwrap_or_else(PoisonError::into_inner).is_some();
         let want = !enabled.is_empty() || (self.bluetooth_outputs.load(Ordering::Relaxed) && outputs_heard);
-        let was = std::mem::replace(&mut *self.watching.lock().expect("not poisoned"), want);
+        let was = std::mem::replace(&mut *self.watching.lock().unwrap_or_else(PoisonError::into_inner), want);
         // Before watching: a platform may tell of connected devices as soon as it is watched.
         if want && !was {
             self.radio.set_connected(Vec::new());
@@ -654,7 +654,7 @@ impl Plugins {
     pub fn use_bluetooth(&self, platform: Arc<dyn Bluetooth>, outputs: bool) {
         self.bluetooth_outputs.store(outputs, Ordering::Relaxed);
         self.radio.set_platform(platform);
-        *self.watching.lock().expect("not poisoned") = false;
+        *self.watching.lock().unwrap_or_else(PoisonError::into_inner) = false;
         self.rewatch();
     }
 
@@ -665,7 +665,7 @@ impl Plugins {
 
     /// A device connected (or what it says of itself changed).
     pub fn bluetooth_connected(&self, device: BtDevice) {
-        if *self.watching.lock().expect("not poisoned") {
+        if *self.watching.lock().unwrap_or_else(PoisonError::into_inner) {
             self.arrived(device, true);
         }
     }
@@ -724,7 +724,7 @@ impl Plugins {
     /// Asks the platform what is connected and offers what nobody controls again: a device may have
     /// connected unheard, or something else let go of one (another app on its channel) with nothing to say so.
     pub fn look_for_devices(&self) {
-        if !*self.watching.lock().expect("not poisoned") {
+        if !*self.watching.lock().unwrap_or_else(PoisonError::into_inner) {
             return;
         }
         let Some(platform) = self.radio.platform() else { return };

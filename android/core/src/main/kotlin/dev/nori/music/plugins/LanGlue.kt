@@ -32,7 +32,9 @@ internal class LanGlue(context: Context, private val plugins: () -> Plugins) {
     fun browse(kind: String, on: Boolean) {
         browsing.remove(kind)?.stop()
         if (on) browsing[kind] = NsdBrowse(nsd, kind, { f ->
-            plugins().discovered(kind, Service(f.name, f.hosts.first(), f.port.toUShort(), f.txt.map { (k, v) -> TxtEntry(k, v) }))
+            // Resolved to no address: nothing to reach it at.
+            val host = f.hosts.firstOrNull() ?: return@NsdBrowse
+            plugins().discovered(kind, Service(f.name, host, f.port.toUShort(), f.txt.map { (k, v) -> TxtEntry(k, v) }))
         }, {})
     }
 

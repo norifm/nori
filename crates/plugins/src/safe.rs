@@ -9,7 +9,7 @@ use std::fs::File;
 use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use nori_model::locked::Locked;
 
@@ -184,7 +184,7 @@ impl Marks {
 
     /// The mark of plugin `id`'s calls from `caller`; one marking nothing once the slots are taken.
     pub(crate) fn mark(self: &Arc<Self>, id: &str, caller: Caller) -> Mark {
-        let mut slots = self.slots.lock().expect("not poisoned");
+        let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
         let n = match slots.iter().position(|(i, c)| i == id && *c == caller) {
             Some(n) => n,
             None if slots.len() + 1 < SLOTS => {

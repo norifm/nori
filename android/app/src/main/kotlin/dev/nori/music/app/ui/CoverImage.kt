@@ -1,8 +1,7 @@
 package dev.nori.music.app.ui
 
 import android.graphics.Bitmap
-import android.os.Handler
-import android.os.Looper
+import dev.nori.music.SafeHandler
 import dev.nori.music.app.PerfHooks
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -112,7 +111,7 @@ class CoverImage internal constructor(val url: String?, loader: CoverLoader?, st
     }
 
     companion object {
-        private val main = Handler(Looper.getMainLooper())
+        private val main = SafeHandler()
 
         const val LOADING = 0
         const val READY = 1

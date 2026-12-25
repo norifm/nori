@@ -1,5 +1,6 @@
 package dev.nori.music.playback
 
+import dev.nori.music.SafeHandler
 import dev.nori.music.data.key
 import dev.nori.music.core.R
 import dev.nori.music.ffi.queue.FillNext
@@ -12,7 +13,6 @@ import android.media.AudioTrack
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
-import android.os.Looper
 import android.os.SystemClock
 import android.util.LruCache
 import androidx.media3.common.C
@@ -185,7 +185,7 @@ class PlaybackService : MediaLibraryService() {
     private val timings by lazy { dev.nori.music.ffi.queue.playbackTimings() }
     private var offlineBridge: OfflineBridge? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + dev.nori.music.caught)
-    private val main = Handler(Looper.getMainLooper())
+    private val main = SafeHandler()
     private val served = LruCache<String, MediaItem>(500)
     /** The car's tree as media3 items. */
     private val car by lazy { CarTree(this, nori.language) }
@@ -1823,7 +1823,7 @@ class MediaButtons : androidx.media3.session.MediaButtonReceiver() {
         val key = intent?.let { androidx.core.content.IntentCompat.getParcelableExtra(it, android.content.Intent.EXTRA_KEY_EVENT, android.view.KeyEvent::class.java) }
         // media3 takes only a play button here, which may start the service; a skip has no song without one.
         if (key != null && (key.keyCode == android.view.KeyEvent.KEYCODE_MEDIA_NEXT || key.keyCode == android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS)) {
-            android.os.Handler(android.os.Looper.getMainLooper()).post {
+            SafeHandler().post {
                 try { dev.nori.music.logged("media button") { PlaybackService.skips?.invoke(intent, key) } } finally { pending?.finish() }
             }
             return

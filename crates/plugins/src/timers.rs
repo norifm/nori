@@ -9,7 +9,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::Poll;
 
 use nori_tasks::Notify;
@@ -74,7 +74,7 @@ impl Gate {
 
     /// `plugin`'s session is active for `why`, or no longer.
     pub(crate) fn active(&self, plugin: &str, why: Active, on: bool) {
-        let mut a = self.active.lock().expect("not poisoned");
+        let mut a = self.active.lock().unwrap_or_else(PoisonError::into_inner);
         let key = (plugin.to_string(), why);
         let changed = if on { a.insert(key) } else { a.remove(&key) };
         drop(a);
@@ -85,7 +85,7 @@ impl Gate {
 
     /// `plugin` has no active session (turned off or removed).
     pub(crate) fn idle(&self, plugin: &str) {
-        let mut a = self.active.lock().expect("not poisoned");
+        let mut a = self.active.lock().unwrap_or_else(PoisonError::into_inner);
         let n = a.len();
         a.retain(|(p, _)| p != plugin);
         let changed = a.len() != n;
@@ -96,7 +96,7 @@ impl Gate {
     }
 
     fn is_active(&self, plugin: &str) -> bool {
-        self.active.lock().expect("not poisoned").iter().any(|(p, _)| p == plugin)
+        self.active.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|(p, _)| p == plugin)
     }
 
     /// Whether `plugin`'s timer of kind `when` may fire now; `schedule`: its manifest grants it.
@@ -125,17 +125,17 @@ pub(crate) struct Timers {
 
 impl Timers {
     fn current(&self, key: &(String, u32), generation: u64) -> bool {
-        self.running.lock().expect("not poisoned").get(key).is_some_and(|(g, _)| *g == generation)
+        self.running.lock().unwrap_or_else(PoisonError::into_inner).get(key).is_some_and(|(g, _)| *g == generation)
     }
 
     /// Stops every timer of `plugin` (turned off or removed).
     pub(crate) fn stop_all(&self, plugin: &str) {
-        self.running.lock().expect("not poisoned").retain(|(p, _), _| p != plugin);
+        self.running.lock().unwrap_or_else(PoisonError::into_inner).retain(|(p, _), _| p != plugin);
     }
 
     /// Whether any timer needs the screen's state.
     pub(crate) fn watch_screen(&self) -> bool {
-        self.running.lock().expect("not poisoned").values().any(|(_, w)| Gate::watches_screen(*w))
+        self.running.lock().unwrap_or_else(PoisonError::into_inner).values().any(|(_, w)| Gate::watches_screen(*w))
     }
 }
 
@@ -155,7 +155,7 @@ impl Plugins {
     fn start_timer(&self, id: &str, timer: u32, ms: u32, repeat: bool, when: timers::When, schedule: bool) {
         let key = (id.to_string(), timer);
         let generation = self.timers.next.fetch_add(1, Ordering::Relaxed);
-        self.timers.running.lock().expect("not poisoned").insert(key.clone(), (generation, when));
+        self.timers.running.lock().unwrap_or_else(PoisonError::into_inner).insert(key.clone(), (generation, when));
         // A timer started again lets its old task go now, not at its old time.
         self.gate.changed.notify();
         self.watch_screen();
@@ -175,7 +175,7 @@ impl Plugins {
                 // Without a session, no sooner than a period after its last scheduled wake.
                 let alone = when == timers::When::Always && !gate.is_active(&key.0);
                 let wait = match alone {
-                    true => me.upgrade().map_or(left, |p| p.timers.scheduled.lock().expect("not poisoned").get(&key.0).map_or(left, |last| left.max(Duration::from_micros((last + SCHEDULE_PERIOD.as_micros() as i64 - tasks.now_us()).max(0) as u64)))),
+                    true => me.upgrade().map_or(left, |p| p.timers.scheduled.lock().unwrap_or_else(PoisonError::into_inner).get(&key.0).map_or(left, |last| left.max(Duration::from_micros((last + SCHEDULE_PERIOD.as_micros() as i64 - tasks.now_us()).max(0) as u64)))),
                     false => left,
                 };
                 let from = tasks.now_us();
@@ -185,7 +185,7 @@ impl Plugins {
                 }
                 let Some(p) = me.upgrade().filter(|p| p.timers.current(&key, generation)) else { return };
                 if alone {
-                    p.timers.scheduled.lock().expect("not poisoned").insert(key.0.clone(), tasks.now_us());
+                    p.timers.scheduled.lock().unwrap_or_else(PoisonError::into_inner).insert(key.0.clone(), tasks.now_us());
                 }
                 // One firing waits for the plugin at a time: a plugin slower than its timer hears it as
                 // often as it can, not every firing since.
@@ -193,7 +193,7 @@ impl Plugins {
                     p.tell_one_holding(&key.0, Event::Timer(key.1), unheard.clone());
                 }
                 if !repeat {
-                    p.timers.running.lock().expect("not poisoned").remove(&key);
+                    p.timers.running.lock().unwrap_or_else(PoisonError::into_inner).remove(&key);
                     p.watch_screen();
                     return;
                 }
@@ -204,7 +204,7 @@ impl Plugins {
     }
 
     fn stop_timer(&self, id: &str, timer: u32) {
-        self.timers.running.lock().expect("not poisoned").remove(&(id.to_string(), timer));
+        self.timers.running.lock().unwrap_or_else(PoisonError::into_inner).remove(&(id.to_string(), timer));
         self.gate.changed.notify();
         self.watch_screen();
     }

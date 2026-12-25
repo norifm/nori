@@ -1301,3 +1301,118 @@ fn a_local_cover_is_kept_where_it_is() {
     loader.warm(&address);
     assert!(loader.inner.jobs.lock().flights.is_empty(), "warmed through the network");
 }
+
+/// A square PNG of noise, opaque or with noise for its alpha too.
+fn noise(side: u32, seed: u32, alpha: bool) -> Vec<u8> {
+    let mut x = seed | 1;
+    let mut next = || {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        x as u8
+    };
+    let pixels: Vec<u8> = (0..side * side).flat_map(|_| [next(), next(), next(), if alpha { next() } else { 255 }]).collect();
+    let mut out = Vec::new();
+    let mut e = png::Encoder::new(&mut out, side, side);
+    e.set_color(png::ColorType::Rgba);
+    e.set_compression(png::Compression::NoCompression);
+    e.write_header().unwrap().write_image_data(&pixels).unwrap();
+    out
+}
+
+/// A local picture's tile, drawn by a loader started anew over `cache` that has finished keeping its copy.
+fn drawn_anew(cache: &std::path::Path, address: &str, side: u32) -> (Result<Arc<Image>, Error>, usize) {
+    let loader = Loader::new(config(Some(cache.to_path_buf()), 1), CoverNet::new());
+    let drawn = loader.load(address, side, side);
+    until_resting(&loader);
+    let copies = loader.inner.copies().map_or(0, |c| std::fs::read_dir(c.path(Key([0; 16])).parent().unwrap()).unwrap().count());
+    (drawn, copies)
+}
+
+fn whole(file: &[u8], side: u32) -> Vec<u8> {
+    Decoder::new().decode(file, side as usize, side as usize, Alpha::Straight).unwrap()
+}
+
+/// The copy of a large local picture's tile has the original's pixels, stands in for it on the next start,
+/// and never for another file: one rewritten with the same length and time, replaced, or gone.
+#[test]
+fn a_large_local_covers_tiles_are_kept_as_copies() {
+    let d = dir("copies");
+    let (cache, path) = (d.join("cache"), d.join("cover.png"));
+    let address = nori_core::local::cover_address(path.to_str().unwrap());
+    for alpha in [false, true] {
+        let _ = std::fs::remove_dir_all(&cache);
+        let file = noise(1024, 7, alpha);
+        std::fs::write(&path, &file).unwrap();
+        for side in [48, 100] {
+            assert_eq!(*drawn_anew(&cache, &address, side).0.unwrap().pixels, *whole(&file, side));
+            assert_eq!(*drawn_anew(&cache, &address, side).0.unwrap().pixels, *whole(&file, side), "from its copy");
+        }
+        assert_eq!(drawn_anew(&cache, &address, 48).1, 2, "one a size");
+    }
+    // The second view reads the copy: marked, it is what shows.
+    let copy = {
+        let loader = Loader::new(config(Some(cache.clone()), 1), CoverNet::new());
+        loader.inner.copy_key(&address, &Sized { key: loader.key(&address), width: 48, height: 48 }).unwrap()
+    };
+    let copy = cache.join("local").join(copy.name());
+    let marked = noise(48, 99, false);
+    std::fs::write(&copy, &marked).unwrap();
+    assert_eq!(*drawn_anew(&cache, &address, 48).0.unwrap().pixels, *whole(&marked, 48));
+    // Damaged ones, whole or in part, give way to the original and are written again.
+    let file = std::fs::read(&path).unwrap();
+    let good = marked.len();
+    for damaged in [Vec::new(), vec![0; good], marked[..good / 2].to_vec(), { let mut m = marked.clone(); m[good / 2] ^= 1; m }] {
+        std::fs::write(&copy, damaged).unwrap();
+        assert_eq!(*drawn_anew(&cache, &address, 48).0.unwrap().pixels, *whole(&file, 48));
+        assert_eq!(*whole(&std::fs::read(&copy).unwrap(), 48), *whole(&file, 48));
+    }
+    // Rewritten with the same length and time.
+    #[cfg(unix)]
+    {
+        let then = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let other = noise(1024, 8, true);
+        assert_eq!(other.len(), file.len());
+        std::fs::write(&path, &other).unwrap();
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(then).unwrap();
+        assert_eq!(*drawn_anew(&cache, &address, 48).0.unwrap().pixels, *whole(&other, 48));
+    }
+    // Replaced by a small one, then gone: no copy stands for it.
+    std::fs::write(&path, noise(64, 9, false)).unwrap();
+    assert_eq!(*drawn_anew(&cache, &address, 48).0.unwrap().pixels, *whole(&noise(64, 9, false), 48));
+    std::fs::remove_file(&path).unwrap();
+    assert!(matches!(drawn_anew(&cache, &address, 48).0, Err(Error::Transport { .. })));
+}
+
+/// Small pictures and large tiles leave no copy, a cache that can't be written loses only the copy, and
+/// clearing the covers takes the copies too.
+#[test]
+fn local_copies_are_few_and_go_with_the_covers() {
+    let d = dir("copies-few");
+    let at = |name: &str, side| {
+        std::fs::write(d.join(name), noise(side, 3, false)).unwrap();
+        nori_core::local::cover_address(d.join(name).to_str().unwrap())
+    };
+    let (small, large) = (at("small.png", 900), at("large.png", 1500));
+    let cache = d.join("cache");
+    assert_eq!(drawn_anew(&cache, &small, 48).1, 0);
+    assert_eq!(drawn_anew(&cache, &large, 513).1, 0);
+    assert_eq!(drawn_anew(&cache, &large, 48).1, 1);
+    let loader = Loader::new(config(Some(cache.clone()), 1), CoverNet::new());
+    loader.disk().unwrap().put(Key([1; 16]), &[1; 100]).unwrap();
+    let copies = loader.inner.copies().unwrap().bytes();
+    assert!(copies > 0);
+    assert_eq!(loader.disk_bytes(), copies + 100);
+    loader.clear_disk();
+    assert_eq!((loader.disk_bytes(), drawn_anew(&cache, &small, 48).1), (0, 0));
+    // Where the copies' folder can't be.
+    let blocked = d.join("blocked");
+    std::fs::create_dir(&blocked).unwrap();
+    std::fs::write(blocked.join("local"), b"").unwrap();
+    assert!(drawn_anew(&blocked, &large, 48).0.is_ok());
+    // Where a copy can't be written.
+    let loader = Loader::new(config(Some(cache.clone()), 1), CoverNet::new());
+    assert!(loader.inner.copies().is_some());
+    std::fs::remove_dir_all(cache.join("local")).unwrap();
+    assert!(loader.load(&large, 48, 48).is_ok() && loader.load(&small, 48, 48).is_ok());
+}
