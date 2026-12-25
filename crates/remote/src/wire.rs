@@ -909,7 +909,15 @@ pub struct Mix {
 #[serde(rename_all = "camelCase")]
 pub enum HostRead {
     Cover { id: String },
-    Albums { order: String, size: u32, offset: u32, genre: Option<String> },
+    Albums {
+        order: String,
+        size: u32,
+        offset: u32,
+        genre: Option<String>,
+        /// Home's new releases, by original release date. An older host ignores it and answers in `order`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        released: bool,
+    },
     ByYear { from: i32, to: i32, size: u32, offset: u32 },
     Artists,
     Genres,

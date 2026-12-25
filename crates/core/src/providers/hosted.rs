@@ -399,7 +399,11 @@ fn answered<T: serde::de::DeserializeOwned>(r: TransportResponse) -> NetResult<T
 fn host_read(read: &Read, kind: &ServerKind) -> Option<HostRead> {
     let n = |v: i32| v.max(0) as u32;
     Some(match read {
-        Read::AlbumList { kind, size, offset, genre } if public_order(*kind) => HostRead::Albums { order: kind.name().into(), size: n(*size), offset: n(*offset), genre: genre.clone() },
+        Read::AlbumList { kind, size, offset, genre } if public_order(*kind) => {
+            let released = *kind == AlbumSort::NewReleases;
+            let order = if released { AlbumSort::ByYear } else { *kind }.name().into();
+            HostRead::Albums { order, size: n(*size), offset: n(*offset), genre: genre.clone(), released }
+        }
         Read::AlbumsByYear { from, to, size, offset } => HostRead::ByYear { from: *from, to: *to, size: n(*size), offset: n(*offset) },
         Read::ArtistIndex => HostRead::Artists,
         Read::GenreList => HostRead::Genres,
@@ -775,8 +779,9 @@ pub(crate) async fn answer_read(client: &Arc<Client>, read: HostRead, paired: bo
             }
             return Ok(HostPage::Cover { data: STANDARD.encode(bytes) });
         }
-        HostRead::Albums { order, size, offset, genre } => {
+        HostRead::Albums { order, size, offset, genre, released } => {
             let kind = AlbumSort::of_name(&order).filter(|k| public_order(*k)).ok_or_else(|| nowhere("guest album order"))?;
+            let kind = if released { AlbumSort::NewReleases } else { kind };
             (None, Read::AlbumList { kind, size: n(size), offset: start(offset), genre })
         }
         HostRead::ByYear { from, to, size, offset } => (None, Read::AlbumsByYear { from, to, size: n(size), offset: start(offset) }),
@@ -1050,7 +1055,7 @@ mod tests {
     fn the_host_rejects_personal_library_orders_and_foreign_cover_addresses() {
         let (c, wire) = crate::client::tests::client(crate::client::NetProfile::default());
         for order in ["starred", "frequent", "recent", "undefined"] {
-            let read = HostRead::Albums { order: order.into(), size: 10, offset: 0, genre: None };
+            let read = HostRead::Albums { order: order.into(), size: 10, offset: 0, genre: None, released: false };
             assert!(block(answer_read(&c, read, false)).is_err());
         }
         assert!(block(answer_read(&c, HostRead::Cover { id: "https://other.invalid".into() }, false)).is_err());
@@ -1058,6 +1063,26 @@ mod tests {
         assert!(block(answer_read(&c, HostRead::Favorites { offset: 0, count: 10 }, false)).is_err());
         assert!(block(answer_read(&c, HostRead::Playlists, false)).is_err());
         assert!(wire.asked().is_empty());
+    }
+
+    /// A guest's new releases are asked for so that a host from before them answers by year.
+    #[test]
+    fn an_older_host_answers_new_releases_by_year() {
+        let asked = |kind| host_read(&Read::AlbumList { kind, size: 20, offset: 0, genre: None }, &ServerKind::Subsonic).unwrap();
+        let new = asked(AlbumSort::NewReleases);
+        assert_eq!(serde_json::to_string(&new).unwrap(), r#"{"albums":{"order":"byYear","size":20,"offset":0,"genre":null,"released":true}}"#);
+        assert_eq!(serde_json::to_string(&asked(AlbumSort::ByYear)).unwrap(), r#"{"albums":{"order":"byYear","size":20,"offset":0,"genre":null}}"#, "as older hosts read it");
+
+        let (c, _) = crate::client::tests::client(crate::client::NetProfile::default());
+        let today = crate::ReleaseDate::from_number(crate::cache_policy::today_number()).unwrap();
+        let album = |id: &str, original| crate::Album { id: id.into(), name: id.into(), year: today.year, release_date: Some(today), original_release_date: original, ..Default::default() };
+        let reissue = album("a reissue", crate::ReleaseDate::from_number(19730301));
+        crate::db::index(&mut c.core.db.lock(), &[], &[reissue, album("new", None)], &[]).unwrap();
+        for (key, value) in [("index.synced_state", "4"), ("index.synced_folders", ""), ("index.synced_albums", "1"), ("index.synced_dates", "1")] {
+            c.core.kv_put(key, value);
+        }
+        let HostPage::Albums { albums } = block(answer_read(&c, new, false)).unwrap() else { panic!("no albums") };
+        assert_eq!(albums.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["new", "a reissue"]);
     }
 
     /// A guest reads a long song in parts from a server that ignores ranges: it comes whole once, into a file.
