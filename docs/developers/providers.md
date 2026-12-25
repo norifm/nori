@@ -163,7 +163,15 @@ retry later. A sync during a scan doesn't save a state snapshot.
 
 Subsonic combines `getScanStatus` with the newest album from `getAlbumList2`. Navidrome
 provides a scan timestamp, which moves with every scheduled scan. When only that moved, the
-library is read again at most once a day: a retag changes neither the count nor the newest album. gonic provides a count and dates albums by file creation or modification
+library is read again at most once a day: a retag changes neither the count nor the newest album.
+
+Where the new albums of a Navidrome server hold exactly the songs its count grew by, an automatic
+sync reads just those albums and everyone credited on them (`Provider::sync_added`). On any doubt it
+reads the whole library. Such a sync doesn't count as the daily full one, which still finds what
+changed elsewhere (retags, stars, play counts, replaced albums). A pull to refresh, an explicit
+refresh and a song that would not play always read the whole library.
+
+gonic provides a count and dates albums by file creation or modification
 time. A move on the same disk can change gonic IDs without changing either signal. Using the last
 `search3` result as an additional signal would trigger unnecessary syncs because servers don't
 guarantee stable ordering. [Local profiles](#local-files) rescan files separately.

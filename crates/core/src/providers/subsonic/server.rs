@@ -32,6 +32,9 @@ const PAGE_WAITS: [Duration; 3] = if cfg!(test) { [Duration::ZERO; 3] } else { [
 /// timeout, so a server gone silent does not keep a phone awake.
 const PAGE_PATIENCE: Duration = Duration::from_secs(40);
 
+/// The most added albums read by themselves ([`Client::subsonic_sync_added`]).
+const MOST_ADDED: usize = 48;
+
 /// The queued write sent without an answer, by its row: the server may have it.
 const UNSURE: &str = "pending.unsure";
 
@@ -173,6 +176,14 @@ async fn login_attempt(transport: &dyn Transport, config: &ServerConfig, alt_url
 fn lost_on_its_way(e: &NetError) -> bool {
     use FailureKind::*;
     matches!(e, NetError::Transport { kind: UnknownHost | Connect | NoRoute | Timeout | Interrupted | ProxyUnreachable | ProxyNoRoute | Io, .. })
+}
+
+/// What the `holds` of [`Client::subsonic_library_state`] says: the songs counted, the newest album's id and
+/// when it was added (ms). None where the server left one out.
+fn held(holds: &str) -> Option<(u64, &str, i64)> {
+    let mut parts = holds.splitn(3, ' ');
+    let (songs, newest, added) = (parts.next()?.parse().ok()?, parts.next()?, crate::db::iso_ms(parts.next()?));
+    (songs > 0 && !newest.is_empty() && added > 0).then_some((songs, newest, added))
 }
 
 fn stream_params(id: String, max_bit_rate: u32, format: String) -> Vec<(String, String)> {
@@ -339,6 +350,64 @@ impl Client {
             kept.extend(rows);
             offset += page;
         }
+    }
+
+    /// Reads only the albums added since the index held the library `had`, their songs and everyone credited,
+    /// where their songs are all the server counts more now that it `holds` that. The index is then as
+    /// [`Client::subsonic_sync`] would leave it, but for what changed in the rest of the library, and nothing
+    /// is dropped. False, with nothing written, where anything speaks against it.
+    ///
+    /// Navidrome alone: its album and artist pages give the records its search does, and it dates an album
+    /// by its files, so one with older files is missing from the sum. gonic dates them so too, but its
+    /// pages were not compared.
+    pub(super) async fn subsonic_sync_added(&self, had: &str, holds: &str) -> NetResult<bool> {
+        let (Some((songs_had, newest_had, since)), Some((songs, newest, _))) = (held(had), held(holds)) else { return Ok(false) };
+        // Half the requests of a walk, or it is not worth it.
+        let most = songs as usize / crate::browse::library_sizes().sync_page as usize / 2;
+        // The server counts all its music folders.
+        if songs <= songs_had || most < 2 || !self.profile.read().music_folder_ids.is_empty() {
+            return Ok(false);
+        }
+        // The album known, and the one after it.
+        let size = most.min(MOST_ADDED) + 2;
+        let list = pairs(&[("type", "newest".into()), ("size", size.to_string())]);
+        let listed = wire::navidrome_albums(&self.fetch_page("getAlbumList2", list, true).await?)?;
+        let Some(known) = listed.iter().position(|a| a.id == newest_had) else { return Ok(false) };
+        let (added, before) = listed.split_at(known);
+        let when = |a: &crate::Album| a.created.as_deref().map_or(0, crate::db::iso_ms);
+        let sum: u64 = added.iter().map(|a| u64::from(a.song_count)).sum();
+        if added.first().is_none_or(|a| a.id != newest)
+            || added.iter().any(|a| when(a) <= since || a.is_provider())
+            || when(&before[0]) != since
+            // Added in the same moment: which one is new cannot be told.
+            || before.get(1).is_some_and(|a| when(a) >= since)
+            || songs_had + sum != songs
+        {
+            return Ok(false);
+        }
+        let (mut albums, mut found, mut credited) = (Vec::new(), Vec::new(), std::collections::BTreeSet::new());
+        for a in added {
+            let body = self.fetch_page("getAlbum", pairs(&[("id", a.id.clone())]), true).await?;
+            let Some((album, songs, artists)) = wire::album_credited(&body)? else { return Ok(false) };
+            if album.id != a.id || album.song_count != a.song_count || songs.len() != a.song_count as usize {
+                return Ok(false);
+            }
+            credited.extend(artists);
+            if added.len() + credited.len() > most {
+                return Ok(false);
+            }
+            albums.push(album);
+            found.extend(songs);
+        }
+        let mut artists = Vec::new();
+        for id in credited {
+            let body = self.fetch_page("getArtist", pairs(&[("id", id.clone())]), true).await?;
+            let Some(artist) = wire::artist(&body)?.filter(|a| a.id == id) else { return Ok(false) };
+            artists.push(artist);
+        }
+        // At once, so an app closed on the way leaves the index as it was.
+        self.core.index_page(&mut self.core.db.lock(), &artists, &albums, &found)?;
+        Ok(true)
     }
 
     /// [`Client::fetch`] for a page of the library walk, asked for again when it was lost on its way
@@ -1296,6 +1365,347 @@ mod tests {
         fake.fail(Interrupted);
         assert!(block(c.subsonic_sync(None, &|_| ())).is_err());
         assert_eq!(fake.asked().len(), 1, "no network to wait for");
+    }
+
+    /// A small Navidrome: the library as it is now, answered by every endpoint a sync asks.
+    mod added {
+        use std::future::Future;
+        use std::sync::Arc;
+
+        use parking_lot::Mutex;
+        use serde_json::{json, Value};
+
+        use crate::client::tests::block;
+        use crate::client::{Client, NetProfile};
+        use crate::transport::{Exchange, FailureKind, Network, Transport, TransportError, TransportResponse};
+        use crate::{Core, ServerConfig};
+
+        /// Counted besides the few songs here: a library large enough to read only the added albums.
+        const MORE: usize = 20_000;
+
+        #[derive(Clone)]
+        struct Album {
+            id: &'static str,
+            day: u32,
+            by: &'static str,
+            /// Each song's id, artist and composer.
+            songs: Vec<(String, &'static str, &'static str)>,
+        }
+
+        fn album(id: &'static str, day: u32, by: &'static str, songs: usize) -> Album {
+            Album { id, day, by, songs: (0..songs).map(|n| (format!("{id}-{n}"), by, "")).collect() }
+        }
+
+        #[derive(Clone)]
+        struct Library {
+            albums: Vec<Album>,
+            scan: u32,
+            kind: &'static str,
+            /// Songs the scan's count leaves out.
+            counts: bool,
+            newest: bool,
+            credits: bool,
+            /// Appended to every title: tags changed.
+            tag: &'static str,
+        }
+
+        impl Library {
+            fn song(&self, a: &Album, (id, artist, composer): &(String, &str, &str)) -> Value {
+                let mut song = json!({"id": id, "title": format!("{id}{}", self.tag), "album": a.id, "albumId": a.id, "artist": artist, "artistId": artist, "duration": 100});
+                if self.credits {
+                    song["artists"] = json!([{"id": artist, "name": artist}]);
+                    song["albumArtists"] = json!([{"id": a.by, "name": a.by}]);
+                    if !composer.is_empty() {
+                        song["contributors"] = json!([{"role": "composer", "artist": {"id": composer, "name": composer}}]);
+                    }
+                }
+                song
+            }
+            fn album(&self, a: &Album) -> Value {
+                json!({"id": a.id, "name": format!("{}{}", a.id, self.tag), "artist": a.by, "artistId": a.by, "songCount": a.songs.len(), "created": format!("2026-01-{:02}T10:00:00.5Z", a.day)})
+            }
+            fn artist(&self, id: &str) -> Value {
+                json!({"id": id, "name": id, "coverArt": format!("ar-{id}"), "albumCount": self.albums.iter().filter(|a| a.by == id).count()})
+            }
+            fn artists(&self) -> std::collections::BTreeSet<&str> {
+                self.albums.iter().flat_map(|a| a.songs.iter().flat_map(|s| [s.1, s.2]).chain([a.by])).filter(|a| !a.is_empty()).collect()
+            }
+            fn answer(&self, endpoint: &str, q: &std::collections::HashMap<&str, &str>) -> Value {
+                let page = |v: Vec<Value>, size: &str, offset: &str| {
+                    let n = |k: &str| q.get(k).and_then(|n| n.parse::<usize>().ok());
+                    v.into_iter().skip(n(offset).unwrap_or(0)).take(n(size).unwrap_or(10)).collect::<Vec<_>>()
+                };
+                match endpoint {
+                    "getScanStatus" => {
+                        let songs: usize = self.albums.iter().map(|a| a.songs.len()).sum();
+                        json!({"scanStatus": {"scanning": false, "count": if self.counts { MORE + songs } else { 0 }, "lastScan": format!("scan {}", self.scan)}})
+                    }
+                    "getAlbumList2" => {
+                        let mut albums = self.albums.clone();
+                        match q["type"] {
+                            "newest" if !self.newest => albums.clear(),
+                            "newest" => albums.sort_by_key(|a| std::cmp::Reverse(a.day)),
+                            _ => albums.sort_by_key(|a| a.id),
+                        }
+                        json!({"albumList2": {"album": page(albums.iter().map(|a| self.album(a)).collect(), "size", "offset")}})
+                    }
+                    "search3" => json!({"searchResult3": {
+                        "artist": page(self.artists().iter().map(|a| self.artist(a)).collect(), "artistCount", "artistOffset"),
+                        "album": page(self.albums.iter().map(|a| self.album(a)).collect(), "albumCount", "albumOffset"),
+                        "song": page(self.albums.iter().flat_map(|a| a.songs.iter().map(|s| self.song(a, s))).collect(), "songCount", "songOffset"),
+                    }}),
+                    "getAlbum" => {
+                        let a = self.albums.iter().find(|a| a.id == q["id"]).unwrap();
+                        let mut album = self.album(a);
+                        album["song"] = a.songs.iter().map(|s| self.song(a, s)).collect();
+                        json!({"album": album})
+                    }
+                    "getArtist" => json!({"artist": self.artist(q["id"])}),
+                    "getPlaylists" => json!({"playlists": {"playlist": []}}),
+                    _ => json!({}),
+                }
+            }
+        }
+
+        type Change = fn(&mut Library);
+
+        struct Server {
+            library: Mutex<Library>,
+            asked: Mutex<Vec<String>>,
+            /// Answers lost from the next request of this endpoint on.
+            lost: Mutex<(&'static str, usize)>,
+            /// What changes once this endpoint was answered.
+            then: Mutex<Option<(&'static str, Change)>>,
+            /// Never answered.
+            held: Mutex<&'static str>,
+        }
+
+        #[async_trait::async_trait]
+        impl Transport for Server {
+            async fn get(&self, url: String, _: u32) -> Result<TransportResponse, TransportError> {
+                let (endpoint, query) = url.split_once("/rest/").unwrap().1.split_once('?').unwrap();
+                let endpoint = endpoint.trim_end_matches(".view");
+                self.asked.lock().push(endpoint.into());
+                if *self.held.lock() == endpoint {
+                    std::future::pending::<()>().await;
+                }
+                {
+                    let mut lost = self.lost.lock();
+                    if lost.0 == endpoint && lost.1 > 0 {
+                        lost.1 -= 1;
+                        return Err(TransportError::Failed { kind: FailureKind::Interrupted, detail: None });
+                    }
+                }
+                let mut library = self.library.lock();
+                let mut answer = library.answer(endpoint, &query.split('&').filter_map(|p| p.split_once('=')).collect());
+                answer["status"] = "ok".into();
+                answer["type"] = library.kind.into();
+                if let Some((_, change)) = self.then.lock().take_if(|(at, _)| *at == endpoint) {
+                    change(&mut library);
+                }
+                Ok(TransportResponse { status: 200, body: json!({"subsonic-response": answer}).to_string().into_bytes(), headers: Vec::new() })
+            }
+            async fn send(&self, request: Exchange) -> Result<TransportResponse, TransportError> {
+                self.get(request.url, request.timeout_ms).await
+            }
+            fn address_changed(&self) {}
+            fn network(&self) -> Network {
+                Network::Unmetered
+            }
+        }
+
+        /// A client whose index holds a library whole, and its server.
+        fn synced(folders: &[&str], had: Change) -> (Arc<Client>, Arc<Server>) {
+            let mut library = Library { albums: vec![album("old", 1, "ann", 3), album("mid", 2, "bob", 2), album("new", 5, "ann", 2)], scan: 1, kind: "navidrome", counts: true, newest: true, credits: true, tag: "" };
+            had(&mut library);
+            let server = Arc::new(Server { library: Mutex::new(library), asked: Default::default(), lost: Default::default(), then: Default::default(), held: Default::default() });
+            let core = Core::new(String::new(), "t".into(), Arc::default()).unwrap();
+            core.configure(ServerConfig { url: "http://h".into(), user: "u".into(), password: "p".into(), ..Default::default() }).unwrap();
+            let c = Client::new(core, server.clone(), Default::default());
+            c.set_profile(NetProfile { url: "http://h".into(), music_folder_ids: folders.iter().map(|f| f.to_string()).collect(), ..Default::default() });
+            block(c.sync_library()).unwrap();
+            (c, server)
+        }
+
+        fn changes(server: &Server, change: Change) {
+            let mut library = server.library.lock();
+            library.scan += 1;
+            change(&mut library);
+        }
+
+        /// Looks whether a sync is due, as an app coming to the front an hour later, and syncs; whether it
+        /// read the whole library, None where none was due.
+        fn look(c: &Client, server: &Server, asked: bool) -> Option<bool> {
+            crate::db::kv_delete(&c.core.db.lock(), "index.state_checked_ms").unwrap();
+            server.asked.lock().clear();
+            let due = if asked { block(c.sync_asked()) } else { block(c.sync_due()) };
+            due.then(|| {
+                block(c.sync_automatic(false)).unwrap();
+                server.asked.lock().iter().any(|a| a == "search3")
+            })
+        }
+
+        /// Every index row with all its columns but the row's number, and what of it can be searched.
+        fn rows(c: &Client) -> Vec<String> {
+            let db = c.core.db.lock();
+            let mut st = db.prepare("SELECT i.*, (SELECT count(*) FROM fts WHERE fts.rowid=i.rowid AND fts MATCH 'x* OR a* OR n*') AS found FROM items i").unwrap();
+            let columns: Vec<usize> = (0..st.column_count()).filter(|&k| st.column_name(k).unwrap() != "rowid").collect();
+            let mut rows: Vec<String> = st.query_map([], |r| Ok(columns.iter().map(|&k| format!("{:?}|", r.get::<_, rusqlite::types::Value>(k).unwrap())).collect())).unwrap().map(Result::unwrap).collect();
+            rows.sort();
+            rows
+        }
+
+        const NOTHING: Change = |_| ();
+
+        /// After each change the index is what a full read makes of it, and only added albums that explain
+        /// all of the change are read by themselves.
+        #[test]
+        fn a_sync_of_the_added_albums_leaves_the_index_as_a_full_one() {
+            let one: Change = |l| l.albums.push(album("next", 6, "ann", 4));
+            // What changed, the change, and whether the whole library is read.
+            let cases: &[(&str, Change, bool)] = &[
+                ("an album by someone known", one, false),
+                ("one by someone new", |l| l.albums.push(album("next", 6, "cat", 4)), false),
+                ("two, listed in any order", |l| l.albums.splice(1..1, [album("later", 8, "bob", 1), album("next", 6, "cat", 4)]).for_each(drop), false),
+                ("a compilation and a composer", |l| {
+                    let songs = vec![("c1".into(), "ann", ""), ("c2".into(), "dan", "eve"), ("c3".into(), "fay", "bob")];
+                    l.albums.push(Album { id: "mix", day: 6, by: "various", songs });
+                }, false),
+                ("added in the same moment as the newest", |l| l.albums.insert(0, album("next", 5, "ann", 4)), true),
+                ("one of two in that moment", |l| l.albums.extend([album("next", 6, "ann", 4), album("twin", 5, "ann", 4)]), true),
+                ("songs in an old album", |l| l.albums[0].songs.push(("old-9".into(), "ann", "")), true),
+                ("songs in an old album and a new one", |l| {
+                    l.albums[0].songs.push(("old-9".into(), "ann", ""));
+                    l.albums.push(album("next", 6, "ann", 4));
+                }, true),
+                ("one removed", |l| drop(l.albums.remove(0)), true),
+                ("one added and one removed", |l| l.albums[0] = album("next", 6, "ann", 4), true),
+                ("an add and a removal that cancel out", |l| l.albums[0] = album("next", 6, "ann", 3), true),
+                ("the newest removed", |l| l.albums[2] = album("next", 6, "ann", 4), true),
+                ("one with older files too", |l| l.albums.extend([album("next", 6, "ann", 4), album("moved", 1, "ann", 4)]), true),
+                ("the count adds up, the albums do not", |l| {
+                    l.albums[0].songs.pop();
+                    l.albums.extend([album("next", 6, "ann", 4), album("moved", 1, "ann", 1)]);
+                }, true),
+                ("more than half of a walk", |l| {
+                    let ids = ["n00", "n01", "n02", "n03", "n04", "n05", "n06", "n07", "n08", "n09", "n10", "n11", "n12", "n13", "n14", "n15", "n16", "n17", "n18", "n19", "n20", "n21", "n22"];
+                    l.albums.extend(ids.iter().zip(6..).map(|(id, day)| album(id, day, "ann", 1)));
+                }, true),
+            ];
+            for (what, change, whole) in cases {
+                let ((c, server), (full, full_server)) = (synced(&[], NOTHING), synced(&[], NOTHING));
+                changes(&server, *change);
+                changes(&full_server, *change);
+                assert_eq!(look(&c, &server, false), Some(*whole), "{what}");
+                block(full.sync_library()).unwrap();
+                assert!(full_server.asked.lock().iter().any(|a| a == "search3"));
+                assert_eq!(rows(&c), rows(&full), "{what}");
+                assert_eq!(look(&c, &server, false), None, "nothing more to read: {what}");
+            }
+
+            // Servers and profiles that cannot tell.
+            let had: &[(&str, &[&str], Change)] = &[
+                ("music folders", &["1"], NOTHING),
+                ("gonic", &[], |l| l.kind = "gonic"),
+                ("no count", &[], |l| l.counts = false),
+                ("no newest albums", &[], |l| l.newest = false),
+                ("no credits", &[], |l| l.credits = false),
+            ];
+            for (what, folders, had) in had {
+                let (c, server) = synced(folders, *had);
+                changes(&server, one);
+                assert_ne!(look(&c, &server, false), Some(false), "{what}");
+            }
+            let (c, server) = synced(&[], NOTHING);
+            one(&mut server.library.lock());
+            assert_eq!(look(&c, &server, false), Some(true), "the scan did not move");
+        }
+
+        /// What else changed waits for the daily full read, which the added albums do not put off; the user
+        /// asking for what is new does not wait.
+        #[test]
+        fn reading_the_added_albums_puts_no_full_read_off() {
+            let tagged: Change = |l| {
+                l.tag = " again";
+                l.albums.push(album("next", 6, "ann", 4));
+            };
+            // By the first song of each album.
+            let retagged = |c: &Client| rows(c).iter().filter(|r| r.contains("-0 again")).count();
+            let (c, server) = synced(&[], NOTHING);
+            changes(&server, tagged);
+            assert_eq!(look(&c, &server, true), Some(true), "a pull finds the tags at once");
+
+            let (c, server) = synced(&[], NOTHING);
+            changes(&server, tagged);
+            assert_eq!(look(&c, &server, false), Some(false));
+            assert_eq!(retagged(&c), 1, "the new album alone");
+            // No scan since, and a day after the last full read.
+            let day = |ms: i64| c.core.kv_put("index.synced_at", &(crate::db::now_ms() - ms).to_string());
+            day(23 * 3_600_000);
+            assert_eq!(look(&c, &server, false), None);
+            day(24 * 3_600_000);
+            assert_eq!(look(&c, &server, false), Some(true));
+            assert_eq!(retagged(&c), 4);
+            // Another album as the full read is due.
+            day(24 * 3_600_000);
+            changes(&server, |l| l.albums.push(album("last", 9, "ann", 1)));
+            assert_eq!(look(&c, &server, false), Some(true));
+
+            changes(&server, |l| l.albums.push(album("more", 10, "ann", 1)));
+            assert_eq!(look(&c, &server, false), Some(false));
+            assert_eq!(look(&c, &server, true), Some(true), "a pull after it");
+            changes(&server, |l| l.albums.push(album("most", 11, "ann", 1)));
+            c.core.session.error(crate::model::PlaybackError::Source, false, false);
+            assert_eq!(look(&c, &server, false), Some(true), "a song would not play");
+        }
+
+        /// A read of the added albums that was cut short or overtaken leaves nothing half read.
+        #[test]
+        fn the_added_albums_are_read_whole_or_not_at_all() {
+            let one: Change = |l| l.albums.push(album("next", 6, "cat", 4));
+            for endpoint in ["getAlbum", "getArtist"] {
+                for (lost, whole) in [(3, false), (4, true)] {
+                    let (c, server) = synced(&[], NOTHING);
+                    changes(&server, one);
+                    *server.lost.lock() = (endpoint, lost);
+                    assert_eq!(look(&c, &server, false), Some(whole), "{lost} answers of {endpoint} lost");
+                }
+
+                // The app is closed meanwhile.
+                let (c, server) = synced(&[], NOTHING);
+                let before = rows(&c);
+                changes(&server, one);
+                assert!(block(c.sync_due()));
+                *server.held.lock() = endpoint;
+                {
+                    let mut sync = std::pin::pin!(c.sync_automatic(false));
+                    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+                    assert!(sync.as_mut().poll(&mut cx).is_pending());
+                }
+                assert_eq!(rows(&c), before, "{endpoint}");
+                *server.held.lock() = "";
+                assert_eq!(look(&c, &server, false), Some(false), "{endpoint}");
+            }
+
+            // The library changes again during the read.
+            let more: Change = |l| l.albums[3].songs.push(("next-9".into(), "ann", ""));
+            let another: Change = |l| l.albums.push(album("last", 7, "ann", 1));
+            for (at, change) in [("getScanStatus", another), ("getAlbumList2", more), ("getAlbum", another)] {
+                let (c, server) = synced(&[], NOTHING);
+                changes(&server, one);
+                assert!(block(c.sync_due()));
+                *server.then.lock() = Some((at, change));
+                server.asked.lock().clear();
+                block(c.sync_automatic(false)).unwrap();
+                assert!(server.asked.lock().iter().any(|a| a == "search3"), "after {at}");
+                changes(&server, NOTHING);
+                look(&c, &server, false);
+                let (full, full_server) = synced(&[], NOTHING);
+                *full_server.library.lock() = server.library.lock().clone();
+                block(full.sync_library()).unwrap();
+                assert_eq!(rows(&c), rows(&full), "after {at}, and another look");
+            }
+        }
     }
 
     #[test]

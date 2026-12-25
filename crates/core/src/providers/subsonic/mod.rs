@@ -160,6 +160,10 @@ impl Provider for Subsonic {
         synced
     }
 
+    async fn sync_added(&self, client: &Client, had: &str, holds: &str) -> NetResult<bool> {
+        client.subsonic_sync_added(had, holds).await
+    }
+
     fn sync_progress(&self) -> Option<SyncProgress> {
         *self.progress.lock()
     }
