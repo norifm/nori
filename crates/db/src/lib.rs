@@ -615,11 +615,15 @@ pub fn merge_server(c: &mut Connection, old: &str, into: &str) -> rusqlite::Resu
     let tx = c.transaction()?;
     // The settings are open before the first library made its tables.
     let there = |t: &str| tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)", [t], |r| r.get::<_, bool>(0));
-    // Every profile counts its own playlists from 1: these go on after those of `into`.
+    // Only legacy numeric ids need an offset. New playlists keep their unique suffix and all
+    // references to them, including the saved song order.
     if there("mixed_playlists")? && there("mixed_playlist_songs")? && there("imported_playlists")? {
         let after: i64 = tx.query_row("SELECT coalesce(max(CAST(id AS INTEGER)), 0) FROM mixed_playlists WHERE server=?1", [into], |r| r.get(0))?;
         for (t, id, only) in [("mixed_playlists", "id", ""), ("mixed_playlist_songs", "playlist", ""), ("imported_playlists", "id", " AND mixed=1")] {
-            tx.execute(&format!("UPDATE {t} SET server=?2, {id}=CAST(CAST({id} AS INTEGER) + ?3 AS TEXT) WHERE server=?1{only}"), params![old, into, after])?;
+            tx.execute(
+                &format!("UPDATE {t} SET server=?2, {id}=CASE WHEN {id} GLOB '*[^0-9]*' THEN {id} ELSE CAST({id} AS INTEGER) + ?3 END WHERE server=?1{only}"),
+                params![old, into, after],
+            )?;
         }
     }
     for t in OWN_TABLES.into_iter().chain(["scrobbles_waiting"]) {
@@ -1283,9 +1287,9 @@ mod tests {
             r#"INSERT INTO plays(server, song_id, started_ms, heard_ms, duration_ms, completed, skipped, hour, day) VALUES('old','s',1,1,1,1,0,0,0), ('new','s',2,1,1,1,0,0,0);
                INSERT INTO song_stats VALUES('old','s',2,1,5,10,1.5), ('new','s',3,0,4,20,2), ('old','t',1,0,1,1,0);
                INSERT INTO searches VALUES('old','blue',1), ('new','blue',2);
-               INSERT INTO mixed_playlists VALUES('old','1','Old',1), ('new','1','New',1);
-               INSERT INTO mixed_playlist_songs VALUES('old','1',0,'a'), ('new','1',0,'b');
-               INSERT INTO imported_playlists VALUES('old',1,'1','link','[]',0), ('old',0,'1','other','[]',0);
+               INSERT INTO mixed_playlists VALUES('old','1','Old',1), ('new','1','New',1), ('old','2-ABC','Mix',1);
+               INSERT INTO mixed_playlist_songs VALUES('old','1',0,'a'), ('new','1',0,'b'), ('old','2-ABC',0,'c');
+               INSERT INTO imported_playlists VALUES('old',1,'1','link','[]',0), ('old',0,'1','other','[]',0), ('old',1,'2-ABC','mix','[]',0);
                INSERT INTO cache(server, key, body, ts) VALUES('old','home',x'00',1);"#,
         )
         .unwrap();
@@ -1295,8 +1299,10 @@ mod tests {
         assert_eq!(c.query_row("SELECT taste FROM song_stats WHERE server='new' AND song_id='s'", [], |r| r.get::<_, f64>(0)).unwrap(), 3.5);
         assert_eq!(one("SELECT group_concat(song_id || plays || skips || last_played_ms || '-' || heard_ms_total) FROM song_stats WHERE server='new'"), "s515-30,t101-1");
         assert_eq!(one("SELECT group_concat(ts) || '' FROM searches WHERE server='new'"), "2");
-        assert_eq!(one("SELECT group_concat(p.name || s.song) FROM mixed_playlists p JOIN mixed_playlist_songs s ON s.server=p.server AND s.playlist=p.id WHERE p.server='new'"), "Newb,Olda");
-        assert_eq!(one("SELECT group_concat(id || link) FROM imported_playlists WHERE server='new' ORDER BY mixed"), "1other,2link");
+        assert_eq!(one("SELECT group_concat(p.id || '/' || p.name || '/' || s.song ORDER BY p.id)
+                        FROM mixed_playlists p JOIN mixed_playlist_songs s ON s.server=p.server AND s.playlist=p.id WHERE p.server='new'"),
+                   "1/New/b,2/Old/a,2-ABC/Mix/c");
+        assert_eq!(one("SELECT group_concat(id || '/' || link ORDER BY mixed, id) FROM imported_playlists WHERE server='new'"), "1/other,2/link,2-ABC/mix");
         c.execute("INSERT INTO downloads(server, id, ts, done) VALUES('old', 's', 1, 0)", []).unwrap();
         assert!(merge_server(&mut c, "old", "new").unwrap(), "a download, whole or in part, stays reachable");
     }
