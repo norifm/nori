@@ -164,11 +164,13 @@ impl Session {
         QueueEnd { generation: queue.origin_gen, after: last.map(|at| queue.list.seqs()[at]), last: last.map(|at| queue.list.ids()[at].clone()) }
     }
 
-    /// Appends a plugin's picks only if the same queue still ends there. Returns the insertion index.
+    /// Appends a plugin's picks only if the same queue still ends there and repeat is off. Returns the insertion index.
     pub fn append_after_end(&self, end: QueueEnd, ids: Vec<ItemKey>) -> Option<u32> {
         let mut queue = self.queue.lock();
         let list = &queue.list;
-        if ids.is_empty() || queue.origin_gen != end.generation || end_of(list).map(|at| list.seqs()[at]) != end.after {
+        if ids.is_empty() || list.repeat() != nori_player::playlist::REPEAT_OFF
+            || queue.origin_gen != end.generation || end_of(list).map(|at| list.seqs()[at]) != end.after
+        {
             return None;
         }
         let at = list.len();
