@@ -3462,7 +3462,7 @@ fn heard_cost(a: &TrackAnalysis, b: &TrackAnalysis, p: &TransitionPlan, k: &Lock
     let apart = APART_COST * (warp::apart_s(&p, a, b) - APART_FREE_S).max(0.0);
     let rises = RISES_COST * bridge::rises_db(&p, a, b);
     let early = bridge::early_release_cost(&p, b);
-    let leaves = if cut > LINE_LOST_S { 0.0 } else { bridge::leaves_playing(&p, a).unwrap_or(1.0) };
+    let leaves = if cut > LINE_LOST_S { 0.0 } else { bridge::leaves_playing(&p, a, b).unwrap_or(1.0) };
     // Their parts, where they are known, say it better than their whole sound.
     let sound = match &k.ear {
         Some(ear) => ear.hear(&p).cost() + HOLE_MATCHED_COST * (ear.hole(&p) - HOLE_MATCHED_FREE).max(0.0),

@@ -1330,7 +1330,7 @@ const ARRIVES_DB: f32 = 10.0;
 /// How well the old song leaves `m`, 0 to 1: a DJ takes a song out while it is still going, and slowly, over the next
 /// one's own bass. One that runs out by itself, or is gone as soon as the bass has changed hands, only ends. None
 /// without levels.
-pub(super) fn leaves_playing(m: &TransitionPlan, a: &TrackAnalysis) -> Option<f64> {
+pub(super) fn leaves_playing(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> Option<f64> {
     let tail = Levels::outro(a)?;
     let swap = m.bass_swap.map_or(m.out_fade_start_ms, |s| s.at_ms + s.len_ms);
     // One left on low is let go over bars more ([`super::Matched::finished`]).
@@ -1338,9 +1338,33 @@ pub(super) fn leaves_playing(m: &TransitionPlan, a: &TrackAnalysis) -> Option<f6
     let gone = m.out_start_ms + m.out_heard_ms(end as f64) as i64;
     let before = tail.db(m.out_start_ms + m.out_heard_ms(m.in_heard_ms() as f64) as i64 - LANDED_MS, 40)?;
     let then = tail.db(gone - 5 * STEP, 15).unwrap_or(f32::NEG_INFINITY);
-    let on = f64::from((then - before + PLAYS_ON_DB.1) / (PLAYS_ON_DB.1 - PLAYS_ON_DB.0)).clamp(0.0, 1.0);
+    let on = if then >= before - PLAYS_ON_DB.0 || answers_ending(m, a, b, &tail) {
+        1.0
+    } else {
+        f64::from((then - before + PLAYS_ON_DB.1) / (PLAYS_ON_DB.1 - PLAYS_ON_DB.0)).clamp(0.0, 1.0)
+    };
     let after = ((end - swap) as f64 / LEAVES_OVER_MS).clamp(0.0, 1.0);
     Some((0.4 + 0.6 * on) * after)
+}
+
+/// When the band resolves a final instrumental phrase into the next
+/// singer, its own decay does the work of the fader. Scoring that as
+/// running out would bring the voice in over the last few chords.
+fn answers_ending(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, tail: &Levels) -> bool {
+    let bar = super::bar_ms(a);
+    if ((a.exit_ms - a.vocal_end_ms) as f64) < 4.0 * bar || b.vocal_start_ms <= m.in_start_ms || b.vocal_end_ms <= b.vocal_start_ms {
+        return false;
+    }
+    let release = m.wall_of_out_heard((a.exit_ms - m.out_start_ms) as f64);
+    let lead = m.wall_of_in_song((b.vocal_start_ms - m.in_start_ms) as f64);
+    // Both songs must be up through the release. Allow a beat of pickup
+    // or up to a phrase of the new riff before the first full voice.
+    (release - 0.25 * bar..=release + 4.0 * bar).contains(&lead)
+        && release >= m.in_fade_end_ms as f64 + bar && release + bar <= m.out_fade_end_ms as f64
+        && release <= m.out_fade_start_ms as f64 + bar
+        && !m.held_back.is_some_and(|h| h.part == Part::Voice && h.at_ms as f64 > lead)
+        && tail.db(a.exit_ms - 5 * STEP, 5).is_some_and(|db| db >= a.lufs - 3.0)
+        && super::moves::sings_over(b, b.head.as_ref(), false, (b.vocal_start_ms + STEP) as f64, super::moves::LEAD_UNDER_DB) == Some(true)
 }
 
 /// Whether the levels of an ending cover a mix that starts at `at` ms of the song, and what is weighed before it; true
@@ -2360,6 +2384,27 @@ fn deep_pause(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> Optio
 mod tests {
     use super::*;
     use crate::types::BarProfile;
+
+    #[test]
+    fn a_band_resolving_into_a_first_line_can_ring_out_on_its_own() {
+        let mut tail = Edge { levels: vec![24; Edge::LEVELS], ..Edge::default() };
+        tail.levels[255..].fill(70);
+        let a = TrackAnalysis { duration_ms: 60_000, bpm: 120.0, lufs: -12.0, exit_ms: 51_000, vocal_end_ms: 41_000, tail: Some(tail), ..TrackAnalysis::default() };
+        let mut head = Edge { parts: vec![100; 4 * Edge::LEVELS], ..Edge::default() };
+        head.parts[3 * Edge::LEVELS + 60..].fill(32);
+        let mut b = TrackAnalysis { lufs: -12.0, vocal_start_ms: 12_000, vocal_end_ms: 45_000, head: Some(head), ..TrackAnalysis::default() };
+        let mut m = super::super::blank(TransitionKind::BeatMatched, 40_000, 2_000, 18_000, String::new());
+        (m.in_fade_end_ms, m.out_fade_start_ms) = (4_000, 11_000);
+        m.bass_swap = Some(BassSwap { at_ms: 9_000, len_ms: 1_000, cut_hz: 180.0 });
+        assert_eq!(leaves_playing(&m, &a, &b), Some(0.4), "the first line would cover the last chord");
+        m.in_delay_ms = 1_000;
+        assert_eq!(leaves_playing(&m, &a, &b), Some(1.0), "the first line lands on the release");
+        m.out_fade_start_ms = 5_000;
+        assert_eq!(leaves_playing(&m, &a, &b), Some(0.4), "the band is already fading away");
+        m.out_fade_start_ms = 11_000;
+        b.head.as_mut().unwrap().parts.fill(90);
+        assert_eq!(leaves_playing(&m, &a, &b), Some(0.4), "a quiet spoken intro needs more room");
+    }
 
     #[test]
     fn two_open_faders_hand_over_with_the_bass() {
