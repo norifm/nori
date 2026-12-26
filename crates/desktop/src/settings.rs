@@ -2541,7 +2541,7 @@ fn device_controls(d: &ControlledDevice) -> Vec<Row> {
 fn panel_groups(cards: &[PluginCard], controlled: &[ControlledDevice], off: &HashSet<(String, String)>) -> Vec<(String, Vec<Row>)> {
     let apart = cards.iter().filter(|c| !controlled.iter().any(|d| d.card.id == c.id));
     let mut groups: Vec<_> = apart.flat_map(|c| {
-        let head = c.stopped.into_iter().map(|s| note(words::plugin_stopped(s))).collect();
+        let head = c.stopped.into_iter().map(|s| info(&c.name, words::plugin_stopped(s).into())).collect();
         card_groups(c.name.clone(), c, None, head, off, |_| true, Opens::Dialog)
     }).collect();
     groups.retain(|(_, rows)| !rows.is_empty());
@@ -3183,7 +3183,9 @@ mod tests {
         let head = &plugin_page(&p, "a.old")[0].1[0];
         assert_eq!((head.kind, head.detail.as_str()), (TOGGLE, words::plugin_stopped(reason)));
         let groups = panel_groups(&p.cards, &[], &Default::default());
-        assert_eq!((groups[0].0.as_str(), groups[0].1[0].title.as_str()), ("a.old", words::plugin_stopped(reason)));
+        // The flat output picker omits group headings.
+        let row = &groups[0].1[0];
+        assert_eq!((row.kind, row.title.as_str(), row.detail.as_str()), (INFO, "a.old", words::plugin_stopped(reason)));
     }
 
     /// The browser searches through the core and shows by name, while a row's Install still names the
