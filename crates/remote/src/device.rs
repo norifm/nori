@@ -103,6 +103,7 @@ pub fn is_jam(op: &Op) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wire::JamChange;
 
     #[test]
     fn commands_admitted() {
@@ -131,6 +132,9 @@ mod tests {
             (Op::Clear, Sender::Member(Role::Admin), Err(Refusal::NotAllowed)),
             (Op::RestoreCleared, Sender::Member(Role::Admin), Err(Refusal::NotAllowed)),
             (Op::Volume { percent: 5 }, Sender::Member(Role::Admin), Err(Refusal::NotAllowed)),
+            (Op::Transfer { to: "x".into(), sources: vec![], listen_handoff: false, takes_jam: true }, Sender::Member(Role::Admin), Err(Refusal::NotAllowed)),
+            (Op::JamSet { change: JamChange::AskFirst { on: false } }, Sender::Member(Role::Admin), Err(Refusal::NotAllowed)),
+            (Op::JamEnd, Sender::Member(Role::Admin), Err(Refusal::NotAllowed)),
         ];
         for (op, from, want) in cases {
             assert_eq!(admit(op, *from, 7, 3), *want, "{op:?} from {from:?}");
@@ -151,6 +155,7 @@ mod tests {
             marks: None,
             listen: None,
             mix: None,
+            jam: None,
         };
         for op in [
             replace,

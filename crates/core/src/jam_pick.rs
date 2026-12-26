@@ -46,7 +46,7 @@ impl Remote {
         }
         if self.picks_play() {
             let repeat = self.jam_playing().map_or(0, |m| m.repeat);
-            self.jam_press(Op::Replace { songs, index: start, position_ms: 0, play: true, order: None, shuffle, repeat, transfer: None, listen: None, mix: None, marks: None });
+            self.jam_press(Op::Replace { songs, index: start, position_ms: 0, play: true, order: None, shuffle, repeat, transfer: None, listen: None, mix: None, marks: None, jam: None });
             return Picked::Sent;
         }
         let at = if shuffle { (nori_time::device_us().unsigned_abs() as usize) % songs.len() } else { (start as usize).min(songs.len() - 1) };

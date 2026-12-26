@@ -958,6 +958,9 @@
     <string name="devices_stale">那边的播放队列已变化。请重试。</string>
     <string name="devices_other_source">该设备从其他来源播放。</string>
     <string name="devices_device_files">请将两台设备连接到同一网络</string>
+    <string name="devices_jam_needs_update">那台设备需要更新 nori 才能使用 Jam。</string>
+    <string name="devices_jam_stays">本地网络上的 Jam 无法移到其他设备。</string>
+    <string name="devices_hosts_a_jam">那台设备正在主持另一个 Jam。</string>
     <string name="devices_not_allowed">该设备不允许此操作。</string>
     <string name="devices_unknown">它已不在了。</string>
     <string name="jam_start">开始 Jam</string>

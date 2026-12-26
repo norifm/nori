@@ -1021,6 +1021,9 @@
     <string name="devices_stale">Kolejka na drugim urządzeniu się zmieniła. Spróbuj ponownie.</string>
     <string name="devices_other_source">To urządzenie gra z innego źródła.</string>
     <string name="devices_device_files">Połącz oba urządzenia z tą samą siecią</string>
+    <string name="devices_jam_needs_update">Tamto urządzenie potrzebuje nowszego nori do sesji Jam.</string>
+    <string name="devices_jam_stays">Sesji Jam w twojej sieci nie można przenieść na inne urządzenie.</string>
+    <string name="devices_hosts_a_jam">Tamto urządzenie prowadzi inną sesję Jam.</string>
     <string name="devices_not_allowed">To urządzenie na to nie pozwala.</string>
     <string name="devices_unknown">Tego już nie ma.</string>
     <string name="jam_start">Rozpocznij Jam</string>

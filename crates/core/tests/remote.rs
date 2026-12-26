@@ -2072,7 +2072,7 @@ fn taking_the_playback_here_shows_no_pause_on_the_way() {
     assert_eq!(desk.remote.active().map(|m| m.playing), Some(true), "the phone is still shown playing while its queue is on the way");
     let queue = Body::Command { id: 7, op: Box::new(Op::Replace {
         songs: vec![Song::only_id("a".into())], index: 0, position_ms: 5_000,
-        play: true, order: None, shuffle: false, repeat: 0, transfer: request(), listen: None, mix: None, marks: None,
+        play: true, order: None, shuffle: false, repeat: 0, transfer: request(), listen: None, mix: None, marks: None, jam: None,
     }) };
     phone.say(Some(&desk), GroupSaid::Event { from: "phone".into(), to: desk.remote.id(), body: queue, at: None });
     assert!(matches!(desk.told(), Op::Replace { play: true, .. }));
@@ -2128,7 +2128,7 @@ fn returning_here_does_not_wait_for_a_dead_device() {
         // A late answer, from a device that came back, must respect what happened here.
         let late = Body::Command { id: 999, op: Box::new(Op::Replace {
             songs: vec![Song::only_id("remote".into())], index: 0, position_ms: 5_000,
-            play: false, order: None, shuffle: false, repeat: 0, transfer, listen: None, mix: None, marks: None,
+            play: false, order: None, shuffle: false, repeat: 0, transfer, listen: None, mix: None, marks: None, jam: None,
         }) };
         ghost.say(Some(&desk), GroupSaid::Event { from: "ghost".into(), to: desk.remote.id(), body: late, at: None });
         if action == "wait" {
@@ -2500,7 +2500,7 @@ fn a_handoff_counts_one_listen() {
         desk.remote.clone().watch(true);
         desk.until("the phone", |r| r.devices().into_iter().find(|d| d.name == "Phone"));
         if pull {
-            desk.remote.clone().send(phone.remote.id(), Op::Transfer { to: desk.remote.id(), listen_handoff: true, sources: Vec::new() });
+            desk.remote.clone().send(phone.remote.id(), Op::Transfer { to: desk.remote.id(), listen_handoff: true, sources: Vec::new(), takes_jam: true });
         } else {
             desk.playing(&["other"], 0);
             desk.remote.clone().serve(true);
@@ -2560,7 +2560,7 @@ fn a_handoff_during_a_mix_carries_it_on() {
     desk.remote.clone().watch(true);
     desk.until("the phone", |r| r.devices().into_iter().find(|d| d.name == "Phone"));
 
-    desk.remote.clone().send(phone.remote.id(), Op::Transfer { to: desk.remote.id(), listen_handoff: true, sources: Vec::new() });
+    desk.remote.clone().send(phone.remote.id(), Op::Transfer { to: desk.remote.id(), listen_handoff: true, sources: Vec::new(), takes_jam: true });
     let queue = desk.told();
     desk.took(&queue);
     match queue {
@@ -2611,7 +2611,7 @@ fn two_devices_control_each_other_through_their_group() {
     assert_eq!(phone.told(), Op::Remove { index: 0, rev: fresh.rev });
 
     // Playing here: the phone hands over its queue and position, then pauses.
-    desk.remote.clone().send(phone_id.clone(), Op::Transfer { to: desk.remote.id(), listen_handoff: true, sources: Vec::new() });
+    desk.remote.clone().send(phone_id.clone(), Op::Transfer { to: desk.remote.id(), listen_handoff: true, sources: Vec::new(), takes_jam: true });
     match desk.told() {
         Op::Replace { songs, index, position_ms, play, .. } => {
             assert_eq!(songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["s1", "s2"]);
@@ -2709,14 +2709,14 @@ fn a_jam_takes_requests_through_its_host() {
 
     // Auto-accept appends a guest's pick even when they asked to play it next.
     assert!(!host.remote.jam_view().unwrap().auto_accept);
-    host.remote.jam_auto_accept(true);
+    host.remote.clone().jam_auto_accept(true);
     assert!(host.remote.jam_view().unwrap().auto_accept);
     let pick = Song { id: "s6".into(), title: "Green".into(), ..Default::default() };
     gus.remote.clone().jam_add(vec![pick.clone()], true);
     assert_eq!(host.told(), Op::Add { songs: vec![pick], next: false });
     assert_eq!(host.remote.jam_added().get("s6").map(String::as_str), Some("Gus"));
     assert!(host.remote.jam_view().unwrap().pending.is_empty());
-    host.remote.jam_auto_accept(false);
+    host.remote.clone().jam_auto_accept(false);
 
     // A station a guest names comes without the address it gave: the host would open any this device reaches.
     let station = Song { id: "radio:9".into(), title: "FM 4".into(), path: Some("http://192.168.0.1/".into()), ..Default::default() };
@@ -3533,7 +3533,7 @@ fn a_handoff_keeps_the_place_held_while_buffering() {
     phone.remote.clone().serve(true);
     desk.until("the phone", |r| r.devices().into_iter().find(|d| d.name == "Phone"));
     relay.sim.pass(Duration::from_secs(8));
-    desk.remote.clone().send(phone.remote.id(), Op::Transfer { to: desk.remote.id(), listen_handoff: true, sources: Vec::new() });
+    desk.remote.clone().send(phone.remote.id(), Op::Transfer { to: desk.remote.id(), listen_handoff: true, sources: Vec::new(), takes_jam: true });
     let Op::Replace { position_ms, play: true, .. } = desk.told() else { panic!("no playback transferred") };
     assert_eq!(position_ms, 12_000);
     relay.close();
@@ -4978,7 +4978,7 @@ fn jam_controls_reach_by_role() {
         order: None,
         shuffle: false,
         repeat: 0,
-        transfer: None, listen: None, mix: None, marks: None,
+        transfer: None, listen: None, mix: None, marks: None, jam: None,
     };
     assert_eq!(dee.remote.clone().jam_press(replace.clone()), Reach::Jam);
     assert_eq!(
@@ -5064,10 +5064,10 @@ fn a_jam_pick_is_asked_or_sent_by_role() {
     relay.close();
 }
 
-/// A jam plays here and nowhere else: starting one brings the playback back to this device, and while it
-/// runs, the playback cannot be moved to another device.
+/// Starting a jam brings the playback back to this device. Picked while it runs, another of my devices gets
+/// both: the queue, and the jam to host.
 #[test]
-fn a_jam_and_playing_on_another_device_exclude_each_other() {
+fn a_jam_starts_here_and_goes_with_the_playback() {
     let relay = Relay::new();
     let phone = Device::account(&relay, DeviceKind::Phone, "Phone");
     let desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
@@ -5087,10 +5087,239 @@ fn a_jam_and_playing_on_another_device_exclude_each_other() {
     desk.until("playing here", |r| r.active().is_none().then_some(()));
 
     desk.remote.clone().pick(Some(phone_id.clone()));
-    assert!(desk.remote.active().is_none(), "no moving the playback while the jam runs");
+    assert!(matches!(phone.told(), Op::Replace { .. }));
+    phone.until("the jam on the phone", |r| r.jam_view().filter(|v| v.hosting && v.device.is_none()));
+    desk.until("the phone's jam", |r| r.jam_view().filter(|v| v.hosting && v.device.as_deref() == Some("Phone")));
+    relay.close();
+}
+
+/// `d` (its remote on, its picker open) as another of my devices.
+fn mine(relay: &Arc<Relay>, kind: DeviceKind, name: &str) -> Device {
+    let d = Device::account(relay, kind, name);
+    d.remote.clone().serve(true);
+    d.remote.clone().watch(true);
+    d
+}
+
+/// Each of `devices` lists every other one.
+fn listed(devices: &[&Device]) {
+    for d in devices {
+        for other in devices.iter().filter(|o| o.remote.id() != d.remote.id()) {
+            let id = other.remote.id();
+            d.until("my other device", |r| r.devices().into_iter().find(|d| d.id == id && d.state.as_ref().is_some_and(|s| s.takes_jam)));
+        }
+    }
+}
+
+/// The jam's host as guest `d` sees it, once `name` is it and says what plays.
+fn hosted_by(d: &Device, name: &str) -> JamView {
+    d.until("the jam's host", |r| r.jam_view().filter(|v| v.host() == name && v.queue.is_some()))
+}
+
+/// `from` is told to pause, and does.
+fn pauses(from: &Device) {
+    assert_eq!(from.told(), Op::Pause);
+    from.remote.clone().played(Playing { playing: false, index: Some(0), ..Default::default() });
+}
+
+/// The queue handed to `to` with the jam, taken and playing there.
+fn plays_on(to: &Device) {
+    let queue = to.told();
+    let Op::Replace { songs, jam: None, .. } = &queue else { panic!("not the queue: {queue:?}") };
+    let ids: Vec<&str> = songs.iter().map(|s| s.id.as_str()).collect();
+    to.took(&queue);
+    to.playing(&ids, 0);
+}
+
+/// Hosting, one of my devices hands the playback to another, which hosts the jam on: the same invite, guests,
+/// roles, requests and settings. It goes back the same way, taken from there or asked for by a third.
+#[test]
+fn a_jam_moves_between_my_devices_with_its_guests() {
+    let relay = Relay::new();
+    let (phone, desk, tv) = (mine(&relay, DeviceKind::Phone, "Phone"), mine(&relay, DeviceKind::Desktop, "Desk"), mine(&relay, DeviceKind::Tv, "TV"));
+    listed(&[&phone, &desk, &tv]);
+    phone.playing(&["s1", "s2"], 0);
+    let link = opened(&phone);
+    let bo = Device::guest(&relay, link.clone(), "Bo");
+    let bo_id = bo.until("Bo in", |r| r.jam_view().filter(|v| v.queue.is_some())).you;
+    phone.remote.clone().jam_act(Op::Promote { member: bo_id.clone(), admin: true });
+    phone.remote.clone().jam_ask_first(true);
+    phone.remote.clone().jam_nearby(true);
+    let cy = Device::guest(&relay, link.clone(), "Cy");
+    let cy_id = cy.until("Cy waits", |r| r.jam_view().filter(|v| v.waiting)).you;
+    let dee = Device::guest(&relay, link.clone(), "Dee");
+    dee.until("Dee waits", |r| r.jam_view().filter(|v| v.waiting));
+    let dee_id = dee.remote.id();
+    phone.until("Dee knocks", |r| r.jam_view().filter(|v| v.knocking.len() == 2));
+    phone.remote.clone().jam_act(Op::Admit { member: dee_id, accept: true });
+    dee.until("Dee in", |r| r.jam_view().filter(|v| !v.waiting && v.queue.is_some()));
+    dee.remote.clone().jam_act(Op::Request { song: Song { id: "wish".into(), title: "Wish".into(), ..Default::default() } });
+    phone.until("the wish", |r| r.jam_view().filter(|v| v.pending.len() == 1));
+
+    let as_it_was = |on: &Device, name: &str| {
+        let v = on.until(name, |r| r.jam_view().filter(|v| v.hosting && v.device.is_none() && v.members.len() == 3 && v.knocking.len() == 1));
+        assert_eq!(v.link.as_deref(), Some(link.as_str()), "{name}: the same invite");
+        assert!(v.ask_first && v.nearby, "{name}: its settings");
+        assert_eq!(v.pending[0].song.id, "wish", "{name}: its requests");
+        assert!(v.members.iter().any(|m| m.id == bo_id && m.role == Role::Admin), "{name}: {:?}", v.members);
+        assert_eq!(v.knocking[0].id, cy_id, "{name}");
+        for guest in [&bo, &dee] {
+            let v = hosted_by(guest, name);
+            assert!(!v.waiting && !v.host_gone && guest.shown.ended.lock().is_empty(), "{name}: no guest sees the jam end");
+            guest.until("what plays there", |r| r.jam_view()?.queue.filter(|q| q.playing && q.entries.iter().any(|e| e.id == "s1")));
+        }
+        assert!(cy.until("Cy still waits", |r| r.jam_view().filter(|v| v.host() == name)).waiting);
+        assert_eq!([&phone, &desk, &tv].iter().filter(|d| d.core.session.settings.app_value(HOSTED).is_some()).count(), 1, "{name}: one device keeps the jam");
+        eventually(&relay, "one host and three guests in the room", || relay.sync.members(&room_of(&link)) == 4);
+    };
+
+    // Picked on the host.
+    phone.remote.clone().pick(Some(desk.remote.id()));
+    pauses(&phone);
+    plays_on(&desk);
+    phone.until("the jam gone from the phone", |r| r.jam_view().filter(|v| v.device.as_deref() == Some("Desk")));
+    as_it_was(&desk, "Desk");
+    // An admin's button reaches the new host.
+    bo.remote.clone().jam_press(Op::Next);
+    assert_eq!(desk.told(), Op::Next);
+
+    // Asked for by a third of my devices.
+    let (desk_id, phone_id) = (desk.remote.id(), phone.remote.id());
+    tv.remote.clone().pick(Some(desk_id.clone()));
+    tv.until("the desk's jam", |r| r.jam_view().filter(|v| v.hosting && v.device.as_deref() == Some("Desk")));
+    tv.until("the phone paused", |r| r.devices().into_iter().find(|d| d.id == phone_id && d.state.as_ref().is_some_and(|s| !s.playing)));
+    tv.remote.clone().pick(Some(phone_id.clone()));
+    pauses(&desk);
+    plays_on(&phone);
+    as_it_was(&phone, "Phone");
+
+    // Taken by the third.
+    tv.until("the phone's jam", |r| r.active().filter(|m| m.id == phone_id && m.playing));
+    tv.until("the phone's jam", |r| r.jam_view().filter(|v| v.device.as_deref() == Some("Phone")));
+    tv.remote.clone().pick(None);
+    pauses(&phone);
+    plays_on(&tv);
+    as_it_was(&tv, "TV");
+    relay.close();
+}
+
+/// A device that does not take the jam leaves it, and the queue, where they were: one that never answers,
+/// one that refuses, and one with an older nori, which is not even asked and says why.
+#[test]
+fn a_jam_no_other_device_takes_stays() {
+    for case in ["silent", "refuses", "old"] {
+        let relay = Relay::new();
+        let host = mine(&relay, DeviceKind::Phone, "Phone");
+        let tab = Puppet::new(&relay, "tab");
+        host.playing(&["s1", "s2"], 0);
+        let link = opened(&host);
+        let guest = Device::guest(&relay, link.clone(), "Bo");
+        hosted_by(&guest, "Phone");
+        host.until("the tab there", |r| {
+            tab.here(DeviceState { seq: 1, takes_jam: case != "old", ..Default::default() });
+            r.devices().into_iter().find(|d| d.id == "tab" && d.state.is_some())
+        });
+        host.remote.clone().pick(Some("tab".into()));
+        if case == "old" {
+            assert!(host.ops.try_recv().is_err(), "it plays on");
+            assert_eq!(host.remote.devices().into_iter().find(|d| d.id == "tab").unwrap().refused, Some(Refusal::JamNeedsUpdate));
+        } else {
+            assert_eq!(host.told(), Op::Pause);
+            host.remote.clone().played(Playing { playing: false, index: Some(0), ..Default::default() });
+            let (from, id, op) = relay.sim.until("the jam offered", || tab.commands().into_iter().find(|(_, _, op)| matches!(op, Op::Replace { .. })));
+            let Op::Replace { jam: Some(sealed), .. } = op else { panic!("no jam in it") };
+            assert!(!sealed.contains("nori") && host.remote.jam_view().is_some_and(|v| v.device.is_none()), "sealed, and hosted here meanwhile");
+            assert!(tab.commands().iter().filter(|(_, i, _)| *i == id).count() == 1);
+            if case == "refuses" {
+                tab.say(Some(&host), GroupSaid::Event { from: "tab".into(), to: from, body: Body::Ack { id, refusal: Some(Refusal::HostsAJam) }, at: None });
+            }
+            host.until("the controls back here", |r| r.active().is_none().then_some(()));
+        }
+        relay.sim.pass(Duration::from_secs(20));
+        let v = host.remote.jam_view().expect("its jam");
+        assert!(v.hosting && v.device.is_none() && v.link.as_deref() == Some(link.as_str()), "{case}");
+        assert_eq!(host.core.session.playlist(|p| p.len()), 2, "{case}: its queue");
+        host.playing(&["s3"], 0);
+        guest.until("the next song", |r| r.jam_view().filter(|v| !v.host_gone && v.host() == "Phone" && v.queue.as_ref().is_some_and(|q| q.entries.iter().any(|e| e.id == "s3"))));
+        assert!(guest.shown.ended.lock().is_empty(), "{case}");
+        relay.close();
+    }
+}
+
+/// The app of a host dies as its jam goes to another device: started again, it does not host the jam too.
+#[test]
+fn a_host_that_died_handing_its_jam_over_does_not_host_it_again() {
+    let relay = Relay::new();
+    let dir = nori_testdir::TempDir::new("remote-jam-moved");
+    let start = || Device::kept(&relay, &dir, DeviceKind::Phone, "Phone");
+    let phone = start();
+    let desk = mine(&relay, DeviceKind::Desktop, "Desk");
+    phone.remote.clone().serve(true);
+    phone.remote.clone().watch(true);
+    listed(&[&phone, &desk]);
+    phone.playing(&["s1"], 0);
+    let link = opened(&phone);
+    let guest = Device::guest(&relay, link.clone(), "Bo");
+    hosted_by(&guest, "Phone");
+    phone.remote.clone().pick(Some(desk.remote.id()));
+    let offered = phone.core.session.settings.app_value(HOSTED).expect("kept until the desk has it");
+    plays_on(&desk);
+    hosted_by(&guest, "Desk");
+    phone.until("the jam gone", |r| r.jam_view().filter(|v| v.device.is_some()));
+    phone.core.session.settings.keep_app_value(HOSTED, offered);
+    phone.died();
+
+    let phone = start();
+    eventually(&relay, "the phone lets go", || phone.core.session.settings.app_value(HOSTED).is_none());
+    assert!(phone.remote.jam_view().is_none_or(|v| v.device.is_some()));
+    relay.sim.pass(Duration::from_secs(5));
+    assert!(desk.remote.jam_view().is_some_and(|v| v.hosting && v.device.is_none()));
+    let v = guest.remote.jam_view().unwrap();
+    assert_eq!((v.host(), v.host_gone), ("Desk", false));
+    assert_eq!(relay.sync.members(&room_of(&link)), 2);
+    relay.close();
+}
+
+/// My other device showing the host's playback acts as the jam's host: it sees who waits and what was asked
+/// for, with the invite and the settings, lets guests in, changes the settings and ends the jam.
+#[test]
+fn my_other_device_acts_as_the_jams_host() {
+    let relay = Relay::new();
+    let (phone, desk) = (mine(&relay, DeviceKind::Phone, "Phone"), mine(&relay, DeviceKind::Desktop, "Desk"));
+    listed(&[&phone, &desk]);
+    phone.playing(&["s1", "s2"], 0);
+    let link = opened(&phone);
+    phone.remote.clone().jam_ask_first(true);
+    assert!(desk.remote.jam_view().is_none(), "not shown there");
+    desk.remote.clone().pick(Some(phone.remote.id()));
+    let v = desk.until("the phone's jam", |r| r.jam_view().filter(|v| v.ask_first && v.link.is_some()));
+    assert!(v.hosting && v.along && !v.nearby && v.link.as_deref() == Some(link.as_str()));
+    assert_eq!(desk.remote.jam_start(), JamStart::Hosting);
+    assert!(relay.sim.run("no second jam", desk.remote.clone().jam_open()).unwrap().is_none());
+
+    let guest = Device::guest(&relay, link, "Bo");
+    let id = desk.until("Bo knocks", |r| r.jam_view().filter(|v| !v.knocking.is_empty())).knocking[0].id.clone();
+    desk.remote.clone().jam_act(Op::Admit { member: id.clone(), accept: true });
+    guest.until("Bo in", |r| r.jam_view().filter(|v| !v.waiting && v.queue.is_some()));
+    guest.remote.clone().jam_act(Op::Request { song: Song { id: "wish".into(), title: "Wish".into(), ..Default::default() } });
+    let request = desk.until("the wish", |r| r.jam_view().filter(|v| !v.pending.is_empty())).pending[0].request;
+    desk.remote.clone().jam_act(Op::Decide { request, accept: true });
+    assert!(matches!(phone.told(), Op::Add { songs, .. } if songs[0].id == "wish"));
+    desk.remote.clone().jam_act(Op::Promote { member: id.clone(), admin: true });
+    guest.until("an admin", |r| r.jam_view().filter(|v| v.members.iter().any(|m| m.id == id && m.role == Role::Admin)));
+
+    desk.remote.clone().jam_ask_first(false);
+    desk.remote.clone().jam_nearby(true);
+    desk.remote.clone().jam_auto_accept(true);
+    desk.remote.clone().jam_along(false);
+    let set = |v: &JamView| !v.ask_first && v.nearby && v.auto_accept && !v.along;
+    desk.until("the settings", |r| r.jam_view().filter(|v| set(v)));
+    assert!(set(&phone.remote.jam_view().unwrap()));
+
     desk.remote.clone().jam_close();
-    desk.remote.clone().pick(Some(phone_id.clone()));
-    assert!(desk.remote.active().is_some(), "free to move it again once the jam is over");
+    guest.until("the end", |_| (!guest.shown.ended.lock().is_empty()).then_some(()));
+    assert!(phone.remote.jam_view().is_none());
+    desk.until("no jam", |r| r.jam_view().is_none().then_some(()));
     relay.close();
 }
 

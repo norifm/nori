@@ -656,7 +656,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
         if (songs.isEmpty()) return@with
         _picks.value++
         mirror?.let { m ->
-            remote(Op.Replace(songs, startIndex.coerceIn(0, songs.lastIndex).toUInt(), startMs, true, null, shuffle, m.repeat, null, null, null, QueueMarks(from, emptyList(), emptyList())))
+            remote(Op.Replace(songs, startIndex.coerceIn(0, songs.lastIndex).toUInt(), startMs, true, null, shuffle, m.repeat, null, null, null, QueueMarks(from, emptyList(), emptyList()), null))
             return@with
         }
         // Shuffle lit when this start asked for shuffle; cleared on a plain Play, so the album
@@ -688,7 +688,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
         mirror?.let { m ->
             val playing = m.rows.getOrNull(m.at?.toInt() ?: -1)?.song
             if (playing != null && playing.key == songs.getOrNull(at)?.key) {
-                remote(Op.Replace(songs, at.toUInt(), mirrorPosition(m), m.playing, null, false, m.repeat, null, null, null, QueueMarks(from, emptyList(), emptyList())))
+                remote(Op.Replace(songs, at.toUInt(), mirrorPosition(m), m.playing, null, false, m.repeat, null, null, null, QueueMarks(from, emptyList(), emptyList()), null))
                 return@with
             }
         }
@@ -712,7 +712,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
         if (songs.isEmpty() || order.isEmpty()) return@with
         _picks.value++
         mirror?.let { m ->
-            remote(Op.Replace(songs, order.first(), 0, true, order, true, m.repeat, null, null, null, QueueMarks(from, emptyList(), emptyList())))
+            remote(Op.Replace(songs, order.first(), 0, true, order, true, m.repeat, null, null, null, QueueMarks(from, emptyList(), emptyList()), null))
             return@with
         }
         nori.session.playlistShowShuffle(true)
