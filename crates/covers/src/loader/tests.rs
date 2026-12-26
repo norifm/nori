@@ -1087,6 +1087,31 @@ fn a_kept_rendition_stands_in_until_the_cover_comes() {
     assert!(rx.recv_timeout(Duration::from_millis(100)).is_err(), "nothing after its own");
 }
 
+/// A square stand-in can serve a row again, but never as the exact picture for a larger view.
+#[test]
+fn a_disk_stand_in_is_cached_at_its_own_size() {
+    let d = dir("square-stand-in");
+    let server = Server::new(200);
+    let loader = Loader::new(config(Some(d.to_path_buf()), 2), CoverNet::over(server.clone()));
+    let row = noise(32, 7, false);
+    loader.disk().unwrap().put(loader.key(PHOTO), &row).unwrap();
+    server.hold();
+    let (tx, rx) = mpsc::channel();
+    let _ticket = loader.request_standing_in("http://s/head", &[PHOTO.to_string()], 50, 50, move |r, shown| tx.send((shown, r)).unwrap());
+    let first = rx.recv_timeout(STUCK);
+    server.release();
+    let (shown, picture) = first.unwrap();
+    let picture = picture.unwrap();
+    assert_eq!(shown, Shown::StandIn);
+    assert_eq!((picture.width, picture.height), (32, 32));
+    assert!(Arc::ptr_eq(&picture, &loader.load(PHOTO, 32, 32).unwrap()));
+    assert_eq!(*loader.load(PHOTO, 50, 50).unwrap().pixels, *whole(&row, 50));
+    let (shown, own) = rx.recv_timeout(STUCK).unwrap();
+    assert_eq!(shown, Shown::Own);
+    assert_eq!(*own.unwrap().pixels, *whole(&server.body.lock(), 50));
+    assert_eq!(*server.asked.lock(), ["http://s/head"]);
+}
+
 /// A cover kept on the disk is not held up by covers the server is still answering: a slow server (one
 /// that makes each size on demand) never keeps the workers from what this device already has.
 #[test]
