@@ -695,6 +695,12 @@ fn mime_from_url(url: &str) -> Option<String> {
     (base.starts_with("audio/") && base.len() > 6 && base.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'.' | b'+'))).then_some(base)
 }
 
+/// Whether `url`'s path ends in `.m3u8` (an HLS playlist, which nori's engine plays as segments
+/// rather than a single audio file that can be relayed as-is).
+fn is_hls(url: &str) -> bool {
+    url.split(['?', '#']).next().is_some_and(|path| path.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("m3u8")))
+}
+
 /// A song's URLs for another device on the LAN (a plugin's `media`): the provider's own address at the
 /// song's own quality, when that is a URL, or resolved on demand through its provider's resolver
 /// (such as YouTube Music).
@@ -708,6 +714,10 @@ impl nori_plugins::Media for Client {
     fn has_resolved_stream(&self, id: &str) -> bool {
         let key = crate::ItemKey::from_text(id);
         self.in_song_source(&key, |c| {
+            // A jam guest plays through the host's sync session, not as an independent target.
+            if c.core.provider.read().hosted {
+                return false;
+            }
             let url = c.core.provider().stream(c, key.id.clone(), StreamQuality::default()).url;
             !url.is_empty() && !url.starts_with("http") && c.me.upgrade().and_then(|arc| c.core.provider().resolver(&arc)).is_some()
         })
@@ -717,6 +727,9 @@ impl nori_plugins::Media for Client {
     fn resolve_stream(&self, id: &str) -> Option<nori_plugins::ResolvedStream> {
         let key = crate::ItemKey::from_text(id);
         self.in_song_source(&key, |c| {
+            if c.core.provider.read().hosted {
+                return None;
+            }
             let address = c.core.provider().stream(c, key.id.clone(), StreamQuality::default()).url;
             if address.is_empty() || address.starts_with("http") {
                 return None;
@@ -724,7 +737,7 @@ impl nori_plugins::Media for Client {
             let arc = c.me.upgrade()?;
             let resolver = c.core.provider().resolver(&arc)?;
             let url = resolver.resolve(&address)?.ok()?;
-            if !url.starts_with("http") {
+            if !url.starts_with("http") || is_hls(&url) {
                 return None;
             }
             let part = resolver.parts(&address).map(|p| p.most).filter(|&m| m > 0);
@@ -736,6 +749,9 @@ impl nori_plugins::Media for Client {
     fn stream_refused(&self, id: &str) {
         let key = crate::ItemKey::from_text(id);
         let _ = self.in_song_source(&key, |c| {
+            if c.core.provider.read().hosted {
+                return;
+            }
             let address = c.core.provider().stream(c, key.id.clone(), StreamQuality::default()).url;
             if address.is_empty() || address.starts_with("http") {
                 return;
@@ -838,5 +854,26 @@ mod tests {
         assert_eq!(group.resolve_stream(&key).unwrap().url, "https://fake.example/f-1");
         let cover_key = crate::ItemKey { source: Some("yt".into()), id: "https://lh3.googleusercontent.com/abc=w{size}-h{size}".into() }.text().into_owned();
         assert_eq!(group.cover_url(&cover_key, 600).as_deref(), Some("https://lh3.googleusercontent.com/abc=w1200-h1200"));
+
+        // HLS playlists (.m3u8) are played as segments by nori's engine, never relayed as a file.
+        let hls_key = crate::ItemKey { source: Some("yt".into()), id: "stream.m3u8?token=1".into() }.text().into_owned();
+        assert!(group.resolve_stream(&hls_key).is_none());
+        assert!(is_hls("https://cdn.example/track/index.M3U8#part"));
+        assert!(!is_hls("https://cdn.example/track/audio.mp4?ext=.m3u8"));
+
+        // A jam guest's hosted profile stays on Feed::Sound rather than resolving as a cast target.
+        let (guest, _) = crate::client::tests::client(crate::client::NetProfile::default());
+        *guest.core.provider.write() = crate::providers::Installed {
+            kind: crate::settings::ServerKind::Subsonic,
+            provider: Arc::new(crate::providers::hosted::HostedProvider {
+                kind: crate::settings::ServerKind::Subsonic,
+                files: false,
+                cover_scope: "s".into(),
+                likes: Default::default(),
+            }),
+            hosted: true,
+        };
+        assert!(!guest.has_resolved_stream("s-1"));
+        assert!(guest.resolve_stream("s-1").is_none());
     }
 }
