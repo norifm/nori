@@ -22,9 +22,7 @@ const AROUND: f64 = 0.7;
 const LAST: f64 = 15.;
 /// What singing that is not in the text costs before a line, for each frame. Text often leaves a verse out.
 const OTHER: f32 = 0.2;
-/// How much better the words fit the song than with the halves of the text swapped, for the square root of their letters:
-/// chance grows like that. Of 395 texts put to other songs one came over it and 99 in 100 stayed under 2.4. The words of 79
-/// songs in four languages came to 20 at the median and all but two over 8.
+/// How much better the words must fit the song in their own order, per square root of the letter count.
 const FITS: f32 = 5.;
 /// Line times are the song's when the words fit it near them nearly as well as anywhere, for each letter. Else they are
 /// those of another version, and the words are placed without them.
@@ -108,13 +106,26 @@ impl Chain {
         (known >= FEWEST && known as f64 >= KNOWN * all as f64).then_some(chain)
     }
 
-    /// The same lines, but the second half of them first: words that people sing, in the wrong places.
-    fn swapped(&self) -> Self {
-        let half = self.words.iter().map(|w| w.at).filter(|&at| self.lines[at]).min_by_key(|at| at.abs_diff(self.codes.len() / 2)).unwrap_or(0);
-        let (mut codes, mut lines) = (self.codes.clone(), self.lines.clone());
-        let end = codes.len();
-        codes.rotate_left(half);
-        lines[..end].rotate_left(half);
+    /// Compare with the lines in reverse order. Swapping halves leaves two copies of a chorus in place.
+    fn reversed(&self) -> Self {
+        let mut end = self.codes.len();
+        let mut codes = Vec::with_capacity(end);
+        let mut lines = Vec::with_capacity(end + 1);
+        for start in (0..end).rev().filter(|&i| self.lines[i]) {
+            codes.extend_from_slice(&self.codes[start..end]);
+            lines.extend_from_slice(&self.lines[start..end]);
+            end = start;
+        }
+        lines.push(true);
+        // A single line, a repeated line or a palindrome needs a different order within each line.
+        if codes == self.codes && lines == self.lines {
+            for line in self.words.chunk_by(|a, b| a.line == b.line) {
+                for [first, second] in line.as_chunks::<2>().0 {
+                    let end = second.at + second.len;
+                    codes[first.at..end].rotate_left(first.len);
+                }
+            }
+        }
         Self { words: Vec::new(), codes, lines, windows: None }
     }
 
@@ -412,7 +423,7 @@ pub fn placed(lyrics: &Lyrics, sung: &Sung) -> Option<Lyrics> {
     // Without times the words are sought anywhere, and with them only when they do not fit there.
     let mut found = if lyrics.synced { None } else { Some(anywhere.run()?) };
     let free = found.as_ref().map_or_else(|| anywhere.total(), |f| f.0);
-    let other = Search::new(&chain.swapped(), sung, &starts).total();
+    let other = Search::new(&chain.reversed(), sung, &starts).total();
     // Neither is finite when there is no room for so many letters.
     if !free.is_finite() || free - other < FITS * letters.sqrt() {
         return None;
@@ -567,6 +578,19 @@ mod tests {
         assert!(off(&placed(&timed(&VERSES, 8.), &song).unwrap(), &VERSES) <= 12);
         let lyrics = Lyrics { timing: LyricsTiming::DoesNotFit, ..timed(&VERSES, 3.) };
         assert!(off(&placed(&lyrics, &song).unwrap(), &VERSES) <= 12);
+    }
+
+    #[test]
+    fn both_copies_of_a_chorus_are_timed() {
+        let mut lines = VERSES;
+        for i in 0..3 {
+            lines[i + 3].1 = lines[i].1;
+        }
+        for repeated in [lines, VERSES.map(|(at, _)| (at, VERSES[0].1))] {
+            let lyrics = plain(&repeated.map(|l| l.1));
+            let found = placed(&lyrics, &heard(50., &repeated)).unwrap();
+            assert!(off(&found, &repeated) <= 12);
+        }
     }
 
     #[test]
