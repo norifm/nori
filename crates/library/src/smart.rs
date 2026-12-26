@@ -489,10 +489,32 @@ impl Compiler {
             Node::Rule(r) => self.rule(r),
             Node::Group { all, rules } if rules.is_empty() => if *all { "1" } else { "0" }.to_string(),
             Node::Group { all, rules } => {
-                let parts: Vec<String> = rules.iter().map(|r| self.node(r)).collect();
+                let mut parts = Vec::with_capacity(rules.len());
+                let mut genres = Vec::new();
+                let mut first_genre = None;
+                for child in rules {
+                    match child {
+                        // Bind in rule order, then share one scan among positive alternatives.
+                        // Match all may need different tags, and negatives must rule out every tag.
+                        Node::Rule(Rule { field: Genre, op, value: Val::Text(v) })
+                            if !*all && !v.is_empty() && matches!(op, Op::Is | Op::Contains | Op::StartsWith | Op::EndsWith) =>
+                        {
+                            first_genre.get_or_insert(parts.len());
+                            genres.push(self.text("genre_each.value", *op, v));
+                        }
+                        _ => parts.push(self.node(child)),
+                    }
+                }
+                if let Some(at) = first_genre {
+                    parts.insert(at, Self::genre_exists(&genres.join(" OR ")));
+                }
                 format!("({})", parts.join(if *all { " AND " } else { " OR " }))
             }
         }
+    }
+
+    fn genre_exists(condition: &str) -> String {
+        format!("EXISTS(SELECT 1 FROM {} WHERE {condition})", db::items::EACH_GENRE)
     }
 
     /// Text expression `x` compared with `v` by `op`, ignoring case.
@@ -526,13 +548,13 @@ impl Compiler {
         match (&r.value, kind) {
             // A song is of each of its genres: a match is any of them, a "not" none of them.
             (Val::Text(v), _) if r.field == Genre && !v.is_empty() => {
-                let (op, not) = match r.op {
-                    Op::IsNot => (Op::Is, "NOT "),
-                    Op::NotContains => (Op::Contains, "NOT "),
-                    op => (op, ""),
+                let (op, negative) = match r.op {
+                    Op::IsNot => (Op::Is, true),
+                    Op::NotContains => (Op::Contains, true),
+                    op => (op, false),
                 };
-                let each = self.text("genre_each.value", op, v);
-                format!("{not}EXISTS(SELECT 1 FROM {} WHERE {each})", nori_db::items::EACH_GENRE)
+                let exists = Self::genre_exists(&self.text("genre_each.value", op, v));
+                if negative { format!("NOT {exists}") } else { exists }
             }
             (Val::Text(v), _) => self.text(x, r.op, v),
             (Val::Num(days), Kind::DateMs | Kind::DateIso) => {
@@ -694,7 +716,36 @@ pub struct SmartPage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::history::tests::{DAY, NOW};
+    use crate::history::tests::{song, DAY, NOW};
+
+    #[test]
+    fn match_any_walks_genres_once() {
+        let mut c = db::open("", "t").unwrap();
+        let mut tagged = song("two", "", "", "", "House", 1999);
+        tagged.genres = vec!["House".into(), "Électro".into()];
+        let songs = [tagged, song("one", "", "", "", "Rock", 1980), song("other", "", "", "", "100X", 1990), song("bare", "", "", "", "", 2000)];
+        db::index(&mut c, &[], &[], &songs).unwrap();
+        let genre = |op: &str, value: &str| json!({"field": "genre", "op": op, "value": value});
+        let check = |group: Value, scans: usize, expected: &[&str]| {
+            let def = parse(&json!({"match": group}).to_string()).unwrap();
+            let mut cp = Compiler { args: Vec::new(), now_ms: NOW };
+            let sql = cp.node(&def.root);
+            assert_eq!(sql.matches(db::items::EACH_GENRE).count(), scans, "{sql}");
+            let (page, _) = run(&c, &def, 0, 10, false, NOW).unwrap();
+            assert_eq!(page.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), expected);
+            assert_eq!(run(&c, &def, 0, 0, true, NOW).unwrap().1, expected.len());
+        };
+        check(json!({"all": false, "rules": [
+            genre("is", "rock"), {"field": "year", "op": "is", "value": 2000}, genre("startsWith", "éL"),
+            genre("contains", "100%"), genre("endsWith", "zz")
+        ]}), 1, &["two", "one", "bare"]);
+        check(json!({"all": false, "rules": [genre("is", "jazz"), genre("is", ""), genre("is", "folk")]}), 1, &["bare"]);
+        // Different tags can satisfy each requirement. A negative rule excludes the whole song.
+        check(json!({"rules": [genre("is", "house"), genre("is", "électro")]}), 2, &["two"]);
+        for negative in [genre("isNot", "house"), genre("notContains", "éle")] {
+            check(json!({"all": false, "rules": [genre("is", "jazz"), negative, genre("is", "folk")]}), 2, &["one", "other", "bare"]);
+        }
+    }
 
     #[test]
     fn dates_convert_both_ways() {
