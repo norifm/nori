@@ -6148,6 +6148,47 @@ mod tests {
     }
 
     #[test]
+    fn a_riff_answers_a_recorded_fade_on_its_first_stroke() {
+        use crate::types::Beat;
+        let mut a = profiled(track(100.0), |i| BarProfile {
+            level_db: -4.0 * i.saturating_sub(27) as f32, ..band(i)
+        });
+        let mut levels = vec![18; Edge::LEVELS];
+        for (i, db) in levels[Edge::LEVELS - 60..].iter_mut().enumerate() {
+            *db += i as u8;
+        }
+        let mut parts = vec![180; 4 * Edge::LEVELS];
+        parts[..Edge::LEVELS - 32].fill(28);
+        parts[2 * Edge::LEVELS..3 * Edge::LEVELS].copy_from_slice(&levels);
+        a.tail = Some(Edge { levels, parts, ..Edge::default() });
+        a.exit_ms = 228_120;
+        a.outro_beats = (0..16).map(|i| Beat { at_ms: 228_120 + i * 600, downbeat: i % 4 == 0, sure: true }).collect();
+        let mut parts = vec![180; 4 * Edge::LEVELS];
+        parts[36..Edge::LEVELS].fill(28);
+        let mut levels = vec![18; Edge::LEVELS];
+        levels[..36].fill(28);
+        parts[2 * Edge::LEVELS..3 * Edge::LEVELS].copy_from_slice(&levels);
+        let b = profiled(loose(TrackAnalysis {
+            head: Some(Edge { parts, levels, ..Edge::default() }),
+            intro_beats: vec![Beat { at_ms: 120, downbeat: true, sure: true }],
+            intro_end_ms: 8_120, drop_ms: 8_120, ..track(120.0)
+        }), |i| if i < 4 { BarProfile { level_db: -5.0, ..held_back(i) } } else { band(i) });
+        let mix = |a: &TrackAnalysis| plan(Some(a), Some(&b), 240_000, 240_000, &dj_apart());
+        let p = mix(&a);
+        let stroke = hits_at(&p, 120);
+        assert_eq!(stroke, a.exit_ms, "{p:?}");
+        assert!(p.in_start_ms < 120 && p.out_start_ms + p.in_fade_end_ms <= stroke);
+        assert!(p.out_start_ms + p.out_fade_start_ms >= stroke + 2_400);
+        assert!(p.out_start_ms + p.out_fade_end_ms <= stroke + 6_000 && p.reverb.is_none());
+        assert_eq!(p.tempo_ratio, 1.0);
+        check_skip(&p, &a, &b, a.duration_ms);
+        let short = plan(Some(&a), Some(&b), 240_000, 240_000, &AutoMixSettings { max_transition_s: 4.0, ..dj_apart() });
+        assert!(short.duration_ms <= 4_000);
+        a.outro_bars.last_mut().unwrap().level_db = 0.0;
+        assert_ne!(hits_at(&mix(&a), 120), stroke, "the band comes back");
+    }
+
+    #[test]
     fn a_bare_cue_opens_before_the_attack_without_moving_it() {
         let a = profiled(track(95.0), band);
         let head = Some(Edge { levels: vec![24; Edge::LEVELS], ..Edge::default() });

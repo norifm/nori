@@ -655,7 +655,56 @@ pub(super) fn segues(p: &Pair) -> Vec<Move> {
         }
     }
     cuts(p.a, p.room.out_dur, beat, on_grid).iter().flat_map(|x| into.iter().filter_map(move |l| segue(p, b, x, l, beat, on_grid)))
-        .chain(under_last_line(p, b, beat)).chain(after_last_word(p, b, beat)).collect()
+        .chain(under_last_line(p, b, beat)).chain(after_last_word(p, b, beat))
+        .chain(riff_on_fade(p, b, &into, beat)).collect()
+}
+
+/// A drumless riff can answer the last full bar while its drums still
+/// carry the pulse. Open on the first stroke, then clear the old beat
+/// before the new drummer's pickup. Only do this over a recorded fade.
+fn riff_on_fade(p: &Pair, b: &TrackAnalysis, into: &[Landing], beat: f64) -> Option<Move> {
+    let a = p.a;
+    let at = a.exit_ms;
+    let bar = (beat * bar_beats(a) as f64).round() as i64;
+    let fill = bar_ms(b).round() as i64;
+    if at <= 0 || a.stop_ms > 0 || a.gap_ms > 0 || sings_after(a, at as f64)
+        || a.silence_end_ms < at + bar || fades_out(a, at as f64).is_none()
+        || !drums_on(a, at as f64, (at + bar) as f64) {
+        return None;
+    }
+    let cue = b.silence_start_ms;
+    let first = b.intro_beats.iter().find(|x| x.sure && x.downbeat && x.at_ms >= 0
+        && x.at_ms.abs_diff(cue) <= Edge::LEVEL_MS as u64)?.at_ms;
+    let riff = into.iter().find(|l| l.cue == Cue::Fill && (l.from - first as f64).abs() <= 0.25 * fill as f64
+        && l.at - l.from >= 3.0 * fill as f64 && !sings_before(b, l.at - fill as f64))?;
+    // Include a block before the detected stroke so it lands at full gain.
+    let pre = first.min(Edge::LEVEL_MS);
+    let start = at - pre;
+    let length = riff.at.round() as i64 - first + pre;
+    let release = (length - fill).min(pre + 5 * bar / 2);
+    if start < a.silence_start_ms || length > p.room.max_len || start + release > p.room.out_dur
+        || Ending::of(a, p.room.out_dur).skipped((start + release) as f64) > MAX_SKIP_MS as f64
+        || release < pre + 2 * bar || first - pre + 2 * length > p.room.in_dur {
+        return None;
+    }
+    let rise = bridge::pickup_rise(b, cue, riff.at.round() as i64)?;
+    let mut m = blank(TransitionKind::MixRampFade, start, first - pre, length,
+        format!("opening riff on the fading beat, clear for the fill{}", tail(p.why_not)));
+    m.fade_curve = FadeCurve::SineSquared;
+    m.in_fade_end_ms = pre.max(4);
+    m.out_fade_start_ms = pre + bar;
+    m.out_fade_end_ms = release;
+    m.in_gain_db = loudness_trim(Some(a), Some(b), p.s);
+    m.low_pass = Some(low_pass(pre, release - bar / 2, 1_600.0));
+    if p.s.bass_swap {
+        let len_ms = beat.round() as i64;
+        m.bass_swap = Some(BassSwap { at_ms: release - len_ms, len_ms, cut_hz: BASS_CUT_HZ });
+    }
+    if rise > 0.0 {
+        let window = Window { start_ms: release - bar / 2, end_ms: length - fill / 2 };
+        m.fader_ride = Some(FaderRide { outgoing: false, approach: None, window, db: rise.min(3.0) });
+    }
+    Some(Move { plan: m, worth: SEGUE_HIT_WORTH + PHRASE_START_WORTH })
 }
 
 /// A wordless hook can be the first line, well before the first timed word.
