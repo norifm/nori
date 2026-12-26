@@ -93,25 +93,28 @@ impl Core {
 }
 
 impl Core {
-    /// Whether [`Core::mix_warm`] has a mix to draw: it reads the whole library then, else nothing.
+    /// Whether Home needs a new period's draws before showing the tiles.
     pub(crate) fn mix_due(&self, today_epoch_day: i64) -> bool {
         self.board(|b| MIXES.iter().any(|s| b.drawn.get(s.id).is_none_or(|d| d.period != s.period(today_epoch_day))))
     }
 
-    /// Draws mix `id` unless this period's draw exists (`again`: redraw). `today_epoch_day` is the local
+    /// Updates Top songs or draws a missing mix for the period (`again`: redraw). `today_epoch_day` is the local
     /// date. `fallback` carries random server songs after [MixDraw::NeedsFallback].
     pub(crate) fn mix_draw(&self, id: String, today_epoch_day: i64, again: bool, fallback: Option<Vec<Song>>) -> MixDraw {
         let Some(spec) = spec_of(&id) else { return MixDraw::Unknown };
         // Weekly mixes keep one seed for seven days.
         let period = spec.period(today_epoch_day);
         let last = || self.board(|b| b.drawn.get(spec.id).map(|d| (d.period, d.generation)));
-        if !again && last().is_some_and(|(p, _)| p == period) {
+        let check_top = spec.kind == Kind::Top && fallback.is_none();
+        if !check_top && !again && last().is_some_and(|(p, _)| p == period) {
             return MixDraw::Kept;
         }
         // It may have been drawn by the time it is this one's turn.
         let _turn = self.drawing.lock();
         let generation = match last() {
-            Some((p, _)) if p == period && !again => return MixDraw::Kept,
+            Some((p, g)) if p == period && !again => {
+                return if check_top { self.refresh_top(spec.id, period, g + 1) } else { MixDraw::Kept };
+            }
             Some((p, g)) if p == period => g + 1,
             _ => 0,
         };
@@ -126,6 +129,7 @@ impl Core {
         // A favorite of this session, not in the index yet.
         let marks = self.stars.lock().clone();
         let offered = |s: &Song| !s.is_provider() && !(discover && marks.get(crate::client::Starrable::Song, &s.id).unwrap_or(s.starred));
+        let random_top = spec.kind == Kind::Top && fallback.is_some();
         let songs: Vec<Song> = match fallback {
             Some(random) => random.into_iter().filter(offered).collect(),
             None => {
@@ -138,9 +142,39 @@ impl Core {
                 songs
             }
         };
-        let drawn = Drawn { songs: distinct(songs, Keyed::key), period, generation, before };
+        let drawn = Drawn { songs: distinct(songs, Keyed::key), period, generation, before, fallback: random_top };
+        self.store_draw(spec.id, drawn)
+    }
+
+    /// The other mixes keep their draw. Top songs can change after a listen, a profile merge or
+    /// indexing a song again. Check the revision before reading so a concurrent write is seen next time.
+    fn refresh_top(&self, id: &'static str, period: i64, generation: i64) -> MixDraw {
+        let c = self.db.lock();
+        let revision = crate::db_revision(&c).ok();
+        if revision.is_some() && self.board(|b| b.top_checked == revision) {
+            return MixDraw::Kept;
+        }
+        let songs = match super::top(&c, DRAW, db::now_ms()) {
+            Ok(songs) => distinct(songs.into_iter().filter(|s| !s.is_provider()), Keyed::key),
+            Err(e) => {
+                crate::alog::info(&format!("mixes: keeping the last Top songs: {e}"));
+                return MixDraw::Kept;
+            }
+        };
+        drop(c);
+        let same = self.board(|b| {
+            b.top_checked = revision;
+            b.drawn.get(id).is_some_and(|d| if d.fallback { songs.is_empty() } else { d.songs == songs })
+        });
+        if same {
+            return MixDraw::Kept;
+        }
+        self.store_draw(id, Drawn { songs, period, generation, before: Vec::new(), fallback: false })
+    }
+
+    fn store_draw(&self, id: &'static str, drawn: Drawn) -> MixDraw {
         let stored = self.board(|b| {
-            b.drawn.insert(spec.id, drawn);
+            b.drawn.insert(id, drawn);
             b.stored()
         });
         if let Err(e) = db::kv_put(&self.db.lock(), STORED, &stored) {
@@ -253,6 +287,62 @@ pub(crate) mod tests {
         assert_eq!(sheet(&core, "discover").songs, drawn);
         assert_eq!(core.mix_draw("discover".into(), today, true, None), MixDraw::Drawn);
         assert_ne!(sheet(&core, "discover").songs, drawn, "the next redraw, not the one already shown");
+    }
+
+    #[test]
+    fn top_songs_includes_listens_after_home_opened_and_across_restarts() {
+        use crate::history::tests::{listen, DAY, NOW};
+        let dir = nori_testdir::TempDir::new("top-songs");
+        let path = dir.join("nori.db").display().to_string();
+        let open = || Core::new(path.clone(), "t".into(), Default::default()).unwrap();
+        let tracks: Vec<_> = (0..31).map(|i| song(&i.to_string(), "t", "a", "b", "", 0)).collect();
+        let day = NOW / DAY;
+        {
+            let core = open();
+            for s in &tracks[..2] {
+                listen(&core, s, NOW - DAY);
+            }
+            core.mix_warm(day);
+            assert_eq!(sheet(&core, "top").songs.len(), 2);
+            for s in tracks[2..].iter().chain(&tracks[2..4]) {
+                listen(&core, s, NOW);
+            }
+        }
+        let core = open();
+        assert!(core.mix_warm(day).changed);
+        let top = sheet(&core, "top");
+        assert_eq!(top.songs.len(), 31);
+        assert_eq!(&top.songs[..2], &tracks[2..4]);
+        assert_eq!(core.mix_draw("top".into(), day, false, None), MixDraw::Kept);
+        listen(&core, &tracks[1], NOW);
+        assert_eq!(core.mix_draw("top".into(), day, false, None), MixDraw::Drawn);
+        assert_eq!(sheet(&core, "top").songs[0], tracks[1]);
+    }
+
+    #[test]
+    fn top_songs_picks_up_a_profile_merge_and_entries_indexed_later() {
+        use crate::history::tests::{listen, NOW};
+        let dir = nori_testdir::TempDir::new("top-merge");
+        let path = dir.join("nori.db").display().to_string();
+        let home = Core::new(path.clone(), "home".into(), Default::default()).unwrap();
+        let other = Core::new(path.clone(), "other".into(), Default::default()).unwrap();
+        let first = song("a", "One", "A", "B", "", 0);
+        let second = song("b", "Two", "A", "B", "", 0);
+        let third = song("c", "Three", "A", "B", "", 0);
+        listen(&home, &first, NOW);
+        db::index(&mut home.db.lock(), &[], &[], std::slice::from_ref(&second)).unwrap();
+        listen(&other, &second, NOW);
+        listen(&other, &third, NOW);
+        let top = || {
+            home.mix_draw("top".into(), 100, false, None);
+            sheet(&home, "top").songs
+        };
+        assert_eq!(ids(&top()), ["a"]);
+        assert_eq!(home.mix_draw("top".into(), 100, false, None), MixDraw::Kept);
+        db::merge_server(&mut db::open_app(&path).unwrap(), "other", "home").unwrap();
+        assert_eq!(ids(&top()), ["a", "b"]);
+        db::index(&mut home.db.lock(), &[], &[], &[third]).unwrap();
+        assert_eq!(ids(&top()), ["a", "b", "c"]);
     }
 
     #[test]
