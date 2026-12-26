@@ -156,6 +156,31 @@ struct Times {
     unsung: f64,
 }
 
+impl Times {
+    fn of(m: &TransitionPlan) -> Self {
+        let enters = m.in_heard_ms();
+        Self {
+            swap: m.bass_swap.map_or(m.out_fade_start_ms, |s| s.at_ms).max(enters),
+            enters,
+            leaves: m.out_heard_until_ms() as i64,
+            fade: (m.out_fade_start_ms as f64, m.out_fade_end_ms as f64),
+            held: m.held_back.filter(|h| h.part == Part::Voice).map_or((0, 0), |h| (h.from_ms, h.at_ms)),
+            unsung: m.out_unsung_from_ms.map_or(f64::INFINITY, |x| x as f64),
+        }
+    }
+
+    // Both the vocal overlap and the energy between decks depend on
+    // the same residual voice. Only the outgoing cue is in song time.
+    fn apply_separation(&self, t: f64, out_ms: f64, old: &mut [f32; 4], new: &mut [f32; 4]) {
+        if (self.held.0 as f64..self.held.1 as f64).contains(&t) {
+            new[VOICE] *= 10f32.powf(-0.1 * trust::OPENING_DB as f32);
+        }
+        if out_ms >= self.unsung {
+            old[VOICE] *= 10f32.powf(-0.1 * trust::ENDING_DB as f32);
+        }
+    }
+}
+
 /// The faders of both songs at a moment: how loud their lows, their middle and their highs are, as shares of a gain.
 type Faders = [[f64; 3]; 2];
 
@@ -208,11 +233,7 @@ impl Ear {
         };
         let past = |t: f64, f: &dyn Fn(f64) -> f64| if t < 0.0 { t } else if t > dur { f(dur) + t - dur } else { f(t) };
         let places = |t: f64| (m.out_start_ms as f64 + past(t, &|t| m.out_heard_ms(t)), m.in_start_ms as f64 + past(t, &|t| m.in_song_ms(t)));
-        let held = m.held_back.filter(|h| h.part == Part::Voice).map_or((0, 0), |h| (h.from_ms, h.at_ms));
-        let swap = m.bass_swap.map_or(m.out_fade_start_ms, |s| s.at_ms).max(m.in_heard_ms());
-        let fade = (m.out_fade_start_ms as f64, m.out_fade_end_ms as f64);
-        let unsung = m.out_unsung_from_ms.map_or(f64::INFINITY, |x| x as f64);
-        self.listen(Times { swap, enters: m.in_heard_ms(), leaves: m.out_heard_until_ms() as i64, fade, held, unsung }, places, faders)
+        self.listen(Times::of(m), places, faders)
     }
 
     /// How far and how long everything together sinks in `m` under both songs around it, dB times seconds: with the filters,
@@ -249,13 +270,23 @@ impl Ear {
         let swapped = |t: f64| m.bass_swap.map_or(1.0, |s| ((t - s.at_ms as f64) / s.len_ms.max(1) as f64).clamp(0.0, 1.0));
         // The room, in the share it loses a step.
         let ring = m.reverb.map_or(0.0, |r| 10f64.powf(-6.0 * STEP as f64 / 1000.0 / f64::from(r.decay_s).max(0.1)));
+        let times = Times::of(m);
         let (mut room, mut sunk, mut run) = (0.0, 0.0, [around; 3]);
         for i in from / STEP..until / STEP {
             let t = (i * STEP + STEP / 2) as f64;
             let (x, y) = gains(t.max(0.0));
             let heard = |p: [f32; 4], [low, high]: [f64; 2]| f64::from(p[BASS]) * low + f64::from(p[DRUMS] + p[BAND] + p[VOICE]) * high;
-            let old = square(x) * heard(self.old.power(m.out_start_ms as f64 + if t < 0.0 { t } else { m.out_heard_ms(t) }), { let [l, h] = cut(m.high_pass, m.low_pass, t); [if m.bass_swap.is_some() { l * square(1.0 - swapped(t)) } else { l }, h] });
-            let new = if t < m.in_heard_ms() as f64 { 0.0 } else { square(y) * heard(self.new.power(m.in_start_ms as f64 + m.in_song_ms(t)), { let [l, h] = cut(m.in_high_pass, m.in_low_pass, t); [l * square(swapped(t)), h] }) };
+            let at = m.out_start_ms as f64 + if t < 0.0 { t } else { m.out_heard_ms(t) };
+            let mut out = self.old.power(at);
+            let mut inc = if t < times.enters as f64 { [0.0; 4] } else { self.new.power(m.in_start_ms as f64 + m.in_song_ms(t)) };
+            times.apply_separation(t, at, &mut out, &mut inc);
+            let [low, high] = cut(m.high_pass, m.low_pass, t);
+            let bass = if m.bass_swap.is_some() { low * square(1.0 - swapped(t)) } else { low };
+            let old = square(x) * heard(out, [bass, high]);
+            let new = if t < times.enters as f64 { 0.0 } else {
+                let [low, high] = cut(m.in_high_pass, m.in_low_pass, t);
+                square(y) * heard(inc, [low * square(swapped(t)), high])
+            };
             if let Some(r) = m.reverb {
                 let sent = if (r.send.start_ms as f64..r.send.end_ms as f64).contains(&t) { 0.8 * old } else { 0.0 };
                 room = room * ring + sent * (1.0 - ring) * 10f64.powf(0.1 * f64::from(r.wet_db));
@@ -278,14 +309,14 @@ impl Ear {
         self.listen(Times { swap: 0, enters: -before as i64, leaves: after as i64, fade: (0.5 * after, after), held: (0, 0), unsung: f64::INFINITY }, |t| (out + t, inc + t * ratio), faders)
     }
 
-    fn listen(&self, Times { swap, enters, leaves, fade, held, unsung }: Times, places: impl Fn(f64) -> (f64, f64), faders: impl Fn(f64) -> Faders) -> Heard {
+    fn listen(&self, times: Times, places: impl Fn(f64) -> (f64, f64), faders: impl Fn(f64) -> Faders) -> Heard {
+        let Times { swap, enters, leaves, fade, held, unsung } = times;
         const MOST: usize = ((BEFORE_MS + AFTER_MS) / STEP) as usize;
         let (n, from) = (MOST, swap - BEFORE_MS);
         let time = |i: usize| (from + i as i64 * STEP + STEP / 2) as f64;
         let mut old = [[0f32; 4]; MOST];
         let mut new = [[0f32; 4]; MOST];
         let mut at = [(0f64, 0f64); MOST];
-        let [waiting, gone] = [trust::OPENING_DB, trust::ENDING_DB].map(|db| 10f32.powf(-0.1 * db as f32));
         let play = |t: f64| {
             let (place, [x, y]) = (places(t), faders(t));
             let heard = |p: [f32; 4], g: [f64; 3]| {
@@ -293,9 +324,8 @@ impl Ear {
                 [p[DRUMS] * mid.max(high), p[BASS] * low, p[BAND] * mid, p[VOICE] * mid]
             };
             let mut new = if t >= enters as f64 { heard(self.new.power(place.1), y) } else { [0.0; 4] };
-            if (held.0 as f64..held.1 as f64).contains(&t) { new[VOICE] *= waiting; }
             let mut old = heard(self.old.power(place.0), x);
-            if place.0 >= unsung { old[VOICE] *= gone; }
+            times.apply_separation(t, place.0, &mut old, &mut new);
             (place, old, new)
         };
         for i in 0..n { (at[i], old[i], new[i]) = play(time(i)); }
@@ -502,6 +532,22 @@ mod tests {
         // A verse that is little but its voice leaves nothing.
         let bare = hear(end(FULL, 0..250), end([90, 90, 90, 30], 0..N), &m);
         assert!(bare.holes_s > 5.0, "{bare:?}");
+    }
+
+    #[test]
+    fn a_removed_singer_cannot_fill_a_gap_between_decks() {
+        let voice = || end([180, 180, 180, 30], 0..N);
+        let (a, b) = songs(voice(), voice());
+        let ear = Ear::of(&a, &b).unwrap();
+        let mut m = mix();
+        assert!(ear.hole(&m) < 0.1);
+        m.out_unsung_from_ms = Some(m.out_start_ms);
+        assert!(ear.hole(&m) > 1.0, "the new voice is still fading in");
+        m.out_unsung_from_ms = None;
+        m.held_back = Some(HeldBack { part: Part::Voice, from_ms: 0, at_ms: m.duration_ms, db: -60.0 });
+        assert!(ear.hole(&m) > 1.0, "the old voice fades before the new one arrives");
+        m.held_back.as_mut().unwrap().at_ms = m.out_fade_start_ms;
+        assert!(ear.hole(&m) < 0.1, "the old singer covers the whole wait");
     }
 
     /// `edge` with one part at another level over some of its steps.

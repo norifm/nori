@@ -1431,15 +1431,25 @@ fn singer_leaves(m: &TransitionPlan) -> Option<f64> {
     m.out_unsung_from_ms.map(|from| m.wall_of_out_heard(from as f64 - m.out_start_ms as f64))
 }
 
-/// Separation can leave traces of a vocal in the backing. They stand
-/// out while the old bass still leads, especially with no new singer
-/// to cover them. On a near tie keep the original recording.
-pub(super) fn early_release_cost(m: &TransitionPlan, b: &TrackAnalysis) -> f64 {
-    let Some(at) = singer_leaves(m) else { return 0.0 };
+/// On a near tie prefer the original recording. A long stretch of
+/// separated backing exposes vocal remnants, especially when both
+/// decks have had their singer removed.
+pub(super) fn separation_cost(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> f64 {
+    let wait = m.held_back.filter(|h| h.part == Part::Voice && h.at_ms > h.from_ms).map_or(0.0, |h| {
+        super::SHORTEN_COST + super::SOONER_COST * (h.at_ms - h.from_ms) as f64 / 1000.0
+    });
+    let Some(at) = singer_leaves(m) else { return wait };
+    // The old lead is most exposed before the bass changes hands
+    // or when the next singer has yet to come in.
     let before_bass = m.bass_swap.map_or(0.0, |s| ((s.at_ms - PARTS_BEFORE_MS) as f64 - at).max(0.0));
     let first = m.wall_of_in_song((b.vocal_start_ms - m.in_start_ms) as f64).max(m.in_delay_ms as f64);
     let exposed = (first.min(m.out_fade_end_ms as f64) - at).clamp(0.0, 12_000.0);
-    super::SHORTEN_COST * (1.0 + (before_bass + exposed) / 1000.0)
+    let early = super::SHORTEN_COST * (1.0 + (before_bass + exposed) / 1000.0);
+    // Count at most a phrase. Charging the whole decay makes it
+    // cheaper to bury the next line behind a slow fade instead.
+    let tail = (m.out_fade_end_ms as f64 - at).clamp(0.0, 4.0 * super::bar_ms(a));
+    let both = if wait > 0.0 && tail > 0.0 { super::SHORTEN_COST } else { 0.0 };
+    early + wait + both + super::SOONER_COST * tail / 1000.0
 }
 
 /// Two singers at one level are heard as a clash, a line of one with the other well under it is not: until the bass
@@ -1458,9 +1468,8 @@ pub(super) fn keep_voices_apart(m: &mut TransitionPlan, a: &TrackAnalysis, b: &T
     }
 }
 
-/// The new song plays without its singer while the old one still sings, up to the bar after the last line of both. Seconds
-/// of its singing that are not heard for it. `clash`: the first and last moment the two are heard as two, where that is
-/// known.
+/// Hold the incoming singer through the overlap. Return the number of seconds of singing lost.
+/// `clash` gives the first and last moments the two leads compete, in mix time.
 pub(super) fn hold_singer(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, clash: Option<(i64, i64)>) -> f64 {
     if !super::can_hold_singers() || !m.kind.beat_matched() || m.held_back.is_some() {
         return 0.0;
@@ -1468,8 +1477,10 @@ pub(super) fn hold_singer(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAn
     let (first, last) = match clash {
         Some(clash) => clash,
         None => {
-            let both: Vec<i64> = sing_together(m, a, b).collect();
-            let (Some(&first), Some(&last), true) = (both.first(), both.last(), both.len() as i64 * STEP > (1000.0 * CROWD_S) as i64) else { return 0.0 };
+            let mut both = sing_together(m, a, b);
+            let Some(first) = both.next() else { return 0.0 };
+            let (last, length) = both.fold((first, STEP), |(_, length), t| (t, length + STEP));
+            if length <= (1000.0 * CROWD_S) as i64 { return 0.0; }
             (first, last)
         }
     };
@@ -1481,14 +1492,20 @@ pub(super) fn hold_singer(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAn
     let song = m.in_start_ms as f64 + m.in_song_ms((last + STEP / 2) as f64);
     let beat = super::bar_ms(b) / f64::from(b.beats_per_bar.max(1));
     let Some(bar) = b.intro_bars.iter().map(|x| x.start_ms as f64).find(|&t| t >= song - 0.5 * beat) else { return 0.0 };
-    let at_ms = (m.wall_of_in_song(bar - m.in_start_ms as f64).round() as i64).min(m.duration_ms);
-    let sung: Vec<i64> = (m.in_heard_ms()..at_ms).step_by(STEP as usize).filter(|&t| super::moves::next_leads(m, b, t as f64)).collect();
+    let downbeat = (m.wall_of_in_song(bar - m.in_start_ms as f64).round() as i64).min(m.duration_ms);
+    // The next line can start before the downbeat. Release in a measured
+    // rest after the clash. sings_over also checks the neighboring blocks.
+    let at_ms = (last + STEP..downbeat).step_by(STEP as usize).find(|&t| {
+        let ms = m.in_start_ms as f64 + m.in_song_ms(t as f64);
+        super::moves::sings_over(b, b.head.as_ref(), false, ms, super::moves::LEAD_UNDER_DB) == Some(false)
+    }).unwrap_or(downbeat);
+    let sung = (m.in_heard_ms()..at_ms).step_by(STEP as usize).filter(|&t| super::moves::next_leads(m, b, t as f64));
     // From just before the first word: what plays until then has no voice in it, only what the network takes for one.
-    let first = sung.first().map_or(first, |&t| t.min(first));
+    let (first, missed) = sung.fold((first, 0), |(start, count), t| (start.min(t), count + 1));
     let from_ms = (first - (beat / m.tempo_ratio) as i64).max(0);
     m.held_back = Some(HeldBack { part: Part::Voice, from_ms, at_ms, db: -60.0 });
     m.vocal_duck = None;
-    sung.len() as f64 * STEP as f64 / 1000.0
+    f64::from(missed) * STEP as f64 / 1000.0
 }
 
 /// A sung opening without drums can wait as a whole. Bring its first line in on the handoff instead of playing
@@ -3393,18 +3410,57 @@ mod tests {
     }
 
     #[test]
+    fn a_pickup_after_the_clash_returns_before_the_next_bar() {
+        let (mut m, a, mut b) = under(28, 28);
+        (b.bpm, b.beats_per_bar, b.lufs) = (120.0, 4, -14.0);
+        b.intro_bars = vec![BarProfile { start_ms: 12_000, ..BarProfile::default() }];
+        b.head.as_mut().unwrap().parts = vec![28; 4 * Edge::LEVELS];
+        let clash = Some((7_600, 10_400));
+        let mut continuous = m.clone();
+        let long = hold_singer(&mut continuous, &a, &b, clash);
+        assert_eq!(continuous.held_back.unwrap().at_ms, 12_000, "no rest to release into");
+
+        // The next syllable is a pickup at 11.4 s, well before the downbeat.
+        let voice = &mut b.head.as_mut().unwrap().parts[3 * Edge::LEVELS..];
+        voice[53..57].fill(180);
+        let missed = hold_singer(&mut m, &a, &b, clash);
+        let h = m.held_back.unwrap();
+        assert!((10_800..=11_200).contains(&h.at_ms), "{h:?}");
+        assert!(missed < long - 0.4, "the pickup is heard");
+    }
+
+    #[test]
     fn leaving_the_singer_out_for_bars_is_heard_even_after_the_bass_changes() {
-        let (mut m, _, mut b) = under(28, 28);
+        let (mut m, a, mut b) = under(28, 28);
         m.out_unsung_from_ms = Some(52_000);
         b.vocal_start_ms = 12_000;
-        let answered = early_release_cost(&m, &b);
+        let answered = separation_cost(&m, &a, &b);
         b.vocal_start_ms = 18_000;
-        let waiting = early_release_cost(&m, &b);
+        let waiting = separation_cost(&m, &a, &b);
         assert!(waiting > answered);
         m.out_fade_end_ms = 12_000;
-        assert_eq!(early_release_cost(&m, &b), answered);
+        let gone = separation_cost(&m, &a, &b);
+        assert!(gone < answered);
+        b.vocal_start_ms = 12_000;
+        assert_eq!(separation_cost(&m, &a, &b), gone, "no cost for waiting past the old fade");
         m.out_unsung_from_ms = None;
-        assert_eq!(early_release_cost(&m, &b), 0.0);
+        assert_eq!(separation_cost(&m, &a, &b), 0.0);
+    }
+
+    #[test]
+    fn a_long_tail_does_not_force_the_next_singer_to_wait() {
+        let (mut m, a, b) = under(28, 28);
+        m.out_unsung_from_ms = Some(50_000);
+        let solo = separation_cost(&m, &a, &b);
+        m.out_fade_end_ms = 18_000;
+        assert_eq!(separation_cost(&m, &a, &b), solo, "already four bars under the new song");
+        m.held_back = Some(crate::types::HeldBack { part: Part::Voice, from_ms: 0, at_ms: 3_000, db: -60.0 });
+        let both = separation_cost(&m, &a, &b);
+        m.out_unsung_from_ms = None;
+        let wait = separation_cost(&m, &a, &b);
+        assert!(wait > 0.0 && both > solo + wait);
+        m.held_back.as_mut().unwrap().at_ms = 6_000;
+        assert!(separation_cost(&m, &a, &b) > wait);
     }
 
     /// The old song plays on without its singer from the first rest around the change on, if they would sing again.

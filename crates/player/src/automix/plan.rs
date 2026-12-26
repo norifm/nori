@@ -1847,13 +1847,15 @@ fn clearer_switch(mix: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ro
     let hole = ear.hole(mix);
     let gap = hole > HOLE_MATCHED_MOST;
     let before = (a.vocal_end_ms > mix.out_start_ms && b.vocal_end_ms > 0).then(|| ear.hear(mix));
-    // A short call and response at the recorded tempo can work. When
-    // changing speed and taking out the singer still leaves several
-    // competing lines, try a switch with both recordings intact.
+    // A short call and response at the recorded tempo can work. Try
+    // the intact recordings when separation still leaves several
+    // competing lines, or sacrifices a verse for an instrumental intro.
     let stretched = (mix.tempo_ratio - 1.0).abs() * 100.0 > VARISPEED_MAX_PCT;
-    let clash = before.as_ref().is_some_and(|h| h.voices_s > CLASH_FREE_S || h.holes_s > MISSED_S
-        || stretched && mix.out_unsung_from_ms.is_some() && h.voices_s > 1.0
-            && h.clash_ms.is_some_and(|(first, last)| last - first > 4_000));
+    let verse = mix.out_unsung_from_ms.is_some_and(|at| sings_after(a, at as f64 + SUNG_BARS * bar_ms(a))
+        && !sings_before(b, mix.in_start_ms as f64 + SUNG_BARS * bar_ms(b)));
+    let clash = before.as_ref().is_some_and(|h| h.voices_s > CLASH_FREE_S || h.holes_s >= HOLLOW_S
+        || stretched && mix.out_unsung_from_ms.is_some() && h.voices_s > CLASH_LEAST_S
+            && (verse || h.clash_ms.is_some_and(|(first, last)| last - first > 4_000)));
     let solo = moves::starts_solo(b) && (mix.in_fade_end_ms - mix.in_delay_ms > MIN_FADE_MS || mix.in_start_ms > b.vocal_start_ms + MIN_FADE_MS);
     if !gap && !clash && !solo {
         return None;
@@ -2174,8 +2176,8 @@ fn unheard_cost(s: f64) -> f64 {
 fn hold_tempo(p: &mut TransitionPlan) {
     let until = p.out_fade_end_ms as f64 - 0.25 * (p.out_fade_end_ms - p.out_fade_start_ms).max(0) as f64;
     let n = p.in_rates.len();
-    // A singer waiting still comes in on their bar.
-    let bar = p.held_back.map(|h| p.in_song_ms(h.at_ms as f64));
+    // Keep the vocal pickup in the same place in the recording.
+    let release = p.held_back.map(|h| p.in_song_ms(h.at_ms as f64));
     let [.., from, back] = p.in_rates.as_mut_slice() else { return };
     if back.speed != 1.0 || from.speed == 1.0 || from.at_ms >= until {
         return;
@@ -2183,8 +2185,8 @@ fn hold_tempo(p: &mut TransitionPlan) {
     let held = crate::types::Rate { at_ms: until, speed: from.speed };
     back.at_ms += until - from.at_ms;
     p.in_rates.insert(n - 1, held);
-    if let Some((h, bar)) = p.held_back.zip(bar) {
-        p.held_back = Some(crate::types::HeldBack { at_ms: (p.wall_of_in_song(bar).round() as i64).min(p.duration_ms), ..h });
+    if let Some((h, release)) = p.held_back.zip(release) {
+        p.held_back = Some(crate::types::HeldBack { at_ms: (p.wall_of_in_song(release).round() as i64).min(p.duration_ms), ..h });
     }
 }
 
@@ -3464,7 +3466,7 @@ fn heard_cost(a: &TrackAnalysis, b: &TrackAnalysis, p: &TransitionPlan, k: &Lock
     warp::settle(&mut p, a, b);
     let apart = APART_COST * (warp::apart_s(&p, a, b) - APART_FREE_S).max(0.0);
     let rises = RISES_COST * bridge::rises_db(&p, a, b);
-    let early = bridge::early_release_cost(&p, b);
+    let separation = bridge::separation_cost(&p, a, b);
     let leaves = if cut > LINE_LOST_S { 0.0 } else { bridge::leaves_playing(&p, a, b).unwrap_or(1.0) };
     // Their parts, where they are known, say it better than their whole sound.
     let sound = match &k.ear {
@@ -3480,7 +3482,7 @@ fn heard_cost(a: &TrackAnalysis, b: &TrackAnalysis, p: &TransitionPlan, k: &Lock
         let at = p.in_start_ms as f64 + p.in_song_ms((swap.at_ms + swap.len_ms) as f64);
         ((at - b.drop_ms as f64) / bar_ms(b) - 1.0).clamp(0.0, 2.0)
     });
-    sound + DROP_SKIP_COST * late + apart + rises + unheard_cost(unheard) + LEAVES_WORTH * (1.0 - leaves) + early
+    sound + DROP_SKIP_COST * late + apart + rises + unheard_cost(unheard) + LEAVES_WORTH * (1.0 - leaves) + separation
 }
 
 /// What each second is worth in which both songs are heard side by side ([`bridge::together`]), up to this many: that is
@@ -3525,6 +3527,9 @@ const HELD_SUNG_SHARE: f64 = 0.15;
 /// A line or two not heard under the last ones of the old song is not missed; from here on, seconds, a verse is.
 const MISSED_S: f64 = 5.0;
 const MISSED_COST: f64 = 2.0;
+/// Seconds with little backing left under a held singer. Even a short
+/// line leaves a hole when the voice carried the whole opening.
+const HOLLOW_S: f64 = 2.0;
 /// More of its singing than this lost, seconds, is a line cut off, not the end of its last word.
 const LINE_LOST_S: f64 = 0.5;
 
@@ -8510,6 +8515,32 @@ mod tests {
         let best = clean_switch(&pair, Some(&ear), |_| true).unwrap().plan;
         let later = clean_switch(&pair, Some(&ear), |x| x.plan.out_start_ms != best.out_start_ms);
         assert!(later.is_some_and(|m| m.plan.out_start_ms != best.out_start_ms));
+    }
+
+    #[test]
+    fn a_held_solo_line_leaves_a_hole_before_a_whole_verse_is_lost() {
+        let a = finishing(229_000, 8_000);
+        let mut mix = blank(TransitionKind::BeatMatched, 206_000, 0, 18_000, String::new());
+        mix.in_fade_end_ms = 1_000;
+        mix.out_fade_start_ms = 16_000;
+        mix.held_back = Some(crate::types::HeldBack { part: crate::types::Part::Voice, from_ms: 4_600, at_ms: 8_400, db: -60.0 });
+        let switch = |backing: u8| {
+            let mut parts = vec![30; 4 * Edge::LEVELS];
+            for band in parts[..3 * Edge::LEVELS].chunks_mut(Edge::LEVELS) {
+                band[25..40].fill(backing);
+            }
+            parts[3 * Edge::LEVELS..].fill(180);
+            parts[3 * Edge::LEVELS + 25..3 * Edge::LEVELS + 40].fill(30);
+            let head = Edge { levels: vec![22; Edge::LEVELS], parts, ..Edge::default() };
+            let b = profiled(TrackAnalysis {
+                lufs: a.lufs, vocal_start_ms: 5_000, vocal_end_ms: 8_000, head: Some(head), ..track(120.)
+            }, band);
+            let heard = ear::Ear::of(&a, &b).unwrap().hear(&mix);
+            assert!(heard.holes_s < MISSED_S && heard.voices_s < CLASH_LEAST_S, "{heard:?}");
+            clearer_switch(&mix, &a, &b, FOUR_MINUTES, &dj())
+        };
+        assert!(switch(24).is_none(), "strong backing carries the overlap");
+        assert!(switch(180).is_some_and(|p| p.held_back.is_none() && p.in_start_ms < 5_000));
     }
 
     #[test]
