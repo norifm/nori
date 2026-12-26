@@ -399,6 +399,19 @@ impl Playlist {
         p.at
     }
 
+    /// Songs about to be added by hand (`hands`, as for [`Playlist::take`]): autofill's own copies of them
+    /// still to play go, so a song picked plays once. Returns their list indexes in the order removed,
+    /// highest first. What the user or the list put in stays, and so does the song playing.
+    pub fn drop_auto(&mut self, ids: &[ItemKey], hands: &[Hand]) -> Vec<usize> {
+        if hands.is_empty() || !hands.iter().all(|h| h.by_user()) {
+            return Vec::new();
+        }
+        let mut gone: Vec<usize> = self.upcoming().skip(1).filter(|&i| self.hand(i) == Hand::Auto && ids.contains(&self.ids[i])).collect();
+        gone.sort_unstable_by(|a, b| b.cmp(a));
+        gone.iter().for_each(|&i| self.remove(i, i + 1));
+        gone
+    }
+
     /// Songs from a controller at `at`, with a mark per song. If all are hand-added (and the queue is not
     /// empty) they go where [`Playlist::add`] puts them (the first mark decides); otherwise at `at`, marked
     /// [`Hand::Auto`] if all are the queue's own.
@@ -1192,6 +1205,26 @@ mod tests {
         assert_eq!(p.add(ids(&["more"]), Hand::Last), 12, "and after what was added before it");
         assert_eq!(list(&p)[10..], ["t11", "mine", "more", "f1", "f2"]);
         assert_eq!(p.hand(13), Hand::Auto);
+    }
+
+    #[test]
+    fn a_song_added_by_hand_replaces_autofills_copy() {
+        for hand in [Hand::Next, Hand::Last] {
+            let mut p = Playlist::default();
+            p.set(ids(&["f1", "a", "b"]), Some(1), false, 0);
+            p.take(3, ids(&["f1", "f2", "a", "f3"]), &[Hand::Auto; 4]);
+            assert_eq!(p.drop_auto(&ids(&["f3", "f1", "b"]), &[hand; 3]), [6, 3], "autofill's copies still to play");
+            assert_eq!((list(&p), p.current()), (vec!["f1", "a", "b", "f2", "a"], Some(1)));
+            assert!(p.drop_auto(&ids(&["f2"]), &[Hand::Auto]).is_empty(), "only for a pick by hand");
+            p.moved_to(3);
+            assert!(p.drop_auto(&ids(&["f2"]), &[hand]).is_empty(), "the song playing stays");
+        }
+        // Under shuffle, what is still to play is by play order.
+        let mut p = Playlist::default();
+        p.set_in_order(ids(&["a", "b"]), 0, vec![0, 1], 0);
+        p.take(2, ids(&["f1", "f2"]), &[Hand::Auto; 2]);
+        assert_eq!(p.drop_auto(&ids(&["f1"]), &[Hand::Next]), [2]);
+        assert_eq!(played(&p), ["a", "b", "f2"]);
     }
 
     #[test]

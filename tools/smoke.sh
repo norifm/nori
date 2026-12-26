@@ -49,9 +49,11 @@ if want controls; then section "controls: pause, play, seek, next"
 fi
 
 if want queue; then section "a queue edit"
-  before=$(field queue)
+  # The queue does not always grow: where autofill already has the song coming up, that copy moves.
+  check "autofill's songs alone come up" test "$(field upNextQueued | grep -c 1)" = 0
   "$app" do "enqueue $OTHER" >/dev/null
-  check "adding to the queue grows it (from $before)" wait_for queue ">${before:-0}" 10
+  check "a song added by hand comes up" wait_until 10 bash -c "'$app' state | grep -q '\"upNextQueued\":\"[^\"]*1'"
+  check "and none of the next songs is there twice" test -z "$(field upNext | tr ' ' '\n' | sort | uniq -d)"
 fi
 
 if want automix; then section "one AutoMix transition"

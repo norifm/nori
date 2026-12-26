@@ -360,8 +360,8 @@ class Library(
     /** What a plugin plays when the queue ended; empty while none decides. */
     suspend fun queueEnded(): dev.nori.music.ffi.Refill = withContext(Dispatchers.IO) { client.queueEnded() }
 
-    /** Whether the fetched [count] songs go in; if so the core records what it picked. */
-    suspend fun autofillArrived(fresh: dev.nori.music.ffi.Refill): Boolean = withContext(Dispatchers.IO) { client.autofillArrived(fresh) }
+    /** The songs of [fresh] to append (empty: none); the core records what it picked. */
+    suspend fun autofillArrived(fresh: dev.nori.music.ffi.Refill): List<Song> = withContext(Dispatchers.IO) { client.autofillArrived(fresh) }
 
     /**
      * Draws mix [id] unless this period's draw is there already ([again]: a different one); the core
