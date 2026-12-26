@@ -1985,11 +1985,15 @@ pub fn queue_rows(c: &mut Connection, songs: impl IntoIterator<Item = Song>, qua
         let mut ts = newest.max(nori_db::now_ms());
         let mut done = tx.prepare_cached(concat!("SELECT done FROM downloads WHERE ", nori_db::of_key!()))?;
         let mut add = tx.prepare_cached(&nori_db::items::add_download_sql())?;
+        let mut forget = tx.prepare_cached("DELETE FROM kept_brought WHERE server=coalesce(?1, sid()) AND song=?2")?;
         let mut seen = HashSet::new();
         for song in songs.into_iter().filter(|s| seen.insert(s.key())) {
             let key = song.key();
             match done.query_row(nori_db::key_params(&key), |r| r.get::<_, bool>(0)).optional()? {
                 None => {
+                    // A new copy cannot inherit a pending removal from an interrupted playlist sync.
+                    // Keeping a playlist records ownership of its fresh downloads after queueing.
+                    forget.execute(nori_db::key_params(&key))?;
                     ts += 1;
                     add.execute(rusqlite::params_from_iter(nori_db::items::download_params(&song, ts, quality)))?;
                     out.fresh.push(key);

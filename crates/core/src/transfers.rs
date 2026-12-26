@@ -764,11 +764,12 @@ impl Client {
         let c = member.map_or(self, |(_, c)| c);
         let source = member.map(|(m, _)| m.to_string());
         let kept = nori_transfers::kept::kept(&mut c.core.db.lock())?;
-        if kept.is_empty() {
-            return Ok(());
-        }
-        let Page::Playlists { v: listed } = c.read_now(Read::PlaylistList).await? else { return Ok(()) };
-        let mut departures = kept::Departures::default();
+        let listed = if kept.is_empty() {
+            Vec::new()
+        } else {
+            let Page::Playlists { v } = c.read_now(Read::PlaylistList).await? else { return Ok(()) };
+            v
+        };
         for id in kept {
             if let Some(p) = listed.iter().find(|p| p.id == id) {
                 // As the list says it was when its songs were read last. A day on they are read anyway: Navidrome
@@ -783,14 +784,14 @@ impl Client {
                 let Ok(songs) = c.playlist_songs_answered(id.clone()).await else { continue };
                 let songs = songs.into_iter().map(|s| crate::Song { source: source.clone(), ..s }).collect();
                 let (queued, update) = self.core.queue_playlist(&c.core, &source, id, songs)?;
-                departures.record(&mut c.core.db.lock(), update)?;
+                kept::record(&mut c.core.db.lock(), update)?;
                 change.add(KeptChange { queued, gone: Vec::new() });
                 c.core.kv_put(&key, &format!("{version} {now}"));
             } else {
-                departures.record(&mut c.core.db.lock(), Update::Vanished(id))?;
+                kept::record(&mut c.core.db.lock(), Update::Vanished(id))?;
             }
         }
-        let gone = departures.finish(&mut c.core.db.lock())?;
+        let gone = kept::finish(&mut c.core.db.lock())?;
         change.gone.extend(gone.into_iter().map(|id| ItemKey { source: source.clone(), id }));
         Ok(())
     }

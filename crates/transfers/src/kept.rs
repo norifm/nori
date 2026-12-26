@@ -75,32 +75,29 @@ pub fn apply(c: &mut Connection, update: Update) -> rusqlite::Result<Vec<String>
     Ok(gone)
 }
 
-/// A source's songs that left a playlist during sync. Another playlist may take them later in the sync.
-#[derive(Default)]
-pub struct Departures {
-    left: Vec<String>,
+/// Save each answer before the next network wait so it cannot overwrite a newer local edit.
+/// Leave ownership in place until the other playlists have answered.
+pub fn record(c: &mut Connection, update: Update) -> rusqlite::Result<()> {
+    let tx = c.transaction()?;
+    membership(&tx, update)?;
+    tx.commit()
 }
 
-impl Departures {
-    /// Record the answer before the next network wait so it cannot overwrite a newer local edit.
-    pub fn record(&mut self, c: &mut Connection, update: Update) -> rusqlite::Result<()> {
-        let tx = c.transaction()?;
-        let left = membership(&tx, update)?;
-        tx.commit()?;
-        self.left.extend(left);
-        Ok(())
-    }
-
-    /// Check membership only once the source's other answers and any intervening edits are in.
-    pub fn finish(self, c: &mut Connection) -> rusqlite::Result<Vec<String>> {
-        if self.left.is_empty() {
-            return Ok(Vec::new());
-        }
-        let tx = c.transaction()?;
-        let gone = unheld(&tx, self.left)?;
-        tx.commit()?;
-        Ok(gone)
-    }
+/// A download brought by a playlist and now held by none is pending removal. Reconcile from
+/// the database so a later sync can finish an interrupted one, even if a playlist disappeared.
+pub fn finish(c: &mut Connection) -> rusqlite::Result<Vec<String>> {
+    let tx = c.transaction()?;
+    let mut gone: Vec<String> = nori_db::decoded(
+        tx.prepare_cached(
+            "DELETE FROM kept_brought WHERE server=sid()
+               AND NOT EXISTS (SELECT 1 FROM kept_songs WHERE server=sid() AND song=kept_brought.song)
+             RETURNING song",
+        )?.query_map([], |r| r.get(0))?,
+        "kept playlists",
+    )?;
+    tx.commit()?;
+    gone.sort_unstable();
+    Ok(gone)
 }
 
 fn membership(c: &Connection, update: Update) -> rusqlite::Result<Vec<String>> {
@@ -210,10 +207,9 @@ mod tests {
         keep(&mut c, "q", &ids(&["shared"]), &[]).unwrap();
 
         let q = Update::Keep { id: "q".into(), name: None, songs: ids(&["moved", "own"]), brought: vec![] };
-        let mut departures = Departures::default();
-        departures.record(&mut c, Update::Vanished("p".into())).unwrap();
-        departures.record(&mut c, q).unwrap();
-        assert_eq!(departures.finish(&mut c).unwrap(), ["shared"]);
+        record(&mut c, Update::Vanished("p".into())).unwrap();
+        record(&mut c, q).unwrap();
+        assert_eq!(finish(&mut c).unwrap(), ["shared"]);
         assert_eq!(kept(&mut c).unwrap(), ["q"]);
         assert_eq!(vanished(&mut c, "q").unwrap(), ["moved"], "the separate download stays");
     }
