@@ -817,6 +817,36 @@ fn channels_in_an_old_book_survive_upgrading_and_meeting_a_new_device() {
     assert_eq!(c.servers.len(), 2, "after upgrade");
 }
 
+/// The duplicates there before profiles said where they are from.
+#[test]
+fn one_account_added_on_two_devices_merges_after_both_upgrade() {
+    let (mut a, mut b) = (Device::new("a", vec![youtube("one")]), Device::new("b", vec![youtube("two")]));
+    a.meet(&mut b);
+    for d in [&mut a, &mut b] {
+        let mut old = serde_json::to_value(&d.book).unwrap();
+        for record in old["records"].as_array_mut().unwrap() {
+            record["shared"].as_object_mut().unwrap().remove("origin");
+        }
+        d.book = serde_json::from_value(old).unwrap();
+        d.book.resume(&mut d.servers, &d.here, d.by, 1000);
+    }
+    let said = a.say();
+    b.hears(said);
+    let said = b.say();
+    a.hears(said);
+    for _ in 0..2 {
+        for id in a.ids().into_iter().map(String::from).collect::<Vec<_>>() {
+            let said = a.names_account(&id, "UC1");
+            b.hears(said);
+        }
+        for id in b.ids().into_iter().map(String::from).collect::<Vec<_>>() {
+            let said = b.names_account(&id, "UC1");
+            a.hears(said);
+        }
+    }
+    assert_eq!((a.servers.len(), b.servers.len()), (1, 1));
+}
+
 #[test]
 fn an_unnamed_session_rejoins_only_after_confirmation_even_after_restart() {
     let (mut a, mut b) = (Device::new("a", vec![youtube("own")]), Device::new("b", vec![]));

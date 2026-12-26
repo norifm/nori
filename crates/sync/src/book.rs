@@ -328,7 +328,9 @@ impl Book {
                     let before = &self.records[i].shared;
                     let profile = self.members_out(body(s, here, Some(&before.profile)));
                     let plugin = here.plugin(&s.kind).or_else(|| before.plugin.clone());
-                    if self.records[i].off || profile != before.profile || plugin != before.plugin {
+                    // One added here before profiles said where they are from says so now.
+                    let origin = before.origin.clone().or_else(|| (!self.records[i].from_sync && matches!(s.kind, ServerKind::Plugin { .. })).then(|| by.into()));
+                    if self.records[i].off || profile != before.profile || plugin != before.plugin || origin != before.origin {
                         // Switched back on after a removal: made over it, so it is not a change the removal beats.
                         let marker = self.removed.iter().find(|m| m.id == before.id).map(|m| [m.stamp.clone()].into_iter().chain(m.base.iter().cloned()));
                         let base = bases(before.as_base().into_iter().chain(marker.into_iter().flatten()));
@@ -337,7 +339,7 @@ impl Book {
                         if !s.own_address && moves(&profile, &r.shared.profile) {
                             r.shared.moved = Some(stamp.clone());
                         }
-                        (r.off, r.shared.profile, r.shared.plugin, r.shared.stamp, r.shared.base) = (false, profile, plugin, stamp, base);
+                        (r.off, r.shared.profile, r.shared.plugin, r.shared.origin, r.shared.stamp, r.shared.base) = (false, profile, plugin, origin, stamp, base);
                         let id = r.shared.id.clone();
                         self.removed.retain(|m| m.id != id);
                         out.profiles.push(self.records[i].shared.clone());

@@ -724,8 +724,6 @@ mod tests {
         let c = nori_core::db::open(&db, "a").unwrap();
         c.execute_batch("INSERT INTO downloads(server,id,ts,named,done) VALUES ('a','same',0,1,1),('b','same',0,1,1),('a','half',0,1,0)").unwrap();
         drop(c);
-        assert!(settings.has_profile_data("a") && settings.has_profile_data("b"));
-        assert!(!settings.has_profile_data("empty"));
         assert_eq!(download_owner(&old).as_deref(), Some("a"));
         let names = profile_download_names(&db, "a").unwrap();
         assert!(names.contains(&old) && names.contains(&partial) && !names.contains(&kept));

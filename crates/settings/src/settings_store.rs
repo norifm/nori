@@ -733,11 +733,15 @@ impl Settings {
         self.kept.read().as_ref()?.app_value(key)
     }
 
-    /// A merge can discard an empty duplicate. If the database cannot answer, keep the profile.
-    pub fn has_profile_data(&self, id: &str) -> bool {
+    /// Gives what the user did in profile `old` to `into`, which sync found to be the same account
+    /// (`db::merge_server`). Whether `old` has to stay: it holds files, or the database cannot say.
+    pub fn merge_profile(&self, old: &str, into: &str) -> bool {
         let Some(db) = self.app_db() else { return true };
-        let connection = db.lock();
-        db::has_profile_data(&connection, &crate::settings::server_db_id(id)).unwrap_or(true)
+        let merged = db::merge_server(&mut db.lock(), &crate::settings::server_db_id(old), &crate::settings::server_db_id(into));
+        merged.unwrap_or_else(|e| {
+            nori_model::alog::info(&format!("sync: a merged profile's data stays with it: {e}"));
+            true
+        })
     }
 
     /// The app database the settings were opened from, for other app-wide tables; None before it is open.

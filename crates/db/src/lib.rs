@@ -603,19 +603,45 @@ const FORGET_BATCH: i64 = if cfg!(test) { 1 } else { 1_000 };
 #[cfg(not(target_arch = "wasm32"))]
 const FORGET_PAUSE: std::time::Duration = std::time::Duration::from_millis(5);
 
-/// A profile with local data must remain accessible under its original ID after a sync merge.
-/// The settings connection can be open before the first library created the per-profile tables.
-pub fn has_profile_data(c: &Connection, server: &str) -> rusqlite::Result<bool> {
-    let mut tables = c.prepare_cached("SELECT name FROM sqlite_master WHERE type='table'")?;
-    for name in tables.query_map([], |row| row.get::<_, String>(0))? {
-        let name = name?;
-        if SERVER_TABLES.contains(&name.as_str()) && c.query_row(
-            &format!("SELECT EXISTS(SELECT 1 FROM {name} WHERE server=?1)"), [server], |row| row.get(0),
-        )? {
-            return Ok(true);
+/// What the user did in a profile, which no server gives back.
+const OWN_TABLES: [&str; 8] = [
+    "pending", "plays", "searches", "playlist_played", "mix_excluded", "smart_playlists", "favorites_here", "imported_playlists",
+];
+
+/// Gives what the user did in profile `old` to `into`, a profile of the same account: history, favorites,
+/// playlists made here. Where both have a row, that of `into` stays. Returns whether `old` still holds
+/// files: its downloads, named after it, stay with it.
+pub fn merge_server(c: &mut Connection, old: &str, into: &str) -> rusqlite::Result<bool> {
+    let tx = c.transaction()?;
+    // The settings are open before the first library made its tables.
+    let there = |t: &str| tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)", [t], |r| r.get::<_, bool>(0));
+    // Every profile counts its own playlists from 1: these go on after those of `into`.
+    if there("mixed_playlists")? && there("mixed_playlist_songs")? && there("imported_playlists")? {
+        let after: i64 = tx.query_row("SELECT coalesce(max(CAST(id AS INTEGER)), 0) FROM mixed_playlists WHERE server=?1", [into], |r| r.get(0))?;
+        for (t, id, only) in [("mixed_playlists", "id", ""), ("mixed_playlist_songs", "playlist", ""), ("imported_playlists", "id", " AND mixed=1")] {
+            tx.execute(&format!("UPDATE {t} SET server=?2, {id}=CAST(CAST({id} AS INTEGER) + ?3 AS TEXT) WHERE server=?1{only}"), params![old, into, after])?;
         }
     }
-    Ok(false)
+    for t in OWN_TABLES.into_iter().chain(["scrobbles_waiting"]) {
+        if there(t)? {
+            tx.execute(&format!("UPDATE OR IGNORE {t} SET server=?2 WHERE server=?1"), [old, into])?;
+        }
+    }
+    if there("song_stats")? {
+        tx.execute(
+            "INSERT INTO song_stats SELECT ?2, song_id, plays, skips, last_played_ms, heard_ms_total, taste FROM song_stats WHERE server=?1
+             ON CONFLICT(server, song_id) DO UPDATE SET plays=plays+excluded.plays, skips=skips+excluded.skips,
+               last_played_ms=max(last_played_ms, excluded.last_played_ms), heard_ms_total=heard_ms_total+excluded.heard_ms_total",
+            [old, into],
+        )?;
+        tx.execute("DELETE FROM song_stats WHERE server=?1", [old])?;
+    }
+    let mut files = false;
+    for t in ["downloads", "local_files"] {
+        files |= there(t)? && tx.query_row(&format!("SELECT EXISTS(SELECT 1 FROM {t} WHERE server=?1)"), [old], |r| r.get(0))?;
+    }
+    tx.commit()?;
+    Ok(files)
 }
 
 /// Deletes all rows of `server`.
@@ -1247,6 +1273,32 @@ mod tests {
         assert_eq!(read(format!("SELECT {} FROM downloads i", items::SONG)), [("b".to_string(), theirs)]);
     }
 
+    /// Profiles found to be one account: what the user did in either is in the one left.
+    #[test]
+    fn a_merged_profile_hands_over_what_the_user_did_in_it() {
+        let dir = nori_testdir::TempDir::new("nori-merge");
+        let mut c = open(dir.join("nori.db").to_str().unwrap(), "old").unwrap();
+        c.execute_batch(
+            r#"INSERT INTO plays(server, song_id, started_ms, heard_ms, duration_ms, completed, skipped, hour, day) VALUES('old','s',1,1,1,1,0,0,0), ('new','s',2,1,1,1,0,0,0);
+               INSERT INTO song_stats VALUES('old','s',2,1,5,10,0), ('new','s',3,0,4,20,0), ('old','t',1,0,1,1,0);
+               INSERT INTO searches VALUES('old','blue',1), ('new','blue',2);
+               INSERT INTO mixed_playlists VALUES('old','1','Old',1), ('new','1','New',1);
+               INSERT INTO mixed_playlist_songs VALUES('old','1',0,'a'), ('new','1',0,'b');
+               INSERT INTO imported_playlists VALUES('old',1,'1','link','[]',0), ('old',0,'1','other','[]',0);
+               INSERT INTO cache(server, key, body, ts) VALUES('old','home',x'00',1);"#,
+        )
+        .unwrap();
+        assert!(!merge_server(&mut c, "old", "new").unwrap(), "a cached page is no file");
+        let one = |sql: &str| c.query_row(sql, [], |r| r.get::<_, String>(0)).unwrap();
+        assert_eq!(one("SELECT count(*) || '' FROM plays WHERE server='new'"), "2");
+        assert_eq!(one("SELECT group_concat(song_id || plays || skips || last_played_ms || '-' || heard_ms_total) FROM song_stats WHERE server='new'"), "s515-30,t101-1");
+        assert_eq!(one("SELECT group_concat(ts) || '' FROM searches WHERE server='new'"), "2");
+        assert_eq!(one("SELECT group_concat(p.name || s.song) FROM mixed_playlists p JOIN mixed_playlist_songs s ON s.server=p.server AND s.playlist=p.id WHERE p.server='new'"), "Newb,Olda");
+        assert_eq!(one("SELECT group_concat(id || link) FROM imported_playlists WHERE server='new' ORDER BY mixed"), "1other,2link");
+        c.execute("INSERT INTO downloads(server, id, ts, done) VALUES('old', 's', 1, 0)", []).unwrap();
+        assert!(merge_server(&mut c, "old", "new").unwrap(), "a download, whole or in part, stays reachable");
+    }
+
     #[test]
     fn servers_isolated_and_forgotten() {
         let dir = nori_testdir::TempDir::new("one-db");
@@ -1260,9 +1312,7 @@ mod tests {
         assert!(search(&def, "bones", 10).unwrap().songs.is_empty());
         assert_eq!(search(&x1, "bones", 10).unwrap().songs[0].id, "b1");
 
-        assert!(has_profile_data(&open_app(&path).unwrap(), "x1").unwrap());
         forget_server(&def, "x1").unwrap();
-        assert!(!has_profile_data(&open_app(&path).unwrap(), "x1").unwrap());
         assert!(search(&x1, "bones", 10).unwrap().songs.is_empty());
         assert_eq!(search(&def, "airbag", 10).unwrap().songs.len(), 1);
         drop((def, x1));

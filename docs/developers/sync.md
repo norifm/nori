@@ -476,12 +476,13 @@ names the versions it was made over (`Shared::base`, the latest 32). The rules:
   may bring the profile back.
 - Matching server profiles share a kind, address and user. Plugin profiles merge by account only
   when their providers name the same account and their sync identities originated on different
-  devices. A missing origin on an older profile leaves it apart. Two channels added together stay
+  devices. The device that made an older profile adds its origin after an update. Two channels added together stay
   separate (`Shared::beside`).
 - At pairing the sending device's identity wins. Later merges keep the lower sync identity.
   Each device keeps its current sign-in, then prefers the profile added there. The open profile
-  follows the merge. Only deletions reach the client's cleanup code. If the other ID holds local
-  data such as downloads or history, its profile stays available with sync off.
+  follows the merge. The history, favorites and playlists made under the other ID move to the one
+  kept (`db::merge_server`). The other profile goes, unless it has downloads: then it stays available
+  with sync off.
 - A group names its members by their sync identities. Each device translates those into local IDs
   as the profiles arrive. When two members merge, their groups keep one entry at the first
   position either occupied. An open group reloads when a member changes.

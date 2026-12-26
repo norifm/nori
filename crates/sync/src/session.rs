@@ -330,27 +330,32 @@ impl Profiles<'_> {
                 Some(value)
             }
             Self::Stored(settings) => {
-                let mut local = Vec::new();
+                let (mut local, mut replaced) = (Vec::new(), Vec::new());
                 let result = settings.update(|prefs| {
                     let (value, next) = change(&prefs.servers);
                     if let Some(next) = next {
                         let (mut after, synced) = crate::syncing::synced(prefs, next.servers, &next.replaced);
-                        // Keep the original ID reachable until we know it holds no local data.
-                        for (old, _) in next.replaced {
-                            if let Some(s) = prefs.servers.iter().find(|s| s.id == old) {
+                        // Reachable under its own id until it is known to hold no files.
+                        for (old, _) in &next.replaced {
+                            if let Some(s) = prefs.servers.iter().find(|s| s.id == *old) {
                                 local.push(SavedServer { sync_off: true, ..s.clone() });
                             }
                         }
                         after.servers.extend_from_slice(&local);
+                        replaced = next.replaced;
                         *prefs = after;
                         out.applied.push(synced);
                     }
                     value
                 });
-                // Check outside the settings lock. Never discard an intervening edit.
-                local.retain(|s| !settings.has_profile_data(&s.id));
+                // Outside the settings lock. In the order they merged, so what one had goes on with the next.
+                let kept: Vec<&str> = replaced.iter().filter(|(old, into)| settings.merge_profile(old, into)).map(|(old, _)| old.as_str()).collect();
+                local.retain(|s| !kept.contains(&s.id.as_str()));
                 if !local.is_empty() {
                     settings.update(|prefs| prefs.servers.retain(|s| !local.contains(s)));
+                    if let Some(told) = out.applied.last_mut() {
+                        told.removed.extend(local.into_iter().map(|s| s.id));
+                    }
                 }
                 result
             }

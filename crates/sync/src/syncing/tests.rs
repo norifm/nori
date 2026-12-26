@@ -2099,25 +2099,37 @@ fn merged_profiles_are_not_deletions() {
 }
 
 #[test]
-fn the_current_login_wins_and_local_data_remains_accessible_after_a_merge() {
+fn the_current_login_wins_a_merge_and_takes_what_was_done_in_the_other() {
     use crate::profile::tests::youtube;
-    let hub = Hub::new(NOW);
-    let a = Device::new(&hub, Reach::Computer, vec![youtube("own")]);
-    let b = Device::new(&hub, Reach::Computer, vec![youtube("other")]);
-    pair(&a, &b);
-    let imported = a.settings.current().unwrap().servers[1].id.clone();
-    let sign_in = |id: &str| a.syncing.signed_in(id.into(), Some("UC1".into()), Some("Ann".into()));
-    assert_eq!(sign_in("own"), SignInCheck::Accepted);
-    a.settings.update(|p| p.servers[0].user.clear());
-    assert!(matches!(a.syncing.signed_in("own".into(), Some("UC2".into()), None), SignInCheck::OtherAccount { .. }));
-    let db = a.settings.app_db().unwrap();
-    db.lock().execute("INSERT INTO favorites_here VALUES('own', 2, 'song', '{}', 0)", []).unwrap();
-    assert_eq!(sign_in(&imported), SignInCheck::Accepted);
-    settle(&[&a, &b]);
-    let prefs = a.settings.current().unwrap();
-    assert_eq!(prefs.active_server_id, imported);
-    assert_eq!(prefs.active_server().unwrap().user, "Ann");
-    assert!(prefs.servers.iter().any(|s| s.id == "own" && s.sync_off));
-    assert!(a.told.synced.lock().unwrap().iter().all(|s| s.removed.is_empty()));
-    assert!(a.settings.has_profile_data("own"));
+    for downloaded in [false, true] {
+        let hub = Hub::new(NOW);
+        let a = Device::new(&hub, Reach::Computer, vec![youtube("own")]);
+        let b = Device::new(&hub, Reach::Computer, vec![youtube("other")]);
+        pair(&a, &b);
+        let imported = a.settings.current().unwrap().servers[1].id.clone();
+        let sign_in = |id: &str| a.syncing.signed_in(id.into(), Some("UC1".into()), Some("Ann".into()));
+        assert_eq!(sign_in("own"), SignInCheck::Accepted);
+        a.settings.update(|p| p.servers[0].user.clear());
+        assert!(matches!(a.syncing.signed_in("own".into(), Some("UC2".into()), None), SignInCheck::OtherAccount { .. }));
+        let db = a.settings.app_db().unwrap();
+        db.lock().execute("INSERT INTO favorites_here VALUES('own', 2, 'song', '{}', 0)", []).unwrap();
+        if downloaded {
+            db.lock().execute("INSERT INTO downloads(server, id, ts, done) VALUES('own', 'song', 1, 1)", []).unwrap();
+        }
+        assert_eq!(sign_in(&imported), SignInCheck::Accepted);
+        settle(&[&a, &b]);
+        let prefs = a.settings.current().unwrap();
+        assert_eq!(prefs.active_server_id, imported);
+        assert_eq!(prefs.active_server().unwrap().user, "Ann");
+        let favorite: String = db.lock().query_row("SELECT server FROM favorites_here", [], |r| r.get(0)).unwrap();
+        assert_eq!(favorite, imported);
+        let removed: Vec<String> = a.told.synced.lock().unwrap().iter().flat_map(|s| s.removed.clone()).collect();
+        if downloaded {
+            assert!(prefs.servers.iter().any(|s| s.id == "own" && s.sync_off), "its downloads stay reachable");
+            assert!(removed.is_empty());
+        } else {
+            assert_eq!(prefs.servers.len(), 1);
+            assert_eq!(removed, ["own"], "the client clears what was cached for it");
+        }
+    }
 }
