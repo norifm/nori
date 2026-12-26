@@ -325,7 +325,7 @@ fn run_with(o: Options, root: &Arc<Root>) -> Result<(), String> {
     app.protocol = picker.as_ref().map_or("off", |p| protocol_name(p.protocol_type()));
     app.settings.own.data = o.data.display().to_string();
     app.settings.own.kinds = root.plugins().kinds.clone();
-    app.settings.own.device = own::text(&root.app.settings, own::DEVICE).unwrap_or_default();
+    app.settings.own.device = own::output(&root.app.settings, own::DEVICE).unwrap_or_default();
     let art = picker.clone().map(Art::new);
     let mpris = o.mpris.then(|| nori_mpris::Mpris::start("").ok().map(Arc::new)).flatten();
     let told = Arc::new(crate::pairing::Told { root: root.clone(), tx: tx.clone() });
@@ -401,7 +401,7 @@ impl Runner {
         let o = Open {
             root: self.root.clone(),
             profile,
-            output: self.o.output.clone().unwrap_or_else(|| Output::Card(own::text(&self.root.app.settings, own::DEVICE))),
+            output: self.o.output.clone().unwrap_or_else(|| Output::Card(own::output(&self.root.app.settings, own::DEVICE))),
             images: app.images,
             offline: self.o.offline,
             mpris: self.mpris.clone(),

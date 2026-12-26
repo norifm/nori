@@ -304,7 +304,7 @@ pub enum Data {
 
 /// Desktop-only settings, stored as app values in the database.
 pub mod own {
-    pub use nori_host::desktop::own::{number, text};
+    pub use nori_host::desktop::own::{number, output, text};
     pub const VOLUME: &str = "desktop.volume";
     /// Output device name; empty for the system default.
     pub const DEVICE: &str = "desktop.device";
@@ -382,7 +382,7 @@ impl Session {
         let o = nori_host::desktop::DesktopOpen {
             root,
             profile,
-            output: output.unwrap_or_else(|| nori_host::desktop::Output::Card(own::text(settings, own::DEVICE))),
+            output: output.unwrap_or_else(|| nori_host::desktop::Output::Card(own::output(settings, own::DEVICE))),
             volume: own::number(settings, own::VOLUME, 1.0),
             covers: Some(nori_covers::Config { memory_bytes: 0, kept_dir: Some(root.data().join("download-covers")), ..nori_covers::Config::new(root.data().join("covers")) }),
             offline: false,
