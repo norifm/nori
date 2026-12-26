@@ -181,8 +181,8 @@ pub extern "C" fn nori_ios_library_waits() -> i32 {
 /// `previous` is a NUL-terminated JSON array of keys, or NULL.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_remote_devices(previous: *const c_char, expanded: i32) -> *mut c_char {
-    use nori_core::places::{places, PlaceKind, PlaceList};
     nori_core::door::door(|| {
+        use nori_core::places::{places, PlaceKind, PlaceList};
         let order = serde_json::from_str(&c_text(previous)).unwrap_or_default();
         with_session(|s| {
             let remote = s.remote();
