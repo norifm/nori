@@ -65,11 +65,6 @@ impl Core {
         Ok(())
     }
 
-    pub(crate) fn import_forget(&self, mixed: bool, id: &str) -> crate::Result<()> {
-        self.db.lock().execute("DELETE FROM imported_playlists WHERE server=sid() AND mixed=?1 AND id=?2", params![mixed, id])?;
-        Ok(())
-    }
-
     /// The imported playlists checked last before `before_ms`, as playlists of this core's source.
     fn imports_due(&self, before_ms: i64) -> crate::Result<Vec<(bool, String)>> {
         let c = self.db.lock();
@@ -77,6 +72,12 @@ impl Core {
         let rows = st.query_map([before_ms], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(db::decoded(rows, "imported playlists")?)
     }
+}
+
+/// Stop following a deleted playlist, in the deletion transaction for a mixed playlist.
+pub(crate) fn forget(c: &rusqlite::Connection, mixed: bool, id: &str) -> crate::Result<()> {
+    c.execute("DELETE FROM imported_playlists WHERE server=sid() AND mixed=?1 AND id=?2", params![mixed, id])?;
+    Ok(())
 }
 
 /// Releases an imported playlist marked as being updated.
@@ -289,6 +290,11 @@ mod tests {
         let p1 = crate::Playlist { id: "p1".into(), ..Default::default() };
         assert!(c.clone().playlist_imported(p1.clone()));
         assert!(!c.clone().playlist_imported(crate::Playlist { id: "old".into(), ..Default::default() }));
+
+        // A refused deletion leaves the link and the original song matches for the next update.
+        fake.answer(r#"{"subsonic-response":{"status":"failed","error":{"code":50,"message":"Forbidden"}}}"#);
+        assert!(matches!(block(c.clone().playlist_change(p1.clone(), PlaylistChange::Delete)), Err(crate::transport::NetError::PlaylistReadOnly)));
+        assert!(c.clone().playlist_imported(p1.clone()));
 
         // B left the list, New and Nowhere came; the playlist holds a song added by hand.
         for answer in [embed(&["A", "New", "Nowhere"]), playlist_songs(&["a", "mine", "b"]), r#"{"subsonic-response":{"status":"ok","searchResult3":{}}}"#.into(), r#"{"subsonic-response":{"status":"ok","searchResult3":{}}}"#.into(), playlist_songs(&["a", "mine", "b"]), OK.into(), OK.into()] {
