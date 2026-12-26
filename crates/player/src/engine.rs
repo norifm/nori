@@ -19,11 +19,13 @@ use peak::PeakGuard;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
+use crate::apart::{Passage, Quiet, Spans};
 use crate::automix::analysis::Analyzer;
 use crate::key::ItemKey;
 use crate::stage::{no_facts, SongFacts};
 use crate::automix::mixer::{MixRelease, Mixer};
-use crate::types::{MixSpan, TransitionPlan};
+use crate::transitions::Parting;
+use crate::types::{MixSpan, Part, TransitionPlan};
 use crate::automix::resample::{Resampler, Tables};
 use crate::pcm::{ByteStretcher, Format};
 
@@ -87,6 +89,9 @@ pub struct Plan {
     /// Made while an analysis it would use is still to come: it may change when that lands, so the
     /// seek bar shows it only once its ending is made.
     pub awaits_analysis: bool,
+    /// Taken instead once the song's ending is at hand without its singer ([`Parting`]). The seek bar shows neither before
+    /// that is settled.
+    pub parted: Option<Box<TransitionPlan>>,
 }
 
 impl PartialEq for Plan {
@@ -203,6 +208,9 @@ pub trait Host {
     /// The transition out of song `outgoing_id` as queue entry `outgoing_seq` (the same song queued twice
     /// ends twice, each time into what follows it), or `None` for gapless.
     fn plan_for(&mut self, outgoing_id: &ItemKey, outgoing_seq: u64) -> Option<Plan>;
+    /// The player's word on the ending of song `outgoing_id` as queue entry `outgoing_seq`: what it is asked for next is
+    /// planned with it.
+    fn parting(&mut self, _outgoing_id: &ItemKey, _outgoing_seq: u64, _parting: Parting) {}
     /// `Some(length in ms, 0 if unknown)` if `song_id` still needs analysing; sizes the analyser up front.
     fn wants_analysis(&mut self, song_id: &ItemKey) -> Option<u64>;
     /// The analyser finished `song_id`: `frames` at `rate`, `channels` wide.
@@ -572,6 +580,12 @@ struct Flight {
     measure_next: bool,
     /// The incoming song stretched, through the mix and its tempo ramp.
     stretch: Option<Stretch>,
+    /// The incoming song without its singer, until the singer comes in.
+    quiet: Option<Quiet>,
+    /// The ending without its singer, from where it goes over to that; None within where it plays as it is.
+    parted: Option<Option<Quiet>>,
+    /// The song (its serial) whose ending was held without its singer and is let go unmixed, and where the singer went, ms.
+    sing_again: Option<(u64, i64)>,
     /// Where stretched or looped incoming audio is stamped.
     clock: Option<Clock>,
     /// The incoming opening looped.
@@ -593,10 +607,6 @@ struct DrumInput {
     /// Song frames per frame of `data`, in runs of bytes: a glide changes it many times in what is kept.
     paces: VecDeque<(usize, f64)>,
 }
-
-/// How much of a song with a part held back a turn mixes: telling a singer from the band takes seconds of audio before the
-/// first sample, and a slow browser's worker has half a second to hand audio over in.
-const HELD_TURN_US: i64 = 200_000;
 
 /// Runs of [`DrumInput::paces`] kept: past it the last ones blend.
 const PACES: usize = 256;
@@ -669,8 +679,10 @@ pub struct TransitionEngine {
     /// The mixer with the rate and channel count it was built for.
     mixer: Option<(Mixer, u32, usize)>,
     drum_input: DrumInput,
-    /// Bytes of a song with a part held back still mixed in this turn ([`TransitionEngine::begin_turn`]).
-    held_left: usize,
+    /// The next song's opening without its singer, for the mix into it ([`TransitionEngine::set_unsung`]).
+    unsung: Option<Arc<Passage>>,
+    /// The ending of the song flowing without its singer ([`TransitionEngine::set_ending`]). Kept through a seek.
+    ending: Option<Arc<Passage>>,
     loop_buf: Vec<u8>,
     /// The outgoing loop's seam ([`Seam`]).
     seam: Vec<u8>,
@@ -726,6 +738,18 @@ impl Plans {
             Plans::Led(p) => p.as_ref().filter(|(id, _)| id == outgoing_id).map(|(_, p)| (**p).clone()),
         }
     }
+
+    /// The same with `ending` at hand: one that needs another, which is not there any more or of another mix, is asked for
+    /// again without.
+    fn with_ending<H: Host>(&self, host: &mut H, id: &ItemKey, seq: u64, ending: Option<&Passage>) -> Option<Plan> {
+        let plan = self.plan_for(host, id, seq);
+        let needs = plan.as_ref().and_then(|p| Spans::ending(&p.mixer));
+        if matches!(self, Plans::Led(_)) || needs.is_none_or(|s| ending.is_some_and(|e| e.serves(&s))) {
+            return plan;
+        }
+        host.parting(id, seq, Parting::Open);
+        self.plan_for(host, id, seq)
+    }
 }
 
 impl Default for TransitionEngine {
@@ -754,7 +778,8 @@ impl TransitionEngine {
             stretch_pace: 1.0,
             mixer: None,
             drum_input: DrumInput::default(),
-            held_left: usize::MAX,
+            unsung: None,
+            ending: None,
             loop_buf: Vec::new(),
             seam: Vec::new(),
             out_stretch: None,
@@ -806,6 +831,53 @@ impl TransitionEngine {
         }
     }
 
+    /// The mix the song flowing is to end in, None within for no mix; None while that is not known.
+    pub(crate) fn mix_ahead(&self) -> Option<Option<&Plan>> {
+        match &self.flight.ending {
+            Ending::Ask => None,
+            Ending::Planned(p) if p.awaits_analysis => None,
+            Ending::Planned(p) => Some(Some(p)),
+            Ending::Gapless(_) | Ending::LetGo => Some(None),
+        }
+    }
+
+    /// The song flowing and the plan out of it while its ending can still become another one.
+    pub(crate) fn plan_open(&self) -> Option<(&StreamId, &Plan)> {
+        self.flight.plan_for.as_ref().zip(self.plan()).filter(|_| self.flight.phase == Phase::Pass)
+    }
+
+    /// The song [`TransitionEngine::mix_ahead`] is out of.
+    pub(crate) fn planned_out_of(&self) -> Option<&StreamId> {
+        self.flight.plan_for.as_ref()
+    }
+
+    /// The ending of the song flowing without its singer, once there is one.
+    pub(crate) fn set_ending(&mut self, passage: Option<Arc<Passage>>) {
+        self.ending = passage;
+    }
+
+    /// An ending without its singer goes out alone: the song's serial, and from which ms on it is to be read again.
+    pub(crate) fn sing_again(&mut self) -> Option<(u64, i64)> {
+        self.flight.sing_again.take()
+    }
+
+    /// The ending of the song announced plays as it is, held for no mix.
+    pub(crate) fn let_go(&mut self) {
+        self.flight.ending = Ending::LetGo;
+        self.flight.plan_for = self.playing_id.clone();
+    }
+
+    /// The plan out of song `id` as queue entry `seq`, as the ending at hand allows it.
+    pub(crate) fn plan_out_of<H: Host>(&mut self, host: &mut H, id: &ItemKey, seq: u64) -> Option<Plan> {
+        self.plans.with_ending(host, id, seq, self.ending.as_deref())
+    }
+
+    /// The opening of the song whose stream begins next, without its singer: told before
+    /// [`TransitionEngine::handle_discontinuity`], which mixes it in where the plan has the singer wait.
+    pub(crate) fn set_unsung(&mut self, passage: Option<Arc<Passage>>) {
+        self.unsung = passage;
+    }
+
     /// The mix planned out of stream `serial`, from when it is asked for until the stream has gone: none
     /// for a gapless ending, nor while its plan awaits an analysis (a fallback made meanwhile plays unshown).
     pub fn mix_out(&self, serial: u64) -> Option<MixSpan> {
@@ -816,7 +888,7 @@ impl TransitionEngine {
             Some(p) if p.serial == serial => self.plan(),
             _ => self.flight.made.as_ref().filter(|(m, _)| *m == serial).and_then(|(_, p)| p.as_ref()),
         }?;
-        (plan.duration_us() > 0 && !plan.awaits_analysis).then_some(MixSpan { start_ms: plan.mixer.out_start_ms, length_ms: plan.held_us() / 1000 })
+        (plan.duration_us() > 0 && !plan.awaits_analysis && plan.parted.is_none()).then_some(MixSpan { start_ms: plan.mixer.out_start_ms, length_ms: plan.held_us() / 1000 })
     }
 
     /// How the ending of stream `serial` was made: `Some(plan)` once its hold began or its last buffer
@@ -1073,10 +1145,16 @@ impl TransitionEngine {
         // A ringing return was fed at the song's gain. Keep the dry
         // signal in the same units until the last reflection.
         let ringing = self.flight.release.as_ref().is_some_and(MixRelease::ringing);
-        let chained = gain != 1.0 && !ringing && self.flight.phase == Phase::Pass && self.flight.stretch.is_none() && !self.converting() && down.applies_gain();
-        let scaled = (gain != 1.0 && !chained).then(|| {
+        let unsung = self.goes_unsung(pts_us, buffer.len(), native);
+        let chained = gain != 1.0 && !unsung && !ringing && self.flight.phase == Phase::Pass && self.flight.stretch.is_none() && !self.converting() && down.applies_gain();
+        let scaled = (unsung || gain != 1.0 && !chained).then(|| {
             let mut b = self.copy_of(buffer);
-            crate::pcm::scale_dithered(&mut b, native.encoding, gain, native.channels, &mut self.dither);
+            if gain != 1.0 {
+                crate::pcm::scale_dithered(&mut b, native.encoding, gain, native.channels, &mut self.dither);
+            }
+            if let Some(Some(q)) = self.flight.parted.as_ref().filter(|_| unsung) {
+                q.apply(&mut b, pts_us - self.offset_us, gain, native.encoding);
+            }
             b
         });
         let taken = self.route(down, host, buffer, scaled.as_deref().unwrap_or(buffer), pts_us, out, native, if chained { gain } else { 1.0 });
@@ -1084,6 +1162,28 @@ impl TransitionEngine {
             self.recycle(b);
         }
         taken
+    }
+
+    /// Whether any of the `bytes` at `pts_us` are the ending without its singer. Settled at the first of them: they do not go
+    /// in the middle of a line.
+    fn goes_unsung(&mut self, pts_us: i64, bytes: usize, native: Format) -> bool {
+        if matches!(self.flight.phase, Phase::Mix { .. }) {
+            return false;
+        }
+        let (us, frames) = (pts_us - self.offset_us, bytes / native.frame_bytes());
+        if self.flight.parted.is_none() {
+            let of = self.flight.plan_for.as_ref().filter(|id| self.playing_id.as_ref() == Some(id)).and(self.plan());
+            let Some(spans) = of.and_then(|p| Spans::ending(&p.mixer)).filter(|s| s.begin_by(us + native.us(bytes))) else { return false };
+            self.flight.parted = Some(self.ending.clone().and_then(|e| Quiet::new(e, Some(spans), native.rate, native.channels)).map(Quiet::for_good));
+        }
+        let let_go = matches!(self.flight.ending, Ending::LetGo);
+        self.flight.parted.as_mut().and_then(Option::as_mut).is_some_and(|q| {
+            if let_go {
+                // Played on after all: the next song never came.
+                q.let_back(us, native.rate);
+            }
+            q.touches(us, frames, native.rate)
+        })
     }
 
     /// Routes a buffer by phase. `raw` is unscaled (for the analyser), `buffer` is at the song's gain
@@ -1170,10 +1270,18 @@ impl TransitionEngine {
         let track_pos = pts_us - self.offset_us;
         let fb = out.frame_bytes();
         let frames = (buf.len() / fb) as i64;
-        let start_frame = p.map_or(i64::MAX, |(start_us, _)| {
+        let start_of = |p: Option<(i64, i64)>| p.map_or(i64::MAX, |(start_us, _)| {
             let frames = (start_us - track_pos) * out.rate as i64 ;
             (frames + if frames >= 0 { 500_000 } else { -500_000 }) / 1_000_000
         });
+        let mut start_frame = start_of(p);
+        if let Some(id) = self.flight.plan_for.as_ref().filter(|_| start_frame < frames && self.plan().is_some_and(|p| p.parted.is_some())) {
+            // It begins before the player had its say (read anew right there): this is the mix, for whoever asks.
+            host.parting(&id.song, id.seq, Parting::Refused);
+            self.flight.ending = Ending::Ask;
+            p = self.refresh_plan(host);
+            start_frame = start_of(p);
+        }
         // Past the start but inside the transition (a seek): hold what is left. At or past its end: nothing to hold.
         let skip_transition = p.is_some_and(|(_, duration_us)| start_frame <= -duration_us * out.rate as i64 / 1_000_000);
         if start_frame >= frames || skip_transition {
@@ -1291,7 +1399,8 @@ impl TransitionEngine {
             if matches!(self.analysis, Analysis::On { .. }) && self.current_id.as_ref() == Some(id) && host.wants_analysis(&id.song).is_none() {
                 self.analysis = Analysis::Off;
             }
-            self.flight.ending = self.plans.plan_for(host, &id.song, id.seq).map_or(Ending::Gapless(now), Ending::Planned);
+            let plan = self.plans.with_ending(host, &id.song, id.seq, self.ending.as_deref());
+            self.flight.ending = plan.map_or(Ending::Gapless(now), Ending::Planned);
             if self.flight.plan_for.as_ref() != Some(id) {
                 self.flight.plan_for = Some(id.clone());
             }
@@ -1325,11 +1434,15 @@ impl TransitionEngine {
         let mixer = self.ensure_mixer(out);
         mixer.prepare(&p.mixer);
         let mut blocks = POOL_BLOCKS;
+        if p.mixer.out_unsung_from_ms.is_some() {
+            blocks += 1;
+        }
         if p.mixer.held_back.is_some() {
             let delay = mixer.hold_delay() * out.frame_bytes();
             self.drum_input.data.reserve(delay + MIX_BLOCK);
             self.drum_input.paces.reserve(PACES);
-            blocks += delay.div_ceil(MIX_BLOCK);
+            // And one the song goes through without its singer.
+            blocks += delay.div_ceil(MIX_BLOCK) + 1;
         }
         let keep = p.mixer.keep_pitch;
         if p.out_stretching() && !self.out_stretch.as_ref().is_some_and(|(_, k, f)| *k == keep && *f == out) {
@@ -1438,6 +1551,7 @@ impl TransitionEngine {
     /// The next track begins (or a seek landed): start mixing into the hold, or let the hold go unmixed.
     pub fn handle_discontinuity<D: Downstream, H: Host>(&mut self, down: &mut D, host: &mut H) {
         self.end_stretch(host);
+        let unsung = self.unsung.take();
         let p = self.plan().cloned();
         let ending = self.flight.plan_for.clone().or_else(|| self.playing_id.clone());
         if p.is_some() && self.out.is_some() && matches!(self.flight.phase, Phase::Hold(h) if h.mixes()) {
@@ -1535,6 +1649,24 @@ impl TransitionEngine {
                         self.heard.audible_us = from - self.held_offset_us + self.flight.takeover.outgoing_us;
                     }
                 }
+                // The mixer turns a singer down that is still in the song.
+                let native = self.native(out);
+                self.flight.quiet = unsung.and_then(|u| Quiet::new(u, Spans::of(&p.mixer), native.rate, native.channels));
+                if p.mixer.out_unsung_from_ms.is_some() {
+                    if matches!(self.flight.parted, Some(Some(_))) {
+                        host.log("mixing: the old song plays on without its singer");
+                    } else {
+                        // Another device's plan, or one from another: there is no other to take instead.
+                        crate::automix::mixer::sink_singer(&mut p.mixer);
+                        host.log("mixing: the old song's singer is turned down, not taken out");
+                    }
+                }
+                if self.flight.quiet.is_some() {
+                    p.mixer.held_back = None;
+                    host.log("mixing: the next song comes without its singer");
+                } else if p.mixer.held_back.is_some_and(|h| h.part == Part::Voice) {
+                    host.log("mixing: the next song's singer is turned down, not taken out");
+                }
                 let m = self.ensure_mixer(out);
                 m.configure(&p.mixer);
                 // A late hold starts the mix curves that far in, coming in from the song if it was heard up to there.
@@ -1570,6 +1702,7 @@ impl TransitionEngine {
                 down.handle_discontinuity();
             }
         }
+        self.flight.parted = None;
         self.flight.ending = Ending::Ask;
         self.flight.plan_for = None;
     }
@@ -1666,7 +1799,7 @@ impl TransitionEngine {
             self.mix_src(host, &SILENCE[..n], self.offset_us + self.flight.lead_at_us, 1.0, out);
             self.flight.lead_at_us += out.us(n);
             self.flight.lead_left -= n;
-            if (!self.drain(down) || self.spent()) && self.flight.lead_left > 0 {
+            if !self.drain(down) && self.flight.lead_left > 0 {
                 return false;
             }
         }
@@ -1686,6 +1819,31 @@ impl TransitionEngine {
                 return;
             }
         }
+        let quieted = self.quieted(buffer, first_us, out);
+        let buffer = quieted.as_deref().unwrap_or(buffer);
+        self.mix_sung(host, buffer, first_us, out);
+        if let Some(b) = quieted {
+            self.recycle(b);
+        }
+    }
+
+    /// `buffer` of the incoming song from `first_us` on without its singer; None where it plays as it is.
+    fn quieted(&mut self, buffer: &[u8], first_us: i64, out: Format) -> Option<Vec<u8>> {
+        let native = self.native(out);
+        let us = first_us - self.offset_us;
+        let quiet = self.flight.quiet.take().filter(|q| !q.over(us, native.rate))?;
+        let changed = quiet.touches(us, buffer.len() / native.frame_bytes(), native.rate).then(|| {
+            let gain = if native.encoding == crate::pcm::Encoding::Float { self.gain } else { self.gain.min(1.0) };
+            let mut b = self.copy_of(buffer);
+            quiet.apply(&mut b, us, gain, native.encoding);
+            b
+        });
+        self.flight.quiet = Some(quiet);
+        changed
+    }
+
+    /// Mixes the incoming track, as it is to be heard, into the held ending.
+    fn mix_sung<H: Host>(&mut self, host: &mut H, buffer: &[u8], first_us: i64, out: Format) {
         if self.flight.clock.is_none() && (self.flight.stretch.is_some() || self.flight.repeat.is_some()) {
             // Started as far back as the repeats will carry it, so it reads the song's own time after them.
             let looped_us = self.flight.repeat.map_or(0, |r| span_us(r.left, r.pace, out));
@@ -1759,7 +1917,7 @@ impl TransitionEngine {
             } else {
                 self.end_repeat(host, r, out);
             }
-            if !self.drain(down) || self.spent() {
+            if !self.drain(down) {
                 return false;
             }
         }
@@ -1794,7 +1952,6 @@ impl TransitionEngine {
         if ahead == 0 || !matches!(self.flight.phase, Phase::Mix { .. }) {
             return self.mix_ready(host, src, src.len(), first_us, pace, out);
         }
-        self.held_left = self.held_left.saturating_sub(src.len());
 
         // Keep one separator delay plus at most one pooled block. Group tiny decoder
         // fragments so we don't move a whole window for every sample.
@@ -1810,9 +1967,6 @@ impl TransitionEngine {
             at += n;
             let ready = input.data.len().saturating_sub(ahead);
             if ready < 64 * fb {
-                if let Some((m, ..)) = self.mixer.as_mut() {
-                    m.hear_ahead(&input.data, out.encoding);
-                }
                 break;
             }
             let paced = input.pace_of(ready);
@@ -2186,24 +2340,13 @@ impl TransitionEngine {
         us > left
     }
 
-    /// Whether a part of the incoming song is being held back, which costs far more than mixing it whole.
-    fn holds_a_part(&self) -> bool {
-        matches!(self.flight.phase, Phase::Mix { .. }) && self.mixer.as_ref().is_some_and(|(m, ..)| m.lookahead_frames() > 0)
-    }
-
-    /// Starts a turn, which mixes [`HELD_TURN_US`] of a song with a part held back at most. Without turns there is no limit.
-    pub fn begin_turn(&mut self) {
-        self.held_left = self.out.map_or(usize::MAX, |out| out.bytes(HELD_TURN_US));
-    }
-
-    /// Whether this turn has mixed all it may: what is left waits for the next one, not for the output.
-    pub fn spent(&self) -> bool {
-        self.held_left == 0 && self.holds_a_part()
-    }
-
     /// Lets the held audio go unmixed (the next track never came, or the mix was cut short). A cut
     /// mix queues only the song's audio not yet mixed out. The converter is kept.
     fn abandon_transition<H: Host>(&mut self, host: &mut H) {
+        if let (Phase::Hold(_), Some(Some(_)), Some(id), Some(from)) = (self.flight.phase, &self.flight.parted, &self.flight.held_id, self.flight.held_from_us) {
+            let gone_ms = self.plan().and_then(|p| p.mixer.out_unsung_from_ms).unwrap_or(0);
+            self.flight.sing_again = Some((id.serial, gone_ms.max((from - self.held_offset_us) / 1000)));
+        }
         if let Some(out) = self.out.filter(|_| !self.drum_input.data.is_empty()) {
             self.finish_drum_input(host, out);
         }
@@ -2528,6 +2671,7 @@ impl TransitionEngine {
         }
         self.flight = Flight::default();
         self.stash.clear();
+        self.unsung = None;
         self.drum_input.clear();
         self.reported = i64::MIN;
         self.stretch_pace = 1.0;
@@ -2565,6 +2709,7 @@ impl TransitionEngine {
     pub fn reset<H: Host>(&mut self, host: &mut H) {
         self.clear(host);
         self.converter = None;
+        self.ending = None;
         self.out = None;
         self.mixer = None;
         self.drum_input = DrumInput::default();
@@ -2700,7 +2845,7 @@ mod tests {
         let mut t = plan::plan(None, None, 60_000, 60_000, &s);
         assert_eq!(t.duration_ms, 2000);
         (t.out_start_ms, t.in_start_ms, t.tempo_ratio, t.keep_pitch, t.tempo_ramp_ms, t.out_loop) = (start_us / 1000, 0, 1.0, true, 0, None);
-        Plan { incoming_id: ItemKey::own(to), mixer: t, awaits_analysis: false }
+        Plan { incoming_id: ItemKey::own(to), mixer: t, awaits_analysis: false, parted: None }
     }
 
     #[test]
@@ -2871,65 +3016,103 @@ mod tests {
         }
     }
 
-    /// The seconds a held singer is told apart by are read as they arrive, not all at once with the first block.
+    /// The next song comes without its singer where that was worked out in time. Where it was not, the mixer turns the
+    /// singer down as it does any second voice.
     #[test]
-    fn a_singer_held_back_is_read_ahead_as_the_song_arrives() {
-        let (mut e, mut d, mut h) = (TransitionEngine::new(), Down::default(), Host_::default());
-        let mut p = fade("b", 1_000_000);
-        p.mixer.held_back = Some(crate::types::HeldBack { part: crate::types::Part::Voice, from_ms: 0, at_ms: 1500, db: -24.0 });
-        h.plans.insert("a".into(), p.clone());
-        e.configure(&mut d, &mut h, stream("a", FMT));
-        feed(&mut e, &mut d, &mut h, &tone(0, 3.0), 0);
-        d.taken.clear();
-        e.configure(&mut d, &mut h, stream("b", FMT));
-        e.handle_discontinuity(&mut d, &mut h);
-        let song = [tone(-2000, 1.0), tone(4000, 5.0)].concat();
-        feed(&mut e, &mut d, &mut h, &song[..FMT.bytes(1_000_000)], 3_000_000);
-        assert!(d.taken.is_empty() && e.holds_a_part() && !e.spent());
-        assert_eq!(e.mixer.as_ref().unwrap().0.heard_ahead(), RATE as u64);
-        feed(&mut e, &mut d, &mut h, &song[FMT.bytes(1_000_000)..], 4_000_000);
-        assert!(!e.holds_a_part());
-        assert!(e.play_to_end_of_stream(&mut d, &mut h));
-        let mut mixer = Mixer::new(RATE, 2);
-        mixer.configure(&p.mixer);
-        let mut want = vec![0; song.len()];
-        mixer.process_bytes(&mut want, &song, FMT.encoding);
-        let heard: Vec<_> = d.taken.iter().flat_map(|(v, _)| v.iter().copied()).collect();
-        assert_eq!(heard.len(), want.len());
-        assert_eq!(heard.iter().zip(want).position(|(a, b)| *a != b), None);
-    }
-
-    /// Telling a singer from the band is too much work to do for seconds of a song in one turn: also for the silence before
-    /// it comes in and an opening's repeats, which one buffer sets off.
-    #[test]
-    fn a_turn_mixes_only_so_much_of_a_song_held_back() {
-        let looped = crate::types::InLoop { ms: 500, repeats: 4 };
-        for (delay, in_loop) in [(0, None), (1_800, None), (0, Some(looped))] {
+    fn the_next_song_comes_without_its_singer_or_with_them_turned_down() {
+        let voice = crate::types::HeldBack { part: crate::types::Part::Voice, from_ms: 0, at_ms: 1500, db: -60.0 };
+        let song = tone(4000, 6.0);
+        let heard = |passage: Option<Arc<Passage>>| {
             let (mut e, mut d, mut h) = (TransitionEngine::new(), Down::default(), Host_::default());
             let mut p = fade("b", 1_000_000);
-            p.mixer.held_back = Some(crate::types::HeldBack { part: crate::types::Part::Voice, from_ms: 0, at_ms: 1900, db: -24.0 });
-            (p.mixer.in_delay_ms, p.mixer.in_loop) = (delay, in_loop);
+            p.mixer.held_back = Some(voice);
             h.plans.insert("a".into(), p);
             e.configure(&mut d, &mut h, stream("a", FMT));
             feed(&mut e, &mut d, &mut h, &tone(0, 3.0), 0);
+            d.taken.clear();
+            e.configure(&mut d, &mut h, stream("b", FMT));
+            e.set_unsung(passage);
+            e.handle_discontinuity(&mut d, &mut h);
+            e.set_output_stream_offset_us(3_000_000);
+            feed(&mut e, &mut d, &mut h, &song, 3_000_000);
+            assert!(e.play_to_end_of_stream(&mut d, &mut h));
+            d.taken.iter().flat_map(|(v, _)| v.iter().copied()).collect::<Vec<u8>>()
+        };
+        let mixed = |plan: TransitionPlan, song: &[u8]| {
+            let mut mixer = Mixer::new(RATE, 2);
+            mixer.configure(&plan);
+            let mut out = vec![0; song.len()];
+            mixer.process_bytes(&mut out, song, FMT.encoding);
+            out
+        };
+        let p = TransitionPlan { held_back: Some(voice), ..fade("b", 1_000_000).mixer };
+        // Without the singer nothing is left of this song: it rises to itself up to where the singer comes in.
+        let passage = Passage::silent(Spans::of(&p), RATE, 2);
+        let mut unsung = song.clone();
+        Quiet::new(passage.clone(), Spans::of(&p), RATE, 2).unwrap().apply(&mut unsung, 0, 1.0, FMT.encoding);
+        assert!(unsung[..FMT.bytes(1_100_000)].iter().all(|&b| b == 0) && unsung[FMT.bytes(1_500_000)..] == song[FMT.bytes(1_500_000)..]);
+        let whole = TransitionPlan { held_back: None, ..p.clone() };
+        assert!(heard(Some(passage)) == mixed(whole, &unsung));
+        let down = mixed(p.clone(), &song);
+        assert!(heard(None) == down && down != mixed(TransitionPlan { held_back: None, ..p.clone() }, &song));
+        assert!(heard(Some(Passage::new((0, 5_000)))) == down, "not ready yet");
+        assert!(heard(Some(Passage::silent(Spans::of(&p), 48_000, 2))) == down, "of another copy of the song");
+    }
+
+    /// The old song's ending is held without its singer where that is at hand. Where it is not, as in a plan another device
+    /// made, they are turned down. Once the next song never comes, they are back.
+    #[test]
+    fn an_ending_is_held_without_its_singer_or_with_them_turned_down() {
+        let plan = || {
+            let mut p = fade("b", 1_000_000);
+            p.mixer.out_unsung_from_ms = Some(1_500);
+            p
+        };
+        let song = tone(4000, 3.0);
+        let heard = |ending: Option<Arc<Passage>>, mixer: Option<TransitionPlan>, song: &[u8], gain: f32| {
+            let (mut e, mut d, mut h) = (TransitionEngine::new(), Down::default(), Host_::default());
+            h.plans.insert("a".into(), Plan { mixer: mixer.unwrap_or(plan().mixer), ..plan() });
+            e.set_ending(ending);
+            e.configure(&mut d, &mut h, stream("a", FMT));
+            e.set_gain(gain);
+            feed(&mut e, &mut d, &mut h, song, 0);
             e.configure(&mut d, &mut h, stream("b", FMT));
             e.handle_discontinuity(&mut d, &mut h);
-            let (song, step) = (tone(4000, 6.0), FMT.bytes(20_000));
-            let (mut at, mut read, mut turns) = (0, 0, 0);
-            while at < song.len() {
-                e.begin_turn();
-                turns += 1;
-                assert!(turns < 200);
-                while at < song.len() && !e.spent() {
-                    at += e.handle_buffer(&mut d, &mut h, &song[at..(at + step).min(song.len())], 3_000_000 + FMT.us(at)).1;
-                }
-                let now = e.mixer.as_ref().unwrap().0.heard_ahead();
-                assert!(now - read <= 3 * RATE as u64 / 10, "{} frames in a turn", now - read);
-                read = now;
-            }
-            assert!(turns > 10 && !e.holds_a_part());
-            while !e.play_to_end_of_stream(&mut d, &mut h) {}
-        }
+            e.set_gain(1.0);
+            e.set_output_stream_offset_us(3_000_000);
+            feed(&mut e, &mut d, &mut h, &tone(0, 4.0), 3_000_000);
+            assert!(e.play_to_end_of_stream(&mut d, &mut h));
+            d.taken.iter().flat_map(|(v, _)| v.iter().copied()).collect::<Vec<u8>>()
+        };
+        let spans = Spans::ending(&plan().mixer);
+        let ending = Passage::silent(spans, RATE, 2);
+        let mut unsung = song.clone();
+        Quiet::new(ending.clone(), spans, RATE, 2).unwrap().for_good().apply(&mut unsung, 0, 1.0, FMT.encoding);
+        assert!(unsung[..FMT.bytes(1_500_000)] == song[..FMT.bytes(1_500_000)] && unsung[FMT.bytes(1_700_000)..].iter().all(|&b| b == 0));
+        let whole = TransitionPlan { out_unsung_from_ms: None, ..plan().mixer };
+        assert!(heard(Some(ending.clone()), None, &song, 1.0) == heard(None, Some(whole.clone()), &unsung, 1.0));
+        let quieter = heard(Some(ending.clone()), None, &song, 0.5);
+        assert!(quieter[FMT.bytes(1_700_000)..].iter().all(|&b| b == 0), "at its own gain too");
+        let mut down = plan().mixer;
+        crate::automix::mixer::sink_singer(&mut down);
+        assert!(down.out_unsung_from_ms.is_none() && down.out_eq.unwrap().mid.unwrap().window.start_ms == 500, "{down:?}");
+        let turned = heard(None, Some(down), &song, 1.0);
+        assert!(heard(None, None, &song, 1.0) == turned && turned != heard(None, Some(whole), &song, 1.0));
+
+        // No sound left to hold behind: the song plays on.
+        let (mut e, mut d, mut h) = (TransitionEngine::new(), Down::default(), Host_::default());
+        h.plans.insert("a".into(), plan());
+        e.set_ending(Some(ending));
+        e.configure(&mut d, &mut h, stream("a", FMT));
+        feed(&mut e, &mut d, &mut h, &song[..FMT.bytes(900_000)], 0);
+        feed(&mut e, &mut d, &mut h, &song[FMT.bytes(900_000)..FMT.bytes(2_000_000)], 900_000);
+        assert!(e.holding());
+        e.abandon_transition(&mut h);
+        feed(&mut e, &mut d, &mut h, &song[FMT.bytes(2_000_000)..], 2_000_000);
+        let out: Vec<u8> = d.taken.iter().flat_map(|(v, _)| v.iter().copied()).collect();
+        assert_eq!(out.len(), song.len());
+        let quiet = |from: i64, to: i64| out[FMT.bytes(from * 1000)..FMT.bytes(to * 1000)].iter().all(|&b| b == 0);
+        assert!(quiet(1_700, 2_000) && !quiet(2_100, 2_200) && out[FMT.bytes(2_401_000)..] == song[FMT.bytes(2_401_000)..]);
     }
 
     /// What is kept of the incoming song goes out with the pace it came in with, not the newest one's.

@@ -300,6 +300,9 @@ pub struct AutoMixSettings {
     pub style: MixStyle,
     /// The kind of the transition before this one: a marked move is not heard twice in a row.
     pub previous: Option<TransitionKind>,
+    /// The old song may play on without its singer ([`TransitionPlan::out_unsung_from_ms`]): asked for by
+    /// [`crate::transitions::plans`], which has another plan for when it cannot.
+    pub part_singers: bool,
 }
 
 impl Default for AutoMixSettings {
@@ -317,6 +320,7 @@ impl Default for AutoMixSettings {
             in_tag_bpm: 0.0,
             style: MixStyle::Smooth,
             previous: None,
+            part_singers: false,
         }
     }
 }
@@ -860,6 +864,9 @@ pub struct TransitionPlan {
     /// plans and unmeasured tracks use the crossing of the two faders.
     #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
     pub takeover_ms: Option<i64>,
+    /// The outgoing song plays on without its singer from here, ms of the song, between two lines: the incoming one sings.
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+    pub out_unsung_from_ms: Option<i64>,
     /// Why this plan, for logs.
     pub reason: String,
 }
@@ -869,6 +876,11 @@ impl TransitionPlan {
     pub fn in_heard_ms(&self) -> i64 {
         let start = if self.in_fade_start_ms < 0 || self.in_fade_end_ms < self.in_fade_start_ms { 0 } else { self.in_fade_start_ms };
         start.max(self.in_delay_ms).clamp(0, self.duration_ms.max(0))
+    }
+
+    /// Whether the outgoing song has its singer `t_ms` into the transition.
+    pub(crate) fn out_sung(&self, t_ms: f64) -> bool {
+        self.out_unsung_from_ms.is_none_or(|from| self.out_start_ms as f64 + self.out_heard_ms(t_ms) < from as f64)
     }
 
     /// The same transition over `duration_ms`: every relative time scaled to it. An incoming loop is
@@ -1010,6 +1022,7 @@ impl TransitionPlan {
             in_key,
             in_rates,
             out_rates,
+            out_unsung_from_ms,
         } = self;
         (*out_start_ms, *in_start_ms, *duration_ms, *tempo_ramp_ms, *out_fade_start_ms, *out_fade_end_ms, *in_fade_start_ms, *in_fade_end_ms, *out_loop)
             == (o.out_start_ms, o.in_start_ms, o.duration_ms, o.tempo_ramp_ms, o.out_fade_start_ms, o.out_fade_end_ms, o.in_fade_start_ms, o.in_fade_end_ms, o.out_loop)
@@ -1021,7 +1034,7 @@ impl TransitionPlan {
             && (*in_low_pass, *in_high_pass, *mid_dip, *reverb) == (o.in_low_pass, o.in_high_pass, o.mid_dip, o.reverb)
             && (*out_eq, *in_eq, *noise) == (o.out_eq, o.in_eq, o.noise)
             && (*in_delay_ms, *out_glide, *brake, *roll, *in_key) == (o.in_delay_ms, o.out_glide, o.brake, o.roll, o.in_key)
-            && (in_rates, out_rates, out_tail) == (&o.in_rates, &o.out_rates, &o.out_tail)
+            && (in_rates, out_rates, out_tail, out_unsung_from_ms) == (&o.in_rates, &o.out_rates, &o.out_tail, &o.out_unsung_from_ms)
     }
 
     /// Where the tempo changes: from `tempo_ratio` to 1 over (start, length) ms of the transition, the bend or

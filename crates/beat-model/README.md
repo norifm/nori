@@ -32,21 +32,31 @@ cargo test -j4 -p nori-player --features neural-beats --lib automix::neural
 
 ## The singer told from the band in a mix
 
-While the outgoing song still sings, a DJ's mix plays the incoming one without its singer. The
-[runner](../player/src/automix/solo.rs) does it live, on the spectrum the mixer reads ahead. The network hears
-two seconds of 41 bands at a time, middle and sides, and a quarter of a second of what is to come. Its layers go
-along time and across the bands in turns, and say for every bin what of it is the singer's.
+While the outgoing song still sings, a DJ's mix plays the incoming one without its singer. The network hears
+seconds of 41 bands at a time, middle and sides, and a little of what is to come. Its layers go along time and
+across the bands in turns, and say for every bin what of it is the singer's.
 
-`solo.weights` holds its 4.8 million signed bytes, with a scale for each output of a matrix. The web fetches
-the file for the first mix that would go by it. Every other client has it in the program. Until it has come, and
-on an Android phone whose processor cannot multiply bytes, mixes do without.
+It is far too much work for the thread that mixes, and with it a good network could not be used on a phone. So the
+[passage](../player/src/apart.rs) the mix needs is worked out before: from two minutes ahead of the mix, from the
+song's bytes already at hand, on a thread of the lowest priority. The web, without threads, does it in short slices
+between the audio's turns. A mix whose passage is not ready in time turns the singer down instead, as it does any
+second voice, and so do processors that cannot multiply bytes.
 
-The mix needs 3.3 seconds of the incoming song before its first sample. The engine reads them as
-the song arrives and mixes a fifth of a second at a time, so that a slow browser keeps playing. With the singer
-held the engine takes 5 percent of a fast core of a Galaxy S21 FE, and 22 percent of a slow one.
+The same is done to the end of the outgoing song: from a rest around the change on it plays without its singer, and the
+incoming one sings. Its mix is another one then, so the player tells the planner whether that ending is
+[at hand](../player/src/transitions.rs) (`Parting`), half a minute before the mix at the latest. If it is not, the mix is
+the one planned without it. Until then neither is shown on the seek bar or sent to a jam's guests. How far the network
+is relied on, in planning and in playing, is set in [one place](../player/src/automix/trust.rs).
 
-The file and the shape, size and share taken out in the runner belong together. To check a new one, put the exporter's
-`solo.input.f32` and `solo.output.f32` of 18 seconds of a song in a folder and compare:
+`solo.weights` holds signed bytes, with a scale for each output of a matrix. The web fetches the file for the first
+mix that would go by it. Every other client has it in the program. The [runner](../player/src/automix/solo.rs) takes
+a network of any size: a file begins with the bytes `SOLO` and eight 32-bit little-endian numbers, which are the
+width, hidden values, inner values, layers, mask values, parts of the song with masks (the voice first), steps of a
+block and steps heard behind it. The width, hidden and mask values are multiples of eight. A file without them has
+the shape of the first one.
+
+To check a new file, put the exporter's `solo.input.f32` and `solo.output.f32` of 18 seconds of a song in a folder
+and compare:
 
 ```sh
 NORI_SOLO=<folder> cargo test --release -j4 -p nori-player --features voice-mute --lib \

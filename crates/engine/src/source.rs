@@ -978,6 +978,8 @@ struct State {
     moved: bool,
     /// The first answer came, and whether it said the song's length.
     first_sized: Option<bool>,
+    /// It stopped at its window's high mark, until the reader nears the low.
+    full: bool,
     /// Fetched by the platform ([`ByteSource::push`]): readers never block, and it is woken through
     /// `pusher` when the next step may have changed.
     pushed: bool,
@@ -1908,6 +1910,20 @@ impl Loader {
         false
     }
 
+    /// No bytes are coming in, for good or until the reader nears the end of those that are here.
+    pub(crate) fn at_rest(&self) -> bool {
+        self.0.fetching.look();
+        let s = self.0.state.lock();
+        (s.full || s.settled()) && !s.failed()
+    }
+
+    /// A second reader over the bytes at hand, which neither moves what is fetched nor waits, and whether it was asked for
+    /// others.
+    pub(crate) fn held_reader(self: &Arc<Self>) -> (HeldReader, Arc<AtomicBool>) {
+        let missed = Arc::new(AtomicBool::new(false));
+        (HeldReader { loaded: self.0.clone(), kept: Some(self.clone()), pos: 0, missed: missed.clone() }, missed)
+    }
+
     /// The whole song is at hand, in memory or on disk.
     pub fn complete(&self) -> bool {
         self.0.fetching.look();
@@ -2120,8 +2136,7 @@ impl Loader {
     /// The song's bytes for someone beside the player, whose reads the loader does not follow; None until all are here.
     pub(crate) fn beside(&self) -> Option<Box<dyn MediaSource>> {
         let s = self.0.state.lock();
-        let len = (s.whole() == Some(true) && s.disk.is_none()).then_some(s.data.len() as u64)?;
-        Some(Box::new(Beside { loaded: self.0.clone(), at: 0, len }))
+        (s.whole() == Some(true) && s.disk.is_none()).then(|| Box::new(HeldReader { loaded: self.0.clone(), kept: None, pos: 0, missed: Arc::default() }) as _)
     }
 }
 
@@ -2134,47 +2149,6 @@ fn copied(data: &VecDeque<u8>, from: usize, buf: &mut [u8]) -> usize {
     let b = (from + a).saturating_sub(front.len());
     buf[a..n].copy_from_slice(&back[b..b + n - a]);
     n
-}
-
-/// Reads a song kept whole in memory ([`Loader::beside`]), as long as it is.
-struct Beside {
-    loaded: Arc<Loaded>,
-    at: u64,
-    len: u64,
-}
-
-impl Read for Beside {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let s = self.loaded.state.lock();
-        if s.closed || s.base != 0 || (s.data.len() as u64) < self.len {
-            return Err(io::Error::other("the song was let go"));
-        }
-        let n = copied(&s.data, self.at.min(self.len) as usize, buf);
-        self.at += n as u64;
-        Ok(n)
-    }
-}
-
-impl Seek for Beside {
-    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
-        self.at = match to {
-            SeekFrom::Start(p) => Some(p),
-            SeekFrom::Current(d) => self.at.checked_add_signed(d),
-            SeekFrom::End(d) => self.len.checked_add_signed(d),
-        }
-        .ok_or_else(|| io::Error::other("seek before the start"))?;
-        Ok(self.at)
-    }
-}
-
-impl MediaSource for Beside {
-    fn is_seekable(&self) -> bool {
-        true
-    }
-
-    fn byte_len(&self) -> Option<u64> {
-        Some(self.len)
-    }
 }
 
 impl Drop for Loader {
@@ -2336,6 +2310,7 @@ impl Loaded {
             run.taker = None;
         }
         let w = s.window(run.load, run.duration_ms);
+        s.full = false;
         if s.at_end() {
             run.let_go(s);
             s.ended();
@@ -2370,6 +2345,7 @@ impl Loaded {
         }
         // At the high mark: closed until the reader nears the low mark.
         run.let_go(s);
+        s.full = true;
         Next::Wait
     }
 
@@ -2767,6 +2743,38 @@ impl Read for LoadedReader {
     }
 }
 
+/// A song's bytes as far as its loader holds them ([`Loader::held_reader`], [`Loader::beside`]).
+pub(crate) struct HeldReader {
+    loaded: Arc<Loaded>,
+    /// Without it, the bytes go once the player lets them go.
+    #[expect(dead_code, reason = "held, not read")]
+    kept: Option<Arc<Loader>>,
+    pos: u64,
+    missed: Arc<AtomicBool>,
+}
+
+impl Read for HeldReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let s = self.loaded.state.lock();
+        let n = if let Some(parts) = s.disk.clone() {
+            drop(s);
+            read_parts_at(&parts, buf, self.pos)?
+        } else if !s.closed && self.pos >= s.base && self.pos < s.end() {
+            copied(&s.data, (self.pos - s.base) as usize, buf)
+        } else if s.closed {
+            return Err(io::Error::other("the song was let go"));
+        } else if s.len.is_some_and(|len| self.pos >= len) || (s.at_end() && !s.failed() && self.pos >= s.end()) {
+            0
+        } else {
+            self.missed.store(true, Ordering::Release);
+            // They never come here: nobody is to wait for them.
+            return Err(io::Error::other("not at hand"));
+        };
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
 /// Reads from byte `at` of the pieces, within the piece holding it.
 fn read_parts_at(parts: &[(File, u64)], buf: &mut [u8], mut at: u64) -> io::Result<usize> {
     for (file, len) in parts {
@@ -2879,6 +2887,30 @@ pub fn announced(text: &[u8]) -> Option<Announced> {
         (path.starts_with("https://") || path.starts_with("http://")) && [".jpg", ".jpeg", ".png", ".webp"].iter().any(|end| path.ends_with(end))
     });
     Some(Announced { title: field("StreamTitle='")?.into(), picture: picture.map(String::from) })
+}
+
+impl Seek for HeldReader {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        let len = self.byte_len();
+        self.pos = match to {
+            SeekFrom::Start(p) => Some(p),
+            SeekFrom::Current(d) => self.pos.checked_add_signed(d),
+            SeekFrom::End(d) => len.and_then(|l| l.checked_add_signed(d)),
+        }
+        .ok_or_else(|| io::Error::other("no such place in the song"))?;
+        Ok(self.pos)
+    }
+}
+
+impl MediaSource for HeldReader {
+    fn is_seekable(&self) -> bool {
+        self.byte_len().is_some()
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        let s = self.loaded.state.lock();
+        s.len.or_else(|| (s.whole() == Some(true)).then(|| s.end()))
+    }
 }
 
 impl Seek for LoadedReader {
@@ -3094,6 +3126,7 @@ mod tests {
         // More than the low mark ahead: nothing fetched.
         let got = read(&mut r, 250_000);
         assert!(got.iter().enumerate().all(|(i, &b)| b == i as u8), "the bytes are the song's");
+        assert!(l.at_rest(), "between the marks too");
         // Within the low mark: the next burst, from where the last stopped.
         let at = first as usize - 90_000;
         read(&mut r, at - 250_000);

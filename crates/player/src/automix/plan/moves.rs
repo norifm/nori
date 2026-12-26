@@ -659,9 +659,10 @@ pub(super) fn opens_on_voice(b: &TrackAnalysis) -> bool {
 /// the same space as a downbeat, even when the drums come in much later.
 pub(super) fn starts_solo(b: &TrackAnalysis) -> bool {
     let start = b.silence_start_ms;
-    if b.vocal_start_ms > start + MIN_FADE_MS || !opens_on_voice(b) {
-        return false;
-    }
+    b.vocal_start_ms <= start + MIN_FADE_MS && opens_on_voice(b) && solo_at(b, start)
+}
+
+fn solo_at(b: &TrackAnalysis, start: i64) -> bool {
     let Some(head) = &b.head else { return false };
     head.part(ear::VOICE).iter().zip(head.part(ear::BAND))
         .skip((start / Edge::LEVEL_MS).max(0) as usize).take(5)
@@ -709,9 +710,8 @@ pub(super) fn last_bar(p: &Pair, b: &TrackAnalysis) -> Option<TransitionPlan> {
     Some(m)
 }
 
-/// A band can stop under the last word. Leave room for the syllable after
-/// the timestamp, then answer on the next beat with the new singer. Only a
-/// quiet pickup can cross the old line while the decks run at their own pace.
+/// A band can stop under the last word. Answer on the next beat, or
+/// directly after the word if both lines stand alone.
 fn after_last_word(p: &Pair, b: &TrackAnalysis, beat: f64) -> Option<Move> {
     let a = p.a;
     let bar = beat * bar_beats(a) as f64;
@@ -719,23 +719,35 @@ fn after_last_word(p: &Pair, b: &TrackAnalysis, beat: f64) -> Option<Move> {
         return None;
     }
     let onset = first_lead(b)?;
-    let cue = music_start(Some(b), p.room.in_dur);
-    let pickup = (b.vocal_start_ms.min(onset) - cue).max(0);
-    if onset > b.vocal_start_ms + 1_000 || pickup > UNDER_MAX_MS as i64
-        || pickup >= MIN_FADE_MS && !no_drums(b, cue as f64, (cue + pickup) as f64) {
-        return None;
-    }
-    let voice = a.tail.as_ref()?.part(ear::VOICE);
-    let end = voice.iter().rposition(|&x| -0.5 * f32::from(x) >= a.lufs - LEAD_UNDER_DB)?;
-    let last = a.duration_ms - (voice.len() - end - 1) as i64 * Edge::LEVEL_MS;
-    if (last - a.exit_ms).abs() as f64 > bar || drums_on(a, last as f64, last as f64 + bar) {
-        return None;
-    }
-    let release = last.max(a.vocal_end_ms);
-    let i = a.outro_beats.partition_point(|x| x.at_ms <= release);
-    let previous = a.outro_beats[..i].last()?.at_ms;
-    let next = a.outro_beats.get(i).map_or(previous + beat.round() as i64, |x| x.at_ms);
-    if next <= release || (next - previous) as f64 > 1.5 * beat {
+    let first = b.vocal_start_ms.min(onset);
+    if onset > b.vocal_start_ms + 1_000 { return None; }
+    let step = Edge::LEVEL_MS;
+    let word = a.vocal_end_ms;
+    let pause = ((first - step) / step).max(0) as usize;
+    let reply = word > a.exit_ms + beat.round() as i64 && (4 * step..=UNDER_MAX_MS as i64).contains(&first)
+        && b.head.as_ref()?.levels.get(pause - 3..pause).is_some_and(|gap| gap.iter().all(|&l| -0.5 * f32::from(l) < b.lufs - RING_UNDER_DB))
+        && solo_at(b, onset) && !drums_on(a, a.exit_ms as f64, word as f64 + bar)
+        && heard_singing(a, a.tail.as_ref(), true, (word - step) as f64) == Some(true)
+        && hush(a, word as f64 + CUT_BREATH_MS + step as f64) >= CUT_BREATH_MS;
+    let (release, next, cue) = if reply {
+        // Start in the pause so the fader is up by the consonant.
+        (word, word, first - step)
+    } else {
+        let voice = a.tail.as_ref()?.part(ear::VOICE);
+        let end = voice.iter().rposition(|&x| -0.5 * f32::from(x) >= a.lufs - LEAD_UNDER_DB)?;
+        let last = a.duration_ms - (voice.len() - end - 1) as i64 * step;
+        if (last - a.exit_ms).abs() as f64 > bar || drums_on(a, last as f64, last as f64 + bar) {
+            return None;
+        }
+        let release = last.max(word);
+        let i = a.outro_beats.partition_point(|x| x.at_ms <= release);
+        let previous = a.outro_beats[..i].last()?.at_ms;
+        let next = a.outro_beats.get(i).map_or(previous + beat.round() as i64, |x| x.at_ms);
+        if next <= release || (next - previous) as f64 > 1.5 * beat { return None; }
+        (release, next, music_start(Some(b), p.room.in_dur))
+    };
+    let pickup = (first - cue).max(0);
+    if pickup > UNDER_MAX_MS as i64 || pickup >= MIN_FADE_MS && !no_drums(b, cue as f64, first as f64) {
         return None;
     }
     let entry = next - pickup;
@@ -1722,6 +1734,11 @@ const GROOVE_STEP_MS: f64 = 100.0;
 /// Whether somebody sings at `ms` of a song, by its singers' own level there, about as loud as a lead is; None where nobody
 /// has listened for them.
 fn heard_singing(song: &TrackAnalysis, end: Option<&Edge>, tail: bool, ms: f64) -> Option<bool> {
+    sings_over(song, end, tail, ms, LEAD_UNDER_DB)
+}
+
+/// The same, less than `db` under the song's loudness.
+pub(super) fn sings_over(song: &TrackAnalysis, end: Option<&Edge>, tail: bool, ms: f64, db: f32) -> Option<bool> {
     let voice = end?.part(super::ear::VOICE);
     let from = if tail { (song.duration_ms - voice.len() as i64 * Edge::LEVEL_MS).max(0) } else { 0 };
     let i = (ms - from as f64) / Edge::LEVEL_MS as f64;
@@ -1730,11 +1747,11 @@ fn heard_singing(song: &TrackAnalysis, end: Option<&Edge>, tail: bool, ms: f64) 
     }
     // A breath between two words is not the end of the line.
     let near = &voice[(i as usize).saturating_sub(1)..(i as usize + 2).min(voice.len())];
-    near.iter().min().map(|&l| -0.5 * f32::from(l) >= song.lufs - LEAD_UNDER_DB)
+    near.iter().min().map(|&l| -0.5 * f32::from(l) >= song.lufs - db)
 }
 
 /// How far under its song's loudness a lead still sings, dB.
-const LEAD_UNDER_DB: f32 = 13.0;
+pub(super) const LEAD_UNDER_DB: f32 = 13.0;
 
 /// Whether the next song's lead sings at `wall` ms of the mix, told as [`both_lead`] tells it.
 pub(super) fn next_leads(m: &TransitionPlan, b: &TrackAnalysis, wall: f64) -> bool {
@@ -1766,6 +1783,7 @@ pub(super) fn lead_overlap(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnaly
     // loses the lead. Keep the same margin as a plain fade there.
     let exposed = closing && a.stop_ms == 0 && a.exit_ms > 0 && a.mixramp_end_ms - a.exit_ms > 2 * bar_ms(a) as i64;
     let release = if exposed { vocal_release(a) } else { a.vocal_end_ms };
+    let release = m.out_unsung_from_ms.map_or(release, |t| t.min(release));
     if release <= m.out_start_ms || !sings_before(b, m.in_start_ms as f64 + m.in_song_ms(m.duration_ms as f64)) {
         return 0.0;
     }
@@ -1778,7 +1796,7 @@ pub(super) fn lead_overlap(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnaly
     while t < end {
         let step = (end - t).min(resolution);
         let mid = t + step * 0.5;
-        if both_lead(m, a, b, mid) {
+        if m.out_sung(mid) && both_lead(m, a, b, mid) {
             both += step;
         }
         t += step;

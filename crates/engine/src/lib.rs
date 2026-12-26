@@ -4,6 +4,7 @@
 //! an [`Engine`] and follows its [`Event`]s. Playback is `nori_player::pipeline`, shared with Android.
 
 pub mod ahead;
+mod apart;
 pub mod arriving;
 #[cfg(feature = "plugins")]
 pub mod cast;

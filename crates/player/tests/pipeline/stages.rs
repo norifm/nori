@@ -118,7 +118,7 @@ impl nori_player::stage::SoundStage for Tremolo {
     }
 }
 
-struct MakesTremolo;
+pub(crate) struct MakesTremolo;
 
 impl nori_player::stage::StageMaker for MakesTremolo {
     fn make(&self, rate: u32, _channels: usize, inputs: &Inputs) -> Option<Box<dyn nori_player::stage::SoundStage>> {

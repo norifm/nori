@@ -9,11 +9,9 @@
 
 use super::drums::DrumHold;
 use super::plan::{SECOND_VOICE_DB, VOCAL_DUCK_HZ, VOCAL_RELEASE_MS};
-#[cfg(any(test, feature = "voice-mute"))]
-use super::solo::Solo;
 use crate::pcm::{Encoding, Format};
 use crate::stage::CEILING_KNEE;
-use crate::types::{DeckEq, FadeCurve, Opening, Part, TransitionPlan, VocalDuck, BRAKE_POWER, EQ_HIGH_HZ, EQ_LOW_HZ};
+use crate::types::{BandMove, DeckEq, FadeCurve, Opening, Part, TransitionPlan, VocalDuck, Window, BRAKE_POWER, EQ_HIGH_HZ, EQ_LOW_HZ};
 use std::f64::consts::PI;
 
 pub(super) const MAX_CHANNELS: usize = 8;
@@ -31,13 +29,6 @@ const OPEN_HIGH_PASS_HZ: f64 = 25.0;
 const VOX_Q: f64 = 0.35;
 /// The incoming song crosses from its drums held to itself over this long, done where they come in.
 const DRUMS_IN_MS: f64 = 30.0;
-/// The same for its singer, who may be in the middle of a word.
-const VOICE_IN_MS: f64 = 400.0;
-/// And from itself to its band just before that singer begins.
-const VOICE_OUT_MS: f64 = 200.0;
-/// A band told from its singer crosses in from the song over this long where a mix starts or is landed in. What tells
-/// them apart has read seconds ahead by then, so this is only against a click.
-const APART_IN_MS: f64 = 20.0;
 /// Frames of the held song made at a time.
 const HELD_RUN: usize = 64;
 /// An echo's or reverb's send window opens and closes over this long, so the repeats do not click.
@@ -1241,7 +1232,7 @@ impl FadeRun {
     }
 }
 
-/// A part of the incoming song held back.
+/// The incoming song's drums held back.
 #[derive(Clone, Copy)]
 struct Holding {
     /// The first frame since configure or seek.
@@ -1252,98 +1243,20 @@ struct Holding {
     release: Span,
 }
 
-/// How far the incoming singer is turned down. One who should wait, in a mix planned on another device, and cannot be told
-/// from the band here (`holds`) is turned down like any second voice.
-fn duck(p: &TransitionPlan, holds: bool) -> Option<VocalDuck> {
-    let waits = p.held_back.filter(|h| h.part == Part::Voice && !holds);
+/// How far the incoming singer is turned down. One who should wait and was not taken out of the song before it came here
+/// ([`crate::apart`]) is turned down like any second voice.
+fn duck(p: &TransitionPlan) -> Option<VocalDuck> {
+    let waits = p.held_back.filter(|h| h.part == Part::Voice);
     p.vocal_duck.or(waits.map(|h| VocalDuck { until_ms: h.at_ms, release_ms: VOCAL_RELEASE_MS.min(h.at_ms), db: SECOND_VOICE_DB, hz: VOCAL_DUCK_HZ }))
 }
 
-/// What holds a part of the incoming song back.
-#[allow(clippy::large_enum_variant, reason = "one, boxed, per mixer")]
-enum Hold {
-    Drums(DrumHold),
-    #[cfg(any(test, feature = "voice-mute"))]
-    Voice(Solo),
-}
-
-impl Hold {
-    /// None where there is nothing to hold the part back with: the song then plays whole.
-    fn new(part: Part, rate: f64, ch: usize) -> Option<Self> {
-        match part {
-            Part::Drums => Some(Hold::Drums(DrumHold::new(rate, ch))),
-            #[cfg(any(test, feature = "voice-mute"))]
-            Part::Voice => Solo::new(rate, ch).map(Hold::Voice),
-            #[cfg(not(any(test, feature = "voice-mute")))]
-            Part::Voice => None,
-        }
-    }
-
-    fn part(&self) -> Part {
-        match self {
-            Hold::Drums(_) => Part::Drums,
-            #[cfg(any(test, feature = "voice-mute"))]
-            Hold::Voice(_) => Part::Voice,
-        }
-    }
-
-    fn delay(&self) -> usize {
-        match self {
-            Hold::Drums(h) => h.delay(),
-            #[cfg(any(test, feature = "voice-mute"))]
-            Hold::Voice(h) => h.delay(),
-        }
-    }
-
-    /// How many frames the song itself covers for it at its start. The drums' few hops have no history to go by there.
-    fn covered(&self, rate: f64) -> usize {
-        match self.part() {
-            Part::Drums => self.delay(),
-            Part::Voice => (APART_IN_MS * rate / 1000.0).round() as usize,
-        }
-    }
-
-    /// Starts from silence, a hit left `db` down.
-    fn restart(&mut self, db: f32) {
-        match self {
-            Hold::Drums(h) => h.restart(db),
-            #[cfg(any(test, feature = "voice-mute"))]
-            Hold::Voice(h) => h.clear(),
-        }
-    }
-
-    fn clear(&mut self) {
-        match self {
-            Hold::Drums(h) => h.clear(),
-            #[cfg(any(test, feature = "voice-mute"))]
-            Hold::Voice(h) => h.clear(),
-        }
-    }
-
-    /// What its samples are at full scale.
-    fn full_scale(&mut self, _full: f64) {
-        #[cfg(any(test, feature = "voice-mute"))]
-        if let Hold::Voice(h) = self {
-            h.full_scale(_full);
-        }
-    }
-
-    fn rescale(&mut self, gain: f32) {
-        match self {
-            Hold::Drums(h) => h.rescale(gain),
-            #[cfg(any(test, feature = "voice-mute"))]
-            Hold::Voice(h) => h.rescale(gain),
-        }
-    }
-
-    #[inline]
-    fn run(&mut self, frame: &mut [f64]) {
-        match self {
-            Hold::Drums(h) => h.run(frame),
-            #[cfg(any(test, feature = "voice-mute"))]
-            Hold::Voice(h) => h.run(frame),
-        }
-    }
+/// The outgoing singer who should be gone (`out_unsung_from_ms`) and is still in what is held is turned down from there on
+/// with all that plays in the middle.
+pub(crate) fn sink_singer(p: &mut TransitionPlan) {
+    let Some(from) = p.out_unsung_from_ms.take() else { return };
+    let start_ms = p.wall_of_out_heard((from - p.out_start_ms) as f64).round().max(0.0) as i64;
+    let eq = p.out_eq.get_or_insert_default();
+    eq.mid.get_or_insert(BandMove { window: Window { start_ms, end_ms: start_ms + VOCAL_RELEASE_MS }, db: SECOND_VOICE_DB });
 }
 
 pub struct Mixer {
@@ -1375,11 +1288,9 @@ pub struct Mixer {
     highs_in: Option<(Span, f64)>,
     highs_shelf: Shelf,
     highs_state: [[f64; 2]; MAX_CHANNELS],
-    /// The incoming song without its drums or its singer, played until the span and crossed to the song itself over it.
-    hold: Option<Box<Hold>>,
+    /// The incoming song without its drums, played until the span and crossed to the song itself over it.
+    hold: Option<Box<DrumHold>>,
     held_back: Option<Holding>,
-    /// Where the incoming song goes over from all of itself to what is left without that part.
-    hold_enters: Span,
     high_pass: Option<SweepFilter>,
     low_pass: Option<SweepFilter>,
     in_high_pass: Option<SweepFilter>,
@@ -1445,7 +1356,6 @@ impl Mixer {
             highs_in: None,
             hold: None,
             held_back: None,
-            hold_enters: Span { start: 0, end: 0 },
             highs_shelf: Shelf::default(),
             highs_state: [[0.0; 2]; MAX_CHANNELS],
             high_pass: None,
@@ -1487,7 +1397,7 @@ impl Mixer {
         (ms >= 1).then(|| self.frames(ms as f64).clamp(1, self.rate as u64) as usize)
     }
 
-    /// Lets go of what held a part back, megabytes for a singer, unless the mix that plays still needs it.
+    /// Lets go of what held the drums back, unless the mix that plays still needs it.
     pub(crate) fn forget_hold(&mut self) {
         if self.held_back.is_none_or(|h| self.pos >= h.release.end) {
             self.hold = None;
@@ -1505,10 +1415,10 @@ impl Mixer {
         if p.reverb.is_some() {
             self.room.size(self.rate);
         }
-        match p.held_back {
-            Some(h) if self.hold.as_ref().is_none_or(|hold| hold.part() != h.part) => self.hold = Hold::new(h.part, self.rate, self.ch).map(Box::new),
-            Some(_) => {}
-            None => self.forget_hold(),
+        if p.held_back.is_none_or(|h| h.part != Part::Drums) {
+            self.forget_hold();
+        } else if self.hold.is_none() {
+            self.hold = Some(Box::new(DrumHold::new(self.rate, self.ch)));
         }
         if let Some(b) = p.brake {
             let need = brake_kept(self.frames(b.len_ms as f64).max(1)) * self.ch;
@@ -1628,12 +1538,10 @@ impl Mixer {
             self.highs_shelf = Shelf::at(rate, h.hz as f64);
             (from(h.at_ms, h.len_ms), db_to_gain((h.db as f64).clamp(-30.0, 0.0)))
         });
-        let enters = frames(p.held_back.map_or(0.0, |d| d.from_ms as f64));
-        self.hold_enters = Span { start: enters.saturating_sub(frames(VOICE_OUT_MS)), end: enters };
-        self.held_back = p.held_back.filter(|d| d.db < 0.0 && d.at_ms > 0).zip(self.hold.as_mut()).map(|(d, hold)| {
+        self.held_back = p.held_back.filter(|d| d.part == Part::Drums && d.db < 0.0 && d.at_ms > 0).zip(self.hold.as_mut()).map(|(d, hold)| {
             hold.restart(d.db.max(-60.0));
             let end = frames(d.at_ms as f64).min(len);
-            let release = Span { start: end.saturating_sub(frames(match d.part { Part::Voice => VOICE_IN_MS, Part::Drums => DRUMS_IN_MS })), end };
+            let release = Span { start: end.saturating_sub(frames(DRUMS_IN_MS)), end };
             Holding { from: 0, read: 0, release }
         });
         // An incoming deck is filtered from where it comes in: heard whole before its sweep, it would thin as that starts.
@@ -1644,7 +1552,7 @@ impl Mixer {
         self.in_high_pass = p.in_high_pass.map(|s| sweep(s, false).incoming(comes_in, len, entry));
         self.in_low_pass = p.in_low_pass.map(|s| sweep(s, true).incoming(comes_in, len, entry));
         self.sweep_entry = entry;
-        self.duck = duck(p, self.hold.is_some()).filter(|d| d.db < 0.0).map(|d| {
+        self.duck = duck(p).filter(|d| d.db < 0.0).map(|d| {
             let end = frames(d.until_ms as f64).min(len);
             let start = end.saturating_sub(frames(d.release_ms as f64));
             self.duck_coef = Coef::band_pass(rate, d.hz as f64, VOX_Q);
@@ -1820,7 +1728,7 @@ impl Mixer {
     }
 
     pub(crate) fn hold_delay(&self) -> usize {
-        self.hold.as_deref().map_or(0, Hold::delay)
+        self.hold.as_deref().map_or(0, DrumHold::delay)
     }
 
     pub(crate) fn rescale_lookahead(&mut self, gain: f32) {
@@ -1829,7 +1737,7 @@ impl Mixer {
         }
     }
 
-    /// Extra incoming frames to supply after this block. Only a part held back needs them.
+    /// Extra incoming frames to supply after this block. Only drums held back need them.
     pub fn lookahead_frames(&self) -> usize {
         if self.held_back.is_some_and(|h| self.pos < h.release.end) { self.hold_delay() } else { 0 }
     }
@@ -1852,53 +1760,24 @@ impl Mixer {
         self.mix_held(out.as_chunks_mut::<W>().0, inc.as_chunks::<W>().0, full, load, store);
     }
 
-    /// Reads on in what is held of the incoming song, `inc` its PCM from this position, up to [`Mixer::lookahead_frames`].
-    /// Called as the song arrives, it spreads out what the first block would otherwise have to read at once.
-    pub(crate) fn hear_ahead(&mut self, inc: &[u8], enc: Encoding) {
-        match enc {
-            Encoding::Pcm16 => self.read_ahead(inc.as_chunks::<2>().0, i16::FULL, false, |b| i16::from_le_bytes(b).to_f64()),
-            Encoding::Float => self.read_ahead(inc.as_chunks::<4>().0, f32::FULL, false, |b| f32::from_le_bytes(b).to_f64()),
-        }
-    }
-
-    /// How far a held part's hold has read the song.
-    #[cfg(test)]
-    pub(crate) fn heard_ahead(&self) -> u64 {
-        self.held_back.map_or(0, |h| h.read)
-    }
-
-    /// [`Mixer::hear_ahead`], the song having `ended` or not: past its end is silence.
-    #[inline(always)]
-    fn read_ahead<S: Copy>(&mut self, inc: &[S], full: f64, ended: bool, load: impl Fn(S) -> f64) {
-        let Some((h, hold)) = self.held_back.as_mut().filter(|h| self.pos < h.release.end).zip(self.hold.as_mut()) else { return };
-        hold.full_scale(full);
-        let to = self.pos + hold.delay() as u64;
-        let mut inc = inc.chunks_exact(self.ch).skip((h.read - self.pos) as usize);
-        let mut frame = [0f64; MAX_CHANNELS];
-        while h.read < to {
-            match inc.next() {
-                Some(src) => frame.iter_mut().zip(src).for_each(|(y, &x)| *y = load(x)),
-                None if ended => frame.fill(0.0),
-                None => return,
-            }
-            hold.run(&mut frame[..self.ch]);
-            h.read += 1;
-        }
-    }
-
-    /// [`Mixer::mix`] with a part of the incoming song held ([`HeldBack`](crate::types::HeldBack)): until it comes in, the
-    /// song goes through the hold a few frames at a time; from there it is mixed as it is.
+    /// [`Mixer::mix`] with the incoming song's drums held ([`HeldBack`](crate::types::HeldBack)): until they come in,
+    /// the song goes through the hold a few frames at a time; from there it is mixed as it is.
     #[inline(always)]
     fn mix_held<S: Copy>(&mut self, out: &mut [S], inc: &[S], full: f64, load: impl Fn(S) -> f64, store: impl Fn(f64) -> S) {
         let (ch, mut at) = (self.ch, 0);
         let frames = (out.len() / ch).min(inc.len() / ch);
-        if frames > 0 {
-            self.read_ahead(inc, full, true, &load);
-        }
         if let Some((mut h, mut hold)) = self.held_back.filter(|h| self.pos < h.release.end && frames > 0).and_then(|h| Some((h, self.hold.take()?))) {
             let mut held = [0f64; HELD_RUN * MAX_CHANNELS];
+            let delay = hold.delay() as u64;
             let mut input = inc.chunks_exact(ch).skip((h.read - self.pos) as usize);
-            let covered = hold.covered(self.rate) as f64;
+            while h.read < self.pos + delay {
+                let mut frame = [0f64; MAX_CHANNELS];
+                if let Some(src) = input.next() {
+                    frame.iter_mut().zip(src).for_each(|(y, &x)| *y = load(x));
+                }
+                hold.run(&mut frame[..ch]);
+                h.read += 1;
+            }
             while at < frames && self.pos < h.release.end {
                 let n = (frames - at).min(HELD_RUN).min((h.release.end - self.pos) as usize);
                 for (k, (frame, live)) in held.chunks_exact_mut(ch).zip(inc[at * ch..].chunks_exact(ch)).take(n).enumerate() {
@@ -1908,10 +1787,11 @@ impl Mixer {
                     }
                     hold.run(frame);
                     let pos = self.pos + k as u64;
-                    // The two signals share phase, so the weights must sum to one throughout.
-                    let warm = (pos - h.from) as f64 / covered;
-                    if warm < 1.0 || pos < self.hold_enters.end || pos >= h.release.start {
-                        let dry = (1.0 - warm).max(1.0 - self.hold_enters.progress(pos)).max(h.release.progress(pos));
+                    // The first hops have no history to go by, so the song itself covers them. The two signals share
+                    // phase, so the weights must sum to one throughout.
+                    let warm = (pos - h.from) as f64 / delay as f64;
+                    if warm < 1.0 || pos >= h.release.start {
+                        let dry = (1.0 - warm).max(h.release.progress(pos));
                         for (y, &x) in frame.iter_mut().zip(live) {
                             *y += dry * (load(x) - *y);
                         }
@@ -2508,6 +2388,7 @@ mod tests {
             in_rates: Vec::new(),
             out_rates: Vec::new(),
             takeover_ms: None,
+            out_unsung_from_ms: None,
             reason: String::new(),
         }
     }
@@ -2824,16 +2705,15 @@ mod tests {
         assert!(y[48000].abs() < 1e-6 && (y[144000] - 0.25).abs() < 1e-3, "incoming waits, then rises linearly");
     }
 
-    /// A singer that waits in a mix planned on a faster device is turned down where there is no telling them from the band.
+    /// A singer that waits and was not taken out of the song in time is turned down.
     #[test]
     fn a_singer_who_cannot_wait_is_turned_down() {
         let mut p = TransitionPlan { vocal_duck: None, ..plan() };
-        assert!(duck(&p, false).is_none());
+        assert!(duck(&p).is_none());
         p.held_back = Some(HeldBack { part: Part::Voice, from_ms: 0, at_ms: 5_000, db: -60.0 });
-        assert!(duck(&p, true).is_none());
-        assert_eq!(duck(&p, false).map(|d| (d.until_ms, d.db)), Some((5_000, SECOND_VOICE_DB)));
+        assert_eq!(duck(&p).map(|d| (d.until_ms, d.db)), Some((5_000, SECOND_VOICE_DB)));
         p.held_back = Some(HeldBack { part: Part::Drums, from_ms: 0, at_ms: 5_000, db: -24.0 });
-        assert!(duck(&p, false).is_none());
+        assert!(duck(&p).is_none());
     }
 
     /// What holds a part back goes with the plan that needed it, but not while its mix still plays.
@@ -3300,49 +3180,6 @@ mod tests {
         let mut late = vec![0f32; n - 48000];
         m.process(&mut late, &song[48000..]);
         assert!(rms(&late[..2048]) > 0.10 && late[2 * 48000..] == whole[3 * 48000..]);
-    }
-
-    /// A singer is gone from the first moment, landed in or not: only a click's worth of the song itself is heard,
-    /// however the song arrives and however much of it was heard ahead.
-    #[test]
-    fn a_singer_held_back_is_gone_at_once() {
-        let mut p = plan();
-        p.duration_ms = 4000;
-        (p.out_fade_start_ms, p.out_fade_end_ms, p.in_fade_start_ms, p.in_fade_end_ms) = (0, 0, 0, 0);
-        let song: Vec<f32> = note_and_clicks(6 * 48000).0.iter().map(|x| 0.4 * x).collect();
-        p.held_back = Some(crate::types::HeldBack { part: crate::types::Part::Voice, from_ms: 0, at_ms: 2000, db: -24.0 });
-        for from in [0, 24_000] {
-            let song = &song[from..];
-            let mut solo = Solo::new(RATE, 1).unwrap();
-            solo.full_scale(1.0);
-            let delay = solo.delay();
-            let told: Vec<f64> = song[..delay + 80_000].iter().map(|&x| { let mut f = [f64::from(x)]; solo.run(&mut f); f[0] }).skip(delay).collect();
-            let mut m = Mixer::new(RATE as u32, 1);
-            m.configure(&p);
-            m.seek(from as u64);
-            let mut whole = vec![0f32; song.len()];
-            m.process(&mut whole, song);
-            let settled = (APART_IN_MS * RATE / 1000.0) as usize..2 * 48000 - from - (VOICE_IN_MS * RATE / 1000.0) as usize;
-            let off = settled.map(|i| (f64::from(whole[i]) - told[i]).abs()).fold(0.0, f64::max);
-            assert!(off < 1e-3, "landed in at {from}: {off} from what was told apart");
-            // In pieces, with some of it heard ahead.
-            m.configure(&p);
-            m.seek(from as u64);
-            let bytes: Vec<u8> = song.iter().flat_map(|x| x.to_le_bytes()).collect();
-            for heard in [1000, 1000, 70_000, 200_000] {
-                m.hear_ahead(&bytes[..4 * heard], Encoding::Float);
-            }
-            let (mut pieces, mut at) = (vec![0f32; song.len()], 0);
-            for len in [1usize, 63, 64, 65, 1000, 4096, 7].iter().cycle() {
-                let to = (at + len).min(song.len());
-                m.process(&mut pieces[at..to], &song[at..(to + m.lookahead_frames()).min(song.len())]);
-                at = to;
-                if at == song.len() {
-                    break;
-                }
-            }
-            assert!(pieces == whole, "landed in at {from}");
-        }
     }
 
     #[test]

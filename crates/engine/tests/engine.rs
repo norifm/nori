@@ -5532,7 +5532,7 @@ fn the_place_follows_the_ear_through_a_mix() {
         // A runs on to its end and no further; b fades in from its first sample.
         (t.out_fade_start_ms, t.out_fade_end_ms, t.in_fade_start_ms, t.in_fade_end_ms) = (0, (30_000 - start).min(dur), delay, dur);
         let mut live = Live::new(TransitionPrefs { auto_mix: true, beat_match: false, ..prefs_off() });
-        live.1 = Some(Plan { incoming_id: ItemKey::own("b"), mixer: t, awaits_analysis: false });
+        live.1 = Some(Plan { incoming_id: ItemKey::own("b"), mixer: t, awaits_analysis: false, parted: None });
         let files = vec![("a".to_string(), wav(&a), 30_000), ("b".to_string(), wav(&b), 40_000)];
         let rig = Rig::build(files, live.clone(), Settings { auto_mix: true, ..Settings::default() }, Extra { pace: Some(5.0), ..Extra::default() });
         rig.engine.play_at(0, 20_000);

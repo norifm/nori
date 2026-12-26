@@ -2,6 +2,7 @@
 //! fault counted here was named by listeners in mixes they did not like: two singers at once, a line cut off, a song that
 //! sinks or loses its bass, a band full of holes where its singer was taken out.
 
+use crate::automix::trust;
 use crate::types::{Edge, Part, TrackAnalysis, TransitionPlan};
 
 const STEP: i64 = Edge::LEVEL_MS;
@@ -18,8 +19,6 @@ const SUNG_DB: f64 = 22.0;
 const HOLLOW_DB: f64 = 1.5;
 /// An old line further under the mix than this is let go without being missed, dB.
 const LINE_DB: f64 = 16.0;
-/// A singer held back is about this much quieter.
-const HELD_DB: f64 = 20.0;
 
 /// How far under the songs around it a mix may go, dB; the steps they are measured over, the old one before it and the next
 /// one after it, and how many of them a hole may already have begun before it. And where a song's lows and the rest of it
@@ -153,6 +152,8 @@ struct Times {
     leaves: i64,
     fade: (f64, f64),
     held: (i64, i64),
+    /// Where in the old song its singer has had the last word, ms.
+    unsung: f64,
 }
 
 /// The faders of both songs at a moment: how loud their lows, their middle and their highs are, as shares of a gain.
@@ -210,7 +211,8 @@ impl Ear {
         let held = m.held_back.filter(|h| h.part == Part::Voice).map_or((0, 0), |h| (h.from_ms, h.at_ms));
         let swap = m.bass_swap.map_or(m.out_fade_start_ms, |s| s.at_ms).max(m.in_heard_ms());
         let fade = (m.out_fade_start_ms as f64, m.out_fade_end_ms as f64);
-        self.listen(Times { swap, enters: m.in_heard_ms(), leaves: m.out_heard_until_ms() as i64, fade, held }, places, faders)
+        let unsung = m.out_unsung_from_ms.map_or(f64::INFINITY, |x| x as f64);
+        self.listen(Times { swap, enters: m.in_heard_ms(), leaves: m.out_heard_until_ms() as i64, fade, held, unsung }, places, faders)
     }
 
     /// How far and how long everything together sinks in `m` under both songs around it, dB times seconds: with the filters,
@@ -259,17 +261,17 @@ impl Ear {
             let new = self.level * ((t + before) / before.clamp(1.0, 3_000.0)).clamp(0.0, 1.0);
             [[if t < 0.0 { old } else { 0.0 }, old, old], [if t < 0.0 { 0.0 } else { new }, new, new]]
         };
-        self.listen(Times { swap: 0, enters: -before as i64, leaves: after as i64, fade: (0.5 * after, after), held: (0, 0) }, |t| (out + t, inc + t * ratio), faders)
+        self.listen(Times { swap: 0, enters: -before as i64, leaves: after as i64, fade: (0.5 * after, after), held: (0, 0), unsung: f64::INFINITY }, |t| (out + t, inc + t * ratio), faders)
     }
 
-    fn listen(&self, Times { swap, enters, leaves, fade, held }: Times, places: impl Fn(f64) -> (f64, f64), faders: impl Fn(f64) -> Faders) -> Heard {
+    fn listen(&self, Times { swap, enters, leaves, fade, held, unsung }: Times, places: impl Fn(f64) -> (f64, f64), faders: impl Fn(f64) -> Faders) -> Heard {
         const MOST: usize = ((BEFORE_MS + AFTER_MS) / STEP) as usize;
         let (n, from) = (MOST, swap - BEFORE_MS);
         let time = |i: usize| (from + i as i64 * STEP + STEP / 2) as f64;
         let mut old = [[0f32; 4]; MOST];
         let mut new = [[0f32; 4]; MOST];
         let mut at = [(0f64, 0f64); MOST];
-        let silent_singer = 10f32.powf(-0.1 * HELD_DB as f32);
+        let [waiting, gone] = [trust::OPENING_DB, trust::ENDING_DB].map(|db| 10f32.powf(-0.1 * db as f32));
         let play = |t: f64| {
             let (place, [x, y]) = (places(t), faders(t));
             let heard = |p: [f32; 4], g: [f64; 3]| {
@@ -277,8 +279,10 @@ impl Ear {
                 [p[DRUMS] * mid.max(high), p[BASS] * low, p[BAND] * mid, p[VOICE] * mid]
             };
             let mut new = if t >= enters as f64 { heard(self.new.power(place.1), y) } else { [0.0; 4] };
-            if (held.0 as f64..held.1 as f64).contains(&t) { new[VOICE] *= silent_singer; }
-            (place, heard(self.old.power(place.0), x), new)
+            if (held.0 as f64..held.1 as f64).contains(&t) { new[VOICE] *= waiting; }
+            let mut old = heard(self.old.power(place.0), x);
+            if place.0 >= unsung { old[VOICE] *= gone; }
+            (place, old, new)
         };
         for i in 0..n { (at[i], old[i], new[i]) = play(time(i)); }
         let (old, new) = (&old[..n], &new[..n]);
@@ -320,7 +324,7 @@ impl Ear {
         };
         let holes_s = if held.1 > held.0 { seconds(near(held.0.max(enters) as f64, held.1 as f64).filter(|&i| hollow(i)).count()) } else { 0.0 };
         // Down a third of the fade a line is on its way out, and what is sung just past it was the same line.
-        let cut_s = seconds(near(fade.0 + 0.35 * (fade.1 - fade.0), fade.1 + 2_000.0).filter(|&i| self.old.power(at[i].0)[VOICE] > top * share(LINE_DB)).count());
+        let cut_s = seconds(near(fade.0 + 0.35 * (fade.1 - fade.0), fade.1 + 2_000.0).filter(|&i| at[i].0 < unsung && self.old.power(at[i].0)[VOICE] > top * share(LINE_DB)).count());
         // A held singer can come back after the window around the bass swap, while
         // the outgoing chorus is still up. Check both ends of a long mix.
         let clash = two(SUNG_DB, NEAR_VOICES_DB);

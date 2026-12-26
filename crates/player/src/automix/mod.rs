@@ -36,6 +36,7 @@ pub mod stretch;
 pub mod structure;
 pub mod sung;
 pub mod tempo;
+mod trust;
 pub mod vocal;
 
 #[cfg(any(test, feature = "synth"))]

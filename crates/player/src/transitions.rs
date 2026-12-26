@@ -58,6 +58,7 @@ impl TransitionPrefs {
             in_tag_bpm: 0.0,
             style: self.style,
             previous: None,
+            part_singers: false,
         }
     }
 }
@@ -153,12 +154,39 @@ pub fn pick(prefs: &TransitionPrefs, transitions_off: bool, window: &[WindowSong
     Ok(Pick { out, next, settings, on_album })
 }
 
+/// Whether an ending can be played on without its singer: the player's word for the plan out of a queue entry
+/// ([`crate::engine::Host::parting`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Parting {
+    /// Not known yet: a plan that needs it is offered beside one that does not.
+    #[default]
+    Open,
+    /// It is at hand.
+    Ready,
+    /// It will not be.
+    Refused,
+}
+
+/// The plan between two songs, and the one to take instead once the old song's ending is at hand without its singer, where
+/// that one is better.
+pub fn plans(a: Option<&TrackAnalysis>, b: Option<&TrackAnalysis>, out_ms: i64, in_ms: i64, s: &AutoMixSettings, parting: Parting) -> (TransitionPlan, Option<Box<TransitionPlan>>) {
+    let plan = |part_singers| plan::plan(a, b, out_ms, in_ms, &AutoMixSettings { part_singers, ..s.clone() });
+    if parting == Parting::Refused {
+        return (plan(false), None);
+    }
+    let best = plan(true);
+    if parting == Parting::Ready || best.out_unsung_from_ms.is_none() {
+        return (best, None);
+    }
+    (plan(false), Some(Box::new(best)))
+}
+
 /// The engine plan for a planner answer; `None` for gapless.
 pub fn engine_plan(p: &TransitionPlan, incoming_id: &ItemKey) -> Option<Plan> {
     if p.kind == TransitionKind::Gapless {
         return None;
     }
-    Some(Plan { incoming_id: incoming_id.clone(), mixer: p.clone(), awaits_analysis: false })
+    Some(Plan { incoming_id: incoming_id.clone(), mixer: p.clone(), awaits_analysis: false, parted: None })
 }
 
 /// An analysis of `heard_ms` covers the whole `expected_ms` song (0: unknown). A cut-short analysis must

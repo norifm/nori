@@ -3,6 +3,7 @@
 
 use super::{Room, sings_after, sings_before, vocal_release};
 use crate::automix::mixer::{deck_gains, fader_gains, LIFT_RELEASE_MS, LONG_BREAK_DECAY_S, ROOM_TAIL_MS, SOLO_RELEASE_MS, SWAP_HEARD};
+use crate::automix::trust;
 use crate::types::{AutoMixSettings, BassSwap, DeckEq, Edge, FadeCurve, FaderRide, HighsIn, HeldBack, Opening, Part, Reverb, TrackAnalysis, TransitionKind, TransitionPlan, VocalDuck, Window};
 
 mod lead;
@@ -1364,7 +1365,52 @@ const LEAVES_OVER_MS: f64 = 8_000.0;
 fn sing_together<'m>(m: &'m TransitionPlan, a: &'m TrackAnalysis, b: &'m TrackAnalysis) -> impl Iterator<Item = i64> + 'm {
     let end = (m.out_fade_start_ms + m.out_fade_end_ms) / 2;
     let start = m.held_back.filter(|h| h.part == Part::Voice).map_or(m.in_heard_ms(), |h| h.at_ms);
-    (start + STEP / 2..end).step_by(STEP as usize).filter(move |&t| super::moves::both_lead(m, a, b, t as f64))
+    (start + STEP / 2..end).step_by(STEP as usize).filter(move |&t| m.out_sung(t as f64) && super::moves::both_lead(m, a, b, t as f64))
+}
+
+/// Keep the outgoing backing through the handoff. Its lead may leave
+/// during a rest if it would otherwise return over the incoming verse.
+pub(super) fn part_singers(m: &mut TransitionPlan, a: &TrackAnalysis, together: i64) -> bool {
+    let Some(swap) = m.bass_swap.filter(|_| super::can_hold_singers() && m.kind.beat_matched() && m.out_loop.is_none()) else { return false };
+    let place = |t: i64| m.out_start_ms as f64 + m.out_heard_ms(t as f64);
+    let sings = |t: i64, db: f32| super::moves::sings_over(a, a.tail.as_ref(), true, place(t), db);
+    // A synth or a stray shout can leak into the vocal channel. Only
+    // remove a returning lead that carries the melody for several beats.
+    let Some(tail) = a.tail.as_ref() else { return false };
+    let voice = tail.part(super::ear::VOICE);
+    let start = (a.duration_ms - voice.len() as i64 * STEP).max(0);
+    let band = tail.part(super::ear::BAND);
+    let i = |t| ((place(t) - start as f64) / STEP as f64).max(0.0) as usize;
+    let end = i(m.out_fade_end_ms).min(voice.len());
+    let lead = |&j: &usize| voice[j] <= band[j] && -0.5 * f32::from(voice[j]) >= a.lufs - super::moves::LEAD_UNDER_DB;
+    let returns = |&t: &i64| (i(t)..end).filter(lead).nth(5).is_some();
+    let quiet = |&t: &i64| sings(t, trust::REST_DB) == Some(false);
+    let from = (swap.at_ms - PARTS_BEFORE_MS).max(0);
+    let rest = (from..m.out_fade_end_ms).step_by(STEP as usize).find(quiet).filter(returns);
+    // A verse can start several bars before the bass changes. If the
+    // last line runs through it, try the gap just before the verse.
+    let rest = rest.or_else(|| {
+        let bar = super::bar_ms(a).min(m.duration_ms as f64) as i64;
+        if together > swap.at_ms - bar || together >= from { return None; }
+        let start = (m.in_heard_ms() - bar).max(together - 3 * bar).max(0);
+        (start..=together).rev().step_by(STEP as usize).find(quiet).filter(returns)
+    });
+    let Some(rest) = rest else { return false };
+    m.out_unsung_from_ms = Some(place(rest).round() as i64);
+    true
+}
+
+/// How long before the bass changes hands the old singer may have had the last word, ms.
+const PARTS_BEFORE_MS: i64 = 2_000;
+
+fn singer_leaves(m: &TransitionPlan) -> Option<f64> {
+    m.out_unsung_from_ms.map(|from| m.wall_of_out_heard(from as f64 - m.out_start_ms as f64))
+}
+
+/// Seconds by which the old singer leaves before the usual handoff.
+pub(super) fn early_release_s(m: &TransitionPlan) -> f64 {
+    let Some((at, swap)) = singer_leaves(m).zip(m.bass_swap) else { return 0.0 };
+    ((swap.at_ms - PARTS_BEFORE_MS) as f64 - at).max(0.0) / 1000.0
 }
 
 /// Two singers at one level are heard as a clash, a line of one with the other well under it is not: until the bass
@@ -1372,11 +1418,12 @@ fn sing_together<'m>(m: &'m TransitionPlan, a: &'m TrackAnalysis, b: &'m TrackAn
 pub(super) fn keep_voices_apart(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) {
     let Some(swap) = m.bass_swap.filter(|_| m.kind.beat_matched()) else { return };
     let gone = swap.at_ms + swap.len_ms;
+    let gone = singer_leaves(m).map_or(gone, |at| gone.min(at.round() as i64));
     let both = sing_together(m, a, b).filter(|&t| t < gone).count() as i64 * STEP;
     if both as f64 > 1000.0 * CROWD_S {
         let beat = (super::bar_ms(b) / f64::from(b.beats_per_bar.max(1))) as i64;
         m.vocal_duck = Some(VocalDuck { until_ms: gone, release_ms: beat.max(super::VOCAL_RELEASE_MS).min(gone), db: super::SECOND_VOICE_DB, hz: super::VOCAL_DUCK_HZ });
-    } else if super::moves::lead_overlap(m, a, b) < CROWD_S {
+    } else if m.out_unsung_from_ms.is_some() || super::moves::lead_overlap(m, a, b) < CROWD_S {
         // Not from an opening with nobody singing in it.
         m.vocal_duck = None;
     }
@@ -1397,6 +1444,11 @@ pub(super) fn hold_singer(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAn
             (first, last)
         }
     };
+    // The ear still charges for the trace a removed singer can leave.
+    // Don't remove the new lead just to hide that trace too.
+    if !m.out_sung(first as f64 + 1000.0 * super::CLASH_LEAST_S) {
+        return 0.0;
+    }
     let song = m.in_start_ms as f64 + m.in_song_ms((last + STEP / 2) as f64);
     let beat = super::bar_ms(b) / f64::from(b.beats_per_bar.max(1));
     let Some(bar) = b.intro_bars.iter().map(|x| x.start_ms as f64).find(|&t| t >= song - 0.5 * beat) else { return 0.0 };
@@ -1651,6 +1703,9 @@ pub(super) fn come_under(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAna
 /// final bar before the drop needn't bury the rest of the verse.
 fn room_for_verse(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, first: f64, until: f64) -> bool {
     let old = |t| m.out_start_ms as f64 + m.out_heard_ms(t);
+    if !m.out_sung(first) {
+        return true;
+    }
     if sings_after(a, old(first)) {
         return false;
     }
@@ -3254,11 +3309,49 @@ mod tests {
         let sung = |from: usize| Some(Edge { parts: (0..4).flat_map(|k| (0..Edge::LEVELS).map(move |i| if k == 3 && i >= from { 28 } else { 200 })).collect(), ..Edge::default() });
         let (mut a, mut b) = (a, b);
         (a.tail, a.lufs, b.head, b.lufs) = (sung(0), -14.0, sung(25), -14.0);
+        let mut parted = p.clone();
+        parted.out_unsung_from_ms = Some(48_000);
+        keep_voices_apart(&mut parted, &a, &b);
+        assert_eq!(parted.vocal_duck.unwrap().until_ms, 8_000, "the middle comes back as the old singer goes");
+        let residual = Some((7_600, 10_400));
+        assert_eq!(hold_singer(&mut parted, &a, &b, residual), 0.0);
+        assert!(parted.held_back.is_none(), "a trace of the old singer can't take the new one out too");
         assert!(hold_singer(&mut p, &a, &b, None) > 3.0);
         assert!((4_000..=4_700).contains(&p.held_back.unwrap().from_ms), "{:?}", p.held_back);
         // Nobody to wait for.
         let (mut m, a, _) = under(28, 28);
         assert_eq!(hold_singer(&mut m, &a, &b, None), 0.0);
         assert!(m.held_back.is_none());
+    }
+
+    /// The old song plays on without its singer from the first rest around the change on, if they would sing again.
+    #[test]
+    fn the_singers_change_places_in_a_rest() {
+        let (m, mut a, _) = under(28, 28);
+        let swap = m.bass_swap.expect("the bass changes hands").at_ms;
+        a.lufs = -14.0;
+        let first = a.duration_ms - Edge::LEVELS as i64 * Edge::LEVEL_MS;
+        let step = |wall: i64| ((m.out_start_ms as f64 + m.out_heard_ms(wall as f64)) as i64 - first) / Edge::LEVEL_MS;
+        let at = |rest: std::ops::Range<i64>, level: u8, together: i64| {
+            let (mut m, mut a) = (m.clone(), a.clone());
+            a.tail = Some(Edge { parts: (0..4 * Edge::LEVELS).map(|i| if rest.contains(&(i as i64 - 3 * Edge::LEVELS as i64)) { level } else { 28 }).collect(), ..Edge::default() });
+            part_singers(&mut m, &a, together).then(|| m.out_unsung_from_ms.expect("where from"))
+        };
+        let parted = |rest, level| at(rest, level, swap);
+        let rest = step(swap)..step(swap) + 10;
+        let from = parted(rest.clone(), 200).expect("they rest for two seconds");
+        let begins = first + rest.start * Edge::LEVEL_MS;
+        assert!((begins..=begins + 3 * Edge::LEVEL_MS).contains(&from), "{from} in a rest from {begins}");
+        assert_eq!(parted(rest.start..rest.start + 1, 200), None, "a breath");
+        assert_eq!(parted(rest.clone(), 56), None, "as good as sung through");
+        assert_eq!(parted(rest.start..Edge::LEVELS as i64, 200), None, "nothing more is sung");
+        assert_eq!(parted(rest.start - 40..rest.start - 20, 200), None, "long before the change");
+        let early = step(4_000)..step(6_000);
+        let from = at(early.clone(), 200, 7_000).expect("the next verse begins well before the bass changes");
+        assert!((45_400..46_000).contains(&from), "the last pause before the verse, got {from}");
+        assert_eq!(at(early, 200, 11_000), None, "keep singing if the new voice waits for the bass");
+        let mut fade = m.clone();
+        fade.bass_swap = None;
+        assert!(!part_singers(&mut fade, &a, swap), "not matched on the beat");
     }
 }

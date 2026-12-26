@@ -37,16 +37,22 @@ pub(super) struct Frames {
 }
 
 impl Frames {
-    pub fn new(rate: f64, ch: usize, look: usize) -> Self {
+    /// Samples of a frame at `rate`, and from one to the next.
+    pub fn sizes(rate: f64) -> (usize, usize) {
         let octave = (rate / 48_000.0).log2().ceil().clamp(-3.0, 3.0) as i32;
         let n = 1usize << (FRAME_LOG2 + octave);
+        (n, n / OVERLAP)
+    }
+
+    pub fn new(rate: f64, ch: usize, look: usize) -> Self {
+        let (n, hop) = Self::sizes(rate);
         let mut planner = FftPlanner::new();
         let (forward, inverse) = (planner.plan_fft_forward(n), planner.plan_fft_inverse(n));
         let scratch = forward.get_inplace_scratch_len().max(inverse.get_inplace_scratch_len());
         Frames {
             ch,
             n,
-            hop: n / OVERLAP,
+            hop,
             look,
             forward,
             inverse,

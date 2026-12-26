@@ -93,6 +93,7 @@ pub fn adopt(nori: &TransitionPlan, p: Proposal, out_ms: i64, in_ms: i64, max_te
     t.brake = None;
     t.out_tail = None;
     t.takeover_ms = None;
+    t.out_unsung_from_ms = None;
     t.fader_ride = None;
     t.room_tail_ms = 0;
     t.opening = None;
@@ -237,6 +238,7 @@ mod tests {
         let ride = TransitionPlan {
             kind: TransitionKind::FilterRide,
             takeover_ms: Some(3500),
+            out_unsung_from_ms: Some(182_000),
             in_key: Some(KeyShift { semitones: 1.0, ramp_ms: 16_000 }),
             held_back: Some(HeldBack { part: nori_player::types::Part::Drums, from_ms: 0, at_ms: 4000, db: -24.0 }),
             out_tail: Some(Tail { db: -12.0, end_ms: 7500 }),
@@ -245,7 +247,7 @@ mod tests {
         };
         let verse = adopt(&ride, proposal(Proposed::Crossfade, 180_000, 4_000, 20_000, 1.0), 200_000, 200_000, 6.0).unwrap();
         assert_eq!((verse.in_key, verse.held_back, verse.out_tail, verse.out_glide), (None, None, None, None));
-        assert_eq!(verse.takeover_ms, None);
+        assert_eq!((verse.takeover_ms, verse.out_unsung_from_ms), (None, None));
         let stop = TransitionPlan { kind: TransitionKind::Brake, brake: Some(Brake { start_ms: 1000, len_ms: 2000 }), ..nori() };
         let fade = adopt(&stop, proposal(Proposed::Crossfade, 180_000, 4_000, 0, 1.0), 200_000, 200_000, 6.0).unwrap();
         assert_eq!(fade.brake, None);

@@ -9,6 +9,8 @@ mod along;
 mod perf_alloc;
 #[path = "engine.rs"]
 mod engine;
+#[path = "apart.rs"]
+mod apart;
 #[path = "driven.rs"]
 mod driven;
 #[path = "paths.rs"]
