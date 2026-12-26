@@ -1333,6 +1333,10 @@ impl Library for AndroidLibrary {
         self.ahead.ask(Arc::new(Media3Cache(self.bridge.clone())), bytes, ahead_songs(fetch, next), Some(measuring_ahead(&self.analyses, self.queue.clone())));
     }
 
+    fn cancel_ahead(&mut self) {
+        self.ahead.ask(Arc::new(Media3Cache(self.bridge.clone())), Arc::new(AheadBytes(self.bridge.clone())), Vec::new(), None);
+    }
+
     fn taker(&self, id: &ItemKey, hint: Option<&str>) -> Option<Listening> {
         self.analyses.measure_as_it_comes(id, hint, false)
     }
