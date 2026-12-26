@@ -241,6 +241,7 @@ pub(crate) struct Lan {
 /// A paused receiver may stop reading indefinitely. Retiring the URL must wake blocked writers.
 struct Relay {
     fetch: crate::door::Fetch,
+    piece_limit: Option<u64>,
     readers: Vec<Weak<std::net::TcpStream>>,
 }
 
@@ -255,12 +256,14 @@ impl Drop for Relay {
 #[derive(Default)]
 pub(crate) struct SongUrl {
     pub url: String,
+    /// Content type inferred from a resolved stream when the song record itself has none.
+    pub content_type: Option<String>,
     relay: Option<(Weak<Lan>, u64)>,
 }
 
 impl SongUrl {
     pub fn direct(url: String) -> Self {
-        Self { url, relay: None }
+        Self { url, content_type: None, relay: None }
     }
 }
 
@@ -426,19 +429,24 @@ impl Lan {
 
     /// The track owns this URL. A failed load, replacement or stop releases its file.
     pub(crate) fn relay(&self, fetch: crate::door::Fetch) -> Option<SongUrl> {
+        self.relay_limited(fetch, None)
+    }
+
+    /// [`Lan::relay`] with an optional upper bound on each upstream byte-range request.
+    pub(crate) fn relay_limited(&self, fetch: crate::door::Fetch, piece_limit: Option<u64>) -> Option<SongUrl> {
         let facing = self.inner().facing;
         let ip = lan_ip(facing)?;
         let mut i = self.inner();
         let at = i.next_relay;
         i.next_relay += 1;
-        i.relayed.insert(at, Relay { fetch, readers: Vec::new() });
+        i.relayed.insert(at, Relay { fetch, piece_limit, readers: Vec::new() });
         self.keep_door(&mut i);
         let Some(door) = &i.door else {
             i.relayed.remove(&at);
             return None;
         };
         let addr = SocketAddr::new(ip, door.port());
-        Some(SongUrl { url: format!("http://{addr}/f/{at}"), relay: Some((self.me.clone(), at)) })
+        Some(SongUrl { url: format!("http://{addr}/f/{at}"), content_type: None, relay: Some((self.me.clone(), at)) })
     }
 
     /// nori's picture at the door, `big` (512 px, for a screen that draws it large) or small (160 px,
@@ -707,17 +715,17 @@ impl Lan {
             },
             (Some("f"), Some(at), None) => {
                 let conn = Arc::new(conn);
-                let fetch = at.parse::<u64>().ok().and_then(|at| {
+                let found = at.parse::<u64>().ok().and_then(|at| {
                     let mut i = self.inner();
                     let relay = i.relayed.get_mut(&at)?;
                     relay.readers.retain(|r| r.strong_count() > 0);
                     relay.readers.push(Arc::downgrade(&conn));
-                    Some(relay.fetch.clone())
+                    Some((relay.fetch.clone(), relay.piece_limit))
                 });
                 // A renderer that won't play a song is told apart by what it asked: a few lines a song.
-                nori_model::alog::info(&format!("door: {} {path} {} (known: {})", request.method, request.header("range").unwrap_or("whole"), fetch.is_some()));
-                match fetch {
-                    Some(fetch) => crate::door::relay(&fetch, &request, &conn),
+                nori_model::alog::info(&format!("door: {} {path} {} (known: {})", request.method, request.header("range").unwrap_or("whole"), found.is_some()));
+                match found {
+                    Some((fetch, piece_limit)) => crate::door::relay(&fetch, &request, &conn, piece_limit),
                     None => respond(&conn, &Response::status(404)),
                 }
             }

@@ -381,13 +381,15 @@ impl Cx {
         let Some(media) = self.plugins().and_then(|p| p.lan.media()) else { return false };
         let key = song.key();
         let id = key.text();
-        media.stream_url(&id).is_some() || media.file(&id).is_some()
+        media.stream_url(&id).is_some() || media.file(&id).is_some() || media.has_resolved_stream(&id)
     }
 
     /// `song`'s file at a URL a device on the LAN fetches. A file on this device is served at nori's
     /// door. A song on a server: at the server's own URL when `direct` (a device that fetches as a
-    /// browser does), else served at the door ([`Cx::relayed_stream_url`]). The door says its type is
-    /// `kind`, or what its server says it is.
+    /// browser does), else served at the door ([`Cx::relayed_stream_url`]). A provider plugin's song
+    /// (such as YouTube Music) is resolved on demand and relayed through the door so it shares nori's
+    /// transport and bounded range requests. The door says its type is `kind`, or what its server says
+    /// it is.
     pub(crate) fn song_url(&self, song: &Song, direct: bool, kind: Option<&'static str>) -> Result<SongUrl, String> {
         let p = self.plugins().ok_or("gone")?;
         let media = p.lan.media().ok_or("no profile open")?;
@@ -396,54 +398,101 @@ impl Cx {
         if let Some(file) = media.file(&id) {
             return p.lan.relay(file_fetch(file, kind.unwrap_or(&song.content_type))).ok_or_else(|| "not on a LAN".to_string());
         }
-        let url = media.stream_url(&id).ok_or_else(|| format!("no stream for {key}"))?;
-        if direct {
-            p.lan.reachable_url(self.id, url).map(SongUrl::direct).map_err(|(_, why)| why.to_string())
-        } else {
-            self.relayed_stream_url(url, kind)
+        if let Some(url) = media.stream_url(&id) {
+            return if direct {
+                p.lan.reachable_url(self.id, url).map(SongUrl::direct).map_err(|(_, why)| why.to_string())
+            } else {
+                self.relayed_stream_url(url, kind, None, None)
+            };
         }
+        let resolved = media.resolve_stream(&id).ok_or_else(|| format!("no stream for {key}"))?;
+        let mut relayed = self.relayed_stream_url(resolved.url, kind, resolved.part, Some(id.into_owned()))?;
+        relayed.content_type = resolved.content_type;
+        Ok(relayed)
     }
 
     /// A song served at nori's door, fetched from its server through nori's own HTTP (the
     /// profile's TLS, proxy and login), for a device that can't take the server's URL as it is: DLNA
-    /// renderers ask HEAD first, which a Subsonic API refuses.
-    fn relayed_stream_url(&self, url: String, kind: Option<&'static str>) -> Result<SongUrl, String> {
+    /// renderers ask HEAD first, which a Subsonic API refuses, and provider plugins (YouTube Music)
+    /// require nori's transport and bounded range requests. When `resolve_id` is set, an HTTP 401/403
+    /// (expired provider stream URL) notifies the provider and re-resolves once.
+    fn relayed_stream_url(&self, url: String, kind: Option<&'static str>, piece_limit: Option<u64>, resolve_id: Option<String>) -> Result<SongUrl, String> {
         let p = self.plugins().ok_or("gone")?;
         let plugins = self.plugins.clone();
         // The song once it came whole, from a server that ignores ranges.
         let whole: Mutex<Option<nori_net::whole::Whole>> = Mutex::default();
+        let active_url: Mutex<String> = Mutex::new(url);
         let fetch: crate::door::Fetch = Arc::new(move |range: &str, most: Option<u64>| {
             let p = plugins.upgrade().ok_or("gone")?;
             let transport = p.transport.lock().unwrap_or_else(PoisonError::into_inner).clone().ok_or("no transport yet")?;
+            let refresh = |current: &str| -> Option<String> {
+                let id = resolve_id.as_deref()?;
+                let media = p.lan.media()?;
+                // Only one concurrent reader refreshes a given expired URL.
+                let mut guard = active_url.lock().unwrap_or_else(PoisonError::into_inner);
+                if guard.as_str() != current {
+                    return Some(guard.clone());
+                }
+                media.stream_refused(id);
+                let fresh = media.resolve_stream(id)?;
+                *guard = fresh.url.clone();
+                Some(fresh.url)
+            };
             // A read that panicked left only a position behind, which each read sets anew.
             let mut whole = whole.lock().unwrap_or_else(|e| e.into_inner());
             if most.is_none() && whole.is_none() {
-                match nori_tasks::block_on(nori_net::whole::Whole::fetch(&*transport, url.clone(), &p.dir)).map_err(|e| e.to_string())? {
-                    Ok(song) => *whole = Some(song),
-                    Err(status) => return Ok(crate::door::Fetched { status, headers: Vec::new(), body: Vec::new() }),
+                let mut current = active_url.lock().unwrap_or_else(PoisonError::into_inner).clone();
+                let mut retried = false;
+                loop {
+                    match nori_tasks::block_on(nori_net::whole::Whole::fetch(&*transport, current.clone(), &p.dir)).map_err(|e| e.to_string())? {
+                        Ok(song) => {
+                            *whole = Some(song);
+                            break;
+                        }
+                        Err(status @ (401 | 403)) if !retried => {
+                            if let Some(next) = refresh(&current) {
+                                current = next;
+                                retried = true;
+                                continue;
+                            }
+                            return Ok(crate::door::Fetched { status, headers: Vec::new(), body: Vec::new() });
+                        }
+                        Err(status) => return Ok(crate::door::Fetched { status, headers: Vec::new(), body: Vec::new() }),
+                    }
                 }
             }
             if let Some(song) = whole.as_mut() {
                 return part_of(song, range, most, kind);
             }
             drop(whole);
-            let exchange = Exchange {
-                url: url.clone(),
-                headers: [("Range".to_string(), range.to_string())].into(),
-                method: Some(HttpMethod::Get),
-                timeout_ms: RELAY_WAIT_MS,
-                most,
-                ..Default::default()
-            };
-            let r = nori_tasks::block_on(transport.send(exchange)).map_err(|e| e.to_string())?;
-            let mut headers: Vec<_> = r.headers.into_iter().map(|h| (h.name.to_ascii_lowercase(), h.value)).collect();
-            if let Some(kind) = kind {
-                headers.retain(|(name, _)| name != "content-type");
-                headers.push(("content-type".into(), kind.into()));
+            let mut current = active_url.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            let mut retried = false;
+            loop {
+                let exchange = Exchange {
+                    url: current.clone(),
+                    headers: [("Range".to_string(), range.to_string())].into(),
+                    method: Some(HttpMethod::Get),
+                    timeout_ms: RELAY_WAIT_MS,
+                    most,
+                    ..Default::default()
+                };
+                let r = nori_tasks::block_on(transport.send(exchange)).map_err(|e| e.to_string())?;
+                if matches!(r.status, 401 | 403) && !retried {
+                    if let Some(next) = refresh(&current) {
+                        current = next;
+                        retried = true;
+                        continue;
+                    }
+                }
+                let mut headers: Vec<_> = r.headers.into_iter().map(|h| (h.name.to_ascii_lowercase(), h.value)).collect();
+                if let Some(kind) = kind {
+                    headers.retain(|(name, _)| name != "content-type");
+                    headers.push(("content-type".into(), kind.into()));
+                }
+                return Ok(crate::door::Fetched { status: r.status, headers, body: r.body });
             }
-            Ok(crate::door::Fetched { status: r.status, headers, body: r.body })
         });
-        p.lan.relay(fetch).ok_or_else(|| "not on a LAN".to_string())
+        p.lan.relay_limited(fetch, piece_limit).ok_or_else(|| "not on a LAN".to_string())
     }
 
     /// nori's picture, for a device playing nori's sound ([`crate::lan::Lan::picture_url`]).

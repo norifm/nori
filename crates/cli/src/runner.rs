@@ -664,7 +664,12 @@ impl Runner {
             }
             PluginCmd::Set(id, row, v) => _ = host.set(id, row, v),
             PluginCmd::Act(id, row) => host.act(id, row),
-            PluginCmd::CastTo(target) => host.cast_to(target),
+            PluginCmd::CastTo(target) => {
+                if let Some(s) = &self.session {
+                    s.plugins_moment();
+                }
+                host.cast_to(target);
+            }
             PluginCmd::EndCast => {
                 host.cast_button(nori_plugins::CastButton::Stop);
             }

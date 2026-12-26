@@ -556,6 +556,7 @@ pub(super) fn answered(dir: &Path, ask: Ask) -> Answer {
         }
         Ask::Casts => casts(p),
         Ask::CastTo { plugin, id, name } => {
+            let _ = with_open(|s| s.plugins_moment());
             host.cast_to(CastTarget { plugin, id, name, look: Default::default() });
             Value::Null
         }
