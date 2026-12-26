@@ -6,11 +6,13 @@
 //! is kept and the other set aside for the user to take instead. A removal wins over a change made
 //! without knowing it, which is set aside to restore. A profile is one value: a change replaces it whole.
 
+use nori_settings::pictures::Pictures;
 use nori_settings::settings::{new_server_id, SavedServer, ServerKind};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::keys::{b64, random};
+use crate::picture::Picture;
 use crate::profile::{bases, body, guest, moves, sign_in_check, Here, NeededPlugin, Shared, SignInCheck, Stamp};
 
 /// How long a removal marker stays: a device away longer may bring the profile back.
@@ -80,6 +82,19 @@ impl Changes {
     pub(crate) fn is_empty(&self) -> bool {
         self.profiles.is_empty() && self.removed.is_empty()
     }
+
+    /// These with at most `most` bytes of pictures, the rest only said to be held.
+    pub(crate) fn with_pictures(self, most: usize) -> Changes {
+        let mut left = most;
+        let profiles = self.profiles.into_iter().map(|p| match left.checked_sub(p.picture().map_or(0, Picture::bytes)) {
+            Some(after) => {
+                left = after;
+                p
+            }
+            None => p.picture_held(),
+        });
+        Changes { profiles: profiles.collect(), removed: self.removed }
+    }
 }
 
 /// Two profiles here that nori cannot tell are one (a home address on one device, a public one on the
@@ -120,6 +135,9 @@ pub(crate) struct Book {
     /// The side of each clash that was not kept, one per profile: what Use the other or Restore takes.
     #[serde(default)]
     aside: Vec<Shared>,
+    /// Where the pictures picked for profiles are on this device.
+    #[serde(skip)]
+    pub(crate) pictures: Pictures,
 }
 
 /// An address as two devices may write it.
@@ -325,7 +343,9 @@ impl Book {
                 None if s.sync_off => {}
                 Some(i) => {
                     self.records[i].shared.omit_unsent();
+                    self.records[i].shared.name_plugin(here);
                     let before = &self.records[i].shared;
+                    let picture = self.picked(s, Some(before));
                     let profile = self.members_out(body(s, here, Some(&before.profile)));
                     let plugin = here.plugin(&s.kind).or_else(|| before.plugin.clone());
                     // One added here before profiles said where they are from says so now.
@@ -340,14 +360,21 @@ impl Book {
                             r.shared.moved = Some(stamp.clone());
                         }
                         (r.off, r.shared.profile, r.shared.plugin, r.shared.origin, r.shared.stamp, r.shared.base) = (false, profile, plugin, origin, stamp, base);
+                        let same = r.shared.picture() == picture.as_ref();
+                        r.shared.picture = picture;
                         let id = r.shared.id.clone();
                         self.removed.retain(|m| m.id != id);
-                        out.profiles.push(self.records[i].shared.clone());
+                        // A picture the others have is not sent again with each edit.
+                        let said = self.records[i].shared.clone();
+                        out.profiles.push(if same { said.picture_held() } else { said });
+                    } else {
+                        // Named before pictures traveled: the others take it as they meet ([`Shared::completes`]).
+                        self.records[i].shared.picture = picture;
                     }
                 }
                 None => {
                     let profile = self.members_out(body(s, here, None));
-                    let shared = Shared { id: new_sync_id(), stamp: self.next(by), base: Vec::new(), moved: None, profile, account: None, account_name: None, beside: false, origin: matches!(s.kind, ServerKind::Plugin { .. }).then(|| by.into()), plugin: here.plugin(&s.kind), newer: Default::default() };
+                    let shared = Shared { id: new_sync_id(), stamp: self.next(by), base: Vec::new(), moved: None, profile, account: None, account_name: None, beside: false, origin: matches!(s.kind, ServerKind::Plugin { .. }).then(|| by.into()), plugin: here.plugin(&s.kind), picture: self.picked(s, None), newer: Default::default() };
                     out.profiles.push(shared.clone());
                     self.records.push(Record { shared, local: s.id.clone(), verified: None, unchecked: false, pending: None, from_sync: false, off: false });
                 }
@@ -363,13 +390,48 @@ impl Book {
         out
     }
 
+    /// The picture `s` shows, as it travels: as in `before`, else read from this device's.
+    fn picked(&self, s: &SavedServer, before: Option<&Shared>) -> Option<Picture> {
+        let name = s.own_picture.as_deref()?;
+        let known = before.and_then(|b| b.picture.as_ref()).filter(|p| p.name == name);
+        known.cloned().or_else(|| Picture::new(name, &self.pictures.read(name)?))
+    }
+
+    /// Keeps the pictures that came with `theirs` on this device, before their profiles are; whether one is
+    /// new here, for circles to look again.
+    pub(crate) fn keep_pictures(&self, theirs: &[Shared]) -> bool {
+        let mut new = false;
+        for p in theirs.iter().filter_map(Shared::picture) {
+            new |= p.png().is_some_and(|png| self.pictures.keep(&p.name, &png));
+        }
+        new
+    }
+
+    /// Picture `name` as it came with a profile.
+    pub(crate) fn picture(&self, name: &str) -> Option<Vec<u8>> {
+        self.records.iter().find_map(|r| r.shared.picture().filter(|p| p.name == name))?.png()
+    }
+
+    /// The pictures profiles here name whose files aren't in the book: those a browser is to hand.
+    pub(crate) fn pictures_unsent(&self) -> Vec<String> {
+        let named = self.records.iter().filter(|r| !r.off && r.shared.picture().is_none());
+        named.filter_map(|r| Some(r.shared.profile.get("ownPicture")?.as_str()?.to_string())).collect()
+    }
+
+    /// The side of profile `id` a clash set aside.
+    pub(crate) fn set_aside_of(&self, id: &str) -> &[Shared] {
+        self.aside.iter().position(|s| s.id == id).map_or(&[], |at| &self.aside[at..=at])
+    }
+
     /// Everything this device holds, as a device that knows nothing would need it.
     pub(crate) fn state(&self) -> Changes {
         let profiles = self.records.iter().filter(|r| !r.off && r.shared.stamp != Stamp::default()).map(|r| r.shared.clone()).collect();
         Changes { profiles, removed: self.removed.clone() }
     }
 
-    /// What this device holds newer than `theirs`, and when `theirs` is a whole state, what it lacks.
+    /// What this device holds newer than `theirs`, and when `theirs` is a whole state, what it lacks. Of a
+    /// change alone it also asks for the pictures `theirs` only names, by its profile without them; a whole
+    /// state's sender learns that from this device's own.
     pub(crate) fn answer(&self, theirs: &Changes, whole: bool) -> Changes {
         let mine = self.state();
         let profile = |id: &str| theirs.profiles.iter().find(|p| p.id == id);
@@ -378,7 +440,7 @@ impl Book {
         // A removal wins over a change made without knowing it, whatever their counters.
         let removes = |m: &Marker| profile(&m.id).map_or_else(|| newer(&m.id, &m.stamp), |p| !p.knows(&m.stamp));
         Changes {
-            profiles: mine.profiles.into_iter().filter(|p| newer(&p.id, &p.stamp)).collect(),
+            profiles: mine.profiles.into_iter().filter(|p| newer(&p.id, &p.stamp) || profile(&p.id).is_some_and(|theirs| p.completes(theirs) || !whole && p.wants(theirs))).collect(),
             removed: mine.removed.into_iter().filter(removes).collect(),
         }
     }
@@ -606,7 +668,9 @@ impl Book {
     }
 
     /// Takes profile `p`; true when this device's profiles changed.
-    fn take_one(&mut self, p: Shared, servers: &mut Vec<SavedServer>, here: &Here, notices: &mut Vec<Notice>, adopt: bool) -> bool {
+    fn take_one(&mut self, mut p: Shared, servers: &mut Vec<SavedServer>, here: &Here, notices: &mut Vec<Notice>, adopt: bool) -> bool {
+        // One only named is not here yet.
+        p.picture = p.picture().cloned();
         self.seen(&p.stamp);
         if let Some(m) = self.removed.iter().position(|m| m.id == p.id) {
             let marker = &self.removed[m];
@@ -669,11 +733,22 @@ impl Book {
     /// Lays `p` over record `i`: as it is when made over the version here, else as a conflict.
     fn lay(&mut self, i: usize, p: Shared, servers: &mut Vec<SavedServer>, here: &Here, notices: &mut Vec<Notice>) -> bool {
         let mine = &self.records[i].shared;
+        if mine.stamp == p.stamp {
+            return self.complete(i, &p, servers);
+        }
         if mine.knows(&p.stamp) {
             return false;
         }
         if mine.stamp == Stamp::default() || p.knows(&mine.stamp) {
             return self.apply(i, p, servers, here, notices);
+        }
+        // The same change made on both devices.
+        if mine.says_as(&p) {
+            let (stamp, base) = (mine.stamp.clone().max(p.stamp.clone()), bases(mine.as_base().into_iter().chain(p.as_base())));
+            let moved = mine.moved.clone().max(p.moved.clone());
+            let shared = &mut self.records[i].shared;
+            (shared.base, shared.stamp, shared.moved) = (base.into_iter().filter(|b| *b != stamp).collect(), stamp, moved);
+            return self.complete(i, &p, servers);
         }
         let id = p.id.clone();
         if mine.stamp > p.stamp {
@@ -688,6 +763,17 @@ impl Book {
         let p = Shared { base: bases(p.base.iter().cloned().chain(mine.as_base())), ..p };
         self.set_aside(mine);
         self.apply(i, p, servers, here, notices)
+    }
+
+    /// Takes into record `i` what `p`, which says the same, has beside it; whether this device's profile
+    /// shows it.
+    fn complete(&mut self, i: usize, p: &Shared, servers: &mut [SavedServer]) -> bool {
+        let r = &mut self.records[i];
+        let took = r.shared.complete(p);
+        if let Some(s) = servers.iter_mut().find(|s| s.id == r.local).filter(|_| took) {
+            s.provider_name = r.shared.server(Some(s), "").and_then(|made| made.provider_name);
+        }
+        took
     }
 
     /// Lays `p` over record `i`'s profile. A device with addresses of its own keeps them, until one is
@@ -719,7 +805,10 @@ impl Book {
         let profile = self.members_out(body(&made, here, Some(&p.profile)));
         let r = &mut self.records[i];
         let plugin = p.plugin.clone().or_else(|| r.shared.plugin.clone());
-        r.shared = Shared { profile, plugin, id: r.shared.id.clone(), ..p };
+        // Sent only by its name when it is the one held here.
+        let picture = p.picture.clone().or_else(|| r.shared.picture.take());
+        r.shared = Shared { profile, plugin, id: r.shared.id.clone(), picture, ..p };
+        r.shared.picture = r.shared.picture().cloned();
         match at {
             Some(at) => servers[at] = made,
             None => servers.push(made),

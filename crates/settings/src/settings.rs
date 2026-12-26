@@ -697,6 +697,19 @@ pub fn profile_with_picture(profile: SavedServer, name: String) -> SavedServer {
     SavedServer { icon: ProfileIcon::Picture, own_picture: Some(name), ..profile }
 }
 
+/// What the plugin `profile` plays from is called where it isn't installed: as the device that has it says,
+/// else after its id. None for nori's own kinds.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn plugin_called(profile: SavedServer) -> Option<String> {
+    let ServerKind::Plugin { id } = &profile.kind else { return None };
+    let capital = |w: &str| w.chars().next().map(|c| c.to_uppercase().collect::<String>() + &w[c.len_utf8()..]).unwrap_or_default();
+    let from_id = || {
+        let words = id.rsplit('.').next().unwrap_or(id).split(['-', '_']).filter(|w| !w.is_empty());
+        words.map(capital).collect::<Vec<_>>().join(" ")
+    };
+    Some(profile.provider_name.filter(|n| !n.trim().is_empty()).unwrap_or_else(from_id))
+}
+
 /// The letter a profile's circle shows: the first of who signs in, else of what it is called (`label`).
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn profile_letter(profile: SavedServer, label: String) -> String {
@@ -767,6 +780,10 @@ pub struct SavedServer {
     /// rest of the profile syncs.
     #[cfg_attr(feature = "ffi", uniffi(default))]
     pub own_address: bool,
+    /// What a plugin profile's plugin calls itself, as the synced device that has it installed says: what
+    /// the profile is called where the plugin isn't ([`plugin_called`]).
+    #[cfg_attr(feature = "ffi", uniffi(default))]
+    pub provider_name: Option<String>,
 }
 
 impl SavedServer {
@@ -1686,7 +1703,14 @@ pub fn server_from(v: &Value) -> Option<SavedServer> {
     let o = v.as_object()?;
     // Absent in profiles saved before there were kinds.
     let kind = o.get("kind").and_then(Value::as_str);
-    let icon = o.get("icon").and_then(Value::as_str).and_then(ProfileIcon::from_id).unwrap_or_default();
+    let named = o.get("name").and_then(Value::as_str).is_some_and(|n| !n.trim().is_empty());
+    let icon = match o.get("icon").and_then(Value::as_str) {
+        // Local files without a name have no letter of their own: what was stored before they started out
+        // with the folder.
+        Some("letter") | None if kind == Some("local") && !named => ProfileIcon::Provider,
+        Some(CHOSEN_LETTER) => ProfileIcon::Letter,
+        icon => icon.and_then(ProfileIcon::from_id).unwrap_or_default(),
+    };
     // A picture shows only while its file is named, by a plain file name: without one, the letter.
     let own_picture = o.get("ownPicture").and_then(Value::as_str).filter(|n| icon == ProfileIcon::Picture && crate::pictures::plain_picture_name(n)).map(String::from);
     Some(SavedServer {
@@ -1718,6 +1742,7 @@ pub fn server_from(v: &Value) -> Option<SavedServer> {
         hides_sources: kind == Some("group") && opt_bool(o, "hidesSources"),
         sync_off: opt_bool(o, "syncOff"),
         own_address: opt_bool(o, "ownAddress"),
+        provider_name: o.get("providerName").and_then(Value::as_str).filter(|n| !n.is_empty()).map(String::from),
     })
 }
 
@@ -1741,11 +1766,14 @@ fn proxy_json(p: &SavedProxy) -> Value {
 }
 
 /// Every key [`server_from`] reads.
-pub const SERVER_KEYS: [&str; 28] = [
+pub const SERVER_KEYS: [&str; 29] = [
     "id", "kind", "name", "url", "altUrl", "user", "password", "apiKey", "legacyAuth", "headers", "allowSelfSigned", "clientCert", "clientCertPassword",
     "wifiOnly", "musicFolderIds", "musicFolderId", "altMaxBitRate", "icon", "picture", "ownPicture", "scrobbleOff", "scrobblers", "proxy", "folders",
-    "members", "hidesSources", "syncOff", "ownAddress",
+    "members", "hidesSources", "syncOff", "ownAddress", "providerName",
 ];
+
+/// How the letter is stored for local files without a name, chosen over their folder.
+const CHOSEN_LETTER: &str = "chosen-letter";
 
 /// An account of a kind nori no longer has is left out.
 fn scrobbler_from(v: &Value) -> Option<SavedScrobbler> {
@@ -1782,6 +1810,12 @@ pub fn server_json(s: &SavedServer) -> Value {
         "clientCert": s.client_cert, "clientCertPassword": s.client_cert_password, "wifiOnly": s.wifi_only,
         "musicFolderIds": s.music_folder_ids, "altMaxBitRate": s.alt_max_bit_rate, "icon": s.icon.id(),
     });
+    if s.kind == ServerKind::Local && s.name.trim().is_empty() && s.icon == ProfileIcon::Letter {
+        v["icon"] = CHOSEN_LETTER.into();
+    }
+    if let Some(n) = &s.provider_name {
+        v["providerName"] = n.as_str().into();
+    }
     if let Some(p) = &s.picture {
         v["picture"] = p.as_str().into();
     }
@@ -2732,7 +2766,11 @@ pub enum SignIn {
 /// last), with what is in use as `how` says. Only a profile added is a switch: saving a profile leaves the
 /// one in use in use, playing on.
 #[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn servers_signed_in(list: ServerList, profile: SavedServer, how: SignIn) -> ServerList {
+pub fn servers_signed_in(list: ServerList, mut profile: SavedServer, how: SignIn) -> ServerList {
+    // Local files start out with the folder: no one signs in to them for a letter to stand for.
+    if profile.kind == ServerKind::Local && !list.servers.iter().any(|s| s.id == profile.id) && profile.icon == ProfileIcon::Letter {
+        profile.icon = ProfileIcon::Provider;
+    }
     match how {
         SignIn::Added => servers_activated(list, profile),
         SignIn::Edited => {
@@ -3283,7 +3321,7 @@ mod tests {
             client_cert: "c".into(), client_cert_password: "d".into(), wifi_only: true, music_folder_ids: vec!["1".into()], alt_max_bit_rate: 96,
             proxy: Some(crate::proxy::SavedProxy { host: "proxy.lan".into(), port: 1081, login: Some(crate::proxy::ProxyLogin { user: "me".into(), password: "pw".into() }) }),
             icon: ProfileIcon::Think, picture: Some("p".into()), own_picture: None, scrobble_off: true, scrobblers: vec![SavedScrobbler { id: "s".into(), ..Default::default() }],
-            folders: vec!["/music".into()], members: Vec::new(), hides_sources: false, sync_off: true, own_address: true,
+            folders: vec!["/music".into()], members: Vec::new(), hides_sources: false, sync_off: true, own_address: true, provider_name: Some("Example".into()),
         };
         let group = SavedServer { id: "g".into(), kind: ServerKind::Group, icon: ProfileIcon::Picture, own_picture: Some("g-1.png".into()), members: vec!["a".into()], hides_sources: true, ..SavedServer::default() };
         let mut written: Vec<String> = Vec::new();
@@ -3297,6 +3335,26 @@ mod tests {
         let mut read: Vec<&str> = SERVER_KEYS.into_iter().filter(|k| *k != "musicFolderId").collect();
         read.sort_unstable();
         assert_eq!(written, read);
+    }
+
+    /// Local files without a name show a folder, also in lists saved when they had an empty letter.
+    #[test]
+    fn local_files_without_a_name_show_a_folder_unless_a_letter_was_chosen() {
+        let icon = |json: &str| server_from(&serde_json::from_str(json).unwrap()).unwrap().icon;
+        assert_eq!(icon(r#"{"id":"l","kind":"local"}"#), ProfileIcon::Provider);
+        assert_eq!(icon(r#"{"id":"l","kind":"local","icon":"letter"}"#), ProfileIcon::Provider);
+        assert_eq!(icon(r#"{"id":"l","kind":"local","icon":"letter","name":"Records"}"#), ProfileIcon::Letter);
+        assert_eq!(icon(r#"{"id":"s","icon":"letter"}"#), ProfileIcon::Letter);
+        let chosen = SavedServer { id: "l".into(), kind: ServerKind::Local, ..Default::default() };
+        assert_eq!(server_from(&server_json(&chosen)), Some(chosen));
+    }
+
+    #[test]
+    fn a_plugin_that_is_not_installed_is_called_as_synced_else_after_its_id() {
+        let plugin = SavedServer { kind: ServerKind::Plugin { id: "fm.nori.youtube-music".into() }, ..Default::default() };
+        assert_eq!(plugin_called(plugin.clone()).as_deref(), Some("Youtube Music"));
+        assert_eq!(plugin_called(SavedServer { provider_name: Some("YouTube Music".into()), ..plugin }).as_deref(), Some("YouTube Music"));
+        assert_eq!(plugin_called(SavedServer::default()), None);
     }
 
     #[test]

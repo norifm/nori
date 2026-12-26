@@ -21,6 +21,7 @@ mod nearby;
 mod packed;
 mod pairing;
 mod parting;
+mod picture;
 mod presence;
 mod profile;
 mod room;

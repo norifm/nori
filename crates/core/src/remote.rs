@@ -93,9 +93,9 @@ const DOOR_TIMEOUT_MS: u32 = 3_000;
 const PAIRED_DOOR_TIMEOUT_MS: u32 = 150;
 /// Commands remembered as taken ([`Inner::taken`]).
 const TAKEN_KEPT: usize = 64;
-/// Exchanges a profile sync through a door makes at most: who it is and the answer, and what each holds
-/// newer than the other.
-const SYNC_ROUNDS: usize = 3;
+/// Exchanges a profile sync through a door makes at most: who it is and the answer, what each holds
+/// newer than the other, and the pictures, a few in each.
+const SYNC_ROUNDS: usize = 12;
 
 /// A held poll's own timeout: the hold plus the way there and back.
 const POLL_TIMEOUT_MS: u32 = HOLD_MS + 15_000;

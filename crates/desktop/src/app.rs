@@ -11415,7 +11415,7 @@ impl App {
     fn icon_picker(&self, id: &str) -> crate::IconPicker {
         let prefs = self.root.app.settings.current().unwrap_or_default();
         let Some(p) = prefs.servers.iter().find(|s| s.id == id) else { return crate::IconPicker::default() };
-        crate::settings::icon_picker(&self.plugged, p, &words::profile_label(p, self.kinds()), &words::provider_of(self.kinds(), &p.kind).name)
+        crate::settings::icon_picker(&self.plugged, p, &words::profile_label(p, self.kinds()), &words::provider_name(self.kinds(), p))
     }
 
     /// Profile `id`'s circle shows the icon at `at` among those offered.

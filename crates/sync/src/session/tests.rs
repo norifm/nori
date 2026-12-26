@@ -1,3 +1,5 @@
+use nori_settings::settings::ProfileIcon;
+
 use super::*;
 use crate::hub::Hub;
 use crate::profile::tests::{browser, navidrome, phone, youtube, PLUGIN};
@@ -171,6 +173,26 @@ fn a_copy_too_large_to_keep_is_not_saved_and_says_so_once() {
     assert_eq!(pixel.take_events(), [SyncEvent::CopyTooLarge]);
     pixel.edit(NOW + 3, |s| s[0].name = "Home".into());
     assert_ne!(hub.copy(&room), before, "small again, it saves");
+}
+
+#[test]
+fn a_copy_without_its_pictures_is_saved_once() {
+    let hub = Hub::new(NOW);
+    let (mut pixel, mut mac) = two(&hub);
+    let room = pixel.session().room();
+    let png = [b"\x89PNG\r\n\x1a\n", &[7; 60_000][..]].concat();
+    let names: Vec<String> = (0..14).map(|i| format!("p{i}.png")).collect();
+    names.iter().for_each(|name| pixel.session().kept.book.pictures.hand(name.clone(), png.clone()));
+    pixel.edit(NOW + 1, |s| s.extend(names.iter().enumerate().map(|(i, name)| SavedServer { icon: ProfileIcon::Picture, own_picture: Some(name.clone()), ..navidrome(&format!("p{i}"), &format!("https://music{i}.example")) })));
+    settle(&mut [&mut pixel, &mut mac], NOW + 1);
+    assert!(pixel.take_events().is_empty(), "the profiles are kept");
+    assert!(names.iter().all(|name| mac.session().picture(name).as_ref() == Some(&png)), "the pictures went to the device beside it");
+    let copy = hub.copy(&room).expect("kept");
+    assert!(copy.len() < COPY_BYTES / 4);
+    mac.link.drop_connection();
+    mac.act(|s, l| s.connect(l));
+    settle(&mut [&mut pixel, &mut mac], NOW + 2);
+    assert_eq!(hub.copy(&room), Some(copy), "read, it is not saved again for what it leaves out");
 }
 
 #[test]

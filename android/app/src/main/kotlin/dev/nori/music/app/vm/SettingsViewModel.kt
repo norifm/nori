@@ -590,6 +590,9 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     /** Opens the profile in use again after it did not open. */
     fun retryOpen() = nori.retryOpen()
 
+    /** Counts what sync brought ([dev.nori.music.Nori.syncs]). */
+    val syncs: StateFlow<Int> = nori.syncs
+
     /** What each saved profile that doesn't open here waits for, by its id: a list shows those unavailable. */
     val profileWaits: StateFlow<Map<String, dev.nori.music.ffi.ProfileWait>> =
         combine(prefs.map { it.servers to it.pluginsOff }.distinctUntilChanged(), nori.plugins.cards, nori.plugins.providers) { (servers, _), _, _ -> servers }
@@ -1337,7 +1340,7 @@ fun sourceName(prefs: StoredPrefs, p: SavedServer, pluginNames: Map<String, Stri
 /** What [member] is called among [members], its group's (the core's `member_label`), else its provider's name ([pluginNames] for a plugin's). */
 fun memberName(members: List<SavedServer>, member: SavedServer, pluginNames: Map<String, String>): String =
     dev.nori.music.ffi.settings.memberLabel(members, member).ifBlank {
-        dev.nori.music.app.ui.say.provider(member.kind, (member.kind as? dev.nori.music.ffi.settings.ServerKind.Plugin)?.id?.let(pluginNames::get)).name
+        dev.nori.music.app.ui.say.provider(member.kind, (member.kind as? dev.nori.music.ffi.settings.ServerKind.Plugin)?.let { pluginNames[it.id] ?: dev.nori.music.ffi.settings.pluginCalled(member) }).name
     }
 
 /** The most read of a file picked to be restored or imported: a video picked by mistake is no backup, cut short or whole. */

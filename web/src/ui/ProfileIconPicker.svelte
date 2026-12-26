@@ -21,19 +21,20 @@
     <div class="radios" role="radiogroup" aria-label={W.profileIcon}>
       {#each shown as icon (icon)}
         {@const on = icon === profile.icon}
+        {@const called = icon === "Provider" && profile.kind !== "subsonic" ? (profile.kind === "local" ? W.local : profile.label) : (W.profileIcons[icon] ?? icon)}
         <div class="tile">
           <button
             class="pick"
             class:on
             role="radio"
             aria-checked={on}
-            aria-label={W.profileIcons[icon] ?? icon}
-            title={W.profileIcons[icon] ?? icon}
+            aria-label={called}
+            title={called}
             data-icon={icon}
             onclick={() => {
               if (!on) pick(icon);
               close();
-            }}><ProfileMark {icon} letter={profile.letter} kind={profile.kind} picture={profile.own} side={46} /></button
+            }}><ProfileMark {icon} letter={profile.letter} kind={profile.kind} picture={icon === "Letter" ? profile.account : profile.own} side={46} /></button
           >
           {#if icon === "Picture"}<button
               type="button"

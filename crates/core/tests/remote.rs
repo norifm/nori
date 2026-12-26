@@ -4,7 +4,7 @@
 
 use nori_core::ItemKey;
 use std::collections::HashMap;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Weak};
 use std::task::{Poll, Waker};
@@ -417,12 +417,16 @@ struct Shown {
     casts_stopped: Arc<std::sync::atomic::AtomicUsize>,
     ended: Arc<Mutex<Vec<Option<String>>>>,
     called: Arc<Mutex<Vec<JamCall>>>,
+    /// How often it was told to read the devices again.
+    changes: Arc<AtomicUsize>,
 }
 
 impl RemoteShown for Shown {
     fn marks_changed(&self) {}
 
-    fn changed(&self) {}
+    fn changed(&self) {
+        self.changes.fetch_add(1, Ordering::Relaxed);
+    }
 
     fn jam_ended(&self, host: Option<String>) {
         self.ended.lock().push(host);
@@ -1189,10 +1193,15 @@ fn a_computers_files_are_served_while_it_has_another_profile_open() {
     let kinds = nori_core::providers::Kinds::builtin();
     kinds.set_files(Arc::new(nori_local::Disk::folders()));
     desk.core.use_kinds(kinds);
-    desk.remote.clone().serve(true);
 
+    // The phone waits on their page until nori opens on the computer, and is told so to read it.
     phone.reopen(&relay, DeviceKind::Phone, "Phone", ServerKind::Local);
+    phone.sim.pass(Duration::from_secs(5));
+    assert_eq!(phone.core.library_waits(), Some(nori_core::providers::LibraryWait::Owner));
+    let told = phone.shown.changes.load(Ordering::Relaxed);
+    desk.remote.clone().serve(true);
     phone.until("the computer's library", |_| phone.core.library_waits().is_none().then_some(()));
+    assert!(phone.shown.changes.load(Ordering::Relaxed) > told);
     // Off the network first: through the relay, before its files were ever looked through there.
     *relay.doors_refuse.lock() = Some(Duration::ZERO);
     let Page::Found { v } = phone.sim.run("search over the relay", phone.client.read_now(reads.clone())).unwrap() else { panic!("no catalog") };

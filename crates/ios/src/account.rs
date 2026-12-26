@@ -111,10 +111,11 @@ const MARK_PX: u32 = 72;
 /// null for none, `own` whether it keeps a picture the user picked. `drops` what dropping it on another row
 /// does (`profile_drop`), by that row's id: `into` its group, or `group` the two. A member's `group` is the
 /// group it is under, empty for none, and its `label` what it is called there (`member_label`). `syncOff`
-/// that Sync this profile is off. `members` are a group's `[label, kind]`, an empty label for one to be called after
+/// that Sync this profile is off. `members` are a group's `[label, kind, provider]`, an empty label for one to be called after
 /// its provider, null when they are its name and for any other row. `guest` marks a joined jam's. `elsewhere` marks a local library held by another device. `wait` is what a waiting one waits for (`ProfileWait`), null for one that opens. `listed`: it stands
 /// on its own or is a group, not a group's member (`profiles_listed`). `noUser` that no one signs in to a member, whose line says so.
-/// `alt` that it has a second address.
+/// `alt` that it has a second address. `provider` is what its plugin is called where it isn't installed, null
+/// for nori's own kinds.
 pub(crate) fn servers(dir: &Path) -> Result<Vec<serde_json::Value>, String> {
     let prefs = prefs(dir)?;
     let find = |id: &str| prefs.servers.iter().find(|s| s.id == id);
@@ -139,7 +140,7 @@ pub(crate) fn servers(dir: &Path) -> Result<Vec<serde_json::Value>, String> {
                 .collect();
             let group = r.group.as_deref().and_then(find);
             let members = group.map(|g| nori_core::settings::group_members(prefs.servers.clone(), g.clone()));
-            let line = s.is_group().then(|| nori_core::settings::group_line(prefs.servers.clone(), s.clone())).flatten().map(|line| line.iter().map(|m| serde_json::json!([member_label(&line, m), m.kind.id()])).collect::<Vec<_>>());
+            let line = s.is_group().then(|| nori_core::settings::group_line(prefs.servers.clone(), s.clone())).flatten().map(|line| line.iter().map(|m| serde_json::json!([member_label(&line, m), m.kind.id(), nori_core::settings::plugin_called(m.clone())])).collect::<Vec<_>>());
             let (called, url) = match &members {
                 Some(members) => {
                     let under = match nori_core::settings::member_under(members.clone(), s.clone()) {
@@ -157,7 +158,7 @@ pub(crate) fn servers(dir: &Path) -> Result<Vec<serde_json::Value>, String> {
             };
             Some(serde_json::json!({ "id": s.id, "label": called, "name": s.name, "url": url, "active": s.id == prefs.active_server_id, "kind": s.kind.id(),
                 "waits": wait.is_some(), "wait": wait.map(|w| format!("{w:?}")), "listed": listed.iter().any(|l| l.id == s.id), "noUser": no_user, "wifiOnly": s.wifi_only, "alt": !s.alt_url.trim().is_empty(), "elsewhere": elsewhere.contains(&s.id), "icon": s.icon.id(), "letter": letter, "picture": picture, "own": s.own_picture.is_some(), "drops": drops,
-                "group": r.group.clone().unwrap_or_default(), "user": s.user, "hidesSources": s.hides_sources, "syncOff": s.sync_off, "members": line, "guest": nori_core::remote::is_guest_key(&s.api_key) }))
+                "group": r.group.clone().unwrap_or_default(), "user": s.user, "provider": nori_core::settings::plugin_called(s.clone()), "hidesSources": s.hides_sources, "syncOff": s.sync_off, "members": line, "guest": nori_core::remote::is_guest_key(&s.api_key) }))
         })
         .collect())
 }
@@ -1336,7 +1337,7 @@ mod tests {
         let rows = |d: &Path| servers(d).unwrap().iter().map(|s| (s["id"].as_str().unwrap().to_string(), s["group"].as_str().unwrap().to_string())).collect::<Vec<_>>();
         let home = vec![("one".to_string(), String::new()), (g.clone(), String::new()), ("two".to_string(), g.clone())];
         assert_eq!(rows(dir.path()), home);
-        assert_eq!(servers(dir.path()).unwrap()[1]["members"], serde_json::json!([["bob", "subsonic"]]));
+        assert_eq!(servers(dir.path()).unwrap()[1]["members"], serde_json::json!([["bob", "subsonic", null]]));
         assert_eq!(places(dir.path(), "one").unwrap(), [serde_json::json!({ "group": g, "before": "", "label": "Home", "empties": null, "emptied": [] })]);
         assert_eq!(places(dir.path(), "two").unwrap(), [serde_json::json!({ "group": "", "before": "", "label": "", "empties": "Home", "emptied": [g] })]);
         let out = slot(dir.path(), "two", &[], 2, true).unwrap();

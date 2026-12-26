@@ -953,7 +953,11 @@ impl Kinds {
         let copied = self.kinds().iter().filter_map(|k| self.provider(k)).map(|p| p.info()).filter(|i| i.sign_in_copy == SignInCopy::Copied).map(|i| i.kind.id().to_string()).collect();
         #[cfg(feature = "plugins")]
         if let Some(p) = &self.plugins {
-            let plugins = p.installed().into_iter().map(|i| nori_sync::NeededPlugin { id: i.manifest.id.clone(), repo: i.repo, key: i.key }).collect();
+            let plugins = p
+                .installed()
+                .into_iter()
+                .map(|i| nori_sync::NeededPlugin { id: i.manifest.id.clone(), name: p.word(i.manifest.id.clone(), "name".into(), "en".into()), repo: i.repo, key: i.key })
+                .collect();
             return nori_sync::Here { kind, plays: nori_sync::Plays::ServersAndPlugins, copied, plugins };
         }
         nori_sync::Here { kind, plays: nori_sync::Plays::Servers, copied, plugins: Vec::new() }
@@ -991,12 +995,13 @@ impl Kinds {
         self.provider(&kind).is_some_and(|p| p.sign_in_done(&address, &cookies))
     }
 
-    /// A plugin kind's name in `lang`, from the plugin's words; None for nori's own kinds, which each
-    /// client words itself.
+    /// A plugin kind's name in `lang`, from the plugin's words; None for a plugin that isn't installed
+    /// ([`crate::settings::plugin_called`] says what its profile is called) and for nori's own kinds, which
+    /// each client words itself.
     pub fn plugin_name(&self, kind: ServerKind, lang: String) -> Option<String> {
         #[cfg(feature = "plugins")]
         if let (ServerKind::Plugin { id }, Some(p)) = (&kind, &self.plugins) {
-            return Some(p.word(id.clone(), "name".into(), lang).unwrap_or_else(|| id.clone()));
+            return p.word(id.clone(), "name".into(), lang);
         }
         let _ = (kind, lang);
         None
@@ -1066,6 +1071,7 @@ fn over_saved(info: &ProviderInfo, saved: &SavedServer, form: SavedServer) -> Sa
         icon: saved.icon,
         own_picture: saved.own_picture.clone(),
         picture: saved.picture.clone(),
+        provider_name: saved.provider_name.clone(),
         scrobble_off: saved.scrobble_off,
         scrobblers: saved.scrobblers.clone(),
         ..form
@@ -1900,7 +1906,7 @@ mod tests {
             offer("https://fork.example", vec![version("https://fork.example", "9.0.0", Some("theirs"))]),
             offer("https://repo.example", vec![version("https://repo.example", "2.0.0", Some("new key")), version("https://repo.example", "1.0.0", Some("k"))]),
         ];
-        let needed = |repo: Option<&str>, key: Option<&str>| nori_sync::NeededPlugin { id: "yt".into(), repo: repo.map(str::to_string), key: key.map(str::to_string) };
+        let needed = |repo: Option<&str>, key: Option<&str>| nori_sync::NeededPlugin { id: "yt".into(), repo: repo.map(str::to_string), key: key.map(str::to_string), name: None };
         let picked = |n| needed_version(&offers, &n).map(|v| (v.repo.as_str(), v.version.as_str()));
         assert_eq!(picked(needed(Some("https://repo.example"), Some("k"))), Some(("https://repo.example", "1.0.0")), "its repo, its key: not the fork, not another key");
         assert_eq!(picked(needed(Some("https://repo.example"), None)), Some(("https://repo.example", "2.0.0")), "unsigned there: the newest");

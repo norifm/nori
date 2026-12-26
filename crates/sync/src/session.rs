@@ -27,6 +27,9 @@ pub(crate) const VERSION: u32 = 3;
 const READ_BY: u32 = 3;
 /// The largest kept copy the server takes by default.
 pub(crate) const COPY_BYTES: usize = 1 << 20;
+/// The most bytes of pictures in one direct exchange: a door reads requests of up to 1 MiB, in which a byte
+/// takes up to four. The other device asks for the rest.
+const DIRECT_PICTURES: usize = 200 << 10;
 /// The wait before a kept copy the server refused is tried again, which doubles up to the longest: the
 /// server's limits count by the minute.
 pub(crate) const COPY_AGAIN_MS: i64 = 60 * 1000;
@@ -488,6 +491,15 @@ impl Session {
             copy_again: (None, 0),
             parts: BTreeMap::new(),
         }
+    }
+
+    /// Picture `name`, come with a synced profile.
+    pub(crate) fn picture(&self, name: &str) -> Option<Vec<u8>> {
+        self.kept.book.picture(name)
+    }
+
+    pub(crate) fn pictures_unsent(&self) -> Vec<String> {
+        self.kept.book.pictures_unsent()
     }
 
     /// This device's profiles, `servers`, as a device that knows nothing would need them: with the
@@ -982,9 +994,15 @@ impl Session {
             OnServer::Known(replaces) => replaces,
         };
         let kinds = self.group().seen.iter().map(|s| (s.device.clone(), s.kind)).collect();
-        let copy = Copy { contacts: self.contacts(), kinds, v: VERSION, read_by: 1, changes: self.kept.book.state(), keep: self.group().keep.clone(), noted: !self.kept.note_due };
+        let mut copy = Copy { contacts: self.contacts(), kinds, v: VERSION, read_by: 1, changes: self.kept.book.state(), keep: self.group().keep.clone(), noted: !self.kept.note_due };
         let (key, room) = (&self.group().key, self.room());
-        let (secret, blob) = (key.copy_secret(), key.seal(Sealed::Copy, &serde_json::to_vec(&copy).expect("a copy serializes")));
+        let sealed = |copy: &Copy| key.seal(Sealed::Copy, &serde_json::to_vec(copy).expect("a copy serializes"));
+        let (secret, mut blob) = (key.copy_secret(), sealed(&copy));
+        // The profiles matter more than their pictures, which the devices still give each other.
+        if blob.len() > COPY_BYTES {
+            copy.changes = copy.changes.with_pictures(0);
+            blob = sealed(&copy);
+        }
         let was = std::mem::replace(&mut self.too_large, blob.len() > COPY_BYTES);
         if self.too_large {
             return (!was).then_some(SyncEvent::CopyTooLarge);
@@ -1044,12 +1062,13 @@ impl Session {
     /// Takes `theirs` into `servers` and the group's choice; what changed for the client.
     fn take(&mut self, theirs: Changes, keep: KeepCopy, servers: Profiles<'_>, here: &Here, now_ms: i64, relay: &dyn Relay) -> Outcome {
         let mut out = Outcome::default();
+        let pictured = self.kept.book.keep_pictures(&theirs.profiles);
         let Some((local, notices)) = servers.edit(&mut out, |current| {
             let mut local = self.kept.book.notice(current, here, &self.kept.group.device, now_ms);
             let mut list = current.to_vec();
             let (changed, notices) = self.kept.book.take(theirs, &mut list, here, now_ms);
             let merged = self.kept.book.merge_accounts(&mut list, &self.kept.group.device, now_ms);
-            let changed = changed || !merged.is_empty();
+            let changed = changed || pictured || !merged.is_empty();
             local.removed.extend(merged.removed);
             ((local, notices), changed.then(|| Edited { servers: list, replaced: self.kept.book.took_place() }))
         }) else { return out };
@@ -1309,7 +1328,7 @@ impl Session {
                 let same = card.held.as_ref().is_some_and(|held| *held == self.held());
                 self.members.insert(from, card);
                 if !same {
-                    self.say(relay, To::Member(from), &Said::Profiles { changes: self.kept.book.state(), keep: self.group().keep.clone(), whole: true, saving: false });
+                    self.say(relay, To::Member(from), &Said::Profiles { changes: self.kept.book.state().with_pictures(0), keep: self.group().keep.clone(), whole: true, saving: false });
                 }
                 self.save();
             }
@@ -1317,9 +1336,11 @@ impl Session {
                 let writer = saving && !whole && keep.on && from != DIRECT;
                 let (said, their_keep) = (changes.clone(), keep.stamp.clone());
                 out = self.take(changes, keep, servers, here, now_ms, relay);
-                // What this device holds newer than the sender, or what a whole state lacked, goes back.
+                // What this device holds newer than the sender, or what a whole state lacked, goes back. A
+                // device reached directly says who it is only in the first of its exchanges.
                 let back = self.kept.book.answer(&said, whole);
-                if self.members.contains_key(&from) && (!back.is_empty() || self.group().keep.stamp > their_keep) {
+                let back = if from == DIRECT { back.with_pictures(DIRECT_PICTURES) } else { back };
+                if (from == DIRECT || self.members.contains_key(&from)) && (!back.is_empty() || self.group().keep.stamp > their_keep) {
                     self.say(relay, To::Member(from), &Said::Profiles { changes: back, keep: self.group().keep.clone(), whole: false, saving: false });
                 }
                 if out.profiles_changed() && self.keeps_copy() {
@@ -1492,6 +1513,7 @@ impl Session {
 
     pub(crate) fn restore_profile(&mut self, relay: &dyn Relay, id: &str, servers: Profiles<'_>, here: &Here) -> Outcome {
         let mut out = Outcome::default();
+        self.kept.book.keep_pictures(self.kept.book.set_aside_of(id));
         let Some((changes, notices)) = servers.edit(&mut out, |current| {
             let mut list = current.to_vec();
             let result = self.kept.book.use_other(id, &mut list, here, &self.kept.group.device);

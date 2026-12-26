@@ -5596,6 +5596,7 @@ dependencies = [
  "nori-tasks",
  "nori-testdir",
  "nori-time",
+ "png",
  "rand_core 0.10.1",
  "rand_core 0.6.4",
  "rmp-serde",
