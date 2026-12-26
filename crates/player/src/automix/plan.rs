@@ -6197,6 +6197,24 @@ mod tests {
     }
 
     #[test]
+    fn a_pickup_can_answer_a_last_line_before_a_late_ad_lib() {
+        let mut tail = Edge { levels: vec![18; Edge::LEVELS], parts: vec![180; 4 * Edge::LEVELS], ..Edge::default() };
+        tail.levels[250..].fill(32);
+        let voice = &mut tail.parts[3 * Edge::LEVELS..];
+        voice[250..270].fill(28);
+        voice[288..292].fill(32);
+        let mut a = sung_bars(TrackAnalysis {
+            vocal_start_ms: 10_000, vocal_end_ms: 234_000, exit_ms: 231_000, tail: Some(tail), ..track(120.)
+        });
+        let b = profiled(TrackAnalysis { vocal_start_ms: 1_800, vocal_end_ms: 210_000, ..track(95.) }, band);
+        let answers = |a: &TrackAnalysis| moves::segues(&unmatched(a, &b, &dj())).into_iter().map(|m| m.plan)
+            .any(|m| m.in_start_ms < b.vocal_start_ms && m.bass_swap.is_some_and(|s| m.out_start_ms + s.at_ms + s.len_ms == a.vocal_end_ms));
+        assert!(answers(&a));
+        a.tail.as_mut().unwrap().parts[3 * Edge::LEVELS + 270..].fill(28);
+        assert!(!answers(&a), "no breath for the pickup");
+    }
+
+    #[test]
     fn two_exposed_lines_can_meet_across_a_pause_in_the_intro() {
         let mut tail = Edge { parts: vec![180; 4 * Edge::LEVELS], ..Edge::default() };
         tail.parts[3 * Edge::LEVELS + 245..3 * Edge::LEVELS + 270].fill(28);

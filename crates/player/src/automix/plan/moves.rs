@@ -474,6 +474,16 @@ fn last_chord(a: &TrackAnalysis, end: f64, bar: f64) -> bool {
             && -0.5 * f32::from(band[i]) >= a.lufs - LANDS_UNDER_DB)
 }
 
+/// The band stops, the singer finishes a line and leaves a breath.
+/// A later ad-lib need not push the switch back into that line.
+fn ends_in_rest(a: &TrackAnalysis, bar: f64) -> bool {
+    let word = a.vocal_end_ms as f64;
+    let step = Edge::LEVEL_MS as f64;
+    !drums_on(a, a.exit_ms as f64, word + bar)
+        && heard_singing(a, a.tail.as_ref(), true, word - step) == Some(true)
+        && hush(a, word + CUT_BREATH_MS + step) >= CUT_BREATH_MS
+}
+
 /// The best place first.
 fn cuts(a: &TrackAnalysis, out_dur: i64, beat: f64, on_grid: bool) -> Vec<Cut> {
     let ending = Ending::of(a, out_dur);
@@ -495,7 +505,9 @@ fn cuts(a: &TrackAnalysis, out_dur: i64, beat: f64, on_grid: bool) -> Vec<Cut> {
         }).sum();
         bars.max(known)
     };
-    let word = (ending.music_end - a.vocal_end_ms as f64 <= bar && a.vocal_end_ms as f64 > last).then(|| (a.vocal_end_ms as f64).min(out_dur as f64 - beat));
+    let word = a.vocal_end_ms as f64;
+    let word = (word > last && (ending.music_end - word <= bar || ending.sung_into && ends_in_rest(a, bar)))
+        .then(|| word.min(out_dur as f64 - beat));
     // Without a grid to trust, the bars it was measured in.
     let measured = a.outro_bars.iter().rev().map(|b| b.start_ms as f64).skip_while(|&t| t > loud + 0.5 * beat);
     let measured: Vec<f64> = measured.collect();
@@ -753,9 +765,7 @@ fn after_last_word(p: &Pair, b: &TrackAnalysis, beat: f64) -> Option<Move> {
     let pause = ((first - step) / step).max(0) as usize;
     let reply = word > a.exit_ms + beat.round() as i64 && (4 * step..=UNDER_MAX_MS as i64).contains(&first)
         && b.head.as_ref()?.levels.get(pause - 3..pause).is_some_and(|gap| gap.iter().all(|&l| -0.5 * f32::from(l) < b.lufs - RING_UNDER_DB))
-        && solo_at(b, onset) && !drums_on(a, a.exit_ms as f64, word as f64 + bar)
-        && heard_singing(a, a.tail.as_ref(), true, (word - step) as f64) == Some(true)
-        && hush(a, word as f64 + CUT_BREATH_MS + step as f64) >= CUT_BREATH_MS;
+        && solo_at(b, onset) && ends_in_rest(a, bar);
     let (release, next, cue) = if reply {
         // Start in the pause so the fader is up by the consonant.
         (word, word, first - step)
