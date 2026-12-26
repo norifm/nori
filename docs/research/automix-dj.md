@@ -208,22 +208,31 @@ A pure function, as now: candidates of every technique the pair allows, each sco
 | blend | loop tempo ramp | steady grids, clean loops on both, keys not clashing | DJ |
 | blend | beatless blend (intro under outro at any tempo) | a beatless end carrying the overlap | both |
 | blend | three-band natural fade (bass handed over, mid dip, highs crossed) | nothing | Smooth's fallback |
-| handover | wind-down: A thins out into a long room over its last bars, B's build-up comes up under that as far as it has no drums, and B hits at its own tempo | A's beat, a place B's drums come in | DJ |
+| handover | B's pickup under A's last phrase, then B's first hit or exposed word at its own tempo | a gap in the vocals, no competing beat | DJ |
 | handover | filter melt | A's beat | Smooth |
 | handover | echo out; filter out | A's beat, an unsung last beat (echo) | DJ |
-| handover | brake; reverb wash (marked) | energy at A's exit, an energy drop | DJ, budgeted |
+| handover | reverb wash | energy at A's exit, an energy drop | DJ |
 | segue | loudness segue (one-sided, ≤ 6 s), end to end after a cold ending | loudness ends | both |
 
 Score: landing and exit placement, skipped music, voices together, beats together that are not locked, energy cliff
 at B's entry, dead air, key roughness over the overlap, length worth (DJ values long locked blends), and a variety
 penalty from the previous transition's technique (passed in the settings).
 
-**Tempos far apart.** Two songs are brought to one tempo only as far as nobody hears it: the next one moves by up to
-12 % of its tempo, the one playing slows down by up to 8 % or speeds up by up to 4 %, over many bars, and the next one returns to its own by
-1 % a bar. Of 1,557 DJ mixes [86 % stayed within 5 % and 94.5 % within 10 %](https://arxiv.org/abs/2008.10267), and
-in listening tests here a song pulled further was heard to hurry or drag, just as a step in tempo at the drop was.
-Past that the DJ changes song without mixing beats. An earlier version rode two unlocked songs together through filters,
-B's drums held back by a median filter. Those rides were rated among the lowest of all mixes, so they are gone.
+**Tempos far apart.** [Measurements of 1,557 DJ mixes](https://arxiv.org/abs/2008.10267) and
+[aligned track pairs in Raveform](https://mir-aidj.github.io/raveform/) give a useful reference for how far
+a DJ moves each song. In a long blend, protect the tempo the listener already hears. The next song takes
+the first 8 % of the change and can move by up to 12 %. The current one can slow down by 8 % or speed up
+by 4 % over many bars. A tighter limit in settings still applies.
+
+When the songs keep their own tempos, a guitar pickup can play over the old beat. A pulsing synth can
+clash with it even when the drum estimate is quiet. Check the level changes across the pickup and time a
+short snare fill by its first stroke. On a cold stop the new singer can answer immediately. On a sustained
+chord the next hit can arrive a beat before the chord ends. Move both the cue and its playback delay back
+by the same amount to open the fader before the attack.
+
+Judge the result with both faders moving. A new line under the old singer can be inaudible even when its
+cue is intact. The drum and vocal levels tell the planner when the voice can come forward. Two bars of
+the old backing can carry the change of bass, but keeping two whole bands up masks the new song.
 
 A locked build can repeat one instrumental hit in eighths *before* the drop. The planner reads
 the hit through the final tempo curve and turns the repeats down by the downbeat. Neither effect

@@ -119,8 +119,7 @@ fn kinds(lufs_a: f32, lufs_b: f32) -> Vec<Kind> {
     let sung_to = (SONG_S * 1000.0) as i64 - 2_000;
     let outro_bars = (10..30).map(|i| BarProfile { start_ms: 250 + i * bar, level_db: 0.0, low_db: 0.0, pulse: 1.0, voice: if 250 + i * bar < sung_to { 1.0 } else { 0.0 }, change: 0.0, ..BarProfile::default() }).collect();
     let sung = TrackAnalysis { vocal_start_ms: 300, vocal_end_ms: sung_to, outro_bars, ..a.clone() };
-    // Singing from its start, its first bar a hit, after a song sung to seven seconds before its end: the place
-    // for a quick handover.
+    // Singing from its start, its first bar a hit.
     let sings_soon = kicking(&TrackAnalysis { vocal_start_ms: 300, vocal_end_ms: 20_000, ..b.clone() });
     let lined = TrackAnalysis { vocal_start_ms: 300, vocal_end_ms: (SONG_S * 1000.0) as i64 - 7_000, ..a.clone() };
     // Eight bars without drums before it hits, at a tempo far from the first song's.
@@ -216,43 +215,27 @@ fn kinds(lufs_a: f32, lufs_b: f32) -> Vec<Kind> {
         },
         Kind {
             name: "echo-out (DJ)",
-            prefs: TransitionPrefs { style: MixStyle::Dj, beat_match: false, ..automix_prefs() },
+            prefs: TransitionPrefs { style: MixStyle::Dj, beat_match: false, filter_effects: false, ..automix_prefs() },
             a: lined,
             b: sings_soon.clone(),
             logged: &["EchoOut"],
             after: None,
         },
         Kind {
-            name: "wound down into the next one's build-up (DJ)",
+            name: "switch onto the hit of a build-up (DJ)",
             prefs: TransitionPrefs { style: MixStyle::Dj, ..automix_prefs() },
             a: kicking(&a),
             b: builds_up,
-            logged: &["ReverbWash", "wound down", "build-up under it"],
+            logged: &["ReverbWash", "switch on its hit", "of its opening under the old song"],
             after: None,
-        },
-        Kind {
-            name: "filter-out off the last word (DJ)",
-            prefs: TransitionPrefs { style: MixStyle::Dj, beat_match: false, ..automix_prefs() },
-            a: sung.clone(),
-            b: sings_soon.clone(),
-            logged: &["FilterOut"],
-            after: Some(TransitionKind::ReverbWash),
         },
         Kind {
             name: "switch off the last word (DJ)",
             prefs: TransitionPrefs { style: MixStyle::Dj, beat_match: false, ..automix_prefs() },
             a: sung,
             b: sings_soon,
-            logged: &["ReverbWash", "switch into the next song"],
+            logged: &["ReverbWash", "switch from its start"],
             after: None,
-        },
-        Kind {
-            name: "brake (DJ)",
-            prefs: TransitionPrefs { style: MixStyle::Dj, ..automix_prefs() },
-            a: kicking(&a),
-            b: kicking(&measured("b", 160.0, lufs_b)),
-            logged: &["Brake"],
-            after: Some(TransitionKind::FilterRide),
         },
         Kind {
             name: "glowing stop",
@@ -521,7 +504,7 @@ fn tiny_stretch_keeps_level() {
 
 /// Two different songs at one loudness: every kind of mix holds that level while both play (from where the incoming
 /// song is first heard, past the attack of one coming in on a beat: an effect on the outgoing one alone before it, a
-/// thinning or a brake, is that effect), never louder or quieter than the songs themselves, as heard: over 400 ms,
+/// thinning, is that effect), never louder or quieter than the songs themselves, as heard: over 400 ms,
 /// the window momentary loudness is measured over.
 #[test]
 fn level_holds_through_each_mix() {
@@ -537,9 +520,7 @@ fn level_holds_through_each_mix() {
         assert!(!l.is_empty(), "{}: nothing measured ({})", kind.name, got.line);
         let (lo, hi) = l.iter().fold((f64::MAX, f64::MIN), |(lo, hi), v| (lo.min(v - own), hi.max(v - own)));
         println!("{}: {lo:+.2}..{hi:+.2} dB through the mix ({})", kind.name, got.line);
-        // A song wound down is meant to thin out before the hit.
-        let least = if kind.name.starts_with("wound down") { -1.5 } else { -1.0 };
-        (lo - least, hi, format!("{}: {lo:+.2}..{hi:+.2} dB through the mix ({})", kind.name, got.line))
+        (lo + 1.0, hi, format!("{}: {lo:+.2}..{hi:+.2} dB through the mix ({})", kind.name, got.line))
     });
     let bad: Vec<&String> = held.iter().filter(|(spare, hi, _)| *spare < 0.0 || *hi > 1.0).map(|(_, _, what)| what).collect();
     assert!(bad.is_empty(), "{bad:#?}");

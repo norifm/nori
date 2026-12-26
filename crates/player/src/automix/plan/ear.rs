@@ -21,10 +21,19 @@ const LINE_DB: f64 = 16.0;
 /// A singer held back is about this much quieter.
 const HELD_DB: f64 = 20.0;
 
+/// How far under the songs around it a mix may go, dB; the steps they are measured over, the old one before it and the next
+/// one after it, and how many of them a hole may already have begun before it. And where a song's lows and the rest of it
+/// are for a filter.
+const HOLE_DB: f64 = 4.0;
+const BEFORE_STEPS: i64 = 100;
+const AFTER_STEPS: i64 = 40;
+const EARLY_STEPS: i64 = 15;
+const LOW_MID_HZ: [f64; 2] = [80.0, 600.0];
+
 /// Drums, bass, instruments and singers, as [`Edge::parts`].
 pub(super) const DRUMS: usize = 0;
 const BASS: usize = 1;
-const BAND: usize = 2;
+pub(super) const BAND: usize = 2;
 pub(super) const VOICE: usize = 3;
 
 /// One song's end: each part's power, as it was recorded.
@@ -42,7 +51,7 @@ impl End {
         if n == 0 {
             return None;
         }
-        let raw = |i: usize| levels.map(|l| 10f32.powf(-0.05 * f32::from(l[i])));
+        let raw = |i: usize| levels.map(|l| super::edge_power(l[i]) as f32);
         // Over three steps: a rest between two notes is no gap.
         let power = (0..n).map(|i| {
             let around = i.saturating_sub(1)..(i + 2).min(n);
@@ -64,6 +73,8 @@ impl End {
 pub(super) struct Ear {
     old: End,
     new: End,
+    /// Two bars at the handoff. Limit the horizon for slow and uncertain grids.
+    two_bars_ms: f64,
     /// What brings the new song to the loudness of the old one, a gain.
     level: f64,
 }
@@ -139,6 +150,7 @@ const MOMENT_FLOOR: f32 = 0.03;
 struct Times {
     swap: i64,
     enters: i64,
+    leaves: i64,
     fade: (f64, f64),
     held: (i64, i64),
 }
@@ -150,7 +162,22 @@ impl Ear {
     pub fn of(a: &TrackAnalysis, b: &TrackAnalysis) -> Option<Self> {
         let (tail, head) = (a.tail.as_ref()?, b.head.as_ref()?);
         let from = (a.duration_ms - tail.part(VOICE).len() as i64 * STEP).max(0);
-        Some(Self { old: End::of(tail, from, a.duration_ms)?, new: End::of(head, 0, b.duration_ms)?, level: 10f64.powf(f64::from(a.lufs - b.lufs) / 20.0) })
+        let two_bars_ms = (2.0 * super::bar_ms(a)).clamp(2_000.0, 5_000.0);
+        let mut old = End::of(tail, from, a.duration_ms)?;
+        // A faint copy of the instruments sometimes leaks into the vocal
+        // channel. Past the last line, require the bar to be unsung too
+        // before treating that sound as backing. Keep its power in the mix.
+        let clear = a.vocal_end_ms + STEP;
+        if a.vocal_end_ms > 0 && clear < a.duration_ms && super::moves::opens_on_voice(b) {
+            for (i, p) in old.power.iter_mut().enumerate() {
+                let t = from + i as i64 * STEP;
+                if t >= clear && p[VOICE] * 4.0 < p[BAND] && super::moves::bar_at(&a.outro_bars, t as f64).is_some_and(|x| x.voice < 0.1) {
+                    p[BAND] += p[VOICE];
+                    p[VOICE] = 0.0;
+                }
+            }
+        }
+        Some(Self { old, new: End::of(head, 0, b.duration_ms)?, two_bars_ms, level: 10f64.powf(f64::from(a.lufs - b.lufs) / 20.0) })
     }
 
     /// `m` as its faders and equalizers play it.
@@ -183,7 +210,45 @@ impl Ear {
         let held = m.held_back.filter(|h| h.part == Part::Voice).map_or((0, 0), |h| (h.from_ms, h.at_ms));
         let swap = m.bass_swap.map_or(m.out_fade_start_ms, |s| s.at_ms).max(m.in_heard_ms());
         let fade = (m.out_fade_start_ms as f64, m.out_fade_end_ms as f64);
-        self.listen(Times { swap, enters: m.in_heard_ms(), fade, held }, places, faders)
+        self.listen(Times { swap, enters: m.in_heard_ms(), leaves: m.out_heard_until_ms() as i64, fade, held }, places, faders)
+    }
+
+    /// How far and how long everything together sinks in `m` under both songs around it, dB times seconds: with the filters,
+    /// the room and what the songs themselves do there.
+    pub fn hole(&self, m: &TransitionPlan) -> f64 {
+        let gains = super::super::mixer::deck_gains(m);
+        let (dur, last) = (m.duration_ms as f64, gains(m.duration_ms as f64).1);
+        let square = |x: f64| x * x;
+        let sum = |p: [f32; 4]| p.iter().map(|&x| f64::from(x)).sum::<f64>();
+        let mean = |song: &End, from: f64, steps: i64, gain: f64| (0..steps).map(|i| sum(song.power(from + (i * STEP) as f64))).sum::<f64>() / steps as f64 * square(gain);
+        let around = mean(&self.old, (m.out_start_ms - BEFORE_STEPS * STEP) as f64, BEFORE_STEPS, gains(0.0).0).min(mean(&self.new, m.in_start_ms as f64 + m.in_song_ms(dur), AFTER_STEPS, last));
+        let floor = around * 10f64.powf(-0.1 * HOLE_DB);
+        // What a filter leaves of a song's lows and of the rest of it.
+        let left = |s: Option<crate::types::Sweep>, t: f64, high: bool| s.map_or([1.0; 2], |s| {
+            let x = ((t - s.start_ms as f64) / (s.end_ms - s.start_ms).max(1) as f64).clamp(0.0, 1.0);
+            let hz = f64::from(s.from_hz) * f64::from(s.to_hz / s.from_hz).powf(x);
+            LOW_MID_HZ.map(|at| 1.0 / (1.0 + if high { hz / at } else { at / hz }.powi(4)))
+        });
+        let cut = |high: Option<crate::types::Sweep>, low: Option<crate::types::Sweep>, t: f64| { let ([a, b], [c, d]) = (left(high, t, true), left(low, t, false)); [a * c, b * d] };
+        let swapped = |t: f64| m.bass_swap.map_or(1.0, |s| ((t - s.at_ms as f64) / s.len_ms.max(1) as f64).clamp(0.0, 1.0));
+        // The room, in the share it loses a step.
+        let ring = m.reverb.map_or(0.0, |r| 10f64.powf(-6.0 * STEP as f64 / 1000.0 / f64::from(r.decay_s).max(0.1)));
+        let (mut room, mut sunk, mut run) = (0.0, 0.0, [around; 3]);
+        for i in -EARLY_STEPS..m.duration_ms / STEP {
+            let t = (i * STEP + STEP / 2) as f64;
+            let (x, y) = gains(t.max(0.0));
+            let heard = |p: [f32; 4], [low, high]: [f64; 2]| f64::from(p[BASS]) * low + f64::from(p[DRUMS] + p[BAND] + p[VOICE]) * high;
+            let old = square(x) * heard(self.old.power(m.out_start_ms as f64 + if t < 0.0 { t } else { m.out_heard_ms(t) }), { let [l, h] = cut(m.high_pass, m.low_pass, t); [if m.bass_swap.is_some() { l * square(1.0 - swapped(t)) } else { l }, h] });
+            let new = if t < m.in_heard_ms() as f64 { 0.0 } else { square(y) * heard(self.new.power(m.in_start_ms as f64 + m.in_song_ms(t)), { let [l, h] = cut(m.in_high_pass, m.in_low_pass, t); [l * square(swapped(t)), h] }) };
+            if let Some(r) = m.reverb {
+                let sent = if (r.send.start_ms as f64..r.send.end_ms as f64).contains(&t) { 0.8 * old } else { 0.0 };
+                room = room * ring + sent * (1.0 - ring) * 10f64.powf(0.1 * f64::from(r.wet_db));
+            }
+            run = [run[1], run[2], old + new + 0.6 * room];
+            let level = run.iter().sum::<f64>() / 3.0;
+            sunk += (10.0 * ((floor + 1e-12) / (level + 1e-12)).log10()).clamp(0.0, 20.0) * STEP as f64 / 1000.0;
+        }
+        sunk
     }
 
     /// The same before any fader is laid, for a mix that lands on `out` of the one song and `inc` of the other (ms),
@@ -194,10 +259,10 @@ impl Ear {
             let new = self.level * ((t + before) / before.clamp(1.0, 3_000.0)).clamp(0.0, 1.0);
             [[if t < 0.0 { old } else { 0.0 }, old, old], [if t < 0.0 { 0.0 } else { new }, new, new]]
         };
-        self.listen(Times { swap: 0, enters: -before as i64, fade: (0.5 * after, after), held: (0, 0) }, |t| (out + t, inc + t * ratio), faders)
+        self.listen(Times { swap: 0, enters: -before as i64, leaves: after as i64, fade: (0.5 * after, after), held: (0, 0) }, |t| (out + t, inc + t * ratio), faders)
     }
 
-    fn listen(&self, Times { swap, enters, fade, held }: Times, places: impl Fn(f64) -> (f64, f64), faders: impl Fn(f64) -> Faders) -> Heard {
+    fn listen(&self, Times { swap, enters, leaves, fade, held }: Times, places: impl Fn(f64) -> (f64, f64), faders: impl Fn(f64) -> Faders) -> Heard {
         const MOST: usize = ((BEFORE_MS + AFTER_MS) / STEP) as usize;
         let (n, from) = (MOST, swap - BEFORE_MS);
         let time = |i: usize| (from + i as i64 * STEP + STEP / 2) as f64;
@@ -256,11 +321,16 @@ impl Ear {
         let holes_s = if held.1 > held.0 { seconds(near(held.0.max(enters) as f64, held.1 as f64).filter(|&i| hollow(i)).count()) } else { 0.0 };
         // Down a third of the fade a line is on its way out, and what is sung just past it was the same line.
         let cut_s = seconds(near(fade.0 + 0.35 * (fade.1 - fade.0), fade.1 + 2_000.0).filter(|&i| self.old.power(at[i].0)[VOICE] > top * share(LINE_DB)).count());
-        // Two singers are two singers in all of a long mix, not only near the change.
+        // A held singer can come back after the window around the bass swap, while
+        // the outgoing chorus is still up. Check both ends of a long mix.
         let clash = two(SUNG_DB, NEAR_VOICES_DB);
-        let early = (enters..from).step_by(STEP as usize).map(|t| t + STEP / 2).filter(|&t| { let (_, x, y) = play(t as f64); clash(x[VOICE], y[VOICE]) });
+        let outside = |range: std::ops::Range<i64>| range.step_by(STEP as usize).map(|t| t + STEP / 2).filter(|&t| {
+            let (_, x, y) = play(t as f64);
+            clash(x[VOICE], y[VOICE])
+        });
+        let inside = (0..n).filter(level(VOICE, SUNG_DB, NEAR_VOICES_DB)).map(|i| time(i) as i64);
         let mut both_sing = 0;
-        let clash_ms = early.chain((0..n).filter(level(VOICE, SUNG_DB, NEAR_VOICES_DB)).map(|i| time(i) as i64))
+        let clash_ms = outside(enters..from).chain(inside).chain(outside(swap + AFTER_MS..leaves))
             .inspect(|_| both_sing += 1).fold(None, |c: Option<(i64, i64)>, t| Some((c.map_or(t, |c| c.0), t)));
         // DJs change over on the drums: the old song's tune and singer gone quiet, and the next one's beat there at once.
         let around = |song: &[[f32; 4]], part: usize, from_ms: f64, to_ms: f64| {
@@ -271,20 +341,40 @@ impl Ear {
         let drums = around(new, DRUMS, 200.0, 8_200.0) + 0.5 * around(old, DRUMS, -8_000.0, 0.0);
         let tune = around(old, BAND, -4_000.0, 0.0) + 0.5 * around(new, BAND, 200.0, 12_200.0);
         let voice = around(old, VOICE, -8_000.0, 0.0) + around(old, VOICE, 200.0, 4_200.0);
-        let moment = drums - tune - voice;
+        // A long fader over silence still sounds like a cut. In paired listening, keeping
+        // some of the old instruments past the bass change usually won. Stop rewarding
+        // them once they're clearly audible, so they needn't drown out the new song.
+        let after = |bars: f64| near(swap as f64 + 200.0, swap as f64 + 200.0 + bars * self.two_bars_ms / 2.0);
+        let first = after(2.0);
+        let len = first.len().max(1) as f32;
+        let carry = first.map(|i| {
+            let old = old[i][BAND] + old[i][DRUMS];
+            let new = new[i][BAND] + new[i][DRUMS] + new[i][VOICE];
+            (3.0 * old / (old + new).max(0.2 * top).max(1e-9)).min(1.0)
+        }).sum::<f32>() / len;
+        // A shared fill works. Two full bands with two sets of drums staying up
+        // together for bars mask each other's accents, even on a common grid.
+        let loud = top.max(1e-9) * share(14.0);
+        let crowded = after(4.0).filter(|&i| old[i][DRUMS].min(old[i][BAND]).min(new[i][DRUMS]).min(new[i][BAND]) > loud).count();
+        let crowd = (crowded as f64 * STEP as f64 / self.two_bars_ms - 1.0).clamp(0.0, 1.0);
+        let moment = drums - tune - voice - 0.4 * (1.0 - f64::from(carry)) - crowd;
         let mean = |from_ms: f64, to_ms: f64| {
             let at = near(swap as f64 + from_ms, swap as f64 + to_ms);
             let k = at.len().max(1) as f32;
             at.map(total).sum::<f32>() / k
         };
-        // Over two seconds: a beat and its rest are one.
-        let low = top * share(LULL_DB) * LULL_STEPS as f32;
+        // A drop can be much louder than a steady build. Count a lull only
+        // below a level already heard, over two seconds to include rests.
+        let ceiling = top * LULL_STEPS as f32;
+        let mut high = 0.0f32;
+        let low = share(LULL_DB);
         let (mut sum, mut run, mut longest) = (0.0, 0, 0);
         for (i, t) in totals[..n].iter_mut().enumerate() { *t = total(i); }
         for i in 0..n {
             sum += totals[i];
             if i >= LULL_STEPS { sum -= totals[i - LULL_STEPS]; }
-            run = if i + 1 >= LULL_STEPS && sum < low { run + 1 } else { 0 };
+            high = high.max(sum).min(ceiling);
+            run = if i + 1 >= LULL_STEPS && sum < high * low { run + 1 } else { 0 };
             longest = longest.max(run);
         }
         let lull_s = seconds(longest);
@@ -338,6 +428,19 @@ mod tests {
         let h = hear(end(FULL, 0..120), end(FULL, 15..45), &m);
         assert!(h.voices_s > 5.0 && h.clash_ms.is_some_and(|(first, last)| first < 4_000 && (8_000..10_000).contains(&last)), "{h:?}");
         assert_eq!(hear(end(FULL, 0..80), end(FULL, 60..80), &m).voices_s, 0.0);
+    }
+
+    #[test]
+    fn a_singer_returning_after_the_swap_window_still_needs_space() {
+        let mut m = super::super::blank(TransitionKind::BeatMatched, 20_000, 0, 40_000, String::new());
+        (m.in_fade_end_ms, m.out_fade_start_ms, m.out_fade_end_ms) = (2_000, 32_000, 40_000);
+        m.bass_swap = Some(BassSwap { at_ms: 8_000, len_ms: 200, cut_hz: 180.0 });
+        m.held_back = Some(HeldBack { part: Part::Voice, from_ms: 0, at_ms: 24_000, db: -60.0 });
+        let old = end(FULL, 100..250);
+        let h = hear(old.clone(), end(FULL, 50..N), &m);
+        assert!(h.voices_s >= 6.0 && h.clash_ms.is_some_and(|(first, last)| first >= 24_000 && last >= 29_900), "{h:?}");
+        m.held_back.as_mut().unwrap().at_ms = 31_000;
+        assert_eq!(hear(old, end(FULL, 50..N), &m).voices_s, 0.0);
     }
 
     #[test]
@@ -399,6 +502,43 @@ mod tests {
         assert!(drums.moment > busy.moment + 1.0 && drums.cost() < busy.cost(), "{drums:?} {busy:?}");
         let no_beat = hear(with(end(FULL, 0..200), BAND, 220..N, 90), end([120, 30, 34, 34], 0..0), &mix());
         assert!(no_beat.moment < drums.moment - 0.5, "the next song's beat is what one changes over to: {no_beat:?}");
+    }
+
+    #[test]
+    fn carry_the_old_band_through_the_change_then_clear_the_new_one() {
+        let score = |start, end_ms| {
+            let mut m = mix();
+            (m.out_fade_start_ms, m.out_fade_end_ms) = (start, end_ms);
+            hear(end(FULL, 0..0), end(FULL, 0..0), &m).moment
+        };
+        let cut = score(10_000, 10_500);
+        let handoff = score(12_000, 16_000);
+        let crowded = score(19_000, 20_000);
+        assert!(handoff > cut && handoff > crowded, "{cut} {handoff} {crowded}");
+    }
+
+    #[test]
+    fn a_loud_drop_does_not_make_the_steady_build_before_it_a_lull() {
+        let mut m = mix();
+        (m.in_fade_end_ms, m.out_fade_start_ms, m.out_fade_end_ms) = (10_000, 10_000, 11_000);
+        let build = end([52, 52, 56, 56], 0..0);
+        let drop = hear(build, end(FULL, 0..0), &m);
+        assert!(drop.lull_s <= LULL_FREE_S, "{drop:?}");
+    }
+
+    #[test]
+    fn a_quiet_copy_of_the_band_after_the_last_word_is_not_a_second_singer() {
+        let (mut a, mut b) = songs(end([32, 32, 26, 42], 0..N), end([90, 90, 40, 32], 0..N));
+        a.vocal_end_ms = 35_000;
+        a.outro_bars = (0..30).map(|i| crate::types::BarProfile { start_ms: i * 2_000, ..Default::default() }).collect();
+        b.vocal_end_ms = 50_000;
+        let hear = |a: &TrackAnalysis| Ear::of(a, &b).unwrap().hear(&mix()).voices_s;
+        assert_eq!(hear(&a), 0.0);
+        a.outro_bars.iter_mut().for_each(|bar| bar.voice = 0.8);
+        assert!(hear(&a) > 3.0, "backing vocals still audible");
+        a.outro_bars.iter_mut().for_each(|bar| bar.voice = 0.0);
+        a.tail = end([32, 32, 26, 28], 0..N);
+        assert!(hear(&a) > 3.0, "a loud singer overrides the annotation");
     }
 
     #[test]

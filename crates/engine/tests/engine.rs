@@ -1264,7 +1264,9 @@ fn long_dj_run_up() -> Rig {
     let mut app = sim::App::new();
     app.prefs = TransitionPrefs { auto_mix: true, style: nori_player::types::MixStyle::Dj, auto_mix_max_s: 36, max_tempo_change_pct: 10.0, keep_albums: false, ..prefs_off() };
     app.analyses.insert("a".into(), measured("a", 100.0, 46_000));
-    app.analyses.insert("b".into(), measured("b", 120.0, 46_000));
+    // Both decks have to move. The outgoing tempo ramp starts while
+    // the card is holding the end and the listener is still on song A.
+    app.analyses.insert("b".into(), measured("b", 116.0, 46_000));
     let rig = Rig::build(files.into(), app, Settings { auto_mix: true, ..Settings::default() }, Extra { hold_ms: Some(11_500), ..Extra::default() });
     rig.engine.position_updates(Some(Duration::from_millis(250)));
     rig.engine.play_at(0, 0);
