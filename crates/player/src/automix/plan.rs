@@ -1763,7 +1763,7 @@ fn made(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_duration_m
         candidates.extend(moves::beatless_blend(&pair));
         match s.style {
             MixStyle::Dj => {
-                hit = clean_switch(&pair, ear.as_ref()).map(|x| x.1);
+                hit = clean_switch(&pair, ear.as_ref(), |_| true);
                 candidates.extend([moves::echo_out(&pair), moves::filter_out(&pair), moves::reverb_wash(&pair), moves::rise(&pair)].into_iter().flatten());
             }
             MixStyle::Smooth => candidates.extend([moves::melt(&pair), moves::afterglow(&pair), moves::rise(&pair)].into_iter().flatten()),
@@ -1807,7 +1807,10 @@ fn made(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_duration_m
         }
         let grooves = a.zip(b).map_or(0.0, |(a, b)| (moves::grooves_together(&m.plan, a, b) - GROOVES_FREE_S).max(0.0));
         let sunk = match a.zip(b) {
-            Some((a, b)) if s.style == MixStyle::Dj => hole_cost(&m.plan, a, b, ear.as_ref()),
+            Some((a, b)) if s.style == MixStyle::Dj => {
+                let gap = ear.as_ref().map(|e| e.hole(&m.plan)).or_else(|| bridge::sag(&m.plan, a, b));
+                hole_cost(gap.unwrap_or_default())
+            }
             Some((a, b)) => SAG_COST * bridge::sag(&m.plan, a, b).unwrap_or(0.0),
             None => 0.0,
         };
@@ -1866,42 +1869,58 @@ fn clearer_switch(mix: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ro
             }
         }
     }
-    let (score, m) = clean_switch(&pair, Some(&ear))?;
-    let remaining = ear.hole(&m.plan);
-    let opens_singing = b.vocal_end_ms > 0 && b.vocal_start_ms <= m.plan.in_start_ms + MIN_FADE_MS;
-    if remaining > HOLE_MATCHED_MOST || !clash && score <= SWITCH_LEAST && !(opens_singing && (solo || remaining <= HOLE_FREE)) {
-        return None;
-    }
-    let heard = ear.hear(&m.plan);
-    // A breath under the last word is better than several competing lines.
-    let breath = heard.voices_s <= CLASH_FREE_S && before.is_some_and(|h| h.voices_s >= 3.0 * heard.voices_s)
-        && heard.clash_ms.is_some_and(|(_, t)| m.plan.in_start_ms as f64 + m.plan.in_song_ms(t as f64) < b.vocal_start_ms as f64);
-    ((heard.voices_s <= CLASH_LEAST_S || breath) && heard.cut_s <= LINE_LOST_S && opening_cost(&m.plan, b, s.style) <= OPENING_SUNG_COST).then_some(m.plan)
+    // Judge each possible handoff before choosing one. The highest
+    // scoring switch can cut a line that the very next bar preserves.
+    clean_switch(&pair, Some(&ear), |x| {
+        let opens_singing = b.vocal_end_ms > 0 && b.vocal_start_ms <= x.plan.in_start_ms + MIN_FADE_MS;
+        if x.gap > HOLE_MATCHED_MOST || x.heard.cut_s > LINE_LOST_S || x.opening > OPENING_SUNG_COST
+            || !clash && x.score <= SWITCH_LEAST && !(opens_singing && (solo || x.gap <= HOLE_FREE)) {
+            return false;
+        }
+        // A breath under the last word is better than several competing lines.
+        let breath = x.heard.voices_s <= CLASH_FREE_S && before.as_ref().is_some_and(|h| h.voices_s >= 3.0 * x.heard.voices_s)
+            && x.heard.clash_ms.is_some_and(|(_, t)| x.plan.in_start_ms as f64 + x.plan.in_song_ms(t as f64) < b.vocal_start_ms as f64);
+        x.heard.voices_s <= CLASH_LEAST_S || breath
+    }).map(|m| m.plan)
+}
+
+/// One measurement supplies both the ranking and the limits a switch
+/// has to meet to replace a mix on the beat.
+struct Switch<'a> {
+    plan: &'a TransitionPlan,
+    heard: ear::Heard,
+    gap: f64,
+    opening: f64,
+    score: f64,
 }
 
 /// What a DJ does with two songs that cannot play on one beat: the old one finishes, or is left whole at the end of a phrase,
 /// and the next one hits on that beat. None where the next song has no such moment. Only then: of 33 rated mixes that were
 /// not on one beat 73 % were bad, of 17 on one beat with a song bent by 16 % or more 12 %.
-fn clean_switch(p: &Pair, ear: Option<&ear::Ear>) -> Option<(f64, Move)> {
+fn clean_switch(p: &Pair, ear: Option<&ear::Ear>, allow: impl Fn(Switch<'_>) -> bool) -> Option<Move> {
     let (a, b, style) = (p.a, p.b?, p.s.style);
     let solo = moves::starts_solo(b);
-    let made = moves::segues(p).into_iter().map(|m| {
-        let costs = ear.map_or_else(|| sung_cost(&m.plan, Some(a), Some(b), style), |ear| {
-            let mut heard = ear::Heard { dip_db: 0.0, lull_s: 0.0, ..ear.hear(&m.plan) };
-            // An unaccompanied first line brings the energy down by design.
-            // Still count a gap between the songs, and any overlapping voices.
-            if solo && m.plan.in_start_ms <= b.vocal_start_ms + MIN_FADE_MS {
-                heard.falls_db = 0.0;
-                heard.no_bass_s = 0.0;
-            }
-            CLEAN_HEARD * heard.cost() + opening_cost(&m.plan, b, style)
-        });
-        (m.worth - costs - hole_cost(&m.plan, a, b, ear), m)
+    let made = moves::segues(p).into_iter().filter_map(|m| {
+        let Some(ear) = ear else {
+            let sung = sung_cost(&m.plan, Some(a), Some(b), style);
+            return Some((m.worth - sung - hole_cost(bridge::sag(&m.plan, a, b).unwrap_or_default()), m));
+        };
+        let mut heard = ear::Heard { dip_db: 0.0, lull_s: 0.0, ..ear.hear(&m.plan) };
+        // An unaccompanied first line brings the energy down by design.
+        // Still count a gap between the songs, and any overlapping voices.
+        if solo && m.plan.in_start_ms <= b.vocal_start_ms + MIN_FADE_MS {
+            heard.falls_db = 0.0;
+            heard.no_bass_s = 0.0;
+        }
+        let gap = ear.hole(&m.plan);
+        let opening = opening_cost(&m.plan, b, style);
+        let score = m.worth - (CLEAN_HEARD * heard.cost() + opening) - hole_cost(gap);
+        allow(Switch { plan: &m.plan, heard, gap, opening, score }).then_some((score, m))
     });
-    let (score, mut m) = made.max_by(|x, y| x.0.total_cmp(&y.0))?;
+    let (_, mut m) = made.max_by(|x, y| x.0.total_cmp(&y.0))?;
     soften(&mut m.plan);
     m.plan.takeover_ms = bridge::takeover(&m.plan, a, b);
-    Some((score, m))
+    Some(m)
 }
 
 /// What a switch is worth at least to be made for a mix on the beat ([`HOLE_MATCHED_MOST`]).
@@ -1909,8 +1928,7 @@ const SWITCH_LEAST: f64 = 0.0;
 
 /// What it costs a DJ's mix that everything sinks between the two songs, whichever of them is quiet there: that is heard as a
 /// stop and a new start. A breath before a hit is free.
-fn hole_cost(p: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ear: Option<&ear::Ear>) -> f64 {
-    let sunk = ear.map(|e| e.hole(p)).or_else(|| bridge::sag(p, a, b)).unwrap_or(0.0);
+fn hole_cost(sunk: f64) -> f64 {
     HOLE_COST * (sunk - HOLE_FREE).max(0.0)
 }
 
@@ -3427,9 +3445,7 @@ fn heard_cost(a: &TrackAnalysis, b: &TrackAnalysis, p: &TransitionPlan, k: &Lock
     warp::settle(&mut p, a, b);
     let apart = APART_COST * (warp::apart_s(&p, a, b) - APART_FREE_S).max(0.0);
     let rises = RISES_COST * bridge::rises_db(&p, a, b);
-    // On a near tie, keep the recorded mix. Separation can leave a faint
-    // singer in the backing even when its timing is right.
-    let early = if p.out_unsung_from_ms.is_some() { SHORTEN_COST * (1.0 + bridge::early_release_s(&p)) } else { 0.0 };
+    let early = bridge::early_release_cost(&p, b);
     let leaves = if cut > LINE_LOST_S { 0.0 } else { bridge::leaves_playing(&p, a).unwrap_or(1.0) };
     // Their parts, where they are known, say it better than their whole sound.
     let sound = match &k.ear {
@@ -4255,7 +4271,7 @@ mod tests {
     }
 
     fn switched(a: &TrackAnalysis, b: &TrackAnalysis) -> TransitionPlan {
-        clean_switch(&unmatched(a, b, &dj()), ear::Ear::of(a, b).as_ref()).expect("a loud song can be switched to").1.plan
+        clean_switch(&unmatched(a, b, &dj()), ear::Ear::of(a, b).as_ref(), |_| true).expect("a loud song can be switched to").plan
     }
 
     /// The incoming song's `t` reaches the outgoing song's bass swap, and that is on an outgoing downbeat.
@@ -6134,6 +6150,12 @@ mod tests {
         assert_eq!(hits_at(p, b.vocal_start_ms), a.stop_ms);
         assert_eq!(p.out_start_ms + p.in_fade_end_ms, a.stop_ms);
         assert!(p.in_fade_start_ms < p.in_fade_end_ms && p.reverb.is_some());
+        // The quiet bar after the drum fill was measured 2 ms early.
+        let mut fill = a.clone();
+        let last = fill.outro_bars.last_mut().unwrap();
+        last.start_ms = fill.stop_ms - 2;
+        last.level_db = -22.0;
+        assert_eq!(hits_at(&switched(&fill, &b), b.vocal_start_ms), fill.stop_ms);
         b.head.as_mut().unwrap().parts[2 * Edge::LEVELS..3 * Edge::LEVELS].fill(24);
         assert!(!moves::starts_solo(&b), "a loud band already carries the entrance");
         assert!(answers(&b).len() > 1, "allow the other beats again");
@@ -8365,6 +8387,19 @@ mod tests {
         let quiet = profiled(TrackAnalysis { drop_ms: drop, intro_end_ms: drop, ..track(94.0) }, |i| if i < 8 { crate::types::BarProfile { level_db: -14.0, ..band(i) } } else { band(i) });
         let p = switched(&a, &quiet);
         assert!((last + 1_200..=last + 4_600).contains(&hits_at(&p, drop)), "{}: {p:?}", hits_at(&p, drop) - last);
+    }
+
+    #[test]
+    fn a_rejected_switch_leaves_the_other_bars_in_contention() {
+        let a = finishing(232_000, 6_000);
+        let head = Edge { levels: vec![20; Edge::LEVELS], parts: vec![28; 4 * Edge::LEVELS], ..Edge::default() };
+        let b = profiled(TrackAnalysis { head: Some(head), ..track(94.0) }, band);
+        let s = dj();
+        let pair = unmatched(&a, &b, &s);
+        let ear = ear::Ear::of(&a, &b).unwrap();
+        let best = clean_switch(&pair, Some(&ear), |_| true).unwrap().plan;
+        let later = clean_switch(&pair, Some(&ear), |x| x.plan.out_start_ms != best.out_start_ms);
+        assert!(later.is_some_and(|m| m.plan.out_start_ms != best.out_start_ms));
     }
 
     /// A rest between two lines is known where somebody has listened to the singer alone.

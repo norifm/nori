@@ -558,7 +558,13 @@ fn cuts(a: &TrackAnalysis, out_dur: i64, beat: f64, on_grid: bool) -> Vec<Cut> {
         // A lyric timestamp can span an entire fading refrain. If the singer is still
         // up at the last loud bar, wait for the first measured break in the line.
         if sings_after(a, last) && hush(a, last) < CUT_BREATH_MS {
-            let clear = |t| hush(a, t) >= CUT_HUSH_MS && !a.vocals.iter().any(|v| v.start_ms as f64 >= t);
+            let clear = |t| {
+                let quiet = hush(a, t);
+                // A short rest on the bar works too if it stays clear
+                // through the next attack and no timed line is due.
+                (quiet >= CUT_HUSH_MS || quiet >= CUT_BREATH_MS && heard_singing(a, a.tail.as_ref(), true, t + 0.5 * beat) == Some(false))
+                    && !a.vocals.iter().any(|v| v.start_ms as f64 >= t)
+            };
             let rest = a.outro_bars.iter().map(|b| b.start_ms as f64).find(|&t| t > last && t < up && clear(t));
             if let Some(rest) = rest {
                 // A band can slow into that rest. The bar profile averages a whole
@@ -635,8 +641,11 @@ pub(super) fn segues(p: &Pair) -> Vec<Move> {
     // Let an exposed first word answer the actual stop. A nearby grid
     // line can cut off the last hit or leave a hole after it.
     let end = Ending::of(p.a, p.room.out_dur);
+    // A quiet bar can start milliseconds before the stop. In that case
+    // listen to the bar carrying the last stroke of the fill.
+    let stroke = |t: f64| bar_at(&p.a.outro_bars, t - 0.5 * beat).is_some_and(|x| x.level_db >= EFFECT_SOURCE_DB);
     if let Some(at) = end.stop.filter(|&t| !sings_after(p.a, t)
-        && end.skipped(t) <= MAX_SKIP_MS as f64 && alive(p.a, t - beat, t))
+        && end.skipped(t) <= MAX_SKIP_MS as f64 && (alive(p.a, t - beat, t) || stroke(t)))
     {
         let last = Cut { at, cost: 0.0, on_line: false, chord: false };
         let word = into.iter().find(|l| l.cue == Cue::FirstWord);
@@ -2099,6 +2108,27 @@ const LOOP_WRAP_DB: f32 = 1.5;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_short_rest_on_the_bar_must_be_clear_on_both_sides() {
+        let mut tail = Edge { levels: vec![20; Edge::LEVELS], parts: vec![20; 4 * Edge::LEVELS], ..Edge::default() };
+        tail.levels[220..280].fill(34);
+        tail.levels[280..].fill(180);
+        let voice = 3 * Edge::LEVELS;
+        tail.parts[voice + 235..voice + 245].fill(180);
+        let mut a = TrackAnalysis {
+            duration_ms: 60_000, silence_end_ms: 59_000, vocal_end_ms: 55_000, lufs: -10.0, bpm: 120.0, beats_per_bar: 4,
+            outro_bars: (0..30).map(|i| BarProfile { start_ms: 2_000 * i, ..Default::default() }).collect(),
+            tail: Some(tail), ..Default::default()
+        };
+        let offered = |a: &TrackAnalysis| cuts(a, a.duration_ms, 500.0, true).iter().any(|x| x.at == 48_000.);
+        assert!(offered(&a), "the gap after a line and before a softer refrain");
+        a.vocals.push(crate::types::VocalSpan { start_ms: 49_000, end_ms: 55_000 });
+        assert!(!offered(&a), "a timed line is still to come");
+        a.vocals.clear();
+        a.tail.as_mut().unwrap().parts[voice + 242] = 20;
+        assert!(!offered(&a), "the old singer comes back on the next beat");
+    }
 
     #[test]
     fn a_singer_is_heard_by_their_own_level_and_a_breath_does_not_end_the_line() {

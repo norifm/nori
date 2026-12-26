@@ -1407,10 +1407,15 @@ fn singer_leaves(m: &TransitionPlan) -> Option<f64> {
     m.out_unsung_from_ms.map(|from| m.wall_of_out_heard(from as f64 - m.out_start_ms as f64))
 }
 
-/// Seconds by which the old singer leaves before the usual handoff.
-pub(super) fn early_release_s(m: &TransitionPlan) -> f64 {
-    let Some((at, swap)) = singer_leaves(m).zip(m.bass_swap) else { return 0.0 };
-    ((swap.at_ms - PARTS_BEFORE_MS) as f64 - at).max(0.0) / 1000.0
+/// Separation can leave traces of a vocal in the backing. They stand
+/// out while the old bass still leads, especially with no new singer
+/// to cover them. On a near tie keep the original recording.
+pub(super) fn early_release_cost(m: &TransitionPlan, b: &TrackAnalysis) -> f64 {
+    let Some(at) = singer_leaves(m) else { return 0.0 };
+    let before_bass = m.bass_swap.map_or(0.0, |s| ((s.at_ms - PARTS_BEFORE_MS) as f64 - at).max(0.0));
+    let first = m.wall_of_in_song((b.vocal_start_ms - m.in_start_ms) as f64).max(m.in_delay_ms as f64);
+    let exposed = (first.min(m.out_fade_end_ms as f64) - at).clamp(0.0, 12_000.0);
+    super::SHORTEN_COST * (1.0 + (before_bass + exposed) / 1000.0)
 }
 
 /// Two singers at one level are heard as a clash, a line of one with the other well under it is not: until the bass
@@ -3340,6 +3345,21 @@ mod tests {
         let (mut m, a, _) = under(28, 28);
         assert_eq!(hold_singer(&mut m, &a, &b, None), 0.0);
         assert!(m.held_back.is_none());
+    }
+
+    #[test]
+    fn leaving_the_singer_out_for_bars_is_heard_even_after_the_bass_changes() {
+        let (mut m, _, mut b) = under(28, 28);
+        m.out_unsung_from_ms = Some(52_000);
+        b.vocal_start_ms = 12_000;
+        let answered = early_release_cost(&m, &b);
+        b.vocal_start_ms = 18_000;
+        let waiting = early_release_cost(&m, &b);
+        assert!(waiting > answered);
+        m.out_fade_end_ms = 12_000;
+        assert_eq!(early_release_cost(&m, &b), answered);
+        m.out_unsung_from_ms = None;
+        assert_eq!(early_release_cost(&m, &b), 0.0);
     }
 
     /// The old song plays on without its singer from the first rest around the change on, if they would sing again.
