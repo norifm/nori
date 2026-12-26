@@ -46,8 +46,8 @@ enum State {
     Opened(Opened),
     Started {
         opened: Opened,
-        /// The engine's side of the stream. Only the playing stream's callback locks it.
-        feed: Arc<Mutex<Feed>>,
+        /// Taken on failure so even a stream that reroutes keeps silent until the engine closes it.
+        feed: Arc<Mutex<Option<Feed>>>,
         stream: Stream,
     },
 }
@@ -251,11 +251,11 @@ fn buffer_size(rate: u32, periods: Option<(u32, u32)>, wasapi: bool) -> BufferSi
     }
 }
 
-/// Builds a paused stream that pulls `feed`, scales by `volume` and records when it is heard. A contended
-/// feed lock (only possible while a replaced stream is still stopping) plays silence.
+/// Builds a paused stream that pulls `feed`, scales by `volume` and records when it is heard.
+/// A failed stream or a contended feed lock plays silence.
 fn build_stream<T: SizedSample + Default + Send + 'static>(
     opened: &Opened,
-    feed: Arc<Mutex<Feed>>,
+    feed: Arc<Mutex<Option<Feed>>>,
     volume: Volume,
     heard: Arc<Heard>,
     on_error: impl FnMut(cpal::Error) + Send + 'static,
@@ -271,12 +271,13 @@ fn build_stream<T: SizedSample + Default + Send + 'static>(
         .build_output_stream(
             config,
             move |data: &mut [T], info: &cpal::OutputCallbackInfo| {
-                let Some(mut feed) = feed.try_lock() else {
+                let mut guard = feed.try_lock();
+                let Some(feed) = guard.as_deref_mut().and_then(Option::as_mut) else {
                     data.fill(T::default());
                     return;
                 };
                 let frames = data.len() / channels;
-                let music = pull(&mut feed, &mut data[..frames * fed]);
+                let music = pull(feed, &mut data[..frames * fed]);
                 if fed < channels {
                     spread(data, fed, channels);
                 }
@@ -290,7 +291,7 @@ fn build_stream<T: SizedSample + Default + Send + 'static>(
                 if feed.flushed() {
                     feed.wake_engine();
                 }
-                drop(feed);
+                drop(guard);
                 let v = volume.get();
                 if v != 1.0 {
                     data.iter_mut().for_each(|s| *s = scale(*s, v));
@@ -324,7 +325,7 @@ impl Errors {
     }
 }
 
-/// The caller handles device changes and priority warnings. The remaining WASAPI errors
+/// The caller handles default device changes and priority warnings. The remaining WASAPI errors
 /// stop playback. Other backends also send notices that leave the stream running, unless one is the
 /// `in_a_row`th with no audio between: then it is the last said, and the stream is stopped.
 fn stream_failed(wasapi: bool, kind: ErrorKind, in_a_row: u32, detail: String, failed: &Mutex<Option<String>>, wake: impl FnOnce()) {
@@ -332,9 +333,15 @@ fn stream_failed(wasapi: bool, kind: ErrorKind, in_a_row: u32, detail: String, f
         return;
     }
     let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("nori: the output stream failed: {detail}\n"));
-    if wasapi || in_a_row == MOST_ERRORS || matches!(kind, ErrorKind::DeviceNotAvailable | ErrorKind::HostUnavailable | ErrorKind::StreamInvalidated) {
+    if wasapi || in_a_row == MOST_ERRORS || matches!(kind, ErrorKind::DeviceChanged | ErrorKind::DeviceNotAvailable | ErrorKind::HostUnavailable | ErrorKind::StreamInvalidated) {
         *failed.lock() = Some(detail);
         wake();
+    }
+}
+
+fn stop_stream(feed: &Mutex<Option<Feed>>) {
+    if let Some(feed) = feed.lock().take() {
+        feed.wake_engine();
     }
 }
 
@@ -343,26 +350,27 @@ impl CpalOutput {
     fn fail(&self, why: String) {
         *self.failed.lock() = Some(why);
         if let State::Started { feed, .. } = &self.state {
-            feed.lock().wake_engine();
+            stop_stream(feed);
         }
     }
 
     /// A paused stream on `opened` pulling `feed`.
-    fn build(&self, opened: &Opened, feed: &Arc<Mutex<Feed>>) -> Result<Stream, String> {
+    fn build(&self, opened: &Opened, feed: &Arc<Mutex<Option<Feed>>>) -> Result<Stream, String> {
         #[cfg(windows)]
         let diagnostics = opened.diagnostics.clone();
         // Only follows the default device; a named device stays put.
-        let watch = self.watch.clone().filter(|_| self.wanted.is_none());
+        let follows_default = self.wanted.is_none();
+        let watch = self.watch.clone();
         let (failed, stopped, pulls, mut errors) = (self.failed.clone(), feed.clone(), self.heard.clone(), Errors::default());
         let on_error = move |e: cpal::Error| match e.kind() {
             #[cfg(windows)]
             _ if diagnostics.priority_warning(&e) => {}
-            ErrorKind::DeviceChanged => {
+            ErrorKind::DeviceChanged if follows_default => {
                 if let (Some(w), Some(d)) = (&watch, cpal::default_host().default_output_device().as_ref().and_then(describe)) {
                     w(d);
                 }
             }
-            kind => stream_failed(cfg!(target_os = "windows"), kind, errors.another(pulls.pulls()), e.to_string(), &failed, || stopped.lock().wake_engine()),
+            kind => stream_failed(cfg!(target_os = "windows"), kind, errors.another(pulls.pulls()), e.to_string(), &failed, || stop_stream(&stopped)),
         };
         let (feed, volume, heard) = (feed.clone(), self.volume.clone(), self.heard.clone());
         match opened.format {
@@ -373,6 +381,14 @@ impl CpalOutput {
 }
 
 impl AudioOutput for CpalOutput {
+    fn select_output(&mut self, device: Option<&str>) -> bool {
+        if self.wanted.as_deref() == device {
+            return false;
+        }
+        self.wanted = device.map(str::to_owned);
+        true
+    }
+
     fn open(&mut self, want: OutputFormat) -> Result<OutputFormat, String> {
         let device = self.pick()?;
         let ranges: Vec<_> = device.supported_output_configs().map_err(|e| e.to_string())?.collect();
@@ -405,7 +421,7 @@ impl AudioOutput for CpalOutput {
         #[cfg(windows)]
         opened.diagnostics.resume();
         self.heard.follow(feed.pulled());
-        let feed = Arc::new(Mutex::new(feed));
+        let feed = Arc::new(Mutex::new(Some(feed)));
         let built = self.build(&opened, &feed).and_then(|stream| {
             if self.playing {
                 stream.play().map_err(|e| e.to_string())?;
@@ -478,6 +494,9 @@ impl AudioOutput for CpalOutput {
     fn close(&mut self) {
         self.state = State::Closed;
         self.playing = false;
+        // A late error or latency reading from the old stream belongs only to it.
+        self.failed = Arc::default();
+        self.heard = Arc::default();
     }
 }
 
@@ -498,6 +517,25 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn switching_devices_keeps_the_session_volume_and_leaves_old_errors_behind() {
+        let level = Volume::default();
+        level.set(0.25);
+        let mut output = CpalOutput::with_device("phones").with_volume(level.clone());
+        let previous = output.failed.clone();
+        assert!(!output.select_output(Some("phones")));
+        assert!(output.select_output(None));
+        output.close();
+        *previous.lock() = Some("old stream".into());
+        assert!(output.failed().is_none());
+        assert_eq!(output.wanted, None);
+        assert_eq!(output.volume().get(), 0.25);
+        assert!(output.select_output(Some("dac")));
+        assert_eq!(output.wanted.as_deref(), Some("dac"));
+        level.set(0.5);
+        assert_eq!(output.volume().get(), 0.5);
+    }
 
     #[test]
     fn a_device_without_the_rate_plays_at_its_own() {
@@ -563,6 +601,7 @@ mod tests {
     fn a_dead_stream_wakes_the_engine() {
         let failed = Mutex::new(None);
         for (wasapi, kind, stops) in [
+            (false, ErrorKind::DeviceChanged, true),
             (false, ErrorKind::DeviceNotAvailable, true),
             (false, ErrorKind::HostUnavailable, true),
             (false, ErrorKind::DeviceBusy, false),

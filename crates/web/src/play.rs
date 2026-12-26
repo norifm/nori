@@ -1023,6 +1023,7 @@ impl Nori {
             json!({
                 "start": format!("{start:?}"),
                 "guest": h.guest,
+                "device": view.as_ref().and_then(|v| v.device.as_deref()),
                 "hosting": view.as_ref().is_some_and(|v| v.hosting),
                 "link": view.as_ref().and_then(|v| v.link.clone()),
                 "host": view.as_ref().map(|v| v.host().to_string()),
@@ -1203,28 +1204,42 @@ fn jam_note(note: nori_core::remote::JamNote) -> serde_json::Value {
 /// Moving the music between the account's devices ("Play on"), through the relay.
 #[wasm_bindgen]
 impl Nori {
-    /// The account's other devices, and what the library waits for (the core's `LibraryWait`): `{ on, me, here, libraryWaits, active, list: [{ id, name, kind, playing, nearby, refused }] }`; `on`
-    /// while the music can move (remote control on, not a jam guest), `me` this browser's id as the
-    /// others know it, `here` whether the music plays in this browser (`nori_core::destination`), `active` the id of the device playing while it is another one, `refused` why a device
-    /// did not do the last thing asked of it (a `Refusal`, camelCase) or null. `kinds` (JSON `{ phone, desktop, terminal, guest, tv }`) words the
-    /// kinds that tell devices of one name apart.
-    pub fn devices(&self, kinds: String) -> String {
+    /// One snapshot for the output picker and the library's availability.
+    pub fn devices(&self, kinds: String, order: Option<String>, expanded: bool) -> String {
+        use nori_core::places::{places, PlaceList};
         let words = crate::sync::kind_words(&kinds);
         self.with(|h| {
             let waits = h.core.library_waits().map(|w| format!("{w:?}"));
             let remote = h.remote().filter(|_| !h.guest);
-            let Some(r) = remote else { return json!({ "on": false, "here": true, "active": null, "list": [], "libraryWaits": waits }).to_string() };
-            let devices = r.devices();
-            let names = nori_core::remote::device_names(devices.clone(), r.me(), words);
-            let list: Vec<Value> = devices
-                .iter()
-                .zip(names)
-                .map(|(d, name)| json!({ "id": d.id, "name": name, "kind": format!("{:?}", d.kind), "playing": d.state.as_ref().is_some_and(|s| s.playing), "nearby": d.nearby, "refused": d.refused }))
-                .collect();
-            let here = matches!(h.destination(), nori_core::destination::Destination::Here { .. });
-            json!({ "on": true, "me": r.id(), "here": here, "libraryWaits": waits, "active": h.elsewhere().map(|e| e.mirror.id), "list": list }).to_string()
+            let devices = remote.as_ref().map(|r| r.devices()).unwrap_or_default();
+            let reached = remote.as_ref().map(|r| r.outputs()).unwrap_or_default();
+            let active = h.elsewhere().map(|e| e.mirror.id);
+            let destination = h.destination();
+            let here = matches!(destination, nori_core::destination::Destination::Here { .. });
+            let input = PlaceList {
+                active: active.clone(), linked: !self.sync.devices().is_empty(),
+                devices: devices.iter().map(Into::into).collect(),
+                reached: reached.iter().map(Into::into).collect(),
+                ..Default::default()
+            };
+            let places = places(destination, input, order.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default(), expanded);
+            let names = remote.as_ref().map(|r| nori_core::remote::device_names(devices.clone(), r.me(), words)).unwrap_or_default();
+            let list: Vec<Value> = devices.iter().zip(names).map(|(d, name)| json!({
+                "id": d.id, "name": name, "kind": format!("{:?}", d.kind), "title": d.now.as_ref().map(|e| &e.title),
+                "playing": d.state.as_ref().is_some_and(|s| s.playing), "nearby": d.nearby, "refused": d.refused
+            })).collect();
+            let outputs: Vec<Value> = reached.iter().map(|r| json!({"via": r.via, "name": r.output.name, "plugin": r.output.plugin, "id": r.output.id, "look": format!("{:?}", r.output.look)})).collect();
+            json!({ "on": remote.is_some(), "me": remote.map(|r| r.id().to_owned()), "here": here, "libraryWaits": waits, "active": active, "list": list, "places": places, "outputs": outputs }).to_string()
         })
         .unwrap_or_else(|| json!({ "on": false, "here": true, "active": null, "list": [] }).to_string())
+    }
+
+    pub fn cast_on(&self, plugin: String, id: String) {
+        if let Some(r) = self.with(|h| h.remote()).flatten() {
+            if let Some(output) = r.outputs().into_iter().find(|r| r.output.plugin == plugin && r.output.id == id) {
+                r.cast_on(output);
+            }
+        }
     }
 
     /// Moves the music to device `id`, or here ("").

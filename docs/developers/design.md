@@ -106,6 +106,9 @@ surfaces form the season's “paper”. Derive grays from ink.
 - Use ink for playback controls and a muted shade for secondary labels and inactive controls.
 - Draw the seek bar track at 22% ink, the played portion in ink and the playhead in the accent.
   Once a transition is planned, mark its range at 45% ink.
+- Keep this device first in Devices. Show **Audio output** directly below it. On desktop, open
+  a menu over the rows below, keeping the player and panel in place. Mark the playing device
+  without reordering the list. See [Remote control](sync.md#remote-control).
 - Open devices, lyrics and queue in a full-height sidebar on the right from 1000 px on the web
   and from 760 px on desktop. Use the page background and a hairline border. Align its tabs with
   the top pill. As the panel slides in, narrow the page and recenter the pills with the same

@@ -26,7 +26,7 @@ export type Anchor = {
   rowEnd?: number;
 };
 /** A menu: `head` what it is about, `tools` bare glyphs on a line under it, then its rows in groups. */
-export type Menu = { head?: Head; tools: Item[]; groups: Item[][]; at: Anchor };
+export type Menu = { head?: Head; tools: Item[]; groups: Item[][]; at: Anchor; picker?: HTMLButtonElement };
 
 /** Beside the button `e` came from. */
 export const beside = (e: MouseEvent): Anchor => {
@@ -80,6 +80,8 @@ class Ui {
   prompt = $state.raw<{ title: string; value: string; done: (v: string | null) => void } | null>(null);
   /** A question before something that cannot be undone (deleting a playlist). */
   confirming = $state.raw<{ title: string; line: string; action: string; other?: string; done: (answer: boolean | "other") => void } | null>(null);
+  /** What of the jam stands over the page: its invite, or who is in it and its settings. */
+  jam = $state<"invite" | "jam" | null>(null);
   /** Joining someone's jam: the sheet asking for its link. */
   joining = $state(false);
   editingPlaylist = $state.raw<{ playlist: PlaylistAt; head: Head } | null>(null);
@@ -118,6 +120,7 @@ class Ui {
   tint = $state.raw<{ by: object; vars: string } | null>(null);
   /** The browser is wide enough for the top bar and the player bar (below it: the phone's layout). */
   wide = $state(matchMedia("(min-width: 720px)").matches);
+  output = $derived(this.full ? this.pane === "devices" : this.wide && this.side === "devices");
   private toastTimer: ReturnType<typeof setTimeout> | undefined;
   /** What was just taken out of the queue, while its undo is offered: what it says, and the song's id
    * (null: what a clear took). */
@@ -265,6 +268,16 @@ class Ui {
     this.picking = null;
     this.editingPlaylist = null;
     this.sharing = null;
+    this.jam = null;
+  }
+
+  /** Joining a second Jam can start with the previous queue still open behind Devices. */
+  showJamQueue() {
+    if (this.wide && !this.full) this.side = "queue";
+    else {
+      this.full = true;
+      this.pane = "queue";
+    }
   }
 
   /** Shows `pane`: on a wide screen in the full player when it is open, else in the side sheet (closed

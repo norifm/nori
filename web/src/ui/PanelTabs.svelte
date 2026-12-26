@@ -1,15 +1,12 @@
 <script lang="ts">
-  // The panel's tabs, as the desktop's: the devices (while remote control is on), the lyrics, the queue;
+  // The panel's tabs, as the desktop's: the devices, the lyrics, the queue;
   // the one showing in the accent. Each keeps the room its bold name takes, so nothing moves as it lights.
-  import { remote } from "../state/remote.svelte";
   import type { Pane } from "../state/ui.svelte";
   import { W } from "../words";
   import Icon from "./Icon.svelte";
 
   let { current, pick }: { current: Pane | null; pick: (p: Pane) => void } = $props();
-  const tabs = $derived(
-    ([["devices", "computer", W.devices], ["lyrics", "quote-message", W.lyrics], ["queue", "playlist", W.queue]] as [Pane, string, string][]).filter(([p]) => p !== "devices" || remote.devices.on),
-  );
+  const tabs = $derived<[Pane, string, string][]>([["devices", "computer", W.devices], ["lyrics", "quote-message", W.lyrics], ["queue", "playlist", W.queue]]);
 </script>
 
 <nav class="panel-tabs" aria-label={W.more}>

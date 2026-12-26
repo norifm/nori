@@ -1,7 +1,9 @@
 <script lang="ts">
   // Joining someone's jam, as the desktop's sheet: the link they sent in one field; Enter or Join.
+  import { sync } from "../state/sync.svelte";
   import { remote } from "../state/remote.svelte";
   import { W } from "../words";
+  import { come, go } from "./motion";
   import Icon from "./Icon.svelte";
 
   let { close, joined }: { close: () => void; joined?: () => void } = $props();
@@ -28,11 +30,14 @@
 <svelte:window onkeydown={(e) => !busy && e.key === "Escape" && close()} />
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-<div class="scrim" onclick={(e) => !busy && e.target === e.currentTarget && close()}>
+<div class="scrim" in:come|global out:go|global onclick={(e) => !busy && e.target === e.currentTarget && close()}>
   <div class="sheet tinted" role="dialog" aria-modal="true" aria-label={W.jamJoinTitle}>
   <form class="form" id="jam-join" onsubmit={join}>
     <Icon name="community" />
     <h2>{W.jamJoinTitle}</h2>
+    {#each sync.view?.jams ?? [] as jam (jam.link)}
+      <button class="group-row" type="submit" disabled={busy} onclick={() => (link = jam.link)}>{W.jamOf(jam.host)}</button>
+    {/each}
     <p class="lead">{W.jamJoinLead}</p>
     <label class="field">
       <Icon name="community" />

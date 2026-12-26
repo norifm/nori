@@ -1,7 +1,7 @@
 <script lang="ts">
   // The full player. On a wide screen, as the desktop's: the cover, the song, the seek bar, the controls
-  // and the volume in the middle of the left half; in the right half, with nothing round it, the devices,
-  // the lyrics or the queue (with the jam over it) under their tabs, one always showing. On a phone the
+  // and the volume in the middle of the left half; in the right half, with nothing round it, the devices, the lyrics
+  // or the queue (with the jam over it) under their tabs, one always showing. On a phone the
   // cover, the song and the controls, the pane in the cover's place. It wears the season's paper dyed with
   // the cover, the cover blurred behind it (not in Midnight). A right click on the cover or the song opens
   // the song's menu.
@@ -18,7 +18,7 @@
   import Sleeve from "./Sleeve.svelte";
   import Seal from "./Seal.svelte";
   import Icon from "./Icon.svelte";
-  import OutputButton, { kindGlyph } from "./OutputButton.svelte";
+  import OutputButton from "./OutputButton.svelte";
   import Seek from "./Seek.svelte";
   import PaneView from "./PaneView.svelte";
   import PanelTabs from "./PanelTabs.svelte";
@@ -89,9 +89,7 @@
       <div class="line clip">
         {#if s.artistId}<a href={itemHref("artist", s.artistId, s)} onclick={(e) => leave(e, "artist", s.artistId!)}>{s.artist}</a>{:else}{s.artist}{/if}{#if s.album || s.albumId}<span class="album">&nbsp;— {#if s.albumId}<a href={itemHref("album", s.albumId, s)} onclick={(e) => leave(e, "album", s.albumId!)}>{s.album || W.single}</a>{:else}{s.album}{/if}</span>{/if}
       </div>
-      {#if n?.device}
-        <button class="there" onclick={() => (ui.pane = "devices")}><Icon name={kindGlyph[n.deviceKind ?? ""] ?? "computer"} />{W.playingOn(n.device)}</button>
-      {/if}
+      <OutputButton named />
       {#if player.held}<button class="badge held" onclick={() => player.unhold()}>{W.tapToPlay}</button>{/if}
       <div class="seek"><Seek mixing={n?.mixing ? W.autoMix : ""} /></div>
       <div class="transport" class:local={!!remote.guestAudio}><Controls big /></div>
@@ -145,7 +143,8 @@
         <button class="glyph quiet" class:on={pane === "queue"} aria-pressed={pane === "queue"} aria-label={W.queue} title={W.queue} data-pane="queue" onclick={() => ui.show("queue")}><Icon name="playlist" /></button>
       </div>
       <div class="badges">
-        {#if !n?.asks}<OutputButton named />{/if}
+        <OutputButton named />
+        {#if n?.device && !n.jam}<Volume />{/if}
         {#if n?.mixing}<span class="badge">{W.autoMix}</span>{/if}
         {#if remote.adminSpeaker}<Volume speakerOnly />{:else if n?.jam}<span class="badge">{remote.guestAudio === "HostPaused" ? W.jamHostPaused : W.jam}</span>{/if}
         {#if player.held}<button class="badge held" onclick={() => player.unhold()}>{W.tapToPlay}</button>{/if}
@@ -268,20 +267,6 @@
   .names a:hover,
   .line a:hover {
     color: var(--ink);
-  }
-  .there {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    margin-top: 6px;
-    font-size: 12px;
-    font-weight: 600;
-    color: var(--ink);
-    align-self: flex-start;
-  }
-  .there :global(.icon) {
-    width: 15px;
-    height: 15px;
   }
   .badge {
     font-size: 12px;
@@ -498,6 +483,7 @@
     margin-top: 2px;
   }
   .badges :global(.output.named) {
+    flex-shrink: 1;
     height: 40px;
     font-size: 14px;
   }

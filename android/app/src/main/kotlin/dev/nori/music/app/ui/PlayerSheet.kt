@@ -53,6 +53,9 @@ class PlayerSheet(private val scope: CoroutineScope, startOpen: Boolean = false)
     /** Play and pause, where a remote's focus starts in the player. */
     val play = androidx.compose.ui.focus.FocusRequester()
 
+    /** The queue is the panel shown, with a jam's row over it: who and what waits there needs no note over it. */
+    var jamShown by mutableStateOf(false)
+
     /** The mini player's artwork, in root coordinates: where the cover flies from and back to. */
     var miniCover by mutableStateOf(Rect.Zero)
 

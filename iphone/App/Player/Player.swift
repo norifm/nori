@@ -215,7 +215,7 @@ struct Player: View {
             GlyphButton(glyph: Iconoir.playlist, label: Say.queue, side: 48, lit: panel == .queue, idle: true) { show(panel == .queue ? .art : .queue) }
         }
         // Paused here while the jam plays on, or by its host.
-        if now.jam, let words = audio == 4 ? L("Paused by host") : audio == 3 || audio == 0 && Nori.shared.jam?.pausedHere == true ? Say.jamPausedHere : nil {
+        if now.jam, let words = audio == 1 ? L("Listen here") : audio == 4 ? L("Paused by host") : audio == 3 || audio == 0 && Nori.shared.jam?.pausedHere == true ? Say.jamPausedHere : nil {
             Text(words).type(15, most: 21).foregroundStyle(tone(.on60))
         }
         }
@@ -239,21 +239,24 @@ struct Player: View {
             .buttonStyle(Pressed()).disabled(to == nil).accessibilityHidden(words.isEmpty)
     }
 
-    /// Where the sound goes, by glyph and name; while a jam is on its button stands there, with an admin's own speaker.
+    /// Keep the current route available even while hosting or listening to a Jam.
     private func destination(_ now: Now) -> some View {
         let d = takenJSON(nori_ios_output_look()) as? [String: Any] ?? [:], cast = Casts.shared.now
         let glyph = now.device != nil ? Glyph.device(now.deviceKind) : cast.map { $0.tv ? Iconoir.tv : Iconoir.soundHigh } ?? Glyph.output(d["glyph"] as? Int ?? 0)
         let words = now.device ?? cast?.name ?? Say.outputLabel(port: d["port"] as? Int ?? 0, name: d["name"] as? String)
         return HStack(spacing: 0) {
-            if now.jam || HostedJam.shared.on {
-                JamButton(size: 20) { if now.jam { show(.queue) } else { devices = true } }
-                if let speaker = Nori.shared.jam?.adminSpeaker, now.jam, speaker != 0 { JamAudioButton(audio: speaker, size: 22, side: 48, speaker: true) }
-            } else {
-                Button { devices = true } label: {
-                    HStack(spacing: 10) { Glyph(glyph, 22); Text(words).type(15, most: 21).lineLimit(1) }.foregroundStyle(tone(now.device == nil && cast == nil ? .onVariant : .on)).padding(.horizontal, 14).frame(minHeight: 48)
-                }
-                .buttonStyle(Pressed())
-                .accessibilityLabel("\(Say.output): \(words)")
+            if let volume = now.device != nil ? now.volume : Casts.shared.volume, !now.jam {
+                VolumeBar(percent: volume).frame(maxWidth: 168).padding(.leading, Space.gutter)
+            }
+            Button { devices = true } label: {
+                HStack(spacing: 10) { Glyph(glyph, 22); Text(words).type(15, most: 21).lineLimit(1) }
+                    .foregroundStyle(tone(now.device == nil && cast == nil ? .onVariant : .on))
+                    .padding(.horizontal, 14).frame(minHeight: 48)
+            }
+            .buttonStyle(Pressed())
+            .accessibilityLabel("\(Say.output): \(words)")
+            if let speaker = Nori.shared.jam?.adminSpeaker, now.jam, speaker != 0 {
+                JamAudioButton(audio: speaker, size: 22, side: 48, speaker: true)
             }
         }
         .frame(minHeight: 48)
@@ -286,21 +289,20 @@ extension View {
     fileprivate func measured(_ height: @escaping (CGFloat) -> Void) -> some View { onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height($0) } }
 }
 
-/// The system's output picker, pressed on the app's behalf: it has no call of its own.
-struct RoutePicker: UIViewRepresentable {
-    @Binding var open: Bool
+/// The native control receives the tap across the row. Its own AirPlay glyph would cover the route name.
+private struct RoutePicker: UIViewRepresentable {
     func makeUIView(context: Context) -> AVRoutePickerView {
-        let v = AVRoutePickerView()
-        v.prioritizesVideoDevices = false
-        v.alpha = 0.011
-        return v
+        let picker = AVRoutePickerView()
+        picker.prioritizesVideoDevices = false
+        picker.tintColor = .clear
+        picker.activeTintColor = .clear
+        return picker
     }
-    func updateUIView(_ v: AVRoutePickerView, context: Context) {
-        guard open else { return }
-        DispatchQueue.main.async {
-            open = false
-            v.subviews.compactMap { $0 as? UIButton }.first?.sendActions(for: .touchUpInside)
-        }
+
+    func updateUIView(_ picker: AVRoutePickerView, context: Context) {}
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: AVRoutePickerView, context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions(by: CGSize(width: 44, height: 44))
     }
 }
 
@@ -310,8 +312,39 @@ struct RoutePicker: UIViewRepresentable {
     var panel: Player.Panel?
 }
 
-/// Where the music plays: this phone and its outputs, speakers plugins cast to, my other devices; a jam to
-/// start or join; and offline mode.
+/// A single detent keeps the header and footer in place as devices arrive or the Jam page changes.
+struct PlaybackSheet<Content: View>: View {
+    let title: String
+    var back: (() -> Void)?
+    @ViewBuilder let content: Content
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let look = Theme.shared.look
+        VStack(spacing: 0) {
+            Capsule().fill(look.line).frame(width: 36, height: 4).padding(.top, 10)
+            HStack(spacing: 0) {
+                if let back { GlyphButton(glyph: Iconoir.navArrowLeft, label: Say.setupBack, size: 21, action: back) }
+                Text(title).type(19, .semibold, most: 28).tracking(-0.2).lineLimit(2).accessibilityAddTraits(.isHeader)
+                    .padding(.leading, back == nil ? Space.gutter - Space.tight : 0)
+                Spacer(minLength: Space.tight)
+                GlyphButton(glyph: Iconoir.xmark, label: Say.close, size: 20, quiet: true) { dismiss() }
+            }
+            .padding(.horizontal, Space.tight)
+            content
+        }
+        .padding(.bottom, Space.tight)
+        .presentationDetents([.height(420)])
+        .presentationDragIndicator(.hidden)
+        .presentationCornerRadius(Radius.sheet)
+        .presentationBackground(look.raised)
+        .environment(\.inSheet, true)
+        .environment(\.colorScheme, look.dark ? .dark : .light)
+        .wearing(look)
+    }
+}
+
+/// The output sheet keeps discovery order only for its lifetime.
 struct DevicesSheet: View {
     let push: (Route) -> Void
     @Environment(\.dismiss) private var dismiss
@@ -320,8 +353,8 @@ struct DevicesSheet: View {
     /// The music goes to one place: wherever it goes now, a cast's device stops.
     private func pick(_ device: String) {
         if Casts.shared.now != nil { Ask.castStop.go() }
+        // Keep the result in sight, including a refusal from the other device.
         nori_ios_remote_pick(device)
-        dismiss()
     }
 
     /// Joins the jam at `link`, one of my other devices' or shown nearby; why it did not shows under the rows.
@@ -332,115 +365,206 @@ struct DevicesSheet: View {
         Nori.shared.join(link, says: false)
     }
 
-    @State private var routes = false
     @State private var next: JamSheet.Way?
     /// The invite of the jam being joined from its row, and why the last one was not.
     @State private var joining: String?
     @State private var failed: String?
 
+    @State private var order: [String] = []
+
     var body: some View {
-        let nori = Nori.shared, now = nori.now
+        let nori = Nori.shared, now = nori.now, hosted = HostedJam.shared
         let _ = nori.changes
-        let d = takenJSON(nori_ios_remote_devices()) as? [String: Any] ?? [:], devices = d["devices"] as? [[String: Any]] ?? [], reached = d["reached"] as? [[String: Any]] ?? []
-        let casts = Casts.shared, hosted = HostedJam.shared
-        let remote = Setting.value("remoteControl") != "false", jams = remote && !now.jam
-        let found = SyncState.read().jams
-        SheetPage(title: L("Playing on")) {
-            Group {
-                PlaceRow(title: Say.thisIPhone, glyph: Iconoir.smartphoneDevice, plays: d["here"] as? Bool ?? true && casts.now == nil) { pick("") }
-                // A plugin's device, playing: picking this phone above ends the cast.
-                if let cast = casts.now { PlaceRow(title: cast.name, glyph: Casts.glyph(cast.look), detail: casts.target ? L("Playing there") : L("Casting"), end: casts.volume.map { "\($0) %" }, plays: true) {} }
-                // What plugins found on the network, as any other place the music can go.
-                ForEach(casts.targets.indices, id: \.self) { i in
-                    let t = casts.targets[i], name = t["name"] as? String ?? ""
-                    PlaceRow(title: name, glyph: Casts.glyph(t["look"] as? String ?? "")) {
-                        Ask.castTo(plugin: t["plugin"] as? String ?? "", id: t["id"] as? String ?? "", name: name).go()
-                        nori_ios_remote_pick("")
-                        dismiss()
-                    }
-                }
-                // While a jam is hosted the music stays here.
-                if !hosted.on {
-                    ForEach(devices.indices, id: \.self) { i in
-                        let v = devices[i], song = [v["title"] as? String, v["artist"] as? String].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
-                        PlaceRow(title: v["name"] as? String ?? "", glyph: Glyph.device(v["kind"] as? Int ?? 0), detail: song.isEmpty ? Say.deviceIdle : song, end: v["nearby"] as? Bool == true ? L("Nearby") : nil, plays: v["active"] as? Bool == true) { pick(v["id"] as? String ?? "") }
-                    }
-                    // A speaker another device casts to: the music goes through that device.
-                    ForEach(reached.indices, id: \.self) { i in
-                        PlaceRow(title: reached[i]["name"] as? String ?? "", glyph: Casts.glyph(reached[i]["look"] as? String ?? ""), detail: LF("Through %@", reached[i]["via"] as? String ?? "")) {
-                            if casts.now != nil { Ask.castStop.go() }
-                            nori_ios_remote_cast_on(Int32(i))
-                            dismiss()
+        let previous = (try? JSONEncoder().encode(order)).map { String(decoding: $0, as: UTF8.self) } ?? "[]"
+        let snapshot = takenJSON(nori_ios_remote_devices(previous, 1)) as? [String: Any] ?? [:]
+        let keys = snapshot["order"] as? [String] ?? []
+        let rows = (snapshot["rows"] as? [[String: Any]] ?? []).map(OutputPlace.init)
+        let sync = SyncState.read()
+        let local = rows.first(where: \.local)
+        let away = rows.contains { $0.active && !$0.local }
+        let showJam = now.jam || hosted.on || Setting.value("remoteControl") != "false"
+        VStack(spacing: 0) {
+            if let next {
+                JamSheet(way: next) { self.next = nil }
+            } else {
+                PlaybackSheet(title: now.jam ? L("On this device") : L("Playing on")) {
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            Group {
+                                if let local, !now.jam { place(local) }
+                                audioOutput(away: !now.jam && away)
+                            }
+                            if now.jam {
+                                if let jam = nori.jam, let note = Say.jamAlong(jam.listening) {
+                                    Text(note).type(15).foregroundStyle(look.soft).padding(Space.gutter)
+                                }
+                            } else {
+                                ForEach(rows.filter { !$0.local }) { output in place(output) }
+                                    .padding(.horizontal, Space.gutter - Space.groupInset)
+                                PluginDevices()
+                                if !hosted.on, showJam,
+                                   let nearby = sync.jams.first, let link = nearby["link"] as? String {
+                                    HStack {
+                                        PlaceRow(title: Say.nearbyJam(nearby["host"] as? String ?? ""), glyph: Iconoir.community, detail: joining == link ? Say.joining : nil) { join(link) }
+                                        Button(L("Join")) { join(link) }.padding(.trailing, Space.groupInset)
+                                    }
+                                    .padding(.horizontal, Space.gutter - Space.groupInset)
+                                }
+                            }
+                            if let failed { Text(failed).type(15).foregroundStyle(Color.wrong).padding(Space.groupInset) }
                         }
                     }
-                }
-            }
-            if !hosted.on, let why = Say.refused(d["refused"] as? Int ?? 0) { Text(why).type(15).foregroundStyle(Color.wrong).padding(.horizontal, Space.gutter).padding(.vertical, 6) }
-            if let volume = now.volume, now.device != nil {
-                VolumeBar(percent: volume).padding(.horizontal, Space.gutter).padding(.top, 10)
-            }
-            Group {
-                // iOS has the phone's own outputs, and AirPlay's, in a picker of its own.
-                SheetRow(title: L("Audio output"), glyph: Iconoir.soundHigh) { routes = true }.background { RoutePicker(open: $routes).frame(width: 44, height: 44) }
-                if hosted.on {
-                    GroupRow(title: Say.yourJam, detail: hosted.line, glyph: Iconoir.community, action: { dismiss(); PanelAsked.shared.panel = .queue; nori.playerOpen = true }) {
-                        GlyphButton(glyph: Iconoir.logOut, label: L("End"), size: 22) { hosted.does(.jamEnd) }.padding(.trailing, -10)
+                    .scrollBounceBehavior(.basedOnSize)
+                    if !now.jam {
+                        let pair = snapshot["pair"] as? Bool == true && sync.devices.isEmpty
+                        PlaceRow(title: pair ? Say.syncPair : L("Manage devices"), glyph: pair ? Iconoir.plus : Iconoir.settings, chevron: true) {
+                            if pair && sync.on { dismiss(); push(.pair("")) } else { manage() }
+                        }
+                        .padding(.horizontal, Space.gutter - Space.groupInset)
                     }
-                } else if jams {
-                    if hosted.start == "Offered" { SheetRow(title: Say.startJam, glyph: Iconoir.community) { next = .start } } else if hosted.start == "Unsupported" {
-                        SheetRow(title: Say.startJam, glyph: Iconoir.community, detail: L("This library can’t play for guests")) {}.disabled(true)
-                    }
-                    SheetRow(title: L("Join a Jam…"), glyph: Iconoir.userPlus) { next = .join }
-                    ForEach(found.indices, id: \.self) { i in
-                        let link = found[i]["link"] as? String ?? ""
-                        SheetRow(title: Say.nearbyJam(found[i]["host"] as? String ?? ""), glyph: Iconoir.antennaSignal, detail: joining == link ? Say.joining : nil) { join(link) }.transition(.opacity)
+                    if showJam {
+                        Hairline().padding(.horizontal, Space.gutter)
+                        jamRows(hosted, guest: now.jam)
+                            .padding(.horizontal, Space.gutter - Space.groupInset)
                     }
                 }
             }
-            if let failed { Text(failed).type(15).foregroundStyle(Color.wrong).padding(.horizontal, Space.gutter).padding(.vertical, 6) }
-            if hosted.on { JamPeople { next = $0 }.transition(.opacity) }
-            Group {
-                if SyncState.read().on { SheetRow(title: Say.syncPair, glyph: Iconoir.plus) { dismiss(); push(.pair("")) } }
-                SheetRow(title: Say.yourDevices, glyph: Iconoir.settings) { dismiss(); push(.yourDevices) }
-            }
-            PluginDevices()
         }
-        .animation(Theme.shared.motion, value: found.count)
+        .onChange(of: keys, initial: true) { _, value in order = value }
         .onAppear { nori_ios_remote_watch(1); nori_ios_sync_jam_look(1); Ask.outputPicker(open: true).go() }
         .onDisappear { nori_ios_remote_watch(0); nori_ios_sync_jam_look(0); Ask.outputPicker(open: false).go() }
         .onChange(of: nori.joinFailed) { _, why in if let why, joining != nil { (joining, failed) = (nil, why) } }
-        .onChange(of: now.jam) { _, joined in if joined, joining != nil { dismiss() } }
+        .onChange(of: now.jam) { _, joined in
+            if joined, joining != nil { dismiss() }
+            if !joined, next == .guest { next = nil }
+        }
         .task { await Casts.shared.read() }
         .task(id: nori.changes.devices) { await HostedJam.shared.read() }
-        .sheet(item: $next) { JamSheet(way: $0).environment(\.look, look) }
+        .onChange(of: hosted.on) { _, on in if !on, next == .people || next == .invite { next = nil } }
+    }
+
+    private func place(_ output: OutputPlace) -> some View {
+        PlaceRow(title: output.name, glyph: output.glyph, detail: output.detail, plays: output.active, remote: !output.local) {
+            move(output)
+        }
+        .disabled(output.active)
+    }
+
+    private func audioOutput(away: Bool) -> some View {
+        let output = takenJSON(nori_ios_output_look()) as? [String: Any] ?? [:]
+        let name = Say.outputName(port: output["port"] as? Int ?? 0, name: output["name"] as? String)
+        let glyph = output["glyph"] as? Int ?? 0
+        return PlaceLabel(title: L("Audio output"), glyph: glyph == 0 ? Iconoir.soundHigh : Glyph.output(glyph),
+                          detail: away ? L("Play here to change") : nil, value: name, chevron: !away)
+            .opacity(away ? 0.65 : 1)
+            .accessibilityHidden(!away)
+            .overlay {
+                if !away { RoutePicker().accessibilityLabel(L("Audio output")).accessibilityValue(name) }
+            }
     }
 }
 
-/// A place the music can play: the one playing has its name and glyph in the accent, the rest are ink.
+private struct OutputPlace: Identifiable {
+    let row: [String: Any], data: [String: Any]
+    init(_ raw: [String: Any]) {
+        row = raw["row"] as? [String: Any] ?? [:]
+        data = raw["data"] as? [String: Any] ?? [:]
+    }
+    var id: String { row["key"] as? String ?? "" }
+    var kind: String { row["kind"] as? String ?? "" }
+    var active: Bool { row["active"] as? Bool == true }
+    var local: Bool { kind == "Here" }
+    func text(_ key: String) -> String { data[key] as? String ?? "" }
+    var name: String { local ? Say.thisIPhone : text("name") }
+    @MainActor var glyph: [GlyphPart] {
+        if local { return Iconoir.smartphoneDevice }
+        if kind == "Device" { return Glyph.device(data["type"] as? Int ?? 0) }
+        return Casts.glyph(text("look"))
+    }
+    var detail: String? {
+        switch row["detail"] as? String {
+        case "Playing": LF("Playing %@", text("title"))
+        case "Through": LF("Through %@", text("via"))
+        case "Offline": L("Offline")
+        case "Refused": Say.refused(data["refused"] as? Int ?? 0)
+        case "Plugin": ["nori.dlna": "DLNA", "community.dlna": "DLNA", "nori.chromecast": "Chromecast"][text("plugin")] ?? text("plugin")
+        default: nil
+        }
+    }
+}
+
+private extension DevicesSheet {
+    func manage() { dismiss(); push(.yourDevices) }
+
+    func move(_ output: OutputPlace) {
+        switch output.kind {
+        case "Target":
+            Ask.castTo(plugin: output.text("plugin"), id: output.text("id"), name: output.name).go()
+            nori_ios_remote_pick("")
+            dismiss()
+        case "Reached":
+            if Casts.shared.now != nil { Ask.castStop.go() }
+            nori_ios_remote_cast_on(output.text("plugin"), output.text("id"))
+            dismiss()
+        case "Device", "Here": pick(output.text("id"))
+        default: break
+        }
+    }
+
+    @ViewBuilder func jamRows(_ hosted: HostedJam, guest: Bool) -> some View {
+        if guest || hosted.on {
+            JamRow(guest: guest) { next = $0 }.padding(.horizontal, Space.groupInset)
+        } else {
+            HStack {
+                PlaceRow(title: Say.startJam, glyph: Iconoir.community) { next = .start }
+                    .disabled(hosted.start != "Offered").opacity(hosted.start == "Offered" ? 1 : 0.5)
+                Button(L("Join")) { next = .join }.padding(.trailing, Space.groupInset)
+            }
+            if hosted.start == "Unsupported" { Text(L("This library can’t play for guests")).type(13).foregroundStyle(look.soft) }
+        }
+    }
+}
+
 private struct PlaceRow: View {
     let title: String, glyph: [GlyphPart]
-    var detail: String?, end: String?
-    var plays = false
+    var detail: String?
+    var plays = false, remote = false, chevron = false
     let action: () -> Void
-    @Environment(\.look) private var look
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 0) {
-                Glyph(glyph, 20).padding(.trailing, Space.groupInset)
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(title).type(16).lineLimit(1)
-                    if let detail, !detail.isEmpty { Text(detail).type(13).foregroundStyle(look.soft).lineLimit(1) }
-                }
-                Spacer(minLength: 8)
-                if let end { Text(end).type(13, most: 19).foregroundStyle(look.soft).lineLimit(1) }
-            }
-            .foregroundStyle(plays ? look.lit : look.text)
-            .padding(.horizontal, Space.groupInset).padding(.vertical, 8).frame(minHeight: 52).contentShape(Rectangle())
+            PlaceLabel(title: title, glyph: glyph, detail: detail, plays: plays, remote: remote, chevron: chevron)
         }
         .buttonStyle(Pressed())
         .accessibilityAddTraits(plays ? .isSelected : [])
         ._trait(RowInset.self, Space.groupInset * 2 + 20)
+    }
+}
+
+private struct PlaceLabel: View {
+    let title: String, glyph: [GlyphPart]
+    var detail: String?
+    var value: String?
+    var plays = false, remote = false, chevron = false
+    @Environment(\.look) private var look
+
+    var body: some View {
+        let ink = plays && !remote ? look.lit : look.text
+        HStack(spacing: 0) {
+            Glyph(glyph, 20).padding(.trailing, Space.groupInset)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(title).type(16, plays ? .semibold : .regular).lineLimit(1)
+                if let detail, !detail.isEmpty { Text(detail).type(13).foregroundStyle(look.soft).lineLimit(1) }
+            }
+            .layoutPriority(1)
+            Spacer(minLength: 8)
+            if let value { Text(value).type(15).lineLimit(1).foregroundStyle(look.soft).padding(.trailing, 6) }
+            if plays { Glyph(Iconoir.check, 21) }
+            if chevron { Glyph(Iconoir.navArrowRight, 18).foregroundStyle(look.soft) }
+        }
+        .foregroundStyle(ink)
+        .padding(.horizontal, Space.groupInset).padding(.vertical, 4).frame(minHeight: 54).contentShape(Rectangle())
+        .background(plays ? ink.opacity(0.08) : Color.clear, in: RoundedRectangle(cornerRadius: Radius.tile))
     }
 }
 

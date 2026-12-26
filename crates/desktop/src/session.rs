@@ -68,6 +68,7 @@ pub enum Msg {
     PickOutput(String),
     #[cfg(unix)]
     OutputPicker,
+    AudioOutputs(Vec<String>),
     #[cfg(target_os = "macos")]
     WidgetOpen(crate::macos_widgets::WidgetRoute),
     Engine(Event),

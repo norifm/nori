@@ -1585,7 +1585,7 @@ pub fn mix_name(n: nori_core::mixes::board::MixName) -> &'static str {
     }
 }
 
-/// The devices panel's first row, which brings the music back.
+/// The local output, which brings the music back.
 pub fn this_computer() -> &'static str {
     tr("This computer")
 }
@@ -1624,48 +1624,37 @@ pub fn output_name(port: nori_core::profiles::OutputPort, name: Option<String>) 
     }
 }
 
-/// A place the music can play, as the devices panel lists it: this computer (`d` None) or a device of the
-/// account with what it plays and its last refusal; ticked while the music plays there.
-/// The id of the devices panel's row for a plugin's cast.
+/// The id of the output picker's row for a plugin's cast.
 pub const CAST_ROW: &str = "nori-plugin-cast";
 
-/// A plugin's cast as the devices panel lists it: playing there, its volume when it says.
-pub fn cast_row(c: &nori_plugins::Cast) -> crate::DeviceRow {
-    let what = match c.kind {
-        nori_plugins::CastKind::Sink => tr("Casting"),
-        nori_plugins::CastKind::Target => tr("Playing there"),
-    };
-    let line = match c.volume {
-        Some(v) => format!("{what} · {v} %"),
-        None => what.to_string(),
-    };
-    crate::DeviceRow { id: CAST_ROW.into(), name: c.device.clone().into(), line: line.into(), active: true, ..Default::default() }
+pub fn more_places(count: u32) -> String {
+    if count == 0 { String::new() } else { tr("{n} more").replace("{n}", &count.to_string()) }
 }
 
-/// The devices panel's row id of a device a plugin can cast to.
+pub fn cast_glyph(look: nori_plugins::CastLook) -> i32 {
+    use nori_plugins::CastLook::*;
+    match look { Phone => 1, Tv => 7, Headphones => 6, Speaker => 5 }
+}
+
+/// The output picker's row id of a device a plugin can cast to.
 pub fn target_id(t: &nori_plugins::CastTarget) -> String {
     format!("{CAST_ROW}:{}:{}", t.plugin, t.id)
 }
 
-pub fn target_row(t: &nori_plugins::CastTarget) -> crate::DeviceRow {
-    crate::DeviceRow { id: target_id(t).into(), name: t.name.clone().into(), ..Default::default() }
-}
-
-/// The devices panel's row id of a speaker another device casts to.
+/// The output picker's row id of a speaker another device casts to.
 pub fn reached_id(r: &nori_core::remote::ReachedOutput) -> String {
     format!("{CAST_ROW}:{}:{}:{}", r.device, r.output.plugin, r.output.id)
 }
 
-pub fn reached_row(r: &nori_core::remote::ReachedOutput) -> crate::DeviceRow {
-    crate::DeviceRow { id: reached_id(r).into(), name: r.output.name.clone().into(), line: tr("Through {device}").replace("{device}", &r.via.to_string()).into(), ..Default::default() }
-}
-
-pub fn device_row(d: Option<&nori_core::remote::RemoteDevice>, active: bool) -> crate::DeviceRow {
+pub fn device_line(d: &nori_core::remote::RemoteDevice, detail: nori_core::places::PlaceDetail) -> String {
     use nori_core::remote::wire::Refusal;
-    let Some(d) = d else {
-        return crate::DeviceRow { name: tr("This computer").into(), active, ..Default::default() };
-    };
-    let line = d.now.as_ref().map_or_else(|| tr("Idle").to_string(), |e| format!("{} · {}", e.title, e.artist));
+    use nori_core::places::PlaceDetail;
+    match detail {
+        PlaceDetail::Playing => return tr("Playing {title}").replace("{title}", d.now.as_ref().map_or("", |e| &e.title)),
+        PlaceDetail::Offline => return tr("Offline").into(),
+        PlaceDetail::Refused => {}
+        _ => return String::new(),
+    }
     let note = match d.refused {
         Some(Refusal::Stale) => tr("The queue changed there. Try again."),
         Some(Refusal::NotAllowed) => tr("That device doesn’t allow this."),
@@ -1678,22 +1667,28 @@ pub fn device_row(d: Option<&nori_core::remote::RemoteDevice>, active: bool) -> 
         Some(Refusal::HostsAJam) => tr("That device hosts another jam."),
         None => "",
     };
-    crate::DeviceRow {
-        id: d.id.clone().into(),
-        name: d.name.clone().into(),
-        line: line.into(),
-        kind: device_glyph(d.kind),
-        active,
-        note: note.into(),
-    }
+    note.into()
+}
+
+pub fn through(device: &str) -> String {
+    tr("Through {device}").replace("{device}", device)
 }
 
 /// Guests in the jam, including those only watching.
+pub fn jam_on(device: &str) -> String {
+    tr("On %1$s").replace("%1$s", device)
+}
+
 pub fn jam_listening(n: usize) -> String {
     match n {
         0 => tr("No one yet").into(),
         n => tr("{n} joined").replace("{n}", &n.to_string()),
     }
+}
+
+/// All of a jam, as a guest counts it: the host too.
+pub fn jam_people(n: usize) -> String {
+    tr_plural("jam_people", n as u64, "%1$d person", "%1$d people").replace("%1$d", &n.to_string())
 }
 
 /// The jam as the player's strip says it: "Jam · 2 joined".
@@ -1711,9 +1706,9 @@ pub fn jam_outside(waits: bool) -> String {
     if waits { tr("Jam · {value}").replace("{value}", tr("Waiting for the host")) } else { tr("Jam").into() }
 }
 
-/// A guest's strip: "Jam · Desk · 2 joined".
+/// A guest's strip: "Jam · Desk · 3 people".
 pub fn jam_guest_strip(host: &str, n: usize) -> String {
-    message(tr("Jam · {host} · {value}"), &[("host", host.to_string()), ("value", jam_listening(n))])
+    message(tr("Jam · {host} · {value}"), &[("host", host.to_string()), ("value", jam_people(n))])
 }
 
 /// Under a song a guest asked for.

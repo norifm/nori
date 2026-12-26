@@ -191,7 +191,7 @@ pub const BINDINGS: &[Binding] = &[
     b!(Global, "P / Q / L", Action::Panel(Panel::Playing), "The full player on the song alone, its queue or its lyrics (again: back)", [(Char('P'), S), (Char('P'), N)]),
     b!(Global, "", Action::Panel(Panel::Lyrics), "", [(Char('L'), S), (Char('L'), N)]),
     b!(Global, "", Action::Panel(Panel::Queue), "", [(Char('Q'), S), (Char('Q'), N)]),
-    b!(Global, "C", Action::Panel(Panel::Devices), "Devices: play on another one, or start a Jam (remote control or Jams on)", [(Char('C'), S), (Char('C'), N)]),
+    b!(Global, "C", Action::Panel(Panel::Devices), "Devices, audio output and Jams", [(Char('C'), S), (Char('C'), N)]),
     b!(Global, "b", Action::Noise, "The headphones playing: on to their next noise control mode", [(Char('b'), N)]),
     b!(Global, "o", Action::Join, "Join a Jam: paste the invite link (pasting it anywhere does too)", [(Char('o'), N)]),
     b!(Global, "F / N", Action::Full, "The player over the whole window", [(Char('F'), S), (Char('F'), N), (Char('N'), S), (Char('N'), N)]),

@@ -232,7 +232,6 @@
 "Card and receipts" = "卡片與收據";
 "Cast the original file" = "投放原始檔案";
 "Cast to speakers and TVs" = "投放到喇叭和電視";
-"Casting" = "投放中";
 "Ceiling %1$@ dB" = "上限 %1$@ dB";
 "Change favorites and playlists" = "變更收藏和播放清單";
 "Change key" = "變更金鑰";
@@ -409,8 +408,8 @@
 "Effects" = "音效";
 "Empty for Libre.fm. Another GNU FM server: its API address" = "Libre.fm 留空。其他 GNU FM 伺服器：填其 API 位址";
 "Empty for ListenBrainz. Maloja, Koito: their ListenBrainz API address" = "ListenBrainz 留空。Maloja、Koito：填其 ListenBrainz API 位址";
-"End" = "結束";
 "End of track" = "本曲結束時";
+"End the Jam" = "結束 Jam";
 "End-to-end encrypted" = "端對端加密";
 "Ends %@" = "%@ 結束";
 "Enter a password." = "請輸入密碼。";
@@ -520,7 +519,6 @@
 "How much streamed music to keep on this device" = "在此裝置上保留多少串流音樂";
 "Icon" = "圖示";
 "Id" = "ID";
-"Idle" = "閒置";
 "If the server drops, keep playing from downloads" = "伺服器斷線時，從下載繼續播放";
 "If your server has one" = "如果你的伺服器設有金鑰";
 "Import" = "匯入";
@@ -564,7 +562,6 @@
 "Join" = "加入";
 "Join %@’s devices?" = "要加入 %@ 的裝置組嗎？";
 "Join a Jam" = "加入 Jam";
-"Join a Jam…" = "加入 Jam…";
 "Joining…" = "正在加入…";
 "Keep" = "保留";
 "Keep albums gapless" = "專輯無縫播放";
@@ -619,6 +616,7 @@
 "Link works for" = "連結有效期";
 "Listen Here" = "在此收聽";
 "Listen again" = "再聽一次";
+"Listen here" = "在此收聽";
 "Listen now" = "立即收聽";
 "Listening" = "收聽";
 "Listening history" = "收聽紀錄";
@@ -660,6 +658,7 @@
 "Make admin" = "設為管理員";
 "Make guest" = "設為訪客";
 "Make it yours" = "個人化";
+"Manage devices" = "管理裝置";
 "Manage profiles" = "管理設定檔";
 "Match all" = "符合全部";
 "Match any" = "符合任一";
@@ -808,6 +807,7 @@
 "Offset" = "偏移";
 "Oldest goes first. Downloads stay." = "最舊的先清除。下載會保留。";
 "On" = "開啟";
+"On %@" = "在 %@ 上";
 "On another device" = "在另一部裝置上";
 "On mobile data" = "使用行動數據時";
 "On this device" = "在此裝置上";
@@ -871,11 +871,11 @@
 "PaxSenix: Musixmatch" = "PaxSenix: Musixmatch";
 "PaxSenix: Spotify" = "PaxSenix: Spotify";
 "Peak" = "峰值";
-"People" = "成員";
 "Phone speaker" = "手機喇叭";
 "Play" = "播放";
 "Play downloads when offline" = "離線時播放已下載";
 "Play from search" = "搜尋並播放";
+"Play here to change" = "在此播放以更改";
 "Play music as a music source" = "作為音樂來源播放音樂";
 "Play next" = "下一首播放";
 "Play on" = "播放裝置";
@@ -883,13 +883,13 @@
 "Playback" = "播放";
 "Played" = "播放";
 "Player" = "播放器";
+"Playing %@" = "正在播放 %@";
 "Playing Here" = "正在此處播放";
 "Playing downloads until you’re online" = "連線前先播放已下載的歌曲";
 "Playing next" = "下一首播放";
 "Playing now" = "正在播放";
 "Playing on" = "播放裝置";
 "Playing on %@" = "正在 %@ 上播放";
-"Playing there" = "在那裡播放";
 "Playlist" = "播放清單";
 "Playlist descriptions. The text under a playlist's name" = "播放清單描述。名稱下方的文字";
 "Playlist notes" = "播放清單說明";

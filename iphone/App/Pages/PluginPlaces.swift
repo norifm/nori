@@ -116,18 +116,15 @@ struct PluginInfo: View {
 /// once while they show.
 struct PluginDevices: View {
     @State private var cards: [Plugin] = []
-    @Environment(\.look) private var look
     private var hasControls: Bool { cards.contains { $0.stopped == nil } }
 
     var body: some View {
         VStack(spacing: 0) {
             ForEach(cards) { card in
                 if let reason = card.stopping {
-                    Group(title: card.name) {
-                        Text(reason).type(13).foregroundStyle(look.soft).padding(.horizontal, Space.groupInset).padding(.vertical, 12).frame(maxWidth: .infinity, alignment: .leading)
-                    }
+                    GroupRow(card.name, detail: reason)
                 } else {
-                    PluginRows(plugin: card.id, rows: card.rows.filter { $0["page"] as? String == nil }, title: card.name) { Task { await read() } }
+                    PluginRows(plugin: card.id, rows: card.rows.filter { $0["page"] as? String == nil }, flat: true) { Task { await read() } }
                 }
             }
         }

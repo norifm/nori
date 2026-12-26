@@ -122,7 +122,7 @@ pub enum Panel {
     Devices,
 }
 
-pub const PANELS: [(Panel, &str); 4] = [(Panel::Playing, "Playing"), (Panel::Queue, "Queue"), (Panel::Lyrics, "Lyrics"), (Panel::Devices, "Devices")];
+pub const PANELS: [Panel; 4] = [Panel::Playing, Panel::Queue, Panel::Lyrics, Panel::Devices];
 
 /// Work for the runner.
 #[derive(Debug, Clone, PartialEq)]
@@ -253,7 +253,7 @@ pub enum Cmd {
     Mouse(bool),
     Images(bool),
     Paint(bool),
-    /// Output device for the next start; empty for the system default.
+    /// The local output, empty for the system default.
     Device(String),
     /// A sound page came in sight (true) or left it (`Parts::sound_page`).
     SoundPage(SoundPage, bool),
@@ -2091,6 +2091,15 @@ impl MusicClock {
 /// Remote control and jams as the runner last read them from the session; empty while both are off.
 #[derive(Default)]
 pub struct Devices {
+    pub linked: bool,
+    /// A --silent-output session never opens a sound card.
+    pub silent: bool,
+    order: Vec<String>,
+    expanded: bool,
+    /// The chosen card, or the system route last reported by the engine.
+    pub output: String,
+    /// The hardware the engine last reported, independent of the output preference.
+    reported_output: String,
     /// Why the open profile's library can't be read yet.
     pub library_waits: Option<LibraryWait>,
     /// Offline mode is available outside a guest session.
@@ -2185,6 +2194,7 @@ pub enum DeviceRow {
     /// Offline mode's switch.
     Offline,
     Here,
+    AudioOutput,
     /// The device a plugin casts to.
     Cast,
     /// Index into [`Devices::targets`]: a device a plugin can cast to.
@@ -2193,26 +2203,23 @@ pub enum DeviceRow {
     Reached(usize),
     /// Index into [`Devices::list`]: its name, then what it plays.
     Device(usize),
-    Playing(usize),
+    Detail(usize, nori_core::places::PlaceDetail),
+    JamDevice,
     /// Starts a jam, or shows the one hosted.
     Jam,
-    /// Joins someone's jam.
-    Join,
+    More(usize),
     /// Index into [`Devices::jams`]: joins that one.
     Hosted(usize),
     Pair,
     Manage,
-    /// The way on to a controlled device's settings: its plugin's page.
-    Settings(usize),
+    Divider,
     /// A device a plugin controls, with its battery: index into [`Devices::controlled`].
     Controlled(usize),
-    /// Its noise control; Enter moves it to the next mode.
-    Noise(usize),
-    /// A plugin's name over its rows: index into [`Devices::plugins`].
-    PluginName(usize),
     /// Row `.1` of plugin `.0`, then its hint.
     Plugin(usize, usize),
     PluginHint(usize, usize),
+    /// Why a plugin has no rows here.
+    PluginStopped(usize),
 }
 
 impl Devices {
@@ -2226,51 +2233,72 @@ impl Devices {
     fn identity(&self, row: DeviceRow) -> (std::mem::Discriminant<DeviceRow>, &str, &str) {
         use DeviceRow::*;
         let (source, id): (&str, &str) = match row {
-            Device(i) | Playing(i) => ("", &self.list[i].id),
+            Device(i) | Detail(i, _) => ("", &self.list[i].id),
             Target(i) => (&self.targets[i].plugin, &self.targets[i].id),
             Reached(i) => (&self.reached[i].output.plugin, &self.reached[i].output.id),
-            Controlled(i) | Settings(i) | Noise(i) => (&self.controlled[i].card.id, &self.controlled[i].id),
+            Controlled(i) => (&self.controlled[i].card.id, &self.controlled[i].id),
             Hosted(i) => ("", &self.jams[i].link),
-            PluginName(i) => (&self.plugins[i].id, ""),
             Plugin(i, j) | PluginHint(i, j) => (&self.plugins[i].id, &self.plugins[i].rows[j].id),
-            Here | Cast | Pair | Manage | Jam | Join | Offline => ("", ""),
+            PluginStopped(i) => (&self.plugins[i].id, ""),
+            Here | AudioOutput | Cast | Pair | Manage | Divider | Jam | JamDevice | More(_) | Offline => ("", ""),
         };
         (std::mem::discriminant(&row), source, id)
     }
 
-    /// The panel's rows, the plugins' last.
+    pub fn places(&self) -> nori_core::places::Places {
+        let input = nori_core::places::PlaceList {
+            active: self.active.as_ref().map(|a| a.0.clone()),
+            headphones: self.output_device().map(|d| d.name.clone()),
+            devices: self.list.iter().map(Into::into).collect(),
+            reached: self.reached.iter().map(Into::into).collect(),
+            linked: self.linked,
+            ..Default::default()
+        }.outputs(self.cast.as_ref(), &self.targets);
+        nori_core::places::places(self.destination(self.jam.as_ref().is_some_and(|j| !j.hosting)), input, self.order.clone(), self.expanded)
+    }
+
     pub fn rows(&self) -> Vec<DeviceRow> {
+        self.rows_for(&self.places())
+    }
+
+    pub fn local_audio(&self) -> bool {
+        self.active.is_none() && self.cast.is_none()
+    }
+
+    pub fn rows_for(&self, places: &nori_core::places::Places) -> Vec<DeviceRow> {
+        use nori_core::places::{PlaceDetail, PlaceKind};
+        if self.jam.as_ref().is_some_and(|j| !j.hosting) {
+            return if self.silent { vec![DeviceRow::Jam] } else { vec![DeviceRow::AudioOutput, DeviceRow::Jam] };
+        }
         let mut rows = Vec::new();
-        for (i, d) in self.controlled.iter().enumerate() {
-            rows.push(DeviceRow::Controlled(i));
-            if !d.noise_modes.is_empty() {
-                rows.push(DeviceRow::Noise(i));
-            }
-            if d.card.rows.iter().any(|r| nori_plugins::row_on_device_page(r.kind) && r.kind != nori_plugins::RowKind::Section) {
-                rows.push(DeviceRow::Settings(i));
-            }
-        }
-        if self.on || self.cast.is_some() || !self.targets.is_empty() {
-            rows.push(DeviceRow::Here);
-        }
-        if self.cast.is_some() {
-            rows.push(DeviceRow::Cast);
-        }
-        rows.extend((0..self.targets.len()).map(DeviceRow::Target));
-        if self.on {
-            rows.extend((0..self.list.len()).flat_map(|i| [DeviceRow::Device(i), DeviceRow::Playing(i)]));
-            rows.extend((0..self.reached.len()).map(DeviceRow::Reached));
-            rows.extend([DeviceRow::Pair, DeviceRow::Manage]);
-            if self.jam_start == Some(JamStart::Offered) || self.jam.is_some() {
-                rows.push(DeviceRow::Jam);
-            }
-            rows.push(DeviceRow::Join);
-            if self.jam.is_none() {
-                rows.extend((0..self.jams.len()).map(DeviceRow::Hosted));
+        for row in &places.rows {
+            let i = row.index as usize;
+            match row.kind {
+                PlaceKind::Here | PlaceKind::Headphones => {
+                    rows.push(DeviceRow::Here);
+                    if !self.silent {
+                        rows.push(DeviceRow::AudioOutput);
+                    }
+                    if row.kind == PlaceKind::Headphones {
+                        let headphones = self.output_device();
+                        if let Some(i) = headphones.and_then(|d| self.controlled.iter().position(|c| c.id == d.id)) {
+                            rows.push(DeviceRow::Controlled(i));
+                        }
+                    }
+                }
+                PlaceKind::Cast => rows.push(DeviceRow::Cast),
+                PlaceKind::Target => rows.push(DeviceRow::Target(i)),
+                PlaceKind::Reached => rows.push(DeviceRow::Reached(i)),
+                PlaceKind::Device => {
+                    rows.push(DeviceRow::Device(i));
+                    if row.detail != PlaceDetail::None { rows.push(DeviceRow::Detail(i, row.detail)); }
+                }
             }
         }
+        if places.more > 0 { rows.push(DeviceRow::More(places.more as usize)); }
+        rows.push(if places.pair && self.on { DeviceRow::Pair } else { DeviceRow::Manage });
         for (c, card) in self.plugins.iter().enumerate() {
-            rows.push(DeviceRow::PluginName(c));
+            if card.stopped.is_some() { rows.push(DeviceRow::PluginStopped(c)); }
             for (r, row) in card.rows.iter().enumerate().filter(|(_, row)| row.page.is_none()) {
                 rows.push(DeviceRow::Plugin(c, r));
                 if row.hint.is_some() {
@@ -2278,9 +2306,12 @@ impl Devices {
                 }
             }
         }
-        // After the jam's rows, as Android's sheet has it.
-        if self.show_offline {
-            rows.push(DeviceRow::Offline);
+        if self.show_offline { rows.push(DeviceRow::Offline); }
+        if self.on && (self.jam.is_some() || !self.jams.is_empty() || self.jam_start != Some(JamStart::Unavailable)) {
+            rows.push(DeviceRow::Divider);
+            if self.jam.is_none() && !self.jams.is_empty() { rows.push(DeviceRow::Hosted(0)); }
+            if self.jam.is_some() || !matches!(self.jam_start, Some(JamStart::Unavailable)) { rows.push(DeviceRow::Jam); }
+            if self.jam.as_ref().is_some_and(|j| j.device.is_some()) { rows.push(DeviceRow::JamDevice); }
         }
         rows
     }
@@ -2289,7 +2320,11 @@ impl Devices {
     /// or hint), in direction `down`.
     fn settle(&mut self, down: bool) {
         let rows = self.rows();
-        let picks = |at: &usize| !matches!(rows[*at], DeviceRow::Playing(_) | DeviceRow::Controlled(_) | DeviceRow::PluginName(_) | DeviceRow::PluginHint(..));
+        let picks = |at: &usize| match rows[*at] {
+            DeviceRow::AudioOutput => self.local_audio(),
+            DeviceRow::Detail(..) | DeviceRow::JamDevice | DeviceRow::Divider | DeviceRow::PluginHint(..) | DeviceRow::PluginStopped(..) => false,
+            _ => true,
+        };
         if self.sel.at >= rows.len() || picks(&self.sel.at) {
             return;
         }
@@ -2308,18 +2343,18 @@ impl Devices {
 
     /// The panel shows: other devices or jams are on, a plugin has rows here, casts or controls a device.
     pub fn shown(&self) -> bool {
-        self.show_offline || self.on || !self.plugins.is_empty() || self.cast.is_some() || !self.controlled.is_empty() || self.finds
+        self.show_offline || self.on || self.jam.is_some() || !self.plugins.is_empty() || self.cast.is_some() || !self.controlled.is_empty() || self.finds
     }
 
     /// The headphones this computer plays on, when a plugin controls their noise and the music plays here.
-    pub fn noise_headphones(&self, output: &str, guest: bool) -> Option<&nori_plugins::ControlledDevice> {
+    pub fn noise_headphones(&self, guest: bool) -> Option<&nori_plugins::ControlledDevice> {
         let here = matches!(self.destination(guest), nori_core::destination::Destination::Here { .. });
-        self.output_device(output).filter(|d| here && !d.noise_modes.is_empty())
+        self.output_device().filter(|d| here && !d.noise_modes.is_empty())
     }
 
     /// The controlled device this computer's `output` plays on ("" for the system's default).
-    pub fn output_device(&self, output: &str) -> Option<&nori_plugins::ControlledDevice> {
-        nori_plugins::output_device(&self.controlled, (!output.is_empty()).then_some(output))
+    pub fn output_device(&self) -> Option<&nori_plugins::ControlledDevice> {
+        nori_plugins::output_device(&self.controlled, (!self.output.is_empty()).then_some(self.output.as_str()))
     }
 
     /// The jam's guests, the host left out.
@@ -3068,8 +3103,6 @@ pub struct App {
     pub section: View,
     /// Image protocol name, for the settings page.
     pub protocol: &'static str,
-    /// The output this computer plays through, as the engine last named it; empty for the default.
-    pub output: String,
     pub offline: bool,
     pub unreachable: Option<String>,
     pub note: Option<(String, bool, Instant)>,
@@ -3839,11 +3872,15 @@ impl App {
             let (kind, source, id) = d.identity(row);
             (kind, source.to_owned(), id.to_owned())
         });
+        d.order = d.places().order;
         update(d);
+        if !d.local_audio() && matches!(self.overlay, Some(Overlay::Picker { target: Target::Device, .. })) {
+            self.overlay = None;
+        }
         if let Some((kind, source, id)) = selected {
             let rows = d.rows();
             let at = rows.iter().position(|&r| d.identity(r) == (kind, source.as_str(), id.as_str()));
-            if let Some(at) = at {
+            if let Some(at) = at.filter(|&i| rows[i] != DeviceRow::AudioOutput || d.local_audio()) {
                 d.sel.across = (at, d.sel.across());
                 d.sel.at = at;
             } else {
@@ -3875,9 +3912,15 @@ impl App {
             // Select the device playing.
             Panel::Devices => {
                 let d = &mut self.devices;
-                let active = d.active.as_ref().and_then(|(id, _)| d.list.iter().position(|x| &x.id == id));
-                d.sel.at = active.map_or(0, |i| d.rows().iter().position(|r| *r == DeviceRow::Device(i)).unwrap_or(0));
-                d.settle(true);
+                d.expanded = false;
+                d.order.clear();
+                let rows = d.rows();
+                let at = rows.iter().position(|r| match r {
+                    DeviceRow::Device(i) => d.active.as_ref().is_some_and(|(id, _)| id == &d.list[*i].id),
+                    DeviceRow::Cast => d.active.is_none(),
+                    _ => false,
+                });
+                d.sel = Sel::on(at.unwrap_or(0));
             }
             Panel::Lyrics => self.lyrics_wake = Some(Instant::now()),
             Panel::Playing => {}
@@ -3922,10 +3965,13 @@ impl App {
         if !self.full {
             return self.dirty = false;
         }
-        let shown: Vec<Panel> = PANELS.iter().map(|p| p.0).filter(|p| *p != Panel::Devices || self.devices.shown()).collect();
+        let shown: Vec<Panel> = PANELS.into_iter().filter(|p| *p != Panel::Devices || self.devices.shown()).collect();
         let at = shown.iter().position(|p| *p == self.panel).unwrap_or(0);
         let n = shown.len();
         let to = shown[if forward { (at + 1) % n } else { (at + n - 1) % n }];
+        if to == Panel::Devices {
+            return self.set_panel(to);
+        }
         self.panel = to;
         self.open_full();
     }
@@ -4285,7 +4331,10 @@ impl App {
             Event::Buffering(on) => self.now.buffering = on,
             Event::Output { name } => {
                 self.say(tr("Playing on {name}").replace("{name}", &name), false);
-                self.output = name;
+                self.update_devices(|d| {
+                    d.output.clone_from(&name);
+                    d.reported_output = name;
+                });
             }
             Event::Mixing(on) => self.now.mixing = on,
             Event::MixOut(m) => self.now.mix_out = m,
@@ -4510,6 +4559,14 @@ impl App {
                 let changed = self.settings.synced(syncing, sync);
                 if !changed || self.view != View::Settings || self.full {
                     self.dirty = false;
+                }
+            }
+            (Req::Outputs, Ok(Data::Outputs(names))) => {
+                if let Some(Overlay::Picker { target: Target::Device, options, sel, .. }) = &mut self.overlay {
+                    if options.is_empty() {
+                        *options = crate::settings_view::output_options(&names, &self.settings.own.device);
+                        *sel = Sel::on(options.iter().position(|(_, v)| v == &self.settings.own.device).unwrap_or(0));
+                    }
                 }
             }
             (Req::Facts, Ok(Data::Facts(f))) => self.settings.set_facts(*f),
@@ -7906,6 +7963,15 @@ impl App {
 
     // ---- other devices and the jam ----
 
+    pub fn choosing_output(&self) -> bool {
+        matches!(self.overlay, Some(Overlay::Picker { target: Target::Device, .. }))
+    }
+
+    pub fn output_selected(&mut self, name: String) {
+        // Moving between the default and its named card sends no new Output event.
+        self.update_devices(|d| d.output = if name.is_empty() { d.reported_output.clone() } else { name });
+    }
+
     /// Enter on a devices panel row: the music moves there, or the jam starts or shows its invite.
     fn device_open(&mut self) {
         let d = &self.devices;
@@ -7919,7 +7985,11 @@ impl App {
                     self.cmds.push(Cmd::Pick(None));
                 }
             }
-            Some(DeviceRow::Cast) => self.dirty = false,
+            Some(DeviceRow::AudioOutput) if d.local_audio() => {
+                self.overlay = Some(Overlay::Picker { title: tr("Audio output").into(), options: Vec::new(), sel: Sel::default(), target: Target::Device });
+                self.cmds.push(Cmd::Load(Req::Outputs));
+            }
+            Some(DeviceRow::AudioOutput | DeviceRow::Cast) => self.dirty = false,
             Some(DeviceRow::Reached(i)) => {
                 if let Some(o) = d.reached.get(i).cloned() {
                     if d.cast.is_some() {
@@ -7933,7 +8003,7 @@ impl App {
                     self.cmds.push(Cmd::Plugin(PluginCmd::CastTo(t)));
                 }
             }
-            Some(DeviceRow::Device(i) | DeviceRow::Playing(i)) => {
+            Some(DeviceRow::Device(i) | DeviceRow::Detail(i, _)) => {
                 if let Some(id) = d.list.get(i).map(|x| x.id.clone()) {
                     if d.cast.is_some() {
                         self.cmds.push(Cmd::Plugin(PluginCmd::EndCast));
@@ -7941,9 +8011,10 @@ impl App {
                     self.cmds.push(Cmd::Pick(Some(id)));
                 }
             }
+            Some(DeviceRow::Jam) if self.guest() => self.cmds.push(Cmd::LeaveJam),
             Some(DeviceRow::Jam) if d.jam.is_some() => self.invite(),
             Some(DeviceRow::Jam) => self.jam_start(),
-            Some(DeviceRow::Join) => self.join(),
+            Some(DeviceRow::More(_)) => self.devices.expanded = true,
             // Over Join a jam, which lists the same ones and says how joining goes.
             Some(DeviceRow::Hosted(i)) => {
                 let Some(link) = d.jams.get(i).map(|j| j.link.clone()) else { return };
@@ -7958,18 +8029,12 @@ impl App {
                 Some(Opened::Plugins(page)) => self.open_over_player(page),
                 _ => self.dirty = false,
             },
-            Some(DeviceRow::Settings(i)) => {
+            Some(DeviceRow::Controlled(i)) => {
                 let Some(c) = d.controlled.get(i) else { return };
                 let id = c.id.clone();
                 self.open_over_player(crate::settings_view::PluginPage::Device(id));
             }
-            Some(DeviceRow::Noise(i)) => {
-                let Some(c) = d.controlled.get(i) else { return };
-                if let Some(next) = nori_plugins::next_noise(c.noise_cycle.clone(), c.noise) {
-                    self.cmds.push(Cmd::Plugin(PluginCmd::Noise(c.id.clone(), next)));
-                }
-            }
-            Some(DeviceRow::Controlled(_) | DeviceRow::PluginName(_) | DeviceRow::PluginHint(..)) | None => self.dirty = false,
+            Some(DeviceRow::JamDevice | DeviceRow::Divider | DeviceRow::PluginHint(..) | DeviceRow::PluginStopped(..)) | None => self.dirty = false,
         }
     }
 
@@ -8245,7 +8310,7 @@ impl App {
     /// Opens a plugin page, asking what it shows for the first time.
     /// The headphones playing on to their next noise control mode.
     fn noise_next(&mut self) {
-        let Some(d) = self.devices.noise_headphones(&self.output, self.guest()) else {
+        let Some(d) = self.devices.noise_headphones(self.guest()) else {
             self.dirty = false;
             return;
         };
@@ -8521,6 +8586,12 @@ impl App {
     }
 
     fn click(&mut self, h: Hit, col: u16, row: u16, again: bool) {
+        if self.choosing_output() && !matches!(h, Hit::Row(ListRef::Picker, _) | Hit::List(ListRef::Picker)) {
+            self.overlay = None;
+            if !self.full || matches!(h, Hit::Button(Button::Full)) {
+                return;
+            }
+        }
         match h {
             Hit::PlaylistTitle => self.playlist_menu(),
             Hit::Tab(view) => self.go(view),

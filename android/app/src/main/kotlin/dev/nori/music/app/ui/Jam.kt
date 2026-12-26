@@ -1,9 +1,12 @@
 package dev.nori.music.app.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -15,14 +18,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -35,7 +36,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorProducer
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -63,23 +63,35 @@ import dev.nori.music.look.CoverLook
 
 /*
  * The jam, inside the player the way Spotify's Jam and Apple's SharePlay sit in theirs: a strip under the
- * song while one is on, a header over the queue (who joined, Invite, End), the requests under it, and
- * who asked for each song on its row. Everything is the core's (nori-core remote.rs); this words and draws it.
+ * song while one is on, one row over the queue and in the devices sheet (whose it is, who joined, Invite), the
+ * requests under it, and who asked for each song on its row. The invite, the people and the settings are pages
+ * of the devices sheet, opened from either row. Everything is the core's (nori-core remote.rs); this words and draws it.
  */
 
 /** "Jam · 2 joined", or "Jam · No one yet". */
 @Composable
 internal fun jamListening(n: Int): String = if (n == 0) words(R.string.jam_no_one) else words(R.string.jam_listening, n)
 
+/** "3 people": all of a jam, as a guest counts it, the host among them. */
+@Composable
+internal fun jamPeople(n: Int): String {
+    val r = androidx.compose.ui.platform.LocalResources.current
+    return remember(r, n) { r.getQuantityString(R.plurals.jam_people, n, n) }
+}
+
 /**
- * "Jam · 2 joined" while this phone hosts a jam, or "Jam · Filip · 2 joined" in one it is a guest in; "Jam · Ana
+ * "Jam · 2 joined" while this phone hosts a jam, or "Jam · Filip · 3 people" in one it is a guest in; "Jam · Ana
  * wants to join" while someone waits for an answer from here.
  */
 @Composable
 internal fun jamLabel(jam: PlayerViewModel.JamStripState): String {
     jam.call?.let { return words(R.string.jam_strip, say.jamCall(it)) }
     if (!jam.known) return if (jam.waiting) words(R.string.jam_strip, words(R.string.jam_waiting_for_host)) else words(R.string.jam_title)
-    val listening = if (jam.watching) words(R.string.jam_not_playing_here) else jamListening(jam.listening)
+    val listening = when {
+        jam.watching -> words(R.string.jam_not_playing_here)
+        jam.host == null -> jamListening(jam.listening)
+        else -> jamPeople(jam.listening + 1)
+    }
     return if (jam.host == null) words(R.string.jam_strip, listening) else words(R.string.jam_strip_guest, jam.host, listening)
 }
 
@@ -146,18 +158,18 @@ internal fun Avatar(name: String, size: Dp, modifier: Modifier = Modifier) {
 /** The first few listeners' discs, overlapping, each ringed in [ring] so they read as separate. */
 @Composable
 private fun Avatars(names: List<String>, ring: ColorProducer) {
-    Row(horizontalArrangement = Arrangement.spacedBy((-8).dp)) {
+    Row(horizontalArrangement = Arrangement.spacedBy((-9).dp)) {
         names.take(AVATARS_SHOWN).forEach { n ->
             Box(
-                Modifier.size(28.dp).drawWithCache { onDrawBehind { drawCircle(ring(), radius = size.minDimension / 2f) } },
+                Modifier.size(36.dp).drawWithCache { onDrawBehind { drawCircle(ring(), radius = size.minDimension / 2f) } },
                 contentAlignment = Alignment.Center,
-            ) { Avatar(n, 24.dp) }
+            ) { Avatar(n, 32.dp) }
         }
     }
 }
 
-/** How many listeners' discs the header shows before it lets the count speak. */
-private const val AVATARS_SHOWN = 4
+/** How many listeners' discs the jam's row shows before it lets the count speak. */
+private const val AVATARS_SHOWN = 3
 
 /** Who asked for a queue's song: their disc and name, a small chip before the artist. */
 @Composable
@@ -174,41 +186,142 @@ internal fun AddedBy(name: String, ink: ColorProducer, plate: ColorProducer, mod
     }
 }
 
+/** A jam's name for who looks at it: "Your Jam" for its host, "Ana's Jam" for a guest once the host is known. */
+@Composable
+internal fun jamName(j: JamView?): String {
+    if (j?.hosting == true) return words(R.string.jam_yours)
+    val host = j?.members?.firstOrNull { it.role == Role.HOST } ?: return words(R.string.jam_title)
+    return words(R.string.jam_of, host.name)
+}
+
 /**
- * The songs guests asked for in the jam this phone hosts, over its queue, to accept or refuse; nothing while
- * there are none. Who is in the jam, Invite and End are in the devices sheet. Drawn in the player's own colours.
+ * The jam as one row, over the queue and in the devices sheet: who joined (or the jam's glyph), whose it is, how
+ * many joined or, with [calls], who waits for an answer. Invite and Leave are separate actions.
+ * A tap opens the jam's page. [j] is null for a guest whose jam is not seen (not yet, or the relay cannot be
+ * reached): Leave is always there. Drawn in the look around it, the player's or the sheet's.
  */
 @Composable
-internal fun JamRequests(j: JamView, cover: (String?) -> String?) {
-    val noted = remember(j) { dev.nori.music.ffi.jamNote(j) != null }
-    if (j.pending.isEmpty() && j.knocking.isEmpty() && !noted) return
+internal fun JamRow(j: JamView?, calls: Boolean, ring: ColorProducer, modifier: Modifier = Modifier, onInvite: () -> Unit, onOpen: () -> Unit) {
     val vm: RemoteViewModel = viewModel()
     val look = LocalLook.current
     val ink = ColorProducer { look.color(CoverLook.ON) }
     val quiet = ColorProducer { look.color(CoverLook.ON_VARIANT) }
-    Column(Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
-        JamNoteLine(j, quiet)
-        Knocking(j, ink, vm)
-        if (j.pending.isNotEmpty()) Caption(words(R.string.jam_requests), Modifier.padding(top = 4.dp, bottom = 2.dp))
-        Column(Modifier.sharesRoom()) {
-            j.pending.forEach { p -> key(p.request) { Request(p, cover(p.song.coverArt), decides = true, ink, quiet, vm) } }
+    // Who joined; for a guest everyone, its host first.
+    val faces = remember(j) { j?.members.orEmpty().filter { j?.hosting != true || it.role != Role.HOST }.sortedByDescending { it.role == Role.HOST }.map { it.name } }
+    // Who joined is known once a guest is let in.
+    val known = remember(j) { j != null && (j.hosting || dev.nori.music.ffi.jamListsPeople(j)) }
+    val call = remember(j, calls) { if (calls && j != null && j.device == null) dev.nori.music.ffi.jamCall(j) else null }
+    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.weight(1f).clip(TileShape).clickable(enabled = j != null, onClick = onOpen).heightIn(min = 56.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (known && faces.isNotEmpty()) Avatars(faces, ring)
+            else Box(Modifier.size(36.dp).clip(CircleShape).drawWithCache { onDrawBehind { drawRect(look.color(CoverLook.VEIL_13)) } }, Alignment.Center) {
+                LookIcon(Iconoir.Community, null, Modifier.size(20.dp)) { look.color(CoverLook.ACCENT) }
+            }
+            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                LookText(jamName(j), ink, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (known) LookText(j?.device?.let { words(R.string.onboard_on, it) } ?: call?.let(say::jamCall) ?: if (j?.hosting == true) jamListening(faces.size) else jamPeople(faces.size), quiet, style = MaterialTheme.typography.bodySmall, maxLines = if (call == null) 1 else 2, overflow = TextOverflow.Ellipsis)
+            }
+            if (j != null) LookIcon(Iconoir.NavArrowRight, null, Modifier.padding(end = 14.dp).size(19.dp), quiet)
+        }
+        if (j?.hosting == true) SmallPill(words(R.string.jam_invite_button), prominent = true, onInvite)
+        else SmallPill(words(R.string.jam_leave), prominent = false, vm::leave)
+    }
+}
+
+/** A pill that stands in a row: a [PillButton]'s colors at a row's size, with a full touch target round it. */
+@Composable
+private fun SmallPill(text: String, prominent: Boolean, onClick: () -> Unit) {
+    val look = LocalLook.current
+    Box(Modifier.heightIn(min = 48.dp).clip(PillShape).clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onClick), Alignment.Center) {
+        Box(
+            Modifier.heightIn(min = 36.dp).clip(PillShape)
+                .drawWithCache { onDrawBehind { drawRect(look.color(if (prominent) CoverLook.PILL else CoverLook.PILL_PLATE)) } }
+                .padding(horizontal = 16.dp),
+            Alignment.Center,
+        ) {
+            LookText(text, { look.color(if (prominent) CoverLook.PILL_INK else CoverLook.TINT_INK) }, style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold), maxLines = 1)
         }
     }
 }
 
 /**
- * A long line of requests scrolls within its own room, and the queue under it keeps the rest: on a short screen
- * its title, its controls and the song playing, down to one request and the head of the next here. The row
- * cut at the foot goes soft while more is below, as the queue's does.
+ * The jam over the queue: its row, a note when there is something to know, and who and what waits for an answer.
+ * The queue starts right under it. It opens as a jam starts and folds away as it ends.
  */
 @Composable
-private fun Modifier.sharesRoom(): Modifier {
+internal fun JamHeader(jam: JamView?, guest: Boolean, cover: (String?) -> String?) {
+    val open = LocalJam.current
+    val sheet = LocalPlayerSheet.current
+    androidx.compose.runtime.DisposableEffect(sheet) {
+        sheet.jamShown = true
+        onDispose { sheet.jamShown = false }
+    }
+    val look = LocalLook.current
+    val quiet = ColorProducer { look.color(CoverLook.ON_VARIANT) }
+    // Kept while it folds away.
+    val held = remember { arrayOfNulls<JamView>(1) }
+    if (jam != null) held[0] = jam
+    AnimatedVisibility(guest || jam?.hosting == true, enter = AppMotion.grow(), exit = AppMotion.shrink()) {
+        val j = jam ?: held[0]
+        Column(Modifier.fillMaxWidth().padding(bottom = 6.dp).animateContentSize(AppMotion.settle())) {
+            JamRow(j, calls = false, ring = { look.color(CoverLook.BACKGROUND) }, onInvite = { open(JamPage.INVITE) }) { open(JamPage.JAM) }
+            if (j != null) {
+                val along = when (j.listening) {
+                    Listening.HOST_OFF -> R.string.jam_along_host_off
+                    Listening.REFUSED -> R.string.jam_along_refused
+                    else -> null
+                }
+                if (!j.hosting && along != null) LookText(words(along), quiet, Modifier.padding(vertical = 4.dp), style = MaterialTheme.typography.bodyMedium)
+                JamNoteLine(j, quiet)
+                if (!j.hosting) j.refused?.let { r ->
+                    Text(refusal(r), Modifier.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+                }
+                BoxWithConstraints {
+                    // A long line of requests scrolls within its own room, and the queue under it keeps the rest: its
+                    // title, its controls and the song playing. Where not even the first one fits, they are one line.
+                    val room = (maxHeight - QUEUE_KEEPS).coerceIn(REQUESTS_LEAST, REQUESTS_MOST)
+                    val knocks = if (remember(j) { dev.nori.music.ffi.jamAdmits(j) }) j.knocking.size else 0
+                    val asked = if (j.hosting) j.pending.size else j.pending.count { it.from == j.you }
+                    val fits = KNOCK_TALL * knocks + REQUESTS_HEAD + REQUEST_TALL * (if (asked > 1) 1.5f else 1f) <= room
+                    Column(Modifier.scrollsWithin(room)) { JamWaiting(j, cover, if (fits) null else ({ open(JamPage.JAM) })) }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Who knocks, and the songs asked for: all of them for the host to answer, a guest's own until the host has. The
+ * songs are one line, how many, that a tap opens where there is no room for them ([onSongs]).
+ */
+@Composable
+internal fun JamWaiting(j: JamView, cover: (String?) -> String?, onSongs: (() -> Unit)? = null) {
+    val vm: RemoteViewModel = viewModel()
+    val look = LocalLook.current
+    val ink = ColorProducer { look.color(CoverLook.ON) }
+    val quiet = ColorProducer { look.color(CoverLook.ON_VARIANT) }
+    val asks = remember(j) { if (j.hosting) j.pending else j.pending.filter { it.from == j.you } }
+    Knocking(j, ink, vm)
+    if (asks.isEmpty()) return
+    if (onSongs != null) {
+        Row(Modifier.fillMaxWidth().clip(TileShape).clickable(onClick = onSongs).heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
+            LookText("${words(if (j.hosting) R.string.jam_requests else R.string.jam_yours_waiting)} · ${asks.size}", ink, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+            LookIcon(Iconoir.NavArrowRight, null, Modifier.padding(end = 14.dp).size(19.dp), quiet)
+        }
+        return
+    }
+    Caption(words(if (j.hosting) R.string.jam_requests else R.string.jam_yours_waiting), Modifier.padding(top = 8.dp, bottom = 2.dp))
+    asks.forEach { p -> key(p.request) { Request(p, cover(p.song.coverArt), decides = j.hosting, ink, quiet, vm) } }
+}
+
+/** Scrolls within [room]; the row cut at the foot goes soft while more is below, as the queue's does. */
+@Composable
+private fun Modifier.scrollsWithin(room: Dp): Modifier {
     val scroll = rememberScrollState()
-    return layout { measurable, constraints ->
-        val room = (constraints.maxHeight - QUEUE_KEEPS.roundToPx()).coerceIn(REQUESTS_LEAST.roundToPx(), REQUESTS_MOST.roundToPx())
-        val p = measurable.measure(constraints.copy(minHeight = 0, maxHeight = minOf(room, constraints.maxHeight)))
-        layout(p.width, p.height) { p.place(0, 0) }
-    }.graphicsLayer { compositingStrategy = if (scroll.canScrollForward) CompositingStrategy.Offscreen else CompositingStrategy.Auto }
+    return heightIn(max = room).graphicsLayer { compositingStrategy = if (scroll.canScrollForward) CompositingStrategy.Offscreen else CompositingStrategy.Auto }
         .drawWithCache {
             val foot = Brush.verticalGradient(listOf(Color.Black, Color.Transparent), startY = size.height - 28.dp.toPx(), endY = size.height)
             onDrawWithContent {
@@ -220,94 +333,13 @@ private fun Modifier.sharesRoom(): Modifier {
 }
 
 private val QUEUE_KEEPS = 190.dp
-private val REQUESTS_LEAST = 72.dp
+private val REQUESTS_LEAST = 104.dp
 private val REQUESTS_MOST = 232.dp
 
-/** Guests include people only watching. The People sheet also lists the host. */
-@Composable
-private fun JoinedGuests(names: List<String>, quiet: ColorProducer, modifier: Modifier, ring: ColorProducer) {
-    Row(modifier.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Avatars(names, ring)
-        LookText(
-            jamListening(names.size), quiet, Modifier.padding(start = if (names.isEmpty()) 0.dp else 8.dp),
-            style = MaterialTheme.typography.bodyMedium, maxLines = 1,
-        )
-    }
-}
-
-/** Leave the jam: the sign-out glyph, its words read aloud. */
-@Composable
-private fun LeaveButton(tint: ColorProducer, onClick: () -> Unit) {
-    Box(Modifier.size(40.dp).clip(CircleShape).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
-        LookIcon(Iconoir.LogOut, words(R.string.jam_leave), Modifier.size(22.dp), tint)
-    }
-}
-
-/** A jam guest whose jam is not seen (not yet, or the relay cannot be reached): Leave is always there. */
-@Composable
-internal fun GuestLeaveHeader() {
-    val vm: RemoteViewModel = viewModel()
-    val look = LocalLook.current
-    val ink = ColorProducer { look.color(CoverLook.ON) }
-    Row(Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 6.dp).heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically) {
-        LookIcon(Iconoir.Community, null, Modifier.size(22.dp), ink)
-        LookText(
-            words(R.string.jam_title), ink, Modifier.weight(1f).padding(start = 8.dp),
-            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold), maxLines = 1,
-        )
-        LeaveButton(ink, vm::leave)
-    }
-}
-
-/**
- * The jam this phone is a guest in, over the host's queue: whose it is, who joined (a tap opens People),
- * Leave, and the songs asked for here until the host decides. Drawn in the player's own colours.
- */
-@Composable
-internal fun GuestJamHeader(j: JamView, cover: (String?) -> String?) {
-    val vm: RemoteViewModel = viewModel()
-    val look = LocalLook.current
-    val ink = ColorProducer { look.color(CoverLook.ON) }
-    val quiet = ColorProducer { look.color(CoverLook.ON_VARIANT) }
-    var people by remember { mutableStateOf(false) }
-    val host = remember(j.members) { j.members.firstOrNull { it.role == Role.HOST } }
-    val guests = remember(j.members) { j.members.filter { it.role != Role.HOST }.map { it.name } }
-    val mine = remember(j.pending, j.you) { j.pending.filter { it.from == j.you } }
-    // Who joined is known once this guest is let in; until then Leave stands by the title.
-    val known = remember(j) { dev.nori.music.ffi.jamListsPeople(j) }
-    Column(Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
-        Row(Modifier.fillMaxWidth().padding(top = 2.dp).heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically) {
-            LookIcon(Iconoir.Community, null, Modifier.size(22.dp), ink)
-            LookText(
-                host?.let { words(R.string.jam_of, it.name) } ?: words(R.string.jam_title), ink, Modifier.weight(1f).padding(start = 8.dp),
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis,
-            )
-            if (!known) LeaveButton(ink, vm::leave)
-        }
-        if (known) Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            JoinedGuests(guests, quiet, Modifier.weight(1f)) { look.color(CoverLook.BACKGROUND) }
-            PillButton(words(R.string.jam_people), Iconoir.Community, { people = true }, prominent = false)
-            LeaveButton(ink, vm::leave)
-        }
-        when (j.listening) {
-            Listening.HOST_OFF -> R.string.jam_along_host_off
-            Listening.REFUSED -> R.string.jam_along_refused
-            else -> null
-        }?.let { LookText(words(it), quiet, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodyMedium) }
-        JamNoteLine(j, quiet)
-        Knocking(j, ink, vm)
-        j.refused?.let { r ->
-            Text(refusal(r), Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
-        }
-        if (mine.isNotEmpty()) {
-            Caption(words(R.string.jam_yours_waiting), Modifier.padding(top = 12.dp, bottom = 2.dp))
-            Column(Modifier.sharesRoom()) {
-                mine.forEach { p -> key(p.request) { Request(p, cover(p.song.coverArt), decides = false, ink, quiet, vm) } }
-            }
-        }
-    }
-    PeopleSheet(people, j) { people = false }
-}
+/** A knock's row, the requests' heading and a request's row, as tall as they stand. */
+private val KNOCK_TALL = 60.dp
+private val REQUESTS_HEAD = 26.dp
+private val REQUEST_TALL = 60.dp
 
 /**
  * A song asked for: its cover, who asked and, for a provider's song, that accepting it downloads it to the
@@ -335,21 +367,16 @@ private fun Request(p: Pending, coverUrl: String?, decides: Boolean, ink: ColorP
 @Composable
 internal fun InviteBody(link: String) {
     val vm: RemoteViewModel = viewModel()
-    LinkCode(link, words(R.string.jam_invite), remember(vm) { vm.homeOnly() })
-}
-
-@Composable
-internal fun LinkCode(link: String, hint: String, homeOnly: String? = null) {
-    val vm: RemoteViewModel = viewModel()
+    val homeOnly = remember(vm) { vm.homeOnly() }
     val context = LocalContext.current
     val copied = words(R.string.jam_link_copied)
     Column(
         Modifier.fillMaxWidth().windowInsetsPadding(gestureBarRoom).padding(start = Space.gutter, end = Space.gutter, bottom = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        QrPicture(link, 232.dp)
+        QrPicture(link, 220.dp)
         Text(
-            hint, Modifier.padding(top = 16.dp), textAlign = TextAlign.Center,
+            words(R.string.jam_invite), Modifier.padding(top = 16.dp), textAlign = TextAlign.Center,
             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         homeOnly?.let { address ->
@@ -358,13 +385,7 @@ internal fun LinkCode(link: String, hint: String, homeOnly: String? = null) {
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
             )
         }
-        Text(
-            link, Modifier.padding(top = 14.dp).fillMaxWidth().clip(CardShape).background(LocalLook.current.color(CoverLook.FIELD))
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1, overflow = TextOverflow.MiddleEllipsis,
-        )
-        Row(Modifier.fillMaxWidth().padding(top = 16.dp), Arrangement.spacedBy(10.dp)) {
+        Row(Modifier.fillMaxWidth().padding(top = 20.dp), Arrangement.spacedBy(10.dp)) {
             PillButton(words(R.string.jam_copy_link), Iconoir.Copy, {
                 context.copyPrivateLink(link, copied)
             }, Modifier.weight(1f), prominent = true)
@@ -376,18 +397,12 @@ internal fun LinkCode(link: String, hint: String, homeOnly: String? = null) {
     }
 }
 
-/** Who knocks, in a sheet: with the people in the jam, and over the invite's code its host shows them. */
+/** Who knocks, over the invite's code its host shows them. */
 @Composable
 internal fun Knocks(j: JamView) {
     val vm: RemoteViewModel = viewModel()
-    if (remember(j) { dev.nori.music.ffi.jamAdmits(j) }) j.knocking.forEach { m ->
-        key(m.id) {
-            Person(m, null, words(dev.nori.music.core.R.string.jam_knocking, m.name)) {
-                IconButton({ vm.admit(m.id, false) }) { Icon(Iconoir.Xmark, words(R.string.jam_decline), Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) }
-                IconButton({ vm.admit(m.id, true) }) { Icon(Iconoir.Check, words(R.string.jam_let_in), Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurface) }
-            }
-        }
-    }
+    val look = LocalLook.current
+    Column(Modifier.padding(horizontal = Space.gutter)) { Knocking(j, { look.color(CoverLook.ON) }, vm) }
 }
 
 @Composable
@@ -400,23 +415,19 @@ private fun roleName(role: Role): String = words(
 )
 
 /**
- * Who is in the jam: the host invites more (the invite's code and link), lets guests listen along, makes a
- * guest an admin (or a guest again) and sends people out; a guest sees who is in. In the devices sheet for
- * the host, in [PeopleSheet] for a guest.
+ * The jam's page of the devices sheet, as Spotify's Jam opens: who and what waits, who is in (the host makes them
+ * admins, or sends them out), the settings, and ending it. A guest sees who is in, and leaves.
  */
 @Composable
-internal fun JamControls(j: JamView, onInvite: () -> Unit = {}, onSettings: () -> Unit = {}) {
+internal fun JamBody(j: JamView, cover: (String?) -> String?, onInvite: () -> Unit, onGone: () -> Unit) {
     val vm: RemoteViewModel = viewModel()
     val guests = j.members.filter { it.role != Role.HOST }
-    Column {
-        if (j.hosting) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = Space.gutter, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                PillButton(words(R.string.jam_invite_button), Iconoir.UserPlus, onInvite, Modifier.weight(1f), prominent = true)
-                IconButton(onSettings) { Icon(Iconoir.Settings, words(R.string.settings), Modifier.size(22.dp)) }
-            }
+    Column(Modifier.fillMaxWidth().animateContentSize(AppMotion.settle())) {
+        val waiting = j.pending.any { j.hosting || it.from == j.you } || j.knocking.isNotEmpty() && remember(j) { dev.nori.music.ffi.jamAdmits(j) }
+        if (waiting) {
+            Column(Modifier.padding(horizontal = Space.gutter)) { JamWaiting(j, cover) }
+            Caption(words(R.string.jam_in), Modifier.padding(start = Space.gutter, end = Space.gutter, top = 20.dp, bottom = 2.dp))
         }
-        SectionTitle(words(R.string.jam_people))
-        Knocks(j)
         j.members.firstOrNull { it.role == Role.HOST }?.let { h -> Person(h, if (j.hosting) words(R.string.jam_you_host) else roleName(Role.HOST)) {} }
         guests.forEach { m ->
             key(m.id) {
@@ -425,68 +436,63 @@ internal fun JamControls(j: JamView, onInvite: () -> Unit = {}, onSettings: () -
                     if (j.hosting) {
                         // A key, lit while they are an admin: a tap makes them one, or a guest again.
                         val admin = m.role == Role.ADMIN
-                        IconButton({ vm.promote(m.id, !admin) }) {
-                            Icon(
-                                Iconoir.Key, words(if (admin) R.string.jam_make_guest else R.string.jam_make_admin), Modifier.size(20.dp),
-                                tint = if (admin) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        IconButton({ vm.remove(m.id) }) {
-                            Icon(Iconoir.Xmark, words(R.string.jam_send_out), Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
+                        GlyphButton(Iconoir.Key, words(if (admin) R.string.jam_make_guest else R.string.jam_make_admin), lit = admin, quiet = !admin, iconSize = 20.dp) { vm.promote(m.id, !admin) }
+                        GlyphButton(Iconoir.Xmark, words(R.string.jam_send_out), quiet = true, iconSize = 20.dp) { vm.remove(m.id) }
                     }
                 }
             }
         }
-        if (guests.isEmpty() && j.knocking.isEmpty() && j.hosting) {
-            Text(
-                words(R.string.jam_people_none), Modifier.padding(horizontal = Space.gutter, vertical = 12.dp),
-                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+        if (j.hosting && guests.isEmpty()) Row(
+            Modifier.fillMaxWidth().padding(horizontal = Space.gutter, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(words(R.string.jam_people_none), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            SmallPill(words(R.string.jam_invite_button), prominent = true, onInvite)
         }
+        if (j.hosting) JamSettings(j)
+        TextAction(
+            words(if (j.hosting) R.string.jam_end else R.string.jam_leave_long),
+            { onGone(); if (j.hosting) vm.jamEnd() else vm.leave() },
+            Modifier.align(Alignment.CenterHorizontally).padding(vertical = 8.dp), destructive = true,
+        )
     }
 }
 
 @Composable
-internal fun JamSettings(j: JamView) {
+private fun JamSettings(j: JamView) {
     val vm: RemoteViewModel = viewModel()
     val offered by vm.remoteSongsOffered.collectAsStateWithLifecycle()
     JamChoices(
         RemoteViewModel.JamChoice(j.askFirst, j.along, j.remoteSongs, j.nearby), offered,
         vm::jamAskFirst, vm::jamAlong, vm::jamRemoteSongs, vm::jamNearby,
+        // Accepting by itself is offered once there is a jam to ask in.
+        autoAccept = j.autoAccept, onAutoAccept = vm::jamAutoAccept,
     )
-    JamSwitch(words(R.string.jam_auto_accept), words(R.string.jam_auto_accept_line), j.autoAccept, vm::jamAutoAccept)
 }
 
-/**
- * A jam's settings, before it starts and while it runs: who can join, listening along, remote songs (only
- * on octo-fiesta, [remoteSongsOffered]) and showing it to people nearby.
- */
+/** A jam's settings on one plate, the same before it starts and while it is on. */
 @Composable
 internal fun JamChoices(
     choice: RemoteViewModel.JamChoice, remoteSongsOffered: Boolean,
     onAskFirst: (Boolean) -> Unit, onAlong: (Boolean) -> Unit, onRemoteSongs: (Boolean) -> Unit, onNearby: (Boolean) -> Unit,
+    autoAccept: Boolean = false, onAutoAccept: ((Boolean) -> Unit)? = null,
 ) {
     val (askFirst, along, remoteSongs, nearby) = choice
-    Column(Modifier.fillMaxWidth().padding(horizontal = Space.gutter, vertical = 12.dp)) {
-        Text(words(R.string.jam_who_joins), style = MaterialTheme.typography.bodyLarge)
-        ChipRow(listOf(words(R.string.jam_anyone), words(R.string.jam_ask_first)), { i -> (i == 1) == askFirst }) { i -> onAskFirst(i == 1) }
+    GroupCard {
+        Column(Modifier.fillMaxWidth().padding(horizontal = GROUP_INSET, vertical = 12.dp)) {
+            Text(words(R.string.jam_who_joins), style = MaterialTheme.typography.bodyLarge)
+            ChipRow(listOf(words(R.string.jam_anyone), words(R.string.jam_ask_first)), { i -> (i == 1) == askFirst }) { i -> onAskFirst(i == 1) }
+        }
+        Hairline(startIndent = GROUP_INSET)
+        JamSwitch(words(R.string.jam_let_listen), words(R.string.jam_let_listen_line), along, onChange = onAlong)
+        if (remoteSongsOffered) JamSwitch(words(R.string.jam_remote_songs), words(R.string.jam_remote_songs_line), remoteSongs, onChange = onRemoteSongs)
+        JamSwitch(words(R.string.jam_nearby), words(R.string.jam_nearby_line), nearby, divider = onAutoAccept != null, onChange = onNearby)
+        if (onAutoAccept != null) JamSwitch(words(R.string.jam_auto_accept), words(R.string.jam_auto_accept_line), autoAccept, divider = false, onChange = onAutoAccept)
     }
-    JamSwitch(words(R.string.jam_let_listen), words(R.string.jam_let_listen_line), along, onAlong)
-    if (remoteSongsOffered) JamSwitch(words(R.string.jam_remote_songs), words(R.string.jam_remote_songs_line), remoteSongs, onRemoteSongs)
-    JamSwitch(words(R.string.jam_nearby), words(R.string.jam_nearby_line), nearby, onNearby)
 }
 
 @Composable
-private fun JamSwitch(title: String, line: String, on: Boolean, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable { onChange(!on) }.padding(horizontal = Space.gutter, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f).padding(end = 12.dp)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
-            Text(line, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        NoriSwitch(on, null)
-    }
-}
+private fun JamSwitch(title: String, line: String, on: Boolean, divider: Boolean = true, onChange: (Boolean) -> Unit) =
+    GroupRow(title, { onChange(!on) }, subtitle = line, divider = divider, wrapTitle = true, trailing = { NoriSwitch(on, null) })
 
 /** The jam's note under its header (the core's `jam_note`), in the player's quiet ink. */
 @Composable
@@ -508,14 +514,14 @@ private fun JamNoteLine(j: JamView, quiet: ColorProducer, modifier: Modifier = M
         )
         is JamNote.NeedsPlugin -> words(R.string.jam_note_needs_plugin, note.plugin)
     }
-    LookText(said, quiet, modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodyMedium)
+    LookText(said, quiet, modifier.padding(vertical = 4.dp), style = MaterialTheme.typography.bodyMedium)
 }
 
 /** Who knocks under Ask me first, for the host and its admins to let in or turn away. */
 @Composable
 private fun Knocking(j: JamView, ink: ColorProducer, vm: RemoteViewModel) {
     if (j.knocking.isEmpty() || !remember(j) { dev.nori.music.ffi.jamAdmits(j) }) return
-    Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+    Column(Modifier.fillMaxWidth()) {
         j.knocking.forEach { m ->
             key(m.id) {
                 Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -529,14 +535,6 @@ private fun Knocking(j: JamView, ink: ColorProducer, vm: RemoteViewModel) {
                 }
             }
         }
-    }
-}
-
-/** Who is in the jam, for a guest. */
-@Composable
-private fun PeopleSheet(open: Boolean, j: JamView, onDismiss: () -> Unit) {
-    NoriSheet(open, onDismiss) {
-        Column(Modifier.verticalScroll(rememberScrollState()).windowInsetsPadding(gestureBarRoom)) { JamControls(j) }
     }
 }
 

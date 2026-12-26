@@ -32,21 +32,16 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
-/**
- * A controlled device's known controls: its name with its batteries under it, its noise modes, and a way on to
- * its page. On that page ([onOpen] null) the page already names it, so only the batteries show.
- */
 @Composable
-fun DeviceControls(vm: PluginsViewModel, d: ControlledDevice, modifier: Modifier = Modifier, onOpen: (() -> Unit)? = null) {
-    GroupCard(modifier) {
+private fun DeviceControls(vm: PluginsViewModel, d: ControlledDevice) {
+    GroupCard {
         val battery = say.battery(d.battery)
-        if (onOpen != null) GroupRow(d.name, icon = Iconoir.Headset, subtitle = battery, divider = false)
-        else if (battery.isNotEmpty()) Text(
+        if (battery.isNotEmpty()) Text(
             battery, Modifier.padding(horizontal = GROUP_INSET, vertical = 12.dp),
             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         if (d.noiseModes.isNotEmpty()) {
-            if (onOpen != null || battery.isNotEmpty()) Hairline(startIndent = GROUP_INSET)
+            if (battery.isNotEmpty()) Hairline(startIndent = GROUP_INSET)
             val noiseLine = remember(d.noiseModes) { SlidingUnderlineState() }
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = GROUP_INSET, vertical = 10.dp).slidingUnderline(noiseLine, d.noiseModes.indexOf(d.noise)),
@@ -57,10 +52,7 @@ fun DeviceControls(vm: PluginsViewModel, d: ControlledDevice, modifier: Modifier
                 }
             }
         }
-        if (onOpen != null) {
-            Hairline(startIndent = GROUP_INSET)
-            GroupRow(say.deviceSettings, onOpen, chevron = true, divider = false)
-        }
+
     }
 }
 

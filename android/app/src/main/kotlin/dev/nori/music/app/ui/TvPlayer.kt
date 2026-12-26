@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.nori.music.app.R
 import dev.nori.music.app.vm.ActionsViewModel
 import dev.nori.music.app.vm.PlayerViewModel
 import dev.nori.music.app.vm.of
@@ -229,6 +230,7 @@ internal fun TvPlayer(vm: PlayerViewModel, actions: ActionsViewModel) {
                             else if (state.offersPlayPause) IconButton(vm::toggle, play) {
                                 PlayPauseGlyph(state.playing, state.buffering, 52.dp, 22.dp, ink)
                             }
+                            if (audio == dev.nori.music.ffi.JamAudio.MUTED) LookText(words(dev.nori.music.app.R.string.jam_listen_here), ink, style = MaterialTheme.typography.labelLarge)
                             if (state.offersSkip) TvButton(Iconoir.ForwardSolid, say.next, 34.dp, ink) { vm.next() }
                             song?.takeIf { LocalRules.current.stars && !radio }?.let { s ->
                                 val starred = seal.of(s)

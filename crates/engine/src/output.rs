@@ -40,6 +40,11 @@ pub type DeviceWatch = Box<dyn Fn(Device) + Send + Sync>;
 /// A sound card, or anything that takes music like one (a file). Called only on the engine's thread;
 /// the device thread only calls [`Feed::pull`].
 pub trait AudioOutput: Send {
+    /// Picks a named device (None for the system default) for the next open. Returns true if the
+    /// choice changed, leaving the current stream intact until the engine records its place and closes it.
+    fn select_output(&mut self, _device: Option<&str>) -> bool {
+        false
+    }
     /// Registers `changed`, told the device now and whenever the system moves the music (headphones,
     /// Bluetooth), so each device can have its own sound. Optional.
     fn watch(&mut self, _changed: DeviceWatch) {}
@@ -857,15 +862,24 @@ impl RingTrack {
         }
     }
 
-    /// Takes `output` as the device from now on, the old one released.
     /// What the output shows of the song loaded, playing nothing yet ([`AudioOutput::shows`]).
     pub(crate) fn output_shows(&mut self, id: &ItemKey, at_ms: i64) {
         self.output.shows(id, at_ms);
     }
 
+    pub(crate) fn select_output(&mut self, device: Option<&str>) -> bool {
+        if !self.output.select_output(device) {
+            return false;
+        }
+        self.float = None;
+        true
+    }
+
+    /// Takes `output` as the device from now on, the old one released.
     pub(crate) fn replace(&mut self, output: Box<dyn AudioOutput>) {
         self.release();
         self.output = output;
+        self.float = None;
         if let Some(changed) = self.watch.clone() {
             self.output.watch(Box::new(move |d| changed(d)));
         }

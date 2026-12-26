@@ -616,11 +616,13 @@ struct PluginRows: View {
     let plugin: String
     let rows: [[String: Any]]
     var title: String?
+    var flat = false
     let reload: () -> Void
 
     var body: some View {
         ForEach(groups, id: \.0) { _, title, part in
-            Group(title: title) { ForEach(part.indices, id: \.self) { PluginRowView(plugin: plugin, row: part[$0], reload: reload) } }
+            let content = ForEach(part.indices, id: \.self) { PluginRowView(plugin: plugin, row: part[$0], reload: reload) }
+            if flat { content } else { Group(title: title) { content } }
         }
     }
 

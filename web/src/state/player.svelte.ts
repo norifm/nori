@@ -86,8 +86,69 @@ class Player {
     return s?.node ? { ctx: s.ctx, node: s.node } : null;
   }
 
+  // Keep the choice in this tab. The browser may rotate device IDs between visits.
+  output = $state.raw<MediaDeviceInfo | null>(null);
+  outputMissing = $state(false);
+  switchingOutput = $state(false);
+  outputs = $state.raw<MediaDeviceInfo[] | null>(null);
+  private outputRead = 0;
+
+  /** A device change can also mean the browser revoked permission to use an output. */
+  readOutputs = async () => {
+    const read = ++this.outputRead;
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      if (read !== this.outputRead) return;
+      this.outputs = devices.filter((x) => x.kind === "audiooutput" && x.deviceId && x.label && x.deviceId !== "default");
+      if (this.output && !devices.some((x) => x.deviceId === this.output?.deviceId)) this.lostOutput();
+    } catch {
+      // Enumeration is unavailable in some frames, even in a browser with setSinkId.
+      if (read === this.outputRead) this.outputs = [];
+    }
+  };
+
+  private lostOutput = () => {
+    if (!this.output || this.outputMissing) return;
+    this.outputMissing = true;
+    // Never wake the default speakers after losing a named output. A guest must not pause the host.
+    void this.sound?.ctx.suspend().catch(() => {});
+    if (this.playing && !this.elsewhere && !this.now?.jam) void this.control("pause");
+    if (!ui.output && !this.elsewhere) ui.say(W.outputLost);
+  };
+
+  async setOutput(next: MediaDeviceInfo | null) {
+    if (this.switchingOutput || (!this.outputMissing && next?.deviceId === this.output?.deviceId)) return;
+    this.switchingOutput = true;
+    try {
+      if (!this.sound && !(await this.soundCard(false))) return;
+      const ctx = this.sound!.ctx as AudioContext & { setSinkId(id: string): Promise<void> };
+      await ctx.setSinkId(next?.deviceId ?? "");
+      this.outputRead++;
+      this.output = next;
+      const resume = this.outputMissing && this.sounding;
+      this.outputMissing = false;
+      if (next) {
+        navigator.mediaDevices.addEventListener("devicechange", this.readOutputs);
+        ctx.addEventListener("error", this.lostOutput);
+      } else {
+        navigator.mediaDevices.removeEventListener("devicechange", this.readOutputs);
+        ctx.removeEventListener("error", this.lostOutput);
+      }
+      if (ui.toast === W.outputLost) ui.say("");
+      if (resume) await ctx.resume();
+    } catch {
+      ui.say(W.outputFailed);
+    } finally {
+      this.switchingOutput = false;
+    }
+  }
+
   /** Gets audio ready before a playback command. The browser can resume it on a user gesture. */
   async soundCard(resume = true): Promise<boolean> {
+    if (this.outputMissing) {
+      ui.say(W.outputLost);
+      return false;
+    }
     try {
       if (!this.sound) {
         const ctx = new AudioContext({ latencyHint: "playback" });
@@ -150,7 +211,7 @@ class Player {
 
   /** The browser holds the sound card while the session plays here. */
   private heldNow() {
-    this.held = !this.resting && this.sound?.ctx.state === "suspended" && this.now?.state === "Playing";
+    this.held = !this.outputMissing && !this.resting && this.sound?.ctx.state === "suspended" && this.now?.state === "Playing";
   }
 
   /** Something plays here, or may at any moment (a jam). */
@@ -174,7 +235,7 @@ class Player {
   /** Wakes a sound card the page put to sleep, for music started without a click here (another device, a jam). */
   private wake() {
     const ctx = this.sound?.ctx;
-    if (!this.resting || !ctx) return;
+    if (this.outputMissing || !this.resting || !ctx) return;
     const awake = () => {
       this.resting = false;
       this.heldNow();
@@ -184,7 +245,7 @@ class Player {
 
   /** A click anywhere lets a held sound card play. */
   unhold() {
-    if (this.held && this.sound?.ctx.state === "suspended") {
+    if (!this.outputMissing && this.held && this.sound?.ctx.state === "suspended") {
       void this.sound.ctx.resume().catch((e) => this.audioFailed(e));
     }
   }

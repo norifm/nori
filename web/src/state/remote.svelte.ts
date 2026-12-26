@@ -27,6 +27,7 @@ class Remote {
   libraryWaits = $derived(this.devices.libraryWaits === undefined ? (sources.pairedFiles ? "Owner" : null) : this.devices.libraryWaits);
   /** A handoff is offered only for the invitation the visitor just opened. */
   nativeInvite = $state("");
+  expanded = false;
   private keys = ["", ""];
 
   can(control: keyof NonNullable<Jam["controls"]>) {
@@ -36,7 +37,7 @@ class Remote {
   /** Reads the jam and the devices; each drawn again only when it changed. */
   async read() {
     if (!rpc.player) return;
-    const [j, d] = await Promise.all([ask<string>("jam"), ask<string>("devices", JSON.stringify(W.kinds))]);
+    const [j, d] = await Promise.all([ask<string>("jam"), ask<string>("devices", JSON.stringify(W.kinds), JSON.stringify(ui.output ? this.devices.places?.order ?? [] : []), this.expanded)]);
     if (j !== this.keys[0]) {
       this.keys[0] = j;
       const jam = (this.jam = JSON.parse(j) as Jam | null);
@@ -130,6 +131,16 @@ class Remote {
   /** The call the toast asks about, and whether the jam read here had it waiting. */
   private asking: { call: JamCall; seen: boolean } | null = null;
 
+  /** The queue, the devices or the jam's dialog shows who and what waits, so no toast says it too. */
+  callsShown = $derived(ui.jam === "jam" || ui.output || (ui.full ? ui.pane : ui.side) === "queue");
+
+  /** They came up: a toast already asking goes. */
+  callSeen() {
+    const c = this.asking?.call;
+    this.asking = null;
+    if (c && (c.kind === "Knock" || c.request !== null) && ui.toast === W.jamCall(c)) ui.say("");
+  }
+
   /** Takes the toast down once its call is answered elsewhere: on the queue's row, or by another admin. */
   private answered() {
     const a = this.asking;
@@ -145,6 +156,7 @@ class Remote {
 
   /** Someone new waits for this browser to decide in its jam: said wherever the page is, with the answer. */
   private called(c: JamCall) {
+    if (this.callsShown && (c.kind === "Knock" || c.request !== null)) return;
     this.asking = { call: c, seen: false };
     this.answered();
     if (c.kind === "Knock") ui.offer(W.jamCall(c), W.jamLetIn, () => void this.act(() => ask("jam_admit", c.member, true)).catch(rpc.unlessElsewhere));

@@ -398,7 +398,7 @@ pub struct Own {
     pub paint: bool,
     pub protocol: String,
     pub data: String,
-    /// Output device for the next start; empty for the system default.
+    /// The local output, empty for the system default.
     pub device: String,
     /// The interface is dark: the seasons show their dark colors.
     pub dark: bool,
@@ -1074,21 +1074,25 @@ pub fn setup_online(p: &StoredPrefs, own: &Own, rules: nori_core::browse::Profil
     core_sections(SettingsPage::SetupOnline, p, &state, &Facts { rules, ..Facts::default() }, own, today)
 }
 
+pub fn output_options(names: &[String], current: &str) -> Vec<(String, String)> {
+    let mut options = vec![(tr("System default").to_string(), String::new())];
+    options.extend(names.iter().map(|d| (d.clone(), d.clone())));
+    if !current.is_empty() && !names.iter().any(|d| d == current) {
+        options.push((tr("{value} (not found)").replace("{value}", current), current.into()));
+    }
+    options
+}
+
 /// The terminal's own group.
 fn own_page(o: &Own, f: &Facts) -> Vec<Section> {
     let toggle = |switch, title: &str, detail: &str, on, enabled| Row::Toggle { switch, title: title.into(), detail: detail.into(), on, enabled };
-    let mut devices = vec![(tr("system default").to_string(), String::new())];
-    devices.extend(f.devices.iter().map(|d| (d.clone(), d.clone())));
-    if !o.device.is_empty() && !f.devices.contains(&o.device) {
-        devices.push((tr("{value} (not found)").replace("{value}", &o.device.to_string()), o.device.clone()));
-    }
+    let devices = output_options(&f.devices, &o.device);
     let shown = devices.iter().find(|d| d.1 == o.device).map_or_else(|| o.device.clone(), |d| d.0.clone());
     let rows = vec![
         toggle(Switch::Mouse, tr("Mouse"), tr("Off, the terminal selects text"), o.mouse, true),
         toggle(Switch::Images, tr("Covers"), tr("In the full player"), o.images, true),
         toggle(Switch::Transparent, tr("Transparent background"), "", !o.paint, true),
-        Row::Choice { target: Target::Device, title: tr("Output device").into(), options: devices, shown, enabled: true, chips: false },
-        Row::Note { text: tr("The device is opened at start; --device overrides it for one run.").into() },
+        Row::Choice { target: Target::Device, title: tr("Audio output").into(), options: devices, shown, enabled: true, chips: false },
     ];
     vec![section("", rows)]
 }
@@ -1877,7 +1881,7 @@ fn row_of(r: settings_pages::SettingsRow, p: &StoredPrefs, s: &SettingsState, f:
                 SettingsAction::ClearCovers => chore(tr("Covers"), tr("Fetched again when needed.").into(), tr("Clear"), Chore::ClearCovers),
                 SettingsAction::ClearLyrics => chore(tr("Lyrics"), tr("{value} from the web. Fetched again when needed.").replace("{value}", &numbers::bytes(f.storage.lyrics, POINT)), tr("Clear"), Chore::ClearLyrics),
                 SettingsAction::AddServer => Row::Button { title: tr("Add server").into(), action: Act::AddServer },
-                SettingsAction::JoinJam => Row::Button { title: tr("Join a Jam").into(), action: Act::JoinJam },
+                SettingsAction::JoinJam => Row::Button { title: crate::text::jam_join().into(), action: Act::JoinJam },
                 SettingsAction::MakeBackup => Row::Action { title: tr("Back up").into(), detail: tr("Settings, sound profiles and plugins, server passwords included, locked with a password.").into(), button: tr("Save").into(), enabled, action: Act::Backup { restore: false } },
                 SettingsAction::RestoreBackup => Row::Action { title: tr("Restore a backup").into(), detail: tr("Its settings replace these. Your profiles stay.").into(), button: tr("Open").into(), enabled, action: Act::Backup { restore: true } },
                 SettingsAction::CheckUpdate => Row::Action { title: tr("Check for updates").into(), detail: tr("Version {version}").replace("{version}", env!("CARGO_PKG_VERSION")), button: tr("Check").into(), enabled: true, action: Act::CheckUpdate },

@@ -162,6 +162,26 @@
       <string>%d folderu</string>
     </dict>
   </dict>
+  <key>jam_people</key>
+  <dict>
+    <key>NSStringLocalizedFormatKey</key>
+    <string>%#@n@</string>
+    <key>n</key>
+    <dict>
+      <key>NSStringFormatSpecTypeKey</key>
+      <string>NSStringPluralRuleType</string>
+      <key>NSStringFormatValueTypeKey</key>
+      <string>d</string>
+      <key>one</key>
+      <string>%1$d osoba</string>
+      <key>few</key>
+      <string>%1$d osoby</string>
+      <key>many</key>
+      <string>%1$d osób</string>
+      <key>other</key>
+      <string>%1$d osoby</string>
+    </dict>
+  </dict>
   <key>playlist_has_all</key>
   <dict>
     <key>NSStringLocalizedFormatKey</key>

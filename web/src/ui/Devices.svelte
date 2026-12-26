@@ -1,73 +1,112 @@
 <script lang="ts">
-  import { keyAt } from "../state/keys";
-  // The devices, as the desktop's panel: this browser and the other devices paired with it, each with
-  // its kind's glyph in a disc, the one playing lit and ticked; a click moves the music there (through the
-  // sync server: a browser cannot reach devices on its network itself). Under them the jam, as in
-  // Android's devices sheet.
+  import { untrack } from "svelte";
+  import { ask, playerUp } from "../rpc";
+  import { player } from "../state/player.svelte";
   import { remote } from "../state/remote.svelte";
   import { sync } from "../state/sync.svelte";
   import { ui } from "../state/ui.svelte";
-  import { go } from "../state/route.svelte";
+  import { go as navigate } from "../state/route.svelte";
   import { W } from "../words";
-  import Icon from "./Icon.svelte";
+  import { come, go, settle } from "./motion";
+  import AudioOutput from "./AudioOutput.svelte";
   import JamHost from "./JamHost.svelte";
   import PanelRow from "./PanelRow.svelte";
   import { kindGlyph } from "./OutputButton.svelte";
 
   const d = $derived(remote.devices);
-  $effect(() => void remote.read());
-  $effect(() => void sync.read());
+  // A disappearing row finishes its transition with the data it was drawn with.
+  const rows = $derived(d.places?.rows.map(row => ({ row, device: d.list[row.index], output: d.outputs?.[row.index] })) ?? []);
+  $effect(() => {
+    untrack(() => {
+      void sync.read();
+      if (player.up) void remote.read();
+      else void playerUp().then(() => remote.read()).catch((error) => ui.say(W.playbackFailed(error)));
+    });
+    return () => { remote.expanded = false; };
+  });
   function manage() {
-    ui.side = ui.pane = null;
-    go("devices");
+    ui.side = null;
+    ui.pane = null;
+    navigate("devices");
+  }
+  function more() {
+    remote.expanded = true;
+    void remote.read();
   }
 </script>
 
 <div class="devices" id="devices">
-  {#if !d.on}
-    <p class="sub">{W.devicesOff}</p>
-  {:else}
-    <div class="rows">
-      <PanelRow icon="computer" title={W.thisBrowser} lit={d.here} data-device="" onclick={() => void remote.pick("")}>
-        {#snippet end()}{#if d.here}<Icon name="check" />{/if}{/snippet}
-      </PanelRow>
-      {#each d.list as x, ki (keyAt(d.list, ki, (x) => x.id))}
-        <PanelRow icon={kindGlyph[x.kind] ?? "computer"} title={x.name} sub={(x.refused && W.refused[x.refused]) || (x.playing ? (d.active !== x.id ? W.devicePlaying : "") : W.deviceIdle)} lit={d.active === x.id} data-device={x.id} onclick={() => void remote.pick(x.id)}>
-          {#snippet end()}{#if d.active === x.id}<Icon name="check" />{/if}{/snippet}
-        </PanelRow>
+  <h2>{W.outputTitle}</h2>
+  <div class="places">
+    {#if remote.jam?.guest}
+      <AudioOutput away={false} />
+    {:else}
+      {#each rows as { row, device, output } (row.key)}
+        <div class:local={row.kind === "Here"} class:here={row.kind === "Here" && row.active} in:come out:go animate:settle>
+          {#if row.kind === "Here"}
+            <PanelRow icon="computer" title={W.thisBrowser} lit={row.active} data-device="" onclick={() => { if (!row.active) void remote.pick(""); }} />
+            <AudioOutput away={!row.active} />
+          {:else if row.kind === "Device"}
+            {@const x = device}
+            <PanelRow icon={kindGlyph[x.kind] ?? "computer"} title={x.name} lit={row.active} data-device={x.id}
+              sub={row.detail === "Refused" ? W.refused[x.refused!] : row.detail === "Playing" ? W.devicePlaying(x.title!) : row.detail === "Offline" ? W.offline : ""}
+              onclick={() => { if (!row.active) void remote.pick(x.id); }} />
+          {:else}
+            {@const x = output!}
+            <PanelRow icon={x.look === "Tv" ? "tv" : "sound-high"} title={x.name} sub={W.throughDevice(x.via)} onclick={() => void remote.act(() => ask("cast_on", x.plugin, x.id))} />
+          {/if}
+        </div>
       {/each}
-    </div>
-    {#if !d.list.length}<p class="sub">{W.devicesNone}</p>{/if}
-    <JamHost />
-  {/if}
+      {#if d.places?.more}<div in:come out:go><PanelRow icon="nav-arrow-down" title={W.moreDevices(d.places.more)} onclick={more} /></div>{/if}
+    {/if}
+  </div>
   {#if !remote.jam?.guest}
-    <div class="rows manage">
-      {#if sync.view?.on}
-        <PanelRow icon="plus" title={W.syncPair} onclick={() => (sync.pairing = true)} />
-      {/if}
-      <PanelRow icon="settings" title={W.yourDevices} onclick={manage} />
-    </div>
+    {#if d.places?.pair && sync.view && !sync.view.devices.length}
+      <PanelRow icon="plus" title={W.syncPair} onclick={() => sync.view?.on ? (sync.pairing = true) : manage()} />
+    {:else}
+      <PanelRow icon="settings" title={W.manageDevices} onclick={manage} />
+    {/if}
   {/if}
+  {#if d.on || remote.jam?.guest}<JamHost />{/if}
 </div>
 
 <style>
-  .manage {
-    border-top: var(--hairline) solid var(--hair);
-    padding-top: 4px;
-  }
   .devices {
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    flex: 1;
+    min-height: 0;
+    padding-bottom: 12px;
     overflow-y: auto;
   }
-  .rows {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
+  h2 {
+    font-size: 17px;
+    margin: 8px 8px 12px;
   }
-  .sub {
-    margin: 0;
-    padding: 4px;
+  .places {
+    flex: 1;
+    overflow-y: auto;
+    min-height: 124px;
+    scrollbar-width: thin;
+  }
+  .local {
+    margin-bottom: 8px;
+    border: var(--hairline) solid var(--hair);
+    border-radius: var(--r-tile);
+    overflow: hidden;
+  }
+  .local.here { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+  .local :global(.panel-row) {
+    padding: 0 12px;
+    border-radius: 0;
+    min-height: 52px;
+    position: relative;
+  }
+  .local :global(.panel-row.lit) { background: transparent; }
+  .local :global(.panel-row)::after {
+    content: "";
+    position: absolute;
+    inset: auto 0 0 46px;
+    border-bottom: var(--hairline) solid var(--hair);
   }
 </style>
