@@ -167,6 +167,8 @@ fun HeroPage(
         val heroScroll: (Float) -> Float = if (wide) { _ -> 0f } else { h -> if (list.firstVisibleItemIndex == 0) list.firstVisibleItemScrollOffset.toFloat() else h }
         // The artwork and the wash it melts into: the cover full width, the page's own artwork, or room for the status bar.
         val overlap = if (artistPhoto) 0.dp else HERO_DEEPER
+        val deeper = with(androidx.compose.ui.platform.LocalDensity.current) { overlap.toPx() }
+        LocalZoomSources.current?.deeper = if (picture != null && !wide) deeper else null
         val artwork: @Composable () -> Unit = {
             if (picture != null) Box(
                 Modifier.fillMaxWidth().layout { measurable, constraints ->
@@ -371,6 +373,7 @@ internal fun Modifier.heroBackground(): Modifier {
     val page = MaterialTheme.colorScheme.background
     val start = LocalPageStart.current
     val end = LocalPageEnd.current
+    LocalZoomSources.current?.bleeds = true
     return drawBehind {
         val left = start.toPx()
         drawRect(page, topLeft = Offset(-left, 0f), size = Size(size.width + left + end.toPx(), size.height))

@@ -317,7 +317,7 @@ private fun FeedCard(card: CardItem, vm: dev.nori.music.app.vm.NoriViewModel, si
         is CardItem.OfPlaylist -> {
             val p = card.playlist
             val menu = LocalCardMenu.current
-            CoverCard(p.name, remember(p.songCount, p.comment) { playlistLine(p) }, vm.cover(p.coverArt, CoverSize.CARD), size, { nav.playlist(p.id, p) }, modifier, fill = fill, onLongClick = { menu(card) }, mark = p.source)
+            CoverCard(p.name, remember(p.songCount, p.comment) { playlistLine(p) }, vm.cover(p.coverArt, CoverSize.CARD), size, { nav.playlist(p.id, p) }, modifier, fill = fill, onLongClick = { menu(card) }, mark = p.source, opens = "playlist/${p.id}")
         }
         // Among prints its name has their one line, so a shelf keeps its height as it scrolls in.
         is CardItem.OfArtist ->
@@ -350,7 +350,7 @@ internal fun androidx.compose.foundation.lazy.LazyListScope.playlistShelf(
                     val line = remember(p.songCount, p.comment) { playlistLine(p) }
                     val mosaic = mosaicUrls(covers.getOrNull(i), vm)
                     val cardMenu = LocalCardMenu.current
-                    CoverCard(p.name, line, vm.cover(p.coverArt, CoverSize.CARD), PRINT, { nav.playlist(p.id, p) }, itemMotion(), onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfPlaylist(p)) }, mark = p.source, mosaic = mosaic)
+                    CoverCard(p.name, line, vm.cover(p.coverArt, CoverSize.CARD), PRINT, { nav.playlist(p.id, p) }, itemMotion(), onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfPlaylist(p)) }, mark = p.source, mosaic = mosaic, opens = "playlist/${p.id}")
                 }
             }
         }
@@ -471,7 +471,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.tileShelf(title: Stri
                         verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
                     ) {
                         // The tile's corners are its cover's and the inset round it.
-                        Cover(vm.cover(a.coverArt, CoverSize.CARD), TILE - TILE_PAD * 2, Modifier.padding(start = TILE_PAD), radius = Radius.cover, mark = a.source)
+                        Cover(vm.cover(a.coverArt, CoverSize.CARD), TILE - TILE_PAD * 2, Modifier.padding(start = TILE_PAD).opensFrom("album/${a.id}", Radius.cover), radius = Radius.cover, mark = a.source)
                         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                             RemoteLine(a.name, a.isExternal && a.subtitle.isBlank(), color = androidx.compose.ui.graphics.Color.Unspecified, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium))
                             RemoteLine(a.subtitle, a.isExternal, MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp))
@@ -602,7 +602,7 @@ fun HomeRowScreen(key: String, actions: ActionsViewModel, unknown: @Composable (
                 is dev.nori.music.app.vm.RowEntries.Playlists -> PrintGrid(vm::loadMore) {
                     gridItems(e.playlists, key = { it.rowKey }, contentType = { "playlist" }) { p ->
                         val cardMenu = LocalCardMenu.current
-                        CoverCard(p.name, remember(p.songCount, p.comment) { playlistLine(p) }, vm.cover(p.coverArt, CoverSize.CARD), PRINT, { nav.playlist(p.id, p) }, Modifier.fillMaxWidth(), fill = true, onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfPlaylist(p)) }, mark = p.source)
+                        CoverCard(p.name, remember(p.songCount, p.comment) { playlistLine(p) }, vm.cover(p.coverArt, CoverSize.CARD), PRINT, { nav.playlist(p.id, p) }, Modifier.fillMaxWidth(), fill = true, onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfPlaylist(p)) }, mark = p.source, opens = "playlist/${p.id}")
                     }
                 }
                 is dev.nori.music.app.vm.RowEntries.Cards -> PrintGrid(vm::loadMore) {
