@@ -1857,7 +1857,15 @@ fn clearer_switch(mix: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ro
     let clash = hollow || before.is_some_and(|h| h.voices_s > CLASH_FREE_S
         || stretched && mix.out_unsung_from_ms.is_some() && h.voices_s > CLASH_LEAST_S
             && (verse || h.clash_ms.is_some_and(|(first, last)| last - first > 4_000)));
-    let solo = moves::starts_solo(b) && (mix.in_fade_end_ms - mix.in_delay_ms > MIN_FADE_MS || mix.in_start_ms > b.vocal_start_ms + MIN_FADE_MS);
+    // If even the first bar of a solo line plays behind a closed
+    // fader, try answering with it. Keep a direct cut to the drop on
+    // a steady beat when the song opens with a short vocal tag.
+    let bar = bar_ms(b);
+    let buried = mix.in_start_ms as f64 + mix.in_song_ms(mix.in_heard_ms() as f64) > b.vocal_start_ms as f64 + bar
+        && (mix.out_glide.is_some() || (b.vocal_start_ms - b.silence_start_ms) as f64 > bar / bar_beats(b) as f64)
+        && moves::opens_on_voice(b) && moves::solo_pickup(b) && moves::strong_pickup(b);
+    let solo = buried || moves::starts_solo(b)
+        && (mix.in_fade_end_ms - mix.in_delay_ms > MIN_FADE_MS || mix.in_start_ms > b.vocal_start_ms + MIN_FADE_MS);
     if !gap && !clash && !solo {
         return None;
     }
@@ -1881,7 +1889,7 @@ fn clearer_switch(mix: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ro
     let backed = !clash && hole <= HOLE_FREE && mix.held_back.is_none()
         && !sings_after(a, mix.out_start_ms as f64) && mix.in_start_ms <= b.vocal_start_ms + MIN_FADE_MS;
     clean_switch(&pair, Some(&ear), |x| {
-        let opens_singing = b.vocal_end_ms > 0 && b.vocal_start_ms <= x.plan.in_start_ms + MIN_FADE_MS;
+        let opens_singing = buried || b.vocal_end_ms > 0 && b.vocal_start_ms <= x.plan.in_start_ms + MIN_FADE_MS;
         if x.opening > OPENING_SUNG_COST || !x.keeps_lines(a, b, before)
             || !clash && x.score <= SWITCH_LEAST && !(opens_singing && (solo || x.gap <= HOLE_FREE)) {
             return false;
@@ -1915,8 +1923,11 @@ impl Switch<'_> {
         let m = self.plan;
         let h = self.heard;
         let end = m.out_start_ms as f64 + m.out_heard_ms(m.out_fade_end_ms as f64);
-        // The local cut estimate misses a whole line after the fade.
-        if before.is_some_and(|old| old.holes_s >= HOLLOW_S) && sings_after(a, end + MIN_FADE_MS as f64) {
+        // A lyric timestamp can span a long instrumental tail. Check
+        // for an actual lead where the old deck would go quiet.
+        if before.is_some_and(|old| old.holes_s >= HOLLOW_S) && sings_after(a, end + MIN_FADE_MS as f64)
+            && (moves::vocal_tail(a, end, bar_ms(a)) || a.vocals.iter().any(|v| v.start_ms as f64 > end))
+        {
             return false;
         }
         if h.cut_s > LINE_LOST_S {
@@ -1925,7 +1936,7 @@ impl Switch<'_> {
             // the line and clears several seconds of competing voices.
             return h.cut_s <= CLASH_FREE_S && h.voices_s <= CLASH_LEAST_S
                 && before.is_some_and(|old| old.voices_s > CLASH_FREE_S && old.cut_s >= h.cut_s)
-                && sings_after(a, m.out_start_ms as f64) && !sings_after(a, end);
+                && !sings_after(a, end) && !moves::vocal_tail(a, end, bar_ms(a));
         }
         // A breath before the first word can be shared when it lets
         // the two singers finish their lines in turn.
@@ -1942,6 +1953,8 @@ fn clean_switch(p: &Pair, ear: Option<&ear::Ear>, allow: impl Fn(Switch<'_>) -> 
     let (a, b, style) = (p.a, p.b?, p.s.style);
     let solo = moves::starts_solo(b);
     let pickup = moves::solo_pickup(b);
+    let early = pickup && moves::opens_on_voice(b);
+    let lead = early && moves::strong_pickup(b);
     let made = moves::segues(p).into_iter().filter_map(|m| {
         let Some(ear) = ear else {
             let sung = sung_cost(&m.plan, Some(a), Some(b), style);
@@ -1951,7 +1964,9 @@ fn clean_switch(p: &Pair, ear: Option<&ear::Ear>, allow: impl Fn(Switch<'_>) -> 
         // An unaccompanied first line brings the energy down by design.
         // Still count a gap between the songs, and any overlapping voices.
         let exposed = solo && m.plan.in_start_ms <= b.vocal_start_ms + MIN_FADE_MS
-            || pickup && (0..=MIN_FADE_MS).contains(&(b.vocal_start_ms - m.plan.in_start_ms));
+            || pickup && (0..=MIN_FADE_MS).contains(&(b.vocal_start_ms - m.plan.in_start_ms))
+            || early && (heard.voices_s == 0.0 || lead)
+                && m.plan.in_start_ms as f64 + m.plan.in_song_ms(m.plan.in_fade_end_ms as f64) <= b.vocal_start_ms as f64;
         if exposed {
             heard.falls_db = 0.0;
             heard.no_bass_s = 0.0;
@@ -8665,6 +8680,31 @@ mod tests {
         tail.parts[3 * Edge::LEVELS + 215..3 * Edge::LEVELS + 245].fill(50);
         let p = switch(&a, 180).expect("keep the last quiet line");
         assert!(p.out_start_ms + p.out_fade_end_ms >= a.vocal_end_ms && p.in_start_ms < 5_000 && p.held_back.is_none(), "{p:?}");
+        a.vocal_end_ms = a.silence_end_ms;
+        assert!(switch(&a, 180).is_some(), "the timestamp runs into the instrumental tail");
+    }
+
+    #[test]
+    fn a_long_run_up_cannot_bury_the_lead_after_a_short_instrumental_pickup() {
+        let n = Edge::LEVELS;
+        let mut tail = Edge { levels: vec![22; n], parts: vec![30; 4 * n], ..Edge::default() };
+        tail.parts[3 * n..].fill(180);
+        let a = profiled(TrackAnalysis { tail: Some(tail), ..track(120.) }, band);
+        let mut head = Edge { levels: vec![22; n], bass_percent: vec![0; n], parts: vec![180; 4 * n], ..Edge::default() };
+        head.parts[2 * n..2 * n + 7].fill(36);
+        head.parts[3 * n + 7..3 * n + 40].fill(26);
+        head.parts[40..n].fill(28);
+        let b = profiled(TrackAnalysis { head: Some(head), vocal_start_ms: 1_400, vocal_end_ms: 8_000, ..track(120.) }, band);
+        let mut mix = blank(TransitionKind::BeatMatched, 220_000, 0, 16_000, String::new());
+        mix.in_fade_start_ms = 9_000;
+        mix.in_fade_end_ms = 11_000;
+        mix.out_fade_start_ms = 11_000;
+        let answer = |mix: &TransitionPlan| clearer_switch(mix, &a, &b, FOUR_MINUTES, &dj());
+        assert!(moves::solo_pickup(&b) && !moves::starts_solo(&b));
+        let p = answer(&mix).expect("the singer was behind a closed fader for the entire phrase");
+        assert!(p.in_start_ms + p.in_fade_end_ms - p.in_delay_ms <= b.vocal_start_ms, "{p:?}");
+        mix.in_delay_ms = mix.in_fade_start_ms;
+        assert!(answer(&mix).is_none(), "starting the deck later already keeps the singer");
     }
 
     #[test]
@@ -8683,6 +8723,10 @@ mod tests {
         assert!(!keeps(&plan, heard, ear::Heard { voices_s: 0.0, ..old }));
         assert!(!keeps(&plan, heard, ear::Heard { cut_s: 0.0, ..old }));
         assert!(!keeps(&plan, ear::Heard { voices_s: 1.0, ..heard }, old));
+        let still_singing = finishing(237_000, 1_000);
+        let early_mark = TrackAnalysis { vocal_end_ms: a.vocal_end_ms, ..still_singing };
+        let candidate = Switch { plan: &plan, heard, gap: 0.0, opening: 0.0, score: 0.0 };
+        assert!(!candidate.keeps_lines(&early_mark, &b, Some(old)), "the voice continues past the time on file");
         plan.out_fade_end_ms = 1_500;
         assert!(!keeps(&plan, heard, old), "the last word still needs to finish");
     }

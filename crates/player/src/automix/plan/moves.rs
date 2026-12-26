@@ -750,6 +750,11 @@ pub(super) fn solo_pickup(b: &TrackAnalysis) -> bool {
         && b.head.as_ref().and_then(|h| h.bass_percent.get((word / Edge::LEVEL_MS) as usize)).is_some_and(|&low| low < 70)
 }
 
+/// Whether the solo pickup is near full level for most of a second.
+pub(super) fn strong_pickup(b: &TrackAnalysis) -> bool {
+    solo_blocks(b, b.vocal_start_ms, 5, LANDS_UNDER_DB) >= 3
+}
+
 fn solo_blocks(b: &TrackAnalysis, start: i64, blocks: usize, under: f32) -> usize {
     let Some(head) = &b.head else { return 0 };
     head.part(ear::VOICE).iter().zip(head.part(ear::BAND))
@@ -1081,6 +1086,14 @@ fn landings(b: &TrackAnalysis, in_dur: i64) -> Vec<Landing> {
     let level = mean_over(&b.intro_bars, start - 0.5 * bar, start + 3.5 * bar, |x| x.level_db).unwrap_or(0.0);
     // Drums alone are softer than the song and still there at once.
     let beats = level >= LOUD_DB - 2.0 && bar_at(&b.intro_bars, start + 0.25 * bar).is_some_and(kick);
+    // Let a short, drumless introduction run under the outgoing song
+    // so the handoff can land on the first word at full volume.
+    if (1_000.0..=2.0 * bar).contains(&(word - music)) && b.vocal_end_ms > b.vocal_start_ms
+        && (level < LOUD_DB || solo_pickup(b)) && no_drums(b, music, word + bar)
+        && sings_over(b, b.head.as_ref(), false, word + Edge::LEVEL_MS as f64, 16.0) == Some(true)
+    {
+        found.push(Landing { from: music, at: pickup, cue: Cue::Start });
+    }
     if starts_solo(b) {
         if let Some(length) = comes_up(b, music) {
             found.push(Landing { from: music, at: music + length, cue: Cue::Pickup });
@@ -1356,7 +1369,7 @@ const UNDER_DB: f32 = -18.0;
 /// The most left out of an opening without drums, whatever is in it, ms: sixteen slow bars.
 const DRUMLESS_MS: f64 = 40_000.0;
 
-fn vocal_tail(a: &TrackAnalysis, at: f64, bar: f64) -> bool {
+pub(super) fn vocal_tail(a: &TrackAnalysis, at: f64, bar: f64) -> bool {
     let Some(tail) = &a.tail else { return false };
     let line = tail.part(ear::VOICE);
     let first = a.duration_ms - line.len() as i64 * Edge::LEVEL_MS;
