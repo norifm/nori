@@ -140,6 +140,9 @@ impl Remote {
     /// so already. Nothing is worked out without local files of this device's own.
     pub(super) fn tell_readers(self: &Arc<Self>) {
         let Some(group) = &self.group else { return };
+        // One at a time from what is so now to what is told of it: an older look finishing last would take
+        // back what the newer one told, and nothing would tell it again.
+        let _turn = self.telling.lock();
         let beside = if self.inner.lock().serving { self.beside() } else { Vec::new() };
         if beside.is_empty() && self.shelves.lock().told.is_empty() {
             return;

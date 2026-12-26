@@ -1099,8 +1099,13 @@ fn an_account_both_devices_had_is_one_profile_once_paired() {
     let (desk, _desk_dir) = device(DeviceKind::Desktop, "Desk", "on-desk");
     let (phone, _phone_dir) = device(DeviceKind::Phone, "Phone", "on-phone");
     let accounts = |d: &Device| d.core.session.settings.with_prefs(|p| p.servers.iter().filter(|s| s.kind == plugin()).map(|s| s.id.clone()).collect::<Vec<_>>()).unwrap();
-    desk.until("one profile on the computer", |_| (accounts(&desk) == ["on-desk"]).then_some(()));
-    phone.until("one profile on the phone", |_| (accounts(&phone) == ["on-phone"]).then_some(()));
+    // The plugin answers on a thread of its own, which the simulated clock knows nothing of.
+    let started = std::time::Instant::now();
+    while accounts(&desk) != ["on-desk"] || accounts(&phone) != ["on-phone"] {
+        assert!(started.elapsed() < nori_testdir::STUCK, "still {:?} and {:?}", accounts(&desk), accounts(&phone));
+        relay.sim.settle();
+        std::thread::sleep(Duration::from_millis(1));
+    }
     assert!(phone.group.as_ref().unwrap().0.unnamed_accounts().is_empty());
 }
 
