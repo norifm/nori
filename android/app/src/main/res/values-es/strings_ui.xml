@@ -1319,6 +1319,5 @@
     <string name="sync_keep_both">Conservar ambos</string>
     <string name="sync_other_account">Este perfil se sincroniza con %1$s. Inicia sesión en esa cuenta.</string>
     <string name="sync_other_account_unnamed">Este perfil se sincroniza con otra cuenta. Inicia sesión en esa.</string>
-    <string name="play_here_to_change">Reproduce aquí para cambiar</string>
     <string name="manage_devices">Gestionar dispositivos</string>
 </resources>

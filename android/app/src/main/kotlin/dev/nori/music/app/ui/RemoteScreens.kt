@@ -2,7 +2,6 @@ package dev.nori.music.app.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.Box
 import androidx.compose.ui.draw.clip
@@ -118,6 +117,7 @@ fun DevicesSheet(open: Boolean, at: JamPage?, onDismiss: () -> Unit, onOutput: (
         val openPicker by rememberUpdatedState(onOutput)
         DisposableEffect(Unit) { onDispose { if (showPicker) openPicker() } }
         LaunchedEffect(open) { if (open) showPicker = false }
+        val pickOutput = { showPicker = true; onDismiss() }
         // Other devices are looked for only with remote control on; a plugin's rows alone need none of it.
         if (remote) LifecycleResumeEffect(Unit) { vm.watch(true); onPauseOrDispose { vm.watch(false) } }
         LifecycleResumeEffect(Unit) { plugins.outputPicker(true); onPauseOrDispose { plugins.outputPicker(false) } }
@@ -183,8 +183,9 @@ fun DevicesSheet(open: Boolean, at: JamPage?, onDismiss: () -> Unit, onOutput: (
         val height = remember {
             when {
                 at != null || devices.isNotEmpty() || account.paired || targets.isNotEmpty() || cast != null || reached.isNotEmpty() || here != null -> 390.dp
-                !jams && jam == null -> 246.dp
-                else -> 306.dp
+                // Keep room for one discovery next to the local row and the fixed actions.
+                !jams && jam == null -> 216.dp
+                else -> 270.dp
             }
         }
         val paper = MaterialTheme.colorScheme.surfaceContainer
@@ -239,73 +240,75 @@ fun DevicesSheet(open: Boolean, at: JamPage?, onDismiss: () -> Unit, onOutput: (
                     } else if (p == RoomPage.Start) {
                         JamStartPage(vm)
                     } else if (p == RoomPage.Main) {
-                        val local = destination is dev.nori.music.ffi.Destination.Here
-                        LocalOutput(output, local, guest, { pick(null) }) { showPicker = true; onDismiss() }
-                        if (!guest) {
-                            val places = remember(destination, mirror?.id, here, cast, targets, devices, reached, account.devices) {
-                                fun speaker(id: String, name: String, plugin: String) = PlaceInput(id, name, plugin, false, false, false)
-                                val list = PlaceList(
-                                    mirror?.id, here?.name, cast?.let { speaker("", it.device, it.plugin) },
-                                    devices.map { d -> PlaceInput(d.id, d.name, "", d.state?.playing == true && !d.now?.title.isNullOrEmpty(), d.refused != null, d.state == null && !d.elsewhere) },
-                                    targets.map { speaker(it.id, it.name, it.plugin) },
-                                    reached.map { it.output.let { o -> speaker(o.id, o.name, o.plugin) } },
-                                    account.devices.isNotEmpty(),
-                                )
-                                dev.nori.music.ffi.places(destination, list, order[0], true).also { order[0] = it.order }
-                            }
-                            fun plugin(id: String) = when (id) {
-                                "nori.dlna", "community.dlna" -> "DLNA"
-                                "nori.chromecast" -> "Chromecast"
-                                else -> cards.firstOrNull { it.id == id }?.name ?: id
-                            }
-                            // Bind actions and labels now: rows fading out can outlive their source list.
-                            val rows = places.rows.mapNotNull { row ->
-                                val i = row.index.toInt()
-                                when (row.kind) {
-                                    PlaceKind.HERE -> return@mapNotNull null
-                                    PlaceKind.HEADPHONES -> {
-                                        val d = here ?: return@mapNotNull null
-                                        OutputRow(row.key, d.level?.let { say.withLevel(d.name, it) } ?: d.name, Iconoir.Headset, chevron = true) {
-                                            page = RoomPage.Device(d.id)
-                                        }
-                                    }
-                                    PlaceKind.CAST -> OutputRow(row.key, cast!!.device, castIcon(cast!!.look), if (row.detail == PlaceDetail.PLUGIN) plugin(cast!!.plugin) else null) {}
-                                    PlaceKind.TARGET -> targets[i].let { t ->
-                                        OutputRow(row.key, t.name, castIcon(t.look), if (row.detail == PlaceDetail.PLUGIN) plugin(t.plugin) else null) {
-                                            sound.castTo(t)
-                                            vm.pick(null)
-                                            onDismiss()
-                                        }
-                                    }
-                                    PlaceKind.REACHED -> reached[i].let { r ->
-                                        OutputRow(row.key, r.output.name, outputIcon(r.output.look), words(R.string.devices_via, r.via)) {
-                                            if (cast != null) sound.endCast()
-                                            vm.castOn(r)
-                                            if (hosted == null) onDismiss()
-                                        }
-                                    }
-                                    PlaceKind.DEVICE -> devices[i].let { d ->
-                                        val detail = when (row.detail) {
-                                            PlaceDetail.REFUSED -> d.refused?.let { refusal(it) }
-                                            PlaceDetail.OFFLINE -> words(R.string.sync_state_offline)
-                                            PlaceDetail.PLAYING -> words(R.string.devices_playing, d.now?.title.orEmpty())
-                                            else -> null
-                                        }
-                                        OutputRow(row.key, names.getOrNull(i) ?: d.name, kindIcon(d.kind), detail) { pick(d.id) }
-                                    }
-                                }.copy(active = row.active && row.kind != PlaceKind.HEADPHONES)
-                            }
-                            AnimatedRows(rows, { it.key }) { r ->
-                                val reveal = remember { BringIntoViewRequester() }
-                                LaunchedEffect(r.active) { if (r.active) reveal.bringIntoView() }
-                                Box(Modifier.bringIntoViewRequester(reveal)) {
-                                    DeviceRow(r.name, r.icon, r.detail, r.active, enabled = !r.active, action = {
-                                        if (r.chevron) Icon(Iconoir.NavArrowRight, null, Modifier.size(20.dp))
-                                    }, onClick = r.pick)
-                                }
-                            }
-                            PluginDeviceSections(plugins, sound)
+                        val places = remember(destination, mirror?.id, here, cast, targets, devices, reached, account.devices) {
+                            fun speaker(id: String, name: String, plugin: String) = PlaceInput(id, name, plugin, false, false, false)
+                            val list = PlaceList(
+                                mirror?.id, here?.name, cast?.let { speaker("", it.device, it.plugin) },
+                                devices.map { d -> PlaceInput(d.id, d.name, "", d.state?.playing == true && !d.now?.title.isNullOrEmpty(), d.refused != null, d.state == null && !d.elsewhere) },
+                                targets.map { speaker(it.id, it.name, it.plugin) },
+                                reached.map { it.output.let { o -> speaker(o.id, o.name, o.plugin) } },
+                                account.devices.isNotEmpty(),
+                            )
+                            dev.nori.music.ffi.places(destination, list, order[0], true).also { order[0] = it.order }
                         }
+                        fun plugin(id: String) = when (id) {
+                            "nori.dlna", "community.dlna" -> "DLNA"
+                            "nori.chromecast" -> "Chromecast"
+                            else -> cards.firstOrNull { it.id == id }?.name ?: id
+                        }
+                        // Bind actions and labels now: rows fading out can outlive their source list.
+                        val rows = places.rows.mapNotNull { row ->
+                            val i = row.index.toInt()
+                            when (row.kind) {
+                                // Playing here, the row opens the system's outputs. Playing elsewhere, it brings the music back.
+                                PlaceKind.HERE -> OutputRow(
+                                    row.key, words(R.string.devices_this), kindIcon(if (LocalTv.current) DeviceKind.TV else DeviceKind.PHONE),
+                                    detail = if (row.active && here == null) {
+                                        val route = remember(output) { dev.nori.music.ffi.devices.outputLook(output) }
+                                        if (route.glyph != dev.nori.music.ffi.devices.OutputGlyph.PHONE) say.outputName(route.port, route.name) else null
+                                    } else null,
+                                    local = true, opens = if (row.active) words(R.string.devices_output) else null,
+                                ) { if (row.active) pickOutput() else pick(null) }
+                                PlaceKind.HEADPHONES -> {
+                                    val d = here ?: return@mapNotNull null
+                                    OutputRow(row.key, d.level?.let { say.withLevel(d.name, it) } ?: d.name, Iconoir.Headset, opens = d.name) {
+                                        page = RoomPage.Device(d.id)
+                                    }
+                                }
+                                PlaceKind.CAST -> OutputRow(row.key, cast!!.device, castIcon(cast!!.look), if (row.detail == PlaceDetail.PLUGIN) plugin(cast!!.plugin) else null) {}
+                                PlaceKind.TARGET -> targets[i].let { t ->
+                                    OutputRow(row.key, t.name, castIcon(t.look), if (row.detail == PlaceDetail.PLUGIN) plugin(t.plugin) else null) {
+                                        sound.castTo(t)
+                                        vm.pick(null)
+                                        onDismiss()
+                                    }
+                                }
+                                PlaceKind.REACHED -> reached[i].let { r ->
+                                    OutputRow(row.key, r.output.name, outputIcon(r.output.look), words(R.string.devices_via, r.via)) {
+                                        if (cast != null) sound.endCast()
+                                        vm.castOn(r)
+                                        if (hosted == null) onDismiss()
+                                    }
+                                }
+                                PlaceKind.DEVICE -> devices[i].let { d ->
+                                    val detail = when (row.detail) {
+                                        PlaceDetail.REFUSED -> d.refused?.let { refusal(it) }
+                                        PlaceDetail.OFFLINE -> words(R.string.sync_state_offline)
+                                        PlaceDetail.PLAYING -> words(R.string.devices_playing, d.now?.title.orEmpty())
+                                        else -> null
+                                    }
+                                    OutputRow(row.key, names.getOrNull(i) ?: d.name, kindIcon(d.kind), detail) { pick(d.id) }
+                                }
+                            }.copy(active = row.active)
+                        }
+                        AnimatedRows(rows, { it.key }) { r ->
+                            val reveal = remember { BringIntoViewRequester() }
+                            LaunchedEffect(r.active) { if (r.active) reveal.bringIntoView() }
+                            Box(Modifier.bringIntoViewRequester(reveal)) {
+                                DeviceRow(r.name, r.icon, r.detail, r.active, local = r.local, opens = r.opens, onClick = r.pick)
+                            }
+                        }
+                        if (!guest) PluginDeviceSections(plugins, sound)
                         if (jam == null && jams) JamsToJoin(vm, onDismiss)
                     }
                 }
@@ -501,34 +504,15 @@ private fun outputIcon(look: dev.nori.music.ffi.remote.OutputLook) = when (look)
     dev.nori.music.ffi.remote.OutputLook.TV -> Iconoir.Airplay
 }
 
-/** The player and its physical output are separate choices. A guest can change only the latter. */
-@Composable
-private fun LocalOutput(output: String, local: Boolean, guest: Boolean, playHere: () -> Unit, onOutput: () -> Unit) {
-    val scheme = MaterialTheme.colorScheme
-    val route = remember(output) { dev.nori.music.ffi.devices.outputLook(output) }
-    val enabled = local || guest
-    val plate = if (enabled) Modifier.background(scheme.primary.copy(alpha = 0.1f)) else Modifier.border(HAIRLINE, scheme.outlineVariant, TileShape)
-    Column(Modifier.clip(TileShape).then(plate)) {
-        if (!guest) {
-            DeviceRow(words(R.string.devices_this), kindIcon(if (LocalTv.current) DeviceKind.TV else DeviceKind.PHONE), active = local, enabled = !local, local = true, onClick = playHere)
-            Hairline(startIndent = GROUP_INSET * 2 + GROUP_ICON)
-        }
-        GroupRow(
-            words(R.string.devices_output), onOutput.takeIf { enabled },
-            subtitle = if (enabled) null else words(R.string.play_here_to_change),
-            value = say.outputName(route.port, route.name), wrapTitle = true,
-            icon = if (route.glyph == dev.nori.music.ffi.devices.OutputGlyph.PHONE) Iconoir.SoundHigh else outputIcon(route.glyph, LocalTv.current),
-            chevron = enabled, divider = false, minHeight = 56.dp,
-        )
-    }
-    Spacer(Modifier.height(8.dp))
-}
-
-/** A disabled row can still have an independent end action, such as joining a jam. */
+/**
+ * A disabled row can still have an independent end action, such as joining a jam. [opens] names what a tap
+ * opens and ends the row in a chevron. An active row that opens nothing is ticked and takes no taps.
+ */
 @Composable
 internal fun DeviceRow(
     name: String, icon: ImageVector, subtitle: String? = null, active: Boolean = false,
-    enabled: Boolean = true, wraps: Boolean = false, local: Boolean = false, action: (@Composable () -> Unit)? = null, onClick: () -> Unit,
+    enabled: Boolean = true, wraps: Boolean = false, local: Boolean = false, opens: String? = null,
+    action: (@Composable () -> Unit)? = null, onClick: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
     val ink = when {
@@ -536,9 +520,15 @@ internal fun DeviceRow(
         active || enabled -> scheme.onSurface
         else -> scheme.onSurfaceVariant
     }
-    Column(Modifier.clip(TileShape).background(if (active && !local) scheme.surface else Color.Transparent).semantics { selected = active }) {
+    val plate = when {
+        active && local -> scheme.primary.copy(alpha = 0.1f)
+        active -> scheme.surface
+        else -> Color.Transparent
+    }
+    val taps = if (active && opens == null) Modifier else Modifier.clickable(enabled = enabled, onClickLabel = opens, onClick = onClick)
+    Column(Modifier.clip(TileShape).background(plate).semantics { selected = active }) {
         Row(
-            Modifier.fillMaxWidth().heightIn(min = 54.dp).then(if (active) Modifier else Modifier.clickable(enabled = enabled, onClick = onClick)).padding(horizontal = GROUP_INSET, vertical = 4.dp),
+            Modifier.fillMaxWidth().heightIn(min = 54.dp).then(taps).padding(horizontal = GROUP_INSET, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(icon, null, Modifier.size(GROUP_ICON), tint = ink)
@@ -547,7 +537,8 @@ internal fun DeviceRow(
                 Text(name, style = MaterialTheme.typography.bodyLarge, fontWeight = if (active) FontWeight.SemiBold else null, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (!subtitle.isNullOrEmpty()) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = if (wraps) 3 else 1, overflow = TextOverflow.Ellipsis)
             }
-            if (active) Icon(Iconoir.Check, null, Modifier.size(22.dp), tint = ink)
+            if (opens != null) Icon(Iconoir.NavArrowRight, null, Modifier.size(20.dp), tint = ink)
+            else if (active) Icon(Iconoir.Check, null, Modifier.size(22.dp), tint = ink)
             action?.invoke()
         }
     }
@@ -555,5 +546,5 @@ internal fun DeviceRow(
 
 private data class OutputRow(
     val key: String, val name: String, val icon: ImageVector, val detail: String? = null,
-    val chevron: Boolean = false, val active: Boolean = false, val pick: () -> Unit,
+    val local: Boolean = false, val opens: String? = null, val active: Boolean = false, val pick: () -> Unit,
 )

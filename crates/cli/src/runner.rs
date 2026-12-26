@@ -2267,7 +2267,7 @@ mod tests {
     fn output_flags_do_not_change_the_saved_output_or_open_a_silent_session() {
         let dir = nori_testdir::TempDir::new("cli-output");
         let (mut r, mut app, _rx) = runner(&dir, vec![saved("a", "One")]);
-        assert!(!app.devices.rows().contains(&crate::app::DeviceRow::AudioOutput));
+        assert!(!app.devices.picks_output());
         r.carry(&mut app, Cmd::Device("Speakers".into()));
         assert!(app.devices.output.is_empty());
         assert_eq!(r.o.output, Some(Output::Silent));

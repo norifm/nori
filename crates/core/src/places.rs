@@ -100,18 +100,24 @@ impl PlaceList {
     }
 }
 
-/// Keep the local player first, including while controlling a remote. New arrivals follow the survivors of their group,
+/// The first row opens the output picker locally or brings playback back from a remote.
+/// New arrivals follow the survivors of their group,
 /// including the ones still behind More. The owning sheet drops the order when dismissed.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn places(destination: Destination, list: PlaceList, previous: Vec<String>, expanded: bool) -> Places {
     use PlaceKind::*;
     use PlaceDetail as Detail;
-    if destination == Destination::Guest {
-        return Places { rows: vec![], order: vec![], more: 0, pair: false };
+    // A guest can choose local speakers but cannot move the Jam or pair a device.
+    let guest = destination == Destination::Guest;
+    let list = if guest { PlaceList::default() } else { list };
+    let here = guest || matches!(destination, Destination::Here { .. });
+    let local = PlaceInput::default();
+    let mut entries = vec![(Here, 0, &local, here)];
+    // Plugin controls are independent of the output picker, even when the headphones are playing.
+    let headphones = here && list.headphones.is_some();
+    if headphones {
+        entries.push((Headphones, 0, &local, false));
     }
-    let here = matches!(destination, Destination::Here { .. });
-    let local = PlaceInput { name: list.headphones.clone().unwrap_or_default(), ..Default::default() };
-    let mut entries = vec![(if here && list.headphones.is_some() { Headphones } else { Here }, 0, &local, here)];
     if let Some(c) = &list.cast {
         entries.push((Cast, 0, c, matches!(destination, Destination::Cast { .. })));
     }
@@ -130,7 +136,8 @@ pub fn places(destination: Destination, list: PlaceList, previous: Vec<String>, 
         // The playing cast replaces its discovery result, which is hidden by the plugin host.
         // A cast reports a name but no discovery ID. Never conflate namesakes on the same plugin.
         let key = match kind {
-            Here | Headphones => "Here".into(),
+            Here => "Here".into(),
+            Headphones => "Headphones".into(),
             Cast | Target if entries.iter().filter(|(k, _, d, _)| {
                 matches!(k, Cast | Target) && d.plugin == input.plugin && d.name == input.name
             }).nth(1).is_none() => format!("Speaker:{}:{}:{}", input.plugin.len(), input.plugin, input.name),
@@ -140,14 +147,15 @@ pub fn places(destination: Destination, list: PlaceList, previous: Vec<String>, 
     }).collect();
     rows.sort_by_key(|r| {
         let group = match r.kind {
-            Here | Headphones => 1,
+            Here => 0,
+            Headphones => 1,
             Device => 2,
             _ => 3,
         };
         (group, previous.iter().position(|k| k == &r.key).unwrap_or(usize::MAX))
     });
     let order = rows.iter().map(|r| r.key.clone()).collect();
-    let pair = !list.linked && rows.len() == 1 && list.devices.is_empty() && list.reached.is_empty();
+    let pair = !guest && !list.linked && rows.iter().all(|r| matches!(r.kind, Here | Headphones));
     let more = if expanded || rows.iter().skip(6).any(|r| r.active) { 0 } else { rows.len().saturating_sub(6) };
     rows.truncate(rows.len() - more);
     Places { rows, order, more: more as u32, pair }
@@ -188,7 +196,9 @@ mod tests {
         let p = places(Destination::Here { hosting: true }, list(), vec![], true);
         assert_eq!(p.rows.iter().map(|r| r.kind).collect::<Vec<_>>(), [Here,Device,Device,Device,Cast,Reached,Target,Target]);
         assert_eq!(p.rows[3].detail, Refused);
-        assert!(places(Destination::Guest, list(), vec![], true).rows.is_empty());
+        let guest = places(Destination::Guest, list(), vec![], true);
+        assert_eq!(guest.rows.iter().map(|r| (r.kind, r.active)).collect::<Vec<_>>(), [(Here, true)], "a guest has its own speakers, no other place");
+        assert!(!guest.pair);
     }
     #[test]
     fn transfer_marks_the_same_row_even_beyond_the_fold() {
@@ -219,7 +229,8 @@ mod tests {
     fn pair_only_when_alone() {
         for linked in [true,false] {
             let p = places(Destination::Here { hosting: false }, PlaceList { linked, headphones: Some("Buds".into()), ..Default::default() }, vec![], false);
-            assert_eq!(p.rows[0].kind, Headphones);
+            assert_eq!(p.rows.iter().map(|r| (r.kind, r.active)).collect::<Vec<_>>(), [(Here, true), (Headphones, false)]);
+            assert_ne!(p.rows[0].key, p.rows[1].key);
             assert_eq!(p.pair, !linked);
         }
     }

@@ -145,21 +145,26 @@ await ask("pause").catch(() => {});
 // A speaker choice belongs to the existing playback context. Devices stays docked and nothing
 // moves when the output list opens, when Escape closes it or when a named output disappears.
 await page.click("#bar [data-pane=devices]");
-await page.waitForSelector("#side.sidebar #devices #audio-output");
+const local = '#side.sidebar #devices [data-device=""]';
+await page.waitForSelector(local);
 await settle();
+expect(!(await page.$("#audio-output")), "the browser has one row for playback and speaker selection");
+await shot("web-local");
 const sink = await page.evaluate(async () => (await navigator.mediaDevices.enumerateDevices()).find((d) => d.kind === "audiooutput" && d.label && d.deviceId && d.deviceId !== "default")?.toJSON());
 if (sink && await page.evaluate(() => typeof AudioContext.prototype.setSinkId === "function")) {
-  const position = () => page.$eval("#audio-output", (el) => JSON.stringify(el.getBoundingClientRect()));
+  const position = () => page.$eval(local, (el) => JSON.stringify(el.getBoundingClientRect()));
   const start = await position();
-  await page.click("#audio-output");
+  await page.click(local);
   await page.waitForSelector('.popover [role="menuitemradio"]');
+  await shot("web-dropdown");
   expect(await position() === start, "the output picker leaves its anchor in place");
   await page.keyboard.press("Escape");
-  expect(await page.$("#side #audio-output:focus") && !(await page.$(".popover")), "Escape returns to the audio output row");
-  await page.click("#audio-output");
+  expect(await page.$(`${local}:focus`) && !(await page.$(".popover")), "Escape returns to this browser's row");
+  await page.click(local);
   await page.click('.popover [role="menuitemradio"]:nth-child(2)');
   await until((id) => window.playbackContext.sinkId === id, 10000, sink.deviceId);
-  expect(await page.$eval("#audio-output", (el, label) => el.title === label, sink.label), "the chosen speaker is named in Devices");
+  expect(await page.$eval(local, (el, label) => el.textContent.includes(label), sink.label), "the chosen speaker is named on this browser's row");
+  await shot("web-selected");
   await page.click("#side [data-pane=queue]");
   await page.evaluate(() => {
     // Chromium's virtual hardware cannot be unplugged. Report its removal while Devices is closed.
@@ -172,7 +177,7 @@ if (sink && await page.evaluate(() => typeof AudioContext.prototype.setSinkId ==
   await page.click("#side [data-pane=devices]");
   await page.waitForSelector('#devices [role="status"]');
   expect(await page.evaluate(() => !!window.playbackContext.sinkId), "losing a speaker does not select the default");
-  await page.click("#audio-output");
+  await page.click(local);
   await page.click('.popover [role="menuitemradio"]');
   await until(() => window.playbackContext.sinkId === "", 10000);
   await page.evaluate(() => { delete navigator.mediaDevices.enumerateDevices; });

@@ -1389,6 +1389,5 @@
     <string name="sync_keep_both">Keep both</string>
     <string name="sync_other_account">This profile syncs with %1$s. Sign in to that account.</string>
     <string name="sync_other_account_unnamed">This profile syncs with another account. Sign in to that one.</string>
-    <string name="play_here_to_change">Play here to change</string>
     <string name="manage_devices">Manage devices</string>
 </resources>

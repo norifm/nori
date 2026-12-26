@@ -2,14 +2,13 @@
   import type { Snippet } from "svelte";
   import Icon from "./Icon.svelte";
 
-  let { icon, title, sub = "", lit = false, onclick, end, ...rest }: { icon: string; title: string; sub?: string; lit?: boolean; onclick?: () => void; end?: Snippet; [k: string]: unknown } = $props();
+  let { icon, title, sub = "", lit = false, onclick, end, ...rest }: { icon: string; title: string; sub?: string; lit?: boolean; onclick?: (event: MouseEvent) => void; end?: Snippet; [k: string]: unknown } = $props();
 </script>
 
 <button class="panel-row" class:lit aria-pressed={rest["data-device"] !== undefined ? lit : undefined} {onclick} {...rest}>
   <span class="disc"><Icon name={icon} /></span>
   <span class="words"><span class="title clip">{title}</span>{#if sub}<span class="sub clip">{sub}</span>{/if}</span>
-  {#if lit}<Icon name="check" />{/if}
-  {@render end?.()}
+  {#if end}{@render end()}{:else if lit}<Icon name="check" />{/if}
 </button>
 
 <style>
