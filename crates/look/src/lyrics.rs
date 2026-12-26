@@ -174,13 +174,38 @@ pub struct Step {
     pub redraw: bool,
 }
 
+/// Line starts shared by the animated page and the widget, which needs no word timings.
+pub struct LineStarts {
+    ms: Vec<i64>,
+    sorted: bool,
+}
+
+impl LineStarts {
+    pub fn new(ms: Vec<i64>) -> Self {
+        Self { sorted: ms.is_sorted(), ms }
+    }
+
+    pub fn start_ms(&self, line: usize) -> Option<i64> {
+        self.ms.get(line).copied()
+    }
+
+    /// The last line reached, in source order even when the timestamps go backwards.
+    pub fn sung_line(&self, t: i64) -> Option<usize> {
+        // The widget keeps later starts for its next-line hint, but follows the page's line limit.
+        let starts = &self.ms[..self.ms.len().min(MAX_LINES)];
+        if self.sorted {
+            starts.partition_point(|&s| s <= t).checked_sub(1)
+        } else {
+            starts.iter().rposition(|&s| s <= t)
+        }
+    }
+}
+
 /// Precomputed line switch times, glide durations and word timings.
 pub struct LyricTiming {
     synced: bool,
     word_timed: bool,
-    starts: Vec<i64>,
-    /// Starts are non-decreasing (binary search allowed).
-    sorted: bool,
+    starts: LineStarts,
     switch_at: Vec<i64>,
     glide: Vec<i32>,
     lens: Vec<u32>,
@@ -260,8 +285,7 @@ impl LyricTiming {
             let end = if last_end > starts[last] { last_end } else { starts[last] + LAST_LINE_MS };
             end.max(sung.unwrap_or(end)).max(switch_at[last] + 1)
         });
-        let sorted = starts.windows(2).all(|w| w[0] <= w[1]);
-        LyricTiming { synced, word_timed, starts, sorted, switch_at, glide, lens, spans, backing_lens, backing_spans, words, over_at }
+        LyricTiming { synced, word_timed, starts: LineStarts::new(starts), switch_at, glide, lens, spans, backing_lens, backing_spans, words, over_at }
     }
 
     pub fn synced(&self) -> bool {
@@ -287,7 +311,7 @@ impl LyricTiming {
     /// [`LyricTiming::line_at`], or the line count once the last line is over.
     pub(crate) fn line_lit(&self, t: i64) -> i32 {
         if self.over(t) {
-            self.starts.len() as i32
+            self.starts.ms.len() as i32
         } else {
             self.line_at(t)
         }
@@ -296,7 +320,7 @@ impl LyricTiming {
     /// The next switch after `t` (including the last line ending).
     pub(crate) fn next_switch_after(&self, t: i64) -> Option<i64> {
         let next = (self.line_at(t) + 1) as usize;
-        self.switch_at.get(next).copied().or_else(|| self.over_at.filter(|&at| next == self.starts.len() && t < at))
+        self.switch_at.get(next).copied().or_else(|| self.over_at.filter(|&at| next == self.starts.ms.len() && t < at))
     }
 
     /// Change duration into `line`; [`GLIDE_MS`] for no line.
@@ -306,17 +330,13 @@ impl LyricTiming {
 
     /// The line whose start was last reached by `t` (the lit line switches half a glide earlier).
     pub fn sung_line(&self, t: i64) -> Option<usize> {
-        if self.sorted {
-            self.starts.partition_point(|&s| s <= t).checked_sub(1)
-        } else {
-            self.starts.iter().rposition(|&s| s <= t)
-        }
+        self.starts.sung_line(t)
     }
 
     /// Fill position in `line` at `ms`: linear within a word, resting between words; all or nothing
     /// without words. `f32` maths matches the former Kotlin exactly.
     pub(crate) fn sung_offset(&self, line: usize, ms: i64) -> f32 {
-        let (Some(&span), Some(&len), Some(&start)) = (self.spans.get(line), self.lens.get(line), self.starts.get(line)) else {
+        let (Some(&span), Some(&len), Some(start)) = (self.spans.get(line), self.lens.get(line), self.starts.start_ms(line)) else {
             return 0.0;
         };
         self.sung_in(span, len, start, ms)
@@ -324,7 +344,7 @@ impl LyricTiming {
 
     /// [`LyricTiming::sung_offset`] for the line's backing vocals.
     pub fn backing_sung(&self, line: usize, ms: i64) -> f32 {
-        let (Some(&span), Some(&len), Some(&start)) = (self.backing_spans.get(line), self.backing_lens.get(line), self.starts.get(line)) else {
+        let (Some(&span), Some(&len), Some(start)) = (self.backing_spans.get(line), self.backing_lens.get(line), self.starts.start_ms(line)) else {
             return 0.0;
         };
         self.sung_in(span, len, start, ms)
@@ -384,13 +404,13 @@ impl LyricTiming {
     /// sung or (with `lively`) animating.
     pub fn quiet_ms(&self, t: i64, lively: bool) -> Option<u32> {
         let next = match self.sung_line(t) {
-            None => self.switch_at.iter().chain(&self.starts).copied().filter(|&s| s > t).min(),
+            None => self.switch_at.iter().chain(&self.starts.ms).copied().filter(|&s| s > t).min(),
             Some(line) => {
                 if lively && self.moving(t) {
                     return None;
                 }
-                let over = self.over_at.filter(|&at| at > t && line + 1 == self.starts.len());
-                let mut next = self.starts.get(line + 1).copied().filter(|&s| s > t).or(over);
+                let over = self.over_at.filter(|&at| at > t && line + 1 == self.starts.ms.len());
+                let mut next = self.starts.start_ms(line + 1).filter(|&s| s > t).or(over);
                 for &(from, to) in [self.spans.get(line), self.backing_spans.get(line)].into_iter().flatten() {
                     for w in &self.words[from as usize..to as usize] {
                         if t >= w.start_ms && t < w.end_ms {
@@ -493,7 +513,7 @@ impl LyricClock {
     /// Shows `line` immediately and returns the seek position (its start minus offset and nudge). While
     /// landing, positions slightly before it hold the display instead of flashing the previous line.
     pub fn tap(&self, line: usize) -> i64 {
-        let Some(&start) = self.timing.starts.get(line) else { return self.shown.load(Relaxed).max(0) };
+        let Some(start) = self.timing.starts.start_ms(line) else { return self.shown.load(Relaxed).max(0) };
         self.shown.store(start, Relaxed);
         self.landing.set(Some(start));
         (start - self.offset - self.nudge.load(Relaxed)).max(0)
@@ -503,7 +523,7 @@ impl LyricClock {
     /// seeking, so a slightly later timing does not flash the previous line. No-op when already at or
     /// past the line, or more than [`LAND_EARLY_MS`] before it.
     pub fn land(&self, line: usize) {
-        let Some(&start) = self.timing.starts.get(line) else { return };
+        let Some(start) = self.timing.starts.start_ms(line) else { return };
         let shown = self.shown.load(Relaxed);
         if !self.timing.synced || self.timing.line_at(shown) >= line as i32 || shown < start - LAND_EARLY_MS {
             return;

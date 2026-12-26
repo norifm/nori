@@ -5,6 +5,7 @@ use nori_model::ItemKey;
 use parking_lot::Mutex;
 
 use crate::race::{lyrics_replaces, LyricsPick};
+use crate::timing::WidgetTiming;
 
 /// Songs whose lyrics are kept besides the one heard.
 pub const KEPT_SONGS: usize = 4;
@@ -201,6 +202,12 @@ impl LyricsHeard {
         true
     }
 
+    /// Prepare the widget from the accepted answer without sending its lyrics back across JNI.
+    pub fn widget_timing(&self, song: ItemKey) -> Option<std::sync::Arc<WidgetTiming>> {
+        let state = self.0.lock();
+        WidgetTiming::new(&state.now.words_of(&song)?.lyrics).map(std::sync::Arc::new)
+    }
+
     pub fn now(&self) -> LyricsNow {
         self.0.lock().now.clone()
     }
@@ -262,6 +269,40 @@ mod tests {
         assert!(h.answer(k("a"), pick("line", LyricsOrigin::Lrclib)), "another source's");
         assert_eq!(h.ended(k("a"), LyricsEnd::Done), None);
         assert_eq!(shown(&h).as_deref(), Some("line"));
+    }
+
+    #[test]
+    fn widget_follows_replacements_seeks_and_kept_answers() {
+        use crate::timing::WidgetLines;
+        use nori_model::LyricsTiming;
+
+        let h = LyricsHeard::new();
+        h.hear(Some(k("a")));
+        assert!(h.widget_timing(k("a")).is_none());
+        let mut pick = words("one/ /three");
+        pick.lyrics.synced = true;
+        for (i, line) in pick.lyrics.lines.iter_mut().enumerate() {
+            line.start_ms = (i as i64 + 1) * 1000;
+        }
+        assert!(h.answer(k("a"), pick.clone()));
+        let first = h.widget_timing(k("a")).unwrap();
+        assert_eq!(first.at(3100, 1.0), WidgetLines { line: Some(2), next: None, wait_ms: None });
+        assert_eq!(first.at(1200, 2.0), WidgetLines { line: Some(0), next: Some(2), wait_ms: Some(400) });
+        assert!(!h.answer(k("a"), pick.clone()));
+
+        pick.lyrics.timing = LyricsTiming::Yours { ms: -500, automatic: None };
+        assert!(h.answer(k("a"), pick));
+        let replacement = h.widget_timing(k("a")).unwrap();
+        let gap = WidgetLines { line: None, next: Some(2), wait_ms: Some(400) };
+        assert_eq!(replacement.at(3100, 1.0), gap);
+        assert_eq!(first.at(3100, 1.0).line, Some(2), "the previous display keeps its own timing");
+
+        h.hear(Some(k("b")));
+        assert!(h.answer(k("b"), words("other")));
+        assert!(h.widget_timing(k("a")).is_none());
+        assert_eq!(h.widget_timing(k("b")).unwrap().at(3100, 1.0), WidgetLines { line: Some(0), next: None, wait_ms: None });
+        h.hear(Some(k("a")));
+        assert_eq!(h.widget_timing(k("a")).unwrap().at(3100, 1.0), gap);
     }
 
     #[test]
