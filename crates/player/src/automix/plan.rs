@@ -1180,6 +1180,8 @@ struct Matched {
     cut_s: f64,
     /// The next song's drop, or where it fills out or starts to sing, lands on the swap.
     lands: bool,
+    /// Only the wider tempo split needs an instrumental run-up.
+    needs_intro: bool,
     /// How long the two are on one beat, bars and ms of the outgoing song.
     bars: f64,
     ms: f64,
@@ -1321,7 +1323,7 @@ fn ease_out(p: &mut TransitionPlan, a: &TrackAnalysis) {
 
 /// The best mix on the beat over the other stretches of either end ([`other_grids`]), finished, when it is better than
 /// the one over the grids in use and nothing would be missed in it.
-fn other_stretches(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSettings, short_cause: &str, by_beats: bool) -> Option<Matched> {
+fn other_stretches(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSettings, short_cause: &str, by_beats: bool, whole: (&TrackAnalysis, &TrackAnalysis)) -> Option<Matched> {
     let (outs, incs) = (other_grids(a, true, room.loose), other_grids(b, false, room.loose));
     if outs.is_empty() && incs.is_empty() {
         return None;
@@ -1333,7 +1335,7 @@ fn other_stretches(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMix
                 continue;
             }
             let over = best.as_ref().map(|b| b.worth).into_iter().chain(room.over).reduce(f64::max);
-            let Ok(m) = matched_pair(x, y, Room { over, ..room }, s, short_cause, by_beats || i + j > 0) else { continue };
+            let Ok(m) = matched_pair(x, y, Room { over, ..room }, s, short_cause, by_beats || i + j > 0, whole) else { continue };
             if best.as_ref().is_some_and(|b| b.worth >= m.worth) {
                 continue;
             }
@@ -1461,7 +1463,7 @@ fn in_one_metre<'x>(a: &'x TrackAnalysis, b: &'x TrackAnalysis, loose: bool) -> 
     (counted(a, b, true), counted(b, a, false))
 }
 
-fn matched_pair(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSettings, short_cause: &str, by_beats: bool) -> Result<Matched, String> {
+fn matched_pair(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSettings, short_cause: &str, by_beats: bool, whole: (&TrackAnalysis, &TrackAnalysis)) -> Result<Matched, String> {
     let (a, b) = in_one_metre(a, b, room.loose);
     let (a, b) = (&*a, &*b);
     let matched = |song: &TrackAnalysis, cause: &str| {
@@ -1471,6 +1473,9 @@ fn matched_pair(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSet
             return Err("the ending has faded below the incoming beat".into());
         }
         end_lines(p, a, b, room, s);
+        if m.needs_intro && !room_to_accelerate(m.finished(a, b, room, s), whole.0, whole.1) {
+            return Err("not enough steady instrumental bars for the tempo change".into());
+        }
         Ok(m)
     };
     if let Some(st) = key_shift(a, b).filter(|_| s.keep_pitch) {
@@ -1654,10 +1659,11 @@ fn made(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_duration_m
     let short = !short_cause.is_empty();
     let mut locked = None;
     let mut poor: Option<Matched> = None;
-    if let (Some(a), Some(b)) = (a, b) {
+    let pairs = a.zip(b).zip(out.zip(inc));
+    if let Some(((a, b), whole)) = pairs {
         if !s.beat_match {
             why_not = "beat matching off".into();
-        } else if let Some(m) = (s.style == MixStyle::Smooth).then(|| other_stretches(a, b, room, s, short_cause, by_beats)).flatten() {
+        } else if let Some(m) = (s.style == MixStyle::Smooth).then(|| other_stretches(a, b, room, s, short_cause, by_beats, whole)).flatten() {
             *matched = Some(Found { worth: m.worth, lands: m.lands });
             return m.plan;
         } else if !grid_ok(a) || !grid_ok(b) {
@@ -1667,7 +1673,7 @@ fn made(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_duration_m
                 MIN_BPM_CONFIDENCE, MIN_STABILITY
             );
         } else {
-            match matched_pair(a, b, room, s, short_cause, by_beats) {
+            match matched_pair(a, b, room, s, short_cause, by_beats, whole) {
                 Ok(m) => {
                     *matched = Some(Found { worth: m.worth, lands: m.lands });
                     match m.fault(a, b, s) {
@@ -1692,15 +1698,15 @@ fn made(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_duration_m
         }
     }
     // Nothing clean of four bars: the two on one beat even so, over both their voices and however far apart in tempo.
-    if let Some((a, b)) = a.zip(b).filter(|_| s.style == MixStyle::Dj && s.beat_match) {
+    if let Some(((a, b), whole)) = pairs.filter(|_| s.style == MixStyle::Dj && s.beat_match) {
         let loose = Room { loose: true, slows: slows_far, ..room };
         let mix = |a: &TrackAnalysis, line: Option<i64>, over: Option<f64>| {
             let loose = Room { line, over, ..loose };
-            other_stretches(a, b, loose, s, short_cause, by_beats).or_else(|| {
+            other_stretches(a, b, loose, s, short_cause, by_beats, whole).or_else(|| {
                 if !grid_ok(a) || !grid_ok(b) {
                     return None;
                 }
-                matched_pair(a, b, loose, s, short_cause, by_beats).ok()?.playable(a, b, loose, s)
+                matched_pair(a, b, loose, s, short_cause, by_beats, whole).ok()?.playable(a, b, loose, s)
             }).filter(|m| !m.short())
         };
         let own = poor.as_ref().map(|m| m.worth);
@@ -3351,9 +3357,9 @@ fn shared_tempo(ratio: f64, limit: f64) -> Option<(f64, f64)> {
 
 /// A DJ's common tempo of two songs. The one everybody is listening to hardly moves, least of all faster, and the next one
 /// does the rest: from about a tenth on a song is heard to hurry or drag. None for two further apart than that takes.
-fn gentle_tempo(ratio: f64) -> Option<(f64, f64)> {
+fn gentle_tempo(ratio: f64, faster: f64) -> Option<(f64, f64)> {
     let incoming = ratio.clamp(1.0 - NEXT_FREE, 1.0 + NEXT_FREE);
-    let outgoing = (incoming / ratio).clamp(1.0 - OLD_SLOWER, 1.0 + OLD_FASTER);
+    let outgoing = (incoming / ratio).clamp(1.0 - OLD_SLOWER, 1.0 + faster);
     let incoming = ratio * outgoing;
     ((incoming - 1.0).abs() <= NEXT_LIMIT + 1e-9).then_some((outgoing, incoming))
 }
@@ -3364,6 +3370,45 @@ const NEXT_FREE: f64 = 0.08;
 const NEXT_LIMIT: f64 = 0.12;
 const OLD_SLOWER: f64 = 0.08;
 const OLD_FASTER: f64 = 0.04;
+/// A little extra acceleration can carry the groove into a long instrumental opening.
+/// Only try it when the usual split would leave the next song playing too slowly.
+const FASTER_INTO_INTRO: f64 = 0.06;
+
+/// Leave a long run-up for the incoming record. Check for an unlisted
+/// vocal too, allowing up to a second of stray hits in the voice part.
+fn instrumental_intro(b: &TrackAnalysis) -> bool {
+    use crate::types::Edge;
+    const RUN_UP_MS: i64 = 30_000;
+    let Some(head) = &b.head else { return false };
+    let from = (b.silence_start_ms / Edge::LEVEL_MS).max(0) as usize;
+    let blocks = (RUN_UP_MS / Edge::LEVEL_MS) as usize;
+    !sings_before(b, b.silence_start_ms as f64 + RUN_UP_MS as f64)
+        && moves::first_lead(b).is_none_or(|t| t as f64 >= b.silence_start_ms as f64 + 2.0 * bar_ms(b))
+        && head.part(ear::VOICE).get(from..from + blocks).is_some_and(|levels| {
+            let sung = levels.iter().filter(|&&v| -0.5 * f32::from(v) >= b.lufs - 10.0).count();
+            sung as i64 * Edge::LEVEL_MS <= 1_000
+        })
+}
+
+fn room_to_accelerate(mut p: TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> bool {
+    // A short alternative grid can be tight even when both sets of drums
+    // are audibly apart. Check the marks playback sees across the whole mix.
+    let (left, right) = in_one_metre(a, b, p.kind == TransitionKind::BeatMatched);
+    warp::settle(&mut p, &left, &right);
+    let hand = p.bass_swap.map_or(p.out_fade_start_ms, |s| s.at_ms + s.len_ms);
+    let incoming = |t: i64| p.in_start_ms as f64 + p.in_song_ms(t as f64);
+    let last = p.out_start_ms as f64 + p.out_heard_ms(p.out_fade_end_ms as f64);
+    if !moves::no_drums(b, incoming(p.in_fade_end_ms), incoming(p.out_fade_end_ms)) && warp::apart_s(&p, a, b) > 2.0 * APART_FREE_S {
+        return false;
+    }
+    // A held note can outlast the word timing. Conversely, an untimed
+    // voice estimate can run into silence after the last audible block.
+    let played_out = a.vocals.is_empty() && last + super::loudness::BLOCK_MS as f64 >= a.silence_end_ms as f64;
+    p.in_start_ms - b.silence_start_ms <= MAX_SKIP_MS
+        && !sings_before(b, incoming(hand) + 2.0 * bar_ms(b))
+        && (played_out || !sings_after(a, last))
+        && moves::sings_over(a, a.tail.as_ref(), true, last - 250.0, 10.0) == Some(false)
+}
 
 /// The two songs on one beat, the incoming one counted in half or double time where that brings it nearer. A tempo gap too
 /// wide for one of them is shared out.
@@ -3379,7 +3424,10 @@ fn beat_matched(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSet
     let split = if pct <= alone + 1e-9 {
         None
     } else if crosses_tempos(s) {
-        gentle_tempo(ratio)
+        gentle_tempo(ratio, OLD_FASTER).or_else(|| {
+            let extra = gentle_tempo(ratio, FASTER_INTO_INTRO)?;
+            (s.filter_effects && room.line.is_none() && instrumental_intro(b)).then_some(extra)
+        })
     } else if s.keep_pitch && pct <= (2.0 * max_pct).min(SPLIT_MAX_PCT) + 1e-9 {
         shared_tempo(ratio, limit)
     } else {
@@ -3418,7 +3466,7 @@ fn beat_matched(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSet
     let back = k.beats.inc.first().is_some_and(|x| b.intro_grid_from_ms > 0 && b.intro_grid_from_ms < x.at_ms && counts_back(b, x.at_ms, 60_000.0 / bpm_b));
     let k = Lock { back, ..k };
     if let Some(plan) = sung_coda(a, b, room, s, &k) {
-        return Ok(Matched { worth: SUNG_CODA_WORTH, shared_s: 0.0, cut_s: 0.0, lands: false, bars: (plan.duration_ms - plan.in_heard_ms()) as f64 / k.bar, ms: (plan.duration_ms - plan.in_heard_ms()) as f64, plan });
+        return Ok(Matched { worth: SUNG_CODA_WORTH, shared_s: 0.0, cut_s: 0.0, lands: false, needs_intro: false, bars: (plan.duration_ms - plan.in_heard_ms()) as f64 / k.bar, ms: (plan.duration_ms - plan.in_heard_ms()) as f64, plan });
     }
     let windows = drop_aligned(a, b, room, bpm_b, &k);
     if windows.is_empty() {
@@ -3427,6 +3475,7 @@ fn beat_matched(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSet
     // The windows best first, each finished and locked to the beats; one that has to follow them beat by beat costs
     // for how far its tempo strays. A window scores no more finished than laid out, so the search stops at the first
     // that cannot beat the best found. One that cuts or covers singing is kept only for want of another.
+    let needs_intro = crosses_tempos(s) && split.is_some_and(|(out, _)| out > 1.0 + OLD_FASTER);
     let mut best: Option<(bool, f64, Matched)> = None;
     let mut why = String::new();
     // Where the beats parted: a window over the same stretch at the same places parts there too.
@@ -3475,7 +3524,7 @@ fn beat_matched(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSet
                 let side = if prof.layers { heard_cost(a, b, &p, &k, w.dur, cut, s) } else { 0.0 };
                 let net = most - side;
                 if best.as_ref().is_none_or(|b| (clean, net) > (b.0, b.1 + 1e-9)) {
-                    best = Some((clean, net, Matched { worth: net, shared_s: shared, cut_s, lands: matches!(w.landing, Landing::Drop | Landing::IntroEnd | Landing::Full | Landing::Voice), bars: w.dur / k.bar, ms: w.dur, plan: p }));
+                    best = Some((clean, net, Matched { worth: net, shared_s: shared, cut_s, needs_intro, lands: matches!(w.landing, Landing::Drop | Landing::IntroEnd | Landing::Full | Landing::Voice), bars: w.dur / k.bar, ms: w.dur, plan: p }));
                 }
             }
             Err(e) => {
@@ -7283,6 +7332,22 @@ mod tests {
         assert_eq!(outside_grid_cost(&mix, (&run, &b), (&a, &b)), 0., "the drums are gone by then");
     }
 
+    #[test]
+    fn a_loose_beat_rules_out_extra_acceleration_only_where_the_drums_play() {
+        let drums = || Edge { parts: vec![20; Edge::LEVELS * 4], ..Edge::default() };
+        let mut a = TrackAnalysis { outro_beats: beats_at(210_000., 240_000., |_| 0.), tail: Some(drums()), ..track(120.) };
+        a.tail.as_mut().unwrap().parts[3 * Edge::LEVELS..].fill(160);
+        let mut b = TrackAnalysis {
+            intro_beats: beats_at(0., 30_000., |i| if i >= 24 { 150. } else { 0. }),
+            head: Some(drums()), ..track(120.)
+        };
+        let mut mix = blank(TransitionKind::BeatMatched, 210_000, 0, 30_000, String::new());
+        (mix.in_fade_end_ms, mix.out_fade_start_ms) = (1000, 24_000);
+        assert!(!room_to_accelerate(mix.clone(), &a, &b));
+        b.head.as_mut().unwrap().parts[..Edge::LEVELS].fill(160);
+        assert!(room_to_accelerate(mix, &a, &b));
+    }
+
     /// The incoming song's beats run 0.7 % slower than its grid and few of them fall on attacks: a mix on it is held to
     /// all its beats, not let through unchecked, which drifted a real mix 100 ms apart.
     #[test]
@@ -8870,7 +8935,7 @@ mod tests {
         let a = profiled(TrackAnalysis { tail: parts(), lufs: -11.0, ..track(120.0) }, band);
         let b = profiled(TrackAnalysis { head: parts(), lufs: -11.0, ..track(122.0) }, band);
         let room = Room { out_dur: a.duration_ms, in_dur: b.duration_ms, max_len: 40_000, slows: None, loose: true, line: None, over: None };
-        let mixed = |a: &TrackAnalysis| matched_pair(a, &b, room, &dj(), "", false).expect("they share a beat").finished(a, &b, room, &dj());
+        let mixed = |a: &TrackAnalysis| matched_pair(a, &b, room, &dj(), "", false, (a, &b)).expect("they share a beat").finished(a, &b, room, &dj());
         assert_eq!(mixed(&TrackAnalysis { beats_per_bar: 2, ..a.clone() }), mixed(&a));
     }
 
@@ -8950,6 +9015,48 @@ mod tests {
         // As loud as the last one: nothing to make up for.
         bridge::lift(&mut p, &a, &b(0), MixStyle::Smooth);
         assert_eq!(p.fader_ride.filter(|r| r.db > 0.0 && r.window != ride.window), None);
+    }
+
+    #[test]
+    fn riding_one_deck_to_a_nearby_tempo_needs_no_instrumental_intro() {
+        let a = profiled(track(119.0), band);
+        let b = TrackAnalysis { vocal_start_ms: 8_060, vocal_end_ms: 194_000, ..profiled(track(128.0), band) };
+        let s = AutoMixSettings { max_transition_s: 9.0, ..dj() };
+        let p = plan(Some(&a), Some(&b), 240_000, 240_000, &s);
+        assert!(p.out_glide.is_some_and(|g| g.to > 1.04), "{}", p.reason);
+        assert_eq!(p.tempo_ratio, 1.0);
+        assert!(p.in_start_ms < b.vocal_start_ms);
+    }
+
+    #[test]
+    fn a_long_instrumental_opening_can_catch_a_slower_groove_before_the_first_line() {
+        let drums = || Edge {
+            levels: vec![20; Edge::LEVELS],
+            parts: [20, 32, 44, 160].into_iter().flat_map(|x| std::iter::repeat_n(x, Edge::LEVELS)).collect(),
+            ..Edge::default()
+        };
+        let a = TrackAnalysis { tail: Some(drums()), ..profiled(track(118.0), band) };
+        let b = TrackAnalysis {
+            head: Some(drums()), vocal_start_ms: 58_000, vocal_end_ms: 180_000,
+            ..profiled(track(140.0), band)
+        };
+        let play = |a, b, s: &AutoMixSettings| plan(Some(a), Some(b), 240_000, 240_000, s);
+        let p = play(&a, &b, &dj());
+        assert!(p.kind.beat_matched(), "{}", p.reason);
+        let glide = p.out_glide.expect(&p.reason);
+        assert!(glide.to > 1.04 && glide.to <= 1.06 && glide.window.end_ms <= p.in_heard_ms());
+        assert!(p.out_heard_ms(glide.window.end_ms as f64) >= 2.0 * bar_ms(&a) - 1.0);
+        assert!((118.0 * glide.to - 140.0 * p.tempo_ratio).abs() < 0.01);
+        assert!(p.in_start_ms as f64 + p.in_song_ms(p.out_fade_end_ms as f64) < b.vocal_start_ms as f64);
+        let early = TrackAnalysis { vocal_start_ms: 1_000, ..b.clone() };
+        let mut unlisted = b.clone();
+        unlisted.head.as_mut().unwrap().parts[3 * Edge::LEVELS..][5..15].fill(22);
+        let mut sung = a.clone();
+        sung.tail.as_mut().unwrap().parts[3 * Edge::LEVELS..].fill(22);
+        let tighter = AutoMixSettings { max_tempo_change_pct: 6.0, ..dj() };
+        for p in [play(&a, &early, &dj()), play(&a, &unlisted, &dj()), play(&sung, &b, &dj()), play(&a, &b, &tighter)] {
+            assert!(!p.kind.beat_matched(), "{}", p.reason);
+        }
     }
 
     #[test]

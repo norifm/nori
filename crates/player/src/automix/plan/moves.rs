@@ -709,7 +709,7 @@ fn riff_on_fade(p: &Pair, b: &TrackAnalysis, into: &[Landing], beat: f64) -> Opt
 
 /// A wordless hook can be the first line, well before the first timed word.
 /// Require a second strong block so a single hit cannot stand in for a voice.
-fn first_lead(b: &TrackAnalysis) -> Option<i64> {
+pub(super) fn first_lead(b: &TrackAnalysis) -> Option<i64> {
     let up = |x: &u8| -0.5 * f32::from(*x) >= b.lufs - LEAD_UNDER_DB;
     let first = b.head.as_ref()?.part(ear::VOICE).windows(3).position(|w| up(&w[0]) && w[1..].iter().any(up))?;
     Some(first as i64 * Edge::LEVEL_MS + Edge::LEVEL_MS / 2)
