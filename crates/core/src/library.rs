@@ -1174,6 +1174,36 @@ pub(crate) mod tests {
         assert_eq!(nori_transfers::kept::kept(&mut c.core.db.lock()).unwrap(), ["p1"]);
     }
 
+    #[test]
+    fn a_kept_playlist_edit_survives_sync_waiting_for_another_playlist() {
+        use crate::sources::{PlaylistChange, PlaylistChanged};
+        use futures_util::FutureExt;
+        let (c, wire) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
+        wire.route("getPlaylists", r#"{"subsonic-response":{"status":"ok","playlists":{"playlist":[{"id":"p","name":"p"},{"id":"q","name":"q"}]}}}"#);
+        for id in ["p", "q"] {
+            c.core.download_playlist(id.into(), vec![Song::only_id(id.into())]).unwrap();
+            wire.route(&format!("id={id}"), &format!(r#"{{"subsonic-response":{{"status":"ok","playlist":{{"id":"{id}","name":"{id}","entry":[{{"id":"{id}","title":"{id}"}}]}}}}}}"#));
+        }
+        c.core.download_settle(vec![ItemKey::own("p"), ItemKey::own("q")], vec![true; 2]).unwrap();
+        *wire.held_route.lock() = Some("id=q".into());
+        let mut sync = std::pin::pin!(c.kept_playlists_sync(crate::transfers::KeptCheck::Opened));
+        assert!(sync.as_mut().now_or_never().is_none());
+        assert!(wire.asked().last().unwrap().contains("id=q"));
+
+        wire.unroute("id=p");
+        wire.route("updatePlaylist", crate::client::tests::OK);
+        wire.route("id=p", r#"{"subsonic-response":{"status":"ok","playlist":{"id":"p","name":"p","entry":[{"id":"p","title":"p"},{"id":"new","title":"new"}]}}}"#);
+        let playlist = crate::Playlist { id: "p".into(), name: "p".into(), owner: Some("u".into()), ..Default::default() };
+        let add = PlaylistChange::Add { songs: vec![Song::only_id("new".into())] };
+        let PlaylistChanged::Done { kept } = block(c.clone().playlist_change(playlist, add)).unwrap() else { panic!("refused") };
+        assert_eq!(kept.queued.fresh, [ItemKey::own("new")]);
+        c.core.download_settle(kept.queued.fresh, vec![true]).unwrap();
+        wire.release();
+        assert_eq!(block(sync).unwrap(), Default::default());
+        let offline = c.core.downloaded_playlist("p".into(), None, false).unwrap().unwrap();
+        assert_eq!(offline.songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["p", "new"]);
+    }
+
     /// Keeping up a playlist edited here reads it once: its open page and the "Add to playlist" picker
     /// show that answer. One that fails, or holds no playlist, lets no download go.
     #[test]

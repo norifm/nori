@@ -430,11 +430,11 @@ impl Core {
         let source = member.map(|(m, _)| m.to_string());
         let keeper = member.map_or(self, |(_, c)| c);
         let (queued, update) = self.queue_playlist(keeper, &source, id, songs)?;
-        let gone = kept::apply(&mut keeper.db.lock(), &[update])?;
+        let gone = kept::apply(&mut keeper.db.lock(), update)?;
         Ok(KeptChange { queued, gone: gone.into_iter().map(|id| ItemKey { source: source.clone(), id }).collect() })
     }
 
-    /// Keep just the song IDs for the membership update once the rest of the source has answered.
+    /// Only fresh downloads belong to the kept playlists. A song already saved on its own stays independent.
     fn queue_playlist(&self, keeper: &Core, source: &Option<String>, id: String, songs: Vec<crate::Song>) -> crate::Result<(DownloadQueued, Update)> {
         let held = songs.iter().filter(|s| s.source == *source).map(|s| s.id.clone()).collect();
         let queued = self.download_queue(songs)?;
@@ -768,8 +768,7 @@ impl Client {
             return Ok(());
         }
         let Page::Playlists { v: listed } = c.read_now(Read::PlaylistList).await? else { return Ok(()) };
-        let mut updates = Vec::new();
-        let mut reads = Vec::new();
+        let mut departures = kept::Departures::default();
         for id in kept {
             if let Some(p) = listed.iter().find(|p| p.id == id) {
                 // As the list says it was when its songs were read last. A day on they are read anyway: Navidrome
@@ -784,20 +783,15 @@ impl Client {
                 let Ok(songs) = c.playlist_songs_answered(id.clone()).await else { continue };
                 let songs = songs.into_iter().map(|s| crate::Song { source: source.clone(), ..s }).collect();
                 let (queued, update) = self.core.queue_playlist(&c.core, &source, id, songs)?;
+                departures.record(&mut c.core.db.lock(), update)?;
                 change.add(KeptChange { queued, gone: Vec::new() });
-                updates.push(update);
-                reads.push((key, format!("{version} {now}")));
+                c.core.kv_put(&key, &format!("{version} {now}"));
             } else {
-                updates.push(Update::Vanished(id));
+                departures.record(&mut c.core.db.lock(), Update::Vanished(id))?;
             }
         }
-        if !updates.is_empty() {
-            let gone = kept::apply(&mut c.core.db.lock(), &updates)?;
-            change.gone.extend(gone.into_iter().map(|id| ItemKey { source: source.clone(), id }));
-            for (key, value) in reads {
-                c.core.kv_put(&key, &value);
-            }
-        }
+        let gone = departures.finish(&mut c.core.db.lock())?;
+        change.gone.extend(gone.into_iter().map(|id| ItemKey { source: source.clone(), id }));
         Ok(())
     }
 
