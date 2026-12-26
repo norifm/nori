@@ -4342,7 +4342,7 @@ impl App {
             // Why playback stopped is the error before it, kept on screen; bridging shows with the queue.
             // How a jam's host is followed is the core's jam controls' to show.
             // What a station announces is its song's title, read with what plays.
-            Event::Title(_) | Event::Stopped { .. } | Event::Bridge { .. } | Event::Waiting(false) | Event::Position { .. } | Event::Placed { .. } | Event::Awake(_) | Event::Following(_) | Event::LongPause | Event::Focus { .. } => {}
+            Event::Title(_) | Event::Stopped { .. } | Event::Bridge { .. } | Event::Waiting(false) | Event::Position { .. } | Event::Placed { .. } | Event::Awake(_) | Event::Following(_) | Event::OutputPlaying(_) | Event::LongPause | Event::Focus { .. } => {}
         }
     }
 

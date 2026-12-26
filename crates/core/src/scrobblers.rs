@@ -399,7 +399,7 @@ impl Client {
         Ok(SavedScrobbler { secret, session: key.into(), user: user.into(), ..account })
     }
 
-    /// Tells what [`nori_queue::Session::scrobble_track`] said to the played song's source
+    /// Sends track changes and first plays reported by the queue to the played song's source
     /// ([`Client::tell_source`]), and to the accounts that are on of the profile that keeps the song (a
     /// group's member), whatever those say: their accounts are their own. A play the server can't take
     /// now waits in its queue of writes; one an account can't, in `scrobbles_waiting`.
@@ -740,6 +740,43 @@ mod tests {
 
         fake.answer(r#"{"code":200,"valid":false}"#);
         assert!(block(c.sign_in_scrobbler(form)).is_err());
+    }
+
+    #[test]
+    fn a_paused_restore_waits_for_play() {
+        use crate::scrobble::TrackChange;
+
+        let (c, fake) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
+        profile(&c, vec![listenbrainz()], true);
+        fake.route("/rest/scrobble", crate::client::tests::OK);
+        fake.route("/submit-listens", "{}");
+        let session = &c.core.session;
+        session.register(vec![song("a")]);
+        let start = 1_700_000_000_000;
+        block(c.scrobble(session.scrobble_track(Some(crate::ItemKey::own("a")), TrackChange::Moved, false, 0, start - 7_200_000, 0)));
+        assert!(fake.asked().is_empty());
+        assert!(session.hand_listen(7, &crate::ItemKey::own("a"), 1_000).is_none());
+
+        // Two hours later the player reports Play, with no second track change.
+        // The monotonic clock stood still during sleep.
+        block(c.scrobble(session.scrobble_playing(true, 2_000, start).unwrap()));
+        assert!(fake.asked().iter().any(|url| url.ends_with("&id=a&submission=false")));
+        assert!(session.scrobble_playing(true, 12_000, start + 10_000).is_none());
+        assert!(session.scrobble_playing(false, 42_000, start + 40_000).is_none());
+        assert!(session.scrobble_playing(true, 102_000, start + 100_000).is_none());
+        block(c.scrobble(session.scrobble_track(None, TrackChange::Ended, false, 162_000, start + 160_000, 0)));
+
+        let asked = fake.asked();
+        assert_eq!(asked.len(), 4, "one announcement and one listen per service");
+        assert!(asked.iter().any(|url| url.ends_with(&format!("&id=a&submission=true&time={start}"))));
+        let sent = fake.sent.lock();
+        let listen = |i: usize| serde_json::from_str::<Value>(sent[i].json.as_deref().unwrap()).unwrap();
+        assert_eq!(listen(0)["listen_type"], "playing_now");
+        assert_eq!(listen(1)["payload"][0]["listened_at"], start / 1000);
+        session.settings.writer.flush();
+        let history = c.core.history_recent(10, None, true).unwrap().0;
+        assert_eq!(history.len(), 1);
+        assert_eq!((history[0].started_ms, history[0].heard_ms), (start, 100_000));
     }
 
     /// Each account on is told the play and what plays now; one off, nothing.

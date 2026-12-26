@@ -38,8 +38,8 @@ fn a_handed_listen_preserves_other_queue_entries() {
     session.receive_listen(Some(Listen { song_id: "same".into(), started_ms: 500, heard_ms: 60_000 }), Some(&song));
     let old = session.scrobble_track(Some(ItemKey::own("same")), TrackChange::Moved, true, 120_000, 121_000, 0);
     assert_eq!((old.counted.map(|s| s.id).as_deref(), old.counted_at), (Some("same"), 1_000), "the receiving device's old queue entry still counts");
-    session.scrobble_playing(false, 140_000);
-    session.scrobble_playing(true, 200_000);
+    assert!(session.scrobble_playing(false, 140_000, 141_000).is_none());
+    assert!(session.scrobble_playing(true, 200_000, 201_000).is_none());
     let handed = session.scrobble_track(Some(ItemKey::own("same")), TrackChange::Looped, true, 240_000, 241_000, 0);
     assert_eq!((handed.counted.map(|s| s.id).as_deref(), handed.counted_at), (Some("same"), 500), "the handed listen excludes the pause");
     let repeated = session.scrobble_track(None, TrackChange::Ended, false, 300_000, 301_000, 0);

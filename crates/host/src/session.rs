@@ -2258,15 +2258,12 @@ impl Handle {
         let q = &self.core.session;
         let (now, wall) = (monotonic_ms(), nori_core::db::now_ms());
         let tz = (nori_core::library::local_offset_s(wall / 1000) * 1000) as i32;
-        let playing = self.engine.status_with(|s| s.state == State::Playing);
+        let playing = || self.engine.status_with(|s| s.output_playing);
         let send = match e {
-            Event::Song { id, .. } => Some(q.scrobble_track(Some(id.clone()), TrackChange::Moved, playing, now, wall, tz)),
-            Event::Looped { id, .. } => Some(q.scrobble_track(Some(id.clone()), TrackChange::Looped, playing, now, wall, tz)),
+            Event::Song { id, .. } => Some(q.scrobble_track(Some(id.clone()), TrackChange::Moved, playing(), now, wall, tz)),
+            Event::Looped { id, .. } => Some(q.scrobble_track(Some(id.clone()), TrackChange::Looped, playing(), now, wall, tz)),
             Event::State(State::Ended) => Some(q.scrobble_track(None, TrackChange::Ended, false, now, wall, tz)),
-            Event::State(s) => {
-                q.scrobble_playing(*s == State::Playing, now);
-                None
-            }
+            Event::OutputPlaying(on) => q.scrobble_playing(*on, now, wall),
             _ => None,
         };
         if let Some(send) = send.filter(|s| s.counted.is_some() || s.playing.is_some()) {
@@ -3174,21 +3171,24 @@ mod tests {
         s.close();
     }
 
-    /// The URLs asked of it; every request answered with an empty page, every song refused.
+    /// The URLs asked of it. Songs are refused unless the test serves a delayed tone.
     #[derive(Default)]
-    struct Asked(parking_lot::Mutex<Vec<String>>);
+    struct Asked {
+        urls: parking_lot::Mutex<Vec<String>>,
+        slow_song: Option<nori_engine::testing::Virtual>,
+    }
 
     impl Asked {
         /// How many of the URLs asked start with `prefix`.
         fn of(&self, prefix: &str) -> usize {
-            self.0.lock().iter().filter(|url| url.starts_with(prefix)).count()
+            self.urls.lock().iter().filter(|url| url.starts_with(prefix)).count()
         }
     }
 
     #[async_trait::async_trait]
     impl Transport for Asked {
         async fn get(&self, url: String, _: u32) -> Result<TransportResponse, TransportError> {
-            self.0.lock().push(url);
+            self.urls.lock().push(url);
             Ok(TransportResponse { status: 200, body: br#"{"subsonic-response":{"status":"ok","version":"1.16.1"}}"#.to_vec(), headers: Vec::new() })
         }
 
@@ -3205,8 +3205,12 @@ mod tests {
 
     impl ByteSource for Asked {
         fn open(&self, url: &str, _: u64) -> Result<Body, nori_engine::OpenError> {
-            self.0.lock().push(url.into());
-            Err("refused".into())
+            use nori_engine::testing::{sine, wav};
+            self.urls.lock().push(url.into());
+            let Some(clock) = &self.slow_song else { return Err("refused".into()) };
+            clock.wait_until(2_000_000_000);
+            let bytes = wav(44_100, &sine(44_100, 440.0, 10.0, 16_000.0));
+            Ok(Body { start: 0, len: Some(bytes.len() as u64), reader: Box::new(std::io::Cursor::new(bytes)) })
         }
     }
 
@@ -3664,6 +3668,65 @@ mod tests {
         let s = open();
         assert_eq!(s.core.session.playlist(|p| p.current()), None);
         assert!(s.core.load_queue().unwrap().songs.is_empty());
+        s.close();
+    }
+
+    #[test]
+    fn a_restored_queue_announces_now_playing_once_on_play() {
+        use nori_engine::testing::{Stepper, Virtual};
+        use std::time::Duration;
+
+        let dir = nori_testdir::TempDir::new("host-restore-scrobble");
+        let settings = nori_core::settings_store::Settings::new();
+        let mut prefs = settings.open(&db_path(dir.path())).unwrap();
+        prefs.remote_control = false;
+        prefs.auto_fill = None;
+        settings.put(prefs);
+        let queue = Arc::new(nori_core::queue::Session::new(settings));
+        let song = Song { id: "a".into(), duration: 10, suffix: "wav".into(), ..Default::default() };
+        let profile = SavedServer { id: "own".into(), url: "http://music.invalid".into(), user: "ann".into(), password: "pw".into(), ..Default::default() };
+        let core = Core::new(db_path(dir.path()), profile.id.clone(), queue.clone()).unwrap();
+        core.configure_profile(profile.clone()).unwrap();
+        core.save_queue(nori_core::PlayQueue { songs: vec![song], position_ms: 500, ..Default::default() }).unwrap();
+        drop(core);
+
+        let tasks = Arc::new(nori_tasks::Native::new("host-scrobble").unwrap());
+        let (card, clock) = (test_card::Card::new(), Virtual::default());
+        let http = Arc::new(Asked { slow_song: Some(clock.clone()), ..Default::default() });
+        let time = Stepper::new(clock.clone(), card.pull.clone());
+        let open = Open { http: http.clone(), tasks: tasks.clone(), ..test_open(queue, dir.path(), profile, Box::new(card.clone())) };
+        let s = Session::open_on(open, clock).unwrap();
+        time.clock.settle();
+        tasks.settle();
+        let requests = || http.of("http://music.invalid/rest/scrobble");
+        assert_eq!(s.engine.status().position_ms, 500);
+        assert_eq!(requests(), 0);
+
+        // Cancel a start before the first bytes arrive, then try again while still waiting.
+        let waiting = || {
+            time.run(Duration::from_millis(500));
+            tasks.settle();
+            let st = s.engine.status();
+            assert_eq!((st.state, st.buffering), (State::Playing, true));
+            assert!(card.heard.lock().is_empty());
+        };
+        s.resume();
+        waiting();
+        s.engine.pause_now();
+        time.run(Duration::from_millis(500));
+        tasks.settle();
+        assert_eq!(s.engine.status().state, State::Paused);
+        assert!(card.heard.lock().is_empty());
+        assert_eq!(requests(), 0, "an aborted start must not announce the song");
+        assert!(s.core.session.hand_listen(7, &ItemKey::own("a"), monotonic_ms()).is_none());
+        s.resume();
+        waiting();
+        assert_eq!(requests(), 0, "still buffering");
+        time.run(Duration::from_secs(3));
+        tasks.settle();
+        assert!((card.last_second_hz() - 440.0).abs() < 5.0);
+        assert_eq!(requests(), 1);
+        assert!(http.urls.lock().iter().any(|url| url.ends_with("&id=a&submission=false")));
         s.close();
     }
 

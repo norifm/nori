@@ -286,6 +286,10 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
     private var lastError: String? = null
     /** The engine waits for a song's bytes with nothing left to play (its buffering event). */
     private var buffering = false
+    // Media3 can report isPlaying as soon as Play is requested, before the engine has started.
+    internal var outputPlaying = false
+        private set
+    internal var onOutputPlayingChanged: ((Boolean) -> Unit)? = null
     /**
      * Said once, by the next state: the engine moved on by itself (a song ended into the next), or put the
      * music somewhere without a jump asked for (another path, the audio chip to the CPU or back), so the
@@ -825,6 +829,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         var remoteChanged = false
         var longPause = false
         val wasFollowing = following
+        val wasPlaying = outputPlaying
         while (true) {
             val e = RustPlayerJni.event(h)
             if (e < 0) break
@@ -840,6 +845,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
                     }
                     EVENT_STOPPED -> stoppedByItself()
                     EVENT_BUFFERING -> { buffering = arg != 0; remoteChanged = true }
+                    EVENT_OUTPUT_PLAYING -> outputPlaying = arg != 0
                     EVENT_LOOPED -> { onLoop(arg, RustPlayerJni.eventJumps(h)); remoteChanged = true }
                     EVENT_TITLE -> onAnnounced(RustPlayerJni.eventText(h))
                     // A mix was planned, became audible or ended. Update local and remote observers.
@@ -861,6 +867,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         }
         dev.nori.music.surviving("following the engine failed", ::follow)
         invalidateState()
+        if (outputPlaying != wasPlaying) onOutputPlayingChanged?.invoke(outputPlaying)
         if (remoteChanged) onRemoteStateChanged?.invoke()
         // In the drain, which a release cancels: never after the player was let go.
         if (longPause) onLongPause?.invoke()
@@ -1268,6 +1275,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         const val EVENT_LONG_PAUSE = 14
         const val EVENT_FOCUS = 15
         const val EVENT_MIX_OUT = 16
+        const val EVENT_OUTPUT_PLAYING = 17
 
         val ATTRIBUTES: AudioAttributes = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build()
         val PLATFORM_ATTRIBUTES: android.media.AudioAttributes = android.media.AudioAttributes.Builder()

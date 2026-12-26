@@ -270,6 +270,7 @@ class PlaybackService : MediaLibraryService() {
         // core handed a failure to the bridge.
         offlineBridge = OfflineBridge(this, player, { nori.coreNow }, { nori.client }, nori.session, scope, ::applyEdit, ::skipAfterError)
         player.onBridge = ::bridge
+        player.onOutputPlayingChanged = { scrobbler.onPlaying(it && player.isPlaying) }
         // Paused a long while: the engine let its output go and opens it again on play. The session stays
         // paused, its notification with it (onUpdateNotificationAsync); the place is saved in case the process
         // goes meanwhile.
@@ -582,7 +583,7 @@ class PlaybackService : MediaLibraryService() {
             // The player walked the core's queue itself (explicit songs skipped, each song's volume set):
             // this is only the song the ear arrived on.
             refreshButtons()
-            scrobbler.onTrack(item?.key, if (looped) dev.nori.music.ffi.queue.TrackChange.LOOPED else dev.nori.music.ffi.queue.TrackChange.MOVED, player.isPlaying)
+            scrobbler.onTrack(item?.key, if (looped) dev.nori.music.ffi.queue.TrackChange.LOOPED else dev.nori.music.ffi.queue.TrackChange.MOVED, player.isPlaying && player.outputPlaying)
             if (looped) return
             // What a new song asks for is the core's, in one answer (rules.rs song_arrived): the queue saved
             // a moment later, songs fetched for its end, the offline bridge's turn, fetching ahead, and the
@@ -624,7 +625,6 @@ class PlaybackService : MediaLibraryService() {
             observer?.playing(isPlaying)
             nori.sync.playing(isPlaying)
             announce()
-            scrobbler.onPlaying(isPlaying)
         }
 
         /**

@@ -188,6 +188,9 @@ const NOTES_AT_ONCE: i64 = 4;
 const STRIKES: u32 = 3;
 /// How soon to look again after a bad reading or a pending end of stream, ms.
 const LOOK_AGAIN_MS: i64 = 300;
+/// First-frame checks after starting an offload track. Back off through slow starts, then leave
+/// a permanently silent counter to the watchdog.
+const FIRST_FRAME_MS: [i64; 5] = [300, 1_000, 2_000, 4_000, 8_000];
 /// The watchdog's least slack, ms (an S21 FE's count stood 2.8 s with the screen off while playing).
 const STUCK_SLACK_MS: i64 = 10_000;
 /// The slack grows to twice the longest standstill seen, up to this.
@@ -519,6 +522,11 @@ impl Offload {
 
     pub(crate) fn playing(&self) -> bool {
         self.playing && self.active()
+    }
+
+    /// The output clock has advanced since open or flush. A seek's starting offset is not playback.
+    pub(crate) fn presenting(&self) -> bool {
+        self.started() && self.t.heard_at > 0
     }
 
     /// A track is playing, so this path's watchdog judges stalls ([`Offload::stuck`]).
@@ -1459,6 +1467,16 @@ impl Offload {
         }
         if !self.playing || self.t.placed.is_empty() {
             return d;
+        }
+        // A whole song can fit in one write. Check for the first frame before sleeping until its
+        // end. Bound these startup checks even on devices whose counters never advance.
+        if let Some((start, _)) = self.t.play_clock.filter(|_| self.t.heard_at == 0 && self.t.written_frames > 0) {
+            for delay in FIRST_FRAME_MS {
+                if start + delay > self.now_ms {
+                    at(start + delay - self.now_ms);
+                    break;
+                }
+            }
         }
         if self.t.strikes > 0 || self.t.head.lower.is_some() || self.t.stamp.lower.is_some() || self.t.eos == Eos::Due {
             at(LOOK_AGAIN_MS);

@@ -146,6 +146,8 @@ pub enum Event {
     Output { name: String },
     /// Playback ran dry waiting for a song's bytes (`true`), or resumed.
     Buffering(bool),
+    /// Listening started or stopped. Offload can be Playing before the first frame reaches the output.
+    OutputPlaying(bool),
     /// Playback stopped by itself (the queue's rules). `plays`: see [`Engine::superseded`].
     Stopped { plays: u64 },
     /// What a live stream announces, when playback reaches it.
@@ -261,6 +263,8 @@ pub struct Status {
     /// Playing but not heard: waiting for bytes, or a start not heard yet. Written with `state`, so a
     /// reader never sees a start as playing before [`Event::Buffering`] says otherwise.
     pub buffering: bool,
+    /// As last said by [`Event::OutputPlaying`].
+    pub output_playing: bool,
     /// Holding a song the network would not bring, to try it again ([`Event::Waiting`]).
     pub waiting: bool,
     /// Following another device ([`Event::Following`]), its music held here by this one's own pause.
@@ -297,6 +301,7 @@ impl Default for Status {
             pcm_why: None,
             awake: true,
             buffering: false,
+            output_playing: false,
             waiting: false,
             held: false,
             file_quality: None,
@@ -1026,6 +1031,7 @@ struct Told {
     waited: Option<(i64, bool)>,
     /// Music was heard playing at the last report, through any jump since.
     audible: bool,
+    output_playing: bool,
     /// A start or jump is not heard yet: its place is said again on the first output clock reading that
     /// has it, the output's delay off the place said as it was made.
     awaiting_audio: bool,
@@ -3341,6 +3347,17 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     /// Writes the status, then says what changed: a client reading the status on an event finds the
     /// event's song and state there.
     fn report(&mut self, now: i64) {
+        let was = self.told.output_playing;
+        self.told.output_playing = false;
+        self.report_status(now);
+        // Say the song first, so a start belongs to the new entry even after a jump.
+        if self.told.output_playing != was {
+            self.status.lock().output_playing = self.told.output_playing;
+            (self.events)(Event::OutputPlaying(self.told.output_playing));
+        }
+    }
+
+    fn report_status(&mut self, now: i64) {
         // These paths can return without a CPU clock reading to retire a due check.
         if self.parked.is_some() || self.waiting() || self.offloading() || self.p.current().is_none() {
             self.told.settles = None;
@@ -3372,6 +3389,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                 self.told.heard = Some((i, id));
             }
             let there = self.away.as_ref().map(|a| (a.playing, ms + if a.playing { now - a.since } else { 0 }));
+            self.told.output_playing = there.is_some_and(|(playing, _)| playing);
             self.write_status(i, there.map_or(ms, |t| t.1), Moment::now(), |s| {
                 s.switching = false;
                 s.path = s.path.unheard();
@@ -3397,6 +3415,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             // The output's decoder says its own waits.
             self.unstall();
             self.told.audible = self.state() == State::Playing;
+            self.told.output_playing = self.told.audible && self.chip().is_some_and(Offload::presenting);
             return self.report_offload(now);
         }
         if self.p.current().is_none() {
@@ -3414,6 +3433,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         let unheard = self.p.unheard() && (!self.told.audible || self.following.is_some());
         let stalled = self.state() == State::Playing && ((self.p.starved() && track.filled_us() < STALL_US && track.latency_us() < STALL_US) || unheard);
         self.told.audible = self.state() == State::Playing && !stalled && (self.told.audible || !self.p.unheard());
+        self.told.output_playing = self.told.audible && !self.p.unheard();
         if self.told.audible {
             self.tries = 0;
         }
@@ -3568,6 +3588,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         let id = self.told.heard.as_ref().map(|h| &h.1);
         let mut s = self.status.lock();
         let was = s.mixing;
+        s.output_playing = self.told.output_playing;
         // A press not taken yet shows what it asks for: this reading is from before it.
         let pressed = self.pressed.load(Ordering::Acquire) != 0;
         if !pressed {

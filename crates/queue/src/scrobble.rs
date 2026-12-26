@@ -17,8 +17,6 @@ pub(crate) struct Scrobbler {
     /// The donor no longer counts this entry. Only its own refused command can reclaim it.
     outgoing: Option<(u64, Current)>,
     incoming: Option<(ItemKey, Listen)>,
-    /// Monotonic ms playback last started; None while paused.
-    playing_since: Option<i64>,
 }
 
 /// The song playing, kept from its start: the queue may be replaced before it is left.
@@ -28,39 +26,55 @@ struct Current {
     profile: Weak<Mutex<Connection>>,
     /// The rows its play is recorded in: its source's, in that database.
     rows: Weak<Mutex<Connection>>,
-    /// When it started, wall clock ms.
-    started_at: i64,
+    /// Wall clock ms of first playback, possibly on another device.
+    started_at: Option<i64>,
+    /// A paused handoff has a start time but has not played here yet.
+    announced: bool,
+    /// Monotonic ms playback last started here, None while paused.
+    playing_since: Option<i64>,
     heard_ms: i64,
 }
 
-impl Scrobbler {
-    fn edge(&mut self, playing: bool, now: i64) {
-        match (playing, self.playing_since) {
-            (true, None) => self.playing_since = Some(now),
-            (false, Some(since)) => {
-                if let Some(c) = &mut self.current {
-                    c.heard_ms += now - since;
-                }
-                self.playing_since = None;
-            }
-            _ => {}
+impl Current {
+    fn play(&mut self, now_ms: i64, wall_ms: i64) -> Option<Song> {
+        self.playing_since.get_or_insert(now_ms);
+        self.started_at.get_or_insert(wall_ms);
+        if self.announced {
+            return None;
         }
+        self.announced = true;
+        Some(self.song.clone())
     }
 
-    /// Moves to `next` (with the rows its play goes to), started in `profile` at `wall_ms` unless it is the
-    /// listen handed here; the song left.
-    fn switch(&mut self, next: Option<(Song, Weak<Mutex<Connection>>)>, profile: Weak<Mutex<Connection>>, playing: bool, now_ms: i64, wall_ms: i64) -> Option<Current> {
-        self.edge(false, now_ms);
+    fn pause(&mut self, now_ms: i64) {
+        if let Some(since) = self.playing_since.take() {
+            self.heard_ms += now_ms - since;
+        }
+    }
+}
+
+impl Scrobbler {
+    /// Moves to a new queue entry, returning the listen left and any first play here.
+    fn switch(&mut self, next: Option<(Song, Weak<Mutex<Connection>>)>, profile: Weak<Mutex<Connection>>, playing: bool, now_ms: i64, wall_ms: i64) -> (Option<Current>, Option<Song>) {
+        let mut done = self.current.take();
+        if let Some(c) = &mut done {
+            c.pause(now_ms);
+        }
         // Even a repeat of the same song starts a different listen.
         self.outgoing = None;
         let incoming = self.incoming.take();
-        let next = next.map(|(song, rows)| {
+        self.current = next.map(|(song, rows)| {
             let handed = incoming.and_then(|(key, listen)| song.is(&key).then_some(listen));
-            Current { started_at: handed.as_ref().map_or(wall_ms, |l| l.started_ms), heard_ms: handed.map_or(0, |l| l.heard_ms.max(0)), song, profile, rows }
+            Current {
+                song, profile, rows,
+                started_at: handed.as_ref().map(|l| l.started_ms),
+                heard_ms: handed.map_or(0, |l| l.heard_ms.max(0)),
+                announced: false,
+                playing_since: None,
+            }
         });
-        let done = std::mem::replace(&mut self.current, next);
-        self.edge(playing, now_ms);
-        done
+        let started = self.current.as_mut().filter(|_| playing).and_then(|c| c.play(now_ms, wall_ms));
+        (done, started)
     }
 }
 
@@ -72,7 +86,7 @@ pub trait Scrobbles: Send + Sync {
     fn scrobble(&self, song: &Song, at_ms: i64);
 }
 
-/// What to tell the server and the scrobbling accounts when a song is left.
+/// What to tell the server and the scrobbling accounts when a song starts or is left.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct ScrobbleSend {
@@ -114,12 +128,10 @@ impl Session {
     /// Relinquishes this listen before the old player is paused.
     pub fn hand_listen(&self, command: u64, key: &ItemKey, now_ms: i64) -> Option<Listen> {
         let mut s = self.scrobbler.lock();
-        if !s.current.as_ref()?.song.is(key) {
-            return None;
-        }
-        s.edge(false, now_ms);
-        let c = s.current.take()?;
-        let listen = Listen { song_id: c.song.id.clone(), started_ms: c.started_at, heard_ms: c.heard_ms };
+        let started_ms = s.current.as_ref().filter(|c| c.song.is(key))?.started_at?;
+        let mut c = s.current.take()?;
+        c.pause(now_ms);
+        let listen = Listen { song_id: c.song.id.clone(), started_ms, heard_ms: c.heard_ms };
         s.outgoing = Some((command, c));
         Some(listen)
     }
@@ -160,20 +172,39 @@ impl Session {
     pub fn scrobble_to(&self, to: Option<Arc<dyn Scrobbles>>) {
         *self.scrobbles.lock() = to;
     }
+
+    fn scrobble_send(&self, counted: Option<(Song, i64)>, playing: Option<Song>) -> ScrobbleSend {
+        if let Some(to) = self.scrobbles.lock().clone() {
+            if let Some((song, at)) = &counted {
+                to.scrobble(song, *at);
+            }
+            if let Some(song) = &playing {
+                to.now_playing(song);
+            }
+        }
+        let counted_at = counted.as_ref().map_or(0, |(_, at)| *at);
+        ScrobbleSend { counted: counted.map(|(song, _)| song), counted_at, playing }
+    }
 }
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Session {
-    /// Playback started or stopped at `now_ms` (monotonic).
-    pub fn scrobble_playing(&self, playing: bool, now_ms: i64) {
-        let has_current = {
+    /// Playback started or stopped at `now_ms` (monotonic). Announce only the first play here.
+    pub fn scrobble_playing(&self, playing: bool, now_ms: i64, wall_ms: i64) -> Option<ScrobbleSend> {
+        let started = {
             let mut s = self.scrobbler.lock();
-            s.edge(playing, now_ms);
-            s.current.is_some()
+            let c = s.current.as_mut()?;
+            if !playing {
+                c.pause(now_ms);
+                return None;
+            }
+            if !Weak::ptr_eq(&c.profile, &self.db.weak()) {
+                return None;
+            }
+            c.play(now_ms, wall_ms)
         };
-        if playing && has_current {
-            self.record_playlist_play(self.origin().as_ref(), db::now_ms());
-        }
+        self.record_playlist_play(self.origin().as_ref(), wall_ms);
+        started.map(|song| self.scrobble_send(None, Some(song)))
     }
 
     /// The player's song changed to `id`. Records the song left in the history when the taste model is
@@ -187,11 +218,11 @@ impl Session {
             let rows = self.db.rows_weak(&s.source);
             (s, rows)
         });
-        let done = self.scrobbler.lock().switch(song, open.clone(), playing, now_ms, wall_ms);
+        let (done, started) = self.scrobbler.lock().switch(song, open.clone(), playing, now_ms, wall_ms);
         // The profile the song started in, not one opened since or while the write waits.
         if taste_model {
-            if let Some((c, db)) = done.as_ref().and_then(|c| Some((c, c.rows.upgrade()?))) {
-                let (song, at, heard) = (c.song.clone(), c.started_at, c.heard_ms);
+            if let Some((c, at, db)) = done.as_ref().and_then(|c| Some((c, c.started_at?, c.rows.upgrade()?))) {
+                let (song, heard) = (c.song.clone(), c.heard_ms);
                 self.settings.writer.run(move || {
                     let _ = nori_library::history::record(&mut db.lock(), &song, at, heard, tz_offset_ms, db::now_ms());
                 });
@@ -200,18 +231,9 @@ impl Session {
                 self.record_playlist_play(self.origin().as_ref(), wall_ms);
             }
         }
-        let counted = done.filter(|c| Weak::ptr_eq(&c.profile, &open) && c.heard_ms >= needed_ms(c.song.duration as i64));
-        let playing = next.as_ref().and_then(|id| self.song(id));
-        if let Some(to) = self.scrobbles.lock().clone() {
-            if let Some(c) = &counted {
-                to.scrobble(&c.song, c.started_at);
-            }
-            if let Some(s) = &playing {
-                to.now_playing(s);
-            }
-        }
-        let counted_at = counted.as_ref().map_or(0, |c| c.started_at);
-        ScrobbleSend { counted: counted.map(|c| c.song), counted_at, playing }
+        let counted = done.filter(|c| Weak::ptr_eq(&c.profile, &open) && c.heard_ms >= needed_ms(c.song.duration as i64))
+            .and_then(|c| Some((c.song, c.started_at?)));
+        self.scrobble_send(counted, started)
     }
 }
 
@@ -236,12 +258,13 @@ mod tests {
         let mut s = Scrobbler::default();
         let song = Song::only_id("a".into());
         s.switch(Some((song.clone(), Weak::new())), Weak::new(), true, 1_000, 50);
-        s.edge(true, 2_000);
-        s.edge(false, 5_000);
-        s.edge(false, 9_000);
-        s.edge(true, 10_000);
-        let done = s.switch(None, Weak::new(), false, 12_000, 60).unwrap();
-        assert_eq!((done.song, done.heard_ms, done.started_at), (song, 6_000, 50));
+        let c = s.current.as_mut().unwrap();
+        assert_eq!(c.play(2_000, 51), None);
+        c.pause(5_000);
+        c.pause(9_000);
+        assert_eq!(c.play(10_000, 59), None);
+        let done = s.switch(None, Weak::new(), false, 12_000, 60).0.unwrap();
+        assert_eq!((done.song, done.heard_ms, done.started_at), (song, 6_000, Some(50)));
     }
 
     /// Notes what it is told: "now <id>" and "play <id> <at>".
@@ -274,6 +297,22 @@ mod tests {
         session.scrobble_to(None);
         session.scrobble_track(None, TrackChange::Ended, false, 200_000, 201_000, 0);
         assert_eq!(told.0.lock().len(), 4, "stopped");
+    }
+
+    #[test]
+    fn a_paused_handoff_announces_only_when_it_plays_here() {
+        let session = Session::default();
+        let song = Song { id: "a".into(), duration: 100, ..Default::default() };
+        session.register(vec![song.clone()]);
+        let told = Arc::new(Told::default());
+        session.scrobble_to(Some(told.clone()));
+        session.receive_listen(Some(Listen { song_id: song.id.clone(), started_ms: 500, heard_ms: 30_000 }), Some(&song));
+        let send = session.scrobble_track(Some(song.key()), TrackChange::Moved, false, 0, 40_000, 0);
+        assert!(send.playing.is_none());
+        assert!(told.0.lock().is_empty());
+        assert_eq!(session.scrobble_playing(true, 60_000, 100_000).unwrap().playing, Some(song));
+        session.scrobble_track(None, TrackChange::Ended, false, 80_000, 120_000, 0);
+        assert_eq!(*told.0.lock(), ["now a", "play a 500"]);
     }
 
     #[test]
