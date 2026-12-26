@@ -245,7 +245,7 @@ pub fn group(entries: &[Entry], pictures: &[String], root: &str, found: &dyn Fn(
         }
         let genre = genres.into_iter().max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(a.0))).map(|(g, _)| g.to_string());
         let grouping = groupings.into_iter().max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(a.0))).map(|(g, _)| g.to_string());
-        let year = songs.iter().filter_map(|e| e.tags.year).min().unwrap_or(0);
+        let year = songs.iter().filter_map(|e| e.tags.display_year()).min().unwrap_or(0);
         let earliest = |pick: fn(&Entry) -> Option<ReleaseDate>| {
             songs.iter().copied().filter_map(pick).min_by_key(|d| (d.year, d.month.is_none(), d.day.is_none(), d.month, d.day))
         };
@@ -329,7 +329,7 @@ fn song(e: &Entry, album_id: &str, album: &str, artists: Vec<ArtistRef>, cover: 
         duration,
         track: t.track.unwrap_or(0),
         disc_number: t.disc.unwrap_or(0),
-        year: t.year.unwrap_or(0),
+        year: t.display_year().unwrap_or(0),
         genre: t.genre.clone(),
         genres: t.genres.clone(),
         content_type: content_type(&suffix).to_string(),
@@ -424,6 +424,17 @@ mod tests {
         assert_eq!(ann.album_count, Some(1));
         let comp = lib.albums.iter().find(|a| a.is_compilation && a.name == "Hits").unwrap();
         assert_eq!(comp.artist_id, None, "a compilation is no one artist's");
+    }
+
+    #[test]
+    fn regrouping_cached_tags_prefers_the_release_year() {
+        let mut song = entry(1, "/m/one.flac", "One", &["Ann"], Some("First"), None, 1);
+        song.tags.year = Some(1982);
+        song.tags.original_release_date = Some(ReleaseDate { year: 1982, month: None, day: None });
+        song.tags.release_date = Some(ReleaseDate { year: 1997, month: Some(5), day: Some(21) });
+        let lib = group(&[song], &[], "", &|_| None);
+        assert_eq!((lib.songs[0].year, lib.albums[0].year), (1997, 1997));
+        assert_eq!(lib.albums[0].released_day(), 19820000);
     }
 
     #[test]
