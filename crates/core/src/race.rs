@@ -364,33 +364,33 @@ impl Client {
         };
         let stored = self.read_stored(read()).ok();
         let digest = stored.as_ref().and_then(|s| s.digest);
-        let server: Option<crate::Lyrics> = match stored.as_ref().and_then(|s| s.page.clone()) {
+        let fresh = stored.as_ref().is_some_and(|s| s.fresh);
+        let server = match stored.and_then(|s| s.page) {
             Some(Page::LyricsPage { v }) => Some(v),
             _ => None,
         };
+        let has_lines = server.as_ref().is_some_and(|l| !l.lines.is_empty());
+        let synced = server.as_ref().is_some_and(|l| l.synced);
         // A service's words kept from before first: shown after the server's plain ones, those flashed up
         // in between on a song come back to.
         let song = self.stored_song_of(&id);
         let plugins = self.core.kinds.read().lyrics_services();
-        if let Some(song) = &song {
-            if let Some(pick) = cached_pick(&*self.core, song,
-                server.as_ref().is_some_and(|v| !v.lines.is_empty()),
-                server.as_ref().is_some_and(|v| v.synced), asked, &plugins) {
-                screen.show(pick);
-            }
+        let cached = song.as_ref().and_then(|song| cached_pick(&*self.core, song, has_lines, synced, asked, &plugins));
+        let has_words = has_lines || cached.is_some();
+        if let Some(pick) = cached {
+            screen.show(pick);
         }
         if let Some(v) = &server {
             show_server(v);
         }
-        // A downloaded song's lyrics were looked up at download: serve them from the cache without
-        // requests; the server is re-asked only after a week, after showing them.
-        let fresh = stored.as_ref().is_some_and(|s| s.fresh);
-        let downloaded = server.is_some() && !fresh && self.core.download_song(&ItemKey::own(&id)).is_some();
-        let refresh_after = downloaded && self.read_stored_within(read(), DOWNLOADED_SERVER_KEPT_MS).is_ok_and(|s| !s.fresh);
-        let has_lines = server.as_ref().is_some_and(|l| !l.lines.is_empty());
-        let synced = server.as_ref().is_some_and(|l| l.synced);
+        // Give a download a week between refreshes only if the server or a service
+        // supplied words. With nothing to show, retry after the usual hour.
+        let downloaded = !fresh && server.is_some() && self.core.download_song(&ItemKey::own(&id)).is_some();
+        let saved = downloaded && has_words;
+        let due = !fresh && (!saved || self.read_stored_within(read(), DOWNLOADED_SERVER_KEPT_MS).is_ok_and(|s| !s.fresh));
+        let refresh_server = due && (!downloaded || (!self.offline_mode() && !self.offline()));
         let refresh = async {
-            if !fresh && !downloaded {
+            if refresh_server && !saved {
                 if let Ok(Some(Page::LyricsPage { v })) = self.read_refresh(read(), digest).await {
                     show_server(&v);
                     return v.synced;
@@ -415,7 +415,7 @@ impl Client {
             Either::Left((timed, services)) => { if !timed { services.await?; } }
             Either::Right((result, refresh)) => { result?; refresh.await; }
         }
-        if refresh_after {
+        if refresh_server && saved {
             // Newly timed server lyrics win; anything else is used next time.
             if let Ok(Some(Page::LyricsPage { v })) = self.read_refresh(read(), digest).await {
                 if v.synced && !synced {
@@ -783,7 +783,7 @@ pub(crate) mod tests {
         let found = run(&c, &s, false, false, &lrclib());
         assert_eq!(found[0].origin, LyricsOrigin::Lrclib);
         c.core.cache_put(format!("page:lyrics/{}", s.id), NONE.as_bytes().to_vec()).unwrap();
-        c.core.db.lock().execute("UPDATE cache SET ts = 0 WHERE key LIKE 'getLyricsBySongId%'", []).unwrap();
+        c.core.cache_stale("page:lyrics/").unwrap();
         let before = fake.asked().len();
         fake.fail(FailureKind::Timeout);
         let screen = Arc::new(Immediate { fake: fake.clone(), shown: Mutex::new(Vec::new()) });
@@ -791,6 +791,7 @@ pub(crate) mod tests {
         let shown = screen.shown.lock();
         assert_eq!(shown[0].0.origin, LyricsOrigin::Lrclib);
         assert_eq!(shown[0].1, before, "cached words must arrive before attempting the slow server request");
+        assert_eq!(fake.asked().len(), before + 1);
     }
 
     /// Back to a song (a quick next and previous): its timed words come first, and the server's plain
@@ -1028,6 +1029,98 @@ pub(crate) mod tests {
         c.core.session.set(vec![ItemKey::own(s.id.clone())], Some(0), false, None);
         c.core.session.window();
         assert!(lookup.as_mut().poll(&mut cx).is_ready(), "out of the play window: no longer waited for");
+    }
+
+    #[test]
+    fn downloaded_lyrics_survive_an_empty_server_refresh() {
+        let (c, fake) = setup();
+        let s = song();
+        let asked = LyricsLookup { services: vec![], plugins: false, ..lrclib() };
+        c.core.download_queue(vec![s.clone()]).unwrap();
+        c.core.download_done(ItemKey::own(&s.id)).unwrap();
+        fake.answer(SYNCED);
+        block(c.lyrics_for_download(ItemKey::own(&s.id)));
+
+        let read = || open(&c, &fake, &s.id, &asked);
+        let first = read();
+        assert_eq!(first[0].1.lyrics.lines[0].text, "timed");
+        for reply in [NONE, r#"{"subsonic-response":{"status":"failed","error":{"code":70,"message":"gone"}}}"#] {
+            c.core.cache_stale("page:lyrics/").unwrap();
+            let before = fake.asked().len();
+            fake.answer(reply);
+            assert_eq!(read()[0], (before, first[0].1.clone()), "show cached lyrics before refreshing");
+            assert_eq!(fake.asked().len(), before + 1);
+            *fake.offline.lock() = true;
+            assert_eq!(read()[0].1, first[0].1, "offline after {reply}");
+            *fake.offline.lock() = false;
+            assert_eq!(read()[0].1, first[0].1, "online after {reply}");
+            assert_eq!(fake.asked().len(), before + 1, "no repeat request on reopen");
+        }
+        c.core.cache_stale("page:lyrics/").unwrap();
+        fake.answer(&SYNCED.replace("timed", "updated"));
+        read();
+        assert_eq!(read()[0].1.lyrics.lines[0].text, "updated");
+    }
+
+    #[test]
+    fn cached_lyrics_survive_a_miss_only_while_the_stream_is_whole() {
+        let (c, fake) = setup();
+        let s = song();
+        let asked = LyricsLookup { services: vec![], plugins: false, ..lrclib() };
+        let shelf = Arc::new(crate::cached::Shelf::default());
+        let key = format!("{}:0", s.id);
+        shelf.0.lock().push(key.clone());
+        c.core.stream_cache_opened(shelf.clone());
+        c.core.session.register(vec![s.clone()]);
+        c.core.stream_cached(key);
+        let read = || open(&c, &fake, &s.id, &asked);
+        fake.answer(SYNCED);
+        let first = read();
+        for whole in [true, false] {
+            if !whole { shelf.0.lock().clear(); }
+            c.core.cache_stale("page:lyrics/").unwrap();
+            fake.answer(NONE);
+            read();
+            let reopened = read();
+            if whole {
+                assert_eq!(reopened[0].1, first[0].1);
+            } else {
+                assert!(reopened[0].1.lyrics.lines.is_empty(), "evicted streams follow the server again");
+            }
+        }
+    }
+
+    #[test]
+    fn downloaded_lyrics_retry_a_miss_when_no_words_were_saved() {
+        let (c, fake) = setup();
+        let s = song();
+        c.settings().open("").unwrap();
+        c.settings().edit_by_name("lyricsOnline", "false").unwrap();
+        c.core.download_queue(vec![s.clone()]).unwrap();
+        c.core.download_done(ItemKey::own(&s.id)).unwrap();
+        let read = || {
+            let screen = Arc::new(Screen::default());
+            block(c.lyrics_for(ItemKey::own(&s.id), screen.clone())).unwrap();
+            let pick = screen.0.lock().last().unwrap().clone();
+            pick.lyrics
+        };
+        fake.answer(NONE);
+        assert!(read().lines.is_empty());
+        fake.answer(r#"{"subsonic-response":{"status":"ok","lyricsList":{"structuredLyrics":[{"synced":false,"line":[{"value":"found"}]}]}}}"#);
+        assert!(read().lines.is_empty(), "a recent miss is still fresh");
+        c.core.db.lock().execute("UPDATE cache SET ts = ts - ?1", [2 * 3_600_000]).unwrap();
+        *fake.offline.lock() = true;
+        assert!(read().lines.is_empty());
+        *fake.offline.lock() = false;
+        c.settings().edit_by_name("offlineMode", "true").unwrap();
+        assert!(read().lines.is_empty());
+        assert_eq!(fake.asked().len(), 1, "wait until online before retrying");
+        c.settings().edit_by_name("offlineMode", "false").unwrap();
+        let recovered = read();
+        assert_eq!(recovered.lines.first().map(|l| l.text.as_str()), Some("found"));
+        *fake.offline.lock() = true;
+        assert_eq!(read(), recovered);
+        assert_eq!(fake.asked().len(), 2);
     }
 
     #[test]
