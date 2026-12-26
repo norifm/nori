@@ -2249,12 +2249,15 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         }
         let f = match self.following.as_mut() {
             Some(f) => {
-                f.lead(led, now_us);
+                f.lead(led, now_us, mix_place);
                 f
             }
-            None => self.following.insert(Following::new(led)),
+            None => {
+                let f = self.following.insert(Following::new(led));
+                f.mix_place = mix_place;
+                f
+            }
         };
-        f.mix_place = mix_place;
         let sped = std::mem::replace(&mut f.speed, (speed, pitch)) != (speed, pitch);
         // Listening along plays by itself: the focus is asked for as a play's is, refused it holds.
         if !was && !self.focus_play() {
@@ -2298,9 +2301,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             }
             if !ready || now_us > st.at_us + START_LATE_US {
                 f.starting = None;
-                if !ready {
-                    f.not_ready();
-                }
+                f.not_ready();
                 let why = if ready { "late" } else { "not ready" };
                 self.p.app.log(&format!("following: the start {} ms after its moment, {why}", (now_us - st.at_us) / 1000));
                 if !ready && self.p.stopped_for() == Some(Halt::Wait) {

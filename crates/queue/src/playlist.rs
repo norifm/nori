@@ -507,6 +507,14 @@ impl Session {
         self.edit(|p| Some(p.take(at as usize, ids, &hands)))
     }
 
+    /// Before a [`Session::take`] of the same songs: autofill's copies of songs added by hand leave the
+    /// queue (`Playlist::drop_auto`). Returns their list indexes in the order removed, for the player to
+    /// remove the same.
+    #[cfg_attr(feature = "ffi", uniffi::method(name = "playlist_drop_auto"))]
+    pub fn drop_auto(&self, ids: Vec<ItemKey>, hands: Vec<Hand>) -> Vec<u32> {
+        self.queue.lock().list.drop_auto(&ids, &hands).into_iter().map(|i| i as u32).collect()
+    }
+
     /// Removes `from..to`; a single song is kept for [`Session::restore`]. Removing the current song
     /// plays the next.
     #[cfg_attr(feature = "ffi", uniffi::method(name = "playlist_remove"))]
