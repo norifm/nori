@@ -894,10 +894,14 @@ struct Chromecast {
     resume_error: Arc<Mutex<Option<Json>>>,
     /// Refuse the next non-WAV LOAD with LOAD_FAILED followed by an unsolicited IDLE/ERROR.
     fail_file_load: Arc<AtomicBool>,
+    /// Emit an unsolicited empty MEDIA_STATUS (`status: []`, `requestId: 0`) before that IDLE/ERROR.
+    empty_status_before_stale_error: Arc<AtomicBool>,
     /// Refuse the next non-WAV LOAD using only an unsolicited IDLE/ERROR (requestId 0, no LOAD_FAILED).
     fail_file_unsolicited_only: Arc<AtomicBool>,
     /// Refuse the next WAV LOAD using only an unsolicited IDLE/ERROR (requestId 0, no LOAD_FAILED).
     fail_sound_unsolicited_only: Arc<AtomicBool>,
+    /// Emit an unsolicited empty MEDIA_STATUS (`status: []`, `requestId: 0`) after that IDLE/ERROR.
+    empty_status_after_sound_error: Arc<AtomicBool>,
     /// Delay answering the next WAV LOAD until the sender probes with GET_STATUS.
     slow_sound_load: Arc<AtomicBool>,
     say: std::sync::mpsc::Sender<Option<(String, Json)>>,
@@ -923,10 +927,14 @@ impl Chromecast {
         let gone_when_paused = resume_error.clone();
         let fail_file_load: Arc<AtomicBool> = Arc::default();
         let failing_file = fail_file_load.clone();
+        let empty_status_before_stale_error: Arc<AtomicBool> = Arc::default();
+        let empty_before_stale = empty_status_before_stale_error.clone();
         let fail_file_unsolicited_only: Arc<AtomicBool> = Arc::default();
         let failing_unsolicited = fail_file_unsolicited_only.clone();
         let fail_sound_unsolicited_only: Arc<AtomicBool> = Arc::default();
         let failing_sound_unsolicited = fail_sound_unsolicited_only.clone();
+        let empty_status_after_sound_error: Arc<AtomicBool> = Arc::default();
+        let empty_after_sound = empty_status_after_sound_error.clone();
         let slow_sound_load: Arc<AtomicBool> = Arc::default();
         let slowing_sound = slow_sound_load.clone();
         std::thread::spawn(move || {
@@ -952,7 +960,7 @@ impl Chromecast {
                     Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => continue,
                     Err(_) => return,
                 };
-                let mut trailing: Option<(&str, Json)> = None;
+                let mut trailing: Vec<(&str, Json)> = Vec::new();
                 let answer = match (namespace.as_str(), payload["type"].as_str().unwrap()) {
                     (RECEIVER, "LAUNCH") => Some((RECEIVER, status(json!([app]), volume))),
                     (RECEIVER, "SET_VOLUME") => {
@@ -966,14 +974,20 @@ impl Chromecast {
                         if !is_wav && failing_file.swap(false, Ordering::AcqRel) {
                             // Real Cast receivers often emit an unsolicited IDLE/ERROR (requestId 0)
                             // right after LOAD_FAILED, which can race with the fallback LOAD.
-                            trailing = Some((MEDIA, json!({ "type": "MEDIA_STATUS", "requestId": 0, "status": [{ "mediaSessionId": 7, "playerState": "IDLE", "idleReason": "ERROR" }] })));
+                            if empty_before_stale.swap(false, Ordering::AcqRel) {
+                                trailing.push((MEDIA, json!({ "type": "MEDIA_STATUS", "requestId": 0, "status": [] })));
+                            }
+                            trailing.push((MEDIA, json!({ "type": "MEDIA_STATUS", "requestId": 0, "status": [{ "mediaSessionId": 7, "playerState": "IDLE", "idleReason": "ERROR" }] })));
                             Some((MEDIA, json!({ "type": "LOAD_FAILED", "itemId": 1 })))
                         } else if !is_wav && failing_unsolicited.swap(false, Ordering::AcqRel) {
-                            trailing = Some((MEDIA, json!({ "type": "MEDIA_STATUS", "requestId": 0, "status": [{ "mediaSessionId": 7, "playerState": "IDLE", "idleReason": "ERROR" }] })));
+                            trailing.push((MEDIA, json!({ "type": "MEDIA_STATUS", "requestId": 0, "status": [{ "mediaSessionId": 7, "playerState": "IDLE", "idleReason": "ERROR" }] })));
                             None
                         } else if is_wav && failing_sound_unsolicited.swap(false, Ordering::AcqRel) {
                             media_status = json!([]);
-                            trailing = Some((MEDIA, json!({ "type": "MEDIA_STATUS", "requestId": 0, "status": [{ "mediaSessionId": 7, "playerState": "IDLE", "idleReason": "ERROR" }] })));
+                            trailing.push((MEDIA, json!({ "type": "MEDIA_STATUS", "requestId": 0, "status": [{ "mediaSessionId": 7, "playerState": "IDLE", "idleReason": "ERROR" }] })));
+                            if empty_after_sound.swap(false, Ordering::AcqRel) {
+                                trailing.push((MEDIA, json!({ "type": "MEDIA_STATUS", "requestId": 0, "status": [] })));
+                            }
                             None
                         } else if is_wav && slowing_sound.swap(false, Ordering::AcqRel) {
                             media_status = json!([{ "mediaSessionId": 7, "playerState": "BUFFERING" }]);
@@ -1004,7 +1018,7 @@ impl Chromecast {
                     let from = if namespace == MEDIA { "t1" } else { "receiver-0" };
                     tls.write_all(&cast_message(from, "sender-0", namespace, &payload)).unwrap();
                 }
-                if let Some((namespace, payload)) = trailing {
+                for (namespace, payload) in trailing {
                     let from = if namespace == MEDIA { "t1" } else { "receiver-0" };
                     tls.write_all(&cast_message(from, "sender-0", namespace, &payload)).unwrap();
                 }
@@ -1013,7 +1027,7 @@ impl Chromecast {
                 told.notify_all();
             }
         });
-        Chromecast { port, heard, resume_error, fail_file_load, fail_file_unsolicited_only, fail_sound_unsolicited_only, slow_sound_load, say }
+        Chromecast { port, heard, resume_error, fail_file_load, empty_status_before_stale_error, fail_file_unsolicited_only, fail_sound_unsolicited_only, empty_status_after_sound_error, slow_sound_load, say }
     }
 
     /// Waits for a message of `kind`, the `n`th (from 1); its payload.
@@ -1243,7 +1257,7 @@ fn a_chromecast_casts_a_provider_plugins_song_with_cover_and_metadata() {
     assert_eq!(body, song_bytes()[..want]);
     let chunks = asked_ranges.lock().unwrap().clone();
     assert!(chunks.len() >= 3, "expected multiple bounded upstream chunks, got {chunks:?}");
-    assert!(chunks.iter().all(|&(from, to)| to - from + 1 <= part_limit), "exceeded part_limit {part_limit}: {chunks:?}");
+    assert!(chunks.iter().all(|&(from, to)| to - from < part_limit), "exceeded part_limit {part_limit}: {chunks:?}");
 }
 
 /// If an upstream provider stream URL expires with HTTP 403 mid-song (as YouTube URLs do), the
@@ -1366,6 +1380,43 @@ fn a_slow_fallback_survives_a_stale_idle_error_via_get_status_probe() {
     device.heard("PONG", 1);
     assert!(rig.session.cast().is_some_and(|c| c.kind == CastKind::Sink && c.playing));
     assert!(rig.session.notices.lock().unwrap().is_empty(), "healthy slow fallback must survive GET_STATUS probe");
+}
+
+/// An unsolicited empty MEDIA_STATUS (`status: []`, `requestId: 0`) arriving before a stale
+/// IDLE/ERROR must not clear the fallback guard and let the stale error abort the fallback cast.
+#[test]
+fn an_unsolicited_empty_status_before_stale_idle_error_preserves_fallback_guard() {
+    let rig = Rig::new("casters-chromecast-empty-before-stale");
+    rig.moment(0, true);
+    let device = Chromecast::start();
+    device.fail_file_load.store(true, Ordering::Release);
+    device.empty_status_before_stale_error.store(true, Ordering::Release);
+    cast_to(&rig, &device);
+    assert_eq!(device.heard("LOAD", 1)["media"]["contentType"], "audio/flac");
+    assert_eq!(device.heard("LOAD", 2)["media"]["contentType"], "audio/wav");
+    device.say.send(Some((HEARTBEAT.into(), json!({ "type": "PING" })))).unwrap();
+    device.heard("PONG", 1);
+    assert!(rig.session.cast().is_some_and(|c| c.kind == CastKind::Sink && c.playing));
+    assert!(rig.session.notices.lock().unwrap().is_empty(), "unsolicited empty status must not drop fallback guard");
+}
+
+/// An unsolicited empty MEDIA_STATUS (`status: []`, `requestId: 0`) arriving after a fallback's
+/// unsolicited IDLE/ERROR must not drop the held error and leave the failed cast hanging.
+#[test]
+fn an_unsolicited_empty_status_after_fallback_idle_error_still_fails_the_cast() {
+    let rig = Rig::new("casters-chromecast-empty-after-fallback-error");
+    rig.moment(0, true);
+    let device = Chromecast::start();
+    device.fail_file_load.store(true, Ordering::Release);
+    device.fail_sound_unsolicited_only.store(true, Ordering::Release);
+    device.empty_status_after_sound_error.store(true, Ordering::Release);
+    cast_to(&rig, &device);
+    assert_eq!(device.heard("LOAD", 1)["media"]["contentType"], "audio/flac");
+    assert_eq!(device.heard("LOAD", 2)["media"]["contentType"], "audio/wav");
+    device.say.send(Some((HEARTBEAT.into(), json!({ "type": "PING" })))).unwrap();
+    device.heard("PONG", 1);
+    device.heard("GET_STATUS", 1);
+    until("the cast fails after GET_STATUS confirms idle", || rig.session.cast().is_none() && !rig.session.notices.lock().unwrap().is_empty());
 }
 
 /// nori's sound, or a song's file, cast to a real renderer for a while: whether it takes and keeps

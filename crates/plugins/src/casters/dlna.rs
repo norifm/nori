@@ -210,7 +210,7 @@ enum Feed {
     /// nori's final audio, served at this URL.
     Sound(String),
     /// The songs' own files; the song it has, once one is loaded.
-    Files(Option<Track>),
+    Files(Option<Box<Track>>),
 }
 
 #[derive(Debug, PartialEq)]
@@ -376,7 +376,7 @@ impl Casting {
         let from = (from_ms >= 1000).then_some(from_ms);
         let track = Track { _file: file, index, length_ms, playing: play, heard_ms: from_ms, heard_at: Instant::now(), began: false, from, ended: false, next: None };
         track.time_end(cx);
-        self.feed = Feed::Files(Some(track));
+        self.feed = Feed::Files(Some(Box::new(track)));
         (self.lost, self.moved, self.resuming) = (0, None, None);
         Ok(())
     }
@@ -930,7 +930,7 @@ impl Dlna {
                 // song after this one should have ended. nori follows it.
                 let over = track.length_ms > 0 && track.at() >= track.length_ms && position.is_some_and(|ms| ms + NEAR_END_MS < track.length_ms);
                 if let Some(next) = track.next.take_if(|n| uri.as_ref() == Some(&n.file.url) || over) {
-                    *track = Track { _file: next.file, index: next.index, length_ms: next.length_ms, playing: true, heard_ms: 0, heard_at: Instant::now(), began: true, from: None, ended: false, next: None };
+                    **track = Track { _file: next.file, index: next.index, length_ms: next.length_ms, playing: true, heard_ms: 0, heard_at: Instant::now(), began: true, from: None, ended: false, next: None };
                     casting.moved = Some(next.index);
                     cx.control(Control::Next);
                 }
@@ -1051,7 +1051,7 @@ mod tests {
     }
 
     fn file_at_end() -> Feed {
-        Feed::Files(Some(track(60_000, true)))
+        Feed::Files(Some(Box::new(track(60_000, true))))
     }
 
     #[test]
@@ -1110,7 +1110,7 @@ mod tests {
     /// The Sony BRAVIA case: it fetches nori's endless stream, drops it and stops with ERROR_OCCURRED.
     #[test]
     fn a_renderer_that_never_played_what_it_was_sent_refused_it() {
-        for feed in [Feed::Sound("stream".into()), Feed::Files(Some(track(0, false)))] {
+        for feed in [Feed::Sound("stream".into()), Feed::Files(Some(Box::new(track(0, false))))] {
             let mut cast = casting(feed);
             for (after, state, failed, expected, why) in [
                 (Duration::from_secs(1), "STOPPED", true, Check::Wait, "it may have failed at what it had before"),

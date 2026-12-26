@@ -356,10 +356,8 @@ impl Chromecast {
         }
         let content_type = if !song.content_type.is_empty() {
             song.content_type.as_str()
-        } else if let Some(ct) = file.content_type.as_deref() {
-            ct
         } else {
-            "audio/mpeg"
+            file.content_type.as_deref().unwrap_or("audio/mpeg")
         };
         let mut media = json!({
             "contentId": url,
@@ -483,7 +481,7 @@ impl Chromecast {
             (MEDIA, "MEDIA_STATUS") => {
                 if let Some(status) = payload["status"].as_array().and_then(|s| s.first()) {
                     self.media_status(cx, status, answering);
-                } else if let Some(error) = casting.fallback.take().filter(|f| f.probed && f.request == answering).and_then(|f| f.error) {
+                } else if let Some(error) = casting.fallback.take_if(|f| f.probed && f.request == answering).and_then(|f| f.error) {
                     cx.stop_timer(FALLBACK_TIMER);
                     self.refused(cx, &error);
                 }
