@@ -679,11 +679,12 @@ pub fn plugin_refused(r: &nori_plugins::Refusal) -> String {
     }
 }
 
-/// Why safe mode keeps a plugin from running.
+/// Why an installed plugin can't run.
 pub fn plugin_stopped(stopped: nori_plugins::Stopped) -> &'static str {
     match stopped {
         nori_plugins::Stopped::Crashed => tr("Off: nori stopped while it ran"),
         nori_plugins::Stopped::ThisStart => tr("Off until nori starts again"),
+        nori_plugins::Stopped::Incompatible => tr("This plugin is made for another version of nori."),
     }
 }
 

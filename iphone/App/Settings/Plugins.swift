@@ -15,7 +15,14 @@ struct Plugin: Identifiable {
     var line: String { (kinds + [version]).joined(separator: " · ") }
 
     /// Why it is off though it was on, while it is.
-    var stopping: String? { stopped.map { $0 == "Crashed" ? L("Off: nori stopped while it ran") : L("Off until nori starts again") } }
+    var stopping: String? {
+        switch stopped {
+        case "Crashed": L("Off: nori stopped while it ran")
+        case "ThisStart": L("Off until nori starts again")
+        case "Incompatible": L("This plugin was made for another version of nori.")
+        default: nil
+        }
+    }
 
     /// What it adds, in words.
     var kinds: [String] {
@@ -178,7 +185,8 @@ struct PluginsPage: View {
     }
 
     private func installed(_ p: Plugin) -> some View {
-        PluginLine(id: p.id, name: p.name, line: p.stopping ?? p.line, open: { push(.plugin(p.id)) }) {
+        let incompatible = p.stopped == "Incompatible"
+        return PluginLine(id: p.id, name: p.name, about: incompatible ? (p.stopping ?? "") : "", line: incompatible ? p.version : (p.stopping ?? p.line), open: { push(.plugin(p.id)) }) {
             HStack(spacing: 4) {
                 if all.count > 1 { RowGrip() }
                 PluginSwitch(plugin: p) { await load() }.disabled(off)
@@ -202,7 +210,7 @@ struct PluginSwitch: View {
     @Environment(\.look) private var look
 
     var body: some View {
-        if plugin.stopped != nil {
+        if plugin.stopped != nil && plugin.stopped != "Incompatible" {
             Button(L("Restart")) { turn(true) }.type(14, .semibold, most: 20).foregroundStyle(look.text).buttonStyle(Pressed()).frame(minHeight: 44)
         } else {
             Toggle(plugin.name, isOn: Binding(get: { plugin.on }, set: { turn($0) })).toggleStyle(NoriToggle(bare: true))

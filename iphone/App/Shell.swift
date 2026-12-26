@@ -672,17 +672,12 @@ struct MiniPlayer: View {
     private struct Leaves: ViewModifier {
         func body(content: Content) -> some View {
             let sheet = PlayerSheet.shared
-            // Behind the player's page, which comes up in place there, the bar goes and comes back with it.
-            content.opacity(sheet.coverInFlight && sheet.page == nil ? 1 - smooth(sheet.progress.value, 0, 0.06) : 1)
+            content.opacity(sheet.coverInFlight ? 1 - smooth(sheet.progress.value, 0, 0.06) : 1)
         }
     }
 
     private struct Hidden: ViewModifier {
-        func body(content: Content) -> some View {
-            let sheet = PlayerSheet.shared
-            // Out of the page's cover the player's own comes, and this one stays with the bar.
-            content.opacity(sheet.coverInFlight && sheet.page == nil ? 0 : 1)
-        }
+        func body(content: Content) -> some View { content.opacity(PlayerSheet.shared.coverInFlight ? 0 : 1) }
     }
 
     private struct Tracks: View {

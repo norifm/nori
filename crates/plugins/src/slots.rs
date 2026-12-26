@@ -287,10 +287,15 @@ impl Plugins {
     }
 
     /// The plugins whose rows show on the devices sheet ("Playing on") too, in `lang`. Nothing is called
-    /// there, so it takes no slots.
+    /// there, so it takes no slots. An enabled plugin waiting for a compatible version says why
+    /// in place of its controls.
     pub fn device_cards(&self, lang: String) -> Vec<PluginCard> {
-        let shown: Vec<String> = self.running().into_iter().filter(|i| i.manifest.places.contains(&Place::Devices)).map(|i| i.manifest.id.clone()).collect();
-        self.cards(lang).into_iter().filter(|c| shown.contains(&c.id)).collect()
+        if self.all_off() {
+            return Vec::new();
+        }
+        let mut cards = self.cards_matching(&lang, |i| i.enabled && i.manifest.places.contains(&Place::Devices));
+        cards.retain(|c| c.stopped != Some(crate::Stopped::ThisStart));
+        cards
     }
 }
 

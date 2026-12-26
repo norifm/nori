@@ -55,6 +55,9 @@ const DRIFT_SPAN_US: i64 = 30_000_000;
 /// Exchanges whose round trip took this much (or half again) more than the fastest's are not used, µs.
 const NEAR_US: i64 = 2_000;
 
+/// The way there and back of an exchange on a home network, µs.
+const SURE_TRIP_US: i64 = 15_000;
+
 /// An exchange this far off the estimate, beyond what its own round trip explains, means the device's
 /// clock started again (it restarted): what was learned of the old one is dropped.
 const JUMP_US: i64 = 100_000;
@@ -82,6 +85,12 @@ impl ClockSync {
             self.samples.pop_front();
         }
         self.samples.push_back(s);
+    }
+
+    /// [`ClockSync::offset_at`] once an exchange was quick enough to place a playhead by: at most
+    /// [`SURE_TRIP_US`] there and back, so the offset is off by half that at worst.
+    pub fn sure_offset_at(&self, at: i64) -> Option<i64> {
+        self.samples.iter().any(|s| s.round_trip <= SURE_TRIP_US).then(|| self.offset_at(at)).flatten()
     }
 
     /// The device's clock minus this one's, at this one's time `at`; None before any exchange.

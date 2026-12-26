@@ -1368,9 +1368,8 @@ impl Client {
     /// signed in to and tells `sync`, which makes one of the profiles two devices each had of an account.
     /// One that is not open and has connections of its own (a proxy, Wi-Fi only) is asked once it is open.
     pub(crate) async fn name_accounts(&self, sync: &nori_sync::Syncing, profiles: Vec<SavedServer>) {
-        let open = self.core.session.settings.with_prefs(|p| p.active_server_id.clone()).unwrap_or_default();
         for p in profiles {
-            let account = if p.id == open {
+            let account = if p.id == self.core.id {
                 self.account_id().await
             } else if let Some(source) = self.core.source(&p.id) {
                 source.account_id().await
@@ -1790,6 +1789,20 @@ impl Client {
     /// or when the source names none.
     pub async fn account_id(&self) -> Option<String> {
         self.core.provider().account_id(self).await
+    }
+
+    /// Identify sessions from before pairing, even when remote control is off. Each newly opened
+    /// profile replaces the previous client's provider connections.
+    pub fn identify_synced_accounts(self: Arc<Self>, sync: Arc<nori_sync::Syncing>) {
+        let client = Arc::downgrade(&self);
+        sync.on_accounts(move |sync| {
+            let client = client.clone();
+            Box::pin(async move {
+                if let Some(client) = client.upgrade() {
+                    client.name_accounts(&sync, sync.unnamed_accounts()).await;
+                }
+            })
+        });
     }
 
     /// Profile sync's word on a sign-in here, as `name`, to saved profile `profile`: it is accepted only

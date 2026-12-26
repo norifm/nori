@@ -301,8 +301,8 @@ pub struct Outcome {
 
 /// The profiles as an edit leaves them, and those a merge dropped, each with the one in its place.
 pub(crate) struct Edited {
-    servers: Vec<SavedServer>,
-    replaced: Vec<(String, String)>,
+    pub(crate) servers: Vec<SavedServer>,
+    pub(crate) replaced: Vec<(String, String)>,
 }
 
 impl From<Vec<SavedServer>> for Edited {
@@ -329,15 +329,36 @@ impl Profiles<'_> {
                 out.servers = next.map(|n| n.servers);
                 Some(value)
             }
-            Self::Stored(settings) => settings.update(|prefs| {
-                let (value, next) = change(&prefs.servers);
-                if let Some(next) = next {
-                    let (after, synced) = crate::syncing::synced(prefs, next.servers, &next.replaced);
-                    *prefs = after;
-                    out.applied.push(synced);
+            Self::Stored(settings) => {
+                let (mut local, mut replaced) = (Vec::new(), Vec::new());
+                let result = settings.update(|prefs| {
+                    let (value, next) = change(&prefs.servers);
+                    if let Some(next) = next {
+                        let (mut after, synced) = crate::syncing::synced(prefs, next.servers, &next.replaced);
+                        // Reachable under its own id until it is known to hold no files.
+                        for (old, _) in &next.replaced {
+                            if let Some(s) = prefs.servers.iter().find(|s| s.id == *old) {
+                                local.push(SavedServer { sync_off: true, ..s.clone() });
+                            }
+                        }
+                        after.servers.extend_from_slice(&local);
+                        replaced = next.replaced;
+                        *prefs = after;
+                        out.applied.push(synced);
+                    }
+                    value
+                });
+                // Outside the settings lock. In the order they merged, so what one had goes on with the next.
+                let kept: Vec<&str> = replaced.iter().filter(|(old, into)| settings.merge_profile(old, into)).map(|(old, _)| old.as_str()).collect();
+                local.retain(|s| !kept.contains(&s.id.as_str()));
+                if !local.is_empty() {
+                    settings.update(|prefs| prefs.servers.retain(|s| !local.contains(s)));
+                    if let Some(told) = out.applied.last_mut() {
+                        told.removed.extend(local.into_iter().map(|s| s.id));
+                    }
                 }
-                value
-            }),
+                result
+            }
         }
     }
 }
@@ -1486,7 +1507,7 @@ impl Session {
     pub fn signed_in(&mut self, relay: &dyn Relay, local: &str, account: Option<String>, name: Option<String>) -> (SignInCheck, Vec<SyncEvent>) {
         let by = self.group().device.clone();
         let (check, changes) = self.kept.book.signed_in(local, account, name, &by);
-        if check == SignInCheck::Accepted && changes.is_empty() {
+        if !matches!(check, SignInCheck::OtherAccount { .. }) && changes.is_empty() {
             self.save();
         }
         (check, self.spread(relay, &changes))

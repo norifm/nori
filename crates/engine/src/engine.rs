@@ -1001,8 +1001,14 @@ struct Told {
     waited: Option<(i64, bool)>,
     /// Music was heard playing at the last report, through any jump since.
     audible: bool,
-    /// Followers need the first output clock reading after the host jumps.
+    /// A start or jump is not heard yet: its place is said again on the first output clock reading that
+    /// has it, the output's delay off the place said as it was made.
     awaiting_audio: bool,
+    /// This reading is that first one.
+    first_heard: bool,
+    /// When the place is read again after a start or jump, whatever wakes the thread meanwhile, and how
+    /// many times after that ([`LOOKS_AFTER_START_MS`]).
+    settles: Option<(i64, usize)>,
     placed: bool,
     seek_landed: bool,
     /// The jumps made by the last [`Event::Position`].
@@ -1026,6 +1032,13 @@ struct Told {
     followed: Option<Followed>,
     /// The mix out last said ([`Event::MixOut`]); a jump pressed takes it off the status before it is said.
     mix_out: Option<crate::MixSpan>,
+}
+
+impl Told {
+    /// A seek or jump landed since the last [`Event::Position`], `jumps` made so far.
+    fn landing(&self, jumps: u64) -> bool {
+        self.seek_landed || jumps != self.landed_jumps
+    }
 }
 
 /// Where the position stood still since `since` (engine ms), and whether it did at the last look.
@@ -1065,8 +1078,11 @@ const PLACE_LEAP_MS: i64 = 50;
 /// The music written moving the place this far from the one said (speed, a mix's tempo, a skipped
 /// silence) is said where that happens, while other devices play in step ([`App::listened_along`]).
 const PLACE_DUE_MS: i64 = 4;
-/// The same for a seek bar or a notification alone: a mix's tempo gliding is not said every second.
-const PLACE_NEAR_MS: i64 = 100;
+/// The same for a seek bar, lyrics or a notification alone: a mix's tempo gliding is not said every second.
+const PLACE_NEAR_MS: i64 = 50;
+/// After a start or jump the place is read again this long after the reading before, ms: an output's
+/// first delays are estimates, and the thread would sleep on them for all it wrote ahead.
+const LOOKS_AFTER_START_MS: [i64; 2] = [PLACE_SETTLE_MS + 50, 3_000];
 /// Music ready for a start: it plays only with this much made.
 const READY_US: i64 = 100_000;
 /// After a start, how far its place is from the leader's is looked at this much later, µs.
@@ -2018,15 +2034,18 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             }
             Command::Replan => self.replan(),
             Command::QueueChanged => {
-                let heard = self.p.current().and_then(|i| self.seqs.get(i)).copied();
+                let heard = self.current().and_then(|i| self.seqs.get(i)).copied();
                 self.p.queue_changed();
                 self.follow_parked();
                 self.follow_queue();
                 // Only remake the ending if the audible entry survived. Its old index
                 // can now name an unrelated song while we wait for the client's jump.
-                let current = self.p.current().and_then(|i| self.seqs.get(i)).copied();
+                let current = self.current().and_then(|i| self.seqs.get(i)).copied();
                 if heard == current {
                     self.replan();
+                } else {
+                    // A replacement may stay paused indefinitely before it submits another disk plan.
+                    self.p.tracks.library.cancel_ahead();
                 }
             }
             Command::Refilled(entry) => {
@@ -3228,6 +3247,10 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     /// Writes the status, then says what changed: a client reading the status on an event finds the
     /// event's song and state there.
     fn report(&mut self, now: i64) {
+        // These paths can return without a CPU clock reading to retire a due check.
+        if self.parked.is_some() || self.waiting() || self.offloading() || self.p.current().is_none() {
+            self.told.settles = None;
+        }
         // Waiting for the network: the place and the loading said when it began stand, until a start
         // where the device followed is now.
         if self.waiting() && (self.following.is_none() || self.parked.is_some()) {
@@ -3290,8 +3313,8 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         }
         let track = &self.p.sink.track;
         // A start from silence is loading until its first sample is heard; a jump while music plays is not.
-        let awaiting = self.p.unheard() && self.p.app.listened_along() && self.state() == State::Playing;
-        self.told.placed |= self.told.awaiting_audio && !self.p.unheard() && self.state() == State::Playing;
+        let awaiting = self.p.unheard() && self.state() == State::Playing;
+        self.told.first_heard |= self.told.awaiting_audio && !self.p.unheard() && self.state() == State::Playing;
         self.told.awaiting_audio = awaiting;
         // A guest may already have the new song decoded while waiting for its start deadline.
         let unheard = self.p.unheard() && (!self.told.audible || self.following.is_some());
@@ -3503,17 +3526,20 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         let moving = self.told.read.replace((i, ms)).is_some_and(|(at, read)| at == i && ms > read);
         let off = |said: Option<(usize, i64, i64, f64)>| said.filter(|s| s.0 == i).map(|(_, said, when, pace)| ms as f64 - (said as f64 + (now - when) as f64 * pace));
         let due = std::mem::take(&mut self.told.due).is_some_and(|t| now >= t);
-        let near = if self.p.app.listened_along() { PLACE_DUE_MS } else { PLACE_NEAR_MS } as f64;
+        let along = self.p.app.listened_along();
+        let near = if along { PLACE_DUE_MS } else { PLACE_NEAR_MS } as f64;
+        let first = std::mem::take(&mut self.told.first_heard) && (along || off(self.told.said).is_some_and(|o| o.abs() > PLACE_DUE_MS as f64));
         let left = moving
             && off(self.told.said).is_some_and(|o| {
                 let age = self.told.said.map_or(0, |s| now - s.2);
                 let jumped = age >= PLACE_STARTING_MS && (o > PLACE_LEAP_MS as f64 || (due && o.abs() > near));
                 jumped || (age >= PLACE_SETTLE_MS && o.abs() > PLACE_LEFT_MS as f64)
             });
-        let placed = std::mem::take(&mut self.told.placed) || (left && !other && !looped);
+        let placed = std::mem::take(&mut self.told.placed) || first || (left && !other && !looped);
         if placed {
             (self.events)(Event::Placed { index: i, ms });
         }
+        let started = self.told.said.is_none() || self.told.landing(self.made());
         let positioned = self.say_position(now, i, ms);
         let pace = self.status.lock().pace as f64;
         self.told.said = match self.state() {
@@ -3521,6 +3547,13 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             State::Playing if other || looped || placed || positioned || self.told.said.is_none() => Some((i, ms, now, pace)),
             State::Playing => self.told.said,
             _ => None,
+        };
+        self.told.settles = match self.told.settles {
+            // The chip's own count is read there, and waking for it costs battery.
+            _ if self.told.said.is_none() || self.offloading() || self.waiting() => None,
+            _ if started => Some((now + LOOKS_AFTER_START_MS[0], 1)),
+            Some((at, looks)) if now >= at => LOOKS_AFTER_START_MS.get(looks).map(|ms| (now + ms, looks + 1)),
+            waiting => waiting,
         };
         // Where the music written will move the place away from what was said, it is looked at again. A
         // held song's place is not the music written's.
@@ -3536,7 +3569,8 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     /// Whether it was said.
     fn say_position(&mut self, now: i64, index: usize, ms: i64) -> bool {
         let jumps = self.made();
-        let landed = std::mem::take(&mut self.told.seek_landed) || jumps != self.told.landed_jumps;
+        let landed = self.told.landing(jumps);
+        self.told.seek_landed = false;
         let due = self.told.positions.is_some() && self.state() == State::Playing && now >= self.told.next_position;
         if due {
             self.told.next_position = now + self.told.positions.expect("checked");
@@ -3641,6 +3675,9 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         }
         if positions {
             at(self.told.next_position - now);
+        }
+        if let Some((t, _)) = self.told.settles {
+            at(t - now);
         }
         if let Some(t) = self.told.due {
             at(t - now);
