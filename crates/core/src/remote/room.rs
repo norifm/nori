@@ -628,6 +628,8 @@ impl Remote {
             let (room, heard): (_, Arc<dyn JamRoom>) = (seal.room(), Arc::new(Heard(Arc::downgrade(self))));
             super::remember_hosted(settings, &hosted.jam.invite);
             let mut hosted = self.hosting(&mut i, hosted);
+            // The handed queue arrives after the jam. Never bind its credits to this device’s old list.
+            hosted.credits.revision = Some(self.client.core.session.playlist(|p| p.list_rev()));
             hosted.jam.hosted_by(self.id.clone(), self.me.name.clone());
             i.host = HostJam::Hosting(Box::new(hosted));
             i.returning = None;
@@ -650,7 +652,7 @@ impl Remote {
 
     /// The hosted jam, sealed for device `to`, which command `id` brings it to with the queue: offered from
     /// here on. None when nothing seals it or it has no room on the sync server.
-    pub(super) fn offer_jam(&self, to: &str, id: u64) -> Option<String> {
+    pub(super) fn offer_jam(&self, to: &str, id: u64, kept: Option<&[bool]>) -> Option<String> {
         let naming = self.naming();
         let mut guard = self.inner.lock();
         let i = &mut *guard;
@@ -660,11 +662,12 @@ impl Remote {
             Some(now) => kept_jam::Until::Server(now + super::FORESEEN_US),
             None => kept_jam::Until::Wall(self.tasks.unix_ms() + super::FORESEEN_US / 1_000),
         };
-        let (text, jam) = kept_jam::handoff(&r.seal, h, until, |song| {
+        self.client.core.session.playlist(|p| h.place_requests(p));
+        let (text, jam) = kept_jam::handoff(&r.seal, h, until, kept, |song| {
             self.prepare_song(song);
             if let Some(n) = &naming { n.out_song(song); }
         })?;
-        h.offered = Some(super::Offer { to: to.to_string(), command: id, until: self.now() + super::FORESEEN_US, followed: false, refused: false, resume: i.playing.playing, receipt: key.receipt(to, id, &jam) });
+        h.offered = Some(super::Offer { actions: Vec::new(), to: to.to_string(), command: id, until: self.now() + super::FORESEEN_US, followed: false, refused: false, resume: i.playing.playing, receipt: key.receipt(to, id, &jam) });
         // Before it goes: an app that ends now comes back below the device it went to.
         self.keep_jam(i);
         Some(key.seal(to, id, &text))
@@ -683,7 +686,7 @@ impl Remote {
         }
         // Before the new generation is said: an app that ends now must not come back below it.
         self.client.core.session.settings.writer.flush();
-        let resume;
+        let (resume, session, actions);
         {
             let mut guard = self.inner.lock();
             let i = &mut *guard;
@@ -695,6 +698,11 @@ impl Remote {
                 return false;
             }
             let Some(offer) = i.hosted_mut().and_then(|h| h.offered.take()) else { return false };
+            session = i.hosted().expect("it was offered").jam.session.clone();
+            actions = offer.actions;
+            if offer.refused {
+                self.client.core.session.reclaim_listen(offer.command);
+            }
             i.unanswered.retain(|u| u.id != offer.command);
             i.handed.take_if(|h| h.command == offer.command);
             // The refusal can beat the player's report of the pause we sent.
@@ -714,6 +722,9 @@ impl Remote {
             self.keep_jam(i);
         }
         crate::alog::info("remote: the jam stays here: the other device did not take it");
+        for op in actions {
+            let _ = self.carry_out(&Via::Group, &self.id, self.next_id(), op, Some(&session));
+        }
         if resume {
             self.player.apply(Op::Play);
         }
@@ -750,8 +761,13 @@ impl Remote {
 
     /// What is left to do once [`Self::let_go`] let the jam go.
     pub(super) fn jam_went(self: &Arc<Self>, went: Option<super::Hosted>) {
-        let Some(hosted) = went else { return };
+        let Some(mut hosted) = went else { return };
         crate::alog::info("remote: the jam went to another device");
+        if let Some(offer) = hosted.offered.take() {
+            for op in offer.actions {
+                self.clone().command_for(self.next_id(), offer.to.clone(), op, Some(hosted.jam.session.clone()));
+            }
+        }
         self.hosted_dropped(hosted);
         let playing = self.inner.lock().playing.playing;
         if playing {
@@ -956,7 +972,7 @@ impl Remote {
         match to {
             // A LAN jam's host, through its door.
             None => {
-                let command = Body::Command { id: self.next_id(), op: Box::new(op) };
+                let command = Body::Command { id: self.next_id(), jam: None, op: Box::new(op) };
                 self.out(super::Out::send(super::Link::Host, Outgoing { to: Some(host), body: Some(command), ..Default::default() }));
             }
             Some(Some(n)) => {
@@ -1283,7 +1299,8 @@ impl Remote {
             }
             crate::alog::info("remote: the jam's host has been gone for 5 minutes: it ends");
             if hosting {
-                me.close_hosted();
+                me.end_hosted(true);
+                me.publish();
             } else {
                 me.jam_over();
             }
@@ -1466,7 +1483,7 @@ impl Remote {
             }
             JamSaid::Command { id, op, .. } => {
                 let now = self.now();
-                self.obey(Via::Jam(from), member, id, super::songs_of_host(*op), now);
+                self.obey(Via::Jam(from), member, id, super::songs_of_host(*op), None, now);
             }
             JamSaid::Read { id, read } => {
                 // Bound work before spawning a task. A waiting guest cannot cause a provider lookup.
@@ -2074,10 +2091,38 @@ mod tests {
     fn offers(remote: &Arc<Remote>, refused: bool) {
         let seal = JamSeal::hosting();
         let mut hosted = Hosted::new(nori_remote::jam::Jam::new(seal.room().as_str().into(), "invite".into(), remote.id.clone(), "Test".into()), "link".into());
-        (hosted.offered_as, hosted.offered) = (2, Some(super::super::Offer { to: "desk".into(), command: 7, until: i64::MAX, followed: false, refused, resume: false, receipt: "taken".into() }));
+        (hosted.offered_as, hosted.offered) = (2, Some(super::super::Offer { actions: Vec::new(), to: "desk".into(), command: 7, until: i64::MAX, followed: false, refused, resume: false, receipt: "taken".into() }));
         let mut i = remote.inner.lock();
         i.room_jam = Some(RoomJam::new(seal, Arc::new(Deaf)));
         i.host = HostJam::Hosting(Box::new(hosted));
+    }
+
+    #[test]
+    fn delayed_controls_cannot_touch_a_new_jam_on_the_same_device() {
+        let remote = super::super::tests::computer();
+        offers(&remote, false);
+        let controller = super::super::tests::computer();
+        {
+            let mut i = controller.inner.lock();
+            let state = remote.state_now(&remote.inner.lock());
+            i.group = vec![Member { id: "desk".into(), state: Some(state), ..Default::default() }];
+            i.routes.insert("desk".into(), "paired".into());
+            i.active.set_mirror(Some(super::super::Mirrored::new("desk".into(), 0)));
+        }
+        controller.clone().jam_auto_accept(true);
+        controller.clone().jam_act(Op::Decide { request: 1, accept: true });
+        controller.clone().jam_close();
+        offers(&remote, false);
+        remote.inner.lock().hosted_mut().unwrap().offered = None;
+        let delayed = std::mem::take(&mut controller.inner.lock().unanswered);
+        assert_eq!(delayed.len(), 3);
+        for action in delayed {
+            let Some(Body::Command { id, op, jam }) = action.outgoing.body else { panic!("expected a command") };
+            assert_eq!(remote.carry_out(&Via::Group, "phone", id, *op, jam.as_deref()), Err(Refusal::Stale));
+        }
+        assert!(!remote.jam_view().unwrap().auto_accept);
+        controller.stop();
+        remote.stop();
     }
 
     /// The other device's word that it hosts the jam and the offer lapsing at one moment: this one either

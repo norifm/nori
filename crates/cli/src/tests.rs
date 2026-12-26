@@ -3056,7 +3056,7 @@ fn jam_header_and_requests_in_the_queue() {
     a.devices.on = true;
     a.devices.jam_start = Some(nori_core::remote::JamStart::Hosting);
     a.devices.jam = Some(jam());
-    a.devices.added.insert("s2".into(), "Gus".into());
+    a.devices.added.insert(2, "Gus".into());
     a.queue = Some(queue_of(5, 1));
     key(&mut a, KeyCode::Char('Q'));
     let s = draw(&mut a, 160, 30);
@@ -3454,7 +3454,7 @@ fn a_guests_controls_go_by_its_role() {
 #[test]
 fn a_guests_queue_shows_the_jam() {
     let mut a = guest();
-    a.devices.added.insert("s2".into(), "Gus".into());
+    a.devices.added.insert(2, "Gus".into());
     a.queue = Some(queue_of(4, 1));
     key(&mut a, KeyCode::Char('Q'));
     let s = draw(&mut a, 160, 30);

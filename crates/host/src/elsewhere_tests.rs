@@ -45,6 +45,7 @@ struct Quiet;
 struct Commands(mpsc::Sender<Op>);
 
 impl RemotePlayer for Commands {
+    fn stop_cast(&self) {}
     fn apply(&self, op: Op) {
         let _ = self.0.send(op);
     }

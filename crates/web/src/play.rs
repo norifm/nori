@@ -268,7 +268,7 @@ impl DisplayedQueue {
                         None => json!({}),
                     };
                     v["index"] = json!(i);
-                    if let Some(by) = v["id"].as_str().and_then(|id| shown.by.get(id)) {
+                    if let Some(by) = shown.by.get(&i) {
                         v["by"] = json!(by);
                     }
                     v

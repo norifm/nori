@@ -2123,8 +2123,8 @@ pub struct Devices {
     pub jam: Option<JamView>,
     /// The profile's server is octo-fiesta: the jam's settings offer remote songs.
     pub remote_songs_offered: bool,
-    /// Who asked for each song that came in through the jam, by song id.
-    pub added: HashMap<String, String>,
+    /// Who asked for each entry of the displayed queue, by list index.
+    pub added: HashMap<u32, String>,
     /// A jam guest's controls by its role: what its keys reach, and what the player says.
     pub controls: Option<JamControls>,
     /// The plugins whose rows show here too, those controlling a device among them.
@@ -7995,9 +7995,6 @@ impl App {
             Some(DeviceRow::Here | DeviceRow::Cast) => self.dirty = false,
             Some(DeviceRow::Reached(i)) => {
                 if let Some(o) = d.reached.get(i).cloned() {
-                    if d.cast.is_some() {
-                        self.cmds.push(Cmd::Plugin(PluginCmd::EndCast));
-                    }
                     self.cmds.push(Cmd::CastOn(o));
                 }
             }
@@ -8008,9 +8005,6 @@ impl App {
             }
             Some(DeviceRow::Device(i) | DeviceRow::Detail(i, _)) => {
                 if let Some(id) = d.list.get(i).map(|x| x.id.clone()) {
-                    if d.cast.is_some() {
-                        self.cmds.push(Cmd::Plugin(PluginCmd::EndCast));
-                    }
                     self.cmds.push(Cmd::Pick(Some(id)));
                 }
             }

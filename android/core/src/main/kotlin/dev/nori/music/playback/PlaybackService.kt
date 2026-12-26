@@ -827,6 +827,10 @@ class PlaybackService : MediaLibraryService() {
 
     /** What another device asks of this one through the remote control, done to the player as the session's controllers would. */
     private val remotePlayer = object : dev.nori.music.ffi.RemotePlayer {
+        override fun stopCast() {
+            nori.plugins.castTook(dev.nori.music.ffi.plugins.CastButton.STOP)
+        }
+
         override fun apply(op: dev.nori.music.ffi.remote.Op) {
             when (op) {
                 dev.nori.music.ffi.remote.Op.Play -> { if (controls.playbackState == Player.STATE_IDLE) controls.prepare(); controls.play() }

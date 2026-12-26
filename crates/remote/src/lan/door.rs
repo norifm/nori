@@ -996,7 +996,7 @@ mod tests {
     #[test]
     fn a_connection_that_panics_gives_its_place_back() {
         let door = opened(Member { id: "desk".into(), ..Default::default() }, "pw", Box::new(|_, _, _| panic!("the handler fails")));
-        let send = serde_json::to_string(&Outgoing { body: Some(Body::Command { id: 1, op: Box::new(Op::Pause) }), ..Default::default() }).unwrap();
+        let send = serde_json::to_string(&Outgoing { body: Some(Body::Command { id: 1, jam: None, op: Box::new(Op::Pause) }), ..Default::default() }).unwrap();
         let target = signed("pw", "POST", "/rest/noriRemote.send?dev=phone", send.as_bytes(), WALL_MS);
         for _ in 0..MAX_CONNECTIONS {
             let mut c = TcpStream::connect(("127.0.0.1", door.port())).unwrap();
@@ -1032,7 +1032,7 @@ mod tests {
         assert!(answer.rooms[0].jam && answer.along);
         assert_ne!(answer.you, "host", "identity comes from the credential");
         assert_eq!(members.lock().len(), 1);
-        let command = serde_json::to_string(&Outgoing { body: Some(Body::Command { id: 1, op: Box::new(Op::Pause) }), ..Default::default() }).unwrap();
+        let command = serde_json::to_string(&Outgoing { body: Some(Body::Command { id: 1, jam: None, op: Box::new(Op::Pause) }), ..Default::default() }).unwrap();
         assert_eq!(request(door.port(), &secret, "POST", "/rest/noriRemote.send?dev=host", &command).0, 200);
         assert!(device_commands.lock().is_empty(), "guests only reach the jam permission boundary");
         assert_eq!(jam_commands.lock()[0].0, answer.you);
@@ -1236,11 +1236,11 @@ mod tests {
         door.publish(DeviceState { playing: true, rev: 3, ..Default::default() });
         door.reply("tablet", Body::Ack { id: 9, refusal: None });
 
-        let send = serde_json::to_string(&Outgoing { body: Some(Body::Command { id: 1, op: Box::new(Op::Pause) }), ..Default::default() }).unwrap();
+        let send = serde_json::to_string(&Outgoing { body: Some(Body::Command { id: 1, jam: None, op: Box::new(Op::Pause) }), ..Default::default() }).unwrap();
         assert_eq!(request(door.port(), "wrong", "POST", "/rest/noriRemote.send?dev=phone", &send).0, 401);
         assert!(got.lock().is_empty());
         assert_eq!(request(door.port(), "pw", "POST", "/rest/noriRemote.send?dev=phone", &send).0, 200);
-        assert_eq!(*got.lock(), [("phone".to_string(), Body::Command { id: 1, op: Box::new(Op::Pause) })]);
+        assert_eq!(*got.lock(), [("phone".to_string(), Body::Command { id: 1, jam: None, op: Box::new(Op::Pause) })]);
 
         let (_, first) = request(door.port(), "pw", "GET", "/rest/noriRemote.poll?dev=phone", "");
         let first: Answer = serde_json::from_str(&first).unwrap();

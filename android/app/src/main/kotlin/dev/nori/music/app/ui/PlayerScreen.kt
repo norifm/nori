@@ -3632,7 +3632,7 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
                             )
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 // Added by hand: plays before the rest of the queue carries on. A jam guest's song says who.
-                                val by = added[s.id]
+                                val by = added[i.toUInt()]
                                 if (by != null) AddedBy(by, ink, plate)
                                 else if (i in state.queued) LookIcon(Iconoir.Playlist, say.addedByYou, Modifier.padding(end = 4.dp).size(14.dp), quiet)
                                 // A jam guest that can't get this song of the host's: it is skipped here.

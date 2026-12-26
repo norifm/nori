@@ -119,8 +119,8 @@ class PlayerViewModel(app: Application) : NoriViewModel(app) {
         }
         .distinctUntilChanged().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
-    /** Who asked for each song of the jam, by song id: the queue's "added by" chips. */
-    val jamAdded: StateFlow<Map<String, String>> = nori.remotes.jamAdded
+    /** Who asked for each entry of the jam, by queue index: the queue's "added by" chips. */
+    val jamAdded: StateFlow<Map<UInt, String>> = nori.remotes.jamAdded
 
     /** Just the play/pause flag, for the same reason: the marked row's bars move only while it sounds. */
     val advancing: StateFlow<Boolean> = state.map { it.advancing }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)

@@ -33,9 +33,9 @@ fn a_handed_listen_preserves_other_queue_entries() {
 
     let session = Session::default();
     let song = Song { id: "same".into(), duration: 200, ..Default::default() };
-    session.register(vec![song]);
+    session.register(vec![song.clone()]);
     session.scrobble_track(Some(ItemKey::own("same")), TrackChange::Moved, true, 0, 1_000, 0);
-    session.receive_listen(Some(Listen { song_id: "same".into(), started_ms: 500, heard_ms: 60_000 }));
+    session.receive_listen(Some(Listen { song_id: "same".into(), started_ms: 500, heard_ms: 60_000 }), Some(&song));
     let old = session.scrobble_track(Some(ItemKey::own("same")), TrackChange::Moved, true, 120_000, 121_000, 0);
     assert_eq!((old.counted.map(|s| s.id).as_deref(), old.counted_at), (Some("same"), 1_000), "the receiving device's old queue entry still counts");
     session.scrobble_playing(false, 140_000);
@@ -44,6 +44,23 @@ fn a_handed_listen_preserves_other_queue_entries() {
     assert_eq!((handed.counted.map(|s| s.id).as_deref(), handed.counted_at), (Some("same"), 500), "the handed listen excludes the pause");
     let repeated = session.scrobble_track(None, TrackChange::Ended, false, 300_000, 301_000, 0);
     assert_eq!(repeated.counted, None, "a repeated queue entry does not inherit handed time");
+}
+
+#[test]
+fn a_handed_listen_cannot_cross_sources_or_survive_a_new_entry() {
+    let session = Session::default();
+    let own = Song { id: "same".into(), duration: 200, ..Default::default() };
+    let other = Song { source: Some("other".into()), ..own.clone() };
+    let key = ItemKey::own("same");
+    session.register(vec![own, other.clone()]);
+    session.receive_listen(Some(nori_core::Listen { song_id: "same".into(), started_ms: 500, heard_ms: 120_000 }), Some(&other));
+    session.scrobble_track(Some(key.clone()), TrackChange::Moved, true, 0, 1_000, 0);
+    let listen = session.hand_listen(7, &key, 60_000).unwrap();
+    assert_eq!((listen.started_ms, listen.heard_ms), (1_000, 60_000));
+    session.scrobble_track(Some(key), TrackChange::Moved, true, 70_000, 71_000, 0);
+    session.reclaim_listen(7);
+    let left = session.scrobble_track(None, TrackChange::Ended, false, 120_000, 121_000, 0);
+    assert_eq!(left.counted, None, "a late refusal cannot credit a new entry");
 }
 
 #[test]

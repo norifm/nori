@@ -610,6 +610,10 @@ headphones opens from their row. The [picker](../../crates/core/src/places.rs)
 keeps the order within each group while it is open. Give it the previous order, including
 hidden rows, and discard that order when the picker closes.
 
+When moving playback to a speaker through another device, let the core coordinate the cast.
+The destination needs the incoming queue before it can cast. The current player keeps its
+cast until the move succeeds so a refusal leaves the listener on the original speaker.
+
 My devices, for remote control, are the group's devices that have the same synced profile open. The
 protocol is remote control's own (`crates/remote/src/wire.rs`, `GroupSaid`). The device that plays keeps
 the queue and has the last word. The others send it commands and show its state. The core's
@@ -1008,6 +1012,11 @@ A paired device showing the hosting device acts as its host. It gets the members
 with the state (`JamState::desk`), and admits, promotes, sends out, changes settings and ends the jam with
 `Op::JamSet`, `Op::JamEnd` and the member commands. `JamView::device` names the device that hosts. Guests'
 copies carry none of this, and the host refuses these commands from any member, an admin too.
+
+Paired controllers include the Jam session from the host's state with their commands. It follows
+the Jam across devices, so a delayed decision cannot approve a request with the same number in
+a replacement Jam. Older controllers omit the session. While a handoff is pending, the host
+keeps new decisions and sends them to the new host or applies them locally if the move fails.
 
 ### Presence
 

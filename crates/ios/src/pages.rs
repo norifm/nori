@@ -2088,7 +2088,7 @@ fn queue_json(s: &nori_host::session::Session) -> Value {
             if row["i"].as_u64().is_some_and(|i| q.view.queued.contains(&(i as u32))) {
                 row["hand"] = json!(true);
             }
-            if let Some(by) = row["id"].as_str().and_then(|id| q.by.get(id)) {
+            if let Some(by) = row["i"].as_u64().and_then(|i| q.by.get(&(i as u32))) {
                 row["by"] = json!(by);
             }
         }
