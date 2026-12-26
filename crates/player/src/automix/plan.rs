@@ -16,8 +16,9 @@
 //! intro to make the run-up, glides the tempo between the songs during the mix, and lands the incoming drop on the
 //! outgoing song's last one (a double drop).
 //!
-//! Hard rule: at most `MAX_SKIP_MS` of either track's music goes unplayed (silence is free), or for a double drop
-//! `DOUBLE_DROP_MAX_SKIP_MS` of the outgoing one. The outgoing song may be left early at a closing breakdown or
+//! At most `MAX_SKIP_MS` of either track's music goes unplayed (silence is free), or for a double drop
+//! `DOUBLE_DROP_MAX_SKIP_MS` of the outgoing one. A DJ can cue past a quiet build or a sub-bass intro within
+//! `CUED_PAST_MS` and a quarter of the track. The outgoing song may be left early at a closing breakdown or
 //! before a hidden track (`Ending`) within that cap, and by a DJ whose next song finds nothing to go on in its last bars
 //! a phrase before them ([`left_sooner`]).
 
@@ -1677,6 +1678,9 @@ fn made(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_duration_m
     // An end gridded by its beats: a mix on it is locked to them or not made.
     let by_beats = a.as_ref().is_some_and(|x| x.1 == Gridded::Beats) || b.as_ref().is_some_and(|x| x.1 == Gridded::Beats);
     let (a, b) = (a.as_ref().map(|x| &x.0), b.as_ref().map(|x| &x.0));
+    if let Some(p) = a.zip(b).and_then(|(a, b)| bridge::over_bass(a, b, room, s)) {
+        return p;
+    }
     let hushed = a.zip(b).and_then(|(a, b)| bridge::across_stop(a, b, room, s).or_else(|| bridge::quiet_coda(a, b, room, s)));
     // A DJ mixes; two songs meeting in a quiet moment is what is left when nothing else can be made of them.
     if let Some(transition) = hushed.as_ref().filter(|_| s.style == MixStyle::Smooth) {
@@ -4404,7 +4408,8 @@ mod tests {
     }
 
     fn check_skip(p: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, out_dur: i64) {
-        assert!(p.in_start_ms - b.silence_start_ms <= MAX_SKIP_MS || cues_past(b, p.in_start_ms as f64), "{p:?}");
+        let bass = p.kind == TransitionKind::FilterRide && bridge::bass_cue(b, p.duration_ms) == Some(p.in_start_ms);
+        assert!(p.in_start_ms - b.silence_start_ms <= MAX_SKIP_MS || cues_past(b, p.in_start_ms as f64) || bass, "{p:?}");
         let heard_end = p.out_start_ms as f64 + p.out_held_ms();
         let cap = if p.reason.contains("double drop") { DOUBLE_DROP_MAX_SKIP_MS } else { MAX_SKIP_MS };
         assert!(Ending::of(a, out_dur).skipped(heard_end) <= cap as f64, "{p:?}");
@@ -4414,6 +4419,71 @@ mod tests {
     fn dj() -> AutoMixSettings {
         let style = MixStyle::Dj;
         AutoMixSettings { max_transition_s: style.longest_s() as f32, max_tempo_change_pct: style.tempo_pct(), style, ..Default::default() }
+    }
+
+    #[test]
+    fn carry_the_last_song_over_an_opening_heard_only_in_the_sub_bass() {
+        let mut a = track(120.0);
+        a.stop_ms = 237_000;
+        a.mixramp_end_ms = a.stop_ms;
+        a.vocal_end_ms = 235_500;
+        a.tail = Some(Edge { parts: vec![160; 4 * Edge::LEVELS], ..Edge::default() });
+        let last = (a.stop_ms - (a.duration_ms - 60_000)) / Edge::LEVEL_MS;
+        a.tail.as_mut().unwrap().parts[3 * Edge::LEVELS..][last as usize - 10..last as usize].fill(32);
+        let mut b = track(94.0);
+        b.vocal_start_ms = 87_000;
+        b.vocal_end_ms = 224_000;
+        b.head = Some(Edge {
+            levels: vec![20; Edge::LEVELS],
+            bass_percent: vec![98; Edge::LEVELS],
+            mids: vec![62; Edge::LEVELS],
+            highs: vec![90; Edge::LEVELS],
+            parts: vec![160; 4 * Edge::LEVELS],
+            ..Edge::default()
+        });
+        let play = |b: &TrackAnalysis, s: &AutoMixSettings| plan(Some(&a), Some(b), a.duration_ms, b.duration_ms, s);
+        let p = play(&b, &dj());
+        assert_eq!(p.kind, TransitionKind::FilterRide);
+        assert_eq!(p.in_start_ms + p.duration_ms, b.vocal_start_ms);
+        assert_eq!(p.duration_ms, 40_000);
+        assert_eq!(p.out_start_ms + p.out_fade_end_ms, a.stop_ms);
+        assert_eq!(p.duration_ms - p.out_fade_end_ms, 1000);
+        assert!(p.out_start_ms + p.out_fade_start_ms >= a.stop_ms - 500, "the voice continues to the stop");
+        assert!(p.out_fade_end_ms - p.out_fade_start_ms >= MIN_FADE_MS);
+        assert_eq!(p.takeover_ms, Some(p.out_fade_end_ms));
+        let swap = p.bass_swap.unwrap();
+        assert!(swap.at_ms + swap.len_ms <= p.out_fade_end_ms && swap.at_ms > p.in_fade_end_ms);
+        assert_eq!(p.tempo_ratio, 1.0);
+        check_skip(&p, &a, &b, a.duration_ms);
+        for s in [
+            AutoMixSettings { style: MixStyle::Smooth, ..dj() },
+            AutoMixSettings { filter_effects: false, ..dj() },
+            AutoMixSettings { bass_swap: false, ..dj() },
+            AutoMixSettings { max_transition_s: 20.0, ..dj() },
+            AutoMixSettings { previous: Some(TransitionKind::FilterRide), ..dj() },
+            AutoMixSettings { gapless: true, ..dj() },
+        ] {
+            assert!(play(&b, &s).in_start_ms <= b.silence_start_ms + MAX_SKIP_MS);
+        }
+        let ordinary = |b: &TrackAnalysis| assert!(play(b, &dj()).in_start_ms <= b.silence_start_ms + MAX_SKIP_MS);
+        for change in [
+            |h: &mut Edge| h.highs[73] = 36,
+            |h: &mut Edge| h.mids[45] = 25,
+            |h: &mut Edge| h.bass_percent[50] = 75,
+            |h: &mut Edge| h.bass_percent[70] = u8::MAX,
+            |h: &mut Edge| h.parts[3 * Edge::LEVELS + 60..][..3].fill(32),
+            |h: &mut Edge| h.mids.clear(),
+            |h: &mut Edge| h.levels.fill(160),
+        ] {
+            let mut other = b.clone();
+            change(other.head.as_mut().unwrap());
+            ordinary(&other);
+        }
+        ordinary(&TrackAnalysis { duration_ms: 168_000, ..b.clone() });
+        ordinary(&TrackAnalysis { vocal_start_ms: 100_001, ..b.clone() });
+        ordinary(&TrackAnalysis { silence_end_ms: 86_000, ..b.clone() });
+        ordinary(&TrackAnalysis { vocal_start_ms: 0, vocal_end_ms: 0, ..b.clone() });
+        ordinary(&TrackAnalysis { drop_ms: 26_000, ..b });
     }
 
     /// No mix on the beat to be had: what a DJ makes of two songs then.

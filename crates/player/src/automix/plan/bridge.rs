@@ -16,6 +16,83 @@ pub(super) fn protect_pickup(b: &mut TrackAnalysis) {
 
 const STEP: i64 = Edge::LEVEL_MS;
 
+/// A bass pulse alone can read as loud as the whole song. Cue only
+/// far enough in to reach its first voice, and only through measured
+/// sub-bass. An audible riff, hat or earlier vocal keeps the intro.
+pub(super) fn bass_cue(b: &TrackAnalysis, length: i64) -> Option<i64> {
+    let first = b.vocal_start_ms;
+    let cue = first - length;
+    let skip = cue - b.silence_start_ms;
+    if skip <= super::MAX_SKIP_MS || skip > b.duration_ms / 4 || skip as f64 > super::CUED_PAST_MS
+        || b.silence_start_ms < 0 || b.lufs <= -60.0 || b.vocal_end_ms <= first
+        || first >= b.silence_end_ms || (1..first).contains(&b.drop_ms)
+        || b.vocals.iter().any(|v| v.start_ms < first) || super::moves::first_lead(b).is_some_and(|t| t < first) {
+        return None;
+    }
+    let h = b.head.as_ref()?;
+    let n = h.levels.len();
+    if n != Edge::LEVELS || cue > n as i64 * STEP || h.bass_percent.len() != n || h.highs.len() != n || h.mids.len() != n {
+        return None;
+    }
+    let db = |v: u8| -0.5 * f32::from(v) - b.lufs;
+    let mut bass_ms = 0;
+    for (i, &v) in h.levels.iter().enumerate().take((first / STEP) as usize) {
+        if db(h.mids[i]) > -10.0 || db(h.highs[i]) > -24.0 {
+            return None;
+        }
+        if db(v) > -10.0 {
+            if !(95..=100).contains(&h.bass_percent[i]) { return None; }
+            if (b.silence_start_ms..cue).contains(&(i as i64 * STEP)) {
+                bass_ms += STEP;
+            }
+        }
+    }
+    (bass_ms >= super::MAX_SKIP_MS && 2 * bass_ms >= skip).then_some(cue)
+}
+
+/// Keep the outgoing beat at its own speed. The new lows take over
+/// during the last phrase. A sung ending gets a little space, less
+/// when a shout runs right up to the stop.
+pub(super) fn over_bass(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSettings) -> Option<TransitionPlan> {
+    use crate::types::{MixStyle, Sweep};
+    if s.style != MixStyle::Dj || !s.filter_effects || !s.bass_swap || s.previous == Some(TransitionKind::FilterRide)
+        || room.max_len < 12_000 || b.vocal_start_ms >= room.in_dur {
+        return None;
+    }
+    let cue = bass_cue(b, room.max_len)?;
+    let ending = super::Ending::of(a, room.out_dur);
+    let last = super::held_word(a).unwrap_or(a.vocal_end_ms);
+    let end = ending.stop.filter(|&t| ending.skipped(t) <= super::MAX_SKIP_MS as f64 && t >= last as f64)
+        .unwrap_or(ending.music_end) as i64;
+    let bar = (super::bar_ms(a) as i64).clamp(1500, 2500);
+    let sung = last > end - 3 * bar;
+    let space = if !sung { 0 } else if end - last < bar { bar / 2 } else { bar };
+    let hand = room.max_len - space;
+    let start = end - hand;
+    if start < a.silence_start_ms.max(0) || end > room.out_dur || end < last || cue - b.silence_start_ms > room.in_dur / 4 {
+        return None;
+    }
+    // A detected line can run right up to a cold stop. Keep the
+    // longer fade unless the voice is still there at its release.
+    let release = vocal_release(a).min(end);
+    let still_singing = release > last && super::moves::sings_over(a, a.tail.as_ref(), true,
+        (release - STEP) as f64, super::moves::LEAD_UNDER_DB) == Some(true);
+    let fade = if still_singing { release - bar / 4 } else { last - bar / 2 };
+    let mut p = super::blank(TransitionKind::FilterRide, start, cue, room.max_len, "carrying the beat over a bass intro".into());
+    p.in_gain_db = super::loudness_trim(Some(a), Some(b), s);
+    p.fade_curve = FadeCurve::SineSquared;
+    p.in_fade_end_ms = (5 * bar).min(hand - 2 * bar);
+    p.out_fade_start_ms = (fade - start).clamp(hand - 3 * bar, hand - super::MIN_FADE_MS);
+    p.out_fade_end_ms = hand;
+    let at_ms = hand - bar - if sung { bar } else { super::MIN_FADE_MS };
+    p.bass_swap = Some(BassSwap { at_ms, len_ms: bar, cut_hz: super::BASS_CUT_HZ });
+    p.in_high_pass = Some(Sweep { start_ms: hand - 3 * bar, end_ms: hand, from_hz: super::BASS_CUT_HZ, to_hz: 26.0 });
+    p.high_pass = Some(Sweep { start_ms: p.out_fade_start_ms.max(hand - 2 * bar), end_ms: hand, from_hz: 24.0, to_hz: 1090.0 });
+    p.takeover_ms = Some(hand);
+    super::soften(&mut p);
+    Some(p)
+}
+
 struct Levels<'a> {
     start: i64,
     data: &'a [u8],
