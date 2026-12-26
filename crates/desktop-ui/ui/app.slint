@@ -1021,6 +1021,7 @@ export struct WaitingDevice {
 // confirmation, 4 done, 5 stopped, with `again` to start over, 6 the new device's question, 7 a line while
 // the other device's user has yet to say yes.
 export global PairSheet {
+    in property <bool> gives;
     in-out property <bool> open;
     in property <PairWords> words;
     in property <int> role;
@@ -21903,18 +21904,13 @@ export component AppWindow inherits Window {
             title: PairSheet.stage == 3 || PairSheet.stage == 6 ? PairSheet.question : PairSheet.words.title;
             sheet-width: 420px;
             dismissed => { PairSheet.close(); }
-            if PairSheet.stage != 3 && PairSheet.stage != 4 && PairSheet.stage < 6: HorizontalLayout {
-                alignment: start;
-                spacing: 4px;
-                Chip {
-                    text: PairSheet.words.show-code;
-                    lit: PairSheet.role == 0;
-                    clicked => { PairSheet.role-chosen(0); }
-                }
-                Chip {
-                    text: PairSheet.words.paste-link;
-                    lit: PairSheet.role == 1;
-                    clicked => { PairSheet.role-chosen(1); }
+            if PairSheet.gives && PairSheet.stage != 3 && PairSheet.stage != 4 && PairSheet.stage < 6: pair-tabs := TabStrip {
+                for role in [1, 0]: ScrollingTab {
+                    reveal(left, span) => { pair-tabs.reveal(left, span); }
+                    mark(l, t, w, a) => { pair-tabs.mark(l, t, w, a); }
+                    text: role == 1 ? PairSheet.words.paste-link : PairSheet.words.show-code;
+                    lit: PairSheet.role == role;
+                    clicked => { PairSheet.role-chosen(role); }
                 }
             }
             if PairSheet.stage == 0 || PairSheet.stage == 4 || PairSheet.stage == 5 || PairSheet.stage == 7: Wrapped {

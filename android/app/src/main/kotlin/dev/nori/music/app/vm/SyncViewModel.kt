@@ -115,8 +115,8 @@ fun pairRole(view: PairingView): PairRole? = when (view) {
     else -> null
 }
 
-/** Whether the pairing screen shows this device's code at once: only a device in no group, which has nothing to give. */
-fun showsCodeAtOnce(view: SyncView): Boolean = view.on && !view.paired
+/** A device without profiles can only show its own code, even after joining a group. */
+fun showsCodeAtOnce(view: SyncView, profiles: Int): Boolean = view.on && (!view.paired || !takesCode(profiles))
 
 /** Whether this device can take another's code: it has profiles to give. */
 fun takesCode(profiles: Int): Boolean = profiles > 0
@@ -230,8 +230,12 @@ class SyncViewModel(app: Application) : NoriViewModel(app) {
             if (link != null) {
                 if (sync.offered.compareAndSet(link, null)) take(link, Came.LINK)
             } else if (first && _role.value == null) {
-                _role.value = pairRole(v.pairing)
-                if (_role.value == null && showsCodeAtOnce(v)) showCode() else read()
+                val current = pairRole(v.pairing)
+                if (current == null && showsCodeAtOnce(v, nori.settings.value.servers.size)) showCode()
+                else {
+                    _role.value = current ?: PairRole.TAKES
+                    read()
+                }
             }
             first = false
         }
@@ -281,6 +285,7 @@ class SyncViewModel(app: Application) : NoriViewModel(app) {
 
     /** Takes another device's code: scanned, pasted, or a nearby device's. A code that does not read is refused at once. */
     fun take(text: String, came: Came) {
+        _step.value = PairStep.Starting
         _role.value = PairRole.TAKES
         act { it.pairTake(text.trim(), came, name) }
     }
@@ -301,7 +306,8 @@ class SyncViewModel(app: Application) : NoriViewModel(app) {
 
     /** Stops the pairing under way, or forgets how the last one ended. */
     fun cancelPairing() {
-        _role.value = null
+        if (!takesCode(nori.settings.value.servers.size)) return showCode()
+        _role.value = PairRole.TAKES
         shown = null
         act { it.pairCancel() }
     }

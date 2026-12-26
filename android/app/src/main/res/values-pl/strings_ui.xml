@@ -1317,12 +1317,11 @@
     <string name="sync_restore">Przywróć</string>
     <string name="sync_paired">Sparowano</string>
     <string name="sync_section_code">Kod tego urządzenia</string>
-    <string name="sync_section_take">Kod innego urządzenia</string>
+    <string name="sync_another_device">Inne urządzenie</string>
     <string name="sync_code_lasts">Działa przez 5 minut</string>
     <string name="sync_code_type">Zeskanuj lub wpisz na drugim urządzeniu</string>
     <string name="sync_code_ran_out">Ten kod wygasł.</string>
     <string name="sync_new_code">Nowy kod</string>
-    <string name="sync_show_code">Pokaż kod tego urządzenia</string>
     <string name="sync_copy_link">Kopiuj link</string>
     <string name="sync_scan">Zeskanuj kod</string>
     <string name="sync_paste">Wklej link</string>

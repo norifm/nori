@@ -8221,12 +8221,11 @@ impl App {
     /// computer with no profiles has nothing to give, so only shows its code.
     fn pair_role(&mut self, to: nori_core::sync::PairSide) {
         let gives = !self.prefs.servers.is_empty();
-        let Some(Overlay::Pair { role, text, shown, .. }) = &mut self.overlay else { return };
+        let Some(Overlay::Pair { role, shown, .. }) = &mut self.overlay else { return };
         if *role == to || (to == nori_core::sync::PairSide::Take && !gives) {
             return self.dirty = false;
         }
         *role = to;
-        text.clear();
         *shown = None;
         self.cmds.push(Cmd::Sync(if to == nori_core::sync::PairSide::Show { SyncCmd::Show } else { SyncCmd::Cancel }));
     }

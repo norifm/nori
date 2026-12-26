@@ -8,6 +8,7 @@ import android.os.PersistableBundle
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -46,7 +47,7 @@ internal fun Context.copyPrivateLink(link: String, copied: String) {
  * camera runs only while this is on screen. Without a camera, [noCamera] shows in its place.
  */
 @Composable
-internal fun QrScanner(onFound: (String) -> Unit, noCamera: @Composable () -> Unit, modifier: Modifier = Modifier) {
+internal fun QrScanner(onFound: (String) -> Unit, noCamera: @Composable () -> Unit, square: Boolean = false) {
     val context = LocalContext.current
     val found by rememberUpdatedState(onFound)
     val camera = remember { QrCamera(context) { found(it) } }
@@ -64,9 +65,14 @@ internal fun QrScanner(onFound: (String) -> Unit, noCamera: @Composable () -> Un
             }
         },
         // The sensor lies landscape; a portrait screen shows its frame turned upright.
-        modifier = modifier.fillMaxWidth(0.75f).aspectRatio(size.height.toFloat() / size.width).clip(CardShape),
+        // Crop the preview to the code's square without stretching the camera frame.
+        modifier = if (square) Modifier.fillMaxSize().clip(CardShape).wrapContentHeight(unbounded = true)
+            .aspectRatio(size.height.toFloat() / size.width)
+        else Modifier.fillMaxWidth(0.75f).aspectRatio(size.height.toFloat() / size.width).clip(CardShape),
     )
 }
+
+internal val QrPadding = 18.dp
 
 /** [text] as a QR code, black on white whatever the theme, as a scanner wants it; the room is kept while it is made. */
 @Composable
@@ -75,7 +81,7 @@ internal fun QrPicture(text: String, side: androidx.compose.ui.unit.Dp, modifier
         value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { dev.nori.music.ffi.remote.qrCode(text) }
     }
     androidx.compose.foundation.layout.Box(
-        modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(20.dp)).background(Color.White).padding(18.dp).size(side),
+        modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(20.dp)).background(Color.White).padding(QrPadding).size(side),
     ) {
         qr?.let { code ->
             androidx.compose.foundation.layout.Spacer(Modifier.fillMaxSize().drawWithCache {

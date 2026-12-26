@@ -7274,7 +7274,7 @@ fn the_pair_sheet_takes_a_link_or_a_device_waiting_nearby() {
     assert!(matches!(a.overlay, Some(Overlay::Pair { role: nori_core::sync::PairSide::Take, .. })), "a computer in a group takes a code");
     let s = draw(&mut a, 100, 40);
     dump("pair-take", &s);
-    for words in ["Show this computer’s code", "Type or paste a code", "WAITING NEARBY", "› MacBook", "Pixel 8", "CODE OR LINK"] {
+    for words in ["Another device", "This device", "WAITING NEARBY", "› MacBook", "Pixel 8", "CODE OR LINK"] {
         assert!(s.contains(words), "{words}:\n{s}");
     }
     key(&mut a, KeyCode::Down);
@@ -7289,6 +7289,9 @@ fn the_pair_sheet_takes_a_link_or_a_device_waiting_nearby() {
     key(&mut a, KeyCode::Tab);
     assert_eq!(a.cmds.last(), Some(&Cmd::Sync(SyncCmd::Show)));
     assert!(matches!(a.overlay, Some(Overlay::Pair { role: nori_core::sync::PairSide::Show, .. })));
+    assert!(!draw(&mut a, 100, 40).contains("nori://pair#typed"));
+    key(&mut a, KeyCode::Tab);
+    assert!(draw(&mut a, 100, 40).contains("nori://pair#typed"), "returning restores the draft");
 }
 
 /// The question on the device with the profiles: who and how many sign-ins, the three words to compare,

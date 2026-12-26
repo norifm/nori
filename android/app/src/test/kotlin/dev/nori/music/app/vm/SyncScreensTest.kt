@@ -60,13 +60,14 @@ class SyncScreensTest {
         }
     }
 
-    @Test fun `only a device in no group shows its code at once`() {
+    @Test fun `a device in no group or without profiles shows its code at once`() {
         val alone = SyncView(read = true, on = true, state = SyncState.Idle)
-        assertTrue(showsCodeAtOnce(alone))
-        assertFalse("paired", showsCodeAtOnce(alone.copy(inGroup = true)))
-        assertTrue("finding its group by an auth key", showsCodeAtOnce(alone.copy(state = SyncState.Offline(0))))
+        assertTrue(showsCodeAtOnce(alone, 1))
+        assertFalse("paired", showsCodeAtOnce(alone.copy(inGroup = true), 1))
+        assertTrue("paired without profiles", showsCodeAtOnce(alone.copy(inGroup = true), 0))
+        assertTrue("finding its group by an auth key", showsCodeAtOnce(alone.copy(state = SyncState.Offline(0)), 1))
         // Off, the core cannot tell whether this device is paired, and pairing is refused anyway.
-        assertFalse("sync off", showsCodeAtOnce(alone.copy(on = false)))
+        assertFalse("sync off", showsCodeAtOnce(alone.copy(on = false), 1))
         assertTrue(takesCode(profiles = 1))
         assertFalse(takesCode(profiles = 0))
     }

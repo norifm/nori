@@ -1338,12 +1338,11 @@
     <string name="sync_paired">Paired</string>
     <!-- Pair a device. -->
     <string name="sync_section_code">This device’s code</string>
-    <string name="sync_section_take">Another device’s code</string>
+    <string name="sync_another_device">Another device</string>
     <string name="sync_code_lasts">Works for 5 minutes</string>
     <string name="sync_code_type">Scan or type this on your other device</string>
     <string name="sync_code_ran_out">This code expired.</string>
     <string name="sync_new_code">New code</string>
-    <string name="sync_show_code">Show this device’s code</string>
     <string name="sync_copy_link">Copy link</string>
     <string name="sync_scan">Scan a code</string>
     <string name="sync_paste">Paste a link</string>

@@ -1271,12 +1271,11 @@
     <string name="sync_restore">Restaurar</string>
     <string name="sync_paired">Vinculado</string>
     <string name="sync_section_code">El código de este dispositivo</string>
-    <string name="sync_section_take">El código de otro dispositivo</string>
+    <string name="sync_another_device">Otro dispositivo</string>
     <string name="sync_code_lasts">Funciona durante 5 minutos</string>
     <string name="sync_code_type">Escanéalo o escríbelo en tu otro dispositivo</string>
     <string name="sync_code_ran_out">Este código caducó.</string>
     <string name="sync_new_code">Código nuevo</string>
-    <string name="sync_show_code">Mostrar el código de este dispositivo</string>
     <string name="sync_copy_link">Copiar enlace</string>
     <string name="sync_scan">Escanear un código</string>
     <string name="sync_paste">Pegar un enlace</string>

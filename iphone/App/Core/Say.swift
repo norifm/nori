@@ -156,9 +156,7 @@ enum Say {
     static var mixing: String { L("Mixing") }
     static var jamNotPlayingHere: String { L("Not playing here") }
     static var syncPaired: String { L("Paired") }
-    static var syncShowCode: String { L("Show this iPhone’s code") }
     static var syncLink: String { L("Code or link") }
-    static var syncTypeCode: String { L("Type or paste a code") }
     static var syncCopyLink: String { L("Copy link") }
     static var syncCodeLasts: String { L("Works for 5 minutes") }
     static var syncCodeType: String { L("Scan or type this on your other device") }

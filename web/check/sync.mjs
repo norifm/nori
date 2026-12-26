@@ -229,6 +229,10 @@ try {
   await until(() => document.querySelector("#paste-link"));
   await page.click("#paste-link");
   await page.type("#pair-link", "zzz zzz zzz");
+  await page.click("#show-code");
+  check(!(await page.$("#pair-link")), "showing this device's code hides manual entry");
+  await page.click("#paste-link");
+  check(await until(() => document.querySelector("#pair-link")?.value === "zzz zzz zzz"), "the draft survives switching back");
   await page.click("#pair-take");
   check(await until((s) => document.querySelector("#pair-refused")?.textContent.includes(s), server, 30000), "a short code nobody shows names the sync server it tried");
   await shot("pair-no-device-night");
