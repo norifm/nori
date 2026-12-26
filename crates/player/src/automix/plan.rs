@@ -1775,7 +1775,8 @@ fn made(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_duration_m
             }
             // Make room for the lead only after choosing the phrase.
             // Moving this earlier can change the very cues we measured.
-            if s.filter_effects && (ear.clear_lead(&mut mix, a, out_dur) || ear.after_line(&mut mix, a, b)) {
+            if s.filter_effects && (ear.end_break(&mut mix, a, b, whole, in_dur)
+                || ear.clear_lead(&mut mix, a, out_dur) || ear.after_line(&mut mix, a, b)) {
                 mix.takeover_ms = bridge::takeover(&mix, a, b);
             }
             return mix;
