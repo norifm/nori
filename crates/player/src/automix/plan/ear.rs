@@ -414,10 +414,10 @@ impl Ear {
         for i in 0..n { (at[i], old[i], new[i]) = play(time(i)); }
         let (old, new) = (&old[..n], &new[..n]);
         let share = |db: f64| 10f32.powf(-0.1 * db as f32);
-        let total = |i: usize| old[i].iter().sum::<f32>() + new[i].iter().sum::<f32>();
-        let mut totals = [0f32; MOST];
-        for (i, t) in totals[..n].iter_mut().enumerate() { *t = total(i); }
-        let top = { let t = &mut totals[..n]; t.sort_by(f32::total_cmp); t[n * 4 / 5] };
+        let totals: [f32; MOST] = core::array::from_fn(|i| old[i].iter().sum::<f32>() + new[i].iter().sum::<f32>());
+        let total = |i: usize| totals[i];
+        let mut levels = totals;
+        let top = *levels.select_nth_unstable_by(n * 4 / 5, f32::total_cmp).1;
         let two = |up: f64, near: f64| {
             let (up, near) = (top * share(up), share(near));
             move |x: f32, y: f32| x > up && y > up && x.min(y) > near * x.max(y)
@@ -440,7 +440,8 @@ impl Ear {
         let bass = |i: usize| old[i][BASS] + new[i][BASS];
         let mut basses = [0f32; MOST];
         for (i, b) in basses[..n].iter_mut().enumerate() { *b = second(&bass, i); }
-        let usual = { let mut b = basses; let b = &mut b[..n]; b.sort_by(f32::total_cmp); b[n * 7 / 10] };
+        levels = basses;
+        let usual = *levels.select_nth_unstable_by(n * 7 / 10, f32::total_cmp).1;
         let no_bass_s = seconds(near(swap as f64 - 4_000.0, swap as f64 + 8_000.0).filter(|&i| basses[i] < usual * share(15.0)).count());
         let least = near(enters as f64 - 3_000.0, fade.1 + 4_000.0).map(|i| second(&total, i)).fold(f32::INFINITY, f32::min);
         let dip_db = if top > 0.0 && least.is_finite() { (10.0 * f64::from((least + 1e-9) / (top + 1e-9)).log10()).clamp(-60.0, 0.0) } else { 0.0 };
@@ -500,7 +501,6 @@ impl Ear {
         let mut high = 0.0f32;
         let low = share(LULL_DB);
         let (mut sum, mut run, mut longest) = (0.0, 0, 0);
-        for (i, t) in totals[..n].iter_mut().enumerate() { *t = total(i); }
         for i in 0..n {
             sum += totals[i];
             if i >= LULL_STEPS { sum -= totals[i - LULL_STEPS]; }

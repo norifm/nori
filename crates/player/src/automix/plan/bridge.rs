@@ -1716,15 +1716,12 @@ pub(super) fn come_under(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAna
         return;
     }
     m.in_fade_end_ms = m.in_fade_end_ms.max(enters + (run * 3 / 4).min(UNDER_RISE_MS));
-    if entry(m, a, b, false).is_none() {
-        return;
-    }
-    let fits = |m: &TransitionPlan, high: bool| entry(m, a, b, high).is_none_or(|e| e.under && e.rises_db <= UNDER_RISES_DB);
+    let Some(mids) = RunUp::of(m, a, b, false) else { return };
     if let Some(r) = m.fader_ride.as_mut().filter(|r| r.db > 0.0) {
         r.db = r.db.min(TURNED_UP_DB as f32);
     }
     // Less of what it was turned up by, then down, and up again later.
-    while !fits(m, false) {
+    while !mids.fits(m) {
         match m.fader_ride.as_mut() {
             Some(r) if r.db > 1.0 => r.db -= 1.0,
             Some(r) if r.db > 0.0 => m.fader_ride = None,
@@ -1736,10 +1733,13 @@ pub(super) fn come_under(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAna
             None => m.fader_ride = Some(FaderRide { outgoing: false, approach: None, window: Window { start_ms: enters + run / 2, end_ms: swap }, db: -1.0 }),
         }
     }
-    let mut db = 0.0;
-    while m.highs_in.is_none_or(|h| h.db == db) && db > HIGHS_MOST_DB && !fits(m, true) {
-        db -= 2.0;
-        m.highs_in = Some(HighsIn { at_ms: swap - (run / 4).min(UNDER_LAND_MS), len_ms: (run / 4).min(UNDER_LAND_MS), db, hz: HIGHS_HZ });
+    let open = m.highs_in.is_none_or(|h| h.db == 0.0);
+    if let Some(highs) = open.then(|| RunUp::of(m, a, b, true)).flatten() {
+        let mut db = 0.0;
+        while db > HIGHS_MOST_DB && !highs.fits(m) {
+            db -= 2.0;
+            m.highs_in = Some(HighsIn { at_ms: swap - (run / 4).min(UNDER_LAND_MS), len_ms: (run / 4).min(UNDER_LAND_MS), db, hz: HIGHS_HZ });
+        }
     }
     verse_over_beat(m, a, b);
 }
@@ -1846,54 +1846,92 @@ struct Entry {
     rises_db: f64,
 }
 
-fn entry(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, high: bool) -> Option<Entry> {
-    let (tail, head) = (a.tail.as_ref()?, b.head.as_ref()?);
-    let (old, new) = if high { (&tail.highs, &head.highs) } else { (&tail.mids, &head.mids) };
-    let (enters, swap) = (m.in_heard_ms(), m.bass_swap.map_or(m.out_fade_start_ms, |s| s.at_ms));
-    if old.is_empty() || new.is_empty() || swap - enters < UNDER_LEAST_MS {
-        return None;
+/// The fader and the shelf can move many times while the cues and
+/// tempo curves stay fixed. Locate the music under them just once.
+struct RunUp {
+    enters: i64,
+    run: i64,
+    high: bool,
+    usual: f64,
+    levels: Vec<(f64, f64)>,
+}
+
+impl RunUp {
+    fn of(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, high: bool) -> Option<Self> {
+        let (tail, head) = (a.tail.as_ref()?, b.head.as_ref()?);
+        let (old, new) = if high { (&tail.highs, &head.highs) } else { (&tail.mids, &head.mids) };
+        let (enters, swap) = (m.in_heard_ms(), m.bass_swap.map_or(m.out_fade_start_ms, |s| s.at_ms));
+        let run = swap - enters;
+        if old.is_empty() || new.is_empty() || !(UNDER_LEAST_MS..=Edge::LEVELS as i64 * STEP).contains(&run) {
+            return None;
+        }
+        let old = Levels { start: (a.duration_ms - old.len() as i64 * STEP).max(0), data: old };
+        let new = Levels { start: 0, data: new };
+        let song = |t: i64| m.out_start_ms + m.out_heard_ms(t as f64) as i64;
+        let start = song(enters);
+        let mut before = [0.0; (UNDER_BEFORE_MS / STEP) as usize];
+        let mut n = 0;
+        for i in 0..UNDER_BEFORE_MS / STEP {
+            if let Some(power) = old.power(start - i * STEP) {
+                before[n] = power;
+                n += 1;
+            }
+        }
+        if n == 0 {
+            return None;
+        }
+        let usual = before[..n].select_nth_unstable_by(n * 3 / 5, f64::total_cmp).1.max(1e-9);
+        let levels = (enters..swap).step_by(STEP as usize).map(|t| {
+            let incoming = m.in_start_ms + m.in_song_ms(t as f64) as i64;
+            (old.power(song(t)).unwrap_or(0.0), new.power(incoming).unwrap_or(0.0))
+        }).collect();
+        Some(Self { enters, run, high, usual, levels })
     }
-    let old = Levels { start: (a.duration_ms - old.len() as i64 * STEP).max(0), data: old };
-    let new = Levels { start: 0, data: new };
-    let song = |t: i64| m.out_start_ms + m.out_heard_ms(t as f64) as i64;
-    let mut before: Vec<f64> = (0..UNDER_BEFORE_MS / STEP).filter_map(|i| old.power(song(enters) - i * STEP)).collect();
-    before.sort_by(f64::total_cmp);
-    // Nobody measured it back there.
-    let usual = before.get(before.len() * 3 / 5)?.max(1e-9);
-    // Between two hits of the old song there is no room to be heard in.
-    let floor = usual * power_of(-UNDER_GAP_DB);
-    let held = m.highs_in.filter(|_| high).map_or(1.0, |h| power_of(h.db));
-    let gains = deck_gains(m);
-    let row: Vec<(f64, f64)> = (enters..swap).step_by(STEP as usize).map(|t| {
-        let (x, y) = gains(t as f64);
-        let shelf = m.highs_in.map_or(1.0, |h| held + (1.0 - held) * ((t - h.at_ms) as f64 / h.len_ms.max(1) as f64).clamp(0.0, 1.0));
-        let new = new.power(m.in_start_ms + m.in_song_ms(t as f64) as i64).unwrap_or(0.0) * y * y * shelf;
-        (new, old.power(song(t)).unwrap_or(0.0) * x * x)
-    }).collect();
-    let second: Vec<(f64, f64)> = (0..row.len()).map(|i| {
-        let near = &row[i.saturating_sub(2)..(i + 3).min(row.len())];
-        let sum = near.iter().fold((0.0, 0.0), |s, v| (s.0 + v.0, s.1 + v.1));
-        (sum.0 / near.len() as f64, sum.1 / near.len() as f64)
-    }).collect();
-    // Low for some seconds whatever the length of the run-up, and level with the old song as it takes over.
-    let run = (swap - enters) as f64;
-    let most = |at: f64| {
-        let (come, land) = ((at / UNDER_RISE_MS as f64).min(1.0), ((at - run + UNDER_LAND_MS as f64) / UNDER_LAND_MS as f64).max(0.0));
-        (UNDER_DB.0 + (UNDER_DB.1 - UNDER_DB.0) * come).max(UNDER_DB.1 * (1.0 - land))
-    };
-    let over = second.iter().enumerate().filter(|(i, (new, old))| 10.0 * ((new + 1e-9) / old.max(floor)).log10() > most((*i as i64 * STEP) as f64)).count();
-    let loud = |of: &dyn Fn(&(f64, f64)) -> f64| {
-        let mut row: Vec<f64> = second.iter().map(of).collect();
-        row.sort_by(f64::total_cmp);
-        row[row.len() * 4 / 5]
-    };
-    // What the old song does by itself is not the next one's fault.
-    Some(Entry { under: over * 10 <= second.len(), rises_db: 10.0 * (loud(&|x| x.0 + x.1) / usual.max(loud(&|x| x.1))).log10() })
+
+    fn fits(&self, m: &TransitionPlan) -> bool {
+        let e = self.hear(m);
+        e.under && e.rises_db <= UNDER_RISES_DB
+    }
+
+    fn hear(&self, m: &TransitionPlan) -> Entry {
+        let n = self.levels.len();
+        let gains = deck_gains(m);
+        let held = m.highs_in.filter(|_| self.high).map_or(1.0, |h| power_of(h.db));
+        let mut row = [(0.0, 0.0); Edge::LEVELS];
+        for (i, &(old, new)) in self.levels.iter().enumerate() {
+            let t = self.enters + i as i64 * STEP;
+            let (x, y) = gains(t as f64);
+            let shelf = m.highs_in.map_or(1.0, |h| held + (1.0 - held) * ((t - h.at_ms) as f64 / h.len_ms.max(1) as f64).clamp(0.0, 1.0));
+            row[i] = (old * x * x, new * y * y * shelf);
+        }
+        // Between two hits of the old song there is no room to be heard in.
+        let floor = self.usual * power_of(-UNDER_GAP_DB);
+        let (mut alone, mut both) = ([0.0; Edge::LEVELS], [0.0; Edge::LEVELS]);
+        let mut over = 0;
+        for i in 0..n {
+            let near = &row[i.saturating_sub(2)..(i + 3).min(n)];
+            let sum = near.iter().fold((0.0, 0.0), |s, v| (s.0 + v.0, s.1 + v.1));
+            let (old, new) = (sum.0 / near.len() as f64, sum.1 / near.len() as f64);
+            alone[i] = old;
+            both[i] = new + old;
+            // Low for the first seconds and level as it takes over.
+            let at = (i as i64 * STEP) as f64;
+            let come = (at / UNDER_RISE_MS as f64).min(1.0);
+            let land = ((at - self.run as f64 + UNDER_LAND_MS as f64) / UNDER_LAND_MS as f64).max(0.0);
+            let most = (UNDER_DB.0 + (UNDER_DB.1 - UNDER_DB.0) * come).max(UNDER_DB.1 * (1.0 - land));
+            if 10.0 * ((new + 1e-9) / old.max(floor)).log10() > most {
+                over += 1;
+            }
+        }
+        // What the old song does by itself is not the next one's fault.
+        let loud = |v: &mut [f64]| *v[..n].select_nth_unstable_by(n * 4 / 5, f64::total_cmp).1;
+        Entry { under: over * 10 <= n, rises_db: 10.0 * (loud(&mut both) / self.usual.max(loud(&mut alone))).log10() }
+    }
 }
 
 /// How much louder the mix gets than the old song was, before the new one takes over, past what goes unnoticed, dB.
 pub(super) fn rises_db(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> f64 {
-    [false, true].into_iter().filter_map(|high| entry(m, a, b, high)).map(|e| e.rises_db - UNDER_RISES_DB).fold(0.0, f64::max)
+    [false, true].into_iter().filter_map(|high| RunUp::of(m, a, b, high)).map(|band| band.hear(m).rises_db - UNDER_RISES_DB).fold(0.0, f64::max)
 }
 
 /// The run-up this is worth, how long the fader takes at most, and the last stretch in which the next song comes level, ms;
@@ -3260,7 +3298,7 @@ mod tests {
     fn a_loud_next_song_comes_in_from_under_a_quiet_one() {
         let (mut m, a, b) = under(48, 28);
         let loud = rises_db(&m, &a, &b);
-        assert!(loud > 5.0 && !entry(&m, &a, &b, false).unwrap().under, "{loud}");
+        assert!(loud > 5.0 && !RunUp::of(&m, &a, &b, false).unwrap().hear(&m).under, "{loud}");
         come_under(&mut m, &a, &b);
         assert!(m.in_fade_end_ms >= 6_000 && m.fader_ride.is_some_and(|r| r.db < 0.0 && !r.outgoing), "{:?}", m.fader_ride);
         assert!(m.fader_ride.unwrap().db >= UNDER_MOST_DB - 1.0, "never gone");
@@ -3372,7 +3410,7 @@ mod tests {
         assert_eq!(rises_db(&m, &a, &b), 0.0);
         // The next song comes in before the old one's last minute.
         a.duration_ms = 120_000;
-        assert!(entry(&m, &a, &b, false).is_none());
+        assert!(RunUp::of(&m, &a, &b, false).is_none());
         assert_eq!(rises_db(&m, &a, &b), 0.0);
     }
 
