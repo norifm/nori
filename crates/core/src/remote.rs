@@ -4405,8 +4405,14 @@ impl Remote {
         let now = self.now();
         // The paired host's queue follows the same seek and clock as the player
         // and lyrics, including a seek still waiting for its acknowledgement.
-        let (queue, age_ms) = i.active.mirror().and_then(|m| Some((m.shown.as_ref()?, m.age_ms(now))))
-            .unwrap_or_else(|| (state, (now - i.state_of(id).and_then(|(_, at)| at).unwrap_or(now)).max(0) / 1000));
+        let mirror = i.active.mirror()?;
+        let (queue, age_ms) = match &mirror.shown {
+            Some(queue) => (queue, mirror.age_ms(now)),
+            None => {
+                let received = i.state_of(id).and_then(|(_, at)| at).unwrap_or(now);
+                (state, (now - received).max(0) / 1000)
+            }
+        };
         Some(JamView {
             hosting: true,
             device: i.who(id).map(|(name, _)| name),
