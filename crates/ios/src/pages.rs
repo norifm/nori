@@ -2295,7 +2295,7 @@ pub extern "C" fn nori_ios_tap_song(list: u64, index: i32) -> i32 {
                 TapPlan::Queue | TapPlan::PlayNext => s.enqueue(vec![one], plan == TapPlan::PlayNext),
                 TapPlan::PlayList | TapPlan::Select => {
                     // Its album lists the file its server made of a provider's stream: that stream is this row.
-                    if let Some((row, stream)) = album_stream(s, &songs, origin.as_ref()).filter(|(row, _)| *row == index) {
+                    if let Some((row, stream, _)) = album_stream(s, &songs, origin.as_ref()).filter(|(row, _, state)| *row == index && *state != State::Ended) {
                         songs[row] = stream;
                     }
                     return s.keep_playing(songs, index, origin) as i32;
@@ -2308,9 +2308,10 @@ pub extern "C" fn nori_ios_tap_song(list: u64, index: i32) -> i32 {
 
 /// The row of album `songs` the song playing is, and that song, where the row lists the file the server made of
 /// the provider's stream still in the queue (`pages::album_playing_row`).
-fn album_stream(s: &nori_host::session::Session, songs: &[Song], origin: Option<&PageOrigin>) -> Option<(usize, Song)> {
+fn album_stream(s: &nori_host::session::Session, songs: &[Song], origin: Option<&PageOrigin>) -> Option<(usize, Song, State)> {
     let origin = origin.filter(|o| o.kind == OriginKind::Album)?;
-    let now = s.now().song?;
+    let playing = s.now();
+    let now = playing.song?;
     if now.album_id.is_none() || songs.iter().any(|x| x.id == now.id && x.source == now.source) {
         return None;
     }
@@ -2318,7 +2319,7 @@ fn album_stream(s: &nori_host::session::Session, songs: &[Song], origin: Option<
     if !here && !songs.iter().any(|x| x.album_id == now.album_id && x.source == now.source) {
         return None;
     }
-    nori_core::pages::album_playing_row(songs, &now, here).map(|row| (row as usize, now.clone()))
+    nori_core::pages::album_playing_row(songs, &now, here).map(|row| (row as usize, now, playing.state))
 }
 
 /// The row of album list `list` that is the song playing under another id ([`album_stream`]), or -1.
@@ -2326,7 +2327,7 @@ fn album_stream(s: &nori_host::session::Session, songs: &[Song], origin: Option<
 pub extern "C" fn nori_ios_album_row(list: u64) -> i32 {
     nori_core::door::door(|| {
         let Some((songs, origin)) = list_songs(list) else { return -1 };
-        with_session(|s| album_stream(s, &songs, origin.as_ref()).map_or(-1, |(row, _)| row as i32)).unwrap_or(-1)
+        with_session(|s| album_stream(s, &songs, origin.as_ref()).map_or(-1, |(row, _, _)| row as i32)).unwrap_or(-1)
     })
 }
 

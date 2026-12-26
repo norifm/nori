@@ -319,20 +319,21 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
      */
     fun tap(songs: List<Song>, index: Int, from: PageOrigin? = null, playing: Boolean = false, stream: Song? = null): Boolean {
         if (guest) return false.also { start(songs, index) }
+        val keep = playing && !nori.player.ended
         val plan = nori.session.tapPlan(picked.items.value.isNotEmpty())
         if (plan == TapPlan.PLAY_LIST || plan == TapPlan.PLAY_ONE) startedNow()
         when (plan) {
             TapPlan.SELECT -> toggleSelected(songs[index])
-            TapPlan.PLAY_LIST -> if (playing) {
+            TapPlan.PLAY_LIST -> if (keep) {
                 // keepPlaying checks the live media key. Only the playing slot keeps its original id.
                 val queue = if (stream == null) songs else songs.toMutableList().apply { set(index, stream) }
                 nori.player.keepPlaying(queue, index, from)
             } else nori.player.play(songs, index, from = from)
-            TapPlan.PLAY_ONE -> if (!playing) nori.player.play(listOf(songs[index]))
+            TapPlan.PLAY_ONE -> if (!keep) nori.player.play(listOf(songs[index]))
             TapPlan.QUEUE -> enqueue(listOf(songs[index]))
             TapPlan.PLAY_NEXT -> playNext(listOf(songs[index]))
         }
-        return playing && (plan == TapPlan.PLAY_LIST || plan == TapPlan.PLAY_ONE)
+        return keep && (plan == TapPlan.PLAY_LIST || plan == TapPlan.PLAY_ONE)
     }
 
     /** What swiping a song row right and left does, as set in Settings. */
