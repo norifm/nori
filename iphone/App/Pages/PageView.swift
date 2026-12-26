@@ -74,7 +74,7 @@ struct PageView<Top: View, Lead: View>: View {
                         }
                     }
                 } else {
-                    list(width: g.size.width - shift, place: place, top: safe.top).padding(.leading, shift).modifier(FollowsCover(scroll: scroll))
+                    list(width: g.size.width - shift, place: place, top: safe.top).padding(.leading, shift)
                 }
             }
             .frame(width: g.size.width, height: g.size.height)

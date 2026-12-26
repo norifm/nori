@@ -1,9 +1,5 @@
 package dev.nori.music.app.ui
 
-import androidx.compose.ui.unit.toSize
-import androidx.compose.ui.layout.positionInRoot
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.focus.focusRequester
 import dev.nori.music.look.CoverLook
 import androidx.compose.ui.draw.drawWithCache
@@ -85,8 +81,6 @@ fun HeroPage(
     title: String,
     /** The same cover at the sizes lists ask for: drawn at once while [coverUrl] loads. */
     coverStandIns: List<String?> = emptyList(),
-    /** What [coverUrl] is the cover of: the player's comes out of it while it is the playing song's too. */
-    coverOf: CoverOf = CoverOf(null, null),
     /**
      * The record the page is of (its id), for a page that opens on what a row knew and is then answered:
      * its colors are measured once from the first cover it has. The answer may name that cover by
@@ -171,19 +165,6 @@ fun HeroPage(
         // hero stands still in its half and does not move with the songs (see below).
         val wide = LocalWide.current
         val heroScroll: (Float) -> Float = if (wide) { _ -> 0f } else { h -> if (list.firstVisibleItemIndex == 0) list.firstVisibleItemScrollOffset.toFloat() else h }
-        // The player's cover comes out of this one and goes back into it while it is the same.
-        val sheet = LocalPlayerSheet.current
-        val stands = remember { PageCover() }
-        val front = LocalPageFront.current
-        androidx.compose.runtime.SideEffect {
-            stands.of = coverOf
-            stands.front = front && coverOnTop && coverUrl != null
-            stands.scrolled = { if (stands.box.height > 0f) heroScroll(stands.box.height) / stands.box.height else 1f }
-        }
-        androidx.compose.runtime.DisposableEffect(sheet) {
-            sheet.stands(stands, true)
-            onDispose { sheet.stands(stands, false) }
-        }
         // The artwork and the wash it melts into: the cover full width, the page's own artwork, or room for the status bar.
         val overlap = if (artistPhoto) 0.dp else HERO_DEEPER
         val artwork: @Composable () -> Unit = {
@@ -191,18 +172,10 @@ fun HeroPage(
                 Modifier.fillMaxWidth().layout { measurable, constraints ->
                     val side = constraints.maxWidth
                     val placeable = measurable.measure(androidx.compose.ui.unit.Constraints.fixed(side, side + overlap.roundToPx()))
-                    // Where the name stands over it, as the head below lays it out.
-                    stands.words = 1f - (Space.titleRise + overlap).toPx() / placeable.height
                     layout(placeable.width, placeable.height) { placeable.place(0, 0) }
                 }
-                    // Where it rests, not where the player's move takes the page.
-                    .onGloballyPositioned { if (sheet.progress.value == 0f || sheet.progress.value == 1f) stands.box = Rect(it.positionInRoot(), it.size.toSize()) }
                     // Fade, read in the draw phase: scrolling never recomposes the hero.
-                    .graphicsLayer {
-                        alpha = 1f - (heroScroll(size.height) / size.height).coerceIn(0f, 1f) * 0.5f // PageCover.strength
-                        // The words go with the player's cover (below), this one stays under it.
-                        translationY = -sheet.follows(stands)
-                    }
+                    .graphicsLayer { alpha = 1f - (heroScroll(size.height) / size.height).coerceIn(0f, 1f) * 0.5f }
                     .then(held),
             ) {
                 // The parallax, also in the draw phase: the picture lags the page, clipped to its box.
@@ -342,7 +315,7 @@ fun HeroPage(
                 val room = pageRoom
                 val pinned = remember { PinnedHead() }
                 androidx.compose.runtime.CompositionLocalProvider(LocalPinnedHead provides pinned) {
-                LazyColumn(Modifier.remoteRestores().graphicsLayer { translationY = sheet.follows(stands) }, state = list) {
+                LazyColumn(Modifier.remoteRestores(), state = list) {
                     // The artwork takes up less than it draws: the head below lays its status bar room, and over a
                     // picture its title block, over the artwork's last rows.
                     item(key = HERO_KEY, contentType = "hero") {

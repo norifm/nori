@@ -1046,8 +1046,7 @@ private fun PlayerLayer(sheet: PlayerSheet, content: @Composable () -> Unit) {
     if (!shown && !warm) return
     if (shown) Box(
         Modifier.fillMaxSize().drawBehind {
-            // Under a cover both share, the page only fades: darkened, it would flash as it comes back.
-            if (sheet.page == null) drawRect(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.45f * sheet.progress.value))
+            drawRect(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.45f * sheet.progress.value))
         },
     )
     Box(

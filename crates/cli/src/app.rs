@@ -2211,6 +2211,8 @@ pub enum DeviceRow {
     /// Row `.1` of plugin `.0`, then its hint.
     Plugin(usize, usize),
     PluginHint(usize, usize),
+    /// Why a plugin has no rows here.
+    PluginStopped(usize),
 }
 
 impl Devices {
@@ -2230,6 +2232,7 @@ impl Devices {
             Controlled(i) => (&self.controlled[i].card.id, &self.controlled[i].id),
             Hosted(i) => ("", &self.jams[i].link),
             Plugin(i, j) | PluginHint(i, j) => (&self.plugins[i].id, &self.plugins[i].rows[j].id),
+            PluginStopped(i) => (&self.plugins[i].id, ""),
             Here | Cast | Pair | Manage | Divider | Jam | More(_) | Offline => ("", ""),
         };
         (std::mem::discriminant(&row), source, id)
@@ -2281,6 +2284,7 @@ impl Devices {
         if places.more > 0 { rows.push(DeviceRow::More(places.more as usize)); }
         if places.pair && self.on { rows.push(DeviceRow::Pair); }
         for (c, card) in self.plugins.iter().enumerate() {
+            if card.stopped.is_some() { rows.push(DeviceRow::PluginStopped(c)); }
             for (r, row) in card.rows.iter().enumerate().filter(|(_, row)| row.page.is_none()) {
                 rows.push(DeviceRow::Plugin(c, r));
                 if row.hint.is_some() {
@@ -2301,7 +2305,7 @@ impl Devices {
     /// or hint), in direction `down`.
     fn settle(&mut self, down: bool) {
         let rows = self.rows();
-        let picks = |at: &usize| !matches!(rows[*at], DeviceRow::Detail(..) | DeviceRow::Divider | DeviceRow::PluginHint(..));
+        let picks = |at: &usize| !matches!(rows[*at], DeviceRow::Detail(..) | DeviceRow::Divider | DeviceRow::PluginHint(..) | DeviceRow::PluginStopped(..));
         if self.sel.at >= rows.len() || picks(&self.sel.at) {
             return;
         }
@@ -7980,7 +7984,7 @@ impl App {
                 let id = c.id.clone();
                 self.open_over_player(crate::settings_view::PluginPage::Device(id));
             }
-            Some(DeviceRow::Divider | DeviceRow::PluginHint(..)) | None => self.dirty = false,
+            Some(DeviceRow::Divider | DeviceRow::PluginHint(..) | DeviceRow::PluginStopped(..)) | None => self.dirty = false,
         }
     }
 
@@ -8142,7 +8146,8 @@ impl App {
                 self.pair_close();
             }
         }
-        self.devices.jams.clone_from(&shown.jams);
+        // The jam selected stays selected when others come and go around it.
+        self.update_devices(|d| d.jams.clone_from(&shown.jams));
         self.settings.own.sync = shown;
         self.settings.invalidate();
         self.dirty = true;

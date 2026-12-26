@@ -34,7 +34,7 @@ pub enum SafeStart {
     AllOff,
 }
 
-/// Why safe mode keeps a plugin from running, as its card says.
+/// Why an installed plugin can't run, as its card says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 pub enum Stopped {
@@ -42,6 +42,8 @@ pub enum Stopped {
     Crashed,
     /// It is on, but off for this start: the last one never finished.
     ThisStart,
+    /// Built for another API. Only installing a compatible version can start it.
+    Incompatible,
 }
 
 /// How the run before ended, as the platform tells.

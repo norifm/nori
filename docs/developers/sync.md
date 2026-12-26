@@ -474,13 +474,15 @@ names the versions it was made over (`Shared::base`, the latest 32). The rules:
   change made after hearing of the removal, such as the profile added again, is a profile of its own.
 - A marker is dropped after 90 days, by the clock of the device that made it. A device away longer
   may bring the profile back.
-- Two profiles are one when their kind, address and user match, or their account. Their sync identity
-  becomes the lower of the two, on every device, or at a pairing the sending device's. So the first
-  sync after pairing is a union. A device keeps the copy that is signed in there, else the one its user
-  added there. A plugin's account is only known once its provider names it, so two profiles found to be
-  one account later merge then (`Book::merge_accounts`), without asking.
-- Two profiles of one account that the user added on one device, such as two channels, stay two
-  everywhere. `Shared::beside` says so to the other devices.
+- Matching server profiles share a kind, address and user. Plugin profiles merge by account only
+  when their providers name the same account and their sync identities originated on different
+  devices. The device that made an older profile adds its origin after an update. Two channels added together stay
+  separate (`Shared::beside`).
+- At pairing the sending device's identity wins. Later merges keep the lower sync identity.
+  Each device keeps its current sign-in, then prefers the profile added there. The open profile
+  follows the merge. The history, favorites and playlists made under the other ID move to the one
+  kept (`db::merge_server`). The other profile goes, unless it has downloads: then it stays available
+  with sync off.
 - A group names its members by their sync identities. Each device translates those into local IDs
   as the profiles arrive. When two members merge, their groups keep one entry at the first
   position either occupied. An open group reloads when a member changes.
@@ -531,19 +533,19 @@ syncs without its sign-in, and each device keeps its own. After a sign-in, the c
 | `SignInCheck` | When |
 |---|---|
 | `Accepted` | The same account, or the first one named, which becomes the profile's with its name |
-| `OtherAccount { name }` | Another account than the profile's, which is `name` |
-| `Unchecked` | The provider names no account, such as a plugin built before `account` |
+| `OtherAccount { name }` | The provider could not confirm the expected account, `name` |
+| `Unchecked` | Neither the profile nor the provider names an account |
 
 `synced_sign_in` signs another account out again at once. If two offline devices first sign in with
 different accounts, the losing profile stays on that device with sync off, preserving its downloads
 and plugin session. The synced account gets a fresh local profile ID and requires its own sign-in.
-An unchecked sign-in stays when the provider gives no account ID.
+An unchecked sign-in is allowed only while the profile has no known account.
 
-A session that predates pairing was never checked. `Syncing::unnamed_accounts` lists those profiles.
-Remote control asks their providers as it enters the group's room, whichever profile is open, and passes
-the answers to `Syncing::account_named`. The account the profile syncs with makes the two one. Another
-account is set apart as above. Until then the session stays with the profile. A profile with a proxy or
-Wi-Fi only is asked once it is open, since its requests must use its own connections.
+The open client identifies pre-pairing sessions through `Syncing::unnamed_accounts` even with remote
+control off. A profile with a proxy or Wi-Fi only waits until it opens. If another device names the
+account first, the original session stays under its own ID with sync off. Only a matching provider
+answer can restore it to the synced profile. Reconnecting can retry a lookup after ten minutes
+without a timer.
 
 ### Plugins a profile needs
 

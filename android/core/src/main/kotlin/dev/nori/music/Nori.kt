@@ -233,6 +233,7 @@ class Nori private constructor(private val context: Context) {
         downloads.settleNames(core)
         downloads.use(core)
         val client = Client(core, transport, coverNet).also { c -> p?.let { c.setProfile(it.net()) }; currentClient.set(c); plugins.openClient(c) }
+        if (p != null && !dev.nori.music.ffi.remote.isGuestKey(p.apiKey)) sync.post { client.identifySyncedAccounts(it) }
         // A plugin still compiling (just installed or updated) gave no rules in time, and offers no Home or
         // library until it does: watched above, the pages are made again with them.
         pluginScope.launch { logged("settling the profile's rules") { client.rulesSettled() } }

@@ -156,8 +156,6 @@ surfaces form the season's “paper”. Derive grays from ink.
   insert and remove items when a new result arrives.
 - Use the same motion for repeated actions. For example, a cover shrinks, slides and grows
   when the listener changes songs.
-- Show one copy of a cover while it moves. When the player opens over a page with the same cover,
-  grow the page's cover into the player's. Otherwise start from the mini player's cover.
 - Show the result before closing a menu. When someone adds a favorite, let the button fill
   in before dismissing the menu.
 - Use nori's Motion setting to decide when to skip animations.

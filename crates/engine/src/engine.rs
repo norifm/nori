@@ -2034,15 +2034,18 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             }
             Command::Replan => self.replan(),
             Command::QueueChanged => {
-                let heard = self.p.current().and_then(|i| self.seqs.get(i)).copied();
+                let heard = self.current().and_then(|i| self.seqs.get(i)).copied();
                 self.p.queue_changed();
                 self.follow_parked();
                 self.follow_queue();
                 // Only remake the ending if the audible entry survived. Its old index
                 // can now name an unrelated song while we wait for the client's jump.
-                let current = self.p.current().and_then(|i| self.seqs.get(i)).copied();
+                let current = self.current().and_then(|i| self.seqs.get(i)).copied();
                 if heard == current {
                     self.replan();
+                } else {
+                    // A replacement may stay paused indefinitely before it submits another disk plan.
+                    self.p.tracks.library.cancel_ahead();
                 }
             }
             Command::Refilled(entry) => {
@@ -3244,6 +3247,10 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     /// Writes the status, then says what changed: a client reading the status on an event finds the
     /// event's song and state there.
     fn report(&mut self, now: i64) {
+        // These paths can return without a CPU clock reading to retire a due check.
+        if self.parked.is_some() || self.waiting() || self.offloading() || self.p.current().is_none() {
+            self.told.settles = None;
+        }
         // Waiting for the network: the place and the loading said when it began stand, until a start
         // where the device followed is now.
         if self.waiting() && (self.following.is_none() || self.parked.is_some()) {
@@ -3543,7 +3550,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         };
         self.told.settles = match self.told.settles {
             // The chip's own count is read there, and waking for it costs battery.
-            _ if self.told.said.is_none() || self.offloading() => None,
+            _ if self.told.said.is_none() || self.offloading() || self.waiting() => None,
             _ if started => Some((now + LOOKS_AFTER_START_MS[0], 1)),
             Some((at, looks)) if now >= at => LOOKS_AFTER_START_MS.get(looks).map(|ms| (now + ms, looks + 1)),
             waiting => waiting,
@@ -3609,9 +3616,6 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         if let Some(m) = self.h.takeover.as_ref().filter(|_| self.dip.is_none() && !self.pausing()) {
             at(if m.ready { m.dip_at - now } else { 1_000 });
         }
-        if let Some((t, _)) = self.told.settles {
-            at(t - now);
-        }
         let positions = self.told.positions.is_some() && self.state() == State::Playing;
         if let Some(off) = self.chip() {
             if off.unlooked() {
@@ -3671,6 +3675,9 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         }
         if positions {
             at(self.told.next_position - now);
+        }
+        if let Some((t, _)) = self.told.settles {
+            at(t - now);
         }
         if let Some(t) = self.told.due {
             at(t - now);

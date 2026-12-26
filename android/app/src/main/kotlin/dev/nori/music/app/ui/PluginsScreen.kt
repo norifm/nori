@@ -79,6 +79,7 @@ import dev.nori.music.ffi.plugins.repoCalled
 import dev.nori.music.ffi.plugins.PluginCard
 import dev.nori.music.ffi.plugins.PluginRow
 import dev.nori.music.ffi.plugins.RowKind
+import dev.nori.music.ffi.plugins.Stopped
 import dev.nori.music.ffi.plugins.Value
 import dev.nori.music.ffi.plugins.Glyph
 import dev.nori.music.plugins.RowRef
@@ -211,14 +212,15 @@ fun PluginsScreen(vm: PluginsViewModel, sound: SettingsViewModel, pages: PluginP
             val move = { from: Int, to: Int -> vm.move(ids[from], to - from) }
             GroupCard(Modifier.alpha(strength)) {
                 cards.forEachIndexed { i, c ->
-                    val line = c.stopped?.let(say::pluginStopped) ?: listOfNotNull(c.kinds().takeIf { it.isNotEmpty() }, c.version).joinToString(" · ")
+                    val reason = c.stopped?.let(say::pluginStopped)
+                    val line = if (c.stopped == Stopped.INCOMPATIBLE) c.version else reason ?: listOfNotNull(c.kinds().takeIf { it.isNotEmpty() }, c.version).joinToString(" · ")
                     val held = drag.from == i
                     val shift by animateFloatAsState(drag.step(i), AppMotion.settle(), label = "plugin position")
                     val row = Modifier.testTag("plugin-${c.id}").onSizeChanged { if (i == 0) drag.rowHeight = it.height.toFloat() }
                         .zIndex(if (held) 1f else 0f)
                         .graphicsLayer { translationY = if (held) drag.offset.floatValue else if (drag.from == null) 0f else shift }
                     val surface = if (held) row.background(MaterialTheme.colorScheme.surfaceContainerHigh) else row
-                    PluginLine(vm, c.id, remember(offers, c) { vm.offerOf(c.id, c) }, c.name, null, line, i < cards.lastIndex, surface, { pages.open(c.id) }) {
+                    PluginLine(vm, c.id, remember(offers, c) { vm.offerOf(c.id, c) }, c.name, reason.takeIf { c.stopped == Stopped.INCOMPATIBLE }, line, i < cards.lastIndex, surface, { pages.open(c.id) }) {
                         if (cards.size > 1) ReorderHandle(i, cards.size, move, Modifier.pointerInput(drag, i) {
                             awaitEachGesture {
                                 val down = awaitFirstDown()
@@ -241,7 +243,7 @@ fun PluginsScreen(vm: PluginsViewModel, sound: SettingsViewModel, pages: PluginP
                                 }
                             }
                         })
-                        if (c.stopped != null) TextAction(say.pluginRestart, { vm.turn(c.id, true) }, Modifier.testTag("plugin-restart-${c.id}"), enabled = !off)
+                        if (c.canRestart) TextAction(say.pluginRestart, { vm.turn(c.id, true) }, Modifier.testTag("plugin-restart-${c.id}"), enabled = !off)
                         else NoriSwitch(c.enabled, { on -> vm.turn(c.id, on) }, Modifier.testTag("plugin-on-${c.id}"), enabled = !off)
                     }
                 }
@@ -546,7 +548,7 @@ fun PluginPage(vm: PluginsViewModel, sound: SettingsViewModel, id: String, back:
                 val repo = (card?.repo ?: offer?.repo?.url.takeIf { card == null })?.let { repoName(it, repos) }
                 Quiet(listOfNotNull(card?.stopped?.let(say::pluginStopped), card?.version ?: newest?.version, card?.kinds()?.takeIf { it.isNotEmpty() }, repo, say.pluginFromFile.takeIf { card != null && card.repo == null }).joinToString(" · "))
             }
-            if (card?.stopped != null) TextAction(say.pluginRestart, { vm.turn(id, true) }, Modifier.testTag("plugin-restart"))
+            if (card?.canRestart == true) TextAction(say.pluginRestart, { vm.turn(id, true) }, Modifier.testTag("plugin-restart"))
             else if (card != null) {
                 val named = say.pluginOn
                 NoriSwitch(card.enabled, { on -> vm.turn(id, on) }, Modifier.testTag("plugin-on").semantics { contentDescription = named })
@@ -661,13 +663,19 @@ private fun SoundPage(sound: SettingsViewModel) {
     LifecycleStartEffect(sound) { sound.soundPageShown(dev.nori.music.ffi.queue.SoundPage.PLUGIN, true); onStopOrDispose { sound.soundPageShown(dev.nori.music.ffi.queue.SoundPage.PLUGIN, false) } }
 }
 
+private val PluginCard.canRestart get() = stopped != null && stopped != Stopped.INCOMPATIBLE
+
 /** The plugins’ own rows, immediately after the outputs. */
 @Composable
 fun PluginDeviceSections(vm: PluginsViewModel, sound: SettingsViewModel) {
     val cards by vm.deviceCards.collectAsStateWithLifecycle()
     // With plugins' rows on it, the sheet is a sound page: what they change is heard at once.
-    if (cards.isNotEmpty()) DisposableEffect(sound) { sound.soundPageShown(dev.nori.music.ffi.queue.SoundPage.PLUGIN, true); onDispose { sound.soundPageShown(dev.nori.music.ffi.queue.SoundPage.PLUGIN, false) } }
-    cards.forEach { c -> PluginRows(vm, c, null, flat = true) }
+    if (cards.any { it.stopped == null }) DisposableEffect(sound) { sound.soundPageShown(dev.nori.music.ffi.queue.SoundPage.PLUGIN, true); onDispose { sound.soundPageShown(dev.nori.music.ffi.queue.SoundPage.PLUGIN, false) } }
+    cards.forEach { c ->
+        val stopped = c.stopped
+        if (stopped == null) PluginRows(vm, c, null, flat = true)
+        else DeviceRow(c.name, Iconoir.InfoCircle, say.pluginStopped(stopped), enabled = false, wraps = true) {}
+    }
 }
 
 /**

@@ -2296,6 +2296,11 @@ fn devices(f: &mut Frame, area: Rect, app: &mut App, focused: bool, t: &Theme) {
             let x = &d.controlled[k];
             spread(vec![tick(true), name(&x.name, true)], Span::styled(format!("{} ›", crate::text::battery(&x.battery)), t.dim()), w)
         }
+        DeviceRow::PluginStopped(c) => {
+            let card = &d.plugins[c];
+            let reason = card.stopped.map_or("", crate::text::plugin_stopped);
+            Line::from(Span::styled(fit(&format!("  {} · {reason}", card.name), w).into_owned(), t.dim()))
+        }
         DeviceRow::Plugin(c, r) => d.plugin_row(c, r).map_or_else(Line::default, |row| setting_line(&SLine::Row(&row), (i == d.sel.at).then_some(d.sel.across()), w, t)),
         DeviceRow::PluginHint(c, r) => Line::from(Span::styled(fit(&format!("    {}", d.plugins[c].rows[r].hint.as_deref().unwrap_or_default()), w).into_owned(), t.dim().add_modifier(Modifier::ITALIC))),
     });

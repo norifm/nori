@@ -454,7 +454,7 @@ private fun SheetRow(name: String, icon: ImageVector, divider: Boolean, onClick:
 
 /** A disabled row can still have an independent end action, such as joining a jam. */
 @Composable
-private fun DeviceRow(
+internal fun DeviceRow(
     name: String, icon: ImageVector, subtitle: String? = null, active: Boolean = false,
     enabled: Boolean = true, wraps: Boolean = false, action: (@Composable () -> Unit)? = null, onClick: () -> Unit,
 ) {

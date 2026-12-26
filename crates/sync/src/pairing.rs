@@ -551,7 +551,8 @@ impl Welcomed {
             let mut list = current.to_vec();
             let mut book = if rejoining { book.rejoining(&mut list) } else { book };
             book.welcomed(self.profiles, &mut list, here, &self.group.device, now_ms);
-            (book, (list != current).then(|| list.into()))
+            let edited = (list != current).then(|| crate::session::Edited { servers: list, replaced: book.took_place() });
+            (book, edited)
         })?;
         let mut group = *self.group;
         // Back in a group it left: this device is its member again, and says itself that its old id is gone.

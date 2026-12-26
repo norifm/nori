@@ -13149,6 +13149,48 @@ pub(crate) mod tests {
         assert_eq!(Spot::of(&ui), left, "back where it was left");
     }
 
+    /// The light behind a held note fades out before the edge of what draws it, in both views, so no box shows.
+    #[test]
+    fn a_held_note_glows_without_a_box() {
+        use crate::{LyricPiece, Panel, SungLine};
+        let model = |ink: f32, swell: f32, big: f32| {
+            let piece = |text: &str, x: f32, w: f32, end: f32, swell: f32| LyricPiece {
+                text: text.into(), x: x * big, w: w * big, a: 0.4, b: 0.8, a0: ink, aa: ink, ab: end * ink, a1: end * ink, swell, lift: swell, ..Default::default()
+            };
+            ModelRc::new(VecModel::from(vec![piece("Mine is ", 0.0, 80.0, 1.0, 0.0), piece("gone", 80.0, 54.0, 0.36, swell)]))
+        };
+        for (name, full) in [("full", true), ("side", false)] {
+            let rig = super::search_tests::rig(1200.0, 800.0, true);
+            let ui = &rig.ui;
+            ui.set_lyrics_lines(ModelRc::new(VecModel::from(vec![SungLine { text: "Mine is gone".into(), ..Default::default() }])));
+            ui.set_lyrics_synced(true);
+            ui.set_lyric_sweeping(true);
+            ui.set_lyrics_active(0);
+            if full {
+                ui.set_full_panel(Panel::Lyrics);
+                ui.set_full_player(true);
+            } else {
+                ui.set_inspector(Panel::Lyrics);
+            }
+            let show = |ink: f32, swell: f32| {
+                ui.set_lyric_pieces_full(model(ink, swell, 2.0));
+                ui.set_lyric_pieces_side(model(ink, swell, 1.0));
+                rig.settle();
+                ui.window().take_snapshot().unwrap()
+            };
+            show(1.0, 1.0);
+            rig.save(&format!("held-note-{name}"));
+            // The glow alone: what it adds to the page, the words drawn with no ink.
+            let (without, with) = (show(0.0, 0.0), show(0.0, 1.0));
+            let (w, h) = (with.width() as usize, with.height() as usize);
+            let added: Vec<i32> = with.as_bytes().chunks(4).zip(without.as_bytes().chunks(4)).map(|(a, b)| a[0] as i32 - b[0] as i32).collect();
+            let most = added.iter().max().unwrap();
+            assert!(*most > 25, "{name}: it glows: {most}");
+            let step = (0..h - 1).flat_map(|y| (0..w - 1).map(move |x| (x, y))).map(|(x, y)| (added[y * w + x] - added[y * w + x + 1]).abs().max((added[y * w + x] - added[(y + 1) * w + x]).abs())).max().unwrap();
+            assert!(step <= 5, "{name}: an edge of {step} shows");
+        }
+    }
+
     #[test]
     fn library_keeps_its_selected_tab_in_view_across_resizes_and_allows_wheeling_away() {
         use i_slint_backend_testing::{AccessibleRole, ElementHandle};

@@ -12,6 +12,7 @@ use crate::credits::credits_inside;
 use crate::fit::norm;
 use crate::formats::{timing, Timing};
 use crate::lrclib::clean;
+use crate::stretched::misplaced;
 use crate::sync::{SyncCheck, SyncKind};
 
 /// What a service said about the song it found; all none for one that answers with words alone.
@@ -103,9 +104,11 @@ fn meta(song: &Song, named: &Named) -> f64 {
     0.45 * part(title) + 0.25 * part(artist) + 0.05 * part(album) + 0.25 * part(length)
 }
 
-/// Words over lines over untimed; without `prefer_words`, lines are nearly as good as words.
+/// Words over lines over untimed; without `prefer_words`, lines are nearly as good as words. Words that lose their
+/// place (stretched.rs) are hardly better than lines.
 fn timing_part(l: &Lyrics, prefer_words: bool) -> f64 {
     match timing(l) {
+        Timing::Words if misplaced(l) => 0.75,
         Timing::Words => 1.0,
         Timing::Lines if prefer_words => 0.7,
         Timing::Lines => 0.95,

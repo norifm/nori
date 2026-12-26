@@ -190,7 +190,9 @@ pub enum ActiveProfile {
 /// `servers`, as sync left them, kept in `prefs`: the profile in use stays if it is there, otherwise the
 /// first one left is. `replaced` names the profiles a merge dropped, each with the one in its place.
 pub(crate) fn synced(prefs: &StoredPrefs, servers: Vec<SavedServer>, replaced: &[(String, String)]) -> (StoredPrefs, ProfilesSynced) {
-    let removed = prefs.servers.iter().filter(|s| !servers.iter().any(|n| n.id == s.id)).map(|s| s.id.clone()).collect();
+    // Only a deletion authorizes clients to erase rows and files.
+    let removed = prefs.servers.iter().filter(|s| !servers.iter().any(|n| n.id == s.id)
+        && !replaced.iter().any(|(old, _)| old == &s.id)).map(|s| s.id.clone()).collect();
     // The profile in use, or what several merges in a row made of it.
     let in_use = replaced.iter().fold(&prefs.active_server_id, |id, (dropped, kept)| if dropped == id { kept } else { id });
     let kept = servers.iter().any(|s| s.id == *in_use);
@@ -300,6 +302,8 @@ enum GroupStart {
 
 /// The paired device's session and its connection.
 struct Paired {
+    /// Last attempt with the open client's connections. Retry on reconnect, with no timer.
+    asked_accounts: Option<i64>,
     session: Session,
     link: Link,
     /// Let go while paused in the background.
@@ -441,7 +445,10 @@ impl Running {
     }
 }
 
+type Identify = Box<dyn Fn(Arc<Syncing>) -> nori_tasks::Task + Send + Sync>;
+
 struct Inner {
+    identify: Option<Identify>,
     presence: Presence,
     running: Option<Running>,
     pairing: PairingView,
@@ -630,7 +637,7 @@ impl Syncing {
             executor,
             nearby_hook: Mutex::default(),
             pair_door: Mutex::default(),
-            inner: Mutex::new(Inner { presence: Presence::new(reach), running: None, pairing: PairingView::Idle, remote: None, clock: None, nearby: NearbyState::default() }),
+            inner: Mutex::new(Inner { identify: None, presence: Presence::new(reach), running: None, pairing: PairingView::Idle, remote: None, clock: None, nearby: NearbyState::default() }),
             sockets_made: Arc::default(),
             wake: Arc::default(),
             profiles_changed: AtomicBool::new(false),
@@ -662,6 +669,16 @@ impl Syncing {
     /// The executor's clock while sync runs, the device's otherwise (the same clock natively).
     fn now(inner: &Inner) -> i64 {
         inner.running.as_ref().map_or_else(nori_time::device_us, |r| r.tasks.now_us())
+    }
+
+    /// The open client can identify pre-pairing plugin sessions, independent of remote control.
+    pub fn on_accounts(&self, identify: impl Fn(Arc<Syncing>) -> nori_tasks::Task + Send + Sync + 'static) {
+        self.with(|_, inner, _| {
+            inner.identify = Some(Box::new(identify));
+            if let Some(p) = inner.running.as_mut().and_then(|r| r.paired.as_mut()) {
+                p.asked_accounts = None;
+            }
+        });
     }
 
     /// Runs `f` over the state, then catches up with what the links heard and tells the client what
@@ -697,8 +714,21 @@ impl Syncing {
         }
         Syncing::tell_remote(&mut inner, &mut tells, now);
         self.tell_nearby(&mut inner, &mut tells);
-        if self.shown(&inner, now) != shown {
+        let after = self.shown(&inner, now);
+        let connected = after.state == SyncState::Connected && shown.state != SyncState::Connected;
+        if after != shown {
             tells.push(Tell::Changed);
+        }
+        let inner_ref = &mut *inner;
+        if let (Some(identify), Some(running)) = (&inner_ref.identify, &mut inner_ref.running) {
+            if let Some(p) = &mut running.paired {
+                if p.asked_accounts.is_none_or(|last| connected && now - last >= 600_000_000) {
+                    p.asked_accounts = Some(now);
+                    if let Some(sync) = self.me.upgrade() {
+                        running.tasks.spawn(identify(sync));
+                    }
+                }
+            }
         }
         self.woken_ping_at.store(self.woken_ping(&inner), Ordering::Relaxed);
         self.hosting_jam.store(inner.running.as_ref().and_then(|r| r.jam.as_ref()).is_some_and(|j| j.hosting), Ordering::Relaxed);
@@ -776,7 +806,7 @@ impl Syncing {
         // even when there is no kept copy to bring the two sides together.
         let session = Session::open_with(self.settings.clone(), |kept| {
             let here = self.client.here();
-            self.settings.with_prefs(|p| kept.book.resume(&p.servers, &here, &kept.group.device, (now + running.unix_offset) / 1000));
+            self.settings.update(|p| kept.book.resume(&mut p.servers, &here, &kept.group.device, (now + running.unix_offset) / 1000));
         });
         let Some(session) = session else { return };
         running.paired = Some(self.paired(session, running, &inner.presence, now, first));
@@ -792,7 +822,7 @@ impl Syncing {
                 _ => link.restore_group(&session.room(), &session.group().device, &session.group().seen, matches!(start, GroupStart::BeforePlayer)),
             }
         }
-        Paired { session, link, resting }
+        Paired { session, link, resting, asked_accounts: None }
     }
 
     /// The next moment the timer task acts at, on the executor's clock.
@@ -1978,7 +2008,19 @@ impl Syncing {
     /// for the account the profile syncs with.
     pub fn signed_in(&self, local: String, account: Option<String>, name: Option<String>) -> SignInCheck {
         let (check, events) = self.with(|_, inner, _| match inner.running.as_mut().and_then(|r| r.paired.as_mut()) {
-            Some(p) => p.session.signed_in(&p.link, &local, account, name),
+            Some(p) => {
+                let result = p.session.signed_in(&p.link, &local, account, name.clone());
+                // Android updates its form asynchronously. Record an accepted login before a
+                // reply to the sign-in can merge this profile with one that signed out.
+                if let Some(name) = name.filter(|_| !matches!(result.0, SignInCheck::OtherAccount { .. })) {
+                    self.settings.update(|prefs| {
+                        if let Some(s) = prefs.servers.iter_mut().find(|s| s.id == local) {
+                            s.user = name;
+                        }
+                    });
+                }
+                result
+            }
             None => (SignInCheck::Accepted, Vec::new()),
         });
         self.tell(events.into_iter().map(Tell::Event).collect());
