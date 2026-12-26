@@ -2087,3 +2087,37 @@ fn an_old_clock_sample_gives_way_to_a_newer_one() {
     assert!(clock.asks(2 * OLD_CLOCK_US + 2));
     assert!(clock.unsure_us(0) < 60_000 / 2 && clock.unsure_us(OLD_CLOCK_US) > 60_000 / 2, "a slower answer is the surer one by then");
 }
+
+#[test]
+fn merged_profiles_are_not_deletions() {
+    let mut prefs = StoredPrefs { active_server_id: "a".into(), ..StoredPrefs::default() };
+    prefs.servers = ["a", "b", "c"].map(|id| navidrome(id, "https://music.example")).to_vec();
+    let (after, told) = synced(&prefs, vec![prefs.servers[2].clone()], &[("a".into(), "b".into()), ("b".into(), "c".into())]);
+    assert_eq!(after.active_server_id, "c");
+    assert_eq!(told.active, ActiveProfile::Switched);
+    assert!(told.removed.is_empty(), "downloads are deleted for every removed id");
+}
+
+#[test]
+fn the_current_login_wins_and_local_data_remains_accessible_after_a_merge() {
+    use crate::profile::tests::youtube;
+    let hub = Hub::new(NOW);
+    let a = Device::new(&hub, Reach::Computer, vec![youtube("own")]);
+    let b = Device::new(&hub, Reach::Computer, vec![youtube("other")]);
+    pair(&a, &b);
+    let imported = a.settings.current().unwrap().servers[1].id.clone();
+    let sign_in = |id: &str| a.syncing.signed_in(id.into(), Some("UC1".into()), Some("Ann".into()));
+    assert_eq!(sign_in("own"), SignInCheck::Accepted);
+    a.settings.update(|p| p.servers[0].user.clear());
+    assert!(matches!(a.syncing.signed_in("own".into(), Some("UC2".into()), None), SignInCheck::OtherAccount { .. }));
+    let db = a.settings.app_db().unwrap();
+    db.lock().execute("INSERT INTO favorites_here VALUES('own', 2, 'song', '{}', 0)", []).unwrap();
+    assert_eq!(sign_in(&imported), SignInCheck::Accepted);
+    settle(&[&a, &b]);
+    let prefs = a.settings.current().unwrap();
+    assert_eq!(prefs.active_server_id, imported);
+    assert_eq!(prefs.active_server().unwrap().user, "Ann");
+    assert!(prefs.servers.iter().any(|s| s.id == "own" && s.sync_off));
+    assert!(a.told.synced.lock().unwrap().iter().all(|s| s.removed.is_empty()));
+    assert!(a.settings.has_profile_data("own"));
+}

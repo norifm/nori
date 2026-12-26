@@ -301,8 +301,8 @@ pub struct Outcome {
 
 /// The profiles as an edit leaves them, and those a merge dropped, each with the one in its place.
 pub(crate) struct Edited {
-    servers: Vec<SavedServer>,
-    replaced: Vec<(String, String)>,
+    pub(crate) servers: Vec<SavedServer>,
+    pub(crate) replaced: Vec<(String, String)>,
 }
 
 impl From<Vec<SavedServer>> for Edited {
@@ -329,15 +329,31 @@ impl Profiles<'_> {
                 out.servers = next.map(|n| n.servers);
                 Some(value)
             }
-            Self::Stored(settings) => settings.update(|prefs| {
-                let (value, next) = change(&prefs.servers);
-                if let Some(next) = next {
-                    let (after, synced) = crate::syncing::synced(prefs, next.servers, &next.replaced);
-                    *prefs = after;
-                    out.applied.push(synced);
+            Self::Stored(settings) => {
+                let mut local = Vec::new();
+                let result = settings.update(|prefs| {
+                    let (value, next) = change(&prefs.servers);
+                    if let Some(next) = next {
+                        let (mut after, synced) = crate::syncing::synced(prefs, next.servers, &next.replaced);
+                        // Keep the original ID reachable until we know it holds no local data.
+                        for (old, _) in next.replaced {
+                            if let Some(s) = prefs.servers.iter().find(|s| s.id == old) {
+                                local.push(SavedServer { sync_off: true, ..s.clone() });
+                            }
+                        }
+                        after.servers.extend_from_slice(&local);
+                        *prefs = after;
+                        out.applied.push(synced);
+                    }
+                    value
+                });
+                // Check outside the settings lock. Never discard an intervening edit.
+                local.retain(|s| !settings.has_profile_data(&s.id));
+                if !local.is_empty() {
+                    settings.update(|prefs| prefs.servers.retain(|s| !local.contains(s)));
                 }
-                value
-            }),
+                result
+            }
         }
     }
 }
@@ -1486,7 +1502,7 @@ impl Session {
     pub fn signed_in(&mut self, relay: &dyn Relay, local: &str, account: Option<String>, name: Option<String>) -> (SignInCheck, Vec<SyncEvent>) {
         let by = self.group().device.clone();
         let (check, changes) = self.kept.book.signed_in(local, account, name, &by);
-        if check == SignInCheck::Accepted && changes.is_empty() {
+        if !matches!(check, SignInCheck::OtherAccount { .. }) && changes.is_empty() {
             self.save();
         }
         (check, self.spread(relay, &changes))

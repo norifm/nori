@@ -79,9 +79,6 @@ const PREVIOUS_RESTARTS_MS: i64 = 3_000;
 const RETRY_MS: u64 = 30_000;
 const RETRY_MAX_MS: u64 = 300_000;
 
-/// How long until a provider that named no account is asked again, in µs.
-const NAME_AGAIN_US: i64 = 600 * 1_000_000;
-
 /// The longest [`Remote::sent`] waits for the sends queued before stopping (leaving a jam among them).
 #[cfg(not(target_arch = "wasm32"))]
 const SENT_WAIT_MS: u64 = 3_000;
@@ -1912,8 +1909,6 @@ struct Inner {
     heard: jam_note::Heard,
     /// A device asked to open this profile, and what waits for it to be here.
     switching: Option<Switching>,
-    /// When the providers were last asked whose their accounts are ([`Remote::name_accounts`]).
-    asked_accounts: Option<i64>,
 }
 
 /// A command waiting for its answer.
@@ -6140,31 +6135,10 @@ impl Remote {
         if now != InRoom::Renamed {
             self.shelves.lock().disconnected();
         }
-        if matches!(now, InRoom::Entered { .. }) {
-            self.name_accounts();
-        }
         if open {
             self.tell_readers();
         }
         self.shown.changed();
-    }
-
-    /// Asks the providers whose account each sign-in from before the pairing is, so an account two paired
-    /// devices each had becomes one profile. A provider that could not say is asked again when this device
-    /// next enters the room, [`NAME_AGAIN_US`] later at the soonest.
-    fn name_accounts(self: &Arc<Self>) {
-        let Some(group) = self.group.clone() else { return };
-        {
-            let (now, mut i) = (self.now(), self.inner.lock());
-            if i.asked_accounts.is_some_and(|at| now - at < NAME_AGAIN_US) {
-                return;
-            }
-            i.asked_accounts = Some(now);
-        }
-        let client = self.client.clone();
-        self.spawn(async move {
-            client.name_accounts(&group, group.unnamed_accounts()).await;
-        });
     }
 
     /// Command `outgoing` goes through the group's room: its device's door did not take it. Unanswered
