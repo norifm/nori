@@ -846,6 +846,11 @@ fn slow_song_reports_buffering() {
     extra.server.slow.lock().push(("a".into(), Duration::from_millis(1_500)));
     let rig = Rig::build(files(&songs), sim::App::new(), Settings::default(), extra);
     rig.engine.play_at(0, 0);
+    assert!(rig.wait_for(1, |r| r.engine.status().buffering));
+    let mut waiting = rig.engine.status();
+    // A redraw between network replies sees the same held position as a controller.
+    waiting.at = waiting.at - Duration::from_millis(750);
+    assert_eq!(waiting.screen_now().0, waiting.position_now());
     assert!(rig.wait_for(10, |r| r.heard.lock().len() > RATE as usize), "the song plays in the end");
     assert!(rig.wait_for(5, |r| r.events.lock().contains(&Event::Buffering(false))), "{:?}", rig.events.lock());
     let events = rig.events.lock().clone();
@@ -973,7 +978,9 @@ fn a_song_opened_mid_way_plays_from_there_however_ranges_are_answered() {
         let heard = rig.heard.lock().clone();
         let asked = rig.server.requests.lock().clone();
         assert!(heard[second..2 * second] == a[from + second..from + 2 * second], "{ranges:?}: the song from 16 s");
-        assert!(!whole || asked.iter().all(|(_, from)| *from == 0), "{ranges:?}: from the start only: {asked:?}");
+        if whole {
+            assert_eq!(asked, [("a".to_string(), 0)], "{ranges:?}: keep the one request from the start");
+        }
     }
 }
 
@@ -1001,6 +1008,33 @@ fn transcode_opened_mid_way_streams_from_there() {
         assert!(rig.wait_for(30, Rig::ended), "and plays to the song's end");
         let heard = rig.heard.lock().len();
         assert!(heard.abs_diff(a.len() - from) <= 2 * BLOCK, "the rest of it: {heard} of {}", a.len() - from);
+    }
+}
+
+/// A handoff near a frame's end has very little of its first packet left to
+/// play. The following packets must be usable even during a late network read.
+#[test]
+fn flac_handover_on_a_paced_link() {
+    let a = music(30.0, 85);
+    // A seek point nearly two seconds back is also too early to read from.
+    for (at, rate, points) in [(0, 300_000, None), (15_046, 300_000, None), (15_046, 225_000, None), (11_900, 300_000, Some(10))] {
+        let file = nori_engine::testing::flac(RATE, &a, points);
+        let extra = Extra { hint: Some("flac"), ..Extra::default() };
+        extra.server.slow.lock().push(("a".into(), Duration::from_millis(65)));
+        // A 110 ms delay on the seventh read at the beginning of the file.
+        let chunk = PACED_READ as u64;
+        let steps = if at == 0 { vec![(0, rate), (6 * chunk, 100_000), (7 * chunk, rate)] } else { vec![(0, rate)] };
+        extra.server.paced.lock().push(("a".into(), steps));
+        let rig = Rig::build(vec![("a".into(), file, 30_000)], sim::App::new(), Settings::default(), extra);
+        rig.engine.play_at(0, at);
+        assert!(rig.wait_for(10, |r| !r.heard.lock().is_empty()));
+        let start = rig.now_ms();
+        assert!(rig.wait_for(20, Rig::ended));
+        let from = at as usize * RATE as usize / 1000 * 2;
+        assert!(rig.heard.lock()[..] == a[from..]);
+        assert_eq!(rig.waits(), 0, "from {at} ms at {rate} bytes/s, heard after {start} ms");
+        assert!(start < if rate == 300_000 { 580 } else { 750 }, "heard after {start} ms at {rate} bytes/s");
+        assert_eq!(rig.server.requests.lock().len(), if at == 0 { 1 } else { 2 });
     }
 }
 
@@ -2649,9 +2683,9 @@ fn device_gets_own_sound() {
     assert_eq!(off, None, "the headphones' sound from then on");
 }
 
-/// A song started part way leaves its cover tag unread: it is seeked over, not fetched first.
+/// A song that can be read in ranges leaves a large cover tag unread, even at the start.
 #[test]
-fn a_song_started_part_way_skips_its_tag() {
+fn a_song_skips_its_tag_at_the_start_or_part_way() {
     let a: Vec<i16> = music(30.0 * 8_000.0 / RATE as f64, 83);
     let syncsafe = |n: usize| [(n >> 21) as u8 & 0x7f, (n >> 14) as u8 & 0x7f, (n >> 7) as u8 & 0x7f, n as u8 & 0x7f];
     // A 500 KB cover: five seconds on this link.
@@ -2659,14 +2693,24 @@ fn a_song_started_part_way_skips_its_tag() {
     let mut file = [b"ID3".as_slice(), &[3, 0, 0], &syncsafe(tag)].concat();
     file.resize(10 + tag, 0);
     file.extend_from_slice(&common::wav(8_000, &a));
-    let extra = Extra::default();
-    extra.server.slow.lock().push(("a".into(), Duration::from_millis(150)));
-    extra.server.paced.lock().push(("a".into(), vec![(0, 100_000)]));
-    let rig = Rig::build(vec![("a".into(), file, 30_000)], sim::App::new(), Settings::default(), extra);
-    rig.engine.play_at(0, 20_000);
-    let from = 20 * 8_000 * 2;
-    assert!(rig.wait_for(10, |r| r.heard.lock().windows(256).any(|w| w == &a[from..from + 256])), "heard from 20 s");
-    assert!(rig.now_ms() < 2_000, "heard from 20 s after {} ms", rig.now_ms());
+    let dir = nori_testdir::TempDir::new("cached-tag");
+    let store = Store::open(dir.path(), 64 << 20).unwrap();
+    for (secs, caching) in [(20, false), (0, false), (0, true)] {
+        let extra = Extra { store: caching.then(|| store.clone()), ..Extra::default() };
+        extra.server.slow.lock().push(("a".into(), Duration::from_millis(150)));
+        extra.server.paced.lock().push(("a".into(), vec![(0, 100_000)]));
+        let rig = Rig::build(vec![("a".into(), file.clone(), 30_000)], sim::App::new(), Settings::default(), extra);
+        rig.engine.play_at(0, secs * 1000);
+        let from = secs as usize * 8_000 * 2;
+        assert!(rig.wait_for(10, |r| r.heard.lock().windows(256).any(|w| w == &a[from..from + 256])), "heard from {secs} s");
+        if caching {
+            assert!(rig.wait_for(30, Rig::ended));
+            assert_eq!(rig.server.requests.lock().len(), 1);
+            assert!(std::fs::read(store.cached("a:0").unwrap()).unwrap() == file, "the cache still gets the complete file");
+        } else {
+            assert!(rig.now_ms() < 2_000, "heard from {secs} s after {} ms", rig.now_ms());
+        }
+    }
 }
 
 #[test]

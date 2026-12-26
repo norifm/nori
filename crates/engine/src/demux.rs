@@ -27,7 +27,7 @@ use symphonia::core::codecs::audio::well_known::*;
 use symphonia::core::codecs::audio::{AudioCodecId, AudioCodecParameters};
 use symphonia::core::errors::{Error as SymphoniaError, SeekErrorKind};
 use symphonia::core::formats::probe::Hint;
-use symphonia::core::formats::well_known::{FORMAT_ID_ADTS, FORMAT_ID_AIFF, FORMAT_ID_MKV, FORMAT_ID_MP1, FORMAT_ID_MP2, FORMAT_ID_MP3, FORMAT_ID_OGG, FORMAT_ID_WAVE};
+use symphonia::core::formats::well_known::{FORMAT_ID_ADTS, FORMAT_ID_AIFF, FORMAT_ID_FLAC, FORMAT_ID_MKV, FORMAT_ID_MP1, FORMAT_ID_MP2, FORMAT_ID_MP3, FORMAT_ID_OGG, FORMAT_ID_WAVE};
 use symphonia::core::formats::{FormatId, FormatOptions, FormatReader, SeekMode, SeekTo, TrackType};
 use symphonia::core::io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions, ReadBytes};
 use symphonia::core::meta::MetadataOptions;
@@ -36,7 +36,7 @@ use symphonia::core::units::{Time, Timestamp};
 use crate::fragment::{Entry, Shifted};
 use crate::mpeg::{Frame, Frames};
 use crate::panic_words;
-use crate::source::{Loader, Tried};
+use crate::source::{Loader, ReadAhead, Tried};
 
 /// A WebM is read from its start up to a place within this of it, ms, not entered near the place.
 const WEBM_COUNTED_MS: i64 = 5_000;
@@ -256,6 +256,8 @@ struct Spec<'a> {
     whole: bool,
     /// The source's length is the song's; otherwise it is read in order as of unknown length ([`Unsized`]).
     sized: bool,
+    /// The loader can leave a gap in its copy and request a range beyond an embedded cover.
+    skip_tag: bool,
     /// Decodes HE-AAC when playing.
     platform: Platform,
     /// The song time the source starts at (a transcode the server began there); `from_ms` and
@@ -269,7 +271,7 @@ struct Spec<'a> {
 
 impl<'a> Spec<'a> {
     fn new(hint: Option<&'a str>, from_ms: i64, duration_ms: Option<i64>, encoding: Encoding, mode: Mode) -> Self {
-        Spec { hint, from_ms, duration_ms, encoding, mode, whole: true, sized: true, platform: Platform::default(), offset_ms: 0, target_kbps: None, enter: None }
+        Spec { hint, from_ms, duration_ms, encoding, mode, whole: true, sized: true, skip_tag: false, platform: Platform::default(), offset_ms: 0, target_kbps: None, enter: None }
     }
 
     /// Song `from_ms` (of `duration_ms`) in a source that starts at song time `offset_ms` when `started`
@@ -503,6 +505,8 @@ struct Stream {
     decode_failure: Option<&'static str>,
     /// The first buffer was decoded while opening (to learn the true format) and not handed out.
     primed: bool,
+    /// Space for one encoded frame in a raw MP3 or FLAC stream.
+    frame_bytes: Option<u64>,
     /// An MP4's encoder delay and music end, in decoder frames, from `iTunSMPB` or the edit list
     /// (symphonia reads neither).
     mp4: Option<(i64, i64)>,
@@ -574,7 +578,7 @@ impl Stream {
     }
 
     fn open_unguarded(source: Box<dyn MediaSource>, spec: Spec) -> Result<Stream, String> {
-        let Spec { hint, from_ms, duration_ms, encoding, mode, whole, sized, platform, offset_ms, target_kbps, enter } = spec;
+        let Spec { hint, from_ms, duration_ms, encoding, mode, whole, sized, skip_tag, platform, offset_ms, target_kbps, enter } = spec;
         // Entered at the fragment of its time, and the ticks its stamps are then short by.
         let (mut source, behind) = match enter.filter(|_| sized && from_ms > 0) {
             Some(enter) => crate::fragment::entered(source, &|| enter(from_ms), from_ms).map_err(|e| e.to_string())?,
@@ -586,7 +590,8 @@ impl Stream {
         let padded = if whole && gapless.is_none() { crate::webm::discards(&mut source).ok().flatten() } else { None };
         let cued = sized && from_ms > WEBM_COUNTED_MS && crate::webm::cues_open_clusters(&mut source).unwrap_or(false);
         source.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
-        let (source, id3_bytes) = past_id3(source, sized && from_ms > 0).map_err(|e| e.to_string())?;
+        let seek_over = sized && (from_ms > 0 || (skip_tag && source.is_seekable()));
+        let (source, id3_bytes) = past_id3(source, seek_over).map_err(|e| e.to_string())?;
         // Asked once the first bytes are read: a song still arriving learns its length with them.
         // Entered further in, what is left says nothing of the whole song's bitrate.
         let byte_len = source.byte_len().filter(|_| behind == 0);
@@ -646,6 +651,11 @@ impl Stream {
         // Only Ogg says its length in its last page; a WebM never states its frames.
         let cut_short = sized && byte_len.is_some() && reader.format_info().format == FORMAT_ID_OGG && track.num_frames.is_none();
         let setup = params.extra_data.clone().or_else(|| flac_info.filter(|_| codec == Some(Codec::Flac)).map(|i| Box::from(&i[..])));
+        let frame_bytes = match reader.format_info().format {
+            FORMAT_ID_MP3 => Some(2048),
+            FORMAT_ID_FLAC => setup.as_deref().and_then(crate::flac::frame_bytes),
+            _ => None,
+        };
         let ticks = Ticks::of(track.time_base, rate);
         let bits = params.bits_per_sample.or(params.bits_per_coded_sample).unwrap_or(0);
         // The gapless numbers are in the track's timescale: used when it counts frames.
@@ -731,6 +741,7 @@ impl Stream {
             ended: false,
             decode_failure: None,
             primed: false,
+            frame_bytes,
             mp4,
             discards,
             bits,
@@ -1269,9 +1280,8 @@ impl Decoding {
 }
 
 /// The source from after its ID3v2 tags. symphonia's ID3 reader is left out (it keeps the cover in
-/// memory), and its probe would find false MPEG headers inside a large cover. Read through, so a song
-/// still arriving is fetched in one piece, unless it starts part way (`seek_over`): it is fetched from
-/// there anyway, and a cover read first holds up the start.
+/// memory), and its probe would find false MPEG headers inside a large cover. Skip a cover when
+/// ranges are possible and no writer needs the prefix, or when seeking past it anyway.
 fn past_id3(mut source: Box<dyn MediaSource>, seek_over: bool) -> io::Result<(Box<dyn MediaSource>, u64)> {
     let mut start = 0u64;
     loop {
@@ -1564,7 +1574,7 @@ impl Pushed {
             return None;
         }
         let started = self.offset_ms > 0 && !l.sized_or_wake(engine)?;
-        let spec = Spec { whole, sized: !self.estimated || whole, platform: self.platform, target_kbps: self.target_kbps, ..Spec::new(self.hint.as_deref(), self.from_ms, self.duration_ms, self.encoding, self.mode) }.at(self.offset_ms, started);
+        let spec = Spec { whole, sized: !self.estimated || whole, skip_tag: l.can_skip_tag(), platform: self.platform, target_kbps: self.target_kbps, ..Spec::new(self.hint.as_deref(), self.from_ms, self.duration_ms, self.encoding, self.mode) }.at(self.offset_ms, started);
         let tried = Arc::new(Mutex::new(Tried::Reading));
         let opened = Stream::open(Box::new(l.trying_reader(tried.clone())), spec);
         // Short of bytes: again once they are here.
@@ -1730,7 +1740,7 @@ impl Demuxed {
             let whole = estimated && hint.as_deref().is_some_and(mp4_like) && l.wait_whole();
             let started = offset_ms > 0 && !l.wait_sized();
             let enter = |ms| l.enter(ms);
-            let spec = Spec { whole, sized: !estimated || whole, platform, target_kbps, enter: Some(&enter), ..Spec::new(hint.as_deref(), from_ms, duration_ms, encoding, mode) }.at(offset_ms, started);
+            let spec = Spec { whole, sized: !estimated || whole, skip_tag: l.can_skip_tag(), platform, target_kbps, enter: Some(&enter), ..Spec::new(hint.as_deref(), from_ms, duration_ms, encoding, mode) }.at(offset_ms, started);
             let mut seen = l.shortened();
             let reader = || Box::new(l.reader_until(o.abandoned.clone()));
             let mut opened = Stream::open(reader(), spec);
@@ -1858,7 +1868,10 @@ impl Reading for Demuxed {
         }
         match &self.state {
             // The first buffer too waits for the bytes after it: the song starts once it plays on.
-            State::Open(s) => s.ended || ((s.primed || s.later_ready()) && self.loader.as_ref().is_none_or(|(l, engine)| l.ready_or_wake(engine))),
+            State::Open(s) => {
+                let read = s.frame_bytes.map_or(ReadAhead::Container, |bytes| ReadAhead::Frame { first: s.primed, bytes });
+                s.ended || ((s.primed || s.later_ready()) && self.loader.as_ref().is_none_or(|(l, engine)| l.ready_or_wake(engine, read)))
+            }
             _ => true,
         }
     }
