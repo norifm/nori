@@ -231,7 +231,7 @@ struct PairPage: View {
                             if !s.gives { GroupLabel(text: L("This device’s code")).padding(.horizontal, -Space.gutter) }
                             VStack(alignment: .leading, spacing: 14) { mine(s) }
                         }
-                    } else if s.gives {
+                    } else {
                         theirs(s)
                     }
                     // The first pairing can go over the user's own server, set before the code is shown to anyone.
@@ -297,16 +297,22 @@ struct PairPage: View {
     @ViewBuilder private func theirs(_ s: SyncState) -> some View {
         let starting = s.step == "Starting"
         VStack(alignment: .leading, spacing: 0) {
-            ScanView(hint: L("Point at the code on your other device"), missing: L("No camera here. Type the code."), denied: L("No camera access. Type the code."),
-                     side: codeSide + 2 * QRCode.quietZone, paused: typing, busy: starting, resume: { typing = false }) { take($0) }
-                .padding(.horizontal, Space.gutter).padding(.bottom, 12)
-            Group { GroupField(title: "", text: $typed, hint: Say.syncLink, keyboard: .URL) { if !starting { take(typed) } }.focused($typing) }
-            Pill(title: Say.syncPairAction, wide: true) { take(typed) }
-                .disabled(starting || typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .padding(.horizontal, 16).padding(.vertical, 12)
+            // A link can arrive before this phone has profiles to give. Keep its progress and refusal visible.
+            if s.gives {
+                ScanView(hint: L("Point at the code on your other device"), missing: L("No camera here. Type the code."), denied: L("No camera access. Type the code."),
+                         side: codeSide + 2 * QRCode.quietZone, paused: typing, busy: starting, resume: { typing = false }) { take($0) }
+                    .padding(.horizontal, Space.gutter).padding(.bottom, 12)
+                Group { GroupField(title: "", text: $typed, hint: Say.syncLink, keyboard: .URL) { if !starting { take(typed) } }.focused($typing) }
+                Pill(title: Say.syncPairAction, wide: true) { take(typed) }
+                    .disabled(starting || typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .padding(.horizontal, 16).padding(.vertical, 12)
+            }
             if starting { Text(Say.syncStarting).type(16).foregroundStyle(look.soft).padding(.horizontal, Space.gutter) }
-            if let why = s.pairing["refused"] as? String { Text(Say.pairingRefused(why, showing: false, server: s.pairing["server"] as? String ?? s.pairing["syncServer"] as? String)).type(16).foregroundStyle(Color.wrong).padding(.horizontal, Space.gutter) }
-            if !starting, !s.nearby.isEmpty {
+            if let why = s.pairing["refused"] as? String {
+                Text(Say.pairingRefused(why, showing: false, server: s.pairing["server"] as? String ?? s.pairing["syncServer"] as? String)).type(16).foregroundStyle(Color.wrong).padding(.horizontal, Space.gutter)
+                if !s.gives { Pill(title: L("This device’s code"), wide: true) { side(true) }.padding(.horizontal, 16).padding(.vertical, 12) }
+            }
+            if s.gives, !starting, !s.nearby.isEmpty {
                 Group(title: Say.syncSectionNearby) { ForEach(s.nearby.indices, id: \.self) { i in GroupRow(s.nearby[i]["name"] as? String ?? "", glyph: Glyph.device(s.nearby[i]["kind"] as? Int ?? 0), arrow: true) { (showing, keep) = (false, s.keepsCopy); nori_ios_sync_take_nearby(s.nearby[i]["link"] as? String ?? "") } } }
             }
         }
@@ -379,8 +385,9 @@ struct ScanView: View {
             } else if allowed == true && !busy {
                 if let side {
                     ZStack {
-                        if paused {
-                            Button(L("Scan a code")) { resume?() }.type(14, .semibold).buttonStyle(Pressed())
+                        // Rearm explicitly so a code still in frame cannot loop after a refusal.
+                        if paused || !last.isEmpty {
+                            Button(L("Scan a code")) { last = ""; resume?() }.type(14, .semibold).buttonStyle(Pressed())
                         } else if phase == .active { cameraPreview }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)

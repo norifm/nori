@@ -127,7 +127,7 @@ struct JamRow: View {
             if guest {
                 Pill(title: Say.leaveJam, filled: false, height: 36) { nori_ios_jam_leave() }
             } else {
-                Pill(title: L("Invite"), height: 36) { show(.invite) }
+                Pill(title: L("Invite"), height: 36) { show(.invite) }.disabled(hosted.inviteURL == nil)
             }
         }
         .sheet(item: $next) { JamSheet(way: $0) }

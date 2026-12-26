@@ -10,7 +10,7 @@ import SwiftUI
     /// Where starting one stands: Offered, Hosting, Unsupported or Unavailable.
     private(set) var start = ""
     private(set) var on = false
-    private(set) var link = ""
+    private(set) var inviteURL: URL?
     private(set) var device: String?
     /// The server's address, where only the home network knows it.
     private(set) var homeOnly: String?
@@ -32,7 +32,8 @@ import SwiftUI
         let d = (try? await Ask.jamHosted.answer()) as? [String: Any] ?? [:], jam = d["jam"] as? [String: Any]
         let person = { (m: [String: Any]) in Person(id: m["id"] as? String ?? "", name: m["name"] as? String ?? "", role: m["role"] as? String ?? "guest") }
         withAnimation(Theme.shared.motion) {
-            (start, on, link, homeOnly) = (d["start"] as? String ?? "", jam != nil, jam?["link"] as? String ?? "", d["homeOnly"] as? String)
+            (start, on, homeOnly) = (d["start"] as? String ?? "", jam != nil, d["homeOnly"] as? String)
+            inviteURL = (jam?["link"] as? String).flatMap { nori_ios_is_invite($0) != 0 ? URL(string: $0) : nil }
             device = jam?["device"] as? String
             people = (jam?["members"] as? [[String: Any]] ?? []).map(person)
             knocking = (jam?["knocking"] as? [[String: Any]] ?? []).map(person)
@@ -149,7 +150,7 @@ private struct JamPeople: View {
                 HStack {
                     Text(L("No one has joined yet")).type(15).foregroundStyle(look.soft)
                     Spacer()
-                    Pill(title: L("Invite"), height: 36, action: invite)
+                    Pill(title: L("Invite"), height: 36, action: invite).disabled(jam.inviteURL == nil)
                 }.padding(.horizontal, Space.gutter).padding(.vertical, 8)
             }
         }
@@ -325,14 +326,18 @@ private struct JamInvite: View {
         VStack(spacing: 0) {
             VStack(spacing: 0) { Knocks() }.padding(.leading, Space.gutter).padding(.trailing, 8)
             VStack(spacing: 0) {
-                QRCode(text: jam.link, side: 196)
-                Text(L("Scan with nori or open the link")).type(15).foregroundStyle(look.soft).multilineTextAlignment(.center).padding(.top, 16)
-                if let address = jam.homeOnly { HomeOnly(address: address).multilineTextAlignment(.center).padding(.top, 8) }
-                HStack(spacing: 10) {
-                    Pill(title: L("Copy link"), glyph: Iconoir.copy, wide: true) { UIPasteboard.general.string = jam.link; Nori.shared.say(L("Link copied")) }
-                    Pill(title: Say.share, glyph: Iconoir.shareIos, filled: false, wide: true) { sharing = URL(string: jam.link) }
+                if let url = jam.inviteURL {
+                    QRCode(text: url.absoluteString, side: 196)
+                    Text(L("Scan with nori or open the link")).type(15).foregroundStyle(look.soft).multilineTextAlignment(.center).padding(.top, 16)
+                    if let address = jam.homeOnly { HomeOnly(address: address).multilineTextAlignment(.center).padding(.top, 8) }
+                    HStack(spacing: 10) {
+                        Pill(title: L("Copy link"), glyph: Iconoir.copy, wide: true) { UIPasteboard.general.string = url.absoluteString; Nori.shared.say(L("Link copied")) }
+                        Pill(title: Say.share, glyph: Iconoir.shareIos, filled: false, wide: true) { sharing = url }
+                    }
+                    .padding(.top, 16)
+                } else {
+                    Pill(title: L("Retry"), glyph: Iconoir.refresh) { Task { await jam.read() } }
                 }
-                .padding(.top, 16)
             }
             .padding(.horizontal, Space.gutter)
         }
