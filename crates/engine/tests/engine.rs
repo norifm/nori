@@ -1034,6 +1034,40 @@ fn transcode_opened_mid_way_streams_from_there() {
     }
 }
 
+/// The share answers a range with just that part labeled as the whole file.
+/// A seek over a large FLAC metadata block must not skip the same bytes twice.
+#[cfg(feature = "core")]
+#[test]
+fn a_guest_opens_flac_mid_song_on_a_whole_only_share() {
+    struct Share;
+    impl nori_core::providers::ResolveStream for Share {
+        fn whole(&self, address: &str) -> bool {
+            address == "jam-song:0/a"
+        }
+
+        fn resolve(&self, _: &str) -> Option<nori_core::client::NetResult<String>> {
+            Some(Ok("a".into()))
+        }
+
+        fn refused(&self, _: &str) -> bool {
+            false
+        }
+    }
+    let a = music(6.0, 85);
+    let mut file = nori_engine::testing::flac(RATE, &a, Some(1));
+    // Two MiB of padding between STREAMINFO and the seek table.
+    file.splice(42..42, [1, 32, 0, 0].into_iter().chain(std::iter::repeat_n(0, 2 << 20)));
+    let extra = Extra { resolver: Some(Arc::new(Share)), hint: Some("flac"), ..Extra::default() };
+    extra.server.moved.lock().push(("a".into(), "jam-song:0/a".into()));
+    *extra.server.ranges.lock() = Ranges::PartAsWhole;
+    extra.server.paced.lock().push(("a".into(), vec![(0, 1_000_000)]));
+    let rig = Rig::build(vec![("a".into(), file, 6_000)], sim::App::new(), Settings::default(), extra);
+    rig.engine.play_at(0, 3_000);
+    assert!(rig.wait_for(10, Rig::ended), "{:?}", rig.events.lock());
+    assert_eq!(*rig.server.requests.lock(), [("a".into(), 0)]);
+    assert!(rig.heard.lock()[..] == a[3 * RATE as usize * 2..]);
+}
+
 /// A handoff near a frame's end has very little of its first packet left to
 /// play. The following packets must be usable even during a late network read.
 #[test]

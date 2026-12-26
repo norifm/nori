@@ -1509,6 +1509,10 @@ pub fn songs_of_source(songs: Vec<crate::Song>, source: &Option<String>) -> Vec<
 struct Resolvers(Vec<Arc<dyn ResolveStream>>);
 
 impl ResolveStream for Resolvers {
+    fn whole(&self, address: &str) -> bool {
+        self.0.iter().any(|r| r.whole(address))
+    }
+
     fn resolve(&self, address: &str) -> Option<NetResult<String>> {
         self.0.iter().find_map(|r| r.resolve(address))
     }

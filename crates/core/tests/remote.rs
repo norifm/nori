@@ -66,6 +66,8 @@ struct Relay {
     forged: Mutex<Option<Op>>,
     /// The server is a Navidrome that shares playlists.
     navidrome: std::sync::atomic::AtomicBool,
+    /// Share requests return the requested part labeled as the whole file.
+    parts_as_whole: std::sync::atomic::AtomicBool,
     /// Time until Navidrome replies to createShare, then to reads of the public playlist.
     create_delay: Mutex<Duration>,
     share_delay: Mutex<Duration>,
@@ -99,7 +101,7 @@ impl Relay {
     fn new() -> Arc<Relay> {
         let sim = Arc::new(Native::simulated("nori-remote-test", START_US).unwrap());
         let sync = nori_sync::hub::Hub::on(sim.clone());
-        Arc::new_cyclic(|me| Relay { me: me.clone(), lan: Mutex::default(), sim, devices: Mutex::default(), asked: Mutex::default(), door_late: Default::default(), doors_refuse: Default::default(), door_backlog: Default::default(), lose_library_reply: Default::default(), retry_library_post: Default::default(), library_posts: Mutex::default(), posts: Mutex::default(), forged: Mutex::default(), navidrome: Default::default(), create_delay: Mutex::default(), share_delay: Mutex::default(), metered: Default::default(), lrclib: Default::default(), sync, groups: Mutex::default() })
+        Arc::new_cyclic(|me| Relay { me: me.clone(), lan: Mutex::default(), sim, devices: Mutex::default(), asked: Mutex::default(), door_late: Default::default(), doors_refuse: Default::default(), door_backlog: Default::default(), lose_library_reply: Default::default(), retry_library_post: Default::default(), library_posts: Mutex::default(), posts: Mutex::default(), forged: Mutex::default(), navidrome: Default::default(), parts_as_whole: Default::default(), create_delay: Mutex::default(), share_delay: Mutex::default(), metered: Default::default(), lrclib: Default::default(), sync, groups: Mutex::default() })
     }
 
     fn asked(&self) -> Vec<String> {
@@ -201,7 +203,12 @@ impl Transport for Relay {
             if path.starts_with("img/") {
                 return Ok(TransportResponse { status: 200, body: b"\xff\xd8\xffpublic".to_vec(), headers: Vec::new() });
             }
-            return Ok(song_bytes("s1", request.headers.get("Range")));
+            let mut answer = song_bytes("s1", request.headers.get("Range"));
+            if self.parts_as_whole.load(Ordering::Relaxed) {
+                answer.status = 200;
+                answer.headers.clear();
+            }
+            return Ok(answer);
         }
         let Some(rest) = request.url.strip_prefix(&format!("{SERVER}/rest/")) else {
             return Err(TransportError::Failed { kind: FailureKind::Connect, detail: Some("unreachable".into()) });
@@ -7345,6 +7352,7 @@ fn a_guest_uses_a_share_that_arrives_while_the_door_times_out() {
 fn a_guest_can_listen_when_the_share_arrives_mid_song() {
     let relay = Relay::new();
     relay.navidrome.store(true, Ordering::Relaxed);
+    relay.parts_as_whole.store(true, Ordering::Relaxed);
     *relay.share_delay.lock() = Duration::from_secs(8);
     let host = Device::account(&relay, DeviceKind::Phone, "Host");
     host.playing(&["s1", "s2", "s1"], 2);
@@ -7361,6 +7369,8 @@ fn a_guest_can_listen_when_the_share_arrives_mid_song() {
     assert_eq!(leads.last(), Some(None));
     relay.sim.pass(Duration::from_secs(10));
     assert!(leads.last().flatten().is_some_and(|l| l.playing && l.index == 2), "the guest can play the current entry now");
+    assert!(resolver.whole(song), "the guest learned how to fetch the share before resolving it");
+    assert!(!resolver.whole("https://music.example/other"));
     let url = resolver.resolve(song).unwrap().unwrap();
     assert!(url.contains("/share/"), "the share of the current entry");
     assert!(guest.remote.jam_view().unwrap().unplayable.is_empty());
@@ -7385,6 +7395,7 @@ fn an_accountless_guest_tries_the_public_share_then_the_original_address() {
     let song = "jam-song:0/s1";
     let public = guest.until("the public address", |_| resolver.resolve(song)?.ok());
     assert!(public.starts_with("https://music.example/navi/share/"), "{public}");
+    assert!(!resolver.whole(song), "the share answers ranges");
     assert!(resolver.unavailable(song), "the LAN route is still available");
     let direct = resolver.resolve(song).unwrap().unwrap();
     assert_eq!(direct, public.replace("https://music.example/navi", SERVER));
