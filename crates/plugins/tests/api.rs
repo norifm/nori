@@ -11,7 +11,7 @@ use nori_plugins::{GuestStreams, Plugins, SignInCopy};
 use sha2::{Digest, Sha256};
 
 /// The API and its WIT's fingerprint.
-const PINNED: (u32, &str) = (10, "96f316cdf66dcfcd864d85974559fe32729a7f338053b10cfb2f1a5d53144044");
+const PINNED: (u32, &str) = (10, "0bdfdf6f491fdad28bf380a192a6413fe7a3723c6557b7310d717cbb7da1ed44");
 
 /// `wit/`'s files as the interfaces they declare: comments and blank lines left out, each line trimmed.
 fn fingerprint() -> String {
@@ -42,13 +42,13 @@ fn the_wit_is_pinned_to_its_api() {
     assert_eq!(fingerprint(), pinned, "the WIT changed under API {api}: see this test's doc");
 }
 
-/// Plugins built before the optional account export keep signing in separately on each device
-/// and streaming jams on the host's network. New builds can opt in to sharing.
+/// Older plugins still sign in separately on each device and stream jams on the host's network.
+/// The host can read account history only from a plugin that offers it.
 #[test]
 fn a_plugin_built_before_an_addition_runs_with_its_defaults() {
     let built = [
-        (nori_plugins::testing::before_account_export(), (SignInCopy::EachDevice, GuestStreams::SameNetwork, None)),
-        (nori_plugins::testing::fixture(""), (SignInCopy::Copied, GuestStreams::GuestLookup, Some("ada-account".to_string()))),
+        (nori_plugins::testing::before_account_export(), (SignInCopy::EachDevice, GuestStreams::SameNetwork, None, None)),
+        (nori_plugins::testing::fixture(""), (SignInCopy::Copied, GuestStreams::GuestLookup, Some("ada-account".to_string()), Some(2))),
     ];
     for (from, said) in built {
         let dir = nori_testdir::TempDir::new("plugins-addition");
@@ -57,14 +57,15 @@ fn a_plugin_built_before_an_addition_runs_with_its_defaults() {
         plugins.turn(FIXTURE.into(), true);
         let worker = plugins.worker(FIXTURE).expect("it runs");
         let profile = Profile { id: "p".into(), name: "ended".into(), address: String::new(), user: String::new(), password: String::new(), api_key: String::new() };
-        let account = nori_tasks::block_on(worker.call(move |s, x| {
+        let result = nori_tasks::block_on(worker.call(move |s, x| {
             x.nori_plugin_provider().call_open(&mut *s, &profile)?;
             // Its session, ended at opening, is taken up again by a read.
             let page = x.nori_plugin_provider().call_read(&mut *s, &Request::Artists)?;
             assert!(matches!(page, Ok(Page::Artists(a)) if a.len() == 2), "it answers");
-            x.call_account_id(s)
+            let plays = x.recent_plays(s)?.map(|history| history.expect("history is available").len());
+            Ok((x.call_account_id(s)?, plays))
         }));
-        let account = account.expect("its calls went through");
-        assert_eq!((manifest.sign_in_copy, manifest.guest_streams, account), said, "{from:?}");
+        let (account, plays) = result.expect("its calls went through");
+        assert_eq!((manifest.sign_in_copy, manifest.guest_streams, account, plays), said, "{from:?}");
     }
 }
