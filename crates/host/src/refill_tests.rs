@@ -422,6 +422,48 @@ fn picking_the_playing_song_as_track_one_replaces_the_queue_without_restarting()
     assert!(heard < 7.5, "track one restarted, heard {heard:.1} seconds through track two");
 }
 
+#[test]
+fn picking_a_paused_song_keeps_its_place() {
+    let dir = nori_testdir::TempDir::new("host-paused");
+    let (card, clock) = (Card::new(), Virtual::default());
+    let time = Stepper::new(clock.clone(), card.pull.clone());
+    let (s, songs) = session_of_songs(&dir, "http://127.0.0.1:1", &card, clock);
+    s.play(vec![songs[1].clone()], 0, false, None);
+    assert!(time.until(Duration::from_secs(2), || card.secs() >= 0.3));
+    s.engine.pause();
+    assert!(time.until(Duration::from_secs(2), || s.engine.status().state == State::Paused));
+    time.run(Duration::from_millis(500));
+    let heard = card.secs();
+    assert!(s.keep_playing(songs, 1, Some(Fetch::Album("album".into(), None).origin())));
+    time.run(Duration::from_secs(1));
+    assert_eq!(card.secs(), heard);
+    s.engine.play();
+    time.run(Duration::from_secs(5));
+    s.close();
+    assert!((card.secs() - 3.0).abs() < 0.15, "heard {} s", card.secs());
+}
+
+#[test]
+fn picking_an_ended_song_replays_it_and_continues_the_album() {
+    let dir = nori_testdir::TempDir::new("host-replay");
+    let (card, clock) = (Card::new(), Virtual::default());
+    let time = Stepper::new(clock.clone(), card.pull.clone());
+    let (s, songs) = session_of_songs(&dir, "http://127.0.0.1:1", &card, clock);
+    // Only track two is in the library at first. The server adds the rest before the second tap.
+    let album = Fetch::Album("album".into(), None).origin();
+    let first = vec![Song::only_id("ext-1".into()), songs[1].clone(), Song::only_id("ext-3".into()), Song::only_id("ext-4".into())];
+    s.keep_playing(first, 1, Some(album.clone()));
+    assert_eq!(s.core.session.snapshot().1, [ItemKey::own("b")]);
+    assert!(time.until(Duration::from_secs(3), || s.engine.status().state == State::Ended));
+    card.heard.lock().clear();
+    let kept = s.keep_playing(songs, 1, Some(album));
+    time.run(Duration::from_secs(5));
+    s.close();
+    assert!(!kept);
+    assert!((card.secs() - 3.0).abs() < 0.02, "tracks two through four, heard {} s", card.secs());
+    assert!((card.last_second_hz() - 880.0).abs() <= 1.0);
+}
+
 /// Play pressed on a page that answers late does not take over from what was picked after it.
 #[test]
 fn a_late_play_leaves_what_was_picked_after_it() {

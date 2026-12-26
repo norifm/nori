@@ -1114,7 +1114,8 @@ impl Handle {
     pub fn keep_playing(&self, songs: Vec<Song>, at: usize, from: Option<PageOrigin>) -> bool {
         let playing = match self.elsewhere().filter(|_| !self.guest) {
             Some(e) => e.song().map(Keyed::key),
-            None => self.engine.status_with(|s| s.id.clone()),
+            // The last song stays visible after the queue ends, but there is nothing to resume.
+            None => self.engine.status_with(|s| s.id.clone().filter(|_| matches!(s.state, State::Playing | State::Paused))),
         };
         let keep = playing.is_some() && songs.get(at).map(Keyed::key) == playing;
         self.play_kept(songs, at, false, from, keep);

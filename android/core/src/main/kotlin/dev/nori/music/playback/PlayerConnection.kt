@@ -681,6 +681,9 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
         }
     }
 
+    /** Media3 still shows the last item when the queue has run out. */
+    val ended: Boolean get() = mirror == null && (controller ?: local())?.playbackState == Player.STATE_ENDED
+
     /**
      * [songs] as the new queue around the song playing, which is [songs][at]: it goes on where it is,
      * playing or paused, rather than starting again (a tap on it in its own album's list). Any other
@@ -696,7 +699,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
                 return@with
             }
         }
-        if (mirror != null || c.currentMediaItem?.key != songs.getOrNull(at)?.key) return@with play(songs, at, from = from)
+        if (mirror != null || c.playbackState == Player.STATE_ENDED || c.currentMediaItem?.key != songs.getOrNull(at)?.key) return@with play(songs, at, from = from)
         nori.session.playlistShowShuffle(false)
         c.shuffleModeEnabled = false
         val playing = songs[at].key
