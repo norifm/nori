@@ -971,7 +971,7 @@ mod tests {
         fake.route("getMusicFolders", REFUSED);
         fake.route("getAlbumList2", REFUSED);
         block(c.fetch("getAlbumList2", vec![])).unwrap();
-        assert_eq!(c.core.rules().signed_out, [c.core.id.clone()]);
+        assert_eq!(c.core.rules().signed_out, std::slice::from_ref(&c.core.id));
         let asked = fake.asked().len();
         let cover = |url: &str| block(crate::transport::Transport::get(&*c.covers, url.into(), 0));
         c.covers.set_transport(fake.clone());
