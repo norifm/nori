@@ -219,8 +219,8 @@ impl Following {
         }
     }
 
-    /// The last start's music was not ready at its moment (the network slow to bring it): the next is
-    /// planned further ahead.
+    /// The last start's music was not ready by its moment (the network slow to bring it), or only after
+    /// it: the next is planned further ahead.
     pub fn not_ready(&mut self) {
         self.start_lead_us = (self.start_lead_us * 2).min(START_LEAD_MAX_US);
     }
@@ -237,8 +237,9 @@ impl Following {
         self.start_lead_us = START_LEAD_US;
     }
 
-    /// The leader's newer word, at `now_us`.
-    pub fn lead(&mut self, led: Led, now_us: i64) {
+    /// The leader's newer word, at `now_us`, with the place in the outgoing song during a mix.
+    pub fn lead(&mut self, led: Led, now_us: i64, mix_place: Option<Led>) {
+        let old_place = std::mem::replace(&mut self.mix_place, mix_place);
         let old = std::mem::replace(&mut self.led, led);
         let new = &self.led;
         // A new clock sample shifts our estimate here. A seek moves the song on the leader's clock.
@@ -254,8 +255,13 @@ impl Following {
             self.starting = None;
         } else if let Some(start) = &mut self.starting {
             // The first report can precede the host's first audible frame. Keep the decoded
-            // samples and move their deadline to when the host will actually play them.
-            if old.playing && old.index == new.index && old.rate == new.rate && new.rate > 0.0 && self.mix_place.is_none() {
+            // samples and move their deadline to when the host will actually play them. In a mix the
+            // outgoing song's place tells: the incoming one's tempo may change with every word.
+            let (old, new) = match (&old_place, &self.mix_place) {
+                (Some(o), Some(n)) if o.index == n.index => (o, n),
+                _ => (&old, new),
+            };
+            if old.playing && old.index == new.index && old.rate == new.rate && new.rate > 0.0 {
                 let error_ms = old.place_at(start.at_us) - new.place_at(start.at_us);
                 let shift = (error_ms * 1000.0 / new.rate).round() as i64;
                 let deadline = start.at_us.saturating_add(shift);
@@ -528,9 +534,9 @@ mod tests {
         let mut f = Following::new(led(10_000.0, 0));
         f.leapt = false;
         // Its clock read 40 ms better here: the same word, timed anew. Not a jump.
-        f.lead(Led { at_us: 40_000, ..led(10_000.0, 0) }, 1_000_000);
+        f.lead(Led { at_us: 40_000, ..led(10_000.0, 0) }, 1_000_000, None);
         assert!(!matches!(f.step(1_000_000, here(Some((2, 11_250.0)))), Step::Start { .. }), "not a jump");
-        f.lead(led(10_040.0, 0), 1_000_000);
+        f.lead(led(10_040.0, 0), 1_000_000, None);
         assert!(matches!(f.step(1_000_000, here(Some((2, 11_250.0)))), Step::Start { .. }), "the leader jumped 40 ms");
         // The leader on the next song: this one's own change is under way while it mixes, or at the end of
         // its song; else the leader went there another way.
@@ -539,14 +545,14 @@ mod tests {
         for (what, at) in [("mixing", mixing), ("at its end", ending)] {
             let mut f = Following::new(led(10_000.0, 0));
             f.leapt = false;
-            f.lead(Led { index: 3, ..led(0.0, 2_000_000) }, 2_000_000);
+            f.lead(Led { index: 3, ..led(0.0, 2_000_000) }, 2_000_000, None);
             assert_eq!(f.step(2_100_000, at), Step::Stay, "{what}: its own change may still be coming");
             let after = f.step(2_100_000 + ELSEWHERE_US, Here { mix: None, ..at });
             assert!(matches!(after, Step::Start { index: 3, .. }), "{what}: then follows: {after:?}");
         }
         let mut f = Following::new(led(10_000.0, 0));
         f.leapt = false;
-        f.lead(Led { index: 3, ..led(0.0, 2_000_000) }, 2_000_000);
+        f.lead(Led { index: 3, ..led(0.0, 2_000_000) }, 2_000_000, None);
         assert!(matches!(f.step(2_100_000, here(Some((2, 13_000.0)))), Step::Start { index: 3, .. }), "a skip there: at once");
     }
 
@@ -558,7 +564,7 @@ mod tests {
             if delay < at_us {
                 f.starting = Some(Starting { at_us, jump: None });
             }
-            f.lead(Led { index, ..led(ms, delay) }, delay);
+            f.lead(Led { index, ..led(ms, delay) }, delay, None);
             let step = f.step(delay, here(Some((2, 2_000.0 + delay as f64 / 1000.0 * 1.25))));
             assert_eq!(step, Step::Start { index, ms: ms + 375.0, at_us: delay + START_LEAD_US });
         }
@@ -570,18 +576,33 @@ mod tests {
         let Step::Start { at_us, ms, .. } = f.step(0, here(None)) else { panic!() };
         f.starting = Some(Starting { at_us, jump: None });
         // The host spent 40 ms fading and opening the song at 1.25x.
-        f.lead(led(2_075.0, 100_000), 100_000);
+        f.lead(led(2_075.0, 100_000), 100_000, None);
         let deadline = f.starting.unwrap().at_us;
         assert_eq!(deadline, at_us + 40_000);
         assert_eq!(f.led.place_at(deadline), ms);
         assert_eq!(f.step(100_000, here(None)), Step::Stay);
         // A subsequent clock refinement leaves the original audio intact too.
-        f.lead(Led { at_us: 195_000, ..led(2_200.0, 200_000) }, 200_000);
+        f.lead(Led { at_us: 195_000, ..led(2_200.0, 200_000) }, 200_000, None);
         assert_eq!(f.starting.unwrap().at_us, deadline - 5_000);
         // A correction that would put the start in the past needs fresh audio.
-        f.lead(led(2_400.0, 300_000), 320_000);
+        f.lead(led(2_400.0, 300_000), 320_000, None);
         assert!(f.starting.is_none());
         assert!(matches!(f.step(320_000, here(None)), Step::Start { .. }));
+    }
+
+    #[test]
+    fn a_word_during_a_mix_keeps_the_start_under_way() {
+        // The tempo there bends: each word tells another rate, the outgoing song's own stays.
+        let mut f = Following::new(Led { rate: 1.0, ..led(2_000.0, 0) });
+        let outgoing = |ms: f64, at_us: i64| Some(Led { index: 1, rate: 1.0, ..led(ms, at_us) });
+        f.mix_place = outgoing(33_000.0, 0);
+        let Step::Start { at_us, .. } = f.step(0, here(None)) else { panic!() };
+        f.starting = Some(Starting { at_us, jump: None });
+        f.lead(Led { rate: 1.01, ..led(2_100.0, 100_000) }, 100_000, outgoing(33_100.0, 100_000));
+        assert_eq!(f.starting.map(|s| s.at_us), Some(at_us));
+        // Told 20 ms further there: heard that much sooner.
+        f.lead(Led { rate: 1.02, ..led(2_220.0, 200_000) }, 200_000, outgoing(33_220.0, 200_000));
+        assert_eq!(f.starting.map(|s| s.at_us), Some(at_us - 20_000));
     }
 
     #[test]
@@ -596,7 +617,7 @@ mod tests {
         assert_eq!(f.look_at, Some(at_us + 2 * SETTLE_US));
         assert!(matches!(f.step(at_us + 2 * SETTLE_US, heard_at(at_us + 2 * SETTLE_US, 120.0)), Step::Slip { owed_ms, remake: true, .. } if (owed_ms + 120.0).abs() < 0.01));
         // The next start allows for how late this one was heard.
-        f.lead(led(20_000.0, 5_000_000), 5_000_000);
+        f.lead(led(20_000.0, 5_000_000), 5_000_000, None);
         f.leapt = true;
         let Step::Start { ms: again, at_us: at2, .. } = f.step(5_000_000, heard_at(5_000_000, 120.0)) else { panic!() };
         assert!((again - f.led.place_at(at2 + 120_000)).abs() < 0.01, "{again}");
@@ -606,9 +627,9 @@ mod tests {
     fn a_paused_leader_pauses_and_resumes_with_a_start() {
         let mut f = Following::new(led(10_000.0, 0));
         f.leapt = false;
-        f.lead(Led { playing: false, ..led(10_500.0, 400_000) }, 1_000_000);
+        f.lead(Led { playing: false, ..led(10_500.0, 400_000) }, 1_000_000, None);
         assert_eq!(f.step(1_000_000, here(Some((2, 11_250.0)))), Step::Pause);
-        f.lead(led(10_500.0, 2_000_000), 2_000_000);
+        f.lead(led(10_500.0, 2_000_000), 2_000_000, None);
         assert!(matches!(f.step(2_000_000, here(None)), Step::Start { ms, .. } if (ms - (10_500.0 + 375.0)).abs() < 1e-6));
     }
 

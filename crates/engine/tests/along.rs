@@ -1092,6 +1092,20 @@ fn a_guest_joins_mid_mix() {
 
 }
 
+/// The song goes on long after the mix leaves it: a guest that starts inside the mix still reads the next song.
+#[test]
+fn a_guest_joins_a_mix_far_from_the_songs_end() {
+    let (a, b) = (song(45.0, 1, None), song(20.0, 2, None));
+    let mut jam = Jam::new(&[("a", &a), ("b", &b)], Some(mix(20_000, 8.0, 1.0, 0.0)), Settings::default(), &two_ways()[..1]);
+    jam.host.engine.play_at(0, 19_000);
+    jam.run(2_000);
+    assert!(jam.host.engine.status().mixing, "the host mixes");
+    jam.join(0);
+    jam.run(1_000);
+    let (_, error) = matching_audio(&jam.host.card, &jam.guests[0].rig.card, jam.now_ns()).expect("the guest renders the host's mix");
+    assert!(error < 0.02, "the mix differs: {error}; {:?}", jam.guests[0].rig.logs.lock());
+}
+
 /// A guest joins a looped mix (the loop from its start, or after a second of the song's own time): it renders the
 /// same audio as the host.
 #[test]

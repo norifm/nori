@@ -1668,14 +1668,17 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
                 return false;
             }
             let Some(n) = self.next_of(i) else { return false };
-            let Player { head, tracks, queue, position_us, .. } = self;
+            let Player { head, tracks, queue, position_us, mode, engine, .. } = self;
+            // Made ready for a start, the clock stands still, and a mix started inside makes no sound without
+            // the next song: the ending it holds counts as played, as it does while playing.
+            let made_us = if *mode == Mode::Priming { engine.held_us() } else { 0 };
             let read = head.read_mut().expect("reading");
             // Open the next song now, so failures show early and fetching gets the most time.
             if !matches!(read.after, After::Opened { index, .. } if index == n) {
                 read.after = open_next(tracks, &queue.read(|q| q.ids()[n].clone()), n, Patience::Full);
             }
             let After::Opened { r: next, waited, key, .. } = &mut read.after else { return false };
-            let in_range = position_us.is_some_and(|pos| pos >= end - READ_AHEAD_US);
+            let in_range = position_us.is_some_and(|pos| pos + made_us >= end - READ_AHEAD_US);
             if !next.ready() {
                 *waited |= in_range;
                 return false;
