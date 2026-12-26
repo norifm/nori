@@ -892,6 +892,12 @@ print(0 if any(x.get('title')==t or x['id'].startswith('ext-') or x.get('suffix'
     wait_for playing False 10 >/dev/null
     "$app" open "album/$aid" >/dev/null
     check "the pill reads Play before the album is played" wait_until 8 pill_is Play
+    read -r w h < <(ui | grep -oE 'bounds="\[0,0\]\[[0-9]+,[0-9]+\]"' | head -1 | grep -oE '[0-9]+' | tail -2 | tr '\n' ' ')
+    adb shell input swipe $((w / 4)) $((h / 4)) $((w * 4 / 5)) $((h / 4)) 800
+    left_album() { local r; r=$(field route); [ -n "$r" ] && [[ "$r" != album/* ]]; }
+    check "a slow swipe right on the page goes back" wait_until 8 left_album
+    "$app" open "album/$aid" >/dev/null
+    wait_until 8 pill_is Play
     name=$(api getAlbum "&id=$aid" | python3 -c "import json,sys; print(json.load(sys.stdin)['subsonic-response']['album']['name'])")
     check "holding the album's own title opens the album's menu" holdtext "$name"
     check "the album's menu offers Add to queue" wait_until 8 on_screen 'text="Add to queue"'

@@ -112,6 +112,8 @@ class PageChange(val over: NavBackStackEntry, val under: NavBackStackEntry, val 
     val target: NavBackStackEntry get() = if (pop) under else over
     /** Started running by itself; a change is run once. */
     internal var ran = false
+    /** Held by a swipe on [over], which needs that page's touches until the finger is up. */
+    internal var swiped = false
 }
 
 /**
@@ -234,7 +236,7 @@ class Pages(private val controller: NavHostController, val navigator: PageNaviga
         val under = stack[stack.size - 2]
         navigator.prepare(under)
         held = true
-        changing = PageChange(over = stack.last(), under = under, pop = true, fade = false, start = 0f, side = side)
+        changing = PageChange(over = stack.last(), under = under, pop = true, fade = false, start = 0f, side = side).also { it.swiped = !edge }
         shownVersion++
         return true
     }
@@ -386,7 +388,7 @@ private fun ShownPage(pages: Pages, entry: NavBackStackEntry, role: Role, change
         Role.OVER -> change?.pop == false
         Role.UNDER -> change?.pop == true
     }
-    val swipes = role == Role.TOP && entry.destination.route !in Pages.ROOTS
+    val swipes = entry.destination.route !in Pages.ROOTS && (role == Role.TOP || role == Role.OVER && change?.swiped == true)
     Box(
         Modifier.fillMaxSize()
             .layout { measurable, constraints ->

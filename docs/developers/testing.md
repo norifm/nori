@@ -461,7 +461,7 @@ with that reason.
 | `media-card` | Check for one media card after stopping, unlocking and process death. Play on the resume card should resume at the saved position in the background. | Media3 notification and SystemUI resume browsing |
 | `long-pause` | Pause in the background past the engine timeout (5 min) and Media3 timeout (10 min). Check for one card and a foreground service, then resume from the card. | Android can stop a background service. |
 | `paused-card` | Check the position of Favorite on pause, the Close action and service shutdown after removing the app from Recents. | SystemUI action placement and Android service lifetime |
-| `album-page` | The Play and Shuffle pills, and holding a song for its menu | Compose taps and gestures |
+| `album-page` | The Play and Shuffle pills, holding a song for its menu, and a slow swipe back | Compose taps and gestures |
 | `artist-shuffle` | Pause 40 seconds into a song, then shuffle an artist. The new song should play from the start without getting stuck loading. | Media3 index conversion in `PlayerConnection.play` |
 | `bridge` | Play the downloaded copy while the server is unreachable. | Network loss and recovery |
 | `download-notification` | Tapping the download notification opens the queue | The notification's intent |
