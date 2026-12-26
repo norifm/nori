@@ -616,6 +616,7 @@
 "Link works for" = "連結有效期";
 "Listen Here" = "在此收聽";
 "Listen again" = "再聽一次";
+"Listen here" = "在此收聽";
 "Listen now" = "立即收聽";
 "Listening" = "收聽";
 "Listening history" = "收聽紀錄";
@@ -868,7 +869,6 @@
 "PaxSenix: Musixmatch" = "PaxSenix: Musixmatch";
 "PaxSenix: Spotify" = "PaxSenix: Spotify";
 "Peak" = "峰值";
-"People" = "成員";
 "Phone speaker" = "手機喇叭";
 "Play" = "播放";
 "Play downloads when offline" = "離線時播放已下載";

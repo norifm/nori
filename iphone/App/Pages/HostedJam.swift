@@ -123,23 +123,15 @@ struct Knocks: View {
     var body: some View { JamKnocks(HostedJam.shared.knocking.map { ($0.id, $0.name) }, side: side) }
 }
 
-/// Who is in the jam hosted here, in the devices sheet: Invite, the settings, and each guest to make an admin or
-/// send out.
-struct JamPeople: View {
-    let open: (JamSheet.Way) -> Void
+/// Everyone in the Jam, with the host's actions beside each guest.
+private struct JamPeople: View {
+    let invite: () -> Void
     @Environment(\.look) private var look
 
     var body: some View {
         let jam = HostedJam.shared
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 4) {
-                Pill(title: L("Invite"), glyph: Iconoir.userPlus, wide: true) { open(.invite) }
-                GlyphButton(glyph: Iconoir.settings, label: Say.settingsTitle, size: 22, side: 48) { open(.settings) }
-            }
-            .padding(.leading, Space.gutter).padding(.trailing, Space.gutter - 8).padding(.vertical, 8)
-            Text(L("People")).type(19, .semibold, most: 32).tracking(-0.2).foregroundStyle(look.text).padding(.horizontal, Space.gutter).padding(.top, 12).padding(.bottom, 4).accessibilityAddTraits(.isHeader)
             VStack(spacing: 0) {
-                Knocks()
                 ForEach(jam.people) { m in
                     let admin = m.role == "admin"
                     PersonRow(name: m.name, line: m.role == "host" ? L("You · Host") : admin ? L("Admin") : L("Guest")) {
@@ -151,34 +143,34 @@ struct JamPeople: View {
                 }
             }
             .padding(.leading, Space.gutter).padding(.trailing, 8)
-            if jam.joined == 0, jam.knocking.isEmpty { Text(L("No one has joined yet")).type(15).foregroundStyle(look.soft).padding(.horizontal, Space.gutter).padding(.vertical, 12) }
+            if jam.joined == 0 {
+                HStack {
+                    Text(L("No one has joined yet")).type(15).foregroundStyle(look.soft)
+                    Spacer()
+                    Pill(title: L("Invite"), height: 36, action: invite)
+                }.padding(.horizontal, Space.gutter).padding(.vertical, 8)
+            }
         }
     }
 }
 
-/// The songs guests asked for, over the queue of the jam hosted here, to accept or refuse; nothing while there are
-/// none.
 struct JamRequests: View {
-    @State private var tall: CGFloat = 0
+    var folded = true
     @Environment(\.look) private var look
 
     var body: some View {
         let jam = HostedJam.shared
-        if jam.on, !jam.asks.isEmpty || !jam.knocking.isEmpty || jam.note != nil {
-            VStack(alignment: .leading, spacing: 0) {
-                if let note = jam.note { Text(note).type(15).foregroundStyle(look.soft).fixedSize(horizontal: false, vertical: true).padding(.top, 8) }
-                Knocks(side: 32).padding(.top, 6)
-                if !jam.asks.isEmpty {
-                    Text(L("Requests").uppercased()).type(11, .semibold, most: 16).kerning(0.5).foregroundStyle(look.soft).padding(.top, 4).padding(.bottom, 2)
-                    // Many scroll in a room of their own, and the queue keeps the rest.
-                    ScrollView {
-                        VStack(spacing: 0) { ForEach(jam.asks) { request($0) } }.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { tall = $0 }
-                    }
-                    .scrollBounceBehavior(.basedOnSize)
-                    .frame(height: min(232, tall))
+        VStack(alignment: .leading, spacing: 0) {
+            if let note = jam.note { Text(note).type(15).foregroundStyle(look.soft).fixedSize(horizontal: false, vertical: true).padding(.vertical, 4) }
+            Knocks(side: 32)
+            if !jam.asks.isEmpty {
+                if folded {
+                    JamWaiting(title: L("Requests"), count: jam.asks.count, page: .people)
+                } else {
+                    Text(L("Requests").uppercased()).type(11, .semibold, most: 16).kerning(0.5).foregroundStyle(look.soft).padding(.top, 4)
+                    ForEach(jam.asks) { request($0) }
                 }
             }
-            .padding(.bottom, 6)
         }
     }
 
@@ -202,15 +194,14 @@ struct JamRequests: View {
 
 /// A jam to start, to invite to, to set or to join.
 struct JamSheet: View {
-    enum Way: Identifiable { case start, invite, settings, join, people; var id: Self { self } }
+    enum Way: Identifiable { case start, invite, guest, join, people; var id: Self { self } }
     let way: Way
-    @Environment(\.look) private var look
 
     var body: some View {
         switch way {
         case .start: JamStartPage()
         case .invite: JamInvite()
-        case .settings: SheetPage(title: Say.settingsTitle) { JamChoices(start: nil) }
+        case .guest: GuestPeople()
         case .join: JamJoin()
         case .people: JamDetails()
         }
@@ -222,9 +213,14 @@ private struct JamDetails: View {
     @Environment(\.dismiss) private var dismiss
     var body: some View {
         SheetPage(title: Say.yourJam) {
-            JamPeople { next = $0 }
-            Pill(title: L("End the Jam")) { HostedJam.shared.does(.jamEnd); dismiss() }
+            JamRequests(folded: false).padding(.horizontal, Space.gutter)
+            JamPeople { next = .invite }
+            JamChoices(start: nil)
+
+            Button(L("End the Jam")) { HostedJam.shared.does(.jamEnd); dismiss() }
+                .type(16, .semibold).foregroundStyle(Color.wrong).buttonStyle(Pressed()).frame(maxWidth: .infinity, minHeight: 48).padding(.top, 8)
         }
+        .showingJamRequests()
         .sheet(item: $next) { JamSheet(way: $0) }
     }
 }
@@ -239,7 +235,7 @@ private struct JamChoices: View {
     private func turn(_ what: String, _ on: Bool) { if let start { start.wrappedValue[what] = on } else { HostedJam.shared.does(.jamSet(what, on)) } }
 
     var body: some View {
-        VStack(spacing: 0) {
+        Group {
             VStack(alignment: .leading, spacing: 10) {
                 Text(L("Who can join")).type(16).foregroundStyle(look.text)
                 Choices(all: [false, true], words: { $0 ? L("Ask me first") : L("Anyone with the link") }, on: { $0 == on("askFirst") }) { turn("askFirst", $0) }
@@ -250,7 +246,6 @@ private struct JamChoices: View {
             row("nearby", L("Show to people nearby"), L("Anyone on your network can join"))
             if start == nil { row("autoAccept", L("Auto-accept song requests"), L("New requests go straight to the queue")) }
         }
-        .padding(.horizontal, Space.gutter - Space.groupInset)
     }
 
     private func row(_ what: String, _ title: String, _ detail: String) -> some View { SwitchRow(title: title, detail: detail, on: on(what)) { turn(what, $0) } }
@@ -314,8 +309,6 @@ private struct JamInvite: View {
                 QRCode(text: jam.link)
                 Text(L("Scan with nori or open the link")).type(15).foregroundStyle(look.soft).multilineTextAlignment(.center).padding(.top, 16)
                 if let address = jam.homeOnly { HomeOnly(address: address).multilineTextAlignment(.center).padding(.top, 8) }
-                Text(jam.link).type(13).foregroundStyle(look.soft).lineLimit(1).truncationMode(.middle).padding(.horizontal, 14).padding(.vertical, 10).frame(maxWidth: .infinity)
-                    .background(look[.field], in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous)).padding(.top, 14)
                 HStack(spacing: 10) {
                     Pill(title: L("Copy link"), glyph: Iconoir.copy, wide: true) { UIPasteboard.general.string = jam.link; Nori.shared.say(L("Link copied")) }
                     Pill(title: Say.share, glyph: Iconoir.shareIos, filled: false, wide: true) { sharing = URL(string: jam.link) }
@@ -324,6 +317,7 @@ private struct JamInvite: View {
             }
             .padding(.horizontal, Space.gutter)
         }
+        .showingJamRequests(joinsOnly: true)
         .sheet(item: $sharing) { ActivityView(items: [$0]).presentationDetents([.medium]) }
     }
 }

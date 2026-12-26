@@ -616,6 +616,7 @@
 "Link works for" = "El enlace dura";
 "Listen Here" = "Escuchar aquí";
 "Listen again" = "Volver a escuchar";
+"Listen here" = "Escuchar aquí";
 "Listen now" = "Escuchar ahora";
 "Listening" = "Escucha";
 "Listening history" = "Historial de escucha";
@@ -868,7 +869,6 @@
 "PaxSenix: Musixmatch" = "PaxSenix: Musixmatch";
 "PaxSenix: Spotify" = "PaxSenix: Spotify";
 "Peak" = "Campana";
-"People" = "Personas";
 "Phone speaker" = "Altavoz del teléfono";
 "Play" = "Reproducir";
 "Play downloads when offline" = "Sin conexión, usar descargas";

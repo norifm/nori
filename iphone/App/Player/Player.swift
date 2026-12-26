@@ -215,7 +215,7 @@ struct Player: View {
             GlyphButton(glyph: Iconoir.playlist, label: Say.queue, side: 48, lit: panel == .queue, idle: true) { show(panel == .queue ? .art : .queue) }
         }
         // Paused here while the jam plays on, or by its host.
-        if now.jam, let words = audio == 4 ? L("Paused by host") : audio == 3 || audio == 0 && Nori.shared.jam?.pausedHere == true ? Say.jamPausedHere : nil {
+        if now.jam, let words = audio == 1 ? L("Listen here") : audio == 4 ? L("Paused by host") : audio == 3 || audio == 0 && Nori.shared.jam?.pausedHere == true ? Say.jamPausedHere : nil {
             Text(words).type(15, most: 21).foregroundStyle(tone(.on60))
         }
         }
@@ -451,32 +451,8 @@ private extension DevicesSheet {
     }
 
     @ViewBuilder func jamRows(_ hosted: HostedJam, guest: Bool, nearby: [String: Any]?) -> some View {
-        if guest {
-            HStack {
-                Text(Nori.shared.jam.map { Say.jamOf($0.host) } ?? Say.jamGuest).lineLimit(1)
-                Spacer()
-                Button(L("Leave")) { nori_ios_jam_leave() }
-            }.padding(Space.groupInset)
-        } else if hosted.on {
-            HStack(spacing: 8) {
-                Button { next = .people } label: {
-                    HStack(spacing: 10) {
-                        if hosted.joined == 0 { Glyph(Iconoir.community, 20) }
-                        else {
-                            HStack(spacing: -6) {
-                                ForEach(hosted.people.filter { $0.role != "host" }.prefix(3)) { Avatar(name: $0.name, side: 26) }
-                            }
-                        }
-                        VStack(alignment: .leading) {
-                            Text(Say.yourJam).type(16, .semibold)
-                            Text(hosted.line).type(13).foregroundStyle(look.soft)
-                        }.lineLimit(1)
-                    }
-                }.buttonStyle(Pressed())
-                Spacer(minLength: 0)
-                Button(L("Invite")) { next = .invite }
-                GlyphButton(glyph: Iconoir.moreHoriz, label: Say.more, size: 22) { next = .people }
-            }.padding(.leading, Space.groupInset).frame(minHeight: 54)
+        if guest || hosted.on {
+            JamRow(guest: guest).padding(.leading, Space.groupInset).padding(.trailing, guest ? Space.groupInset : 0)
         } else {
             if let nearby, let link = nearby["link"] as? String {
                 HStack {
