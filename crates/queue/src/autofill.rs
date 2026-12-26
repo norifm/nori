@@ -8,7 +8,7 @@
 use std::collections::{HashMap, HashSet};
 
 use nori_library::mixes::Rng;
-use nori_model::Song;
+use nori_model::{ItemKey, Song};
 use rusqlite::{params, Connection};
 use nori_net::transport::NetError;
 use nori_player::queue::{refillable, shuffle};
@@ -62,12 +62,17 @@ pub enum FillNext {
     Wait,
 }
 
-impl Session {
-    /// The refill seed: the queue's last song in play order.
-    pub fn autofill_seed(&self) -> Option<nori_model::ItemKey> {
-        self.playlist(|p| end_of(p).map(|i| p.ids()[i].clone()))
-    }
+/// A plugin answers for this queue and its last entry in play order. A new queue starting
+/// on the same song can keep that entry (`Playlist::set`) but not the queue generation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct QueueEnd {
+    pub generation: u32,
+    pub after: Option<u64>,
+    pub last: Option<ItemKey>,
+}
 
+impl Session {
     /// The songs a refill follows on from, latest first: the queue's last [`SEEDS`] chosen ones (played
     /// from a page or added by hand, not autofill's own), so that refills stay near them rather than
     /// drifting from refill to refill; the queue's last song when it has none chosen.
@@ -152,6 +157,25 @@ impl Session {
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Session {
+    /// Captured when playback ends, before asking a plugin what plays next.
+    pub fn queue_end(&self) -> QueueEnd {
+        let queue = self.queue.lock();
+        let last = end_of(&queue.list);
+        QueueEnd { generation: queue.origin_gen, after: last.map(|at| queue.list.seqs()[at]), last: last.map(|at| queue.list.ids()[at].clone()) }
+    }
+
+    /// Appends a plugin's picks only if the same queue still ends there. Returns the insertion index.
+    pub fn append_after_end(&self, end: QueueEnd, ids: Vec<ItemKey>) -> Option<u32> {
+        let mut queue = self.queue.lock();
+        let list = &queue.list;
+        if ids.is_empty() || queue.origin_gen != end.generation || end_of(list).map(|at| list.seqs()[at]) != end.after {
+            return None;
+        }
+        let at = list.len();
+        queue.list.insert(at, ids, nori_player::playlist::Hand::Auto);
+        Some(at as u32)
+    }
+
     /// The device can reach the network again: whether to fetch songs for the queue's end now, as a new
     /// song would (a fetch that failed while it could not is tried again).
     pub fn network_back(&self) -> bool {
@@ -392,6 +416,21 @@ mod tests {
     }
 
     #[test]
+    fn plugin_picks_follow_the_last_entry_in_play_order() {
+        use nori_player::playlist::Hand;
+        let session = Session::default();
+        session.set_shuffled(vec![ItemKey::own("last"), ItemKey::own("first")], vec![1, 0], Some(0), None);
+        let end = session.queue_end();
+        assert_eq!(end.last, Some(ItemKey::own("last")));
+        assert_eq!(session.append_after_end(end.clone(), vec![ItemKey::own("last")]), Some(2));
+        assert_eq!(session.append_after_end(end, vec![ItemKey::own("late")]), None, "same song, different last entry");
+        session.playlist(|list| {
+            assert_eq!(list.shuffle_order(), Some([1, 0, 2].as_slice()));
+            assert_eq!(list.hand(2), Hand::Auto);
+        });
+    }
+
+    #[test]
     fn refill_timing() {
         use nori_model::OriginKind as K;
         assert!(refills(Some(K::ShuffleAlbums), false) && refills(Some(K::ShuffleSongs), false));
@@ -404,7 +443,7 @@ mod tests {
         assert!(!s.autofill_start(), "three songs still follow");
         assert_eq!(s.autofill_next(), FillNext::Skip);
         s.moved_to(1);
-        assert_eq!(s.autofill_seed().map(|k| k.id).as_deref(), Some("rf4"), "seeded with the queue's end, wherever the user is");
+        assert_eq!(s.queue_end().last.map(|k| k.id).as_deref(), Some("rf4"), "seeded with the queue's end, wherever the user is");
         assert!(s.autofill_start(), "two left: the fetch starts ahead of a fast run of nexts");
         let after = s.end_entry();
         assert!(!s.autofill_start(), "one fetch at a time");
@@ -471,7 +510,7 @@ mod tests {
         let after = s.end_entry();
         // Play next inserts after the current song, so the end is still em2.
         s.take(2, vec![ItemKey::own("mine")], vec![nori_player::playlist::Hand::Next]);
-        assert_eq!(s.autofill_seed().map(|k| k.id).as_deref(), Some("em2"));
+        assert_eq!(s.queue_end().last.map(|k| k.id).as_deref(), Some("em2"));
         assert!(s.autofill_arrived(15, after));
         s.take(4, vec![ItemKey::own("em3")], vec![nori_player::playlist::Hand::No]);
         assert!(!s.autofill_landed_at(0), "no next was waiting");

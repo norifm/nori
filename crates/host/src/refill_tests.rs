@@ -159,6 +159,55 @@ fn session_opening(dir: &nori_testdir::TempDir, url: &str, card: &Card, clock: V
     (s, songs)
 }
 
+/// Hold the plugin worker until the session has handled the end event and run the task it spawned
+/// (one `caught_up` for each). The next worker call completes only after the plugin's answer.
+#[test]
+fn a_late_plugin_pick_plays_only_after_the_queue_that_ended() {
+    for replacement in [None, Some(0), Some(1)] {
+        let dir = nori_testdir::TempDir::new("host-plugin-end");
+        let (card, clock) = (Card::new(), Virtual::default());
+        let time = Stepper::new(clock.clone(), card.pull.clone());
+        let plugins = nori_plugins::open(dir.join("plugins"), nori_core::settings_store::Settings::new(), Arc::new(nori_plugins::testing::Quiet));
+        plugins.install(&nori_plugins::testing::fixture("")).unwrap();
+        plugins.turn(nori_plugins::testing::FIXTURE.into(), true);
+        let worker = plugins.worker(nori_plugins::testing::FIXTURE).unwrap();
+        let (s, songs) = session_opening(&dir, "http://127.0.0.1:1", &card, clock, nori_core::providers::Kinds::with_plugins(plugins));
+        let pick = Song { id: "fx-end".into(), ..songs[2].clone() };
+        keep_downloads(&s, &[songs[0].clone(), songs[1].clone(), pick.clone()]);
+        s.core.session.register(vec![pick]);
+        s.play(vec![Song { title: "fixture end".into(), ..songs[0].clone() }], 0, false, None);
+        assert!(time.until(Duration::from_secs(2), || card.secs() >= 0.3));
+
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        worker.post(move |_, _| {
+            let _ = held.recv_timeout(nori_testdir::STUCK);
+            Ok(())
+        });
+        assert!(time.until(Duration::from_secs(3), || s.engine.status().state == State::Ended));
+        caught_up(&s);
+        caught_up(&s);
+        if let Some(index) = replacement {
+            s.play(vec![songs[index].clone()], 0, false, None);
+        }
+        release.send(()).unwrap();
+        assert_eq!(nori_tasks::block_on(worker.call(|_, _| Ok(1))), Some(1));
+        caught_up(&s);
+        time.clock.woke_engine();
+        time.run(Duration::from_secs(2));
+        let ids = s.core.session.playlist(|p| p.ids().to_vec());
+        let heard = card.last_second_hz();
+        s.close();
+        let expected = if let Some(index) = replacement {
+            assert_eq!(ids, [songs[index].key()]);
+            220.0 * (index + 1) as f64
+        } else {
+            assert_eq!(ids, [ItemKey::own("a"), ItemKey::own("fx-end")]);
+            660.0
+        };
+        assert!((heard - expected).abs() <= 1.0, "expected {expected} Hz, heard {heard} Hz");
+    }
+}
+
 /// The media keys are the session's controls: play on a queue restored but never started starts it
 /// where it was, and next at the queue's end asks for autofill songs.
 #[cfg(feature = "desktop")]
