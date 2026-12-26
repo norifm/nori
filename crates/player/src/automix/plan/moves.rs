@@ -3,6 +3,9 @@
 //! best. Recipes and their sources:
 //! docs/research/automix-dj.md and automix-software.md (B6 to B14).
 
+mod pickup;
+pub(super) use pickup::across_tempos;
+
 use super::*;
 use crate::automix::mixer::fader_gains;
 use crate::types::{Edge, Band, BarProfile, Roll, Duck, FaderRide, MidDip, Opening, Part, Reverb, Window};

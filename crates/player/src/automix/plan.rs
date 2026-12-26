@@ -1859,6 +1859,13 @@ fn made(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_duration_m
         }
     }
     let (_, mut p, is_hit) = best.expect("a fade is always a candidate");
+    // Both constant grids are sound but a common beat is out of
+    // reach. A build can still resolve on the old song's downbeat.
+    if let Some((a, b)) = a.zip(b).filter(|_| !by_beats && !p.kind.beat_matched()) {
+        if let Some(pickup) = moves::across_tempos(a, b, room, s) {
+            return pickup;
+        }
+    }
     if let Some(blend) = a.zip(b).filter(|_| !is_hit).and_then(|(a, b)| bridge::blend_before_stop(&p, a, b, room, s)) {
         p = blend;
     }
@@ -3784,14 +3791,22 @@ fn meet_halfway(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, k:
 /// The next song's way back to its own tempo once it plays alone, slow enough that nobody hears it turn.
 fn ease_back(p: &mut TransitionPlan, b: &TrackAnalysis) {
     let speed = p.in_rates.iter().rev().find(|r| r.speed != 1.0).map_or(p.tempo_ratio, |r| r.speed);
-    let bars = ((speed - 1.0).abs() * 100.0 / EASED_PCT_PER_BAR).max(EASED_LEAST_BARS);
+    let bars = easing_bars(speed);
     if p.tempo_ramp_ms > 0 {
-        p.tempo_ramp_beats = (bars * f64::from(bar_beats(b) as i32)).ceil() as i32;
-        p.tempo_ramp_ms = (bars * bar_ms(b)).round() as i64;
+        return_to_tempo(p, b, bars);
     }
     if let [.., from, back] = p.in_rates.as_mut_slice() {
         back.at_ms = from.at_ms + bars * bar_ms(b);
     }
+}
+
+fn easing_bars(speed: f64) -> f64 {
+    ((speed - 1.0).abs() * 100.0 / EASED_PCT_PER_BAR).max(EASED_LEAST_BARS)
+}
+
+fn return_to_tempo(p: &mut TransitionPlan, b: &TrackAnalysis, bars: f64) {
+    p.tempo_ramp_beats = (bars * f64::from(bar_beats(b) as i32)).ceil() as i32;
+    p.tempo_ramp_ms = (bars * bar_ms(b)).round() as i64;
 }
 
 /// Percent a bar of it, over four bars at least.
@@ -6278,6 +6293,162 @@ mod tests {
         a.outro_beats.clear();
         a.tail.as_mut().unwrap().parts[280..Edge::LEVELS].fill(30);
         assert_eq!(holds(&a), 230_000, "the drums start again");
+    }
+
+    // These records cannot share one beat. There are exactly three
+    // or six bars of the old groove under the new four-bar build.
+    fn distant_drop(bpm: f64, drums: u8) -> (TrackAnalysis, TrackAnalysis) {
+        let edge = |level| {
+            let mut parts = vec![120; Edge::LEVELS * 4];
+            parts[..Edge::LEVELS].fill(level);
+            parts[2 * Edge::LEVELS..3 * Edge::LEVELS].fill(32);
+            Some(Edge { parts, levels: vec![26; Edge::LEVELS], mids: vec![30; Edge::LEVELS], ..Edge::default() })
+        };
+        let a = profiled(TrackAnalysis { tail: edge(24), ..track(bpm) }, band);
+        let b = profiled(TrackAnalysis { head: edge(drums), drop_ms: 16_120, ..track(120.0) },
+            |i| if i < 8 { held_back(i) } else { band(i) });
+        (a, b)
+    }
+
+    #[test]
+    fn distant_tempos_meet_on_the_drop_without_bending_the_old_song() {
+        for bpm in [90.0, 183.0] {
+            let (a, b) = distant_drop(bpm, 80);
+            let p = plan(Some(&a), Some(&b), 240_000, 240_000, &dj());
+            assert!(p.kind == TransitionKind::EchoOut && p.echo.is_some(), "{}", p.reason);
+            let hand = p.takeover_ms.unwrap() as f64;
+            let at = |t| p.out_start_ms as f64 + p.wall_of_in_song((t - p.in_start_ms) as f64);
+            assert!(on_downbeat(&a, at(8_120)) && on_downbeat(&a, at(b.drop_ms)), "{p:?}");
+            assert!((p.in_start_ms as f64 + p.in_song_ms(hand) - b.drop_ms as f64).abs() <= 1.5);
+            assert!(p.bass_swap.unwrap().at_ms < p.out_fade_end_ms && (p.out_fade_end_ms as f64) < hand);
+            assert!(p.held_back.is_none() && p.out_ratio_at(hand) == 1.0);
+            assert_eq!(p.in_ratio_at(60_000.0), 1.0);
+            assert_eq!(p.tempo_ramp_ms > 0, bpm != 90.0);
+            check_skip(&p, &a, &b, a.duration_ms);
+        }
+    }
+
+    #[test]
+    fn distant_tempos_give_a_fill_room_but_never_skip_an_earlier_word() {
+        let (a, mut b) = distant_drop(180.0, 35);
+        let play = |b: &TrackAnalysis| moves::across_tempos(&a, b, FOUR_MINUTES, &dj());
+        let p = play(&b).unwrap();
+        assert_eq!(p.in_start_ms, 11_870, "two bars and half a beat for the entrance");
+        assert_eq!(p.in_fade_start_ms, p.in_delay_ms);
+        assert!(p.held_back.is_some_and(|h| h.part == crate::types::Part::Drums && h.at_ms == p.out_fade_end_ms));
+        assert_eq!(hits_at(&p, b.drop_ms), p.out_start_ms + p.takeover_ms.unwrap());
+        check_skip(&p, &a, &b, a.duration_ms);
+        b.head.as_mut().unwrap().parts[3 * Edge::LEVELS + 50..][..6].fill(24);
+        assert!(play(&b).is_none(), "a pickup under the closed fader");
+        b.vocal_start_ms = 10_000;
+        b.vocal_end_ms = 45_000;
+        let p = play(&b).unwrap();
+        assert!(p.in_start_ms < b.vocal_start_ms && p.held_back.is_none());
+        b.vocal_start_ms = 500;
+        assert!(play(&b).is_none(), "a different first line");
+    }
+
+    #[test]
+    fn distant_tempos_answer_a_sung_bar_that_the_lyrics_missed() {
+        let (mut a, b) = distant_drop(90.0, 80);
+        let long = moves::across_tempos(&a, &b, FOUR_MINUTES, &dj()).unwrap();
+        let word = long.out_start_ms + long.takeover_ms.unwrap() - 8_000;
+        let at = ((word - 180_000) / Edge::LEVEL_MS) as usize;
+        a.tail.as_mut().unwrap().parts[3 * Edge::LEVELS + at..][..11].fill(24);
+        let reply = moves::across_tempos(&a, &b, FOUR_MINUTES, &dj()).unwrap();
+        assert!(reply.out_start_ms >= word + 2_200);
+        assert!(reply.in_start_ms > long.in_start_ms && reply.held_back.is_none());
+        assert_eq!(hits_at(&reply, b.drop_ms), hits_at(&long, b.drop_ms));
+    }
+
+    #[test]
+    fn distant_tempos_let_the_roll_introduce_a_voice_but_keep_the_groove_under_sparse_claps() {
+        let (a, mut b) = distant_drop(180.0, 35);
+        b.vocal_start_ms = 15_200;
+        b.vocal_end_ms = 45_000;
+        let n = Edge::LEVELS;
+        b.head.as_mut().unwrap().parts[3 * n + 76..][..6].fill(24);
+        let play = |b: &TrackAnalysis, previous| moves::across_tempos(&a, b, FOUR_MINUTES, &AutoMixSettings { previous, ..dj() });
+        let call = play(&b, None).unwrap();
+        assert_eq!(call.kind, TransitionKind::FilterOut);
+        assert!(call.echo.is_none() && call.held_back.is_none());
+        assert!(call.in_start_ms >= b.drop_ms - 2_500);
+        assert!(hits_at(&call, b.vocal_start_ms) > call.out_start_ms + call.in_fade_end_ms);
+        assert_eq!(hits_at(&call, b.drop_ms), call.out_start_ms + call.takeover_ms.unwrap());
+        assert!(play(&b, Some(call.kind)).is_none());
+        let h = b.head.as_mut().unwrap();
+        h.parts[3 * n + 53..][..5].fill(24);
+        assert!(play(&b, None).is_none(), "a line in the part we would skip");
+
+        b.vocal_start_ms = 15_880;
+        let h = b.head.as_mut().unwrap();
+        h.parts[3 * n..3 * n + 79].fill(100);
+        h.parts[2 * n..3 * n].fill(80);
+        h.parts[..n].fill(100);
+        for i in (0..n).step_by(5) { h.parts[i] = 24; }
+        let claps = play(&b, None).unwrap();
+        assert!(claps.held_back.is_some_and(|h| h.part == crate::types::Part::Drums && h.at_ms < claps.out_fade_start_ms));
+        assert!(claps.out_fade_end_ms + 250 > claps.takeover_ms.unwrap());
+        assert_eq!(hits_at(&claps, b.drop_ms), claps.out_start_ms + claps.takeover_ms.unwrap());
+        check_skip(&claps, &a, &b, a.duration_ms);
+    }
+
+    #[test]
+    fn distant_tempos_can_use_a_repeated_sample_but_not_just_a_repeated_beat() {
+        let (mut a, mut b) = distant_drop(180.0, 60);
+        b.vocal_start_ms = 120;
+        b.vocal_end_ms = 28_000;
+        let n = Edge::LEVELS;
+        let head = b.head.as_mut().unwrap();
+        for i in 1..81 {
+            let v = 25 + ((i % 40) % 7) as u8 * 4;
+            head.mids[i] = v;
+            head.parts[3 * n + i] = v;
+        }
+        let pick = |a: &TrackAnalysis, b: &TrackAnalysis, part_singers| {
+            moves::across_tempos(a, b, FOUR_MINUTES, &AutoMixSettings { part_singers, ..dj() })
+        };
+        let m = pick(&a, &b, false).unwrap();
+        assert_eq!(hits_at(&m, b.drop_ms), m.out_start_ms + m.takeover_ms.unwrap());
+        assert!(m.fader_ride.is_some_and(|r| r.db < 0.0 && !r.outgoing && r.window.end_ms < m.out_fade_start_ms));
+        let voice = &mut a.tail.as_mut().unwrap().parts[3 * n..];
+        voice[((m.out_start_ms - 180_000) / Edge::LEVEL_MS + 5) as usize..].fill(24);
+        let plain = pick(&a, &b, false).unwrap();
+        assert!(plain.out_unsung_from_ms.is_none());
+        let offered = pick(&a, &b, true).unwrap();
+        if can_hold_singers() {
+            let rest = offered.out_unsung_from_ms.unwrap();
+            assert!(rest > m.out_start_ms && rest <= m.out_start_ms + m.in_delay_ms);
+            assert_eq!(offered.in_start_ms, plain.in_start_ms);
+            assert_eq!(offered.bass_swap, plain.bass_swap);
+            assert!(offered.out_eq.unwrap().mid.unwrap().db > plain.out_eq.unwrap().mid.unwrap().db);
+        }
+        b.head.as_mut().unwrap().parts[3 * n + 78] = 100;
+        assert!(pick(&a, &b, true).is_none(), "a different last syllable");
+        let head = b.head.as_mut().unwrap();
+        head.parts[3 * n..].fill(100);
+        assert!(pick(&a, &b, true).is_none(), "no evidence of the singer");
+    }
+
+    #[test]
+    fn distant_tempos_need_a_real_drop_a_steady_bar_and_the_settings_for_it() {
+        let (a, mut b) = distant_drop(93.0, 80);
+        let play = |a: &TrackAnalysis, b: &TrackAnalysis, s: AutoMixSettings| moves::across_tempos(a, b, FOUR_MINUTES, &s);
+        assert!(play(&a, &b, dj()).is_some());
+        for settings in [
+            AutoMixSettings::default(), dj_unmatched(), AutoMixSettings { keep_pitch: false, ..dj() },
+            AutoMixSettings { bass_swap: false, ..dj() }, AutoMixSettings { filter_effects: false, ..dj() },
+            AutoMixSettings { previous: Some(TransitionKind::EchoOut), ..dj() },
+            AutoMixSettings { max_tempo_change_pct: 2.0, ..dj() },
+        ] {
+            assert!(play(&a, &b, settings).is_none());
+        }
+        assert!(moves::across_tempos(&a, &b, Room { max_len: 4_000, ..FOUR_MINUTES }, &dj()).is_none());
+        assert!(play(&TrackAnalysis { vocal_end_ms: 237_000, ..a.clone() }, &b, dj()).is_none());
+        assert!(play(&TrackAnalysis { beats_per_bar: 3, ..a.clone() }, &b, dj()).is_none());
+        assert!(play(&TrackAnalysis { outro_grid_to_ms: 225_000, ..a.clone() }, &b, dj()).is_none());
+        b.intro_bars[8].low_db = -12.0;
+        assert!(play(&a, &b, dj()).is_none());
     }
 
     /// A pickup ends in a snare roll. Keep the opening riff and the roll together, at

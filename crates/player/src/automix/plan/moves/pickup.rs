@@ -1,0 +1,275 @@
+//! Across a large tempo gap the phrases can still meet. Four bars at
+//! the new tempo fit three or six at the old one. Let the old groove
+//! carry the pickup, then give the new kick the downbeat to itself.
+
+use super::*;
+use crate::types::{BandMove, HeldBack};
+
+const STEP: i64 = Edge::LEVEL_MS;
+
+/// A second pass through the same vocal sample can lead straight into
+/// the drop. The accompaniment alone can repeat under different words.
+/// Check both the voice and the midrange through the last bar, where
+/// the drums often change. Edge levels are in half decibels.
+fn repeated_pickup(b: &TrackAnalysis, entry: usize, head: &Edge) -> bool {
+    let bars = &b.intro_bars;
+    if entry != 4 || bars.len() <= entry { return false; }
+    let (a, c) = (bars[0].start_ms, bars[entry].start_ms);
+    if a < 0 || c <= a || b.vocal_start_ms.abs_diff(a) > STEP as u64 || b.vocal_end_ms < 2 * c - a
+        || first_lead(b).is_some_and(|t| t + STEP < a)
+        || !bars[..3].iter().all(|r| r.repeat4.is_some_and(|v| v >= 0.75))
+        || !bars[3].repeat4.is_some_and(|v| v >= 0.65) {
+        return false;
+    }
+    let at = |t: i64| ((t + STEP / 2) / STEP) as usize;
+    let n = at(c - a);
+    if !(10..=80).contains(&n) { return false; }
+    let same = |levels: &[u8], mean: usize, most: u8| {
+        let Some(first) = levels.get(at(a)..at(a) + n) else { return false };
+        let Some(second) = levels.get(at(c)..at(c) + n) else { return false };
+        let (lo, hi) = first.iter().fold((255u8, 0u8), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+        let diffs = first.iter().zip(second).map(|(x, y)| x.abs_diff(*y));
+        hi - lo >= 12 && diffs.clone().all(|d| d <= most) && diffs.map(usize::from).sum::<usize>() <= n * mean
+    };
+    same(&head.mids, 2, 6) && same(head.part(ear::VOICE), 5, 16)
+}
+
+/// Find four full bars ending on a real bass entrance. A marker on
+/// its own can be a new verse with the same drums underneath it.
+fn build(b: &TrackAnalysis, beat: f64, head: &Edge) -> Option<i64> {
+    let bars = &b.intro_bars;
+    let hit = bars.iter().position(|x| x.start_ms.abs_diff(b.drop_ms) as f64 <= 0.2 * beat)?;
+    let entry = hit.checked_sub(4)?;
+    let cue = bars[entry].start_ms;
+    if b.silence_start_ms < 0 || cue < b.silence_start_ms || cue - b.silence_start_ms > MAX_SKIP_MS
+        || ((b.drop_ms - cue) as f64 - 16.0 * beat).abs() > 0.15 * beat {
+        return None;
+    }
+    let rise = &bars[entry..hit];
+    let drop = bars.get(hit..hit + 2)?;
+    let bass = rise.iter().map(|x| x.low_db).sum::<f32>() / 4.0;
+    if bass > -6.0 || (drop[0].low_db + drop[1].low_db) / 2.0 < bass + 6.0
+        || (drop[0].level_db + drop[1].level_db) / 2.0 < -LEAP_UNDER_DB || !kick(&drop[0]) {
+        return None;
+    }
+    // A kick as strong as the drop is already an entrance, unless
+    // the singer has led us in even earlier.
+    if kick(&rise[3]) && rise[3].low_db >= drop[0].low_db - 3.0 && !sings_before(b, b.drop_ms as f64 - 4.0 * beat) {
+        return None;
+    }
+    if sings_before(b, cue as f64) {
+        if !repeated_pickup(b, entry, head) { return None; }
+    } else if first_lead(b).is_some_and(|t| t + STEP < cue) {
+        return None;
+    }
+    Some(cue)
+}
+
+fn levels(part: &[u8], start: i64, from: f64, to: f64) -> Option<&[u8]> {
+    if from < start as f64 { return None; }
+    let at = |t: f64| ((t - start as f64) / STEP as f64).round() as usize;
+    part.get(at(from)..at(to)).filter(|x| !x.is_empty())
+}
+
+fn active(values: &[u8], floor: f32) -> f64 {
+    values.iter().filter(|&&v| -0.5 * f32::from(v) > floor).count() as f64 / values.len() as f64
+}
+
+fn power(values: &[u8]) -> f64 {
+    values.iter().map(|&x| edge_power(x)).sum::<f64>() / values.len() as f64
+}
+
+/// Six beats under the old groove, then the new drummer plays alone.
+/// Only separate the drums if they compete for a quarter of that time.
+/// Otherwise the filter softens the attack of the riff too.
+fn crowded(old: &[u8], new: &[u8], a: f32, b: f32) -> bool {
+    let mut both = 0;
+    let range = new.len() / 2..new.len() * 7 / 8;
+    let count = range.len();
+    for i in range {
+        let j = i * old.len() / new.len();
+        if -0.5 * f32::from(new[i]) > b - 10.0 && -0.5 * f32::from(old[j]) > a - 10.0 {
+            both += 1;
+        }
+    }
+    count > 0 && both * 4 >= count
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Entrance {
+    Build,
+    Reply,
+    Fill { crowded: bool },
+    Claps,
+    Call,
+}
+
+/// Decide how much of the build can play over the old groove. A
+/// continuous drum roll can carry an exposed first word on its own.
+/// A few scattered claps need the old drums almost up to the drop.
+fn entrance(a: &TrackAnalysis, b: &TrackAnalysis, start: f64, cross: f64, cue: i64, next: f64) -> Option<(Entrance, bool)> {
+    let (tail, head) = (a.tail.as_ref()?, b.head.as_ref()?);
+    let first = (a.duration_ms - tail.part(ear::VOICE).len() as i64 * STEP).max(0);
+    let voice = levels(tail.part(ear::VOICE), first, start, cross)?;
+    let old = levels(tail.part(ear::DRUMS), first, start, cross)?;
+    let hit = b.drop_ms as f64;
+    let new = levels(head.part(ear::DRUMS), 0, cue as f64, hit)?;
+    let drums = active(new, b.lufs - 10.0);
+    if drums > 0.2 && !in_grid((b.intro_grid_from_ms, b.intro_grid_to_ms), cue as f64, hit, next) { return None; }
+    let humming = active(voice, a.lufs - 12.0) > 0.4;
+    if humming && !sings_before(b, cue as f64) { return None; }
+    let shape = if sings_before(b, hit) {
+        let lead = (b.drop_ms - b.vocal_start_ms) as f64 / next;
+        if (0.5..2.5).contains(&lead) && drums >= 0.5 {
+            Entrance::Call
+        } else if (0.5..4.0).contains(&lead) && solo_pickup(b) {
+            return None;
+        } else if lead < 1.0 && drums > 0.1 && power(new) > power(levels(head.part(ear::BAND), 0, cue as f64, hit)?) {
+            Entrance::Claps
+        } else {
+            Entrance::Build
+        }
+    } else if power(new) > 10f64.powf(f64::from(b.lufs - 6.0) / 10.0) {
+        return None;
+    } else if drums >= 0.25 && (active(old, a.lufs - 9.0) > 0.4 || a.stability < 0.75) {
+        Entrance::Fill { crowded: crowded(old, new, a.lufs, b.lufs) }
+    } else if active(&voice[..voice.len() / 2], a.lufs - LEAD_UNDER_DB) >= 0.4 {
+        // A line missed by the timestamps may still occupy the first
+        // two bars. Let the last two bars answer it.
+        Entrance::Reply
+    } else {
+        Entrance::Build
+    };
+    Some((shape, humming))
+}
+
+pub(in crate::automix::plan) fn across_tempos(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSettings) -> Option<TransitionPlan> {
+    if s.style != MixStyle::Dj || !s.filter_effects || !s.beat_match || !s.bass_swap || !s.keep_pitch
+        || room.slows.is_some() || !(1..=Edge::LEVELS as i64 * STEP).contains(&b.drop_ms)
+        || !grid_ok(a) || !grid_ok(b) || bar_beats(a) != 4 || bar_beats(b) != 4 || !(a.lufs > -60.0 && b.lufs > -60.0) {
+        return None;
+    }
+    let beat = beat_of(a)?.0;
+    let next = beat_of(b)?.0;
+    let beats = if beat > next { 12.0 } else { 24.0 };
+    let speed = 16.0 * next / (beats * beat);
+    if (speed - 1.0).abs() > NEXT_FREE.min(tempo_limit(s)) + 1e-6 { return None; }
+    let speed = if (speed - 1.0).abs() < 0.0005 { 1.0 } else { speed };
+    let pulse = next / speed;
+    let cue = build(b, next, b.head.as_ref()?)?;
+    let hit = b.drop_ms as f64;
+    let run = (hit - cue as f64) / speed;
+    let end = Ending::of(a, room.out_dur);
+    let grid = Bars::leaving(a, beat);
+    let aim = end.leave(0.0);
+    let mut cross = grid.near(aim);
+    if cross > end.music_end + 0.2 * beat { cross = grid.before(aim); }
+    let start = cross - run;
+    if sings_after(a, start - beat) || !drums_on(a, start, cross) || !alive(a, start, cross)
+        || bar_at(&a.outro_bars, cross - beat).is_some_and(|x| x.level_db < EFFECT_SOURCE_DB)
+        || (start - grid.near(start)).abs() > 0.2 * beat
+        || !in_grid((a.outro_grid_from_ms, a.outro_grid_to_ms), start, cross - beat, beat) {
+        return None;
+    }
+
+    let (shape, humming) = entrance(a, b, start, cross, cue, next)?;
+    let kind = if shape == Entrance::Call { TransitionKind::FilterOut } else { TransitionKind::EchoOut };
+    if s.previous == Some(kind) { return None; }
+    let (time, from, bars) = match shape {
+        Entrance::Call => (cross - 6.25 * pulse, hit - 4.75 * next, 1),
+        Entrance::Fill { .. } | Entrance::Reply => (cross - 10.0 * pulse, hit - 8.5 * next, 2),
+        _ => (start - 2.0 * beat, (cue as f64 - 0.48 * next).max(b.silence_start_ms as f64), 4),
+    };
+    if from - b.silence_start_ms as f64 > MAX_SKIP_MS as f64 || sings_after(a, time) {
+        return None;
+    }
+    let hand = (cross - time).round() as i64;
+    let back = |n: f64| (hand as f64 - n * pulse).round() as i64;
+    let delay = cross - time - (hit - from) / speed;
+    let length = back(-6.0);
+    if time < a.silence_start_ms.max(0) as f64 || delay < 0.0 || length > room.max_len
+        || from + (length as f64 - delay) * speed > room.in_dur as f64 {
+        return None;
+    }
+    let mut m = handover(kind, time, delay, from, length as f64);
+    m.tempo_ratio = speed;
+    if speed != 1.0 { return_to_tempo(&mut m, b, easing_bars(speed)); }
+    m.in_gain_db = loudness_trim(Some(a), Some(b), s);
+    m.fade_curve = FadeCurve::SineSquared;
+    m.in_fade_start_ms = m.in_delay_ms;
+    m.in_fade_end_ms = match shape {
+        Entrance::Call => back(2.75),
+        Entrance::Fill { .. } | Entrance::Reply => back(6.0),
+        _ => (2.0 * beat + 0.2 * next).round() as i64,
+    };
+    let open = from + (m.in_fade_end_ms - m.in_delay_ms) as f64 * speed;
+    if m.in_fade_end_ms <= m.in_delay_ms || bars < 4 && first_lead(b).is_some_and(|t| (t as f64) < open) { return None; }
+    let (exit, fade, sweep, hz) = match shape {
+        Entrance::Call => (1.6, 1.0, 1.6, 750.0),
+        Entrance::Claps => (0.3, 0.95, 1.7, 750.0),
+        Entrance::Fill { .. } => (2.1, 1.05, 2.4, 1090.0),
+        _ => (0.6, 0.9, 3.2, 1090.0),
+    };
+    let leave = back(exit).min(room.out_dur - m.out_start_ms);
+    if leave <= m.in_fade_end_ms || (leave as f64) < sweep * pulse
+        || end.skipped((m.out_start_ms + leave) as f64) > MAX_SKIP_MS as f64 { return None; }
+    m.out_fade_start_ms = leave - (fade * pulse).round() as i64;
+    m.out_fade_end_ms = leave;
+    let len_ms = (0.22 * pulse).round() as i64;
+    m.bass_swap = Some(BassSwap { at_ms: leave - len_ms, len_ms, cut_hz: 180.0 });
+    m.high_pass = Some(Sweep { start_ms: leave - (sweep * pulse).round() as i64, end_ms: leave, from_hz: 24.0, to_hz: hz });
+    m.takeover_ms = Some(hand);
+    m.reason = format!("{bars} {} across tempos at {:.1} BPM", if bars == 1 { "bar" } else { "bars" }, b.bpm * speed);
+    // Timed lyrics can end before a long backing hum. Change to the
+    // instrumental only in a measured rest before the next voice.
+    if humming && s.part_singers && can_hold_singers() {
+        let until = m.out_start_ms + m.in_delay_ms;
+        m.out_unsung_from_ms = (m.out_start_ms + STEP..=until).step_by(STEP as usize).find(|&at| {
+            sings_over(a, a.tail.as_ref(), true, at as f64, crate::automix::trust::REST_DB) == Some(false)
+        });
+    }
+    if shape == Entrance::Call || sings_before(b, cue as f64 + next) {
+        let (end_ms, db) = if shape == Entrance::Call {
+            (back(0.5), -1.6)
+        } else {
+            (m.in_fade_end_ms + (8.0 * pulse).round() as i64, if humming { -4.0 } else { -3.5 })
+        };
+        let window = Window { start_ms: m.in_fade_end_ms, end_ms };
+        m.fader_ride = Some(FaderRide { outgoing: false, approach: None, window, db });
+    }
+    layer(&mut m, shape, hand, (beat, pulse), humming, sings_before(b, hit));
+    Some(m)
+}
+
+/// Shape the outgoing band around the pickup. All the accents are
+/// timed back from the new downbeat, even when the old beat differs.
+fn layer(m: &mut TransitionPlan, shape: Entrance, hand: i64, (beat, pulse): (f64, f64), humming: bool, sung: bool) {
+    let back = |n: f64| (hand as f64 - n * pulse).round() as i64;
+    m.held_back = match shape {
+        Entrance::Fill { crowded: true } => Some(HeldBack { part: Part::Drums, from_ms: 0, at_ms: m.out_fade_end_ms, db: -12.0 }),
+        Entrance::Claps => Some(HeldBack { part: Part::Drums, from_ms: 0, at_ms: back(1.4), db: -15.0 }),
+        _ => None,
+    };
+    let (window, mid, high) = match shape {
+        Entrance::Call => (Window { start_ms: back(4.75), end_ms: back(2.0) }, -4.5, -3.0),
+        Entrance::Reply => (Window { start_ms: back(8.0), end_ms: back(4.0) }, -4.0, -1.5),
+        Entrance::Fill { .. } => (Window { start_ms: 0, end_ms: back(7.0) }, -4.0, -8.0),
+        _ => {
+            let mid = if m.out_unsung_from_ms.is_some() { -5.0 } else if humming { -17.0 } else if sung { -7.0 } else { -4.0 };
+            (Window { start_ms: 0, end_ms: (3.0 * beat).round() as i64 }, mid, if humming { -1.0 } else { -1.5 })
+        }
+    };
+    m.out_eq = Some(DeckEq { mid: Some(BandMove { window, db: mid }), high: Some(BandMove { window, db: high }), low: None });
+    // Send a single accent into the echo at the new tempo. A drum
+    // fill leaves space for it just before the bass changes hands.
+    let (send, wet_db) = match shape {
+        Entrance::Call => return,
+        Entrance::Claps => (Window { start_ms: back(2.7), end_ms: back(1.6) }, -9.0),
+        Entrance::Fill { .. } => (Window { start_ms: back(4.1), end_ms: back(2.95) }, -7.0),
+        _ => (Window { start_ms: (0.25 * beat).round() as i64, end_ms: (1.55 * beat).round() as i64 }, -9.5),
+    };
+    m.echo = Some(Echo {
+        delay_ms: echo_delay(pulse).round() as i64, send: Some(send), feedback: 0.6,
+        band: Some(Band { low_hz: 410.0, high_hz: 4200.0 }), wet_db, duck: None,
+    });
+}
