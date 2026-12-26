@@ -75,6 +75,16 @@ impl Handle {
         }
     }
 
+    /// Tells the plugins what is playing right now, even before a cast starts following the player:
+    /// picking a Chromecast or DLNA device reads `cx.now()` immediately to choose between casting
+    /// the song's file and streaming nori's sound.
+    pub fn plugins_moment(&self) {
+        let Some(p) = &self.plugins else { return };
+        let (playing, index, song, position) = self.engine.status_with(|s| (s.state == State::Playing, s.index, s.id.clone(), s.position_now()));
+        let output = self.output.lock().clone();
+        p.played(Moment { playing, index: index.map(|i| i as u32), song, position_ms: position.max(0) as u64, output });
+    }
+
     /// Tells the plugins what is playing after engine event `e`, while one follows the player.
     pub(crate) fn plugins_heard(&self, e: &Event) {
         let Some(p) = &self.plugins else { return };
@@ -84,8 +94,6 @@ impl Handle {
         if !p.follows() || !matches!(e, Event::State(_) | Event::Song { .. } | Event::Looped { .. } | Event::Position { .. } | Event::Output { .. } | Event::Stopped { .. }) {
             return;
         }
-        let (playing, index, song, position) = self.engine.status_with(|s| (s.state == State::Playing, s.index, s.id.clone(), s.position_now()));
-        let output = self.output.lock().clone();
-        p.played(Moment { playing, index: index.map(|i| i as u32), song, position_ms: position.max(0) as u64, output });
+        self.plugins_moment();
     }
 }

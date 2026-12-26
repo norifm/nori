@@ -235,8 +235,15 @@ class PluginHost(
     /** A plugin looks for devices while the sheet is open, so it opens even with nothing else on it. */
     val findsOutputs: StateFlow<Boolean> = _findsOutputs
 
+    /** Reads the active player's current moment so casters see the playing song on the first cast. */
+    @Volatile
+    var currentMoment: (suspend () -> Moment)? = null
+
     /** Casts to [target], as the plugin offering it does. */
-    suspend fun castTo(target: CastTarget) = withContext(Dispatchers.IO) { plugins.castTo(target) }
+    suspend fun castTo(target: CastTarget) {
+        currentMoment?.invoke()?.let { moment -> withContext(Dispatchers.IO) { plugins.played(moment) } }
+        withContext(Dispatchers.IO) { plugins.castTo(target) }
+    }
 
     /** The cast's volume, of 100, from the session's player: whether a cast took it. */
     fun castVolumeTook(percent: Int): Boolean = opened && plugins.castVolume(percent.coerceIn(0, 100).toUByte())
