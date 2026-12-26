@@ -1115,7 +1115,8 @@ fn plugins_page(own: &Own, all_off: bool) -> Vec<Section> {
         detail.push(c.version.clone());
         // One safe mode stopped is off, saying why: turning it on restarts it.
         let detail = c.stopped.map_or_else(|| detail.join(" · "), |s| text::plugin_stopped(s).into());
-        Row::Plugin { id: c.id.clone(), title: c.name.clone(), detail, on: c.enabled && c.stopped.is_none(), enabled: !all_off }
+        let on = c.enabled && matches!(c.stopped, None | Some(nori_plugins::Stopped::Incompatible));
+        Row::Plugin { id: c.id.clone(), title: c.name.clone(), detail, on, enabled: !all_off }
     });
     sections.push(section(tr("Installed"), installed.collect()));
     sections
@@ -1255,8 +1256,8 @@ fn plugin_page(own: &Own, id: &str) -> Page {
     let mut sections = vec![section("", head)];
     if let Some(c) = card {
         let mut rows = vec![match c.stopped {
-            Some(s) => Row::Action { title: text::plugin_stopped(s).into(), detail: String::new(), button: tr("Restart").into(), enabled: true, action: Act::Restart(c.id.clone()) },
-            None => Row::Toggle { switch: Switch::Turn(c.id.clone()), title: tr("On").into(), detail: String::new(), on: c.enabled, enabled: true },
+            Some(s) if s != nori_plugins::Stopped::Incompatible => Row::Action { title: text::plugin_stopped(s).into(), detail: String::new(), button: tr("Restart").into(), enabled: true, action: Act::Restart(c.id.clone()) },
+            reason => Row::Toggle { switch: Switch::Turn(c.id.clone()), title: tr("On").into(), detail: reason.map(text::plugin_stopped).unwrap_or_default().into(), on: c.enabled, enabled: true },
         }];
         if c.repo.is_some() {
             rows.push(Row::Toggle { switch: Switch::Hold(c.id.clone()), title: tr("Keep this version").into(), detail: String::new(), on: c.held, enabled: true });

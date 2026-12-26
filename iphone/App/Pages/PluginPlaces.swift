@@ -115,21 +115,28 @@ struct PluginInfo: View {
 /// The rows of the plugins that show on the devices sheet too, each under its name. What they change is heard at
 /// once while they show.
 struct PluginDevices: View {
-    @State private var cards: [[String: Any]] = []
+    @State private var cards: [Plugin] = []
+    @Environment(\.look) private var look
+    private var hasControls: Bool { cards.contains { $0.stopped == nil } }
 
     var body: some View {
         VStack(spacing: 0) {
-            ForEach(cards.indices, id: \.self) { i in
-                let name = cards[i]["name"] as? String ?? ""
-                PluginRows(plugin: cards[i]["id"] as? String ?? "", rows: (cards[i]["rows"] as? [[String: Any]] ?? []).filter { $0["page"] as? String == nil }, title: name) { Task { await read() } }
+            ForEach(cards) { card in
+                if let reason = card.stopping {
+                    Group(title: card.name) {
+                        Text(reason).type(13).foregroundStyle(look.soft).padding(.horizontal, Space.groupInset).padding(.vertical, 12).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                } else {
+                    PluginRows(plugin: card.id, rows: card.rows.filter { $0["page"] as? String == nil }, title: card.name) { Task { await read() } }
+                }
             }
         }
         .task(id: Nori.shared.changes.plugins) { await read() }
-        .onChange(of: cards.isEmpty) { nori_ios_sound_page(3, $1 ? 0 : 1) }
-        .onDisappear { if !cards.isEmpty { nori_ios_sound_page(3, 0) } }
+        .onChange(of: hasControls) { nori_ios_sound_page(3, $1 ? 1 : 0) }
+        .onDisappear { if hasControls { nori_ios_sound_page(3, 0) } }
     }
 
-    private func read() async { cards = (try? await Ask.pluginDevices.answer()) as? [[String: Any]] ?? [] }
+    private func read() async { cards = ((try? await Ask.pluginDevices.answer()) as? [[String: Any]] ?? []).map(Plugin.init) }
 }
 
 /// The lines plugins say under the player's output, asked as the player comes into view and as the song changes.

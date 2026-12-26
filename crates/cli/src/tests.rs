@@ -4712,6 +4712,17 @@ fn a_plugins_rows_show_hint_unit_and_link() {
     assert_eq!(a.devices.rows()[a.devices.sel.at], crate::app::DeviceRow::Plugin(0, 1), "the hint is passed over");
 }
 
+#[test]
+fn an_incompatible_plugin_explains_its_missing_device_rows() {
+    let mut a = app();
+    a.song = Some(song("1", "Blue", 200));
+    a.devices.plugins = vec![nori_plugins::PluginCard { enabled: true, stopped: Some(nori_plugins::Stopped::Incompatible), ..card("dev.example.gain", "Gain", Vec::new()) }];
+    key(&mut a, KeyCode::Char('C'));
+    let s = draw(&mut a, 160, 30);
+    dump("devices-incompatible", &s);
+    assert!(s.contains("GAIN") && s.contains(crate::text::plugin_stopped(nori_plugins::Stopped::Incompatible)), "{s}");
+}
+
 /// A plugin's cast shows beside this computer, playing; picking this computer asks it to end.
 #[test]
 fn the_devices_panel_lists_a_plugins_cast() {
