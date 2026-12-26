@@ -378,6 +378,14 @@ impl Kept {
     }
 }
 
+/// Moving a whole intro later needs positive evidence after the fader
+/// opens. The cue itself sits at song position zero throughout the delay.
+pub(super) fn entrance_holds(p: &TransitionPlan, beats: &Kept, swap: f64) -> bool {
+    let inc = &beats.inc[beats.inc.partition_point(|x| x.at_ms <= p.in_start_ms)..];
+    !beats.out.is_empty() && !inc.is_empty()
+        && matches!(paired(p, &beats.out, inc, swap), Ok(Some(pairs)) if locked(p, &pairs))
+}
+
 /// A plan laid out after its lock (the outgoing song gliding alone to meet the other, or a bend): its beats heard
 /// together still within the lock; Err where they drift apart. False where there are none to check it by.
 pub(super) fn check(p: &TransitionPlan, beats: &Kept, swap: f64) -> Result<bool, String> {

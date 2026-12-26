@@ -2240,6 +2240,17 @@ fn polish(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, room: Ro
         }
     }
     let (_, unheard, q) = best.expect("as it is was heard");
+    // After choosing the faders, try to keep the whole opening line.
+    if let Some(reply) = bridge::after_fade(&q, a, b, beats) {
+        let before = ear.hear(&q);
+        let after = ear.hear(&reply);
+        if after.voices_s <= before.voices_s && after.cut_s <= before.cut_s && after.lull_s <= before.lull_s
+            && after.no_bass_s <= before.no_bass_s.max(2.0) && after.dip_db >= before.dip_db.min(-4.0)
+        {
+            *p = reply;
+            return 0.0;
+        }
+    }
     *p = q;
     unheard
 }

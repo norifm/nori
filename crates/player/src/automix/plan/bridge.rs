@@ -1590,6 +1590,61 @@ pub(super) fn hold_singer(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAn
     f64::from(missed) * STEP as f64 / 1000.0
 }
 
+/// When the bass has already changed hands before a muted first word,
+/// start the whole intro later. Keep the bass exchange on its beat and
+/// let the first line arrive as the old deck closes.
+pub(super) fn after_fade(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, beats: &super::warp::Kept) -> Option<TransitionPlan> {
+    let hold = m.held_back.filter(|h| h.part == Part::Voice && h.at_ms - h.from_ms >= LATER_LEAST_MS)?;
+    let swap = m.bass_swap?.at_ms;
+    if m.in_loop.is_some() || m.out_loop.is_some() || m.roll.is_some() || m.opening.is_some()
+        || m.out_unsung_from_ms.is_some() || m.in_eq.is_some() || m.out_eq.is_some()
+        || m.in_low_pass.is_some() || m.mid_dip.is_some()
+    {
+        return None;
+    }
+    let first = (b.vocal_start_ms - m.in_start_ms) as f64;
+    let end = m.in_song_ms(m.out_fade_end_ms as f64);
+    if first < m.in_song_ms(swap as f64) || first >= end || b.vocal_end_ms <= b.vocal_start_ms
+        || m.in_song_ms(hold.from_ms as f64) > first + STEP as f64 || m.in_song_ms(hold.at_ms as f64) < first + STEP as f64
+        || b.drop_ms > 0 && (0.0..=end).contains(&((b.drop_ms - m.in_start_ms) as f64))
+        || super::moves::first_lead(b)? < b.vocal_start_ms - 3 * STEP
+    {
+        return None;
+    }
+    // A window that mutes the incoming singer can look much better once
+    // unmuted. Don't promote one that cuts through the old singer's line.
+    let old_lead = |ms| super::moves::sings_over(a, a.tail.as_ref(), true, ms, super::moves::LEAD_UNDER_DB) == Some(true);
+    let stop = m.out_start_ms as f64 + m.out_held_ms();
+    if old_lead(stop - STEP as f64) && old_lead(stop + (2 * STEP) as f64) {
+        return None;
+    }
+    let bar = super::bar_ms(b);
+    let bars = ((end - first) / bar).round();
+    if !(1.0..=2.0).contains(&bars) {
+        return None;
+    }
+    // The incoming stretcher needs to be running when the bend begins.
+    let delay = m.wall_of_in_song(bars * bar).round() as i64;
+    if delay < m.in_heard_ms() + LATER_LEAST_MS || delay > swap - super::MIN_FADE_MS || m.bend.is_some_and(|bend| delay > bend.start_ms) {
+        return None;
+    }
+    let mut q = m.clone();
+    q.in_delay_ms = delay;
+    (q.in_fade_start_ms, q.in_fade_end_ms) = (delay, swap);
+    q.vocal_duck = None;
+    q.held_back = None;
+    if q.wall_of_in_song(first) < (m.out_fade_end_ms - 2 * STEP) as f64 || !super::warp::entrance_holds(&q, beats, swap as f64) {
+        return None;
+    }
+    let beat = (super::bar_ms(a) / super::bar_beats(a) as f64) as i64;
+    let end = q.out_start_ms as f64 + q.out_heard_ms(q.out_fade_end_ms as f64);
+    if old_lead(end - beat as f64) {
+        q.out_fade_start_ms = q.out_fade_start_ms.max(q.out_fade_end_ms - 3 * beat);
+    }
+    q.reason += ", first line after the fade";
+    Some(q)
+}
+
 /// A sung opening without drums can wait as a whole. Bring its first line in on the handoff instead of playing
 /// straight through the line behind a closed fader. Only move by whole bars and leave a drop or a loop where it was.
 pub(super) fn answer(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, beats: &super::warp::Kept) -> Option<TransitionPlan> {
@@ -1606,7 +1661,7 @@ pub(super) fn answer(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, b
     let bar = super::bar_ms(b);
     let by = ((q.in_song_ms(swap as f64) - first) / bar).round() * bar;
     let delay = q.wall_of_in_song(by).round() as i64;
-    if delay < m.in_heard_ms() + LATER_LEAST_MS || delay >= swap {
+    if delay < m.in_heard_ms() + LATER_LEAST_MS || delay >= swap || m.bend.is_some_and(|bend| delay > bend.start_ms) {
         return None;
     }
     let end = cue + q.in_song_ms(q.out_fade_end_ms as f64);
@@ -3420,6 +3475,61 @@ mod tests {
     }
 
     #[test]
+    fn let_a_long_intro_play_later_instead_of_muting_the_start_of_a_verse() {
+        use super::super::{ear, warp};
+        use crate::types::{Beat, Bend};
+
+        let (mut m, mut a, mut b) = under(28, 28);
+        (m.in_delay_ms, m.in_fade_start_ms, m.in_fade_end_ms) = (2_000, 2_000, 6_000);
+        (m.out_fade_start_ms, m.out_fade_end_ms) = (18_000, 20_000);
+        m.bass_swap.as_mut().unwrap().at_ms = 8_000;
+        let beats = |at: i64| (0..=40_i64).map(|i| Beat { at_ms: at + 500 * i, downbeat: i % 4 == 0, sure: true }).collect();
+        a.outro_beats = beats(40_000);
+        b.intro_beats = beats(0);
+        (a.bpm, b.bpm, a.lufs, b.lufs) = (120.0, 120.0, -14.0, -14.0);
+        a.tail.as_mut().unwrap().parts = sung_parts(260..294);
+        b.head.as_mut().unwrap().parts = sung_parts(70..150);
+        a.vocal_end_ms = 58_800;
+        (b.vocal_start_ms, b.vocal_end_ms) = (14_000, 30_000);
+        let grid = warp::Kept::of(&a, &b);
+        let ear = ear::Ear::of(&a, &b).unwrap();
+        assert!(ear.hear(&m).voices_s > 1.0);
+        m.held_back = Some(HeldBack { part: Part::Voice, from_ms: 15_500, at_ms: 19_000, db: -60.0 });
+        let mixed = after_fade(&m, &a, &b, &grid).unwrap();
+        assert_eq!(mixed.in_delay_ms, 6_000);
+        assert!(mixed.held_back.is_none());
+        assert_eq!(mixed.bass_swap, m.bass_swap);
+        assert_eq!(mixed.wall_of_in_song(14_000.0), 20_000.0);
+        assert_eq!(ear.hear(&mixed).voices_s, 0.0);
+        assert!(mixed.in_fade_start_ms >= mixed.in_delay_ms && mixed.in_fade_end_ms <= mixed.bass_swap.unwrap().at_ms);
+
+        m.out_start_ms -= 2_000;
+        assert!(after_fade(&m, &a, &b, &grid).is_none(), "would cut the old line");
+        m.out_start_ms += 2_000;
+        m.bend = Some(Bend { start_ms: 4_000, end_ms: 20_000 });
+        assert!(after_fade(&m, &a, &b, &grid).is_none(), "late for the bend");
+        m.bend = None;
+        b.drop_ms = 15_000;
+        assert!(after_fade(&m, &a, &b, &grid).is_none());
+        b.drop_ms = 0;
+        b.head.as_mut().unwrap().parts[3 * Edge::LEVELS + 30..][..3].fill(32);
+        assert!(after_fade(&m, &a, &b, &grid).is_none(), "an earlier recorded pickup");
+        b.head.as_mut().unwrap().parts = sung_parts(70..150);
+        let few = warp::Kept { out: grid.out, inc: grid.inc[..3].to_vec() };
+        assert!(after_fade(&m, &a, &b, &few).is_none(), "only two beats after the cue");
+        for beat in &mut b.intro_beats { beat.at_ms += 180; }
+        assert!(after_fade(&m, &a, &b, &warp::Kept::of(&a, &b)).is_none(), "the two grids disagree");
+    }
+
+    fn sung_parts(sung: std::ops::Range<usize>) -> Vec<u8> {
+        let mut parts = vec![44; 4 * Edge::LEVELS];
+        let voice = &mut parts[3 * Edge::LEVELS..];
+        voice.fill(160);
+        voice[sung].fill(40);
+        parts
+    }
+
+    #[test]
     fn a_sung_pickup_can_wait_for_the_last_line_without_losing_its_first_word() {
         use super::super::{ear, polish, warp, Known};
         use crate::types::{MixStyle, VocalSpan};
@@ -3430,15 +3540,8 @@ mod tests {
         (m.in_fade_start_ms, m.in_fade_end_ms) = (2_000, 4_000);
         (a.bpm, b.bpm) = (120.0, 120.0 / m.tempo_ratio);
         (a.lufs, b.lufs) = (-14.0, -18.0);
-        let parts = |sung: std::ops::Range<usize>| {
-            let mut parts = vec![44; 4 * Edge::LEVELS];
-            let voice = &mut parts[3 * Edge::LEVELS..];
-            voice.fill(160);
-            voice[sung].fill(40);
-            parts
-        };
-        a.tail.as_mut().unwrap().parts = parts(195..235);
-        b.head.as_mut().unwrap().parts = parts(13..80);
+        a.tail.as_mut().unwrap().parts = sung_parts(195..235);
+        b.head.as_mut().unwrap().parts = sung_parts(13..80);
         b.head.as_mut().unwrap().parts[..Edge::LEVELS].fill(160);
         a.vocal_end_ms = 47_000;
         a.vocals.push(VocalSpan { start_ms: 39_000, end_ms: 47_000 });
@@ -3450,6 +3553,9 @@ mod tests {
         let s = AutoMixSettings { style: MixStyle::Dj, ..AutoMixSettings::default() };
         assert!(ear.hear(&m).voices_s > 1.0);
         assert!(answer(&m, &a, &b, &beats).is_some());
+        m.bend = Some(crate::types::Bend { start_ms: 2_000, end_ms: 20_000 });
+        assert!(answer(&m, &a, &b, &beats).is_none());
+        m.bend = None;
         let mut mixed = m.clone();
         polish(&mut mixed, &a, &b, room, &s, Some(Known { beats: &beats, ear: Some(&ear) }));
         let first = mixed.wall_of_in_song((b.vocal_start_ms - mixed.in_start_ms) as f64);
