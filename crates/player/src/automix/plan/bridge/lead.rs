@@ -117,13 +117,23 @@ pub(in super::super) fn lift_first_line(m: &mut TransitionPlan, b: &TrackAnalysi
     let levels = Levels { start: 0, data: &head.levels };
     let Some(p) = Pickup::measure(&levels, m.in_start_ms) else { return false };
     let start_ms = m.in_fade_start_ms;
-    let window = Window { start_ms, end_ms: start_ms + p.length };
-    let target = b.lufs - 4.0;
-    let from_db = (target - p.first).min(18.0);
-    if from_db < 3.0 || window.end_ms > m.duration_ms { return false; }
+    // A word followed by a breath can be much louder than its first
+    // second. Set the gain from the word and let its attack through.
+    let word = levels.db(m.in_start_ms, 1).filter(|&db| db >= p.first + 3.0 && p.low <= p.first - 20.0 && p.length >= 2_000);
+    let (length, target, from_db, fade) = if let Some(db) = word {
+        let length = (p.length - 2 * STEP).min(m.duration_ms - start_ms);
+        if length < 1_500 { return false; }
+        (length, b.lufs, (b.lufs - db).clamp(0.0, 6.0), plan::DECLICK_MS as i64)
+    } else {
+        let target = b.lufs - 4.0;
+        let lift = (target - p.first).min(18.0);
+        if lift < 3.0 || start_ms + p.length > m.duration_ms { return false; }
+        (p.length, target, lift, plan::MIN_FADE_MS)
+    };
+    let window = Window { start_ms, end_ms: start_ms + length };
     let to_db = (target - p.peak).clamp(0.0, from_db);
     m.opening = Some(Opening::Lead { window, from_db, to_db });
-    m.in_fade_end_ms = m.in_fade_end_ms.min(start_ms + plan::MIN_FADE_MS);
+    m.in_fade_end_ms = m.in_fade_end_ms.min(start_ms + fade);
     true
 }
 

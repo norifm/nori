@@ -45,6 +45,8 @@ pub(crate) const VARISPEED_MAX_PCT: f64 = 2.0;
 const MAX_BLIND_FADE_MS: i64 = 12_000;
 /// Shortest overlap that is still a fade rather than a click guard.
 const MIN_FADE_MS: i64 = 300;
+/// Give a bare attack just enough fade to avoid a splice, in ms.
+const DECLICK_MS: f64 = 20.0;
 /// Shortest MixRamp overlap: shorter overlaps on a fading ending are heard as no mix at all.
 const MIN_MIXRAMP_MS: i64 = 5_000;
 /// A track shorter than this is an interlude or a skit, a bridge between its neighbours: the third of
@@ -1847,9 +1849,16 @@ fn clearer_switch(mix: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ro
             return Some(m);
         }
     }
-    let gap = ear.hole(mix) > HOLE_MATCHED_MOST;
+    let hole = ear.hole(mix);
+    let gap = hole > HOLE_MATCHED_MOST;
     let before = (a.vocal_end_ms > mix.out_start_ms && b.vocal_end_ms > 0).then(|| ear.hear(mix));
-    let clash = before.as_ref().is_some_and(|h| h.voices_s > CLASH_FREE_S || h.holes_s > MISSED_S);
+    // A short call and response at the recorded tempo can work. When
+    // changing speed and taking out the singer still leaves several
+    // competing lines, try a switch with both recordings intact.
+    let stretched = (mix.tempo_ratio - 1.0).abs() * 100.0 > VARISPEED_MAX_PCT;
+    let clash = before.as_ref().is_some_and(|h| h.voices_s > CLASH_FREE_S || h.holes_s > MISSED_S
+        || stretched && mix.out_unsung_from_ms.is_some() && h.voices_s > 1.0
+            && h.clash_ms.is_some_and(|(first, last)| last - first > 4_000));
     let solo = moves::starts_solo(b) && (mix.in_fade_end_ms - mix.in_delay_ms > MIN_FADE_MS || mix.in_start_ms > b.vocal_start_ms + MIN_FADE_MS);
     if !gap && !clash && !solo {
         return None;
@@ -1871,9 +1880,14 @@ fn clearer_switch(mix: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ro
     }
     // Judge each possible handoff before choosing one. The highest
     // scoring switch can cut a line that the very next bar preserves.
+    let backed = !clash && hole <= HOLE_FREE && mix.held_back.is_none()
+        && !sings_after(a, mix.out_start_ms as f64) && mix.in_start_ms <= b.vocal_start_ms + MIN_FADE_MS;
     clean_switch(&pair, Some(&ear), |x| {
         let opens_singing = b.vocal_end_ms > 0 && b.vocal_start_ms <= x.plan.in_start_ms + MIN_FADE_MS;
+        // Keep a steady instrumental under the opening when a switch
+        // would leave several seconds with nothing behind the voice.
         if x.gap > HOLE_MATCHED_MOST || x.heard.cut_s > LINE_LOST_S || x.opening > OPENING_SUNG_COST
+            || backed && x.plan.opening.is_some() && ear.hole(x.plan) > HOLE_MATCHED_MOST
             || !clash && x.score <= SWITCH_LEAST && !(opens_singing && (solo || x.gap <= HOLE_FREE)) {
             return false;
         }
@@ -1908,11 +1922,13 @@ fn clean_switch(p: &Pair, ear: Option<&ear::Ear>, allow: impl Fn(Switch<'_>) -> 
         let mut heard = ear::Heard { dip_db: 0.0, lull_s: 0.0, ..ear.hear(&m.plan) };
         // An unaccompanied first line brings the energy down by design.
         // Still count a gap between the songs, and any overlapping voices.
-        if solo && m.plan.in_start_ms <= b.vocal_start_ms + MIN_FADE_MS {
+        let exposed = solo && m.plan.in_start_ms <= b.vocal_start_ms + MIN_FADE_MS;
+        if exposed {
             heard.falls_db = 0.0;
             heard.no_bass_s = 0.0;
         }
-        let gap = ear.hole(&m.plan);
+        let lifted = exposed && matches!(m.plan.opening, Some(crate::types::Opening::Lead { .. }));
+        let gap = if lifted { ear.hole_at_entry(&m.plan) } else { ear.hole(&m.plan) };
         let opening = opening_cost(&m.plan, b, style);
         let score = m.worth - (CLEAN_HEARD * heard.cost() + opening) - hole_cost(gap);
         allow(Switch { plan: &m.plan, heard, gap, opening, score }).then_some((score, m))
@@ -6161,13 +6177,17 @@ mod tests {
         assert!(answers(&b).len() > 1, "allow the other beats again");
     }
 
-    #[test]
-    fn a_quiet_first_line_gets_the_room_and_gives_it_back_to_the_band() {
-        let a = profiled(TrackAnalysis { stop_ms: 237_400, ..track(120.) }, band);
+    fn quiet_first_line() -> TrackAnalysis {
         let mut head = Edge { levels: vec![20; Edge::LEVELS], parts: vec![180; 4 * Edge::LEVELS], ..Edge::default() };
         head.levels[..9].fill(58);
         head.parts[3 * Edge::LEVELS..3 * Edge::LEVELS + 9].fill(58);
-        let mut b = profiled(TrackAnalysis { head: Some(head), vocal_start_ms: 100, vocal_end_ms: 150_000, ..track(95.) }, band);
+        profiled(TrackAnalysis { head: Some(head), vocal_start_ms: 100, vocal_end_ms: 150_000, ..track(95.) }, band)
+    }
+
+    #[test]
+    fn a_quiet_first_line_gets_the_room_and_gives_it_back_to_the_band() {
+        let a = profiled(TrackAnalysis { stop_ms: 237_400, ..track(120.) }, band);
+        let mut b = quiet_first_line();
         assert!(!moves::starts_solo(&b));
         b.vocals.push(crate::types::VocalSpan { start_ms: 100, end_ms: 1_800 });
         assert!(moves::starts_solo(&b));
@@ -6179,6 +6199,68 @@ mod tests {
         let gains = super::super::mixer::deck_gains(&p);
         assert!(gains(window.start_ms as f64 + 500.).1 > 2.0);
         assert_eq!(gains(window.end_ms as f64).1, 1.0, "no boost on the attack");
+    }
+
+    #[test]
+    fn a_solo_answer_waits_for_the_last_chord_of_a_quiet_riff() {
+        let mut tail = Edge { levels: vec![20; Edge::LEVELS], parts: vec![180; 4 * Edge::LEVELS], ..Edge::default() };
+        tail.parts[2 * Edge::LEVELS..3 * Edge::LEVELS].fill(24);
+        tail.levels[251..].fill(46);
+        tail.parts[2 * Edge::LEVELS + 251..3 * Edge::LEVELS].fill(50);
+        let mut a = profiled(TrackAnalysis { tail: Some(tail), exit_ms: 230_120, ..track(120.) },
+            |i| BarProfile { pulse: 0.25, ..band(i) });
+        for bar in a.outro_bars.iter_mut().filter(|bar| bar.start_ms >= 230_120) { bar.level_db = -13.0; }
+        let mut b = quiet_first_line();
+        let head = b.head.as_mut().unwrap();
+        head.levels[..9].fill(34);
+        head.parts[3 * Edge::LEVELS..3 * Edge::LEVELS + 9].fill(34);
+        assert!(moves::starts_solo(&b));
+        let answer = switched(&a, &b);
+        assert_eq!(hits_at(&answer, b.vocal_start_ms), a.exit_ms);
+        assert!(answer.out_start_ms + answer.out_fade_end_ms > a.exit_ms);
+    }
+
+    #[test]
+    fn the_band_can_take_over_after_a_short_first_line_over_the_old_bass() {
+        let tail = Edge { levels: vec![18; Edge::LEVELS], bass_percent: vec![85; Edge::LEVELS], ..Edge::default() };
+        let mut a = profiled(TrackAnalysis { tail: Some(tail), ..track(120.) }, band);
+        let mut b = quiet_first_line();
+        b.vocals.push(crate::types::VocalSpan { start_ms: 100, end_ms: 1_800 });
+        let pickup = |a: &TrackAnalysis| moves::segues(&unmatched(a, &b, &dj())).into_iter().map(|m| m.plan)
+            .find(|p| p.in_start_ms == 100 && p.opening.is_some() && p.in_delay_ms < 500);
+        let p = pickup(&a).expect("sing the first words over the bass");
+        let swap = p.bass_swap.unwrap();
+        assert_eq!(hits_at(&p, 1_800), p.out_start_ms + swap.at_ms + swap.len_ms);
+        for low in [30, u8::MAX] {
+            a.tail.as_mut().unwrap().bass_percent.fill(low);
+            assert!(pickup(&a).is_none());
+        }
+        a.tail.as_mut().unwrap().bass_percent.fill(85);
+        a.vocal_end_ms = a.duration_ms;
+        assert!(pickup(&a).is_none(), "never over another singer");
+    }
+
+    #[test]
+    fn a_word_before_a_breath_can_open_over_the_last_two_fading_beats() {
+        let tail = Edge { levels: vec![40; Edge::LEVELS], parts: vec![180; 4 * Edge::LEVELS], ..Edge::default() };
+        let mut a = profiled(TrackAnalysis { tail: Some(tail), stop_ms: 237_400, lufs: -12.0, ..track(120.) }, band);
+        let mut b = quiet_first_line();
+        b.silence_start_ms = 0;
+        b.lufs = a.lufs;
+        b.vocals.push(crate::types::VocalSpan { start_ms: 100, end_ms: 2_400 });
+        let levels = &mut b.head.as_mut().unwrap().levels;
+        levels[..5].copy_from_slice(&[39, 95, 144, 142, 57]);
+        levels[5..35].fill(44);
+        let p = switched(&a, &b);
+        let Some(crate::types::Opening::Lead { window, from_db, .. }) = p.opening else { panic!("{p:?}") };
+        assert_eq!(hits_at(&p, 0), a.stop_ms - 1_000);
+        assert_eq!(p.in_delay_ms, window.start_ms);
+        assert!(p.in_fade_end_ms <= window.start_ms + 20 && from_db <= 6.0);
+        let gains = super::super::mixer::deck_gains(&p);
+        assert!(gains(window.start_ms as f64 + 1_000.).1 > 1.5);
+        assert_eq!(gains(window.end_ms as f64 + 100.).1, 1.0);
+        a.tail.as_mut().unwrap().levels.fill(20);
+        assert_eq!(hits_at(&switched(&a, &b), 0), a.stop_ms, "keep clear of a loud finish");
     }
 
     #[test]
@@ -8400,6 +8482,34 @@ mod tests {
         let best = clean_switch(&pair, Some(&ear), |_| true).unwrap().plan;
         let later = clean_switch(&pair, Some(&ear), |x| x.plan.out_start_ms != best.out_start_ms);
         assert!(later.is_some_and(|m| m.plan.out_start_ms != best.out_start_ms));
+    }
+
+    #[test]
+    fn a_singer_leaking_through_several_lines_is_not_a_single_short_overlap() {
+        let a = finishing(229_000, 8_000);
+        let mut mix = blank(TransitionKind::BeatMatched, 206_000, 0, 18_000, String::new());
+        mix.in_fade_end_ms = 1_000;
+        mix.out_fade_start_ms = 16_000;
+        mix.out_unsung_from_ms = Some(207_000);
+        let answer = |again: usize, ratio: f64| {
+            let mut mix = mix.clone();
+            mix.tempo_ratio = ratio;
+            let mut parts = vec![30; 4 * Edge::LEVELS];
+            let voice = &mut parts[3 * Edge::LEVELS..];
+            voice.fill(180);
+            voice[25..27].fill(40);
+            voice[again] = 40;
+            let head = Edge { levels: vec![22; Edge::LEVELS], parts, ..Edge::default() };
+            let b = profiled(TrackAnalysis {
+                lufs: a.lufs, vocal_start_ms: 5_000, vocal_end_ms: 12_000, head: Some(head), ..track(120.)
+            }, band);
+            let h = ear::Ear::of(&a, &b).unwrap().hear(&mix);
+            assert!((1.0..=CLASH_FREE_S).contains(&h.voices_s), "{h:?}");
+            clearer_switch(&mix, &a, &b, FOUR_MINUTES, &dj())
+        };
+        assert!(answer(30, 1.1).is_none());
+        assert!(answer(55, 1.0).is_none());
+        assert!(answer(55, 1.1).is_some_and(|p| p.out_unsung_from_ms.is_none()));
     }
 
     /// A rest between two lines is known where somebody has listened to the singer alone.

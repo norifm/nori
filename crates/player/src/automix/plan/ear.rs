@@ -221,7 +221,17 @@ impl Ear {
         self.hole_from(m, -EARLY_STEPS * STEP)
     }
 
+    /// Once the solo line is up, its own pauses are part of the song.
+    /// Don't charge a longer transition for including more of them.
+    pub(super) fn hole_at_entry(&self, m: &TransitionPlan) -> f64 {
+        self.hole_between(m, -EARLY_STEPS * STEP, (m.in_fade_end_ms + 1_000).min(m.duration_ms))
+    }
+
     pub(super) fn hole_from(&self, m: &TransitionPlan, from: i64) -> f64 {
+        self.hole_between(m, from, m.duration_ms)
+    }
+
+    fn hole_between(&self, m: &TransitionPlan, from: i64, until: i64) -> f64 {
         let gains = super::super::mixer::deck_gains(m);
         let (dur, last) = (m.duration_ms as f64, gains(m.duration_ms as f64).1);
         let square = |x: f64| x * x;
@@ -240,7 +250,7 @@ impl Ear {
         // The room, in the share it loses a step.
         let ring = m.reverb.map_or(0.0, |r| 10f64.powf(-6.0 * STEP as f64 / 1000.0 / f64::from(r.decay_s).max(0.1)));
         let (mut room, mut sunk, mut run) = (0.0, 0.0, [around; 3]);
-        for i in from / STEP..m.duration_ms / STEP {
+        for i in from / STEP..until / STEP {
             let t = (i * STEP + STEP / 2) as f64;
             let (x, y) = gains(t.max(0.0));
             let heard = |p: [f32; 4], [low, high]: [f64; 2]| f64::from(p[BASS]) * low + f64::from(p[DRUMS] + p[BAND] + p[VOICE]) * high;
@@ -556,6 +566,24 @@ mod tests {
         let falls = hear(end(FULL, 0..0), end([50, 50, 54, 54], 0..0), &m);
         assert!(falls.falls_db > 6.0 && falls.dip_db < -DIP_FREE_DB, "{falls:?}");
         assert_eq!(hear(end([50, 50, 54, 54], 0..0), end(FULL, 0..0), &m).falls_db, 0.0, "coming up is no fault");
+    }
+
+    #[test]
+    fn a_pause_after_the_first_word_is_different_from_a_gap_before_it() {
+        let mut m = mix();
+        m.bass_swap = None;
+        m.in_fade_end_ms = 20;
+        m.out_fade_start_ms = 0;
+        m.out_fade_end_ms = 100;
+        let score = |rest| {
+            let solo = with(end([180, 180, 180, 30], 0..N), VOICE, rest, 180);
+            let (a, b) = songs(end(FULL, 0..0), solo);
+            let ear = Ear::of(&a, &b).unwrap();
+            (ear.hole_at_entry(&m), ear.hole(&m))
+        };
+        let (entry, whole) = score(10..20);
+        assert!(entry < 0.1 && whole > 8.0, "{entry} {whole}");
+        assert!(score(0..10).0 > 8.0);
     }
 
     /// The old song's last bars gone quiet and a next one that opens as quietly.
