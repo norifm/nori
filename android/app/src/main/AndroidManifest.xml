@@ -9,6 +9,7 @@
     <uses-feature android:name="android.software.leanback" android:required="false" />
     <application
         android:name=".NoriApp"
+        android:appCategory="audio"
         android:label="nori"
         android:fullBackupContent="@xml/backup_rules"
         android:dataExtractionRules="@xml/data_extraction_rules"
