@@ -1429,8 +1429,7 @@ pub struct HistoryAfter {
 pub enum StatsSource {
     /// The plays this installation recorded, with the time heard and skips.
     Device,
-    /// The server account's plays from every device (Navidrome 0.59 on, from when the server was
-    /// updated): counted plays only, so no time heard and no skips.
+    /// Account plays from every device. Listening time is estimated from known song lengths.
     ServerAccount,
 }
 
@@ -1445,6 +1444,14 @@ impl StatsSource {
 pub enum ServerHistory {
     /// Up to date.
     Current,
+    /// Recent account entries without precise dates or a complete play log.
+    Recent,
+    /// The source does not offer account history.
+    Unsupported,
+    /// This source needs a signed-in account to read its history.
+    SignInRequired,
+    /// No snapshot could be read from the service.
+    Failed,
     /// The server did not answer; the plays kept from earlier are counted.
     Unreached,
     /// The server keeps no play history this profile can read (not Navidrome 0.59 or later, an API key
@@ -1509,6 +1516,10 @@ pub struct StatTile {
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct StatsPage {
     pub source: StatsSource,
+    /// The outcome of an account read made for this page, if any.
+    pub server: Option<ServerHistory>,
+    /// Whether a date range can be chosen for these plays.
+    pub dated: bool,
     pub stats: ListeningStats,
     /// The numbers under the headline, in rows of three; skips only where they are known (this device's).
     pub tiles: Vec<StatTile>,
@@ -1532,6 +1543,15 @@ fn busiest(v: &[u32]) -> Option<usize> {
 }
 
 impl StatsPage {
+    /// A snapshot of recent account entries, without dates, or the reason it is missing.
+    pub fn recent(server: ServerHistory, stats: Option<ListeningStats>) -> Self {
+        let mut page = Self::new(StatsSource::ServerAccount, stats.unwrap_or_default());
+        page.server = Some(server);
+        page.dated = false;
+        page.tiles.retain(|t| matches!(t.kind, StatKind::Songs | StatKind::Artists | StatKind::Albums));
+        page
+    }
+
     /// The page for `stats`, counted from `source`.
     pub fn new(source: StatsSource, stats: ListeningStats) -> Self {
         let busiest_hour = busiest(&stats.plays_per_hour).filter(|&h| stats.plays_per_hour[h] > 0);
@@ -1548,7 +1568,7 @@ impl StatsPage {
             Some((StatKind::DayStreak, st.longest_streak_days)),
         ];
         let tiles = tiles.into_iter().flatten().map(|(kind, value)| StatTile { kind, value }).collect();
-        StatsPage { source, tiles, busiest_hour: busiest_hour.map(|h| h as u32), busiest_weekday: busiest_weekday.map(|d| d as u32), hours, stats }
+        StatsPage { source, server: None, dated: true, tiles, busiest_hour: busiest_hour.map(|h| h as u32), busiest_weekday: busiest_weekday.map(|d| d as u32), hours, stats }
     }
 }
 

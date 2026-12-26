@@ -17,7 +17,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
-import dev.nori.music.logged
 import dev.nori.music.net.said
 import kotlinx.coroutines.withContext
 
@@ -104,17 +103,21 @@ class HistoryViewModel(app: Application) : NoriViewModel(app) {
     suspend fun loadStats(period: StatsPeriod, source: StatsSource) {
         _stats.value = Load.Loading
         val asks = source == StatsSource.SERVER_ACCOUNT && _server.value == null
-        val kept = statsRead(period, source)
-        // The plays kept from before show while the server is asked for the new ones.
-        if (!asks || ((kept as? Load.Ready)?.data?.stats?.plays?.toLong() ?: 0L) > 0L) _stats.value = kept
-        if (!asks) return
-        _server.value = logged("server history") { client().serverHistorySync() }
-        _stats.value = statsRead(period, source)
+        val first = statsRead(period, source, false)
+        // An undated snapshot already came from the provider. Only dated plays need a sync.
+        if (asks && first is Load.Ready && first.data.dated) {
+            if (first.data.stats.plays > 0u) _stats.value = first
+            _stats.value = statsRead(period, source, true)
+        } else {
+            _stats.value = first
+        }
     }
 
-    private suspend fun statsRead(period: StatsPeriod, source: StatsSource): Load<StatsPage> = try {
+    private suspend fun statsRead(period: StatsPeriod, source: StatsSource, sync: Boolean): Load<StatsPage> = try {
         val tzOffset = java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis())
-        Load.Ready(withContext(Dispatchers.IO) { nori.core.statsPage(period, source, tzOffset) })
+        val page = withContext(Dispatchers.IO) { client().listeningStats(period, source, tzOffset, sync) }
+        page.server?.let { _server.value = it }
+        Load.Ready(page)
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {

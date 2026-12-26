@@ -1904,11 +1904,22 @@ class Say(private val r: Resources) {
         return r.getQuantityString(R.plurals.stats_plays, n.toInt(), counts.format(n.toLong()))
     }
 
-    fun statsTime(p: StatsPage): String = r.getString(R.string.stats_time, Fmt.duration(p.stats.listenedMs / 1000))
+    fun statsDuration(ms: Long, estimated: Boolean): String = when {
+        !estimated -> Fmt.duration(ms / 1000)
+        ms > 0 -> "≈" + Fmt.duration(ms / 1000)
+        else -> ""
+    }
+
+    fun statsTime(p: StatsPage): String? = statsDuration(p.stats.listenedMs, p.source == StatsSource.SERVER_ACCOUNT)
+        .takeIf { it.isNotEmpty() }?.let { r.getString(R.string.stats_time, it) }
 
     /** What the server account's figures are, or why they are missing or old. */
     fun statsServerNote(h: ServerHistory?): String = r.getString(
         when (h) {
+            ServerHistory.RECENT -> R.string.stats_server_recent
+            ServerHistory.SIGN_IN_REQUIRED -> R.string.stats_server_sign_in
+            ServerHistory.UNSUPPORTED -> R.string.stats_server_unsupported
+            ServerHistory.FAILED -> R.string.stats_server_failed
             ServerHistory.UNREACHED -> R.string.stats_server_unreached
             ServerHistory.UNAVAILABLE -> R.string.stats_server_unavailable
             ServerHistory.CURRENT, null -> R.string.stats_server_since

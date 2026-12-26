@@ -38,6 +38,14 @@ pub mod equalizer {
 pub use exports::nori::plugin as points;
 pub use nori::plugin::types;
 
+mod history {
+    wasmtime::component::bindgen!({
+        world: "nori:plugin/account-reads",
+        path: "../../wit",
+        with: { "nori:plugin/types": super::types },
+    });
+}
+
 /// The `account` export, which a plugin built before it lacks.
 const ACCOUNT: &str = "nori:plugin/account@10.0.0";
 
@@ -45,6 +53,7 @@ const ACCOUNT: &str = "nori:plugin/account@10.0.0";
 /// which a plugin built before lacks.
 pub struct Exports {
     plugin: Plugin,
+    listening: Option<history::AccountReads>,
     account_id: Option<TypedFunc<(), (Option<String>,)>>,
 }
 
@@ -59,7 +68,13 @@ impl Exports {
         let extends = store.data().manifest.extends("account");
         let id = extends.then(|| instance.get_export_index(&mut *store, None, ACCOUNT)).flatten().and_then(|account| instance.get_export_index(&mut *store, Some(&account), "id"));
         let account_id = id.map(|f| instance.get_typed_func(&mut *store, f)).transpose()?;
-        Ok(Exports { plugin, account_id })
+        let listening = store.data().manifest.extends("listening").then(|| history::AccountReads::new(store, &instance)).transpose()?;
+        Ok(Exports { plugin, account_id, listening })
+    }
+
+    /// The optional history export shares the provider's signed-in instance.
+    pub fn recent_plays(&self, store: &mut Store<Host>) -> wasmtime::Result<Option<Result<Vec<types::Song>, types::Error>>> {
+        self.listening.as_ref().map(|x| x.nori_plugin_listening().call_recent_plays(store)).transpose()
     }
 
     /// The signed-in account's stable identifier (`account.id`); None from a plugin that doesn't extend

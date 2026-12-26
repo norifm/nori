@@ -812,7 +812,11 @@
     <string name="stats_all_devices">Wszystkie urządzenia</string>
     <string name="stats_server_unreached">Serwer nie odpowiedział. Pokazuję wcześniej pobrane odtworzenia.</string>
     <string name="stats_server_unavailable">Twój serwer nie udostępnia historii słuchania. Wymaga Navidrome 0.59 lub nowszego i logowania hasłem.</string>
-    <string name="stats_server_since">Navidrome liczy odtworzenia od aktualizacji do 0.59, bez pominięć i czasu słuchania.</string>
+    <string name="stats_server_recent">Widać tylko ostatnie odtworzenia z tego konta. Czas oszacowano na podstawie znanych długości utworów.</string>
+    <string name="stats_server_sign_in">Zaloguj się, aby zobaczyć historię słuchania ze wszystkich urządzeń.</string>
+    <string name="stats_server_unsupported">To źródło nie udostępnia historii słuchania między urządzeniami.</string>
+    <string name="stats_server_failed">Nie udało się wczytać historii słuchania z Twojego konta.</string>
+    <string name="stats_server_since">Navidrome liczy odtworzenia od wersji 0.59. Szacowany czas obejmuje utwory o znanej długości.</string>
     <string name="stats_habit">Najczęściej około %1$d:00</string>
     <string name="stats_day">Najwięcej słuchasz %1$s</string>
     <string-array name="stats_weekdays">

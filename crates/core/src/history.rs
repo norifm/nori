@@ -5,9 +5,9 @@ use rusqlite::params;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 
-use crate::browse::{HistoryAfter, ServerHistory};
+use crate::browse::{HistoryAfter, ServerHistory, StatsPage, StatsPeriod, StatsSource, STATS_TOP};
 use crate::client::{Client, NetResult};
-use crate::transport::{Exchange, Outcome, TransportResponse};
+use crate::transport::{Exchange, NetError, Outcome, TransportResponse};
 use crate::{db, model::*, Core, Result};
 
 pub use nori_library::history::*;
@@ -31,6 +31,36 @@ fn answer<T: DeserializeOwned>(r: &TransportResponse) -> Option<T> {
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Client {
+    /// Only dated server plays are kept locally and available before a sync.
+    pub fn has_dated_history(&self) -> bool {
+        self.core.is_group() || self.core.provider().subsonic_api()
+    }
+
+    /// Read the selected stats. Navidrome plays are synced once per visit. A service's
+    /// undated history belongs only to this request, never to the local history or another login.
+    pub async fn listening_stats(&self, period: StatsPeriod, source: StatsSource, tz_offset_ms: i32, sync: bool) -> Result<StatsPage> {
+        if source == StatsSource::Device {
+            return self.core.stats_page(period, source, tz_offset_ms);
+        }
+        if self.has_dated_history() {
+            let server = if sync { Some(self.server_history_sync().await) } else { None };
+            let mut page = self.core.stats_page(period, source, tz_offset_ms)?;
+            page.server = server;
+            return Ok(page);
+        }
+        let (server, stats) = if self.core.rules().asks {
+            (ServerHistory::Unsupported, None)
+        } else {
+            match self.core.provider().recent_plays(self).await {
+                Ok(Some(plays)) => (ServerHistory::Recent, Some(recent_summary(plays, STATS_TOP))),
+                Ok(None) => (ServerHistory::Unsupported, None),
+                Err(NetError::Http { status: 401 }) => (ServerHistory::SignInRequired, None),
+                Err(_) => (ServerHistory::Failed, None),
+            }
+        };
+        Ok(StatsPage::recent(server, stats))
+    }
+
     /// Fetches the server account's plays submitted since the last fetch into the database, for
     /// [`Core::stats_page`]. Asks nothing without a password. A group's are its members', and there as soon
     /// as one of them is.
@@ -401,6 +431,21 @@ pub(crate) mod tests {
         }
 
         #[test]
+        fn server_plays_count_before_the_songs_lengths_are_known() {
+            let (c, fake) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
+            assert_eq!(sync(&c, &fake, &[TOKEN, &page(&[3, 2]), &page(&[1])]), ServerHistory::Current);
+            let summary = || c.core.stats_page(StatsPeriod::AllTime, StatsSource::ServerAccount, 0).unwrap().stats;
+            let unknown = summary();
+            assert_eq!((unknown.plays, unknown.distinct_songs, unknown.listened_ms), (3, 2, 0));
+
+            let mut s1 = song("s1", "B", "Y", "Bl", "Jazz", 0);
+            s1.duration = 120;
+            db::index(&mut c.core.db.lock(), &[], &[], &[s1]).unwrap();
+            let partial = summary();
+            assert_eq!((partial.plays, partial.distinct_songs, partial.listened_ms), (3, 2, 240_000));
+        }
+
+        #[test]
         fn device_and_server_plays_are_counted_apart() {
             let (c, fake) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
             let (s0, s1) = (song("s0", "A", "X", "Al", "Rock", 0), song("s1", "B", "Y", "Bl", "Jazz", 0));
@@ -412,9 +457,11 @@ pub(crate) mod tests {
 
             let device = c.core.stats_page(StatsPeriod::AllTime, StatsSource::Device, 0).unwrap();
             assert_eq!((device.source, device.stats.plays, device.stats.skips, device.stats.listened_ms), (StatsSource::Device, 1, 1, 205_000));
-            let server = c.core.stats_page(StatsPeriod::AllTime, StatsSource::ServerAccount, 0).unwrap();
+            let server = block(c.listening_stats(StatsPeriod::AllTime, StatsSource::ServerAccount, 0, false)).unwrap();
             let st = &server.stats;
-            assert_eq!((server.source, st.plays, st.skips, st.listened_ms, st.distinct_songs), (StatsSource::ServerAccount, 3, 0, 0, 2));
+            assert_eq!((server.source, st.plays, st.skips, st.listened_ms, st.distinct_songs), (StatsSource::ServerAccount, 3, 0, 600_000, 2));
+            assert_eq!(st.top_songs[0].listened_ms, 400_000);
+            assert_eq!((st.top_artists[0].listened_ms, st.top_albums[0].listened_ms, st.top_genres[0].listened_ms), (400_000, 400_000, 400_000));
             assert_eq!((st.top_songs[0].song.id.as_str(), st.top_songs[0].plays), ("s1", 2));
             assert_eq!((st.top_artists[0].name.as_str(), st.top_genres[0].name.as_str()), ("Y", "Jazz"));
             assert_eq!((st.plays_per_hour[1], st.plays_per_hour[3], st.plays_per_weekday[0]), (1, 1, 3));

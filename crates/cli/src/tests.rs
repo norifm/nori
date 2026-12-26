@@ -6534,12 +6534,23 @@ fn history_opens_the_listening_stats() {
     a.handle(Msg::Data(Req::Stats { period: StatsPeriod::Year, source: StatsSource::ServerAccount, sync: true }, Ok(Data::Stats(Box::new(stats_page(StatsSource::ServerAccount)), Some(ServerHistory::Unavailable)))));
     let s = draw(&mut a, 120, 40);
     dump("stats-server", &s);
-    assert!(s.contains("plays on your server account") && s.contains("Navidrome 0.59") && !s.contains("skips") && !s.contains("10:58:00"), "{s}");
+    assert!(s.contains("1284 plays · ≈77:38:00 listened") && s.contains("Navidrome 0.59") && !s.contains("skips") && s.contains("≈10:58:00"), "{s}");
     key(&mut a, KeyCode::Char(']'));
     assert_eq!(a.cmds.last().cloned(), asked(StatsPeriod::AllTime, StatsSource::ServerAccount, false), "asked once");
     // An answer to an earlier choice is not shown.
     a.handle(Msg::Data(Req::Stats { period: StatsPeriod::Year, source: StatsSource::Device, sync: false }, Ok(Data::Stats(Box::new(stats_page(StatsSource::Device)), None))));
-    assert!(draw(&mut a, 120, 40).contains("plays on your server account"));
+    assert!(draw(&mut a, 120, 40).contains("Navidrome 0.59"));
+    let stats = nori_core::history::recent_summary(vec![song("1", "Glass Harbour", 200)], 10);
+    let recent = nori_core::browse::StatsPage::recent(ServerHistory::Recent, Some(stats));
+    a.handle(Msg::Data(Req::Stats { period: StatsPeriod::AllTime, source: StatsSource::ServerAccount, sync: false }, Ok(Data::Stats(Box::new(recent), Some(ServerHistory::Recent)))));
+    let s = draw(&mut a, 120, 40);
+    dump("stats-recent", &s);
+    assert!(s.contains("≈3:20 listened") && s.contains("recent account") && !s.contains("Year") && !s.contains("period") && !s.contains("When you listen"), "{s}");
+    let sent = a.cmds.len();
+    key(&mut a, KeyCode::Char(']'));
+    assert_eq!(a.cmds.len(), sent);
+    key(&mut a, KeyCode::Char('*'));
+    assert_eq!(a.cmds.last().cloned(), asked(StatsPeriod::AllTime, StatsSource::Device, false));
     key(&mut a, KeyCode::Esc);
     assert_eq!(a.view, View::History);
 }

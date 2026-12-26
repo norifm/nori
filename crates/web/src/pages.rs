@@ -964,15 +964,16 @@ pub async fn stats(client: &Client, period: &str, source: &str, sync: bool, tz_o
     use nori_core::browse::{StatsPeriod, StatsSource};
     let period = named(StatsPeriod::ALL, period).ok_or("no such period")?;
     let source = named(StatsSource::ALL, source).ok_or("no such source")?;
-    let server = if sync { Some(format!("{:?}", client.server_history_sync().await)) } else { None };
     let core = client.core();
-    let p = core.stats_page(period, source, tz_offset_ms).map_err(|e| e.to_string())?;
+    let p = client.listening_stats(period, source, tz_offset_ms, sync).await.map_err(|e| e.to_string())?;
+    let server = p.server.map(|s| format!("{s:?}"));
     let art = |c: &Option<String>| c.as_deref().map(|c| cover(core, c, 96));
     let entries = |v: &[nori_core::TopEntry]| v.iter().map(|e| json!({ "name": e.name, "plays": e.plays, "listenedMs": e.listened_ms, "cover": art(&e.cover_art) })).collect::<Vec<_>>();
     let st = &p.stats;
     Ok(json!({
         "source": format!("{:?}", p.source),
         "server": server,
+        "dated": p.dated,
         "plays": st.plays,
         "listenedMs": st.listened_ms,
         "tiles": p.tiles.iter().map(|t| json!({ "kind": format!("{:?}", t.kind), "value": t.value })).collect::<Vec<_>>(),

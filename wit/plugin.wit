@@ -780,6 +780,18 @@ world equalizer {
     export onboard-eq;
 }
 
+/// A provider's recent account history, without precise play times.
+interface listening {
+    use types.{song, error};
+
+    /// One song per history entry, newest first. Keep repeated entries.
+    recent-plays: func() -> result<list<song>, error>;
+}
+
+world account-reads {
+    export listening;
+}
+
 /// What a plugin built with this SDK is: every host interface it may import and every extension
 /// point it may export, in the order of their bits in its manifest: `plugin`'s, then those added since.
 /// The SDK answers each export it doesn't implement with nori's own answer.
@@ -823,4 +835,5 @@ world current {
     export notification;
     export account;
     export onboard-eq;
+    export listening;
 }

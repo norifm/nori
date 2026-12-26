@@ -1217,6 +1217,10 @@ impl Default for Stats {
 }
 
 impl Stats {
+    pub fn dated(&self) -> bool {
+        self.page.ready().is_none_or(|page| page.dated)
+    }
+
     /// The read of what is chosen; the server account's new plays are asked for the first time they show.
     fn req(&self) -> Req {
         let sync = self.source == nori_core::browse::StatsSource::ServerAccount && self.server.is_none();
@@ -5007,6 +5011,9 @@ impl App {
 
     /// The listening stats of `source`'s plays in `period`, read.
     fn stats_choose(&mut self, period: nori_core::browse::StatsPeriod, source: nori_core::browse::StatsSource) {
+        if source == self.stats.source && !self.stats.dated() {
+            return;
+        }
         (self.stats.period, self.stats.source) = (period, source);
         self.cmds.push(Cmd::Load(self.stats.req()));
     }

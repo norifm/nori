@@ -220,6 +220,13 @@ fn song(title: String) -> Song {
 /// The library's songs, in its order.
 const LIBRARY: [&str; 3] = ["one", "two", "three"];
 
+impl nori_plugin_sdk::Listening for Test {
+    fn recent_plays(&mut self) -> Result<Vec<Song>, Error> {
+        let play = || Song { duration: 180, artist: CHANNELS[self.channel].0.into(), ..song("Single".into()) };
+        Ok(vec![play(), play()])
+    }
+}
+
 /// A profile with no Subsonic server, whose search finds one song named after what was searched, whose
 /// library is two artists and three songs, whose songs stream from allowed.example in parts, and whose
 /// account acts as one of two channels, each with a playlist and a picture of its own.
@@ -436,4 +443,4 @@ const MANIFEST: Manifest = Manifest {
 #[cfg(feature = "rows-only")]
 nori_plugin_sdk::plugin!(Test, MANIFEST, lifecycle);
 #[cfg(not(any(feature = "headphones", feature = "usb", feature = "equalizer", feature = "rows-only")))]
-nori_plugin_sdk::plugin!(Test, MANIFEST, lifecycle, hooks, sound_stage, provider, slots, preparation, automix, deciders, lyrics, scrobbler, notification, account);
+nori_plugin_sdk::plugin!(Test, MANIFEST, lifecycle, hooks, sound_stage, provider, slots, preparation, automix, deciders, lyrics, scrobbler, notification, account, listening);

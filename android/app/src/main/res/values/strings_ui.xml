@@ -816,7 +816,11 @@
     <string name="stats_all_devices">All devices</string>
     <string name="stats_server_unreached">Your server didn\'t answer. Showing the plays fetched before.</string>
     <string name="stats_server_unavailable">Your server doesn\'t share listening history. It needs Navidrome 0.59 or later and a password login.</string>
-    <string name="stats_server_since">Navidrome counts plays from when it was updated to 0.59, without skips or time listened.</string>
+    <string name="stats_server_recent">Only recent account history is available. Time is estimated from known song lengths.</string>
+    <string name="stats_server_sign_in">Sign in to see listening history across devices.</string>
+    <string name="stats_server_unsupported">This source doesn’t share listening history across devices.</string>
+    <string name="stats_server_failed">Couldn’t load your account’s listening history.</string>
+    <string name="stats_server_since">Navidrome counts plays since version 0.59. Time is estimated from known song lengths.</string>
     <string name="stats_habit">Most around %1$d:00</string>
     <string name="stats_day">Most plays on %1$s</string>
     <string-array name="stats_weekdays">

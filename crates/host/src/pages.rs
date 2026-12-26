@@ -382,15 +382,17 @@ impl Handle {
             PageAsk::Stats { period, source, sync } => {
                 let now = nori_core::db::now_ms();
                 let tz = (nori_core::library::local_offset_s(now / 1000) * 1000) as i32;
-                let read = |server| self.core.stats_page(period, source, tz).map(|page| PageGot::Stats { page: Box::new(page), server }).map_err(PageFailed::Stored);
                 // The plays kept from before show while the server is asked for the new ones.
-                if let (true, Ok(PageGot::Stats { page, server })) = (sync, read(None)) {
-                    if page.stats.plays > 0 {
-                        each(Ok(PageGot::Stats { page, server }));
+                if sync && self.client.has_dated_history() {
+                    if let Ok(page) = self.core.stats_page(period, source, tz) {
+                        if page.stats.plays > 0 {
+                            each(Ok(PageGot::Stats { page: Box::new(page), server: None }));
+                        }
                     }
                 }
-                let server = sync.then(|| block_on(self.client.server_history_sync()));
-                each(read(server));
+                each(block_on(self.client.listening_stats(period, source, tz, sync))
+                    .map(|page| PageGot::Stats { server: page.server, page: Box::new(page) })
+                    .map_err(PageFailed::Stored));
             }
             PageAsk::Downloads => each(
                 self.core

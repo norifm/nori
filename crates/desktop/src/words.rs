@@ -1013,17 +1013,30 @@ pub fn stats_plays(plays: u32) -> String {
     tr_plural("stats_plays", plays.into(), "%s play", "%s plays").replace("%s", &digits)
 }
 
-pub fn stats_time(ms: i64) -> String {
-    tr("%1$s listened").replace("%1$s", &numbers::clock(ms / 1000, false))
+pub fn stats_duration(ms: i64, estimated: bool) -> String {
+    if estimated && ms <= 0 {
+        return String::new();
+    }
+    let time = numbers::clock(ms / 1000, false);
+    if estimated { format!("≈{time}") } else { time }
+}
+
+pub fn stats_time(ms: i64, estimated: bool) -> String {
+    let time = stats_duration(ms, estimated);
+    if time.is_empty() { time } else { tr("%1$s listened").replace("%1$s", &time) }
 }
 
 /// What the server account's figures are, or why they are missing or old.
 pub fn stats_server_note(h: Option<nori_core::browse::ServerHistory>) -> &'static str {
     use nori_core::browse::ServerHistory;
     match h {
+        Some(ServerHistory::Recent) => tr("Only recent account history is available. Time is estimated from known song lengths."),
+        Some(ServerHistory::SignInRequired) => tr("Sign in to see listening history across devices."),
+        Some(ServerHistory::Unsupported) => tr("This source doesn’t share listening history across devices."),
+        Some(ServerHistory::Failed) => tr("Couldn’t load your account’s listening history."),
         Some(ServerHistory::Unreached) => tr("Your server didn’t answer. Showing the plays fetched before."),
         Some(ServerHistory::Unavailable) => tr("Your server doesn’t share listening history. It needs Navidrome 0.59 or later and a password login."),
-        Some(ServerHistory::Current) | None => tr("Navidrome counts plays from when it was updated to 0.59, without skips or time listened."),
+        Some(ServerHistory::Current) | None => tr("Navidrome counts plays since version 0.59. Time is estimated from known song lengths."),
     }
 }
 
@@ -2854,7 +2867,7 @@ mod tests {
     fn stats_say_when_and_how_long() {
         assert_eq!(stats_plays(1), "1 play");
         assert_eq!(stats_plays(1_234_567), "1,234,567 plays");
-        assert_eq!(stats_time(3_723_000), "1:02:03 listened");
+        assert_eq!(stats_time(3_723_000, false), "1:02:03 listened");
         assert_eq!(stats_day(4), "Most plays on Fridays");
     }
 

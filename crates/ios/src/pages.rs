@@ -879,13 +879,12 @@ fn stats_asked(arg: &str) -> (nori_core::browse::StatsPeriod, nori_core::browse:
 /// opens on): the choices and the one taken, how the server account's plays stood when asked for (with
 /// `sync`), the plays, the numbers under them, each hour's share of the busiest and the busiest hour and
 /// weekday, and the top lists.
-fn stats(client: &nori_core::client::Client, core: &nori_core::Core, arg: &str, sync: bool) -> Value {
+fn stats(client: &nori_core::client::Client, arg: &str, sync: bool) -> Value {
     use nori_core::browse::{StatsPeriod, StatsSource};
     let (period, source, _) = stats_asked(arg);
-    let server = sync.then(|| format!("{:?}", nori_core::transport::block_on(client.server_history_sync())));
     let now = nori_core::db::now_ms();
     let tz = (nori_core::library::local_offset_s(now / 1000) * 1000) as i32;
-    let p = match core.stats_page(period, source, tz) {
+    let p = match nori_core::transport::block_on(client.listening_stats(period, source, tz, sync)) {
         Ok(p) => p,
         Err(e) => return json!({ "error": crate::account::LOGIN_DATABASE, "detail": e.to_string() }),
     };
@@ -896,7 +895,8 @@ fn stats(client: &nori_core::client::Client, core: &nori_core::Core, arg: &str, 
         "sources": StatsSource::ALL.map(|s| format!("{s:?}")),
         "period": format!("{period:?}"),
         "source": format!("{source:?}"),
-        "server": server,
+        "server": p.server.map(|s| format!("{s:?}")),
+        "dated": p.dated,
         "plays": st.plays,
         "ms": st.listened_ms,
         "tiles": p.tiles.iter().map(|t| json!({ "k": format!("{:?}", t.kind), "n": t.value })).collect::<Vec<_>>(),
@@ -1743,11 +1743,11 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
         PAGE_STATS => {
             let sync = stats_asked(&arg).2;
             // The plays kept from before show while the server is asked for the new ones.
-            let kept = sync.then(|| stats(&client, &core, &arg, false)).filter(|v| v["plays"].as_i64() > Some(0));
+            let kept = (sync && client.has_dated_history()).then(|| stats(&client, &arg, false)).filter(|v| v["plays"].as_i64() > Some(0));
             if let Some(v) = kept {
                 send(token, &v);
             }
-            send(token, &stats(&client, &core, &arg, sync));
+            send(token, &stats(&client, &arg, sync));
         }
         PAGE_STARRED => pages(&client, token, Read::StarredItems, &|p| match p {
             Page::StarredPage { v } => {

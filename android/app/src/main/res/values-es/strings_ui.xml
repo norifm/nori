@@ -780,7 +780,11 @@
     <string name="stats_all_devices">Todos los dispositivos</string>
     <string name="stats_server_unreached">Tu servidor no respondió. Se muestran las reproducciones obtenidas antes.</string>
     <string name="stats_server_unavailable">Tu servidor no comparte el historial de escucha. Requiere Navidrome 0.59 o superior e inicio de sesión con contraseña.</string>
-    <string name="stats_server_since">Navidrome cuenta las reproducciones desde que se actualizó a 0.59, sin saltos ni tiempo escuchado.</string>
+    <string name="stats_server_recent">Solo está disponible el historial reciente de la cuenta. El tiempo se estima con la duración conocida de las canciones.</string>
+    <string name="stats_server_sign_in">Inicia sesión para ver el historial de todos tus dispositivos.</string>
+    <string name="stats_server_unsupported">Esta fuente no comparte el historial de escucha entre dispositivos.</string>
+    <string name="stats_server_failed">No se pudo cargar el historial de escucha de tu cuenta.</string>
+    <string name="stats_server_since">Navidrome cuenta las reproducciones desde la versión 0.59. El tiempo se estima con la duración conocida de las canciones.</string>
     <string name="stats_habit">Sobre todo hacia las %1$d:00</string>
     <string name="stats_day">Escuchas más música %1$s</string>
     <string-array name="stats_weekdays">
