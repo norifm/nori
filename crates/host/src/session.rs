@@ -2372,20 +2372,16 @@ impl Handle {
         if self.core.session.deciders().is_none() {
             return;
         }
+        let end = self.core.session.queue_end();
         let me = self.clone();
         self.run(async move {
-            let fresh = me.client.queue_ended().await;
-            let ids: Vec<ItemKey> = fresh.songs.iter().map(Keyed::key).collect();
-            let q = &me.core.session;
-            let (len, end) = q.playlist(|p| (p.len(), p.play_order().last().map(|at| p.seqs()[at])));
-            // A queue started meanwhile plays instead.
-            if ids.is_empty() || end != fresh.after {
+            let songs = me.client.queue_ended(end.last.clone()).await;
+            let after = end.after;
+            if me.core.session.append_after_end(end, songs.iter().map(Keyed::key).collect()).is_none() {
                 return;
             }
-            let n = ids.len();
-            q.take(len as u32, ids, vec![Hand::Auto; n]);
             me.edited();
-            if let Some(end) = end {
+            if let Some(end) = after {
                 me.engine.resume_after_refill(end);
             }
         });

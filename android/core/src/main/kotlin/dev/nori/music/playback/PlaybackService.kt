@@ -1179,12 +1179,14 @@ class PlaybackService : MediaLibraryService() {
     /** The queue played out: a plugin may say what plays now (the core's `Client::queue_ended`). */
     private fun queueEnded() = scope.launch {
         val asked = holder
+        val end = nori.session.queueEnd()
         dev.nori.music.logged("queue ended") {
-            val fresh = nori.library.queueEnded()
-            if (holder !== asked) return@launch
-            // Something else started meanwhile: that plays.
-            if (fresh.songs.isEmpty() || player.playbackState != Player.STATE_ENDED) return@launch
-            controls.addMediaItems(held(fresh.songs).map { it.queued(Hand.AUTO) })
+            val songs = nori.library.queueEnded(end.last)
+            if (holder !== asked || songs.isEmpty() || player.playbackState != Player.STATE_ENDED) return@launch
+            letGo()
+            val at = nori.session.appendAfterEnd(end, songs.map { it.key }) ?: return@launch
+            claim()
+            player.addMediaItems(at.toInt(), held(songs).map { it.queued(Hand.AUTO) })
             player.seekToNextMediaItem()
             player.prepare()
             player.play()
