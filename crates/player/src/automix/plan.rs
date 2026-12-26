@@ -5375,6 +5375,34 @@ mod tests {
     }
 
     #[test]
+    fn strings_carry_a_quiet_intro_to_its_first_chord() {
+        let edge = |level| Edge { levels: vec![level; Edge::LEVELS], parts: vec![180; 4 * Edge::LEVELS], ..Edge::default() };
+        let mut tail = edge(20);
+        tail.parts[2 * Edge::LEVELS..3 * Edge::LEVELS].fill(20);
+        let mut a = profiled(TrackAnalysis { tail: Some(tail), ..track(120.) }, band);
+        let mut head = edge(38);
+        head.levels[..28].fill(72);
+        let mut b = profiled(TrackAnalysis { head: Some(head), key: camelot(6, false), ..track(95.) },
+            |i| BarProfile { level_db: -15.0, pulse: 0.1, ..band(i) });
+        let mix = |a: &TrackAnalysis, b: &TrackAnalysis| {
+            moves::segues(&unmatched(a, b, &dj())).into_iter().map(|m| m.plan)
+                .find(|m| m.in_start_ms == 100 && hits_at(m, 100) == 228_120).expect("a quiet instrumental opening")
+        };
+        let p = mix(&a, &b);
+        let chord = hits_at(&p, 5_600) - p.out_start_ms;
+        assert!(p.out_fade_start_ms >= chord - Edge::LEVEL_MS, "{p:?}");
+        assert!(p.bass_swap.unwrap().at_ms >= chord);
+        assert!(p.out_start_ms + p.out_fade_end_ms <= a.silence_end_ms);
+        a.tail.as_mut().unwrap().parts[..Edge::LEVELS].fill(20);
+        let drums = mix(&a, &b);
+        assert_eq!(drums.out_fade_start_ms, drums.in_delay_ms, "keep a competing beat out");
+        a.tail.as_mut().unwrap().parts[..Edge::LEVELS].fill(180);
+        b.head.as_mut().unwrap().levels[..28].fill(43);
+        let level = mix(&a, &b);
+        assert_eq!(level.out_fade_start_ms, level.in_delay_ms, "a small fluctuation is no entrance");
+    }
+
+    #[test]
     fn a_quiet_guitar_reaches_its_first_chord_before_the_band_stops() {
         let edge = |level| Edge { levels: vec![level; Edge::LEVELS], ..Edge::default() };
         let mut tail = edge(16);

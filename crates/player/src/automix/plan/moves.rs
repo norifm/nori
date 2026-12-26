@@ -1263,13 +1263,16 @@ fn segue(p: &Pair, b: &TrackAnalysis, x: &Cut, l: &Landing, beat: f64, on_grid: 
             }
         }
     }
+    if soft && rides && !refrain && m.reverb.is_none() {
+        carry_quiet_intro(&mut m, p, b);
+    }
     let goes_on = if solo && lifted { (m.out_fade_end_ms as f64 - lead).max(0.0) } else { goes_on };
     let rides = rides && (!solo || !lifted || goes_on >= 500.0);
     let place = if x.on_line { ", on the outro phrase" } else { "" };
     let under = if l.at > l.from { format!(", {:.0} s of its opening under the old song", (l.at - l.from) / 1000.0) } else { String::new() };
     let goes = if early { "the first word over the fading beat".into() }
         else if solo_fill { "the old beat out before the fill".into() }
-        else if rides { format!("the old song's ending over it for {:.0} s", goes_on / 1000.0) }
+        else if rides { format!("the old song's ending over it for {:.0} s", (m.out_fade_end_ms as f64 - lead) / 1000.0) }
         else { "the old song ringing out over it".into() };
     let (how, value) = match l.cue {
         // A drop can still be worth taking after a long intro. Give it
@@ -1300,6 +1303,34 @@ fn segue(p: &Pair, b: &TrackAnalysis, x: &Cut, l: &Landing, beat: f64, on_grid: 
     } else { 0.0 };
     let worth = value + phrase + carry - RIDES_WORTH * late - x.cost - SWITCH_SKIP_COST * skips - if on_grid { 0.0 } else { OFF_GRID_COST };
     Some(Move { plan: m, worth })
+}
+
+/// If the first chord would arrive with the outgoing fader almost
+/// closed, let a sustained instrumental ending carry the quiet pickup.
+/// Keep the same length of overlap once both tunes are audible.
+fn carry_quiet_intro(m: &mut TransitionPlan, p: &Pair, b: &TrackAnalysis) {
+    let a = p.a;
+    let from = m.out_start_ms + m.in_delay_ms;
+    if sings_after(a, from as f64) { return; }
+    let Some(at) = bridge::rises_at(b) else { return };
+    let delay = at - m.in_start_ms;
+    let fade = m.out_fade_end_ms - m.in_delay_ms;
+    let end = from + delay + fade;
+    if delay < 3 * fade / 4 || delay as f64 > UNDER_BEAT_MS || m.duration_ms + delay > p.room.max_len
+        || 2 * (m.duration_ms + delay) > p.room.in_dur - m.in_start_ms
+        || end > a.silence_end_ms.min(p.room.out_dur) || a.stop_ms > 0 && end > a.stop_ms
+        || sings_before(b, (at + fade) as f64) || !no_drums(b, m.in_start_ms as f64, at as f64)
+        || drums_on(a, from as f64, end as f64)
+        || !bar_at(&a.outro_bars, (from + delay) as f64).is_some_and(|x| x.level_db >= -CUT_UNDER_DB)
+        || !bridge::pickup_rise(b, m.in_start_ms, at).is_some_and(|db| db >= 3.0) {
+        return;
+    }
+    // Measure the lift over the quiet part, before moving the old fade.
+    bridge::lift(m, a, b, p.s.style);
+    m.duration_ms += delay;
+    m.out_fade_start_ms += delay;
+    m.out_fade_end_ms += delay;
+    if let Some(swap) = &mut m.bass_swap { swap.at_ms += delay; }
 }
 
 /// Look for a second of lead across the cue. A pickup on the hit
