@@ -150,9 +150,9 @@ list when the server takes a login again.
 - Show "Signed out" beside the profile while it is listed.
 - Playback stops on the song it cannot load with `PlaybackError::SignIn` instead of skipping on.
 
-Leave retries to the core. It lets one request through every ten seconds and answers the rest,
-covers included, itself. Navidrome locks an account for 20 seconds after a few refused logins, and
-then refuses the new password too.
+Leave retries to the core. It lets one request through every ten seconds and answers the rest
+itself, the covers `CoverNet` loads included (a browser loads its own). Navidrome locks an account for
+20 seconds after a few refused logins, and then refuses the new password too.
 
 ### The profile's connection options
 

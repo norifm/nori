@@ -1290,7 +1290,8 @@ fn told(s: &Said) -> Option<Value> {
         Said::Lyrics(_) => return None,
         Said::Search(_) => return None,
         Said::Note(n) => json!({ "kind": "note", "note": note(n) }),
-        Said::Reachable(r) => json!({ "kind": "reachable", "ok": r.is_ok() }),
+        // A server that answers, if only to refuse the login, was reached.
+        Said::Reachable(r) => json!({ "kind": "reachable", "ok": matches!(r, Ok(()) | Err(nori_core::transport::NetError::Api { .. })) }),
         Said::Remote => json!({ "kind": "remote" }),
         Said::JamEnded { host } => json!({ "kind": "jamEnded", "host": host }),
         Said::JamCalled(call) => json!({ "kind": "jamCalled", "call": jam_call(call) }),
