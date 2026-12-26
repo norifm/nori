@@ -750,8 +750,10 @@ def check_jam_moves(cli, address, work, devices):
     check("the desk reaches the seek position", desk.heard(first, after_ms=20000))
     desk.ask("remote watch on")
     check("the desk sees the laptop", desk.until("the laptop", 30, "remote devices", r"devices \S"))
+    # The decoder need not have answered the seek before the handoff starts.
+    desk.ask("seek 40000")
     desk.ask("remote pick *")
-    check("the laptop plays on where the desk was", laptop.heard(first, after_ms=20000))
+    check("the laptop takes the latest seek with the jam", laptop.heard(first, after_ms=40000))
     check("and hosts the jam, the guest still in it", guest.until("the new host", 20, "jam view", r"host=Moves Laptop .*Gil:Guest.*now=playing Long Track 04"))
     check("the desk stops its own output", desk.until("the old player to pause", 10, "output", r"^output Paused \d+ \S+ heard=false "))
     laptop.ask("next")

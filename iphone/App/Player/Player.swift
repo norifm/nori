@@ -505,7 +505,7 @@ private extension DevicesSheet {
         case "Reached":
             if Casts.shared.now != nil { Ask.castStop.go() }
             nori_ios_remote_cast_on(output.text("plugin"), output.text("id"))
-            dismiss()
+            if !HostedJam.shared.on { dismiss() }
         case "Device", "Here": pick(output.text("id"))
         default: break
         }

@@ -1096,6 +1096,28 @@ fn a_device_with_another_profile_open_is_listed_and_opens_this_one_when_asked() 
 }
 
 #[test]
+fn clock_replies_keep_the_receive_time_through_delayed_dispatch() {
+    use crate::wire::{Down, Welcome};
+
+    let hub = Hub::new(NOW);
+    let room = RoomName::parse(&"g".repeat(43)).unwrap();
+    let link = Link::new("https://sync.example".into(), None, Net::new(&hub, None), Arc::new(AtomicU64::new(0)), 0, NOW * 1_000);
+    link.join(&room, RoomKind::Jam);
+    link.frame(0, &Down::Welcome(Welcome { you: 1, max_frame: 65_536, messages_per_minute: 240, bytes_per_minute: 4 << 20, max_members: 20, closes_at: None, members: vec![2] }).encode());
+    link.at(1_000_000);
+    link.ask_time(&room);
+    let t1 = NOW * 1_000 + 1_000_000;
+    let offset_us = NOW * 1_000 + 2_000_741;
+    let server = 1_020_000 + offset_us;
+    link.at(1_040_000);
+    link.frame(0, &Down::Time { t1, t2: server, t3: server }.encode());
+    // The local queue is busy for 80 ms after the response arrives.
+    link.at(1_120_000);
+    let heard = link.received().pop().unwrap();
+    assert_eq!(jam_heard(heard), Some(JamHeard::Clock { offset_us, rtt_us: 40_000 }));
+}
+
+#[test]
 fn remote_control_reaches_the_devices_with_the_same_synced_profile_open() {
     let hub = Hub::new(NOW);
     let pixel = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example"), navidrome("b", "https://other.example")]);

@@ -802,7 +802,7 @@ const NEAR: u64 = 64 * 1024;
 /// Bytes ahead that make a song ready to read without waiting.
 pub(crate) const READY: u64 = 256 * 1024;
 /// A song is ready sooner when the rate it arrives at keeps ahead of the music ([`arrives_in_time`]):
-/// with this much of it at hand, and at least [`START_BYTES`] for its header and first packets.
+/// with up to this much of it at hand, and at least [`START_BYTES`] for its header and first packets.
 const START_MS: f64 = 1_000.0;
 const START_BYTES: u64 = 16 * 1024;
 /// The rate is known once a burst has brought bytes for this long.
@@ -811,11 +811,11 @@ const RATE_MS: f64 = 250.0;
 const RATE_MARGIN: f64 = 1.25;
 
 /// Whether a song read as it arrives can be played from now without running dry: `ahead` bytes at
-/// hand (at least [`START_MS`] of music and [`START_BYTES`]), and the music at hand and still to come
+/// hand (at least `reserve_ms` of music and [`START_BYTES`]), and the music at hand and still to come
 /// (`rest` bytes) lasts as long as the rest takes to arrive at `rate`, with [`RATE_MARGIN`]. `per_ms`:
 /// the song's bytes per ms of music; `rate`: bytes per ms arriving.
-fn arrives_in_time(ahead: u64, rest: u64, per_ms: f64, rate: f64) -> bool {
-    if per_ms <= 0.0 || rate <= 0.0 || ahead < ((per_ms * START_MS) as u64).max(START_BYTES) {
+fn arrives_in_time(ahead: u64, rest: u64, per_ms: f64, rate: f64, reserve_ms: f64) -> bool {
+    if per_ms <= 0.0 || rate <= 0.0 || ahead < ((per_ms * reserve_ms) as u64).max(START_BYTES) {
         return false;
     }
     (ahead + rest) as f64 / per_ms >= rest as f64 / rate * RATE_MARGIN
@@ -881,8 +881,29 @@ enum Failure {
     Changed,
 }
 
+/// How much the next demuxer read needs. Only raw frame streams can draw
+/// from the startup reserve. Other containers can read a whole page at once.
+#[derive(Clone, Copy, Default)]
+pub(crate) enum ReadAhead {
+    #[default]
+    Container,
+    Frame { first: bool, bytes: u64 },
+}
+
+/// Whether a cold start can seek over an embedded cover.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Ranges {
+    #[default]
+    Allowed,
+    /// A cache writer or analysis needs every byte, or a provider starts a download on each request.
+    KeepPrefix,
+    /// This server must always be read from byte zero ([`ByteSource::whole`]).
+    Whole,
+}
+
 #[derive(Default)]
 struct State {
+    ranges: Ranges,
     /// Bytes `base..base + data.len()` of the resource; what the reader left behind goes from the front
     /// without moving the rest.
     base: u64,
@@ -898,8 +919,9 @@ struct State {
     closed: bool,
     /// The loader's thread waits for the reader ([`Next::Wait`]).
     idle: bool,
-    /// The engine thread to wake when ready, and when no more bytes come in ([`State::settled`]).
-    waiter: Option<Thread>,
+    /// The waiting engine and the read that will wake it.
+    waiter: Option<(Thread, ReadAhead)>,
+    /// The engine thread to wake once no more bytes come in ([`State::settled`]).
     settle_waiter: Option<Thread>,
     /// Readers blocked in a read. A count: one giving up must not leave another unwoken.
     blocked: u32,
@@ -1081,7 +1103,7 @@ impl State {
     fn ready_from(&self, at: u64, now: Instant) -> bool {
         let (end, window) = self.held_run(at);
         let held = end - at;
-        self.failed() || self.closed || held >= self.ready_bytes() || self.len.is_some_and(|l| end >= l) || (held > 0 && window && (self.done() || self.in_time(held, now)))
+        self.failed() || self.closed || held >= self.ready_bytes() || self.len.is_some_and(|l| end >= l) || (held > 0 && window && (self.done() || self.in_time(held, now, false)))
     }
 
     /// Bytes ahead that make a read ready: [`READY`], or the window's high mark when that is less (no
@@ -1115,7 +1137,7 @@ impl State {
     /// copied the bytes and held up to twice them.
     fn reserve_burst(&mut self, high: u64, n: usize) {
         if let Some(len) = self.len {
-            let burst = self.reader_at.saturating_sub(self.base).max(FAR) + high + CHUNK as u64;
+            let burst = self.reader_at.min(self.end()).saturating_sub(self.base).max(FAR) + high + CHUNK as u64;
             let want = (len.saturating_sub(self.base).min(burst) as usize).max(self.data.len() + n);
             self.data.reserve_exact(want - self.data.len());
         }
@@ -1167,12 +1189,26 @@ impl State {
     }
 
     /// Whether a read would find its bytes at `now`.
-    fn ready(&self, now: Instant) -> bool {
+    fn ready(&self, now: Instant, read: ReadAhead) -> bool {
         if let Some(at) = self.in_piece {
             return self.ready_from(at, now);
         }
-        self.at_end() || self.failed() || self.ahead() >= self.ready_bytes()
-            || self.in_time(self.ahead(), now)
+        let ahead = self.ahead();
+        if self.at_end() || self.failed() || ahead >= self.ready_bytes() {
+            return true;
+        }
+        if let ReadAhead::Frame { first, bytes } = read {
+            if ahead < bytes.max(START_BYTES) {
+                return false;
+            }
+            // Let the running decoder draw on half a rate sample while more bytes
+            // arrive. Waiting for the full startup reserve before every packet would
+            // leave it untouched even as the output runs dry.
+            if !first && !self.live && self.per_ms.is_some_and(|p| ahead >= (p * RATE_MS / 2.0) as u64) {
+                return true;
+            }
+        }
+        self.in_time(ahead, now, matches!(read, ReadAhead::Frame { .. }))
     }
 
     /// The running burst's rate, bytes per ms, once it ran for [`RATE_MS`].
@@ -1198,13 +1234,30 @@ impl State {
 
     /// A read from `at` is outside what is kept and what the running burst brings soon: fetched from there.
     fn far(&self, at: u64, now: Instant) -> bool {
+        // A server serving only whole files would send this same prefix a
+        // second time. Read forward on the open body while the window can hold it.
+        if self.ranges == Ranges::Whole && at >= self.base && self.window.is_some_and(|w| at - self.base < self.within_budget(w).cap) {
+            return false;
+        }
         at < self.base || at > self.end() + self.reach(now)
     }
 
     /// The song's bytes arrive fast enough to play from what is at hand ([`arrives_in_time`]).
-    fn in_time(&self, ahead: u64, now: Instant) -> bool {
-        let (false, Some(per_ms), Some(rate), Some(len)) = (self.live, self.per_ms, self.rate(now), self.len) else { return false };
-        arrives_in_time(ahead, len.saturating_sub(self.end()), per_ms, rate)
+    fn in_time(&self, ahead: u64, now: Instant, framed: bool) -> bool {
+        let (false, Some(per_ms), Some(len)) = (self.live, self.per_ms, self.len) else { return false };
+        let Some((since, from)) = self.burst_from else { return false };
+        // Count only bytes after the first read and charge for a full sample
+        // even on fast links, as if no more came until its end.
+        let ms = now.saturating_duration_since(since).as_secs_f64() * 1000.0;
+        let rate = self.end().saturating_sub(from) as f64 / ms.max(RATE_MS);
+        // On a link keeping ahead of playback, keep enough music for another
+        // request to answer or a full rate sample, whichever takes longer.
+        let reserve = if framed && rate >= per_ms * RATE_MARGIN {
+            self.answer_ms.unwrap_or(START_MS).clamp(RATE_MS, START_MS)
+        } else {
+            START_MS
+        };
+        arrives_in_time(ahead, len.saturating_sub(self.end()), per_ms, rate, reserve)
     }
 
     /// Takes the titles the reader passed; keeps the last.
@@ -1270,8 +1323,6 @@ pub struct Filling {
     /// The cache entry and the taker, made at the first step.
     start: Option<(Option<Keep>, Option<Listening>)>,
     skipping: Option<Skip>,
-    /// Asked for from its start only ([`ByteSource::whole`]).
-    whole: bool,
     /// The byte wanted when the open asked for the start instead.
     rewound: Option<u64>,
     /// What resolves `url` at each open, for a pushed loader of a provider's address.
@@ -1405,7 +1456,7 @@ impl Filling {
             Some(k) => Next::Read(k.at),
             None => match self.loaded.next(s, &mut self.run) {
                 // Read forward from the start, as a server that ignores ranges is.
-                Next::Open(from) if self.whole && from > 0 => {
+                Next::Open(from) if s.ranges == Ranges::Whole && from > 0 => {
                     self.rewound = Some(from);
                     Next::Open(0)
                 }
@@ -1625,10 +1676,17 @@ impl Loader {
     /// a local download fallback gives up on an unreachable server without backoff retries).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn start_with(fetching: &Arc<Fetching>, source: Arc<dyn ByteSource>, url: String, load: [i64; 5], duration_ms: Option<i64>, keep: Option<Keep>, budget: Option<u64>, taker: Option<Listening>, waits: Waits, patience: Patience, provider: bool, fail_fast: bool) -> Arc<Loader> {
-        let loaded = Arc::new(Loaded::new(fetching, State { budget, pushed: true, patience, fail_fast, provider, ..State::default() }, waits));
+        let ranges = if source.whole(&url) {
+            Ranges::Whole
+        } else if provider || keep.is_some() || taker.is_some() {
+            Ranges::KeepPrefix
+        } else {
+            Ranges::Allowed
+        };
+        let loaded = Arc::new(Loaded::new(fetching, State { ranges, budget, pushed: true, patience, fail_fast, provider, ..State::default() }, waits));
         fetching.alive(&loaded);
         let run = Run { load, duration_ms, open: false, failures: 0, brought: false, go_on: false, keep: None, taker: None };
-        let fill = Filling { loaded: loaded.clone(), run, whole: source.whole(&url), url: url.clone(), start: Some((keep, taker)), skipping: None, rewound: None, resolving: None };
+        let fill = Filling { loaded: loaded.clone(), run, url: url.clone(), start: Some((keep, taker)), skipping: None, rewound: None, resolving: None };
         if let Some(fill) = source.push(fill) {
             loaded.state.lock().pushed = false;
             let (l, from) = (loaded.clone(), source.clone());
@@ -1718,7 +1776,7 @@ impl Loader {
         if s.waiter.is_some() {
             w.push_str(", the engine waits on it");
         }
-        if !s.ready(self.0.now()) {
+        if !s.ready(self.0.now(), s.waiter.as_ref().map_or(ReadAhead::Container, |w| w.1)) {
             w.push_str(", not ready");
         }
         if let Some(e) = s.error() {
@@ -1860,7 +1918,7 @@ impl Loader {
         let mut s = self.0.state.lock();
         let sized = s.sized();
         if sized.is_none() {
-            s.waiter = Some(engine.clone());
+            s.waiter = Some((engine.clone(), ReadAhead::Container));
         }
         sized
     }
@@ -1871,7 +1929,7 @@ impl Loader {
         let mut s = self.0.state.lock();
         let whole = s.whole();
         if whole.is_none() {
-            s.waiter = Some(engine.clone());
+            s.waiter = Some((engine.clone(), ReadAhead::Container));
         }
         whole
     }
@@ -1883,7 +1941,7 @@ impl Loader {
         if s.ready_from(at, self.0.now()) {
             return true;
         }
-        s.waiter = Some(engine.clone());
+        s.waiter = Some((engine.clone(), ReadAhead::Container));
         false
     }
 
@@ -1901,6 +1959,10 @@ impl Loader {
         }
         (s.reader_at, s.in_piece) = (gap, None);
         self.0.stir(&mut s);
+    }
+
+    pub(crate) fn can_skip_tag(&self) -> bool {
+        self.0.state.lock().ranges == Ranges::Allowed
     }
 
     /// The platform fetches it ([`ByteSource::push`]): nothing reading it may block.
@@ -1965,13 +2027,13 @@ impl Loader {
     }
 
     /// Whether a read would not block; if not, `engine` is woken when it would not.
-    pub(crate) fn ready_or_wake(&self, engine: &Thread) -> bool {
+    pub(crate) fn ready_or_wake(&self, engine: &Thread, read: ReadAhead) -> bool {
         self.0.fetching.look();
         let mut s = self.0.state.lock();
-        if s.ready(self.0.now()) {
+        if s.ready(self.0.now(), read) {
             return true;
         }
-        s.waiter = Some(engine.clone());
+        s.waiter = Some((engine.clone(), read));
         // Reading an earlier window, the window may have to go on after it.
         if s.in_piece.is_some() {
             self.0.stir(&mut s);
@@ -2249,8 +2311,9 @@ impl Loaded {
             return Next::Wait;
         }
         if (run.open && s.ahead() < w.high) || (!run.open && (run.go_on || s.ahead() < w.low.max(1))) {
-            // Over the cap: drop what the reader left behind.
-            let keep_from = s.reader_at.saturating_sub(FAR);
+            // A whole-file request can still be catching up to a seek when
+            // the budget shrinks. Only drop bytes that actually arrived.
+            let keep_from = s.reader_at.min(s.end()).saturating_sub(FAR);
             if s.data.len() as u64 > w.cap && keep_from > s.base {
                 let drop = (keep_from - s.base) as usize;
                 s.data.drain(..drop);
@@ -2532,8 +2595,8 @@ impl Loaded {
         if s.blocked > 0 {
             self.notify(s);
         }
-        if s.ready(self.now()) {
-            if let Some(t) = s.waiter.take() {
+        if s.waiter.as_ref().is_some_and(|(_, read)| s.ready(self.now(), *read)) {
+            if let Some((t, _)) = s.waiter.take() {
                 self.fetching.wake(&t);
             }
         }
@@ -3009,7 +3072,7 @@ mod tests {
     fn start_follows_the_rate() {
         // A 4-minute song of 128 kbit/s (16 bytes per ms): 3.84 MB.
         let (per_ms, len) = (16.0, 3_840_000u64);
-        let ready = |ahead: u64, rate: f64| arrives_in_time(ahead, len - ahead, per_ms, rate);
+        let ready = |ahead: u64, rate: f64| arrives_in_time(ahead, len - ahead, per_ms, rate, START_MS);
         // 400 kbit/s (50 bytes per ms): faster than the music, so a second of it is enough.
         assert!(ready(16_384, 50.0));
         assert!(!ready(15_000, 50.0), "less than its header and first packets");
@@ -3018,9 +3081,9 @@ mod tests {
         let enough = len as f64 * (1.0 - 1.0 / RATE_MARGIN);
         assert!(ready(enough as u64 + 1, 16.0) && !ready(enough as u64 - 16_000, 16.0));
         // A FLAC at the same 400 kbit/s (about 110 bytes per ms) is not ready on rate alone.
-        assert!(!arrives_in_time(256 * 1024, 26_000_000, 110.0, 50.0));
+        assert!(!arrives_in_time(256 * 1024, 26_000_000, 110.0, 50.0, START_MS));
         // A second of a song that comes fast: more than the floor of bytes.
-        assert!(!arrives_in_time(100_000, 30_000_000, 110.0, 10_000.0) && arrives_in_time(110_000, 30_000_000, 110.0, 10_000.0));
+        assert!(!arrives_in_time(100_000, 30_000_000, 110.0, 10_000.0, START_MS) && arrives_in_time(110_000, 30_000_000, 110.0, 10_000.0, START_MS));
     }
 
     #[test]
@@ -3035,13 +3098,33 @@ mod tests {
             burst_from: Some((at, 4096)),
             ..State::default()
         }
-        .ready(at + Duration::from_millis(came_ms));
+        .ready(at + Duration::from_millis(came_ms), ReadAhead::Container);
         for pushed in [true, false] {
             assert!(s(pushed, false, 32 * 1024, 600), "28 KB in 600 ms: 47 bytes per ms, ahead of the music");
-            assert!(!s(pushed, false, 32 * 1024, 200), "too soon to know the rate");
+            assert!(!s(pushed, false, 4096, 200), "the first read says nothing about the rate");
+            assert!(s(pushed, false, 32 * 1024, 50), "the bytes past the first read already pay for a full sample");
             assert!(!s(pushed, false, 32 * 1024, 5_000), "6 bytes per ms: behind the music");
             assert!(s(pushed, false, READY as usize, 5_000), "READY is always enough");
         }
+        let mut flac = State {
+            len: Some(26_000_000),
+            per_ms: Some(110.0),
+            data: vec![0u8; 40 * 1024].into(),
+            burst_from: Some((at, 4096)),
+            answer_ms: Some(65.0),
+            ..State::default()
+        };
+        let early = at + Duration::from_millis(50);
+        let frame = |first| ReadAhead::Frame { first, bytes: 24_000 };
+        assert!(!flac.ready(early, ReadAhead::Container), "a page-based format still needs a full second");
+        assert!(!flac.ready(early, ReadAhead::Frame { first: false, bytes: 64_000 }), "a large frame still has to fit");
+        assert!(flac.ready(early, frame(true)), "a full rate sample ahead, even counting no more bytes for another 200 ms");
+        flac.answer_ms = Some(500.0);
+        assert!(!flac.ready(early, frame(true)), "wait for enough music to cover the time to the first byte");
+        assert!(flac.ready(early, frame(false)), "a running decoder can draw on the reserve");
+        flac.answer_ms = Some(65.0);
+        flac.burst_from = Some((at, 39 * 1024));
+        assert!(!flac.ready(early, frame(true)), "one large read and a trickle do not establish the rate");
         assert!(!s(false, true, 30 * 1024, 600), "a live stream waits for its own amount");
         // A song opening reads from where it ran dry: the same there.
         let opening = State { pushed: true, len: Some(3_840_000), per_ms: Some(16.0), data: vec![0u8; 32 * 1024].into(), burst_from: Some((at, 4096)), ..State::default() };

@@ -281,7 +281,7 @@ fun DevicesSheet(open: Boolean, at: JamPage?, onDismiss: () -> Unit, onOutput: (
                                         OutputRow(row.key, r.output.name, outputIcon(r.output.look), words(R.string.devices_via, r.via)) {
                                             if (cast != null) sound.endCast()
                                             vm.castOn(r)
-                                            onDismiss()
+                                            if (hosted == null) onDismiss()
                                         }
                                     }
                                     PlaceKind.DEVICE -> devices[i].let { d ->

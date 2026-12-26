@@ -33,7 +33,7 @@ pub(crate) struct Head {
 const SCAN: usize = 64 * 1024;
 /// A frame found this close before the time is read on from: decoding forward is cheaper than a request.
 const CLOSE_MS: u64 = 2_000;
-/// A guess lands this much before the time, against the bitrate varying.
+/// A guess without a known block, or after a miss, lands this much earlier.
 const BACK_MS: u64 = 250;
 
 /// The FLAC metadata at the start of `source`; None when it is not FLAC.
@@ -78,6 +78,22 @@ pub(crate) fn head(source: &mut dyn MediaSource) -> io::Result<Option<Head>> {
     Ok(Some(Head { info, first: at, rate, channels, total, block, max_block, points }))
 }
 
+/// STREAMINFO's largest frame, or a verbatim block if the encoder didn't
+/// give a size. Symphonia reads on in 1 KiB steps to find the next header.
+pub(crate) fn frame_bytes(info: &[u8]) -> Option<u64> {
+    let info = info.get(..34)?;
+    let size = match be(&info[7..10]) {
+        0 => {
+            let packed = be(&info[10..18]);
+            let channels = ((packed >> 41) & 7) + 1;
+            let bits = ((packed >> 36) & 31) + 1;
+            (be(&info[2..4]) * channels * bits).div_ceil(8) + MAX_HEADER as u64 + channels + 2
+        }
+        n => n,
+    };
+    Some(size + 1024 + MAX_HEADER as u64)
+}
+
 fn be(b: &[u8]) -> u64 {
     b.iter().fold(0, |n, &x| n << 8 | x as u64)
 }
@@ -108,11 +124,17 @@ pub(crate) fn land(source: &mut dyn MediaSource, head: &Head, len: u64, ts: u64)
     let hi = head.points.iter().filter(|p| p.0 > ts).min_by_key(|p| p.0).map_or((head.total, len), |p| (p.0, head.first + p.1));
     let per = (hi.1.saturating_sub(lo.1)) as f64 / (hi.0 - lo.0).max(1) as f64;
     let ms = |samples: u64| samples * 1000 / head.rate as u64;
-    // Each guess lands a frame and BACK_MS early at the bitrate it assumes: the next header after it is
-    // then before the time.
+    // At a fixed block length the wanted frame is known. Aim halfway between
+    // its header and the preceding one so a steady bitrate needs no preroll.
+    // Without a block number, or after a miss, err a frame and BACK_MS early.
     let back = (head.rate as u64 * BACK_MS / 1000 + head.max_block as u64) as f64;
-    let guess = |from: (u64, u64), per: f64| (from.1 as f64 + (ts as f64 - from.0 as f64 - back) * per).max(lo.1 as f64) as u64;
-    let Some(first) = frame_after(source, head, if ms(ts - lo.0) <= CLOSE_MS { lo.1 } else { guess(lo, per) })? else { return Ok(None) };
+    let guess = |from: (u64, u64), per: f64, early: f64| (from.1 as f64 + (ts as f64 - from.0 as f64 - early) * per).max(lo.1 as f64) as u64;
+    let early = head.block.filter(|&b| b > 0).map_or(back, |b| (ts % b as u64) as f64 + b as f64 / 2.0);
+    // CLOSE_MS trades decoding for a second request once a frame was fetched.
+    // Before the first request, start near the target even when a seek-table
+    // entry would have been close enough to decode forward from.
+    let start = if ms(ts - lo.0) <= BACK_MS { lo.1 } else { guess(lo, per, early) };
+    let Some(first) = frame_after(source, head, start)? else { return Ok(None) };
     if first.1 <= ts && ms(ts - first.1) <= CLOSE_MS {
         return Ok(Some(first));
     }
@@ -121,7 +143,7 @@ pub(crate) fn land(source: &mut dyn MediaSource, head: &Head, len: u64, ts: u64)
     let before = (first.0.saturating_sub(lo.1)) as f64 / first.1.saturating_sub(lo.0).max(1) as f64;
     let after = (hi.1.saturating_sub(first.0)) as f64 / hi.0.saturating_sub(first.1).max(1) as f64;
     let per = if first.1 > ts { before.max(after) } else { before.min(after) };
-    let again = frame_after(source, head, guess((first.1, first.0), per))?;
+    let again = frame_after(source, head, guess((first.1, first.0), per, back))?;
     Ok(match again {
         Some(f) if f.1 <= ts => Some(f),
         _ if first.1 <= ts => Some(first),

@@ -33,6 +33,7 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 
 /** This without its queue's rows, for a question to the core they do not matter to: they would all cross over. */
 internal fun Mirror.bare(): Mirror = copy(rows = emptyList())
@@ -131,8 +132,12 @@ class Remotes(private val context: Context, private val nori: Nori) {
     @Volatile private var notified = false
     @Volatile private var screenOn = true
 
+    // Applying a queue and reading the mirror come from different threads. A mirror read
+    // before the handoff must never make the service release the new stream afterward.
+    private val replacements = AtomicLong()
     private val player = object : RemotePlayer {
         override fun apply(op: Op) {
+            if (op is Op.Replace) replacements.incrementAndGet()
             main.post { service?.apply(op) ?: nori.player.connected { service?.apply(op) } }
         }
     }
@@ -170,12 +175,19 @@ class Remotes(private val context: Context, private val nori: Nori) {
 
     /** Reads the mirrored device again (on the worker) and shows it; [then] once it is shown. */
     private fun mirrorNow(then: () -> Unit = {}) {
+        val before = replacements.get()
         val shown = rowsShown
-        val read = remote?.activeSince(shown?.rowsRev ?: 0u)
+        val r = remote
+        val read = r?.activeSince(shown?.rowsRev ?: 0u)
         // The queue's rows cross over only when they changed.
         val m = if (read != null && shown != null && read.rowsRev == shown.rowsRev) read.copy(rows = shown.rows) else read
         rowsShown = m
-        main.post { _mirror.value = m; then() }
+        // The core keeps the old screen until the player reports taking the queue.
+        val show = m == null || r?.outputElsewhere() == true
+        main.post {
+            if (show && before == replacements.get()) _mirror.value = m
+            then()
+        }
     }
 
     /** The mirror read last, for its rows (on the worker). */

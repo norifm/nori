@@ -664,7 +664,7 @@ impl Remote {
             self.prepare_song(song);
             if let Some(n) = &naming { n.out_song(song); }
         })?;
-        h.offered = Some(super::Offer { to: to.to_string(), command: id, until: self.now() + super::FORESEEN_US, followed: false, refused: false, receipt: key.receipt(to, id, &jam) });
+        h.offered = Some(super::Offer { to: to.to_string(), command: id, until: self.now() + super::FORESEEN_US, followed: false, refused: false, resume: i.playing.playing, receipt: key.receipt(to, id, &jam) });
         // Before it goes: an app that ends now comes back below the device it went to.
         self.keep_jam(i);
         Some(key.seal(to, id, &text))
@@ -683,6 +683,7 @@ impl Remote {
         }
         // Before the new generation is said: an app that ends now must not come back below it.
         self.client.core.session.settings.writer.flush();
+        let resume;
         {
             let mut guard = self.inner.lock();
             let i = &mut *guard;
@@ -696,6 +697,10 @@ impl Remote {
             let Some(offer) = i.hosted_mut().and_then(|h| h.offered.take()) else { return false };
             i.unanswered.retain(|u| u.id != offer.command);
             i.handed.take_if(|h| h.command == offer.command);
+            // The refusal can beat the player's report of the pause we sent.
+            // Starting again here already clears handed_to.
+            resume = offer.resume && !i.stopped && i.handed_to.as_ref() == Some(&offer.to);
+            i.refused.entry(offer.to.clone()).or_insert(Refusal::Unknown);
             i.handed_to = None;
             if i.active.mirror().is_some_and(|m| m.id == offer.to) {
                 i.mirror_went();
@@ -709,6 +714,9 @@ impl Remote {
             self.keep_jam(i);
         }
         crate::alog::info("remote: the jam stays here: the other device did not take it");
+        if resume {
+            self.player.apply(Op::Play);
+        }
         self.retime();
         self.keep_polling();
         self.publish();
@@ -2060,7 +2068,7 @@ mod tests {
     fn offers(remote: &Arc<Remote>, refused: bool) {
         let seal = JamSeal::hosting();
         let mut hosted = Hosted::new(nori_remote::jam::Jam::new(seal.room().as_str().into(), "invite".into(), remote.id.clone(), "Test".into()), "link".into());
-        (hosted.offered_as, hosted.offered) = (2, Some(super::super::Offer { to: "desk".into(), command: 7, until: i64::MAX, followed: false, refused, receipt: "taken".into() }));
+        (hosted.offered_as, hosted.offered) = (2, Some(super::super::Offer { to: "desk".into(), command: 7, until: i64::MAX, followed: false, refused, resume: false, receipt: "taken".into() }));
         let mut i = remote.inner.lock();
         i.room_jam = Some(RoomJam::new(seal, Arc::new(Deaf)));
         i.host = HostJam::Hosting(Box::new(hosted));

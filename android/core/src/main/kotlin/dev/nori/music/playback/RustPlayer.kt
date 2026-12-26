@@ -56,6 +56,7 @@ internal object RustPlayerJni {
     @JvmStatic external fun create(bridge: RustBridge, current: Long, analyses: Long, sdk: Int, float: Boolean, memoryMb: Int): Long
     @JvmStatic external fun destroy(h: Long)
     /** Answers the jump's number, which the song events it leads to carry ([eventJumps]). */
+    @JvmStatic @CriticalNative external fun parkAt(h: Long, index: Int, ms: Long): Long
     @JvmStatic @CriticalNative external fun goTo(h: Long, index: Int, ms: Long, skip: Boolean): Long
     @JvmStatic @CriticalNative external fun pauseAtEnd(h: Long, on: Boolean)
     @JvmStatic @CriticalNative external fun play(h: Long)
@@ -682,8 +683,14 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         if (items[at].isKept() && items[at].mediaId == was) { current = at; return done() }
         // Playing, the new list plays at once, as ExoPlayer's does; paused, the engine holds its start.
         current = at
-        arrivals.sent(RustPlayerJni.goTo(h, at, if (startPositionMs == C.TIME_UNSET) 0 else startPositionMs, false))
-        if (audible()) start()
+        val ms = if (startPositionMs == C.TIME_UNSET) 0 else startPositionMs
+        if (audible()) {
+            arrivals.sent(RustPlayerJni.goTo(h, at, ms, false))
+            start()
+        } else {
+            // A normal jump resumes an ended queue. A paused replacement must wait.
+            arrivals.sent(RustPlayerJni.parkAt(h, at, ms))
+        }
         return done()
     }
 

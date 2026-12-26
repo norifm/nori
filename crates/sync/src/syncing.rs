@@ -23,7 +23,7 @@ use crate::auth;
 use crate::book::MergeOffer;
 use crate::group::{paired, ResetNotice, Seen};
 use crate::home::{Found, Home, Look};
-use crate::link::{Ended, Link, RoomState, SocketId, Sockets};
+use crate::link::{Ended, Link, Received, RoomState, SocketId, Sockets};
 use crate::pairing::{alone, AdmitStep, Admitting, Came, Confirmation, JoinStep, Joining, PairingRefused, Welcomed};
 use crate::room::{Direct, DIRECT};
 use crate::parting::{self, Parting, Then};
@@ -1088,8 +1088,26 @@ impl Syncing {
         'pump: loop {
             let mut any = false;
             if let Some(paired) = running.paired.as_mut() {
-                for h in paired.link.heard() {
+                for received in paired.link.received() {
                     any = true;
+                    let h = match received {
+                        Received::Event(h) => h,
+                        Received::Time { room, offset_us, at_us, rtt_us } => {
+                            if room == paired.session.room() && clock.is_none_or(|had| rtt_us / 2 < had.unsure_us(at_us)) {
+                                let slow_start = clock.is_none_or(|had| had.old(at_us)) && rtt_us > FAST_CLOCK_US;
+                                *clock = Some(ServerClock { offset: offset_us, rtt_us, at: at_us, asked: now });
+                                if let Some(a) = remote.as_ref().filter(|a| a.in_room.is_some()) {
+                                    // A burst sent together can put all three requests behind the same
+                                    // slow packet. After a slow first trip, sample again and keep the best.
+                                    if slow_start {
+                                        paired.link.sample_group_clock(&room, 2);
+                                    }
+                                    tells.push(Tell::Remote(a.room.clone(), ToRemote::Clock));
+                                }
+                            }
+                            continue;
+                        }
+                    };
                     if let Heard::Arrived { room, .. } = &h {
                         if clock.is_none() && remote.as_ref().is_some_and(|a| a.in_room.is_some()) {
                             paired.link.sample_group_clock(room, 1);
@@ -1101,21 +1119,6 @@ impl Syncing {
                         if remote.as_ref().is_some_and(|a| a.in_room.is_some()) && clock.as_mut().is_some_and(|c| c.asks(now)) {
                             paired.link.sample_group_clock(room, 1);
                         }
-                    }
-                    if let Heard::Time { room, ms, rtt_us } = &h {
-                        if *room == paired.session.room() && clock.is_none_or(|had| rtt_us / 2 < had.unsure_us(now)) {
-                            let slow_start = clock.is_none_or(|had| had.old(now)) && *rtt_us > FAST_CLOCK_US;
-                            *clock = Some(ServerClock { offset: ms * 1000 - now, rtt_us: *rtt_us, at: now, asked: now });
-                            if let Some(a) = remote.as_ref().filter(|a| a.in_room.is_some()) {
-                                // A burst sent together can put all three requests behind the same
-                                // slow packet. After a slow first trip, sample again and keep the best.
-                                if slow_start {
-                                    paired.link.sample_group_clock(room, 2);
-                                }
-                                tells.push(Tell::Remote(a.room.clone(), ToRemote::Clock));
-                            }
-                        }
-                        continue;
                     }
                     look |= matches!(h, Heard::Joined { .. } | Heard::Retired { .. });
                     let here = here.get_or_insert_with(|| self.client.here());
@@ -1148,9 +1151,9 @@ impl Syncing {
                 self.pairing_heard(running, presence, pairing, h, now, tells);
             }
             if let Some(j) = running.jam.as_mut() {
-                for h in j.link.heard() {
+                for h in j.link.received() {
                     any = true;
-                    if let Some(told) = jam_heard(h, now) {
+                    if let Some(told) = jam_heard(h) {
                         j.entered |= matches!(told, JamHeard::Entered { .. });
                         tells.push(Tell::Jam(j.jam.clone(), told));
                     }
@@ -2760,14 +2763,17 @@ fn jam_pings(p: &Presence, j: &InJam) -> bool {
 }
 
 /// What a jam's room said, as the jam hears it; None for what is not the jam's (a kept copy).
-fn jam_heard(heard: Heard, now: i64) -> Option<JamHeard> {
+fn jam_heard(received: Received) -> Option<JamHeard> {
+    let heard = match received {
+        Received::Event(h) => h,
+        Received::Time { offset_us, rtt_us, .. } => return Some(JamHeard::Clock { offset_us, rtt_us }),
+    };
     Some(match heard {
         Heard::Joined { me, members, .. } => JamHeard::Entered { me: me.0, members: members.into_iter().map(|m| m.0).collect() },
         Heard::Arrived { member, .. } => JamHeard::Arrived { member: member.0 },
         Heard::Left { member, .. } => JamHeard::Left { member: member.0 },
         Heard::Message { from, payload, .. } => JamHeard::Said { from: from.0, payload },
-        Heard::Time { ms, rtt_us, .. } => JamHeard::Clock { offset_us: ms * 1000 - now, rtt_us },
-        Heard::Closed { .. } | Heard::Refused { .. } | Heard::Copy { .. } | Heard::Retired { .. } | Heard::OffMarker { .. } | Heard::CopyChanged { .. } | Heard::CopyOff { .. } => return None,
+        Heard::Time { .. } | Heard::Closed { .. } | Heard::Refused { .. } | Heard::Copy { .. } | Heard::Retired { .. } | Heard::OffMarker { .. } | Heard::CopyChanged { .. } | Heard::CopyOff { .. } => return None,
     })
 }
 

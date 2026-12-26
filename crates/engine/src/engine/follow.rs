@@ -66,15 +66,22 @@ pub struct Led {
     pub ms: f64,
     pub at_us: i64,
     pub there_us: i64,
+    /// Host clock microseconds per local microsecond. Separate from song speed.
+    pub clock_rate: f64,
     pub rate: f64,
     pub playing: bool,
+    pub fade_us: u32,
 }
 
 impl Led {
+    fn local_rate(&self) -> f64 {
+        self.rate * self.clock_rate
+    }
+
     /// Where the leader's listener is at `us`, ms.
     pub fn place_at(&self, us: i64) -> f64 {
         if self.playing {
-            self.ms + (us - self.at_us) as f64 / 1000.0 * self.rate
+            self.ms + (us - self.at_us) as f64 / 1000.0 * self.local_rate()
         } else {
             self.ms
         }
@@ -96,6 +103,15 @@ pub(super) struct Here {
     pub slipped: Slipped,
     /// What the device holds (which is not written again), ms.
     pub held_ms: f64,
+}
+
+impl Here {
+    /// Catch up at the next editable frame if it will be heard by the
+    /// next clock check. Do not cut across a track boundary.
+    fn can_catch_up(&self, gap_ms: f64, rate: f64) -> bool {
+        gap_ms < -LEAP_MS && self.held_ms < LOOK_EVERY_US as f64 / 1000.0
+            && self.left_ms > self.held_ms * rate - gap_ms
+    }
 }
 
 /// What to do now.
@@ -168,7 +184,12 @@ pub(super) struct Following {
     started_at: i64,
     /// How long after its moment a start is heard (an output starting: a sound server, Bluetooth), as
     /// the settled place heard after a start showed it, µs.
-    start_delay_us: i64,
+    start_delay_us: Option<i64>,
+    /// One unusually late start is not enough to revise a known route's latency.
+    late_start_us: Option<i64>,
+    /// The output has already been realigned once for this start. Another
+    /// change in its latency must not keep restarting it.
+    realigned: bool,
     /// Whether the place heard since the last start can be judged.
     settling: Settling,
     /// How long a start is planned ahead.
@@ -197,7 +218,9 @@ impl Following {
             starting: None,
             look_at: None,
             started_at: i64::MIN / 2,
-            start_delay_us: 0,
+            start_delay_us: None,
+            late_start_us: None,
+            realigned: false,
             settling: Settling::Settled,
             start_lead_us: START_LEAD_US,
             elsewhere: None,
@@ -232,9 +255,30 @@ impl Following {
         self.start_lead_us = START_LEAD_US;
     }
 
-    /// The last start began on time.
-    pub fn started(&mut self) {
+    /// The first output can report a route latency when it opens, after we
+    /// planned the start. Once heard, rely on its measured start delay.
+    pub fn initial_delay(&self, latency: impl FnOnce() -> u64) -> i64 {
+        if self.start_delay_us.is_none() && self.mix_place.is_none() {
+            latency().min(START_DELAY_MAX_US as u64) as i64
+        } else {
+            0
+        }
+    }
+
+    /// The last start began on time, allowing for the output delay if known.
+    pub fn started(&mut self, delay_us: i64) {
+        self.start_delay_us.get_or_insert(delay_us);
         self.start_lead_us = START_LEAD_US;
+    }
+
+    /// Catch up a confirmed late start in the queued audio, without reopening
+    /// the device or jumping over the end of the song. Never repeat music.
+    pub fn catch_up(&mut self, here: Here, owed_ms: f64) -> bool {
+        if self.realigned || !here.can_catch_up(owed_ms, self.led.local_rate()) {
+            return false;
+        }
+        self.realigned = true;
+        true
     }
 
     /// The leader's newer word, at `now_us`, with the place in the outgoing song during a mix.
@@ -263,7 +307,7 @@ impl Following {
             };
             if old.playing && old.index == new.index && old.rate == new.rate && new.rate > 0.0 {
                 let error_ms = old.place_at(start.at_us) - new.place_at(start.at_us);
-                let shift = (error_ms * 1000.0 / new.rate).round() as i64;
+                let shift = (error_ms * 1000.0 / new.local_rate()).round() as i64;
                 let deadline = start.at_us.saturating_add(shift);
                 if shift.unsigned_abs() <= STRAY_MS as u64 * 1000 && deadline >= now_us - super::START_LATE_US {
                     start.at_us = deadline;
@@ -287,15 +331,28 @@ impl Following {
 
     /// Where to start now: the leader's song and its place when the music made now is heard.
     fn start(&mut self, now_us: i64) -> Step {
+        // A slow refill retries the same correction with more lead time.
+        // It must not earn another correction each time it misses.
+        if self.leapt || self.start_lead_us == START_LEAD_US {
+            self.realigned = false;
+        }
+        // A seek or resume on an open route already has a measured output delay.
+        // Allow one startup reserve. Late answers can still use their decoded
+        // prefix, and a missed refill or a mix retains the full planning window.
+        let warm = self.leapt && self.start_delay_us.is_some()
+            && self.mix_place.is_none() && self.start_lead_us == START_LEAD_US;
+        self.start_at(now_us + if warm { super::READY_US } else { self.start_lead_us })
+    }
+
+    fn start_at(&mut self, at_us: i64) -> Step {
         self.leapt = false;
         self.look_at = None;
         self.elsewhere = None;
-        let at_us = now_us + self.start_lead_us;
         self.started_at = at_us;
         self.settling = Settling::Settling { read: None, mixed: false, paced: false };
         self.readings.clear();
         self.odd = None;
-        Step::Start { index: self.led.index, ms: self.led.place_at(at_us + self.start_delay_us), at_us }
+        Step::Start { index: self.led.index, ms: self.led.place_at(at_us + self.start_delay_us.unwrap_or_default()), at_us }
     }
 
     /// The step at `now_us` for what is heard `here`.
@@ -337,7 +394,20 @@ impl Following {
         let gap = ms - self.led.place_at(now_us);
         let slipped = here.slipped.heard_ms;
         let mut settled_now = false;
+        let mut delay_error = None;
         if let Settling::Settling { read, mixed, paced } = self.settling {
+            // A wake to fill the output can precede its first timestamp.
+            // Keep the scheduled first look even when we wake in between.
+            if read.is_none() && self.look_at.is_some_and(|at| at > now_us) {
+                return Step::Stay;
+            }
+            // Before its first timestamp a newly flushed track can still report
+            // zero delay. Don't undo the latency learned at the previous start.
+            if !mixed && !paced && gap > SETTLED_MS && now_us - self.started_at < START_SETTLES_US
+                && (gap - self.start_delay_us.unwrap_or_default() as f64 / 1000.0 * self.led.local_rate()).abs() <= SETTLED_MS {
+                self.look_at = Some((now_us + LOOK_EVERY_US).min(self.started_at + START_SETTLES_US));
+                return Step::Stay;
+            }
             // The gap moves by the drift and the slip since the reading compared with.
             let agrees = |r: Read| (gap + slipped - r.gap - r.slipped - self.drift * (now_us - r.at_us) as f64 / 1000.0).abs() <= SETTLED_MS;
             match read {
@@ -351,8 +421,7 @@ impl Following {
                             return self.start(now_us);
                         }
                     } else if !paced {
-                        // How late (or early) the start was heard: the next one allows for it.
-                        self.start_delay_us = (self.start_delay_us - (gap * 1000.0) as i64).clamp(0, START_DELAY_MAX_US);
+                        delay_error = Some(gap);
                     }
                 }
                 Some(r) if now_us - r.at_us < SETTLE_US => {
@@ -371,13 +440,43 @@ impl Following {
             return Step::Stay;
         }
         self.look_at = Some(now_us + LOOK_EVERY_US);
+        let last = self.readings.back().copied();
         let reading = self.read(now_us, gap + slipped);
         if reading == Reading::Odd {
             return Step::Stay;
         }
         // The place judged anew as a start (or a change of pace) settles, or as the output says its delay
         // soon after one: put right at once, where a start's gap is heard anyway.
-        let judged = settled_now || (reading == Reading::Stepped && self.readings[0].0 - self.started_at < START_SETTLES_US);
+        let early_step = reading == Reading::Stepped && self.readings[0].0 - self.started_at < START_SETTLES_US;
+        if let Some((at, before)) = last.filter(|_| early_step) {
+            // A late timestamp revised the initial reading. Allow for the
+            // difference on subsequent seeks, excluding any slips since.
+            delay_error = Some(gap + slipped - before - self.drift * (now_us - at) as f64 / 1000.0);
+        }
+        if let Some(error) = delay_error.filter(|_| self.led.rate > 0.0) {
+            // The gap is in song time. Output delay is wall time.
+            let delay = self.start_delay_us.unwrap_or_default().saturating_sub((error * 1000.0 / self.led.local_rate()).round() as i64);
+            let delay = delay.clamp(0, START_DELAY_MAX_US);
+            let can_catch_up = here.can_catch_up(gap, self.led.local_rate());
+            // A cold AudioTrack may take an extra mixer cycle or stall before
+            // it starts. Compensate in the queued music, but only carry a large
+            // increase over to the next seek if another start confirms it.
+            if can_catch_up && self.start_delay_us.is_some_and(|us| us > 0)
+                && self.late_start_us.is_none_or(|last| (last - delay).abs() > (LEAP_MS * 1000.0) as i64) {
+                self.late_start_us = Some(delay);
+            } else {
+                self.start_delay_us = Some(delay);
+                self.late_start_us = None;
+            }
+            // A deep track could take seconds just to reach the first corrected
+            // frame. Re-prime once after two agreeing readings of a large error.
+            // The song is open: leave time only for the dip and its refill.
+            if !self.realigned && !can_catch_up && here.held_ms > STRAY_MS && gap.abs() > LEAP_MS && gap.abs() <= STRAY_MS {
+                self.realigned = true;
+                return self.start_at(now_us + 2 * super::START_FADE_MS * 1000);
+            }
+        }
+        let judged = settled_now || early_step;
         // The gap now, steadier than one reading.
         let mut level: Vec<f64> = self.readings.iter().rev().take(LEVEL_OF).map(|&(at, u)| u + self.drift * (now_us - at) as f64 / 1000.0 - slipped).collect();
         level.sort_by(f64::total_cmp);
@@ -454,7 +553,7 @@ mod tests {
 
     fn led(ms: f64, at_us: i64) -> Led {
         // The leader's clock reads seven seconds ahead of this one's.
-        Led { index: 2, ms, at_us, there_us: at_us + 7_000_000, rate: 1.25, playing: true }
+        Led { index: 2, ms, at_us, there_us: at_us + 7_000_000, clock_rate: 1.0, rate: 1.25, playing: true, fade_us: 0 }
     }
 
     fn here(at: Option<(usize, f64)>) -> Here {
@@ -470,9 +569,12 @@ mod tests {
     #[test]
     fn a_start_not_ready_in_time_is_planned_further_ahead() {
         let mut f = Following::new(led(10_000.0, 0));
+        f.leapt = false;
+        f.realigned = true;
         f.not_ready();
         assert!(matches!(f.step(0, here(None)), Step::Start { at_us, .. } if at_us == 2 * START_LEAD_US));
-        f.started();
+        assert!(f.realigned, "a retry cannot trigger another corrective restart");
+        f.started(0);
         f.starting = None;
         assert!(matches!(f.step(0, here(None)), Step::Start { at_us, .. } if at_us == START_LEAD_US));
     }
@@ -527,6 +629,38 @@ mod tests {
         }
         assert!(gap.abs() < DEADBAND_MS, "{gap} ms off");
         assert!((f.drift - 0.0003).abs() < 0.000_02, "drift {}", f.drift);
+    }
+
+    #[test]
+    fn a_stalled_first_audio_burst_is_not_the_next_seeks_latency() {
+        let mut f = Following::new(Led { rate: 1.0, ..led(0.0, 0) });
+        f.start_at(0);
+        f.started(109_000);
+        let late = |us: i64| Here { held_ms: 1514.0, ..here(Some((2, us as f64 / 1000.0 - 157.0))) };
+        assert_eq!(f.step(500_000, late(500_000)), Step::Stay);
+        let Step::Slip { owed_ms, remake: true, .. } = f.step(750_000, late(750_000)) else {
+            panic!("a second start would apply the cold stall to an already open output");
+        };
+        assert!(f.catch_up(late(750_000), owed_ms));
+        assert_eq!(f.start_delay_us, Some(109_000));
+        f.leapt = true;
+        let Step::Start { at_us, ms, .. } = f.step(2_000_000, here(None)) else { panic!() };
+        assert_eq!(ms, f.led.place_at(at_us + 109_000));
+        f.step(at_us + 500_000, late(at_us + 500_000));
+        f.step(at_us + 750_000, late(at_us + 750_000));
+        assert_eq!(f.start_delay_us, Some(266_000), "a repeated delay belongs to the route");
+    }
+
+    #[test]
+    fn clock_drift_moves_the_local_prediction_without_turning_into_a_seek() {
+        let mut f = Following::new(Led { clock_rate: 1.0004, ..led(0.0, 0) });
+        f.leapt = false;
+        // After two minutes the host's clock is 48 ms ahead at 1.25x speed.
+        assert!((f.led.place_at(120_000_000) - 150_060.0).abs() < 0.001);
+        f.readings.push_back((1_000_000, 0.0));
+        f.lead(Led { clock_rate: 1.00041, at_us: 120_000_000, ..led(150_060.0, 120_048_000) }, 120_000_000, None);
+        assert!(!f.leapt);
+        assert_eq!(f.readings.len(), 1, "an updated clock fit keeps the audio drift estimate");
     }
 
     #[test]
@@ -620,7 +754,8 @@ mod tests {
         f.lead(led(20_000.0, 5_000_000), 5_000_000, None);
         f.leapt = true;
         let Step::Start { ms: again, at_us: at2, .. } = f.step(5_000_000, heard_at(5_000_000, 120.0)) else { panic!() };
-        assert!((again - f.led.place_at(at2 + 120_000)).abs() < 0.01, "{again}");
+        // 120 ms of music at 1.25x corresponds to 96 ms of output latency.
+        assert!((again - f.led.place_at(at2 + 96_000)).abs() < 0.01, "{again}");
     }
 
     #[test]

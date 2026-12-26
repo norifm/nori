@@ -71,7 +71,12 @@ pub struct ClockSync {
 impl ClockSync {
     /// The offset after the startup burst can discard delayed exchanges.
     pub fn settled_offset_at(&self, at: i64) -> Option<i64> {
-        (self.samples.len() >= BURST).then(|| self.offset_at(at)).flatten()
+        self.settled_offset_and_rate_at(at).map(|(offset, _)| offset)
+    }
+
+    /// As [`Self::settled_offset_at`], with device microseconds per local microsecond.
+    pub fn settled_offset_and_rate_at(&self, at: i64) -> Option<(i64, f64)> {
+        (self.samples.len() >= BURST).then(|| self.offset_and_rate_at(at)).flatten()
     }
 
     pub fn add(&mut self, e: Exchange) {
@@ -90,28 +95,48 @@ impl ClockSync {
     /// [`ClockSync::offset_at`] once an exchange was quick enough to place a playhead by: at most
     /// [`SURE_TRIP_US`] there and back, so the offset is off by half that at worst.
     pub fn sure_offset_at(&self, at: i64) -> Option<i64> {
-        self.samples.iter().any(|s| s.round_trip <= SURE_TRIP_US).then(|| self.offset_at(at)).flatten()
+        self.quick().then(|| self.offset_at(at)).flatten()
+    }
+
+    /// Whether a direct reading is preferable to going through the shared server.
+    pub fn quick(&self) -> bool {
+        self.samples.iter().any(|s| s.round_trip <= SURE_TRIP_US)
     }
 
     /// The device's clock minus this one's, at this one's time `at`; None before any exchange.
     pub fn offset_at(&self, at: i64) -> Option<i64> {
+        self.offset_and_rate_at(at).map(|(offset, _)| offset)
+    }
+
+    /// As [`Self::offset_at`], with device microseconds per local microsecond.
+    /// A playhead reported once can keep moving for minutes between updates.
+    pub fn offset_and_rate_at(&self, at: i64) -> Option<(i64, f64)> {
         let fastest = self.samples.iter().map(|s| s.round_trip).min()?;
         // An exchange's offset is off by at most half what its round trip took beyond the fastest's:
         // the slower ones are left out, the rest weigh less the slower they were.
         let near = fastest + (fastest / 2).max(NEAR_US);
-        let good: Vec<(f64, f64, f64)> = self.samples.iter().filter(|s| s.round_trip <= near).map(|s| (s.at as f64, s.offset as f64, 1.0 / ((s.round_trip - fastest + 1_000) as f64).powi(2))).collect();
-        let total: f64 = good.iter().map(|g| g.2).sum();
-        let mean_at = good.iter().map(|g| g.2 * g.0).sum::<f64>() / total;
-        let mean = good.iter().map(|g| g.2 * g.1).sum::<f64>() / total;
-        let span = good.iter().map(|g| g.0).fold(f64::MIN, f64::max) - good.iter().map(|g| g.0).fold(f64::MAX, f64::min);
+        let good = self.samples.iter().filter(|s| s.round_trip <= near).map(|s| (s.at as f64, s.offset as f64, 1.0 / ((s.round_trip - fastest + 1_000) as f64).powi(2)));
+        let (mut total, mut time, mut offset) = (0.0, 0.0, 0.0);
+        let (mut first, mut last) = (f64::MAX, f64::MIN);
+        for (t, o, weight) in good.clone() {
+            total += weight;
+            time += t * weight;
+            offset += o * weight;
+            first = first.min(t);
+            last = last.max(t);
+        }
+        let (mean_at, mean) = (time / total, offset / total);
         // The drift, once the exchanges span long enough to tell it from their jitter.
         let (mut num, mut den) = (0.0, 0.0);
-        for g in good.iter().filter(|_| span >= DRIFT_SPAN_US as f64) {
+        for g in good.filter(|_| last - first >= DRIFT_SPAN_US as f64) {
             num += g.2 * (g.0 - mean_at) * (g.1 - mean);
             den += g.2 * (g.0 - mean_at).powi(2);
         }
         let slope = if den > 0.0 { num / den } else { 0.0 };
-        Some((mean + slope * (at as f64 - mean_at)).round() as i64)
+        // A step in network delay can look like extreme drift over a short
+        // interval. Never turn it into a sustained change in playback rate.
+        let slope = if slope.abs() <= 0.001 { slope } else { 0.0 };
+        Some(((mean + slope * (at as f64 - mean_at)).round() as i64, 1.0 + slope))
     }
 }
 

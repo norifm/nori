@@ -500,6 +500,10 @@ impl<C: Clock> AudioOutput for IosOutput<C> {
         self.render.heard.left_us(self.clock.now_us())
     }
 
+    fn start_latency_us(&self) -> u64 {
+        self.render.latency_us.load(Ordering::Relaxed)
+    }
+
     fn mixed_us(&self) -> u64 {
         if kind_of(self.render.port.load(Ordering::Relaxed)) == OutputKind::Bluetooth {
             self.render.latency_us.load(Ordering::Relaxed)
@@ -930,6 +934,7 @@ mod tests {
     fn the_session_grants_the_rate() {
         let sim = Sim::new();
         sim.lock().grant_rate = Some(48_000);
+        sim.lock().latency_us = 15_000;
         let clock = Manual(Arc::new(AtomicU64::new(0)));
         let mut out = IosOutput::new(Box::new(sim.clone()), clock);
         let got = out.open(stereo(44_100)).unwrap();
@@ -938,6 +943,7 @@ mod tests {
             "the engine resamples to what the session gave"
         );
         assert_eq!(sim.lock().opens, vec![(44_100, 2, DEEP_IO_MS)]);
+        assert_eq!(out.start_latency_us(), 15_000, "known before the first render");
         assert!(out.takes_float());
         assert!(!out.bursts());
         assert!(!out.fades());
@@ -998,6 +1004,7 @@ mod tests {
         let seen = seen.lock().unwrap_or_else(|p| p.into_inner());
         assert_eq!(seen.len(), 2, "open, then the change: {seen:?}");
         assert_eq!(seen[1], (OutputKind::Bluetooth, "Pods".into()));
+        assert_eq!(out.start_latency_us(), 180_000);
         assert_eq!(
             out.mixed_us(),
             180_000,

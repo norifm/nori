@@ -48,13 +48,17 @@ pub fn step_px(reduced: bool, density: f32) -> f32 {
 /// The wait before a seek bar `width_px` wide, the song playing at `rate`, is next drawn; ms, one frame to
 /// one second. A second of the song is drawn in as many even steps as moves the bar about `step_px` each,
 /// so the labels' next second always falls on one of them and never takes a frame of its own.
-pub fn wait_ms(position_ms: i64, duration_ms: i64, width_px: f32, rate: f32, step_px: f32) -> i32 {
+/// A stopped or buffering clock has no next step until the player reports a new rate.
+pub fn wait_ms(position_ms: i64, duration_ms: i64, width_px: f32, rate: f32, step_px: f32) -> Option<i32> {
+    if rate <= 0.0 || !rate.is_finite() {
+        return None;
+    }
     let px_s = if duration_ms > 0 { width_px.max(1.0) * 1000.0 / duration_ms as f32 } else { 0.0 };
     let steps = (px_s / step_px).round().clamp(1.0, 1000.0 / MIN_WAIT_MS as f32);
     let step_ms = 1000.0 / steps;
     let into = position_ms.rem_euclid(1000) as f32 % step_ms;
     // Just past the step: a timer firing on the dot, a fraction of a ms short of it, would need another.
-    (((step_ms - into) / rate) as i32 + 1).clamp(MIN_WAIT_MS, MAX_WAIT_MS)
+    Some((((step_ms - into) / rate) as i32).saturating_add(1).clamp(MIN_WAIT_MS, MAX_WAIT_MS))
 }
 
 /// Glide and cross-fade duration after a jump (new song, seek, crossfade handover).
@@ -194,10 +198,7 @@ impl SeekPace {
         if self.fade.is_some() {
             return 0;
         }
-        if rate <= 0.0 {
-            return -1;
-        }
-        wait_ms(position_ms, duration_ms, width, rate, self.step_px)
+        wait_ms(position_ms, duration_ms, width, rate, self.step_px).unwrap_or(-1)
     }
 
     /// Drawn bar position, 0..1.
@@ -229,6 +230,14 @@ impl SeekPace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_buffering_mirror_has_no_seek_timer_until_it_advances() {
+        let next = |rate| wait_ms(70_000, 95_000, 380.0, rate, 1.0);
+        assert_eq!(next(0.0), None);
+        assert_eq!(next(1.0), Some(251));
+        assert_eq!(next(f32::MIN_POSITIVE), Some(MAX_WAIT_MS));
+    }
 
     #[test]
     fn seek_steps() {

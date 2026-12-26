@@ -57,6 +57,14 @@ pub trait AudioOutput: Send {
     fn resume(&mut self);
     /// How long a sample pulled now takes to be heard, µs.
     fn latency_us(&self) -> u64;
+    /// Expected time from the first resume to hearing its first sample, µs,
+    /// if the route can tell before playback. Excludes music queued ahead.
+    fn start_latency_us(&self) -> u64 {
+        0
+    }
+    /// The next resume follows a host. The engine can correct the first burst
+    /// once the device has reported a presentation timestamp.
+    fn prepare_guest_start(&mut self) {}
     /// Of [`AudioOutput::latency_us`], what the device has mixed already and sends on to the ear (a
     /// Bluetooth link's): a sound change comes no sooner for dropping it.
     fn mixed_us(&self) -> u64 {
@@ -139,6 +147,8 @@ pub trait AudioOutput: Send {
 /// Ring fill at which the engine is woken: a little under the burst's low mark, so the burst's own
 /// count (which includes the device) agrees it is time.
 pub const WAKE_LOW_US: i64 = LOW_US - 250_000;
+/// Reserve after trimming a guest's late start, whether primed or blended in.
+pub(crate) const READY_US: i64 = 100_000;
 /// A device holding more than this takes too long to play out for a new ending or sound to wait: it
 /// drops what it holds and the change starts where it is.
 const HELD_US: i64 = 250_000;
@@ -706,6 +716,8 @@ pub(crate) struct RingTrack {
     /// After a cut: ring frames blended so far from what was there into what is written, of how many.
     blend: Option<(u64, u64)>,
     slipper: Slipper,
+    /// A late guest start: frames to skip at the next blended cut, if ready.
+    catch_up: u64,
     /// How the last mark's stretch was slipped ([`Slipper::pattern`]).
     marked_slip: (f64, bool),
     /// Song ms a ring frame carried in what was last written.
@@ -819,6 +831,7 @@ impl RingTrack {
             blend_at: None,
             blended_from: Vec::new(),
             slipper: Slipper::default(),
+            catch_up: 0,
             marked_slip: (0.0, false),
             frame_ms: 0.0,
             playing: false,
@@ -922,6 +935,7 @@ impl RingTrack {
     }
 
     fn restart_map(&mut self) {
+        self.catch_up = 0;
         self.marks.clear();
         self.from = Stretch::default();
         self.written = Stretch::default();
@@ -941,10 +955,17 @@ impl RingTrack {
     /// put the place back by `owed_ms` (song ms), at most `close` more per frame: the music plays that
     /// much slower, its song time kept exact. What is written already keeps its own.
     pub(crate) fn set_slip(&mut self, rate: f64, owed_ms: f64, close: f64) {
+        self.catch_up = 0;
         self.slipper.rate = rate;
         // Nothing written yet, nothing is owed to it.
         self.slipper.owed = if self.frame_ms > 0.0 { owed_ms / self.frame_ms } else { 0.0 };
         self.slipper.close = close;
+    }
+
+    /// Let the next remake blend past the frames owed, instead of taking
+    /// seconds to catch up with small slips while the start plays late.
+    pub(crate) fn catch_up(&mut self) {
+        self.catch_up = (-self.slipper.owed).round() as u64;
     }
 
     /// What is slipped in (less what is left out), ms: of what the device has played since the flush, and
@@ -996,21 +1017,31 @@ impl RingTrack {
         self.open_card().map_or(0, |o| (o.ring.unread() as i128 * 1_000_000 / o.device.rate as i128) as i64)
     }
 
-    /// The guest woke a little late for a scheduled start. Skip only the expired prefix of
-    /// the primed audio before releasing the output. The frame map still includes that time.
-    pub(crate) fn trim_start(&mut self, late_us: i64) {
-        if self.playing || late_us <= 0 { return }
-        let Some(o) = self.open_card() else { return };
+    /// Skip only the expired prefix of the primed audio before releasing the output.
+    /// The frame map still includes that time. False if a new start is needed instead.
+    pub(crate) fn trim_start(&mut self, late_us: i64) -> bool {
+        if late_us <= 0 { return true }
+        let Some(o) = self.open_card() else { return false };
         let r = &o.ring;
         let frames = (late_us as u64 * r.rate as u64 + 500_000) / 1_000_000;
-        if frames == 0 || r.read_at() != self.base || frames >= r.filled() { return }
+        if frames == 0 { return true }
+        if self.playing || r.read_at() != self.base || frames >= r.filled() { return false }
         r.discard.store(self.base + frames, Ordering::Release);
         // As in flush, the writer can now reuse the bytes before discard.
         r.quiet();
+        true
     }
 
     pub(crate) fn latency_us(&self) -> i64 {
         self.output.latency_us() as i64
+    }
+
+    pub(crate) fn start_latency_us(&self) -> u64 {
+        self.output.start_latency_us()
+    }
+
+    pub(crate) fn prepare_guest_start(&mut self) {
+        self.output.prepare_guest_start();
     }
 
     /// The device pulls in bursts ([`AudioOutput::bursts`]).
@@ -1045,11 +1076,11 @@ impl RingTrack {
             }
             None => self.ramp_now(from, target, ms),
         }
-        if !self.opened() || self.output.fades() {
-            ms
-        } else {
-            ms + self.latency_us() / 1000
-        }
+        ms + self.ramp_delay_ms()
+    }
+
+    pub(crate) fn ramp_delay_ms(&self) -> i64 {
+        if !self.opened() || self.output.fades() { 0 } else { self.latency_us() / 1000 }
     }
 
     fn ramp_now(&mut self, from: Option<f32>, target: f32, ms: i64) {
@@ -1351,7 +1382,7 @@ impl Track for RingTrack {
         let start = self.marks.len().checked_sub(2).map_or(self.from, |i| self.marks[i]);
         let same = pattern == self.slipper.pattern() && pattern == std::mem::replace(&mut self.marked_slip, pattern);
         match self.marks.back_mut() {
-            Some(last) if frames > 0 && same && (pace(start, *last) - pace(before, self.written)).abs() < 1e-3 => *last = self.written,
+            Some(last) if frames > 0 && same && last.ring > start.ring && (pace(start, *last) - pace(before, self.written)).abs() < 1e-3 => *last = self.written,
             _ => self.marks.push_back(self.written),
         }
     }
@@ -1373,6 +1404,9 @@ impl Track for RingTrack {
     /// it before the cut. One holding more than [`HELD_US`] not yet mixed drops what it holds for a new
     /// ending: a little before what it has played.
     fn freeze(&mut self, why: Remake) -> u64 {
+        if why != Remake::Same {
+            self.catch_up = 0;
+        }
         let Some((r, d)) = self.open_card().map(|o| (o.ring.clone(), o.device)) else { return self.written.sink };
         let (heard, held) = self.heard();
         let mixed = self.output.mixed_us() * d.rate as u64 / 1_000_000;
@@ -1396,7 +1430,13 @@ impl Track for RingTrack {
             }
             at = limit;
         }
-        let p = at - self.base;
+        // The chain can replay from after the expired music. Keep the fence
+        // where it is: the replacement will blend in there. A short tail
+        // doesn't have enough music to splice, so just slip as usual.
+        if self.catch_up > 0 && end - at < self.catch_up.saturating_add(d.rate as u64 * READY_US as u64 / 1_000_000) {
+            self.catch_up = 0;
+        }
+        let p = at - self.base + self.catch_up;
         let sink = self.at_ring(p).sink;
         // The first sink frame written at or past the fence.
         if self.ring_of(sink) < p {
@@ -1407,14 +1447,34 @@ impl Track for RingTrack {
     }
 
     fn cut(&mut self, at: u64) -> f64 {
-        let Some((r, d)) = self.open_card().map(|o| (o.ring.clone(), o.device)) else { return self.written.media };
+        let Some((r, d, rate)) = self.open_card().map(|o| (o.ring.clone(), o.device, o.format.rate)) else { return self.written.media };
         let end = self.written;
-        let p = self.ring_of(at).min(end.ring);
-        let cut = if p >= end.ring { end } else { self.at_ring(p) };
+        let mut p = self.ring_of(at).min(end.ring);
+        let mut cut = if p >= end.ring { end } else { self.at_ring(p) };
+        let skip = std::mem::take(&mut self.catch_up);
+        // The chain can reach the requested cut a little later, at the end of
+        // a packet. Keep the same jump there, never writing behind the fence.
+        let jumped = if skip > 0 && p < end.ring && p >= skip && self.base + p - skip >= r.write.load(Ordering::Acquire) {
+            p -= skip;
+            let before = self.at_ring(p);
+            let song_ms = (cut.media - before.media) * 1000.0 / rate as f64;
+            cut.ring = p;
+            cut.slipped = before.slipped - skip as f64;
+            cut.back_ms = before.back_ms - song_ms;
+            self.slipper.owed += song_ms / self.frame_ms;
+            Some(before)
+        } else {
+            None
+        };
         while self.marks.back().is_some_and(|m| m.ring >= p) {
             self.marks.pop_back();
         }
-        if p > self.from.ring {
+        // Both sides of the jump share a ring frame. Keep both marks so
+        // neither the queued music nor later playback inherits its slope.
+        if let Some(before) = jumped {
+            self.marks.push_back(before);
+        }
+        if jumped.is_some() || p > self.from.ring {
             self.marks.push_back(cut);
         }
         self.written = cut;
@@ -1717,6 +1777,35 @@ mod tests {
             let slipped = t.written.ring as f64 - 3001.0;
             assert!((t.slipped().heard_ms - slipped).abs() < 1e-6, "{rate} {owed_ms}: {:?}", t.slipped());
         }
+    }
+
+    /// Catching up an output's late start keeps the place of music the card
+    /// holds. The jump first appears at the blend, and is not owed twice.
+    #[test]
+    fn a_late_start_blends_in_after_the_frames_the_card_took() {
+        let (mut t, mut f, held) = by_hand();
+        let song: Vec<i16> = (0..500).collect();
+        t.write(&pcm(&song), 500.0);
+        assert_eq!(f.pull_i16(&mut [0; 100]), 100);
+        held.store(30_000, Ordering::Relaxed);
+        t.set_slip(0.0, -80.0, 0.005);
+        t.catch_up();
+        let at = t.freeze(Remake::Same);
+        assert_eq!(at, 180);
+        // The chain runs to the next packet boundary.
+        assert_eq!(t.cut(at + 5), 185.0);
+        t.write(&pcm(&song[185..]), 315.0);
+        assert_eq!(t.played_media(), 70.0);
+        assert_eq!(t.slipped().ahead_ms, -80.0);
+        held.store(0, Ordering::Relaxed);
+        let mut out = [0; 20];
+        assert_eq!(f.pull_i16(&mut out), 20);
+        assert!(!f.flushed());
+        assert_eq!(&out[..5], &song[100..105]);
+        assert_eq!(&out[10..], &song[190..200]);
+        assert_eq!(t.played_media(), 200.0);
+        assert_eq!(t.slipped().heard_ms, -80.0);
+        assert_eq!(t.slipped().owed_ms, 0.0);
     }
 
     #[test]

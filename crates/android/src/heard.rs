@@ -16,11 +16,22 @@ pub(crate) static PLAYHEAD: Class = Class {
     name: c"dev/nori/music/playback/PlayheadJni",
     methods: &[
         native!(c"position", c"(JJZIJIJ)J", position),
+        native!(c"mirror", c"(JJDII)J", mirror),
         native!(c"runOn", c"(JJZ)J", run_on),
         native!(c"jumped", c"(J)V", jumped),
         native!(c"durationMs", c"(JJJ)J", duration_ms),
     ],
 };
+
+// Keep fractional milliseconds until after applying the rate, as Mirror::position_at
+// does. A slightly future clock estimate must never move the bar backwards.
+extern "system" fn mirror(position_ms: jlong, at_us: jlong, rate: f64, duration_s: jint, fade_us: jint) -> jlong {
+    nori_core::door::door_or(position_ms, || {
+        let elapsed_us = nori_remote::clock::now_us().saturating_sub(at_us);
+        let elapsed_us = if fade_us > 0 { elapsed_us.min(i64::from(fade_us)) } else { elapsed_us };
+        nori_remote::run_on(position_ms, elapsed_us as f64 / 1000.0, rate, duration_s as u32)
+    })
+}
 
 fn clock<'a>(h: jlong) -> Option<&'a Mutex<HeardClock>> {
     // SAFETY: a non-zero `h` is a pointer `create` made, which lives as long as the process.

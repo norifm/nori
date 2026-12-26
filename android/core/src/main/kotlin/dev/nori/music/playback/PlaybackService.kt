@@ -1002,13 +1002,16 @@ class PlaybackService : MediaLibraryService() {
             val made = items(op.songs).toMutableList()
             val at = op.index.toInt().coerceIn(0, made.lastIndex)
             // The song playing here with another list around it (a tap on it from afar): it goes on.
-            val goesOn = !op.shuffle && op.play == playWhenReady && playbackState == Player.STATE_READY &&
+            val goesOn = op.play && !op.shuffle && playWhenReady && playbackState == Player.STATE_READY &&
                 currentMediaItem?.key == made[at].key && kotlin.math.abs(currentPosition - op.positionMs) < GOES_ON_MS
             if (goesOn) made[at] = made[at].kept()
             val from = if (goesOn) currentPosition else op.positionMs
             val c = nori.session.playlistHanded(ids(made), at.toUInt(), op.order, op.shuffle, op.repeat, op.marks)
             super.setRepeatMode(op.repeat.toInt())
             super.setShuffleModeEnabled(op.shuffle)
+            // Apply a pause before Media3 replaces the list. Otherwise a playing
+            // receiver starts opening the new song before the pause reaches it.
+            if (!op.play) playWhenReady = false
             super.setMediaItems(made, c.at?.toInt() ?: 0, from)
             onQueueSet?.invoke()
             prepare()

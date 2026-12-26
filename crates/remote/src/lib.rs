@@ -245,18 +245,24 @@ pub fn qr_read(luma: &[u8], width: usize, height: usize, stride: usize) -> Optio
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn position_now(state: &wire::DeviceState, elapsed_ms: i64) -> i64 {
     let duration = state.entries.iter().find(|e| Some(e.index) == state.index).map_or(0, |e| e.duration);
-    run_on(state.position_ms, elapsed_ms as f64, pace(state), duration)
+    let elapsed = if state.playing { elapsed_ms as f64 } else { (elapsed_ms as f64).min(f64::from(state.fade_us) / 1000.0) };
+    run_on(state.position_ms, elapsed, display_rate(state), duration)
 }
 
 /// Where a song is `elapsed_ms` after it was at `position_ms`, at `pace`, within its length (`duration_s`; 0 unknown).
 pub fn run_on(position_ms: i64, elapsed_ms: f64, pace: f64, duration_s: u32) -> i64 {
     let end = if duration_s > 0 { duration_s as i64 * 1000 } else { i64::MAX };
-    (position_ms + (elapsed_ms.max(0.0) * pace) as i64).clamp(0, end)
+    position_ms.saturating_add((elapsed_ms.max(0.0) * pace) as i64).clamp(0, end)
 }
 
 /// How fast the audible playhead moves; held while paused or waiting for audio.
 pub fn pace(state: &wire::DeviceState) -> f64 {
     if state.playing && !state.buffering { rate(state) } else { 0.0 }
+}
+
+/// The position can still advance through a pause fade, even though no more audio starts.
+pub fn display_rate(state: &wire::DeviceState) -> f64 {
+    if !state.playing && state.fade_us > 0 && !state.buffering { rate(state) } else { pace(state) }
 }
 
 /// How fast `state`'s place moves while it plays, song ms per real ms.
@@ -399,6 +405,12 @@ mod tests {
         assert_eq!(position_now(&DeviceState { rate: Some(1.25), ..st.clone() }, 2_000), 4_500, "at the device's speed");
         assert_eq!(position_now(&DeviceState { buffering: true, ..st.clone() }, 1_500), 2_000, "waiting for audio");
         assert_eq!(position_now(&DeviceState { playing: false, ..st.clone() }, 1_500), 2_000);
+        let fade = DeviceState { playing: false, fade_us: 180_000, rate: Some(1.25), ..st.clone() };
+        assert_eq!(position_now(&fade, 40), 2_050);
+        assert_eq!(position_now(&fade, 2_000), 2_225, "even if the final pause never arrives");
+        assert_eq!(pace(&fade), 0.0, "a pause never schedules the next track");
+        let corrupt: DeviceState = serde_json::from_str(r#"{"positionMs":2000,"fadeUs":4294967295}"#).unwrap();
+        assert_eq!(position_now(&corrupt, 60_000), 2_000);
         let unknown = vec![Entry { index: 4, duration: 0, ..Default::default() }];
         assert_eq!(position_now(&DeviceState { entries: unknown, ..st }, 1_500), 3_500, "a song of unknown length runs on");
     }
@@ -408,6 +420,7 @@ mod tests {
         // (position, elapsed, pace, duration s) -> position
         for (position, elapsed, pace, duration, want) in [
             (2_000, 1_500.0, 1.0, 0, 3_500),
+            (2_000, 1_500.9, 1.25, 0, 3_876),
             (2_000, 60_000.0, 1.0, 10, 10_000),
             (-500, 100.0, 1.0, 10, 0),
             (2_000, -1_000.0, 1.0, 10, 2_000),

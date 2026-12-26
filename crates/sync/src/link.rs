@@ -179,7 +179,14 @@ struct State {
     rooms: BTreeMap<RoomName, Room>,
     /// Where socket ids come from, unique among the links that share it.
     ids: Arc<AtomicU64>,
-    heard: Vec<Heard>,
+    heard: Vec<Received>,
+}
+
+/// Playback uses the offset at packet receipt, down to microseconds. The
+/// pairing protocol still sees server time in whole Unix milliseconds.
+pub(crate) enum Received {
+    Event(Heard),
+    Time { room: RoomName, offset_us: i64, at_us: i64, rtt_us: i64 },
 }
 
 /// A frame waiting for a room's welcome.
@@ -279,6 +286,13 @@ impl Link {
 
     /// What the server said since the owner last asked, in order.
     pub fn heard(&self) -> Vec<Heard> {
+        self.received().into_iter().map(|event| match event {
+            Received::Event(h) => h,
+            Received::Time { room, offset_us, at_us, rtt_us } => Heard::Time { room, ms: (at_us + offset_us) / 1_000, rtt_us },
+        }).collect()
+    }
+
+    pub(crate) fn received(&self) -> Vec<Received> {
         std::mem::take(&mut self.state.lock().expect("not poisoned").heard)
     }
 
@@ -503,7 +517,7 @@ impl Link {
                         return;
                     }
                     let rtt_us = rtt_us.max(0);
-                    Heard::Time { room: name, ms: (t3 + rtt_us / 2) / 1000, rtt_us }
+                    return s.heard.push(Received::Time { room: name, offset_us: t3 + rtt_us / 2 - now, at_us: now, rtt_us });
                 }
                 Down::Retired(blob) => Heard::Retired { room: name, blob },
                 Down::Off(marker) => Heard::OffMarker { room: name, marker },
@@ -516,7 +530,7 @@ impl Link {
                     Heard::Refused { room: name, asked: asked.into(), reason }
                 }
             };
-            s.heard.push(heard);
+            s.heard.push(Received::Event(heard));
         });
     }
 
@@ -562,7 +576,7 @@ impl Link {
             if code == Some(Code::RoomClosed) {
                 s.rooms.remove(&name);
                 s.lost(&name, members, None);
-                return s.heard.push(Heard::Closed { room: name });
+                return s.heard.push(Received::Event(Heard::Closed { room: name }));
             }
             // A jam's guest needs no key, only the host in the room: out of it, the guest waits as for a server
             // that cannot be reached.
@@ -624,16 +638,16 @@ impl State {
             }
             None => {
                 r.state = RoomState::Stopped(Refusal::Invalid);
-                self.heard.push(Heard::Refused { room: name.clone(), asked: room::Asked::Join, reason: Refusal::Invalid });
+                self.heard.push(Received::Event(Heard::Refused { room: name.clone(), asked: room::Asked::Join, reason: Refusal::Invalid }));
             }
         }
     }
 
     /// `name`'s connection is gone: its members left as this device sees it, and the refusal if any.
     fn lost(&mut self, name: &RoomName, members: BTreeSet<u16>, refused: Option<(room::Asked, Refusal)>) {
-        self.heard.extend(members.into_iter().map(|m| Heard::Left { room: name.clone(), member: Member(m.into()) }));
+        self.heard.extend(members.into_iter().map(|m| Received::Event(Heard::Left { room: name.clone(), member: Member(m.into()) })));
         if let Some((asked, reason)) = refused {
-            self.heard.push(Heard::Refused { room: name.clone(), asked, reason });
+            self.heard.push(Received::Event(Heard::Refused { room: name.clone(), asked, reason }));
         }
     }
 

@@ -2,7 +2,6 @@ package dev.nori.music.remote
 
 import android.content.Context
 import android.os.Looper
-import android.os.SystemClock
 import android.view.KeyEvent
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -26,6 +25,7 @@ import dev.nori.music.ffi.PressedOn
 import dev.nori.music.ffi.queue.Hand
 import dev.nori.music.ffi.remote.Op
 import dev.nori.music.playback.CarArt
+import dev.nori.music.playback.PlayheadJni
 import dev.nori.music.playback.NOTIFICATION_ART
 import dev.nori.music.playback.heldMediaItems
 import dev.nori.music.playback.keys
@@ -68,8 +68,6 @@ class RemoteDevicePlayer(private val context: Context, private val nori: Nori) :
         if (m == null) return b.setPlaybackState(Player.STATE_IDLE).build()
         val list = rows(m)
         val at = m.at?.toInt()
-        // The core's clock is elapsedRealtime's (Mirror.at_us).
-        val elapsed = if (m.playing) ((SystemClock.elapsedRealtimeNanos() / 1_000 - m.atUs) / 1_000 * m.rate).toLong() else 0
         return b.setPlaylist(list)
             .setCurrentMediaItemIndex(at ?: C.INDEX_UNSET)
             .setPlayWhenReady(m.playing, Player.PLAY_WHEN_READY_CHANGE_REASON_REMOTE)
@@ -82,7 +80,7 @@ class RemoteDevicePlayer(private val context: Context, private val nori: Nori) :
             )
             .setShuffleModeEnabled(m.shuffle)
             .setRepeatMode(m.repeat.toInt())
-            .setContentPositionMs(PositionSupplier.getExtrapolating(m.positionMs + elapsed, if (m.playing) m.rate.toFloat() else 0f))
+            .setContentPositionMs(PositionSupplier { PlayheadJni.mirrorPosition(m) })
             .setDeviceVolume(mirrorVolumeStep(m.bare())?.toInt() ?: 0)
             .build()
     }

@@ -265,6 +265,8 @@ struct Pull {
     block: Vec<f32>,
     /// The output's own delay: a block is heard this long after it is pulled, ns.
     delay_ns: i64,
+    /// Delay the device predicts before the first resume, when available.
+    start_latency_us: u64,
     /// For this long after each resume the card says it holds only what it pulled, not its delay (an
     /// Android track before its first timestamp), ns.
     unsure_ns: i64,
@@ -342,6 +344,11 @@ impl Pull {
                 self.queued_until_ns = now_ns;
                 continue;
             }
+            // A fade reached silence. The feed holds its remaining frames
+            // until the engine resumes it or flushes for a new start.
+            if got == 0 {
+                break;
+            }
             let from = self.queued_until_ns.max(now_ns);
             self.pulls.push((from + self.delay_ns, self.heard.len() / ch));
             self.heard.extend_from_slice(&self.block[..got * ch]);
@@ -402,6 +409,9 @@ impl AudioOutput for Card {
         }
         let block = p.block_ns();
         ((at + block + delay - now).clamp(0, block + delay) / 1000) as u64 + (spike / 1000) as u64
+    }
+    fn start_latency_us(&self) -> u64 {
+        self.0.lock().start_latency_us
     }
     fn takes_float(&mut self) -> bool {
         true
@@ -833,7 +843,7 @@ impl Jam {
                                 && now >= self.plan_from_ns + g.word_ms * 1_000_000
                         }).map(|p| (ItemKey::own("a"), p));
                     let mix_place = mix.as_ref().and(w.mix_place);
-                    g.rig.engine.follow(Some(Lead { index: w.index, ms: w.ms, ago_us: here_us - (w.at_us - off), there_us: w.at_us, rate: w.rate, playing: w.playing, speed: w.speed, pitch: 1.0, mix,
+                    g.rig.engine.follow(Some(Lead { clock_rate: 1.0, fade_us: 0, index: w.index, ms: w.ms, ago_us: here_us - (w.at_us - off), there_us: w.at_us, rate: w.rate, playing: w.playing, speed: w.speed, pitch: 1.0, mix,
                         mix_place}));
                 }
             }
@@ -1325,9 +1335,96 @@ fn a_guest_that_stops_following_plays_on_its_own_again() {
     assert!((41_000.0..=42_000.0).contains(&place), "plays its own pick, at {place:.0} ms");
 }
 
+/// A slow answer that just missed the start still has enough music ready from where the host is now.
+#[test]
+fn a_guest_uses_the_music_ready_after_a_late_answer() {
+    let a = song(8.0, 1, None);
+    let mut jam = Jam::new(&[("a", &a)], None, Settings::default(), &two_ways()[..1]);
+    jam.host.engine.play_at(0, 0);
+    jam.run(1_000);
+    let joined = jam.now_ns();
+    jam.guests[0].rig.net.stalled_until.store(joined + 380_000_000, Ordering::Relaxed);
+    jam.join(0);
+    in_step(&mut jam, 450, 1_000, 1.0, 2.0);
+    let first_ms = (jam.guests[0].rig.card.0.lock().pulls[0].0 - joined) / 1_000_000;
+    assert!((380..=450).contains(&first_ms), "the first pull was {first_ms} ms after joining");
+}
+
+/// A route's estimate is available only after opening the output. The first song uses it,
+/// then the guest's output clock revises it for the next seek.
+#[test]
+fn a_guest_uses_the_routes_initial_latency_once() {
+    let a = song(60.0, 1, None);
+    let mut jam = Jam::new(&[("a", &a)], None, Settings::default(), &two_ways()[..1]);
+    {
+        let mut card = jam.guests[0].rig.card.0.lock();
+        card.start_latency_us = 109_000;
+        card.delay_ns = 97_000_000;
+        card.unsure_ns = 300_000_000;
+        card.holds_ns = 11_000_000_000;
+    }
+    jam.host.engine.play_at(0, 0);
+    jam.run(1_000);
+    jam.join(0);
+    in_step(&mut jam, 500, 2_000, 13.0, 14.0);
+    let seek = jam.now_ns();
+    jam.host.engine.seek(35_000);
+    in_step(&mut jam, 650, 6_000, 2.5, 5.0);
+    let card = jam.guests[0].rig.card.0.lock();
+    assert_eq!(card.resumes, 2, "one start and one seek");
+    // Include the 80 ms trip to the guest and the 97 ms to reach the ear.
+    let ms = (card.resumed_ns + card.delay_ns - seek) / 1_000_000;
+    assert!((177..350).contains(&ms), "a seek on a known route took {ms} ms");
+}
+
+/// A cold Android route took 157 ms longer than its estimate on one join.
+/// The following seek used a warm route, so restarting with that lag overshot.
+#[test]
+fn a_cold_start_stall_is_paid_in_the_buffer_without_a_second_start() {
+    let a = song(60.0, 1, None);
+    let mut jam = Jam::new(&[("a", &a)], None, Settings::default(), &two_ways()[..1]);
+    {
+        let mut card = jam.guests[0].rig.card.0.lock();
+        card.start_latency_us = 109_000;
+        card.delay_ns = 266_000_000;
+        card.unsure_ns = 300_000_000;
+        card.holds_ns = 1_250_000_000;
+    }
+    jam.host.engine.play_at(0, 0);
+    jam.run(1_000);
+    jam.join(0);
+    in_step(&mut jam, 3_000, 3_000, 2.5, 5.0);
+    assert_eq!(jam.guests[0].rig.card.0.lock().resumes, 1);
+    assert_eq!(jam.guests[0].rig.engine.status().underruns, 0);
+}
+
+/// A deep output learns its delay a few seconds after each resume. A seek should allow for the delay
+/// the first start found even while the new timestamps are still estimates.
+#[test]
+fn a_guest_allows_for_the_outputs_late_timestamp_on_the_next_seek() {
+    let a = song(60.0, 1, None);
+    for (unsure_ms, settle_ms) in [(300, 1_400), (3_000, 7_500)] {
+        let mut jam = Jam::new(&[("a", &a)], None, Settings::default(), &two_ways()[..1]);
+        {
+            let mut card = jam.guests[0].rig.card.0.lock();
+            card.delay_ns = 80_000_000;
+            card.unsure_ns = unsure_ms * 1_000_000;
+            card.holds_ns = 11_000_000_000;
+        }
+        jam.host.engine.play_at(0, 0);
+        jam.run(1_000);
+        jam.join(0);
+        in_step(&mut jam, settle_ms, 4_000, 2.5, 5.0);
+        jam.host.engine.seek(35_000);
+        in_step(&mut jam, 650, 6_000, 2.5, 5.0);
+        assert_eq!(jam.guests[0].rig.card.0.lock().resumes, 3, "one correction, then the seek");
+        assert_eq!(jam.guests[0].rig.engine.status().underruns, 0);
+    }
+}
+
 /// An output that says it holds less than it does at first (an Android track before its first timestamp):
 /// what it says steps by its 80 ms delay a while after it starts. The guest waits for it to settle, then
-/// slips its way into step instead of starting again.
+/// catches up in the queued audio without starting again.
 #[test]
 fn a_guest_whose_output_settles_late_slips_rather_than_restarts() {
     let a = song(60.0, 1, None);
@@ -1341,8 +1438,10 @@ fn a_guest_whose_output_settles_late_slips_rather_than_restarts() {
         jam.host.engine.play_at(0, 0);
         jam.run(1_000);
         jam.join(0);
-        in_step(&mut jam, 25_000, 6_000, 2.5, 5.0);
+        let settle = if unsure_ms == 300 { 1_400 } else { 7_500 };
+        in_step(&mut jam, settle, 31_000 - settle, 2.5, 5.0);
         assert_eq!(jam.guests[0].rig.card.0.lock().resumes, 1, "unsure {unsure_ms} ms: started once");
+        assert_eq!(jam.guests[0].rig.engine.status().underruns, 0);
     }
 }
 
@@ -1394,7 +1493,7 @@ fn guests_with_drifting_cards_stay_in_step_for_minutes() {
 fn a_guest_follows_its_host_past_the_end_of_a_song() {
     let (a, b) = (song(10.0, 1, None), song(30.0, 2, None));
     let guest = Rig::new(&[("a", &a), ("b", &b)], None, Settings::default());
-    guest.engine.follow(Some(Lead { index: 0, ms: 6_000.0, ago_us: 0, there_us: 0, rate: 1.0, playing: true, speed: 1.0, pitch: 1.0, mix: None,
+    guest.engine.follow(Some(Lead { clock_rate: 1.0, fade_us: 0, index: 0, ms: 6_000.0, ago_us: 0, there_us: 0, rate: 1.0, playing: true, speed: 1.0, pitch: 1.0, mix: None,
         mix_place: None,
     }));
     guest.run(10_000);
@@ -1413,7 +1512,7 @@ fn a_guest_follows_its_host_past_the_end_of_a_song() {
 fn a_guest_ends_with_its_hosts_queue() {
     let (a, b) = (song(10.0, 1, None), song(10.0, 2, None));
     let guest = Rig::new(&[("a", &a), ("b", &b)], None, Settings::default());
-    guest.engine.follow(Some(Lead { index: 1, ms: 6_000.0, ago_us: 0, there_us: 0, rate: 1.0, playing: true, speed: 1.0, pitch: 1.0, mix: None,
+    guest.engine.follow(Some(Lead { clock_rate: 1.0, fade_us: 0, index: 1, ms: 6_000.0, ago_us: 0, there_us: 0, rate: 1.0, playing: true, speed: 1.0, pitch: 1.0, mix: None,
         mix_place: None }));
     guest.run(20_000);
     let starts = guest.logs.lock().iter().filter(|l| l.starts_with("following: Start")).count();
@@ -1475,6 +1574,24 @@ fn the_position_holds_while_a_start_is_not_heard() {
         ..Default::default()
     };
     assert_eq!(status.position_now(), 0);
+}
+
+#[test]
+fn a_guest_finishes_only_the_unheard_part_of_the_host_pause() {
+    let a = song(30.0, 1, None);
+    let mut jam = Jam::joined(&[("a", &a)], None, Settings::default(), &two_ways()[..1], 0);
+    jam.run(2_000);
+    let guest = &jam.guests[0].rig;
+    let heard = guest.card.0.lock().heard.len();
+    guest.engine.follow(Some(Lead {
+        index: 0, ms: 1_940.0, clock_rate: 1.0, ago_us: 60_000, there_us: 1_940_000, rate: 1.0,
+        playing: false, fade_us: 240_000, speed: 1.0, pitch: 1.0, mix: None, mix_place: None,
+    }));
+    guest.run(500);
+    let extra = guest.card.0.lock().heard.len() - heard;
+    let ms = extra * 1_000 / (2 * RATE as usize);
+    assert!((170..=190).contains(&ms), "expected 180 ms of the host fade, heard {ms} ms");
+    assert_eq!(guest.engine.status().state, nori_engine::State::Paused);
 }
 
 #[test]

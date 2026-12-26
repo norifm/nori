@@ -373,9 +373,11 @@ fn play_on_a_newly_opened_device_plays_one_device() {
         assert!(phone.time.until(Duration::from_secs(5), || phone.secs() >= phone_before + 2.0), "the phone plays on once the Mac opened");
 
         let (player, listener) = if here {
+            phone.s.seek(15_000);
             mac.remote().pick(None);
             mac.until("the Mac plays the phone's song", &mut shown, |m| matches!(m.s.playback(), Playback::Here) && m.s.engine.status().state == State::Playing);
             assert!(mac.time.until(Duration::from_secs(5), || mac.hz().is_some_and(|hz| (hz - 440.0).abs() < 5.0)), "the Mac plays a: {:?}", mac.hz());
+            assert!(mac.s.now().position_ms >= 15_000, "a handoff immediately after a seek starts at the new position");
             ((&mac, "the Mac"), (&phone, "the phone"))
         } else {
             mac.s.resume();
@@ -402,6 +404,39 @@ fn play_on_a_newly_opened_device_plays_one_device() {
         assert!(shown[first..].iter().all(|(_, s, _)| *s == State::Playing), "here={here}: the Mac's player showed (there, state) {shown:?}");
         mac.s.close();
         phone.s.close();
+    }
+}
+
+/// A paused queue received here must stay silent even if this player was
+/// playing a different song or had reached the end of its previous queue.
+#[test]
+fn a_paused_handoff_waits_for_play_on_the_receiving_device() {
+    let files = song_files();
+    for ended in [false, true] {
+        let mut devices = grouped(2).into_iter();
+        let mac = desk("Mac", DeviceKind::Desktop, devices.next().unwrap(), &["old"], &files);
+        mac.s.engine.play_at(0, if ended { 28_000 } else { 0 });
+        assert!(mac.time.until(Duration::from_secs(5), || mac.hz().is_some()));
+        if ended {
+            assert!(mac.time.until(Duration::from_secs(5), || mac.s.engine.status().state == State::Ended));
+        }
+        let song = mac.s.core.session.song(&ItemKey::own("a")).unwrap();
+        mac.s.replace(vec![song.clone()], 0, 9_000, false, None, false, 0, None);
+        mac.time.run(Duration::from_millis(100));
+        let quiet = mac.secs();
+        mac.time.run(Duration::from_secs(2));
+        assert_eq!(mac.secs(), quiet, "the paused transfer played (previous queue ended={ended})");
+        assert_eq!(mac.s.engine.status().position_now(), 9_000);
+        // Even a small correction to a paused song matters. A second occurrence
+        // is a distinct queue entry, with its own start position.
+        mac.s.replace(vec![song.clone(), song], 1, 9_650, false, None, false, 0, None);
+        mac.time.run(Duration::from_secs(1));
+        assert_eq!(mac.secs(), quiet);
+        let held = mac.s.engine.status();
+        assert_eq!((held.state, held.index, held.position_now()), (State::Paused, Some(1), 9_650));
+        mac.s.resume();
+        assert!(mac.time.until(Duration::from_secs(5), || mac.hz().is_some_and(|hz| (hz - 440.0).abs() < 5.0)));
+        mac.s.close();
     }
 }
 
