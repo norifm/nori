@@ -9,6 +9,7 @@
 //! it runs, one task sleeps until the next thing due: a reconnect, a keep-alive on a computer or a phone
 //! in the foreground, a paused phone letting go. Music playing with the screen off arms none of them.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
@@ -519,6 +520,14 @@ enum Tell {
     NearbySend(Lan, String, Vec<String>, Vec<Vec<u8>>),
 }
 
+/// What remote control and a jam are yet to hear, in the order it happened: "I am in the room" after what
+/// another device said there would have them forget it. Whichever thread comes first tells it all.
+#[derive(Default)]
+struct RoomTells {
+    waiting: VecDeque<Tell>,
+    telling: bool,
+}
+
 /// A device's sync. See the module.
 #[cfg_attr(feature = "ffi", derive(uniffi::Object))]
 pub struct Syncing {
@@ -528,6 +537,8 @@ pub struct Syncing {
     /// Makes the executor sync runs on, when it starts.
     executor: Box<dyn Fn() -> Arc<dyn Tasks> + Send + Sync>,
     inner: Mutex<Inner>,
+    /// Filled under the lock of `inner`, told without it.
+    room_tells: Mutex<RoomTells>,
     /// The platform's mDNS and the pairing doors; none where there is no local network (a browser).
     nearby_hook: Mutex<Option<Lan>>,
     /// This device's pairing door, open while it joins a group: its port, and the guard that keeps it.
@@ -637,6 +648,7 @@ impl Syncing {
             executor,
             nearby_hook: Mutex::default(),
             pair_door: Mutex::default(),
+            room_tells: Mutex::default(),
             inner: Mutex::new(Inner { identify: None, presence: Presence::new(reach), running: None, pairing: PairingView::Idle, remote: None, clock: None, nearby: NearbyState::default() }),
             sockets_made: Arc::default(),
             wake: Arc::default(),
@@ -733,11 +745,14 @@ impl Syncing {
         self.woken_ping_at.store(self.woken_ping(&inner), Ordering::Relaxed);
         self.hosting_jam.store(inner.running.as_ref().and_then(|r| r.jam.as_ref()).is_some_and(|j| j.hosting), Ordering::Relaxed);
         let woke = self.next_due(&inner) != due;
+        let (rooms, tells): (Vec<Tell>, Vec<Tell>) = tells.into_iter().partition(|t| matches!(t, Tell::Remote(..) | Tell::Jam(..)));
+        self.room_tells().waiting.extend(rooms);
         drop(inner);
         if woke {
             self.wake.notify();
         }
         self.tell(tells);
+        self.tell_rooms();
         r
     }
 
@@ -931,7 +946,7 @@ impl Syncing {
                 tells.extend(events.into_iter().map(Tell::Event));
                 let targets = running.paired.as_mut().and_then(|p| p.session.take_lan_targets());
                 if let (Some(a), Some(targets)) = (&inner.remote, targets) {
-                    tells.push(Tell::Remote(a.room.clone(), ToRemote::Changed(targets)));
+                    s.room_tells().waiting.push_back(Tell::Remote(a.room.clone(), ToRemote::Changed(targets)));
                 }
             }
         });
@@ -2664,6 +2679,39 @@ impl Syncing {
             j.link.join(&j.room, RoomKind::Jam);
         }
         self.look_home(inner, now);
+    }
+
+    fn room_tells(&self) -> MutexGuard<'_, RoomTells> {
+        self.room_tells.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Tells the rooms what waits for them, unless a thread is at it: that one tells this too. It is not
+    /// waited for, as what it is telling may need a lock held here.
+    fn tell_rooms(&self) {
+        /// A panic in a room must not keep the rest from ever being told.
+        struct Turn<'a>(&'a Syncing);
+        impl Drop for Turn<'_> {
+            fn drop(&mut self) {
+                if std::thread::panicking() {
+                    self.0.room_tells().telling = false;
+                }
+            }
+        }
+        if std::mem::replace(&mut self.room_tells().telling, true) {
+            return;
+        }
+        let _turn = Turn(self);
+        loop {
+            let next = {
+                let mut rooms = self.room_tells();
+                let next = rooms.waiting.pop_front();
+                // Under the same lock as the look: what comes after it starts a turn of its own.
+                rooms.telling = next.is_some();
+                next
+            };
+            let Some(next) = next else { return };
+            self.tell(vec![next]);
+        }
     }
 
     fn tell(&self, tells: Vec<Tell>) {

@@ -2591,6 +2591,8 @@ pub struct Remote {
     inner: Mutex<Inner>,
     /// This device's other profiles' files, opened for paired devices. Never locked while `inner` is.
     shelves: Mutex<shelves::Shelves>,
+    /// Held through [`Remote::tell_readers`].
+    telling: Mutex<()>,
     /// Where the pollers, the time keeper and the sender run.
     tasks: Arc<dyn Tasks>,
     /// Wakes a door poller waiting to try again.
@@ -4392,7 +4394,7 @@ impl Remote {
         });
         let profile = settings.with_prefs(|p| p.active_server_id.clone()).unwrap_or_default();
         let sends = Arc::new(Sends::default());
-        let remote = Arc::new(Remote { client, id, guest, id_lock: Mutex::new(id_lock), instance, me, player, shown, discovery, group, profile, room: Mutex::default(), inner: Mutex::new(Inner { next_id: instance.map_or(0, |n| n << 32), ..Inner::default() }), shelves: Mutex::default(), tasks, retry: Notify::default(), library_ready: Notify::default(), timing: Notify::default(), cancel: Notify::default(), out: Mutex::new(Some(Outbox(sends.clone()))), #[cfg(not(target_arch = "wasm32"))] sends: sends.clone(), running: Arc::default(), follower: Mutex::default() });
+        let remote = Arc::new(Remote { client, id, guest, id_lock: Mutex::new(id_lock), instance, me, player, shown, discovery, group, profile, room: Mutex::default(), inner: Mutex::new(Inner { next_id: instance.map_or(0, |n| n << 32), ..Inner::default() }), shelves: Mutex::default(), telling: Mutex::default(), tasks, retry: Notify::default(), library_ready: Notify::default(), timing: Notify::default(), cancel: Notify::default(), out: Mutex::new(Some(Outbox(sends.clone()))), #[cfg(not(target_arch = "wasm32"))] sends: sends.clone(), running: Arc::default(), follower: Mutex::default() });
         let me = Member { id: remote.id.clone(), name: remote.me.name.clone(), kind: remote.me.kind, state: None };
         let card = serde_json::to_value(&me).expect("a member serializes");
         let to = Outward { client: remote.client.clone(), group: remote.group.clone(), me, profile: remote.profile.clone(), tasks: remote.tasks.clone() };
