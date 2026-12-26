@@ -671,15 +671,24 @@ pub(super) fn opens_on_voice(b: &TrackAnalysis) -> bool {
 /// the same space as a downbeat, even when the drums come in much later.
 pub(super) fn starts_solo(b: &TrackAnalysis) -> bool {
     let start = b.silence_start_ms;
-    b.vocal_start_ms <= start + MIN_FADE_MS && opens_on_voice(b) && solo_at(b, start)
+    if b.vocal_start_ms > start + MIN_FADE_MS { return false; }
+    opens_on_voice(b) && solo_at(b, start)
+        // A spoken tag or a filtered first line can be well below lead
+        // level. Require both the lyric time and a voice alone in front.
+        || !b.vocals.is_empty() && no_drums(b, start as f64, start as f64 + 2_000.0)
+            && solo_blocks(b, start, 8, 22.0) >= 5
 }
 
 fn solo_at(b: &TrackAnalysis, start: i64) -> bool {
-    let Some(head) = &b.head else { return false };
+    solo_blocks(b, start, 5, LEAD_UNDER_DB) >= 3
+}
+
+fn solo_blocks(b: &TrackAnalysis, start: i64, blocks: usize, under: f32) -> usize {
+    let Some(head) = &b.head else { return 0 };
     head.part(ear::VOICE).iter().zip(head.part(ear::BAND))
-        .skip((start / Edge::LEVEL_MS).max(0) as usize).take(5)
-        .filter(|&(&v, &band)| v.saturating_add(12) <= band && -0.5 * f32::from(v) >= b.lufs - LEAD_UNDER_DB)
-        .count() >= 3
+        .skip((start / Edge::LEVEL_MS).max(0) as usize).take(blocks)
+        .filter(|&(&v, &band)| v.saturating_add(12) <= band && -0.5 * f32::from(v) >= b.lufs - under)
+        .count()
 }
 
 /// If the new singer would have to wait behind a closed fader, try
@@ -1103,6 +1112,19 @@ fn segue(p: &Pair, b: &TrackAnalysis, x: &Cut, l: &Landing, beat: f64, on_grid: 
         ring_room(&mut m, p.room);
     }
     m.in_gain_db = loudness_trim(Some(a), Some(b), p.s);
+    if solo && bridge::lift_first_line(&mut m, b) && drums_on(a, landing, landing + beat) && !sings_after(a, landing - beat) {
+        // The last drum hit can cover the first word even with its own
+        // singer gone. Leave the room up, but get the beat out of the way.
+        m.out_fade_start_ms = ms(lead - 0.5 * beat);
+        m.out_fade_end_ms = m.out_fade_end_ms.min(ms(lead + 0.25 * beat));
+        for sweep in [&mut m.low_pass, &mut m.high_pass].into_iter().flatten() {
+            sweep.start_ms = m.out_fade_start_ms;
+            sweep.end_ms = m.out_fade_end_ms;
+        }
+        if let Some(r) = &mut m.reverb {
+            r.send.end_ms = r.send.end_ms.min(ms(lead));
+        }
+    }
     let place = if x.on_line { ", on the outro phrase" } else { "" };
     let under = if l.at > l.from { format!(", {:.0} s of its opening under the old song", (l.at - l.from) / 1000.0) } else { String::new() };
     let goes = if solo_fill { "the old beat out before the fill".into() } else if rides { format!("the old song's ending over it for {:.0} s", goes_on / 1000.0) } else { "the old song ringing out over it".into() };

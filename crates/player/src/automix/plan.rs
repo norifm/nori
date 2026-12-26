@@ -1821,6 +1821,11 @@ fn made(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_duration_m
     if let Some(blend) = a.zip(b).filter(|_| !is_hit).and_then(|(a, b)| bridge::blend_before_stop(&p, a, b, room, s)) {
         p = blend;
     }
+    if s.style == MixStyle::Dj && s.filter_effects && p.kind == TransitionKind::MixRampFade {
+        if let Some(b) = b.filter(|b| moves::starts_solo(b)) {
+            bridge::lift_first_line(&mut p, b);
+        }
+    }
     soften(&mut p);
     p.takeover_ms = a.zip(b).and_then(|(a, b)| bridge::takeover(&p, a, b));
     p
@@ -6132,6 +6137,26 @@ mod tests {
         b.head.as_mut().unwrap().parts[2 * Edge::LEVELS..3 * Edge::LEVELS].fill(24);
         assert!(!moves::starts_solo(&b), "a loud band already carries the entrance");
         assert!(answers(&b).len() > 1, "allow the other beats again");
+    }
+
+    #[test]
+    fn a_quiet_first_line_gets_the_room_and_gives_it_back_to_the_band() {
+        let a = profiled(TrackAnalysis { stop_ms: 237_400, ..track(120.) }, band);
+        let mut head = Edge { levels: vec![20; Edge::LEVELS], parts: vec![180; 4 * Edge::LEVELS], ..Edge::default() };
+        head.levels[..9].fill(58);
+        head.parts[3 * Edge::LEVELS..3 * Edge::LEVELS + 9].fill(58);
+        let mut b = profiled(TrackAnalysis { head: Some(head), vocal_start_ms: 100, vocal_end_ms: 150_000, ..track(95.) }, band);
+        assert!(!moves::starts_solo(&b));
+        b.vocals.push(crate::types::VocalSpan { start_ms: 100, end_ms: 1_800 });
+        assert!(moves::starts_solo(&b));
+        let p = switched(&a, &b);
+        let Some(crate::types::Opening::Lead { window, .. }) = p.opening else { panic!("{p:?}") };
+        assert_eq!(hits_at(&p, 100), a.stop_ms);
+        assert_eq!(p.out_start_ms + window.end_ms, hits_at(&p, 1_800));
+        assert!(p.out_fade_end_ms <= window.start_ms + 200, "clear the old drums");
+        let gains = super::super::mixer::deck_gains(&p);
+        assert!(gains(window.start_ms as f64 + 500.).1 > 2.0);
+        assert_eq!(gains(window.end_ms as f64).1, 1.0, "no boost on the attack");
     }
 
     #[test]

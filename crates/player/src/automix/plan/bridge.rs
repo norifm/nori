@@ -7,7 +7,7 @@ use crate::automix::trust;
 use crate::types::{AutoMixSettings, BassSwap, DeckEq, Edge, FadeCurve, FaderRide, HighsIn, HeldBack, Opening, Part, Reverb, TrackAnalysis, TransitionKind, TransitionPlan, VocalDuck, Window};
 
 mod lead;
-pub(super) use lead::{across_stop, blend_before_stop};
+pub(super) use lead::{across_stop, blend_before_stop, lift_first_line};
 use lead::count_in;
 
 pub(super) fn protect_pickup(b: &mut TrackAnalysis) {

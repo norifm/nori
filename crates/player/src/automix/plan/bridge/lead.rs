@@ -106,6 +106,27 @@ pub(super) fn count_in(head: &Levels, start: i64, last: f32, sung: bool) -> Opti
     (lift >= 3.0).then_some((lift, p.length))
 }
 
+/// An exposed first line in a DJ transition is already the new lead.
+/// Ease from its opening level to its peak and drop the lift before the band.
+pub(in super::super) fn lift_first_line(m: &mut TransitionPlan, b: &TrackAnalysis) -> bool {
+    if m.opening.is_some() || m.in_start_ms > b.vocal_start_ms + plan::MIN_FADE_MS
+        || m.in_fade_start_ms != m.in_delay_ms || m.in_fade_end_ms <= m.in_fade_start_ms {
+        return false;
+    }
+    let Some(head) = &b.head else { return false };
+    let levels = Levels { start: 0, data: &head.levels };
+    let Some(p) = Pickup::measure(&levels, m.in_start_ms) else { return false };
+    let start_ms = m.in_fade_start_ms;
+    let window = Window { start_ms, end_ms: start_ms + p.length };
+    let target = b.lufs - 4.0;
+    let from_db = (target - p.first).min(18.0);
+    if from_db < 3.0 || window.end_ms > m.duration_ms { return false; }
+    let to_db = (target - p.peak).clamp(0.0, from_db);
+    m.opening = Some(Opening::Lead { window, from_db, to_db });
+    m.in_fade_end_ms = m.in_fade_end_ms.min(start_ms + plan::MIN_FADE_MS);
+    true
+}
+
 /// The first few words can be too soft to identify. When a vocal
 /// starts inside the quiet phrase, keep that phrase together.
 pub(super) fn protect(b: &mut TrackAnalysis) {
