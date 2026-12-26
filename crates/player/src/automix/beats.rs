@@ -155,21 +155,38 @@ impl EndRead {
 
     /// The level of each part at an end of a song whose own is `levels` every [`Edge::LEVEL_MS`] from `from_ms`.
     fn levels(&self, levels: &[u8], from_ms: i64) -> Vec<u8> {
-        let Some(last) = self.shares.len().checked_sub(1) else { return Vec::new() };
-        let row = |ms: i64| ((ms - self.voice.from_ms).max(0) / Self::SHARE_MS) as usize;
-        (0..4).flat_map(|k| levels.iter().enumerate().map(move |(i, &level)| {
-            let at = from_ms + i as i64 * Edge::LEVEL_MS;
-            // A moment nobody has listened to is like the nearest second that was.
-            let (from, to) = (row(at), row(at + Edge::LEVEL_MS));
-            let near = match at + Edge::LEVEL_MS <= self.voice.from_ms {
-                true => 0..Self::SECOND.min(last + 1),
-                false if from > last => (last + 1).saturating_sub(Self::SECOND)..last + 1,
-                false => from..to.clamp(from + 1, last + 1),
-            };
-            let near = &self.shares[near];
-            let share = near.iter().map(|x| 10f32.powf(-0.05 * f32::from(x[k]))).sum::<f32>() / near.len() as f32;
-            (f32::from(level) - 20.0 * share.log10()).round().min(255.0) as u8
-        })).collect()
+        let n = self.shares.len();
+        if n == 0 { return Vec::new(); }
+        // Each prediction already spans 200 ms, centered between two
+        // 20 ms frames. Weight it toward the center of the level block
+        // so an attack in the next block doesn't spill into this one.
+        let first = self.voice.from_ms + Parts::STEP_MS / 2;
+        let after = |t: i64| (t.div_euclid(Self::SHARE_MS) + 1).clamp(0, n as i64) as usize;
+        let mut parts = vec![0; 4 * levels.len()];
+        for (i, &level) in levels.iter().enumerate() {
+            let start = from_ms + i as i64 * Edge::LEVEL_MS - first;
+            let end = start + Edge::LEVEL_MS;
+            let mut rows = after(start)..after(end - 1);
+            // Outside the read, use the nearest second with equal weights.
+            let outside = rows.is_empty();
+            if outside {
+                rows = if end <= 0 { 0..n.min(Self::SECOND) } else { n.saturating_sub(Self::SECOND)..n };
+            }
+            let mut power = [0.0; 4];
+            let mut total = 0.0;
+            for k in rows {
+                let t = k as i64 * Self::SHARE_MS;
+                let weight = if outside { 1.0 } else { (t - start).min(end - t) as f64 };
+                for (p, l) in power.iter_mut().zip(self.shares[k]) {
+                    *p += weight * super::loudness::edge_power(l);
+                }
+                total += weight;
+            }
+            for (p, out) in power.into_iter().zip(parts[i..].iter_mut().step_by(levels.len())) {
+                *out = (f64::from(level) - 20.0 * (p / total).log10()).round() as u8;
+            }
+        }
+        parts
     }
 
     /// The bar near `ms` where a part most surely begins; None without one.
@@ -1167,5 +1184,19 @@ mod tests {
         assert_eq!(levels[..5], [32, 32, 32, 42, 42]);
         assert_eq!(levels[15..], [28, 28, 255, 36, 36], "before it was listened to, as in its first second; and never past the quietest there is");
         assert!(EndRead::default().levels(&[20, 20], 0).is_empty());
+    }
+
+    #[test]
+    fn a_pickup_is_measured_on_the_clock_of_the_audio_block() {
+        let mut read = EndRead { voice: Parts { from_ms: 23, ..Parts::default() }, shares: vec![[255; 4]; 10], ..EndRead::default() };
+        read.shares[2][0] = 0; // 90 ms into the read
+        read.shares[5][3] = 0; // 210 ms into the read
+        // The five readings in each block have weights 10, 50, 90, 70, 30.
+        let levels = read.levels(&[20, 20], 23);
+        assert_eq!(&levels[..2], &[29, 255]);
+        assert_eq!(&levels[6..], &[255, 48]);
+        // The tail can start between predictions or right on one.
+        assert_eq!(read.levels(&[20], 33), [30, 255, 255, 255]);
+        assert_eq!(read.levels(&[20], 63), [34, 255, 255, 38]);
     }
 }

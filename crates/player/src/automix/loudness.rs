@@ -266,6 +266,13 @@ pub fn db(mean_square: f64) -> f64 {
     10.0 * mean_square.max(1e-12).log10()
 }
 
+/// Power for a half-decibel step in an analyzed edge. Both the rhythm
+/// reader and the planner visit these levels thousands of times.
+pub(super) fn edge_power(level: u8) -> f64 {
+    static POWERS: std::sync::LazyLock<[f64; 256]> = std::sync::LazyLock::new(|| std::array::from_fn(|l| 10f64.powf(-0.05 * l as f64)));
+    POWERS[usize::from(level)]
+}
+
 /// Momentary (400 ms) mean squares, one per 100 ms step: window `j` covers blocks `j..j+4`.
 fn momentary(blocks_k: &[f32]) -> impl Iterator<Item = f64> + '_ {
     blocks_k.windows(4.min(blocks_k.len()).max(1)).map(|w| w.iter().map(|v| *v as f64).sum::<f64>() / w.len() as f64)

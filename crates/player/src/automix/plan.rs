@@ -29,6 +29,7 @@ mod warp;
 use moves::{Move, Pair};
 use super::structure::{harmony_fit, key_distance, transposed_key};
 use super::curve::Curve;
+use super::loudness::edge_power;
 use super::phrase;
 use std::borrow::Cow;
 use super::tempo::fold;
@@ -690,12 +691,6 @@ fn on_its_stop(a: &TrackAnalysis, b: Option<&TrackAnalysis>, room: Room, s: &Aut
     let tail = if why_not.is_empty() { String::new() } else { format!(" ({why_not})") };
     p.reason = format!("on its stop, the next song under the ring-out{tail}");
     Some(p)
-}
-
-/// Power for each half-decibel step in an analyzed edge. A pair can try hundreds of windows.
-fn edge_power(level: u8) -> f64 {
-    static POWERS: std::sync::LazyLock<[f64; 256]> = std::sync::LazyLock::new(|| std::array::from_fn(|l| 10f64.powf(-0.05 * l as f64)));
-    POWERS[usize::from(level)]
 }
 
 /// `b` turned up or down to `lufs`, its opening's levels with it.
