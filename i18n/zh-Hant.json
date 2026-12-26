@@ -1481,7 +1481,6 @@
     "Narrower": "更窄",
     "Natural": "自然",
     "Navidrome and other servers": "Navidrome 等伺服器",
-    "Navidrome counts plays from when it was updated to 0.59, without skips or time listened.": "Navidrome 從更新到 0.59 時開始計數，不含略過次數和收聽時長。",
     "Navidrome, octo-fiesta or any Subsonic server": "Navidrome、octo-fiesta 或任何 Subsonic 伺服器",
     "Nearby": "附近",
     "Needed to restore it. It can't be recovered.": "還原時需要。無法找回。",
@@ -3133,6 +3132,11 @@
     "⏎ add · d no": "⏎ 新增 · d 拒絕",
     "⏎ let in · d no": "⏎ 允許加入 · d 拒絕",
     "⏎ listen": "⏎ 收聽",
-    "⏎ stop": "⏎ 停止"
+    "⏎ stop": "⏎ 停止",
+    "Couldn’t load your account’s listening history.": "無法載入此帳號的播放紀錄。",
+    "Navidrome counts plays since version 0.59. Time is estimated from known song lengths.": "Navidrome 從 0.59 版開始統計播放次數。收聽時間根據已知的歌曲長度估算。",
+    "Only recent account history is available. Time is estimated from known song lengths.": "僅顯示此帳號最近的播放紀錄。收聽時間根據已知的歌曲長度估算。",
+    "Sign in to see listening history across devices.": "請登入以查看所有裝置的播放紀錄。",
+    "This source doesn’t share listening history across devices.": "此來源不支援跨裝置共享播放紀錄。"
   }
 }

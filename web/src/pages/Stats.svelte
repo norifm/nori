@@ -15,6 +15,7 @@
   type Stats = {
     source: string;
     server: string | null;
+    dated: boolean;
     plays: number;
     listenedMs: number;
     tiles: { kind: string; value: number }[];
@@ -49,8 +50,9 @@
     const of = async (sync: boolean) => JSON.parse(await ask<string>("stats", p ?? c.opened, from, sync)) as Stats;
     // The plays kept from before show while the server is asked for the new ones.
     const kept = sync && (await of(false));
-    if (kept && kept.plays) shown(kept);
-    const d = await of(sync);
+    if (kept && kept.dated && kept.plays) shown(kept);
+    // An undated snapshot already came from the provider. Read it only once.
+    const d = kept && !kept.dated ? kept : await of(sync);
     if (d.server) synced = { opened, said: d.server };
     return d;
   });
@@ -60,7 +62,7 @@
   const lists = $derived.by(() => {
     const d = page.data;
     if (!d) return [];
-    const timed = (e: Entry) => (fromServer ? "" : W.time(e.listenedMs));
+    const timed = (e: Entry) => W.statsDuration(e.listenedMs, fromServer);
     return [
       { title: W.topSongs, round: false, rows: d.songs.map((e) => ({ ...e, sub: e.artist ?? "" })) },
       { title: W.topArtists, round: true, rows: d.artists.map((e) => ({ ...e, sub: timed(e) })) },
@@ -79,13 +81,15 @@
           <button class="chip" class:on={s === shownSource} aria-pressed={s === shownSource} onclick={() => (source = s)}>{W.statsSources[s]}</button>
         {/each}
       </span>
-      <span class="rule" aria-hidden="true"></span>
-      <!-- The periods are the chips [ and ] step (shortcuts.svelte.ts). -->
-      <span class="periods" data-key-chips use:underline={shownPeriod}>
-        {#each choices.periods as p (p)}
-          <button class="chip" class:on={p === shownPeriod} aria-pressed={p === shownPeriod} onclick={() => (period = p)}>{W.statsPeriods[p]}</button>
-        {/each}
-      </span>
+      {#if shownSource === "Device" || page.data?.dated !== false}
+        <span class="rule" aria-hidden="true"></span>
+        <!-- The periods are the chips [ and ] step (shortcuts.svelte.ts). -->
+        <span class="periods" data-key-chips use:underline={shownPeriod}>
+          {#each choices.periods as p (p)}
+            <button class="chip" class:on={p === shownPeriod} aria-pressed={p === shownPeriod} onclick={() => (period = p)}>{W.statsPeriods[p]}</button>
+          {/each}
+        </span>
+      {/if}
     </div>
   {/if}
   {#if page.data}
@@ -93,7 +97,7 @@
     <section class="hero">
       <div class="headline">
         <p class="plays">{d.plays}</p>
-        <p class="what">{W.statsHeadline(fromServer, d.listenedMs)}</p>
+        <p class="what">{W.statsHeadline(W.statsDuration(d.listenedMs, fromServer))}</p>
         {#if fromServer}<p class="note">{W.statsServerNote(server)}</p>{/if}
       </div>
       <ul class="tiles" class:five={d.tiles.length === 5}>

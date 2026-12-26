@@ -243,15 +243,19 @@ export const W = localized({
   /** The listening stats' choices, by the core's names (`StatsPeriod`, `StatsSource`). */
   statsPeriods: { Week: "Week", Month: "Month", Year: "Year", AllTime: "All time" } as Record<string, string>,
   statsSources: { Device: "This device", ServerAccount: "All devices" } as Record<string, string>,
-  /** Under the play count: the time listened; the server knows none. */
-  statsHeadline: (server: boolean, listenedMs: number) => (server ? t("plays on your server account") : tf("plays · %1$s listened", clock(listenedMs))),
-  /** What the server account's figures are, or why they are missing or old (the core's `ServerHistory`). */
-  statsServerNote: (h: string | null) =>
-    h === "Unreached"
-      ? t("Your server didn’t answer. Showing the plays fetched before.")
-      : h === "Unavailable"
-        ? t("Your server doesn’t share listening history. It needs Navidrome 0.59 or later and a password login.")
-        : t("Navidrome counts plays from when it was updated to 0.59, without skips or time listened."),
+  statsDuration: (ms: number, estimated: boolean) => estimated ? (ms > 0 ? "≈" + clock(ms) : "") : clock(ms),
+  statsHeadline: (time: string) => time ? tf("plays · %1$s listened", time) : t("plays on your server account"),
+  statsServerNote: (h: string | null) => {
+    switch (h) {
+      case "Recent": return t("Only recent account history is available. Time is estimated from known song lengths.");
+      case "SignInRequired": return t("Sign in to see listening history across devices.");
+      case "Unsupported": return t("This source doesn’t share listening history across devices.");
+      case "Failed": return t("Couldn’t load your account’s listening history.");
+      case "Unreached": return t("Your server didn’t answer. Showing the plays fetched before.");
+      case "Unavailable": return t("Your server doesn’t share listening history. It needs Navidrome 0.59 or later and a password login.");
+      default: return t("Navidrome counts plays since version 0.59. Time is estimated from known song lengths.");
+    }
+  },
   /** "Most around 21:00, mostly on Fridays". */
   statsHabit: (hour: number, weekday: number | null) => {
     const days = ta("stats_weekdays", ["Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays", "Sundays"]);

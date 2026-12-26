@@ -286,6 +286,7 @@ fn listening_curve(hours: &[f32]) -> String {
 /// Shows the listening stats `page`; `server`: how the server account's plays stood when asked for.
 fn show_stats(ui: &AppWindow, page: &nori_core::browse::StatsPage, server_history: Option<nori_core::browse::ServerHistory>) {
     use nori_core::browse::{ServerHistory, StatKind, StatsSource};
+    ui.set_stats_periods(if page.dated { words_model(nori_core::browse::StatsPeriod::ALL.map(words::stats_period)) } else { ModelRc::default() });
     let server = page.source == StatsSource::ServerAccount;
     let st = &page.stats;
     let mut covers = Vec::<SharedString>::new();
@@ -311,7 +312,7 @@ fn show_stats(ui: &AppWindow, page: &nori_core::browse::StatsPage, server_histor
     }
     ui.set_stats_summary(crate::ListeningSummary {
         plays: words::stats_plays(st.plays).into(),
-        time: if server { SharedString::default() } else { words::stats_time(st.listened_ms).into() },
+        time: words::stats_time(st.listened_ms, server).into(),
         music: music.join(if covers.is_empty() { "  ·  " } else { "\n" }).into(),
         covers: ModelRc::new(VecModel::from(covers)),
         activity: if has_activity { activity.join("  ·  ").into() } else { SharedString::default() },
@@ -320,7 +321,7 @@ fn show_stats(ui: &AppWindow, page: &nori_core::browse::StatsPage, server_histor
         peak: page.busiest_hour.unwrap_or_default() as i32,
         curve: listening_curve(&page.hours).into(),
         note: if server { words::stats_server_note(server_history) } else { "" }.into(),
-        warning: server && matches!(server_history, Some(ServerHistory::Unavailable | ServerHistory::Unreached)),
+        warning: server && !matches!(server_history, Some(ServerHistory::Current) | None),
     });
     let line = |title: &str, sub: String, plays: u32, art: Option<&str>| crate::RankLine {
         title: title.into(),
@@ -330,7 +331,7 @@ fn show_stats(ui: &AppWindow, page: &nori_core::browse::StatsPage, server_histor
     };
     let songs = st.top_songs.iter().map(|t| line(&t.song.title, t.song.artist.clone(), t.plays, t.song.cover_art.as_deref()));
     let artists = st.top_artists.iter().map(|t| {
-        let time = if server { String::new() } else { nori_core::numbers::clock(t.listened_ms / 1000, false) };
+        let time = words::stats_duration(t.listened_ms, server);
         line(&t.name, time, t.plays, None)
     });
     let albums = st.top_albums.iter().map(|t| line(&t.name, String::new(), t.plays, t.cover_art.as_deref()));
@@ -21204,8 +21205,20 @@ pub(crate) mod tests {
         let (songs, day, artists) = (middle(&ui, "Top songs").unwrap(), middle(&ui, "When you listen").unwrap(), middle(&ui, "Top artists").unwrap());
         assert!(songs.1 < day.1 && day.1 < artists.1, "narrow: songs, day, then the remaining lists");
         assert!(middle(&ui, "214 active days  ·  19-day streak").is_some());
-        assert!(ui.get_stats_summary().time.is_empty());
+        assert_eq!(ui.get_stats_summary().time, "≈77:38:00 listened");
+        assert_eq!(ui.get_stats_tops().row_data(1).unwrap().rows.row_data(0).unwrap().sub, "≈10:58:00");
+        let mut song = stats_sample(StatsSource::ServerAccount).stats.top_songs.remove(0).song;
+        song.id = "track".into();
+        song.duration = 200;
+        let recent = nori_core::history::recent_summary(vec![song.clone(), song], 10);
+        let page = nori_core::browse::StatsPage::recent(nori_core::browse::ServerHistory::Recent, Some(recent));
+        show_stats(&ui, &page, page.server);
+        keep_shot(&settled(&ui), "stats-recent");
+        assert_eq!(ui.get_stats_summary().time, "≈6:40 listened");
+        assert!(middle(&ui, "Year").is_none() && middle(&ui, "When you listen").is_none());
         choose_option(&ui, "All devices", 0);
+        show_stats(&ui, &stats_sample(StatsSource::Device), None);
+        settled(&ui);
         click(&ui, "Year");
         assert_eq!(*did.borrow(), ["stats", "source 1", "period 0", "source 0", "period 2"]);
 
@@ -21231,6 +21244,7 @@ pub(crate) mod tests {
         settled(&ui);
         assert!(middle(&ui, "0 plays").is_some() && middle(&ui, "When you listen").is_none());
         assert!(ui.get_stats_summary().warning && ui.get_stats_summary().covers.row_count() == 0);
+        assert!(ui.get_stats_summary().time.is_empty());
     }
 
     #[test]

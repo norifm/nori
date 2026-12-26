@@ -96,6 +96,12 @@ pub trait Provider: Send + Sync {
     /// (cache_policy.rs).
     async fn read(&self, client: &Client, read: Read) -> NetResult<Option<Answer>>;
 
+    /// Recent account history, newest first, for services without precise play timestamps.
+    /// None when the provider does not offer it.
+    async fn recent_plays(&self, _client: &Client) -> NetResult<Option<Vec<crate::Song>>> {
+        Ok(None)
+    }
+
     /// The regular feed and its optional (id, label) choices, or a single filtered feed.
     async fn home(&self, client: &Client, filter: Option<String>) -> NetResult<(Page, Vec<(String, String)>)> {
         if filter.is_some() {

@@ -877,14 +877,20 @@ enum Say {
     static func statsChoice(_ name: String) -> String {
         ["Week": L("Week"), "Month": L("Month"), "Year": L("Year"), "AllTime": L("All time"), "Device": L("This device"), "ServerAccount": L("All devices")][name] ?? name
     }
-    /// Under the play count: the time listened; the server knows none.
-    static func statsHeadline(server: Bool, ms: Int) -> String { server ? L("plays on your server account") : LF("plays · %@ listened", Fmt.clock(ms: ms)) }
+    static func statsDuration(_ ms: Int, estimated: Bool) -> String {
+        if estimated && ms <= 0 { return "" }
+        return (estimated ? "≈" : "") + Fmt.clock(ms: ms)
+    }
     /// What the server account's figures are, or why they are missing or old (the core's `ServerHistory`).
     static func statsServerNote(_ h: String?) -> String {
         switch h {
+        case "Recent": return L("Only recent account history is available. Time is estimated from known song lengths.")
+        case "SignInRequired": return L("Sign in to see listening history across devices.")
+        case "Unsupported": return L("This source doesn’t share listening history across devices.")
+        case "Failed": return L("Couldn’t load your account’s listening history.")
         case "Unreached": return L("Your server didn’t answer. Showing the plays fetched before.")
         case "Unavailable": return L("Your server doesn’t share listening history. It needs Navidrome 0.59 or later and a password login.")
-        default: return L("Navidrome counts plays from when it was updated to 0.59, without skips or time listened.")
+        default: return L("Navidrome counts plays since version 0.59. Time is estimated from known song lengths.")
         }
     }
     /// "Most around 21:00, mostly on Fridays".

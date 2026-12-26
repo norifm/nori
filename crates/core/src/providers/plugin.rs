@@ -431,6 +431,12 @@ impl Provider for PluginProvider {
         self.answer(client, read, None).await
     }
 
+    async fn recent_plays(&self, client: &Client) -> NetResult<Option<Vec<Song>>> {
+        let said = self.calls(client).call(|s, x| x.recent_plays(s)).await.ok_or_else(stopped)?;
+        let Some(said) = said else { return Ok(None) };
+        Ok(Some(self.heard(client, said).await?.into_iter().map(song).collect()))
+    }
+
     async fn home(&self, client: &Client, filter: Option<String>) -> NetResult<(Page, Vec<(String, String)>)> {
         let (said, filters) = self.calls(client).call(move |s, x| {
             s.data_mut().begin_home(filter);

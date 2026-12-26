@@ -3,6 +3,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use nori_core::browse::{ServerHistory, StatsPeriod, StatsSource};
 use nori_core::cache_policy::{Page, Read};
 use nori_core::client::Client;
 use nori_core::library::PageShown;
@@ -50,10 +51,18 @@ fn another_channel_chosen_shows_its_own_library() {
     let listed = |c: &Client| block_on(c.identities()).unwrap().into_iter().map(|i| (i.name, i.chosen)).collect::<Vec<_>>();
     assert_eq!(listed(&client), [("Ada".to_string(), true), ("Ada's covers".into(), false)]);
     assert_eq!(playlists_shown(&client), ["Ada"]);
+    let recent = || block_on(client.listening_stats(StatsPeriod::Year, StatsSource::ServerAccount, 0, true)).unwrap();
+    let page = recent();
+    assert_eq!(page.server, Some(ServerHistory::Recent));
+    assert!(!page.dated && page.hours.is_empty() && page.busiest_hour.is_none());
+    assert_eq!((page.stats.plays, page.stats.distinct_songs, page.stats.listened_ms), (2, 1, 360_000));
+    assert_eq!(page.stats.top_artists[0].name, "Ada");
+    assert_eq!(block_on(client.listening_stats(StatsPeriod::AllTime, StatsSource::Device, 0, false)).unwrap().stats.plays, 0);
     assert_eq!(block_on(client.account_picture()).as_deref(), Some("https://pictures.example/ada=s{size}"));
 
     block_on(client.choose_identity(1)).unwrap();
     assert_eq!(listed(&client), [("Ada".to_string(), false), ("Ada's covers".into(), true)]);
+    assert_eq!(recent().stats.top_artists[0].name, "Ada's covers");
     assert_eq!(playlists_shown(&client), ["Ada's covers"], "the kept list was the other channel's");
     assert_eq!(block_on(client.account_picture()).as_deref(), Some("https://pictures.example/covers=s{size}"));
 }

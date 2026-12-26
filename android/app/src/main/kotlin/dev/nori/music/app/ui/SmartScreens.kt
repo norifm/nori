@@ -62,6 +62,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.nori.music.app.vm.ActionsViewModel
 import dev.nori.music.app.vm.HistoryViewModel
+import dev.nori.music.app.vm.Load
 import dev.nori.music.app.vm.MixesViewModel
 import dev.nori.music.app.vm.MixViewModel
 import dev.nori.music.app.vm.MixCard
@@ -458,13 +459,15 @@ fun StatsScreen(vm: HistoryViewModel = viewModel()) {
                 Pick(source, StatsSource.entries, label = say::statsSource) { source = it }
             }
         }
-        PeriodTabs(period) { period = it }
+        if (source == StatsSource.DEVICE || (s as? Load.Ready)?.data?.dated != false) {
+            PeriodTabs(period) { period = it }
+        }
         LoadBox(s, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.GENRES) }) { page ->
             val st = page.stats
             val plays = remember(st.plays, say) { say.statsPlays(st.plays) }
             val peak = page.busiestHour?.toInt()
             val fromServer = page.source == StatsSource.SERVER_ACCOUNT
-            val warning = fromServer && (server == ServerHistory.UNAVAILABLE || server == ServerHistory.UNREACHED)
+            val warning = fromServer && server != null && server != ServerHistory.CURRENT
             val (music, activity) = remember(page) {
                 page.tiles.partition { it.kind == StatKind.SONGS || it.kind == StatKind.ARTISTS || it.kind == StatKind.ALBUMS }
             }
@@ -485,7 +488,7 @@ fun StatsScreen(vm: HistoryViewModel = viewModel()) {
                             plays, style = MaterialTheme.typography.headlineMedium,
                             autoSize = TextAutoSize.StepBased(20.sp, 30.sp), maxLines = 2,
                         )
-                        if (!fromServer) Text(say.statsTime(page), style = MaterialTheme.typography.bodyMedium)
+                        say.statsTime(page)?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
                         Spacer(Modifier.height(2.dp))
                         if (covers.isEmpty()) {
                             Text(
@@ -519,7 +522,7 @@ fun StatsScreen(vm: HistoryViewModel = viewModel()) {
                     )
                 }
 
-                Rankings(say.topArtists, st.topArtists) { t -> Rank(t.name, if (fromServer) "" else duration(t.listenedMs / 1000), t.plays) }
+                Rankings(say.topArtists, st.topArtists) { t -> Rank(t.name, words.statsDuration(t.listenedMs, fromServer), t.plays) }
                 Rankings(say.topAlbums, st.topAlbums) { t -> Rank(t.name, "", t.plays, vm.cover(t.coverArt, CoverSize.ROW)) }
                 Rankings(say.topGenres, st.topGenres) { t -> Rank(t.name, "", t.plays) }
                 if (fromServer && !warning) ServerNote(say.statsServerNote(server))

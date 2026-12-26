@@ -84,21 +84,23 @@ struct StatsPage: View {
                 .opacity(source.isEmpty ? 0 : 1)
             }
             if let f = page.failure { Empty(title: f.title, detail: f.detail, step: Say.tryAgain) { page.reload() } } else if !d.isEmpty {
-                HStack(spacing: 0) {
-                    ForEach(periods, id: \.self) { p in
-                        let on = p == period
-                        Button { read(p, source) } label: {
-                            Text(Say.statsChoice(p)).type(14, .semibold, most: 20).lineLimit(1).minimumScaleFactor(0.7).foregroundStyle(on ? look.text : look.soft)
-                                .animation(Theme.shared.fade, value: on).underlined(as: p)
-                                .padding(.horizontal, 4).frame(minHeight: 46)
+                if d["dated"] as? Bool != false {
+                    HStack(spacing: 0) {
+                        ForEach(periods, id: \.self) { p in
+                            let on = p == period
+                            Button { read(p, source) } label: {
+                                Text(Say.statsChoice(p)).type(14, .semibold, most: 20).lineLimit(1).minimumScaleFactor(0.7).foregroundStyle(on ? look.text : look.soft)
+                                    .animation(Theme.shared.fade, value: on).underlined(as: p)
+                                    .padding(.horizontal, 4).frame(minHeight: 46)
+                            }
+                            .buttonStyle(Quiet()).accessibilityAddTraits(on ? .isSelected : [])
+                            if p != periods.last { Spacer(minLength: 0) }
                         }
-                        .buttonStyle(Quiet()).accessibilityAddTraits(on ? .isSelected : [])
-                        if p != periods.last { Spacer(minLength: 0) }
                     }
+                    .padding(.horizontal, Space.gutter)
+                    .travellingLine(under: period)
                 }
-                .padding(.horizontal, Space.gutter)
-                .travellingLine(under: period)
-                let warns = fromServer && ["Unavailable", "Unreached"].contains(server)
+                let warns = fromServer && server != nil && server != "Current"
                 if warns { serverNote }
                 let tiles = (d["tiles"] as? [[String: Any]] ?? []).map { (kind: $0["k"] as? String ?? "", n: $0["n"] as? Int ?? 0) }
                 let music = tiles.filter { ["Songs", "Artists", "Albums"].contains($0.kind) }, activity = tiles.filter { !["Songs", "Artists", "Albums"].contains($0.kind) }
@@ -106,7 +108,8 @@ struct StatsPage: View {
                 HStack(spacing: Space.row) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(LP("stats_plays", d["plays"] as? Int ?? 0, "%d play", "%d plays")).type(28, .bold, .inter, most: 42).tracking(-0.7).lineLimit(2).minimumScaleFactor(0.7).contentTransition(.numericText())
-                        if !fromServer { Text(LF("%1$@ listened", Fmt.clock(ms: d["ms"] as? Int ?? 0))).type(15) }
+                        let time = Say.statsDuration(d["ms"] as? Int ?? 0, estimated: fromServer)
+                        if !time.isEmpty { Text(LF("%1$@ listened", time)).type(15) }
                         ForEach(music, id: \.kind) { t in Text(StatsPage.count(t.kind, t.n)).type(16).foregroundStyle(look.soft) }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -122,7 +125,7 @@ struct StatsPage: View {
                     Hours(shares: (d["hours"] as? [NSNumber] ?? []).map(\.doubleValue), peak: hour).padding(.horizontal, Space.gutter).padding(.top, Space.tight)
                     Text(activity.map { StatsPage.count($0.kind, $0.n) }.joined(separator: "  ·  ")).type(15).foregroundStyle(look.soft).padding(.horizontal, Space.gutter).padding(.top, Space.tight)
                 }
-                list(Say.topArtists, d["artists"], pictured: false) { fromServer ? "" : Fmt.clock(ms: $0["ms"] as? Int ?? 0) }
+                list(Say.topArtists, d["artists"], pictured: false) { Say.statsDuration($0["ms"] as? Int ?? 0, estimated: fromServer) }
                 list(Say.topAlbums, d["albums"]) { _ in "" }
                 list(Say.topGenres, d["genres"], pictured: false) { _ in "" }
                 if fromServer, !warns { serverNote }

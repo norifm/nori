@@ -1670,6 +1670,7 @@ pub mod hints {
     pub const OFFER: Hints = &[("enter", "resume"), ("d", "close"), ("/", "search"), ("1-9", "go"), ("?", "keys")];
     pub const HISTORY: Hints = &[("enter", "play"), ("m", "menu"), ("#", "listening stats"), ("c", "clear"), ("?", "keys")];
     pub const STATS: Hints = &[("[ ]", "period"), ("*", "this device, all devices"), ("↑ ↓", "scroll"), ("esc", "back"), ("?", "keys")];
+    pub const RECENT_STATS: Hints = &[("*", "this device, all devices"), ("↑ ↓", "scroll"), ("esc", "back"), ("?", "keys")];
     pub const PAGE: Hints = &[("enter", "play"), ("m", "menu"), ("x", "play all"), ("X", "shuffle"), ("f", "favorite"), ("esc", "back"), ("?", "keys")];
     /// A genre's or a decade's page showing the Library's Albums, Artists or Songs, with their keys.
     pub const SCOPE_ALBUMS: Hints = &[("enter", "open"), ("m", "menu"), ("x", "play all"), ("S", "sort"), ("V", "↑↓"), ("T", "filter"), ("/", "find"), ("[ ]", "view"), ("esc", "back"), ("?", "keys")];
@@ -2204,21 +2205,30 @@ pub fn stats_period(p: nori_core::browse::StatsPeriod) -> &'static str {
     }
 }
 
-/// After the play count: the time listened; the server knows none.
-pub fn stats_headline(p: &nori_core::browse::StatsPage) -> String {
-    match p.source {
-        nori_core::browse::StatsSource::Device => tr("plays · {value} listened").replace("{value}", &(clock(p.stats.listened_ms)).to_string()),
-        nori_core::browse::StatsSource::ServerAccount => tr("plays on your server account").into(),
+pub fn stats_duration(ms: i64, estimated: bool) -> String {
+    if estimated && ms <= 0 {
+        return String::new();
     }
+    let time = clock(ms);
+    if estimated { format!("≈{time}") } else { time }
+}
+
+pub fn stats_headline(p: &nori_core::browse::StatsPage) -> String {
+    let time = stats_duration(p.stats.listened_ms, p.source == nori_core::browse::StatsSource::ServerAccount);
+    if time.is_empty() { tr("plays on your server account").into() } else { tr("plays · {value} listened").replace("{value}", &time) }
 }
 
 /// What the server account's figures are, or why they are missing or old.
 pub fn stats_server_note(h: Option<nori_core::browse::ServerHistory>) -> &'static str {
     use nori_core::browse::ServerHistory;
     match h {
+        Some(ServerHistory::Recent) => tr("Only recent account history is available. Time is estimated from known song lengths."),
+        Some(ServerHistory::SignInRequired) => tr("Sign in to see listening history across devices."),
+        Some(ServerHistory::Unsupported) => tr("This source doesn’t share listening history across devices."),
+        Some(ServerHistory::Failed) => tr("Couldn’t load your account’s listening history."),
         Some(ServerHistory::Unreached) => tr("Your server didn’t answer. Showing the plays fetched before."),
         Some(ServerHistory::Unavailable) => tr("Your server doesn’t share listening history. It needs Navidrome 0.59 or later and a password login."),
-        Some(ServerHistory::Current) | None => tr("Navidrome counts plays from when it was updated to 0.59, without skips or time listened."),
+        Some(ServerHistory::Current) | None => tr("Navidrome counts plays since version 0.59. Time is estimated from known song lengths."),
     }
 }
 

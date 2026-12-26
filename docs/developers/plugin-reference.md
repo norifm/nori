@@ -286,6 +286,12 @@ original input.
 | `notification` | `Notification` | `buttons` |
 | `account` | `Account` | `id` |
 | `onboard-eq` | `OnboardEq` | `read`, `rounded`, `write`, `store` |
+| `listening` | `Listening` | `recent-plays` for a provider's **All devices** stats |
+
+A provider that offers recent history without precise dates can implement `Listening` and
+declare `listening` alongside `provider`. Return one song per entry, newest first, including
+repeats. nori estimates listening time from known durations and leaves out date filters,
+activity charts and skips. The snapshot stays out of the library and device history.
 
 `slots` also declares `page`. nori does not call it.
 

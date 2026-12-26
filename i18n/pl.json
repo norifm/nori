@@ -1643,7 +1643,6 @@
     "Narrower": "Węższe",
     "Natural": "Naturalny",
     "Navidrome and other servers": "Navidrome i inne serwery",
-    "Navidrome counts plays from when it was updated to 0.59, without skips or time listened.": "Navidrome liczy odtworzenia od aktualizacji do 0.59, bez pominięć i czasu słuchania.",
     "Navidrome, octo-fiesta or any Subsonic server": "Navidrome, octo-fiesta lub dowolny serwer Subsonic",
     "Nearby": "W pobliżu",
     "Needed to restore it. It can't be recovered.": "Potrzebne do przywrócenia. Nie da się go odzyskać.",
@@ -3295,6 +3294,11 @@
     "⏎ add · d no": "⏎ dodaj · d nie",
     "⏎ let in · d no": "⏎ wpuść · d nie",
     "⏎ listen": "⏎ słuchaj",
-    "⏎ stop": "⏎ zatrzymaj"
+    "⏎ stop": "⏎ zatrzymaj",
+    "Couldn’t load your account’s listening history.": "Nie udało się wczytać historii słuchania z Twojego konta.",
+    "Navidrome counts plays since version 0.59. Time is estimated from known song lengths.": "Navidrome liczy odtworzenia od wersji 0.59. Szacowany czas obejmuje utwory o znanej długości.",
+    "Only recent account history is available. Time is estimated from known song lengths.": "Widać tylko ostatnie odtworzenia z tego konta. Czas oszacowano na podstawie znanych długości utworów.",
+    "Sign in to see listening history across devices.": "Zaloguj się, aby zobaczyć historię słuchania ze wszystkich urządzeń.",
+    "This source doesn’t share listening history across devices.": "To źródło nie udostępnia historii słuchania między urządzeniami."
   }
 }

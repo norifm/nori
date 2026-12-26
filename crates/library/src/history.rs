@@ -14,7 +14,7 @@ use nori_db as db;
 use nori_model::model::*;
 use rusqlite::{params, Connection, OptionalExtension};
 
-use crate::browse::DAY_MS;
+use crate::browse::{StatsSource, DAY_MS};
 
 const HALF_LIFE_MS: f64 = 30.0 * 86_400_000.0;
 /// 2020-01-01. f64 holds `2^((t - EPOCH) / HALF_LIFE)` until the 2100s.
@@ -107,7 +107,7 @@ fn tally(map: &mut HashMap<String, TopEntry>, key: String, id: &str, name: &str,
         t.cover_art = cover();
     }
     t.plays += heard.plays;
-    t.listened_ms += heard.ms;
+    t.listened_ms = t.listened_ms.saturating_add(heard.ms);
 }
 
 /// (how many there are, the first `top` of them)
@@ -133,7 +133,7 @@ const SERVER_PLAYS: &str = concat!("SELECT id row, server, song_id, 0 skipped, 0
 /// The listening statistics of this device's plays between `from_ms` and `to_ms`, with the `top` songs,
 /// artists and albums.
 pub fn summary(c: &Connection, from_ms: i64, to_ms: i64, top: u32) -> rusqlite::Result<ListeningStats> {
-    summarize(c, &device_plays(), params![from_ms, to_ms], top)
+    summarize(c, StatsSource::Device, params![from_ms, to_ms], top)
 }
 
 /// The time heard on this device from `from_ms` to `to_ms`, whatever the profile, and the local days it was on.
@@ -141,14 +141,14 @@ pub fn listened(c: &Connection, from_ms: i64, to_ms: i64) -> rusqlite::Result<(i
     c.query_row("SELECT coalesce(sum(heard_ms), 0), count(DISTINCT day) FROM plays WHERE started_ms>=?1 AND started_ms<?2", params![from_ms, to_ms], |r| Ok((r.get(0)?, r.get(1)?)))
 }
 
-/// [`summary`] of the server account's plays, charted at `tz_offset_ms`. Skips and time heard are zero:
-/// the server does not know them.
+/// The server knows no skips or time heard. Estimate time from indexed song lengths after
+/// grouping, so a missing song still counts and no play needs an extra lookup.
 pub fn server_summary(c: &Connection, from_ms: i64, to_ms: i64, tz_offset_ms: i32, top: u32) -> rusqlite::Result<ListeningStats> {
-    summarize(c, SERVER_PLAYS, params![from_ms, to_ms, tz_offset_ms], top)
+    summarize(c, StatsSource::ServerAccount, params![from_ms, to_ms, tz_offset_ms], top)
 }
 
 /// One song's plays in a period, added up.
-#[derive(Default)]
+#[derive(Default, Clone, Copy)]
 struct Heard {
     plays: u32,
     skips: u32,
@@ -157,7 +157,11 @@ struct Heard {
     first_ms: i64,
 }
 
-fn summarize(c: &Connection, plays: &str, p: &[&dyn rusqlite::ToSql], top: u32) -> rusqlite::Result<ListeningStats> {
+fn summarize(c: &Connection, source: StatsSource, p: &[&dyn rusqlite::ToSql], top: u32) -> rusqlite::Result<ListeningStats> {
+    let plays = match source {
+        StatsSource::Device => &device_plays(),
+        StatsSource::ServerAccount => SERVER_PLAYS,
+    };
     let top = top as usize;
     let mut out = ListeningStats { plays_per_hour: vec![0; 24], plays_per_weekday: vec![0; 7], ..Default::default() };
     let mut left = db::Undecodable::new("listening stats");
@@ -230,12 +234,18 @@ fn summarize(c: &Connection, plays: &str, p: &[&dyn rusqlite::ToSql], top: u32) 
     // Every song names an artist, an album and a genre; only the top ones are shown as songs.
     let (mut artists, mut albums, mut genres) = (HashMap::new(), HashMap::new(), HashMap::new());
     let mut first_ms = i64::MAX;
-    let mut named = c.prepare_cached("SELECT artist, artist_id, album, album_id, genre, cover_art, nullif(server, sid()) FROM items WHERE server=?1 AND kind=2 AND id=?2")?;
+    let mut named = c.prepare_cached("SELECT artist, artist_id, album, album_id, genre, cover_art, nullif(server, sid()), duration FROM items WHERE server=?1 AND kind=2 AND id=?2")?;
     let mut whole = c.prepare_cached(&format!("SELECT {} FROM items i WHERE server=?1 AND kind=2 AND id=?2", db::items::SONG))?;
     for (server, id, heard) in songs {
         let mut rows = named.query([server, id])?;
         // Not indexed: the index was dropped (server change) after the listen. It still counts, it just has no name.
         let Some(r) = rows.next()? else { continue };
+        let mut heard = *heard;
+        if source == StatsSource::ServerAccount {
+            let duration = left.kept(r.get::<_, Option<u32>>(7))?.flatten().unwrap_or_default();
+            heard.ms = i64::from(duration).saturating_mul(1000).saturating_mul(i64::from(heard.plays));
+            out.listened_ms = out.listened_ms.saturating_add(heard.ms);
+        }
         first_ms = first_ms.min(heard.first_ms);
         let text = |i| -> rusqlite::Result<Option<&str>> { Ok(r.get_ref(i)?.as_str_or_null()?) };
         let read = || Ok((text(0)?.unwrap_or(""), text(1)?, text(2)?.unwrap_or(""), text(3)?, text(4)?, text(5)?, text(6)?));
@@ -247,14 +257,14 @@ fn summarize(c: &Connection, plays: &str, p: &[&dyn rusqlite::ToSql], top: u32) 
         }
         if !artist.is_empty() || artist_id.is_some() {
             let id = artist_id.unwrap_or("");
-            tally(&mut artists, if id.is_empty() { artist.to_lowercase() } else { id.to_string() }, id, artist, cover, heard);
+            tally(&mut artists, if id.is_empty() { artist.to_lowercase() } else { id.to_string() }, id, artist, cover, &heard);
         }
         if !album.is_empty() || album_id.is_some() {
             let id = album_id.unwrap_or("");
-            tally(&mut albums, if id.is_empty() { format!("{artist}\0{album}").to_lowercase() } else { id.to_string() }, id, album, cover, heard);
+            tally(&mut albums, if id.is_empty() { format!("{artist}\0{album}").to_lowercase() } else { id.to_string() }, id, album, cover, &heard);
         }
         if let Some(g) = genre.filter(|g| !g.is_empty()) {
-            tally(&mut genres, g.to_lowercase(), "", g, cover, heard);
+            tally(&mut genres, g.to_lowercase(), "", g, cover, &heard);
         }
     }
     (out.distinct_artists, out.top_artists) = ranked(artists, top);
@@ -275,6 +285,55 @@ fn summarize(c: &Connection, plays: &str, p: &[&dyn rusqlite::ToSql], top: u32) 
         .optional();
     out.first_play = left.kept(first)?.flatten();
     Ok(out)
+}
+
+/// A service's recent history lists songs, sometimes more than once, without play timestamps.
+/// Keep the service's order for ties. Never index the songs or turn them into dated listens.
+pub fn recent_summary(plays: Vec<Song>, top: u32) -> ListeningStats {
+    let mut out = ListeningStats::default();
+    let mut positions = HashMap::new();
+    let mut songs = Vec::new();
+    for song in plays.into_iter().filter(|s| !s.id.is_empty()) {
+        let ms = i64::from(song.duration) * 1000;
+        let i = *positions.entry(song.id.clone()).or_insert_with(|| {
+            songs.push(TopSong { song, plays: 0, listened_ms: 0 });
+            songs.len() - 1
+        });
+        songs[i].plays += 1;
+        songs[i].listened_ms = songs[i].listened_ms.saturating_add(ms);
+        out.plays += 1;
+        out.listened_ms = out.listened_ms.saturating_add(ms);
+    }
+    out.distinct_songs = songs.len() as u32;
+    songs.sort_by_key(|s| std::cmp::Reverse(s.plays));
+    rank_songs(&mut out, songs, top as usize);
+    out
+}
+
+/// Tally all songs before truncating any list.
+fn rank_songs(out: &mut ListeningStats, mut songs: Vec<TopSong>, top: usize) {
+    let (mut artists, mut albums, mut genres) = (HashMap::new(), HashMap::new(), HashMap::new());
+    for t in &songs {
+        let s = &t.song;
+        let cover = || s.cover_art.clone();
+        let heard = Heard { plays: t.plays, ms: t.listened_ms, ..Default::default() };
+        if !s.artist.is_empty() || s.artist_id.is_some() {
+            let id = s.artist_id.as_deref().unwrap_or("");
+            tally(&mut artists, if id.is_empty() { s.artist.to_lowercase() } else { id.to_string() }, id, &s.artist, cover, &heard);
+        }
+        if !s.album.is_empty() || s.album_id.is_some() {
+            let id = s.album_id.as_deref().unwrap_or("");
+            tally(&mut albums, if id.is_empty() { format!("{}\0{}", s.artist, s.album).to_lowercase() } else { id.to_string() }, id, &s.album, cover, &heard);
+        }
+        if let Some(g) = s.genre.as_deref().filter(|g| !g.is_empty()) {
+            tally(&mut genres, g.to_lowercase(), "", g, cover, &heard);
+        }
+    }
+    (out.distinct_artists, out.top_artists) = ranked(artists, top);
+    (out.distinct_albums, out.top_albums) = ranked(albums, top);
+    (_, out.top_genres) = ranked(genres, top);
+    songs.truncate(top);
+    out.top_songs = songs;
 }
 
 /// One play of the server account's history: its id there (later submissions have higher ones), the

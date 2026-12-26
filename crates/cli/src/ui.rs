@@ -534,6 +534,7 @@ fn hints(app: &App) -> &'static [(&'static str, &'static str)] {
         View::Albums | View::Songs => h::SORTED,
         View::All => h::ALL,
         View::History => h::HISTORY,
+        View::Stats if !app.stats.dated() => h::RECENT_STATS,
         View::Stats => h::STATS,
         View::Artists => h::ARTISTS,
         _ => h::LIBRARY,
@@ -1053,7 +1054,7 @@ fn stats(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
     let chosen = |on: bool| if on { bold().fg(t.ink).add_modifier(Modifier::UNDERLINED) } else { t.dim() };
     let sources = StatsSource::ALL.iter().enumerate().map(|(i, s)| (crate::text::stats_source(*s), *s == st.source, Button::StatsSource(i as u8)));
     let periods = StatsPeriod::ALL.iter().enumerate().map(|(i, p)| (crate::text::stats_period(*p), *p == st.period, Button::StatsPeriod(i as u8)));
-    for (k, (name, on, b)) in sources.chain(periods).enumerate() {
+    for (k, (name, on, b)) in sources.chain(periods.filter(|_| st.dated())).enumerate() {
         let w = name.width() as u16;
         if x + w > body.x + body.width {
             break;
@@ -1092,10 +1093,10 @@ fn stats(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
     }
     let st_ = &page.stats;
     let server = page.source == StatsSource::ServerAccount;
-    let entries = |v: &[nori_core::TopEntry], timed: bool| v.iter().map(|e| (e.name.clone(), if timed { clock(e.listened_ms) } else { String::new() }, e.plays)).collect::<Vec<_>>();
+    let entries = |v: &[nori_core::TopEntry], timed: bool| v.iter().map(|e| (e.name.clone(), if timed { crate::text::stats_duration(e.listened_ms, server) } else { String::new() }, e.plays)).collect::<Vec<_>>();
     let tops = [
         (crate::text::top_songs(), st_.top_songs.iter().map(|s| (s.song.title.clone(), s.song.artist.clone(), s.plays)).collect::<Vec<_>>()),
-        (crate::text::top_artists(), entries(&st_.top_artists, !server)),
+        (crate::text::top_artists(), entries(&st_.top_artists, true)),
         (crate::text::top_albums(), entries(&st_.top_albums, false)),
         (crate::text::top_genres(), entries(&st_.top_genres, false)),
     ];

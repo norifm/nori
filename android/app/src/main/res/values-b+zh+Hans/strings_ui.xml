@@ -764,7 +764,11 @@
     <string name="stats_all_devices">所有设备</string>
     <string name="stats_server_unreached">服务器未响应。显示之前获取的播放记录。</string>
     <string name="stats_server_unavailable">你的服务器不共享收听历史。需要 Navidrome 0.59 或更高版本，并使用密码登录。</string>
-    <string name="stats_server_since">Navidrome 从更新到 0.59 时开始计数，不含跳过次数和收听时长。</string>
+    <string name="stats_server_recent">仅显示此账号最近的播放记录。收听时间根据已知的歌曲时长估算。</string>
+    <string name="stats_server_sign_in">请登录以查看所有设备的播放记录。</string>
+    <string name="stats_server_unsupported">此来源不支持跨设备共享播放记录。</string>
+    <string name="stats_server_failed">无法加载此账号的播放记录。</string>
+    <string name="stats_server_since">Navidrome 从 0.59 版开始统计播放次数。收听时间根据已知的歌曲时长估算。</string>
     <string name="stats_habit">最常在 %1$d:00 左右</string>
     <string name="stats_day">%1$s听歌最多</string>
     <string-array name="stats_weekdays">

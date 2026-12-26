@@ -320,6 +320,7 @@
 "Could not sync the playlist" = "No se pudo sincronizar la playlist";
 "Couldn’t connect to the Jam" = "No se pudo conectar al Jam";
 "Couldn’t join the Jam" = "No se pudo unir a la Jam";
+"Couldn’t load your account’s listening history." = "No se pudo cargar el historial de escucha de tu cuenta.";
 "Couldn’t open the browser. Copy the link to open it yourself." = "No se pudo abrir el navegador. Copia el enlace y ábrelo tú.";
 "Couldn’t reach %1$@. Nothing changed." = "No se pudo conectar con %1$@. No cambió nada.";
 "Couldn’t reach that address." = "No se pudo acceder a esa dirección.";
@@ -699,7 +700,7 @@
 "Narrower" = "Más estrecha";
 "Natural" = "Natural";
 "Navidrome and other servers" = "Navidrome y otros servidores";
-"Navidrome counts plays from when it was updated to 0.59, without skips or time listened." = "Navidrome cuenta las reproducciones desde que se actualizó a 0.59, sin saltos ni tiempo escuchado.";
+"Navidrome counts plays since version 0.59. Time is estimated from known song lengths." = "Navidrome cuenta las reproducciones desde la versión 0.59. El tiempo se estima con la duración conocida de las canciones.";
 "Navidrome, octo-fiesta or any Subsonic server" = "Navidrome, octo-fiesta o cualquier servidor Subsonic";
 "Nearby" = "Cerca";
 "Needed to restore it. It can't be recovered." = "Se necesita para restaurarla. No se puede recuperar.";
@@ -820,6 +821,7 @@
 "Online lyrics" = "Letras en línea";
 "Online services" = "Servicios en línea";
 "Only SOCKS5 proxies work here." = "Aquí solo funcionan proxies SOCKS5.";
+"Only recent account history is available. Time is estimated from known song lengths." = "Solo está disponible el historial reciente de la cuenta. El tiempo se estima con la duración conocida de las canciones.";
 "Only songs from %@" = "Solo canciones de %@";
 "Only your devices can read it" = "Solo tus dispositivos pueden leerla";
 "Open" = "Abrir";
@@ -1086,6 +1088,7 @@
 "Sign in again to download." = "Vuelve a iniciar sesión para descargar.";
 "Sign in to %1$@" = "Iniciar sesión en %1$@";
 "Sign in to %1$@?" = "¿Iniciar sesión en %1$@?";
+"Sign in to see listening history across devices." = "Inicia sesión para ver el historial de todos tus dispositivos.";
 "Sign in with a code" = "Iniciar sesión con un código";
 "Sign out" = "Cerrar sesión";
 "Signed in" = "Sesión iniciada";
@@ -1307,6 +1310,7 @@
 "This song could not be found." = "No se encontró esta canción.";
 "This song could not be played." = "No se pudo reproducir esta canción.";
 "This song’s audio is unsupported or damaged." = "El audio de esta canción no es compatible o está dañado.";
+"This source doesn’t share listening history across devices." = "Esta fuente no comparte el historial de escucha entre dispositivos.";
 "This user is not allowed to do that." = "Este usuario no tiene permiso para hacer eso.";
 "Through %@" = "A través de %@";
 "Thursdays" = "los jueves";
@@ -1509,8 +1513,6 @@
 "phone" = "teléfono";
 "play history" = "historial de reproducción";
 "playlists" = "playlists";
-"plays on your server account" = "reproducciones en tu cuenta del servidor";
-"plays · %@ listened" = "reproducciones · %@ de escucha";
 "recent searches" = "búsquedas recientes";
 "second address" = "segunda dirección";
 "settings" = "ajustes";
