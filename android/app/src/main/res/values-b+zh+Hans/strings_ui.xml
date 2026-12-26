@@ -193,6 +193,9 @@
     <string name="match_all">满足全部</string>
     <string name="match_any">满足任一</string>
     <string name="remove_rule">删除规则</string>
+    <string name="add_group">添加分组</string>
+    <string name="remove_group">移除分组</string>
+    <string name="unreadable_smart">无法读取此智能歌单的规则。</string>
     <string name="add_rule">添加规则</string>
     <string name="sort_by">排序方式</string>
     <string name="sort_by_order">按%1$s排序</string>

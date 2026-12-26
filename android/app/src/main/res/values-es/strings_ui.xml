@@ -196,6 +196,9 @@
     <string name="match_all">Todas las reglas</string>
     <string name="match_any">Cualquier regla</string>
     <string name="remove_rule">Quitar regla</string>
+    <string name="add_group">Añadir grupo</string>
+    <string name="remove_group">Eliminar grupo</string>
+    <string name="unreadable_smart">No se pueden leer las reglas de esta playlist inteligente.</string>
     <string name="add_rule">Añadir regla</string>
     <string name="sort_by">Ordenar por</string>
     <string name="sort_by_order">Ordenar por %1$s</string>

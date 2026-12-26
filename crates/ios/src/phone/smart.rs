@@ -1,6 +1,6 @@
-//! The smart playlist editor over the core's flat draft (`nori_library::smart::draft`).
+//! The smart playlist editor over the core's draft (`nori_library::smart::draft`).
 
-use nori_core::smart::draft::{smart_edit_open, smart_edit_prepare, smart_edit_schema, SmartEdit, SmartEditRule};
+use nori_core::smart::draft::{smart_edit_open, smart_edit_prepare, smart_edit_schema, SmartEdit, SmartEditGroup, SmartEditRule};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -13,17 +13,12 @@ pub(super) struct Draft {
     id: String,
     name: String,
     all: bool,
-    rules: Vec<DraftRule>,
+    rules: Vec<SmartEditRule>,
+    #[serde(default)]
+    groups: Vec<SmartEditGroup>,
     sort: String,
     descending: bool,
     limit: i32,
-}
-
-#[derive(Debug, Deserialize)]
-struct DraftRule {
-    field: String,
-    op: String,
-    value: String,
 }
 
 pub(super) fn schema() -> Value {
@@ -46,18 +41,12 @@ pub(super) fn open_draft(id: &str) -> Answer {
             Some(list.into_iter().find(|p| p.id == id).ok_or_else(|| Failed::Refused("gone".into(), None))?)
         }
     };
-    let e = smart_edit_open(saved);
-    // A definition with groups within groups is not one the form can show: it opens as a new one.
-    if builtin.is_none() && e.id != id {
-        return Ok(Value::Null);
-    }
-    let rules: Vec<Value> = e.rules.iter().map(|r| json!({ "field": r.field, "op": r.op, "value": r.value })).collect();
-    Ok(json!({ "id": e.id, "builtin": builtin, "name": e.name, "all": e.all, "rules": rules, "sort": e.sort_field, "descending": e.descending, "limit": e.limit }))
+    let Some(e) = smart_edit_open(saved) else { return Ok(Value::Null) };
+    Ok(json!({ "id": e.id, "builtin": builtin, "name": e.name, "all": e.all, "rules": e.rules, "groups": e.groups, "sort": e.sort_field, "descending": e.descending, "limit": e.limit }))
 }
 
 pub(super) fn save(d: Draft) -> Answer {
-    let rules = d.rules.into_iter().map(|r| SmartEditRule { field: r.field, op: r.op, value: r.value }).collect();
-    let ready = smart_edit_prepare(SmartEdit { id: d.id, name: d.name, all: d.all, rules, sort_field: d.sort, descending: d.descending, limit: d.limit });
+    let ready = smart_edit_prepare(SmartEdit { id: d.id, name: d.name, all: d.all, rules: d.rules, groups: d.groups, sort_field: d.sort, descending: d.descending, limit: d.limit });
     if let Some(problem) = ready.error {
         return Err(Failed::Refused(format!("Smart{problem:?}"), None));
     }

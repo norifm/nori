@@ -1,23 +1,28 @@
-//! The smart playlist editor: a flat list of rules, as a form shows them, to and from the definition JSON.
-//!
-//! The editor only writes one group of plain rules; a definition with nested groups is not something it
-//! can show, and reading one back says so (None) so the caller keeps it as it is. What it writes is the
-//! same JSON a hand-written definition would be (see the top of `smart.rs`).
+//! Smart playlist forms support plain rules and sibling groups of plain rules.
+//! Deeper trees can still play, but must never open as an editable partial draft.
 
 use std::collections::HashMap;
 
 use nori_model::{CoreError, SmartPlaylist, SmartProblem};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::{parse, FIELDS, Kind};
 
 /// One condition as the form holds it: `value` is what was typed.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct SmartEditRule {
     pub field: String,
     pub op: String,
     pub value: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct SmartEditGroup {
+    pub all: bool,
+    pub rules: Vec<SmartEditRule>,
 }
 
 /// A smart playlist as the editor holds it. `limit` 0 is no limit.
@@ -28,6 +33,7 @@ pub struct SmartEdit {
     pub name: String,
     pub all: bool,
     pub rules: Vec<SmartEditRule>,
+    pub groups: Vec<SmartEditGroup>,
     pub sort_field: String,
     pub descending: bool,
     pub limit: i32,
@@ -98,19 +104,29 @@ fn quoted(s: &str) -> String {
     Value::from(s).to_string()
 }
 
-/// Written by hand rather than through a map so the keys come out in the order a person reads them.
-fn to_json(d: &SmartEdit) -> String {
+fn filled(r: &SmartEditRule) -> bool {
+    !r.value.trim().is_empty() || FLAG_OPS.contains(&r.op.as_str())
+}
+
+fn rule_json(rows: &[SmartEditRule]) -> Vec<String> {
     let flag = |op: &str| FLAG_OPS.contains(&op);
     // A rule with nothing typed in is left out, unless it is one that takes no value.
-    let rules: Vec<String> = d
-        .rules
+    rows
         .iter()
-        .filter(|r| !r.value.trim().is_empty() || flag(&r.op))
+        .filter(|r| filled(r))
         .map(|r| {
             let value = if flag(&r.op) { String::new() } else { format!(",\"value\":{}", value_of(r)) };
             format!("{{\"field\":{},\"op\":{}{value}}}", quoted(&r.field), quoted(&r.op))
         })
-        .collect();
+        .collect()
+}
+
+/// Keep the keys in the order the form shows them.
+fn to_json(d: &SmartEdit) -> String {
+    let mut rules = rule_json(&d.rules);
+    for group in &d.groups {
+        rules.push(format!(r#"{{"all":{},"rules":[{}]}}"#, group.all, rule_json(&group.rules).join(",")));
+    }
     let limit = if d.limit > 0 { format!(",\"limit\":{}", d.limit) } else { String::new() };
     format!(
         "{{\"match\":{{\"all\":{},\"rules\":[{}]}},\"sort\":{{\"field\":{},\"descending\":{},\"seed\":1}}{limit}}}",
@@ -148,38 +164,61 @@ fn int_of(v: Option<&Value>, fallback: i32) -> i32 {
     }
 }
 
-fn default_rule() -> SmartEditRule {
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn smart_default_rule() -> SmartEditRule {
     SmartEditRule { field: "genre".into(), op: "contains".into(), value: String::new() }
+}
+
+fn read_rule(r: &Value) -> Option<SmartEditRule> {
+    let value = match r.get("value") {
+        None => String::new(),
+        Some(Value::Array(a)) => a.iter().map(text_of).collect::<Vec<_>>().join(" "),
+        Some(v) => text_of(v),
+    };
+    let rule = SmartEditRule { field: text_of(r.get("field")?), op: text_of(r.get("op")?), value };
+    // Empty comparisons would disappear on save.
+    (r.get("rules").is_none() && filled(&rule)).then_some(rule)
 }
 
 fn read(p: &SmartPlaylist) -> Option<SmartEdit> {
     let o: Map<String, Value> = serde_json::from_str(&p.json).ok()?;
-    let m = o.get("match").and_then(Value::as_object);
+    let empty = Map::new();
+    let m = match o.get("match") {
+        None | Some(Value::Null) => &empty,
+        Some(value) => value.as_object()?,
+    };
     let mut rules = Vec::new();
-    if let Some(list) = m.and_then(|m| m.get("rules")).and_then(Value::as_array) {
-        for r in list {
-            let r = r.as_object()?;
-            // A nested group: not something a flat form can show.
-            if r.contains_key("rules") {
-                return None;
+    let mut groups = Vec::new();
+    if let Some(list) = m.get("rules") {
+        for r in list.as_array()? {
+            if let Some(children) = r.get("rules") {
+                let rules = children.as_array()?.iter().map(read_rule).collect::<Option<Vec<_>>>()?;
+                if rules.is_empty() {
+                    return None;
+                }
+                groups.push(SmartEditGroup { all: flag_of(r.get("all"), true), rules });
+            } else {
+                rules.push(read_rule(r)?);
             }
-            let value = match r.get("value") {
-                None => String::new(),
-                Some(Value::Array(a)) => a.iter().map(text_of).collect::<Vec<_>>().join(" "),
-                Some(v) => text_of(v),
-            };
-            rules.push(SmartEditRule { field: text_of(r.get("field")?), op: text_of(r.get("op")?), value });
         }
     }
-    if rules.is_empty() {
-        rules.push(default_rule());
+    // A grouped definition from outside the form may use features it cannot write back.
+    if !groups.is_empty() {
+        parse(&p.json).ok()?;
+        if o.get("limitMs").and_then(Value::as_u64).is_some_and(|ms| ms > 0) {
+            return None;
+        }
+    }
+    if rules.is_empty() && groups.is_empty() {
+        rules.push(smart_default_rule());
     }
     let s = o.get("sort").and_then(Value::as_object);
     Some(SmartEdit {
         id: p.id.clone(),
         name: p.name.clone(),
-        all: m.is_none_or(|m| flag_of(m.get("all"), true)),
+        all: flag_of(m.get("all"), true),
         rules,
+        groups,
         sort_field: s.and_then(|s| s.get("field")).map_or_else(|| "random".into(), text_of),
         descending: s.is_some_and(|s| flag_of(s.get("descending"), false)),
         limit: int_of(o.get("limit"), 0),
@@ -188,7 +227,7 @@ fn read(p: &SmartPlaylist) -> Option<SmartEdit> {
 
 /// A new, empty draft: one rule waiting for a genre, a random order and 100 songs.
 pub(crate) fn smart_edit_new() -> SmartEdit {
-    SmartEdit { id: String::new(), name: String::new(), all: true, rules: vec![default_rule()], sort_field: "random".into(), descending: false, limit: 100 }
+    SmartEdit { id: String::new(), name: String::new(), all: true, rules: vec![smart_default_rule()], groups: Vec::new(), sort_field: "random".into(), descending: false, limit: 100 }
 }
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
@@ -208,27 +247,27 @@ pub fn smart_edit_schema() -> SmartSchema {
 }
 
 /// The draft the editor opens with: `playlist`'s own when this editor can show it (a built-in one as a
-/// copy, with no id, so saving makes a playlist of the user's own), otherwise a new one.
+/// copy, with no id, so saving makes a playlist of the user's own), or None if it cannot be edited safely.
 #[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn smart_edit_open(playlist: Option<SmartPlaylist>) -> SmartEdit {
-    let Some(p) = playlist else { return smart_edit_new() };
-    let Some(mut e) = read(&p) else { return smart_edit_new() };
+pub fn smart_edit_open(playlist: Option<SmartPlaylist>) -> Option<SmartEdit> {
+    let Some(p) = playlist else { return Some(smart_edit_new()) };
+    let mut e = read(&p)?;
     if p.builtin.is_some() {
         e.id = String::new();
     }
-    e
+    Some(e)
 }
 
 /// Rule `at` now compares `field`: its operator goes back to that field's first, since the old one may
 /// not apply.
 #[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn smart_edit_field(mut edit: SmartEdit, at: u32, field: String) -> SmartEdit {
+pub fn smart_edit_field(mut rules: Vec<SmartEditRule>, at: u32, field: String) -> Vec<SmartEditRule> {
     let schema = smart_edit_schema();
-    if let Some(r) = edit.rules.get_mut(at as usize) {
+    if let Some(r) = rules.get_mut(at as usize) {
         r.op = schema.ops.get(&field).and_then(|o| o.first()).cloned().unwrap_or_else(|| FLAG_OPS[0].into());
         r.field = field;
     }
-    edit
+    rules
 }
 
 /// The operators rule `field` offers.
@@ -244,23 +283,10 @@ pub fn smart_edit_fields() -> Vec<String> {
     s.texts.into_iter().chain(s.numbers).chain(s.dates).chain(s.flags).collect()
 }
 
-/// Rule `at` taken away; the form always keeps one rule to fill in.
+/// New groups offer an alternative inside Match all, and the reverse inside Match any.
 #[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn smart_edit_remove(mut edit: SmartEdit, at: u32) -> SmartEdit {
-    if (at as usize) < edit.rules.len() {
-        edit.rules.remove(at as usize);
-    }
-    if edit.rules.is_empty() {
-        edit.rules.push(default_rule());
-    }
-    edit
-}
-
-/// A new empty rule at the end.
-#[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn smart_edit_add(mut edit: SmartEdit) -> SmartEdit {
-    edit.rules.push(default_rule());
-    edit
+pub fn smart_edit_group(parent_all: bool) -> SmartEditGroup {
+    SmartEditGroup { all: !parent_all, rules: vec![smart_default_rule()] }
 }
 
 /// What a rule's value is, for the field's hint.
@@ -306,9 +332,14 @@ pub fn smart_limit_text(limit: i32) -> String {
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn smart_edit_prepare(edit: SmartEdit) -> SmartPrepared {
     let json = to_json(&edit);
-    let error = match parse(&json) {
-        Err(CoreError::Smart { problem, .. }) => Some(problem),
-        _ => None,
+    // An empty All matches everything and an empty Any matches nothing.
+    let error = if edit.groups.iter().any(|g| !g.rules.iter().any(filled)) {
+        Some(SmartProblem::NoValue)
+    } else {
+        match parse(&json) {
+            Err(CoreError::Smart { problem, .. }) => Some(problem),
+            _ => None,
+        }
     };
     let name = if edit.name.trim().is_empty() { String::new() } else { edit.name };
     SmartPrepared { id: edit.id, name, json, error }
@@ -324,12 +355,11 @@ mod tests {
 
     #[test]
     fn the_forms_own_rules() {
-        let new = smart_edit_open(None);
-        let year = smart_edit_field(new.clone(), 0, "year".into());
-        assert_eq!((year.rules[0].field.as_str(), year.rules[0].op.as_str()), ("year", "is"));
-        let empty = smart_edit_remove(new.clone(), 0);
-        assert_eq!(empty.rules, vec![rule("genre", "contains", "")]);
-        assert_eq!(smart_edit_add(new).rules.len(), 2);
+        let new = smart_edit_open(None).unwrap();
+        let year = smart_edit_field(new.rules, 0, "year".into());
+        assert_eq!((year[0].field.as_str(), year[0].op.as_str()), ("year", "is"));
+        assert_eq!(smart_edit_group(true).rules, vec![rule("genre", "contains", "")]);
+        assert!(smart_edit_group(false).all);
         let kinds = ["isTrue", "between", "withinDays", "is"].map(|op| smart_value_kind(op.into()));
         assert_eq!(kinds, [None, Some(SmartValue::Range), Some(SmartValue::Days), Some(SmartValue::One)]);
         assert_eq!((smart_limit_typed("25".into()), smart_limit_typed("x".into())), (25, 0));
@@ -376,11 +406,31 @@ mod tests {
 
         // Builtins read into form, as a copy to save as the user's own.
         for p in super::super::smart_defaults() {
-            let e = smart_edit_open(Some(p.clone()));
+            let e = smart_edit_open(Some(p.clone())).unwrap();
             assert!(e.id.is_empty() && !e.rules.is_empty(), "{}", p.id);
         }
         let mine = SmartPlaylist { id: "sp-1".into(), json: "{}".into(), ..Default::default() };
-        assert_eq!(smart_edit_open(Some(mine)).id, "sp-1");
+        assert_eq!(smart_edit_open(Some(mine)).unwrap().id, "sp-1");
+    }
+
+    #[test]
+    fn sibling_groups_survive_editing_and_invalid_groups_cannot_be_saved() {
+        let mut e = edit(vec![]);
+        e.all = false;
+        e.groups = vec![smart_edit_group(false), smart_edit_group(false)];
+        assert_eq!(smart_edit_prepare(e.clone()).error, Some(SmartProblem::NoValue));
+        e.groups[0].rules = vec![rule("genre", "is", "Rock"), rule("year", "between", "1970 1979")];
+        e.groups[1].rules = vec![rule("starred", "isTrue", "")];
+        let saved = smart_edit_prepare(e.clone());
+        assert_eq!(saved.error, None);
+        assert_eq!(smart_edit_open(Some(SmartPlaylist { json: saved.json, ..Default::default() })), Some(e.clone()));
+        let mut capped: Value = serde_json::from_str(&to_json(&e)).unwrap();
+        capped["limitMs"] = Value::from(60000);
+        assert!(smart_edit_open(Some(SmartPlaylist { json: capped.to_string(), ..Default::default() })).is_none());
+        e.groups[0].rules[1].value = "1970 nope".into();
+        assert_eq!(smart_edit_prepare(e).error, Some(SmartProblem::NotNumber));
+        let deep = r#"{"match":{"rules":[{"rules":[{"rules":[{"field":"starred","op":"isTrue"}]}]}]}}"#;
+        assert!(smart_edit_open(Some(SmartPlaylist { json: deep.into(), ..Default::default() })).is_none());
     }
 
     #[test]

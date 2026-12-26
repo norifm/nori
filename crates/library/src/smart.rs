@@ -50,7 +50,7 @@ use serde_json::{json, Map, Value};
 use crate::browse::DAY_MS;
 use crate::mixes;
 
-/// The editor's flat form of a definition.
+/// The editor form for rules and one level of groups.
 pub mod draft;
 
 const MAX_DEPTH: usize = 8;

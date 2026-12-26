@@ -202,6 +202,9 @@
     <string name="match_all">Match all</string>
     <string name="match_any">Match any</string>
     <string name="remove_rule">Remove rule</string>
+    <string name="add_group">Add group</string>
+    <string name="remove_group">Remove group</string>
+    <string name="unreadable_smart">This smart playlist\'s rules can\'t be read.</string>
     <string name="add_rule">Add rule</string>
     <string name="sort_by">Sort by</string>
     <string name="sort_by_order">Sort by %1$s</string>

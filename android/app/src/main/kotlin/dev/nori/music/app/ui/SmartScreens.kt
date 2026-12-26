@@ -67,6 +67,7 @@ import dev.nori.music.app.vm.MixViewModel
 import dev.nori.music.app.vm.MixCard
 import androidx.compose.foundation.layout.fillMaxSize
 
+import dev.nori.music.ffi.library.SmartEditGroup
 import dev.nori.music.ffi.library.SmartEditRule
 import dev.nori.music.ffi.library.StatKind
 import dev.nori.music.ffi.library.ServerHistory
@@ -312,12 +313,58 @@ private fun SaidFailures(failures: kotlinx.coroutines.flow.Flow<String>) {
 }
 
 @Composable
+private fun MatchRules(all: Boolean, change: (Boolean) -> Unit, remove: (() -> Unit)? = null) {
+    val line = remember { SlidingUnderlineState() }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()).padding(horizontal = GROUP_INSET, vertical = 10.dp)
+            .slidingUnderline(line, if (all) 0 else 1), Arrangement.spacedBy(8.dp)) {
+            Chip(say.matchAll, all, drawUnderline = false, onLabelPlaced = { line.placeLabel(0, it) }) { change(true) }
+            Chip(say.matchAny, !all, drawUnderline = false, onLabelPlaced = { line.placeLabel(1, it) }) { change(false) }
+        }
+        if (remove != null) GlyphButton(Iconoir.Xmark, say.removeGroup, quiet = true, iconSize = 18.dp) { remove() }
+    }
+    Hairline(GROUP_INSET)
+}
+
+@Composable
+private fun RuleRows(rules: List<SmartEditRule>, change: (List<SmartEditRule>) -> Unit) {
+    val fields = remember { dev.nori.music.ffi.library.smartEditFields() }
+    val schema = remember { dev.nori.music.ffi.library.smartEditSchema() }
+    val numbers = remember { androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number) }
+    // Keep the value on its own line so the pickers never squeeze it out.
+    rules.forEachIndexed { i, r ->
+        fun set(n: SmartEditRule) { change(rules.toMutableList().also { it[i] = n }) }
+        val date = r.field in schema.dates
+        Row(Modifier.padding(start = GROUP_INSET - 8.dp, end = 4.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Pick(r.field, fields, label = say::smartField) { f -> change(dev.nori.music.ffi.library.smartEditField(rules, i.toUInt(), f)) }
+            Pick(r.op, remember(r.field) { dev.nori.music.ffi.library.smartEditOps(r.field) }, label = { say.smartOp(it, date) }) { o -> set(r.copy(op = o)) }
+            Spacer(Modifier.weight(1f))
+            GlyphButton(Iconoir.Xmark, say.removeRule, quiet = true, iconSize = 18.dp) { change(rules.filterIndexed { index, _ -> index != i }) }
+        }
+        when (val kind = remember(r.op) { dev.nori.music.ffi.library.smartValueKind(r.op) }) {
+            null -> Hairline(GROUP_INSET)
+            else -> GroupField(
+                r.value, { set(r.copy(value = it)) }, placeholder = say.smartValue(kind),
+                keyboardOptions = if (kind == dev.nori.music.ffi.library.SmartValue.DAYS || (kind == dev.nori.music.ffi.library.SmartValue.ONE && r.field in schema.numbers)) numbers else androidx.compose.foundation.text.KeyboardOptions.Default,
+            )
+        }
+    }
+}
+
+@Composable
 fun SmartEditScreen(id: String, vm: SmartViewModel = viewModel()) {
     val saved by vm.saved.collectAsStateWithLifecycle()
     SaidFailures(vm.failures)
     val nav = LocalNav.current
     // What the form opens with, and every change to its rules, are the core's (`smart/draft.rs`).
     val opened = remember(id, saved.isEmpty()) { dev.nori.music.ffi.library.smartEditOpen(vm.find(id)?.let { it.copy(name = say.smartName(it)) }) }
+    if (opened == null || (id.isNotEmpty() && vm.find(id) == null)) {
+        Column(Modifier.underStatusBar().padding(top = LocalStatusRoom.current)) {
+            LargeTitle(say.smartPlaylist) {}
+            Text(say.unreadableSmart, Modifier.padding(Space.gutter))
+        }
+        return
+    }
     var draft by remember(opened) { mutableStateOf(opened) }
     // Changes are not dropped by a stray back: back asks first.
     val changed = draft != opened
@@ -332,45 +379,40 @@ fun SmartEditScreen(id: String, vm: SmartViewModel = viewModel()) {
             dismissButton = { TextAction(say.keepEditing, { asking = false }) },
         )
     }
-    val fields = remember { dev.nori.music.ffi.library.smartEditFields() }
     val schema = remember { dev.nori.music.ffi.library.smartEditSchema() }
-    var error by remember { mutableStateOf<String?>(null) }
+    var error by remember(draft) { mutableStateOf<String?>(null) }
     val numbers = remember { androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number) }
     Column(Modifier.underStatusBar().verticalScroll(rememberScrollState()).padding(top = LocalStatusRoom.current, bottom = 24.dp + LocalChromeInset.current)) {
         LargeTitle(say.smartPlaylist) {
             TextAction(say.save, { error = vm.save(draft) { nav.back() } })
         }
+        error?.let { Text(it, Modifier.padding(Space.gutter), color = MaterialTheme.colorScheme.error) }
         GroupCard(Modifier.padding(top = 8.dp)) {
             GroupField(draft.name, { draft = draft.copy(name = it) }, placeholder = say.name, divider = false)
         }
         GroupLabel(say.rules)
         GroupCard {
-            val matchLine = remember { SlidingUnderlineState() }
-            Row(Modifier.padding(horizontal = GROUP_INSET, vertical = 10.dp).slidingUnderline(matchLine, if (draft.all) 0 else 1), Arrangement.spacedBy(8.dp)) {
-                Chip(say.matchAll, draft.all, drawUnderline = false, onLabelPlaced = { matchLine.placeLabel(0, it) }) { draft = draft.copy(all = true) }
-                Chip(say.matchAny, !draft.all, drawUnderline = false, onLabelPlaced = { matchLine.placeLabel(1, it) }) { draft = draft.copy(all = false) }
+            MatchRules(draft.all, { draft = draft.copy(all = it) })
+            RuleRows(draft.rules) { rows ->
+                val keepBlank = rows.isEmpty() && draft.groups.isEmpty()
+                draft = draft.copy(rules = if (keepBlank) listOf(dev.nori.music.ffi.library.smartDefaultRule()) else rows)
             }
-            Hairline(GROUP_INSET)
-            // One rule a block: the field and the comparison on the first line, what to compare against on
-            // the second. In a row they fought over the width and the value box ended up a sliver.
-            draft.rules.forEachIndexed { i, r ->
-                fun set(n: SmartEditRule) { draft = draft.copy(rules = draft.rules.toMutableList().also { it[i] = n }) }
-                val date = r.field in schema.dates
-                Row(Modifier.padding(start = GROUP_INSET - 8.dp, end = 4.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Pick(r.field, fields, label = say::smartField) { f -> draft = dev.nori.music.ffi.library.smartEditField(draft, i.toUInt(), f) }
-                    Pick(r.op, remember(r.field) { dev.nori.music.ffi.library.smartEditOps(r.field) }, label = { say.smartOp(it, date) }) { o -> set(r.copy(op = o)) }
-                    Spacer(Modifier.weight(1f))
-                    GlyphButton(Iconoir.Xmark, say.removeRule, quiet = true, iconSize = 18.dp) { draft = dev.nori.music.ffi.library.smartEditRemove(draft, i.toUInt()) }
+            draft.groups.forEachIndexed { index, group ->
+                fun replace(next: SmartEditGroup) {
+                    draft = draft.copy(groups = draft.groups.toMutableList().also { it[index] = next })
                 }
-                when (val kind = remember(r.op) { dev.nori.music.ffi.library.smartValueKind(r.op) }) {
-                    null -> Hairline(GROUP_INSET)
-                    else -> GroupField(
-                        r.value, { set(r.copy(value = it)) }, placeholder = say.smartValue(kind),
-                        keyboardOptions = if (kind == dev.nori.music.ffi.library.SmartValue.DAYS || (kind == dev.nori.music.ffi.library.SmartValue.ONE && r.field in schema.numbers)) numbers else androidx.compose.foundation.text.KeyboardOptions.Default,
-                    )
+                Column(Modifier.padding(6.dp).clip(CardShape).background(MaterialTheme.colorScheme.background).border(hairlineBorder(), CardShape)) {
+                    MatchRules(group.all, { replace(group.copy(all = it)) }) {
+                        draft = draft.copy(groups = draft.groups.filterIndexed { i, _ -> i != index })
+                    }
+                    RuleRows(group.rules) { replace(group.copy(rules = it)) }
+                    GroupRow(say.addRule, { replace(group.copy(rules = group.rules + dev.nori.music.ffi.library.smartDefaultRule())) }, icon = Iconoir.Plus, divider = false)
                 }
             }
-            GroupRow(say.addRule, { draft = dev.nori.music.ffi.library.smartEditAdd(draft) }, icon = Iconoir.Plus, divider = false)
+            Row {
+                GroupRow(say.addRule, { draft = draft.copy(rules = draft.rules + dev.nori.music.ffi.library.smartDefaultRule()) }, Modifier.weight(1f), icon = Iconoir.Plus, divider = false, wrapTitle = true)
+                GroupRow(say.addGroup, { draft = draft.copy(groups = draft.groups + dev.nori.music.ffi.library.smartEditGroup(draft.all)) }, Modifier.weight(1f), icon = Iconoir.Plus, divider = false, wrapTitle = true)
+            }
         }
         GroupLabel(say.order)
         GroupCard {
@@ -381,7 +423,6 @@ fun SmartEditScreen(id: String, vm: SmartViewModel = viewModel()) {
                 label = say.limit, placeholder = say.noLimit, keyboardOptions = numbers, divider = false,
             )
         }
-        error?.let { Text(it, Modifier.padding(Space.gutter), color = MaterialTheme.colorScheme.error) }
     }
 }
 
