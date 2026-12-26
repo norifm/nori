@@ -951,12 +951,15 @@ class PlaybackService : MediaLibraryService() {
             if (mediaItems.isEmpty()) return
             letGo()
             claim()
+            // An undo puts the song back where it was, if the core still has it as the one taken out.
+            val back = mediaItems.singleOrNull()?.takeIf { it.isRestored() }?.let { nori.session.playlistRestore(it.key) }?.takeIf { it.at != null }
+            val hands = mediaItems.map { it.queuedAs() ?: Hand.NO }
+            // A song added by hand takes the place of autofill's copy of it.
+            if (back == null) player.removeAll(nori.session.playlistDropAuto(ids(mediaItems), hands).map { it.toInt() })
             // Where they go (after the playing song when added by hand, else where the controller asked)
             // is the core's; each item says how it came.
             val at = index.coerceIn(0, wrappedPlayer.mediaItemCount).toUInt()
-            // An undo puts the song back where it was, if the core still has it as the one taken out.
-            val back = mediaItems.singleOrNull()?.takeIf { it.isRestored() }?.let { nori.session.playlistRestore(it.key) }?.takeIf { it.at != null }
-            val c = back ?: nori.session.playlistTake(at, ids(mediaItems), mediaItems.map { it.queuedAs() ?: Hand.NO })
+            val c = back ?: nori.session.playlistTake(at, ids(mediaItems), hands)
             super.addMediaItems(c.at?.toInt() ?: at.toInt(), mediaItems)
         }
 
@@ -1131,11 +1134,11 @@ class PlaybackService : MediaLibraryService() {
             // The queue played out while these were on the way: the music goes on with them.
             val ended = player.playbackState == Player.STATE_ENDED && player.playWhenReady && player.repeatMode == Player.REPEAT_MODE_OFF
             val added = nori.library.autofillArrived(fresh)
-            if (added) controls.addMediaItems(held(fresh.songs).map { it.queued(Hand.AUTO) })
+            if (added.isNotEmpty()) controls.addMediaItems(held(added).map { it.queued(Hand.AUTO) })
             // A next pressed at the end while these were on the way is taken now, if the user is still there
             // and pressed it moments ago; a press the user has long since settled after is not.
             if (nori.session.autofillLanded()) player.seekToNextMediaItem()
-            else if (added && ended && nori.remotes.mirror.value == null) {
+            else if (added.isNotEmpty() && ended && nori.remotes.mirror.value == null) {
                 player.seekToNextMediaItem()
                 player.prepare()
                 player.play()

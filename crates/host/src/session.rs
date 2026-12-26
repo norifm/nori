@@ -2396,8 +2396,8 @@ impl Handle {
     }
 
     fn filled(&self, fresh: nori_core::autofill::Refill) {
-        let ids: Vec<ItemKey> = fresh.songs.iter().map(Keyed::key).collect();
-        if !self.client.autofill_arrived(fresh) || ids.is_empty() {
+        let ids: Vec<ItemKey> = self.client.autofill_arrived(fresh).iter().map(Keyed::key).collect();
+        if ids.is_empty() {
             return;
         }
         let q = &self.core.session;
@@ -2731,10 +2731,12 @@ impl Handle {
         let n = songs.len();
         let q = &self.core.session;
         q.register(songs.clone());
+        let hand = if next { Hand::Next } else { Hand::Last };
+        let ids: Vec<ItemKey> = songs.iter().map(Keyed::key).collect();
+        q.drop_auto(ids.clone(), vec![hand; n]);
         let (len, current) = q.playlist(|p| (p.len(), p.current()));
         let at = if next { current.map_or(len, |c| c + 1) } else { len };
-        let hand = if next { Hand::Next } else { Hand::Last };
-        q.take(at as u32, songs.iter().map(Keyed::key).collect(), vec![hand; n]);
+        q.take(at as u32, ids, vec![hand; n]);
         self.edited();
         if len == 0 {
             self.engine.go_to(0, 0);
