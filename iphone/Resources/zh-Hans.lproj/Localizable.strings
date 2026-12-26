@@ -78,6 +78,7 @@
 "A few albums from your library, shuffled when you want." = "音乐库中的几张专辑，可随时打乱。";
 "A group combines the libraries of the profiles in it. To add a profile, drag it onto the group in Profiles." = "群组会合并其中档案的音乐库。要添加档案，请在“档案”中将其拖到群组上。";
 "A guest needs this library’s plugin to listen" = "客人需要此音乐库的插件才能收听";
+"A jam on your own network can’t move to another device." = "本地网络上的 Jam 无法移到其他设备。";
 "A month" = "一个月";
 "A new key replaces the one saved. Save it empty to remove the key and turn its services off." = "新密钥会替换已保存的密钥。留空保存即可删除密钥并关闭其服务。";
 "A new key replaces the saved one. Save it empty to remove it." = "新密钥会替换已保存的密钥。留空保存即可删除。";
@@ -1180,6 +1181,8 @@
 "Thank you" = "谢谢";
 "That address answered, but not like a Subsonic server. Check the URL." = "该地址有响应，但不像 Subsonic 服务器。请检查 URL。";
 "That device doesn’t allow this." = "该设备不允许此操作。";
+"That device hosts another jam." = "那台设备正在主持另一个 Jam。";
+"That device needs a newer nori for the jam." = "那台设备需要更新 nori 才能使用 Jam。";
 "That device plays from another source." = "该设备从其他来源播放。";
 "That didn’t match. Still waiting." = "不匹配，仍在等待。";
 "That is no longer there." = "它已不在了。";

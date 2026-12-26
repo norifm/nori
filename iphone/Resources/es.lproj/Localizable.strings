@@ -78,6 +78,7 @@
 "A few albums from your library, shuffled when you want." = "Unos álbumes de tu biblioteca, mezclados cuando quieras.";
 "A group combines the libraries of the profiles in it. To add a profile, drag it onto the group in Profiles." = "Un grupo combina las bibliotecas de sus perfiles. Para añadir un perfil, arrástralo al grupo en Perfiles.";
 "A guest needs this library’s plugin to listen" = "Un invitado necesita el plugin de esta biblioteca";
+"A jam on your own network can’t move to another device." = "Un Jam en tu propia red no se puede mover a otro dispositivo.";
 "A month" = "Un mes";
 "A new key replaces the one saved. Save it empty to remove the key and turn its services off." = "Una clave nueva sustituye a la guardada. Guárdala vacía para quitarla y desactivar sus servicios.";
 "A new key replaces the saved one. Save it empty to remove it." = "Una clave nueva sustituye a la guardada. Guárdala vacía para quitarla.";
@@ -1180,6 +1181,8 @@
 "Thank you" = "Gracias";
 "That address answered, but not like a Subsonic server. Check the URL." = "Esa dirección respondió, pero no como un servidor Subsonic. Revisa la URL.";
 "That device doesn’t allow this." = "Ese dispositivo no lo permite.";
+"That device hosts another jam." = "Ese dispositivo ya tiene otro Jam.";
+"That device needs a newer nori for the jam." = "Ese dispositivo necesita un nori más nuevo para el Jam.";
 "That device plays from another source." = "Ese dispositivo reproduce desde otra fuente.";
 "That didn’t match. Still waiting." = "No coincidió. Sigo esperando.";
 "That is no longer there." = "Eso ya no está.";

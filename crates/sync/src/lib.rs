@@ -35,7 +35,7 @@ mod words;
 pub use book::MergeOffer;
 pub use group::{imported_files, paired, ResetNotice, Seen};
 pub use jam::{GuestLock, JamEpoch, JamGuest, JamHeard, JamRoom, JamSeal, JamSession, Signed, SignedAs, JAM_MOST};
-pub use keys::{LibraryKey, RoomName};
+pub use keys::{HandoffKey, LibraryKey, RoomName};
 pub use link::{Ended, SocketId, Sockets};
 pub use nearby::{nearby_service_type, Nearby, NearbyAnnouncement, NearbyDevice, NearbyJam, NearbyService, NearbyTxt};
 pub use packed::{pack_message, pack_state, unpack_message, unpack_state};

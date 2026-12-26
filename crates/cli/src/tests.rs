@@ -2754,6 +2754,7 @@ fn jam() -> nori_core::remote::JamView {
     let member = |id: &str, name: &str, role| JamMember { id: id.into(), name: name.into(), role };
     let ask = |request, from: &str, title: &str, provider| Pending { request, from: from.to_lowercase(), from_name: from.into(), song: Entry { title: title.into(), ..Default::default() }, provider };
     nori_core::remote::JamView {
+        device: None,
         hosting: true,
         remote_songs_offered: true,
         remote_songs: false,
@@ -3114,6 +3115,7 @@ fn guest_jam() -> nori_core::remote::JamView {
     let member = |id: &str, name: &str, role| JamMember { id: id.into(), name: name.into(), role };
     let ask = |request, from: &str, id: &str, title: &str| Pending { request, from: from.to_lowercase(), from_name: from.into(), song: Entry { id: id.into(), title: title.into(), ..Default::default() }, provider: true };
     nori_core::remote::JamView {
+        device: None,
         hosting: false,
         remote_songs_offered: false,
         remote_songs: false,

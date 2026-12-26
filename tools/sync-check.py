@@ -13,7 +13,8 @@ two paired terminals with a profile of the fixture Navidrome
 (tools/dev-server.sh, on localhost:4533) play and control each other: through the server, and directly
 once the server is gone; a profile that does not sync offers no device. A terminal then hosts a jam there
 that two others join, ask in and leave. An unpaired guest listens through Navidrome's public share
-and follows the host to the next song and into a pause. With --android SERIAL it pairs
+and follows the host to the next song and into a pause. A jam moves to its host's other device and back
+while a guest listens. With --android SERIAL it pairs
 the app on that device (its debug build, driven by tools/app.sh) into a group, syncs a profile with it,
 and controls it from a terminal and back. With --web URL it runs web/check/sync.mjs against the web client
 served there (web/serve.py beside the fixture Navidrome), which pairs a browser with terminals both ways
@@ -340,6 +341,7 @@ def main():
             devices += [desk, laptop]
             check_remote(desk, laptop, remote, address)
             check_jam(cli, address, work, devices, remote)
+            check_jam_moves(cli, address, work, devices)
             if android:
                 laptop.quit()
                 check_android(android, desk, remote, address, work / "desk")
@@ -720,6 +722,63 @@ def check_jam(cli, address, work, devices, remote):
     check("reopening after a crash deletes the share and playlist", abandoned and wait_until(
         "crash cleanup", 15, lambda: not (jam_shares() & abandoned or jam_playlists().keys() & shared)))
     reopened.quit()
+
+
+def check_jam_moves(cli, address, work, devices):
+    """A jam goes with the playback to its host's other paired device and back, the guest staying in and
+    listening, and the device that showed the host acts as the host meanwhile."""
+    desk, laptop, guest = Device(cli, work / "moves-desk", "Moves Desk"), Device(cli, work / "moves-laptop", "Moves Laptop"), Device(cli, work / "moves-guest", "Gil")
+    devices += [desk, laptop, guest]
+    for d in (desk, laptop):
+        d.ask(f"server {address}")
+        d.ask("set autoFill OFF")
+    desk.ask(f"add Home {FIXTURE} admin admin")
+    check("the jam's two devices pair", pair(desk, laptop) and laptop.until("the profile", 20, "profiles", r"^profiles Home$"))
+    for d in (desk, laptop):
+        d.ask("open")
+    first, second = fixture_song("Long Track 04"), fixture_song("Long Track 05")
+    desk.ask("play Long Track 04")
+    desk.ask("enqueue Long Track 05")
+    link = re.match(r"^jam link (\S+)$", desk.ask("jam host"))
+    check("the desk hosts a jam", link)
+    if not link:
+        return
+    check("a guest joins it", guest.ask(f"jam join {link.group(1)} {FIXTURE}") == "jam joined" and guest.until("the queue", 20, "jam view", r"host=Moves Desk .*now=playing Long Track 04"))
+    guest.ask("jam listen on")
+    check("and listens", guest.heard(first))
+    desk.ask("seek 20000")
+    check("the desk reaches the seek position", desk.heard(first, after_ms=20000))
+    desk.ask("remote watch on")
+    check("the desk sees the laptop", desk.until("the laptop", 30, "remote devices", r"devices \S"))
+    desk.ask("remote pick *")
+    check("the laptop plays on where the desk was", laptop.heard(first, after_ms=20000))
+    check("and hosts the jam, the guest still in it", guest.until("the new host", 20, "jam view", r"host=Moves Laptop .*Gil:Guest.*now=playing Long Track 04"))
+    check("the desk stops its own output", desk.until("the old player to pause", 10, "output", r"^output Paused \d+ \S+ heard=false "))
+    laptop.ask("next")
+    check("the guest hears the new host's next song", guest.heard(second))
+    guest.ask(f"jam ask {fixture_song('Far Song Two')['id']} Far Song Two")
+    check("the desk sees a request as the host does", desk.until("the request", 20, "jam view", r"pending=Far Song Two from Gil "))
+    desk.ask("jam accept")
+    check("and accepts it", guest.until("accepted", 20, "jam view", r"Far Song Two by Gil"))
+    laptop.proc.kill()
+    laptop.proc.wait(10)
+    laptop = Device(cli, work / "moves-laptop", "Moves Laptop")
+    devices.append(laptop)
+    laptop.ask("open")
+    check("the new host's app dies and comes back with the jam", laptop.until("the jam", 30, "jam view", r"host=Moves Laptop .*Gil:Guest"))
+    laptop.ask("resume")
+    check("the guest follows it again", guest.until("playing again", 30, "jam view", r"host=Moves Laptop .*now=playing Long Track 05"))
+    check("the laptop plays again", laptop.heard(second))
+    # It shows the laptop still, or its own queue again if it saw it go.
+    desk.ask("remote pick *")
+    check("the desk shows the laptop", wait_until("the mirror", 20, playing(desk, r"(?!here)\S.*", "playing")))
+    desk.ask("remote pick here")
+    check("the jam comes back to the desk with the music", desk.heard(second) and guest.until("the first host", 20, "jam view", r"host=Moves Desk .*Gil:Guest"))
+    check("one host only", laptop.until("no jam of its own", 20, "output", r"^output Paused "))
+    desk.ask("jam end")
+    check("its end reaches the guest", guest.until("over", 20, "jam view", r"^jam none$"))
+    for d in (desk, laptop, guest):
+        d.quit()
 
 
 def app(serial, *words):

@@ -111,7 +111,8 @@ pub extern "C" fn nori_ios_remote_watch(on: i32) {
 }
 
 /// A refusal as the app words it: 0 none, 1 the queue changed there, 2 not allowed, 3 gone, 4 too many,
-/// 5 another source, 6 files on one device.
+/// 5 another source, 6 files on one device, 7 the jam needs a newer nori there, 8 a jam on one network stays,
+/// 9 it hosts another jam.
 pub(crate) fn refusal_code(r: Option<Refusal>) -> u8 {
     match r {
         None => 0,
@@ -121,6 +122,9 @@ pub(crate) fn refusal_code(r: Option<Refusal>) -> u8 {
         Some(Refusal::TooMany) => 4,
         Some(Refusal::OtherSource) => 5,
         Some(Refusal::DeviceFiles) => 6,
+        Some(Refusal::JamNeedsUpdate) => 7,
+        Some(Refusal::JamStaysHere) => 8,
+        Some(Refusal::HostsAJam) => 9,
     }
 }
 

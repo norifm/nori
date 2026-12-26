@@ -130,6 +130,7 @@ mod tests {
             provider,
         };
         let v = JamView {
+            device: None,
             hosting: true,
             remote_songs_offered: false,
             remote_songs: false,
@@ -171,6 +172,7 @@ mod tests {
             provider: true,
         };
         let v = JamView {
+            device: None,
             hosting: false,
             remote_songs_offered: false,
             remote_songs: false,

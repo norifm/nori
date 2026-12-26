@@ -978,6 +978,9 @@
     <string name="devices_stale">La cola cambió allí. Inténtalo de nuevo.</string>
     <string name="devices_other_source">Ese dispositivo reproduce desde otra fuente.</string>
     <string name="devices_device_files">Conecta ambos dispositivos a la misma red</string>
+    <string name="devices_jam_needs_update">Ese dispositivo necesita un nori más nuevo para el Jam.</string>
+    <string name="devices_jam_stays">Un Jam en tu propia red no se puede mover a otro dispositivo.</string>
+    <string name="devices_hosts_a_jam">Ese dispositivo ya tiene otro Jam.</string>
     <string name="devices_not_allowed">Ese dispositivo no lo permite.</string>
     <string name="devices_unknown">Eso ya no está.</string>
     <string name="jam_start">Iniciar una Jam</string>

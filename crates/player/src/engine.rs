@@ -834,7 +834,7 @@ impl TransitionEngine {
     }
 
     /// Outgoing audio swallowed into the hold, µs.
-    fn held_us(&self) -> i64 {
+    pub(crate) fn held_us(&self) -> i64 {
         match self.flight.phase {
             Phase::Hold(h) => h.held_us,
             _ => 0,

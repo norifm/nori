@@ -78,6 +78,7 @@
 "A few albums from your library, shuffled when you want." = "音樂庫中的幾張專輯，可隨時打亂。";
 "A group combines the libraries of the profiles in it. To add a profile, drag it onto the group in Profiles." = "群組會合併其中設定檔的音樂庫。要新增設定檔，請在「設定檔」中將其拖到群組上。";
 "A guest needs this library’s plugin to listen" = "客人需要此音樂庫的外掛才能收聽";
+"A jam on your own network can’t move to another device." = "區域網路上的 Jam 無法移到其他裝置。";
 "A month" = "一個月";
 "A new key replaces the one saved. Save it empty to remove the key and turn its services off." = "新金鑰會取代已儲存的金鑰。留空儲存即可移除金鑰並關閉其服務。";
 "A new key replaces the saved one. Save it empty to remove it." = "新金鑰會取代已儲存的金鑰。留空儲存即可移除。";
@@ -1180,6 +1181,8 @@
 "Thank you" = "謝謝";
 "That address answered, but not like a Subsonic server. Check the URL." = "該位址有回應，但不像 Subsonic 伺服器。請檢查網址。";
 "That device doesn’t allow this." = "該裝置不允許此操作。";
+"That device hosts another jam." = "那台裝置正在主持另一個 Jam。";
+"That device needs a newer nori for the jam." = "那台裝置需要更新 nori 才能使用 Jam。";
 "That device plays from another source." = "該裝置從其他來源播放。";
 "That didn’t match. Still waiting." = "不相符，仍在等待。";
 "That is no longer there." = "它已不在了。";

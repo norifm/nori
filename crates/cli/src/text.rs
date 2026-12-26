@@ -2468,6 +2468,9 @@ pub fn device_line(d: &RemoteDevice, detail: nori_core::places::PlaceDetail) -> 
         Some(Refusal::TooMany) => tr("Too many songs waiting."),
         Some(Refusal::OtherSource) => tr("That device plays from another source."),
         Some(Refusal::DeviceFiles) => tr("Connect both devices to the same network"),
+        Some(Refusal::JamNeedsUpdate) => tr("That device needs a newer nori for the jam."),
+        Some(Refusal::JamStaysHere) => tr("A jam on your own network can’t move to another device."),
+        Some(Refusal::HostsAJam) => tr("That device hosts another jam."),
         None => "",
     };
     refused.into()

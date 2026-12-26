@@ -306,14 +306,19 @@ impl Client {
         self.autofill_as(kind, basis, remote).await
     }
 
-    /// The fetch returned `fresh`: whether to append its songs. When so, what it picked counts as used
-    /// for the rotation; a fetch whose songs are dropped leaves no trace.
-    pub fn autofill_arrived(&self, fresh: Refill) -> bool {
+    /// The fetch returned `fresh`: its songs to append, without those added to the queue meanwhile (empty:
+    /// none). What it picked then counts as used for the rotation; a fetch whose songs are dropped leaves
+    /// no trace.
+    pub fn autofill_arrived(&self, mut fresh: Refill) -> Vec<Song> {
+        self.core.session.playlist(|p| {
+            let coming: std::collections::HashSet<&ItemKey> = p.upcoming().map(|i| &p.ids()[i]).collect();
+            fresh.songs.retain(|s| !coming.contains(&s.key()));
+        });
         let take = self.core.session.autofill_arrived(fresh.songs.len() as u32, fresh.after);
         if let (true, Some(kind)) = (take, fresh.picked) {
             let _ = note(&self.core.db.lock(), kind, &fresh.picks(), crate::db::now_ms());
         }
-        take
+        if take { fresh.songs } else { Vec::new() }
     }
 }
 
@@ -677,8 +682,24 @@ pub(crate) mod tests {
         let got = block(c.autofill_as(Some(AutoFillKind::Songs), AutoFillBasis::Similar, false));
         assert_eq!(got.songs.len(), 1);
         // No fetch was waited for at this end: the songs are not appended.
-        assert!(!c.autofill_arrived(got));
+        assert!(c.autofill_arrived(got).is_empty());
         assert!(!song_use(&c.core.db.lock(), crate::db::now_ms()).unwrap().contains_key("dr-1"));
+    }
+
+    #[test]
+    fn a_refill_leaves_out_what_was_added_meanwhile() {
+        let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+        c.core.session.register(vec![song("am-seed", "al0")]);
+        no_artists(&fake);
+        fake.route("getSimilarSongs?", &songs_json(&[("am-1", "x"), ("am-2", "y")]));
+        queued(&c, &["am-seed", "am-end"], 0);
+        assert!(c.core.session.network_back(), "a fetch is waited for");
+        let got = block(c.autofill_as(Some(AutoFillKind::Songs), AutoFillBasis::Similar, false));
+        assert_eq!(got.songs.len(), 2);
+        // Play next while the songs are on the way: the queue's end is the same.
+        c.core.session.take(1, vec![ItemKey::own("am-1")], vec![nori_player::playlist::Hand::Next]);
+        assert_eq!(ids(&c.autofill_arrived(got)), ["am-2"]);
+        assert!(!song_use(&c.core.db.lock(), crate::db::now_ms()).unwrap().contains_key("am-1"));
     }
 
     #[test]

@@ -269,6 +269,7 @@ mod tests {
         let member = |id: &str, name: &str, role| JamMember { id: id.into(), name: name.into(), role };
         let ask = |request, from: &str, id: &str| Pending { request, from: from.into(), from_name: from.into(), song: Entry { id: id.into(), title: id.to_uppercase(), artist: "Band".into(), cover_art: Some(format!("al-{id}")), ..Default::default() }, provider: false };
         let v = JamView {
+            device: None,
             hosting: false,
             remote_songs_offered: false,
             remote_songs: false,

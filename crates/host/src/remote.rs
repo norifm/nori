@@ -139,7 +139,7 @@ impl RemotePlayer for HostPlayer {
             // The devices see it once the core has marked it.
             Op::Star { id, on, source } => return h.star_from_afar(id, source, on),
             // The core keeps transfers, pages, time exchanges, lyrics timing and jam ops to itself.
-            Op::Transfer { .. } | Op::LibraryMarks { .. } | Op::Page { .. } | Op::Clock { .. } | Op::LyricsTiming { .. } | Op::Request { .. } | Op::Decide { .. } | Op::Promote { .. } | Op::Kick { .. } | Op::Admit { .. } => {}
+            Op::Transfer { .. } | Op::LibraryMarks { .. } | Op::Page { .. } | Op::Clock { .. } | Op::LyricsTiming { .. } | Op::Request { .. } | Op::Decide { .. } | Op::Promote { .. } | Op::Kick { .. } | Op::Admit { .. } | Op::JamSet { .. } | Op::JamEnd => {}
         }
         h.remotes.played(&h.engine);
     }
@@ -257,7 +257,7 @@ impl Elsewhere {
     fn replace(&self, songs: Vec<Song>, start: usize, shuffle: bool, page: Option<PageOrigin>, keep: bool) -> Op {
         let (position_ms, play) = if keep { (self.position_ms(), self.mirror.playing) } else { (0, true) };
         let marks = QueueMarks { origin: page, ..Default::default() };
-        Op::Replace { songs, index: start as u32, position_ms, play, order: None, shuffle, repeat: self.mirror.repeat, transfer: None, listen: None, mix: None, marks: Some(marks) }
+        Op::Replace { songs, index: start as u32, position_ms, play, order: None, shuffle, repeat: self.mirror.repeat, transfer: None, listen: None, mix: None, marks: Some(marks), jam: None }
     }
 
     pub(crate) fn play(&self, songs: Vec<Song>, start: usize, shuffle: bool, page: Option<PageOrigin>, keep: bool) {

@@ -304,6 +304,10 @@ pub enum Op {
         /// The page the queue was started from and how its songs came into it; None from an older peer.
         #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
         marks: Option<QueueMarks>,
+        /// The jam the sender hosts goes with its queue: what its next host needs, sealed so that only
+        /// that device of the group reads it (nori-sync's `HandoffKey`). None without a jam.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        jam: Option<String>,
     },
     /// The device's media volume, 0 to 100.
     Volume { percent: u8 },
@@ -321,6 +325,9 @@ pub enum Op {
         /// The pulling device can continue the same listen.
         #[serde(default)]
         listen_handoff: bool,
+        /// The pulling device can host the jam that plays there on.
+        #[serde(default, skip_serializing_if = "unset")]
+        takes_jam: bool,
     },
     /// Favourites song `id` of `source` (or not) where the device shows it. An older device names no
     /// source: the device stars the song of its queue with that id.
@@ -357,13 +364,29 @@ pub enum Op {
     Kick { member: String },
     /// The host or an admin lets `member`, who waits under "Ask me first", into the jam, or turns it away.
     Admit { member: String, accept: bool },
+    /// Another of the host's own devices changes the jam's settings.
+    JamSet { change: JamChange },
+    /// Another of the host's own devices ends the jam.
+    JamEnd,
+}
+
+/// A jam setting changed from another of the host's own devices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+#[serde(tag = "t", rename_all = "camelCase")]
+pub enum JamChange {
+    Along { on: bool },
+    RemoteSongs { on: bool },
+    Nearby { on: bool },
+    AskFirst { on: bool },
+    AutoAccept { on: bool },
 }
 
 impl Op {
     /// Whether it changes what plays, and so is worth nothing late. A favourite, a song asked for or an
     /// answer to a guest still counts.
     pub fn plays(&self) -> bool {
-        !matches!(self, Op::LibraryMarks { .. } | Op::Star { .. } | Op::LyricsTiming { .. } | Op::Page { .. } | Op::Clock { .. } | Op::Request { .. } | Op::Decide { .. } | Op::Promote { .. } | Op::Kick { .. } | Op::Admit { .. })
+        !matches!(self, Op::LibraryMarks { .. } | Op::Star { .. } | Op::LyricsTiming { .. } | Op::Page { .. } | Op::Clock { .. } | Op::Request { .. } | Op::Decide { .. } | Op::Promote { .. } | Op::Kick { .. } | Op::Admit { .. } | Op::JamSet { .. } | Op::JamEnd)
     }
 }
 
@@ -385,6 +408,12 @@ pub enum Refusal {
     OtherSource,
     /// The songs are files on one device, which play only there: one of the two plays local files.
     DeviceFiles,
+    /// The jam there cannot go on, or be changed, on a device with an older nori: it needs an update.
+    JamNeedsUpdate,
+    /// The jam runs on its host's own network, without the sync server: it stays on that device.
+    JamStaysHere,
+    /// The device hosts another jam.
+    HostsAJam,
 }
 
 /// A field left at its default, which a state leaves out: its reader (`serde(default)`) fills it back
@@ -511,6 +540,10 @@ pub struct DeviceState {
     /// This device accepts accumulated listening time with a handed queue.
     #[serde(skip_serializing_if = "unset")]
     pub listen_handoff: bool,
+    /// This device can host on a jam handed to it with its queue, and take its own devices' changes to
+    /// the jam it hosts.
+    #[serde(skip_serializing_if = "unset")]
+    pub takes_jam: bool,
     #[serde(skip_serializing_if = "unset")]
     pub playing: bool,
     /// Waiting for the song's bytes while it should play.
@@ -703,6 +736,35 @@ pub struct JamState {
     /// Where guests get the songs, while the host lets them listen along.
     #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
     pub music: Option<JamMusic>,
+    /// For the host's own devices, which act as the host too. Guests are not told.
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub desk: Option<JamDesk>,
+}
+
+/// What a jam's host sees that its guests do not. The invite is not in it: a state crosses the network
+/// unsealed at a device's door. The group's devices have it from the sync (`Syncing::nearby_jams`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+#[serde(default, rename_all = "camelCase")]
+pub struct JamDesk {
+    #[serde(skip_serializing_if = "unset")]
+    pub nearby: bool,
+    #[serde(skip_serializing_if = "unset")]
+    pub auto_accept: bool,
+    #[serde(skip_serializing_if = "unset")]
+    pub remote_songs_offered: bool,
+    /// Nothing of the host's profile plays on another device.
+    #[serde(skip_serializing_if = "unset")]
+    pub requests_only: bool,
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub unreachable: Option<Unreachable>,
+    /// The jam cannot move to another device ([`Refusal::JamStaysHere`]).
+    #[serde(skip_serializing_if = "unset")]
+    pub stays: bool,
+    /// Proves to the device that handed the jam over that this one took it (nori-sync's
+    /// `HandoffKey::receipt`): a state at a device's door is not authenticated. None for a jam begun here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub taken: Option<String>,
 }
 
 /// Where a jam's guests get its songs, each from the first way that works for it.
