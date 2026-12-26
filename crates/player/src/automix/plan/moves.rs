@@ -825,6 +825,13 @@ pub(super) fn after_return(p: &Pair, b: &TrackAnalysis) -> Option<TransitionPlan
     })
 }
 
+/// A rest before a pickup, leaving the last block for its consonant.
+fn rest_before(b: &TrackAnalysis, word: i64) -> bool {
+    let at = (word / Edge::LEVEL_MS).max(0) as usize;
+    at >= 4 && b.head.as_ref().and_then(|h| h.levels.get(at - 4..at - 1))
+        .is_some_and(|gap| gap.iter().all(|&l| -0.5 * f32::from(l) < b.lufs - RING_UNDER_DB))
+}
+
 /// A band can stop under the last word. Answer on the next beat, or
 /// directly after the word if both lines stand alone.
 fn after_last_word(p: &Pair, b: &TrackAnalysis, beat: f64) -> Option<Move> {
@@ -838,9 +845,7 @@ fn after_last_word(p: &Pair, b: &TrackAnalysis, beat: f64) -> Option<Move> {
     if onset > b.vocal_start_ms + 1_000 { return None; }
     let step = Edge::LEVEL_MS;
     let word = a.vocal_end_ms;
-    let pause = ((first - step) / step).max(0) as usize;
-    let reply = word > a.exit_ms + beat.round() as i64 && (4 * step..=UNDER_MAX_MS as i64).contains(&first)
-        && b.head.as_ref()?.levels.get(pause - 3..pause).is_some_and(|gap| gap.iter().all(|&l| -0.5 * f32::from(l) < b.lufs - RING_UNDER_DB))
+    let reply = word > a.exit_ms + beat.round() as i64 && first <= UNDER_MAX_MS as i64 && rest_before(b, first)
         && solo_at(b, onset) && ends_in_rest(a, bar);
     let (release, next, cue) = if reply {
         // Start in the pause so the fader is up by the consonant.
@@ -1012,7 +1017,7 @@ enum Cue {
     /// A hit with a drum fill in the last bar of an otherwise undrummed opening.
     Fill,
     FirstWord,
-    /// An exposed syllable leading into the first drum hit.
+    /// An exposed syllable after a rest or leading into the first drum hit.
     VocalPickup,
     /// The voice comes in over the old bass. Its band takes over on the beat.
     Pickup,
@@ -1037,7 +1042,15 @@ fn landings(b: &TrackAnalysis, in_dur: i64) -> Vec<Landing> {
     let mut found: Vec<Landing> = Vec::new();
     let word = b.vocal_start_ms as f64;
     let pickup = (word - Edge::LEVEL_MS as f64).max(b.silence_start_ms as f64);
-    let solo = word - music >= bar && solo_pickup(b) && cued(b, pickup, DRUMLESS_MS);
+    let can_cue = word - music >= bar && b.vocal_end_ms > b.vocal_start_ms && cued(b, pickup, DRUMLESS_MS);
+    let solo = can_cue && solo_pickup(b);
+    // A soft first line can carry the handoff on its own after a
+    // recorded rest, even when the first drum hit is many bars away.
+    if can_cue && rest_before(b, b.vocal_start_ms) && no_drums(b, word - bar, word)
+        && solo_blocks(b, b.vocal_start_ms, 5, RING_UNDER_DB) >= 3
+    {
+        found.push(Landing { from: pickup, at: pickup, cue: Cue::VocalPickup });
+    }
     for at in hits {
         // A singer can anticipate the first downbeat. Keep that pickup
         // with the hit, leaving one level block for the first consonant.
@@ -1240,6 +1253,9 @@ fn segue(p: &Pair, b: &TrackAnalysis, x: &Cut, l: &Landing, beat: f64, on_grid: 
         else if rides { format!("the old song's ending over it for {:.0} s", goes_on / 1000.0) }
         else { "the old song ringing out over it".into() };
     let (how, value) = match l.cue {
+        // A drop can still be worth taking after a long intro. Give it
+        // the same priority as starting quietly if the cue cuts a line.
+        Cue::Hit | Cue::Fill if enters_mid_line(b, l.from) => ("on its hit", SEGUE_SOFT_WORTH),
         Cue::Hit | Cue::Fill => ("on its hit", SEGUE_HIT_WORTH + UNDER_WORTH * opening / 1000.0),
         Cue::FirstWord => ("on its first word", SEGUE_HIT_WORTH),
         Cue::VocalPickup => ("on its vocal pickup", SEGUE_HIT_WORTH + RIDES_WORTH),
@@ -1265,6 +1281,13 @@ fn segue(p: &Pair, b: &TrackAnalysis, x: &Cut, l: &Landing, beat: f64, on_grid: 
     } else { 0.0 };
     let worth = value + phrase + carry - RIDES_WORTH * late - x.cost - SWITCH_SKIP_COST * skips - if on_grid { 0.0 } else { OFF_GRID_COST };
     Some(Move { plan: m, worth })
+}
+
+/// Look for a second of lead across the cue. A pickup on the hit
+/// itself, or a pause between lines, should still get the full score.
+fn enters_mid_line(b: &TrackAnalysis, cue: f64) -> bool {
+    sings_before(b, cue - bar_ms(b))
+        && [cue - 500.0, cue, cue + 500.0].into_iter().all(|t| heard_singing(b, b.head.as_ref(), false, t) == Some(true))
 }
 
 /// When the old beat is already fading, let a clearly audible word

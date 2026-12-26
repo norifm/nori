@@ -6227,6 +6227,46 @@ mod tests {
     }
 
     #[test]
+    fn a_hit_in_the_middle_of_a_line_loses_to_the_same_hit_after_a_rest() {
+        let a = profiled(track(95.), band);
+        let n = Edge::LEVELS;
+        let drop = 8_120;
+        let head = Edge { levels: vec![22; n], parts: vec![32; 4 * n], ..Edge::default() };
+        let mut b = profiled(TrackAnalysis {
+            head: Some(head), vocal_start_ms: 3_000, vocal_end_ms: 165_000, drop_ms: drop, intro_end_ms: drop, ..track(120.)
+        }, |i| if i < 4 { held_back(i) } else { band(i) });
+        let hit = |b: &TrackAnalysis| moves::segues(&unmatched(&a, b, &dj())).into_iter()
+            .filter(|m| (m.plan.in_start_ms - drop).abs() <= 60).map(|m| m.worth)
+            .max_by(f64::total_cmp).expect("keep the hit available");
+        let mid_line = hit(&b);
+        b.head.as_mut().unwrap().parts[3 * n + 34..3 * n + 40].fill(180);
+        assert!(hit(&b) > mid_line);
+    }
+
+    #[test]
+    fn a_quiet_voice_after_a_rest_can_answer_the_last_beat_without_a_drop() {
+        let a = profiled(track(95.0), band);
+        let n = Edge::LEVELS;
+        let mut head = Edge { levels: vec![28; n], parts: vec![180; 4 * n], ..Edge::default() };
+        head.levels[45..50].fill(86);
+        head.levels[50..55].fill(52);
+        head.parts[3 * n + 50..3 * n + 55].fill(52);
+        let mut b = profiled(TrackAnalysis {
+            head: Some(head), vocal_start_ms: 10_000, vocal_end_ms: 180_000, ..track(120.)
+        }, held_back);
+        let pickup = |b: &TrackAnalysis| moves::segues(&unmatched(&a, b, &dj())).into_iter()
+            .find(|m| (m.plan.in_start_ms - 9_800).abs() <= 60).map(|m| m.plan);
+        let p = pickup(&b).expect("a breath before an exposed first line");
+        assert!(p.out_start_ms + p.in_fade_end_ms <= hits_at(&p, b.vocal_start_ms));
+        b.head.as_mut().unwrap().levels[45..50].fill(28);
+        assert!(pickup(&b).is_none(), "keep the accompaniment running into the word");
+        let head = b.head.as_mut().unwrap();
+        head.levels[45..50].fill(86);
+        head.parts[2 * n + 50..2 * n + 55].fill(44);
+        assert!(pickup(&b).is_none(), "a voice behind the band is not the attack");
+    }
+
+    #[test]
     fn an_unaccompanied_first_word_answers_the_stop_between_beats() {
         let a = profiled(TrackAnalysis { stop_ms: 237_400, ..track(120.0) }, band);
         let mut head = Edge { parts: vec![180; 4 * Edge::LEVELS], ..Edge::default() };
