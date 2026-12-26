@@ -24,7 +24,9 @@ struct Profile: Identifiable {
     var hidesSources: Bool { d["hidesSources"] as? Bool ?? false }
     var syncOff: Bool { d["syncOff"] as? Bool ?? false }
     var icon: ProfileIcon { ProfileIcon(rawValue: text("icon")) ?? .letter }
-    @MainActor var called: String { text("label").isEmpty ? Sources.words(kind).name : text("label") }
+    @MainActor var called: String { text("label").isEmpty ? provider : text("label") }
+    /// What its provider is called: a plugin that isn't installed here as another device says.
+    @MainActor var provider: String { Sources.name(kind, elsewhere: text("provider")) }
     var name: String { text("name") }
     /// What it waits for before it opens here, by the core's name; nil for one that opens.
     var wait: String? { d["wait"] as? String }
@@ -42,13 +44,16 @@ struct Profile: Identifiable {
     /// Under it on the profiles page: `who`, and what is special about it. An open group shows its members, not their names again.
     @MainActor func detail(open: Bool) -> String {
         if wait != nil || !group.isEmpty { return who }
-        if isGroup, open, !(d["members"] as? [[String]] ?? []).isEmpty { return "" }
+        if isGroup, open, !(d["members"] as? [[Any]] ?? []).isEmpty { return "" }
         return [who, d["wifiOnly"] as? Bool == true ? L("Wi-Fi only") : "", d["alt"] as? Bool == true ? L("second address") : ""].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
     @MainActor private var members: String {
-        guard let members = d["members"] as? [[String]] else { return "" }
-        return members.isEmpty ? L("No profiles yet") : members.map { $0[0].isEmpty ? Sources.words($0[1]).name : $0[0] }.joined(separator: ", ")
+        guard let members = d["members"] as? [[Any]] else { return "" }
+        return members.isEmpty ? L("No profiles yet") : members.map { m in
+            let label = m[0] as? String ?? ""
+            return label.isEmpty ? Sources.name(m[1] as? String ?? "", elsewhere: m[2] as? String ?? "") : label
+        }.joined(separator: ", ")
     }
 
     @MainActor private var noUser: String {
@@ -560,7 +565,7 @@ struct ProfileIcons: View {
                 .overlay(Circle().strokeBorder(chosen ? look.lit : look.line, lineWidth: chosen ? 2 : 0.5)).contentShape(Circle())
         }
         .buttonStyle(Pressed())
-        .accessibilityLabel(Say.profileIconName(icon, provider: Sources.words(now.kind).name))
+        .accessibilityLabel(Say.profileIconName(icon, provider: now.provider))
         .accessibilityAddTraits(chosen ? .isSelected : [])
         .overlay(alignment: .topTrailing) {
             if icon == .picture {
@@ -590,7 +595,7 @@ struct ScrobblingPart: View {
 
     var body: some View {
         Group(title: Say.scrobbling) {
-            if itself >= 0 { SwitchRow(title: Sources.words(profile.kind).name, detail: Say.scrobblerBuiltIn, on: itself == 1) { nori_ios_switch_scrobble_itself(dataDirectory.path, profile.id, $0 ? 1 : 0); read() } }
+            if itself >= 0 { SwitchRow(title: profile.provider, detail: Say.scrobblerBuiltIn, on: itself == 1) { nori_ios_switch_scrobble_itself(dataDirectory.path, profile.id, $0 ? 1 : 0); read() } }
             ForEach(accounts.indices, id: \.self) { i in
                 let a = accounts[i], id = a["id"] as? String ?? ""
                 HStack(spacing: 0) {

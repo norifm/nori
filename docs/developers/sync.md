@@ -445,6 +445,13 @@ cannot play. A profile identifies any plugin it needs. If that service requires 
 on each device, the profile can carry the account's stable identifier and display name so nori
 can ask for the right account.
 
+A picked picture goes beside its profile as a PNG of up to 64 KiB, a larger one at half its size. A
+plugin's name goes in the profile, for the devices that can't run the plugin. A device fills either in
+without a new version when the other side has the same version and lacks it. A whole state, a pairing's
+welcome and an edit of anything else only name a picture; a device that lacks it gets it next, through a
+door on the network a few at a time. A client is told again then, so a circle must not remember that its
+picture wasn't there. A kept copy too large with its pictures leaves them out.
+
 A device keeps what a newer nori added, unchanged: unknown keys in the profile and beside it. Settings,
 local data and downloads never travel. Jam guests' profiles never sync.
 

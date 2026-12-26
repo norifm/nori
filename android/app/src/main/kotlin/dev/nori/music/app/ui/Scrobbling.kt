@@ -57,7 +57,7 @@ fun ScrobblingPart(vm: SettingsViewModel, profile: SavedServer) {
     GroupCard {
         if (itself) {
             GroupRow(
-                providerWords(vm, profile.kind).name, { vm.switchServerScrobble(profile, profile.scrobbleOff) }, Modifier.testTag("scrobbler-server"),
+                providerWords(vm, profile).name, { vm.switchServerScrobble(profile, profile.scrobbleOff) }, Modifier.testTag("scrobbler-server"),
                 subtitle = say.scrobblerBuiltIn,
             ) {
                 Spacer(Modifier.width(12.dp))

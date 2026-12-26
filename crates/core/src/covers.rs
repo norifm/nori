@@ -82,12 +82,12 @@ pub(crate) fn own_address(cover: &str, size: u32) -> Option<String> {
 }
 
 /// The address of the picture `profile`'s circle shows at `size` px: the one the user picked, kept under
-/// `data_dir`, while its icon is that picture; its account's while its icon is its letter; None for a glyph
-/// and for a letter without a picture.
+/// `data_dir`, while its icon is that picture; its account's while its icon is its letter; None for a glyph,
+/// for a letter without a picture, and for a picture still on its way from another device.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn profile_picture(data_dir: String, profile: crate::settings::SavedServer, size: u32) -> Option<String> {
     match profile.icon {
-        crate::settings::ProfileIcon::Picture => crate::pictures::profile_picture_path(std::path::Path::new(&data_dir), &profile).map(|p| crate::local::cover_address(&p.to_string_lossy())),
+        crate::settings::ProfileIcon::Picture => crate::pictures::profile_picture_path(std::path::Path::new(&data_dir), &profile).filter(|p| p.exists()).map(|p| crate::local::cover_address(&p.to_string_lossy())),
         crate::settings::ProfileIcon::Letter => profile.picture.as_deref().and_then(|p| own_address(p, size)),
         _ => None,
     }
@@ -427,8 +427,12 @@ mod tests {
         use crate::settings::{profile_with_icon, profile_with_picture, ProfileIcon, SavedServer};
         let account = SavedServer { picture: Some("https://p.example/{size}.jpg".into()), ..SavedServer::default() };
         let picked = profile_with_picture(account.clone(), "a-1.png".into());
-        let address = profile_picture("/data".into(), picked, 64).unwrap();
-        assert_eq!(crate::local::cover_path(&address), Some("/data/pictures/a-1.png"));
+        let dir = nori_testdir::TempDir::new("profile-picture");
+        let data = dir.path().to_string_lossy().into_owned();
+        assert_eq!(profile_picture(data.clone(), picked.clone(), 64), None, "synced, and its file is yet to come");
+        crate::pictures::keep_picture_file(dir.path(), "a-1.png", b"png").unwrap();
+        let address = profile_picture(data, picked, 64).unwrap();
+        assert_eq!(crate::local::cover_path(&address).map(std::path::PathBuf::from), Some(dir.path().join("pictures").join("a-1.png")));
         assert_eq!(profile_picture("/data".into(), account.clone(), 64).as_deref(), Some("https://p.example/64.jpg"));
         assert_eq!(profile_picture("/data".into(), profile_with_icon(account, ProfileIcon::Sing), 64), None);
     }

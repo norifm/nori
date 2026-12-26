@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::sync::atomic::AtomicUsize;
 
 use nori_remote::wire::DeviceKind;
+use nori_settings::settings::ProfileIcon;
 use nori_tasks::Native;
 use nori_testdir::TempDir;
 
@@ -1239,8 +1240,9 @@ fn a_profile_that_does_not_sync_takes_no_part_in_the_group_room() {
 /// What `from` says to `to` directly and back, as through `to`'s LAN door, until neither has more.
 fn exchange(from: &Device, to: &Device) {
     let mut said = vec![from.syncing.direct_hello().expect("paired")];
-    for side in [to, from].into_iter().cycle().take(6) {
+    for side in [to, from].into_iter().cycle().take(24) {
         said = side.syncing.direct_heard(said);
+        assert!(serde_json::to_vec(&said).unwrap().len() < 1 << 20, "more than a door reads");
         if said.is_empty() {
             return;
         }
@@ -1389,6 +1391,56 @@ impl Mdns {
     }
 }
 
+/// `count` more profiles on `d`, each with a picture as large as they travel, and the pictures' names.
+fn add_pictured(d: &Device, count: usize) -> (Vec<String>, Vec<u8>) {
+    let png = [b"\x89PNG\r\n\x1a\n", &[7; 60_000][..]].concat();
+    let names: Vec<String> = (0..count).map(|i| format!("p{i}.png")).collect();
+    let mut prefs = d.settings.current().unwrap();
+    for (i, name) in names.iter().enumerate() {
+        d.settings.pictures().keep(name, &png);
+        prefs.servers.push(SavedServer { icon: ProfileIcon::Picture, own_picture: Some(name.clone()), ..navidrome(&format!("p{i}"), &format!("https://music{i}.example")) });
+    }
+    d.settings.put(prefs);
+    (names, png)
+}
+
+#[test]
+fn pictures_go_directly_a_few_at_a_time() {
+    let hub = Hub::new(NOW);
+    let pixel = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
+    let mac = Device::new(&hub, Reach::Computer, vec![]);
+    pair(&pixel, &mac);
+    hub.wall(true);
+    pixel.net.drop_all();
+    mac.net.drop_all();
+    settle(&[&pixel, &mac]);
+    let (names, png) = add_pictured(&pixel, 9);
+    settle(&[&pixel, &mac]);
+    mac.told.synced.lock().unwrap().clear();
+    exchange(&mac, &pixel);
+    assert_eq!(mac.names().len(), 10);
+    assert!(names.iter().all(|name| mac.settings.pictures().read(name).as_ref() == Some(&png)), "each is kept where its circle reads it");
+    let told = mac.told.synced.lock().unwrap().len();
+    assert!(told > 1, "told {told} times: again as the pictures come after their profiles");
+}
+
+#[test]
+fn a_picture_follows_a_pairing_on_one_network() {
+    let hub = Hub::new(NOW);
+    let pixel = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
+    let mac = Device::new(&hub, Reach::Computer, vec![]);
+    let (names, png) = add_pictured(&pixel, 1);
+    let (on_mac, _on_pixel) = (with_mdns(&mac), with_mdns(&pixel));
+    mac.syncing.pair_show("MacBook".into());
+    settle(&[&pixel, &mac]);
+    pixel.syncing.pair_look(true);
+    found(&pixel, NearbyService::Pairing, &on_mac.announced().unwrap());
+    assert_eq!(pixel.syncing.pair_take(pixel.syncing.nearby()[0].link.clone(), Came::Nearby, "Pixel".into()), None);
+    settle(&[&pixel, &mac]);
+    confirm_both(&pixel, &mac, false);
+    assert_eq!(mac.settings.pictures().read(&names[0]), Some(png));
+}
+
 /// The pairing doors of every test's devices, on one network in memory: a door is a port on 127.0.0.1.
 #[derive(Default)]
 struct Doors {
@@ -1415,7 +1467,9 @@ impl crate::nearby::Doors for Doors {
     }
     fn send(&self, doors: Vec<String>, payloads: Vec<Vec<u8>>, answered: crate::nearby::Answered) {
         let door = doors.iter().filter_map(|d| d.strip_prefix("127.0.0.1:")?.parse().ok()).find_map(|port: u16| self.open.lock().unwrap().get(&port).cloned());
-        answered(door.map(|answer| answer(payloads)));
+        let fits = |said: &Vec<Vec<u8>>| assert!(serde_json::to_vec(said).unwrap().len() < 64 << 10, "more than a pairing door reads");
+        fits(&payloads);
+        answered(door.map(|answer| answer(payloads)).inspect(fits));
     }
 }
 

@@ -362,6 +362,8 @@ pub struct Settings {
     kept_in_memory: Mutex<Option<db::repair::Repair>>,
     /// Told after each change of the saved profiles, while profile sync runs.
     profiles_watch: RwLock<Option<ProfilesWatch>>,
+    /// The pictures of profiles a browser handed.
+    pictures: crate::pictures::Pictures,
 }
 
 /// See [`Settings::watch`].
@@ -915,6 +917,11 @@ impl Settings {
     /// None before the settings are open, or with the database in memory.
     pub fn data_dir(&self) -> Option<std::path::PathBuf> {
         self.kept.read().as_ref().and_then(|k| std::path::Path::new(&k.asked).parent().map(std::path::Path::to_path_buf))
+    }
+
+    /// Where the pictures picked for profiles are. Taken before a change to the settings, not within one.
+    pub fn pictures(&self) -> crate::pictures::Pictures {
+        self.pictures.at(self.data_dir())
     }
 
     /// `f` applied to the settings as the user set them, without copying them; None before they are open.

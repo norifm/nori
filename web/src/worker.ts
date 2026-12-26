@@ -183,6 +183,7 @@ const ready = (async () => {
   nori = await m.Nori.open(tell, wake, hear, spell);
   scope.postMessage({ ready: { ms: Math.round(performance.now() - t0), stored: nori.stored, player, codecs } });
   void forgetPictures();
+  void inPictures(picturesHanded);
 })();
 
 /** What a worker reaches of the origin's private files that the DOM's types leave out. */
@@ -243,6 +244,14 @@ async function picturesSwept() {
   const names: string[] = [];
   for await (const name of (folder as unknown as Names).keys()) names.push(name);
   for (const name of nori!.pictures_unused(names) as string[]) await folder.removeEntry(name).catch(() => {});
+}
+
+/** Hands sync the pictures picked here that the other devices have yet to get. */
+async function picturesHanded() {
+  for (const name of nori!.pictures_unsent() as string[]) {
+    const file = await (await pictures()).getFileHandle(name).then((f) => f.getFile(), () => undefined);
+    if (file) nori!.hand_picture(name, new Uint8Array(await file.arrayBuffer()));
+  }
 }
 void ready.catch((err) => scope.postMessage({ startupError: failure(err) }));
 

@@ -853,7 +853,7 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
         else -> words(sv).noUser
     }
 
-    private fun words(sv: SavedServer) = providerWords(res, sv.kind, (sv.kind as? dev.nori.music.ffi.settings.ServerKind.Plugin)?.let { f.pluginNames[it.id] })
+    private fun words(sv: SavedServer) = providerWords(res, sv.kind, (sv.kind as? dev.nori.music.ffi.settings.ServerKind.Plugin)?.let { f.pluginNames[it.id] ?: dev.nori.music.ffi.settings.pluginCalled(sv) })
 
     /** The line under a profile: who signs in (a group's members, unless they are its name), and what is special about it. */
     private fun serverDetail(sv: SavedServer): String {

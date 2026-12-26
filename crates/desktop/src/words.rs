@@ -56,6 +56,12 @@ pub fn provider(kind: &ServerKind, plugin_name: Option<String>) -> ProviderWords
     }
 }
 
+/// What `profile`'s provider is called: a plugin that isn't installed here as another device says.
+pub fn provider_name(kinds: &nori_core::providers::Kinds, profile: &nori_core::settings::SavedServer) -> String {
+    let own = kinds.plugin_name(profile.kind.clone(), crate::i18n_gen::language().into());
+    provider(&profile.kind, own.or_else(|| nori_core::settings::plugin_called(profile.clone()))).name
+}
+
 /// The words of `kind`, a plugin's named in its own words.
 pub fn provider_of(kinds: &nori_core::providers::Kinds, kind: &ServerKind) -> ProviderWords {
     provider(kind, kinds.plugin_name(kind.clone(), crate::i18n_gen::language().into()))
@@ -2055,12 +2061,12 @@ pub fn album<'a>(name: &'a str, id: Option<&str>) -> &'a str {
 
 /// What a profile is called: its name or address, else its provider's name.
 pub fn profile_label(p: &nori_core::settings::SavedServer, kinds: &nori_core::providers::Kinds) -> String {
-    Some(nori_core::settings::label(&p.name, &p.url)).filter(|l| !l.is_empty()).unwrap_or_else(|| provider_of(kinds, &p.kind).name)
+    Some(nori_core::settings::label(&p.name, &p.url)).filter(|l| !l.is_empty()).unwrap_or_else(|| provider_name(kinds, p))
 }
 
 /// What `member` is called among `members`, its group's (the core's `member_label`), else its provider's name.
 pub fn member_label(members: &[nori_core::settings::SavedServer], member: &nori_core::settings::SavedServer, kinds: &nori_core::providers::Kinds) -> String {
-    Some(nori_core::settings::member_label(members.to_vec(), member.clone())).filter(|l| !l.is_empty()).unwrap_or_else(|| provider_of(kinds, &member.kind).name)
+    Some(nori_core::settings::member_label(members.to_vec(), member.clone())).filter(|l| !l.is_empty()).unwrap_or_else(|| provider_name(kinds, member))
 }
 
 /// What a group's members are called, in its order, one after another.

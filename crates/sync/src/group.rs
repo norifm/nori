@@ -175,12 +175,15 @@ impl Kept {
         // Older copies used only the pending notice to record a removal. Dismissing it
         // must not open a new group when the app next starts.
         kept.unpaired |= kept.group.unpaired_by.is_some();
+        kept.book.pictures = settings.pictures();
         Some(kept)
     }
 
     /// Re-pairing still needs to know which local libraries belong to a different device.
     pub(crate) fn previous_book(settings: &Settings) -> Book {
-        Self::load(settings).filter(|k| k.unpaired).map(|k| k.book).unwrap_or_default()
+        let mut book = Self::load(settings).filter(|k| k.unpaired).map(|k| k.book).unwrap_or_default();
+        book.pictures = settings.pictures();
+        book
     }
 
     pub(crate) fn save(&self, settings: &Settings) {

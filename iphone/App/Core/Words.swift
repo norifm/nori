@@ -110,6 +110,12 @@ extension Say {
         return Say.ProviderWords(name: p.name, about: p.about, note: "", add: LF("Add %1$@", p.name))
     }
 
+    /// What `kind` is called, a plugin that isn't installed here as another device says (`elsewhere`).
+    static func name(_ kind: String, elsewhere: String) -> String {
+        let name = words(kind).name
+        return name == kind && !elsewhere.isEmpty ? elsewhere : name
+    }
+
     /// The kinds a new profile can be of.
     static var kinds: [String] { (takenJSON(nori_ios_providers()) as? [[String: Any]] ?? []).compactMap { $0["kind"] as? String } }
 
