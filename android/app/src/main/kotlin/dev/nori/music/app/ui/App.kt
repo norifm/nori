@@ -401,13 +401,13 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
             WelcomePages(settings, launchRoute)
             return@Crossfade
         }
-        unopened?.let {
-            UnopenedProfile(settings, it)
-            return@Crossfade
-        }
         val wait by settings.profileWait.collectAsStateWithLifecycle()
         wait?.let {
             WaitingProfile(settings, it)
+            return@Crossfade
+        }
+        unopened?.let {
+            UnopenedProfile(settings, it)
             return@Crossfade
         }
         // A provider account's name (its `user`) brings its library and hearts.
