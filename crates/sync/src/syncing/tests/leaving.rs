@@ -269,6 +269,13 @@ fn a_phone_in_the_background_waits_with_it_until_it_is_opened() {
     pair(&phone, &mac);
     let all = [&phone, &mac];
     away(&mac, &all);
+    // Wake at midnight UTC so the new group's daily-limit retry is a full day away.
+    phone.syncing.foreground(false);
+    let now = Syncing::unix_ms(&phone.syncing.inner(), phone.tasks.now_us());
+    let day = 24 * 60 * 60 * 1000;
+    phone.tasks.pass(Duration::from_millis((day - now % day) as u64));
+    phone.syncing.foreground(true);
+    settle(&all);
     hub.wall(true);
     phone.syncing.reset();
     settle(&all);
