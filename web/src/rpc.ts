@@ -98,7 +98,7 @@ let panicked = "";
 
 const lost: (() => void)[] = [];
 
-/** `f` runs once no worker is left: the next call tries to start one. */
+/** `f` runs once no worker is left. A tab still holding the databases can try again. */
 export function onLost(f: () => void) {
   lost.push(f);
 }
@@ -195,7 +195,7 @@ export async function ask<T = unknown>(call: string, ...args: unknown[]): Promis
  * the network it loads over may be back. */
 async function callable() {
   await gate;
-  if (phase === "failed" && performance.now() - failedAt > REVIVE_MS) await revive();
+  if (phase === "failed" && release && performance.now() - failedAt > REVIVE_MS) await revive();
   if (phase === "lockedOut" || phase === "movedAway") throw new Elsewhere("nori is open in another tab");
   if (phase === "failed") throw workerFailure;
 }
@@ -452,27 +452,38 @@ function hold(): Promise<boolean> {
   });
 }
 
+function releaseDatabases() {
+  worker?.terminate();
+  player = false;
+  release?.();
+  release = undefined;
+}
+
 tabs.onmessage = async (e: MessageEvent) => {
   if (e.data !== "take" || !release) return;
   // Another tab wants nori: the session is saved and closed, the worker goes, the lock is let go.
   await ask("close").catch(() => {});
-  worker.terminate();
-  player = false;
+  // Boot may have failed and let go while the close waited for a worker.
+  if (!release) return;
+  releaseDatabases();
   enter("movedAway");
   dropWaiting(() => new Elsewhere("nori moved to another tab"));
-  const r = release;
-  release = undefined;
-  r();
   movedAway.forEach((f) => f());
 };
 
 /** Starts nori in this tab: false when another tab has it (then nothing starts). */
 export async function boot(): Promise<boolean> {
-  if (!(await hold())) {
-    enter("lockedOut");
-    return false;
+  try {
+    if (!(await hold())) {
+      enter("lockedOut");
+      return false;
+    }
+    await start({ kind: "core" });
+  } catch (e) {
+    releaseDatabases();
+    failed(e);
+    throw e;
   }
-  await start({ kind: "core" });
   enter("core");
   return true;
 }

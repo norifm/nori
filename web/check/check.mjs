@@ -2257,7 +2257,8 @@ if (!only || only.includes("tabs")) {
   // A tab in the background draws no frames: polled by time.
   await page.waitForFunction(() => window.nori.movedAway, { timeout: 30000, polling: 250 });
   // A call after that fails at once: no worker is left to answer it.
-  const after = await page.evaluate(() => Promise.race([window.ask("now").then(() => "answered", () => "failed"), new Promise((r) => setTimeout(() => r("hung"), 5000))]));
+  const callNow = (p) => p.evaluate(() => Promise.race([window.ask("now").then(() => "answered", () => "failed"), new Promise((r) => setTimeout(() => r("hung"), 5000))]));
+  const after = await callNow(page);
   expect(after === "failed", `a call after another tab took over fails, not hangs (${after})`);
   await reloaded;
   await second.waitForFunction(() => window.nori.page === "home", { timeout: 60000 });
@@ -2268,8 +2269,27 @@ if (!only || only.includes("tabs")) {
   await page.bringToFront();
   // The closed tab lets the databases go a moment later.
   await page.evaluate(() => navigator.locks.request("nori-databases", () => {}));
-  await page.reload({ waitUntil: "load" });
+
+  // Another tab gets the lock, but its core fails to load while this one asks to take over.
+  const broken = await browser.newPage();
+  await broken.setBypassServiceWorker(true);
+  await broken.setRequestInterception(true);
+  const isCore = (r) => r.url().endsWith("/pkg/core.wasm");
+  broken.on("request", (r) => { if (!isCore(r)) void r.continue(); });
+  const loading = broken.waitForRequest(isCore);
+  await broken.goto(url);
+  const core = await loading;
+  await page.bringToFront();
+  await page.click("#use-here");
+  await page.waitForFunction(async () => (await navigator.locks.query()).pending.some((l) => l.name === "nori-databases"));
+  const waiting = callNow(broken);
+  await Promise.all([page.waitForNavigation(), core.abort()]);
   await page.waitForFunction(() => window.nori?.page !== undefined, { timeout: 60000 });
+  await broken.waitForSelector(".starting .error");
+  expect((await facts()).stored, "Use here opens the saved databases while the failed tab stays open");
+  expect((await waiting) === "failed", "a call waiting for the first worker fails when it cannot start");
+  expect(!broken.workers().length, "the failed tab stopped its worker");
+  await broken.close();
 }
 
 if (!only || only.includes("offline")) {
