@@ -1339,15 +1339,25 @@ fn a_guest_that_stops_following_plays_on_its_own_again() {
 #[test]
 fn a_guest_uses_the_music_ready_after_a_late_answer() {
     let a = song(8.0, 1, None);
-    let mut jam = Jam::new(&[("a", &a)], None, Settings::default(), &two_ways()[..1]);
-    jam.host.engine.play_at(0, 0);
-    jam.run(1_000);
-    let joined = jam.now_ns();
-    jam.guests[0].rig.net.stalled_until.store(joined + 380_000_000, Ordering::Relaxed);
-    jam.join(0);
-    in_step(&mut jam, 450, 1_000, 1.0, 2.0);
-    let first_ms = (jam.guests[0].rig.card.0.lock().pulls[0].0 - joined) / 1_000_000;
-    assert!((380..=450).contains(&first_ms), "the first pull was {first_ms} ms after joining");
+    for update in [false, true] {
+        let mut jam = Jam::new(&[("a", &a)], None, Settings::default(), &two_ways()[..1]);
+        jam.host.engine.play_at(0, 0);
+        jam.run(1_000);
+        let joined = jam.now_ns();
+        jam.guests[0].rig.net.stalled_until.store(joined + 380_000_000, Ordering::Relaxed);
+        jam.join(0);
+        if update {
+            // The host confirms the same timeline after the deadline, before the bytes arrive.
+            let inbox = &mut jam.guests[0].inbox;
+            let mut word = inbox[0].1.clone();
+            word.at_us += 350_000;
+            word.ms += 350.0;
+            inbox.push_back((joined + 350_000_000, word));
+        }
+        in_step(&mut jam, 450, 1_000, 1.0, 2.0);
+        let first_ms = (jam.guests[0].rig.card.0.lock().pulls[0].0 - joined) / 1_000_000;
+        assert!((380..=450).contains(&first_ms), "update {update}: the first pull was {first_ms} ms after joining");
+    }
 }
 
 /// A route's estimate is available only after opening the output. The first song uses it,

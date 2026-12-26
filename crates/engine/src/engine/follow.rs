@@ -309,7 +309,10 @@ impl Following {
                 let error_ms = old.place_at(start.at_us) - new.place_at(start.at_us);
                 let shift = (error_ms * 1000.0 / new.local_rate()).round() as i64;
                 let deadline = start.at_us.saturating_add(shift);
-                if shift.unsigned_abs() <= STRAY_MS as u64 * 1000 && deadline >= now_us - super::START_LATE_US {
+                // Only count the extra delay from this correction. If the request is
+                // already late, the worker trims expired audio when it arrives.
+                let earliest = now_us.min(start.at_us) - super::START_LATE_US;
+                if shift.unsigned_abs() <= STRAY_MS as u64 * 1000 && deadline >= earliest {
                     start.at_us = deadline;
                     self.started_at = deadline;
                 } else {
