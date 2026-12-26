@@ -272,6 +272,16 @@ class Ui {
     this.output = null;
   }
 
+  /** Joining a second Jam can start with the previous queue still open behind Devices. */
+  showJamQueue() {
+    this.output = null;
+    if (this.wide && !this.full) this.side = "queue";
+    else {
+      this.full = true;
+      this.pane = "queue";
+    }
+  }
+
   /** Shows `pane`: on a wide screen in the full player when it is open, else in the side sheet (closed
    * by asking for it again); on a phone in the full player, and asked again it goes back to the cover. */
   show(pane: Pane | "devices", button?: EventTarget | null) {

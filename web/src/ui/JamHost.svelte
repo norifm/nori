@@ -38,7 +38,7 @@
     said = "";
     try {
       const r = await remote.join(link, "");
-      if (r === "joined") ui.show("queue");
+      if (r === "joined") ui.showJamQueue();
       else said = r === "own" ? W.jamOwn : W.jamEnded;
     } catch (e) {
       said = W.jamFailed(e, true);

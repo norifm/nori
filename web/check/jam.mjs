@@ -200,6 +200,8 @@ if (!only || only.includes("playon")) {
   // Back here.
   const back = await heard(host);
   await host.click('#devices [data-device=""]');
+  await host.keyboard.press("Escape");
+  await host.waitForSelector("#devices", { hidden: true });
   await until(host, async () => { const n = JSON.parse(await window.ask("now")); return n.state === "Playing" && !n.device; }, null, 30000).catch(() => {});
   await until(host, async (h) => ((await window.nori.heard?.())?.seconds ?? 0) > h + 2, back, 30000).catch(() => {});
   const home = await json(host, "now");
@@ -291,7 +293,9 @@ if (embedded || !only || only.includes("jam")) {
   expect((await json(host, "now")).state === "Playing", "a local pause leaves the host playing");
   await ask(host, "pause");
   await until(host, async () => JSON.parse(await window.ask("now")).state === "Paused");
-  await guest.locator("#bar .jam-audio").click();
+  // The host pauses locally before its new state reaches the guest.
+  await until(guest, async () => JSON.parse(await window.ask("now")).state === "Paused");
+  await guest.locator('#bar .jam-audio[data-audio="Paused"]:enabled').click();
   await guest.waitForSelector('#bar .jam-audio[data-audio="HostPaused"]:disabled');
   await ask(host, "play_on");
   await guest.waitForSelector("#bar .vol input", { visible: true });

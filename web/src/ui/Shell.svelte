@@ -169,7 +169,7 @@
 {#if ui.open}{#if ui.open.head && !ui.wide}<Sheet />{:else}<Popover />{/if}{/if}
 {#if ui.prompt}<Prompt />{/if}
 {#if ui.confirming}<Confirm />{/if}
-{#if ui.joining}<JoinJam close={() => (ui.joining = false)} joined={() => ui.show("queue")} />{/if}
+{#if ui.joining}<JoinJam close={() => (ui.joining = false)} joined={() => ui.showJamQueue()} />{/if}
 {#if shortcuts.open}{#await keysSheet() then m}<m.default />{/await}{/if}
 {#if ui.editingPlaylist}<PlaylistEditor edit={ui.editingPlaylist} />{/if}
 {#if ui.picking}<PlaylistPicker />{/if}
