@@ -33,7 +33,8 @@ pub(super) fn points(bands: usize, span: (f64, f64)) -> Vec<f64> {
 
 /// Only the weights that are not zero are kept.
 pub(super) struct Bank<const BANDS: usize> {
-    filters: Vec<(usize, Vec<f32>)>,
+    filters: Vec<(usize, std::ops::Range<usize>)>,
+    weights: Vec<f32>,
     gain: f32,
 }
 
@@ -41,18 +42,26 @@ impl<const BANDS: usize> Bank<BANDS> {
     pub(super) fn new(rate: f64, n_fft: usize, bins: usize, span: (f64, f64), gain: f32) -> Self {
         let pts = points(BANDS, span);
         let hz = |k: usize| k as f64 * rate / n_fft as f64;
+        // Each bin belongs to at most two triangles. Keep them together
+        // instead of growing a separate allocation for every band.
+        let mut weights = Vec::with_capacity(2 * bins);
+        let mut first = 0;
         let filters = pts.windows(3).map(|p| {
-            let first = (0..bins).find(|&k| hz(k) > p[0]).unwrap_or(bins);
-            let weights = (first..bins).map(hz).take_while(|&f| f < p[2]).map(|f| ((f - p[0]) / (p[1] - p[0])).min((p[2] - f) / (p[2] - p[1])) as f32).collect();
-            (first, weights)
+            while first < bins && hz(first) <= p[0] { first += 1; }
+            let start = weights.len();
+            for f in (first..bins).map(hz).take_while(|&f| f < p[2]) {
+                weights.push(((f - p[0]) / (p[1] - p[0])).min((p[2] - f) / (p[2] - p[1])) as f32);
+            }
+            (first, start..weights.len())
         }).collect();
-        Self { filters, gain }
+        Self { filters, weights, gain }
     }
 
     /// Each band before the logarithm.
     pub(super) fn energies(&self, magnitude: &[f32]) -> [f32; BANDS] {
         let mut row = [0.; BANDS];
-        for (r, (first, weights)) in row.iter_mut().zip(&self.filters) {
+        for (r, (first, range)) in row.iter_mut().zip(&self.filters) {
+            let weights = &self.weights[range.clone()];
             *r = self.gain * weights.iter().zip(&magnitude[*first..]).map(|(a, b)| a * b).sum::<f32>();
         }
         row

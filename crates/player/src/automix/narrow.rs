@@ -10,7 +10,7 @@ const BLOCK: usize = 8;
 /// Inputs read at once. Shorter rows are filled up with zeros.
 const STEP: usize = 16;
 /// Rows of bytes kept close by while the weights pass over them.
-const ROWS: usize = 24;
+const ROWS: usize = 8;
 
 pub(crate) fn available() -> bool {
     // The standard library remembers the answer.
@@ -43,23 +43,38 @@ impl Packed {
         Self { bytes, scale, inputs, outputs }
     }
 
+    /// The six-bit projections are already in the order `products` reads.
+    #[cfg(any(test, feature = "neural-beats"))]
+    pub(crate) fn six(values: &[u8], scale: &[f32], table: &[u8; 64]) -> Self {
+        let outputs = scale.len();
+        let inputs = values.len() * 4 / 3 / outputs;
+        assert!(outputs.is_multiple_of(BLOCK) && inputs.is_multiple_of(STEP));
+        assert_eq!(values.len(), inputs * outputs / 4 * 3);
+        let mut bytes = vec![0; inputs * outputs];
+        // SAFETY: only called on the NEON path. Each 48-byte group holds
+        // four 16-lane indices, the last split across the three high bit pairs.
+        unsafe {
+            let lut = vld1q_u8_x4(table.as_ptr());
+            let mask = vdupq_n_u8(63);
+            for (src, dst) in values.as_chunks::<48>().0.iter().zip(bytes.as_chunks_mut::<64>().0) {
+                let uint8x16x3_t(a, b, c) = vld1q_u8_x3(src.as_ptr());
+                let d = vorrq_u8(vshrq_n_u8::<6>(a), vorrq_u8(vshlq_n_u8::<2>(vshrq_n_u8::<6>(b)), vshlq_n_u8::<4>(vshrq_n_u8::<6>(c))));
+                for (v, out) in [a, b, c, d].into_iter().zip(dst.as_chunks_mut::<16>().0) {
+                    vst1q_u8(out.as_mut_ptr().cast(), vqtbl4q_u8(lut, vandq_u8(v, mask)));
+                }
+            }
+        }
+        Self { bytes, scale: scale.to_vec(), inputs, outputs }
+    }
+
     /// Pack row-major `[input][output]` bytes.
+    #[cfg(any(test, feature = "neural-beats"))]
     pub(crate) fn weights(values: &[u8], scale: &[f32]) -> Self {
         let outputs = scale.len();
         Self::new(values.len() / outputs, scale, |input, output| values[input * outputs + output] as i8)
     }
 
-    /// Pack rows of `inputs` floats, each of them the weights of one output.
-    pub(crate) fn rows(values: &[f32], inputs: usize, scale: f32) -> Self {
-        let mut bytes = vec![0; values.len()];
-        let mut scales = vec![0.; values.len() / inputs];
-        // SAFETY: only built where `available` holds.
-        unsafe { round(values, inputs, &mut bytes, inputs, &mut scales) };
-        scales.iter_mut().for_each(|s| *s *= scale);
-        Self::new(inputs, &scales, |input, output| bytes[output * inputs + input])
-    }
-
-    /// `out = x * self` for row-major `x` and `out`.
+    #[cfg(test)]
     pub(crate) fn multiply(&self, x: &[f32], out: &mut [f32]) {
         self.multiply_in(x, out, &mut vec![0; self.room()]);
     }
@@ -69,7 +84,7 @@ impl Packed {
         ROWS * self.inputs.next_multiple_of(STEP)
     }
 
-    /// [`Self::multiply`] without taking memory, for the audio path.
+    /// `out = x * self` for row-major `x` and `out`, without allocating.
     pub(crate) fn multiply_in(&self, x: &[f32], out: &mut [f32], bytes: &mut [i8]) {
         assert_eq!(x.len() % self.inputs, 0);
         assert_eq!(out.len(), x.len() / self.inputs * self.outputs);
@@ -77,76 +92,79 @@ impl Packed {
         let mut scales = [0.; ROWS];
         for (x, out) in x.chunks(ROWS * self.inputs).zip(out.chunks_mut(ROWS * self.outputs)) {
             let rows = x.len() / self.inputs;
-            // SAFETY: only built where `available` holds. `products` checks the lengths itself.
+            let bytes = &mut bytes[..rows * padded];
+            // SAFETY: only built where `available` holds. `sums` checks the lengths.
             unsafe {
-                round(x, self.inputs, &mut bytes[..rows * padded], padded, &mut scales);
-                self.products(&bytes[..rows * padded], &scales[..rows], out);
+                round(x, self.inputs, bytes, padded, &mut scales[..rows]);
+                match rows {
+                    8 => self.products::<8>(bytes, &scales, out),
+                    7 => self.products::<7>(bytes, &scales, out),
+                    6 => self.products::<6>(bytes, &scales, out),
+                    5 => self.products::<5>(bytes, &scales, out),
+                    4 => self.products::<4>(bytes, &scales, out),
+                    3 => self.products::<3>(bytes, &scales, out),
+                    2 => self.products::<2>(bytes, &scales, out),
+                    _ => self.products::<1>(bytes, &scales, out),
+                }
             }
         }
     }
 
+    /// Keep the same `R` rows in use across all the output blocks.
     #[target_feature(enable = "neon,dotprod")]
-    fn products(&self, x: &[i8], scales: &[f32], out: &mut [f32]) {
-        let padded = self.inputs.next_multiple_of(STEP);
+    fn products<const R: usize>(&self, x: &[i8], scales: &[f32; ROWS], out: &mut [f32]) {
+        let padded = x.len() / R;
         for (first, (weights, gain)) in self.bytes.chunks_exact(padded * BLOCK).zip(self.scale.as_chunks::<BLOCK>().0).enumerate() {
             let at = first * BLOCK;
             // SAFETY: each half of the block holds four factors.
             let gain = unsafe { [vld1q_f32(gain.as_ptr()), vld1q_f32(gain.as_ptr().add(4))] };
-            let (x, scales) = (x.chunks(8 * padded), scales.chunks(8));
-            for ((x, scales), out) in x.zip(scales).zip(out.chunks_mut(8 * self.outputs)) {
-                let out = &mut out[at..];
-                match scales.len() {
-                    8 => self.block::<8>(x, weights, scales, gain, out),
-                    7 => self.block::<7>(x, weights, scales, gain, out),
-                    6 => self.block::<6>(x, weights, scales, gain, out),
-                    5 => self.block::<5>(x, weights, scales, gain, out),
-                    4 => self.block::<4>(x, weights, scales, gain, out),
-                    3 => self.block::<3>(x, weights, scales, gain, out),
-                    2 => self.block::<2>(x, weights, scales, gain, out),
-                    _ => self.block::<1>(x, weights, scales, gain, out),
+            let sums = sums::<R>(x, weights);
+            let rows = sums.into_iter().zip(scales).zip(out.chunks_exact_mut(self.outputs));
+            if at + BLOCK <= self.outputs {
+                for ((sums, scale), row) in rows {
+                    let to = row[at..].first_chunk_mut::<BLOCK>().unwrap();
+                    store(to, sums, *scale, gain);
                 }
-            }
-        }
-    }
-
-    /// `R` rows of one block of outputs, which start at the front of `out`.
-    #[target_feature(enable = "neon,dotprod")]
-    #[inline]
-    fn block<const R: usize>(&self, x: &[i8], weights: &[i8], scales: &[f32], gain: [float32x4_t; 2], out: &mut [f32]) {
-        let sums = sums::<R>(x, weights);
-        for (r, (sums, scale)) in sums.into_iter().zip(scales).enumerate() {
-            let values = [0, 1].map(|i| vmulq_f32(vcvtq_f32_s32(sums[i]), vmulq_n_f32(gain[i], *scale)));
-            let store = |to: &mut [f32; BLOCK]| {
-                // SAFETY: two vectors of four fill the block.
-                unsafe {
-                    vst1q_f32(to.as_mut_ptr(), values[0]);
-                    vst1q_f32(to.as_mut_ptr().add(4), values[1]);
-                }
-            };
-            let out = &mut out[r * self.outputs..];
-            match out.first_chunk_mut() {
-                // The last block may have fewer outputs, and the next row follows them.
-                Some(to) if self.outputs.is_multiple_of(BLOCK) || weights.as_ptr_range().end != self.bytes.as_ptr_range().end => store(to),
-                _ => {
+            } else {
+                // A short final block must not write into the next row.
+                let width = self.outputs - at;
+                for ((sums, scale), row) in rows {
                     let mut last = [0.; BLOCK];
-                    store(&mut last);
-                    let width = self.outputs % BLOCK;
-                    out[..width].copy_from_slice(&last[..width]);
+                    store(&mut last, sums, *scale, gain);
+                    row[at..].copy_from_slice(&last[..width]);
                 }
             }
         }
     }
 }
 
+#[inline]
+#[target_feature(enable = "neon")]
+fn store(to: &mut [f32; BLOCK], sums: [int32x4_t; 2], scale: f32, gain: [float32x4_t; 2]) {
+    let values = [0, 1].map(|i| vmulq_f32(vcvtq_f32_s32(sums[i]), vmulq_n_f32(gain[i], scale)));
+    // SAFETY: two vectors of four fill the block.
+    unsafe {
+        vst1q_f32(to.as_mut_ptr(), values[0]);
+        vst1q_f32(to.as_mut_ptr().add(4), values[1]);
+    }
+}
+
 /// Round each row of `x` to bytes and say in `scales` what a unit of each row is worth. Rows of `out` may be longer.
 #[target_feature(enable = "neon")]
 fn round(x: &[f32], width: usize, out: &mut [i8], padded: usize, scales: &mut [f32]) {
+    // Collect the row maxima together so the divides for rounding can overlap.
+    for (row, scale) in x.chunks_exact(width).zip(&mut *scales) {
+        *scale = largest(row, |v| vabsq_f32(v)).max(1e-12);
+    }
     for ((row, out), scale) in x.chunks_exact(width).zip(out.chunks_exact_mut(padded)).zip(scales) {
-        let top = largest(row, |v| vabsq_f32(v)).max(1e-12);
+        // Clear the padded step first so only real inputs need rounding.
+        if width < padded {
+            out.last_chunk_mut::<STEP>().unwrap().fill(0);
+        }
+        let top = *scale;
         let gain = vdupq_n_f32(127. / top);
         let (blocks, tail) = row.as_chunks::<8>();
-        let (bytes, rest) = out.as_chunks_mut::<8>();
-        for (x, to) in blocks.iter().zip(&mut *bytes) {
+        for (x, to) in blocks.iter().zip(out.as_chunks_mut::<8>().0) {
             // SAFETY: both halves lie inside the eight floats, and eight bytes are written.
             unsafe {
                 let low = vcvtnq_s32_f32(vmulq_f32(vld1q_f32(x.as_ptr()), gain));
@@ -154,8 +172,7 @@ fn round(x: &[f32], width: usize, out: &mut [i8], padded: usize, scales: &mut [f
                 vst1_s8(to.as_mut_ptr(), vmovn_s16(vcombine_s16(vmovn_s32(low), vmovn_s32(high))));
             }
         }
-        let left = bytes[blocks.len()..].as_flattened_mut().iter_mut().chain(rest);
-        for (to, v) in left.zip(tail.iter().copied().chain(std::iter::repeat(0.))) {
+        for (to, &v) in out[blocks.len() * 8..].iter_mut().zip(tail) {
             *to = (v * 127. / top).round_ties_even() as i8;
         }
         *scale = top / 127.;
@@ -166,16 +183,25 @@ fn round(x: &[f32], width: usize, out: &mut [i8], padded: usize, scales: &mut [f
 #[target_feature(enable = "neon")]
 #[inline]
 fn largest(x: &[f32], change: impl Fn(float32x4_t) -> float32x4_t) -> f32 {
-    let (blocks, tail) = x.as_chunks::<8>();
-    let mut top = [vdupq_n_f32(f32::NEG_INFINITY); 2];
+    // Four independent maxima shorten the dependency chain for long rows.
+    let (blocks, tail) = x.as_chunks::<16>();
+    let mut top = [vdupq_n_f32(f32::NEG_INFINITY); 4];
     for block in blocks {
-        // SAFETY: both halves lie inside the eight floats.
-        unsafe {
-            top[0] = vmaxq_f32(top[0], change(vld1q_f32(block.as_ptr())));
-            top[1] = vmaxq_f32(top[1], change(vld1q_f32(block.as_ptr().add(4))));
+        for (part, to) in block.as_chunks::<4>().0.iter().zip(&mut top) {
+            // SAFETY: one vector fits the four floats.
+            *to = vmaxq_f32(*to, change(unsafe { vld1q_f32(part.as_ptr()) }));
         }
     }
-    let top = vmaxvq_f32(vmaxq_f32(top[0], top[1]));
+    let mut top = vmaxq_f32(vmaxq_f32(top[0], top[1]), vmaxq_f32(top[2], top[3]));
+    let (rest, tail) = tail.as_chunks::<8>();
+    for block in rest {
+        // SAFETY: both halves lie inside the eight floats.
+        unsafe {
+            let pair = vmaxq_f32(change(vld1q_f32(block.as_ptr())), change(vld1q_f32(block.as_ptr().add(4))));
+            top = vmaxq_f32(top, pair);
+        }
+    }
+    let top = vmaxvq_f32(top);
     tail.iter().fold(top, |a, &v| a.max(vgetq_lane_f32::<0>(change(vdupq_n_f32(v)))))
 }
 
@@ -210,48 +236,91 @@ fn sums<const R: usize>(x: &[i8], weights: &[i8]) -> [[int32x4_t; 2]; R] {
     total
 }
 
-/// Values of 32 channels in half precision, to be mixed by attention.
-pub(crate) struct Halves {
-    /// Filled up with zeros to whole blocks of eight.
+/// One head's scratch space. Every head in a layer has the same length,
+/// including the short runs across frequency at each step of the song.
+#[cfg(any(test, feature = "neural-beats"))]
+pub(crate) struct Attention {
+    key: Packed,
+    scratch: Vec<i8>,
     values: Vec<[float16x8_t; 4]>,
-    count: usize,
+    weights: Vec<float16x8_t>,
 }
 
-impl Halves {
-    /// Channels of one value.
+#[cfg(any(test, feature = "neural-beats"))]
+impl Attention {
     const WIDTH: usize = 32;
+    const ROWS: usize = 5;
 
-    pub(crate) fn new(values: &[f32]) -> Self {
+    pub(crate) fn new(count: usize) -> Option<Self> {
+        if !available() {
+            return None;
+        }
+        let padded = count.next_multiple_of(BLOCK);
+        let key = Packed {
+            bytes: vec![0; padded * Self::WIDTH],
+            scale: vec![0.; padded],
+            inputs: Self::WIDTH,
+            outputs: count,
+        };
+        let scratch = vec![0; (count * Self::WIDTH).max(key.room())];
+        // SAFETY: checked the CPU support above.
+        let zero = unsafe { half(&[0.; 8]) };
+        Some(Self { key, scratch, values: vec![[zero; 4]; padded], weights: vec![zero; Self::ROWS * (padded / 8)] })
+    }
+
+    /// The keys are already transposed. Each group of four bytes of one
+    /// output stays together in the packed block. The padding stays zero.
+    pub(crate) fn load(&mut self, keys: &[f32], values: &[f32], scale: f32) {
+        assert_eq!(keys.len(), self.key.outputs * Self::WIDTH);
+        assert_eq!(values.len(), keys.len());
         // SAFETY: only built where `available` holds.
-        unsafe { Self::convert(values) }
+        unsafe {
+            round(keys, Self::WIDTH, &mut self.scratch, Self::WIDTH, &mut self.key.scale);
+            self.convert(values);
+        }
+        for s in &mut self.key.scale[..self.key.outputs] {
+            *s *= scale;
+        }
+        let blocks = self.key.bytes.as_chunks_mut::<{ BLOCK * Self::WIDTH }>().0;
+        for (src, dst) in self.scratch[..keys.len()].chunks(BLOCK * Self::WIDTH).zip(blocks) {
+            for (i, row) in src.as_chunks::<{ Self::WIDTH }>().0.iter().enumerate() {
+                for (to, v) in dst.as_chunks_mut::<{ 4 * BLOCK }>().0.iter_mut().zip(row.as_chunks::<4>().0) {
+                    to[4 * i..4 * i + 4].copy_from_slice(v);
+                }
+            }
+        }
     }
 
     #[target_feature(enable = "neon,fp16")]
-    fn convert(values: &[f32]) -> Self {
-        let values = values.as_chunks::<{ Self::WIDTH }>().0;
-        let count = values.len();
-        let mut values: Vec<_> = values.iter().map(|v| std::array::from_fn(|i| half(&v.as_chunks::<8>().0[i]))).collect();
-        values.resize(count.next_multiple_of(8), [half(&[0.; 8]); 4]);
-        Self { values, count }
+    fn convert(&mut self, values: &[f32]) {
+        for (to, v) in self.values.iter_mut().zip(values.as_chunks::<{ Self::WIDTH }>().0) {
+            *to = std::array::from_fn(|i| half(&v.as_chunks::<8>().0[i]));
+        }
+    }
+
+    pub(crate) fn score(&mut self, query: &[f32], scores: &mut [f32]) {
+        self.key.multiply_in(query, scores, &mut self.scratch);
     }
 
     /// Turn each row of `scores` into shares with a softmax and add up the values in those shares.
-    pub(crate) fn mix(&self, scores: &[f32], out: &mut [f32]) {
-        assert_eq!(scores.len() % self.count, 0);
-        assert_eq!(out.len(), scores.len() / self.count * Self::WIDTH);
-        const R: usize = 5;
+    pub(crate) fn mix(&mut self, scores: &[f32], out: &mut [f32]) {
+        let count = self.key.outputs;
+        assert_eq!(scores.len() % count, 0);
+        assert_eq!(out.len(), scores.len() / count * Self::WIDTH);
+        const R: usize = Attention::ROWS;
         // SAFETY: only built where `available` holds.
         unsafe {
-            let (zero, blocks) = (half(&[0.; 8]), self.values.len() / 8);
-            let (mut weights, mut gains) = (vec![zero; R * blocks], [zero; R]);
-            for (scores, out) in scores.chunks(R * self.count).zip(out.chunks_mut(R * Self::WIDTH)) {
-                let rows = scores.chunks_exact(self.count).zip(weights.chunks_exact_mut(blocks));
+            let blocks = self.values.len() / 8;
+            let weights = &mut self.weights;
+            let mut gains = [half(&[0.; 8]); R];
+            for (scores, out) in scores.chunks(R * count).zip(out.chunks_mut(R * Self::WIDTH)) {
+                let rows = scores.chunks_exact(count).zip(weights.chunks_exact_mut(blocks));
                 rows.zip(&mut gains).for_each(|((scores, weights), gain)| *gain = weigh(scores, weights));
                 if out.len() == R * Self::WIDTH {
-                    self.blend::<R>(&weights, gains, out);
+                    Self::blend::<R>(&self.values, weights, gains, out);
                 } else {
                     for ((weights, gain), out) in weights.chunks_exact(blocks).zip(gains).zip(out.as_chunks_mut::<{ Self::WIDTH }>().0) {
-                        self.blend::<1>(weights, [gain], out);
+                        Self::blend::<1>(&self.values, weights, [gain], out);
                     }
                 }
             }
@@ -260,8 +329,8 @@ impl Halves {
 
     #[target_feature(enable = "neon,fp16")]
     #[inline]
-    fn blend<const R: usize>(&self, weights: &[float16x8_t], gains: [float16x8_t; R], out: &mut [f32]) {
-        let blocks = self.values.as_chunks::<8>().0;
+    fn blend<const R: usize>(values: &[[float16x8_t; 4]], weights: &[float16x8_t], gains: [float16x8_t; R], out: &mut [f32]) {
+        let blocks = values.as_chunks::<8>().0;
         assert_eq!(weights.len(), R * blocks.len());
         let mut total = [[half(&[0.; 8]); 4]; R];
         for (at, values) in blocks.iter().enumerate() {
@@ -291,6 +360,7 @@ impl Halves {
 
 /// Softmax of `scores` before the division by their total, which is returned as a factor. Half precision
 /// cannot hold a share below a hundred-thousandth of the largest, so those count as nothing.
+#[cfg(any(test, feature = "neural-beats"))]
 #[target_feature(enable = "neon,fp16")]
 #[inline]
 fn weigh(scores: &[f32], weights: &mut [float16x8_t]) -> float16x8_t {
@@ -338,6 +408,7 @@ fn weigh(scores: &[f32], weights: &mut [float16x8_t]) -> float16x8_t {
     all(1. / vaddvq_f32(total))
 }
 
+#[cfg(any(test, feature = "neural-beats"))]
 #[target_feature(enable = "neon,fp16")]
 #[inline]
 fn half(x: &[f32; 8]) -> float16x8_t {
@@ -401,7 +472,9 @@ mod tests {
                 .collect();
             let values = noise(count * 32, 5);
             let mut found = vec![0.; rows * 32];
-            Halves::new(&values).mix(&scores, &mut found);
+            let mut attention = Attention::new(count).unwrap();
+            attention.load(&values, &values, 1.);
+            attention.mix(&scores, &mut found);
             for (a, b) in found.iter().zip(product(&shares, &values, count)) {
                 assert!((a - b).abs() < 6e-3, "{rows}x{count}: {a} vs {b}");
             }

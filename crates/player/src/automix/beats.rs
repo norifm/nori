@@ -429,10 +429,11 @@ pub struct Ends {
     /// Samples averaged into one.
     k: usize,
     rate: u32,
-    head: Vec<f32>,
-    ring: Vec<f32>,
+    /// The two ends overlap until we have twice `end_len` samples. Then the second half becomes a ring.
+    samples: Vec<f32>,
+    end_len: usize,
     at: usize,
-    /// Samples kept so far.
+    /// Decimated samples so far, including those overwritten.
     total: u64,
     sum: f32,
     summed: usize,
@@ -443,7 +444,7 @@ impl Ends {
         let k = ((rate as f64 / MODEL_RATE).round() as usize).max(1);
         let rate = (rate as usize / k) as u32;
         let len = (ENDS_MS as u64 * rate as u64 / 1000) as usize;
-        Ends { k, rate, head: Vec::with_capacity(len), ring: vec![0.0; len], at: 0, total: 0, sum: 0.0, summed: 0 }
+        Ends { k, rate, samples: Vec::with_capacity(2 * len), end_len: len, at: 0, total: 0, sum: 0.0, summed: 0 }
     }
 
     /// The rate the samples are kept at.
@@ -452,42 +453,79 @@ impl Ends {
     }
 
     /// Interleaved samples of `channels` channels.
-    pub fn feed(&mut self, x: &[f32], channels: usize) {
+    pub fn feed(&mut self, mut x: &[f32], channels: usize) {
         let ch = channels.max(1);
-        let scale = 1.0 / (ch * self.k) as f32;
-        for frame in x.chunks_exact(ch) {
+        let stride = ch * self.k;
+        let scale = 1.0 / stride as f32;
+
+        // Finish a group split across buffers before averaging whole groups in batches.
+        let missing = (self.k - self.summed) * ch;
+        if self.summed != 0 && x.len() >= missing {
+            for frame in x[..missing].chunks_exact(ch) {
+                self.sum += frame.iter().sum::<f32>();
+            }
+            self.store(std::iter::once(self.sum * scale));
+            (self.sum, self.summed) = (0.0, 0);
+            x = &x[missing..];
+        }
+
+        // Sum channels within each frame first, then frames from +0.0, just like a split group.
+        let (whole, rest) = x.split_at(x.len() / stride * stride);
+        match ch {
+            1 => self.average(whole.as_chunks::<1>().0, scale),
+            2 => self.average(whole.as_chunks::<2>().0, scale),
+            _ if self.k == 2 => self.store(whole.chunks_exact(stride).map(|g| {
+                let (a, b) = g.split_at(ch);
+                (0.0 + a.iter().sum::<f32>() + b.iter().sum::<f32>()) * scale
+            })),
+            _ => self.store(whole.chunks_exact(stride).map(|g| {
+                g.chunks_exact(ch).fold(0.0, |v, frame| v + frame.iter().sum::<f32>()) * scale
+            })),
+        }
+        for frame in rest.chunks_exact(ch) {
             self.sum += frame.iter().sum::<f32>();
             self.summed += 1;
-            if self.summed < self.k {
-                continue;
+        }
+    }
+
+    // Fixed frame sizes let the compiler vectorize the common mono and stereo cases.
+    fn average<const C: usize>(&mut self, frames: &[[f32; C]], scale: f32) {
+        let mean = |g: &[[f32; C]]| g.iter().fold(0.0, |v, frame| v + frame.iter().sum::<f32>()) * scale;
+        match self.k {
+            1 => self.store(frames.as_chunks::<1>().0.iter().map(|g| mean(g))),
+            2 => self.store(frames.as_chunks::<2>().0.iter().map(|g| mean(g))),
+            4 => self.store(frames.as_chunks::<4>().0.iter().map(|g| mean(g))),
+            k => self.store(frames.chunks_exact(k).map(mean)),
+        }
+    }
+
+    fn store(&mut self, mut values: impl ExactSizeIterator<Item = f32>) {
+        self.total += values.len() as u64;
+        let free = 2 * self.end_len - self.samples.len();
+        self.samples.extend(values.by_ref().take(free));
+        while self.end_len != 0 && values.len() != 0 {
+            let n = values.len().min(self.end_len - self.at);
+            for (slot, v) in self.samples[self.end_len + self.at..].iter_mut().zip(values.by_ref().take(n)) {
+                *slot = v;
             }
-            let v = self.sum * scale;
-            (self.sum, self.summed) = (0.0, 0);
-            if self.head.len() < self.head.capacity() {
-                self.head.push(v);
-            }
-            if !self.ring.is_empty() {
-                self.ring[self.at] = v;
-                self.at = (self.at + 1) % self.ring.len();
-            }
-            self.total += 1;
+            self.at = (self.at + n) % self.end_len;
         }
     }
 
     /// The song's first samples; they start at 0 ms.
     pub fn head(&self) -> &[f32] {
-        &self.head
+        &self.samples[..self.samples.len().min(self.end_len)]
     }
 
     /// The song's last samples, oldest first, and their start in ms. Reorders the ring: call when the song is done.
     pub fn tail(&mut self) -> (&[f32], i64) {
-        let kept = (self.total as usize).min(self.ring.len());
-        if self.total as usize >= self.ring.len() {
-            self.ring.rotate_left(self.at);
-            self.at = 0;
-        }
+        let kept = self.samples.len().min(self.end_len);
+        let first = self.samples.len() - kept;
+        let tail = &mut self.samples[first..];
+        tail.rotate_left(self.at);
+        self.at = 0;
         let start_ms = ((self.total - kept as u64) * 1000 / self.rate.max(1) as u64) as i64;
-        (&self.ring[..kept], start_ms)
+        (tail, start_ms)
     }
 
     /// The ends of `row`'s song the model has yet to look at, cut out for a reader that runs elsewhere ([`read`]).
@@ -509,7 +547,7 @@ impl Ends {
     #[cfg(feature = "neural-beats")]
     pub fn reader<'a>(&'a mut self, model: &'a super::neural::RhythmModel, row: &'a TrackAnalysis) -> impl FnMut(MixEnd) -> EndRead + 'a {
         let rate = self.rate.max(1);
-        let whole = self.total <= self.ring.len() as u64;
+        let whole = self.total <= self.end_len as u64;
         let mut outro = None;
         move |end| {
             if let (MixEnd::Outro, Some(read)) = (end, outro.take()) {
@@ -1047,6 +1085,21 @@ mod tests {
         e.feed(&vec![0.5; 48_000 * 10], 1);
         let (tail, start) = e.tail();
         assert_eq!((tail.len(), start, e.head().len()), (240_000, 0, 240_000));
+    }
+
+    #[test]
+    fn the_tail_can_wrap_and_keep_growing_after_a_read() {
+        let len = (ENDS_MS / 1000) as usize;
+        let x: Vec<_> = (0..5 * len).map(|i| i as f32).collect();
+        let mut ends = Ends::new(1);
+        let mut at = 0;
+        for stop in [len + 1, 4 * len + 7, 4 * len + 7, x.len()] {
+            ends.feed(&x[at..stop], 1);
+            let start = stop - len;
+            assert_eq!(ends.tail(), (&x[start..stop], start as i64 * 1000));
+            assert_eq!(ends.head(), &x[..len]);
+            at = stop;
+        }
     }
 
     #[test]

@@ -27,7 +27,7 @@ static MISSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::ne
 /// Takes the network the web has fetched; false where these are not one's bytes.
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub fn fetched(bytes: Box<[u8]>) -> bool {
-    Shape::of(&bytes).is_some_and(|(shape, rest)| rest.len() == shape.size()) && { let _ = FETCHED.set(bytes); true }
+    Shape::current(&bytes) && { let _ = FETCHED.set(bytes); true }
 }
 
 /// Whether a mix was planned without the network for want of it.
@@ -94,7 +94,7 @@ fn without(voice: Complex32) -> Complex32 {
 }
 
 /// How large a network is.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Shape {
     /// Values the network keeps for a band at a step.
     width: usize,
@@ -112,15 +112,23 @@ struct Shape {
 }
 
 impl Shape {
+    /// An older web worker may have cached the two-source file.
+    #[cfg(any(test, all(target_arch = "wasm32", target_os = "unknown")))]
+    fn current(bytes: &[u8]) -> bool {
+        Self::of(bytes).is_some_and(|(shape, _)| shape == Shape { sources: 1, ..FIRST })
+    }
+
     /// That of a file, and the rest of the file; None where it is none that runs here.
     fn of(bytes: &[u8]) -> Option<(Shape, &[u8])> {
-        let Some(bytes) = bytes.strip_prefix(MARK) else { return Some((FIRST, bytes)) };
+        let Some(bytes) = bytes.strip_prefix(MARK) else { return (bytes.len() == FIRST.size()).then_some((FIRST, bytes)) };
         let (numbers, rest) = bytes.split_at_checked(8 * 4)?;
         let [width, hidden, inner, layers, masks, sources, block, ahead] = std::array::from_fn(|i| u32::from_le_bytes(numbers.as_chunks().0[i]) as usize);
         let shape = Shape { width, hidden, inner, layers, masks, sources, block, ahead };
-        // Eight values are worked on at once, and no number of a file may ask for more memory than there is.
-        let fits = [width, hidden, masks].iter().all(|n| n.is_multiple_of(8)) && [width, hidden, inner, layers, masks, sources, block].iter().all(|n| (1..=4096).contains(n)) && ahead <= 4096;
-        fits.then_some((shape, rest))
+        // Bound both the file and the runner's scratch space before multiplying dimensions, even on 32-bit machines.
+        let fits = [width, hidden, masks].iter().all(|n| n.is_multiple_of(8))
+            && [width, hidden, inner, masks, block].iter().all(|n| (1..=256).contains(n))
+            && (1..=16).contains(&layers) && (1..=8).contains(&sources) && ahead <= 256 - block;
+        (fits && rest.len() == shape.size()).then_some((shape, rest))
     }
 
     /// Bytes of a network's file behind its shape.
@@ -148,6 +156,20 @@ struct Rounded {
     rows: Vec<i16>,
     #[cfg(target_arch = "aarch64")]
     bytes: Vec<i8>,
+}
+
+/// Round a row to signed bytes. Using a reciprocal can move an input across a rounding boundary.
+fn round_row(x: &[f32], to: &mut [i16]) -> f32 {
+    let (whole, rest) = x.as_chunks::<8>();
+    let peak = whole.iter().fold(f32x8::ZERO, |a, v| a.max(f32x8::from_array(v.map(f32::abs))));
+    let top = rest.iter().fold(peak.reduce_max().max(1e-12), |a, v| a.max(v.abs()));
+    to[x.len()..].fill(0);
+    for (to, v) in to.as_chunks_mut::<8>().0.iter_mut().zip(whole) {
+        let rounded = (f32x8::from_array(v.map(|v| v * 127.0)) / top).round_int();
+        *to = i16x8::from_i32x8_saturate(rounded).to_array();
+    }
+    to[whole.len() * 8..].iter_mut().zip(rest).for_each(|(to, v)| *to = (v * 127.0 / top).round_ties_even() as i16);
+    top
 }
 
 struct Matrix {
@@ -179,15 +201,28 @@ impl Matrix {
                 let padded = self.inputs.next_multiple_of(8);
                 let to = &mut rounded.rows[..padded];
                 for (x, out) in x.chunks_exact(self.inputs).zip(out.chunks_exact_mut(self.outputs)) {
-                    let top = x.iter().fold(1e-12f32, |a, v| a.max(v.abs()));
-                    to[self.inputs..].fill(0);
-                    to.iter_mut().zip(x).for_each(|(to, v)| *to = (v * 127.0 / top).round_ties_even() as i16);
-                    for ((y, row), scale) in out.iter_mut().zip(values.chunks_exact(padded)).zip(scale) {
-                        let mut sum = i32x4::ZERO;
-                        for (a, b) in row.as_chunks::<8>().0.iter().zip(to.as_chunks::<8>().0) {
-                            sum += i16x8::from_array(*a).dot(i16x8::from_array(*b));
+                    let top = round_row(x, to);
+                    let mut multiply = |input: &[i16]| {
+                        for ((y, row), scale) in out.iter_mut().zip(values.chunks_exact(input.len())).zip(scale) {
+                            let pairs = row.as_chunks::<8>().0.iter().zip(input.as_chunks::<8>().0)
+                                .map(|(&a, &b)| (i16x8::from_array(a), i16x8::from_array(b)));
+                            // NEON can accumulate the low and high halves directly. A pairwise dot needs extra shuffles.
+                            let sum = if cfg!(target_arch = "aarch64") {
+                                pairs.fold(wide::i32x8::ZERO, |s, (a, b)| s + a.widening_mul(b)).reduce_add()
+                            } else {
+                                pairs.fold(i32x4::ZERO, |s, (a, b)| s + a.dot(b)).reduce_add()
+                            };
+                            *y = sum as f32 * scale * (top / 127.0);
                         }
-                        *y = sum.reduce_add() as f32 * scale * (top / 127.0);
+                    };
+                    // Unroll the common band, recurrent and mask widths where the processor has a pairwise dot.
+                    match padded {
+                        _ if cfg!(target_arch = "aarch64") => multiply(to),
+                        48 => multiply(&to[..48]),
+                        64 => multiply(&to[..64]),
+                        72 => multiply(&to[..72]),
+                        96 => multiply(&to[..96]),
+                        _ => multiply(to),
                     }
                 }
             }
@@ -361,7 +396,7 @@ fn bands() -> impl Iterator<Item = (usize, usize)> {
 impl Network {
     /// None where the bytes are no network.
     fn read(bytes: &[u8], narrow: bool) -> Option<Self> {
-        let (shape, bytes) = Shape::of(bytes).filter(|(shape, rest)| rest.len() == shape.size())?;
+        let (shape, bytes) = Shape::of(bytes)?;
         let Shape { width, hidden, inner, layers, masks, sources, .. } = shape;
         let from = &mut Reader { bytes, narrow };
         let network = Network {
@@ -383,10 +418,14 @@ impl Network {
             wide_bias: from.floats(BANDS * masks),
             // Those of the other parts are behind the voice at every bin.
             out: bands().map(|(_, bins)| {
+                let outputs = sources * PER_BIN * bins;
+                let scale = from.floats(outputs);
+                let values = from.take(outputs * masks);
+                let bias = from.floats(outputs);
+                if sources == 1 {
+                    return (Matrix::new(values, &scale, masks, |o| o, narrow), bias);
+                }
                 let voice = |o: usize| o / PER_BIN * sources * PER_BIN + o % PER_BIN;
-                let scale = from.floats(sources * PER_BIN * bins);
-                let values = from.take(sources * PER_BIN * bins * masks);
-                let bias = from.floats(sources * PER_BIN * bins);
                 let of = |x: &[f32]| (0..PER_BIN * bins).map(|o| x[voice(o)]).collect::<Vec<_>>();
                 (Matrix::new(values, &of(&scale), masks, voice, narrow), of(&bias))
             }).collect(),
@@ -484,11 +523,14 @@ impl Solo {
     }
 
     fn with(rate: f64, ch: usize, network: Arc<Network>, block: usize) -> Self {
-        let Shape { width, hidden, ahead, .. } = network.shape;
+        let Shape { width, hidden, ahead, inner, masks, .. } = network.shape;
         let steps = block + ahead;
         let jobs: Vec<_> = network.jobs(steps).collect();
         let rounded = network.matrices().map(Matrix::room).fold((0, 0), |a, b| (a.0.max(b.0), a.1.max(b.1)));
-        let rows = network.matrices().map(|m| m.inputs.max(m.outputs)).max().unwrap_or(0) * steps.max(BANDS);
+        // Only the first buffer holds all bins of a band. The second holds one projection at a time.
+        let bins = network.into.iter().map(|m| m.inputs).max().unwrap_or(0);
+        let rows = (bins * steps).max(width * block.max(BANDS));
+        let projected = (steps * width.max(inner)).max(block * masks);
         Solo {
             // A block's first frame plays once the last one it hears is here.
             frames: Frames::new(rate, ch, steps * PATCH - 1),
@@ -504,7 +546,7 @@ impl Solo {
             state: vec![0.0; BANDS * hidden],
             kept: vec![vec![0.0; BANDS * hidden]; network.layers.len()],
             sums: [vec![0.0; BANDS * 3 * hidden], vec![0.0; BANDS * 3 * hidden]],
-            rows: [vec![0.0; rows], vec![0.0; rows]],
+            rows: [vec![0.0; rows], vec![0.0; projected]],
             rounded: Rounded {
                 rows: vec![0; rounded.0],
                 #[cfg(target_arch = "aarch64")]
@@ -693,6 +735,16 @@ impl Solo {
 mod tests {
     use super::*;
 
+    #[test]
+    fn both_ends_of_a_row_round_ties_to_even_and_clear_padding() {
+        let x = [-0.5, 1.5, -2.5, 3.5, -4.5, 5.5, -6.5, 7.5, -8.5, 9.5, -127.];
+        let mut row = [127; 16];
+        assert_eq!(round_row(&x, &mut row), 127.);
+        assert_eq!(row, [0, 2, -2, 4, -4, 6, -6, 8, -8, 10, -127, 0, 0, 0, 0, 0]);
+        assert_eq!(round_row(&[0.; 16], &mut row), 1e-12);
+        assert_eq!(row, [0; 16]);
+    }
+
     impl Solo {
         /// Of the shipped network's own blocks.
         fn trained(rate: f64, ch: usize, narrow: bool) -> Self {
@@ -713,11 +765,13 @@ mod tests {
     fn a_file_says_its_shape() {
         let (shape, rest) = Shape::of(WEIGHTS).unwrap();
         assert_eq!(rest.len(), shape.size());
-        let numbers = [64u32, 72, 64, 6, 96, 2, 86, 11];
-        let mut named = [MARK, &numbers.map(u32::to_le_bytes).concat(), rest].concat();
-        assert!(Network::read(&named, false).is_some());
+        assert!(Shape::current(WEIGHTS));
+        let mut named = WEIGHTS.to_vec();
+        let first = vec![0; FIRST.size()];
+        assert!(!Shape::current(&first));
+        assert!(Network::read(&first, false).is_some());
         // Another shape than the bytes have, one that would not run, and a file cut short.
-        for (at, n) in [(0, 128), (0, 60), (1, u32::MAX), (3, 0)] {
+        for (at, n) in [(0, 128), (0, 60), (1, u32::MAX), (3, 0), (5, 2), (6, 0), (7, 4096)] {
             let mut wrong = named.clone();
             wrong[4 + 4 * at..][..4].copy_from_slice(&u32::to_le_bytes(n));
             assert!(Network::read(&wrong, false).is_none(), "{at}: {n}");
@@ -909,18 +963,26 @@ mod tests {
                 let begun = std::time::Instant::now();
                 let got = voice(&mut solo, &song);
                 let took = begun.elapsed().as_secs_f64() / (song.len() + solo.delay()) as f64 * 44_100.0;
-                let n = want.len() / 2 / solo.network.shape.sources;
+                // The exporter writes whole hops for each channel of each source, voice first. The shipped
+                // network keeps just the voice. Compare only blocks whose lookahead fits in the song.
+                let (window, hop) = Frames::sizes(44_100.0);
+                let n = song.len() / hop * hop;
+                assert!(n >= solo.delay() && want.len() >= 2 * n && want.len().is_multiple_of(2 * n));
+                let stride = solo.block * PATCH * hop;
+                let end = (1 + (n - solo.delay()) / stride) * stride;
+                assert!(end > window);
                 let (mut power, mut error) = (0.0, 0.0);
-                // The trained one hears no silence behind the last block.
-                for i in 2048..n - 3 * 88_200 {
+                for i in window..end {
                     for c in 0..2 {
                         let want = f64::from(want[c * n + i]);
                         power += want * want;
                         error += (got[i][c] - want).powi(2);
                     }
                 }
-                let level = (power / (2 * n) as f64).sqrt();
-                println!("{folder} {kind}: {:.1} dB under a voice of {:.1} dB, {:.2} % of a core", 10.0 * (power / error).log10(), 20.0 * level.log10(), took * 100.0);
+                let level = (power / (2 * (end - window)) as f64).sqrt();
+                let under = 10.0 * (power / error).log10();
+                assert!(under > 20.0, "{folder} {kind}: {under:.1} dB under the voice");
+                println!("{folder} {kind}: {under:.1} dB under a voice of {:.1} dB, {:.2} % of a core", 20.0 * level.log10(), took * 100.0);
             }
         }
     }

@@ -160,9 +160,8 @@ fn short_song(model: &RhythmModel, secs: usize) {
     assert!(outro.grid.unwrap().anchor_ms > middle);
 }
 
-// Put several complete windows through the compact model. The sparse
-// click test alone may skip it because it has little high-frequency energy.
-fn compact_model_heap() {
+// Measure collecting the analyzer's features separately from the rhythm network below.
+fn feature_heap() {
     let base = mark();
     let mut analyzer = Analyzer::new(44_100, 120_000);
     let mut state = 152_u32;
@@ -177,8 +176,8 @@ fn compact_model_heap() {
     let before = mark();
     let features = analyzer.take_features();
     let extra = peak() - before;
-    eprintln!("compact inference: {:.2} MiB over the streaming analyzer", mb(extra));
-    assert!(extra < 3 << 20, "compact inference retained more than two windows of scratch");
+    eprintln!("collecting features: {:.2} MiB over the streaming analyzer", mb(extra));
+    assert!(extra < 3 << 20, "collecting features allocated {:.1} MiB", mb(extra));
     drop(features);
     drop(analyzer);
     assert!(LIVE.load(Ordering::Relaxed) - base < 1 << 20, "analysis retained song data");
@@ -186,7 +185,7 @@ fn compact_model_heap() {
 
 #[test]
 fn beat_model_heap_is_bounded() {
-    compact_model_heap();
+    feature_heap();
     if let Some(resident) = rss_mb() {
         eprintln!("resident {resident:.1} MiB before the model");
     }

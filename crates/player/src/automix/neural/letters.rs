@@ -10,7 +10,8 @@ use rustfft::num_complex::Complex32;
 use rustfft::{Fft, FftPlanner};
 use wide::f32x8;
 
-use super::network::{Linear, Weights};
+use super::network::Linear;
+use super::weights::{Factor, Weights};
 use crate::automix::mel::{Bank, GAIN, MELS, SPAN};
 use crate::automix::sung::{Sung, EVENTS, KINDS};
 
@@ -18,8 +19,8 @@ const BANDS: usize = MELS / 2;
 /// Frames read at once, and those at each edge that are read again with what is beyond it.
 const PIECE: usize = 4096;
 const EDGE: usize = 256;
-/// Rows worked on at once, for them to stay in cache.
-const ROWS: usize = 64;
+/// Rows worked on at once. One chunk must cover the widest block's lookback (three taps at dilation eight).
+const ROWS: usize = 24;
 
 const WIDTH: usize = 192;
 const WIDE: usize = 256;
@@ -56,27 +57,50 @@ impl Block {
         Self { along: w.floats(KERNEL * width), shift: w.floats(width), up: Linear::load(w, width, 2 * width), down: Linear::load(w, 2 * width, width), dilation }
     }
 
-    fn apply(&self, x: &mut [f32]) {
-        let width = self.shift.len();
-        let (rows, before) = (x.len() / width, x.to_vec());
-        let (up, down) = (self.up.weights.unpack(), self.down.weights.unpack());
-        for (part, out) in x.chunks_mut(ROWS * width).enumerate() {
-            let mut heard: Vec<f32> = self.shift.iter().copied().cycle().take(out.len()).collect();
-            for (row, to) in heard.chunks_exact_mut(width).enumerate() {
-                for (k, gains) in self.along.chunks_exact(width).enumerate() {
-                    let Some(from) = (part * ROWS + row + k * self.dilation).checked_sub(KERNEL / 2 * self.dilation).filter(|&t| t < rows) else { continue };
-                    add_scaled(to, gains, &before[from * width..(from + 1) * width]);
+    fn apply_all<const N: usize>(blocks: &[Self], x: &mut [f32]) {
+        let x = x.as_chunks_mut::<N>().0;
+        // Reuse one input chunk, its double-width projection, and a few earlier rows.
+        let past = if x.len() > ROWS { blocks.iter().map(|b| KERNEL / 2 * b.dilation).max().unwrap_or(0) } else { 0 };
+        let mut scratch = vec![0.; (x.len().min(ROWS) * 3 + past) * N];
+        for block in blocks {
+            block.apply(x, &mut scratch);
+        }
+    }
+
+    fn apply<const N: usize>(&self, x: &mut [[f32; N]], scratch: &mut [f32]) {
+        let radius = KERNEL / 2 * self.dilation;
+        debug_assert!(radius <= ROWS);
+        let (mut up, mut down) = (self.up.weights.unpack(), self.down.weights.unpack());
+        let count = x.len().min(ROWS);
+        let (heard, rest) = scratch.as_chunks_mut::<N>().0.split_at_mut(count);
+        let (mixed, previous) = rest.split_at_mut(2 * count);
+        for first in (0..x.len()).step_by(ROWS) {
+            let last = (first + ROWS).min(x.len());
+            let heard = &mut heard[..last - first];
+            for (row, to) in heard.iter_mut().enumerate() {
+                to.copy_from_slice(&self.shift);
+                for (k, gains) in self.along.as_chunks::<N>().0.iter().enumerate() {
+                    let Some(from) = (first + row + k * self.dilation).checked_sub(radius).filter(|&t| t < x.len()) else { continue };
+                    let input = if from < first { &previous[from + radius - first] } else { &x[from] };
+                    add_scaled(to, gains, input);
                 }
             }
-            let mut mixed = self.up.apply_with(&up, &heard);
-            relu(&mut mixed);
-            super::network::add(out, &self.down.apply_with(&down, &mixed));
+            // Only the last few inputs still matter after adding this chunk's residual.
+            if last < x.len() {
+                previous[..radius].copy_from_slice(&x[last - radius..last]);
+            }
+            let mixed = mixed[..2 * heard.len()].as_flattened_mut();
+            let heard = heard.as_flattened_mut();
+            self.up.apply_into(&mut up, heard, mixed);
+            relu(mixed);
+            self.down.apply_into(&mut down, mixed, heard);
+            super::network::add(x[first..last].as_flattened_mut(), heard);
         }
     }
 }
 
 /// `to += gains * x`.
-fn add_scaled(to: &mut [f32], gains: &[f32], x: &[f32]) {
+fn add_scaled<const N: usize>(to: &mut [f32; N], gains: &[f32; N], x: &[f32; N]) {
     // Every width is a multiple of eight.
     for ((to, g), x) in to.as_chunks_mut::<8>().0.iter_mut().zip(gains.as_chunks::<8>().0).zip(x.as_chunks::<8>().0) {
         *to = f32x8::from(*g).mul_add(f32x8::from(*x), f32x8::from(*to)).to_array();
@@ -87,32 +111,55 @@ fn relu(x: &mut [f32]) {
     x.iter_mut().for_each(|v| *v = v.max(0.));
 }
 
-/// A convolution over `[frame][band][channel]`, three frames and four bands wide, over every second band.
-fn convolve(kernel: &Linear, x: &[f32], bands: usize) -> Vec<f32> {
-    let channels = kernel.weights.inputs() / 12;
-    let (row, frames) = (bands * channels, x.len() / (bands * channels));
-    let weights = kernel.weights.unpack();
-    let mut out = Vec::with_capacity(frames * bands / 2 * kernel.bias.len());
-    let mut patches = Vec::new();
-    for first in (0..frames).step_by(ROWS) {
-        let last = (first + ROWS).min(frames);
-        patches.clear();
-        patches.resize((last - first) * bands / 2 * 12 * channels, 0.);
-        for (patch, (t, band)) in patches.chunks_exact_mut(12 * channels).zip((first..last).flat_map(|t| (0..bands / 2).map(move |b| (t, 2 * b)))) {
-            for (k, to) in patch.chunks_exact_mut(4 * channels).enumerate() {
-                let Some(from) = (t + k).checked_sub(1).filter(|&t| t < frames) else { continue };
-                // From one band before to two after, as far as there are any.
-                let (low, high) = (band.max(1) - 1, (band + 3).min(bands));
-                let at = (low + 1 - band) * channels;
-                let src = &x[from * row + low * channels..from * row + high * channels];
-                to[at..at + src.len()].copy_from_slice(src);
+/// Retain the few output frames needed again by the following convolution.
+struct Convolution<'a, const BINS: usize, const CHANNELS: usize> {
+    kernel: &'a Linear,
+    weights: Factor,
+    out: Vec<f32>,
+    end: usize,
+}
+
+impl<'a, const BINS: usize, const CHANNELS: usize> Convolution<'a, BINS, CHANNELS> {
+    fn new(kernel: &'a Linear, frames: usize) -> Self {
+        Self { kernel, weights: kernel.weights.unpack(), out: Vec::with_capacity(frames * (BINS / 2) * kernel.bias.len()), end: 0 }
+    }
+
+    /// Three frames and four bands wide, over every second band. `input_at` is the frame where `x` starts.
+    fn apply(&mut self, x: &[f32], input_at: usize, times: std::ops::Range<usize>, patches: &mut [f32]) -> &[f32] {
+        let stride = (BINS / 2) * self.kernel.bias.len();
+        let keep = (self.end - times.start) * stride;
+        let from = self.out.len() - keep;
+        self.out.copy_within(from.., 0);
+        self.out.resize(times.len() * stride, 0.);
+        let fresh = self.end - input_at..times.end - input_at;
+        self.end = times.end;
+        if fresh.is_empty() {
+            return &self.out;
+        }
+
+        let row = BINS * CHANNELS;
+        let frames = x.len() / row;
+        let patches = &mut patches[..fresh.len() * row * 6];
+        let mut padded = [[0.; CHANNELS]; BANDS + 2];
+        let input = x.as_chunks::<CHANNELS>().0;
+        for (frame, t) in patches.chunks_exact_mut(row * 6).zip(fresh) {
+            for k in 0..3 {
+                if let Some(from) = (t + k).checked_sub(1).filter(|&t| t < frames) {
+                    padded[1..=BINS].copy_from_slice(&input[from * BINS..][..BINS]);
+                } else {
+                    padded[1..=BINS].fill([0.; CHANNELS]);
+                }
+                let bands = frame.as_chunks_mut::<CHANNELS>().0;
+                for (patch, window) in bands.as_chunks_mut::<12>().0.iter_mut().zip(padded.windows(4).step_by(2)) {
+                    patch[k * 4..][..4].copy_from_slice(window);
+                }
             }
         }
-        let mut made = kernel.apply_with(&weights, &patches);
-        relu(&mut made);
-        out.append(&mut made);
+        let made = &mut self.out[keep..];
+        self.kernel.apply_into(&mut self.weights, patches, made);
+        relu(made);
+        &self.out
     }
-    out
 }
 
 impl LetterModel {
@@ -121,7 +168,7 @@ impl LetterModel {
     }
 
     pub fn load(bytes: &'static [u8]) -> Self {
-        let mut w = Weights(bytes);
+        let mut w = Weights::new(bytes);
         let stem = [Linear::load(&mut w, 12, 8), Linear::load(&mut w, 12 * 8, 16), Linear::load(&mut w, 12 * 16, 16)];
         let mix = Linear::load(&mut w, BANDS / 8 * 16, WIDTH);
         let around = |w: &mut Weights, of: std::ops::Range<usize>| of.map(|k| Block::load(w, WIDTH, [1, 2, 4, 8, 1][k % 5])).collect::<Vec<_>>();
@@ -131,31 +178,52 @@ impl LetterModel {
         let more = Linear::load(&mut w, WIDE, WIDTH);
         blocks.extend(around(&mut w, 4..8));
         let model = Self { stem, mix, blocks, less, slow, more, gain: w.floats(WIDTH), shift: w.floats(WIDTH), heads: Linear::load(&mut w, WIDTH, 2 * KINDS + 2) };
-        assert!(w.0.is_empty(), "the weights are of another network");
+        w.finish();
         model
+    }
+
+    fn features(&self, x: &[[f32; BANDS]]) -> Vec<f32> {
+        let n = x.len();
+        // Leave room for the slow blocks to pad the last group without growing this buffer.
+        let mut h = vec![0.; n.next_multiple_of(SLOW) * WIDTH];
+        h.truncate(n * WIDTH);
+        let mut one = Convolution::<BANDS, 1>::new(&self.stem[0], n.min(ROWS + 4));
+        let mut two = Convolution::<{ BANDS / 2 }, 8>::new(&self.stem[1], n.min(ROWS + 2));
+        let mut three = Convolution::<{ BANDS / 4 }, 16>::new(&self.stem[2], n.min(ROWS));
+        let mut mix = self.mix.weights.unpack();
+        // The last two layers need equally wide patches. The second starts with one extra frame.
+        let mut patches = vec![0.; n.min(ROWS + 1) * (BANDS / 4) * 12 * 8];
+        for (i, out) in h.chunks_mut(ROWS * WIDTH).enumerate() {
+            let first = i * ROWS;
+            let last = first + out.len() / WIDTH;
+            // Each remaining convolution needs one more frame on both sides.
+            let outer = first.saturating_sub(2);
+            let inner = first.saturating_sub(1);
+            let a = one.apply(x.as_flattened(), 0, outer..(last + 2).min(n), &mut patches);
+            let b = two.apply(a, outer, inner..(last + 1).min(n), &mut patches);
+            let c = three.apply(b, inner, first..last, &mut patches);
+            self.mix.apply_into(&mut mix, c, out);
+        }
+        h
     }
 
     /// How likely each letter is, as logarithms and twice for each frame, and logits for someone singing and for a syllable
     /// that starts.
     fn run(&self, x: &[[f32; BANDS]]) -> (Vec<[f32; KINDS]>, Vec<[f32; 2]>) {
-        let mut h = convolve(&self.stem[0], x.as_flattened(), BANDS);
-        h = convolve(&self.stem[1], &h, BANDS / 2);
-        h = convolve(&self.stem[2], &h, BANDS / 4);
-        h = self.mix.apply(&h);
-        for (k, block) in self.blocks.iter().enumerate() {
-            if k == self.blocks.len() / 2 {
-                let frames = h.len();
-                h.resize(frames.next_multiple_of(SLOW * WIDTH), 0.);
-                let mut low = self.less.apply(&h);
-                h.truncate(frames);
-                self.slow.iter().for_each(|block| block.apply(&mut low));
-                relu(&mut low);
-                for (rows, more) in h.chunks_mut(SLOW * WIDTH).zip(self.more.apply(&low).as_chunks::<WIDTH>().0) {
-                    rows.as_chunks_mut::<WIDTH>().0.iter_mut().for_each(|row| super::network::add(row, more));
-                }
-            }
-            block.apply(&mut h);
+        let mut h = self.features(x);
+        let (before, after) = self.blocks.split_at(self.blocks.len() / 2);
+        Block::apply_all::<WIDTH>(before, &mut h);
+        let frames = h.len();
+        h.resize(frames.next_multiple_of(SLOW * WIDTH), 0.);
+        let mut low = self.less.apply(&h);
+        h.truncate(frames);
+        Block::apply_all::<WIDE>(&self.slow, &mut low);
+        relu(&mut low);
+        for (rows, more) in h.chunks_mut(SLOW * WIDTH).zip(self.more.apply(&low).as_chunks::<WIDTH>().0) {
+            rows.as_chunks_mut::<WIDTH>().0.iter_mut().for_each(|row| super::network::add(row, more));
         }
+        drop(low);
+        Block::apply_all::<WIDTH>(after, &mut h);
         for row in h.as_chunks_mut::<WIDTH>().0 {
             row.iter_mut().zip(self.gain.iter().zip(&self.shift)).for_each(|(v, (gain, shift))| *v = (*v * gain + shift).max(0.));
         }
@@ -308,6 +376,26 @@ impl Spectrum {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_chunk_boundary_never_sounds_like_a_gap() {
+        let model = LetterModel::bundled();
+        let frames: Vec<_> = (0..3 * ROWS + 1).map(|t| std::array::from_fn(|b| ((t * 13 + b * 3) % 31) as f32 / 31.)).collect();
+        let listen = |frames: &[[f32; BANDS]]| {
+            let mut x = model.features(frames);
+            Block::apply_all::<WIDTH>(&model.blocks[3..4], &mut x);
+            x
+        };
+        // Moving the chunks by one frame also changes whether the last one is full.
+        // Once the three convolutions and the widest temporal block have enough history,
+        // neither the reused overlap nor an input overwritten by a residual can change a row.
+        let all = listen(&frames);
+        let shifted = listen(&frames[1..]);
+        let history = 3 + KERNEL / 2 * model.blocks[3].dilation;
+        for (&a, &b) in all[WIDTH..].iter().zip(&shifted).skip(history * WIDTH) {
+            assert!((a - b).abs() < 1e-4, "{a} vs {b}");
+        }
+    }
+
     /// The sound `example` of `automix/lyrics.py` makes, at any rate.
     fn example(rate: u32) -> Vec<f32> {
         let (rate, tau, mut turn) = (f64::from(rate), 2. * std::f64::consts::PI, 0.);
@@ -345,9 +433,11 @@ mod tests {
             let letters: Vec<f32> = sung.letters.iter().step_by(97).flatten().copied().collect();
             let events: Vec<f32> = sung.events.iter().step_by(97).flatten().map(|v| 1. / (1. + (-v).exp())).collect();
             assert_eq!(told.len(), letters.len() + events.len());
-            let far = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(a, b)| (a.exp() - b.exp()).abs()).fold(0f32, f32::max);
-            println!("letters up to {:.3} off, events {:.3}", far(&letters, &told), far(&events, &told[letters.len()..]));
-            assert!(far(&letters, &told) < 0.1 && far(&events, &told[letters.len()..]) < 0.15);
+            // The exporter writes log probabilities for letters, probabilities for events.
+            let letter_error = letters.iter().zip(&told).map(|(a, b)| (a.exp() - b.exp()).abs()).fold(0f32, f32::max);
+            let event_error = events.iter().zip(&told[letters.len()..]).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
+            println!("letters up to {letter_error:.3} off, events {event_error:.3}");
+            assert!(letter_error < 0.1 && event_error < 0.05);
         }
     }
 }

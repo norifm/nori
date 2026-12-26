@@ -5,6 +5,7 @@ mod counting;
 mod letters;
 mod network;
 mod rhythm;
+mod weights;
 
 pub use letters::{LetterListener, LetterModel};
 
@@ -66,8 +67,16 @@ impl LogMel {
         let mut out = Vec::with_capacity(count);
         for k in 0..count {
             let start = (k * self.hop) as isize - pad as isize;
-            for (i, (b, w)) in buf.iter_mut().zip(&self.window).enumerate() {
-                *b = Complex32::new(at(start + i as isize) * w, 0.0);
+            // Only edge frames need reflection. The common path is one contiguous window.
+            if start >= 0 && start as usize + self.n_fft <= x.len() {
+                let frame = &x[start as usize..][..self.n_fft];
+                for ((b, w), v) in buf.iter_mut().zip(&self.window).zip(frame) {
+                    *b = Complex32::new(v * w, 0.);
+                }
+            } else {
+                for (i, (b, w)) in buf.iter_mut().zip(&self.window).enumerate() {
+                    *b = Complex32::new(at(start + i as isize) * w, 0.0);
+                }
             }
             self.fft.process_with_scratch(&mut buf, &mut scratch);
             for (m, b) in mag.iter_mut().zip(&buf) {
@@ -89,10 +98,16 @@ impl LogMel {
     }
 }
 
-/// Mono samples decimated by averaging to about 22 kHz; returns the samples and their rate.
-pub(crate) fn decimate(x: &[f32], rate: u32) -> (Vec<f32>, f64) {
+/// The streaming reader already averages samples down to about 22 kHz.
+/// Use its buffer directly and release any temporary one before inference.
+fn spectrum(x: &[f32], rate: u32) -> Vec<[f32; MELS]> {
     let k = ((rate as f64 / MODEL_RATE).round() as usize).max(1);
-    (x.chunks_exact(k).map(|c| c.iter().sum::<f32>() / k as f32).collect(), rate as f64 / k as f64)
+    let mel = LogMel::new(rate as f64 / k as f64);
+    if k == 1 {
+        return mel.tracking_frames(x);
+    }
+    let mono: Vec<f32> = x.chunks_exact(k).map(|c| c.iter().sum::<f32>() / k as f32).collect();
+    mel.tracking_frames(&mono)
 }
 
 /// The rhythm model. Its weights stay packed in the executable.
@@ -164,8 +179,7 @@ impl RhythmModel {
         if rate < FPS as u32 || x.is_empty() {
             return (Tracked::default(), false);
         }
-        let (y, sr) = decimate(x, rate);
-        let mel = LogMel::new(sr).tracking_frames(&y);
+        let mel = spectrum(x, rate);
         let n = mel.len();
         let from = if end == MixEnd::Intro { 0 } else { n.saturating_sub(READ_FRAMES) };
         let whole = n <= READ_FRAMES;

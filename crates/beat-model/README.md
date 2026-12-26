@@ -19,15 +19,18 @@ The song is then measured again by what the model heard. One beat grid through b
 bars of [all of it](../player/src/automix/lead.rs), so nothing has to listen to the middle: the sound alone can take a
 syncopated song at 3/4 of its beat, or its bars a beat late.
 
-`tracker.weights` holds 9.3 million signed bytes, with a scale for each output of a matrix.
-They stay packed in the executable. Each layer expands its own weights while it runs, so
-reading a song needs about 21 MB for a few seconds.
+`tracker.weights` holds 9.37 million matrix entries in 7.60 MB including the scales and biases.
+The six layers that follow the beat use [six-bit indices](../player/src/automix/neural/weights.rs)
+for their large projections. The table comes from the distribution of signed weights. Calibration
+on the inputs to each layer keeps more of the precision where the music uses it. The layers that
+pick out the instruments, timing and loudness keep all eight bits.
 
 Run the packed model checks to compare the file with the exporter's scores for a full window
 and a short song.
 
 ```sh
-cargo test -j4 -p nori-player --features neural-beats --lib automix::neural
+tools/with-resource.py build cargo test -j4 -p nori-player --features neural-beats --lib automix::neural
+tools/with-resource.py build cargo test -j4 -p nori-player --features neural-beats --test neural_memory -- --nocapture
 ```
 
 ## The singer told from the band in a mix
@@ -48,22 +51,22 @@ incoming one sings. Its mix is another one then, so the player tells the planner
 the one planned without it. Until then neither is shown on the seek bar or sent to a jam's guests. How far the network
 is relied on, in planning and in playing, is set in [one place](../player/src/automix/trust.rs).
 
-`solo.weights` holds signed bytes, with a scale for each output of a matrix. The web fetches the file for the first
-mix that would go by it. Every other client has it in the program. The [runner](../player/src/automix/solo.rs) takes
-a network of any size: a file begins with the bytes `SOLO` and eight 32-bit little-endian numbers, which are the
-width, hidden values, inner values, layers, mask values, parts of the song with masks (the voice first), steps of a
-block and steps heard behind it. The width, hidden and mask values are multiples of eight. A file without them has
-the shape of the first one.
+`solo.weights` holds 4.42 MB of signed weights, scales and biases. The network learned to separate drums too.
+Only the last layer has separate outputs for each part. Keeping just the voice rows gives exactly the voice
+the player used before. The web fetches this file at the first mix that needs it and checks the shape before
+using it. The [runner](../player/src/automix/solo.rs) reads the `SOLO` header and eight little-endian 32-bit counts
+for width, hidden values, inner values, layers, mask values, sources, steps per block and steps of lookahead.
 
-To check a new file, put the exporter's `solo.input.f32` and `solo.output.f32` of 18 seconds of a song in a folder
-and compare:
+To check a new file, put the exporter's `solo.input.f32` and `solo.output.f32` in a folder. The test compares
+the first source on complete blocks with enough music for the lookahead.
 
 ```sh
-NORI_SOLO=<folder> cargo test --release -j4 -p nori-player --features voice-mute --lib \
+NORI_SOLO=path/to/export tools/with-resource.py build cargo test -j4 -p nori-player --features voice-mute --lib \
   automix::solo::tests::files -- --ignored --nocapture
 ```
 
-Where somebody sings, the difference should be more than 40 dB under the voice.
+Both paths should report a difference more than 20 dB below the exported voice. This checks agreement with
+the exporter. To judge isolation, listen for a returning word or a missing instrument in the backing.
 
 ## The words of a song's lyrics
 
@@ -75,12 +78,27 @@ letters through what was heard. Lyrics that fit no better than with their halves
 alone. Letters other than a to z are taken for the ones they come from, so languages written in other scripts keep
 the times they came with.
 
-`letters.weights` holds its 3.2 million signed bytes, with a scale for each output of a matrix. A song is heard only
-while its lyrics are shown, or right before it plays with them open, and only once for each version of its lyrics.
+`letters.weights` uses 2.47 MB. Its large matrices have six-bit signed weights with a scale fitted to each
+output. The first layers and the letter and syllable scores keep eight bits. A song is heard only while its
+lyrics are shown, or right before it plays with them open, and only once for each version of its lyrics.
 
 To check a new file, put the exporter's `letters.weights` and `letters.test.f32` in a folder and compare:
 
 ```sh
-NORI_LETTERS=<folder> cargo test --release -j4 -p nori-player --features neural-beats --lib \
+NORI_LETTERS=path/to/export tools/with-resource.py build cargo test -j4 -p nori-player --features neural-beats --lib \
   automix::neural::letters::tests::files -- --ignored --nocapture
 ```
+
+## Replacing the rhythm or letter file
+
+The [reader](../player/src/automix/neural/weights.rs) accepts the training export with signed bytes
+or a packed file starting with `NQ06` and a table of 64 signed bytes. Keep the network's layer order and
+little-endian float vectors. In a packed file, each matrix has a flag before its per-output float scales.
+`0` keeps the original input-major signed bytes. `1` stores eight outputs at a time, then groups of four
+inputs for each of those outputs. Every 64 indices occupy 48 bytes. The first 48 indices use the low
+six bits. The next 16 use the top two bits of each group of 16 bytes, least significant pair first.
+The [Arm kernel](../player/src/automix/narrow.rs) expands these directly into dot product order.
+
+Check both the training export and the bytes to be shipped. The rhythm test pins the file digest and
+scores. For lyrics, place the packed file next to a copy of the same `letters.test.f32` and run the test
+again. Compare placed words, beats and mix cues on held-out songs before accepting a new export.
