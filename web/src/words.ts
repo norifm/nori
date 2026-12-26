@@ -138,6 +138,8 @@ export const W = localized({
   noUser: (kind: string) => (kind === "local" ? t("On this computer") : t("API key")),
   localAbout: "Music in a folder on this computer",
   welcomeSignIn: "Sign in",
+  entryServer: "Navidrome or another server",
+  serverSignIn: "Sign in to your server",
   welcomeConnect: "Connect",
   providerChoose: "Choose a provider",
   chooseFolder: "Choose folder",

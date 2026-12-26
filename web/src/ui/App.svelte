@@ -23,7 +23,7 @@
   import { ui } from "../state/ui.svelte";
   import { itemHref, route } from "../state/route.svelte";
   import { sync } from "../state/sync.svelte";
-  import JoinJam from "./JoinJam.svelte";
+  import PublicEntry from "./PublicEntry.svelte";
   import PairDevice from "./PairDevice.svelte";
   import { W } from "../words";
   import Setup from "./Setup.svelte";
@@ -37,7 +37,6 @@
   import Welcome, { sourceWords } from "./Welcome.svelte";
   import wordmark from "../../../docs/brand/nori-wordmark.svg?raw";
 
-  let entry = $state<"pair" | "jam" | "source">("pair");
   let phase = $state<"starting" | "login" | "elsewhere" | "in" | "inviteError" | "shared">("starting");
   /** What a nori link opened here names, when no library open here holds it: its name, the public link it
    * carries, the app's own link to it, and whether a profile is open (which then is said not to hold it). */
@@ -319,7 +318,10 @@
   async function openJam(link: string, server: string) {
     if (phase === "login") {
       phase = "starting";
-      await sync.act("sync_cancel");
+      if (sync.pairing) {
+        sync.pairing = false;
+        await sync.act("sync_cancel");
+      }
     }
     const params = new URLSearchParams(link.slice(link.indexOf("#") + 1));
     const [target, extra] = params.getAll("s");
@@ -508,13 +510,7 @@
   <Shell noticeHeight={repaired || sync.view?.unpairedBy ? noticeHeight : 0} />
   {#if setup}<Setup steps={setup} end={() => (setup = null)} />{/if}
 {:else if phase === "login" && publicApp}
-  {#if entry === "jam"}
-    <JoinJam close={() => (entry = "pair")} joined={showGuest} />
-  {:else if entry === "source"}
-    <AddProfile close={() => (entry = "pair")} added={enter} />
-  {:else}
-    <PairDevice launch={(to) => (entry = to)} pasteJam={(link) => void openJam(link, publicRelay)} />
-  {/if}
+  <PublicEntry {busy} {failed} {local} added={enter} joined={showGuest} pasteJam={(link) => void openJam(link, publicRelay)} />
 {:else if phase === "login" && first && welcome.page === "picking"}
   <Welcome sources={welcome.sources} picked={welcome.picked} toggle={(source) => void welcomeOn({ kind: "toggled", source })} next={() => void welcomeNext()} pair={() => (sync.pairing = true)} />
 {:else if phase === "login" && several && connecting === null}
@@ -588,7 +584,7 @@
     <button class="glyph quiet" aria-label={W.close} title={W.close} onclick={() => void sync.unpairedSeen()}><Icon name="xmark" /></button>
   </div>
 {/if}
-{#if sync.pairing && (phase === "in" || phase === "login")}<PairDevice />{/if}
+{#if sync.pairing && (phase === "in" || phase === "login")}<PairDevice showSteps={publicApp && phase === "login"} />{/if}
 <!-- The first run asks to pair by itself. -->
 {#if sync.moved && phase === "in" && !setup}<SyncUpgrade />{/if}
 

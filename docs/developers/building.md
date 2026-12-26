@@ -485,9 +485,9 @@ To check a production build of a PR, run **Web image** on its branch with `playe
 Download the `web-player` artifact within a day. That run skips both publication steps.
 
 The Cloudflare build hook stages the static client and the Android app associations.
-The hosted player at `https://app.nori.fm` and its legacy address `https://app.norifm.com` start with pairing
-and skip music server discovery. Other origins
-keep their own setup. Check that `/jam` opens a guest queue with a real invite, that the link
+The hosted player at `https://app.nori.fm` and its legacy address `https://app.norifm.com` offer server
+sign-in, device pairing, Jam invites and local files without probing the host for a music server.
+Other origins keep their own setup. Check that `/jam` opens a guest queue with a real invite, that the link
 contains no key before the fragment and that an invite for another relay is rejected.
 
 The [relay](https://github.com/norifm/nori-sync) deploys separately from its `main` branch.
