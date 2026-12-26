@@ -664,6 +664,33 @@ mod tests {
         assert_eq!(r.starred2.as_ref().unwrap().album[0].item.name, "Forget and Remember");
     }
 
+    /// Subtidal sends `starredAt`, the name nori stores its own milliseconds under, as a date beside `starred`.
+    #[test]
+    fn a_date_in_starred_at_reads_in_every_answer() {
+        let dates = r#""starred":"2026-12-01T10:00:00Z","starredAt":"2026-12-01T10:00:00Z""#;
+        let artist = format!(r#"{{"id":"ar1","name":"X","coverArt":"ar1","sortName":"X","roles":[],{dates}}}"#);
+        let album = format!(r#"{{"id":"al1","album":"A","title":"A","name":"A","artist":"X","artistId":"ar1","playCount":0,{dates}}}"#);
+        let song = format!(r#"{{"id":"t1","parent":"al1","isDir":false,"title":"S","album":"A","artist":"X","track":1,"duration":200,"albumId":"al1","suffix":"flac",{dates},"replayGain":{{}}}}"#);
+        let lists = format!(r#"{{"artist":[{artist}],"album":[{album}],"song":[{song}]}}"#);
+        let body = format!(
+            r#"{{"subsonic-response":{{"status":"ok","version":"1.16.1","type":"Subtidal","openSubsonic":true,
+            "starred2":{lists},"searchResult3":{lists},"albumList2":{{"album":[{album}]}},"playlist":{{"id":"p1","name":"P","entry":[{song}]}}}}}}"#
+        );
+        let read = |parser| page(parser, parse(body.as_bytes()).unwrap()).unwrap();
+        let at = Some(1_796_119_200_000);
+        let Page::StarredPage { v } = read(Parser::Starred) else { panic!("favorites") };
+        assert_eq!((v.artists[0].starred_at, v.albums[0].starred_at, v.songs[0].starred_at), (at, at, at));
+        let Page::Songs { v } = read(Parser::PlaylistSongs) else { panic!("a playlist's songs") };
+        assert_eq!((v[0].starred, v[0].starred_at), (true, at));
+        let Page::Albums { v } = read(Parser::AlbumList) else { panic!("albums") };
+        assert!(v[0].starred);
+        let found = found(body.as_bytes()).unwrap();
+        assert!(found.artists[0].starred && found.albums[0].starred && found.songs[0].starred);
+        // What nori stores comes back as it was.
+        let kept = Song { id: "t1".into(), starred: true, starred_at: at, ..Default::default() };
+        assert_eq!(serde_json::from_str::<Song>(&serde_json::to_string(&kept).unwrap()).unwrap().starred_at, at);
+    }
+
     #[test]
     fn favorites_keep_when_they_were_starred() {
         let body = r#"{"subsonic-response":{"status":"ok","starred2":{

@@ -31,6 +31,21 @@ fn flag<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
     })
 }
 
+/// When an item was starred, as nori stores it. Subtidal sends its own `starredAt`, a date as text: that
+/// is left out, as `starred` says the same date and the reader of the server's answer takes it from there.
+fn starred_ms<'de, D: Deserializer<'de>>(d: D) -> Result<Option<i64>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum At {
+        Ms(i64),
+        Other(serde::de::IgnoredAny),
+    }
+    Ok(match Option::<At>::deserialize(d)? {
+        Some(At::Ms(ms)) => Some(ms),
+        Some(At::Other(_)) | None => None,
+    })
+}
+
 /// A list of names: OpenSubsonic's `[{ "name": .. }]` (a song's `genres`) or plain strings, as nori keeps it.
 fn names<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
     #[derive(Deserialize)]
@@ -202,7 +217,7 @@ pub struct Song {
     /// When it was starred, in milliseconds since the epoch, where the source says (a Subsonic server's
     /// favorites, a favorite kept here); None where it does not, as for a star of this session the
     /// source has yet to list.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "starred_ms", skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ffi", uniffi(default))]
     pub starred_at: Option<i64>,
     /// Set by octo-fiesta for provider items that are not in the library yet.
@@ -476,7 +491,7 @@ pub struct Album {
     /// When it was starred, in milliseconds since the epoch, where the source says (a Subsonic server's
     /// favorites, a favorite kept here); None where it does not, as for a star of this session the
     /// source has yet to list.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "starred_ms", skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ffi", uniffi(default))]
     pub starred_at: Option<i64>,
     /// Set by octo-fiesta for provider items that are not in the library yet.
@@ -611,7 +626,7 @@ pub struct Artist {
     /// When it was starred, in milliseconds since the epoch, where the source says (a Subsonic server's
     /// favorites, a favorite kept here); None where it does not, as for a star of this session the
     /// source has yet to list.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "starred_ms", skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ffi", uniffi(default))]
     pub starred_at: Option<i64>,
     /// Set by octo-fiesta for provider items that are not in the library yet.
@@ -690,7 +705,7 @@ pub struct Playlist {
     #[cfg_attr(feature = "ffi", uniffi(default))]
     pub starred: Option<bool>,
     /// When it was sealed, in milliseconds since the epoch, where known (one sealed on this device).
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "starred_ms", skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ffi", uniffi(default))]
     pub starred_at: Option<i64>,
 }
