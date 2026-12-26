@@ -52,7 +52,9 @@ struct QueuePanel: View {
                 .scrollBounceBehavior(.basedOnSize)
                 .frame(maxHeight: 220)
                 .fixedSize(horizontal: false, vertical: true)
-                .showingJamRequests()
+                .background {
+                    if PlayerSheet.shared.shown { Color.clear.showingJamRequests() }
+                }
             }
             header
             modes
