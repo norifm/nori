@@ -347,6 +347,12 @@ async fn guest_page(client: &Client, asked: HostRead) -> NetResult<HostPage> {
 
 const MAX_COVER: usize = 128 * 1024;
 
+/// A cover read from the host's server itself, which passes through no jam's room.
+const MAX_PUBLIC_COVER: usize = 8 << 20;
+
+/// How long a server has to answer for a cover before the host is asked for it.
+const COVER_WAIT_MS: u32 = 6_000;
+
 impl Client {
     /// Resolve a guest's opaque thumbnail address only in the session that issued it.
     pub async fn jam_cover(&self, address: &str) -> Option<Vec<u8>> {
@@ -356,12 +362,33 @@ impl Client {
     /// [`Client::jam_cover`]; an error when the host could not be asked, which says nothing of the cover.
     pub(crate) async fn jam_cover_asked(&self, address: &str) -> NetResult<Option<Vec<u8>>> {
         let Some((client, id)) = self.jam_cover_of(address) else { return Ok(None) };
+        if let Some(bytes) = client.cover_past_host(&id).await {
+            return Ok(Some(bytes));
+        }
         let data = match guest_page(&client, HostRead::Cover { id }).await {
             Ok(HostPage::Cover { data }) => data,
             Err(e) if e.unserved() => return Err(e),
             _ => return Ok(None),
         };
         Ok(STANDARD.decode(data).ok().filter(|bytes| thumbnail(bytes)))
+    }
+
+    /// Cover `id` straight from the host's server, where this jam guest can read it there
+    /// ([`crate::remote::Remote::cover_addresses`]).
+    async fn cover_past_host(&self, id: &str) -> Option<Vec<u8>> {
+        if !self.core.rules().asks || self.core.lan_jam.read().is_some() {
+            return None;
+        }
+        let remote = self.core.remote.lock().upgrade()?;
+        for url in remote.cover_addresses(id) {
+            match self.transport.get(url.clone(), COVER_WAIT_MS).await {
+                Ok(r) if (200..300).contains(&r.status) && picture(&r.body, MAX_PUBLIC_COVER) => return Some(r.body),
+                // Not there, or not for this account.
+                Ok(_) => {}
+                Err(_) => remote.cover_unreachable(&url),
+            }
+        }
+        None
     }
 
     /// The session, this one or a member's, that issued cover address `address`, and the cover it names.
@@ -378,7 +405,11 @@ impl Client {
 }
 
 fn thumbnail(bytes: &[u8]) -> bool {
-    bytes.len() <= MAX_COVER && (bytes.starts_with(b"\xff\xd8\xff") || bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+    picture(bytes, MAX_COVER)
+}
+
+fn picture(bytes: &[u8], most: usize) -> bool {
+    bytes.len() <= most && (bytes.starts_with(b"\xff\xd8\xff") || bytes.starts_with(b"\x89PNG\r\n\x1a\n")
         || (bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP")))
 }
 

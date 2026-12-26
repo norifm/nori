@@ -180,6 +180,8 @@ pub(super) struct RoomJam {
     /// The way each song was last given by, by id, and the ways refused for it.
     given: HashMap<String, Way>,
     refused: HashMap<String, HashSet<Way>>,
+    /// The servers this guest could not reach for a cover, which the host is asked for instead.
+    coverless: HashSet<String>,
 }
 
 /// A guest that said who it is: what its hello said, and the lock what is told it alone is sealed to.
@@ -220,7 +222,7 @@ impl RoomJam {
 
     fn new(seal: JamSeal, room: Arc<dyn JamRoom>) -> RoomJam {
         let epoch = seal.hosts().then(|| (1, JamEpoch::default()));
-        RoomJam { seal, room, inside: false, has_guests: false, me: None, host: None, heard_seq: 0, session: None, epoch, key_asked: None, unopened: None, keyed: HashSet::new(), others: BTreeSet::new(), greeted: None, guests: HashMap::new(), waiting: Vec::new(), signed_by: HashMap::new(), gone: None, song_ends: None, expected: None, asked: false, watched: false, silent: None, pages: HashMap::new(), reading: HashSet::new(), told_unreachable: false, door_key: None, door_nonce: None, door: None, given: HashMap::new(), refused: HashMap::new() }
+        RoomJam { seal, room, inside: false, has_guests: false, me: None, host: None, heard_seq: 0, session: None, epoch, key_asked: None, unopened: None, keyed: HashSet::new(), others: BTreeSet::new(), greeted: None, guests: HashMap::new(), waiting: Vec::new(), signed_by: HashMap::new(), gone: None, song_ends: None, expected: None, asked: false, watched: false, silent: None, pages: HashMap::new(), reading: HashSet::new(), told_unreachable: false, door_key: None, door_nonce: None, door: None, given: HashMap::new(), refused: HashMap::new(), coverless: HashSet::new() }
     }
 
     /// The room of a jam this device hosts on: its state keys are numbered on as its words are.
@@ -344,6 +346,11 @@ fn server_base(address: &str) -> Option<String> {
         .then_some(base)
 }
 
+/// The scheme, host and port of `url`.
+fn origin(url: &str) -> Option<String> {
+    Some(url::Url::parse(url).ok()?.origin().ascii_serialization())
+}
+
 /// Only a public share path can move between a profile's two addresses. Both can have
 /// different reverse proxy prefixes. Keep the signed path and query byte for byte.
 fn share_at(address: &str, from: &str, to: &str) -> Option<String> {
@@ -395,6 +402,7 @@ impl super::Inner {
         let Some(r) = self.room_jam.as_mut().filter(|r| !r.hosts()) else { return false };
         r.door = None;
         r.refused.clear();
+        r.coverless.clear();
         r.told_unreachable = false;
         let retry = !self.unplayable.is_empty();
         self.unplayable.clear();
@@ -1922,6 +1930,41 @@ impl Remote {
 
     fn own_stream(&self, music: &JamMusic, profile: &str, id: &str, kbps: u32) -> Option<String> {
         self.own_accounts(music, |p| (p.id == profile).then(|| crate::providers::subsonic::own_stream_url(p, id.to_string(), kbps))).into_iter().next()
+    }
+
+    /// Where this guest reads cover `id` of the host's without the host, best first: with its own account on
+    /// that server, then as the share publishes the cover of a song of the queue. Every other cover, and one
+    /// none of these gives, the host sends through the jam's room.
+    pub(crate) fn cover_addresses(&self, id: &str) -> Vec<String> {
+        let key = crate::ItemKey::from_text(id);
+        let (music, public, queued) = {
+            let i = self.inner.lock();
+            let Some(st) = i.joined().and_then(|(_, h)| h?.state.as_ref()) else { return Vec::new() };
+            let Some(music) = st.jam.as_ref().and_then(|j| j.music.clone()) else { return Vec::new() };
+            let queued: Vec<u32> = st.entries.iter().filter(|e| e.cover_art.as_deref().is_some_and(|c| crate::ItemKey::from_text(c) == key)).map(|e| e.index).collect();
+            let public = music.shared.iter().find_map(|s| match &s.state {
+                Shared::Ready { cover: Some(url), .. } if queued.contains(&s.index) => Some(url.clone()),
+                _ => None,
+            });
+            (music, public, !queued.is_empty())
+        };
+        // The player shows a song of the queue large; what is only browsed is a list's row.
+        let size = if queued { crate::covers::FULL } else { crate::covers::ROW };
+        // A cover of a group's other member is not on this server.
+        let own = if key.source.is_none() { self.own_accounts(&music, |p| Some(crate::providers::subsonic::own_cover_url(p, &key.id, size))) } else { Vec::new() };
+        let second = public.as_deref().and_then(|url| share_at(url, music.server.as_deref()?, &server_base(music.alternate.as_deref()?)?));
+        let mut all: Vec<String> = own.into_iter().chain(public).chain(second).collect();
+        let i = self.inner.lock();
+        let Some(r) = i.room_jam.as_ref() else { return Vec::new() };
+        all.retain(|url| origin(url).is_some_and(|o| !r.coverless.contains(&o)));
+        all
+    }
+
+    /// The server of cover address `url` did not answer: it is not tried again until the network changes.
+    pub(crate) fn cover_unreachable(&self, url: &str) {
+        if let (Some(origin), Some(r)) = (origin(url), self.inner.lock().room_jam.as_mut()) {
+            r.coverless.insert(origin);
+        }
     }
 
     /// A share can arrive while a door or plugin is answering. Check under the same lock
