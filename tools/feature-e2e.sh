@@ -375,7 +375,7 @@ if want plugins && [ -n "${plugins_port:-}" ]; then
   adb shell input keyevent 4
   # Its rows join the devices sheet ("Playing on") after nori's own, remote control on or not.
   "$app" open devices >/dev/null
-  check "its rows show on the devices sheet under its name" scrolled_to 'text="SHOWCASE · CONTROLS"'
+  check "its rows show directly on the devices sheet" scrolled_to 'Level · 0.00 dB'
   check "with a level's hint" scrolled_to 'Two decimals'
   adb exec-out screencap -p > "$shots/devices.png"
   adb shell input keyevent 4

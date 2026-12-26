@@ -998,8 +998,10 @@ export const W = localized({
   devices: "Devices",
   playingOn: (device: string) => tf("Playing on %1$s", device),
   thisBrowser: "This browser",
-  devicePlaying: "Playing",
-  deviceIdle: "Idle",
+  outputTitle: "Playing on",
+  devicePlaying: (title: string) => tf("Playing %1$s", title),
+  throughDevice: (name: string) => tf("Through %1$s", name),
+  moreDevices: (count: number) => tf("%1$d more", count),
   /** A device's answer to the last thing asked of it, by `Refusal`. */
   refused: {
     stale: "The queue changed there. Try again.",
@@ -1009,8 +1011,6 @@ export const W = localized({
     otherSource: "That device plays from another source.",
     deviceFiles: "Connect both devices to the same network",
   } as Record<string, string>,
-  devicesNone: "No other device of yours is on.",
-  devicesOff: "Remote control is off in Settings.",
   kinds: { phone: "phone", desktop: "computer", terminal: "terminal", guest: "guest", tv: "TV" },
   tapToPlay: "Click to play here",
   queued: (n: number, next: boolean) => (next ? tp("queued_next", n, "%d song plays next", "%d songs play next") : tp("queued_end", n, "%d song added to the queue", "%d songs added to the queue")),

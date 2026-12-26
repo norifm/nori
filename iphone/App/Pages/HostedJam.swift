@@ -202,7 +202,7 @@ struct JamRequests: View {
 
 /// A jam to start, to invite to, to set or to join.
 struct JamSheet: View {
-    enum Way: Identifiable { case start, invite, settings, join; var id: Self { self } }
+    enum Way: Identifiable { case start, invite, settings, join, people; var id: Self { self } }
     let way: Way
     @Environment(\.look) private var look
 
@@ -212,7 +212,20 @@ struct JamSheet: View {
         case .invite: JamInvite()
         case .settings: SheetPage(title: Say.settingsTitle) { JamChoices(start: nil) }
         case .join: JamJoin()
+        case .people: JamDetails()
         }
+    }
+}
+
+private struct JamDetails: View {
+    @State private var next: JamSheet.Way?
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        SheetPage(title: Say.yourJam) {
+            JamPeople { next = $0 }
+            Pill(title: L("End the Jam")) { HostedJam.shared.does(.jamEnd); dismiss() }
+        }
+        .sheet(item: $next) { JamSheet(way: $0) }
     }
 }
 

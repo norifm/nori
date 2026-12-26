@@ -42,6 +42,7 @@
 "%@ will stop syncing with its 1 other device." = "%@ dejará de sincronizarse con su otro dispositivo.";
 "%@ · %lld of %lld" = "%@ · %lld de %lld";
 "%@’s Jam" = "Jam de %@";
+"%d more" = "%d más";
 "%d:%02d" = "%d:%02d";
 "%d:%02d:%02d" = "%d:%02d:%02d";
 "%lld added" = "%lld añadidas";
@@ -231,7 +232,6 @@
 "Card and receipts" = "Tarjeta y recibos";
 "Cast the original file" = "Transmitir el archivo original";
 "Cast to speakers and TVs" = "Transmitir a altavoces y televisores";
-"Casting" = "Transmitiendo";
 "Ceiling %1$@ dB" = "Techo %1$@ dB";
 "Change favorites and playlists" = "Cambiar favoritos y playlists";
 "Change key" = "Cambiar clave";
@@ -408,8 +408,8 @@
 "Effects" = "Efectos";
 "Empty for Libre.fm. Another GNU FM server: its API address" = "Vacío para Libre.fm. Otro servidor GNU FM: su dirección de API";
 "Empty for ListenBrainz. Maloja, Koito: their ListenBrainz API address" = "Vacío para ListenBrainz. Maloja, Koito: su dirección de API de ListenBrainz";
-"End" = "Terminar";
 "End of track" = "Fin de la canción";
+"End the Jam" = "Terminar la Jam";
 "End-to-end encrypted" = "Cifrado de extremo a extremo";
 "Ends %@" = "Termina el %@";
 "Enter a password." = "Escribe una contraseña.";
@@ -519,7 +519,6 @@
 "How much streamed music to keep on this device" = "Cuánta música en streaming guardar en el dispositivo";
 "Icon" = "Icono";
 "Id" = "ID";
-"Idle" = "Inactivo";
 "If the server drops, keep playing from downloads" = "Si el servidor se cae, sigue sonando desde las descargas";
 "If your server has one" = "Si tu servidor tiene una";
 "Import" = "Importar";
@@ -563,7 +562,6 @@
 "Join" = "Unirse";
 "Join %@’s devices?" = "¿Unirte a los dispositivos de %@?";
 "Join a Jam" = "Unirse a una Jam";
-"Join a Jam…" = "Unirse a una Jam…";
 "Joining…" = "Uniéndote…";
 "Keep" = "Conservar";
 "Keep albums gapless" = "Álbumes sin pausas";
@@ -882,13 +880,13 @@
 "Playback" = "Reproducción";
 "Played" = "Escuchado";
 "Player" = "Reproductor";
+"Playing %@" = "Reproduciendo %@";
 "Playing Here" = "Sonando aquí";
 "Playing downloads until you’re online" = "Reproduciendo descargas hasta que vuelva la conexión";
 "Playing next" = "A continuación";
 "Playing now" = "Sonando ahora";
 "Playing on" = "Sonando en";
 "Playing on %@" = "Sonando en %@";
-"Playing there" = "Sonando allí";
 "Playlist" = "Playlist";
 "Playlist descriptions. The text under a playlist's name" = "Descripciones de playlists. El texto bajo el nombre";
 "Playlist notes" = "Notas de playlists";

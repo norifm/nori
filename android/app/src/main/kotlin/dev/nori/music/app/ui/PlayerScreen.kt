@@ -935,7 +935,6 @@ internal fun OutputButton(
 ) {
     val settings: SettingsViewModel = appViewModel()
     val output by settings.currentOutput.collectAsStateWithLifecycle()
-    val context = LocalContext.current
     val o = remember(output) { dev.nori.music.ffi.devices.outputLook(output) }
     // Where a plugin casts is where the music plays, whatever this phone's own output is.
     val cast by settings.pluginCast.collectAsStateWithLifecycle()
@@ -944,15 +943,7 @@ internal fun OutputButton(
     val description = remember(o, playingOn, say) { playingOn?.let(say::devicePlayingOn) ?: say.outputDescription(o.port, o.name) }
     // Headphones a plugin controls: their battery beside their name, and the button opens nori's devices.
     val here = outputHeadphones()
-    // With remote control or jams on, or a plugin's rows to show, the button opens nori's own devices
-    // first (RemoteScreens); this phone's outputs are one row of it.
-    val prefs by settings.effective.collectAsStateWithLifecycle()
-    val pluginDevices by settings.pluginDevices.collectAsStateWithLifecycle()
-    val finds by settings.pluginsFindOutputs.collectAsStateWithLifecycle()
-    val devices = prefs.remoteControl && LocalRules.current.remote || pluginDevices.isNotEmpty() || here != null || finds
-    val openDevices = LocalDevices.current
-    val tell = LocalMessages.current
-    val open = { if (devices) openDevices() else openOutputPicker(context, output, tell) }
+    val open = LocalDevices.current
     val color = if (otherDevice != null) lit else idle
     // The device's name beside the glyph, both one target.
     Row(

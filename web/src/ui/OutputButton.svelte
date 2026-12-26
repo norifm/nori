@@ -25,7 +25,7 @@
   data-pane="devices"
   onclick={(e) => {
     e.stopPropagation();
-    ui.show("devices");
+    ui.show("devices", e.currentTarget);
   }}><Icon name={there ? (kindGlyph[there] ?? "computer") : "computer"} />{#if named}<span class="clip">{name}</span>{/if}</button
 >
 

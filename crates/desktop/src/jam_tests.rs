@@ -25,7 +25,7 @@ fn jam_rig(width: f32, height: f32, night: bool) -> Rig {
     ui.set_view(View::Home);
     r.top.set_view(View::Home);
     ui.set_devices_on(true);
-    let rows = (0..12).map(|i| SongRow { index: i as i32, title: format!("Song number {}", i + 1).into(), artist: "Alpha Waves".into(), playing: i == 0, ..Default::default() });
+    let rows = (0..12).map(|i| SongRow { index: i, title: format!("Song number {}", i + 1).into(), artist: "Alpha Waves".into(), playing: i == 0, ..Default::default() });
     ui.set_queue(model(rows.collect()));
     ui.set_queue_playing(0);
     ui.set_queue_from("First Light".into());
@@ -171,7 +171,7 @@ fn a_note_repeats_nothing_the_queue_or_the_devices_show() {
     ui.set_inspector(Panel::Lyrics);
     r.settle();
     assert!(!ui.get_jam_seen());
-    ui.set_inspector(Panel::Devices);
+    ui.set_output_open(true);
     r.settle();
     assert!(ui.get_jam_seen());
     assert_eq!(seen.get(), 1, "a note already up goes as the devices open");
@@ -222,9 +222,9 @@ fn pictures() {
             r.shot(&name("queue-host-requests"));
             open("More", "jam-requests");
             open("Invite", "invite-knock");
-            ui.set_inspector(Panel::Devices);
+            ui.set_output_open(true);
             r.shot(&name("devices-host"));
-            ui.set_inspector(Panel::Queue);
+            ui.set_output_open(false);
             jam.set_hosting(false);
             jam.set_guest(true);
             jam.set_theirs(true);
@@ -239,5 +239,46 @@ fn pictures() {
             r.shot(&name("queue-guest"));
             open("Filip’s Jam", "jam-guest");
         }
+    }
+}
+
+#[test]
+#[ignore = "pictures"]
+fn output_pictures() {
+    for (tone, night) in [("day", false), ("night", true)] {
+        let r = jam_rig(1050.0, 780.0, night);
+        let ui = &r.ui;
+        ui.set_inspector(Panel::None);
+        ui.set_output_x(830.);
+        ui.set_output_open(true);
+        let local = crate::DeviceRow { name: "This computer".into(), active: true, ..Default::default() };
+        ui.set_devices(model(vec![local.clone()]));
+        ui.set_output_pair(true);
+        let shot = |name| r.shot(&format!("desktop-{name}-{tone}"));
+        shot("idle");
+        ui.set_output_pair(false);
+        ui.set_devices(model(vec![crate::DeviceRow { name: "WH-1000XM5  82%".into(), controls: "device-open:AA".into(), kind: 6, active: true, ..Default::default() }]));
+        shot("headphones");
+        ui.set_devices(model(vec![local.clone()]));
+        let jam = ui.global::<Jam>();
+        jam.set_hosting(true);
+        join(ui, 3);
+        shot("hosting");
+        jam.set_hosting(false);
+        ui.set_join_nearby(model(vec!["Ana’s Jam".into(), "Dee’s Jam".into()]));
+        shot("nearby");
+        ui.set_join_nearby(Default::default());
+        let mut rows = vec![local];
+        for (i, name) in ["Studio Mac", "Living room PC", "Pixel", "Kitchen", "Living room TV", "Bedroom", "Office", "Den", "Patio"].iter().enumerate() {
+            let kind = [0, 0, 1, 5, 7, 5, 5, 5, 5][i];
+            let line = if i == 1 { "Playing The Moon Rose" } else { "" };
+            rows.push(crate::DeviceRow { name: (*name).into(), line: line.into(), kind, ..Default::default() });
+        }
+        ui.set_devices(model(rows[..6].to_vec()));
+        ui.set_output_more("4 more".into());
+        shot("more");
+        ui.set_devices(model(rows));
+        ui.set_output_more("".into());
+        shot("expanded");
     }
 }

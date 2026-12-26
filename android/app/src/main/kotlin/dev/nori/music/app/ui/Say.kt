@@ -1490,7 +1490,6 @@ class Say(private val r: Resources) {
         ).joinToString(" · ")
     /** An output's name with its battery: "WH-1000XM5 · 80%". */
     fun withLevel(name: String, level: UByte): String = r.getString(R.string.device_with_level, name, level.toInt())
-    val deviceSettings: String get() = r.getString(R.string.device_settings)
     val allowUsb: String get() = r.getString(R.string.plugins_allow_usb)
     val allowBluetooth: String get() = r.getString(R.string.plugins_allow_bluetooth)
 

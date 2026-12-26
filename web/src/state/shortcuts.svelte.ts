@@ -364,7 +364,7 @@ function pressed(e: KeyboardEvent) {
       break;
     case "c":
     case "C":
-      if (remote.devices.on) ui.show("devices");
+      if (!remote.jam?.guest) ui.show("devices");
       else done = false;
       break;
     case "F":

@@ -941,6 +941,8 @@
     <string name="update_whats_new">新功能</string>
     <string name="update_changelog_title">nori %1$s 新功能</string>
     <string name="update_changelog_done">好</string>
+    <string name="devices_playing">正在播放 %1$s</string>
+    <string name="devices_more">还有 %1$d 个</string>
     <string name="devices_title">播放设备</string>
     <string name="devices_kind_phone">手机</string>
     <string name="devices_kind_desktop">电脑</string>
@@ -949,10 +951,7 @@
     <string name="devices_kind_tv">电视</string>
     <string name="devices_output">音频输出</string>
     <string name="devices_nearby">附近</string>
-    <string name="devices_idle">空闲</string>
-    <string name="devices_casting">投放中</string>
     <string name="devices_via">通过 %1$s</string>
-    <string name="devices_cast_target">在那里播放</string>
     <string name="devices_playing_on">正在 %1$s 上播放</string>
     <string name="devices_playing_here">正在此处播放</string>
     <string name="devices_stale">那边的播放队列已变化。请重试。</string>
@@ -1000,7 +999,6 @@
     <string name="jam_join_failed">无法加入 Jam</string>
     <string name="jam_own">这是你自己的 Jam</string>
     <string name="jam_invite_ended">此 Jam 已结束</string>
-    <string name="jam_join">加入 Jam…</string>
     <string name="jam_join_title">加入 Jam</string>
     <string name="jam_join_scan_hint">对准邀请码</string>
     <string name="jam_join_scan_other">这不是 Jam 邀请。</string>
@@ -1140,7 +1138,6 @@
     <string name="device_battery_right">右 %1$d%%</string>
     <string name="device_battery_case">充电盒 %1$d%%</string>
     <string name="device_with_level">%1$s · %2$d%%</string>
-    <string name="device_settings">设备设置</string>
     <string name="plugins_may_change">更改设置：%1$s</string>
     <string name="plugins_may_read_playing">查看正在播放的内容和播放队列</string>
     <string name="plugins_may_control">控制播放和播放队列</string>

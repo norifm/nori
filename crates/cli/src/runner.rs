@@ -1182,9 +1182,14 @@ impl Runner {
         let guest = s.guest;
         app.library_waits_changed(s.core.library_waits());
         let jams = guest || self.root.app.settings.in_effect(|p| p.remote_control);
+        let playback = s.playback();
+        let e = playback.mirrored();
+        let device = e.filter(|_| !guest);
         app.update_devices(|d| {
             // A guest's music is the jam's: it moves to no other device.
             d.on = remote.is_some() && !guest;
+            d.linked = !self.sync.devices().is_empty();
+            d.active = device.map(|e| (e.mirror.id.clone(), e.mirror.name.clone()));
             d.jam_start = remote.as_ref().filter(|_| d.on).map(|r| match r.jam_start() {
                 JamStart::Offered | JamStart::Hosting if !jams => JamStart::Unavailable,
                 start => start,
@@ -1200,12 +1205,8 @@ impl Runner {
         });
         let d = &mut app.devices;
         d.remote_songs_offered = d.jam.as_ref().is_some_and(|j| j.hosting) && remote.as_ref().is_some_and(|r| r.clone().jam_remote_songs_offered());
-        let playback = s.playback();
-        let e = playback.mirrored();
         d.controls = e.filter(|_| guest).and_then(|e| e.jam_controls());
         let moved = e.is_some() != self.playback.mirrored().is_some();
-        let device = e.filter(|_| !guest);
-        d.active = device.map(|e| (e.mirror.id.clone(), e.mirror.name.clone()));
         d.hearts = device.map(|e| e.rows.iter().map(|r| (nori_core::Keyed::key(&r.song), r.song.starred)).collect()).unwrap_or_default();
         if let Some(v) = e.and_then(|e| e.volume()) {
             app.volume = v;

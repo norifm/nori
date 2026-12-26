@@ -1591,8 +1591,17 @@ fn player(ui: &AppWindow, art: impl Fn(SharedString, i32, i32) -> Image + 'stati
             m.global::<crate::Go>().invoke_card_menu(card, picture, x, y);
         }
     });
-    bar.on_set_inspector(to_main_with(ui, |m, i| {
-        m.set_inspector(i);
+    let player = bar.as_weak();
+    bar.on_set_inspector(to_main_with(ui, move |m, i| {
+        if i == Panel::Devices {
+            if let Some(p) = player.upgrade() {
+                m.set_output_x(over_pill(m, p.get_output_x()).0);
+            }
+            m.set_output_open(!m.get_output_open());
+        } else {
+            m.set_output_open(false);
+            m.set_inspector(i);
+        }
         m.invoke_player_changed();
     }));
     Some(bar)
@@ -2422,11 +2431,13 @@ fn shortcut(m: &AppWindow, action: keys::Action) -> bool {
             None => return false,
         },
         SectionBack | SectionOn => return false,
-        Queue => m.set_inspector(if m.get_inspector() == Panel::Queue { Panel::None } else { Panel::Queue }),
-        Lyrics => m.set_inspector(if m.get_inspector() == Panel::Lyrics { Panel::None } else { Panel::Lyrics }),
+        Queue | Lyrics => {
+            m.set_output_open(false);
+            let panel = if action == Queue { Panel::Queue } else { Panel::Lyrics };
+            m.set_inspector(if m.get_inspector() == panel { Panel::None } else { panel });
+        }
         // The panel is there only with something to play on (as its button in the player bar).
-        Devices if m.get_inspector() == Panel::Devices => m.set_inspector(Panel::None),
-        Devices if m.get_devices_on() => m.set_inspector(Panel::Devices),
+        Devices if m.get_devices_on() => m.set_output_open(!m.get_output_open()),
         Devices => return false,
         NowPlaying if m.get_has_song() => m.set_full_player(!m.get_full_player()),
         NowPlaying | Shortcuts => return false,
@@ -8126,7 +8137,6 @@ impl App {
         self.plugged.panel = shown_here;
         // What a page showed gone, the page closes and stays closed when it comes back.
         self.plugged.pages_settled();
-        ui.set_device_controls(crate::settings::controlled_rows(&self.plugged.controlled, &prefs, &self.facts, today));
         ui.set_device_plugin_rows(crate::settings::device_rows(&self.plugged.panel, &self.plugged.controlled, &self.plugged.off, &prefs, &self.facts, today));
         dialog_drawn(&ui, &mut self.plugged, &prefs, &self.facts, today);
         let menus = ui.global::<crate::PluginMenus>();
@@ -9901,7 +9911,7 @@ impl App {
             p.set_shuffle(ui.get_shuffle());
             p.set_repeat(ui.get_repeat());
             p.set_volume(ui.get_volume());
-            p.set_inspector(ui.get_inspector());
+            p.set_inspector(if ui.get_output_open() { Panel::Devices } else { ui.get_inspector() });
             p.set_last_panel(ui.get_shown_panel());
             p.set_covers_rev(ui.get_covers_rev());
             p.set_devices_on(ui.get_devices_on());
@@ -10091,11 +10101,13 @@ impl App {
         }
         if open {
             self.devices_shown();
+        } else {
+            ui.set_output_order(Default::default());
         }
         self.join_nearby_shown();
     }
 
-    /// The devices panel's rows: this computer, then the remote's devices, the one playing ticked.
+    /// Resolve the picker rows against one snapshot of each output source.
     fn devices_shown(&self) {
         #[cfg(unix)]
         if let Some(bridge) = self.session.as_ref().and_then(|s| s.local_api.as_ref()) {
@@ -10107,22 +10119,70 @@ impl App {
         // A jam guest's music is the jam's; it moves to no other device.
         let host = &self.root.plugins().host;
         let targets = host.cast_targets();
-        ui.set_devices_on((remote.is_some() || cast.is_some() || host.finds_outputs() || ui.get_device_controls().row_count() + ui.get_device_plugin_rows().row_count() > 0) && !self.guest());
-        if !devices_open(&ui) || (remote.is_none() && cast.is_none() && targets.is_empty()) {
+        use nori_core::places::{places, PlaceDetail, PlaceKind, PlaceList};
+        ui.set_devices_on(!self.guest());
+        if !devices_open(&ui) {
             return;
         }
-        let active = self.there().map(|e| e.mirror.id.as_str());
-        let here = matches!(nori_core::destination::destination(remote.clone(), cast.as_ref().map(Into::into)), nori_core::destination::Destination::Here { .. });
-        let mut rows = vec![words::device_row(None, here)];
-        rows.extend(cast.as_ref().map(words::cast_row));
-        rows.extend(targets.iter().map(words::target_row));
-        if let Some(r) = remote {
-            let mut devices = r.devices();
+        let mut devices = remote.as_ref().map(|r| r.devices()).unwrap_or_default();
+        let reached = remote.as_ref().map(|r| r.outputs()).unwrap_or_default();
+        if let Some(r) = &remote {
             let names = nori_core::remote::device_names(devices.clone(), r.me(), words::kind_words());
             devices.iter_mut().zip(names).for_each(|(d, name)| d.name = name);
-            rows.extend(devices.iter().map(|d| words::device_row(Some(d), active == Some(d.id.as_str()))));
-            rows.extend(r.outputs().iter().map(words::reached_row));
         }
+        let input = PlaceList {
+            active: self.there().map(|e| e.mirror.id.clone()),
+            headphones: self.output_device().map(|d| d.name.clone()),
+            devices: devices.iter().map(Into::into).collect(),
+            reached: reached.iter().map(Into::into).collect(),
+            linked: !self.sync.devices().is_empty(),
+            hosting: ui.global::<crate::Jam>().get_hosting(),
+            ..Default::default()
+        }.outputs(cast.as_ref(), &targets);
+        let destination = nori_core::destination::destination(remote, cast.as_ref().map(Into::into));
+        let order = ui.get_output_order().iter().map(|s| s.to_string()).collect();
+        let list = places(destination, input, order, ui.get_output_expanded());
+        ui.set_output_order(ModelRc::new(VecModel::from(list.order.into_iter().map(SharedString::from).collect::<Vec<_>>())));
+        ui.set_output_more(words::more_places(list.more).into());
+        ui.set_output_pair(list.pair);
+        let rows = list.rows.into_iter().map(|row| {
+            let i = row.index as usize;
+            let plugin = |id: &str| if row.detail != PlaceDetail::Plugin { String::new() } else {
+                match id {
+                    "nori.dlna" | "community.dlna" => "DLNA".into(),
+                    "nori.chromecast" => "Chromecast".into(),
+                    _ => self.plugin_name(id),
+                }
+            };
+            let mut controls = String::new();
+            let (id, name, kind, line) = match row.kind {
+                PlaceKind::Here => (String::new(), words::this_computer().into(), 0, String::new()),
+                PlaceKind::Headphones => {
+                    let d = self.output_device().expect("listed output");
+                    controls = format!("device-open:{}", d.id);
+                    (String::new(), d.level.map_or_else(|| d.name.clone(), |l| words::with_level(&d.name, l)), 6, String::new())
+                }
+                PlaceKind::Cast => {
+                    let c = cast.as_ref().expect("listed cast");
+                    (words::CAST_ROW.into(), c.device.clone(), words::cast_glyph(c.look), plugin(&c.plugin))
+                }
+                PlaceKind::Target => {
+                    let t = &targets[i];
+                    (words::target_id(t), t.name.clone(), words::cast_glyph(t.look), plugin(&t.plugin))
+                }
+                PlaceKind::Reached => {
+                    use nori_core::remote::wire::OutputLook::*;
+                    let r = &reached[i];
+                    let glyph = match r.output.look { Phone => 1, Tv => 7, Headphones => 6, Speaker => 5 };
+                    (words::reached_id(r), r.output.name.clone(), glyph, words::through(&r.via))
+                }
+                PlaceKind::Device => {
+                    let d = &devices[i];
+                    (d.id.clone(), d.name.clone(), words::device_glyph(d.kind), words::device_line(d, row.detail))
+                }
+            };
+            crate::DeviceRow { id: id.into(), name: name.into(), kind, line: line.into(), active: row.active, controls: controls.into() }
+        }).collect();
         devices_set(&ui, rows);
     }
 
@@ -10252,7 +10312,7 @@ impl App {
         match route {
             WidgetRoute::Player => {}
             WidgetRoute::Queue => ui.set_inspector(Panel::Queue),
-            WidgetRoute::Devices => ui.set_inspector(Panel::Devices),
+            WidgetRoute::Devices => ui.set_output_open(true),
             WidgetRoute::Stats => self.go(View::Stats),
             WidgetRoute::History => self.go(View::History),
             WidgetRoute::Library => self.go(View::Home),
@@ -12502,9 +12562,9 @@ fn splice<T: Clone + PartialEq + 'static>(m: &VecModel<T>, rows: Vec<T>) {
     }
 }
 
-/// Whether a devices panel shows: the full player's, or the side sheet's beside the pages.
+/// Whether the output picker is open over either player.
 fn devices_open(ui: &AppWindow) -> bool {
-    if ui.get_full_player() { ui.get_full_panel() == Panel::Devices } else { ui.get_inspector() == Panel::Devices }
+    ui.get_output_open()
 }
 
 fn devices_set(ui: &AppWindow, rows: Vec<crate::DeviceRow>) {
@@ -12826,12 +12886,12 @@ pub(crate) mod tests {
         assert_eq!(ui.get_inspector(), Panel::None, "nothing to play on");
         ui.set_devices_on(true);
         chord(&ui, &[Key::Shift], "C");
-        assert_eq!(ui.get_inspector(), Panel::Devices);
+        assert!(ui.get_output_open());
         chord(&ui, &[Key::Shift], "Q");
         assert_eq!(ui.get_inspector(), Panel::Queue, "from one panel to another");
         chord(&ui, &[Key::Shift], "C");
         chord(&ui, &[Key::Shift], "C");
-        assert_eq!(ui.get_inspector(), Panel::None, "again closes it");
+        assert!(!ui.get_output_open(), "again closes it");
     }
 
     #[test]
@@ -12840,21 +12900,25 @@ pub(crate) mod tests {
         ui.set_view(View::Home);
         ui.set_devices_on(true);
         ui.set_can_pair(true);
+        ui.set_output_pair(true);
         ui.set_devices(ModelRc::new(VecModel::from(vec![crate::DeviceRow { name: "This computer".into(), active: true, ..Default::default() }])));
         let actions = Rc::new(RefCell::new(Vec::new()));
         let heard = actions.clone();
         ui.on_setting_action(move |name| heard.borrow_mut().push(name.to_string()));
         ui.show().unwrap();
-        ui.set_inspector(Panel::Devices);
+        ui.set_output_open(true);
         settled(&ui);
         shot(&ui, "player-devices");
         click_last(&ui, "Pair a device");
-        click_last(&ui, "Your devices");
-        assert_eq!(ui.get_inspector(), Panel::None);
-        ui.set_inspector(Panel::Devices);
+        let gear = i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, "Your devices").last().unwrap();
+        press(ui.window(), gear.absolute_position().x + 16., gear.absolute_position().y + 16., slint::platform::PointerEventButton::Left);
         settled(&ui);
-        assert!(shown(&ui, "Your devices"));
-        ui.set_can_pair(false);
+        assert!(!ui.get_output_open());
+        ui.set_output_open(true);
+        settled(&ui);
+        assert!(ui.get_output_open());
+        ui.set_output_pair(false);
+        settled(&ui);
         assert!(!shown(&ui, "Pair a device"));
         assert_eq!(*actions.borrow(), ["sync-pair", "your-devices"]);
     }
@@ -15720,52 +15784,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// The headphones a plugin controls head the devices panel as one card, as Android's: their noise modes
-    /// are chips that share its width, a press on one chooses it, and the last row opens their settings.
-    #[test]
-    fn a_controlled_devices_noise_modes_are_chips_across_its_card() {
-        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
-            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
-        ))).unwrap();
-        let ui = window();
-        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
-        ui.set_devices_on(true);
-        let words = |w: &[&str]| ModelRc::new(VecModel::from(w.iter().map(|o| slint::SharedString::from(*o)).collect::<Vec<_>>()));
-        ui.set_device_controls(ModelRc::new(VecModel::from(vec![
-            crate::SettingRow { kind: 22, title: "WH-1000XM5".into(), detail: "80%".into(), first: true, ..Default::default() },
-            crate::SettingRow { kind: 23, name: "device-noise:AA".into(), options: words(&["Normal", "ANC", "Transparent"]), chosen: 1, enabled: true, ..Default::default() },
-            crate::SettingRow { kind: 11, name: "device-open:AA".into(), title: "Device settings".into(), enabled: true, last: true, ..Default::default() },
-        ])));
-        let did = Rc::new(RefCell::new(Vec::new()));
-        let seen = did.clone();
-        ui.on_setting_chosen(move |name, at| seen.borrow_mut().push(format!("{name} {at}")));
-        let seen = did.clone();
-        ui.on_setting_action(move |name| seen.borrow_mut().push(name.to_string()));
-        ui.set_inspector(Panel::Devices);
-        ui.show().unwrap();
-        let settle = || {
-            i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
-            slint::platform::update_timers_and_animations();
-            ui.window().take_snapshot().unwrap();
-        };
-        settle();
-        let view = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "DevicesView").next().expect("the devices panel");
-        let chips: Vec<(f32, f32)> = view.query_descendants().match_inherits("Chip").find_all().iter().map(|c| (c.absolute_position().x, c.size().width)).collect();
-        let (left, right) = (view.absolute_position().x + 10.0 + 12.0, view.absolute_position().x + view.size().width - 10.0 - 12.0);
-        assert_eq!(chips.len(), 3);
-        assert!((chips[0].0 - left).abs() < 1.0 && (chips[2].0 + chips[2].1 - right).abs() < 1.0, "the chips run from {left} to {right}: {chips:?}");
-        assert!(chips.windows(2).all(|c| (c[1].0 - (c[0].0 + c[0].1) - 6.0).abs() < 1.0), "6 px between them: {chips:?}");
-        assert!(chips[2].1 > chips[1].1, "a longer word has the wider chip: {chips:?}");
-        let click = |x: f32, y: f32| {
-            press(ui.window(), x, y, slint::platform::PointerEventButton::Left);
-            settle();
-        };
-        let chip = view.query_descendants().match_inherits("Chip").find_all().remove(2);
-        click(chip.absolute_position().x + chip.size().width / 2.0, chip.absolute_position().y + chip.size().height / 2.0);
-        click(left + 20.0, chip.absolute_position().y + chip.size().height + 10.0 + 27.0);
-        assert_eq!(*did.borrow(), ["device-noise:AA 2", "device-open:AA"]);
-    }
-
     /// A controlled device's settings open in a dialog in the middle of the window, over the page: the panel
     /// keeps its card, the dialog shows the plugin's rows and sets them, Done or a press beside it closes it,
     /// and a switch from Day to Night repaints it open.
@@ -15784,17 +15802,15 @@ pub(crate) mod tests {
         ui.set_devices_on(true);
         let words = |w: &[&str]| ModelRc::new(VecModel::from(w.iter().map(|o| slint::SharedString::from(*o)).collect::<Vec<_>>()));
         let noise = |first| crate::SettingRow { kind: 23, name: "device-noise:AA".into(), options: words(&["Normal", "ANC", "Transparent"]), chosen: 1, enabled: true, first, ..Default::default() };
-        ui.set_device_controls(ModelRc::new(VecModel::from(vec![
-            crate::SettingRow { kind: 22, title: "WH-1000XM5".into(), detail: "80%".into(), first: true, ..Default::default() },
-            noise(false),
-            crate::SettingRow { kind: 11, name: "device-open:AA".into(), title: "Device settings".into(), enabled: true, last: true, ..Default::default() },
-        ])));
+        ui.set_devices(ModelRc::new(VecModel::from(vec![crate::DeviceRow {
+            name: "WH-1000XM5  80%".into(), controls: "device-open:AA".into(), active: true, kind: 6, ..Default::default()
+        }])));
         let did = Rc::new(RefCell::new(Vec::new()));
         let seen = did.clone();
         ui.on_setting_action(move |name| seen.borrow_mut().push(name.to_string()));
         let seen = did.clone();
         ui.on_setting_toggled(move |name, on| seen.borrow_mut().push(format!("{name} {on}")));
-        ui.set_inspector(Panel::Devices);
+        ui.set_output_open(true);
         ui.show().unwrap();
         let settle = || {
             i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
@@ -15811,7 +15827,7 @@ pub(crate) mod tests {
         assert!(sheet().is_none() && !ui.get_dialog_open());
         let view = ElementHandle::find_by_element_type_name(&ui, "DevicesView").next().expect("the devices panel");
         let chips = || view.query_descendants().match_inherits("Chip").find_all().len();
-        let open = view.query_descendants().match_inherits("SettingLine").find_all().pop().expect("the way on to its settings");
+        let open = view.query_descendants().match_inherits("PanelRow").find_all().pop().expect("the way on to its settings");
         click(middle(&open));
         assert_eq!(did.borrow_mut().drain(..).collect::<Vec<_>>(), ["device-open:AA"]);
 
@@ -15828,7 +15844,7 @@ pub(crate) mod tests {
         let (x, width) = (pane.absolute_position().x, pane.size().width);
         assert!(ui.get_dialog_open(), "it blurs and holds the page as the other dialogs do");
         assert!((x + width / 2.0 - 640.0).abs() < 1.0 && width == 480.0, "in the window's middle: {x} {width}");
-        assert_eq!(chips(), 3, "the panel keeps the card's chips");
+        assert_eq!(pane.query_descendants().match_inherits("Chip").find_all().len(), 3);
         let toggle = pane.query_descendants().match_inherits("Toggle").find_first().expect("the plugin's switch");
         click(middle(&toggle));
         assert_eq!(did.borrow_mut().drain(..).collect::<Vec<_>>(), ["plugin-row:dev.sony:wear false"]);
@@ -15861,7 +15877,7 @@ pub(crate) mod tests {
         ui.set_device_open(false);
         settle();
         assert!(sheet().is_none() && !ui.get_dialog_open());
-        assert_eq!(chips(), 3, "the panel as it was");
+        assert_eq!(chips(), 0, "noise modes stay in the dialog");
     }
 
     /// Headphones whose plugin's settings are on pages, as the Sony plugin's are: Controls (its flags),
@@ -16260,7 +16276,7 @@ pub(crate) mod tests {
         slide(&ui, x, escape, 17);
         assert_eq!((x(), ui.get_inspector(), ui.get_dock_w()), (1000.0, Panel::None, 0.0));
         ui.global::<Motion>().set_reduced(true);
-        ui.set_inspector(Panel::Devices);
+        ui.set_inspector(Panel::Lyrics);
         ui.window().take_snapshot().unwrap();
         assert_eq!(x(), 648.0, "reduced motion opens on the first frame");
     }
@@ -17103,8 +17119,8 @@ pub(crate) mod tests {
                 .map(|b| (b.absolute_position().x, b.size().width))
                 .collect::<Vec<_>>()
         };
-        let devices = tabs(Panel::Devices);
-        assert!(devices.len() >= 3, "{devices:?}");
+        let devices = tabs(Panel::Queue);
+        assert!(devices.len() >= 2, "{devices:?}");
         for panel in [Panel::Lyrics, Panel::Queue] {
             assert_eq!(tabs(panel), devices, "panel {panel:?}");
         }
@@ -17251,10 +17267,10 @@ pub(crate) mod tests {
         let lyric = ElementHandle::find_by_accessible_label(&ui, "First line").next().unwrap();
         assert_eq!(lyric.absolute_position().x, icon.absolute_position().x);
         ui.set_devices(ModelRc::new(VecModel::from(vec![crate::DeviceRow { name: "This computer".into(), active: true, ..Default::default() }])));
-        ui.set_full_panel(Panel::Devices);
+        ui.set_output_open(true);
         settled(&ui);
         let device = ElementHandle::find_by_element_type_name(&ui, "PanelRow").next().unwrap();
-        assert_eq!(device.absolute_position().x + 6.0, icon.absolute_position().x);
+        assert!(device.size().width <= 320.0);
     }
 
     #[test]
@@ -19890,11 +19906,13 @@ pub(crate) mod tests {
             i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
         ))).unwrap();
         let ui = window();
-        for (full, panel, inspector, open) in [(false, Panel::Lyrics, Panel::Devices, true), (false, Panel::Devices, Panel::Queue, false), (true, Panel::Devices, Panel::None, true), (true, Panel::Lyrics, Panel::Devices, false)] {
+        for full in [false, true] {
             ui.set_full_player(full);
-            ui.set_full_panel(panel);
-            ui.set_inspector(inspector);
-            assert_eq!(devices_open(&ui), open, "full {full}, panel {panel:?}, inspector {inspector:?}");
+            ui.set_inspector(Panel::Queue);
+            ui.set_output_open(true);
+            assert!(devices_open(&ui));
+            ui.set_output_open(false);
+            assert_eq!(ui.get_inspector(), Panel::Queue);
         }
     }
 
@@ -19905,7 +19923,7 @@ pub(crate) mod tests {
         ))).unwrap();
         let ui = window();
         ui.set_view(View::Home);
-        ui.set_inspector(Panel::Devices);
+        ui.set_output_open(true);
         ui.set_picks_loaded(true);
         let mut pixels = SharedPixelBuffer::<Rgba8Pixel>::new(16, 16);
         pixels.make_mut_slice().fill(Rgba8Pixel { r: 255, g: 255, b: 255, a: 255 });

@@ -42,6 +42,7 @@
 "%@ will stop syncing with its 1 other device." = "%@ 將停止與另 1 台裝置同步。";
 "%@ · %lld of %lld" = "%@ · %lld/%lld";
 "%@’s Jam" = "%@ 的 Jam";
+"%d more" = "還有 %d 個";
 "%d:%02d" = "%d:%02d";
 "%d:%02d:%02d" = "%d:%02d:%02d";
 "%lld added" = "已新增 %lld 首";
@@ -231,7 +232,6 @@
 "Card and receipts" = "卡片與收據";
 "Cast the original file" = "投放原始檔案";
 "Cast to speakers and TVs" = "投放到喇叭和電視";
-"Casting" = "投放中";
 "Ceiling %1$@ dB" = "上限 %1$@ dB";
 "Change favorites and playlists" = "變更收藏和播放清單";
 "Change key" = "變更金鑰";
@@ -408,8 +408,8 @@
 "Effects" = "音效";
 "Empty for Libre.fm. Another GNU FM server: its API address" = "Libre.fm 留空。其他 GNU FM 伺服器：填其 API 位址";
 "Empty for ListenBrainz. Maloja, Koito: their ListenBrainz API address" = "ListenBrainz 留空。Maloja、Koito：填其 ListenBrainz API 位址";
-"End" = "結束";
 "End of track" = "本曲結束時";
+"End the Jam" = "結束 Jam";
 "End-to-end encrypted" = "端對端加密";
 "Ends %@" = "%@ 結束";
 "Enter a password." = "請輸入密碼。";
@@ -519,7 +519,6 @@
 "How much streamed music to keep on this device" = "在此裝置上保留多少串流音樂";
 "Icon" = "圖示";
 "Id" = "ID";
-"Idle" = "閒置";
 "If the server drops, keep playing from downloads" = "伺服器斷線時，從下載繼續播放";
 "If your server has one" = "如果你的伺服器設有金鑰";
 "Import" = "匯入";
@@ -563,7 +562,6 @@
 "Join" = "加入";
 "Join %@’s devices?" = "要加入 %@ 的裝置組嗎？";
 "Join a Jam" = "加入 Jam";
-"Join a Jam…" = "加入 Jam…";
 "Joining…" = "正在加入…";
 "Keep" = "保留";
 "Keep albums gapless" = "專輯無縫播放";
@@ -882,13 +880,13 @@
 "Playback" = "播放";
 "Played" = "播放";
 "Player" = "播放器";
+"Playing %@" = "正在播放 %@";
 "Playing Here" = "正在此處播放";
 "Playing downloads until you’re online" = "連線前先播放已下載的歌曲";
 "Playing next" = "下一首播放";
 "Playing now" = "正在播放";
 "Playing on" = "播放裝置";
 "Playing on %@" = "正在 %@ 上播放";
-"Playing there" = "在那裡播放";
 "Playlist" = "播放清單";
 "Playlist descriptions. The text under a playlist's name" = "播放清單描述。名稱下方的文字";
 "Playlist notes" = "播放清單說明";

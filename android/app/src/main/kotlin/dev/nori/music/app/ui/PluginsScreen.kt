@@ -661,13 +661,13 @@ private fun SoundPage(sound: SettingsViewModel) {
     LifecycleStartEffect(sound) { sound.soundPageShown(dev.nori.music.ffi.queue.SoundPage.PLUGIN, true); onStopOrDispose { sound.soundPageShown(dev.nori.music.ffi.queue.SoundPage.PLUGIN, false) } }
 }
 
-/** The rows of the plugins that show on the devices sheet too, each under its name; read before the sheet opened. */
+/** The plugins’ own rows, immediately after the outputs. */
 @Composable
 fun PluginDeviceSections(vm: PluginsViewModel, sound: SettingsViewModel) {
     val cards by vm.deviceCards.collectAsStateWithLifecycle()
     // With plugins' rows on it, the sheet is a sound page: what they change is heard at once.
     if (cards.isNotEmpty()) DisposableEffect(sound) { sound.soundPageShown(dev.nori.music.ffi.queue.SoundPage.PLUGIN, true); onDispose { sound.soundPageShown(dev.nori.music.ffi.queue.SoundPage.PLUGIN, false) } }
-    cards.forEach { c -> PluginRows(vm, c, c.name) }
+    cards.forEach { c -> PluginRows(vm, c, null, flat = true) }
 }
 
 /**
@@ -679,7 +679,7 @@ fun PluginDeviceSections(vm: PluginsViewModel, sound: SettingsViewModel) {
 internal fun PluginRow.onDevicePage() = dev.nori.music.ffi.plugins.rowOnDevicePage(kind)
 
 @Composable
-fun PluginRows(vm: PluginsViewModel, card: PluginCard, title: String?, page: String? = null, only: (PluginRow) -> Boolean = { true }) {
+fun PluginRows(vm: PluginsViewModel, card: PluginCard, title: String?, page: String? = null, flat: Boolean = false, only: (PluginRow) -> Boolean = { true }) {
     val status by vm.status.collectAsStateWithLifecycle()
     val shown by vm.shown.collectAsStateWithLifecycle()
     var opened by remember { mutableStateOf<String?>(null) }
@@ -688,12 +688,15 @@ fun PluginRows(vm: PluginsViewModel, card: PluginCard, title: String?, page: Str
         if (r.kind == RowKind.SECTION) groups += (title?.let { say.pluginSection(it, r.label) } ?: r.label) to mutableListOf() else groups.last().second += r
     }
     groups.filter { it.second.isNotEmpty() }.forEach { (label, rows) ->
-        if (label != null) GroupLabel(label) else Spacer(Modifier.height(Space.section))
-        GroupCard {
+        val content: @Composable () -> Unit = {
             rows.forEachIndexed { i, r ->
                 val enabled = shown[RowRef(card.id, r.id)]?.enabled != false
-                PluginRowView(card, r, status[RowRef(card.id, r.id)], enabled, i < rows.lastIndex, vm) { opened = r.id }
+                PluginRowView(card, r, status[RowRef(card.id, r.id)], enabled, !flat && i < rows.lastIndex, vm) { opened = r.id }
             }
+        }
+        if (flat) content() else {
+            if (label != null) GroupLabel(label) else Spacer(Modifier.height(Space.section))
+            GroupCard { content() }
         }
     }
     NoriDialog(opened?.let { o -> card.rows.firstOrNull { it.id == o } }, { opened = null }, DialogStyle.Page) { p -> PluginSubpage(vm, card, p) }

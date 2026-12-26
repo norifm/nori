@@ -2242,14 +2242,24 @@ fn setting_line(line: &SLine<'_>, across: Option<usize>, w: usize, t: &Theme) ->
     spread(left, Span::styled(value + " ", value_style), w)
 }
 
-/// Where the music plays: this computer first, then the account's other devices with what each plays,
-/// the one playing ticked; then the jam.
+/// The shared output list with a selectable settings header and jam actions.
 fn devices(f: &mut Frame, area: Rect, app: &mut App, focused: bool, t: &Theme) {
-    let rows = app.devices.rows();
+    let places = app.devices.places();
+    let rows = app.devices.rows_for(&places);
+    let guest = app.guest();
     let body = Rect { height: area.height.min(rows.len() as u16), ..area };
     let here = matches!(app.devices.destination(app.guest()), nori_core::destination::Destination::Here { .. });
     let App { devices, hits, .. } = app;
     let d = &*devices;
+    let plugin = |kind, i, id: &str| {
+        if places.rows.iter().any(|r| r.kind == kind && r.index as usize == i && r.detail == nori_core::places::PlaceDetail::Plugin) {
+            match id {
+                "nori.dlna" | "community.dlna" => "DLNA".to_string(),
+                "nori.chromecast" => "Chromecast".to_string(),
+                _ => d.plugins.iter().find(|c| c.id == id).map_or_else(|| id.into(), |c| c.name.clone()),
+            }
+        } else { String::new() }
+    };
     let active = d.active.as_ref().map(|(id, _)| id.as_str());
     let tick = |on: bool| Span::styled(if on { "✓ " } else { "  " }, t.current());
     let name = |s: &str, on: bool| Span::styled(s.to_string(), if on { t.current() } else { bold().fg(t.ink) });
@@ -2261,35 +2271,31 @@ fn devices(f: &mut Frame, area: Rect, app: &mut App, focused: bool, t: &Theme) {
         }
         DeviceRow::Cast => {
             let c = d.cast.as_ref().expect("a cast row has its cast");
-            spread(vec![tick(true), name(&c.device, true)], Span::styled(crate::text::cast_line(c), t.dim()), w)
+            spread(vec![tick(active.is_none()), name(&c.device, active.is_none())], Span::styled(plugin(nori_core::places::PlaceKind::Cast, 0, &c.plugin), t.dim()), w)
         }
-        DeviceRow::Target(k) => Line::from(vec![tick(false), name(&d.targets[k].name, false)]),
+        DeviceRow::Target(k) => spread(vec![tick(false), name(&d.targets[k].name, false)], Span::styled(plugin(nori_core::places::PlaceKind::Target, k, &d.targets[k].plugin), t.dim()), w),
         DeviceRow::Reached(k) => spread(vec![tick(false), name(&d.reached[k].output.name, false)], Span::styled(crate::text::through(&d.reached[k].via), t.dim()), w),
         DeviceRow::Device(k) => {
             let x = &d.list[k];
             let on = active == Some(x.id.as_str());
-            spread(vec![tick(on), name(&x.name, on)], Span::styled(crate::text::device_kind(x.kind), t.dim()), w)
+            Line::from(vec![tick(on), name(&x.name, on)])
         }
-        DeviceRow::Playing(k) => {
+        DeviceRow::Detail(k, detail) => {
             let x = &d.list[k];
-            Line::from(Span::styled(fit(&format!("  {}", crate::text::device_line(x)), w).into_owned(), if x.refused.is_some() { Style::default().fg(Color::LightRed) } else { t.dim() }))
+            Line::from(Span::styled(fit(&format!("  {}", crate::text::device_line(x, detail)), w).into_owned(), if x.refused.is_some() { Style::default().fg(Color::LightRed) } else { t.dim() }))
         }
         DeviceRow::Pair => Line::from(vec![Span::raw("  "), name(crate::text::pair_a_device(), false)]),
-        DeviceRow::Manage => Line::from(vec![Span::raw("  "), name(crate::text::your_devices(), false)]),
-        DeviceRow::Jam if d.jam.is_some() => spread(vec![Span::raw("  "), name(&d.jam_news().unwrap_or_default(), true)], Span::styled(crate::text::jam_invite(), t.dim()), w),
-        DeviceRow::Jam => Line::from(vec![Span::raw("  "), Span::styled(crate::text::jam_start(), Style::default().fg(t.ink))]),
-        DeviceRow::Join => Line::from(vec![Span::raw("  "), Span::styled(crate::text::jam_join(), Style::default().fg(t.ink))]),
-        DeviceRow::Hosted(k) => Line::from(vec![Span::raw("  "), Span::styled(crate::text::nearby_jam(&d.jams[k].host), Style::default().fg(t.ink))]),
+        DeviceRow::Manage => spread(vec![name(tr("Playing on"), false)], Span::styled(format!("⚙ {}", crate::text::your_devices()), t.dim()), w),
+        DeviceRow::Divider => Line::from(Span::styled("─".repeat(w), t.dim())),
+        DeviceRow::More(n) => Line::from(Span::styled(format!("  ↓ {}", tr("{n} more").replace("{n}", &n.to_string())), t.dim())),
+        DeviceRow::Jam if guest => spread(vec![name(&crate::text::nearby_jam(d.host()), true)], Span::styled(tr("Leave"), t.dim()), w),
+        DeviceRow::Jam if d.jam.is_some() => spread(vec![name(tr("Your Jam"), true)], Span::styled(crate::text::jam_invite(), t.dim()), w),
+        DeviceRow::Jam => spread(vec![Span::raw("  "), Span::styled(crate::text::jam_start(), if d.jam_start == Some(nori_core::remote::JamStart::Offered) { bold().fg(t.ink) } else { t.dim() })], Span::styled(format!("o  {}", tr("Join")), t.dim()), w),
+        DeviceRow::Hosted(k) => spread(vec![name(&crate::text::nearby_jam(&d.jams[k].host), false)], Span::styled(tr("Join"), t.dim()), w),
         DeviceRow::Controlled(k) => {
             let x = &d.controlled[k];
-            spread(vec![Span::raw("  "), name(&x.name, false)], Span::styled(crate::text::battery(&x.battery), t.dim()), w)
+            spread(vec![tick(true), name(&x.name, true)], Span::styled(format!("{} ›", crate::text::battery(&x.battery)), t.dim()), w)
         }
-        DeviceRow::Noise(k) => {
-            let x = &d.controlled[k];
-            spread(vec![Span::raw("  "), Span::styled(crate::text::noise_control(), Style::default().fg(t.ink))], Span::styled(x.noise.map_or("", crate::text::noise), t.dim()), w)
-        }
-        DeviceRow::Settings(_) => Line::from(vec![Span::raw("  "), Span::styled(crate::text::device_settings(), Style::default().fg(t.ink))]),
-        DeviceRow::PluginName(c) => Line::from(Span::styled(format!("  {}", d.plugins[c].name.to_uppercase()), t.dim())),
         DeviceRow::Plugin(c, r) => d.plugin_row(c, r).map_or_else(Line::default, |row| setting_line(&SLine::Row(&row), (i == d.sel.at).then_some(d.sel.across()), w, t)),
         DeviceRow::PluginHint(c, r) => Line::from(Span::styled(fit(&format!("    {}", d.plugins[c].rows[r].hint.as_deref().unwrap_or_default()), w).into_owned(), t.dim().add_modifier(Modifier::ITALIC))),
     });
@@ -2712,8 +2718,13 @@ fn song_column(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, art: Option<
 /// play; on the right, the way back.
 fn panel_tabs(f: &mut Frame, app: &mut App, t: &Theme, r: Rect) {
     let mut x = r.x;
-    for (which, name) in PANELS.iter().filter(|(p, _)| *p != Panel::Devices || app.devices.shown()) {
-        let name = tr(name);
+    for which in PANELS.iter().filter(|p| **p != Panel::Devices || app.devices.shown()) {
+        let name = match which {
+            Panel::Playing => tr("Playing"),
+            Panel::Queue => tr("Queue"),
+            Panel::Lyrics => tr("Lyrics"),
+            Panel::Devices => tr("Devices"),
+        };
         let w = name.width() as u16;
         if x + w > r.x + r.width {
             break;

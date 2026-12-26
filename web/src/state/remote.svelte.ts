@@ -27,6 +27,7 @@ class Remote {
   libraryWaits = $derived(this.devices.libraryWaits === undefined ? (sources.pairedFiles ? "Owner" : null) : this.devices.libraryWaits);
   /** A handoff is offered only for the invitation the visitor just opened. */
   nativeInvite = $state("");
+  expanded = false;
   private keys = ["", ""];
 
   can(control: keyof NonNullable<Jam["controls"]>) {
@@ -36,7 +37,7 @@ class Remote {
   /** Reads the jam and the devices; each drawn again only when it changed. */
   async read() {
     if (!rpc.player) return;
-    const [j, d] = await Promise.all([ask<string>("jam"), ask<string>("devices", JSON.stringify(W.kinds))]);
+    const [j, d] = await Promise.all([ask<string>("jam"), ask<string>("devices", JSON.stringify(W.kinds), JSON.stringify(ui.output ? this.devices.places?.order ?? [] : []), this.expanded)]);
     if (j !== this.keys[0]) {
       this.keys[0] = j;
       const jam = (this.jam = JSON.parse(j) as Jam | null);
@@ -131,7 +132,7 @@ class Remote {
   private asking: { call: JamCall; seen: boolean } | null = null;
 
   /** The queue, the devices or the jam's dialog shows who and what waits, so no toast says it too. */
-  callsShown = $derived(ui.jam === "jam" || ["queue", "devices"].includes((ui.full ? ui.pane : ui.side) ?? ""));
+  callsShown = $derived(ui.jam === "jam" || !!ui.output || (ui.full ? ui.pane : ui.side) === "queue");
 
   /** They came up: a toast already asking goes. */
   callSeen() {

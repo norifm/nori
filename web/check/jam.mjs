@@ -87,8 +87,9 @@ async function pair(a, b) {
 
 /** Opens pane `name` in the side sheet from the player bar. */
 async function pane(page, name) {
-  if (!(await page.$(`#side #${name}`))) await page.click(`#bar [data-pane=${name}]`);
-  await page.waitForSelector(`#side #${name}`);
+  const selector = name === "devices" ? "#devices" : `#side #${name}`;
+  if (!(await page.$(selector))) await page.click(`#bar [data-pane=${name}]`);
+  await page.waitForSelector(selector);
 }
 
 const host = await open("host");
@@ -119,7 +120,8 @@ if (embedded || !only || only.includes("jam")) {
   const link = await ask(host, "jam_open", false, false, false);
   await host.waitForSelector("#jam-invite");
   expect(await fits(), "the host's admission choices fit the devices pane");
-  await host.click("#bar [data-pane=devices]");
+  await host.keyboard.press("Escape");
+  await host.waitForSelector("#devices", { hidden: true });
   const phone = { width: 320, height: 685 };
   if (embedded) await guest.setViewport(phone);
   await join(link);

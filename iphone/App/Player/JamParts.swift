@@ -6,16 +6,14 @@ import SwiftUI
 
     struct Place { let name: String, look: String; var tv: Bool { look == "Tv" || look == "tv" } }
 
-    /// The device playing through a plugin; `target` where it plays by itself rather than the sound being sent to it.
+    /// The device playing through a plugin.
     private(set) var now: Place?
-    private(set) var target = false
     private(set) var volume: Int?
-    private(set) var targets: [[String: Any]] = []
 
     func read() async {
         let d = (try? await Ask.casts.answer()) as? [String: Any] ?? [:], cast = d["cast"] as? [String: Any]
         now = cast.map { Place(name: $0["device"] as? String ?? "", look: $0["look"] as? String ?? "") }
-        (target, volume, targets) = (cast?["target"] as? Bool ?? false, cast?["volume"] as? Int, d["targets"] as? [[String: Any]] ?? [])
+        volume = cast?["volume"] as? Int
     }
 
     static func glyph(_ look: String) -> [GlyphPart] {

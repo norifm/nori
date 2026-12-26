@@ -302,14 +302,12 @@ void nori_ios_remote_watch(int32_t on);
 /// What the library waits for before it can be read: 0 nothing, 1 the device with its files, 2 the jam's
 /// host to let this guest in.
 int32_t nori_ios_library_waits(void);
-/// Where the music can play, as JSON to free; NULL while remote control is off:
-/// {here, devices: [{id, name, active, playing, title, artist, refused}]}. `refused`: 0 none, 1 the
-/// queue changed there, 2 not allowed, 3 gone, 4 too many, 5 another source.
-char *nori_ios_remote_devices(void);
+/// Ordered output rows, their data and keys as JSON to free. Pass back the keys while the sheet stays open.
+char *nori_ios_remote_devices(const char *previous, int32_t expanded);
 /// Moves the music to device `id`, or here (empty).
 void nori_ios_remote_pick(const char *id);
-/// Moves the music to what another device casts to: its place in the "reached" of nori_ios_remote_devices.
-void nori_ios_remote_cast_on(int32_t at);
+/// Pick a speaker another device reaches, by its stable plugin and target IDs.
+void nori_ios_remote_cast_on(const char *plugin, const char *id);
 /// Playback failure kinds (`NORI_REPORT_ERROR` index).
 #define NORI_PLAYBACK_OUTPUT 1
 #define NORI_PLAYBACK_NETWORK 2
