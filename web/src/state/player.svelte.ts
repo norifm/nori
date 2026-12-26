@@ -376,9 +376,10 @@ class Player {
       this.artwork = undefined;
       if (!s?.cover || !held(s.cover)) show(s?.cover && /^(https?:|blob:|data:)/i.test(s.cover) ? s.cover : undefined);
       else {
-        show();
+        // Returning to this song can reuse the same pending picture. Only update this visit's metadata.
+        const pending = show();
         void heldPicture(s.cover).then((blob) => {
-          if (!blob || this.now?.id !== s.id || !this.now?.system) return;
+          if (!blob || navigator.mediaSession.metadata !== pending) return;
           this.artwork = URL.createObjectURL(blob);
           show(this.artwork);
         });
