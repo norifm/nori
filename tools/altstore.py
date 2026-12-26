@@ -72,7 +72,7 @@ def source(app: dict, asks: dict, new: dict, previous: dict | None) -> dict:
         "name": "nori",
         "identifier": "com.norifm.nori.altstore",
         "subtitle": (STORE / "short_description.txt").read_text().strip(),
-        "website": "https://norifm.com",
+        "website": "https://nori.fm",
         "iconURL": f"{RAW}/iphone/App/Assets.xcassets/AppIcon.appiconset/icon.png",
         "tintColor": "#B64D1D",
         "apps": [

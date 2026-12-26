@@ -1,6 +1,6 @@
 # nori developer guides
 
-For installation and playback help, use the [listener guides](https://norifm.com/docs/).
+For installation and playback help, use the [listener guides](https://nori.fm/docs/).
 These pages describe the code on `master`.
 
 <a id="where-to-start"></a>
@@ -39,7 +39,7 @@ If you're changing how nori loads or runs plugins, read [The plugin host](plugin
 ## Update documentation
 
 Edit developer guides here. The user guides live in `src/content/docs/` in
-[norifm/norifm.com](https://github.com/norifm/norifm.com). Explain the behavior a contributor
+[norifm/nori.fm](https://github.com/norifm/nori.fm). Explain the behavior a contributor
 needs to preserve and link to the code that implements it. When you change a diagram, edit its
 `.d2` source in `diagrams/` and regenerate both color schemes.
 

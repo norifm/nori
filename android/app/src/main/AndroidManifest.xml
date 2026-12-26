@@ -44,6 +44,10 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="app.nori.fm" android:path="/jam" />
+                <data android:scheme="https" android:host="sync.nori.fm" android:path="/jam" />
+                <data android:scheme="https" android:host="app.nori.fm" android:path="/share" />
+                <data android:scheme="https" android:host="sync.nori.fm" android:path="/share" />
                 <data android:scheme="https" android:host="app.norifm.com" android:path="/jam" />
                 <data android:scheme="https" android:host="sync.norifm.com" android:path="/jam" />
                 <data android:scheme="https" android:host="app.norifm.com" android:path="/share" />

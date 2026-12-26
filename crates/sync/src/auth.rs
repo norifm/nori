@@ -23,12 +23,12 @@ struct Held {
 /// `server` as one text however it was typed; None for nori's own, which is never private, and for what
 /// is no address.
 fn address(server: &str) -> Option<String> {
-    Some(crate::wire::server_url(server)?.as_str().trim_end_matches('/').to_string()).filter(|a| a != crate::NORI_SERVER)
+    Some(crate::wire::server_url(server)?.as_str().trim_end_matches('/').to_string()).filter(|a| !nori_remote::is_public_server(a))
 }
 
 /// Whether `a` and `b` are the same server.
 pub(crate) fn same_server(a: &str, b: &str) -> bool {
-    a == b || address(a).is_some_and(|a| Some(a) == address(b))
+    a == b || (nori_remote::is_public_server(a) && nori_remote::is_public_server(b)) || address(a).is_some_and(|a| Some(a) == address(b))
 }
 
 fn load(settings: &Settings) -> Held {

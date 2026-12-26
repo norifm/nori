@@ -2,7 +2,10 @@ name = "nori-app"
 compatibility_date = "2026-11-20"
 workers_dev = false
 preview_urls = false
-routes = [{ pattern = "app.norifm.com", custom_domain = true }]
+routes = [
+  { pattern = "app.nori.fm", custom_domain = true },
+  { pattern = "app.norifm.com", custom_domain = true },
+]
 
 [build]
 command = "sh prepare.sh"

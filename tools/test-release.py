@@ -507,7 +507,7 @@ class FlatpakPackaging(unittest.TestCase):
             changelog = root / "CHANGELOG.md"
             changelog.write_text(
                 "# Changelog\n\n## [Unreleased]\n\n## [2.0.0] - 2026-12-10\n\n### Added\n\n"
-                "- Added `Flathub` support with [docs](https://norifm.com/docs/)\n"
+                "- Added `Flathub` support with [docs](https://nori.fm/docs/)\n"
             )
             metainfo = root / "com.norifm.nori.metainfo.xml"
             metainfo.write_text(

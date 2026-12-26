@@ -899,13 +899,13 @@ host's signature: wherever the server passes it, no one else with the invite rea
 epoch key told to another. A word named to one guest goes only to the number that guest has now: an
 answer that took long, its guest gone, is said to no one.
 
-Public Jam links open `https://app.norifm.com/jam`. The fragment names the relay
-(`https://sync.norifm.com`), the key and the host. Older links to the public relay redirect to the
+Public Jam links open `https://app.nori.fm/jam`. The fragment names the relay
+(`https://sync.nori.fm`), the key and the host. Older links to the public relay redirect to the
 player, with the browser carrying the fragment across. A self-hosted relay keeps its own address.
 The player only joins automatically when the invitation names its configured relay. It removes the
 fragment from browser history and opens the queue without asking for a music account.
 
-Android verifies both public domains with their `/.well-known/assetlinks.json`. Keep the signing
+Android verifies the public player and relay domains and their legacy aliases with their `/.well-known/assetlinks.json`. Keep the signing
 fingerprints and package names in the web deployment and the relay in sync. The web player's
 **Open in nori** passes the invitation to the native app using `nori://jam`.
 

@@ -24,8 +24,8 @@
 
 ## What it does
 
-[Open a folder of music](https://norifm.com/docs/start/local-files/) or
-[connect your server](https://norifm.com/docs/start/connect-a-server/). You don't need a nori
+[Open a folder of music](https://nori.fm/docs/start/local-files/) or
+[connect your server](https://nori.fm/docs/start/connect-a-server/). You don't need a nori
 account. nori is free and has no analytics.
 
 - Play an album gaplessly or let AutoMix match the beats between songs.
@@ -34,12 +34,13 @@ account. nori is free and has no analytics.
 - Download music for offline listening. On Android, compatible tracks can play through the phone's
   audio chip while the CPU sleeps.
 - Control playback from another device or invite friends to a jam with a link or QR code.
-- Add music services and headphone controls with [plugins](https://norifm.com/docs/plugins/).
+- Add music services and headphone controls with [plugins](https://nori.fm/docs/plugins/).
   Each profile can scrobble to ListenBrainz, Libre.fm or Last.fm.
 
 ## Install
 
-The [download page](https://norifm.com/#download) suggests a package for your device.
+The [download page](https://nori.fm/#download) suggests a package for your device.
+You can also [open the web player](https://app.nori.fm/) in your browser.
 For other builds, see the [latest release](https://github.com/norifm/nori/releases/latest).
 
 | Platform | Requires | File |
@@ -51,9 +52,9 @@ For other builds, see the [latest release](https://github.com/norifm/nori/releas
 | Web (Docker) | Docker, modern browser | `ghcr.io/norifm/nori-web:latest` |
 
 On Android, take `armeabi-v7a` for 32-bit phones and TV boxes, and `x86_64` for emulators and
-Chromebooks. The [install guide](https://norifm.com/docs/start/install/#windows-macos-and-linux) covers
-the desktop and terminal packages, [The iPhone client](docs/developers/iphone.md) covers sideloading
-with AltStore, and the [web guide](https://norifm.com/docs/clients/web/) covers self-hosting the web
+Chromebooks. The [install guide](https://nori.fm/docs/start/install/#windows-macos-and-linux) covers
+the desktop and terminal packages, [the iPhone guide](https://nori.fm/docs/clients/iphone/) covers sideloading
+with AltStore, and the [web guide](https://nori.fm/docs/clients/web/) covers self-hosting the web
 client with Docker. The legacy iPod touch app stopped at [v1.3.7](https://github.com/norifm/nori/releases/tag/v1.3.7),
 where its last `.ipa` remains available.
 
@@ -106,7 +107,7 @@ See [Building](docs/developers/building.md) for the iPhone build and the details
 
 ## Docs
 
-- [User docs](https://norifm.com/docs/), at norifm.com
+- [User docs](https://nori.fm/docs/), at nori.fm
 - [Developer docs](docs/developers/README.md), in this repository
 - [Contributing](CONTRIBUTING.md) and [Security](SECURITY.md)
 - [Changelog](CHANGELOG.md) and [Issues](https://github.com/norifm/nori/issues)

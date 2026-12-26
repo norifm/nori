@@ -40,8 +40,14 @@ pub fn is_guest_key(api_key: &str) -> bool {
 const APP_INVITE: &str = "nori://jam";
 
 /// The public service hosts the player and the relay at separate origins.
-pub const NORI_SERVER: &str = "https://sync.norifm.com";
-const NORI_APP: &str = "https://app.norifm.com";
+pub const NORI_SERVER: &str = "https://sync.nori.fm";
+
+/// The old and current domains reach the same rooms, including for previously paired devices.
+pub fn is_public_server(server: &str) -> bool {
+    matches!(server.trim_end_matches('/'), NORI_SERVER | "https://sync.norifm.com")
+}
+
+const NORI_APP: &str = "https://app.nori.fm";
 
 const INVITE_PAGE: &str = "/jam";
 
@@ -95,7 +101,7 @@ pub fn invite_link(server: &str, key: &str, host: &str) -> String {
 /// else the server itself.
 pub fn link_pages(server: &str) -> &str {
     let origin = server.trim_end_matches('/');
-    if origin == NORI_SERVER { NORI_APP } else { origin }
+    if is_public_server(origin) { NORI_APP } else { origin }
 }
 
 /// The same invite as the app's own link, which opens nori where the page cannot.
@@ -278,8 +284,9 @@ mod tests {
     #[test]
     fn invites_read_back() {
         for (server, page) in [
-            ("https://sync.norifm.com", "https://app.norifm.com"),
-            ("https://sync.norifm.com/", "https://app.norifm.com"),
+            ("https://sync.nori.fm", "https://app.nori.fm"),
+            ("https://sync.nori.fm/", "https://app.nori.fm"),
+            ("https://sync.norifm.com", "https://app.nori.fm"),
             ("https://example.com/nori/sync/", "https://example.com/nori/sync"),
             ("http://10.0.2.2:8080", "http://10.0.2.2:8080"),
         ] {
@@ -295,21 +302,21 @@ mod tests {
 
     #[test]
     fn invite_links_parse() {
-        let sync = Some(Invite::Sync { server: "https://sync.norifm.com".into(), key: "K".into(), host: "H".into() });
+        let sync = Some(Invite::Sync { server: "https://sync.nori.fm".into(), key: "K".into(), host: "H".into() });
         let lan = app_invite_link(&["http://192.168.196.241:5274".into(), "http://192.168.0.105:5274".into()], "lan-k");
         let cases = [
-            ("https://sync.norifm.com/jam#s=https%3A%2F%2Fsync.norifm.com&k=K&h=H", sync.clone()),
-            (" HTTPS://sync.norifm.com/jam/#h=H&k=K&s=https%3A%2F%2Fsync.norifm.com&more=1\n", sync.clone()),
-            ("nori://jam?s=https%3A%2F%2Fsync.norifm.com&k=K&h=H", sync),
+            ("https://sync.nori.fm/jam#s=https%3A%2F%2Fsync.nori.fm&k=K&h=H", sync.clone()),
+            (" HTTPS://sync.nori.fm/jam/#h=H&k=K&s=https%3A%2F%2Fsync.nori.fm&more=1\n", sync.clone()),
+            ("nori://jam?s=https%3A%2F%2Fsync.nori.fm&k=K&h=H", sync),
             (lan.as_str(), Some(Invite::Lan { doors: vec!["http://192.168.196.241:5274".into(), "http://192.168.0.105:5274".into()], invite: "lan-k".into() })),
             ("http://192.168.1.5:5274/nori/jam#s=http%3A%2F%2F192.168.1.5%3A5274&k=lan-abc", Some(Invite::Lan { doors: vec!["http://192.168.1.5:5274".into()], invite: "lan-abc".into() })),
             ("https://music.example.com/octo/nori/jam#s=https%3A%2F%2Fmusic.example.com%2Focto&k=k3y", Some(Invite::Relay)),
             ("nori://jam?s=https%3A%2F%2Fmusic.example.com%2Focto&k=k3y", Some(Invite::Relay)),
-            ("https://sync.norifm.com/jam#s=https%3A%2F%2Fsync.norifm.com&k=K&h=", None),
+            ("https://sync.nori.fm/jam#s=https%3A%2F%2Fsync.nori.fm&k=K&h=", None),
             ("nori://jam?s=a&s=b&k=K&h=H", None),
             ("https://music.example.com/nori/jam#s=https%3A%2F%2Fmusic.example.com", None),
             ("https://music.example.com/nori/jam#s=https%3A%2F%2Fmusic.example.com&k=", None),
-            ("https://sync.norifm.com/jam?s=https%3A%2F%2Fsync.norifm.com&k=K&h=H", None),
+            ("https://sync.nori.fm/jam?s=https%3A%2F%2Fsync.nori.fm&k=K&h=H", None),
             ("https://music.example.com/other#s=x&k=k3y", None),
             ("ftp://music.example.com/jam#s=x&k=k3y&h=H", None),
             ("nori://jam?s=x", None),
@@ -324,7 +331,7 @@ mod tests {
             assert_eq!(parse_invite(link), parsed, "{link}");
             assert_eq!(is_invite(link), parsed.is_some(), "{link}");
         }
-        assert!(invite_home_only(&lan) && !invite_home_only(&app_invite("https://sync.norifm.com", "K", "H")));
+        assert!(invite_home_only(&lan) && !invite_home_only(&app_invite("https://sync.nori.fm", "K", "H")));
     }
 
     #[test]
@@ -369,7 +376,7 @@ mod tests {
     #[test]
     fn invite_fits_a_qr_code() {
         // A jam key and a host key of 32 bytes each, as base64url.
-        let q = qr_code(invite_link("https://sync.norifm.com", &"K".repeat(43), &"H".repeat(43))).unwrap();
+        let q = qr_code(invite_link("https://sync.nori.fm", &"K".repeat(43), &"H".repeat(43))).unwrap();
         assert_eq!(q.dark.len(), (q.size * q.size) as usize);
         // The three finder patterns' corners are dark.
         let at = |x: u32, y: u32| q.dark[(y * q.size + x) as usize];

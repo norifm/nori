@@ -42,8 +42,8 @@ impl MenuBar {
                     version: Some(env!("CARGO_PKG_VERSION").into()),
                     icon: crate::icon::rgba().and_then(|px| muda::Icon::from_rgba(px, crate::icon::SIDE, crate::icon::SIDE).ok()),
                     comments: Some(tr("A beautiful, fast music player.").into()),
-                    website: Some("https://norifm.com".into()),
-                    website_label: Some("norifm.com".into()),
+                    website: Some("https://nori.fm".into()),
+                    website_label: Some("nori.fm".into()),
                     ..Default::default()
                 })),
                 &PredefinedMenuItem::separator(),

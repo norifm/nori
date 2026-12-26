@@ -20,7 +20,7 @@ See [Architecture](architecture.md), the [crate map](../../crates/README.md) and
 ### When to update the docs
 
 Correct any [developer instructions](README.md) the change makes inaccurate. If listeners need
-different steps, mention the affected `norifm/norifm.com` page in the PR description.
+different steps, mention the affected `norifm/nori.fm` page in the PR description.
 
 “The queue supports duplicate songs” leaves a client author guessing how to remove one.
 Give them the rule they need to implement the action.

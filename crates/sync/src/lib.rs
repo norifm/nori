@@ -73,6 +73,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn both_public_domains_reach_the_same_relay() {
+        assert!(auth::same_server("https://sync.norifm.com/", NORI_SERVER));
+        assert!(!auth::same_server("https://sync.norifm.com/private", NORI_SERVER));
+        assert!(!auth::same_server("https://sync.nori.fm.example", NORI_SERVER));
+    }
+
+    #[test]
     fn the_sync_server_is_nori_s_unless_another_is_named_and_none_when_off() {
         assert_eq!(sync_server(true, None).as_deref(), Some(NORI_SERVER));
         assert_eq!(sync_server(true, Some("https://mine.example".into())).as_deref(), Some("https://mine.example"));

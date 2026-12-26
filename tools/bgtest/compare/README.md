@@ -1,7 +1,7 @@
 # Device comparison: nori, Symfonium, Musly, Navic
 
 Applies to the nori Android perf build at 0.8. The published numbers are on
-[norifm.com](https://norifm.com/docs/performance/), measured on the bench phone (a Galaxy S21 FE).
+[nori.fm](https://nori.fm/docs/performance/), measured on the bench phone (a Galaxy S21 FE).
 
 Each app plays the same playlist on one device, with the screen off and the media volume at its lowest
 step (some phones mute the stream at 0). After 15 seconds of playback, `collector.py` samples every

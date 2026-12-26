@@ -11,7 +11,7 @@
   // has it; else on a page that offers the installed app and the public link it carries.
   import { ask, playerUp, boot, endWhenLeft, facts, lastCrash, onMovedAway, onPlayerUp, onRestart, onUnopened, takeOver } from "../rpc";
   import { folder, pick } from "../state/folder.svelte";
-  import { hostConfig, publicApp, publicRelay } from "../state/hostConfig.svelte";
+  import { hostConfig, matchesRelay, publicApp, publicRelay } from "../state/hostConfig.svelte";
   import { handOver } from "../state/handover";
   import { refreshLanguage } from "../state/i18n.svelte";
   import { readMotion } from "./motion";
@@ -323,7 +323,7 @@
     }
     const params = new URLSearchParams(link.slice(link.indexOf("#") + 1));
     const [target, extra] = params.getAll("s");
-    if (extra !== undefined || target?.replace(/\/$/, "") !== server || !params.get("k") || !params.get("h")) {
+    if (extra !== undefined || !matchesRelay(target, server) || !params.get("k") || !params.get("h")) {
       failed = W.jamFailed({ kind: "invalidInvite" }, true);
     } else {
       try {
@@ -561,7 +561,7 @@
     {#if shared.signedIn}<p class="quiet-line">{W.sharedElsewhere(shared.name)}</p>{/if}
     <a class="pill" id="shared-app" href={shared.app}>{W.openInNori}</a>
     {#if shared.public}<a class="pill quiet" id="shared-public" href={shared.public} rel="noreferrer">{W.playInBrowser}</a>{/if}
-    <p class="quiet-line">{W.getNori()[0]}<a href="https://norifm.com">norifm.com</a>{W.getNori()[1]}</p>
+    <p class="quiet-line">{W.getNori()[0]}<a href="https://nori.fm">nori.fm</a>{W.getNori()[1]}</p>
     <a class="text-action" href="/">{W.back}</a>
   </div>
 {:else if phase === "elsewhere"}
