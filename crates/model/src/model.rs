@@ -1447,6 +1447,8 @@ pub struct AutoMixSettings {
     pub in_tag_bpm: f32,
     pub style: MixStyle,
     pub previous: Option<TransitionKind>,
+    #[uniffi(default = false)]
+    pub part_singers: bool,
 }
 
 #[cfg(feature = "ffi")]

@@ -879,6 +879,7 @@ impl TransitionPlan {
     }
 
     /// Whether the outgoing song has its singer `t_ms` into the transition.
+    #[cfg(feature = "std")]
     pub(crate) fn out_sung(&self, t_ms: f64) -> bool {
         self.out_unsung_from_ms.is_none_or(|from| self.out_start_ms as f64 + self.out_heard_ms(t_ms) < from as f64)
     }
