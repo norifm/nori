@@ -1123,7 +1123,10 @@ fn finish_line(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, roo
         let end = p.wall_of_out_heard(release - p.out_start_ms as f64).round() as i64;
         end.min(p.in_delay_ms + room.max_len)
     };
-    let to = held_word(a).map(until).filter(|&t| {
+    // Short releases can be protected with the faders. Moving a
+    // phrase for less than half a bar can break the incoming pickup.
+    let held = held_word(a).filter(|&t| (t - a.vocal_end_ms) as f64 >= 0.5 * bar_ms(a));
+    let to = held.map(until).filter(|&t| {
         t - p.out_fade_end_ms <= 2 * bar_ms(a) as i64 && !sings_before(b, p.in_start_ms as f64 + p.in_song_ms(t as f64))
     }).unwrap_or_else(|| until(vocal_release(a)));
     if to > p.out_fade_end_ms && to - p.out_fade_end_ms <= 2 * bar_ms(a) as i64
@@ -1772,7 +1775,7 @@ fn made(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_duration_m
             }
             // Make room for the lead only after choosing the phrase.
             // Moving this earlier can change the very cues we measured.
-            if s.filter_effects && ear.clear_lead(&mut mix, a, out_dur) {
+            if s.filter_effects && (ear.clear_lead(&mut mix, a, out_dur) || ear.after_line(&mut mix, a, b)) {
                 mix.takeover_ms = bridge::takeover(&mix, a, b);
             }
             return mix;
