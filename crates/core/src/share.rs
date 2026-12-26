@@ -296,8 +296,9 @@ mod tests {
     fn nori_links_read_back() {
         let item = shared(ShareKind::Album, "al 1/é", "Blue & Green #2", Some("https://music.example/share/Ab1?x=1&y=2#top"));
         for (server, page) in [
-            ("https://sync.norifm.com", "https://app.norifm.com"),
-            ("https://sync.norifm.com/", "https://app.norifm.com"),
+            ("https://sync.nori.fm", "https://app.nori.fm"),
+            ("https://sync.nori.fm/", "https://app.nori.fm"),
+            ("https://sync.norifm.com", "https://app.nori.fm"),
             ("https://example.com/nori/sync/", "https://example.com/nori/sync"),
             ("http://10.0.2.2:8080", "http://10.0.2.2:8080"),
         ] {
@@ -326,7 +327,7 @@ mod tests {
         let long = format!("https://music.example/{}", "x".repeat(PUBLIC_MOST));
         let cases = [
             ("nori://share?t=a&i=al1&n=Blue", album.clone()),
-            (" HTTPS://app.norifm.com/share/#n=Blue&i=al1&t=a&more=1\n", album.clone()),
+            (" HTTPS://app.nori.fm/share/#n=Blue&i=al1&t=a&more=1\n", album.clone()),
             ("http://192.168.1.5:5274/nori/share#t=a&i=al1&n=Blue&u=http%3A%2F%2F192.168.1.5%3A4533%2Fshare%2Fq", with("http://192.168.1.5:4533/share/q")),
             ("nori://share?t=a&i=al1&n=Blue&u=HTTPS%3A%2F%2Fmusic.example%2Fshare%2Fq", with("HTTPS://music.example/share/q")),
             // A public address a browser must not be sent to is left out; the item is still named.
@@ -339,8 +340,8 @@ mod tests {
             ("nori://share?t=a&i=al1&n=Blue&u=%2F%2Fmusic.example%2Fshare", album.clone()),
             ("nori://share?t=a&i=al1&n=Blue&u=%zz", album.clone()),
             // Nor one nori opens itself: a share link is none to a jam.
-            ("nori://share?t=a&i=al1&n=Blue&u=https%3A%2F%2Fapp.norifm.com%2Fjam%23s%3Dhttps%253A%252F%252Fsync.norifm.com%26k%3DK%26h%3DH", album.clone()),
-            ("nori://share?t=a&i=al1&n=Blue&u=https%3A%2F%2Fapp.norifm.com%2Fshare%23t%3Da%26i%3Dal2%26n%3DRed", album.clone()),
+            ("nori://share?t=a&i=al1&n=Blue&u=https%3A%2F%2Fapp.nori.fm%2Fjam%23s%3Dhttps%253A%252F%252Fsync.nori.fm%26k%3DK%26h%3DH", album.clone()),
+            ("nori://share?t=a&i=al1&n=Blue&u=https%3A%2F%2Fapp.nori.fm%2Fshare%23t%3Da%26i%3Dal2%26n%3DRed", album.clone()),
             (&*format!("nori://share?t=a&i=al1&n=Blue&u={}", nori_remote::encode(&long)), album),
             // No item is named.
             ("nori://share?t=x&i=al1&n=Blue", None),
@@ -355,10 +356,10 @@ mod tests {
             (&*format!("nori://share?t=a&i={}&n=Blue", "i".repeat(ID_MOST + 1)), None),
             ("nori://share", None),
             ("nori://jam?t=a&i=al1&n=Blue", None),
-            ("https://app.norifm.com/share?t=a&i=al1&n=Blue", None),
-            ("https://app.norifm.com/jam#t=a&i=al1&n=Blue", None),
+            ("https://app.nori.fm/share?t=a&i=al1&n=Blue", None),
+            ("https://app.nori.fm/jam#t=a&i=al1&n=Blue", None),
             ("https://music.example/share/Ab1", None),
-            ("ftp://app.norifm.com/share#t=a&i=al1&n=Blue", None),
+            ("ftp://app.nori.fm/share#t=a&i=al1&n=Blue", None),
             ("hello", None),
             ("", None),
         ];
@@ -388,7 +389,7 @@ mod tests {
 
         wire.answer(ALBUM);
         assert_eq!(
-            at("https://app.norifm.com/share#t=a&i=al1&n=%20blue&u=https%3A%2F%2Fm.example%2Fs"),
+            at("https://app.nori.fm/share#t=a&i=al1&n=%20blue&u=https%3A%2F%2Fm.example%2Fs"),
             here(ShareKind::Album, "al1", "Blue"),
             "case and space aside, the name is its own"
         );
@@ -476,11 +477,11 @@ mod tests {
         assert!(c.share_in_nori(), "on until the sheet turns it off");
 
         wire.answer(made);
-        assert_eq!(share(true).unwrap(), "https://app.norifm.com/share#t=a&i=al1&n=Blue&u=https%3A%2F%2Fmusic.example%2Fshare%2FAb1");
+        assert_eq!(share(true).unwrap(), "https://app.nori.fm/share#t=a&i=al1&n=Blue&u=https%3A%2F%2Fmusic.example%2Fshare%2FAb1");
         assert!(wire.asked().last().unwrap().contains("createShare"));
         // Navidrome with sharing off.
         wire.answer(r#"{"subsonic-response":{"status":"failed","error":{"code":0,"message":"Not implemented"}}}"#);
-        assert_eq!(share(true).unwrap(), "https://app.norifm.com/share#t=a&i=al1&n=Blue", "a nori link needs no public one");
+        assert_eq!(share(true).unwrap(), "https://app.nori.fm/share#t=a&i=al1&n=Blue", "a nori link needs no public one");
         wire.fail(FailureKind::Connect);
         assert!(share(true).is_err(), "a server out of reach is said, not papered over with a lesser link");
 

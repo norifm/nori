@@ -52,7 +52,7 @@ modules:
         RUSTC_WRAPPER: ''
         CARGO_INCREMENTAL: '0'
         CARGO_PROFILE_DIST_LTO: thin
-        NORI_SUPPORT_URL: https://support.norifm.com
+        NORI_SUPPORT_URL: https://support.nori.fm
         NORI_STRIPE_KEY: pk_live_51Uc5rd6Q64PVftNhhxLm37Rylox6756hhft9w1VGJhBYssnlVSHDM98TRRUvfOB8mAqxVwROsiEawIMdsjIXjBwL003adg13ph
         # skia-bindings compiles Skia from the source below instead of downloading a build of it.
         SKIA_SOURCE_DIR: /run/build/nori/skia

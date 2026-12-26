@@ -3,7 +3,7 @@
 To change the amounts, currency defaults or payment history, start in
 [the Rust core](../../crates/core/src/support.rs). To change how nori talks to Stripe,
 edit the [Cloudflare Worker](../../support/worker/src/index.ts). The Worker also serves
-the [browser version of the Support page](https://support.norifm.com).
+the [browser version of the Support page](https://support.nori.fm).
 
 Listeners can give once or monthly. Each successful payment adds a stamp to their history.
 The app and website use the same service, but they can have separate Stripe customer records.
@@ -184,9 +184,13 @@ npx wrangler@4 deploy
 npx wrangler@4 secret put STRIPE_SECRET
 ```
 
-For the production service (`nori-support-live` at `https://support.norifm.com`),
+For the production service (`nori-support-live` at `https://support.nori.fm`),
 add `--env live` to each Wrangler command. Only set the secret on initial deployment or
 when rotating keys.
+
+Keep the legacy hostname on the same live Worker. Cloudflare redirects new visits to
+`support.nori.fm` but leaves existing `nori_login` sessions, checkout returns and API requests
+on their original host. A browser cannot send that cookie across domains.
 
 The live key is a restricted key. It has write access to Customers, PaymentIntents, Products, Checkout
 Sessions, Customer portal, Prices, Subscriptions and Charges (to send a first payment's receipt). It has

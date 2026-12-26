@@ -109,7 +109,7 @@ pub fn setup_settings(answer: SetupAnswer) -> Vec<SettingPick> {
     }
 }
 
-/// The covers the AutoMix question plays, the same on every client: albums from norifm.com whose edges
+/// The covers the AutoMix question plays, the same on every client: albums from nori.fm whose edges
 /// show on light and dark paper alike, as WebP.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn setup_covers() -> Vec<Vec<u8>> {

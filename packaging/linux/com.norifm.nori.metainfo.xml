@@ -31,10 +31,10 @@
     <color type="primary" scheme_preference="dark">#0f0f0f</color>
   </branding>
 
-  <url type="homepage">https://norifm.com</url>
+  <url type="homepage">https://nori.fm</url>
   <url type="bugtracker">https://github.com/norifm/nori/issues</url>
-  <url type="help">https://norifm.com/docs/</url>
-  <url type="donation">https://support.norifm.com</url>
+  <url type="help">https://nori.fm/docs/</url>
+  <url type="donation">https://support.nori.fm</url>
   <url type="vcs-browser">https://github.com/norifm/nori</url>
   <url type="contribute">https://github.com/norifm/nori/blob/master/CONTRIBUTING.md</url>
 

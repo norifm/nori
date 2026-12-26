@@ -302,7 +302,7 @@ A guest joins in one of three ways:
 
 - **The invite**, a link and a QR code to a page the sync server serves. The jam's key and the host's
   public key are after `#`, which a browser never sends. On the public server the link opens nori
-  directly (Android App Links on `sync.norifm.com`, listing the signing fingerprint of each Android
+  directly (Android App Links on `sync.nori.fm`, listing the signing fingerprint of each Android
   build, F-Droid's too). On a custom one the page has an **Open in nori** button.
 - **Join a Jam…**, in every client: scan the code or paste the link.
 - **Nearby**: with **Show to people nearby** on, the host announces the jam's name on the local network
@@ -495,7 +495,7 @@ On the `sync-server` branch (PR #175), merged with `master` on 2026-12-22:
 
 | Built | Still to do |
 |---|---|
-| The server (norifm/nori-sync, live at `sync.norifm.com`): versioned kept copy, its off marker, App Links | Swift build of the iPod client (Docker) |
+| The server (norifm/nori-sync, live at `sync.nori.fm`): versioned kept copy, its off marker, App Links | Swift build of the iPod client (Docker) |
 | Pairing confirmed on both devices, music words, the nearby list by name, pairing without the server | A native read of the Spanish and Polish words |
 | Git-like merge, conflict notices, a removal's Restore | |
 | Jams over the sync server: the sealed room, the host's key and signatures, admins, Ask me first | |

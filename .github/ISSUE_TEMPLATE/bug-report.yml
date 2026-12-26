@@ -51,5 +51,5 @@ body:
         Remove private details before sharing logs or screenshots.
         For a desktop crash, include the crash time and relevant lines from `nori-crash.log` (`nori.log` on older builds).
         On Windows, include the faulting module, exception code and fault offset if Event Viewer lists them.
-        See [how to find the log and crash details](https://norifm.com/docs/reference/troubleshooting/#the-desktop-app-crashes-on-windows).
+        See [how to find the log and crash details](https://nori.fm/docs/reference/troubleshooting/#the-desktop-app-crashes-on-windows).
       render: text

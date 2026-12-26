@@ -317,7 +317,7 @@ uncaught exception handler. On web, a replacement worker can report the panic th
 worker sent before aborting.
 
 For Windows crash reports, see
-[Troubleshooting](https://norifm.com/docs/reference/troubleshooting/#the-desktop-app-crashes-on-windows).
+[Troubleshooting](https://nori.fm/docs/reference/troubleshooting/#the-desktop-app-crashes-on-windows).
 
 ## Build the terminal app
 
@@ -427,7 +427,7 @@ with the tags `latest` and the commit SHA. The player deploys without waiting fo
 only the static files into another image, build `web/Dockerfile` with `--target files`.
 
 The default image runs Caddy as a non-root user on port `8080` (`PORT`). It serves the compressed
-files and answers health checks at `/healthz`. See [Web app](https://norifm.com/docs/clients/web/)
+files and answers health checks at `/healthz`. See [Web app](https://nori.fm/docs/clients/web/)
 for Docker and Compose examples.
 
 At startup, `web/docker/entrypoint.sh` reads the environment and configures Caddy to serve
@@ -478,14 +478,15 @@ For a bind mount, give uid 1000 write access to `/var/lib/nori-sync`.
 ### Publish the public web player
 
 Merge a web change into `master`. Once the **Web image** workflow has built the player, it checks
-that the public relay supports it and deploys it to `app.norifm.com`, whether or not the image was
+that the public relay supports it and deploys it to `app.nori.fm`, whether or not the image was
 published. To retry, run the workflow on `master`. Keep `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` in the
 `web-production` GitHub environment and restrict deployments to the `master` branch.
 To check a production build of a PR, run **Web image** on its branch with `player_only` selected.
 Download the `web-player` artifact within a day. That run skips both publication steps.
 
 The Cloudflare build hook stages the static client and the Android app associations.
-Only `https://app.norifm.com` starts with pairing and skips music server discovery. Other origins
+The hosted player at `https://app.nori.fm` and its legacy address `https://app.norifm.com` start with pairing
+and skip music server discovery. Other origins
 keep their own setup. Check that `/jam` opens a guest queue with a real invite, that the link
 contains no key before the fragment and that an invite for another relay is rejected.
 

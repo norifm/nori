@@ -96,7 +96,7 @@ def package(binaries, output, version, system, arch):
                     deps += ", libegl1, libgl1, libxkbcommon0, libwayland-client0, libwayland-cursor0, libwayland-egl1, libx11-6, libxrandr2, libxi6, libxcursor1, libx11-xcb1"
                 (deb / "DEBIAN/control").write_text(
                     f"Package: nori-{client}\nVersion: {deb_version}\nArchitecture: {deb_arch}\nMaintainer: nori <filipton@users.noreply.github.com>\n"
-                    f"Depends: {deps}\nSection: sound\nPriority: optional\nHomepage: https://norifm.com\nDescription: nori music {client} client\n")
+                    f"Depends: {deps}\nSection: sound\nPriority: optional\nHomepage: https://nori.fm\nDescription: nori music {client} client\n")
                 artifact = output / f"nori-{client}_{version}_{deb_arch}.deb"
                 # A tenth smaller than Ubuntu's default, zstd.
                 subprocess.run(["dpkg-deb", "--root-owner-group", "-Zxz", "--build", str(deb), str(artifact)], check=True)

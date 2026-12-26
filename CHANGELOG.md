@@ -569,7 +569,7 @@ What 1.0 ships with:
 ### New since 0.9.5
 
 - First-run setup walks you through picking your music sources (or restoring a backup), AutoMix behavior, mobile data quality, and appearance and season (#171)
-- Support nori voluntarily with a one-time or monthly payment in **Settings › Support nori** or at [support.norifm.com](https://support.norifm.com), collecting a seal in your stamp book for each payment. Monthly support can be stopped or resumed in the app or on the site (#166, #168, #169, #172)
+- Support nori voluntarily with a one-time or monthly payment in **Settings › Support nori** or at [support.nori.fm](https://support.nori.fm), collecting a seal in your stamp book for each payment. Monthly support can be stopped or resumed in the app or on the site (#166, #168, #169, #172)
 - **Get plugins** groups plugins into category pages (**Services**, **Devices**, **Playback**, **More**) (#170)
 - Plugin repos can be added by GitHub `user/repo` and renamed (#173)
 - Safe mode explains why plugins were stopped and offers a restart, and force-stopping nori no longer trips safe mode

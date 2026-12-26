@@ -127,7 +127,7 @@ jobs:
       contents: read
     environment:
       name: web-production
-      url: https://app.norifm.com
+      url: https://app.nori.fm
     steps:
       - uses: actions/checkout@v7
         with:
@@ -141,9 +141,9 @@ jobs:
           node-version: 22
       - name: Check that the public relay supports this player
         run: |
-          curl -fsS --retry 3 --max-time 10 https://sync.norifm.com/ |
+          curl -fsS --retry 3 --max-time 10 https://sync.nori.fm/ |
             grep -E '^nori-sync( v[0-9]+)* v3( v[0-9]+)*$'
-      - name: Deploy the player to app.norifm.com
+      - name: Deploy the player to app.nori.fm
         working-directory: web/cloudflare
         run: npx --yes wrangler@4.177.0 deploy
         env:
