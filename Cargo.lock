@@ -5381,7 +5381,9 @@ dependencies = [
 name = "nori-output-cpal"
 version = "1.4.0-beta.2"
 dependencies = [
+ "alsa-sys",
  "cpal",
+ "libc",
  "nori-engine",
  "objc2-core-audio",
  "objc2-core-foundation",

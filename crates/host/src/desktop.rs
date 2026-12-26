@@ -341,6 +341,14 @@ pub mod own {
         settings.app_value(key).filter(|v| !v.is_empty())
     }
 
+    /// The output device kept under `key`. A name an older version saved is kept as the output's name now.
+    pub fn output(settings: &Settings, key: &'static str) -> Option<String> {
+        let saved = text(settings, key)?;
+        let Some(now) = nori_output_cpal::CpalOutput::renamed(&saved) else { return Some(saved) };
+        settings.keep_app_value(key, now.clone());
+        Some(now).filter(|n| !n.is_empty())
+    }
+
     pub fn flag(settings: &Settings, key: &str, default: bool) -> bool {
         settings.app_value(key).map_or(default, |v| v == "true")
     }

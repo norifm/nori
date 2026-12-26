@@ -384,3 +384,35 @@ fn output_menu_preserves_the_panel_and_rows() {
     r.settle();
     assert_eq!(*picks.borrow(), [""], "playing elsewhere, the row brings the music back");
 }
+
+/// The outputs are read again as their menu opens: one gone or come meanwhile leaves no empty rows and none cut off.
+#[test]
+fn an_open_output_menu_fits_the_outputs_read_again() {
+    use slint::platform::Key;
+    use super::tests::chord;
+    let r = jam_rig(1050., 780., true);
+    let ui = &r.ui;
+    ui.set_inspector(Panel::Devices);
+    ui.set_devices(model(vec![crate::DeviceRow { name: "This computer".into(), active: true, ..Default::default() }]));
+    let all = ["System default", "HECATE G30 S", "VG240Y", "Scarlett 2i2", "WH-1000XM5"];
+    let outputs = |n: usize| ui.set_audio_options(model(all[..n].iter().map(|s| (*s).into()).collect()));
+    let picture = || ui.window().take_snapshot().unwrap().as_bytes().to_vec();
+    for (before, now) in [(5, 3), (3, 5)] {
+        outputs(before);
+        r.settle();
+        click(&r, "This computer");
+        r.settle();
+        let old = picture();
+        outputs(now);
+        r.settle();
+        let followed = picture();
+        chord(ui, &[], Key::Escape);
+        r.settle();
+        click(&r, "This computer");
+        r.settle();
+        assert!(followed != old, "{now} outputs are shown");
+        assert!(followed == picture(), "{before} to {now}: as if opened with them");
+        chord(ui, &[], Key::Escape);
+        r.settle();
+    }
+}

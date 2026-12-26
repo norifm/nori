@@ -405,7 +405,9 @@ pub fn check_login(root: &Root, draft: SavedServer, how: nori_core::settings::Si
 
 /// The terminal client's own settings, stored in the core's `app_kv`.
 pub mod own {
-    pub use nori_host::desktop::own::{flag, number, text};
+    #[cfg(test)]
+    pub use nori_host::desktop::own::text;
+    pub use nori_host::desktop::own::{flag, number, output};
     pub const MOUSE: &str = "tui.mouse";
     pub const IMAGES: &str = "tui.images";
     pub const PAINT: &str = "tui.paint";

@@ -7,8 +7,12 @@
 
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(any(target_os = "linux", test))]
+mod outputs;
 #[cfg(target_os = "linux")]
 mod pulse;
+#[cfg(target_os = "linux")]
+mod sink;
 #[cfg(any(windows, test))]
 mod wasapi;
 
@@ -48,13 +52,48 @@ enum State {
         opened: Opened,
         /// Taken on failure so even a stream that reroutes keeps silent until the engine closes it.
         feed: Arc<Mutex<Option<Feed>>>,
-        stream: Stream,
+        stream: Playing,
     },
+}
+
+/// What plays: cpal's stream, or one to an output of the sound server cpal has no name for.
+enum Playing {
+    Cpal(Stream),
+    #[cfg(target_os = "linux")]
+    Sink(sink::Stream),
+}
+
+impl Playing {
+    fn play(&self) -> Result<(), String> {
+        match self {
+            Playing::Cpal(stream) => stream.play().map_err(|e| e.to_string()),
+            #[cfg(target_os = "linux")]
+            Playing::Sink(stream) => {
+                stream.play();
+                Ok(())
+            }
+        }
+    }
+
+    fn pause(&self) {
+        match self {
+            Playing::Cpal(stream) => _ = stream.pause(),
+            #[cfg(target_os = "linux")]
+            Playing::Sink(stream) => stream.pause(),
+        }
+    }
+}
+
+enum Picked {
+    Cpal(Device),
+    /// The sound server's output, and whether the server is PipeWire.
+    #[cfg(target_os = "linux")]
+    Sink(outputs::Sink, bool),
 }
 
 /// The device and the stream config chosen for it.
 struct Opened {
-    device: Device,
+    device: Picked,
     config: StreamConfig,
     /// The channels the engine feeds, at most the device's ([`fed_channels`]).
     fed: usize,
@@ -118,8 +157,8 @@ const SYSTEM_DEFAULT: &str = "Default Audio Device";
 /// The sound server's default sink: what the music really plays on. Asked as an output opens.
 #[cfg(target_os = "linux")]
 fn system_output() -> Option<nori_engine::Device> {
-    if let Some((name, description)) = pulse::default_sink() {
-        return Some(describe_sink(&name, &description));
+    if let Some(sink) = pulse::default_sink() {
+        return Some(describe_sink(&sink.name, &sink.description));
     }
     let pactl = |args: &[&str]| {
         let out = std::process::Command::new("pactl").args(args).output().ok().filter(|o| o.status.success())?;
@@ -169,22 +208,55 @@ impl CpalOutput {
         CpalOutput { volume, ..self }
     }
 
+    /// The outputs to choose from, once each.
     pub fn devices() -> Vec<String> {
-        let host = cpal::default_host();
-        host.output_devices().map(|ds| ds.filter_map(|d| d.description().ok().map(|n| n.to_string())).collect()).unwrap_or_default()
+        #[cfg(target_os = "linux")]
+        if let Some(server) = pulse::sinks().filter(|s| !s.sinks.is_empty()) {
+            return outputs::labeled(&server.sinks).into_iter().map(|(label, _)| label).collect();
+        }
+        cards(&cpal::default_host()).unwrap_or_default().into_iter().map(|(name, _)| name).collect()
     }
 
-    fn pick(&self) -> Result<Device, String> {
-        let host = cpal::default_host();
-        match &self.wanted {
-            None => host.default_output_device().ok_or_else(|| "no output device".to_string()),
-            Some(name) => host
-                .output_devices()
-                .map_err(|e| e.to_string())?
-                .find(|d| d.description().is_ok_and(|n| n.to_string() == *name))
-                .ok_or_else(|| format!("no output device called {name}")),
+    /// The name [`CpalOutput::devices`] has now for the output an older version saved as `name`: empty for
+    /// the system's default, None where nothing changed.
+    pub fn renamed(name: &str) -> Option<String> {
+        #[cfg(target_os = "linux")]
+        if let Some(server) = pulse::sinks() {
+            let now = match outputs::named(name, &server.sinks)? {
+                outputs::Named::SystemDefault => String::new(),
+                outputs::Named::Sink(sink) => outputs::labeled(&server.sinks).into_iter().find(|(_, s)| *s == sink)?.0,
+            };
+            return (now != name).then_some(now);
         }
+        let _ = name;
+        None
     }
+
+    fn pick(&self) -> Result<Picked, String> {
+        let host = cpal::default_host();
+        let default = || host.default_output_device().map(Picked::Cpal).ok_or_else(|| "no output device".to_string());
+        let Some(name) = &self.wanted else { return default() };
+        #[cfg(target_os = "linux")]
+        if let Some(server) = pulse::sinks() {
+            match outputs::named(name, &server.sinks) {
+                Some(outputs::Named::SystemDefault) => return default(),
+                Some(outputs::Named::Sink(sink)) => return Ok(Picked::Sink(sink.clone(), server.pipewire)),
+                None => {}
+            }
+        }
+        let found = cards(&host)?.into_iter().find(|(shown, _)| shown == name);
+        found.map(|(_, device)| Picked::Cpal(device)).ok_or_else(|| format!("no output device called {name}"))
+    }
+}
+
+/// cpal's output devices by name, each once.
+fn cards(host: &cpal::Host) -> Result<Vec<(String, Device)>, String> {
+    let devices = host.output_devices().map_err(|e| e.to_string())?;
+    let named = devices.filter_map(|d| Some((d.description().ok()?.to_string(), d)));
+    #[cfg(target_os = "linux")]
+    return Ok(outputs::alsa_outputs(named.filter_map(|(name, d)| Some((d.id().ok()?.id().to_string(), name, d)))));
+    #[cfg(not(target_os = "linux"))]
+    Ok(named.collect())
 }
 
 /// Preference among supported sample formats; None is unsupported.
@@ -251,57 +323,55 @@ fn buffer_size(rate: u32, periods: Option<(u32, u32)>, wasapi: bool) -> BufferSi
     }
 }
 
-/// Builds a paused stream that pulls `feed`, scales by `volume` and records when it is heard.
-/// A failed stream or a contended feed lock plays silence.
-fn build_stream<T: SizedSample + Default + Send + 'static>(
+/// Fills a device's buffer from `feed`, scales it by `volume` and records when it is heard: told how long
+/// until its first frame is, µs. A failed stream or a contended feed lock plays silence.
+fn filler<T: Copy + Default + Send + 'static>(
     opened: &Opened,
     feed: Arc<Mutex<Option<Feed>>>,
     volume: Volume,
     heard: Arc<Heard>,
-    on_error: impl FnMut(cpal::Error) + Send + 'static,
     pull: fn(&mut Feed, &mut [T]) -> usize,
     scale: fn(T, f32) -> T,
-) -> Result<Stream, String> {
-    let config = opened.config;
-    let rate = config.sample_rate;
-    let (fed, channels) = (opened.fed, config.channels as usize);
+) -> impl FnMut(&mut [T], u64) + Send + 'static {
+    let rate = opened.config.sample_rate;
+    let (fed, channels) = (opened.fed, opened.config.channels as usize);
     #[cfg(windows)]
     let diagnostics = opened.diagnostics.clone();
-    let stream = opened.device
-        .build_output_stream(
-            config,
-            move |data: &mut [T], info: &cpal::OutputCallbackInfo| {
-                let mut guard = feed.try_lock();
-                let Some(feed) = guard.as_deref_mut().and_then(Option::as_mut) else {
-                    data.fill(T::default());
-                    return;
-                };
-                let frames = data.len() / channels;
-                let music = pull(feed, &mut data[..frames * fed]);
-                if fed < channels {
-                    spread(data, fed, channels);
-                }
-                let t = info.timestamp();
-                let delay = t.playback.saturating_duration_since(t.callback).as_micros() as u64;
-                let now = clock_us();
-                #[cfg(windows)]
-                diagnostics.callback(now);
-                heard.pulled(now + delay, music, rate, feed.taken());
-                // A flush wakes the engine before its discarded frames are accounted for here.
-                if feed.flushed() {
-                    feed.wake_engine();
-                }
-                drop(guard);
-                let v = volume.get();
-                if v != 1.0 {
-                    data.iter_mut().for_each(|s| *s = scale(*s, v));
-                }
-            },
-            on_error,
-            None,
-        )
-        .map_err(|e| e.to_string())?;
-    let _ = stream.pause();
+    move |data, delay| {
+        let mut guard = feed.try_lock();
+        let Some(feed) = guard.as_deref_mut().and_then(Option::as_mut) else {
+            data.fill(T::default());
+            return;
+        };
+        let frames = data.len() / channels;
+        let music = pull(feed, &mut data[..frames * fed]);
+        if fed < channels {
+            spread(data, fed, channels);
+        }
+        let now = clock_us();
+        #[cfg(windows)]
+        diagnostics.callback(now);
+        heard.pulled(now + delay, music, rate, feed.taken());
+        // A flush wakes the engine before its discarded frames are accounted for here.
+        if feed.flushed() {
+            feed.wake_engine();
+        }
+        drop(guard);
+        let v = volume.get();
+        if v != 1.0 {
+            data.iter_mut().for_each(|s| *s = scale(*s, v));
+        }
+    }
+}
+
+/// A paused cpal stream on `device` that `fill` fills.
+fn build_stream<T: SizedSample>(device: &Device, config: StreamConfig, mut fill: impl FnMut(&mut [T], u64) + Send + 'static, on_error: impl FnMut(cpal::Error) + Send + 'static) -> Result<Playing, String> {
+    let callback = move |data: &mut [T], info: &cpal::OutputCallbackInfo| {
+        let t = info.timestamp();
+        fill(data, t.playback.saturating_duration_since(t.callback).as_micros() as u64);
+    };
+    let stream = Playing::Cpal(device.build_output_stream(config, callback, on_error, None).map_err(|e| e.to_string())?);
+    stream.pause();
     Ok(stream)
 }
 
@@ -354,14 +424,46 @@ impl CpalOutput {
         }
     }
 
+    /// Finds what the sound server's output `sink` gives for `want`: the stream opens it as it starts.
+    #[cfg(target_os = "linux")]
+    fn open_sink(&mut self, sink: outputs::Sink, pipewire: bool, want: OutputFormat) -> Result<OutputFormat, String> {
+        let got = sink::Pcm::open(&sink.name, pipewire, want, BUFFER_MS)?.format;
+        let config = StreamConfig { channels: got.channels as u16, sample_rate: got.rate, buffer_size: BufferSize::Default };
+        let fed = fed_channels(want.channels, got.channels);
+        if let Some(w) = &self.watch {
+            w(describe_sink(&sink.name, &sink.description));
+        }
+        self.state = State::Opened(Opened { device: Picked::Sink(sink, pipewire), config, fed, format: SampleFormat::F32 });
+        Ok(OutputFormat { rate: got.rate, channels: fed, bits: 0 })
+    }
+
     /// A paused stream on `opened` pulling `feed`.
-    fn build(&self, opened: &Opened, feed: &Arc<Mutex<Option<Feed>>>) -> Result<Stream, String> {
+    fn build(&self, opened: &Opened, feed: &Arc<Mutex<Option<Feed>>>) -> Result<Playing, String> {
         #[cfg(windows)]
         let diagnostics = opened.diagnostics.clone();
         // Only follows the default device; a named device stays put.
         let follows_default = self.wanted.is_none();
         let watch = self.watch.clone();
         let (failed, stopped, pulls, mut errors) = (self.failed.clone(), feed.clone(), self.heard.clone(), Errors::default());
+        let (from, volume, heard) = (feed.clone(), self.volume.clone(), self.heard.clone());
+        let device = match &opened.device {
+            Picked::Cpal(device) => device,
+            #[cfg(target_os = "linux")]
+            Picked::Sink(sink, pipewire) => {
+                let want = OutputFormat { rate: opened.config.sample_rate, channels: opened.config.channels as usize, bits: 0 };
+                let pcm = sink::Pcm::open(&sink.name, *pipewire, want, BUFFER_MS)?;
+                if pcm.format != want {
+                    return Err("the output changed its format".into());
+                }
+                let fill = filler(opened, from, volume, heard, Feed::pull, |s, v| s * v);
+                let stream = sink::Stream::start(pcm, fill, move |kind, detail| {
+                    let in_a_row = errors.another(pulls.pulls());
+                    stream_failed(false, kind, in_a_row, detail, &failed, || stop_stream(&stopped));
+                    in_a_row < MOST_ERRORS
+                })?;
+                return Ok(Playing::Sink(stream));
+            }
+        };
         let on_error = move |e: cpal::Error| match e.kind() {
             #[cfg(windows)]
             _ if diagnostics.priority_warning(&e) => {}
@@ -372,10 +474,9 @@ impl CpalOutput {
             }
             kind => stream_failed(cfg!(target_os = "windows"), kind, errors.another(pulls.pulls()), e.to_string(), &failed, || stop_stream(&stopped)),
         };
-        let (feed, volume, heard) = (feed.clone(), self.volume.clone(), self.heard.clone());
         match opened.format {
-            SampleFormat::F32 => build_stream(opened, feed, volume, heard, on_error, Feed::pull, |s, v| s * v),
-            _ => build_stream(opened, feed, volume, heard, on_error, Feed::pull_i16, |s, v| (s as f32 * v) as i16),
+            SampleFormat::F32 => build_stream(device, opened.config, filler(opened, from, volume, heard, Feed::pull, |s, v| s * v), on_error),
+            _ => build_stream(device, opened.config, filler(opened, from, volume, heard, Feed::pull_i16, |s, v| (s as f32 * v) as i16), on_error),
         }
     }
 }
@@ -390,7 +491,11 @@ impl AudioOutput for CpalOutput {
     }
 
     fn open(&mut self, want: OutputFormat) -> Result<OutputFormat, String> {
-        let device = self.pick()?;
+        let device = match self.pick()? {
+            Picked::Cpal(device) => device,
+            #[cfg(target_os = "linux")]
+            Picked::Sink(sink, pipewire) => return self.open_sink(sink, pipewire, want),
+        };
         let ranges: Vec<_> = device.supported_output_configs().map_err(|e| e.to_string())?.collect();
         let chosen = config(&ranges, want, SYSTEM_CONVERTS, || device.default_output_config().map_err(|e| e.to_string()))?;
         let format = chosen.sample_format();
@@ -406,7 +511,7 @@ impl AudioOutput for CpalOutput {
             w(d);
         }
         self.state = State::Opened(Opened {
-            device, config, fed, format,
+            device: Picked::Cpal(device), config, fed, format,
             #[cfg(windows)]
             diagnostics: Arc::new(wasapi::Diagnostics::new(config.sample_rate, buffer_size)),
         });
@@ -424,7 +529,7 @@ impl AudioOutput for CpalOutput {
         let feed = Arc::new(Mutex::new(Some(feed)));
         let built = self.build(&opened, &feed).and_then(|stream| {
             if self.playing {
-                stream.play().map_err(|e| e.to_string())?;
+                stream.play()?;
             }
             Ok(stream)
         });
@@ -443,7 +548,7 @@ impl AudioOutput for CpalOutput {
     fn pause(&mut self) {
         self.playing = false;
         if let State::Started { stream, .. } = &self.state {
-            let _ = stream.pause();
+            stream.pause();
         }
     }
 
@@ -457,7 +562,7 @@ impl AudioOutput for CpalOutput {
         self.playing = true;
         if let State::Started { stream, .. } = &self.state {
             if let Err(e) = stream.play() {
-                self.fail(e.to_string());
+                self.fail(e);
             }
         }
     }
@@ -487,7 +592,12 @@ impl AudioOutput for CpalOutput {
     }
 
     fn takes_float(&mut self) -> bool {
-        let Ok(device) = self.pick() else { return false };
+        let device = match self.pick() {
+            Ok(Picked::Cpal(device)) => device,
+            #[cfg(target_os = "linux")]
+            Ok(Picked::Sink(..)) => return true,
+            Err(_) => return false,
+        };
         device.supported_output_configs().is_ok_and(|mut c| c.any(|r| r.sample_format() == SampleFormat::F32))
     }
 
