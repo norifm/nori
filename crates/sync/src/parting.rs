@@ -39,6 +39,10 @@ pub(crate) struct Parting {
     /// What let this device in on a private server: leaving lets go of the auth key itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access: Option<String>,
+    /// A solo move leaves no other devices. Remove the old copy instead of
+    /// publishing a departure and keep trying until the server confirms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remove_copy: Option<[u8; 32]>,
     left_ms: i64,
     /// The devices that left before this one: the group may have nobody else who can note them.
     #[serde(default)]
@@ -75,7 +79,7 @@ pub(crate) fn left(key: &GroupKey, blob: &[u8]) -> BTreeSet<String> {
 impl Parting {
     pub(crate) fn new(group: &Group, access: Option<String>, left_ms: i64) -> Parting {
         let Group { key, device, seed, server, departed, .. } = group.clone();
-        Parting { key, device, seed, server, access, left_ms, departed, tries: 0, noted: false }
+        Parting { key, device, seed, server, access, remove_copy: None, left_ms, departed, tries: 0, noted: false }
     }
 
     /// This device can leave a group twice, as another member each time.
@@ -131,6 +135,33 @@ impl Parting {
         let at_notes = *heard.room() == notes;
         if !at_notes && *heard.room() != room {
             return Then::Wait;
+        }
+        if let Some(marker) = self.remove_copy {
+            return match heard {
+                Heard::Joined { .. } => {
+                    self.tries = 0;
+                    relay.get_copy(&room);
+                    Then::Wait
+                }
+                Heard::Copy { blob: Some(blob), .. } => {
+                    // A private server may have admitted another device since the move.
+                    // Never delete its copy or a newer one that won the race.
+                    let Ok(copy) = crate::session::read_copy(&self.key, &blob, self.left_ms) else { return Then::Done };
+                    if copy.seen.iter().any(|d| d.device != self.device && !self.departed.contains(&d.device)) {
+                        return Then::Done;
+                    }
+                    if self.tries == TRIES {
+                        return Then::Later;
+                    }
+                    self.tries += 1;
+                    relay.copy_off(&room, self.key.copy_secret(), marker, Some(sha256(&blob)));
+                    relay.get_copy(&room);
+                    Then::Wait
+                }
+                Heard::Copy { blob: None, .. } | Heard::OffMarker { .. } | Heard::Retired { .. } => Then::Done,
+                Heard::Refused { asked: Asked::GetCopy | Asked::CopyOff, .. } => Then::Later,
+                _ => Then::Wait,
+            };
         }
         match heard {
             Heard::Joined { room, .. } => {

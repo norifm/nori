@@ -2179,3 +2179,46 @@ fn the_current_login_wins_a_merge_and_takes_what_was_done_in_the_other() {
         }
     }
 }
+
+#[test]
+fn removal_can_be_retried_after_a_dropped_write_even_when_pings_work() {
+    let hub = Hub::new(NOW);
+    let desk = Device::new(&hub, Reach::Computer, vec![]);
+    let mac = Device::new(&hub, Reach::Computer, vec![]);
+    pair(&desk, &mac);
+    let target = desk.syncing.devices()[0].device.clone();
+    // Like a relay past its first rate warning, ignore the write but answer the ping.
+    desk.net.sleep(true);
+    assert!(desk.syncing.remove_device(target.clone()));
+    settle(&[&desk, &mac]);
+    desk.net.sleep(false);
+    assert!(!desk.syncing.remove_device(target.clone()));
+    for _ in 0..61 {
+        desk.tasks.pass(S);
+        settle(&[&desk, &mac]);
+    }
+    assert_eq!(desk.syncing.devices().len(), 1);
+    assert!(desk.syncing.remove_device(target));
+    settle(&[&desk, &mac]);
+    assert!(desk.syncing.devices().is_empty() && !mac.paired());
+}
+
+#[test]
+fn removal_recovers_a_committed_handoff_after_losing_the_reply() {
+    let hub = Hub::new(NOW);
+    let desk = Device::new(&hub, Reach::Computer, vec![]);
+    let mac = Device::new(&hub, Reach::Computer, vec![]);
+    pair(&desk, &mac);
+    let target = desk.syncing.devices()[0].device.clone();
+    assert!(desk.syncing.remove_device(target));
+    // The relay already committed. Deliver its pong but withhold the handoff.
+    desk.net.sleep(true);
+    settle(&[&desk, &mac]);
+    assert!(!mac.paired());
+    assert_eq!(desk.syncing.devices().len(), 1);
+    desk.tasks.pass(Duration::from_micros(REMOVAL_WAIT_US as u64));
+    desk.net.sleep(false);
+    settle(&[&desk, &mac]);
+    assert!(desk.syncing.devices().is_empty() && desk.paired());
+    assert_eq!(desk.syncing.state(), SyncState::Connected);
+}

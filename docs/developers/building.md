@@ -462,6 +462,10 @@ A fresh browser can pair here without a Navidrome proxy. Paired browsers and man
 servers keep their settings. A device joining its first group inherits that group's server if it
 hasn't selected one.
 
+To restrict pairing to devices with an auth key, run
+`docker run --rm --entrypoint nori-sync-server nori-web auth-key`. Save the key for your devices
+and pass the printed `NORI_SYNC_AUTH_HASH` setting to the web container alongside `NORI_SYNC=true`.
+
 For friends outside your network, serve the site at the root of a reachable HTTPS domain and
 forward WebSocket upgrades for `/room/*`. Set `NORI_SYNC_PUBLIC_URL=https://music.example.com`
 if you also open it by a private address. Share the Jam link from the player. It opens

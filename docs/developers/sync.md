@@ -1257,7 +1257,8 @@ The sync server is one of two, picked by name: nori's or the user's own. `Syncin
 a screen shows. A server of the user's own counts once its address is in, so a screen keeps that pick to
 itself until then. `use_own_server` takes the address and auth key as typed and says which of them doesn't
 read. While the group has other devices, its server is `fixed`: the screens show it alone. A device alone in
-its group takes the group to the server picked next, with a new key, and deletes the copy it leaves behind.
+its group takes the group to the server picked next, with a new key. If the previous server is
+offline, the device saves the cleanup request and retries when it can reach that server.
 
 The switch for the encrypted copy shows before any pairing too. `Syncing::keep_copy` keeps the answer in
 `syncKeepCopy` for a group this device starts, and turns the copy of the group it is in on or off.

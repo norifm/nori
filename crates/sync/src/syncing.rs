@@ -305,11 +305,16 @@ enum GroupStart {
 struct Paired {
     /// Last attempt with the open client's connections. Retry on reconnect, with no timer.
     asked_accounts: Option<i64>,
+    /// Rejoin to learn whether a removal committed if the relay never answered it.
+    removal_due: Option<i64>,
     session: Session,
     link: Link,
     /// Let go while paused in the background.
     resting: bool,
 }
+
+/// How long a removal waits for the relay's committed handoff before checking again.
+const REMOVAL_WAIT_US: i64 = 15 * 1_000_000;
 
 /// A pairing under way and its connection to the meeting's server, if any.
 enum Pair {
@@ -837,7 +842,7 @@ impl Syncing {
                 _ => link.restore_group(&session.room(), &session.group().device, &session.group().seen, matches!(start, GroupStart::BeforePlayer)),
             }
         }
-        Paired { session, link, resting, asked_accounts: None }
+        Paired { session, link, resting, asked_accounts: None, removal_due: None }
     }
 
     /// The next moment the timer task acts at, on the executor's clock.
@@ -848,7 +853,7 @@ impl Syncing {
         let link_due = |l: &Link| [l.due_at(), l.urgent_at(), pings.then(|| l.ping_at()).flatten()].into_iter().flatten().min();
         let session = r.paired.as_ref().filter(|p| !p.resting).and_then(|paired| {
             let copy = paired.session.copy_again_ms().map(|ms| ms * 1000 - r.unix_offset);
-            [link_due(&paired.link), paired.session.playing_at(), copy, p.let_go_at()].into_iter().flatten().min()
+            [link_due(&paired.link), paired.session.playing_at(), copy, paired.removal_due, p.let_go_at()].into_iter().flatten().min()
         });
         let pair = r.pair.as_ref().map(|pair| {
             let next = match pair {
@@ -939,6 +944,12 @@ impl Syncing {
                     paired.resting = true;
                 }
                 if !paired.resting {
+                    if paired.removal_due.take_if(|at| *at <= now).is_some() && paired.link.room(&paired.session.room()) == Some(RoomState::Open) {
+                        // A pong confirms only the route. A fresh welcome replays a committed
+                        // handoff, or lets the user retry a silently rate-limited write.
+                        paired.link.leave_all();
+                        paired.session.connect(&paired.link);
+                    }
                     paired.session.copy_again(&paired.link, (now + running.unix_offset) / 1000);
                 }
             }
@@ -948,6 +959,12 @@ impl Syncing {
                 if let (Some(a), Some(targets)) = (&inner.remote, targets) {
                     s.room_tells().waiting.push_back(Tell::Remote(a.room.clone(), ToRemote::Changed(targets)));
                 }
+            }
+            // A continuously connected computer may never see another welcome. Reuse an
+            // existing timer wake and leave a background phone asleep.
+            let visit = running.paired.as_ref().and_then(|paired| paired.session.home());
+            if p.pings() == Pings::Timer && running.home.is_none() && visit.is_some_and(|home| home.due((now + running.unix_offset) / 1000)) {
+                s.look_home(inner, now);
             }
         });
         self.tell(tells);
@@ -1124,6 +1141,9 @@ impl Syncing {
                     let here = here.get_or_insert_with(|| self.client.here());
                     let mut out = paired.session.receive(&paired.link, h, Profiles::Stored(&self.settings), here, unix_ms);
                     Syncing::remote_heard(remote.as_ref(), &paired.session, std::mem::take(&mut out.remote), tells);
+                    if !paired.session.removing() {
+                        paired.removal_due = None;
+                    }
                     let removed = paired.session.unpaired();
                     if removed && paired.session.left_out() && auth::key(&self.settings, paired.session.server()).is_some() {
                         // Nobody's wish: the key brings it back in by itself.
@@ -1809,12 +1829,20 @@ impl Syncing {
     /// Uses the user's own sync server at `address` with its auth key `key`, both as typed on this device,
     /// `name`. An empty key lets go of the one held, except for a server just named: its own is found again.
     pub fn use_own_server(&self, address: String, key: String, name: String) -> ServerTyped {
+        // A fixed server's address is already selected. Clearing its key must
+        // not restore it or overwrite a separate choice for future codes.
+        if let ServerInUse { own: Some(server), fixed: true } = self.server_in_use() {
+            if crate::wire::typed_server(address.trim()).is_some_and(|typed| auth::same_server(&typed, &server)) {
+                return ServerTyped { address: true, key: self.set_server_key(server, key, name) };
+            }
+        }
         let before = self.pairing_server();
         if address.trim().is_empty() || !self.use_server(address) {
             return ServerTyped { address: false, key: true };
         }
-        let new = !auth::same_server(&before, &self.pairing_server());
-        ServerTyped { address: true, key: new && key.trim().is_empty() || self.set_auth_key(key, name) }
+        let server = self.pairing_server();
+        let new = !auth::same_server(&before, &server);
+        ServerTyped { address: true, key: new && key.trim().is_empty() || self.set_server_key(server, key, name) }
     }
 
     /// Whether an encrypted copy of the profiles is kept on the server: by the group, or in no group by the
@@ -1870,14 +1898,18 @@ impl Syncing {
 
     /// Starts removal. The list changes only when the relay commits the handoff.
     pub fn remove_device(&self, device: String) -> bool {
-        self.with(|_, inner, _| {
+        self.with(|_, inner, now| {
             let Some(running) = inner.running.as_mut().filter(|r| r.pair.is_none()) else {
                 return false;
             };
             let Some(p) = running.paired.as_mut().filter(|p| !p.resting && p.link.room(&p.session.room()) == Some(RoomState::Open)) else {
                 return false;
             };
-            p.session.remove_device(&p.link, &device)
+            if !p.session.remove_device(&p.link, &device) {
+                return false;
+            }
+            p.removal_due = Some(now + REMOVAL_WAIT_US);
+            true
         })
     }
 
@@ -1906,21 +1938,27 @@ impl Syncing {
         self.inner().running.as_ref().is_some_and(|r| r.paired.is_some())
     }
 
-    /// The auth key this device holds for the sync server the settings name, as a field shows it; empty
-    /// when none.
+    /// The key for the server shown by the field, even when future pairing codes
+    /// use a different server.
     pub fn auth_key(&self) -> String {
-        auth::key(&self.settings, &self.pairing_server()).map(|key| key.text()).unwrap_or_default()
+        self.server_in_use().own.and_then(|server| auth::key(&self.settings, &server)).map(|key| key.text()).unwrap_or_default()
     }
 
-    /// Takes `typed`, the auth key of the private sync server the settings name, on this device, `name`:
+    /// Takes `typed`, the auth key of the private sync server shown, on this device, `name`:
     /// it then joins the group the key leads to by itself, or starts it. Empty lets go of the key; the
     /// device stays in its group. False when `typed` is no auth key, mistyped or cut short: nothing changes.
     pub fn set_auth_key(&self, typed: String, name: String) -> bool {
+        let server = self.server_in_use().own.unwrap_or_else(|| self.pairing_server());
+        self.set_server_key(server, typed, name)
+    }
+}
+
+impl Syncing {
+    fn set_server_key(&self, server: String, typed: String, name: String) -> bool {
         let key = AuthKey::parse(&typed);
         if key.is_none() && !typed.trim().is_empty() {
             return false;
         }
-        let server = self.pairing_server();
         if auth::key(&self.settings, &server) == key {
             return true;
         }
@@ -1949,7 +1987,10 @@ impl Syncing {
         }
         true
     }
+}
 
+#[cfg_attr(feature = "ffi", uniffi::export)]
+impl Syncing {
     /// Local file profiles whose music lives on another device. They stay that way even
     /// while disconnected, with sync off, or after the group removes this device.
     pub fn libraries_elsewhere(&self) -> Vec<String> {
@@ -2336,9 +2377,10 @@ impl Syncing {
         let Some(running) = running.as_mut().filter(|r| r.pair.is_none()) else { return };
         let server = self.pairing_server();
         let Some(mut p) = running.paired.take_if(|p| p.session.alone() && !auth::same_server(p.session.server(), &server)) else { return };
-        p.session.moved_alone(&p.link, server);
+        p.session.moved_alone(&p.link, server, (now + running.unix_offset) / 1000);
         p.link.leave_all();
         running.paired = Some(self.paired(p.session, running, presence, now, GroupStart::JustPaired));
+        self.see_off(running, now);
     }
 
     fn pairing_server(&self) -> String {

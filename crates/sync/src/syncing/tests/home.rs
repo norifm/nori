@@ -47,7 +47,7 @@ fn off(name: &str) -> (String, bool) {
     (name.into(), false)
 }
 
-fn group_room(d: &Device) -> RoomName {
+pub(super) fn group_room(d: &Device) -> RoomName {
     d.syncing.inner().running.as_ref().unwrap().paired.as_ref().unwrap().session.room()
 }
 
@@ -429,4 +429,75 @@ fn a_server_and_its_key_are_typed_together() {
     assert!(pixel.syncing.use_server(String::new()));
     assert_eq!((typed(MINE, ""), pixel.syncing.auth_key().as_str()), ((true, true), KEY), "back on it, its key is still held");
     assert_eq!((typed(MINE, ""), pixel.syncing.auth_key().as_str()), ((true, true), ""), "emptied, it is let go");
+}
+
+#[test]
+fn an_idle_computer_renews_the_home_room_without_reconnecting() {
+    let hub = private();
+    let mac = device(&hub, vec![]);
+    give(&mac, KEY, "MacBook");
+    settle(&[&mac]);
+    let opened = || mac.net.opened.load(Ordering::Relaxed);
+    assert_eq!(opened(), 2);
+    for visits in [1, 2] {
+        // Age the home visit without skipping replies to the regular pings.
+        mac.syncing.inner().running.as_mut().unwrap().unix_offset += (8 * DAY).as_micros() as i64;
+        mac.tasks.pass(51 * S);
+        settle(&[&mac]);
+        assert_eq!(opened(), 2 + visits);
+        assert_eq!(mac.net.open_sockets(), 1);
+    }
+}
+
+#[test]
+fn the_key_field_follows_the_group_even_with_another_server_for_codes() {
+    let (other, mine) = (Hub::new(NOW), private());
+    let pixel = device(&mine, vec![]);
+    give(&pixel, KEY, "Pixel");
+    settle(&[&pixel]);
+    let mac = Device::new(&other, Reach::Computer, vec![]);
+    mac.net.elsewhere("mine.example", &mine);
+    pixel.net.elsewhere("other.example", &other);
+    use_server(&mac, "https://other.example");
+    pair(&pixel, &mac);
+    assert_eq!(mac.syncing.server_in_use(), ServerInUse { own: Some(MINE.into()), fixed: true });
+    assert_eq!(mac.syncing.auth_key(), KEY);
+    give(&mac, "", "MacBook");
+    settle(&[&pixel, &mac]);
+    assert!(auth::key(&mac.settings, MINE).is_none());
+    give(&mac, KEY, "MacBook");
+    settle(&[&pixel, &mac]);
+    assert_eq!(mac.syncing.auth_key(), KEY);
+    assert_eq!(mac.syncing.state(), SyncState::Connected);
+    assert!(auth::key(&mac.settings, "https://other.example").is_none());
+    assert!(mac.syncing.use_own_server(MINE.into(), String::new(), "MacBook".into()).key);
+    assert_eq!(mac.syncing.auth_key(), "");
+    assert_eq!(mac.syncing.pairing_server(), "https://other.example");
+}
+
+#[test]
+fn a_delayed_cleanup_preserves_a_private_copy_another_device_has_joined() {
+    let (mine, other) = (private(), Hub::new(NOW));
+    let pixel = device(&mine, vec![navidrome("a", "https://music.example")]);
+    pixel.net.elsewhere("other.example", &other);
+    give(&pixel, KEY, "Pixel");
+    settle(&[&pixel]);
+    let room = group_room(&pixel);
+    mine.wall(true);
+    assert!(pixel.syncing.use_server("https://other.example".into()));
+    settle(&[&pixel]);
+    pixel.syncing.shutdown();
+    pixel.settings.writer.flush();
+    mine.wall(false);
+    let mac = device(&mine, vec![]);
+    give(&mac, KEY, "MacBook");
+    settle(&[&mac]);
+    assert_eq!(group_room(&mac), room);
+    assert_eq!(mac.names(), ["Home"]);
+    mac.syncing.shutdown();
+    let joined = mine.copy(&room).unwrap();
+    pixel.syncing.settings_changed();
+    settle(&[&pixel]);
+    assert_eq!(mine.copy(&room), Some(joined));
+    assert!(parting::load(&pixel.settings).is_empty());
 }

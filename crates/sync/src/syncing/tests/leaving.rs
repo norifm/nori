@@ -467,3 +467,26 @@ fn a_copy_turned_on_again_is_saved_with_the_note_read_and_then_left_alone() {
     }
     assert_eq!(copy(), settled, "not saved again");
 }
+
+#[test]
+fn moving_alone_retries_removing_the_old_servers_copy_after_restart() {
+    let (hub, other) = (Hub::new(NOW), Hub::new(NOW));
+    let (pixel, mac) = two(&hub, true);
+    pixel.syncing.reset();
+    settle(&[&pixel, &mac]);
+    let old = home::group_room(&pixel);
+    assert!(hub.copy(&old).is_some());
+    pixel.net.elsewhere("other.example", &other);
+    hub.wall(true);
+    assert!(pixel.syncing.use_server("https://other.example".into()));
+    settle(&[&pixel]);
+    let new = home::group_room(&pixel);
+    assert!(other.copy(&new).is_some());
+    pixel.syncing.shutdown();
+    pixel.settings.writer.flush();
+    hub.wall(false);
+    pixel.syncing.settings_changed();
+    settle(&[&pixel]);
+    assert!(hub.copy(&old).is_none());
+    assert!(other.copy(&new).is_some() && told_all(&pixel));
+}
