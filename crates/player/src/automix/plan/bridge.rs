@@ -75,9 +75,14 @@ pub(super) fn over_bass(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &Au
     // A detected line can run right up to a cold stop. Keep the
     // longer fade unless the voice is still there at its release.
     let release = vocal_release(a).min(end);
-    let still_singing = release > last && super::moves::sings_over(a, a.tail.as_ref(), true,
-        (release - STEP) as f64, super::moves::LEAD_UNDER_DB) == Some(true);
-    let fade = if still_singing { release - bar / 4 } else { last - bar / 2 };
+    let singing = |t: i64| super::moves::sings_over(a, a.tail.as_ref(), true, (t - STEP) as f64, super::moves::LEAD_UNDER_DB) == Some(true);
+    let fade = if sung && singing(end) {
+        end - bar / 4
+    } else if release > last && singing(release) {
+        release - bar / 4
+    } else {
+        last - bar / 2
+    };
     let mut p = super::blank(TransitionKind::FilterRide, start, cue, room.max_len, "carrying the beat over a bass intro".into());
     p.in_gain_db = super::loudness_trim(Some(a), Some(b), s);
     p.fade_curve = FadeCurve::SineSquared;

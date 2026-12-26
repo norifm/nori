@@ -4455,6 +4455,14 @@ mod tests {
         assert!(swap.at_ms + swap.len_ms <= p.out_fade_end_ms && swap.at_ms > p.in_fade_end_ms);
         assert_eq!(p.tempo_ratio, 1.0);
         check_skip(&p, &a, &b, a.duration_ms);
+        // The last timed syllable can end a fraction of a beat before
+        // the singer actually lets go.
+        let mut timed = a.clone();
+        timed.vocal_end_ms = timed.stop_ms - 450;
+        timed.vocals.push(crate::types::VocalSpan { start_ms: timed.stop_ms - 2_000, end_ms: timed.vocal_end_ms });
+        let p = plan(Some(&timed), Some(&b), timed.duration_ms, b.duration_ms, &dj());
+        assert_eq!(p.out_start_ms + p.out_fade_end_ms, timed.stop_ms);
+        assert!(p.out_fade_end_ms - p.out_fade_start_ms <= 500);
         for s in [
             AutoMixSettings { style: MixStyle::Smooth, ..dj() },
             AutoMixSettings { filter_effects: false, ..dj() },

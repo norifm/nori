@@ -139,7 +139,10 @@ impl Parts {
         let at = |ms: i64| ((ms - self.from_ms).max(0) / Self::STEP_MS) as usize;
         let frames = self.sure.get(at(from)..at(to).min(self.sure.len()))?;
         let (yes, read) = frames.iter().flatten().fold((0, 0), |(yes, read), &x| (yes + i64::from(x > 0.5), read + 1));
-        (read * Self::STEP_MS * 10 >= (to - from) * 8).then(|| yes as f32 / read as f32)
+        if read * Self::STEP_MS * 10 < (to - from) * 8 {
+            return None;
+        }
+        Some(yes as f32 / read as f32)
     }
 
     /// The surest reading around `ms`; None where nothing was read.
