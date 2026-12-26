@@ -32,7 +32,7 @@ pub(crate) fn called(c: &JamCall) -> Value {
     }
 }
 
-/// `{start: Offered|Hosting|Unsupported|Unavailable, jam}`, `jam` null unless hosted here.
+/// `{start: Offered|Hosting|Unsupported|Unavailable, jam}`, `jam` null unless hosted on one of my devices.
 pub(super) fn hosted() -> Answer {
     let Some(r) = open(|s| s.remote())? else { return Ok(json!({ "start": "Unavailable", "jam": null })) };
     let start = r.jam_start();
@@ -52,7 +52,7 @@ pub(super) fn hosted() -> Answer {
         });
         let call = v.call().map(|c| called(&c));
         json!({
-            "link": v.link, "along": v.along, "askFirst": v.ask_first, "autoAccept": v.auto_accept, "nearby": v.nearby,
+            "device": v.device, "link": v.link, "along": v.along, "askFirst": v.ask_first, "autoAccept": v.auto_accept, "nearby": v.nearby,
             "remoteSongs": v.remote_songs, "remoteSongsOffered": v.remote_songs_offered, "note": note, "call": call,
             "members": v.members.iter().map(|m| json!({ "id": m.id, "name": m.name, "role": role(m.role), "you": m.id == v.you })).collect::<Vec<_>>(),
             "knocking": v.knocking.iter().map(|m| json!({ "id": m.id, "name": m.name })).collect::<Vec<_>>(),

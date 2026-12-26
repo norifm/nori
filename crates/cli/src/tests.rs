@@ -2865,6 +2865,18 @@ fn devices_panel_keeps_the_chosen_action_when_devices_appear() {
 }
 
 #[test]
+fn paired_host_keeps_the_invite_and_names_the_device_under_the_jam() {
+    let mut a = app();
+    a.devices.on = true;
+    a.devices.jam = Some(nori_core::remote::JamView { device: Some("Studio Mac".into()), ..jam() });
+    key(&mut a, KeyCode::Char('C'));
+    let screen = draw(&mut a, 160, 30);
+    let mut lines = screen.lines().skip_while(|line| !line.contains("Your Jam"));
+    assert!(lines.next().unwrap().contains(crate::text::jam_invite()), "{screen}");
+    assert!(lines.next().unwrap().contains("On Studio Mac"), "{screen}");
+}
+
+#[test]
 fn devices_panel() {
     use nori_core::remote::wire::DeviceKind;
     let mut a = app();

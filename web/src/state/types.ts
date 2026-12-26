@@ -162,6 +162,7 @@ export type Jam = {
   start: "Offered" | "Hosting" | "Unsupported" | "Unavailable";
   guest: boolean;
   hosting: boolean;
+  device: string | null;
   link: string | null;
   host: string | null;
   you: string | null;

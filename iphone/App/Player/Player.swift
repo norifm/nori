@@ -324,8 +324,8 @@ struct DevicesSheet: View {
     /// The music goes to one place: wherever it goes now, a cast's device stops.
     private func pick(_ device: String) {
         if Casts.shared.now != nil { Ask.castStop.go() }
+        // Keep the result in sight, including a refusal from the other device.
         nori_ios_remote_pick(device)
-        dismiss()
     }
 
     /// Joins the jam at `link`, one of my other devices' or shown nearby; why it did not shows under the rows.

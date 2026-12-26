@@ -2288,6 +2288,10 @@ fn devices(f: &mut Frame, area: Rect, app: &mut App, focused: bool, t: &Theme) {
         DeviceRow::Manage => spread(vec![name(tr("Playing on"), false)], Span::styled(format!("⚙ {}", crate::text::your_devices()), t.dim()), w),
         DeviceRow::Divider => Line::from(Span::styled("─".repeat(w), t.dim())),
         DeviceRow::More(n) => Line::from(Span::styled(format!("  ↓ {}", tr("{n} more").replace("{n}", &n.to_string())), t.dim())),
+        DeviceRow::JamDevice => {
+            let device = d.jam.as_ref().and_then(|j| j.device.as_deref()).unwrap_or_default();
+            Line::from(vec![Span::raw("  "), Span::styled(tr("On %1$s").replace("%1$s", device), t.dim())])
+        }
         DeviceRow::Jam if guest => spread(vec![name(&crate::text::nearby_jam(d.host()), true)], Span::styled(tr("Leave"), t.dim()), w),
         DeviceRow::Jam if d.jam.is_some() => spread(vec![name(tr("Your Jam"), true)], Span::styled(crate::text::jam_invite(), t.dim()), w),
         DeviceRow::Jam => spread(vec![Span::raw("  "), Span::styled(crate::text::jam_start(), if d.jam_start == Some(nori_core::remote::JamStart::Offered) { bold().fg(t.ink) } else { t.dim() })], Span::styled(format!("o  {}", tr("Join")), t.dim()), w),

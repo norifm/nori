@@ -89,7 +89,6 @@ pub struct PlaceList {
     pub targets: Vec<PlaceInput>,
     pub reached: Vec<PlaceInput>,
     pub linked: bool,
-    pub hosting: bool,
 }
 
 #[cfg(feature = "plugins")]
@@ -116,12 +115,8 @@ pub fn places(destination: Destination, list: PlaceList, previous: Vec<String>, 
     if let Some(c) = &list.cast {
         entries.push((Cast, 0, c, matches!(destination, Destination::Cast { .. })));
     }
-    // A hosted jam cannot move to another player yet, even if this host is casting.
-    let movable = !list.hosting && !matches!(destination, Destination::Here { hosting: true });
-    if movable {
-        entries.extend(list.devices.iter().enumerate().map(|(i, d)| (Device, i, d, list.active.as_ref() == Some(&d.id))));
-        entries.extend(list.reached.iter().enumerate().map(|(i, r)| (Reached, i, r, false)));
-    }
+    entries.extend(list.devices.iter().enumerate().map(|(i, d)| (Device, i, d, list.active.as_ref() == Some(&d.id))));
+    entries.extend(list.reached.iter().enumerate().map(|(i, r)| (Reached, i, r, false)));
     entries.extend(list.targets.iter().enumerate().map(|(i, t)| (Target, i, t, false)));
     let mut rows: Vec<_> = entries.iter().map(|&(kind, index, input, active)| {
         let detail = match kind {
@@ -173,17 +168,18 @@ mod tests {
         assert_eq!(p.more, 0);
     }
     #[test]
-    fn only_useful_details_and_no_handoff_for_jams() {
+    fn hosts_can_move_the_jam_and_see_refusals_but_guests_cannot() {
         let list = || PlaceList {
             cast: Some(input("TV")), targets: vec![input("TV"), input("Stereo")],
             devices: vec![input("Mac"), PlaceInput { playing: true, ..input("PC") }, PlaceInput { playing: true, refused: true, ..input("Phone") }],
             reached: vec![input("Bedroom")], ..Default::default()
         };
         let dest = Destination::Cast { device: "TV".into(), sink: true };
-        let p = places(dest.clone(), list(), vec![], false);
+        let p = places(dest, list(), vec![], false);
         assert_eq!(p.rows.iter().map(|r| r.detail).collect::<Vec<_>>(), [Plugin,None,None,Playing,Refused,Through]);
-        let p = places(dest, PlaceList { hosting: true, ..list() }, vec![], true);
-        assert_eq!(p.rows.iter().map(|r| r.kind).collect::<Vec<_>>(), [Cast,Here,Target,Target]);
+        let p = places(Destination::Here { hosting: true }, list(), vec![], true);
+        assert_eq!(p.rows.iter().map(|r| r.kind).collect::<Vec<_>>(), [Here,Device,Device,Device,Cast,Reached,Target,Target]);
+        assert_eq!(p.rows[3].detail, Refused);
         assert!(places(Destination::Guest, list(), vec![], true).rows.is_empty());
     }
     #[test]

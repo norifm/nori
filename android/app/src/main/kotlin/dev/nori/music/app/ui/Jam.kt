@@ -210,7 +210,7 @@ internal fun JamRow(j: JamView?, calls: Boolean, ring: ColorProducer, modifier: 
     val faces = remember(j) { j?.members.orEmpty().filter { j?.hosting != true || it.role != Role.HOST }.sortedByDescending { it.role == Role.HOST }.map { it.name } }
     // Who joined is known once a guest is let in.
     val known = remember(j) { j != null && (j.hosting || dev.nori.music.ffi.jamListsPeople(j)) }
-    val call = remember(j, calls) { if (calls && j != null) dev.nori.music.ffi.jamCall(j) else null }
+    val call = remember(j, calls) { if (calls && j != null && j.device == null) dev.nori.music.ffi.jamCall(j) else null }
     Row(
         modifier.fillMaxWidth().clip(TileShape).clickable(enabled = j != null, onClick = onOpen).heightIn(min = 56.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -221,7 +221,7 @@ internal fun JamRow(j: JamView?, calls: Boolean, ring: ColorProducer, modifier: 
         }
         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
             LookText(jamName(j), ink, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (known) LookText(call?.let(say::jamCall) ?: if (j?.hosting == true) jamListening(faces.size) else jamPeople(faces.size), quiet, style = MaterialTheme.typography.bodySmall, maxLines = if (call == null) 1 else 2, overflow = TextOverflow.Ellipsis)
+            if (known) LookText(j?.device?.let { words(R.string.onboard_on, it) } ?: call?.let(say::jamCall) ?: if (j?.hosting == true) jamListening(faces.size) else jamPeople(faces.size), quiet, style = MaterialTheme.typography.bodySmall, maxLines = if (call == null) 1 else 2, overflow = TextOverflow.Ellipsis)
         }
         if (j?.hosting == true) {
             SmallPill(words(R.string.jam_invite_button), prominent = true, onInvite)

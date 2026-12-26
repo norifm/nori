@@ -24,7 +24,7 @@
     {/if}
     <span class="words">
       <span class="title clip">{j.hosting ? W.jamYours : j.host ? W.jamOf(j.host) : W.jam}</span>
-      {#if known}<span class="sub clip">{calls && j.call ? W.jamCall(j.call) : j.hosting ? W.jamListening(faces.length) : W.jamCount(faces.length)}</span>{/if}
+      {#if known}<span class="sub clip">{j.device ? W.jamOn(j.device) : calls && j.call ? W.jamCall(j.call) : j.hosting ? W.jamListening(faces.length) : W.jamCount(faces.length)}</span>{/if}
     </span>
   </button>
   {#if j.hosting}

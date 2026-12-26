@@ -1023,6 +1023,7 @@ impl Nori {
             json!({
                 "start": format!("{start:?}"),
                 "guest": h.guest,
+                "device": view.as_ref().and_then(|v| v.device.as_deref()),
                 "hosting": view.as_ref().is_some_and(|v| v.hosting),
                 "link": view.as_ref().and_then(|v| v.link.clone()),
                 "host": view.as_ref().map(|v| v.host().to_string()),

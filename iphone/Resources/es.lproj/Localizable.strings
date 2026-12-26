@@ -807,6 +807,7 @@
 "Offset" = "Desfase";
 "Oldest goes first. Downloads stay." = "Se borra lo más antiguo. Las descargas se quedan.";
 "On" = "Activado";
+"On %@" = "En %@";
 "On another device" = "En otro dispositivo";
 "On mobile data" = "Con datos móviles";
 "On this device" = "En este dispositivo";

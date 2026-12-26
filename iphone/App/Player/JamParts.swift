@@ -110,7 +110,7 @@ struct JamRow: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(guest ? Say.jamOf(jam?.host ?? "") : Say.yourJam).type(16, .semibold, most: 24)
                         if known {
-                            Text(guest ? LP("jam_people", names.count, "%1$d person", "%1$d people") : Say.listening(names.count)).type(13).foregroundStyle(look.soft)
+                            Text(guest ? LP("jam_people", names.count, "%1$d person", "%1$d people") : hosted.device.map { LF("On %@", $0) } ?? Say.listening(names.count)).type(13).foregroundStyle(look.soft)
                         }
                     }
                     .lineLimit(1).foregroundStyle(look.text).frame(maxWidth: .infinity, alignment: .leading)

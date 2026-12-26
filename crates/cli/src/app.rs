@@ -2198,6 +2198,7 @@ pub enum DeviceRow {
     /// Index into [`Devices::list`]: its name, then what it plays.
     Device(usize),
     Detail(usize, nori_core::places::PlaceDetail),
+    JamDevice,
     /// Starts a jam, or shows the one hosted.
     Jam,
     More(usize),
@@ -2233,7 +2234,7 @@ impl Devices {
             Hosted(i) => ("", &self.jams[i].link),
             Plugin(i, j) | PluginHint(i, j) => (&self.plugins[i].id, &self.plugins[i].rows[j].id),
             PluginStopped(i) => (&self.plugins[i].id, ""),
-            Here | Cast | Pair | Manage | Divider | Jam | More(_) | Offline => ("", ""),
+            Here | Cast | Pair | Manage | Divider | Jam | JamDevice | More(_) | Offline => ("", ""),
         };
         (std::mem::discriminant(&row), source, id)
     }
@@ -2244,7 +2245,6 @@ impl Devices {
             headphones: self.output_device(&self.output).map(|d| d.name.clone()),
             devices: self.list.iter().map(Into::into).collect(),
             reached: self.reached.iter().map(Into::into).collect(),
-            hosting: self.jam.as_ref().is_some_and(|j| j.hosting),
             linked: self.linked,
             ..Default::default()
         }.outputs(self.cast.as_ref(), &self.targets);
@@ -2297,6 +2297,7 @@ impl Devices {
             rows.push(DeviceRow::Divider);
             if self.jam.is_none() && !self.jams.is_empty() { rows.push(DeviceRow::Hosted(0)); }
             if self.jam.is_some() || !matches!(self.jam_start, Some(JamStart::Unavailable)) { rows.push(DeviceRow::Jam); }
+            if self.jam.as_ref().is_some_and(|j| j.device.is_some()) { rows.push(DeviceRow::JamDevice); }
         }
         rows
     }
@@ -2305,7 +2306,7 @@ impl Devices {
     /// or hint), in direction `down`.
     fn settle(&mut self, down: bool) {
         let rows = self.rows();
-        let picks = |at: &usize| !matches!(rows[*at], DeviceRow::Detail(..) | DeviceRow::Divider | DeviceRow::PluginHint(..) | DeviceRow::PluginStopped(..));
+        let picks = |at: &usize| !matches!(rows[*at], DeviceRow::Detail(..) | DeviceRow::JamDevice | DeviceRow::Divider | DeviceRow::PluginHint(..) | DeviceRow::PluginStopped(..));
         if self.sel.at >= rows.len() || picks(&self.sel.at) {
             return;
         }
@@ -7984,7 +7985,7 @@ impl App {
                 let id = c.id.clone();
                 self.open_over_player(crate::settings_view::PluginPage::Device(id));
             }
-            Some(DeviceRow::Divider | DeviceRow::PluginHint(..) | DeviceRow::PluginStopped(..)) | None => self.dirty = false,
+            Some(DeviceRow::JamDevice | DeviceRow::Divider | DeviceRow::PluginHint(..) | DeviceRow::PluginStopped(..)) | None => self.dirty = false,
         }
     }
 

@@ -1675,6 +1675,10 @@ pub fn through(device: &str) -> String {
 }
 
 /// Guests in the jam, including those only watching.
+pub fn jam_on(device: &str) -> String {
+    tr("On %1$s").replace("%1$s", device)
+}
+
 pub fn jam_listening(n: usize) -> String {
     match n {
         0 => tr("No one yet").into(),

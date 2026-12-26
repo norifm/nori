@@ -195,7 +195,6 @@ pub unsafe extern "C" fn nori_ios_remote_devices(previous: *const c_char, expand
             let input = PlaceList {
                 active: s.elsewhere().map(|e| e.mirror.id),
                 linked: crate::sync::syncing().is_some_and(|s| !s.devices().is_empty()),
-                hosting: remote.as_ref().and_then(|r| r.jam_view()).is_some_and(|j| j.hosting),
                 devices: devices.iter().map(Into::into).collect(),
                 reached: outputs.iter().map(Into::into).collect(),
                 ..Default::default()

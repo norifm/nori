@@ -977,6 +977,7 @@ export const W = localized({
   jamMakeGuest: "Make guest",
   jamSendOut: "Remove from the Jam",
   jamNoOne: "No one has joined yet.",
+  jamOn: (name: string) => tf("On %1$s", name),
   jamListening: (n: number) => (n === 0 ? t("No one yet") : tf("%1$d joined", n)),
   jamCount: (n: number) => tp("jam_people", n, "%1$d person", "%1$d people"),
   jamIn: "In the Jam",

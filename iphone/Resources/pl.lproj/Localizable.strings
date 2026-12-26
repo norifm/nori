@@ -807,6 +807,7 @@
 "Offset" = "Przesunięcie";
 "Oldest goes first. Downloads stay." = "Najstarsze idą pierwsze. Pobrane zostają.";
 "On" = "Włączone";
+"On %@" = "Na %@";
 "On another device" = "Na innym urządzeniu";
 "On mobile data" = "W sieci komórkowej";
 "On this device" = "Na tym urządzeniu";

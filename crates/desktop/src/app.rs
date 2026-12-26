@@ -10136,7 +10136,6 @@ impl App {
             devices: devices.iter().map(Into::into).collect(),
             reached: reached.iter().map(Into::into).collect(),
             linked: !self.sync.devices().is_empty(),
-            hosting: ui.global::<crate::Jam>().get_hosting(),
             ..Default::default()
         }.outputs(cast.as_ref(), &targets);
         let destination = nori_core::destination::destination(remote, cast.as_ref().map(Into::into));

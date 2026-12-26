@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The jam this phone hosts, as the devices sheet, the player and the queue show it.
+/// The jam I host on this phone or a paired device, as the devices sheet, the player and the queue show it.
 @MainActor @Observable final class HostedJam {
     static let shared = HostedJam()
 
@@ -11,6 +11,7 @@ import SwiftUI
     private(set) var start = ""
     private(set) var on = false
     private(set) var link = ""
+    private(set) var device: String?
     /// The server's address, where only the home network knows it.
     private(set) var homeOnly: String?
     private(set) var people: [Person] = []
@@ -32,6 +33,7 @@ import SwiftUI
         let person = { (m: [String: Any]) in Person(id: m["id"] as? String ?? "", name: m["name"] as? String ?? "", role: m["role"] as? String ?? "guest") }
         withAnimation(Theme.shared.motion) {
             (start, on, link, homeOnly) = (d["start"] as? String ?? "", jam != nil, jam?["link"] as? String ?? "", d["homeOnly"] as? String)
+            device = jam?["device"] as? String
             people = (jam?["members"] as? [[String: Any]] ?? []).map(person)
             knocking = (jam?["knocking"] as? [[String: Any]] ?? []).map(person)
             asks = (jam?["asks"] as? [[String: Any]] ?? []).map { a in

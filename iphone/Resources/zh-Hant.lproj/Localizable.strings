@@ -807,6 +807,7 @@
 "Offset" = "偏移";
 "Oldest goes first. Downloads stay." = "最舊的先清除。下載會保留。";
 "On" = "開啟";
+"On %@" = "在 %@ 上";
 "On another device" = "在另一部裝置上";
 "On mobile data" = "使用行動數據時";
 "On this device" = "在此裝置上";

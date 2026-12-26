@@ -119,8 +119,8 @@ fun DevicesSheet(open: Boolean, at: JamPage?, onDismiss: () -> Unit, onOutput: (
         val pick = { device: String? ->
             // The music goes to one place: wherever it goes now, a cast's device stops.
             if (cast != null) sound.endCast()
+            // Keep the result in sight, including a refusal from the other device.
             vm.pick(device)
-            onDismiss()
         }
         val hosted = jam?.takeIf { it.hosting }
         val first = when (at) {
@@ -207,14 +207,14 @@ fun DevicesSheet(open: Boolean, at: JamPage?, onDismiss: () -> Unit, onOutput: (
                 }
                 Column(Modifier.padding(horizontal = SHEET_SIDE).animateContentSize(AppMotion.settle())) {
                     if (!guest) {
-                        val places = remember(destination, mirror?.id, here, cast, targets, devices, reached, account.devices, hosted != null, expanded) {
+                        val places = remember(destination, mirror?.id, here, cast, targets, devices, reached, account.devices, expanded) {
                             fun speaker(id: String, name: String, plugin: String) = PlaceInput(id, name, plugin, false, false, false)
                             val list = PlaceList(
                                 mirror?.id, here?.name, cast?.let { speaker("", it.device, it.plugin) },
                                 devices.map { d -> PlaceInput(d.id, d.name, "", d.state?.playing == true && !d.now?.title.isNullOrEmpty(), d.refused != null, d.state == null && !d.elsewhere) },
                                 targets.map { speaker(it.id, it.name, it.plugin) },
                                 reached.map { it.output.let { o -> speaker(o.id, o.name, o.plugin) } },
-                                account.devices.isNotEmpty(), hosted != null,
+                                account.devices.isNotEmpty(),
                             )
                             dev.nori.music.ffi.places(destination, list, order[0], expanded).also { order[0] = it.order }
                         }
