@@ -42,7 +42,6 @@
 "%@ will stop syncing with its 1 other device." = "%@ przestanie synchronizować się ze swoim drugim urządzeniem.";
 "%@ · %lld of %lld" = "%@ · %lld z %lld";
 "%@’s Jam" = "Jam: %@";
-"%d more" = "Jeszcze %d";
 "%d:%02d" = "%d:%02d";
 "%d:%02d:%02d" = "%d:%02d:%02d";
 "%lld added" = "Dodano: %lld";
@@ -659,6 +658,7 @@
 "Make admin" = "Ustaw jako admina";
 "Make guest" = "Ustaw jako gościa";
 "Make it yours" = "Dopasuj do siebie";
+"Manage devices" = "Zarządzaj urządzeniami";
 "Manage profiles" = "Zarządzaj profilami";
 "Match all" = "Wszystkie";
 "Match any" = "Dowolny";
@@ -875,6 +875,7 @@
 "Play" = "Odtwórz";
 "Play downloads when offline" = "Odtwarzaj pobrane utwory offline";
 "Play from search" = "Znajdź i odtwórz";
+"Play here to change" = "Odtwarzaj tutaj, aby zmienić";
 "Play music as a music source" = "Udostępnianie muzyki do odtwarzania";
 "Play next" = "Odtwórz następny";
 "Play on" = "Odtwarzaj na";

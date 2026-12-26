@@ -1175,9 +1175,7 @@ fn groups(p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, page: Se
     }
     // The device played through opens Sound's Output group; the equalizer's output link closes it.
     if page == SettingsPage::Sound {
-        let mut devices = vec![(tr("The system's own").to_string(), String::new())];
-        devices.extend(f.devices.iter().map(|d| (d.clone(), d.clone())));
-        let device = Row { kind: CHOICE, name: DEVICE.into(), title: tr("Play through").into(), detail: tr("Takes effect the next time nori starts").into(), options: devices, enabled: true, ..Default::default() };
+        let device = Row { kind: CHOICE, name: DEVICE.into(), title: tr("Audio output").into(), detail: tr("System default follows your computer. A named output stays selected for nori only.").into(), options: audio_outputs(f), enabled: true, ..Default::default() };
         let eq_output = Row { kind: LINK, name: "eq-output".into(), title: [tr("Balance"), tr("Mono"), tr("Limiter")].join(" · "), enabled: true, ..Default::default() };
         let output = section_title(SectionId::Output);
         let at = groups.iter().position(|(t, _)| t == output).unwrap_or_else(|| {
@@ -2555,6 +2553,16 @@ fn device_page(d: &ControlledDevice, off: &HashSet<(String, String)>) -> Vec<(St
     groups
 }
 
+/// Keep a disconnected pin visible. Showing System default instead would imply a route change.
+pub fn audio_outputs(f: &Facts) -> Vec<(String, String)> {
+    let mut rows = vec![(tr("System default").to_string(), String::new())];
+    rows.extend(f.devices.iter().map(|d| (d.clone(), d.clone())));
+    if !f.device.is_empty() && !f.devices.contains(&f.device) {
+        rows.push((format!("{} · {}", f.device, tr("Offline")), f.device.clone()));
+    }
+    rows
+}
+
 /// The value of option `index` of `target`.
 pub fn option_value(target: Target, index: usize, f: &Facts) -> Option<String> {
     match target {
@@ -2782,6 +2790,19 @@ mod tests {
         assert_eq!(places("home"), []);
         assert_eq!(Act::of("place:1"), Some(Act::Place(1)));
         assert_eq!(Act::of(NEW_GROUP), Some(Act::NewGroup));
+    }
+
+    #[test]
+    fn a_missing_named_output_does_not_select_the_default() {
+        let mut f = Facts { devices: vec!["Speakers".into()], device: "Virtual Cable".into(), ..Default::default() };
+        let rows = audio_outputs(&f);
+        assert_eq!(rows[2].1, f.device);
+        assert_eq!(option_value(Target::Device, 0, &f).as_deref(), Some(""));
+        assert_eq!(option_value(Target::Device, 1, &f).as_deref(), Some("Speakers"));
+        assert!(option_value(Target::Device, 2, &f).is_none());
+        f.devices.push(f.device.clone());
+        assert_eq!(audio_outputs(&f).len(), 3);
+        assert_eq!(option_value(Target::Device, 2, &f), Some(f.device));
     }
 
     /// The device played through is Sound's, first in its Output group so the rows after it read as its own, and nowhere on Appearance.

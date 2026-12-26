@@ -794,7 +794,7 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
                 )
 
                 if (page == Panel.ART && !across) Spacer(Modifier.weight(0.1f))
-                // A watching guest has no volume, but still the jam's button.
+                // A watching guest can still open the devices sheet to reach the Jam.
                 val jamOn = vm.jamStrip.collectAsStateWithLifecycle().value != null
                 if (state.offersVolume || jamOn) Box(kept("output")) { OutputRow(vm) }
                 if (page == Panel.ART && !across) Spacer(Modifier.weight(0.25f))
@@ -2554,35 +2554,29 @@ internal fun TitleButton(icon: ImageVector, label: String, selected: Boolean, st
     }
 }
 
-/**
- * Where the music plays, as one centered row: the speaker and the device's name, a tap away from changing it.
- * While a jam is on its button stands here instead; a jam guest's sound is its own, so it has no output to choose.
- */
+/** Keep the same way into the devices sheet even when the queue belongs to a Jam. */
 @Composable
 private fun OutputRow(vm: PlayerViewModel) {
     val state by vm.state.collectAsStateWithLifecycle()
     Column {
-    Row(Modifier.fillMaxWidth().padding(horizontal = PLAYER_GUTTER, vertical = 2.dp), Arrangement.Center, Alignment.CenterVertically) {
-        OutputChoice(vm)
-    }
-    PluginStatus(vm, state.current?.id)
+        Row(Modifier.fillMaxWidth().padding(horizontal = PLAYER_GUTTER, vertical = 2.dp), Arrangement.Center, Alignment.CenterVertically) {
+            OutputChoice(vm)
+        }
+        PluginStatus(vm, state.current?.id)
     }
 }
 
-/** A jam's button while one is on, else where the music plays; nothing for a jam guest, whose sound is its own. */
 @Composable
 internal fun OutputChoice(vm: PlayerViewModel, modifier: Modifier = Modifier) {
     val look = LocalLook.current
     val state by vm.state.collectAsStateWithLifecycle()
-    val jam by vm.jamStrip.collectAsStateWithLifecycle()
-    val jamOn = jam
-    if (jamOn != null) {
-        JamButton(jamOn, 20.dp, idle = { look.color(CoverLook.IDLE_ICON) }, lit = { look.color(CoverLook.ACCENT) })
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        OutputButton(
+            state.playingOnKind, state.playingOn, 22.dp,
+            idle = { look.color(CoverLook.ON_VARIANT) }, lit = { look.color(CoverLook.ON) }, modifier.weight(1f, fill = false),
+        )
         state.adminSpeaker?.let { JamAudioButton(it, 22.dp, { look.color(CoverLook.ON) }, modifier, speaker = true) }
-    } else if (!state.jamGuest) OutputButton(
-        state.playingOnKind, state.playingOn, 22.dp,
-        idle = { look.color(CoverLook.ON_VARIANT) }, lit = { look.color(CoverLook.ON) }, modifier,
-    )
+    }
 }
 
 /** How far the status lines sit up into the output row's touch target, which is taller than its name. */

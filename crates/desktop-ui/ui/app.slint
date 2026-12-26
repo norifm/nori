@@ -6202,7 +6202,6 @@ component JamSpeaker inherits IconButton {
 // the song's words (its cover stays), the seek bar's length, and last the devices, lyrics and the queue fold into
 // one button for the panel shown last.
 component PlayerControls inherits Rectangle {
-    out property <length> output-x: panels.absolute-position.x - 26px;
     // The seek bar's width, which paces its steps.
     out property <length> seek-width;
     in property <bool> has-song;
@@ -6581,7 +6580,7 @@ component PlayerControls inherits Rectangle {
                     idle: root.inspector == Panel.devices ? Theme.accent : Theme.idle-icon;
                     accessible-role: button;
                     accessible-label: root.playing-on != "" ? root.playing-on : L10n.t("Devices");
-                    clicked => { root.set-inspector(Panel.devices); }
+                    clicked => { root.set-inspector(root.inspector == Panel.devices ? Panel.none : Panel.devices); }
                 }
             }
             panels := Reveal {
@@ -6699,6 +6698,11 @@ component JamWhoJoins inherits VerticalLayout {
 
 // One flat output or jam action.
 component PanelRow inherits Rectangle {
+    in property <bool> selected;
+    accessible-role: button;
+    accessible-label: root.title;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
     in property <Glyph> icon;
     in property <string> title;
     in property <string> line;
@@ -6708,7 +6712,7 @@ component PanelRow inherits Rectangle {
     callback clicked;
     height: 44px;
     border-radius: 10px;
-    background: Theme.wash(rt.has-hover && root.enabled, rt.pressed && root.enabled, root.lit ? Theme.accent.with-alpha(0.10) : transparent);
+    background: Theme.wash(rt.has-hover && root.enabled, rt.pressed && root.enabled, root.lit ? Theme.accent.with-alpha(0.10) : root.selected ? Theme.fill : transparent);
     animate background { duration: Motion.reduced || rt.pressed ? 0ms : 140ms; enabled: !Motion.reduced; easing: ease-out; }
     rt := TouchArea {
         enabled: root.enabled;
@@ -7540,6 +7544,24 @@ component PanelTabs inherits HorizontalLayout {
 
 // Choices in a popover under what opened it, the one chosen checked: a [Chooser]'s, a queue pill's.
 component ChoiceMenu inherits PopupWindow {
+    in property <bool> keyboard;
+    property <int> cursor: -1;
+    if root.keyboard && root.opened: FocusScope {
+        init => { root.cursor = -1; self.focus(); }
+        key-pressed(e) => {
+            if e.text == Key.Escape { root.close(); return accept; }
+            if e.text == Key.DownArrow || e.text == Key.UpArrow {
+                root.cursor = clamp((root.cursor < 0 ? root.chosen : root.cursor) + (e.text == Key.DownArrow ? 1 : -1), 0, root.count - 1);
+                return accept;
+            }
+            if e.text == Key.Return && root.count > 0 {
+                root.picked(root.cursor < 0 ? root.chosen : root.cursor);
+                root.close();
+                return accept;
+            }
+            return reject;
+        }
+    }
     in property <[string]> options;
     in property <int> chosen;
     callback picked(int);
@@ -7588,13 +7610,16 @@ component ChoiceMenu inherits PopupWindow {
             height: parent.height - root.header;
             content-width: self.width;
             content-height: choice-rows.preferred-height;
-            content-y: -clamp((root.chosen - 5) * MenuShape.row, 0px, max(0px, self.content-height - self.height));
+            content-y: -clamp(((root.cursor < 0 ? root.chosen : root.cursor) - 5) * MenuShape.row, 0px, max(0px, self.content-height - self.height));
             choice-rows := VerticalLayout {
                 padding: MenuShape.inset;
                 for i in root.count: Rectangle {
                     height: MenuShape.row;
                     border-radius: MenuShape.inner;
-                    background: Theme.wash(oa.has-hover, oa.pressed, transparent);
+                    accessible-role: button;
+                    accessible-label: root.options[root.option(i)];
+                    accessible-action-default => { root.picked(root.option(i)); root.close(); }
+                    background: Theme.wash(oa.has-hover || root.cursor == i, oa.pressed, transparent);
                     HorizontalLayout {
                         padding-left: 8px;
                         padding-right: 8px;
@@ -9692,8 +9717,14 @@ component SettingLine inherits VerticalLayout {
     }
 }
 
-// A short, scrollable popover. The player and library keep their full width.
-component DevicesView inherits Popover {
+// Hardware routes belong to the local player. Remote destinations keep their own rows.
+component DevicesView inherits Rectangle {
+    in property <length> foot;
+    in property <[string]> options;
+    in property <int> chosen;
+    callback refresh();
+    callback choose(int);
+    property <bool> here: Jam.guest || (root.devices.length > 0 && root.devices[0].active);
     in property <[DeviceRow]> devices;
     in property <bool> pair;
     in property <string> more;
@@ -9704,50 +9735,78 @@ component DevicesView inherits Popover {
     in property <[string]> jams;
     in property <bool> joining;
     callback join-one(int);
-    out property <length> wanted: rows.preferred-height + 12px;
-    TouchArea {}
     Flickable {
-        x: 6px;
-        y: 6px;
-        width: parent.width - 12px;
-        height: parent.height - 12px;
+        x: 10px;
+        width: parent.width - 20px;
         content-width: self.width;
-        content-height: rows.preferred-height;
+        content-height: max(self.height, rows.preferred-height);
         rows := VerticalLayout {
             width: parent.width;
-            alignment: start;
-            HorizontalLayout {
-                height: 44px;
-                padding-left: 10px;
-                Text {
-                    text: L10n.t("Playing on");
-                    color: Theme.text;
-                    font-size: 17px;
-                    font-weight: 600;
-                    vertical-alignment: center;
-                    horizontal-stretch: 1;
+            height: parent.content-height;
+            padding-bottom: root.foot + 10px;
+            Text {
+                height: 40px;
+                text: Jam.guest ? L10n.t("Listening along") : L10n.t("Playing on");
+                color: Theme.text;
+                font-weight: 600;
+                font-size: 17px;
+                vertical-alignment: center;
+            }
+            if root.devices.length > 0: PanelRow {
+                icon: Glyphs.device(root.devices[0].kind);
+                title: root.devices[0].name;
+                lit: root.here;
+                clicked => {
+                    if root.devices[0].controls != "" { root.control-action(root.devices[0].controls); }
+                    else if !root.here { root.pick(""); }
                 }
-                if !Jam.guest: IconButton {
-                    y: (parent.height - self.height) / 2;
-                    glyph: Icons.settings;
-                    accessible-label: L10n.t("Your devices");
-                    size: 36px;
-                    icon: 19px;
-                    clicked => { root.control-action("your-devices"); }
+                if root.here: VerticalLayout {
+                    alignment: center;
+                    Icon { glyph: root.devices[0].controls != "" ? Icons.nav-arrow-right : Icons.check; colour: Theme.accent; width: 18px; height: 18px; }
                 }
             }
-            for d in root.devices: PanelRow {
-                icon: Glyphs.device(d.kind);
-                title: d.name;
-                line: d.line;
-                lit: d.active;
-                clicked => {
-                    if d.controls != "" { root.control-action(d.controls); }
-                    else if !d.active { root.pick(d.id); }
+            audio := PanelRow {
+                icon: Icons.sound-high;
+                title: L10n.t("Audio output");
+                enabled: root.here;
+                property <string> value: root.options.length > 0 ? root.options[root.chosen] : L10n.t("System default");
+                accessible-description: root.here ? self.value : L10n.t("Play here to change");
+                Text {
+                    text: !root.here ? L10n.t("Play here to change") : audio.value;
+                    color: Theme.dim;
+                    font-size: 12px;
+                    max-width: audio.width * 0.46;
+                    overflow: elide;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
                 }
-                if d.controls != "": VerticalLayout {
+                clicked => { root.refresh(); menu.show(); }
+                if root.here: VerticalLayout {
                     alignment: center;
-                    Icon { glyph: Icons.nav-arrow-right; colour: Theme.accent; width: 16px; height: 16px; }
+                    Icon { glyph: Icons.nav-arrow-down; colour: Theme.dim; width: 18px; height: 18px; }
+                }
+                property <bool> menu-open: menu.is-open;
+                menu := ChoiceMenu {
+                    opened: audio.menu-open;
+                    y: parent.height + 2px;
+                    width: audio.width;
+                    options: root.options;
+                    chosen: root.chosen;
+                    keyboard: true;
+                    picked(i) => { if root.here { root.choose(i); } }
+                }
+            }
+            if root.devices.length > 1: PanelRule {}
+            for i in max(0, root.devices.length - 1): PanelRow {
+                property <DeviceRow> d: root.devices[i + 1];
+                icon: Glyphs.device(self.d.kind);
+                title: self.d.name;
+                line: self.d.line;
+                selected: self.d.active;
+                clicked => { if !self.d.active { root.pick(self.d.id); } }
+                if root.devices[i + 1].active: VerticalLayout {
+                    alignment: center;
+                    Icon { glyph: Icons.check; colour: Theme.text; width: 18px; height: 18px; }
                 }
             }
             if root.more != "": PanelRow {
@@ -9755,12 +9814,22 @@ component DevicesView inherits Popover {
                 title: root.more;
                 clicked => { root.expand(); }
             }
+            @children
+            Rectangle { vertical-stretch: 1; }
+            if !Jam.guest && !root.pair: PanelRow {
+                icon: Icons.settings;
+                title: L10n.t("Manage devices");
+                clicked => { root.control-action("your-devices"); }
+                VerticalLayout {
+                    alignment: center;
+                    Icon { glyph: Icons.nav-arrow-right; colour: Theme.dim; width: 18px; height: 18px; }
+                }
+            }
             if root.pair: PanelRow {
                 icon: Icons.plus;
                 title: L10n.t("Pair a device");
                 clicked => { root.control-action("sync-pair"); }
             }
-            @children
             if !Jam.guest && (Jam.on || Jam.hosting || Jam.note != ""): PanelRule {}
             if Jam.hosting || Jam.guest: JamRow { calls: true; }
             if !Jam.hosting && !Jam.guest && root.jams.length > 0: PanelRow {
@@ -13322,15 +13391,17 @@ export component AppWindow inherits Window {
     in property <bool> sleeved;
     // The plugins' rows the devices panel shows too.
     in property <[SettingRow]> device-plugin-rows;
-    in-out property <bool> output-open;
-    in-out property <length> output-x: root.width - 180px;
+    out property <bool> output-open: root.full-player ? root.full-panel == Panel.devices : root.inspector == Panel.devices;
+    in property <[string]> audio-options;
+    in property <int> audio-chosen;
+    callback refresh-outputs();
     in-out property <bool> output-expanded;
     in property <[string]> output-order;
     in property <string> output-more;
     in property <bool> output-pair;
     changed output-open => {
         if !self.output-open { self.output-expanded = false; }
-        self.player-changed();
+        else { self.refresh-outputs(); }
     }
     // One's settings in a dialog, or a page of a plugin's the panel opened; its plugin's pages open in it,
     // and closing it is the `device-close` action.
@@ -13861,10 +13932,6 @@ export component AppWindow inherits Window {
     keys := FocusScope {
         init => { self.focus(); }
         key-pressed(e) => {
-            if e.text == Key.Escape && root.output-open && !root.dialog-open {
-                root.output-open = false;
-                return accept;
-            }
             if e.text == Key.Escape && root.full-player {
                 root.full-player = false;
                 return accept;
@@ -18192,7 +18259,7 @@ export component AppWindow inherits Window {
                     width: self.preferred-width;
                     y: sheet.tabs-y;
                     current: root.shown-panel;
-                    devices: false;
+                    devices: root.devices-on;
                     picked(p) => { root.inspector = root.inspector == p ? Panel.none : p; }
                 }
                 if root.shown-panel == Panel.lyrics && (root.lyrics-lines.length == 0 || root.lyrics-waiting): Text {
@@ -18354,6 +18421,40 @@ export component AppWindow inherits Window {
                             color: Theme.faint;
                             font-size: 11px;
                         }
+                    }
+                }
+                if root.shown-panel == Panel.devices: DevicesView {
+                    y: sheet.content-y;
+                    height: parent.height - sheet.content-y;
+                    foot: sheet.foot;
+                    devices: root.devices;
+                    more: root.output-more;
+                    pair: root.output-pair;
+                    expand => { root.output-expanded = true; root.player-changed(); }
+                    options: root.audio-options;
+                    chosen: root.audio-chosen;
+                    refresh => { root.refresh-outputs(); }
+                    choose(i) => { root.setting-chosen("!device", i); }
+                    control-action(name) => {
+                        if name == "your-devices" || (name == "sync-pair" && !root.can-pair) {
+                            root.inspector = Panel.none;
+                            root.full-player = false;
+                            root.setting-action("your-devices");
+                        } else { root.setting-action(name); }
+                    }
+                    pick(id) => { root.pick-device(id); }
+                    join-jam => { root.join-open = true; }
+                    jams: root.join-nearby;
+                    joining: root.join-busy;
+                    join-one(i) => { root.join-nearby-picked(i); }
+                    for r in root.device-plugin-rows: SettingLine {
+                        item: r;
+                        flat: true;
+                        toggled(name, on) => { root.setting-toggled(name, on); }
+                        chosen(name, i) => { root.setting-chosen(name, i); }
+                        action(name) => { root.setting-action(name); }
+                        slid(name, v, last) => { root.setting-slid(name, v, last); }
+                        typed(name, text) => { root.setting-typed(name, text); }
                     }
                 }
                 if root.shown-panel == Panel.queue && root.panel-in > 0: QueueView {
@@ -18802,8 +18903,8 @@ export component AppWindow inherits Window {
                                 TouchArea {
                                     mouse-cursor: pointer;
                                     clicked => {
-                                        root.output-x = self.absolute-position.x;
-                                        root.output-open = true;
+                                        root.full-player = false;
+                                        root.inspector = Panel.devices;
                                     }
                                 }
                             }
@@ -19195,35 +19296,24 @@ export component AppWindow inherits Window {
                 y: full-screen.toolbar-y;
                 current: root.full-panel;
                 devices: root.devices-on;
-                picked(p) => {
-                    if p == Panel.devices {
-                        root.output-x = self.absolute-position.x + 20px;
-                        root.output-open = true;
-                    } else { root.full-panel = p; }
-                }
+                picked(p) => { root.full-panel = p; }
             }
-        }
-
-        output-popup := Rectangle {
-            property <float> showing: root.output-open ? 1 : 0;
-            animate showing { duration: Motion.reduced ? 0ms : 160ms; easing: ease-out; }
-            visible: self.showing > 0;
-            opacity: self.showing;
-            if self.visible: TouchArea { clicked => { root.output-open = false; } }
-            if self.visible: DevicesView {
-                width: min(320px, parent.width - 16px);
-                property <length> bottom: root.full-player ? root.height - 12px : root.height - Chrome.bottom-room - 6px;
-                x: clamp(root.output-x - self.width / 2, 8px, parent.width - self.width - 8px);
-                height: min(self.wanted, self.bottom - 8px);
-                animate height { duration: Motion.reduced ? 0ms : 180ms; easing: ease-out; }
-                y: root.full-player ? min(56px, self.bottom - self.height) : self.bottom - self.height;
+            if full-screen.visible && root.full-panel == Panel.devices: DevicesView {
+                x: full-screen.panel-x - 16px;
+                width: parent.width - self.x - (root.stacked-player ? 8px : 60px);
+                y: 64px;
+                height: root.stacked-player ? full-screen.panel-height : root.height - 64px - 40px;
                 devices: root.devices;
                 more: root.output-more;
                 pair: root.output-pair;
                 expand => { root.output-expanded = true; root.player-changed(); }
+                options: root.audio-options;
+                chosen: root.audio-chosen;
+                refresh => { root.refresh-outputs(); }
+                choose(i) => { root.setting-chosen("!device", i); }
                 control-action(name) => {
                     if name == "your-devices" || (name == "sync-pair" && !root.can-pair) {
-                        root.output-open = false;
+                        root.inspector = Panel.none;
                         root.full-player = false;
                         root.setting-action("your-devices");
                     } else { root.setting-action(name); }
@@ -22170,7 +22260,6 @@ export component PlayerBar inherits Window {
         border-width: 1px;
         border-color: Theme.outline;
     }
-    out property <length> output-x: controls.output-x;
     controls := PlayerControls {
         width: parent.width;
         height: parent.height;

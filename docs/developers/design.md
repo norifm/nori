@@ -106,14 +106,14 @@ surfaces form the season's “paper”. Derive grays from ink.
 - Use ink for playback controls and a muted shade for secondary labels and inactive controls.
 - Draw the seek bar track at 22% ink, the played portion in ink and the playhead in the accent.
   Once a transition is planned, mark its range at 45% ink.
-- Open **Playing on** above the output button on desktop and in browsers from 1000 px wide.
-  Use a bottom sheet on smaller screens. Mark the current output first. Keep volume in the
-  player. The gear opens **Your devices** for pairing. See [Remote control](sync.md#remote-control).
-- Open lyrics and queue in a full-height sidebar on the right from 1000 px on the web
+- Keep this device first in Devices. Show **Audio output** directly below it. On desktop, open
+  a menu over the rows below, keeping the player and panel in place. Mark the playing device
+  without reordering the list. See [Remote control](sync.md#remote-control).
+- Open devices, lyrics and queue in a full-height sidebar on the right from 1000 px on the web
   and from 760 px on desktop. Use the page background and a hairline border. Align its tabs with
   the top pill. As the panel slides in, narrow the page and recenter the pills with the same
   easing. Collapse tab labels and volume first when a pill runs out of space. Last, fold the
-  lyrics and queue buttons into one that toggles the panel shown last. Keep Search
+  devices, lyrics and queue buttons into one that toggles the panel shown last. Keep Search
   reachable at every width. If its hint won’t fit, show the icon. Give the active field the
   full row beside Close in a narrow window. Closing it restores the surrounding controls.
 - In narrower browser windows, open the panel as a sheet. Click outside it to dismiss.

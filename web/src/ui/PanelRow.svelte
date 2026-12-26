@@ -5,9 +5,10 @@
   let { icon, title, sub = "", lit = false, onclick, end, ...rest }: { icon: string; title: string; sub?: string; lit?: boolean; onclick?: () => void; end?: Snippet; [k: string]: unknown } = $props();
 </script>
 
-<button class="panel-row" class:lit aria-pressed={lit} {onclick} {...rest}>
+<button class="panel-row" class:lit aria-pressed={rest["data-device"] !== undefined ? lit : undefined} {onclick} {...rest}>
   <span class="disc"><Icon name={icon} /></span>
   <span class="words"><span class="title clip">{title}</span>{#if sub}<span class="sub clip">{sub}</span>{/if}</span>
+  {#if lit}<Icon name="check" />{/if}
   {@render end?.()}
 </button>
 
@@ -17,7 +18,7 @@
     align-items: center;
     gap: 10px;
     width: 100%;
-    min-height: 44px;
+    min-height: 48px;
     padding: 0 8px;
     border-radius: 10px;
     text-align: left;

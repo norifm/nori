@@ -1,6 +1,6 @@
 <script lang="ts">
   // The full player. On a wide screen, as the desktop's: the cover, the song, the seek bar, the controls
-  // and the volume in the middle of the left half; in the right half, with nothing round it, the lyrics
+  // and the volume in the middle of the left half; in the right half, with nothing round it, the devices, the lyrics
   // or the queue (with the jam over it) under their tabs, one always showing. On a phone the
   // cover, the song and the controls, the pane in the cover's place. It wears the season's paper dyed with
   // the cover, the cover blurred behind it (not in Midnight). A right click on the cover or the song opens
@@ -89,7 +89,7 @@
       <div class="line clip">
         {#if s.artistId}<a href={itemHref("artist", s.artistId, s)} onclick={(e) => leave(e, "artist", s.artistId!)}>{s.artist}</a>{:else}{s.artist}{/if}{#if s.album || s.albumId}<span class="album">&nbsp;— {#if s.albumId}<a href={itemHref("album", s.albumId, s)} onclick={(e) => leave(e, "album", s.albumId!)}>{s.album || W.single}</a>{:else}{s.album}{/if}</span>{/if}
       </div>
-      {#if !n?.asks}<OutputButton named />{/if}
+      <OutputButton named />
       {#if player.held}<button class="badge held" onclick={() => player.unhold()}>{W.tapToPlay}</button>{/if}
       <div class="seek"><Seek mixing={n?.mixing ? W.autoMix : ""} /></div>
       <div class="transport" class:local={!!remote.guestAudio}><Controls big /></div>
@@ -143,7 +143,7 @@
         <button class="glyph quiet" class:on={pane === "queue"} aria-pressed={pane === "queue"} aria-label={W.queue} title={W.queue} data-pane="queue" onclick={() => ui.show("queue")}><Icon name="playlist" /></button>
       </div>
       <div class="badges">
-        {#if !n?.asks}<OutputButton named />{/if}
+        <OutputButton named />
         {#if n?.device && !n.jam}<Volume />{/if}
         {#if n?.mixing}<span class="badge">{W.autoMix}</span>{/if}
         {#if remote.adminSpeaker}<Volume speakerOnly />{:else if n?.jam}<span class="badge">{remote.guestAudio === "HostPaused" ? W.jamHostPaused : W.jam}</span>{/if}

@@ -38,6 +38,13 @@ fn jam_rig(width: f32, height: f32, night: bool) -> Rig {
     jam.set_along(true);
     jam.set_remote_songs_offered(true);
     ui.set_inspector(Panel::Queue);
+    // The test backend draws the top pill in a second window. Keep it beside the sidebar.
+    let page = width - ui.get_dock_w();
+    let w = (page - 32.).clamp(200., 1040.);
+    ui.global::<crate::Chrome>().set_top_w(w);
+    ui.global::<crate::Chrome>().set_top_x((page - w) / 2.);
+    r.top.window().set_size(slint::LogicalSize::new(w, 48.));
+    r.top.set_room(w);
     r
 }
 
@@ -182,7 +189,7 @@ fn a_note_repeats_nothing_the_queue_or_the_devices_show() {
     ui.set_inspector(Panel::Lyrics);
     r.settle();
     assert!(!ui.get_jam_seen());
-    ui.set_output_open(true);
+    ui.set_inspector(Panel::Devices);
     r.settle();
     assert!(ui.get_jam_seen());
     assert_eq!(seen.get(), 1, "a note already up goes as the devices open");
@@ -260,9 +267,9 @@ fn pictures() {
             r.shot(&name("queue-host-requests"));
             open("More", "jam-requests");
             open("Invite", "invite-knock");
-            ui.set_output_open(true);
+            ui.set_inspector(Panel::Devices);
             r.shot(&name("devices-host"));
-            ui.set_output_open(false);
+            ui.set_inspector(Panel::Queue);
             jam.set_hosting(false);
             jam.set_guest(true);
             jam.set_theirs(true);
@@ -286,9 +293,8 @@ fn output_pictures() {
     for (tone, night) in [("day", false), ("night", true)] {
         let r = jam_rig(1050.0, 780.0, night);
         let ui = &r.ui;
-        ui.set_inspector(Panel::None);
-        ui.set_output_x(830.);
-        ui.set_output_open(true);
+        ui.set_audio_options(model(["System default", "Built-in speakers", "Scarlett 2i2", "Virtual Cable", "WH-1000XM5"].map(Into::into).to_vec()));
+        ui.set_inspector(Panel::Devices);
         let local = crate::DeviceRow { name: "This computer".into(), active: true, ..Default::default() };
         ui.set_devices(model(vec![local.clone()]));
         ui.set_output_pair(true);
@@ -319,4 +325,51 @@ fn output_pictures() {
         ui.set_output_more("".into());
         shot("expanded");
     }
+}
+
+#[test]
+fn output_menu_preserves_the_panel_and_rows() {
+    use slint::platform::Key;
+    use super::tests::chord;
+    let r = jam_rig(1050., 780., false);
+    let ui = &r.ui;
+    ui.set_inspector(Panel::Devices);
+    ui.set_audio_options(model(["System default", "Built-in speakers", "Scarlett 2i2", "Virtual Cable", "WH-1000XM5"].map(Into::into).to_vec()));
+    let weak = ui.as_weak();
+    ui.on_setting_chosen(move |key, index| {
+        assert_eq!(key, "!device");
+        weak.unwrap().set_audio_chosen(index);
+    });
+    let mut rows = vec![
+        crate::DeviceRow { name: "This computer".into(), active: true, ..Default::default() },
+        crate::DeviceRow { name: "Studio Mac".into(), id: "mac".into(), ..Default::default() },
+        crate::DeviceRow { name: "Pixel".into(), id: "pixel".into(), kind: 1, ..Default::default() },
+        crate::DeviceRow { name: "Kitchen".into(), id: "kitchen".into(), kind: 5, ..Default::default() },
+    ];
+    ui.set_devices(model(rows.clone()));
+    ui.global::<Jam>().set_hosting(true);
+    join(ui, 3);
+    r.shot("desktop-local");
+    let anchors = || ["Audio output", "Studio Mac", "Your Jam"].map(|s| place(&r, s));
+    let before = anchors();
+    click(&r, "Audio output");
+    r.shot("desktop-dropdown");
+    assert_eq!(anchors(), before);
+    chord(ui, &[], Key::Escape);
+    r.settle();
+    assert_eq!(ui.get_inspector(), Panel::Devices);
+    assert_eq!(ui.get_audio_chosen(), 0);
+    click(&r, "Audio output");
+    r.settle();
+    for _ in 0..3 { chord(ui, &[], Key::DownArrow); }
+    chord(ui, &[], Key::Return);
+    r.shot("desktop-selected");
+    assert_eq!(ui.get_audio_chosen(), 3);
+    assert_eq!(anchors(), before);
+    rows[0].active = false;
+    rows[1].active = true;
+    ui.set_devices(model(rows));
+    r.shot("desktop-remote");
+    assert_eq!(anchors(), before);
+    assert!(shown(&r, "Play here to change"));
 }

@@ -1294,4 +1294,6 @@
     <string name="sync_keep_both">都保留</string>
     <string name="sync_other_account">此設定檔與 %1$s 同步。請登入該帳號。</string>
     <string name="sync_other_account_unnamed">此設定檔與另一個帳號同步。請登入那個帳號。</string>
+    <string name="play_here_to_change">在此播放以更改</string>
+    <string name="manage_devices">管理裝置</string>
 </resources>

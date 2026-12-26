@@ -2,6 +2,8 @@ package dev.nori.music.app.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.Box
 import androidx.compose.ui.draw.clip
 import dev.nori.music.ffi.PlaceInput
@@ -18,6 +20,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -31,13 +35,16 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -49,6 +56,7 @@ import dev.nori.music.app.R
 import dev.nori.music.app.vm.RemoteViewModel
 import dev.nori.music.ffi.remote.DeviceKind
 import dev.nori.music.ffi.remote.Refusal
+import kotlinx.coroutines.launch
 
 /** A device's glyph. */
 internal fun kindIcon(kind: DeviceKind): ImageVector = when (kind) {
@@ -105,6 +113,11 @@ fun DevicesSheet(open: Boolean, at: JamPage?, onDismiss: () -> Unit, onOutput: (
     val player: dev.nori.music.app.vm.PlayerViewModel = viewModel()
     val nav = LocalNav.current
     NoriSheet(open, onDismiss) {
+        // Let the sheet finish sliding away before asking Android to show its own chooser.
+        var showPicker by remember { mutableStateOf(false) }
+        val openPicker by rememberUpdatedState(onOutput)
+        DisposableEffect(Unit) { onDispose { if (showPicker) openPicker() } }
+        LaunchedEffect(open) { if (open) showPicker = false }
         // Other devices are looked for only with remote control on; a plugin's rows alone need none of it.
         if (remote) LifecycleResumeEffect(Unit) { vm.watch(true); onPauseOrDispose { vm.watch(false) } }
         LifecycleResumeEffect(Unit) { plugins.outputPicker(true); onPauseOrDispose { plugins.outputPicker(false) } }
@@ -139,7 +152,13 @@ fun DevicesSheet(open: Boolean, at: JamPage?, onDismiss: () -> Unit, onOutput: (
         val output by sound.currentOutput.collectAsStateWithLifecycle()
         // The headphones playing now, when a plugin controls them; their page while it is open.
         val here = remember(controlled, output) { dev.nori.music.ffi.plugins.controlledOnOutput(controlled, output) }
-        var expanded by remember { mutableStateOf(false) }
+        val sync: dev.nori.music.app.vm.SyncViewModel = viewModel()
+        val account by sync.view.collectAsStateWithLifecycle()
+        val cards by plugins.cards.collectAsStateWithLifecycle()
+        val guest = destination is dev.nori.music.ffi.Destination.Guest
+        val manage = { onDismiss(); nav.settingsGroup(dev.nori.music.app.vm.YOUR_DEVICES) }
+        val listScroll = rememberScrollState()
+        var inviteFromJam by remember(hosted?.link) { mutableStateOf(false) }
         val order = remember { arrayOf(emptyList<String>()) }
         val pageDevice = (page as? RoomPage.Device)?.let { p -> controlled.firstOrNull { it.id == p.id } }
         // What is showing: a page whose reason for being is gone is the main one.
@@ -151,145 +170,175 @@ fun DevicesSheet(open: Boolean, at: JamPage?, onDismiss: () -> Unit, onOutput: (
             page == RoomPage.Start && jam == null -> page
             else -> RoomPage.Main
         }
-        BackHandler(showing != first) { page = first }
-        // One page fades into the next, as the sheet takes the new one's height.
-        androidx.compose.animation.AnimatedContent(
-            showing,
-            transitionSpec = {
-                (AppMotion.appear() togetherWith AppMotion.vanish()).using(
-                    androidx.compose.animation.SizeTransform(clip = false) { _, _ -> AppMotion.settle() },
-                )
-            },
-            label = "devices page",
-        ) { p ->
-        // Leaving because its device went, the page keeps drawing the device while it fades.
-        val heldDevice = remember { arrayOfNulls<dev.nori.music.ffi.plugins.ControlledDevice>(1) }
-        val shownDevice = (p as? RoomPage.Device)?.let { d -> controlled.firstOrNull { it.id == d.id } ?: heldDevice[0] }
-        heldDevice[0] = shownDevice
-        // Kept below the status bar: a sheet reaching under it has its content pushed back down as it arrives.
+        val back = {
+            page = if (showing == RoomPage.Invite && inviteFromJam) RoomPage.Jam else first
+            inviteFromJam = false
+        }
+        BackHandler(showing != first, back)
+        // Reserve the list's room once per opening. Discoveries and page changes must not move
+        // the handle, the pairing row, or the actions at the foot of the sheet.
         val density = androidx.compose.ui.platform.LocalDensity.current
         val window = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.height
         val tallest = with(density) { (window - statusBarRoom.getTop(density) - gestureBarRoom.getBottom(density)).toDp() } - SHEET_ROOM
-        val scroll = rememberScrollState()
+        val height = remember {
+            when {
+                at != null || devices.isNotEmpty() || account.paired || targets.isNotEmpty() || cast != null || reached.isNotEmpty() || here != null -> 390.dp
+                !jams && jam == null -> 246.dp
+                else -> 306.dp
+            }
+        }
         val paper = MaterialTheme.colorScheme.surfaceContainer
-        Column(Modifier.heightIn(max = tallest).fadesUnderTitle(scroll, paper).fadesAtFoot(scroll, paper).verticalScroll(scroll).windowInsetsPadding(gestureBarRoom)) {
-            if (shownDevice != null) {
-                SheetTitle(shownDevice.name)
-                SheetRow(words(R.string.devices_output), Iconoir.SoundHigh, false, onOutput)
-                ControlledDevicePage(plugins, shownDevice)
-            } else if (p == RoomPage.Invite) {
-                SheetTitle(words(R.string.jam_invite_title))
-                seen[0]?.let { j ->
-                    // Over the code, which stays where a camera is on it as the sheet grows.
-                    Column(Modifier.animateContentSize(AppMotion.settle())) { Knocks(j) }
-                    j.link?.let { InviteBody(it) }
+        androidx.compose.animation.AnimatedContent(
+            showing, Modifier.windowInsetsPadding(gestureBarRoom).height(height.coerceAtMost(tallest.coerceAtLeast(0.dp))),
+            transitionSpec = { (AppMotion.appear() togetherWith AppMotion.vanish()).using(null) },
+            label = "devices page",
+        ) { p ->
+            // Leaving because its device went, the page keeps drawing the device while it fades.
+            val heldDevice = remember { arrayOfNulls<dev.nori.music.ffi.plugins.ControlledDevice>(1) }
+            val shownDevice = (p as? RoomPage.Device)?.let { d -> controlled.firstOrNull { it.id == d.id } ?: heldDevice[0] }
+            heldDevice[0] = shownDevice
+            val scroll = if (p == RoomPage.Main) listScroll else rememberScrollState()
+            // On very short screens let the whole page scroll so the footer cannot hide the list.
+            val compact = tallest < 304.dp || density.fontScale > 1.4f
+            val scrolling = Modifier.fadesUnderTitle(scroll, paper).fadesAtFoot(scroll, paper).verticalScroll(scroll)
+            Column(if (compact) scrolling else Modifier) {
+                val title = when (p) {
+                    RoomPage.Main -> words(R.string.devices_title)
+                    RoomPage.Invite -> words(R.string.jam_invite_title)
+                    RoomPage.Jam -> jamName(seen[0])
+                    RoomPage.Join -> words(R.string.jam_join_title)
+                    RoomPage.Start -> words(R.string.jam_start)
+                    is RoomPage.Device -> shownDevice?.name.orEmpty()
                 }
-            } else if (p == RoomPage.Jam) {
-                SheetTitle(jamName(seen[0]))
-                seen[0]?.let { j -> JamBody(j, { player.cover(it, CoverSize.ROW) }, { page = RoomPage.Invite }) { if (at != null) onDismiss() else page = RoomPage.Main } }
-            } else if (p == RoomPage.Join) {
-                SheetTitle(words(R.string.jam_join_title))
-                JoinPage(vm, onDismiss)
-            } else if (p == RoomPage.Start) {
-                SheetTitle(words(R.string.jam_start))
-                JamStartPage(vm)
-            } else {
-                val sync: dev.nori.music.app.vm.SyncViewModel = viewModel()
-                val account by sync.view.collectAsStateWithLifecycle()
-                val cards by plugins.cards.collectAsStateWithLifecycle()
-                val guest = destination is dev.nori.music.ffi.Destination.Guest
-                val manage = { onDismiss(); nav.settingsGroup(dev.nori.music.app.vm.YOUR_DEVICES) }
-                Row(Modifier.fillMaxWidth().padding(end = SHEET_SIDE), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.weight(1f).padding(top = 8.dp)) { SheetTitle(words(R.string.devices_title)) }
-                    if (!guest) Box(Modifier.size(48.dp).clip(TileShape).clickable { manage() }, contentAlignment = Alignment.Center) {
-                        Icon(Iconoir.Settings, words(R.string.settings_your_devices), Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (p != first) GlyphButton(Iconoir.ArrowLeft, say.setupBack, Modifier.padding(start = SHEET_SIDE), onClick = back)
+                    Box(Modifier.weight(1f).padding(top = 8.dp)) { SheetTitle(title) }
+                    val scope = rememberCoroutineScope()
+                    if (p == RoomPage.Main && !compact && scroll.canScrollForward) {
+                        TextAction(say.more, {
+                            scope.launch { scroll.animateScrollBy(scroll.viewportSize * 0.8f, AppMotion.settle()) }
+                        }, Modifier.padding(end = SHEET_SIDE))
                     }
                 }
-                Column(Modifier.padding(horizontal = SHEET_SIDE).animateContentSize(AppMotion.settle())) {
-                    if (!guest) {
-                        val places = remember(destination, mirror?.id, here, cast, targets, devices, reached, account.devices, expanded) {
-                            fun speaker(id: String, name: String, plugin: String) = PlaceInput(id, name, plugin, false, false, false)
-                            val list = PlaceList(
-                                mirror?.id, here?.name, cast?.let { speaker("", it.device, it.plugin) },
-                                devices.map { d -> PlaceInput(d.id, d.name, "", d.state?.playing == true && !d.now?.title.isNullOrEmpty(), d.refused != null, d.state == null && !d.elsewhere) },
-                                targets.map { speaker(it.id, it.name, it.plugin) },
-                                reached.map { it.output.let { o -> speaker(o.id, o.name, o.plugin) } },
-                                account.devices.isNotEmpty(),
-                            )
-                            dev.nori.music.ffi.places(destination, list, order[0], expanded).also { order[0] = it.order }
+                Column((if (compact) Modifier else Modifier.weight(1f).then(scrolling)).padding(horizontal = if (p == RoomPage.Main) SHEET_SIDE else 0.dp)) {
+                    if (shownDevice != null) {
+                        ControlledDevicePage(plugins, shownDevice)
+                    } else if (p == RoomPage.Invite) {
+                        seen[0]?.let { j ->
+                            Column(Modifier.animateContentSize(AppMotion.settle())) { Knocks(j) }
+                            j.link?.let { InviteBody(it) }
                         }
-                        fun plugin(id: String) = when (id) {
-                            "nori.dlna", "community.dlna" -> "DLNA"
-                            "nori.chromecast" -> "Chromecast"
-                            else -> cards.firstOrNull { it.id == id }?.name ?: id
-                        }
-                        // Bind actions and labels now: rows fading out can outlive their source list.
-                        val rows = places.rows.map { row ->
-                            val i = row.index.toInt()
-                            when (row.kind) {
-                                PlaceKind.HERE -> OutputRow(row.key, words(R.string.devices_this), kindIcon(if (LocalTv.current) DeviceKind.TV else DeviceKind.PHONE), chevron = row.active) {
-                                    if (row.active) onOutput() else pick(null)
-                                }
-                                PlaceKind.HEADPHONES -> OutputRow(row.key, here?.let { d -> d.level?.let { say.withLevel(d.name, it) } ?: d.name }.orEmpty(), Iconoir.Headset, chevron = true) {
-                                    here?.let { page = RoomPage.Device(it.id) }
-                                }
-                                PlaceKind.CAST -> OutputRow(row.key, cast!!.device, castIcon(cast!!.look), if (row.detail == PlaceDetail.PLUGIN) plugin(cast!!.plugin) else null) {}
-                                PlaceKind.TARGET -> targets[i].let { t ->
-                                    OutputRow(row.key, t.name, castIcon(t.look), if (row.detail == PlaceDetail.PLUGIN) plugin(t.plugin) else null) {
-                                        sound.castTo(t)
-                                        vm.pick(null)
-                                        onDismiss()
-                                    }
-                                }
-                                PlaceKind.REACHED -> reached[i].let { r ->
-                                    OutputRow(row.key, r.output.name, outputIcon(r.output.look), words(R.string.devices_via, r.via)) {
-                                        if (cast != null) sound.endCast()
-                                        vm.castOn(r)
-                                        onDismiss()
-                                    }
-                                }
-                                PlaceKind.DEVICE -> devices[i].let { d ->
-                                    val detail = when (row.detail) {
-                                        PlaceDetail.REFUSED -> d.refused?.let { refusal(it) }
-                                        PlaceDetail.OFFLINE -> words(R.string.sync_state_offline)
-                                        PlaceDetail.PLAYING -> words(R.string.devices_playing, d.now?.title.orEmpty())
-                                        else -> null
-                                    }
-                                    OutputRow(row.key, names.getOrNull(i) ?: d.name, kindIcon(d.kind), detail) { pick(d.id) }
-                                }
-                            }.copy(active = row.active)
-                        }
-                        AnimatedRows(rows, { it.key }) { r ->
-                            DeviceRow(r.name, r.icon, r.detail, r.active, action = {
-                                if (r.chevron) Icon(Iconoir.NavArrowRight, words(R.string.devices_output), Modifier.size(20.dp))
-                            }, onClick = r.pick)
-                        }
-                        if (places.more > 0u) DeviceRow(words(R.string.devices_more, places.more.toInt()), Iconoir.NavArrowDown) { expanded = true }
-                        if (account.read && places.pair) DeviceRow(say.syncPair, Iconoir.Plus) {
-                            if (account.on) { onDismiss(); nav.go("pair-device") } else manage()
-                        }
-                        PluginDeviceSections(plugins, sound)
-                    }
-                    val start by vm.jamStarting.collectAsStateWithLifecycle()
-                    if (jam != null || jams) {
-                        if (!guest) Hairline(startIndent = GROUP_INSET)
-                        AnimatedVisibility(jam == null, enter = AppMotion.grow(), exit = AppMotion.shrink()) {
-                            Column {
-                                JamsToJoin(vm, onDismiss)
-                                val enabled = start == dev.nori.music.ffi.JamStart.OFFERED
-                                val why = if (start == dev.nori.music.ffi.JamStart.UNSUPPORTED) words(R.string.jam_unsupported) else null
-                                DeviceRow(words(R.string.jam_start), Iconoir.Community, why, enabled = enabled, wraps = true, action = {
-                                    TextAction(words(R.string.jam_join_action), { page = RoomPage.Join })
-                                }) { page = RoomPage.Start }
+                    } else if (p == RoomPage.Jam) {
+                        seen[0]?.let { j ->
+                            JamBody(j, { player.cover(it, CoverSize.ROW) }, { inviteFromJam = true; page = RoomPage.Invite }) {
+                                if (at != null) onDismiss() else page = RoomPage.Main
                             }
                         }
-                        AnimatedVisibility(jam != null, enter = AppMotion.grow(), exit = AppMotion.shrink()) {
-                            seen[0]?.let { j -> JamRow(j, calls = true, ring = { paper }, Modifier.padding(start = GROUP_INSET, end = 4.dp), { page = RoomPage.Invite }) { page = RoomPage.Jam } }
+                    } else if (p == RoomPage.Join) {
+                        JoinPage(vm, onDismiss)
+                    } else if (p == RoomPage.Start) {
+                        JamStartPage(vm)
+                    } else if (p == RoomPage.Main) {
+                        val local = destination is dev.nori.music.ffi.Destination.Here
+                        LocalOutput(output, local, guest, { pick(null) }) { showPicker = true; onDismiss() }
+                        if (!guest) {
+                            val places = remember(destination, mirror?.id, here, cast, targets, devices, reached, account.devices) {
+                                fun speaker(id: String, name: String, plugin: String) = PlaceInput(id, name, plugin, false, false, false)
+                                val list = PlaceList(
+                                    mirror?.id, here?.name, cast?.let { speaker("", it.device, it.plugin) },
+                                    devices.map { d -> PlaceInput(d.id, d.name, "", d.state?.playing == true && !d.now?.title.isNullOrEmpty(), d.refused != null, d.state == null && !d.elsewhere) },
+                                    targets.map { speaker(it.id, it.name, it.plugin) },
+                                    reached.map { it.output.let { o -> speaker(o.id, o.name, o.plugin) } },
+                                    account.devices.isNotEmpty(),
+                                )
+                                dev.nori.music.ffi.places(destination, list, order[0], true).also { order[0] = it.order }
+                            }
+                            fun plugin(id: String) = when (id) {
+                                "nori.dlna", "community.dlna" -> "DLNA"
+                                "nori.chromecast" -> "Chromecast"
+                                else -> cards.firstOrNull { it.id == id }?.name ?: id
+                            }
+                            // Bind actions and labels now: rows fading out can outlive their source list.
+                            val rows = places.rows.mapNotNull { row ->
+                                val i = row.index.toInt()
+                                when (row.kind) {
+                                    PlaceKind.HERE -> return@mapNotNull null
+                                    PlaceKind.HEADPHONES -> {
+                                        val d = here ?: return@mapNotNull null
+                                        OutputRow(row.key, d.level?.let { say.withLevel(d.name, it) } ?: d.name, Iconoir.Headset, chevron = true) {
+                                            page = RoomPage.Device(d.id)
+                                        }
+                                    }
+                                    PlaceKind.CAST -> OutputRow(row.key, cast!!.device, castIcon(cast!!.look), if (row.detail == PlaceDetail.PLUGIN) plugin(cast!!.plugin) else null) {}
+                                    PlaceKind.TARGET -> targets[i].let { t ->
+                                        OutputRow(row.key, t.name, castIcon(t.look), if (row.detail == PlaceDetail.PLUGIN) plugin(t.plugin) else null) {
+                                            sound.castTo(t)
+                                            vm.pick(null)
+                                            onDismiss()
+                                        }
+                                    }
+                                    PlaceKind.REACHED -> reached[i].let { r ->
+                                        OutputRow(row.key, r.output.name, outputIcon(r.output.look), words(R.string.devices_via, r.via)) {
+                                            if (cast != null) sound.endCast()
+                                            vm.castOn(r)
+                                            onDismiss()
+                                        }
+                                    }
+                                    PlaceKind.DEVICE -> devices[i].let { d ->
+                                        val detail = when (row.detail) {
+                                            PlaceDetail.REFUSED -> d.refused?.let { refusal(it) }
+                                            PlaceDetail.OFFLINE -> words(R.string.sync_state_offline)
+                                            PlaceDetail.PLAYING -> words(R.string.devices_playing, d.now?.title.orEmpty())
+                                            else -> null
+                                        }
+                                        OutputRow(row.key, names.getOrNull(i) ?: d.name, kindIcon(d.kind), detail) { pick(d.id) }
+                                    }
+                                }.copy(active = row.active && row.kind != PlaceKind.HEADPHONES)
+                            }
+                            AnimatedRows(rows, { it.key }) { r ->
+                                val reveal = remember { BringIntoViewRequester() }
+                                LaunchedEffect(r.active) { if (r.active) reveal.bringIntoView() }
+                                Box(Modifier.bringIntoViewRequester(reveal)) {
+                                    DeviceRow(r.name, r.icon, r.detail, r.active, enabled = !r.active, action = {
+                                        if (r.chevron) Icon(Iconoir.NavArrowRight, null, Modifier.size(20.dp))
+                                    }, onClick = r.pick)
+                                }
+                            }
+                            PluginDeviceSections(plugins, sound)
+                        }
+                        if (jam == null && jams) JamsToJoin(vm, onDismiss)
+                    }
+                }
+                if (p == RoomPage.Main) {
+                    Column(Modifier.padding(horizontal = SHEET_SIDE)) {
+                        if (!guest) {
+                            if (account.read && !account.paired && devices.isEmpty()) {
+                                DeviceRow(say.syncPair, Iconoir.Plus) {
+                                    if (account.on) { onDismiss(); nav.go("pair-device") } else manage()
+                                }
+                            } else {
+                                GroupRow(words(R.string.manage_devices), manage, icon = Iconoir.Settings, chevron = true, divider = false, minHeight = 54.dp)
+                            }
+                        }
+                        val start by vm.jamStarting.collectAsStateWithLifecycle()
+                        if (jam != null || jams) {
+                            if (!guest) Hairline(startIndent = GROUP_INSET)
+                            AnimatedVisibility(jam == null, enter = AppMotion.grow(), exit = AppMotion.shrink()) {
+                                Column {
+                                    val enabled = start == dev.nori.music.ffi.JamStart.OFFERED
+                                    val why = if (start == dev.nori.music.ffi.JamStart.UNSUPPORTED) words(R.string.jam_unsupported) else null
+                                    DeviceRow(words(R.string.jam_start), Iconoir.Community, why, enabled = enabled, wraps = true, action = {
+                                        TextAction(words(R.string.jam_join_action), { page = RoomPage.Join })
+                                    }) { page = RoomPage.Start }
+                                }
+                            }
+                            AnimatedVisibility(jam != null, enter = AppMotion.grow(), exit = AppMotion.shrink()) {
+                                seen[0]?.let { j -> JamRow(j, calls = true, ring = { paper }, Modifier.padding(horizontal = GROUP_INSET), { page = RoomPage.Invite }) { page = RoomPage.Jam } }
+                            }
                         }
                     }
                 }
             }
-        }
         }
     }
 }
@@ -367,7 +416,9 @@ private fun JoinPage(vm: RemoteViewModel, onJoined: () -> Unit) {
     if (nearby.isNotEmpty()) {
         GroupLabel(words(R.string.devices_nearby))
         GroupCard(Modifier.padding(bottom = 8.dp).testTag("nearby-jams")) {
-            nearby.forEachIndexed { i, j -> SheetRow(words(R.string.jam_nearby_host, j.host), Iconoir.AntennaSignal, divider = i < nearby.lastIndex) { join(j.link) } }
+            nearby.forEachIndexed { i, j ->
+                GroupRow(words(R.string.jam_nearby_host, j.host), { join(j.link) }, icon = Iconoir.AntennaSignal, divider = i < nearby.lastIndex)
+            }
         }
     }
     if (pasting) {
@@ -431,8 +482,7 @@ fun DevicesHost(open: Boolean, at: JamPage?, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val tell = LocalMessages.current
     val remote = prefs.remoteControl && LocalRules.current.remote
-    // A guest has no devices to choose from, but its jam's page.
-    DevicesSheet(open, at, onDismiss, { onDismiss(); openOutputPicker(context, output, tell) }, prefs.remoteControl, remote, settings)
+    DevicesSheet(open, at, onDismiss, { openOutputPicker(context, output, tell) }, prefs.remoteControl, remote, settings)
 }
 
 /** The icon of what a plugin casts to. */
@@ -451,33 +501,53 @@ private fun outputIcon(look: dev.nori.music.ffi.remote.OutputLook) = when (look)
     dev.nori.music.ffi.remote.OutputLook.TV -> Iconoir.Airplay
 }
 
-/** A row of the sheet that is not a device. */
+/** The player and its physical output are separate choices. A guest can change only the latter. */
 @Composable
-private fun SheetRow(name: String, icon: ImageVector, divider: Boolean, onClick: () -> Unit) = GroupRow(name, onClick, icon = icon, divider = divider)
+private fun LocalOutput(output: String, local: Boolean, guest: Boolean, playHere: () -> Unit, onOutput: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    val route = remember(output) { dev.nori.music.ffi.devices.outputLook(output) }
+    val enabled = local || guest
+    val plate = if (enabled) Modifier.background(scheme.primary.copy(alpha = 0.1f)) else Modifier.border(HAIRLINE, scheme.outlineVariant, TileShape)
+    Column(Modifier.clip(TileShape).then(plate)) {
+        if (!guest) {
+            DeviceRow(words(R.string.devices_this), kindIcon(if (LocalTv.current) DeviceKind.TV else DeviceKind.PHONE), active = local, enabled = !local, local = true, onClick = playHere)
+            Hairline(startIndent = GROUP_INSET * 2 + GROUP_ICON)
+        }
+        GroupRow(
+            words(R.string.devices_output), onOutput.takeIf { enabled },
+            subtitle = if (enabled) null else words(R.string.play_here_to_change),
+            value = say.outputName(route.port, route.name), wrapTitle = true,
+            icon = if (route.glyph == dev.nori.music.ffi.devices.OutputGlyph.PHONE) Iconoir.SoundHigh else outputIcon(route.glyph, LocalTv.current),
+            chevron = enabled, divider = false, minHeight = 56.dp,
+        )
+    }
+    Spacer(Modifier.height(8.dp))
+}
 
 /** A disabled row can still have an independent end action, such as joining a jam. */
 @Composable
 internal fun DeviceRow(
     name: String, icon: ImageVector, subtitle: String? = null, active: Boolean = false,
-    enabled: Boolean = true, wraps: Boolean = false, action: (@Composable () -> Unit)? = null, onClick: () -> Unit,
+    enabled: Boolean = true, wraps: Boolean = false, local: Boolean = false, action: (@Composable () -> Unit)? = null, onClick: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
     val ink = when {
-        active -> scheme.primary
-        enabled -> scheme.onSurface
+        active && local -> scheme.primary
+        active || enabled -> scheme.onSurface
         else -> scheme.onSurfaceVariant
     }
-    Column(Modifier.clip(TileShape).background(if (active) scheme.primary.copy(alpha = 0.1f) else Color.Transparent).semantics { selected = active }) {
+    Column(Modifier.clip(TileShape).background(if (active && !local) scheme.surface else Color.Transparent).semantics { selected = active }) {
         Row(
-            Modifier.fillMaxWidth().heightIn(min = 54.dp).clickable(enabled = enabled, onClick = onClick).padding(horizontal = GROUP_INSET, vertical = 4.dp),
+            Modifier.fillMaxWidth().heightIn(min = 54.dp).then(if (active) Modifier else Modifier.clickable(enabled = enabled, onClick = onClick)).padding(horizontal = GROUP_INSET, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(icon, null, Modifier.size(GROUP_ICON), tint = ink)
             Spacer(Modifier.width(GROUP_INSET))
             Column(Modifier.weight(1f)) {
-                Text(name, style = MaterialTheme.typography.bodyLarge, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(name, style = MaterialTheme.typography.bodyLarge, fontWeight = if (active) FontWeight.SemiBold else null, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (!subtitle.isNullOrEmpty()) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = if (wraps) 3 else 1, overflow = TextOverflow.Ellipsis)
             }
+            if (active) Icon(Iconoir.Check, null, Modifier.size(22.dp), tint = ink)
             action?.invoke()
         }
     }

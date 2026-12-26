@@ -132,7 +132,7 @@ class Remote {
   private asking: { call: JamCall; seen: boolean } | null = null;
 
   /** The queue, the devices or the jam's dialog shows who and what waits, so no toast says it too. */
-  callsShown = $derived(ui.jam === "jam" || !!ui.output || (ui.full ? ui.pane : ui.side) === "queue");
+  callsShown = $derived(ui.jam === "jam" || ui.output || (ui.full ? ui.pane : ui.side) === "queue");
 
   /** They came up: a toast already asking goes. */
   callSeen() {

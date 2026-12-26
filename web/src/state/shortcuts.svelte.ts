@@ -364,8 +364,7 @@ function pressed(e: KeyboardEvent) {
       break;
     case "c":
     case "C":
-      if (!remote.jam?.guest) ui.show("devices");
-      else done = false;
+      ui.show("devices");
       break;
     case "F":
       if (player.song) ui.full = !ui.full;

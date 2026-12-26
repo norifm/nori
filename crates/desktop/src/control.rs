@@ -202,13 +202,10 @@ fn dispatch(ui: &AppWindow, command: Command) -> State {
             ui.invoke_go(view.shown());
         }
         Command::Panel(panel) => {
-            ui.set_output_open(matches!(panel, Panel::Devices));
-            match panel {
-                Panel::Devices => {}
-                Panel::None => ui.set_inspector(crate::Panel::None),
-                Panel::Queue => ui.set_inspector(crate::Panel::Queue),
-                Panel::Lyrics => ui.set_inspector(crate::Panel::Lyrics),
-            }
+            ui.set_inspector(match panel {
+                Panel::None => crate::Panel::None, Panel::Queue => crate::Panel::Queue,
+                Panel::Lyrics => crate::Panel::Lyrics, Panel::Devices => crate::Panel::Devices,
+            });
             ui.invoke_player_changed();
         }
         Command::PlayAlbum(id) => ui.invoke_play_album(id.into(), "".into()),
@@ -291,7 +288,7 @@ fn dispatch(ui: &AppWindow, command: Command) -> State {
         },
     }
     State {
-        view: format!("{:?}", ui.get_view()), fullscreen: ui.get_full_player(), panel: format!("{:?}", if ui.get_output_open() { crate::Panel::Devices } else { ui.get_inspector() }),
+        view: format!("{:?}", ui.get_view()), fullscreen: ui.get_full_player(), panel: format!("{:?}", ui.get_inspector()),
         playing: ui.get_playing(), buffering: ui.get_buffering(), animating: ui.window().has_active_animations(), position_ms: ui.get_position_ms(),
         duration_ms: ui.get_duration_ms(), title: ui.get_now_title().to_string(),
         artist: ui.get_now_artist().to_string(), note: ui.get_note().to_string(), note_error: ui.get_note_error(),

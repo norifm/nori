@@ -603,8 +603,8 @@ is not saved, and the device tells its user once (`SyncEvent::CopyTooLarge`).
 
 ## Remote control
 
-Open **Playing on** from the player's output button. The current output comes first. The gear
-opens **Your devices**, where you can pair even when the list is full. A plugin that controls
+Open **Devices** from the player. The local device stays first. Use **Audio output** to choose
+where it plays and **Manage devices** to pair another device. A plugin that controls
 the current headphones opens from their row. The [picker](../../crates/core/src/places.rs)
 keeps the order within each group while it is open. Give it the previous order, including
 hidden rows, and discard that order when the picker closes.
@@ -1206,7 +1206,7 @@ with its `Sockets`, its `SyncClient` and its `Reach`, and calls these:
 | A sign-in to a profile | `Client::synced_sign_in` |
 | Plugins the profiles need | `needed_plugins`, then `Kinds::install_needed` |
 | A pairing screen opened or closed | `pair_look`, then `nearby` lists the waiting devices |
-| Playing on or Join a Jam opened or closed | `jam_look`, then `nearby_jams` lists the jams shown nearby |
+| Devices or Join a Jam opened or closed | `jam_look`, then `nearby_jams` lists the jams shown nearby |
 | Show to people nearby, on the jam's sheet | `Remote::jam_nearby`; `JamView::nearby` says whether it is on |
 | A session's remote control | Hand the `Syncing` to the session (`nori_host::session::Open::sync`, Android's `Remote` constructor) |
 

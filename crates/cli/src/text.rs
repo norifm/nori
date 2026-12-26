@@ -1700,6 +1700,8 @@ pub mod hints {
     pub const QUEUE: Hints = &[("enter", "play"), ("d", "remove"), ("c", "clear"), ("w", "save"), ("K J", "move"), ("s r", "shuffle, repeat"), ("tab", "panel"), ("esc", "back")];
     pub const LYRICS: Hints = &[("enter", "play from the line"), ("[ ]", "timing"), ("tab", "panel"), ("esc", "back"), ("?", "keys")];
     pub const DEVICES: Hints = &[("enter", "play there"), ("tab", "panel"), ("esc", "back"), ("?", "keys")];
+    pub const DEVICE_CHOICE: Hints = &[("↑ ↓", "choose"), ("enter", "switch"), ("esc", "back")];
+    pub const DEVICE_OPEN: Hints = &[("enter", "open"), ("tab", "panel"), ("esc", "back"), ("?", "keys")];
     pub const DEVICE_SWITCH: Hints = &[("enter", "switch"), ("tab", "panel"), ("esc", "back"), ("?", "keys")];
     /// The repair notice's.
     pub const NOTICE: Hints = &[("esc", "close")];

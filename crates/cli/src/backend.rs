@@ -321,6 +321,7 @@ pub enum Req {
     /// Whether the library's sync runs, and how far it is.
     Sync,
     Facts,
+    Outputs,
     /// The playlists these songs may go into (the core's `playlist_choices`).
     PlaylistChoices(Vec<Song>),
     PlaylistAlbum(Fetch),
@@ -369,6 +370,7 @@ pub enum Data {
     /// Whether the library's sync runs, and how far it is where it can say.
     Sync(bool, Option<nori_core::providers::local::SyncProgress>),
     Facts(Box<Facts>),
+    Outputs(Vec<String>),
     PlaylistChoices(Vec<nori_core::menus::PlaylistChoice>),
 }
 
@@ -507,7 +509,7 @@ impl Session {
             Req::Folders => Some(PageAsk::Folders),
             Req::Stations => Some(PageAsk::Stations),
             Req::Folder(id, source) => Some(PageAsk::Folder(id, source)),
-            Req::Row { .. } | Req::Home | Req::FilteredHome(_) | Req::Browse | Req::DownloadsSize | Req::Work | Req::Sync | Req::Facts | Req::PlaylistChoices(_) | Req::PlaylistAlbum(_) => None,
+            Req::Row { .. } | Req::Home | Req::FilteredHome(_) | Req::Browse | Req::DownloadsSize | Req::Work | Req::Sync | Req::Facts | Req::Outputs | Req::PlaylistChoices(_) | Req::PlaylistAlbum(_) => None,
         };
         if let Some(ask) = ask {
             let (client, prefs) = (self.client.clone(), self.core.session.settings.current().unwrap_or_default());
@@ -599,6 +601,7 @@ impl Session {
             }
             Req::Work => send(Ok(Data::Work(self.host.progress().map(Box::new)))),
             Req::Sync => send(Ok(Data::Sync(self.host.syncing(), self.host.sync_progress()))),
+            Req::Outputs => nori_host::spawn("nori-outputs", move || send(Ok(Data::Outputs(CpalOutput::devices())))),
             Req::Facts => {
                 let (core, client, store, db, offline) = (self.core.clone(), self.client.clone(), self.store.clone(), self.db.clone(), self.offline);
                 let covers_bytes = self.covers.as_ref().map_or(0, |l| l.disk_bytes());

@@ -9,7 +9,7 @@ import { W } from "../words";
  * `mark` and has a second `line` under its name. */
 export type Item = { label: string; icon?: string; run: () => unknown; disabled?: boolean; chosen?: boolean; lit?: boolean; turns?: () => Item; mark?: { icon: ProfileIcon; letter: string; kind: string; picture?: string | null }; line?: string };
 /** What the full player shows beside the cover (on a phone: in its place). */
-export type Pane = "lyrics" | "queue";
+export type Pane = "lyrics" | "queue" | "devices";
 /** A menu's head: what it is about (a song: its cover, title and line), the bare glyphs beside its title, and
  * its format ("FLAC 16/44.1"), said on the line of glyphs under it. */
 export type Head = { title: string; line?: string; cover?: string; glyphs?: Item[]; quality?: string };
@@ -26,7 +26,7 @@ export type Anchor = {
   rowEnd?: number;
 };
 /** A menu: `head` what it is about, `tools` bare glyphs on a line under it, then its rows in groups. */
-export type Menu = { head?: Head; tools: Item[]; groups: Item[][]; at: Anchor };
+export type Menu = { head?: Head; tools: Item[]; groups: Item[][]; at: Anchor; picker?: HTMLButtonElement };
 
 /** Beside the button `e` came from. */
 export const beside = (e: MouseEvent): Anchor => {
@@ -108,7 +108,6 @@ class Ui {
     this.#full = false;
     return step;
   }
-  output = $state<DOMRect | null>(null);
   pane = $state<Pane | null>(null);
   /** On a wide screen, the sheet beside the pages and what it shows; closed while null. */
   side = $state<Pane | null>(null);
@@ -121,6 +120,7 @@ class Ui {
   tint = $state.raw<{ by: object; vars: string } | null>(null);
   /** The browser is wide enough for the top bar and the player bar (below it: the phone's layout). */
   wide = $state(matchMedia("(min-width: 720px)").matches);
+  output = $derived(this.full ? this.pane === "devices" : this.wide && this.side === "devices");
   private toastTimer: ReturnType<typeof setTimeout> | undefined;
   /** What was just taken out of the queue, while its undo is offered: what it says, and the song's id
    * (null: what a clear took). */
@@ -269,12 +269,10 @@ class Ui {
     this.editingPlaylist = null;
     this.sharing = null;
     this.jam = null;
-    this.output = null;
   }
 
   /** Joining a second Jam can start with the previous queue still open behind Devices. */
   showJamQueue() {
-    this.output = null;
     if (this.wide && !this.full) this.side = "queue";
     else {
       this.full = true;
@@ -284,13 +282,7 @@ class Ui {
 
   /** Shows `pane`: on a wide screen in the full player when it is open, else in the side sheet (closed
    * by asking for it again); on a phone in the full player, and asked again it goes back to the cover. */
-  show(pane: Pane | "devices", button?: EventTarget | null) {
-    if (pane === "devices") {
-      const anchor = button instanceof Element ? button : document.querySelector('[data-pane="devices"]');
-      this.output = this.output ? null : anchor?.getBoundingClientRect() ?? new DOMRect(innerWidth - 24, innerHeight - 80);
-      return;
-    }
-    this.output = null;
+  show(pane: Pane) {
     if (this.wide && this.full) this.pane = pane;
     else if (this.wide) this.side = this.side === pane ? null : pane;
     else {

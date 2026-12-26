@@ -989,7 +989,7 @@ fn offline_mode_from_devices_and_back_from_home() {
     key(&mut a, KeyCode::Char('C'));
     assert_eq!(a.panel, Panel::Devices);
     dump("online-devices", &draw(&mut a, 114, 28));
-    key(&mut a, KeyCode::Down);
+    key(&mut a, KeyCode::Char('G'));
     key(&mut a, KeyCode::Enter);
     assert!(a.cmds.contains(&Cmd::Setting("offlineMode".into(), "true".into())));
     let mut prefs = a.prefs.clone();
@@ -2846,6 +2846,8 @@ fn devices_panel_keeps_the_chosen_action_when_devices_appear() {
     key(&mut a, KeyCode::Char('C'));
     key(&mut a, KeyCode::Down);
     let highlighted = |a: &App| a.devices.rows()[a.devices.sel.at];
+    assert_eq!(highlighted(&a), DeviceRow::AudioOutput);
+    key(&mut a, KeyCode::Down);
     assert_eq!(highlighted(&a), DeviceRow::Pair);
     let phone = |id| device(id, "Phone", DeviceKind::Phone, None);
     a.update_devices(|d| d.list.push(phone("one")));
@@ -2855,6 +2857,7 @@ fn devices_panel_keeps_the_chosen_action_when_devices_appear() {
     assert_eq!(highlighted(&a), DeviceRow::Here, "losing Pair must never select a newly discovered output");
 
     key(&mut a, KeyCode::Down);
+    key(&mut a, KeyCode::Down);
     assert_eq!(highlighted(&a), DeviceRow::Device(0));
     a.update_devices(|d| d.list.insert(0, phone("two")));
     assert_eq!(highlighted(&a), DeviceRow::Device(1), "names can be the same");
@@ -2862,6 +2865,59 @@ fn devices_panel_keeps_the_chosen_action_when_devices_appear() {
     assert_eq!(a.cmds.last(), Some(&Cmd::Pick(Some("one".into()))));
     a.update_devices(|d| d.list.retain(|d| d.id != "one"));
     assert_eq!(highlighted(&a), DeviceRow::Here, "losing a device never selects another one");
+}
+
+#[test]
+fn devices_choose_local_sound_and_return_to_the_same_row() {
+    use crate::app::DeviceRow;
+    let mut a = app();
+    a.devices.show_offline = true;
+    key(&mut a, KeyCode::Char('C'));
+    assert!(a.devices.rows().starts_with(&[DeviceRow::Here, DeviceRow::AudioOutput]));
+    key(&mut a, KeyCode::Down);
+    let outputs = || Msg::Data(Req::Outputs, Ok(Data::Outputs(vec!["Studio DAC".into(), "Speakers".into()])));
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds.pop(), Some(Cmd::Load(Req::Outputs)));
+    key(&mut a, KeyCode::Esc);
+    a.handle(outputs());
+    assert!(a.overlay.is_none(), "late discovery must not reopen a dismissed picker");
+
+    key(&mut a, KeyCode::Enter);
+    a.handle(outputs());
+    let s = draw(&mut a, 100, 26);
+    assert!(s.contains("✓ System default") && s.contains("Studio DAC"), "{s}");
+    key(&mut a, KeyCode::Down);
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds.pop(), Some(Cmd::Device("Studio DAC".into())));
+    assert!(a.overlay.is_none() && a.full && a.panel == Panel::Devices);
+    assert_eq!(a.devices.rows()[a.devices.sel.at], DeviceRow::AudioOutput);
+    a.settings.own.device = "Studio DAC".into();
+    key(&mut a, KeyCode::Enter);
+    a.handle(outputs());
+    assert!(draw(&mut a, 80, 20).contains("✓ Studio DAC"));
+    key(&mut a, KeyCode::Up);
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds.pop(), Some(Cmd::Device(String::new())));
+
+    key(&mut a, KeyCode::Enter);
+    a.update_devices(|d| d.active = Some(("desk".into(), "Desk".into())));
+    a.handle(outputs());
+    assert!(a.overlay.is_none(), "the local picker closes when playback moves away");
+    assert_eq!(a.devices.rows()[a.devices.sel.at], DeviceRow::Here);
+}
+
+#[test]
+fn a_guest_can_choose_local_sound_without_moving_the_jam() {
+    use crate::app::DeviceRow;
+    let mut a = guest();
+    key(&mut a, KeyCode::Char('C'));
+    assert_eq!(a.devices.rows(), [DeviceRow::AudioOutput, DeviceRow::Jam]);
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds.pop(), Some(Cmd::Load(Req::Outputs)));
+    key(&mut a, KeyCode::Esc);
+    key(&mut a, KeyCode::Down);
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds.pop(), Some(Cmd::LeaveJam));
 }
 
 #[test]
@@ -2904,15 +2960,16 @@ fn devices_panel() {
     // Enter moves the music there; the keys step device by device.
     key(&mut a, KeyCode::Down);
     key(&mut a, KeyCode::Down);
+    key(&mut a, KeyCode::Down);
     key(&mut a, KeyCode::Up);
     key(&mut a, KeyCode::Enter);
     assert_eq!(a.cmds.last(), Some(&Cmd::Pick(Some("desk".into()))));
     a.devices.active = Some(("desk".into(), "Desk".into()));
     let s = draw(&mut a, 160, 30);
     assert!(s.lines().any(|l| l.contains("✓ Desk")) && !s.contains("✓ This computer"), "the tick follows the music:\n{s}");
-    key(&mut a, KeyCode::Char('g'));
-    key(&mut a, KeyCode::Down);
-    key(&mut a, KeyCode::Down);
+    assert!(s.find("This computer").unwrap() < s.find("✓ Desk").unwrap() && s.contains("Play here to change"), "{s}");
+    key(&mut a, KeyCode::Up);
+    assert_eq!(a.devices.rows()[a.devices.sel.at], crate::app::DeviceRow::Here, "skip the disabled output row");
     key(&mut a, KeyCode::Enter);
     assert_eq!(a.cmds.last(), Some(&Cmd::Pick(None)), "back here");
     key(&mut a, KeyCode::Char('G'));
@@ -4529,6 +4586,8 @@ fn a_controlled_device_shows_its_battery_and_sets_its_noise_control() {
     assert!(s.lines().any(|l| l.contains("WH-1000XM5") && l.contains("L 60% · R 40% · Case 90%")), "{s}");
     assert!(!s.contains("Noise control"), "{s}");
     a.settings.own.controlled = a.devices.controlled.clone();
+    key(&mut a, KeyCode::Down);
+    key(&mut a, KeyCode::Down);
     key(&mut a, KeyCode::Enter);
     let s = draw(&mut a, 160, 30);
     assert!(s.contains("Noise control") && s.contains("ANC"), "{s}");
@@ -4727,6 +4786,8 @@ fn a_plugins_rows_show_hint_unit_and_link() {
     dump("devices-plugin", &s);
     assert!(!s.contains("GAIN") && s.contains("Level row: 1.50 dB") && next("Level row: 1.50 dB").contains("Louder is closer") && !s.contains("This computer ›"), "{s}");
     key(&mut a, KeyCode::Down);
+    key(&mut a, KeyCode::Down);
+    key(&mut a, KeyCode::Down);
     assert_eq!(a.devices.rows()[a.devices.sel.at], crate::app::DeviceRow::Plugin(0, 0));
     key(&mut a, KeyCode::Right);
     assert_eq!(a.cmds.pop(), Some(Cmd::Plugin(crate::app::PluginCmd::Set("dev.example.gain".into(), "gain".into(), Value::Level(1.75)))));
@@ -4761,7 +4822,7 @@ fn the_devices_panel_lists_a_plugins_cast() {
     a.effective.cast_volume_step = 1;
     key(&mut a, KeyCode::Char('+'));
     assert_eq!(a.cmds.pop(), Some(Cmd::Volume(0.41)));
-    key(&mut a, KeyCode::Down);
+    key(&mut a, KeyCode::Up);
     key(&mut a, KeyCode::Enter);
     assert_eq!(a.cmds.pop(), Some(Cmd::Plugin(crate::app::PluginCmd::EndCast)));
     a.handle(Msg::Cast(None));

@@ -100,7 +100,7 @@ impl PlaceList {
     }
 }
 
-/// The first row is the current destination. New arrivals follow the survivors of their group,
+/// Keep the local player first, including while controlling a remote. New arrivals follow the survivors of their group,
 /// including the ones still behind More. The owning sheet drops the order when dismissed.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn places(destination: Destination, list: PlaceList, previous: Vec<String>, expanded: bool) -> Places {
@@ -127,12 +127,19 @@ pub fn places(destination: Destination, list: PlaceList, previous: Vec<String>, 
             Cast | Target if entries.iter().filter(|e| e.2.name == input.name).nth(1).is_some() => Detail::Plugin,
             _ => Detail::None,
         };
-        let key = format!("{kind:?}:{}:{}:{}", input.plugin.len(), input.plugin, input.id);
+        // The playing cast replaces its discovery result, which is hidden by the plugin host.
+        // A cast reports a name but no discovery ID. Never conflate namesakes on the same plugin.
+        let key = match kind {
+            Here | Headphones => "Here".into(),
+            Cast | Target if entries.iter().filter(|(k, _, d, _)| {
+                matches!(k, Cast | Target) && d.plugin == input.plugin && d.name == input.name
+            }).nth(1).is_none() => format!("Speaker:{}:{}:{}", input.plugin.len(), input.plugin, input.name),
+            _ => format!("{kind:?}:{}:{}:{}", input.plugin.len(), input.plugin, input.id),
+        };
         PlaceRow { kind, index: index as u32, key, active, detail }
     }).collect();
     rows.sort_by_key(|r| {
         let group = match r.kind {
-            _ if r.active => 0,
             Here | Headphones => 1,
             Device => 2,
             _ => 3,
@@ -141,7 +148,7 @@ pub fn places(destination: Destination, list: PlaceList, previous: Vec<String>, 
     });
     let order = rows.iter().map(|r| r.key.clone()).collect();
     let pair = !list.linked && rows.len() == 1 && list.devices.is_empty() && list.reached.is_empty();
-    let more = if expanded { 0 } else { rows.len().saturating_sub(6) };
+    let more = if expanded || rows.iter().skip(6).any(|r| r.active) { 0 } else { rows.len().saturating_sub(6) };
     rows.truncate(rows.len() - more);
     Places { rows, order, more: more as u32, pair }
 }
@@ -162,9 +169,10 @@ mod tests {
         };
         let dest = Destination::Mirroring { device: "Mac".into() };
         let p = places(dest.clone(), list(&["PC","Mac","A","B","C"]), vec![], false);
-        assert_eq!((p.rows[0].index, p.rows[1].kind, p.more), (1, Here, 2));
+        assert_eq!((p.rows[0].kind, p.rows[2].index, p.more), (Here, 1, 2));
+        assert!(p.rows[2].active);
         let p = places(dest, list(&["New","B","Mac","A","PC","C"]), p.order, true);
-        assert_eq!(p.rows.iter().map(|r| r.index).collect::<Vec<_>>(), [2,0,4,3,1,5,0,0,1]);
+        assert_eq!(p.rows.iter().map(|r| r.index).collect::<Vec<_>>(), [0,4,2,3,1,5,0,0,1]);
         assert_eq!(p.more, 0);
     }
     #[test]
@@ -176,11 +184,36 @@ mod tests {
         };
         let dest = Destination::Cast { device: "TV".into(), sink: true };
         let p = places(dest, list(), vec![], false);
-        assert_eq!(p.rows.iter().map(|r| r.detail).collect::<Vec<_>>(), [Plugin,None,None,Playing,Refused,Through]);
+        assert_eq!(p.rows.iter().map(|r| r.detail).collect::<Vec<_>>(), [None,None,Playing,Refused,Plugin,Through]);
         let p = places(Destination::Here { hosting: true }, list(), vec![], true);
         assert_eq!(p.rows.iter().map(|r| r.kind).collect::<Vec<_>>(), [Here,Device,Device,Device,Cast,Reached,Target,Target]);
         assert_eq!(p.rows[3].detail, Refused);
         assert!(places(Destination::Guest, list(), vec![], true).rows.is_empty());
+    }
+    #[test]
+    fn transfer_marks_the_same_row_even_beyond_the_fold() {
+        let devices = || (0..8).map(|id| input(&id.to_string())).collect();
+        let p = places(Destination::Here { hosting: false }, PlaceList { devices: devices(), ..Default::default() }, vec![], false);
+        assert_eq!(p.more, 3);
+        let dest = Destination::Mirroring { device: "7".into() };
+        let remote = places(dest, PlaceList { active: Some("7".into()), devices: devices(), ..Default::default() }, p.order.clone(), false);
+        assert_eq!(remote.order, p.order);
+        assert!(remote.rows[8].active);
+        assert!(!remote.rows[0].active);
+    }
+    #[test]
+    fn a_cast_takes_its_discovery_rows_place() {
+        let list = PlaceList { targets: vec![input("A"), input("B"), input("C")], ..Default::default() };
+        let idle = places(Destination::Here { hosting: false }, list, vec![], false);
+        let casting = PlaceList { cast: Some(input("B")), targets: vec![input("C"), input("A")], ..Default::default() };
+        let p = places(Destination::Cast { device: "B".into(), sink: true }, casting, idle.order.clone(), false);
+        assert_eq!(p.order, idle.order);
+        assert_eq!(p.rows[2].kind, Cast);
+        assert!(p.rows[2].active);
+        let twin = PlaceInput { name: "B".into(), ..input("other") };
+        let duplicates = PlaceList { targets: vec![input("B"), twin], ..Default::default() };
+        let p = places(Destination::Here { hosting: false }, duplicates, vec![], false);
+        assert_ne!(p.rows[1].key, p.rows[2].key);
     }
     #[test]
     fn pair_only_when_alone() {

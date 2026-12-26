@@ -196,7 +196,7 @@ internal fun jamName(j: JamView?): String {
 
 /**
  * The jam as one row, over the queue and in the devices sheet: who joined (or the jam's glyph), whose it is, how
- * many joined or, with [calls], who waits for an answer; at its end Invite and ⋯ for the host, Leave for a guest.
+ * many joined or, with [calls], who waits for an answer. Invite and Leave are separate actions.
  * A tap opens the jam's page. [j] is null for a guest whose jam is not seen (not yet, or the relay cannot be
  * reached): Leave is always there. Drawn in the look around it, the player's or the sheet's.
  */
@@ -211,22 +211,23 @@ internal fun JamRow(j: JamView?, calls: Boolean, ring: ColorProducer, modifier: 
     // Who joined is known once a guest is let in.
     val known = remember(j) { j != null && (j.hosting || dev.nori.music.ffi.jamListsPeople(j)) }
     val call = remember(j, calls) { if (calls && j != null && j.device == null) dev.nori.music.ffi.jamCall(j) else null }
-    Row(
-        modifier.fillMaxWidth().clip(TileShape).clickable(enabled = j != null, onClick = onOpen).heightIn(min = 56.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (known && faces.isNotEmpty()) Avatars(faces, ring)
-        else Box(Modifier.size(36.dp).clip(CircleShape).drawWithCache { onDrawBehind { drawRect(look.color(CoverLook.VEIL_13)) } }, Alignment.Center) {
-            LookIcon(Iconoir.Community, null, Modifier.size(20.dp)) { look.color(CoverLook.ACCENT) }
+    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.weight(1f).clip(TileShape).clickable(enabled = j != null, onClick = onOpen).heightIn(min = 56.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (known && faces.isNotEmpty()) Avatars(faces, ring)
+            else Box(Modifier.size(36.dp).clip(CircleShape).drawWithCache { onDrawBehind { drawRect(look.color(CoverLook.VEIL_13)) } }, Alignment.Center) {
+                LookIcon(Iconoir.Community, null, Modifier.size(20.dp)) { look.color(CoverLook.ACCENT) }
+            }
+            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                LookText(jamName(j), ink, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (known) LookText(j?.device?.let { words(R.string.onboard_on, it) } ?: call?.let(say::jamCall) ?: if (j?.hosting == true) jamListening(faces.size) else jamPeople(faces.size), quiet, style = MaterialTheme.typography.bodySmall, maxLines = if (call == null) 1 else 2, overflow = TextOverflow.Ellipsis)
+            }
+            if (j != null) LookIcon(Iconoir.NavArrowRight, null, Modifier.padding(end = 14.dp).size(19.dp), quiet)
         }
-        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-            LookText(jamName(j), ink, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (known) LookText(j?.device?.let { words(R.string.onboard_on, it) } ?: call?.let(say::jamCall) ?: if (j?.hosting == true) jamListening(faces.size) else jamPeople(faces.size), quiet, style = MaterialTheme.typography.bodySmall, maxLines = if (call == null) 1 else 2, overflow = TextOverflow.Ellipsis)
-        }
-        if (j?.hosting == true) {
-            SmallPill(words(R.string.jam_invite_button), prominent = true, onInvite)
-            GlyphButton(Iconoir.MoreHoriz, say.more, Modifier.size(44.dp), onClick = onOpen)
-        } else SmallPill(words(R.string.jam_leave), prominent = false, vm::leave)
+        if (j?.hosting == true) SmallPill(words(R.string.jam_invite_button), prominent = true, onInvite)
+        else SmallPill(words(R.string.jam_leave), prominent = false, vm::leave)
     }
 }
 

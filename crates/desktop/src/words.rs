@@ -3016,9 +3016,8 @@ mod tests {
         }
         ui.set_full_player(true);
         for p in [Panel::Queue, Panel::Lyrics, Panel::Devices] {
-            if p == Panel::Devices { ui.set_output_open(true); } else { ui.set_full_panel(p); }
+            ui.set_full_panel(p);
             look(format!("Now Playing, {p:?}"));
-            ui.set_output_open(false);
         }
         // Pairing and sync, whose words reach the window only while devices pair or something happens.
         use nori_core::sync::{PairingRefused as P, Refusal as R, SyncEvent as E, SyncState as S};

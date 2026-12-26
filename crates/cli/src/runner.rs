@@ -457,12 +457,13 @@ impl Runner {
                 app.rules = self.session.as_ref().map(|s| s.rules()).unwrap_or_default();
                 app.client = self.session.as_ref().map(|s| std::sync::Arc::downgrade(&s.client)).unwrap_or_default();
                 app.seals = crate::app::Seals(self.session.as_ref().map(|s| s.core.clone()));
-                app.output = match self.o.output.clone() {
-                    Some(Output::Card(name)) => name,
-                    Some(Output::Silent) => None,
-                    None => own::text(&self.root.app.settings, own::DEVICE),
+                app.devices.silent = self.o.output == Some(Output::Silent);
+                if let Some(Output::Card(name)) = &self.o.output {
+                    app.settings.own.device = name.clone().unwrap_or_default();
                 }
-                .unwrap_or_default();
+                if !app.devices.silent {
+                    app.devices.output.clone_from(&app.settings.own.device);
+                }
                 match self.session.as_ref().and_then(|s| s.client.sign_in_due(added)) {
                     Some(offer @ SignInEvent::Offer { .. }) => self.offer_sign_in(app, offer),
                     Some(SignInEvent::Code) => {
@@ -1338,11 +1339,24 @@ impl Runner {
                 return;
             }
             Cmd::Device(name) => {
-                self.root.app.settings.keep_app_value(own::DEVICE, name.clone());
-                app.settings.own.device = name.clone();
+                if app.settings.own.device == name {
+                    return;
+                }
+                let device = (!name.is_empty()).then(|| name.clone());
+                // A --device override, including changes to it, lasts for this run only.
+                if let Some(Output::Card(current)) = &mut self.o.output {
+                    current.clone_from(&device);
+                } else {
+                    self.root.app.settings.keep_app_value(own::DEVICE, name.clone());
+                }
+                app.settings.own.device.clone_from(&name);
                 app.settings.invalidate();
-                let said = if name.is_empty() { tr("the system default").to_string() } else { name };
-                app.say(tr("Output device: {name}, from the next start").replace("{name}", &said), false);
+                if self.o.output != Some(Output::Silent) {
+                    app.output_selected(name);
+                    if let Some(session) = &self.session {
+                        session.engine.select_output(device);
+                    }
+                }
                 return;
             }
             Cmd::Paint(on) => {
@@ -2247,6 +2261,27 @@ mod tests {
                 return;
             }
         }
+    }
+
+    #[test]
+    fn output_flags_do_not_change_the_saved_output_or_open_a_silent_session() {
+        let dir = nori_testdir::TempDir::new("cli-output");
+        let (mut r, mut app, _rx) = runner(&dir, vec![saved("a", "One")]);
+        assert!(!app.devices.rows().contains(&crate::app::DeviceRow::AudioOutput));
+        r.carry(&mut app, Cmd::Device("Speakers".into()));
+        assert!(app.devices.output.is_empty());
+        assert_eq!(r.o.output, Some(Output::Silent));
+
+        r.o.output = Some(Output::Card(Some("Headphones".into())));
+        r.carry(&mut app, Cmd::Device("DAC".into()));
+        assert_eq!(r.o.output, Some(Output::Card(Some("DAC".into()))));
+        assert_eq!(own::text(&r.root.app.settings, own::DEVICE).as_deref(), Some("Speakers"));
+
+        r.o.output = None;
+        app.handle(Msg::Engine(nori_engine::Event::Output { name: "USB: DAC".into() }));
+        r.carry(&mut app, Cmd::Device(String::new()));
+        assert_eq!(own::text(&r.root.app.settings, own::DEVICE), None);
+        assert_eq!(app.devices.output, "USB: DAC", "the default could be the same DAC");
     }
 
     /// The settings page as the open profile has it.

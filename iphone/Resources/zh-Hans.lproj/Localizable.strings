@@ -42,7 +42,6 @@
 "%@ will stop syncing with its 1 other device." = "%@ 将停止与另 1 台设备同步。";
 "%@ · %lld of %lld" = "%@ · %lld/%lld";
 "%@’s Jam" = "%@ 的 Jam";
-"%d more" = "还有 %d 个";
 "%d:%02d" = "%d:%02d";
 "%d:%02d:%02d" = "%d:%02d:%02d";
 "%lld added" = "已添加 %lld 首";
@@ -659,6 +658,7 @@
 "Make admin" = "设为管理员";
 "Make guest" = "设为访客";
 "Make it yours" = "个性化";
+"Manage devices" = "管理设备";
 "Manage profiles" = "管理档案";
 "Match all" = "满足全部";
 "Match any" = "满足任一";
@@ -875,6 +875,7 @@
 "Play" = "播放";
 "Play downloads when offline" = "离线时播放已下载";
 "Play from search" = "搜索并播放";
+"Play here to change" = "在此播放以更改";
 "Play music as a music source" = "作为音乐来源播放音乐";
 "Play next" = "下一首播放";
 "Play on" = "播放设备";

@@ -198,32 +198,49 @@ struct JamRequests: View {
 struct JamSheet: View {
     enum Way: Identifiable { case start, invite, guest, join, people; var id: Self { self } }
     let way: Way
+    var back: (() -> Void)?
+    @State private var inviting = false
+
+    private var title: String {
+        switch inviting ? .invite : way {
+        case .start: Say.startJam
+        case .invite: L("Invite to your Jam")
+        case .guest: Say.jamOf(Nori.shared.jam?.host ?? "")
+        case .join: Say.joinJam
+        case .people: Say.yourJam
+        }
+    }
 
     var body: some View {
-        switch way {
-        case .start: JamStartPage()
-        case .invite: JamInvite()
-        case .guest: GuestPeople()
-        case .join: JamJoin()
-        case .people: JamDetails()
+        PlaybackSheet(title: title, back: inviting ? { inviting = false } : back) {
+            ScrollView {
+                switch inviting ? .invite : way {
+                case .start: JamStartPage()
+                case .invite: JamInvite()
+                case .guest: GuestPeople()
+                case .join: JamJoin()
+                case .people: JamDetails { inviting = true }
+                }
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .id(inviting)
         }
     }
 }
 
 private struct JamDetails: View {
-    @State private var next: JamSheet.Way?
+    let invite: () -> Void
     @Environment(\.dismiss) private var dismiss
     var body: some View {
-        SheetPage(title: Say.yourJam) {
+        VStack(spacing: 0) {
             JamRequests(folded: false).padding(.horizontal, Space.gutter)
-            JamPeople { next = .invite }
+            JamPeople(invite: invite)
             JamChoices(start: nil)
 
             Button(L("End the Jam")) { HostedJam.shared.does(.jamEnd); dismiss() }
                 .type(16, .semibold).foregroundStyle(Color.wrong).buttonStyle(Pressed()).frame(maxWidth: .infinity, minHeight: 48).padding(.top, 8)
         }
         .showingJamRequests()
-        .sheet(item: $next) { JamSheet(way: $0) }
     }
 }
 
@@ -262,7 +279,7 @@ private struct JamStartPage: View {
     @Environment(\.look) private var look
 
     var body: some View {
-        SheetPage(title: Say.startJam) {
+        VStack(spacing: 0) {
             JamChoices(start: $choice).task {
                 // The server says whether it has providers' songs a moment after it is asked.
                 try? await Task.sleep(for: .seconds(1.5))
@@ -305,10 +322,10 @@ private struct JamInvite: View {
 
     var body: some View {
         let jam = HostedJam.shared
-        SheetPage(title: L("Invite to your Jam")) {
+        VStack(spacing: 0) {
             VStack(spacing: 0) { Knocks() }.padding(.leading, Space.gutter).padding(.trailing, 8)
             VStack(spacing: 0) {
-                QRCode(text: jam.link)
+                QRCode(text: jam.link, side: 196)
                 Text(L("Scan with nori or open the link")).type(15).foregroundStyle(look.soft).multilineTextAlignment(.center).padding(.top, 16)
                 if let address = jam.homeOnly { HomeOnly(address: address).multilineTextAlignment(.center).padding(.top, 8) }
                 HStack(spacing: 10) {
@@ -336,7 +353,7 @@ private struct JamJoin: View {
 
     var body: some View {
         let nori = Nori.shared, _ = nori.changes.sync, nearby = SyncState.read().jams, trimmed = link.trimmingCharacters(in: .whitespacesAndNewlines)
-        SheetPage(title: Say.joinJam) {
+        VStack(spacing: 0) {
             if !nearby.isEmpty { Group(title: L("Nearby")) { ForEach(nearby.indices, id: \.self) { i in SheetRow(title: Say.nearbyJam(nearby[i]["host"] as? String ?? ""), glyph: Iconoir.antennaSignal) { enter(nearby[i]["link"] as? String ?? "") } } }.padding(.bottom, 8) }
             VStack(spacing: 12) {
                 if pasting {

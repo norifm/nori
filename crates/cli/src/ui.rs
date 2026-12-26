@@ -360,7 +360,10 @@ pub fn draw(f: &mut Frame, app: &mut App, mut art: Option<&mut Art>, now: Instan
         now_playing(f, rows.now, app, &t);
     }
     foot(f, rows.foot, app, &t);
-    overlay(f, area, app, &t);
+    // In the player the output picker takes the place of Devices, leaving the song visible.
+    if !(app.full && app.panel == Panel::Devices && app.choosing_output()) {
+        overlay(f, area, app, &t);
+    }
     crate::art::finish(f.buffer_mut(), app.colors);
 }
 
@@ -480,6 +483,9 @@ fn work_line(w: &nori_core::transfers::Progress, t: &Theme) -> Line<'static> {
 /// The keys the line along the bottom shows for what has them.
 fn hints(app: &App) -> &'static [(&'static str, &'static str)] {
     use crate::text::hints as h;
+    if app.choosing_output() {
+        return h::DEVICE_CHOICE;
+    }
     if app.view == View::Search && app.search.editing && !app.full {
         return h::TYPING;
     }
@@ -487,9 +493,11 @@ fn hints(app: &App) -> &'static [(&'static str, &'static str)] {
         return match app.panel {
             Panel::Queue => h::QUEUE,
             Panel::Lyrics => h::LYRICS,
-            // Offline mode's row is switched, not played on.
-            Panel::Devices if app.devices.rows().get(app.devices.sel.at) == Some(&DeviceRow::Offline) => h::DEVICE_SWITCH,
-            Panel::Devices => h::DEVICES,
+            Panel::Devices => match app.devices.rows().get(app.devices.sel.at) {
+                Some(DeviceRow::Offline) => h::DEVICE_SWITCH,
+                Some(DeviceRow::AudioOutput | DeviceRow::Manage | DeviceRow::Pair | DeviceRow::Controlled(_)) => h::DEVICE_OPEN,
+                _ => h::DEVICES,
+            },
             Panel::Playing => h::PLAYING,
         };
     }
@@ -2242,11 +2250,41 @@ fn setting_line(line: &SLine<'_>, across: Option<usize>, w: usize, t: &Theme) ->
     spread(left, Span::styled(value + " ", value_style), w)
 }
 
-/// The shared output list with a selectable settings header and jam actions.
+fn output_note() -> &'static str {
+    tr("System default follows your computer. A named output stays selected for nori only.")
+}
+
+/// Local sound, playback destinations, pairing and Jam actions.
 fn devices(f: &mut Frame, area: Rect, app: &mut App, focused: bool, t: &Theme) {
+    if let Some(Overlay::Picker { target: Target::Device, title, options, sel }) = &mut app.overlay {
+        text(f, area, title, bold().fg(t.ink));
+        let body = below(area, 1);
+        if options.is_empty() {
+            return text(f, body, tr("Loading…"), t.dim());
+        }
+        let current = &app.settings.own.device;
+        list(f, body, sel, options.len(), ListRef::Picker, &mut app.hits, t, focused, &|i, w| {
+            let (label, value) = &options[i];
+            let checked = value == current;
+            let tick = if checked { "✓ " } else { "  " };
+            let style = if checked { t.current() } else { Style::default().fg(t.ink) };
+            Line::from(Span::styled(fit(&format!("{tick}{label}"), w).into_owned(), style))
+        });
+        let note = below(body, options.len() as u16 + 1);
+        let lines = wrap(output_note(), note.width as usize);
+        if lines.len() <= note.height as usize {
+            for (i, line) in lines.iter().enumerate() {
+                text(f, row_of(note, i as u16), line, t.dim());
+            }
+        }
+        return;
+    }
     let places = app.devices.places();
     let rows = app.devices.rows_for(&places);
     let guest = app.guest();
+    let heading = if guest { tr("Listening along") } else { tr("Playing on") };
+    text(f, area, heading, bold().fg(t.ink));
+    let area = below(area, 1);
     let body = Rect { height: area.height.min(rows.len() as u16), ..area };
     let here = matches!(app.devices.destination(app.guest()), nori_core::destination::Destination::Here { .. });
     let App { devices, hits, .. } = app;
@@ -2269,6 +2307,25 @@ fn devices(f: &mut Frame, area: Rect, app: &mut App, focused: bool, t: &Theme) {
         DeviceRow::Here => {
             Line::from(vec![tick(here), name(crate::text::this_computer(), here)])
         }
+        DeviceRow::AudioOutput => {
+            let title = tr("Audio output");
+            let room = w.saturating_sub(title.width() + 5);
+            let value = if !d.local_audio() {
+                fit(tr("Play here to change"), room + 2).into_owned()
+            } else {
+                let default = tr("System default");
+                let route = if !app.settings.own.device.is_empty() {
+                    app.settings.own.device.clone()
+                } else if d.output.is_empty() {
+                    default.to_string()
+                } else {
+                    format!("{default} · {}", crate::text::output_name(&d.output))
+                };
+                format!("{} ›", fit(&route, room))
+            };
+            let style = if d.local_audio() { Style::default().fg(t.ink) } else { t.dim() };
+            spread(vec![Span::raw("  "), Span::styled(title, style)], Span::styled(value, t.dim()), w)
+        }
         DeviceRow::Cast => {
             let c = d.cast.as_ref().expect("a cast row has its cast");
             spread(vec![tick(active.is_none()), name(&c.device, active.is_none())], Span::styled(plugin(nori_core::places::PlaceKind::Cast, 0, &c.plugin), t.dim()), w)
@@ -2285,7 +2342,7 @@ fn devices(f: &mut Frame, area: Rect, app: &mut App, focused: bool, t: &Theme) {
             Line::from(Span::styled(fit(&format!("  {}", crate::text::device_line(x, detail)), w).into_owned(), if x.refused.is_some() { Style::default().fg(Color::LightRed) } else { t.dim() }))
         }
         DeviceRow::Pair => Line::from(vec![Span::raw("  "), name(crate::text::pair_a_device(), false)]),
-        DeviceRow::Manage => spread(vec![name(tr("Playing on"), false)], Span::styled(format!("⚙ {}", crate::text::your_devices()), t.dim()), w),
+        DeviceRow::Manage => spread(vec![Span::raw("  "), name(tr("Manage devices"), false)], Span::styled("›", t.dim()), w),
         DeviceRow::Divider => Line::from(Span::styled("─".repeat(w), t.dim())),
         DeviceRow::More(n) => Line::from(Span::styled(format!("  ↓ {}", tr("{n} more").replace("{n}", &n.to_string())), t.dim())),
         DeviceRow::JamDevice => {
@@ -2298,7 +2355,7 @@ fn devices(f: &mut Frame, area: Rect, app: &mut App, focused: bool, t: &Theme) {
         DeviceRow::Hosted(k) => spread(vec![name(&crate::text::nearby_jam(&d.jams[k].host), false)], Span::styled(tr("Join"), t.dim()), w),
         DeviceRow::Controlled(k) => {
             let x = &d.controlled[k];
-            spread(vec![tick(true), name(&x.name, true)], Span::styled(format!("{} ›", crate::text::battery(&x.battery)), t.dim()), w)
+            spread(vec![Span::raw("  "), name(&x.name, false)], Span::styled(format!("{} ›", crate::text::battery(&x.battery)), t.dim()), w)
         }
         DeviceRow::PluginStopped(c) => {
             let card = &d.plugins[c];
@@ -2757,9 +2814,9 @@ fn output_line(f: &mut Frame, r: Rect, app: &mut App, t: &Theme) {
     let (name, lit) = match &app.devices.active {
         Some((_, name)) => (crate::text::playing_on(name), true),
         // Headphones a plugin controls by their own name, with their battery.
-        None => match app.devices.output_device(&app.output) {
+        None => match app.devices.output_device() {
             Some(d) => (crate::text::headphones_line(d), false),
-            None => (crate::text::output_name(&app.output), false),
+            None => (crate::text::output_name(&app.devices.output), false),
         },
     };
     text(f, r, &name, if lit { bold().fg(t.ink) } else { t.dim() });
@@ -3575,6 +3632,7 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
         Overlay::Picker { title, options, sel, target } => {
             let visible = crate::app::picker_visible_options(options, target);
             let note = match target {
+                Target::Device => Some(output_note()),
                 Target::MoveDownloads(_) => Some(tr("This includes completed downloads from all profiles. Downloads in progress will finish where they started.")),
                 // The keys a saved profile answers to, where there are any.
                 Target::SoundProfile if options.iter().any(|(_, v)| v.starts_with(crate::app::SOUND_PROFILE)) => Some(tr("enter load  d delete")),
@@ -3588,6 +3646,8 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
                 _ => None,
             };
             let opts: Vec<String> = visible.iter().map(|(label, value)| match &*target {
+                Target::Device if value == &settings.own.device => format!("✓ {label}"),
+                Target::Device => format!("  {label}"),
                 Target::Playlist { query, .. } if value.is_empty() && !query.trim().is_empty() => format!("{label} “{}”", query.trim()),
                 _ => label.clone(),
             }).collect();
@@ -3595,7 +3655,7 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
             let w = widest.max(opts.last().map_or(0, |o| o.width())).min(area.width as usize) as u16 + 8;
             // A long note gets a wide sheet; a short one fits on a line of its own.
             let w = match (&*target, note) {
-                (Target::MoveDownloads(_), _) => w.max(64),
+                (Target::MoveDownloads(_) | Target::Device, _) => w.max(64),
                 (_, Some(note)) => w.max(note.width() as u16 + 4),
                 _ => w,
             }
