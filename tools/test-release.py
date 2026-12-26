@@ -659,6 +659,23 @@ class NixPackaging(unittest.TestCase):
 
 
 class MacosWidgetPackaging(unittest.TestCase):
+    def test_widget_gallery_uses_the_shipped_helper_name(self):
+        app = runpy.run_path(str(ROOT / "tools/host-release/app.py"))
+
+        # Stand in for Xcode. The gallery sees the filename after packaging.
+        def build(args, **kwargs):
+            if args[0] == sys.executable:
+                output = Path(args[args.index("--output") + 1])
+                host = output / "NoriWidgetHost.app/Contents/MacOS"
+                host.mkdir(parents=True)
+                (host / "NoriWidgetHost").touch()
+                (output / "libNoriWidgetBridge.dylib").touch()
+
+        with tempfile.TemporaryDirectory() as temporary, patch("platform.system", return_value="Darwin"), \
+                patch("subprocess.run", side_effect=build):
+            bundle = app["bundle"](Path(sys.executable), Path(temporary), VERSION, "arm64")
+            self.assertTrue((bundle / "Contents/Helpers/nori.app/Contents/MacOS/NoriWidgetHost").is_file())
+
     def test_widget_arch_maps_target_and_detects_macho_header(self):
         import struct
         app = runpy.run_path(str(ROOT / "tools/host-release/app.py"))

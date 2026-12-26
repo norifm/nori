@@ -14,7 +14,7 @@ private final class WidgetBridge: NSObject {
     private let reloads = DispatchQueue(label: "dev.nori.widget-reloads", qos: .utility)
 
     private override init() {
-        let candidate = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/NoriWidgetHost.app")
+        let candidate = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/nori.app")
         let exe = candidate.appendingPathComponent("Contents/MacOS/NoriWidgetHost")
         if FileManager.default.isExecutableFile(atPath: exe.path) {
             self.hostAppURL = candidate
