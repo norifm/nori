@@ -558,11 +558,11 @@ extension Route {
         if let kind = kinds[item.kind] {
             self = .page(PageRef(kind: kind, arg: item.ref, title: item.title, cover: item.cover, line: item.kind.lowercased().hasSuffix("album") ? item.by : ""))
         } else if item.kind == "decade" {
-            self = .page(PageRef(kind: NORI_PAGE_DECADE, arg: item.id, title: Say.decade(item.year), cover: item.covers.first ?? ""))
+            self = .page(PageRef(kind: NORI_PAGE_DECADE, arg: item.id, title: Say.decade(item.year), cover: item.covers.first ?? "", covers: Array(item.covers.prefix(4))))
         } else if item.kind == "genre" {
-            self = .page(PageRef(kind: NORI_PAGE_GENRE, arg: item.id, title: item.title, cover: item.cover))
+            self = .page(PageRef(kind: NORI_PAGE_GENRE, arg: item.id, title: item.title, cover: item.cover, covers: Array(item.covers.prefix(4))))
         } else if item.kind == "mix" {
-            self = .page(PageRef(kind: NORI_PAGE_MIX, arg: item.id, title: Say.mix(item.count), cover: item.covers.first ?? ""))
+            self = .page(PageRef(kind: NORI_PAGE_MIX, arg: item.id, title: Say.mix(item.count), cover: item.covers.first ?? "", covers: Array(item.covers.prefix(4))))
         } else if item.kind == "smart" {
             self = .page(PageRef(kind: NORI_PAGE_SMART, arg: item.id, title: item.title.isEmpty ? Say.smart(item.count) : item.title))
         } else { return nil }

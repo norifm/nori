@@ -11,7 +11,7 @@ final class HeroScroll {
 /// Where a headed page's parts are: its picture, a little taller than square, going soft into the page as the
 /// player's sleeve does, and the name rising into that.
 struct HeroPlace {
-    private static let deeper: CGFloat = 44
+    static let deeper: CGFloat = 44
     /// The room the artist's line takes under a name; a page with none lets the name down by it.
     static let line: CGFloat = 28
     /// Nothing at the page's top but its name.
@@ -81,17 +81,20 @@ struct HeroPicture: View {
     let page: PageModel
     let place: HeroPlace
     let scroll: HeroScroll
-    /// The tile's own picture from the first frame, then a sharp one in its place.
-    @State private var picture: SleevePicture?
+    /// The sharp picture, once it is there; until then what the tile drew, from the first frame.
+    @State private var sharp: SleevePicture?
     @Environment(\.look) private var look
 
-    init(page: PageModel, place: HeroPlace, scroll: HeroScroll) {
-        (self.page, self.place, self.scroll) = (page, place, scroll)
-        _picture = State(initialValue: place.banner || page.kind == NORI_PAGE_MIX ? nil : page.early)
+    private var picture: SleevePicture? {
+        // Before the page is laid out the band has no shape to make a picture of.
+        sharp ?? (place.sleeve.rect.width > 0 ? page.early { HeroPicture.near(covers, tall: HeroPicture.tall(place)) } : nil)
     }
 
+    private static func tall(_ place: HeroPlace) -> CGFloat { place.banner ? place.sleeve.rect.height / place.sleeve.rect.width : 1 }
+
+    /// The covers it is made of: those of the tile that opened it, until the page answers.
     private var covers: [String] {
-        let all = page.head["covers"] as? [String] ?? []
+        let all = page.head["covers"] as? [String] ?? page.ref.covers
         if place.banner { return all.count >= 4 ? Array(all.prefix(4)) : all.isEmpty ? page.cover.isEmpty ? [] : [page.cover] : Array(all.prefix(1)) }
         // A mix has no cover of its own: the one its tile lent is only the first of its four.
         return (page.cover.isEmpty || page.kind == NORI_PAGE_MIX) && all.count >= 4 ? Array(all.prefix(4)) : page.cover.isEmpty ? [] : [page.cover]
@@ -100,11 +103,12 @@ struct HeroPicture: View {
     var body: some View {
         Drawn(picture: picture, mark: covers.isEmpty ? emptyMark : nil, place: place.sleeve, whole: place.banner, scroll: scroll)
             .task(id: covers) {
-                let found = await HeroPicture.load(covers, tall: place.banner ? place.sleeve.rect.height / place.sleeve.rect.width : 1) { near in
-                    if picture == nil { withAnimation(Theme.shared.fade) { picture = near } }
+                let found = await HeroPicture.load(covers, tall: HeroPicture.tall(place)) { near in
+                    if picture == nil { withAnimation(Theme.shared.fade) { sharp = near } }
                 }
                 guard !Task.isCancelled, let found else { return }
-                withAnimation(picture == nil ? Theme.shared.fade : nil) { picture = found }
+                // The same covers, sharper, or others in their place.
+                withAnimation(picture?.cover == found.cover ? nil : Theme.shared.fade) { sharp = found }
             }
             .accessibilityHidden(true)
     }
@@ -123,9 +127,21 @@ struct HeroPicture: View {
         if ids.count == 1, tall == 1 { return await Covers.load(first, px: SleevePicture.px, meanwhile: { meanwhile(SleevePicture(first, $0)) }).map { SleevePicture(first, $0) } }
         var parts: [UIImage] = []
         for id in ids { if let image = await Covers.load(id, px: ids.count == 1 ? SleevePicture.px : SleevePicture.px / 2) { parts.append(image) } }
-        guard parts.count == 4 || (tall != 1 && !parts.isEmpty) else { return parts.first.map { SleevePicture(first, $0) } }
+        return joined(ids, parts, tall: tall, px: SleevePicture.px)
+    }
+
+    /// What of them is in memory, as the tile drew it: there in the page's first frame.
+    private static func near(_ ids: [String], tall: CGFloat) -> SleevePicture? {
+        let parts = ids.compactMap(Covers.near)
+        guard let first = parts.first?.cgImage, parts.count == ids.count else { return nil }
+        return tall == 1 && ids.count == 1 ? SleevePicture(ids[0], parts[0]) : joined(ids, parts, tall: tall, px: first.width * (parts.count == 4 ? 2 : 1))
+    }
+
+    private static func joined(_ ids: [String], _ all: [UIImage], tall: CGFloat, px: Int) -> SleevePicture? {
+        var parts = all
+        guard parts.count == 4 || (tall != 1 && !parts.isEmpty) else { return parts.first.map { SleevePicture(ids[0], $0) } }
         if parts.count < 4 { parts = [parts[0]] }
-        let across = CGFloat(parts.count == 4 ? 2 : 1), w = CGFloat(SleevePicture.px) / across, h = w * tall, format = UIGraphicsImageRendererFormat()
+        let across = CGFloat(parts.count == 4 ? 2 : 1), w = CGFloat(px) / across, h = w * tall, format = UIGraphicsImageRendererFormat()
         (format.scale, format.opaque) = (1, true)
         let whole = UIGraphicsImageRenderer(size: CGSize(width: w * across, height: h * across), format: format).image { c in
             for (i, p) in parts.enumerated() {

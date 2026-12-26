@@ -113,8 +113,9 @@ final class TouchTeller: UIGestureRecognizer, UIGestureRecognizerDelegate {
         delaysTouchesEnded = false
         delegate = self
     }
-    override func touchesBegan(_: Set<UITouch>, with _: UIEvent) {
+    override func touchesBegan(_ touches: Set<UITouch>, with _: UIEvent) {
         Awake.shared.touched()
+        Turns.pressed = touches.first?.location(in: nil)
         // Followed to its end only where a loop has to know.
         if PlayerSheet.shared.shown, SleeveLoop.shared.present { SleeveLoop.shared.touching = true } else { state = .failed }
     }

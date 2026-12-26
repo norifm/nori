@@ -118,6 +118,8 @@ struct StackSeat: UIViewRepresentable {
     var held = false
     /// A swipe back brings the page under to the front, or leaves it where it was.
     var fronted: (Bool) -> Void = { _ in }
+    /// The pages open on it now, over its first.
+    var path: () -> [Route] = { [] }
 
     /// What a stack was asked, kept with it. Any of its pages can bring it: drawn anew with a page open (another
     /// language), the stack shows that page alone, and its first one stays off the window until gone back to.
@@ -148,7 +150,7 @@ struct StackSeat: UIViewRepresentable {
         func ask(_ seat: StackSeat) {
             let was = asked
             asked = seat
-            turns.fronted = seat.fronted
+            (turns.fronted, turns.path) = (seat.fronted, seat.path)
             stack?.view.accessibilityElementsHidden = seat.quiet
             if let was, was.tops < seat.tops { rise() }
             if was?.depth != seat.depth { DispatchQueue.main.async { self.take() } }
@@ -166,7 +168,7 @@ struct StackSeat: UIViewRepresentable {
         func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
             guard let stack, let asked else { return false }
             let v = back.velocity(in: stack.view)
-            guard !asked.held, stack.viewControllers.count > 1, stack.transitionCoordinator == nil, v.x > 0, v.x > abs(v.y) * 1.5 else { return false }
+            guard !asked.held, stack.viewControllers.count > 1, stack.transitionCoordinator == nil || turns.opening, v.x > 0, v.x > abs(v.y) * 1.5 else { return false }
             guard let ask = Turns.asks[asked.tab] else { return true }
             ask()
             return false
@@ -376,7 +378,7 @@ struct Shell: View {
         let seat = StackSeat(quiet: t != tab || Nori.shared.playerOpen, tops: tops[t] ?? 0, depth: place.paths[t]?.count ?? 0, tab: t.rawValue, fronted: { front in
             let depth = place.paths[t]?.count ?? 0
             if let look = papers[t]?[front ? depth - 1 : depth] { withAnimation(Theme.shared.fade) { paper[t] = look } }
-        })
+        }, path: { place.paths[t] ?? [] })
         return NavigationStack(path: Binding(get: { place.paths[t] ?? [] }, set: { place.paths[t] = $0 })) {
             SwiftUI.Group {
                 switch t {

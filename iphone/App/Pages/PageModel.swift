@@ -8,6 +8,8 @@ struct PageRef: Hashable {
     var title = ""
     /// The tile's cover, and an album's artist, shown while the page loads.
     var cover = "", line = ""
+    /// The covers on a mix's, a genre's or a decade's tile.
+    var covers: [String] = []
 }
 
 /// Every place the app can push.
@@ -61,8 +63,13 @@ final class PageModel {
     private(set) var arrival: Double = 1
     /// The same of what stands over the rows, which only arrives once.
     private(set) var landed: Double = 0
-    /// The cover the page opened with, as the tile drew it.
-    @ObservationIgnored let early: SleevePicture?
+    /// The picture the page opens with, of what the tile drew. Sought once, for the page's first frame.
+    func early(_ seek: () -> SleevePicture?) -> SleevePicture? {
+        if !sought { (sought, first) = (true, seek()) }
+        return first
+    }
+    @ObservationIgnored private var first: SleevePicture?
+    @ObservationIgnored private var sought = false
     @ObservationIgnored private var asked = Date.distantPast
 
     @ObservationIgnored private var token: UInt64 = 0
@@ -77,7 +84,6 @@ final class PageModel {
     init(_ ref: PageRef) {
         self.ref = ref
         arg = ref.arg
-        early = PageModel.headed.contains(ref.kind) ? Covers.near(ref.cover).map { SleevePicture(ref.cover, $0) } : nil
         dyed = Theme.shared.kept(ref.cover)
         if dyed != nil { measured = ref.cover }
         dye()
