@@ -1366,6 +1366,52 @@ fn offload_follows_queue_edits() {
 }
 
 #[test]
+fn offload_sleep_timer_survives_a_seek() {
+    restart_with_sleep_timer(false);
+}
+
+#[test]
+fn offload_sleep_timer_survives_idle_release() {
+    restart_with_sleep_timer(true);
+}
+
+fn restart_with_sleep_timer(pause: bool) {
+    let Some(d) = encoder() else { return };
+    let (a, b) = (mp3(&d, "a", 10, 440), mp3(&d, "b", 3, 660));
+    let server = Arc::new(Server::default());
+    serve(&server, &[("a", &a), ("b", &b)]);
+    let fake = Fake::new(MP3_ONLY);
+    let songs = vec![("a".into(), "mp3".into(), 10_000), ("b".into(), "mp3".into(), 3_000)];
+    let config = Config { settings: offload(), idle_release_ms: 300, ..Config::default() };
+    let rig = Rig::on(server, songs, vec![], app(), Some(fake.clone()), config);
+    rig.engine.play_at(0, 0);
+    rig.engine.pause_at_end(true);
+    assert!(rig.wait(5, |_| fake.calls().contains(&Call::EndOfStream)));
+    fake.advance(2 * 44_100);
+    assert!(rig.wait(5, |r| r.engine.status().position_ms >= 1_900));
+    if pause {
+        rig.engine.pause();
+        assert!(rig.wait(5, |r| r.engine.status().releases == 1));
+        rig.engine.play();
+    } else {
+        rig.engine.seek(6_000);
+    }
+    assert!(rig.wait(5, |_| opens(&fake) == 2 && after_last_open(&fake.calls()).contains(&&Call::EndOfStream)), "{:?}", fake.calls());
+    let frames = fake.written();
+    let seconds = if pause { 8 } else { 4 };
+    assert!(frames.abs_diff(seconds * 44_100) <= 4 * 1152, "only the remaining packets of a: {frames} frames");
+    fake.advance(frames);
+    assert!(rig.wait(5, |r| r.events.lock().iter().any(|e| matches!(e, Event::Stopped { .. }))));
+    let s = rig.engine.status();
+    assert_eq!((s.state, s.index, s.position_ms), (State::Paused, Some(1), 0));
+    assert!(rig.card.heard.lock().is_empty());
+    rig.engine.play();
+    assert!(rig.wait(5, |_| fake.written() == 3 * 44_100));
+    fake.advance(3 * 44_100);
+    assert!(rig.wait(5, |r| r.engine.status().state == State::Ended));
+}
+
+#[test]
 fn offload_sleep_timer() {
     let Some(d) = encoder() else { return };
     let (a, b) = (mp3(&d, "a", 10, 440), mp3(&d, "b", 10, 660));

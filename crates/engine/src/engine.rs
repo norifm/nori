@@ -1206,6 +1206,8 @@ struct Worker<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> {
     playback: Playback,
     dip: Option<Dip>,
     parked: Option<Parked>,
+    /// Queue entry the listener asked to stop after, even while neither output holds it.
+    sleep_after: Option<u64>,
     /// Paused: when the output is let go.
     idle_at: Option<i64>,
     /// Tries since music was last heard, for the time to the next.
@@ -1273,6 +1275,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             playback: Playback::Idle,
             dip: None,
             parked: None,
+            sleep_after: None,
             idle_at: None,
             tries: 0,
             releases: 0,
@@ -1355,7 +1358,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.p.app.log("the engine's thread panicked again and again: it waits for a command");
             if self.state() == State::Playing {
-                (self.events)(Event::Stopped { plays: self.plays });
+                self.stopped();
                 self.set_state(State::Paused);
             }
         }));
@@ -1560,6 +1563,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             self.leave_offload();
             self.p.jump_with(i, ms, patience);
         }
+        self.restore_sleep_timer();
         self.jumping = None;
     }
 
@@ -1577,6 +1581,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             Some(o) => self.p.jump_from(i, ms, o),
             None => self.p.jump(i, ms),
         }
+        self.restore_sleep_timer();
         self.told.placed = true;
         playing.then(|| {
             self.p.resume();
@@ -1784,7 +1789,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             self.let_go_of_everything();
             self.p.tracks.let_go();
             (self.events)(Event::Error { id, kind: PlaybackError::Other, message: format!("the player failed: {why}") });
-            (self.events)(Event::Stopped { plays: self.plays });
+            self.stopped();
             self.set_state(State::Paused);
             return false;
         }
@@ -2511,6 +2516,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             }
             _ => self.p.jump(index, ms.max(0.0).round() as i64),
         }
+        self.restore_sleep_timer();
         self.ramp(Some(0.0), 0.0, 0);
         // This turn has read already; a song opened ready (from disk) wakes nothing.
         self.p.turn(now);
@@ -2530,6 +2536,12 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
 
     /// The sleep timer's end of this song.
     fn pause_at_end(&mut self, on: bool) {
+        let at = self.parked.as_ref().map(|p| p.at).or_else(|| self.current());
+        self.sleep_after = at.filter(|_| on).and_then(|i| self.seqs.get(i).copied());
+        // A parked choice can still have the previous song on the output. Arm it on Play.
+        if on && self.parked.is_some() {
+            return;
+        }
         // It replaces a handover waiting at the same end.
         if self.h.at_end.take().is_some() && !on {
             self.p.pause_at_end(false);
@@ -2540,10 +2552,21 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         if o.pause_at_end(on, &mut p.tracks, &p.queue) {
             if let Some((i, ms, _)) = o.heard() {
                 self.jump(i, ms);
-                if let Some(o) = self.off.as_mut() {
-                    o.stop_after = Some(i);
-                }
             }
+        }
+    }
+
+    /// Both outputs start a jump with no stop. A seek or reopen can land on the same entry,
+    /// even if an edit moved it. A skip to another copy of the song leaves the timer behind.
+    fn restore_sleep_timer(&mut self) {
+        let Some(seq) = self.sleep_after else { return };
+        let Some(i) = self.current().filter(|&i| self.seqs.get(i) == Some(&seq)) else {
+            self.sleep_after = None;
+            return;
+        };
+        match self.chip_mut() {
+            Some(o) => o.stop_after = Some(i),
+            None => self.p.pause_at_end(true),
         }
     }
 
@@ -3179,10 +3202,15 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             match self.p.stopped_for() {
                 Some(Halt::Wait) => return self.wait(),
                 Some(Halt::Bridge) => (self.events)(Event::Bridge { plays: self.plays }),
-                _ => (self.events)(Event::Stopped { plays: self.plays }),
+                _ => self.stopped(),
             }
             self.set_state(State::Paused);
         }
+    }
+
+    fn stopped(&mut self) {
+        self.sleep_after = None;
+        (self.events)(Event::Stopped { plays: self.plays });
     }
 
     /// Played to the end of song `i`, where the sleep timer stops: paused on the next song's start
@@ -3192,7 +3220,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         if let Some(n) = next {
             self.parked = Some(Parked::chosen(n, 0, self.p.id_at(n)));
         }
-        (self.events)(Event::Stopped { plays: self.plays });
+        self.stopped();
         self.set_state(if next.is_some() { State::Paused } else { State::Ended });
     }
 
