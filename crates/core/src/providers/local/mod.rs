@@ -819,6 +819,53 @@ mod tests {
         assert_eq!(files.1.load(Ordering::Relaxed), read, "no file is read again");
     }
 
+    #[test]
+    fn a_disc_cover_yields_to_the_album_cover_until_it_is_removed() {
+        let dir = TempDir::new("local-disc-cover");
+        put(&dir, "Album/CD 1/01.flac", &flac(440.0, &["TITLE=Opening", "ARTIST=Ann"], None));
+        put(&dir, "Album/CD 2/01.flac", &flac(550.0, &["TITLE=Closing", "ARTIST=Ann"], None));
+        let disc = "Album/CD 1/cover.jpg";
+        let parent = "Album/folder.jpg";
+        put(&dir, disc, b"disc");
+        let files = Arc::new(Counted(nori_local::Disk::folders(), AtomicUsize::new(0)));
+        let c = opened(&dir, files.clone());
+        let check = |picture: &str| {
+            let stats = block(c.sync_library()).unwrap();
+            assert_eq!((stats.albums, stats.songs), (1, 2));
+            let path = dir.join(picture).to_string_lossy().into_owned();
+            assert_eq!(album_covers(&c), [Some(path.clone())]);
+            for title in ["Opening", "Closing"] {
+                assert_eq!(song(&c, title).cover_art.as_deref(), Some(path.as_str()));
+            }
+        };
+        check(disc);
+        put(&dir, parent, b"album");
+        check(parent);
+        std::fs::remove_file(dir.join(parent)).unwrap();
+        check(disc);
+        assert_eq!(files.1.load(Ordering::Relaxed), 2, "changing covers never reopens music");
+    }
+
+    #[test]
+    fn an_unchanged_import_missing_its_disc_cover_is_regrouped_once() {
+        let dir = TempDir::new("local-disc-upgrade");
+        put(&dir, "Album/CD 1/01.flac", &flac(440.0, &["TITLE=Opening"], None));
+        let files = Arc::new(Counted(nori_local::Disk::folders(), AtomicUsize::new(0)));
+        let c = opened(&dir, files.clone());
+        block(c.sync_library()).unwrap();
+        assert_eq!(album_covers(&c), [None]);
+
+        // The old scanner recorded this picture in the listing but indexed no cover.
+        put(&dir, "Album/CD 1/cover.jpg", b"disc");
+        let folders = [dir.to_string_lossy().into_owned()];
+        let picture = files.list(&folders).unwrap().into_iter().find(|f| f.path.ends_with("cover.jpg")).unwrap();
+        c.core.kv_put("local_others", &format!("{}\u{1f}{}\u{1f}{}", picture.path, picture.size, picture.modified_ms));
+        block(c.sync_library()).unwrap();
+        assert_eq!(album_covers(&c), [Some(picture.path)]);
+        block(scan::scan(&c.core, &*files, &folders, |_| panic!("already indexed"))).unwrap();
+        assert_eq!(files.1.load(Ordering::Relaxed), 1);
+    }
+
     /// A sync with nothing changed reads no file; a file changed in place is the only one read again.
     #[test]
     fn a_rescan_reads_only_what_changed() {
