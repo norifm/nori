@@ -212,6 +212,11 @@ pub(crate) fn own_stream_url(profile: &crate::settings::SavedServer, id: String,
     crate::server_config(profile).server().url("stream", &stream_params(id, kbps, String::new()))
 }
 
+/// Cover `id` at saved `profile`'s server, signed with its account.
+pub(crate) fn own_cover_url(profile: &crate::settings::SavedServer, id: &str, size: u32) -> String {
+    crate::server_config(profile).server().url("getCoverArt", &[("id".to_string(), id.to_string()), ("size".to_string(), size.to_string())])
+}
+
 /// A write queued while the server was unreachable.
 pub(crate) struct PendingCall {
     pub row_id: i64,

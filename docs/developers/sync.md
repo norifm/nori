@@ -948,6 +948,10 @@ playlists appear in guest search or open by ID.
 The guest cannot supply a URL to fetch. The cover loader asks for one thumbnail size and keeps the
 result in memory for the session.
 
+A guest reads a cover from the host's server itself where it can (`Remote::cover_addresses`): with its own
+account on that server, then at the share's public address, which Navidrome gives for the songs of the
+share. The host sends only the other covers through the room. A server that does not answer is left out until the network changes.
+
 A small reply uses `JamSaid::Page`. Larger replies use consecutive `PagePart` messages, each sealed
 to the requesting guest. Only outstanding reads can receive data. A gap, duplicate offset or room
 change cancels the read. The limits live in [room.rs](../../crates/core/src/remote/room.rs).

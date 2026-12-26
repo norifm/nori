@@ -198,6 +198,9 @@ impl Transport for Relay {
                 let body = format!("/share/s/h.eyJpZCI6InMxIn0.{share}-0\n").into_bytes();
                 return Ok(TransportResponse { status: 200, body, headers: Vec::new() });
             }
+            if path.starts_with("img/") {
+                return Ok(TransportResponse { status: 200, body: b"\xff\xd8\xffpublic".to_vec(), headers: Vec::new() });
+            }
             return Ok(song_bytes("s1", request.headers.get("Range")));
         }
         let Some(rest) = request.url.strip_prefix(&format!("{SERVER}/rest/")) else {
@@ -216,6 +219,13 @@ impl Transport for Relay {
                 serde_json::json!({"subsonic-response":{"status":"ok","searchResult3":{"song":songs}}}).to_string().into_bytes()
             }
             "getCoverArt" if params.get("id").is_some_and(|id| id == "art & 1") => b"\xff\xd8\xfftest".to_vec(),
+            // One cover, each account's told apart; Gus's account does not see the second.
+            "getCoverArt" if params.get("id").is_some_and(|id| id == "al-1" || id == "al-2") => match params.get("u").map(String::as_str) {
+                Some("ann") => b"\xff\xd8\xffhost".to_vec(),
+                Some("gus") if params["id"] == "al-1" => b"\xff\xd8\xffown".to_vec(),
+                _ => br#"{"subsonic-response":{"status":"failed","error":{"code":70,"message":"not found"}}}"#.to_vec(),
+            },
+            "getAlbumInfo2" if navidrome => serde_json::json!({"subsonic-response":{"status":"ok","albumInfo":{"largeImageUrl":format!("{SERVER}/share/img/token?size=1200")}}}).to_string().into_bytes(),
             "getGenres" => br#"{"subsonic-response":{"status":"ok","genres":{"genre":[{"value":"Ambient","songCount":2,"albumCount":1}]}}}"#.to_vec(),
             "getLyricsBySongId" if params.get("id").is_some_and(|id| id == "guest-lyrics") => br#"{"subsonic-response":{"status":"ok","lyricsList":{"structuredLyrics":[{"synced":true,"line":[{"start":1500,"value":"timed"}]}]}}}"#.to_vec(),
             "ping" if navidrome => br#"{"subsonic-response":{"status":"ok","version":"1.16.1","type":"navidrome","serverVersion":"0.55.0"}}"#.to_vec(),
@@ -7136,6 +7146,34 @@ fn a_guest_whose_own_account_is_refused_streams_from_the_share() {
     assert!(resolver.refused("jam-song:160/s1"), "another way left");
     let url = resolver.resolve("jam-song:160/s1").unwrap().unwrap();
     assert!(!url.contains("u=gus") && url.contains("/share/"), "refused, the share's: {url}");
+    relay.close();
+}
+
+/// A guest reads covers from the host's server where it can: with its own account there, or a queued song's
+/// from the share. The host's device sends, through the jam's room, only those it can get neither way.
+#[test]
+fn a_guest_reads_covers_from_the_server_before_it_asks_the_host() {
+    let relay = Relay::new();
+    relay.navidrome.store(true, Ordering::Relaxed);
+    *relay.doors_refuse.lock() = Some(Duration::ZERO);
+    let host = Device::account(&relay, DeviceKind::Phone, "Host");
+    // Guests are told the address outside first, which this one can't reach.
+    host.client.set_profile(NetProfile { url: SERVER.into(), alt_url: "https://music.example/navi/rest/".into(), ..Default::default() });
+    host.playing(&["s1"], 0);
+    host.core.session.register(vec![Song { id: "s1".into(), title: "S1".into(), duration: 200, album_id: Some("1".into()), cover_art: Some("al-1".into()), ..Default::default() }]);
+    let guest = Device::guest(&relay, opened(&host), "Gus");
+    guest.until("the share's cover", |r| r.jam_view()?.queue.filter(|_| relay.asked_for("getAlbumInfo2") > 0));
+    relay.sim.pass(Duration::from_secs(2));
+    let cover = |id: &str| guest.sim.run("a cover", guest.client.jam_cover(&guest.core.cover_address(id.into(), 300).unwrap()));
+
+    assert_eq!(cover("al-1").unwrap(), b"\xff\xd8\xffpublic", "no account: the share's");
+    assert_eq!(relay.asked_for("getCoverArt"), 0, "the host was not asked");
+    assert_eq!(cover("al-2").unwrap(), b"\xff\xd8\xffhost", "the share has only the queue's: the host's");
+
+    let own = profile_of(&ServerConfig { user: "gus".into(), password: "own".into(), ..ann() });
+    guest.core.session.settings.change(|p| StoredPrefs { servers: vec![own.clone()], ..p.clone() });
+    assert_eq!(cover("al-1").unwrap(), b"\xff\xd8\xffown", "its own account's first");
+    assert_eq!(cover("al-2").unwrap(), b"\xff\xd8\xffhost", "not for its account: the host's");
     relay.close();
 }
 

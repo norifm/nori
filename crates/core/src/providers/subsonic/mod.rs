@@ -22,7 +22,7 @@ use crate::Core;
 use crate::providers::local::SyncProgress;
 
 pub use server::login_check;
-pub(crate) use server::own_stream_url;
+pub(crate) use server::{own_cover_url, own_stream_url};
 pub use sharing::ShareError;
 pub(crate) use sharing::{Navidrome, Share};
 

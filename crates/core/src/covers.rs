@@ -5,9 +5,9 @@ use crate::client::Client;
 use crate::Core;
 
 /// Row and card size. Shared because servers render each requested size on demand (over 1 s each).
-const ROW: u32 = 320;
+pub(crate) const ROW: u32 = 320;
 /// Player, notification and lock screen size.
-const FULL: u32 = 800;
+pub(crate) const FULL: u32 = 800;
 
 const SIZES: [u32; 2] = [ROW, FULL];
 
