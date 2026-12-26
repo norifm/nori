@@ -736,6 +736,8 @@ impl Settings {
     /// Gives what the user did in profile `old` to `into`, which sync found to be the same account
     /// (`db::merge_server`). Whether `old` has to stay: it holds files, or the database cannot say.
     pub fn merge_profile(&self, old: &str, into: &str) -> bool {
+        // A listen waiting on the writer still names the old profile.
+        self.writer.flush();
         let Some(db) = self.app_db() else { return true };
         let merged = db::merge_server(&mut db.lock(), &crate::settings::server_db_id(old), &crate::settings::server_db_id(into));
         merged.unwrap_or_else(|e| {
@@ -1122,6 +1124,22 @@ mod tests {
         a.app_db().unwrap().lock().execute("DROP TABLE settings", []).unwrap();
         assert!(a.profile_remove("g".into()).is_err());
         assert_eq!(a.current().unwrap(), before);
+    }
+
+    #[test]
+    fn a_profile_merge_takes_a_listen_waiting_to_be_written() {
+        let dir = nori_testdir::TempDir::new("merge-listens");
+        let path = dir.join("nori.db").display().to_string();
+        let settings = Settings { writer: Writer::held(), ..Settings::default() };
+        settings.open(&path).unwrap();
+        let old = db::open(&path, "other").unwrap();
+        settings.writer.run(move || {
+            old.execute("INSERT INTO plays VALUES(NULL,sid(),'song',1,1,1,1,0,0,0)", []).unwrap();
+        });
+        assert!(!settings.merge_profile("other", "home"));
+        settings.writer.flush();
+        let db = settings.app_db().unwrap();
+        assert_eq!(db.lock().query_row("SELECT server FROM plays", [], |r| r.get::<_, String>(0)).unwrap(), "home");
     }
 
     #[test]
