@@ -600,17 +600,6 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
             .map { servers -> logged("profile waits") { withContext(Dispatchers.IO) { servers.mapNotNull { s -> nori.plugins.kinds.waits(s)?.let { s.id to it } }.toMap() } } ?: emptyMap() }
             .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
 
-    init {
-        // Its plugin running now, the profile opens again, with it.
-        viewModelScope.launch {
-            var waited = false
-            profileWait.collect { wait ->
-                if (waited && wait == null) logged("opening the profile") { prefs.value.server?.let(nori::activate) }
-                waited = wait != null
-            }
-        }
-    }
-
     /** Whether the add form [p] can be sent (its provider's say). */
     suspend fun serverReady(p: SavedServer): Boolean = logged("server ready") { withContext(Dispatchers.IO) { nori.plugins.kinds.serverReady(p) } } ?: false
 
@@ -652,7 +641,6 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
                 viewModelScope.launch {
                     if (code !== mine) return@launch
                     if (event is dev.nori.music.ffi.SignInEvent.Answered) logged("code sign-in") {
-                        nori.signedIn(event.result)
                         val account = nori.account()
                         _account.update { it.copy(account = account) }
                     }

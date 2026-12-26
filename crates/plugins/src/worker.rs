@@ -401,6 +401,19 @@ impl Worker {
         Worker { serves: Some(Arc::new(Opening { profile, open: Box::new(open) })), ..self.clone() }
     }
 
+    /// An explicit profile opening can carry new credentials under the same id.
+    /// Reload the plugin's session once here, before calls start sharing it again.
+    pub fn reopen(&self) {
+        let served = self.served();
+        let job = Job::once(move |running| {
+            if let Some(r) = running.as_mut() {
+                r.store.data_mut().opened = None;
+            }
+            served.run(running, |_| ());
+        });
+        let _ = self.jobs.send(Queued::Now(job));
+    }
+
     /// This handle with its calls' requests sent through `transport` (a profile's own connections), not
     /// the open profile's.
     pub fn through(&self, transport: Arc<dyn nori_net::transport::Transport>) -> Worker {

@@ -20,6 +20,7 @@ struct Fake {
     hearts: Mutex<Vec<String>>,
     /// Home feeds read; each answers with another shelf, as a service's feed does.
     feeds: Mutex<u32>,
+    empty_feed: Mutex<bool>,
     home_scope: Mutex<String>,
     /// The source ended the session; and whether the client was told to stop reminding of it.
     ended: Mutex<(bool, bool)>,
@@ -171,6 +172,9 @@ impl Provider for Fake {
                 Moment::default().await;
                 let mut n = self.feeds.lock();
                 *n += 1;
+                if *self.empty_feed.lock() {
+                    return Ok(Some(Answer::Page(Box::new(Page::Feed { v: Vec::new() }))));
+                }
                 // As a service's may, it lists a song twice, and part of its shelf again under the same title.
                 let [one, two] = <[Song; 2]>::try_from(album().songs).expect("two songs");
                 let shelf = |songs: Vec<Song>| crate::FeedShelf { title: format!("feed {n}"), songs, ..Default::default() };
@@ -496,6 +500,78 @@ mod tests {
         assert_eq!(*fake.feeds.lock(), 1);
         c.drop_cached(crate::browse::home_refresh_drops()).unwrap();
         assert_eq!(shown(), [vec!["feed 1"], vec!["feed 1", "feed 2"]], "a refresh asks again and keeps what was shown");
+    }
+
+    #[test]
+    fn a_group_keeps_the_member_and_uses_its_new_account_on_home() {
+        let (group, _) = crate::client::tests::client(Default::default());
+        group.core.configure_profile(SavedServer { id: "t".into(), kind: ServerKind::Group, members: vec!["fake".into()], ..Default::default() }).unwrap();
+        let (member, _) = fake();
+        group.core.source_added("fake".into(), member.clone()).unwrap();
+        let feed = || block(group.clone().home_feed_refreshed()).unwrap().unwrap();
+        let included = || group.core.db.lock().query_row("SELECT mixes FROM temp.sources WHERE server='fake'", [], |r| r.get::<_, bool>(0)).unwrap();
+        assert_eq!(feed()[0].title, "feed 1");
+        assert!(!group.core.rules().mixes);
+        assert!(!included());
+        assert!(matches!(block(member.sign_in("let me in".into())), SignInResult::SignedIn { .. }));
+        assert!(block(group.rules_settled()));
+        assert!(group.core.rules().mixes);
+        assert!(included());
+        assert!(group.home_feed_kept().unwrap().is_none());
+        assert_eq!(feed()[0].title, "feed 2");
+    }
+
+    #[test]
+    fn only_a_successful_sign_in_retires_the_previous_home() {
+        let (c, _) = fake();
+        let feed = || block(c.clone().home_feed_refreshed()).unwrap().unwrap().into_iter().map(|s| s.title).collect::<Vec<_>>();
+        assert_eq!(feed(), ["feed 1"]);
+        assert_eq!(block(c.sign_in("guess".into())), SignInResult::Refused);
+        assert_eq!(c.home_feed_kept().unwrap().unwrap()[0].title, "feed 1");
+        assert!(matches!(block(c.sign_in("let me in".into())), SignInResult::SignedIn { .. }));
+        assert!(c.home_feed_kept().unwrap().is_none());
+        assert_eq!(feed(), ["feed 2"]);
+    }
+
+    #[test]
+    fn a_cold_empty_home_fails_and_can_be_read_again_without_reopening() {
+        let (c, fake) = fake();
+        *fake.empty_feed.lock() = true;
+        assert!(block(c.clone().home_feed_refreshed()).is_err());
+        assert!(c.home_feed_kept().unwrap().is_none());
+        *fake.empty_feed.lock() = false;
+        let feed = block(c.clone().home_feed_refreshed()).unwrap().expect("next read asks the source");
+        assert_eq!(feed[0].title, "feed 2");
+    }
+
+    #[test]
+    fn a_late_home_from_before_sign_out_cannot_repopulate_the_cache() {
+        let (c, _) = fake();
+        block(async {
+            use std::future::Future;
+            use std::task::{Context, Waker};
+            let mut first = std::pin::pin!(c.read_refreshed(Read::HomeFeed));
+            assert!(first.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
+            c.sign_out();
+            assert!(first.await.unwrap().is_none());
+            assert!(c.home_feed_kept().unwrap().is_none());
+        });
+    }
+
+    #[test]
+    fn an_empty_first_home_does_not_replace_the_last_session_or_block_the_next_read() {
+        let dir = nori_testdir::TempDir::new("fake-empty-home");
+        let db = dir.join("nori.db").to_str().unwrap().to_string();
+        let (c, _) = fake_at(db.clone());
+        block(c.clone().home_feed_refreshed()).unwrap();
+        drop(c);
+        let (c, fake) = fake_at(db);
+        *fake.empty_feed.lock() = true;
+        block(c.clone().home_feed_refreshed()).unwrap();
+        assert_eq!(c.home_feed_kept().unwrap().unwrap()[0].title, "feed 1");
+        *fake.empty_feed.lock() = false;
+        let feed = block(c.clone().home_feed_refreshed()).unwrap().expect("a new Home without reopening");
+        assert_eq!(feed[0].title, "feed 2");
     }
 
     #[test]

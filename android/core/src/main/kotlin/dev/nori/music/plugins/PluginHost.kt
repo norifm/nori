@@ -93,6 +93,10 @@ class PluginHost(
     /** The kinds of profile that can be added (the core's `Kinds::providers`), in the order offered. */
     val providers: StateFlow<List<ProviderInfo>> = _providers
 
+    // An open core retains a handle to the old worker even when the new one offers identical fields.
+    private val _restarted = MutableSharedFlow<Set<String>>()
+    internal val restarted: SharedFlow<Set<String>> = _restarted
+
     private val _names = MutableStateFlow<Map<String, String>>(emptyMap())
     /** Installed plugins' names by id (the core's `Kinds::plugin_name`), for naming a plugin kind of profile. */
     val names: StateFlow<Map<String, String>> = _names
@@ -320,11 +324,17 @@ class PluginHost(
         args.foldIndexed(plugins.word(id, key, lang) ?: key) { i, line, a -> line.replace("{$i}", a) }
 
     /** Reads the cards and the kinds again. */
-    suspend fun refresh() = withContext(Dispatchers.IO) {
+    suspend fun refresh(replaced: Set<String> = emptySet()) = withContext(Dispatchers.IO) {
         _homeVersion.value = plugins.homeRev()
         _cards.value = plugins.cards(lang)
         _repos.value = plugins.repos()
-        _providers.value = kinds.providers()
+        val offered = kinds.providers()
+        if (replaced.isNotEmpty()) {
+            val running = offered.mapNotNull { (it.kind as? ServerKind.Plugin)?.id }.toSet()
+            val restarted = running.intersect(replaced)
+            if (restarted.isNotEmpty()) _restarted.emit(restarted)
+        }
+        _providers.value = offered
         _names.value = _cards.value.associate { c -> c.id to (kinds.pluginName(ServerKind.Plugin(c.id), lang) ?: c.id) }
         _menus.value = ItemKind.entries.associateWith { plugins.menuEntries(it, lang) }
         _deviceCards.value = plugins.deviceCards(lang)
@@ -369,21 +379,21 @@ class PluginHost(
     suspend fun previewVersion(version: Version): PluginPreview = withContext(Dispatchers.IO) { plugins.previewVersion(version, lang) }
 
     /** Installs what [preview] showed, off when new; its id. Throws [dev.nori.music.ffi.plugins.Refusal]. */
-    suspend fun installPreview(preview: PluginPreview): String = withContext(Dispatchers.IO) { plugins.installPreview(preview).also { refresh() } }
+    suspend fun installPreview(preview: PluginPreview): String = withContext(Dispatchers.IO) { plugins.installPreview(preview).also { refresh(setOf(it)) } }
 
     /** Lets [card]'s plugin connect to any website, as the sheet asking for it showed it. Throws [dev.nori.music.ffi.plugins.Refusal]. */
     suspend fun allowAnyHost(card: PluginCard) = withContext(Dispatchers.IO) {
         card.packageId?.let { plugins.allowAnyHost(card.id, it) }
-        refresh()
+        refresh(setOf(card.id))
     }
 
     /** Fetches and installs [version], on when new, with no sheet: pipes it names wait to be allowed. Its id. Throws [dev.nori.music.ffi.plugins.Refusal]. */
-    suspend fun installVersion(version: Version): String = withContext(Dispatchers.IO) { plugins.installVersion(version).also { refresh() } }
+    suspend fun installVersion(version: Version): String = withContext(Dispatchers.IO) { plugins.installVersion(version).also { refresh(setOf(it)) } }
 
     /** Installs the plugins synced profiles need (the core's `Kinds::install_needed`): one waiting for its plugin opens. */
-    suspend fun installNeeded(needed: List<dev.nori.music.ffi.sync.NeededPlugin>) = withContext(Dispatchers.IO) { kinds.installNeeded(needed); refresh() }
+    suspend fun installNeeded(needed: List<dev.nori.music.ffi.sync.NeededPlugin>) = withContext(Dispatchers.IO) { refresh(kinds.installNeeded(needed).toSet()) }
 
-    suspend fun turn(id: String, on: Boolean) = withContext(Dispatchers.IO) { plugins.turn(id, on); refresh() }
+    suspend fun turn(id: String, on: Boolean) = withContext(Dispatchers.IO) { plugins.turn(id, on); refresh(if (on) setOf(id) else emptySet()) }
 
     suspend fun place(id: String, index: Int) = withContext(Dispatchers.IO) { plugins.place(id, index.toUInt()); refresh() }
 
@@ -466,7 +476,7 @@ class PluginHost(
         if (!plugins.updatesDue(now)) return@withContext
         val looked = plugins.update(now)
         if (looked.updated.isNotEmpty()) {
-            refresh()
+            refresh(looked.updated.map { it.id }.toSet())
             _updated.tryEmit(looked.updated.map { u -> (_names.value[u.id] ?: u.id) to u })
         }
         if (looked.waiting.isNotEmpty()) _waiting.tryEmit(looked.waiting.map { u -> _names.value[u.id] ?: u.id })
@@ -483,7 +493,7 @@ class PluginHost(
     suspend fun started() = withContext(Dispatchers.IO) { plugins.started() }
 
     /** The switch over every plugin changed: the host reads again what runs, then the cards. */
-    suspend fun switched() = withContext(Dispatchers.IO) { plugins.switched(); refresh() }
+    suspend fun switched() = withContext(Dispatchers.IO) { plugins.switched(); refresh(_cards.value.map { it.id }.toSet()) }
 
     /** The plugins on, and what they override, for a report of a problem (English). */
     fun report(): String = plugins.report()

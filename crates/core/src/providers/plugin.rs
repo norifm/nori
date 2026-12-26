@@ -116,7 +116,11 @@ impl PluginProvider {
             let account = x.nori_plugin_provider().call_account(&mut *s)?;
             Ok((rules, account, x.nori_plugin_provider().call_reminds(s)?))
         });
-        let (said, account, reminds) = asked.await.unwrap_or((None, None, false));
+        let Some((said, account, reminds)) = asked.await else {
+            // A worker that failed to start gave us no answer. Keep the last known
+            // account and let rules_settled ask again on a cold open.
+            return self.rules.read().as_ref().map(|(r, _)| r.clone()).unwrap_or_else(|| self.shown_rules(None, guest));
+        };
         *self.reminds.write() = reminds;
         *self.account.write() = match account {
             Some(w::AccountState::SignedIn) => AccountState::SignedIn,
@@ -385,7 +389,7 @@ impl Provider for PluginProvider {
         *self.open.write() = profile.clone();
         let serves = self.serving(profile);
         // Opened at once: what else the plugin does (its other extension points) is for the profile open.
-        serves.post(|_, _| Ok(()));
+        serves.reopen();
         *self.serves.write() = serves;
         let guest = nori_remote::is_guest_key(&profile.api_key);
         core.set_rules(self.ask_rules(profile, guest));
@@ -780,6 +784,34 @@ impl nori_plugins::Media for Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_paired_profile_opens_after_install_and_refreshes_home_and_account_in_place() {
+        use nori_plugins::testing::{fixture, Quiet, FIXTURE};
+        let dir = nori_testdir::TempDir::new("paired-provider");
+        let plugins = nori_plugins::open(dir.join("plugins"), crate::settings_store::Settings::new(), Arc::new(Quiet));
+        let (client, _) = crate::client::tests::client(Default::default());
+        client.core.use_kinds(crate::providers::Kinds::with_plugins(plugins.clone()));
+        let open = |name: &str| client.core.configure_profile(SavedServer {
+            id: "paired".into(), name: name.into(), kind: ServerKind::Plugin { id: FIXTURE.into() }, ..Default::default()
+        });
+        assert!(matches!(open("feed"), Err(crate::CoreError::NoProvider { .. })));
+        plugins.install(&fixture("home")).unwrap();
+        open("feed").unwrap();
+        block_on(client.rules_settled());
+        let feed = || block_on(client.clone().home_feed_refreshed()).unwrap().unwrap();
+        assert_eq!(feed()[0].songs[0].title, "Here");
+        assert_eq!(client.home_filters().unwrap().len(), 1);
+        block_on(client.choose_identity(1)).unwrap();
+        assert!(client.home_feed_kept().unwrap().is_none());
+        assert!(client.home_filters().unwrap().is_empty());
+        assert_eq!(feed()[0].songs[0].title, "Here");
+        // The fixture reads the account from the profile in its open callback.
+        open("signed in").unwrap();
+        assert_eq!(client.account(), AccountState::SignedIn);
+        open("ended").unwrap();
+        assert_eq!(client.account(), AccountState::Ended);
+    }
 
     /// Where the account can't keep favorites (signed out, or none at all), seals are kept here and
     /// Library has them; signed in, they are the account's; a guest has none.
