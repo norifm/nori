@@ -1732,10 +1732,16 @@ fn made(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_duration_m
             }
             (None, None) => None,
         };
-        if let Some(mix) = mixed {
-            if let Some(other) = clearer_switch(&mix, a, b, room, s) {
+        if let Some(mut mix) = mixed {
+            let Some(ear) = ear::Ear::of(a, b) else { return mix };
+            if let Some(other) = clearer_switch(&mix, a, b, room, s, &ear) {
                 *matched = None;
                 return other;
+            }
+            // Make room for the lead only after choosing the phrase.
+            // Moving this earlier can change the very cues we measured.
+            if s.filter_effects && ear.clear_lead(&mut mix, a, out_dur) {
+                mix.takeover_ms = bridge::takeover(&mix, a, b);
             }
             return mix;
         }
@@ -1833,8 +1839,7 @@ fn made(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_duration_m
 
 /// Prefer the common beat unless it leaves a gap or two exposed singers.
 /// Check the replacement with the same faders and parts as the beat match.
-fn clearer_switch(mix: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSettings) -> Option<TransitionPlan> {
-    let ear = ear::Ear::of(a, b)?;
+fn clearer_switch(mix: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSettings, ear: &ear::Ear) -> Option<TransitionPlan> {
     if s.filter_effects {
         let pair = Pair { a, b: Some(b), room, s, why_not: VOCALS_OVERLAP };
         let held = mix.held_back.is_some_and(|h| h.part == crate::types::Part::Voice && h.at_ms - h.from_ms >= 1_000);
@@ -1888,7 +1893,7 @@ fn clearer_switch(mix: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ro
     // scoring switch can cut a line that the very next bar preserves.
     let backed = !clash && hole <= HOLE_FREE && mix.held_back.is_none()
         && !sings_after(a, mix.out_start_ms as f64) && mix.in_start_ms <= b.vocal_start_ms + MIN_FADE_MS;
-    clean_switch(&pair, Some(&ear), |x| {
+    clean_switch(&pair, Some(ear), |x| {
         let opens_singing = buried || b.vocal_end_ms > 0 && b.vocal_start_ms <= x.plan.in_start_ms + MIN_FADE_MS;
         if x.opening > OPENING_SUNG_COST || !x.keeps_lines(a, b, before)
             || !clash && x.score <= SWITCH_LEAST && !(opens_singing && (solo || x.gap <= HOLE_FREE)) {
@@ -8706,9 +8711,10 @@ mod tests {
             let b = profiled(TrackAnalysis {
                 lufs: a.lufs, vocal_start_ms: 5_000, vocal_end_ms: 8_000, head: Some(head), ..track(120.)
             }, band);
-            let heard = ear::Ear::of(a, &b).unwrap().hear(&mix);
+            let ear = ear::Ear::of(a, &b).unwrap();
+            let heard = ear.hear(&mix);
             assert!(heard.holes_s < MISSED_S && heard.voices_s < CLASH_LEAST_S, "{heard:?}");
-            clearer_switch(&mix, a, &b, FOUR_MINUTES, &dj())
+            clearer_switch(&mix, a, &b, FOUR_MINUTES, &dj(), &ear)
         };
         assert!(switch(&a, 24).is_none(), "strong backing carries the overlap");
         assert!(switch(&a, 180).is_some_and(|p| p.held_back.is_none() && p.in_start_ms < 5_000));
@@ -8744,7 +8750,8 @@ mod tests {
         mix.in_fade_start_ms = 9_000;
         mix.in_fade_end_ms = 11_000;
         mix.out_fade_start_ms = 11_000;
-        let answer = |mix: &TransitionPlan| clearer_switch(mix, &a, &b, FOUR_MINUTES, &dj());
+        let ear = ear::Ear::of(&a, &b).unwrap();
+        let answer = |mix: &TransitionPlan| clearer_switch(mix, &a, &b, FOUR_MINUTES, &dj(), &ear);
         assert!(moves::solo_pickup(&b) && !moves::starts_solo(&b));
         let p = answer(&mix).expect("the singer was behind a closed fader for the entire phrase");
         assert!(p.in_start_ms + p.in_fade_end_ms - p.in_delay_ms <= b.vocal_start_ms, "{p:?}");
@@ -8795,9 +8802,10 @@ mod tests {
             let b = profiled(TrackAnalysis {
                 lufs: a.lufs, vocal_start_ms: 5_000, vocal_end_ms: 12_000, head: Some(head), ..track(120.)
             }, band);
-            let h = ear::Ear::of(&a, &b).unwrap().hear(&mix);
+            let ear = ear::Ear::of(&a, &b).unwrap();
+            let h = ear.hear(&mix);
             assert!((1.0..=CLASH_FREE_S).contains(&h.voices_s), "{h:?}");
-            clearer_switch(&mix, &a, &b, FOUR_MINUTES, &dj())
+            clearer_switch(&mix, &a, &b, FOUR_MINUTES, &dj(), &ear)
         };
         assert!(answer(30, 1.1).is_none());
         assert!(answer(55, 1.0).is_none());

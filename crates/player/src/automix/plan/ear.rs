@@ -206,6 +206,89 @@ impl Ear {
         Some(Self { old, new: End::of(head, 0, b.duration_ms)?, two_bars_ms, level: 10f64.powf(f64::from(a.lufs - b.lufs) / 20.0) })
     }
 
+    /// Once the new kick is in, an old riff can still drown out the
+    /// new lead. Listen through two bars so a single hit won't do it.
+    pub(super) fn clear_lead(&self, m: &mut TransitionPlan, a: &TrackAnalysis, out_dur: i64) -> bool {
+        use crate::types::{BandMove, DeckEq, Window};
+        let Some(swap) = m.bass_swap else { return false };
+        let at = swap.at_ms + swap.len_ms;
+        let beat = (self.two_bars_ms / 8.0 / m.out_ratio_at(at as f64)).round().clamp(250.0, 625.0) as i64;
+        if m.out_eq.is_some() || m.in_eq.is_some() || m.out_loop.is_some() || m.in_loop.is_some()
+            || m.held_back.is_some() || m.out_unsung_from_ms.is_some() || m.vocal_duck.is_some()
+            || m.in_fade_end_ms > at || at < 2 * beat || m.out_fade_start_ms < at + 2 * beat
+            || m.out_fade_end_ms < at + 8 * beat || super::bar_beats(a) != 4 || a.lufs <= -60.0 {
+            return false;
+        }
+
+        // About 2 dB ahead, both over the phrase and for at least half
+        // its duration. Count voices and instruments together on entry.
+        const AHEAD: f32 = 1.6;
+        let level = 10.0f32.powf(a.lufs * 0.1);
+        let (mut old, mut new) = ([0.0; 4], [0.0; 4]);
+        let (mut buried, mut steps) = (0, 0);
+        {
+            let gains = super::super::mixer::deck_gains(m);
+            for ms in (at..at + 8 * beat).step_by(STEP as usize) {
+                let t = ms as f64;
+                let (x, y) = gains(t);
+                let left = m.out_start_ms as f64 + m.out_heard_ms(t);
+                let right = m.in_start_ms as f64 + m.in_song_ms(t);
+                if left < self.old.from_ms as f64 || right >= (self.new.power.len() as i64 * STEP) as f64 {
+                    return false;
+                }
+                let out = self.old.power(left).map(|p| p * (x * x) as f32);
+                let inc = self.new.power(right).map(|p| p * (y * y) as f32);
+                // Leave the old chord to answer a stop in the new riff.
+                if inc.iter().sum::<f32>() < 0.1 * level {
+                    return false;
+                }
+                for k in 0..4 {
+                    old[k] += out[k];
+                    new[k] += inc[k];
+                }
+                if out[BAND] > AHEAD * (inc[BAND] + inc[VOICE]) {
+                    buried += 1;
+                }
+                steps += 1;
+            }
+        }
+        let full = steps as f32 * level;
+        let lead = new[BAND] + new[VOICE];
+        if 2 * buried < steps || old[BAND] < AHEAD * lead || old[BAND] < 0.1 * full || old[VOICE] > 0.4 * old[BAND]
+            || new[DRUMS] < 0.1 * full || new.iter().sum::<f32>() < 0.45 * full || lead < 0.015 * full {
+            return false;
+        }
+
+        // Let a ringing chord resolve. If the groove or another line
+        // still needs to play, leave the fader up and tuck the riff
+        // behind the new lead over the beat going into the swap.
+        let (start_ms, end_ms) = (at - 2 * beat, at + 6 * beat);
+        let song = |ms: i64| m.out_start_ms as f64 + m.out_heard_ms(ms as f64);
+        let sung = super::sings_after(a, song(start_ms));
+        // A singer can answer after several instrumental bars. Keep
+        // the outgoing mids up for a strong line in the first phrase.
+        let phrase_end = (at + 16 * beat).min(m.out_fade_end_ms);
+        if sung && (at..phrase_end).step_by(STEP as usize).map(song)
+            .take_while(|&t| super::sings_after(a, t)).any(|t| self.old.power(t)[VOICE] >= 0.2 * level) {
+            return false;
+        }
+        if old[DRUMS] < 0.1 * old[BAND] && !sung && m.out_tail.is_none()
+            && super::Ending::of(a, out_dur).skipped(song(end_ms)) <= super::MAX_SKIP_MS as f64 {
+            (m.out_fade_start_ms, m.out_fade_end_ms) = (start_ms, end_ms);
+            for sweep in [&mut m.low_pass, &mut m.high_pass] {
+                *sweep = sweep.filter(|s| s.start_ms < end_ms).map(|s| crate::types::Sweep { end_ms: s.end_ms.min(end_ms), ..s });
+            }
+            super::soften(m);
+        } else {
+            let window = Window { start_ms: at - beat, end_ms: at };
+            let mid = BandMove { window, db: if sung { -8.0 } else { -12.0 } };
+            let high = BandMove { window, db: -6.0 };
+            m.out_eq = Some(DeckEq { low: None, mid: Some(mid), high: Some(high) });
+        }
+        m.reason += ", clearing the lead at the drop";
+        true
+    }
+
     /// `m` as its faders and equalizers play it.
     pub fn hear(&self, m: &TransitionPlan) -> Heard {
         let gains = super::super::mixer::deck_gains(m);
@@ -461,6 +544,49 @@ mod tests {
     }
 
     const FULL: [u8; 4] = [30, 30, 34, 34];
+
+    #[test]
+    fn make_room_for_a_buried_hook_only_when_its_beat_can_carry_it() {
+        let (a, b) = songs(end(FULL, 0..0), end([30, 30, 50, 50], 50..90));
+        let mut m = mix();
+        let ear = Ear::of(&a, &b).unwrap();
+        assert!(ear.clear_lead(&mut m, &a, a.duration_ms));
+        assert_eq!(m.out_fade_start_ms, mix().out_fade_start_ms);
+        let eq = m.out_eq.unwrap();
+        assert_eq!(eq.mid.unwrap().window, crate::types::Window { start_ms: 10_000, end_ms: 10_500 });
+        assert!(eq.mid.unwrap().db < eq.high.unwrap().db && eq.high.unwrap().db < 0.0 && eq.low.is_none());
+        assert!(!ear.clear_lead(&mut m, &a, a.duration_ms), "keep existing EQ");
+        for parts in [FULL, [70, 30, 50, 50], [30, 30, 100, 100]] {
+            let (_, b) = songs(None, end(parts, 50..90));
+            assert!(!Ear::of(&a, &b).unwrap().clear_lead(&mut mix(), &a, a.duration_ms), "{parts:?}");
+        }
+        let mut b = b;
+        for part in b.head.as_mut().unwrap().parts.chunks_mut(N) {
+            part[60..64].fill(200);
+        }
+        assert!(!Ear::of(&a, &b).unwrap().clear_lead(&mut mix(), &a, a.duration_ms), "the opening riff leaves a rest");
+    }
+
+    #[test]
+    fn let_a_sustained_chord_go_but_keep_the_last_word_and_the_skip_limit() {
+        let (mut a, b) = songs(end([80, 60, 30, 80], 0..0), end([30, 30, 48, 80], 0..0));
+        let ear = Ear::of(&a, &b).unwrap();
+        let mut m = mix();
+        assert!(ear.clear_lead(&mut m, &a, a.duration_ms));
+        assert_eq!((m.out_fade_start_ms, m.out_fade_end_ms), (9_500, 13_500));
+        assert!(m.out_eq.is_none());
+        let mut early = TransitionPlan { out_start_ms: 30_000, ..mix() };
+        assert!(ear.clear_lead(&mut early, &a, a.duration_ms));
+        assert_eq!(early.out_fade_end_ms, mix().out_fade_end_ms);
+        a.vocal_end_ms = 49_800;
+        let mut sung = mix();
+        assert!(ear.clear_lead(&mut sung, &a, a.duration_ms));
+        assert_eq!(sung.out_fade_start_ms, mix().out_fade_start_ms);
+        assert!(sung.out_eq.unwrap().mid.unwrap().db > early.out_eq.unwrap().mid.unwrap().db);
+        let (mut a, _) = songs(end(FULL, 280..290), None);
+        a.vocal_end_ms = 58_000;
+        assert!(!Ear::of(&a, &b).unwrap().clear_lead(&mut mix(), &a, a.duration_ms), "the singer comes back after two bars");
+    }
 
     fn hear(old: Option<Edge>, new: Option<Edge>, m: &TransitionPlan) -> Heard {
         let (a, b) = songs(old, new);
