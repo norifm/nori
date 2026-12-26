@@ -977,7 +977,10 @@ fn segue(p: &Pair, b: &TrackAnalysis, x: &Cut, l: &Landing, beat: f64, on_grid: 
     let fill = if l.cue == Cue::Fill { bar_ms(b) } else { 0.0 };
     let cross = fill > 0.0 && drums_on(a, x.at - fill, x.at);
     let roll = if cross && !sings_after(a, x.at) { roll_ms(b, l.at, beat)? } else { 0.0 };
-    let landing = (x.at + roll).min(p.room.out_dur as f64 - DECLICK_MS);
+    // A long pickup can carry a beat by itself. Leave a beat of space
+    // between the old pulse and the roll, with the riff still playing.
+    let solo_fill = cross && opening >= 3.0 * fill && opening - fill >= bar + beat && !sings_after(a, x.at + roll - opening);
+    let landing = (x.at + roll + if solo_fill { beat } else { 0.0 }).min(p.room.out_dur as f64 - DECLICK_MS);
     let start = landing - lead;
     // How much of the old song there is from the landing on.
     let left = (p.room.out_dur as f64 - landing).min(p.room.max_len as f64 - lead);
@@ -1014,9 +1017,14 @@ fn segue(p: &Pair, b: &TrackAnalysis, x: &Cut, l: &Landing, beat: f64, on_grid: 
         else { l.from.min(DECLICK_MS) };
     let mut m = handover(TransitionKind::ReverbWash, start, lead - opening - pickup, l.from - pickup, dur);
     m.fade_curve = FadeCurve::SineSquared;
-    m.out_fade_end_ms = ms(lead + goes_on);
-    let release = if cross { bar.min(lead) } else if refrain { 0.25 * beat } else if goes_on >= beat { 0.0 } else { 0.5 * beat };
+    m.out_fade_end_ms = ms(if solo_fill { lead - fill } else { lead + goes_on });
+    let release = if solo_fill { fill + bar } else if cross { bar.min(lead) } else if refrain { 0.25 * beat } else if goes_on >= beat { 0.0 } else { 0.5 * beat };
     m.out_fade_start_ms = ms(lead - release).min(m.out_fade_end_ms - DECLICK_MS as i64);
+    // Let a last word finish over an instrumental pickup. A bar-long sweep
+    // here can bury it even when the two singers never overlap.
+    if cross && !solo_fill && !sings_after(a, landing) && !sings_before(b, l.at - beat) {
+        m.out_fade_start_ms = m.out_fade_start_ms.max(ms(a.vocal_end_ms as f64 - start - 0.5 * beat));
+    }
     // At a sung opening even a quiet first word has to come through.
     let up = if soft && sings_before(b, l.at + beat) { 0.25 * beat } else if soft { 0.4 * goes_on } else { 0.0 };
     let fade = (if cross { 0.6 } else { 0.75 }) * opening;
@@ -1046,7 +1054,9 @@ fn segue(p: &Pair, b: &TrackAnalysis, x: &Cut, l: &Landing, beat: f64, on_grid: 
             m.fader_ride = Some(FaderRide { outgoing: false, approach: None, window: Window { start_ms: ms(lead - 0.25 * beat), end_ms: ms(lead) }, db: (rise - 4.0).min(4.0) });
         }
     }
-    if !rides || x.chord || solo && a.stop_ms > 0 && (a.stop_ms as f64 - landing).abs() <= beat {
+    if solo_fill {
+        clear_fill(&mut m, b, lead, fill, bar);
+    } else if !rides || x.chord || solo && a.stop_ms > 0 && (a.stop_ms as f64 - landing).abs() <= beat {
         let send = Window { start_ms: ms(lead - ROOM_BEATS * beat).max(0), end_ms: ms(lead + if x.chord { beat.min(goes_on) } else { goes_on }) };
         let (decay_s, wet_db) = if x.chord { (6.0, 0.0) } else { (ROOM_DECAY_S, ROOM_WET_DB) };
         if x.chord && !soft && !sings_before(b, l.at + beat) {
@@ -1058,7 +1068,7 @@ fn segue(p: &Pair, b: &TrackAnalysis, x: &Cut, l: &Landing, beat: f64, on_grid: 
     m.in_gain_db = loudness_trim(Some(a), Some(b), p.s);
     let place = if x.on_line { ", on the outro phrase" } else { "" };
     let under = if l.at > l.from { format!(", {:.0} s of its opening under the old song", (l.at - l.from) / 1000.0) } else { String::new() };
-    let goes = if rides { format!("the old song's ending over it for {:.0} s", goes_on / 1000.0) } else { "the old song ringing out over it".into() };
+    let goes = if solo_fill { "the old beat out before the fill".into() } else if rides { format!("the old song's ending over it for {:.0} s", goes_on / 1000.0) } else { "the old song ringing out over it".into() };
     let (how, value) = match l.cue {
         Cue::Hit | Cue::Fill => ("on its hit", SEGUE_HIT_WORTH + UNDER_WORTH * opening / 1000.0),
         Cue::FirstWord => ("on its first word", SEGUE_HIT_WORTH),
@@ -1070,6 +1080,20 @@ fn segue(p: &Pair, b: &TrackAnalysis, x: &Cut, l: &Landing, beat: f64, on_grid: 
     let carry = if rides { RIDES_WORTH * (goes_on / (2.0 * bar)).min(1.0) } else { 0.0 };
     let worth = value + carry - x.cost - SWITCH_SKIP_COST * skips - if on_grid { 0.0 } else { OFF_GRID_COST };
     Some(Move { plan: m, worth })
+}
+
+/// Pull back the old snare first and carry just the room through the guitar or keys.
+/// Lift a quiet riff only by the measured rise. The new downbeat stays at its own level.
+fn clear_fill(m: &mut TransitionPlan, b: &TrackAnalysis, hit: f64, fill: f64, bar: f64) {
+    let before = |bars: f64| (hit - fill - bars * bar).max(0.0).round() as i64;
+    m.low_pass = Some(Sweep { start_ms: before(2.0), end_ms: before(0.5), from_hz: SWEEP_FROM_HZ, to_hz: 1_600.0 });
+    let send = Window { start_ms: before(1.5), end_ms: before(0.75) };
+    let decay_s = (1.5 * bar / 1000.0).clamp(2.0, 5.0) as f32;
+    m.reverb = Some(Reverb { send, decay_s, wet_db: ROOM_WET_DB, phrase_db: None, landing_db: None, fill_break: false, low_cut_hz: REVERB_LOW_CUT_HZ });
+    if let Some(rise) = bridge::pickup_rise(b, m.in_start_ms, m.in_start_ms + hit.round() as i64).filter(|&db| db > 0.0) {
+        let window = Window { start_ms: before(0.0), end_ms: (hit - fill / 4.0).round() as i64 };
+        m.fader_ride = Some(FaderRide { outgoing: false, approach: None, window, db: rise.min(4.0) });
+    }
 }
 
 /// What a landing is worth: on a hit, and more for each second of the opening under the old song; on a song that is loud

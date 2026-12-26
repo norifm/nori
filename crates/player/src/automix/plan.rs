@@ -1340,12 +1340,36 @@ fn other_stretches(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMix
             if best.as_ref().is_some_and(|b| b.worth >= m.worth) {
                 continue;
             }
-            if let Some(m) = m.playable(x, y, room, s) {
+            if let Some(mut m) = m.playable(x, y, room, s) {
+                if s.style == MixStyle::Dj && i + j > 0 {
+                    m.worth -= outside_grid_cost(&m.plan, (x, y), (a, b));
+                    if over.is_some_and(|score| score >= m.worth) {
+                        continue;
+                    }
+                }
                 best = Some(m);
             }
         }
     }
     best
+}
+
+/// A short stretch can lock perfectly while the rest of the mix plays on two beats.
+/// Check the same marks playback uses. The window has paid for its own loose beats
+/// already. Allow one more brief disagreement where the tracker changed grids.
+fn outside_grid_cost(p: &TransitionPlan, stretch: (&TrackAnalysis, &TrackAnalysis), whole: (&TrackAnalysis, &TrackAnalysis)) -> f64 {
+    let apart = |a: &TrackAnalysis, b: &TrackAnalysis| {
+        let mut mix = p.clone();
+        warp::settle(&mut mix, a, b);
+        warp::apart_s(&mix, a, b)
+    };
+    let (a, b) = in_one_metre(whole.0, whole.1, p.kind == TransitionKind::BeatMatched);
+    let heard = apart(&a, &b);
+    if heard <= 2.0 * APART_FREE_S {
+        return 0.0;
+    }
+    let paid = apart(stretch.0, stretch.1).max(APART_FREE_S);
+    APART_COST * (heard - paid - APART_FREE_S).max(0.0)
 }
 
 /// Whether a DJ cues the incoming song in at `t` (ms), past [`MAX_SKIP_MS`] of it: what goes unheard is the quiet opening
@@ -3384,7 +3408,9 @@ fn heard_cost(a: &TrackAnalysis, b: &TrackAnalysis, p: &TransitionPlan, k: &Lock
     warp::settle(&mut p, a, b);
     let apart = APART_COST * (warp::apart_s(&p, a, b) - APART_FREE_S).max(0.0);
     let rises = RISES_COST * bridge::rises_db(&p, a, b);
-    let early = SHORTEN_COST * bridge::early_release_s(&p);
+    // On a near tie, keep the recorded mix. Separation can leave a faint
+    // singer in the backing even when its timing is right.
+    let early = if p.out_unsung_from_ms.is_some() { SHORTEN_COST * (1.0 + bridge::early_release_s(&p)) } else { 0.0 };
     let leaves = if cut > LINE_LOST_S { 0.0 } else { bridge::leaves_playing(&p, a).unwrap_or(1.0) };
     // Their parts, where they are known, say it better than their whole sound.
     let sound = match &k.ear {
@@ -6017,6 +6043,26 @@ mod tests {
         pair.room.max_len = 11_000;
         let short = moves::segues(&pair).into_iter().map(|m| m.plan).find(|p| p.in_start_ms < 200 && p.bass_swap.is_some_and(|x| x.at_ms > 7_000)).unwrap();
         assert!(short.out_fade_end_ms <= short.duration_ms && short.duration_ms <= pair.room.max_len, "{short:?}");
+
+        // The last drum bar can give way to the guitar. Leave the snare
+        // pickup at the new tempo alone, with only the room still up.
+        let mut fading = a.clone();
+        fading.tail.as_mut().unwrap().parts[..Edge::LEVELS - 24].fill(28);
+        let mut b = b;
+        b.head.as_mut().unwrap().levels[..40].fill(44);
+        let pickup = |a: &TrackAnalysis| moves::segues(&unmatched(a, &b, &s)).into_iter()
+            .map(|m| m.plan).filter(|p| p.in_start_ms < 200 && p.bass_swap.is_some_and(|x| x.at_ms > 7_000));
+        let p = pickup(&fading).find(|p| p.out_fade_end_ms == 6_000).expect("a full bar for the fill");
+        assert!(p.low_pass.unwrap().start_ms < p.out_fade_start_ms);
+        assert!(p.reverb.unwrap().send.end_ms < p.out_fade_end_ms);
+        let lift = p.fader_ride.unwrap();
+        assert!(!lift.outgoing && lift.db > 0.0 && lift.window.end_ms < 8_000);
+        assert_eq!(p.tempo_ratio, 1.0);
+
+        fading.vocal_end_ms = p.out_start_ms + 6_000;
+        let p = pickup(&fading).find(|p| (p.out_start_ms + 6_000 - fading.vocal_end_ms).abs() < 800).expect("a last line over the riff");
+        assert!(p.out_start_ms + p.out_fade_start_ms >= fading.vocal_end_ms - 320);
+        assert!(p.out_fade_end_ms >= 8_000);
     }
 
     #[test]
@@ -6828,6 +6874,20 @@ mod tests {
         let beat = 500.0;
         let (k0, k1) = (((from - 120.0) / beat).ceil() as i64, ((to - 120.0) / beat).floor() as i64);
         (k0..=k1).map(|k| crate::types::Beat { at_ms: (120.0 + k as f64 * beat + drift(k)).round() as i64, downbeat: k % 4 == 0, sure: true }).collect()
+    }
+
+    #[test]
+    fn a_short_grid_must_also_hold_where_the_two_songs_keep_playing() {
+        let a = TrackAnalysis { outro_beats: beats_at(210_000., 240_000., |_| 0.), ..track(120.) };
+        let b = TrackAnalysis { intro_beats: beats_at(0., 30_000., |i| if i >= 24 { 150. } else { 0. }), ..track(120.) };
+        let run = TrackAnalysis { outro_beats: a.outro_beats[..24].to_vec(), ..track(120.) };
+        let mut mix = blank(TransitionKind::BeatMatched, 210_000, 0, 30_000, String::new());
+        (mix.in_fade_end_ms, mix.out_fade_start_ms) = (1000, 24_000);
+        assert!(outside_grid_cost(&mix, (&run, &b), (&a, &b)) > 0.);
+        assert_eq!(outside_grid_cost(&mix, (&a, &b), (&a, &b)), 0., "count the same disagreement once");
+        mix.out_fade_start_ms = 9_000;
+        mix.out_fade_end_ms = 12_000;
+        assert_eq!(outside_grid_cost(&mix, (&run, &b), (&a, &b)), 0., "the drums are gone by then");
     }
 
     /// The incoming song's beats run 0.7 % slower than its grid and few of them fall on attacks: a mix on it is held to
