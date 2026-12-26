@@ -64,7 +64,7 @@ impl Provider for Subsonic {
         !p.url.trim().is_empty() && (!p.user.trim().is_empty() || !p.api_key.trim().is_empty())
     }
 
-    /// Pings the address, else the second one; a server without token auth is signed in to with legacy
+    /// Signs in at the address, else the second one; a server without token auth is signed in to with legacy
     /// auth, which the profile then keeps. A key given without a user keeps the user the server says
     /// it is: what tells the account's own playlists from others'.
     async fn check(&self, transport: Arc<dyn Transport>, p: SavedServer) -> NetResult<SavedServer> {

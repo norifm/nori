@@ -329,7 +329,10 @@ fn the_core_signs_in_through_it() {
     let http: Arc<dyn Transport> = Http::for_profile(&profile(&dead, &live), Path::new(""));
     let config = |api_key: Option<&str>| nori_core::ServerConfig { url: dead.clone(), user: "ann".into(), password: "pw".into(), api_key: api_key.map(str::to_string), legacy_auth: false };
     assert!(!block_on(nori_core::providers::login_check(http.clone(), config(None), live.clone())).unwrap());
-    assert!(heard.recv_timeout(STUCK).unwrap().line.contains("u=ann&t="), "by the second address, with a token");
+    for endpoint in ["/rest/ping?", "/rest/getMusicFolders?"] {
+        let line = heard.recv_timeout(STUCK).unwrap().line;
+        assert!(line.contains(endpoint) && line.contains("u=ann&t="), "by the second address, with a token: {line}");
+    }
     block_on(nori_core::providers::login_check(http, config(Some("k3y")), live.clone())).unwrap();
     let line = heard.recv_timeout(STUCK).unwrap().line;
     assert!(line.contains("apiKey=k3y") && !line.contains("u=ann"), "{line}");

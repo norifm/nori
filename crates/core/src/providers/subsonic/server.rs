@@ -117,9 +117,24 @@ pub(super) fn request(w: Write) -> Option<(&'static str, Vec<(String, String)>)>
     })
 }
 
-async fn ping(transport: &dyn Transport, server: &api::Server, timeout_ms: u32) -> NetResult<()> {
-    wire::parse(&transport::get(transport, server.url("ping", &[]), timeout_ms).await?)?;
+async fn ask(transport: &dyn Transport, server: &api::Server, endpoint: &str, timeout_ms: u32) -> NetResult<()> {
+    wire::parse(&transport::get(transport, server.url(endpoint, &[]), timeout_ms).await?)?;
     Ok(())
+}
+
+async fn ping(transport: &dyn Transport, server: &api::Server, timeout_ms: u32) -> NetResult<()> {
+    ask(transport, server, "ping", timeout_ms).await
+}
+
+/// Whether `server` answers and takes the login. Subtidal answers `ping` whatever the password, so an
+/// endpoint that needs the login is asked too; only its refusal of the login counts, as a server may
+/// lack the endpoint.
+async fn sign_in(transport: &dyn Transport, server: &api::Server) -> NetResult<()> {
+    ping(transport, server, 0).await?;
+    match ask(transport, server, "getMusicFolders", 0).await {
+        Err(e @ NetError::Api { code: 40..=44, .. }) => Err(e),
+        _ => Ok(()),
+    }
 }
 
 /// Whether the `first` address answers. Both are asked: away from home a dead first one is not waited for
@@ -136,7 +151,7 @@ async fn first_answers(transport: &dyn Transport, first: &api::Server, second: &
     }
 }
 
-/// Verifies a profile before it is kept, opening nothing: pings its address, else `alt_url`. On error 41
+/// Verifies a profile before it is kept, opening nothing: signs in at its address, else `alt_url`. On error 41
 /// (no token auth) tries legacy auth and returns true if that worked.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub async fn login_check(transport: std::sync::Arc<dyn Transport>, config: ServerConfig, alt_url: String) -> NetResult<bool> {
@@ -168,9 +183,9 @@ pub(crate) async fn key_owner(transport: &dyn Transport, config: &ServerConfig, 
 
 async fn login_attempt(transport: &dyn Transport, config: &ServerConfig, alt_url: &str) -> NetResult<()> {
     let server = config.server();
-    let first = ping(transport, &server, 0).await;
+    let first = sign_in(transport, &server).await;
     match first {
-        Err(primary) if !blank(alt_url) => match ping(transport, &server.rebased(alt_url), 0).await {
+        Err(primary) if !blank(alt_url) => match sign_in(transport, &server.rebased(alt_url)).await {
             Err(NetError::Transport { .. }) if !matches!(primary, NetError::Transport { .. }) => Err(primary),
             alternate => alternate,
         },
@@ -1162,20 +1177,40 @@ mod tests {
         use crate::providers::Provider;
         let fake = Arc::new(Fake::default());
         let keyed = crate::settings::SavedServer { url: "http://nd".into(), api_key: "k".into(), ..Default::default() };
+        fake.route("/rest/getMusicFolders", OK);
         fake.answer(OK);
         fake.answer(r#"{"subsonic-response":{"status":"ok","tokenInfo":{"username":"ana"}}}"#);
         assert_eq!(block(super::super::Subsonic::default().check(fake.clone(), keyed.clone())).unwrap().user, "ana");
-        assert!(fake.asked()[1].starts_with("http://nd/rest/tokenInfo"), "{:?}", fake.asked());
+        assert!(fake.asked()[2].starts_with("http://nd/rest/tokenInfo"), "{:?}", fake.asked());
         // A server without tokenInfo still signs in, naming no one.
         fake.answer(OK);
         fake.answer(r#"{"subsonic-response":{"status":"failed","error":{"code":0,"message":"unknown endpoint"}}}"#);
         assert_eq!(block(super::super::Subsonic::default().check(fake.clone(), keyed)).unwrap().user, "");
     }
 
+    /// Subtidal answers `ping` whatever the password. A server that fails or lacks the endpoint asked
+    /// after it refuses no login.
+    #[test]
+    fn a_login_the_server_refuses_after_its_ping_is_not_kept() {
+        let refused = |code: i32| format!(r#"{{"subsonic-response":{{"status":"failed","error":{{"code":{code},"message":"no"}}}}}}"#);
+        let config = ServerConfig { url: "http://nas".into(), user: "u".into(), password: "typo".into(), ..Default::default() };
+        let check = |folders: &str| {
+            let fake = Arc::new(Fake::default());
+            fake.route("/rest/ping", OK);
+            fake.route("/rest/getMusicFolders", folders);
+            block(login_check(fake, config.clone(), String::new()))
+        };
+        assert!(matches!(check(&refused(40)), Err(NetError::Api { code: 40, .. })));
+        for folders in [OK, &refused(0), &refused(70), "<html>not found</html>"] {
+            assert!(matches!(check(folders), Ok(false)), "{folders}");
+        }
+    }
+
     #[test]
     fn login_and_probe() {
         let fake = Arc::new(Fake::default());
         let config = ServerConfig { url: "http://lan".into(), user: "u".into(), password: "p".into(), ..Default::default() };
+        fake.route("/rest/getMusicFolders", OK);
         fake.fail(FailureKind::Connect);
         fake.answer(OK);
         assert!(!block(login_check(fake.clone(), config.clone(), "https://wan".into())).unwrap());
@@ -1185,7 +1220,7 @@ mod tests {
         fake.answer(no_token);
         fake.answer(OK);
         assert!(block(login_check(fake.clone(), config.clone(), String::new())).unwrap());
-        assert!(fake.asked()[3].contains("&p=enc:70&"));
+        assert!(fake.asked()[4].contains("/rest/ping") && fake.asked()[4].contains("&p=enc:70&"));
 
         fake.answer(no_token);
         let keyed = ServerConfig { api_key: Some("k".into()), ..config };
