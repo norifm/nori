@@ -41,8 +41,7 @@
     <p class="lead">{W.jamJoinLead}</p>
     <label class="field">
       <Icon name="community" />
-      <!-- svelte-ignore a11y_autofocus -->
-      <input id="jam-link" bind:value={link} placeholder={W.jamJoinField} aria-label={W.jamLink} autocomplete="off" autofocus />
+      <input id="jam-link" bind:value={link} placeholder={W.jamJoinField} aria-label={W.jamLink} autocomplete="off" {@attach (field) => field.focus()} />
     </label>
     {#if said}<p class="error">{said}</p>{/if}
     <div class="buttons">

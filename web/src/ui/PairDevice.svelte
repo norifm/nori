@@ -13,23 +13,9 @@
   import { copyLink } from "./copyLink";
   import Icon from "./Icon.svelte";
   import SyncServer from "./SyncServer.svelte";
-  import wordmark from "../../../docs/brand/nori-wordmark.svg?raw";
 
-  let { launch, pasteJam }: { launch?: (to: "jam" | "source") => void; pasteJam?: (link: string) => void } = $props();
-  function pasted(e: ClipboardEvent) {
-    if (!pasteJam || e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
-    if (v?.pairing !== "Code" && v?.pairing !== "Refused") return;
-    const link = e.clipboardData?.getData("text/plain").trim();
-    if (!link || !/^https?:\/\/[^\s#]+\/jam#/.test(link)) return;
-    e.preventDefault();
-    pasteJam(link);
-  }
-
+  let { showSteps = false }: { showSteps?: boolean } = $props();
   const v = $derived(sync.view);
-  async function switchTo(to: "jam" | "source") {
-    await sync.act("sync_cancel");
-    launch?.(to);
-  }
   let opened = $state(false);
   let side = $state<"Show" | "Take">("Show");
   let link = $state("");
@@ -57,7 +43,7 @@
   /** Opens on the side the core says, taking up a pairing under way. */
   async function open() {
     const now = await sync.read();
-    if (!launch && !sync.pairing) return;
+    if (!sync.pairing) return;
     side = now.opens;
     if (!["Code", "Confirm", "Join", "Waiting", "Starting"].includes(now.pairing))
       await sync.act(side === "Show" ? "sync_code" : "sync_cancel");
@@ -82,11 +68,6 @@
   }
 
   function close() {
-    if (launch) {
-      if (v?.pairing === "Join" || v?.pairing === "Waiting" || v?.pairing === "Confirm")
-        void sync.act("sync_cancel").then(open);
-      return;
-    }
     sync.pairing = false;
     void sync.act("sync_cancel");
   }
@@ -130,23 +111,12 @@
   };
 </script>
 
-<svelte:window onpaste={pasted} onkeydown={(e) => launch && e.key === "Escape" && close()} />
-
-{#if launch}
-  <main class="scrim landing" aria-label={W.syncPair}>{@render sheet()}</main>
-{:else}
-  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions, a11y_no_noninteractive_tabindex -->
-  <dialog class="scrim" bind:this={dialog} tabindex="-1" aria-label={W.syncPair} onclose={close} onclick={(e) => e.target === dialog && close()}>
-    {@render sheet()}
-  </dialog>
-{/if}
-
-{#snippet sheet()}
+<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions, a11y_no_noninteractive_tabindex -->
+<dialog class="scrim" bind:this={dialog} tabindex="-1" aria-label={W.syncPair} onclose={close} onclick={(e) => e.target === dialog && close()}>
   <div class="sheet tinted" id="pair-sheet">
     <div class="body">
-      {#if launch}<div class="brand">{@html wordmark}</div>{/if}
       <h2>{W.syncPair}</h2>
-      {#if !launch && side === "Show" && !["Join", "Confirm", "Waiting"].includes(v?.pairing ?? "")}
+      {#if side === "Show" && !["Join", "Confirm", "Waiting"].includes(v?.pairing ?? "")}
         <button class="glyph quiet dismiss" aria-label={W.close} title={W.close} onclick={close}><Icon name="xmark" /></button>
       {/if}
       {#if v?.pairing === "Confirm" && v.confirm}
@@ -193,7 +163,7 @@
             {/if}
             {#if shownShort}<p class="short" id="pair-short" aria-label={shownShort.split("").join(" ")}>{shownShort}</p>{/if}
             {#if waitsOn}<p class="error edge">{refused}</p>{/if}
-            <p class="sub edge">{#if launch}{W.settings} → {W.yourDevices} → {W.syncPair}<br />{/if}{shownShort ? W.syncCodeType : W.syncCodeLasts}</p>
+            <p class="sub edge">{#if showSteps}{W.settings} → {W.yourDevices} → {W.syncPair}<br />{/if}{shownShort ? W.syncCodeType : W.syncCodeLasts}</p>
             {#if copy === "manual"}
               <p class="sub" role="status">{W.copyLinkFailed}</p>
               <input class="field" readonly value={shown} aria-label={W.syncLink} onfocus={(e) => e.currentTarget.select()} />
@@ -225,27 +195,11 @@
           </form>
         {/if}
       {/if}
-      {#if launch && !["Join", "Confirm", "Waiting"].includes(v?.pairing ?? "")}
-        <button class="pill quiet" id="entry-jam" onclick={() => void switchTo("jam")}><Icon name="community" />{W.jamJoin}</button>
-        <button class="text-action" id="entry-source" onclick={() => void switchTo("source")}>{W.addProfile}</button>
-      {/if}
     </div>
   </div>
-{/snippet}
+</dialog>
 
 <style>
-  .scrim.landing {
-    background: var(--page);
-    padding: var(--gap-section) var(--gutter);
-  }
-  .landing .sheet { width: min(360px, 100%); margin: auto; }
-  .landing .body { border: 0; padding: 0; gap: var(--gap-row); }
-  .landing h2 { font-size: 22px; line-height: 28px; margin-bottom: var(--gap-tight); }
-  .brand { color: var(--ink); margin: 0 auto var(--gap-section); }
-  .brand :global(svg) { display: block; width: 90px; }
-  .landing .qr { width: min(240px, 62vw, 37dvh); }
-  .landing .sub { margin: var(--gap-tight) 0; }
-  .landing .text-action { align-self: center; }
   dialog.scrim {
     max-width: none;
     max-height: none;

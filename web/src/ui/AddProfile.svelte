@@ -8,8 +8,8 @@
   import { W } from "../words";
   import Icon from "./Icon.svelte";
 
-  /** `grouped`, where there are profiles to group, offers a new group. */
-  let { close, added, grouped }: { close: () => void; added: () => void; grouped?: () => void } = $props();
+  /** The hosted entry already chose a server. Profiles in Settings still offer all providers and groups. */
+  let { close, added, grouped, signIn = false }: { close: () => void; added: () => void; grouped?: () => void; signIn?: boolean } = $props();
   let dialog = $state<HTMLDialogElement>();
   $effect(() => dialog?.showModal());
   /** The provider chosen, or a new group; null on the choice. */
@@ -35,6 +35,14 @@
       failed = W.signInFailed(err);
     }
     busy = false;
+  }
+
+  function back() {
+    if (signIn) dialog?.close();
+    else {
+      kind = null;
+      failed = "";
+    }
   }
 
   /** An empty group named as typed, after the profiles; profiles join it by being dragged onto it. */
@@ -65,8 +73,8 @@
   }
 </script>
 
-<dialog class="menu card" id="add-profile" bind:this={dialog} onclose={close}>
-  {#if kind === null}
+<dialog class="menu card" class:signin={signIn} aria-label={signIn ? W.serverSignIn : undefined} id="add-profile" bind:this={dialog} onclose={close}>
+  {#if kind === null && !signIn}
     <div class="body">
       <h2>{W.providerChoose}</h2>
       <div class="group">
@@ -92,26 +100,33 @@
       <p class="how">{W.newGroupHow}</p>
       {#if failed}<p class="error">{failed}</p>{/if}
       <div class="end">
-        <button type="button" class="text-action" onclick={() => ((kind = null), (failed = ""))}>{W.back}</button>
+        <button type="button" class="text-action" onclick={back}>{W.back}</button>
         <button class="text-action" id="add-group-create" disabled={busy || !groupName.trim()}>{W.createGroup}</button>
       </div>
     </form>
   {:else}
     <form class="body" onsubmit={add}>
-      <h2>{W.subsonic}</h2>
+      <h2>{signIn ? W.serverSignIn : W.subsonic}</h2>
       <input class="field" type="url" bind:value={url} aria-label={W.server} placeholder={W.serverUrlExample} autocomplete="url" data-field="url" />
       <input class="field" bind:value={user} aria-label={W.user} placeholder={W.user} autocomplete="username" data-field="user" />
       <input class="field" type="password" bind:value={password} aria-label={W.password} placeholder={W.password} autocomplete="current-password" data-field="password" />
       {#if failed}<p class="error">{failed}</p>{/if}
       <div class="end">
-        <button type="button" class="text-action" onclick={() => ((kind = null), (failed = ""))}>{W.back}</button>
-        <button class="text-action" id="add-profile-add" disabled={busy || !ready}>{busy ? W.connecting : W.add}</button>
+        <button type="button" class="text-action" onclick={back}>{W.back}</button>
+        <button class="text-action" id="add-profile-add" disabled={busy || !ready}>{busy ? W.connecting : signIn ? W.welcomeSignIn : W.add}</button>
       </div>
     </form>
   {/if}
 </dialog>
 
 <style>
+  dialog.signin {
+    margin: auto;
+  }
+  dialog.signin::backdrop {
+    -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: blur(12px);
+  }
   .how {
     margin: 0 4px;
     color: var(--ink2);
