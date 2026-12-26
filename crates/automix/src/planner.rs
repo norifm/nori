@@ -9,7 +9,9 @@ use std::sync::{Arc, OnceLock};
 use nori_model::{alog, ItemKey};
 use nori_player::automix::analysis::Analyzer;
 use nori_player::automix::beats::{needs_end, MixEnd};
-use nori_player::automix::{flow, ANALYSIS_VERSION};
+use nori_player::automix::flow;
+#[cfg(test)]
+use nori_player::automix::ANALYSIS_VERSION;
 use nori_player::engine::Plan;
 use nori_player::transitions::{engine_plan, pick, plans, whole_song, Parting, Skip, TransitionPrefs, WindowSong};
 pub use nori_player::types::TransitionKind;
@@ -325,7 +327,7 @@ impl Planner {
     /// Whether `end` of song `id` (its analysis `song`) is still to be measured or read by the beat model.
     fn unread(&self, song: &Option<TrackAnalysis>, id: &ItemKey, end: MixEnd) -> bool {
         let beats = self.beats_read.load(Ordering::Relaxed) && self.measures() && nori_model::analysable(&id.id);
-        self.wants_analysis(id).is_some() || (beats && song.as_ref().is_some_and(|r| r.analysis_version >= ANALYSIS_VERSION && needs_end(r, end)))
+        self.wants_analysis(id).is_some() || (beats && song.as_ref().is_some_and(|r| r.analysis_version >= crate::store::COMPATIBLE_FROM && needs_end(r, end)))
     }
 
     /// Song `id`'s analysis with its lyrics' timings, from its source's rows.

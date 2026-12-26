@@ -21,6 +21,10 @@ pub(crate) const READ_MS: i64 = 58_000;
 pub(crate) const GRID_MS: i64 = 30_000;
 /// Less music than this at an end is not worth a run.
 const MIN_WINDOW_MS: i64 = 8_000;
+/// Give the model two seconds of the preceding music when listening past
+/// a breakdown. The coda and that overlap must fit in one 30-second pass.
+const LEAD_IN_MS: i64 = 2_000;
+const CODA_MS: core::ops::RangeInclusive<i64> = 800..=30_000 - LEAD_IN_MS;
 /// How much of each end [`Ends`] keeps: the read plus room for a closing breakdown after it and trailing silence.
 pub(crate) const ENDS_MS: i64 = 90_000;
 
@@ -131,9 +135,11 @@ impl Parts {
 
     /// The share of `[from, to)` ms the thing holds; None where less than most of it was read.
     fn share(&self, from: i64, to: i64) -> Option<f32> {
+        if from < self.from_ms || to <= from { return None; }
         let at = |ms: i64| ((ms - self.from_ms).max(0) / Self::STEP_MS) as usize;
-        let read: Vec<bool> = self.sure.get(at(from)..at(to).min(self.sure.len()))?.iter().filter_map(|x| x.map(|x| x > 0.5)).collect();
-        (from >= self.from_ms && read.len() as i64 * Self::STEP_MS * 10 >= (to - from) * 8).then(|| read.iter().filter(|x| **x).count() as f32 / read.len() as f32)
+        let frames = self.sure.get(at(from)..at(to).min(self.sure.len()))?;
+        let (yes, read) = frames.iter().flatten().fold((0, 0), |(yes, read), &x| (yes + i64::from(x > 0.5), read + 1));
+        (read * Self::STEP_MS * 10 >= (to - from) * 8).then(|| yes as f32 / read as f32)
     }
 
     /// The surest reading around `ms`; None where nothing was read.
@@ -417,6 +423,8 @@ pub struct Cut {
     pub end: MixEnd,
     pub from_ms: i64,
     pub rate: u32,
+    /// Samples at the end for the voices and instruments only.
+    pub coda: usize,
     pub x: Vec<f32>,
 }
 
@@ -528,17 +536,29 @@ impl Ends {
         (tail, start_ms)
     }
 
-    /// The ends of `row`'s song the model has yet to look at, cut out for a reader that runs elsewhere ([`read`]).
+    /// Leave the grid on the last steady bars. A singer can come back
+    /// after the drums stop, where repeating the last bar's levels would
+    /// invent a band under the line or miss it altogether.
+    fn cut(&mut self, row: &TrackAnalysis, end: MixEnd) -> Option<(i64, usize, &[f32])> {
+        let rate = i64::from(self.rate.max(1));
+        let (x, start) = match end {
+            MixEnd::Intro => (self.head(), 0),
+            MixEnd::Outro => self.tail(),
+        };
+        let limit = start + x.len() as i64 * 1000 / rate;
+        let (from, to) = window(row, end, (start, limit))?;
+        let at = |ms: i64| ((ms - start) * rate / 1000).clamp(0, x.len() as i64) as usize;
+        let stop = row.silence_end_ms.min(limit);
+        let until = if end == MixEnd::Outro && CODA_MS.contains(&(stop - to)) { stop } else { to };
+        Some((from, at(until) - at(to), &x[at(from)..at(until)]))
+    }
+
+    /// The ends of `row`'s song the model has yet to look at, cut out for a reader that runs elsewhere.
     pub fn cuts(&mut self, row: &TrackAnalysis) -> Vec<Cut> {
         let rate = self.rate.max(1);
         [MixEnd::Intro, MixEnd::Outro].into_iter().filter(|&end| needs_end(row, end)).filter_map(|end| {
-            let (x, start) = match end {
-                MixEnd::Intro => (self.head(), 0),
-                MixEnd::Outro => self.tail(),
-            };
-            let (from, to) = window(row, end, (start, start + x.len() as i64 * 1000 / rate as i64))?;
-            let at = |ms: i64| ((ms - start) * rate as i64 / 1000).clamp(0, x.len() as i64) as usize;
-            Some(Cut { end, from_ms: from, rate, x: x[at(from)..at(to)].to_vec() })
+            let (from_ms, coda, x) = self.cut(row, end)?;
+            Some(Cut { end, from_ms, rate, coda, x: x.to_vec() })
         }).collect()
     }
 
@@ -547,23 +567,20 @@ impl Ends {
     #[cfg(feature = "neural-beats")]
     pub fn reader<'a>(&'a mut self, model: &'a super::neural::RhythmModel, row: &'a TrackAnalysis) -> impl FnMut(MixEnd) -> EndRead + 'a {
         let rate = self.rate.max(1);
-        let whole = self.total <= self.end_len as u64;
+        let same = self.total <= self.end_len as u64 && needs_end(row, MixEnd::Outro) && {
+            let have = (0, self.total as i64 * 1000 / i64::from(rate));
+            window(row, MixEnd::Intro, have) == window(row, MixEnd::Outro, have)
+        };
         let mut outro = None;
         move |end| {
-            if let (MixEnd::Outro, Some(read)) = (end, outro.take()) {
+            let Some((from, coda, x)) = self.cut(row, end) else { return EndRead::default() };
+            if same && end == MixEnd::Intro {
+                let (read, other) = read_window(model, x, rate, end, from, true);
+                outro = other;
                 return read;
             }
-            let (x, start) = match end {
-                MixEnd::Intro => (self.head(), 0),
-                MixEnd::Outro => self.tail(),
-            };
-            let have = (start, start + x.len() as i64 * 1000 / rate as i64);
-            let Some((from, to)) = window(row, end, have) else { return EndRead::default() };
-            let both = whole && end == MixEnd::Intro && needs_end(row, MixEnd::Outro) && window(row, MixEnd::Outro, have) == Some((from, to));
-            let at = |ms: i64| ((ms - start) * rate as i64 / 1000).clamp(0, x.len() as i64) as usize;
-            let (read, other) = read_window(model, &x[at(from)..at(to)], rate, end, from, both);
-            outro = other;
-            read
+            let saved = if end == MixEnd::Outro { outro.take() } else { None };
+            read_cut(model, x, rate, end, from, coda, saved)
         }
     }
 }
@@ -573,6 +590,26 @@ impl Ends {
 #[cfg(feature = "neural-beats")]
 pub fn read(model: &super::neural::RhythmModel, x: &[f32], rate: u32, end: MixEnd, from_ms: i64) -> EndRead {
     read_window(model, x, rate, end, from_ms, false).0
+}
+
+#[cfg(feature = "neural-beats")]
+fn read_cut(model: &super::neural::RhythmModel, x: &[f32], rate: u32, end: MixEnd, from_ms: i64, coda: usize, saved: Option<EndRead>) -> EndRead {
+    if coda >= x.len() || rate < super::neural::FPS as u32 { return EndRead::default(); }
+    let split = x.len() - coda;
+    let mut heard = saved.unwrap_or_else(|| read(model, &x[..split], rate, end, from_ms));
+    if end == MixEnd::Outro && coda > 0 && !heard.shares.is_empty() {
+        let lead = (LEAD_IN_MS * i64::from(rate) / 1000) as usize;
+        if let Some(start) = split.checked_sub(lead) {
+            model.hear_coda(&x[start..], rate, (LEAD_IN_MS / Parts::STEP_MS) as usize, &mut heard);
+        }
+    }
+    heard
+}
+
+/// Read a [`Cut`] sent to another worker, including its optional coda.
+#[cfg(feature = "neural-beats")]
+pub fn read_with_coda(model: &super::neural::RhythmModel, x: &[f32], rate: u32, end: MixEnd, from_ms: i64, coda: usize) -> EndRead {
+    read_cut(model, x, rate, end, from_ms, coda, None)
 }
 
 /// On a syncopated stretch the model may slip onto the off-beats: half a beat too soon, and after some bars half a beat
@@ -794,6 +831,24 @@ mod tests {
         assert!(*cuts[1].x.last().unwrap() as i64 <= 88 * rate as i64 + 100);
         let half = TrackAnalysis { intro_grid_source: GRID_CHECKED, ..row };
         assert_eq!(ends.cuts(&half).len(), 1, "one end left to look at");
+    }
+
+    #[test]
+    fn a_breakdown_gets_one_bounded_read_after_the_grid() {
+        let rate = 24_000;
+        let mut ends = Ends::new(rate);
+        ends.feed(&vec![0.0; 90 * rate as usize], 1);
+        let cut = |ends: &mut Ends, left: i64| {
+            let row = TrackAnalysis { silence_end_ms: 88_000, exit_ms: 88_000 - left, ..TrackAnalysis::default() };
+            let (start, coda, samples) = ends.cut(&row, MixEnd::Outro).unwrap();
+            assert_eq!(start, 30_000 - left);
+            assert_eq!(samples.len() - coda, 58 * rate as usize);
+            coda
+        };
+        assert_eq!(cut(&mut ends, 500), 0);
+        assert_eq!(cut(&mut ends, 8_000), 8 * rate as usize);
+        assert_eq!(cut(&mut ends, 28_000), 28 * rate as usize);
+        assert_eq!(cut(&mut ends, 29_000), 0);
     }
 
     fn grid_only(grid: Option<EndGrid>) -> EndRead {

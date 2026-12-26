@@ -19,8 +19,8 @@ impl Rhythm {
 
     /// The beats, bars, parts and singing of one end of a song, `x` its mono samples from `from_ms` on: a `beats::EndRead`
     /// as JSON, for the player's `end_read`.
-    pub fn read(&self, x: &[f32], rate: u32, intro: bool, from_ms: f64) -> String {
+    pub fn read(&self, x: &[f32], rate: u32, intro: bool, from_ms: f64, coda: usize) -> String {
         let end = if intro { MixEnd::Intro } else { MixEnd::Outro };
-        serde_json::to_string(&beats::read(&self.0, x, rate, end, from_ms as i64)).unwrap_or_default()
+        serde_json::to_string(&beats::read_with_coda(&self.0, x, rate, end, from_ms as i64, coda)).unwrap_or_default()
     }
 }

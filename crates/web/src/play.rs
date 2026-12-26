@@ -216,12 +216,16 @@ impl Js {
         let _ = self.0.call1(&JsValue::NULL, &JsValue::from_str(&v.to_string()));
     }
 
-    /// Hands the ends of song `id` to the page's worker for the rhythm model, `{ key, intro, from, rate, x }` each.
+    /// Hands the ends of song `id` to the page's worker for the rhythm model.
     fn hand_ends(&self, id: &nori_core::ItemKey, ends: Vec<Cut>) {
         for cut in ends {
             let end = js_sys::Object::new();
             let x = js_sys::Float32Array::from(&cut.x[..]);
-            let fields: [(&str, JsValue); 5] = [("key", id.text().as_ref().into()), ("intro", (cut.end == MixEnd::Intro).into()), ("from", (cut.from_ms as f64).into()), ("rate", cut.rate.into()), ("x", x.into())];
+            let fields: [(&str, JsValue); 6] = [
+                ("key", id.text().as_ref().into()), ("intro", (cut.end == MixEnd::Intro).into()),
+                ("from", (cut.from_ms as f64).into()), ("rate", cut.rate.into()),
+                ("coda", (cut.coda as f64).into()), ("x", x.into()),
+            ];
             for (name, value) in fields {
                 let _ = js_sys::Reflect::set(&end, &name.into(), &value);
             }

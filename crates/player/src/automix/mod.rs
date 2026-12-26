@@ -130,7 +130,8 @@ impl TrackAnalysis {
 /// Version 37 reads the beats, bars, grid and parts of each end with Nori's own rhythm model.
 /// Version 38 adds how loud the middle, the highs and each part of the band are through both ends.
 /// Version 39 measures the whole song by what that model heard at its ends.
-pub const ANALYSIS_VERSION: i32 = 39;
+/// Version 40 hears the instruments and singers past the last steady bars.
+pub const ANALYSIS_VERSION: i32 = 40;
 /// Seconds of music at each end the intro and outro grids are measured over: dozens of beats, short enough that
 /// a live band drifts a fraction of a beat.
 pub(crate) const GRID_WINDOW_S: f64 = 40.0;
