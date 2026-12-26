@@ -687,6 +687,9 @@ impl Session {
         let engine = Arc::new(start(library, app, CoreQueue(core.session.clone()), output, config, events));
         // A jam host renews its public playlist on an existing audio wake, even during a long song.
         if let Some(sync) = o.sync.clone() {
+            if !guest && !o.offline {
+                client.clone().identify_synced_accounts(sync.clone());
+            }
             engine.on_wake(Some(Box::new(move || sync.woke())));
         }
         engine.set_volume(level.get());

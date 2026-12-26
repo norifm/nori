@@ -1090,9 +1090,10 @@ fn an_account_both_devices_had_is_one_profile_once_paired() {
         let dir = nori_testdir::TempDir::new("remote-account-device");
         let prefs = settings.open(&dir.path().join("app.db").to_string_lossy()).unwrap();
         let home = profile_of(&ann());
-        settings.put(StoredPrefs { active_server_id: home.id.clone(), servers: vec![home, had(id)], sync: true, remote_control: true, ..prefs });
+        settings.put(StoredPrefs { active_server_id: home.id.clone(), servers: vec![home, had(id)], sync: true, remote_control: false, ..prefs });
         let device = Device::with(&relay, ann(), kind, name, None, queue(settings));
         device.core.use_kinds(kinds.clone());
+        device.client.clone().identify_synced_accounts(device.group.as_ref().unwrap().0.clone());
         (device, dir)
     };
     let (desk, _desk_dir) = device(DeviceKind::Desktop, "Desk", "on-desk");
@@ -4711,8 +4712,17 @@ fn a_guest_can_stop_listening_and_rejoin_the_live_song() {
     gus.remote.clone().listen(false);
     button(Some(JamAudio::Paused));
     assert_eq!(leads.last(), Some(None));
-    host.remote.clone().played(Playing { playing: false, index: Some(0), ..Default::default() });
+    // While the host is paused too, the guest may come back, and hears the host's play.
+    let host_plays = |on| host.remote.clone().played(Playing { playing: on, index: Some(0), rate: 1.0, ..Default::default() });
+    host_plays(false);
+    gus.until("the host's pause", |r| r.jam_playing().filter(|m| !m.playing));
+    button(Some(JamAudio::Paused));
+    gus.remote.clone().listen(true);
     button(Some(JamAudio::HostPaused));
+    host_plays(true);
+    button(Some(JamAudio::Listening));
+    gus.remote.clone().listen(false);
+    button(Some(JamAudio::Paused));
     host.playing(&["s1", "s2"], 1);
     host.remote.clone().played(Playing { playing: true, index: Some(1), position_ms: 41_000, rate: 1.0, ..Default::default() });
     button(Some(JamAudio::Paused));
@@ -5354,7 +5364,8 @@ fn the_controller_checks_a_slow_clock_reply_but_accepts_a_fast_one() {
 }
 
 /// The sync server bills each message it is sent, so nothing goes on a timer: an hour of listening, with
-/// another device showing the music on screen, costs one message a song.
+/// another device showing the music on screen, costs one message a song. Each device also asks the server's
+/// time again beside one of those every ten minutes or more, as its own clock drifts.
 #[test]
 fn an_hour_of_listening_watched_costs_a_message_a_song() {
     let relay = Relay::new();
@@ -5379,7 +5390,7 @@ fn an_hour_of_listening_watched_costs_a_message_a_song() {
         desk.until("the next song shown", |r| r.active().filter(|m| m.at.is_some_and(|at| m.rows[at as usize].song.id == format!("s{song}"))));
     }
     relay.sim.pass(Duration::from_secs(180));
-    assert_eq!(phone.billed() + desk.billed() - said, 19, "an hour, 19 songs after the first");
+    assert_eq!(phone.billed() + desk.billed() - said, 19 + 2 * 4, "an hour, 19 songs after the first, and four looks at the server's clock by each");
     relay.close();
 }
 

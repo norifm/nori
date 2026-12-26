@@ -157,11 +157,18 @@ impl Core {
             return None;
         }
         let key = crate::ItemKey::from_text(&id);
-        if let Some(source) = key.source {
-            return self.source(&source)?.core.cover_address(key.id, size);
+        let hosted = self.provider.read().hosted;
+        if let Some(source) = &key.source {
+            match self.source(source) {
+                Some(member) => return member.core.cover_address(key.id, size),
+                // A member of the host's group, which the host finds by the whole name.
+                None if hosted => {}
+                None => return None,
+            }
         }
         let provider = self.provider();
-        Some(own_address(&key.id, ready_size(provider.cover_sizes(), size)).unwrap_or_else(|| provider.cover_address(self, &key.id, size)))
+        let own = own_address(&key.id, ready_size(provider.cover_sizes(), size));
+        Some(own.unwrap_or_else(|| provider.cover_address(self, if hosted { &id } else { &key.id }, size)))
     }
 
     /// What the cover addresses of each of the profile's sources start with: its own first, then each

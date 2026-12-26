@@ -474,13 +474,15 @@ names the versions it was made over (`Shared::base`, the latest 32). The rules:
   change made after hearing of the removal, such as the profile added again, is a profile of its own.
 - A marker is dropped after 90 days, by the clock of the device that made it. A device away longer
   may bring the profile back.
-- Two profiles are one when their kind, address and user match, or their account. Their sync identity
-  becomes the lower of the two, on every device, or at a pairing the sending device's. So the first
-  sync after pairing is a union. A device keeps the copy that is signed in there, else the one its user
-  added there. A plugin's account is only known once its provider names it, so two profiles found to be
-  one account later merge then (`Book::merge_accounts`), without asking.
-- Two profiles of one account that the user added on one device, such as two channels, stay two
-  everywhere. `Shared::beside` says so to the other devices.
+- Matching server profiles share a kind, address and user. Plugin profiles merge by account only
+  when their providers name the same account and their sync identities originated on different
+  devices. The device that made an older profile adds its origin after an update. Two channels added together stay
+  separate (`Shared::beside`).
+- At pairing the sending device's identity wins. Later merges keep the lower sync identity.
+  Each device keeps its current sign-in, then prefers the profile added there. The open profile
+  follows the merge. The history, favorites and playlists made under the other ID move to the one
+  kept (`db::merge_server`). The other profile goes, unless it has downloads: then it stays available
+  with sync off.
 - A group names its members by their sync identities. Each device translates those into local IDs
   as the profiles arrive. When two members merge, their groups keep one entry at the first
   position either occupied. An open group reloads when a member changes.
@@ -531,19 +533,19 @@ syncs without its sign-in, and each device keeps its own. After a sign-in, the c
 | `SignInCheck` | When |
 |---|---|
 | `Accepted` | The same account, or the first one named, which becomes the profile's with its name |
-| `OtherAccount { name }` | Another account than the profile's, which is `name` |
-| `Unchecked` | The provider names no account, such as a plugin built before `account` |
+| `OtherAccount { name }` | The provider could not confirm the expected account, `name` |
+| `Unchecked` | Neither the profile nor the provider names an account |
 
 `synced_sign_in` signs another account out again at once. If two offline devices first sign in with
 different accounts, the losing profile stays on that device with sync off, preserving its downloads
 and plugin session. The synced account gets a fresh local profile ID and requires its own sign-in.
-An unchecked sign-in stays when the provider gives no account ID.
+An unchecked sign-in is allowed only while the profile has no known account.
 
-A session that predates pairing was never checked. `Syncing::unnamed_accounts` lists those profiles.
-Remote control asks their providers as it enters the group's room, whichever profile is open, and passes
-the answers to `Syncing::account_named`. The account the profile syncs with makes the two one. Another
-account is set apart as above. Until then the session stays with the profile. A profile with a proxy or
-Wi-Fi only is asked once it is open, since its requests must use its own connections.
+The open client identifies pre-pairing sessions through `Syncing::unnamed_accounts` even with remote
+control off. A profile with a proxy or Wi-Fi only waits until it opens. If another device names the
+account first, the original session stays under its own ID with sync off. Only a matching provider
+answer can restore it to the synced profile. Reconnecting can retry a lookup after ten minutes
+without a timer.
 
 ### Plugins a profile needs
 
@@ -677,8 +679,11 @@ reopen the profile. The handoff waits up to 20 seconds for its remote to appear 
 
 ### Local files on another device
 
-Keep the owning Android or desktop app open on the same local profile or synced group,
-with remote control enabled. Each owner advertises its catalog by shared source identity,
+Keep the owning Android or desktop app open with remote control enabled. It can have any profile
+open. Its other local-files profiles are opened when a paired device with one of them open first asks,
+and close with its remote (`crates/core/src/remote/shelves.rs`). It tells such a device what it holds,
+and at which doors, with `GroupSaid::Library`. A device in the browser holds no files, so it never does.
+Each owner advertises its catalog by shared source identity,
 independently of its LAN addresses. Other paired devices prefer a direct read. If that path
 is unavailable, they can browse, search and fetch thumbnails through the encrypted group room.
 Only the owner can answer. A catalog request names a read and a source, never a path or audio
@@ -769,7 +774,10 @@ Remote control sends playback updates only when something changes.
   twice more and uses the fastest reply (`Syncing::server_clock`). Waiting for that first reply keeps
   a single delayed packet from holding up all three samples. A moving playhead carries the offset
   in `DeviceState::sync_us`. A stationary playhead needs no correction when a better clock sample
-  arrives. Listening along in a jam uses a separate clock.
+  arrives. Clocks drift apart, so a sample older than ten minutes is taken again beside the next message
+  sent or heard, with no timer. On one network the exchanges with the player's door place the playhead
+  instead (`Inner::player_offset`): they take a few milliseconds there and back.
+  Listening along in a jam uses a separate clock.
 - A command and its answer are a message each. A device that opens a mirror asks the queue's pages once.
   After an edit it asks for one more, naming the revision it has (`Op::Page::since`), and is told what
   changed in place of the page's rows (`Edited`), with a digest of the whole queue. It keeps the result
@@ -802,8 +810,8 @@ each admitted guest an individual update. Once the whole room can listen, one br
 everyone. [Audio takes a separate path](#how-a-guest-gets-the-music). It never crosses the sync relay.
 
 The simulated hour in [the remote tests](../../crates/core/tests/remote.rs) starts counting
-once the controller shows the first of 20 songs. It receives 19 song changes. A pause and
-resume on the player add two messages. The 21 encrypted messages total about 62 KB for the
+once the controller shows the first of 20 songs. It receives 19 song changes. Each
+device also asks for the server's clock four times, beside one of those. A pause and resume on the player add two messages. The 21 encrypted updates total about 62 KB for the
 test queue of 200 songs. Each state includes a window of up to 51 songs, omits default fields
 and compresses the rest. The test stops counting before the queue ends. Commands from a
 controller, their answers and the final position after a fade can add messages.
@@ -1063,9 +1071,13 @@ expires after 30 minutes without renewal. The host deletes it when the jam ends.
 from an account or a password. Anyone on the network can join it, as anyone with the link can. Join a
 Jam looks for these only while it is open (`Syncing::jam_look`) and lists them at the top
 (`Syncing::nearby_jams`); joining one is joining its link. Ending the jam or turning the choice off
-withdraws it. A browser can neither announce nor look, so the web has neither the list nor the switch.
+withdraws it. A browser can neither announce nor look, so the web has neither that list nor the switch.
 On Android 17, Join a Jam asks for the local network
 first, as a pairing screen does; refused, it finds nothing and the camera and a pasted link remain.
+
+A jam one of the user's own devices hosts needs no switch: the host names its invite in the group's
+encrypted room (`Syncing::jam_hosted`), and the other devices list it first in `nearby_jams`, on the web
+too, for as long as it runs. It joins as any guest does.
 
 ## Links to a song, album or playlist
 

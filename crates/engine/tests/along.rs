@@ -631,11 +631,11 @@ fn a_follower_keeps_up_with_another_speed() {
 }
 
 /// Played in step, the place is said to the ms through a mix's tempo gliding back; for a seek bar alone,
-/// it is said only once it is a tenth of a second out.
+/// it is said only once it is a twentieth of a second out.
 #[test]
 fn a_follower_keeps_up_through_a_mix_tempo() {
     let (a, b) = (song(30.0, 1, None), song(40.0, 2, None));
-    for (along, words, mean_ms, worst_ms) in [(true, 12, 3.0, 6.0), (false, 2, 60.0, 101.0)] {
+    for (along, words, mean_ms, worst_ms) in [(true, 12, 3.0, 6.0), (false, 4, 35.0, 51.0)] {
         // Into b 8 % fast for 3 s, back over 8 s.
         let rig = Rig::new(&[("a", &a), ("b", &b)], Some(mix(20_000, 3.0, 1.08, 8.0)), Settings::default());
         rig.along.store(along, Ordering::Relaxed);
@@ -1605,5 +1605,46 @@ fn a_pause_reports_the_place_that_stopped() {
         let &(at, frame) = card.pulls.last().expect("played");
         let heard = frame as f64 * 1000.0 / RATE as f64 + (card.paused_ns - at) as f64 / 1e6;
         assert!((heard - ms as f64).abs() < 3.0, "with a {fade_ms} ms fade the remote got {ms} ms, the output stopped at {heard:.1} ms");
+    }
+}
+
+/// The place said as a jump is made is ahead of what is heard by the output's delay, and an output that
+/// has only just started does not know its delay yet. A device showing this one's lyrics and seek bar is
+/// put right within two seconds, listening along or not, and not only once the output next wants music.
+#[test]
+fn a_jump_is_followed_to_where_it_is_heard() {
+    let (a, b) = (song(60.0, 1, None), song(60.0, 2, None));
+    for along in [true, false] {
+        for (delay_ms, holds_ms, unsure_ms) in [(150, 0, 400), (40, 2_000, 0), (80, 2_000, 400)] {
+            for jump in ["seek", "next", "resume"] {
+                let rig = Rig::new(&[("a", &a), ("b", &b)], None, Settings::default());
+                rig.along.store(along, Ordering::Relaxed);
+                {
+                    let mut c = rig.card.0.lock();
+                    (c.delay_ns, c.holds_ns, c.unsure_ns) = (delay_ms * 1_000_000, holds_ms * 1_000_000, unsure_ms * 1_000_000);
+                }
+                rig.engine.play_at(0, 0);
+                rig.run(3_000);
+                let before = rig.said.lock().len();
+                match jump {
+                    "seek" => {
+                        rig.engine.seek(40_000);
+                    }
+                    "next" => {
+                        rig.engine.next();
+                    }
+                    _ => {
+                        rig.engine.pause();
+                        rig.run(1_000);
+                        rig.engine.play();
+                    }
+                }
+                rig.run(2_000);
+                let gaps = rig.follow_for(4_000);
+                let what = format!("along {along}, {delay_ms} ms late, {holds_ms} ms deep, after a {jump}");
+                assert!(gaps.within(40, 2.0, 5.0), "{what}: {gaps}");
+                assert!(rig.said.lock().len() - before <= 5, "{what}: {} words", rig.said.lock().len() - before);
+            }
+        }
     }
 }

@@ -160,7 +160,7 @@ fun LyricsView(vm: PlayerViewModel, actions: ActionsViewModel, playing: Boolean,
                 // The words on their way out (a new song's, or its loader, took over) stay as they were
                 // left: the playhead is the next song's now, and following it jumped them back to the
                 // top in one frame while they faded.
-                is Words -> LyricsBody(vm, p.found, p.song, playing, following = p == phase, anchor)
+                is Words -> LyricsBody(vm, p.found, p.song, playing, following = p == phase, anchor, seekable = playerState.offersSeek)
                 // In the middle, where "No lyrics" would be: it is waiting, not a line of words yet.
                 // The dots only come for a wait long enough to see: lyrics already kept arrive well
                 // inside it, and a song change then goes from one song's words straight to the next's
@@ -274,7 +274,7 @@ private val HEADER_FADE = FadeTimes(inMs = 220f, outMs = 160f)
 
 /** The words of one song, in time with it. */
 @Composable
-private fun LyricsBody(vm: PlayerViewModel, found: dev.nori.music.data.FoundLyrics, song: dev.nori.music.ffi.model.ItemKey?, playing: Boolean, following: Boolean, anchor: LyricsAnchor) {
+private fun LyricsBody(vm: PlayerViewModel, found: dev.nori.music.data.FoundLyrics, song: dev.nori.music.ffi.model.ItemKey?, playing: Boolean, following: Boolean, anchor: LyricsAnchor, seekable: Boolean) {
     val lyrics = found.lyrics
     val settings: SettingsViewModel = appViewModel()
     val prefs by settings.effective.collectAsStateWithLifecycle()
@@ -528,7 +528,7 @@ private fun LyricsBody(vm: PlayerViewModel, found: dev.nori.music.data.FoundLyri
                 Column(
                     // A tap only: no line is a stop for the D-pad (see the keys above).
                     Modifier.fillMaxWidth().focusProperties { canFocus = false }
-                        .clickable(enabled = lyrics.synced && !LocalRules.current.asks) { clock.tap(i)?.let { vm.seekTo(it) }; show(clock.shown()); shownMs = clock.shownMs() }
+                        .clickable(enabled = lyrics.synced && seekable) { clock.tap(i)?.let { vm.seekTo(it) }; show(clock.shown()); shownMs = clock.shownMs() }
                         .padding(vertical = 8.dp)
                         .padding(start = if (duet && right) DUET_LANE else 0.dp, end = if (duet && !right) DUET_LANE else 0.dp),
                     horizontalAlignment = if (right) Alignment.End else Alignment.Start,

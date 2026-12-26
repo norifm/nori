@@ -8131,7 +8131,8 @@ impl App {
                 self.pair_close();
             }
         }
-        self.devices.jams.clone_from(&shown.jams);
+        // The jam selected stays selected when others come and go around it.
+        self.update_devices(|d| d.jams.clone_from(&shown.jams));
         self.settings.own.sync = shown;
         self.settings.invalidate();
         self.dirty = true;

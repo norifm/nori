@@ -70,6 +70,8 @@ pub trait Library: Send + 'static {
     /// `next` is being fetched (a song started, or the queue changed): the moment to fetch later songs
     /// to disk in the same network wake ([`crate::ahead`]).
     fn ahead(&mut self, _next: &ItemKey) {}
+    /// The queue entry that owned the disk prefetch plan is gone.
+    fn cancel_ahead(&mut self) {}
 
     /// What hears `id`'s bytes as it is fetched ahead (AutoMix measuring). Must not block the fetch
     /// (`Listening`'s `wait` off): the song may play meanwhile.

@@ -21,8 +21,8 @@ pub struct PluginCard {
     pub repo: Option<String>,
     /// Kept at its version.
     pub held: bool,
-    /// Safe mode keeps it from running: in place of its switch, the client offers to start it again
-    /// (`turn` it on).
+    /// Why it can't run. Safe mode offers a restart. An incompatible plugin keeps its switch
+    /// for the next update, but has no usable rows.
     pub stopped: Option<Stopped>,
     /// The extension points it fills (`wit/`'s names).
     pub points: Vec<String>,
@@ -197,6 +197,7 @@ fn shortened(about: String) -> String {
 /// What a client shows of a plugin of manifest `m`, in its words `w`, with its rows' `stored` values.
 fn card(m: &Manifest, w: &BTreeMap<String, String>, stored: &BTreeMap<String, Value>, enabled: bool, repo: Option<String>, held: bool, stopped: Option<Stopped>) -> PluginCard {
     let said = |k: &str| w.get(k).cloned();
+    let rows = if stopped == Some(Stopped::Incompatible) { &[][..] } else { &m.rows };
     PluginCard {
         id: m.id.clone(),
         version: m.version.clone(),
@@ -224,8 +225,7 @@ fn card(m: &Manifest, w: &BTreeMap<String, String>, stored: &BTreeMap<String, Va
         commands: m.commands.clone(),
         cache_bytes: m.cache_bytes,
         asset_bytes: m.assets.iter().map(|a| a.size).sum(),
-        rows: m
-            .rows
+        rows: rows
             .iter()
             .map(|r| PluginRow {
                 id: r.id.clone(),
@@ -258,23 +258,22 @@ impl Plugins {
         let w = words_by(|l| get(&format!("strings/{l}.toml")).map(|b| String::from_utf8_lossy(b).into_owned()), lang);
         Ok(PluginPreview { card: card(&m, &w, &BTreeMap::new(), false, None, false, None), file: path, repo, key, digest: crate::package::digest(&files) })
     }
-}
 
-#[cfg_attr(feature = "ffi", uniffi::export)]
-impl Plugins {
-    /// The installed plugins in `lang`, in their order.
-    pub fn cards(&self, lang: String) -> Vec<PluginCard> {
+    pub(crate) fn cards_matching(&self, lang: &str, show: impl Fn(&crate::Installed) -> bool) -> Vec<PluginCard> {
         let paused = self.paused();
         self.installed()
             .into_iter()
+            .filter(show)
             .map(|i| {
-                let stopped = if i.crashed {
+                let stopped = if !i.runs_here() {
+                    Some(Stopped::Incompatible)
+                } else if i.crashed {
                     Some(Stopped::Crashed)
                 } else {
                     paused.contains(&i.manifest.id).then_some(Stopped::ThisStart)
                 };
                 let folder = self.folder(&i.manifest.id);
-                let shown = card(&i.manifest, &words(&folder, &lang), &self.rows(&i.manifest.id), i.enabled, i.repo.clone(), i.held, stopped);
+                let shown = card(&i.manifest, &words(&folder, lang), &self.rows(&i.manifest.id), i.enabled, i.repo.clone(), i.held, stopped);
                 match crate::package::record(&folder) {
                     Some(r) => {
                         let pipes_asked = if crate::pipes::OPEN_HERE { r.asked() } else { Vec::new() };
@@ -285,6 +284,14 @@ impl Plugins {
                 }
             })
             .collect()
+    }
+}
+
+#[cfg_attr(feature = "ffi", uniffi::export)]
+impl Plugins {
+    /// The installed plugins in `lang`, in their order.
+    pub fn cards(&self, lang: String) -> Vec<PluginCard> {
+        self.cards_matching(&lang, |_| true)
     }
 
     /// The `.noriplugin` or plugin folder at `path` as its install sheet shows it, in `lang`; nothing is
