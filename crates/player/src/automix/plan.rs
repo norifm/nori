@@ -1086,6 +1086,27 @@ fn key_returns(p: &TransitionPlan, st: f64, b: &TrackAnalysis, duration: i64, st
     Some(ramp_ms)
 }
 
+/// A last word can be timed to its attack while the singer holds the
+/// vowel for another bar. Follow a continuous lead into a clear rest.
+/// A later backing vocal or an instrumental leaking into the voice
+/// channel all the way through the outro is not a release.
+fn held_word(a: &TrackAnalysis) -> Option<i64> {
+    const STEP: i64 = crate::types::Edge::LEVEL_MS;
+    let last = a.vocals.last()?.end_ms;
+    let voice = a.tail.as_ref()?.part(ear::VOICE);
+    let start = (a.duration_ms - voice.len() as i64 * STEP).max(0);
+    if last != a.vocal_end_ms || last < start + STEP || a.lufs <= -60.0 {
+        return None;
+    }
+    let i = ((last - start) / STEP) as usize - 1;
+    let note = voice.get(i..)?;
+    let n = note.iter().take_while(|&&v| -0.5 * f32::from(v) >= a.lufs - 12.0).count();
+    let end = start + (i + n) as i64 * STEP;
+    let rest = note.get(n..n + 2)?;
+    (end - last >= 3 * STEP && (end - last) as f64 <= 1.5 * bar_ms(a) && end <= a.silence_end_ms + STEP
+        && rest.iter().all(|&v| -0.5 * f32::from(v) < a.lufs - 13.0)).then_some(end.min(a.silence_end_ms))
+}
+
 /// Reserve a little room for the line after a matched drum exit. The
 /// outgoing tempo glide plays alone and costs no overlap. Do this before
 /// the pitch check so a longer tail cannot put a retune under a word.
@@ -1097,9 +1118,14 @@ fn finish_line(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, roo
     if a.gap_ms > p.out_start_ms {
         limit = limit.min(a.gap_ms as f64);
     }
-    let release = (vocal_release(a) + MIN_FADE_MS) as f64;
-    let end = p.wall_of_out_heard(release.min(limit) - p.out_start_ms as f64).round() as i64;
-    let to = end.min(p.in_delay_ms + room.max_len);
+    let until = |last: i64| {
+        let release = ((last + MIN_FADE_MS) as f64).min(limit);
+        let end = p.wall_of_out_heard(release - p.out_start_ms as f64).round() as i64;
+        end.min(p.in_delay_ms + room.max_len)
+    };
+    let to = held_word(a).map(until).filter(|&t| {
+        t - p.out_fade_end_ms <= 2 * bar_ms(a) as i64 && !sings_before(b, p.in_start_ms as f64 + p.in_song_ms(t as f64))
+    }).unwrap_or_else(|| until(vocal_release(a)));
     if to > p.out_fade_end_ms && to - p.out_fade_end_ms <= 2 * bar_ms(a) as i64
         && (b.vocals.is_empty() || !sings_before(b, p.in_start_ms as f64 + p.in_song_ms(to as f64)))
     {
@@ -5919,6 +5945,36 @@ mod tests {
         assert!(p.duration_ms - p.in_delay_ms <= room.max_len);
         finish_line(&mut slowing, &a, &b, Room { slows: Some(232_000.0), ..room });
         assert_eq!(slowing.out_start_ms + slowing.out_fade_end_ms, 232_000);
+    }
+
+    #[test]
+    fn a_timed_last_word_can_be_held_until_the_band_stops() {
+        use crate::types::VocalSpan;
+        // The last timestamp marks the start of the final sustained syllable.
+        let last = 232_000;
+        let mut a = track(120.0);
+        a.vocal_end_ms = last;
+        a.vocals = vec![VocalSpan { start_ms: 228_000, end_ms: last }];
+        a.stop_ms = 234_000;
+        let mut parts = vec![180; 4 * Edge::LEVELS];
+        let at = parts.len() - ((a.duration_ms - last) / Edge::LEVEL_MS) as usize;
+        parts[at - 1..at + 10].fill(32);
+        a.tail = Some(Edge { parts, ..Edge::default() });
+
+        let room = Room { out_dur: 240_000, in_dur: 240_000, max_len: 12_000, slows: None, loose: false, line: None, over: None };
+        let end = |a: &TrackAnalysis, b: &TrackAnalysis| {
+            let mut p = blank(TransitionKind::BeatMatched, 224_000, 0, 8_000, String::new());
+            finish_line(&mut p, a, b, room);
+            p.out_start_ms + p.out_fade_end_ms
+        };
+        let mut b = track(120.0);
+        assert_eq!(end(&a, &b), a.stop_ms + MIN_FADE_MS);
+        b.vocal_start_ms = 9_000;
+        b.vocal_end_ms = 18_000;
+        b.vocals = vec![VocalSpan { start_ms: b.vocal_start_ms, end_ms: b.vocal_end_ms }];
+        assert_eq!(end(&a, &b), last + MIN_FADE_MS, "keep the pickup clear");
+        a.tail.as_mut().unwrap().parts[at + 1] = 180;
+        assert_eq!(end(&a, &track(120.0)), last + MIN_FADE_MS, "a new sound after a rest");
     }
 
     #[test]
