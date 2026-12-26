@@ -148,11 +148,37 @@ impl Core {
         saved.unwrap_or(true)
     }
 
+    /// Only a named file can be shared. Read each path under its own lock, never two at once.
+    fn shares_index(&self, members: &[(String, Arc<Client>)]) -> bool {
+        let Some(path) = self.db.lock().path().filter(|p| !p.is_empty()).map(str::to_owned) else { return false };
+        members.iter().all(|(id, c)| {
+            *id != self.id && *id == c.core.id && !c.core.is_group() && c.core.db.lock().path() == Some(path.as_str())
+        })
+    }
+
     /// A group's offline search: each member that keeps an index searched for `query`, its hits naming
     /// it, as one result the way the members' server answers merge ([`merged_found`]).
     pub(crate) fn members_found(&self, query: String, limit: u32) -> crate::Result<crate::SearchResult> {
+        let mut members = self.others();
+        members.retain(|(_, c)| c.core.rules().indexed);
+        let shared = if members.len() > 1 && self.shares_index(&members) {
+            let ids: Vec<_> = members.iter().map(|(id, _)| id.as_str()).collect();
+            crate::db::search_sources(&mut self.db.lock(), &ids, &query, limit)?
+        } else {
+            None
+        };
+        if let Some(hits) = shared {
+            let mut found = Vec::with_capacity(members.len());
+            for ((id, member), mut items) in members.into_iter().zip(hits) {
+                // The group's connection already stamps indexed items and their covers.
+                items.playlists = member.core.local_playlists(&query, limit);
+                items.playlists.iter_mut().for_each(|p| p.of_source(&id));
+                found.push(Sourced { kind: member.core.holds(), items });
+            }
+            return Ok(merged_found(found));
+        }
         let mut found = Vec::new();
-        for (id, member) in self.others().into_iter().filter(|(_, c)| c.core.rules().indexed) {
+        for (id, member) in members {
             let Page::Found { v } = stamped(Page::Found { v: member.core.local_search(query.clone(), limit)? }, &id) else { continue };
             found.push(Sourced { kind: member.core.holds(), items: v });
         }
@@ -2593,6 +2619,76 @@ pub(crate) mod tests {
         hits.sort();
         assert_eq!(hits, [of("Ash", "a"), of("Ash", "b")], "offline search finds each member's");
         assert!(g.core.local_search("seen".into(), 10).unwrap().songs.is_empty(), "not what a service's page showed");
+    }
+
+    #[test]
+    fn group_search_keeps_each_members_rank_limits_and_covers() {
+        let (dir, group) = indexed_group();
+        let db = dir.join("nori.db").display().to_string();
+        let index = |member: &Client, name: &str| {
+            let mut c = member.core.db.lock();
+            for (id, title) in [("1", "A long morning song"), ("2", "Morning morning"), ("3", "Morning sun"), ("4", "Morning sky")] {
+                let cover_art = Some(format!("cover-{id}"));
+                let artist = crate::Artist { id: id.into(), name: format!("{title} {name}"), cover_art: cover_art.clone(), ..Default::default() };
+                let album = crate::Album { id: id.into(), name: artist.name.clone(), cover_art: cover_art.clone(), ..Default::default() };
+                let song = crate::Song { id: id.into(), title: artist.name.clone(), cover_art, ..Default::default() };
+                crate::db::index(&mut c, &[artist], &[album], &[song]).unwrap();
+            }
+            drop(c);
+            member.core.mixed_playlist_create(format!("Morning {name}"), vec![]).unwrap();
+        };
+        index(&plain(&db, "outside", crate::browse::profile_rules(false)), "outside");
+        for (id, member) in group.core.others().into_iter().rev() {
+            index(&member, &id);
+        }
+        let mixed = group.core.mixed_playlist_create("Morning group".into(), vec![]).unwrap();
+        let check = || {
+            for limit in [0, 1, 2, 3, 10] {
+                let mut expected = Vec::new();
+                for id in ["a", "b"] {
+                    let member = group.core.source(id).unwrap();
+                    let found = member.core.local_search("mor".into(), limit).unwrap();
+                    let Page::Found { v } = stamped(Page::Found { v: found }, id) else { unreachable!() };
+                    expected.push(Sourced { kind: member.core.holds(), items: v });
+                }
+                let mut expected = merged_found(expected);
+                expected.playlists.insert(0, mixed.clone());
+                expected.playlists.truncate(limit as usize);
+                let found = group.core.local_search("mor".into(), limit).unwrap();
+                assert_eq!(found.artists, expected.artists);
+                assert_eq!(found.albums, expected.albums);
+                assert_eq!(found.songs, expected.songs);
+                assert_eq!(found.playlists, expected.playlists);
+            }
+        };
+        check();
+        // Reopening b elsewhere must never return the old b rows still in the group's file.
+        for path in [dir.join("other.db").display().to_string(), String::new()] {
+            let other = plain(&path, "b", crate::browse::profile_rules(false));
+            index(&other, "elsewhere");
+            group.core.source_added("b".into(), other).unwrap();
+            check();
+        }
+    }
+
+    #[test]
+    fn group_search_keeps_rank_ties_after_analyze() {
+        let (_dir, group) = indexed_group();
+        // Statistics from a small library can keep SQLite reading ties in ID order as it grows.
+        // Bounded analysis collects stat1 without STAT4 evaluating sid() during query planning.
+        group.core.db.lock().execute_batch("PRAGMA analysis_limit=100; ANALYZE items").unwrap();
+        let mut expected = Vec::new();
+        for id in ["a", "b"] {
+            let member = group.core.source(id).unwrap();
+            let songs: Vec<_> = (0..40).rev().map(|k| crate::Song {
+                id: format!("s{k:02}"), title: format!("Morning {id} {k}"), ..Default::default()
+            }).collect();
+            crate::db::index(&mut member.core.db.lock(), &[], &[], &songs).unwrap();
+            let found = member.core.local_search("mor".into(), 30).unwrap();
+            expected.extend(found.songs.into_iter().map(|s| ItemKey { source: Some(id.into()), id: s.id }));
+        }
+        let found = group.core.local_search("mor".into(), 30).unwrap();
+        assert_eq!(found.songs.iter().map(Keyed::key).collect::<Vec<_>>(), expected);
     }
 
     /// A group offers what its members do, and every item it lists names the member it comes from; it has
