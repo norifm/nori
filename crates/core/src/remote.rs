@@ -5618,7 +5618,11 @@ impl Remote {
                     self.answer_to(via.clone(), from.clone(), command);
                 }
                 let refusal = if again { None } else { self.carry_out(&via, &from, id, op).err() };
-                if refusal.is_some() {
+                if let Some(why) = refusal {
+                    // A guest's could fill the log.
+                    if !matches!(via, Via::Jam(_) | Via::LanJam) {
+                        crate::alog::info(&format!("remote: refused a command of {from}: {why:?}"));
+                    }
                     self.inner.lock().taken.retain(|t| *t != taken);
                 }
                 Body::Ack { id, refusal }
