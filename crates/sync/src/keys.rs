@@ -319,6 +319,12 @@ impl HandoffKey {
         b64(&self.of(to, command).seal(Sealed::JamHandoff, jam.as_bytes()))
     }
 
+    /// What device `to` says it took `jam` (which jam, and whose turn at hosting it) with command
+    /// `command` by: only a device of the group can, and it names no other offer.
+    pub fn receipt(&self, to: &str, command: u64, jam: &str) -> String {
+        b64(&self.of(to, command).derive(format!("taken {jam}").as_bytes()))
+    }
+
     /// What [`HandoffKey::seal`] sealed for this device `me`; None for anything else.
     pub fn open(&self, me: &str, command: u64, sealed: &str) -> Option<String> {
         String::from_utf8(self.of(me, command).open(Sealed::JamHandoff, &unb64(sealed)?)?).ok()
@@ -437,6 +443,11 @@ mod tests {
         assert_eq!(key.open("desk", 8, &sealed), None, "another command");
         assert_eq!(HandoffKey::new(&group, "work").open("desk", 7, &sealed), None, "another profile");
         assert_eq!(HandoffKey::new(&GroupKey::new(), "home").open("desk", 7, &sealed), None, "another group");
+        let receipt = key.receipt("desk", 7, "room 2");
+        assert_eq!(receipt, key.receipt("desk", 7, "room 2"));
+        for other in [key.receipt("tv", 7, "room 2"), key.receipt("desk", 8, "room 2"), key.receipt("desk", 7, "room 4"), HandoffKey::new(&GroupKey::new(), "home").receipt("desk", 7, "room 2")] {
+            assert_ne!(receipt, other);
+        }
     }
 
     #[test]

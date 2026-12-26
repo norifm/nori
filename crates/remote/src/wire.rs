@@ -761,6 +761,10 @@ pub struct JamDesk {
     /// The jam cannot move to another device ([`Refusal::JamStaysHere`]).
     #[serde(skip_serializing_if = "unset")]
     pub stays: bool,
+    /// Proves to the device that handed the jam over that this one took it (nori-sync's
+    /// `HandoffKey::receipt`): a state at a device's door is not authenticated. None for a jam begun here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub taken: Option<String>,
 }
 
 /// Where a jam's guests get its songs, each from the first way that works for it.

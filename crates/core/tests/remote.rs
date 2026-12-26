@@ -60,6 +60,10 @@ struct Relay {
     lose_library_reply: std::sync::atomic::AtomicBool,
     retry_library_post: std::sync::atomic::AtomicBool,
     library_posts: Mutex<Vec<usize>>,
+    /// What was sent to doors, as anyone on the network can record it.
+    posts: Mutex<Vec<Exchange>>,
+    /// A command someone on the network writes into the next answer a door gives a poll.
+    forged: Mutex<Option<Op>>,
     /// The server is a Navidrome that shares playlists.
     navidrome: std::sync::atomic::AtomicBool,
     /// Time until Navidrome replies to createShare, then to reads of the public playlist.
@@ -95,7 +99,7 @@ impl Relay {
     fn new() -> Arc<Relay> {
         let sim = Arc::new(Native::simulated("nori-remote-test", START_US).unwrap());
         let sync = nori_sync::hub::Hub::on(sim.clone());
-        Arc::new_cyclic(|me| Relay { me: me.clone(), lan: Mutex::default(), sim, devices: Mutex::default(), asked: Mutex::default(), door_late: Default::default(), doors_refuse: Default::default(), door_backlog: Default::default(), lose_library_reply: Default::default(), retry_library_post: Default::default(), library_posts: Mutex::default(), navidrome: Default::default(), create_delay: Mutex::default(), share_delay: Mutex::default(), metered: Default::default(), lrclib: Default::default(), sync, groups: Mutex::default() })
+        Arc::new_cyclic(|me| Relay { me: me.clone(), lan: Mutex::default(), sim, devices: Mutex::default(), asked: Mutex::default(), door_late: Default::default(), doors_refuse: Default::default(), door_backlog: Default::default(), lose_library_reply: Default::default(), retry_library_post: Default::default(), library_posts: Mutex::default(), posts: Mutex::default(), forged: Mutex::default(), navidrome: Default::default(), create_delay: Mutex::default(), share_delay: Mutex::default(), metered: Default::default(), lrclib: Default::default(), sync, groups: Mutex::default() })
     }
 
     fn asked(&self) -> Vec<String> {
@@ -149,9 +153,13 @@ impl Transport for Relay {
             if request.url.contains("noriRemote.library") {
                 self.library_posts.lock().push(request.json.as_ref().map_or(0, String::len));
             }
+            if request.url.contains("noriRemote.send") {
+                self.posts.lock().push(request.clone());
+            }
+            let polled = request.url.contains("noriRemote.poll");
             let lose = request.url.contains("noriRemote.library") && self.lose_library_reply.swap(false, Ordering::Relaxed);
             let relay = self.me.upgrade().unwrap();
-            let answer = off_thread(Some(self.sim.busy()), move || {
+            let mut answer = off_thread(Some(self.sim.busy()), move || {
                 if request.url.contains("noriRemote.library") && relay.retry_library_post.swap(false, Ordering::Relaxed) {
                     assert_eq!(relay.lan_exchange(&request).unwrap().status, 200);
                 }
@@ -163,6 +171,13 @@ impl Transport for Relay {
             }
             if late {
                 self.sim.sleep(Duration::from_millis(250)).await;
+            }
+            if let (true, Ok(answer)) = (polled, &mut answer) {
+                if let Some(op) = self.forged.lock().take() {
+                    let mut said: serde_json::Value = serde_json::from_slice(&answer.body).unwrap();
+                    said["events"] = serde_json::json!([{ "seq": 1, "room": "", "from": "", "body": Body::Command { id: 900 + self.posts.lock().len() as u64, op: Box::new(op) } }]);
+                    answer.body = serde_json::to_vec(&said).unwrap();
+                }
             }
             return answer;
         }
@@ -5287,6 +5302,136 @@ fn a_host_that_died_handing_its_jam_over_does_not_host_it_again() {
     let v = guest.remote.jam_view().unwrap();
     assert_eq!((v.host(), v.host_gone), ("Desk", false));
     assert_eq!(relay.sync.members(&room_of(&link)), 2);
+    relay.close();
+}
+
+/// A device with a door, found by `others`, and the door's port; in `dir` if it is to start again.
+fn with_door(relay: &Arc<Relay>, dir: Option<&nori_testdir::TempDir>, kind: DeviceKind, name: &str, others: &[&Device]) -> (Device, u16) {
+    let announced = Arc::new(Announced::default());
+    let settings = nori_core::settings_store::Settings::new();
+    if let Some(dir) = dir {
+        let mut prefs = settings.open(&dir.path().join("app.db").to_string_lossy()).unwrap();
+        prefs.remote_control = true;
+        settings.put(prefs);
+    }
+    let d = Device::with(relay, ann(), kind, name, Some(announced.clone()), queue(settings));
+    d.remote.clone().serve(true);
+    d.remote.clone().watch(true);
+    let door = d.sim.until("its door", || announced.0.lock().clone());
+    for other in others {
+        other.remote.clone().lan_found(door.name.clone(), vec!["127.0.0.1".into()], door.port, door.txt.clone());
+        let id = d.remote.id();
+        other.until("the door", |r| r.devices().into_iter().find(|d| d.id == id && d.nearby && d.state.is_some()));
+    }
+    (d, door.port)
+}
+
+/// A door signs no answer: a command someone on the network writes into one does nothing to the jam. The same
+/// from my device, signed to this one's door, is done.
+#[test]
+fn an_altered_answer_of_a_door_does_not_touch_the_jam() {
+    let relay = Relay::new();
+    let phone = mine(&relay, DeviceKind::Phone, "Phone");
+    let (desk, _) = with_door(&relay, None, DeviceKind::Desktop, "Desk", &[&phone]);
+    phone.playing(&["s1"], 0);
+    let guest = Device::guest(&relay, opened(&phone), "Bo");
+    let bo = hosted_by(&guest, "Phone").you;
+    let asks_first = Op::JamSet { change: nori_remote::wire::JamChange::AskFirst { on: true } };
+    let transfer = Op::Transfer { to: desk.remote.id(), listen_handoff: false, sources: vec![], takes_jam: true };
+    for (n, op) in [asks_first, Op::Promote { member: bo, admin: true }, transfer, Op::JamEnd].into_iter().enumerate() {
+        *relay.forged.lock() = Some(op.clone());
+        desk.remote.clone().played(Playing { position_ms: n as i64 * 20_000, ..Default::default() });
+        eventually(&relay, "the altered answer", || relay.forged.lock().is_none());
+        relay.sim.settle();
+        let v = phone.remote.jam_view().expect("the jam");
+        assert!(v.hosting && v.device.is_none() && !v.ask_first && v.members.iter().all(|m| m.role != Role::Admin), "{op:?}");
+        assert!(phone.ops.try_recv().is_err(), "{op:?}");
+    }
+    relay.close();
+}
+
+/// The request that handed a jam to this device's door, sent again once the jam ended and the app started
+/// again: neither the jam nor the queue comes back.
+#[test]
+fn a_recorded_handoff_brings_no_jam_back() {
+    let relay = Relay::new();
+    let dir = nori_testdir::TempDir::new("remote-jam-again");
+    let phone = mine(&relay, DeviceKind::Phone, "Phone");
+    let (desk, _) = with_door(&relay, Some(&dir), DeviceKind::Desktop, "Desk", &[&phone]);
+    phone.playing(&["s1"], 0);
+    opened(&phone);
+    phone.remote.clone().pick(Some(desk.remote.id()));
+    plays_on(&desk);
+    phone.until("the jam gone", |r| r.jam_view().filter(|v| v.device.is_some()));
+    let mut recorded = relay.posts.lock().iter().find(|p| p.json.as_ref().is_some_and(|j| j.contains("\"jam\":"))).cloned().expect("handed over at the door");
+    desk.remote.clone().jam_close();
+    desk.died();
+
+    let (desk, port) = with_door(&relay, Some(&dir), DeviceKind::Desktop, "Desk", &[]);
+    recorded.url = format!("http://127.0.0.1:{port}{}", door_port(&recorded.url).unwrap().1);
+    assert_eq!(relay.lan_exchange(&recorded).unwrap().status, 200, "the door takes the request");
+    relay.sim.settle();
+    assert!(desk.ops.try_recv().is_err(), "what plays there is left alone");
+    assert!(desk.remote.jam_view().is_none() && desk.core.session.settings.app_value(HOSTED).is_none());
+    relay.close();
+}
+
+/// What a puppet hears in a jam's room.
+#[derive(Default)]
+struct Ears(Mutex<Vec<nori_sync::JamHeard>>);
+
+impl nori_sync::JamRoom for Ears {
+    fn heard(&self, heard: nori_sync::JamHeard) {
+        self.0.lock().push(heard);
+    }
+}
+
+/// Offered to a device that starts a jam of its own, the jam stays: that one's state is no answer.
+/// A guest that missed the greeting of the device that did take it says who it is at that host's next word.
+#[test]
+fn a_new_host_is_known_by_its_word_in_the_jams_room() {
+    let relay = Relay::new();
+    let phone = mine(&relay, DeviceKind::Phone, "Phone");
+    let tab = Puppet::new(&relay, "tab");
+    phone.playing(&["s1"], 0);
+    let link = opened(&phone);
+    let guest = Device::guest(&relay, link.clone(), "Bo");
+    hosted_by(&guest, "Phone");
+    let shows = |seq, jam| tab.here(DeviceState { seq, takes_jam: true, jam, ..Default::default() });
+    let offer = |n: usize| {
+        phone.until("the tab there", |r| {
+            shows(n as u64 * 10 + 1, None);
+            r.devices().into_iter().find(|d| d.id == "tab" && d.state.as_ref().is_some_and(|s| s.jam.is_none()))
+        });
+        phone.remote.clone().pick(Some("tab".into()));
+        pauses(&phone);
+        relay.sim.until("the jam offered", || tab.commands().into_iter().filter_map(|(_, id, op)| match op {
+            Op::Replace { jam: Some(sealed), .. } => Some((id, sealed)),
+            _ => None,
+        }).nth(n))
+    };
+
+    offer(0);
+    shows(2, Some(nori_remote::wire::JamState { desk: Some(Default::default()), ..Default::default() }));
+    phone.until("the controls back here", |r| r.active().is_none().then_some(()));
+    assert!(phone.remote.jam_view().is_some_and(|v| v.hosting && v.device.is_none()));
+
+    let (id, sealed) = offer(1);
+    let text = tab.syncing.handoff_key(&tab.profile).unwrap().open("tab", id, &sealed).unwrap();
+    let handed: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let seal = nori_sync::JamSeal::resuming(handed["jam"]["seal"].as_str().unwrap(), handed["jam"]["generation"].as_u64().unwrap() << 48).unwrap();
+    let ears = Arc::new(Ears::default());
+    let Some(nori_core::remote::Invite::Sync { server, .. }) = nori_core::remote::parse_invite(&link) else { panic!("{link}") };
+    tab.syncing.jam_open(server, seal.room(), true, ears.clone());
+    let me = relay.sim.until("in the room", || ears.0.lock().iter().find_map(|h| match h { nori_sync::JamHeard::Entered { me, .. } => Some(*me), _ => None }));
+    let word = serde_json::to_vec(&nori_remote::wire::JamSaid::Members { epoch: 1 }).unwrap();
+    assert!(tab.syncing.jam_say(None, seal.seal(&word, me, None).unwrap()));
+    relay.sim.until("the guest says who it is", || ears.0.lock().iter().find_map(|h| match h {
+        nori_sync::JamHeard::Said { payload, .. } => seal.open(payload).filter(|(said, by)| matches!(by, nori_sync::Signed::Guest { signed, .. } if signed.session == seal.session()) && String::from_utf8_lossy(said).contains("hello")),
+        _ => None,
+    }));
+    eventually(&relay, "the phone lets go", || phone.core.session.settings.app_value(HOSTED).is_none());
+    assert!(guest.shown.ended.lock().is_empty());
     relay.close();
 }
 
