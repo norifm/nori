@@ -135,7 +135,9 @@ def bundle(binary, directory, version, arch=None):
                 frameworks = app / "Contents/Frameworks"
                 helpers.mkdir(exist_ok=True)
                 frameworks.mkdir(exist_ok=True)
-                shutil.copytree(wout / "NoriWidgetHost.app", helpers / "NoriWidgetHost.app")
+                # The macOS widget gallery uses the containing app's filename even
+                # when CFBundleDisplayName is set. Keep the helper's bundle ID stable.
+                shutil.copytree(wout / "NoriWidgetHost.app", helpers / "nori.app")
                 shutil.copy2(wout / "libNoriWidgetBridge.dylib", frameworks / "libNoriWidgetBridge.dylib")
     sign(app)
     return app

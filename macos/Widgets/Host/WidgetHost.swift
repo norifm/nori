@@ -173,7 +173,7 @@ private final class WidgetHostDelegate: NSObject, NSApplicationDelegate {
     }
 
     private static func parentAppURL() -> URL? {
-        // Expected bundle layout: nori.app/Contents/Helpers/NoriWidgetHost.app
+        // Expected bundle layout: nori.app/Contents/Helpers/nori.app
         let candidate = Bundle.main.bundleURL
             .deletingLastPathComponent()
             .deletingLastPathComponent()
