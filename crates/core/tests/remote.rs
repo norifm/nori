@@ -5397,6 +5397,87 @@ fn speaker_via(device: String) -> nori_core::remote::ReachedOutput {
     nori_core::remote::ReachedOutput { device, via: "Desk".into(), output }
 }
 
+/// Beta.2 advertises speakers and reports the last command it obeyed, but has no queue receipt.
+#[test]
+fn casting_through_an_older_desktop_waits_for_the_handed_queue() {
+    use nori_remote::wire::{Entry, Obeyed};
+
+    for case in ["idle", "paused", "paged", "refused", "same revision", "other command", "other receipt", "other occurrence", "other source"] {
+        let relay = Relay::new();
+        let phone = mine(&relay, DeviceKind::Phone, "Phone");
+        let desk = Puppet::new(&relay, "desk");
+        let mut ids = vec!["a", "a", "b"];
+        if case == "paged" { ids.resize(50, "c"); }
+        phone.playing(&ids, 1);
+        let output = speaker_via(desk.id.clone()).output;
+        let announce = |state: DeviceState| {
+            let member = Member { id: desk.id.clone(), name: "Desk".into(), kind: DeviceKind::Desktop, state: Some(state) };
+            desk.say(None, GroupSaid::Here { member: Box::new(member), ask: false, instance: Some(1), catalogs: vec![] });
+        };
+        let mut old = DeviceState { instance: Some(1), seq: 1, outputs: vec![output.clone()], takes_jam: true, listen_handoff: true, ..Default::default() };
+        if matches!(case, "paused" | "same revision") {
+            old.rev = 7;
+            old.index = Some(1);
+            old.len = 3;
+            old.entries = ids.iter().enumerate().map(|(i, id)| Entry { index: i as u32, turn: i as u32, id: id.to_string(), ..Default::default() }).collect();
+            if case == "paused" { old.entries[2].id = "old".into(); }
+        }
+        let speaker = phone.until("speaker advertised by the desktop", |r| {
+            announce(old.clone());
+            r.outputs().into_iter().find(|o| o.device == desk.id)
+        });
+        phone.remote.clone().cast_on(speaker);
+        assert_eq!(phone.told(), Op::Pause);
+        phone.remote.clone().played(Playing { playing: false, index: Some(1), ..Default::default() });
+        let (from, id, op) = relay.sim.until("the phone's queue", || desk.commands().into_iter().find(|(_, _, op)| matches!(op, Op::Replace { .. })));
+        let Op::Replace { songs, index, jam: None, .. } = op else { panic!("expected a non-jam transfer") };
+        assert_eq!(index, 1);
+        let ack = |refusal| desk.say(Some(&phone), GroupSaid::Event { from: desk.id.clone(), to: from.clone(), body: Body::Ack { id, refusal }, at: None });
+        let casts = || desk.commands().into_iter().filter_map(|(_, _, op)| match op { Op::CastTo { output } => Some(output), _ => None }).collect::<Vec<_>>();
+        let obeyed = vec![Obeyed { from: from.clone(), id }];
+        let entries = songs.iter().enumerate().map(|(i, song)| Entry::of(i as u32, i as u32, song, None)).collect();
+        let mut playing = DeviceState { seq: 4, rev: old.rev + 1, len: songs.len() as u32, index: Some(index), entries, playing: true, obeyed: obeyed.clone(), ..old.clone() };
+        match case {
+            "same revision" => playing.rev = old.rev,
+            "other command" => playing.obeyed[0].id += 1,
+            "other receipt" => playing.received_queue = Some(Obeyed { from: from.clone(), id: id + 1 }),
+            "other occurrence" => playing.index = Some(0),
+            "other source" => playing.entries[2].source = Some("another".into()),
+            _ => {}
+        }
+        match case {
+            "paused" => {
+                ack(None);
+                // Acceptance can precede installation. Even a new revision may still have the wrong tail.
+                announce(DeviceState { seq: 2, obeyed: obeyed.clone(), ..old.clone() });
+                announce(DeviceState { seq: 3, rev: old.rev + 1, playing: true, obeyed, ..old });
+            }
+            "paged" => {
+                ack(None);
+                announce(DeviceState { entries: playing.entries[..42].to_vec(), ..playing.clone() });
+            }
+            _ => announce(playing.clone()),
+        }
+        relay.sim.pass(Duration::from_millis(300));
+        assert!(casts().is_empty(), "{case}: wait for acceptance and the new queue");
+        assert_eq!(phone.shown.casts_stopped.load(Ordering::Relaxed), 0);
+        match case {
+            "paused" => announce(DeviceState { rev: playing.rev + 1, ..playing }),
+            "paged" => {
+                let (_, id, _) = desk.commands().into_iter().find(|(_, _, op)| matches!(op, Op::Page { from: 42, .. })).expect("the rest of the queue");
+                let body = Body::Page { id, rev: playing.rev, from: 42, entries: playing.entries.split_off(42), digest: None, edit: None, waits: true };
+                desk.say(Some(&phone), GroupSaid::Event { from: desk.id.clone(), to: from.clone(), body, at: None });
+            }
+            _ => ack((case == "refused").then_some(Refusal::NotAllowed)),
+        }
+        relay.sim.pass(Duration::from_millis(300));
+        let cast = matches!(case, "idle" | "paused" | "paged");
+        assert_eq!(casts(), if cast { vec![output] } else { vec![] }, "{case}: cast only the accepted queue");
+        assert_eq!(phone.shown.casts_stopped.load(Ordering::Relaxed), usize::from(cast));
+        relay.close();
+    }
+}
+
 #[test]
 fn casting_through_a_device_waits_for_it_to_take_the_queue_or_jam() {
     for (paired, jam) in [(false, true), (true, true), (true, false)] {
