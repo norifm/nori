@@ -1739,6 +1739,12 @@ impl Remote {
         })
     }
 
+    /// The host has probed its share. A part labeled as a whole song would make
+    /// the guest skip the requested offset twice.
+    pub(crate) fn jam_whole_from_start(&self) -> bool {
+        self.inner.lock().joined_jam().and_then(|j| j.music.as_ref()).is_some_and(|m| m.whole_from_start)
+    }
+
     /// Where this guest streams song `id` of the host's queue from at most `kbps`, the first way that
     /// works and was not refused for it ([`Way`]). None when none has it: the song is skipped here, and
     /// the host told why the first time.

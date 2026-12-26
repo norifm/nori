@@ -468,7 +468,7 @@ impl ByteSource for Resolving {
     }
 
     fn whole(&self, url: &str) -> bool {
-        self.bytes.whole(url)
+        self.resolver.whole(url) || self.bytes.whole(url)
     }
 
     fn enter(&self, url: &str, ms: i64, held: std::ops::Range<u64>) -> Option<crate::Entry> {

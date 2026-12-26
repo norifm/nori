@@ -525,6 +525,14 @@ struct HostedResolver {
 }
 
 impl ResolveStream for HostedResolver {
+    fn whole(&self, address: &str) -> bool {
+        if !address.starts_with(ADDRESS) {
+            return false;
+        }
+        let remote = self.client.core.remote.lock().upgrade();
+        remote.is_some_and(|r| r.jam_whole_from_start())
+    }
+
     fn resolve(&self, address: &str) -> Option<NetResult<String>> {
         let (kbps, id) = resolved_song(ADDRESS, address)?;
         if self.client.core.lan_jam.read().is_none() {

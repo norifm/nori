@@ -326,6 +326,11 @@ pub enum Answer {
 /// Turns a provider's stream addresses into the URLs they open at, on the opening thread (a loader's,
 /// never the engine's).
 pub trait ResolveStream: Send + Sync {
+    /// Whether a loader must read this address from byte zero. Asked before resolving, without I/O.
+    fn whole(&self, _address: &str) -> bool {
+        false
+    }
+
     /// The URL to open `address` at; None when `address` is a URL already.
     fn resolve(&self, address: &str) -> Option<NetResult<String>>;
 
