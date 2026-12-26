@@ -158,7 +158,7 @@
 "Analyzing…" = "正在分析…";
 "Animations, less movement, reduce motion, e-ink screen, still player" = "動畫、減少動態效果、電子紙螢幕、靜止播放器";
 "Another author signed this version. Remove the plugin first to install it." = "此版本由其他作者簽署。請先移除該外掛再安裝。";
-"Another device’s code" = "其他裝置的配對碼";
+"Another device" = "其他裝置";
 "Any" = "任意";
 "Anyone on your network can join" = "同一網路上的任何人都能加入";
 "Anyone with the link" = "任何有連結的人";
@@ -725,7 +725,9 @@
 "No albums yet" = "還沒有專輯";
 "No artists yet" = "還沒有藝人";
 "No camera access. Paste the link." = "無法使用相機，請貼上連結。";
+"No camera access. Type the code." = "無法使用相機，請輸入配對碼。";
 "No camera here. Paste the link." = "沒有相機，請貼上連結。";
+"No camera here. Type the code." = "沒有相機，請輸入配對碼。";
 "No connection" = "無連線";
 "No downloads" = "沒有下載";
 "No equalizer or AutoMix. The device must reach your server" = "不使用等化器和 AutoMix。裝置必須能連到你的伺服器";
@@ -1077,7 +1079,6 @@
 "Show current song" = "顯示目前歌曲";
 "Show profiles" = "顯示設定檔";
 "Show sources" = "顯示來源";
-"Show this iPhone’s code" = "顯示此 iPhone 的配對碼";
 "Show to people nearby" = "向附近的人顯示";
 "Show translations" = "顯示翻譯";
 "Shuffle" = "隨機播放";
@@ -1335,7 +1336,6 @@
 "Turn on %1$@" = "開啟 %1$@";
 "Turn on plugins" = "開啟外掛";
 "Turn on sharing in Navidrome so guests can listen" = "在 Navidrome 中開啟分享，客人才能收聽";
-"Type or paste a code" = "輸入或貼上配對碼";
 "US Dollar" = "美元";
 "Unavailable: its plugin can’t run here" = "無法使用：其外掛無法在此執行";
 "Unavailable: its plugin is off" = "無法使用：其外掛已關閉";
@@ -1500,7 +1500,6 @@
 "nori found its data damaged and repaired it." = "nori 發現資料損毀並已修復。";
 "nori is and always will be free." = "nori 現在免費，將來也永遠免費。";
 "nori is free software" = "nori 是自由軟體";
-"nori needs the camera to scan a code. You can type or paste it instead." = "nori 需要相機來掃描代碼。你也可以輸入或貼上。";
 "nori stopped while %1$@ was running. It’s off now." = "nori 在 %1$@ 執行時停止。它現已關閉。";
 "nori stops opening today" = "nori 今天起將無法打開";
 "nori’s data is being repaired. Try again in a moment." = "正在修復 nori 的資料。請稍後再試。";

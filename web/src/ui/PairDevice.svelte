@@ -1,7 +1,7 @@
 <script lang="ts">
   // Pair a device, as Android's and the desktop's: in no group, this browser's code shows at once (the QR
   // code, how long it works, Copy link, a new one once it ran out); with profiles to give,
-  // it takes another device's pasted link. The other device's yes comes here as a question: who and how many
+  // it scans or takes another device’s code. The other device's yes comes here as a question: who and how many
   // sign-ins, the three words, the group it leaves and, at a first pairing, the encrypted copy; the new
   // device is asked to join that device's group, with the same words. A browser has
   // no local network, so no device waiting nearby is listed. Closing stops a pairing that did not finish.
@@ -11,6 +11,9 @@
   import { ui } from "../state/ui.svelte";
   import { W } from "../words";
   import { copyLink } from "./copyLink";
+  import { choices } from "./choices";
+  import { underline } from "./underline";
+  import PairScanner from "./PairScanner.svelte";
   import Icon from "./Icon.svelte";
   import SyncServer from "./SyncServer.svelte";
 
@@ -19,6 +22,7 @@
   let opened = $state(false);
   let side = $state<"Show" | "Take">("Show");
   let link = $state("");
+  let typing = $state(false);
   let keep = $state(true);
   let copy = $state<"ready" | "copied" | "manual">("ready");
   /** The sync server's fields are shown: this browser may join by its owner's server alone. */
@@ -56,15 +60,14 @@
     side = to;
     shown = null;
     shownShort = null;
-    link = "";
+    typing = false;
     await sync.act(to === "Show" ? "sync_code" : "sync_cancel");
   }
 
-  async function take(e: SubmitEvent) {
-    e.preventDefault();
-    if (!link.trim()) return;
+  async function take(code: string) {
+    if (!code.trim() || v?.pairing === "Starting") return;
     keep = true;
-    await sync.act("sync_take", link.trim());
+    await sync.act("sync_take", code.trim());
   }
 
   function close() {
@@ -151,9 +154,9 @@
         </div>
       {:else}
         {#if v?.gives}
-          <div class="sides" role="tablist">
-            <button role="tab" class="chip" class:on={side === "Show"} aria-selected={side === "Show"} id="show-code" onclick={() => void choose("Show")}>{W.syncShowCode}</button>
-            <button role="tab" class="chip" class:on={side === "Take"} aria-selected={side === "Take"} id="paste-link" onclick={() => void choose("Take")}>{W.syncTypeCode}</button>
+          <div class="choices" role="tablist" aria-label={W.syncPair} use:choices={[W.syncAnotherDevice, W.syncThisDevice]} use:underline={side}>
+            <button role="tab" class="chip" class:on={side === "Take"} aria-selected={side === "Take"} id="paste-link" onclick={() => void choose("Take")}><span>{W.syncAnotherDevice}</span></button>
+            <button role="tab" class="chip" class:on={side === "Show"} aria-selected={side === "Show"} id="show-code" onclick={() => void choose("Show")}><span>{W.syncThisDevice}</span></button>
           </div>
         {/if}
         {#if side === "Show"}
@@ -180,17 +183,17 @@
             {:else}<button class="text-action" id="own-server" onclick={() => (own = true)}>{W.syncOwnServer}</button>{/if}
           {/if}
         {:else}
-          <form class="form" onsubmit={take}>
+          <form class="form" onsubmit={(e) => { e.preventDefault(); void take(link); }}>
+            <PairScanner paused={typing} busy={v?.pairing === "Starting"} found={take} resume={() => (typing = false)} />
             <label class="field">
               <Icon name="edit-pencil" />
-              <!-- svelte-ignore a11y_autofocus -->
-              <input id="pair-link" bind:value={link} placeholder={W.syncLink} aria-label={W.syncLink} autocomplete="off" autocapitalize="characters" spellcheck="false" autofocus />
+              <input id="pair-link" bind:value={link} placeholder={W.syncLink} aria-label={W.syncLink} autocomplete="off" autocapitalize="characters" spellcheck="false" onfocus={() => (typing = true)} />
             </label>
             {#if v?.pairing === "Starting"}<p class="sub">{W.syncStarting}</p>{/if}
             {#if refused}<p class="error edge" id="pair-refused">{refused}</p>{/if}
             <div class="buttons">
               <button type="button" class="pill small quiet" onclick={close}>{W.cancel}</button>
-              <button class="pill small" id="pair-take" disabled={!link.trim()}>{W.syncPairAction}</button>
+              <button class="pill small" id="pair-take" disabled={!link.trim() || v?.pairing === "Starting"}>{W.syncPairAction}</button>
             </div>
           </form>
         {/if}
@@ -269,23 +272,6 @@
   .sub.edge,
   .error.edge {
     text-align: start;
-  }
-  .sides {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: center;
-    gap: 0 8px;
-  }
-  .sides .chip {
-    max-width: 100%;
-    height: auto;
-    min-height: 40px;
-    padding-block: 10px;
-    white-space: normal;
-    text-wrap: balance;
-  }
-  .sides .chip.on::after {
-    top: calc(100% - 8px);
   }
   .qr {
     align-self: center;

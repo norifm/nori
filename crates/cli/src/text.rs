@@ -2895,11 +2895,11 @@ pub fn pair_title() -> &'static str {
 }
 
 pub fn show_code() -> &'static str {
-    tr("Show this computer’s code")
+    tr("This device")
 }
 
 pub fn paste_link() -> &'static str {
-    tr("Type or paste a code")
+    tr("Another device")
 }
 
 pub fn code_valid() -> &'static str {

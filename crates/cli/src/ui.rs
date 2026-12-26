@@ -3555,7 +3555,7 @@ fn pair_sheet(f: &mut Frame, area: Rect, hits: &mut Vec<(Rect, Hit)>, sync: &cra
     put(f, Paragraph::new(lines), body);
     if tabs {
         let mut x = body.x;
-        for (side, words) in [(Role::Show, crate::text::show_code()), (Role::Take, crate::text::paste_link())] {
+        for (side, words) in [(Role::Take, crate::text::paste_link()), (Role::Show, crate::text::show_code())] {
             let label = format!(" {words} ");
             let tab = Rect { x, y: body.y, width: (label.width() as u16).min(body.width), height: 1 };
             put(f, Paragraph::new(Span::styled(label.clone(), if side == role { t.select(true) } else { t.dim() })), tab);

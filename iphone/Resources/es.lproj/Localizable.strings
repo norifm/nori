@@ -158,7 +158,7 @@
 "Analyzing…" = "Analizando…";
 "Animations, less movement, reduce motion, e-ink screen, still player" = "Animaciones, menos movimiento, reducir movimiento, pantalla e-ink, reproductor estático";
 "Another author signed this version. Remove the plugin first to install it." = "Otro autor firmó esta versión. Quita primero el plugin para instalarla.";
-"Another device’s code" = "El código de otro dispositivo";
+"Another device" = "Otro dispositivo";
 "Any" = "Cualquiera";
 "Anyone on your network can join" = "Cualquiera en tu red puede unirse";
 "Anyone with the link" = "Cualquiera con el enlace";
@@ -725,7 +725,9 @@
 "No albums yet" = "Aún no hay álbumes";
 "No artists yet" = "Aún no hay artistas";
 "No camera access. Paste the link." = "Sin acceso a la cámara. Pega el enlace.";
+"No camera access. Type the code." = "Sin acceso a la cámara. Escribe el código.";
 "No camera here. Paste the link." = "No hay cámara. Pega el enlace.";
+"No camera here. Type the code." = "No hay cámara. Escribe el código.";
 "No connection" = "Sin conexión";
 "No downloads" = "Sin descargas";
 "No equalizer or AutoMix. The device must reach your server" = "Sin ecualizador ni AutoMix. El dispositivo debe llegar a tu servidor";
@@ -1077,7 +1079,6 @@
 "Show current song" = "Mostrar canción actual";
 "Show profiles" = "Mostrar perfiles";
 "Show sources" = "Mostrar fuentes";
-"Show this iPhone’s code" = "Mostrar el código de este iPhone";
 "Show to people nearby" = "Mostrar a quien esté cerca";
 "Show translations" = "Mostrar traducciones";
 "Shuffle" = "Aleatorio";
@@ -1335,7 +1336,6 @@
 "Turn on %1$@" = "Activar %1$@";
 "Turn on plugins" = "Activar plugins";
 "Turn on sharing in Navidrome so guests can listen" = "Activa compartir en Navidrome para que escuchen los invitados";
-"Type or paste a code" = "Escribir o pegar un código";
 "US Dollar" = "Dólar estadounidense";
 "Unavailable: its plugin can’t run here" = "No disponible: su plugin no puede funcionar aquí";
 "Unavailable: its plugin is off" = "No disponible: su plugin está desactivado";
@@ -1500,7 +1500,6 @@
 "nori found its data damaged and repaired it." = "nori encontró sus datos dañados y los reparó.";
 "nori is and always will be free." = "nori es y siempre será gratis.";
 "nori is free software" = "nori es software libre";
-"nori needs the camera to scan a code. You can type or paste it instead." = "nori necesita la cámara para escanear un código. También puedes escribirlo o pegarlo.";
 "nori stopped while %1$@ was running. It’s off now." = "nori se detuvo mientras %1$@ funcionaba. Ahora está desactivado.";
 "nori stops opening today" = "nori dejará de abrirse hoy";
 "nori’s data is being repaired. Try again in a moment." = "Se están reparando los datos de nori. Inténtalo en un momento.";

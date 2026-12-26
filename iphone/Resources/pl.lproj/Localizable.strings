@@ -158,7 +158,7 @@
 "Analyzing…" = "Analizowanie…";
 "Animations, less movement, reduce motion, e-ink screen, still player" = "Animacje, mniej ruchu, ogranicz ruch, ekran e-ink, nieruchomy odtwarzacz";
 "Another author signed this version. Remove the plugin first to install it." = "Tę wersję podpisał inny autor. Najpierw usuń wtyczkę, żeby ją zainstalować.";
-"Another device’s code" = "Kod innego urządzenia";
+"Another device" = "Inne urządzenie";
 "Any" = "Dowolny";
 "Anyone on your network can join" = "Każdy w twojej sieci może dołączyć";
 "Anyone with the link" = "Każdy z linkiem";
@@ -725,7 +725,9 @@
 "No albums yet" = "Jeszcze brak albumów";
 "No artists yet" = "Brak wykonawców";
 "No camera access. Paste the link." = "Brak dostępu do aparatu. Wklej link.";
+"No camera access. Type the code." = "Brak dostępu do aparatu. Wpisz kod.";
 "No camera here. Paste the link." = "Brak aparatu. Wklej link.";
+"No camera here. Type the code." = "Brak aparatu. Wpisz kod.";
 "No connection" = "Brak połączenia";
 "No downloads" = "Brak pobrań";
 "No equalizer or AutoMix. The device must reach your server" = "Bez EQ i AutoMix. Urządzenie musi mieć dostęp do twojego serwera";
@@ -1077,7 +1079,6 @@
 "Show current song" = "Pokaż bieżący utwór";
 "Show profiles" = "Pokaż profile";
 "Show sources" = "Pokaż źródła";
-"Show this iPhone’s code" = "Pokaż kod tego iPhone’a";
 "Show to people nearby" = "Pokaż osobom w pobliżu";
 "Show translations" = "Pokazuj tłumaczenia";
 "Shuffle" = "Losowo";
@@ -1335,7 +1336,6 @@
 "Turn on %1$@" = "Włącz %1$@";
 "Turn on plugins" = "Włącz wtyczki";
 "Turn on sharing in Navidrome so guests can listen" = "Włącz udostępnianie w Navidrome, aby goście mogli słuchać";
-"Type or paste a code" = "Wpisz lub wklej kod";
 "US Dollar" = "Dolar amerykański";
 "Unavailable: its plugin can’t run here" = "Niedostępny: wtyczka nie może tu działać";
 "Unavailable: its plugin is off" = "Niedostępny: wtyczka jest wyłączona";
@@ -1500,7 +1500,6 @@
 "nori found its data damaged and repaired it." = "nori wykryło uszkodzone dane i je naprawiło.";
 "nori is and always will be free." = "nori jest i zawsze będzie darmowe.";
 "nori is free software" = "nori to wolne oprogramowanie";
-"nori needs the camera to scan a code. You can type or paste it instead." = "nori potrzebuje aparatu, żeby zeskanować kod. Możesz też go wpisać lub wkleić.";
 "nori stopped while %1$@ was running. It’s off now." = "nori zatrzymało się podczas działania %1$@. Jest teraz wyłączona.";
 "nori stops opening today" = "nori przestanie się dziś otwierać";
 "nori’s data is being repaired. Try again in a moment." = "Dane nori są naprawiane. Spróbuj za chwilę.";

@@ -10613,15 +10613,17 @@ impl App {
     /// Opens Pair a device: a computer in no group shows its code at once, one in a group takes a code.
     fn pair_open(&mut self) {
         let paired = nori_core::sync::paired(&self.root.app.settings);
-        self.pair = crate::pairing::Sheet::new(if paired { crate::pairing::Role::Take } else { crate::pairing::Role::Show });
+        let gives = self.root.app.settings.current().is_some_and(|p| !p.servers.is_empty());
+        self.pair = crate::pairing::Sheet::new(if paired && gives { crate::pairing::Role::Take } else { crate::pairing::Role::Show });
         self.sync.pair_look(true);
-        if paired {
+        if self.pair.role == crate::pairing::Role::Take {
             self.sync.pair_cancel();
         } else {
             self.sync.pair_show(nori_host::device_name());
         }
         let ui = self.ui();
         let sheet = ui.global::<crate::PairSheet>();
+        sheet.set_gives(gives);
         sheet.set_pasted("".into());
         sheet.set_own(false);
         sheet.set_own_offered(!paired);
@@ -19538,14 +19540,17 @@ pub(crate) mod tests {
         pair.nearby = vec![nori_core::sync::NearbyDevice { service: "pixel-8".into(), name: "Pixel 8".into(), kind: nori_core::remote::wire::DeviceKind::Phone, link: "nori://pair#near".into() }];
         pair.fill(&ui, &PairingView::Idle, true);
         let sheet = ui.global::<crate::PairSheet>();
+        sheet.set_gives(true);
         sheet.set_open(true);
         ui.show().unwrap();
-        assert!(shown(&ui, "Pair a device") && shown(&ui, "Show this computer’s code") && shown(&ui, "Type or paste a code"), "both roles on one sheet");
+        assert!(shown(&ui, "Pair a device") && shown(&ui, "This device") && shown(&ui, "Another device"), "both roles on one sheet");
+        shot(&ui, "pair-take");
         assert!(shown(&ui, "Waiting nearby") && shown(&ui, "Pixel 8"), "the devices waiting nearby are listed");
         sheet.set_pasted("nori://pair#v=1".into());
         click(&ui, "Pair");
-        click(&ui, "Show this computer’s code");
-        assert_eq!(*heard.borrow(), ["take nori://pair#v=1", "role 0"]);
+        click(&ui, "This device");
+        click(&ui, "Another device");
+        assert_eq!(*heard.borrow(), ["take nori://pair#v=1", "role 0", "role 1"]);
         pair.fill(&ui, &PairingView::Refused { reason: PairingRefused::NotACode }, true);
         assert!(shown(&ui, "This isn’t a nori pairing code."));
         let ask = |leaves, asks_keep_copy| PairingView::Confirm { confirmation: Confirmation { name: "Pixel 8".into(), profiles: 3, leaves, words: ["acorn", "bison", "cedar"].map(String::from).to_vec(), asks_keep_copy } };
@@ -19554,7 +19559,7 @@ pub(crate) mod tests {
         for line in ["Give Pixel 8 your sign-ins for 3 profiles?", "acorn bison cedar", "Same words on the other screen?", "Pixel 8 will stop syncing with its 1 other device.", "Keep an encrypted copy"] {
             assert!(shown(&ui, line), "{line}");
         }
-        assert!(!shown(&ui, "Show this computer’s code"), "no roles while it asks");
+        assert!(!shown(&ui, "This device"), "no roles while it asks");
         heard.borrow_mut().clear();
         click(&ui, "Pair");
         sheet.set_keep(false);
@@ -19580,6 +19585,7 @@ pub(crate) mod tests {
         ui.global::<crate::PairSheet>().set_open(true);
         ui.show().unwrap();
         assert!(shown(&ui, "Reaching the sync server…"));
+        assert!(!shown(&ui, "Another device"), "a device without profiles can only show its code");
         let link = "nori://pair#v=1&s=aHR0cHM6Ly9zeW5jLm5vcmlmbS5jb20&r=room&l=lock&n=RGVzaw&p=a&e=1";
         pair.fill(&ui, &PairingView::Code { link: link.into(), short: Some("K7M-2QX-9HD".into()) }, true);
         shot(&ui, "pair-code");

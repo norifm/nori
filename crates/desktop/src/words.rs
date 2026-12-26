@@ -2552,8 +2552,8 @@ pub fn other_account(name: Option<&str>) -> String {
 pub fn pair_words() -> crate::PairWords {
     crate::PairWords {
         title: pair_a_device().into(),
-        show_code: tr("Show this computer’s code").into(),
-        paste_link: tr("Type or paste a code").into(),
+        show_code: tr("This device").into(),
+        paste_link: tr("Another device").into(),
         copy_link: tr("Copy link").into(),
         valid: tr("Works for 5 minutes").into(),
         valid_typed: tr("Scan or type this on your other device").into(),

@@ -1,6 +1,10 @@
 package dev.nori.music.app.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -25,8 +29,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -312,7 +319,7 @@ fun PairDevice(done: () -> Unit = LocalNav.current::back) {
     val prefs by settings.prefs.collectAsStateWithLifecycle()
     val nearby by vm.nearby.collectAsStateWithLifecycle()
     val takes = takesCode(prefs.servers.size)
-    var taking by rememberSaveable { mutableStateOf<Came?>(null) }
+    val draft = remember { mutableStateOf("") }
     LaunchedEffect(vm) { vm.opened() }
     // Devices waiting nearby are looked for only while this screen is open.
     androidx.compose.runtime.DisposableEffect(vm) {
@@ -320,8 +327,10 @@ fun PairDevice(done: () -> Unit = LocalNav.current::back) {
         onDispose { vm.look(false) }
     }
     val context = LocalContext.current
-    val askLocalNetwork = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) {}
-    LaunchedEffect(Unit) { if (dev.nori.music.sync.LocalNetwork.wanted(context)) askLocalNetwork.launch(dev.nori.music.sync.LocalNetwork.PERMISSION) }
+    // Android can only present one permission request at a time.
+    var networkReady by rememberSaveable { mutableStateOf(!dev.nori.music.sync.LocalNetwork.wanted(context)) }
+    val askLocalNetwork = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { networkReady = true }
+    LaunchedEffect(Unit) { if (!networkReady) askLocalNetwork.launch(dev.nori.music.sync.LocalNetwork.PERMISSION) }
     LaunchedEffect(step) {
         when (step) {
             PairStep.Paired -> { tell(say.syncPaired); done() }
@@ -341,29 +350,38 @@ fun PairDevice(done: () -> Unit = LocalNav.current::back) {
     val shows = if (step is PairStep.Join) taken[0] else step.takeIf { role == PairRole.SHOWS && !agreed }
     Column(Modifier.imePadding().verticalScroll(rememberScrollState())) {
         LargeTitle(say.syncPair)
-        if (shows != null) {
-            GroupLabel(say.syncSectionCode)
-            CodeCard(shows) { vm.showCode() }
-            OwnServer(vm)
-        } else if (role != PairRole.SHOWS && !agreed) {
-            GroupCard(Modifier.padding(top = 8.dp)) {
-                GroupRow(say.syncShowCode, { taking = null; vm.showCode() }, Modifier.testTag("show-code"), icon = kindIcon(vm.kind), divider = false)
+        if (takes && role != null && !agreed && step !is PairStep.Join && step !is PairStep.Confirm) {
+            val selected = if (role == PairRole.TAKES) 0 else 1
+            ChipRow(
+                listOf(say.syncAnotherDevice, say.syncThisDevice), { it == selected },
+                Modifier.padding(horizontal = GROUP_MARGIN, vertical = Space.row),
+                chipModifier = { Modifier.testTag(if (it == 0) "paste-link" else "show-code") },
+            ) { index ->
+                if (index != selected) {
+                    if (index == 0) vm.cancelPairing() else vm.showCode()
+                }
             }
         }
-        if (takes && !agreed) {
-            if (nearby.isNotEmpty()) {
+        if (shows != null) {
+            if (!takes) GroupLabel(say.syncSectionCode)
+            CodeCard(shows) { vm.showCode() }
+            OwnServer(vm)
+        } else if (takes && role == PairRole.TAKES && !agreed) {
+            val words = pairScan()
+            val ready = step == PairStep.Idle || step is PairStep.Refused
+            val focus = LocalFocusManager.current
+            var typing by remember { mutableStateOf(false) }
+            if (networkReady && (ready || step == PairStep.Starting)) {
+                Scan(words, onFound = { vm.take(it, Came.CAMERA) }, resume = if (typing) ({ focus.clearFocus() }) else null, busy = !ready)
+                Spacer(Modifier.height(Space.row))
+            }
+            Paste(words, draft = draft, autofocus = false, onFocus = { typing = it }, takes = { ready && it.isNotBlank() }) {
+                vm.take(it, Came.LINK)
+            }
+            if (nearby.isNotEmpty() && ready) {
                 GroupLabel(say.syncSectionNearby)
                 GroupCard(Modifier.testTag("nearby")) {
                     nearby.forEachIndexed { i, d -> GroupRow(d.name, { vm.take(d) }, icon = kindIcon(d.kind), chevron = true, divider = i < nearby.lastIndex) }
-                }
-            }
-            GroupLabel(say.syncSectionTake)
-            when (taking) {
-                Came.CAMERA -> Scan(pairScan(), onFound = { vm.take(it, Came.CAMERA) }, onPaste = { taking = Came.LINK })
-                Came.LINK -> Paste(pairScan()) { vm.take(it, Came.LINK) }
-                else -> GroupCard {
-                    GroupRow(say.syncScan, { taking = Came.CAMERA }, Modifier.testTag("scan-code"), icon = Iconoir.ScanQrCode)
-                    GroupRow(say.syncTypeCode, { taking = Came.LINK }, Modifier.testTag("paste-link"), icon = Iconoir.EditPencil, divider = false)
                 }
             }
         }
@@ -388,6 +406,9 @@ private fun OwnServer(vm: SyncViewModel) {
     } else TextAction(say.syncServerOwn, { open = true }, Modifier.padding(start = Space.gutter - 12.dp, top = 8.dp).testTag("own-server"))
 }
 
+private val PairCodeSide = 220.dp
+private val PairSquare = PairCodeSide + QrPadding * 2
+
 /** This device's code: the QR code on white, the code to type under it, how long it works and Copy link; ran out, a new one. */
 @Composable
 private fun CodeCard(step: PairStep, onNew: () -> Unit) {
@@ -395,7 +416,7 @@ private fun CodeCard(step: PairStep, onNew: () -> Unit) {
     Column(Modifier.fillMaxWidth().padding(horizontal = Space.gutter), horizontalAlignment = Alignment.CenterHorizontally) {
         when (step) {
             is PairStep.Code -> {
-                QrPicture(step.link, 220.dp, Modifier.testTag("pair-code"))
+                QrPicture(step.link, PairCodeSide, Modifier.testTag("pair-code"))
                 step.short?.let { ShortCode(it, Modifier.padding(top = 14.dp)) }
                 // The codes alone are centered; the lines around them keep the leading edge.
                 step.note?.let { Text(say.pairingRefused(it), Modifier.fillMaxWidth().padding(top = 8.dp), style = MaterialTheme.typography.bodySmall, color = scheme.error) }
@@ -468,9 +489,12 @@ internal class ScanWords(val noCamera: String, val denied: String, val hint: Str
 /** Pairing's words, for taking another device's code. */
 private fun pairScan() = ScanWords(say.syncNoCamera, say.syncCameraDenied, say.syncScanHint, say.syncTypeCode, say.syncLink, say.syncPairAction)
 
-/** The camera on a code, asked for at the tap that opened it; refused or missing, the link instead. */
+/** Pairing keeps the field below the camera. Joining a jam has a separate paste step. */
 @Composable
-internal fun Scan(w: ScanWords, onFound: (String) -> Unit, onPaste: () -> Unit) {
+internal fun Scan(
+    w: ScanWords, onFound: (String) -> Unit, onPaste: (() -> Unit)? = null,
+    resume: (() -> Unit)? = null, busy: Boolean = false,
+) {
     val context = LocalContext.current
     val scheme = MaterialTheme.colorScheme
     val camera = remember { context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_CAMERA_ANY) }
@@ -481,29 +505,50 @@ internal fun Scan(w: ScanWords, onFound: (String) -> Unit, onPaste: () -> Unit) 
         allowed = ok
         refused = !ok
     }
-    LaunchedEffect(Unit) { if (camera && !allowed) ask.launch(android.Manifest.permission.CAMERA) }
+    var resumed by remember { mutableStateOf(false) }
+    LifecycleResumeEffect(Unit) {
+        resumed = true
+        allowed = granted()
+        onPauseOrDispose { resumed = false }
+    }
+    LaunchedEffect(busy) { if (camera && !busy && !allowed && !refused) ask.launch(android.Manifest.permission.CAMERA) }
     // A code read once is taken once, while it stays in sight.
     var taken by remember { mutableStateOf<String?>(null) }
     Column(Modifier.fillMaxWidth().padding(horizontal = Space.gutter), horizontalAlignment = Alignment.CenterHorizontally) {
         when {
+            busy -> Unit
             !camera -> Text(w.noCamera, color = scheme.onSurfaceVariant, textAlign = TextAlign.Center)
             refused -> Text(w.denied, color = scheme.onSurfaceVariant, textAlign = TextAlign.Center)
-            allowed -> {
-                QrScanner(onFound = { text -> if (text != taken) { taken = text; onFound(text) } }, noCamera = { Text(w.noCamera, color = scheme.onSurfaceVariant) })
+            allowed && resumed -> {
+                val found = { text: String -> if (text != taken) { taken = text; onFound(text) } }
+                val missing = @Composable { Text(w.noCamera, color = scheme.onSurfaceVariant) }
+                if (onPaste != null) {
+                    QrScanner(found, missing)
+                } else {
+                    Box(Modifier.widthIn(max = PairSquare).fillMaxWidth().aspectRatio(1f).background(scheme.surfaceContainer, CardShape), contentAlignment = Alignment.Center) {
+                        if (resume == null) QrScanner(found, missing, square = true)
+                        else TextAction(say.syncScan, resume, Modifier.testTag("scan-code"))
+                    }
+                }
                 Text(w.hint, Modifier.padding(top = 12.dp), textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
             }
         }
-        TextAction(w.paste, onPaste, Modifier.padding(top = 4.dp))
+        if (onPaste != null) TextAction(w.paste, onPaste, Modifier.padding(top = 4.dp))
     }
 }
 
 /** A link pasted, starting from [prefill]; its action takes it once [takes] says it may. */
 @Composable
-internal fun Paste(w: ScanWords, prefill: String = "", takes: (String) -> Boolean = String::isNotBlank, onTake: (String) -> Unit) {
-    var entered by remember { mutableStateOf(prefill) }
+internal fun Paste(
+    w: ScanWords, prefill: String = "", draft: MutableState<String> = remember { mutableStateOf(prefill) },
+    autofocus: Boolean = prefill.isEmpty(), onFocus: ((Boolean) -> Unit)? = null,
+    takes: (String) -> Boolean = String::isNotBlank, onTake: (String) -> Unit,
+) {
+    var entered by draft
+    val field = if (onFocus == null) Modifier else Modifier.semantics { contentDescription = w.paste }.onFocusChanged { onFocus(it.isFocused) }
     GroupCard {
         GroupField(
-            entered, { entered = it }, Modifier.testTag("pair-link"), placeholder = w.link, divider = false, autofocus = prefill.isEmpty(),
+            entered, { entered = it }, field.testTag("pair-link"), placeholder = w.link, divider = false, autofocus = autofocus,
             keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Uri, autoCorrectEnabled = false),
             onDone = { if (takes(entered)) onTake(entered) },
         )

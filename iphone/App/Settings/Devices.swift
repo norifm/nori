@@ -205,9 +205,8 @@ struct PairPage: View {
     @State private var keep = true
     @State private var code = ""
     @State private var short = ""
-    @State private var scanning = false
-    /// Another device's code is being typed.
-    @State private var taking = false
+    @FocusState private var typing: Bool
+    private let codeSide: CGFloat = 220
     /// The sync server's card is open under the code.
     @State private var own = false
     @State private var draft = ServerDraft()
@@ -224,13 +223,16 @@ struct PairPage: View {
                     Pill(title: Say.syncJoinAction, wide: true) { nori_ios_sync_join() }
                     Pill(title: Say.cancel, filled: false, wide: true) { nori_ios_sync_cancel(); dismiss() }
                 } else if let w = p["waiting"] as? String { HStack(spacing: 12) { ProgressView(); Text(Say.syncWaitingFor(w)).type(16) } } else {
+                    if s.gives {
+                        Choices(all: [false, true], words: { $0 ? L("This device") : L("Another device") }, on: { $0 == showing }, pick: side)
+                    }
                     if showing {
                         VStack(alignment: .leading, spacing: 0) {
-                            GroupLabel(text: L("This device’s code")).padding(.horizontal, -Space.gutter)
+                            if !s.gives { GroupLabel(text: L("This device’s code")).padding(.horizontal, -Space.gutter) }
                             VStack(alignment: .leading, spacing: 14) { mine(s) }
                         }
-                    } else {
-                        Group { GroupRow(Say.syncShowCode, glyph: Iconoir.smartphoneDevice) { taking = false; side(true) } }.padding(.horizontal, -Space.gutter)
+                    } else if s.gives {
+                        theirs(s)
                     }
                     // The first pairing can go over the user's own server, set before the code is shown to anyone.
                     if showing, !s.paired {
@@ -240,14 +242,20 @@ struct PairPage: View {
                             }
                         }
                     }
-                    if s.gives { theirs(s) }
                 }
             }
             .padding(.horizontal, Space.gutter)
         }
         .onAppear {
             nori_ios_sync_look(1)
-            if !link.isEmpty { showing = false; take(link) } else { showing = s0.shows; if showing { nori_ios_sync_code() } else { nori_ios_sync_cancel() } }
+            if !link.isEmpty {
+                take(link)
+            } else {
+                showing = s.shows
+                if p["code"] == nil && p["confirm"] == nil && p["join"] == nil && p["waiting"] == nil && s.step != "Starting" {
+                    if showing { nori_ios_sync_code() } else { nori_ios_sync_cancel() }
+                }
+            }
         }
         .onDisappear { nori_ios_sync_look(0); nori_ios_sync_cancel() }
         .onChange(of: "\(p["code"] as? String ?? "") \(s.step)", initial: true) {
@@ -257,13 +265,11 @@ struct PairPage: View {
             nori_ios_sync_cancel()
             dismiss()
         }
-        .sheet(isPresented: $scanning) { Scanner(hint: L("Point at the code on your other device")) { found in scanning = false; take(found) } }
     }
-
-    private var s0: SyncState { SyncState.read() }
 
     private func side(_ show: Bool) {
         guard show != showing else { return }
+        typing = false
         (showing, code, short) = (show, "", "")
         if show { nori_ios_sync_code() } else { nori_ios_sync_cancel() }
     }
@@ -280,7 +286,7 @@ struct PairPage: View {
             Text(Say.pairingRefused(why, showing: true, server: s.pairing["server"] as? String ?? s.pairing["syncServer"] as? String)).type(16)
             Pill(title: Say.syncNewCode, glyph: Iconoir.refresh, wide: true) { (code, short) = ("", ""); nori_ios_sync_code() }
         } else if code.isEmpty { HStack(spacing: 12) { ProgressView(); Text(Say.syncStarting).type(16) } } else {
-            QRCode(text: code, side: 220).frame(maxWidth: .infinity)
+            QRCode(text: code, side: codeSide).frame(maxWidth: .infinity)
             if !short.isEmpty { Text(short).font(.system(size: 30, weight: .bold, design: .monospaced)).frame(maxWidth: .infinity).textSelection(.enabled).accessibilityLabel(short.map(String.init).joined(separator: " ")) }
             if let why { Text(Say.pairingRefused(why, showing: true, server: nil)).type(15) }
             Text(short.isEmpty ? Say.syncCodeLasts : Say.syncCodeType).type(13).foregroundStyle(look.soft)
@@ -289,22 +295,19 @@ struct PairPage: View {
     }
 
     @ViewBuilder private func theirs(_ s: SyncState) -> some View {
+        let starting = s.step == "Starting"
         VStack(alignment: .leading, spacing: 0) {
-            if !s.nearby.isEmpty {
+            ScanView(hint: L("Point at the code on your other device"), missing: L("No camera here. Type the code."), denied: L("No camera access. Type the code."),
+                     side: codeSide + 2 * QRCode.quietZone, paused: typing, busy: starting, resume: { typing = false }) { take($0) }
+                .padding(.horizontal, Space.gutter).padding(.bottom, 12)
+            Group { GroupField(title: "", text: $typed, hint: Say.syncLink, keyboard: .URL) { if !starting { take(typed) } }.focused($typing) }
+            Pill(title: Say.syncPairAction, wide: true) { take(typed) }
+                .disabled(starting || typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .padding(.horizontal, 16).padding(.vertical, 12)
+            if starting { Text(Say.syncStarting).type(16).foregroundStyle(look.soft).padding(.horizontal, Space.gutter) }
+            if let why = s.pairing["refused"] as? String { Text(Say.pairingRefused(why, showing: false, server: s.pairing["server"] as? String ?? s.pairing["syncServer"] as? String)).type(16).foregroundStyle(Color.wrong).padding(.horizontal, Space.gutter) }
+            if !starting, !s.nearby.isEmpty {
                 Group(title: Say.syncSectionNearby) { ForEach(s.nearby.indices, id: \.self) { i in GroupRow(s.nearby[i]["name"] as? String ?? "", glyph: Glyph.device(s.nearby[i]["kind"] as? Int ?? 0), arrow: true) { (showing, keep) = (false, s.keepsCopy); nori_ios_sync_take_nearby(s.nearby[i]["link"] as? String ?? "") } } }
-            }
-            if taking {
-                Group(title: L("Another device’s code")) { GroupField(title: "", text: $typed, hint: Say.syncLink, keyboard: .URL) { take(typed) } }
-                Pill(title: Say.syncPairAction, wide: true) { take(typed) }.disabled(typed.trimmingCharacters(in: .whitespaces).isEmpty).padding(.horizontal, 16).padding(.vertical, 12)
-            } else {
-                Group(title: L("Another device’s code")) {
-                    GroupRow(L("Scan a code"), glyph: Iconoir.scanQrCode) { scanning = true }
-                    GroupRow(Say.syncTypeCode, glyph: Iconoir.editPencil) { withAnimation(Theme.shared.motion) { taking = true } }
-                }
-            }
-            if !showing {
-                if s.step == "Starting" { Text(Say.syncStarting).type(16).foregroundStyle(look.soft).padding(.horizontal, Space.gutter).padding(.vertical, 12) }
-                if let why = s.pairing["refused"] as? String { Text(Say.pairingRefused(why, showing: false, server: s.pairing["server"] as? String ?? s.pairing["syncServer"] as? String)).type(16).foregroundStyle(Color.wrong).padding(.horizontal, Space.gutter).padding(.vertical, 12) }
             }
         }
         .padding(.horizontal, -Space.gutter)
@@ -332,6 +335,7 @@ struct PairPage: View {
 struct QRCode: View {
     let text: String
     var side: CGFloat = 232
+    static let quietZone: CGFloat = 18
     var body: some View {
         let d = takenJSON(nori_ios_qr(text)) as? [String: Any] ?? [:], n = d["size"] as? Int ?? 0
         let dark: [Bool] = (d["dark"] as? [Bool]) ?? (d["dark"] as? [Int])?.map { $0 != 0 } ?? (d["dark"] as? String)?.map { $0 == "1" } ?? []
@@ -343,7 +347,7 @@ struct QRCode: View {
             ctx.fill(path, with: .color(.black))
         }
         .frame(width: side, height: side)
-        .padding(18)
+        .padding(Self.quietZone)
         .background(.white, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         .accessibilityLabel(L("QR code"))
     }
@@ -352,56 +356,61 @@ struct QRCode: View {
 /// The camera in a page, looking for a QR code, with what to point it at under it; each code it reads goes to `found` once.
 struct ScanView: View {
     let hint: String, missing: String, denied: String
+    var side: CGFloat?
+    var paused = false
+    var busy = false
+    var resume: (() -> Void)?
     let found: (String) -> Void
     @State private var allowed: Bool?
     @State private var last = ""
+    @Environment(\.scenePhase) private var phase
     @Environment(\.look) private var look
 
     var body: some View {
         let camera = AVCaptureDevice.default(for: .video) != nil
         VStack(spacing: 12) {
-            if !camera { Text(missing).type(16) } else if allowed == false { Text(denied).type(16) } else if allowed == true {
-                CameraView(found: { if $0 != last { last = $0; found($0) } }, keeps: true).aspectRatio(0.75, contentMode: .fit).clipShape(RoundedRectangle(cornerRadius: Radius.card, style: .continuous)).padding(.horizontal, 44)
+            if !camera {
+                Text(missing).type(16)
+            } else if allowed == false {
+                Text(denied).type(16)
+                if side != nil {
+                    Pill(title: L("Open Settings")) { UIApplication.shared.open(URL(string: UIApplication.openSettingsURLString)!) }
+                }
+            } else if allowed == true && !busy {
+                if let side {
+                    ZStack {
+                        if paused {
+                            Button(L("Scan a code")) { resume?() }.type(14, .semibold).buttonStyle(Pressed())
+                        } else if phase == .active { cameraPreview }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .aspectRatio(1, contentMode: .fit).frame(maxWidth: side)
+                    .background(look.raised, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
+                } else {
+                    cameraPreview.aspectRatio(0.75, contentMode: .fit).padding(.horizontal, 44)
+                }
                 Text(hint).type(15)
             }
         }
         .foregroundStyle(look.soft).multilineTextAlignment(.center).frame(maxWidth: .infinity)
-        .task { if camera { allowed = await AVCaptureDevice.requestAccess(for: .video) } }
-    }
-}
-
-/// The camera, looking for a QR code; the first it reads goes to `found`.
-struct Scanner: View {
-    var hint = ""
-    let found: (String) -> Void
-    @State private var allowed: Bool?
-    @Environment(\.dismiss) private var dismiss
-    var body: some View {
-        ZStack(alignment: .topLeading) {
-            Color.black.ignoresSafeArea()
-            if allowed == true { CameraView(found: found).ignoresSafeArea() } else if allowed == false {
-                VStack(spacing: 14) {
-                    Text(L("nori needs the camera to scan a code. You can type or paste it instead.")).type(16).multilineTextAlignment(.center)
-                    Pill(title: L("Open Settings")) { UIApplication.shared.open(URL(string: UIApplication.openSettingsURLString)!) }
-                }
-                .foregroundStyle(.white).padding(32).frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-            if allowed == true, !hint.isEmpty { Text(hint).type(15).foregroundStyle(.white).multilineTextAlignment(.center).padding(.horizontal, 32).padding(.bottom, 40).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom).shadow(radius: 6) }
-            Button(Say.cancel) { dismiss() }.foregroundStyle(.white).padding(20)
+        .task(id: phase == .active && !busy) {
+            if camera, phase == .active, !busy { allowed = await AVCaptureDevice.requestAccess(for: .video) }
         }
-        .task { allowed = AVCaptureDevice.default(for: .video) == nil ? false : await AVCaptureDevice.requestAccess(for: .video) }
+    }
+
+    private var cameraPreview: some View {
+        CameraView { if $0 != last { last = $0; found($0) } }
+            .clipShape(RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
     }
 }
 
 private struct CameraView: UIViewRepresentable {
     let found: (String) -> Void
-    /// It goes on looking after the first code.
-    var keeps = false
 
     final class Reader: UIView, AVCaptureMetadataOutputObjectsDelegate {
         let session = AVCaptureSession()
         var found: ((String) -> Void)?
-        var keeps = false
+        let capture = DispatchQueue(label: "dev.nori.camera")
         private var last = ""
         override static var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
 
@@ -414,13 +423,12 @@ private struct CameraView: UIViewRepresentable {
             out.metadataObjectTypes = [.qr]
             (layer as? AVCaptureVideoPreviewLayer)?.session = session
             (layer as? AVCaptureVideoPreviewLayer)?.videoGravity = .resizeAspectFill
-            DispatchQueue.global(qos: .userInitiated).async { self.session.startRunning() }
+            capture.async { self.session.startRunning() }
         }
 
         func metadataOutput(_: AVCaptureMetadataOutput, didOutput objects: [AVMetadataObject], from _: AVCaptureConnection) {
             guard let text = (objects.first as? AVMetadataMachineReadableCodeObject)?.stringValue, let found, text != last else { return }
             last = text
-            if !keeps { self.found = nil }
             Haptics.done()
             found(text)
         }
@@ -428,10 +436,13 @@ private struct CameraView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> Reader {
         let v = Reader()
-        (v.found, v.keeps) = (found, keeps)
+        v.found = found
         v.start()
         return v
     }
     func updateUIView(_: Reader, context: Context) {}
-    static func dismantleUIView(_ v: Reader, coordinator: ()) { DispatchQueue.global().async { v.session.stopRunning() } }
+    static func dismantleUIView(_ v: Reader, coordinator: ()) {
+        v.found = nil
+        v.capture.async { v.session.stopRunning() }
+    }
 }

@@ -1248,12 +1248,11 @@
     <string name="sync_restore">还原</string>
     <string name="sync_paired">已配对</string>
     <string name="sync_section_code">本设备的配对码</string>
-    <string name="sync_section_take">其他设备的配对码</string>
+    <string name="sync_another_device">其他设备</string>
     <string name="sync_code_lasts">5 分钟内有效</string>
     <string name="sync_code_type">在另一台设备上扫描或输入</string>
     <string name="sync_code_ran_out">此代码已过期。</string>
     <string name="sync_new_code">新配对码</string>
-    <string name="sync_show_code">显示本设备的配对码</string>
     <string name="sync_copy_link">复制链接</string>
     <string name="sync_scan">扫码</string>
     <string name="sync_paste">粘贴链接</string>

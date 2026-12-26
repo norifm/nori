@@ -2228,7 +2228,15 @@ sync_checks() {
   check "the other device shows a code" test -n "$link" || return 1
   tapnode text "Pair a device"
   check "a device in no group shows its code at once" wait_until 15 on_screen 'Scan or type this on your other device'
-  wait_until 15 tap_or_scroll "Type or paste a code"; wait_until 5 field_focused; fill_field "$link"
+  adb shell pm grant "$pkg" android.permission.CAMERA
+  tapnode text "Another device"
+  tapnode content-desc "Type or paste a code"; wait_until 5 field_focused
+  if on_screen 'text="Scan a code"'; then
+    tapnode text "Scan a code"
+    check "the scanner returns without leaving the page" wait_until 10 on_screen 'Point at the code on your other device'
+    tapnode content-desc "Type or paste a code"; wait_until 5 field_focused
+  fi
+  fill_field "$link"
   # Done takes the link (Pair is under the keyboard).
   adb shell input keyevent KEYCODE_ENTER
   # Once in a dozen runs the screen stayed on "Reaching the sync server…" here: what the core and the
@@ -2254,7 +2262,7 @@ sync_checks() {
   peer_start Mac
   peer "add Home http://home.example u p" >/dev/null
   tapnode text "Pair a device"
-  tapnode text "Show this device’s code"
+  tapnode text "This device"
   check "the phone shows its code" wait_until 20 bash -c "'$app' sync pairing | grep -q 'pairing Code'"
   link=$("$app" sync pairing | cut -d' ' -f3)
   peer "take $link" >/dev/null
