@@ -1066,19 +1066,22 @@ impl TransitionPlan {
     /// Incoming song time the deck plays in the first `t_ms` of the transition, the loop's repeats counted
     /// as played; none before `in_delay_ms`.
     pub fn in_played_ms(&self, t_ms: f64) -> f64 {
-        let (r, (from, len)) = (self.tempo_ratio, self.glide());
-        let played = |t: f64| {
-            if !self.in_rates.is_empty() {
-                return self.rates_played(t);
-            }
-            if t <= from {
-                return t * r;
-            }
-            let ramp = (t - from).min(len);
-            from * r + ramp * (r + self.in_ratio_at(from + ramp)) / 2.0 + (t - from - ramp)
-        };
         let delay = self.in_delay_ms.max(0) as f64;
-        (played(t_ms.max(delay)) - played(delay)).max(0.0)
+        (self.tempo_played_ms(t_ms.max(delay)) - self.tempo_played_ms(delay)).max(0.0)
+    }
+
+    /// Integrate the tempo from the start of the mix. Under a bend the
+    /// outgoing deck follows it even while the incoming deck waits.
+    fn tempo_played_ms(&self, t: f64) -> f64 {
+        if !self.in_rates.is_empty() {
+            return self.rates_played(t);
+        }
+        let (r, (from, len)) = (self.tempo_ratio, self.glide());
+        if t <= from {
+            return t * r;
+        }
+        let ramp = (t - from).min(len);
+        from * r + ramp * (r + self.in_ratio_at(from + ramp)) / 2.0 + (t - from - ramp)
     }
 
     /// The speed `in_rates` give `t_ms` into the transition; None without them.
@@ -1110,18 +1113,18 @@ impl TransitionPlan {
     /// loop, the first time ([`TransitionPlan::in_song_ms`] inverted).
     pub fn wall_of_in_song(&self, song_ms: f64) -> f64 {
         let looped = self.in_loop.filter(|l| song_ms >= l.ms as f64 * self.tempo_ratio).map_or(0.0, |_| self.repeats_ms() as f64 * self.tempo_ratio);
-        self.wall_of_in_played(song_ms + looped)
+        self.wall_of_tempo(song_ms + looped, self.in_delay_ms.max(0) as f64)
     }
 
-    /// [`TransitionPlan::in_played_ms`] inverted.
-    fn wall_of_in_played(&self, played_ms: f64) -> f64 {
+    /// When the tempo curve has played `played_ms` since this deck started.
+    fn wall_of_tempo(&self, played_ms: f64, delay_ms: f64) -> f64 {
         if played_ms <= 0.0 {
             return 0.0;
         }
         let (from, len) = self.glide();
         let glide = [Rate { at_ms: from, speed: self.tempo_ratio }, Rate { at_ms: from + len, speed: 1.0 }];
         let rates = if self.in_rates.is_empty() { &glide[..] } else { &self.in_rates[..] };
-        time_played(rates, played_ms + played(rates, self.in_delay_ms.max(0) as f64))
+        time_played(rates, played_ms + played(rates, delay_ms))
     }
 
     /// The transition time at which the outgoing song's `song_ms` past `out_start_ms` is heard
@@ -1135,7 +1138,7 @@ impl TransitionPlan {
             return time_played(&self.out_rates, song_ms);
         }
         match (self.bend, self.out_glide) {
-            (Some(_), _) if self.tempo_ratio > 0.0 => self.wall_of_in_played(song_ms * self.tempo_ratio),
+            (Some(_), _) if self.tempo_ratio > 0.0 => self.wall_of_tempo(song_ms * self.tempo_ratio, 0.0),
             (None, Some(g)) => {
                 let (a, b) = (g.window.start_ms as f64, g.window.end_ms.max(g.window.start_ms) as f64);
                 time_played(&[Rate { at_ms: a, speed: 1.0 }, Rate { at_ms: b, speed: g.to }], song_ms)
@@ -1182,7 +1185,7 @@ impl TransitionPlan {
             return played(&self.out_rates, t);
         }
         match (self.bend, self.out_glide) {
-            (Some(_), _) if self.tempo_ratio > 0.0 => self.in_played_ms(t_ms) / self.tempo_ratio,
+            (Some(_), _) if self.tempo_ratio > 0.0 => self.tempo_played_ms(t) / self.tempo_ratio,
             (None, Some(g)) => {
                 let (a, b) = (g.window.start_ms as f64, g.window.end_ms.max(g.window.start_ms) as f64);
                 let ramp = (t.clamp(a, b) - a).max(0.0);

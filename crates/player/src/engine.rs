@@ -4240,6 +4240,28 @@ mod tests {
     }
 
     #[test]
+    fn a_delayed_entrance_does_not_shorten_the_ending_under_a_tempo_bend() {
+        let mut p = fade("b", 1_000_000);
+        p.mixer.tempo_ratio = 0.96;
+        p.mixer.bend = Some(crate::types::Bend { start_ms: 800, end_ms: 2_000 });
+        p.mixer.in_delay_ms = 500;
+        let m = &p.mixer;
+        // The old deck plays 800 ms straight, then speeds up to 1 / 0.96.
+        // The new deck only plays the last 300 ms before the bend.
+        assert_eq!(p.hold_us(), 2_025_000);
+        assert_eq!(m.in_song_ms(400.0), 0.0);
+        assert!((m.in_song_ms(2_000.0) - 1_464.0).abs() < 1e-6);
+        for at in [250.0, 800.0, 1_400.0, 2_000.0] {
+            assert!((m.wall_of_out_song(m.out_song_ms(at)) - at).abs() < 1e-6);
+        }
+        let (mut e, mut d, mut h) = (TransitionEngine::new(), Down::default(), Host_::default());
+        h.plans.insert("a".into(), p);
+        e.configure(&mut d, &mut h, stream("a", FMT));
+        feed(&mut e, &mut d, &mut h, &tone(4000, 3.025), 0);
+        assert!(matches!(e.flight.phase, Phase::Hold(h) if h.len == FMT.bytes(2_025_000)));
+    }
+
+    #[test]
     fn a_tempo_bend_hands_over_at_the_incoming_songs_actual_position() {
         let (mut e, mut d, mut h) = (TransitionEngine::new(), Down::default(), Host_::default());
         let mut p = fade("b", 1_000_000);
