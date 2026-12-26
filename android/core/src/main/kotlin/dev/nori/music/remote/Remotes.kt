@@ -62,10 +62,10 @@ class Remotes(private val context: Context, private val nori: Nori) {
     /** The jam this phone hosts or is a guest in, as of the core's last change; null without one. */
     val jam: StateFlow<JamView?> = _jam.asStateFlow()
 
-    private val _jamAdded = MutableStateFlow<Map<String, String>>(emptyMap())
+    private val _jamAdded = MutableStateFlow<Map<UInt, String>>(emptyMap())
 
-    /** Who asked for each song of the hosted jam's queue, by song id (the core's `jam_added`). */
-    val jamAdded: StateFlow<Map<String, String>> = _jamAdded.asStateFlow()
+    /** Who asked for each song of the hosted jam's queue, by displayed list index (the core's `jam_added`). */
+    val jamAdded: StateFlow<Map<UInt, String>> = _jamAdded.asStateFlow()
 
     private val _jamPlaying = MutableStateFlow<Mirror?>(null)
 
@@ -136,6 +136,10 @@ class Remotes(private val context: Context, private val nori: Nori) {
     // before the handoff must never make the service release the new stream afterward.
     private val replacements = AtomicLong()
     private val player = object : RemotePlayer {
+        override fun stopCast() {
+            main.post { service?.stopCast() }
+        }
+
         override fun apply(op: Op) {
             if (op is Op.Replace) replacements.incrementAndGet()
             main.post { service?.apply(op) ?: nori.player.connected { service?.apply(op) } }

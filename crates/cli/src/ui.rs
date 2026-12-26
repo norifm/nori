@@ -2528,7 +2528,7 @@ fn queue(f: &mut Frame, area: Rect, app: &mut App, focused: bool, t: &Theme) {
             let mark = if playing { "▶ " } else { "  " };
             let title_style = if playing { t.current() } else { Style::default().fg(t.ink) };
             // Who asked for it before the artist, which is cut first.
-            let by = devices.added.get(&s.id).map(|by| Span::styled(format!(" · {by}"), t.dim()));
+            let by = devices.added.get(&(i as u32)).map(|by| Span::styled(format!(" · {by}"), t.dim()));
             let skipped = devices.jam.as_ref().filter(|j| j.unplayable.contains(&s.id)).map(|_| Span::styled(crate::text::skipped_here(), t.dim()));
             let spans = [Span::styled(mark, cur), Span::styled(s.title.clone(), title_style)].into_iter().chain(by).chain(skipped).chain([Span::styled(format!("  {}", s.artist), t.dim())]);
             spread(spans.collect(), Span::styled(clock(s.duration as i64 * 1000), t.dim()), w)

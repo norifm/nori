@@ -32,6 +32,9 @@ struct Waiting {
 /// Serialized, it is the jam its host comes back to: all but who is in its room, which is heard anew.
 #[derive(Serialize, Deserialize)]
 pub struct Jam {
+    /// The same across a handoff, even for commands still in flight to a previous host.
+    #[serde(default = "crate::new_id")]
+    pub session: String,
     /// Where its members meet: the sync server's room, or the host's door.
     pub room: String,
     /// What a guest joins with: the link and QR code carry it.
@@ -51,18 +54,25 @@ pub struct Jam {
     /// Those present who wait to be let in.
     #[serde(skip)]
     knocking: Vec<JamMember>,
+    /// Guests present or waiting when another host took over, before they say hello again.
+    #[serde(default, skip_serializing_if = "HashSet::is_empty")]
+    arriving: HashSet<String>,
     waiting: Vec<Waiting>,
     next_request: u64,
     remote_songs: bool,
     /// Host-only policy for new requests. Pending requests still need a decision.
     pub auto_accept: bool,
-    /// Who asked for each song that went in, by song id, for "added by".
+    /// List positions survive a handoff or a restart, playlist sequence numbers do not.
+    /// None on a jam kept by an older device.
+    #[serde(default)]
+    pub by_index: Option<std::collections::BTreeMap<u32, (String, String)>>,
+    /// The last requester of a song, also read by older hosts.
     added: HashMap<String, String>,
 }
 
 impl Jam {
     pub fn new(room: String, invite: String, host_id: String, host_name: String) -> Jam {
-        Jam { room, invite, host: JamMember { id: host_id, name: host_name, role: Role::Host }, members: Vec::new(), roles: HashMap::new(), ask_first: false, admitted: HashSet::new(), refused: HashSet::new(), knocking: Vec::new(), waiting: Vec::new(), next_request: 1, remote_songs: false, auto_accept: false, added: HashMap::new() }
+        Jam { session: crate::new_id(), room, invite, host: JamMember { id: host_id, name: host_name, role: Role::Host }, members: Vec::new(), roles: HashMap::new(), ask_first: false, admitted: HashSet::new(), refused: HashSet::new(), knocking: Vec::new(), arriving: HashSet::new(), waiting: Vec::new(), next_request: 1, remote_songs: false, auto_accept: false, by_index: Some(Default::default()), added: HashMap::new() }
     }
 
     /// The host's device goes by `id` and `name` now, its app having started again.
@@ -79,6 +89,7 @@ impl Jam {
     pub fn ask_first(&mut self, on: bool) {
         self.ask_first = on;
         if !on {
+            self.admitted.extend(self.arriving.iter().cloned());
             for m in std::mem::take(&mut self.knocking) {
                 self.admitted.insert(m.id.clone());
                 self.members.push(m);
@@ -91,6 +102,7 @@ impl Jam {
     pub fn present(&mut self, listed: &[Member]) -> bool {
         let (mut members, mut knocking) = (Vec::new(), Vec::new());
         for m in listed.iter().filter(|m| m.id != self.host.id && !self.refused.contains(&m.id)) {
+            self.arriving.remove(&m.id);
             let member = JamMember { id: m.id.clone(), name: m.name.clone(), role: self.roles.get(&m.id).copied().unwrap_or(Role::Guest) };
             if !self.ask_first || self.admitted.contains(&m.id) {
                 self.admitted.insert(m.id.clone());
@@ -177,26 +189,36 @@ impl Jam {
                 }))
             }
             Op::Promote { member, admin } if role == Role::Host => {
-                let m = self.members.iter_mut().find(|m| m.id == member).ok_or(Refusal::Unknown)?;
-                m.role = if admin { Role::Admin } else { Role::Guest };
-                self.roles.insert(member, m.role);
+                let role = if admin { Role::Admin } else { Role::Guest };
+                if let Some(m) = self.members.iter_mut().find(|m| m.id == member) {
+                    m.role = role;
+                } else if !self.arriving.contains(&member) || !self.admitted.contains(&member) {
+                    return Err(Refusal::Unknown);
+                }
+                self.roles.insert(member, role);
                 Ok(None)
             }
             Op::Kick { member } if role == Role::Host => {
-                let at = self.members.iter().position(|m| m.id == member).ok_or(Refusal::Unknown)?;
-                self.members.remove(at);
-                self.roles.remove(&member);
+                if let Some(at) = self.members.iter().position(|m| m.id == member) {
+                    self.members.remove(at);
+                } else if !self.admitted.contains(&member) || !self.arriving.remove(&member) {
+                    return Err(Refusal::Unknown);
+                }
                 self.admitted.remove(&member);
+                self.roles.remove(&member);
                 self.refused.insert(member.clone());
                 self.waiting.retain(|w| w.from != member);
                 Ok(None)
             }
             Op::Admit { member, accept } if decides => {
-                let at = self.knocking.iter().position(|m| m.id == member).ok_or(Refusal::Unknown)?;
-                let m = self.knocking.remove(at);
+                let at = self.knocking.iter().position(|m| m.id == member);
+                if at.is_none() && (role != Role::Host || self.admitted.contains(&member) || !self.arriving.remove(&member)) {
+                    return Err(Refusal::Unknown);
+                }
+                let m = at.map(|at| self.knocking.remove(at));
                 if accept {
                     self.admitted.insert(member);
-                    self.members.push(m);
+                    self.members.extend(m);
                 } else {
                     self.refused.insert(member);
                 }
@@ -204,6 +226,11 @@ impl Jam {
             }
             _ => Err(Refusal::NotAllowed),
         }
+    }
+
+    /// Keep host controls working while guests reconnect, without listing them as present.
+    pub fn taking_over(&mut self, from: &Jam) {
+        self.arriving.extend(from.members.iter().chain(&from.knocking).map(|m| m.id.clone()));
     }
 
     /// `f` for each song asked for that waits.
@@ -285,6 +312,7 @@ pub fn for_guest(state: &mut DeviceState) {
     state.library.clear();
     state.library_sources.clear();
     state.handed_to = None;
+    state.received_queue = None;
     state.page = None;
     state.takes_jam = false;
     if let Some(jam) = &mut state.jam {
@@ -423,12 +451,13 @@ mod tests {
     #[test]
     fn guest_playback_keeps_the_queue_without_the_hosts_personal_details() {
         let row = Entry { starred: true, cover_art: Some("file:///private/folder/art.jpg".into()), title: "Now".into(), ..Default::default() };
-        let host = DeviceState { entries: vec![row], handed_to: Some("phone".into()), ..Default::default() };
+        let host = DeviceState { entries: vec![row], handed_to: Some("phone".into()), received_queue: Some(crate::wire::Obeyed { from: "desk".into(), id: 8 }), ..Default::default() };
         let mut guest = host.clone();
         for_guest(&mut guest);
         assert!(host.entries[0].starred);
         assert_eq!(guest.entries[0], Entry { title: "Now".into(), ..Default::default() });
         assert!(guest.handed_to.is_none());
+        assert!(guest.received_queue.is_none());
     }
 
     #[test]
@@ -468,6 +497,24 @@ mod tests {
         j.ask_first(false);
         j.present(&[member("ann"), member("bob"), member("joe")]);
         assert_eq!((ids(&j.state().members), ids(&j.state().knocking)), (vec!["host".to_string(), "ann".into(), "joe".into()], vec![]), "anyone with the link, but not one sent out");
+    }
+
+    #[test]
+    fn host_actions_during_a_move_can_arrive_before_the_guests() {
+        let mut old = jam();
+        old.ask_first(true);
+        let listed = [member("ann"), member("bob"), member("eve")];
+        old.present(&listed);
+        let mut new: Jam = serde_json::from_slice(&serde_json::to_vec(&old).unwrap()).unwrap();
+        new.taking_over(&old);
+        assert!(new.knocking().is_empty());
+        new.apply(By::Host, Op::Promote { member: "ann".into(), admin: true }).unwrap();
+        new.apply(By::Host, Op::Kick { member: "bob".into() }).unwrap();
+        new.apply(By::Host, Op::Admit { member: "eve".into(), accept: true }).unwrap();
+        new.present(&listed);
+        assert_eq!(new.role(By::Member("ann")), Some(Role::Admin));
+        assert_eq!(new.role(By::Member("bob")), None);
+        assert_eq!(new.role(By::Member("eve")), Some(Role::Guest));
     }
 
     #[test]

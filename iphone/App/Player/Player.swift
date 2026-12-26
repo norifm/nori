@@ -350,9 +350,8 @@ struct DevicesSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.look) private var look
 
-    /// The music goes to one place: wherever it goes now, a cast's device stops.
     private func pick(_ device: String) {
-        if Casts.shared.now != nil { Ask.castStop.go() }
+        if device.isEmpty && Casts.shared.now != nil { Ask.castStop.go() }
         // Keep the result in sight, including a refusal from the other device.
         nori_ios_remote_pick(device)
     }
@@ -498,7 +497,6 @@ private extension DevicesSheet {
             nori_ios_remote_pick("")
             dismiss()
         case "Reached":
-            if Casts.shared.now != nil { Ask.castStop.go() }
             nori_ios_remote_cast_on(output.text("plugin"), output.text("id"))
             if !HostedJam.shared.on { dismiss() }
         case "Device", "Here": pick(output.text("id"))

@@ -163,6 +163,10 @@ impl Playlist {
     pub fn seqs(&self) -> &Arc<Vec<u64>> {
         &self.seqs
     }
+    /// The last number issued, including entries since removed.
+    pub fn last_seq(&self) -> u64 {
+        self.last_seq
+    }
     /// Where the entry numbered `seq` is now.
     pub fn index_of(&self, seq: u64) -> Option<usize> {
         self.seqs.iter().position(|&s| s == seq)

@@ -10301,15 +10301,11 @@ impl App {
         }
         if let Some(r) = self.session.as_ref().and_then(|s| s.remote()) {
             if let Some(output) = r.outputs().into_iter().find(|o| words::reached_id(o) == id) {
-                if self.cast().is_some() {
-                    host.cast_button(nori_plugins::CastButton::Stop);
-                }
                 return r.cast_on(output);
             }
         }
-        // The music goes to one place: wherever it goes now, a cast's device stops.
-        if self.cast().is_some() {
-            self.root.plugins().host.cast_button(nori_plugins::CastButton::Stop);
+        if id.is_empty() && self.cast().is_some() {
+            host.cast_button(nori_plugins::CastButton::Stop);
         }
         if let Some(r) = self.session.as_ref().and_then(|s| s.remote()) {
             r.pick((!id.is_empty()).then_some(id));
@@ -11858,7 +11854,7 @@ impl App {
                 // Bound travel to nearby rows even on a shuffle of thousands of entries.
                 let shift = previous.as_ref().and_then(|old| old.get(&i)).map_or(0, |old| (old - at).clamp(-3, 3));
                 // A jam guest's song it can't get is skipped here.
-                let by = q.by.get(&s.id).map(SharedString::from).or_else(|| self.unplayable.contains(&s.id).then(|| words::skipped_here().into())).unwrap_or_default();
+                let by = q.by.get(&i).map(SharedString::from).or_else(|| self.unplayable.contains(&s.id).then(|| words::skipped_here().into())).unwrap_or_default();
                 Some(Mark { index: i, playing: at == now, played: at < now, shift, by, ..Default::default() })
             }).collect();
             let rows = Rows { songs: Songs::Queued(q.songs.clone()), marks };

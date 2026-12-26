@@ -202,7 +202,13 @@ impl GroupSaid {
 #[serde(tag = "t", rename_all = "camelCase")]
 pub enum Body {
     /// `id` is the sender's own sequence, echoed by the ack.
-    Command { id: u64, op: Box<Op> },
+    Command {
+        id: u64,
+        op: Box<Op>,
+        /// The jam a paired controller acted on. Absent for older peers and non-jam commands.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        jam: Option<String>,
+    },
     /// None: done.
     Ack { id: u64, refusal: Option<Refusal> },
     /// The answer to [`Op::Page`]: the queue at revision `rev`, in play order from turn `from`.
@@ -611,6 +617,10 @@ pub struct DeviceState {
     /// controllers follow it there.
     #[serde(skip_serializing_if = "unset")]
     pub handed_to: Option<String>,
+    /// The replacement queue installed by this player. Other commands can be acknowledged
+    /// before the player takes it, so a cast cannot rely on the latest command alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub received_queue: Option<Obeyed>,
     /// The last command this device carried out from each controller: a controller's foresight of it
     /// holds until a state says it was carried out.
     #[serde(skip_serializing_if = "unset")]
@@ -758,6 +768,9 @@ pub struct JamState {
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 #[serde(default, rename_all = "camelCase")]
 pub struct JamDesk {
+    /// Identifies this jam across hosts without exposing the invite.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
     #[serde(skip_serializing_if = "unset")]
     pub nearby: bool,
     #[serde(skip_serializing_if = "unset")]
@@ -1291,7 +1304,7 @@ mod tests {
             room: Some("j1".into()),
             to: Some("phone".into()),
             state: None,
-            body: Some(Body::Command { id: 3, op: Box::new(Op::Request { song: song.clone() }) }),
+            body: Some(Body::Command { id: 3, jam: None, op: Box::new(Op::Request { song: song.clone() }) }),
         };
         let json = serde_json::to_string(&out).unwrap();
         assert!(json.contains(r#""t":"command""#) && json.contains(r#""op":"request""#), "{json}");
@@ -1338,7 +1351,7 @@ mod tests {
         let old: JamState = serde_json::from_str(r#"{"members":[],"music":{"shared":"later"}}"#).unwrap();
         assert_eq!(old.music, None, "music a newer host wrote differently reads as none");
 
-        let said = GroupSaid::Event { from: "desk".into(), to: "phone".into(), body: Body::Command { id: 4, op: Box::new(Op::Pause) }, at: None };
+        let said = GroupSaid::Event { from: "desk".into(), to: "phone".into(), body: Body::Command { id: 4, jam: None, op: Box::new(Op::Pause) }, at: None };
         let json = serde_json::to_string(&said).unwrap();
         assert!(json.contains(r#""t":"event""#), "{json}");
         assert_eq!(serde_json::from_str::<GroupSaid>(&json).unwrap(), said);

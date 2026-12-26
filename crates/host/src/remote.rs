@@ -104,6 +104,13 @@ impl nori_core::remote::Follower for Along {
 pub(crate) struct HostPlayer(pub(crate) Handle);
 
 impl RemotePlayer for HostPlayer {
+    fn stop_cast(&self) {
+        #[cfg(feature = "plugins")]
+        if let Some(plugins) = &self.0.plugins {
+            plugins.cast_button(nori_plugins::CastButton::Stop);
+        }
+    }
+
     fn apply(&self, op: Op) {
         let h = &self.0;
         match op {
@@ -853,6 +860,7 @@ pub(crate) mod tests {
     struct Nothing;
 
     impl RemotePlayer for Nothing {
+        fn stop_cast(&self) {}
         fn apply(&self, _: Op) {}
     }
 

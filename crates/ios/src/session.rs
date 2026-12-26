@@ -1662,6 +1662,7 @@ mod tests {
     struct Obeys;
 
     impl nori_core::remote::RemotePlayer for Obeys {
+        fn stop_cast(&self) {}
         fn apply(&self, _: nori_core::remote::wire::Op) {}
     }
 

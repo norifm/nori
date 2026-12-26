@@ -18,6 +18,7 @@ use nori_remote::wire::{DeviceKind, Op};
 
 struct Player(mpsc::Sender<Op>);
 impl RemotePlayer for Player {
+    fn stop_cast(&self) {}
     fn apply(&self, op: Op) { let _ = self.0.send(op); }
 }
 struct Shown(mpsc::Sender<()>, Mutex<bool>);

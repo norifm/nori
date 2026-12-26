@@ -130,8 +130,7 @@ fun DevicesSheet(open: Boolean, at: JamPage?, onDismiss: () -> Unit, onOutput: (
         val targets by sound.pluginTargets.collectAsStateWithLifecycle()
         val reached by vm.outputs.collectAsStateWithLifecycle()
         val pick = { device: String? ->
-            // The music goes to one place: wherever it goes now, a cast's device stops.
-            if (cast != null) sound.endCast()
+            if (device == null && cast != null) sound.endCast()
             // Keep the result in sight, including a refusal from the other device.
             vm.pick(device)
         }
@@ -285,7 +284,6 @@ fun DevicesSheet(open: Boolean, at: JamPage?, onDismiss: () -> Unit, onOutput: (
                                 }
                                 PlaceKind.REACHED -> reached[i].let { r ->
                                     OutputRow(row.key, r.output.name, outputIcon(r.output.look), words(R.string.devices_via, r.via)) {
-                                        if (cast != null) sound.endCast()
                                         vm.castOn(r)
                                         if (hosted == null) onDismiss()
                                     }

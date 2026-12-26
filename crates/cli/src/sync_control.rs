@@ -529,7 +529,7 @@ fn jam(r: &Arc<nori_core::remote::Remote>, words: &[&str]) -> String {
             Ok(None) => "jam none".into(),
             Err(e) => format!("jam failed: {e:?}"),
         },
-        ["view"] => r.jam_view().map_or("jam none".into(), |v| jam_line(&v, &r.jam_added())),
+        ["view"] => r.jam_view().map_or("jam none".into(), |v| jam_line(&v)),
         ["ask", id, title @ ..] => {
             r.clone().jam_act(Op::Request { song: nori_core::Song { id: id.to_string(), title: title.join(" "), ..Default::default() } });
             "jam asked".into()
@@ -569,11 +569,11 @@ fn jam(r: &Arc<nori_core::remote::Remote>, words: &[&str]) -> String {
 
 /// A jam as a line: its host, members with their roles, requests waiting, and the host's queue with who
 /// added each song; `waiting` while this guest waits to be let in.
-fn jam_line(v: &nori_core::remote::JamView, added: &std::collections::HashMap<String, String>) -> String {
+fn jam_line(v: &nori_core::remote::JamView) -> String {
     let host = v.members.iter().find(|m| m.role == nori_core::remote::wire::Role::Host).map_or("-", |m| m.name.as_str());
     let members: Vec<String> = v.members.iter().map(|m| format!("{}:{:?}", m.name, m.role)).collect();
     let pending: Vec<String> = v.pending.iter().map(|p| format!("{} from {}", p.song.title, p.from_name)).collect();
-    let queue = v.queue.as_ref().map(|q| q.entries.iter().map(|e| match added.get(&e.id) {
+    let queue = v.queue.as_ref().map(|q| q.entries.iter().map(|e| match &e.by {
         Some(by) => format!("{} by {by}", e.title),
         None => e.title.clone(),
     }).collect::<Vec<_>>().join("|")).unwrap_or_default();

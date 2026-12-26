@@ -145,10 +145,19 @@ pub(super) fn forget(settings: &Settings) {
 /// A jam as another of my devices hands it over by `until`: what its next host needs, `out` naming the songs
 /// that wait as the devices name them to each other. A secret: only ever sealed ([`nori_sync::HandoffKey`]).
 /// With which jam and generation it is, for the receipt; `h` keeps that it was offered.
-pub(super) fn handoff(seal: &JamSeal, h: &mut Hosted, until: Until, out: impl FnMut(&mut Song)) -> Option<(String, String)> {
+pub(super) fn handoff(seal: &JamSeal, h: &mut Hosted, until: Until, rows: Option<&[bool]>, out: impl FnMut(&mut Song)) -> Option<(String, String)> {
     let next = next_offer(seal, h)?;
     let jam = serde_json::to_string(&h.jam).ok()?;
     let mut jam: Jam = serde_json::from_str(&jam).ok()?;
+    jam.taking_over(&h.jam);
+    if let (Some(rows), Some(by)) = (rows, &mut jam.by_index) {
+        let mut saved = std::mem::take(by);
+        for (now, (old, _)) in rows.iter().enumerate().filter(|(_, keep)| **keep).enumerate() {
+            if let Some(credit) = saved.remove(&(old as u32)) {
+                by.insert(now as u32, credit);
+            }
+        }
+    }
     jam.each_waiting(out);
     let kept = Kept { link: h.link.clone(), profile: String::new(), seal: seal.kept_text()?, along: h.along, nearby: h.nearby, jam, generation: Some(next), starts: 0, offered_as: 0 };
     let text = serde_json::to_string(&Handoff { jam: kept, until }).ok()?;
@@ -279,10 +288,24 @@ mod tests {
     }
 
     fn offered(seal: &JamSeal, h: &mut Hosted, until: Until) -> Offered {
-        let (text, named) = handoff(seal, h, until, |_| {}).unwrap();
+        let (text, named) = handoff(seal, h, until, None, |_| {}).unwrap();
         let offered = Offered::from_text(&text, |_| {}).unwrap();
         assert_eq!(offered.named(), named, "both name the same offer");
         offered
+    }
+
+    #[test]
+    fn a_shortened_handoff_keeps_the_requester_of_the_copy_that_travels() {
+        let (seal, mut host) = hosted();
+        let by = host.jam.by_index.as_mut().unwrap();
+        by.insert(0, ("same".into(), "First".into()));
+        by.insert(2, ("same".into(), "Second".into()));
+        let (text, _) = handoff(&seal, &mut host, UNTIL, Some(&[false, true, true]), |_| {}).unwrap();
+        let next = Offered::from_text(&text, |_| {}).unwrap();
+        let by = next.taken.hosted.jam.by_index.unwrap();
+        assert_eq!(by.len(), 1);
+        assert_eq!(by[&1].1, "Second");
+        assert_eq!(host.jam.by_index.unwrap()[&0].1, "First");
     }
 
     /// The highest numbers host the jam. An offer taken back beats the device that took it late, however
@@ -346,7 +369,7 @@ mod tests {
     fn a_jam_taken_is_remembered_until_its_offer_lapsed() {
         let dir = nori_testdir::TempDir::new("taken-jams");
         let desk = settings(&dir, "desk.db");
-        let mut texts = (0..TAKEN_KEPT).map(|_| hosted()).map(|(seal, mut h)| handoff(&seal, &mut h, UNTIL, |_| {}).unwrap().0).collect::<Vec<_>>();
+        let mut texts = (0..TAKEN_KEPT).map(|_| hosted()).map(|(seal, mut h)| handoff(&seal, &mut h, UNTIL, None, |_| {}).unwrap().0).collect::<Vec<_>>();
         let read = |text: &String| Offered::from_text(text, |_| {}).unwrap();
         for text in &texts {
             assert!(!read(text).over(&desk, Some(0), 0));

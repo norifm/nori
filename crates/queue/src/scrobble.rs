@@ -5,7 +5,7 @@
 use std::sync::{Arc, Weak};
 
 use nori_db as db;
-use nori_model::{ItemKey, Listen, Song};
+use nori_model::{ItemKey, Keyed, Listen, Song};
 use parking_lot::Mutex;
 use rusqlite::Connection;
 
@@ -14,7 +14,9 @@ use crate::{queue, Session};
 #[derive(Default)]
 pub(crate) struct Scrobbler {
     current: Option<Current>,
-    incoming: Option<Listen>,
+    /// The donor no longer counts this entry. Only its own refused command can reclaim it.
+    outgoing: Option<(u64, Current)>,
+    incoming: Option<(ItemKey, Listen)>,
     /// Monotonic ms playback last started; None while paused.
     playing_since: Option<i64>,
 }
@@ -49,9 +51,11 @@ impl Scrobbler {
     /// listen handed here; the song left.
     fn switch(&mut self, next: Option<(Song, Weak<Mutex<Connection>>)>, profile: Weak<Mutex<Connection>>, playing: bool, now_ms: i64, wall_ms: i64) -> Option<Current> {
         self.edge(false, now_ms);
+        // Even a repeat of the same song starts a different listen.
+        self.outgoing = None;
         let incoming = self.incoming.take();
         let next = next.map(|(song, rows)| {
-            let handed = incoming.filter(|l| l.song_id == song.id && song.source.is_none());
+            let handed = incoming.and_then(|(key, listen)| song.is(&key).then_some(listen));
             Current { started_at: handed.as_ref().map_or(wall_ms, |l| l.started_ms), heard_ms: handed.map_or(0, |l| l.heard_ms.max(0)), song, profile, rows }
         });
         let done = std::mem::replace(&mut self.current, next);
@@ -108,16 +112,31 @@ fn followed(id: Option<ItemKey>, why: TrackChange) -> Option<ItemKey> {
 
 impl Session {
     /// Relinquishes this listen before the old player is paused.
-    pub fn hand_listen(&self, now_ms: i64) -> Option<Listen> {
+    pub fn hand_listen(&self, command: u64, key: &ItemKey, now_ms: i64) -> Option<Listen> {
         let mut s = self.scrobbler.lock();
+        if !s.current.as_ref()?.song.is(key) {
+            return None;
+        }
         s.edge(false, now_ms);
         let c = s.current.take()?;
-        Some(Listen { song_id: c.song.id, started_ms: c.started_at, heard_ms: c.heard_ms })
+        let listen = Listen { song_id: c.song.id.clone(), started_ms: c.started_at, heard_ms: c.heard_ms };
+        s.outgoing = Some((command, c));
+        Some(listen)
     }
 
-    /// The next song edge adopts the handed listen after accounting for the song it replaces.
-    pub fn receive_listen(&self, listen: Option<Listen>) {
-        self.scrobbler.lock().incoming = listen;
+    /// The pause remains in effect until the player reports playback again.
+    pub fn reclaim_listen(&self, command: u64) {
+        let mut s = self.scrobbler.lock();
+        if let Some((_, current)) = s.outgoing.take_if(|(id, _)| *id == command) {
+            s.current = Some(current);
+        }
+    }
+
+    /// The replacement's indexed song already names the source as this device knows it.
+    pub fn receive_listen(&self, listen: Option<Listen>, song: Option<&Song>) {
+        self.scrobbler.lock().incoming = listen.zip(song)
+            .filter(|(listen, song)| listen.song_id == song.id)
+            .map(|(listen, song)| (song.key(), listen));
     }
 
     /// Records `origin` as last listened at `at_ms` when it is a playlist and local history is on.
