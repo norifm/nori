@@ -403,17 +403,29 @@ final class Nori {
         }
     }
 
-    /// Someone wants into the jam, or asked for a song: said wherever the app is, with the answer beside it. It
-    /// goes once answered elsewhere.
+    /// The queue can remain mounted underneath a sheet. Invitations show only join requests.
+    @ObservationIgnored private var requestPages = 0
+    @ObservationIgnored private var invitePages = 0
+    @ObservationIgnored private var jamToast: (id: UUID, join: Bool)?
+
+    func showingRequests(_ visible: Bool, joinsOnly: Bool) {
+        if joinsOnly { invitePages += visible ? 1 : -1 } else { requestPages += visible ? 1 : -1 }
+        if visible, let jamToast, toast?.id == jamToast.id, !joinsOnly || jamToast.join { hush() }
+    }
+
     private func called(_ c: [String: Any]) {
-        if let member = c["member"] as? String {
+        calledAt = Date()
+        JamNotice.show(Say.jamCall(c))
+        let member = c["member"] as? String
+        guard requestPages == 0, invitePages == 0 || member == nil else { return }
+        if let member {
             say(Say.jamCall(c), action: Say.jamLetIn, stands: { HostedJam.shared.knocking.contains { $0.id == member } || self.jam?.knocking.contains { $0.id == member } == true }) { HostedJam.shared.admit(member, true) }
         } else {
             let request = (c["request"] as? NSNumber)?.uint64Value
             say(Say.jamCall(c), action: request.map { _ in L("Accept") }, long: true, stands: request.map { r in { HostedJam.shared.asks.contains { $0.request == r } } }) { if let request { HostedJam.shared.does(.jamDecide(request, true)) } }
         }
-        calledAt = Date()
-        JamNotice.show(Say.jamCall(c))
+        // A provider request has no Accept action, but is still shown with the queue.
+        jamToast = toast.map { ($0.id, member != nil) }
     }
     @ObservationIgnored private var calledAt = Date.distantPast
 

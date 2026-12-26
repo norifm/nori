@@ -51,7 +51,7 @@ walk(music);
 const browser = await puppeteer.launch({
   executablePath: chrome(),
   headless: "new",
-  args: ["--no-sandbox", "--autoplay-policy=no-user-gesture-required", "--mute-audio"],
+  args: ["--no-sandbox", "--autoplay-policy=no-user-gesture-required", "--mute-audio", "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"],
 });
 const page = await browser.newPage();
 await page.setViewport({ width: 1280, height: 800 });
@@ -61,6 +61,14 @@ page.on("console", (m) => m.type() === "error" && logs.push(`console: ${m.text()
 page.on("workercreated", (w) => w.on("console", (m) => m.type() !== "log" && logs.push(`worker ${m.type()}: ${m.text()}`)));
 // The system's picker: the folder "Music" of the origin's private file system.
 await page.evaluateOnNewDocument(() => {
+  // Observe the browser's real sink on the playback context, including a return to the default.
+  const Audio = window.AudioContext;
+  window.AudioContext = class extends Audio {
+    constructor(options) {
+      super(options);
+      window.playbackContext = this;
+    }
+  };
   window.showDirectoryPicker = async () => (await navigator.storage.getDirectory()).getDirectoryHandle("Music");
 });
 const ask = (call, ...args) => page.evaluate((c, a) => window.ask(c, ...a), call, args);
@@ -133,6 +141,44 @@ const heard = await page.evaluate(async () => (await window.nori.heard?.()) ?? n
 report.heardS = heard?.seconds;
 expect((heard?.seconds ?? 0) >= 2, "the song plays from its file");
 await ask("pause").catch(() => {});
+
+// A speaker choice belongs to the existing playback context. Devices stays docked and nothing
+// moves when the output list opens, when Escape closes it or when a named output disappears.
+await page.click("#bar [data-pane=devices]");
+await page.waitForSelector("#side.sidebar #devices #audio-output");
+await settle();
+const sink = await page.evaluate(async () => (await navigator.mediaDevices.enumerateDevices()).find((d) => d.kind === "audiooutput" && d.label && d.deviceId && d.deviceId !== "default")?.toJSON());
+if (sink && await page.evaluate(() => typeof AudioContext.prototype.setSinkId === "function")) {
+  const position = () => page.$eval("#audio-output", (el) => JSON.stringify(el.getBoundingClientRect()));
+  const start = await position();
+  await page.click("#audio-output");
+  await page.waitForSelector('.popover [role="menuitemradio"]');
+  expect(await position() === start, "the output picker leaves its anchor in place");
+  await page.keyboard.press("Escape");
+  expect(await page.$("#side #audio-output:focus") && !(await page.$(".popover")), "Escape returns to the audio output row");
+  await page.click("#audio-output");
+  await page.click('.popover [role="menuitemradio"]:nth-child(2)');
+  await until((id) => window.playbackContext.sinkId === id, 10000, sink.deviceId);
+  expect(await page.$eval("#audio-output", (el, label) => el.title === label, sink.label), "the chosen speaker is named in Devices");
+  await page.click("#side [data-pane=queue]");
+  await page.evaluate(() => {
+    // Chromium's virtual hardware cannot be unplugged. Report its removal while Devices is closed.
+    const media = navigator.mediaDevices;
+    const enumerate = media.enumerateDevices.bind(media);
+    media.enumerateDevices = async () => (await enumerate()).filter((d) => d.deviceId !== window.playbackContext.sinkId);
+    media.dispatchEvent(new Event("devicechange"));
+  });
+  await until(() => window.playbackContext.state === "suspended", 10000);
+  await page.click("#side [data-pane=devices]");
+  await page.waitForSelector('#devices [role="status"]');
+  expect(await page.evaluate(() => !!window.playbackContext.sinkId), "losing a speaker does not select the default");
+  await page.click("#audio-output");
+  await page.click('.popover [role="menuitemradio"]');
+  await until(() => window.playbackContext.sinkId === "", 10000);
+  await page.evaluate(() => { delete navigator.mediaDevices.enumerateDevices; });
+}
+await page.keyboard.press("Escape");
+await page.waitForSelector("#devices", { hidden: true });
 
 // The add-profile dialog offers both kinds.
 await page.evaluate(() => (location.hash = "#/settings/Servers"));

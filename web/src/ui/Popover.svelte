@@ -32,7 +32,20 @@
     y = Math.min(Math.max(EDGE, y), innerHeight - h - EDGE);
     place = `left:${x}px;top:${y}px`;
   });
-  $effect(() => menu?.querySelector<HTMLElement>("button:not(:disabled)")?.focus({ preventScroll: true }));
+  $effect(() => {
+    const first = menu?.querySelector<HTMLElement>('[aria-checked="true"]') ?? menu?.querySelector<HTMLElement>("button:not(:disabled)");
+    first?.focus({ preventScroll: true });
+  });
+  // The choices follow a row in a scrollable pane. Close if it scrolls out from under them.
+  $effect(() => {
+    const trigger = m.picker;
+    if (!trigger) return;
+    const scrolled = (e: Event) => {
+      if ((e.target as Node).contains(trigger)) ui.open = null;
+    };
+    document.addEventListener("scroll", scrolled, true);
+    return () => document.removeEventListener("scroll", scrolled, true);
+  });
   // Opened from a modal dialog: drawn inside it, the only part of the page that takes input then, and
   // Escape closes the menu alone.
   $effect(() => {
@@ -44,19 +57,25 @@
     return () => dialog.removeEventListener("cancel", kept);
   });
   const close = () => (ui.open = null);
+  function escape(e: KeyboardEvent) {
+    if (e.key !== "Escape") return;
+    ui.open?.picker?.focus({ preventScroll: true });
+    close();
+  }
   // The seal just pressed on: it is stamped down.
   let stamped = $state<Item>();
 </script>
 
-<svelte:window onpointerdown={(e) => !menu?.contains(e.target as Node) && close()} onkeydown={(e) => e.key === "Escape" && close()} onhashchange={close} onresize={close} />
+<svelte:window onpointerdown={(e) => !menu?.contains(e.target as Node) && !m.picker?.contains(e.target as Node) && close()} onkeydown={escape} onhashchange={close} onresize={close} />
 
 {#snippet row(it: Item)}
   <button
     class="popover-item menu-item"
-    role="menuitem"
+    role={m.picker && it.chosen !== undefined ? "menuitemradio" : "menuitem"}
+    aria-checked={m.picker ? it.chosen : undefined}
     disabled={it.disabled}
     class:profile={!!it.mark}
-    onclick={() => ui.choose(it)}
+    onclick={() => { m.picker?.focus({ preventScroll: true }); ui.choose(it); }}
     >{#if it.mark}<ProfileMark icon={it.mark.icon} letter={it.mark.letter} kind={it.mark.kind} picture={it.mark.picture} side={30} /><span class="words"><span class="clip" class:in-use={it.chosen}>{it.label}</span>{#if it.line}<span class="sub clip">{it.line}</span>{/if}</span>{:else}{#if it.icon}<Icon name={it.icon} />{/if}<span class="clip">{it.label}</span>{/if}{#if it.chosen}<Icon name="check" />{/if}</button
   >
 {/snippet}
@@ -73,7 +92,7 @@
   >
 {/snippet}
 
-<div class="popover drop" class:wide={profiles} class:fit={!m.head && !m.tools.length && !profiles} role="menu" aria-label={m.head?.title} bind:this={menu} style={place}>
+<div class="popover drop" class:picker={!!m.picker} class:wide={profiles} class:fit={!m.head && !m.tools.length && !profiles} role="menu" aria-label={m.head?.title} aria-labelledby={m.picker?.id} bind:this={menu} style={place}>
   {#if m.head}
     <div class="head">
       {#if m.head.cover !== undefined}<span class="art"><Cover src={m.head.cover || undefined} radius="var(--inner)" /></span>{/if}
@@ -105,6 +124,10 @@
     width: max-content;
     min-width: 160px;
     max-width: 280px;
+  }
+  .picker .popover-item { min-height: 40px; }
+  @media (pointer: coarse) {
+    .picker .popover-item { min-height: 48px; }
   }
   .profile {
     min-height: 48px;

@@ -941,6 +941,8 @@
     <string name="update_whats_new">新功能</string>
     <string name="update_changelog_title">nori %1$s 新功能</string>
     <string name="update_changelog_done">好</string>
+    <string name="devices_playing">正在播放 %1$s</string>
+    <string name="devices_more">还有 %1$d 个</string>
     <string name="devices_title">播放设备</string>
     <string name="devices_kind_phone">手机</string>
     <string name="devices_kind_desktop">电脑</string>
@@ -949,10 +951,7 @@
     <string name="devices_kind_tv">电视</string>
     <string name="devices_output">音频输出</string>
     <string name="devices_nearby">附近</string>
-    <string name="devices_idle">空闲</string>
-    <string name="devices_casting">投放中</string>
     <string name="devices_via">通过 %1$s</string>
-    <string name="devices_cast_target">在那里播放</string>
     <string name="devices_playing_on">正在 %1$s 上播放</string>
     <string name="devices_playing_here">正在此处播放</string>
     <string name="devices_stale">那边的播放队列已变化。请重试。</string>
@@ -978,8 +977,7 @@
     <string name="jam_copy_link">复制链接</string>
     <string name="jam_link_copied">链接已复制</string>
     <string name="jam_share">分享</string>
-    <string name="jam_end_short">结束</string>
-    <string name="jam_people">成员</string>
+    <string name="jam_end">结束 Jam</string>
     <string name="jam_people_none">还没有人加入</string>
     <string name="jam_you_host">你 · 主持人</string>
     <string name="jam_you_role">你 · %1$s</string>
@@ -1004,7 +1002,6 @@
     <string name="jam_join_failed">无法加入 Jam</string>
     <string name="jam_own">这是你自己的 Jam</string>
     <string name="jam_invite_ended">此 Jam 已结束</string>
-    <string name="jam_join">加入 Jam…</string>
     <string name="jam_join_title">加入 Jam</string>
     <string name="jam_join_scan_hint">对准邀请码</string>
     <string name="jam_join_scan_other">这不是 Jam 邀请。</string>
@@ -1018,6 +1015,12 @@
     <string name="home_offline_off">关闭</string>
     <string name="home_closed_to_guests">主持人的服务器尚未向访客共享音乐库。搜索仍可使用。</string>
     <string name="jam_leave">离开</string>
+    <string name="jam_in">Jam 成员</string>
+    <string name="jam_listen_here">在此收听</string>
+    <plurals name="jam_people">
+        <item quantity="other">%1$d 人</item>
+    </plurals>
+    <string name="jam_leave_long">离开 Jam</string>
     <string name="jam_ended_by">%1$s 结束了 Jam</string>
     <string name="jam_ended">Jam 已结束</string>
     <string name="jam_not_playing_here">未在此播放</string>
@@ -1138,7 +1141,6 @@
     <string name="device_battery_right">右 %1$d%%</string>
     <string name="device_battery_case">充电盒 %1$d%%</string>
     <string name="device_with_level">%1$s · %2$d%%</string>
-    <string name="device_settings">设备设置</string>
     <string name="plugins_may_change">更改设置：%1$s</string>
     <string name="plugins_may_read_playing">查看正在播放的内容和播放队列</string>
     <string name="plugins_may_control">控制播放和播放队列</string>
@@ -1292,4 +1294,6 @@
     <string name="sync_keep_both">都保留</string>
     <string name="sync_other_account">此档案与 %1$s 同步。请登录该账号。</string>
     <string name="sync_other_account_unnamed">此档案与另一个账号同步。请登录那个账号。</string>
+    <string name="play_here_to_change">在此播放以更改</string>
+    <string name="manage_devices">管理设备</string>
 </resources>

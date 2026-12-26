@@ -232,7 +232,6 @@
 "Card and receipts" = "Karta i rachunki";
 "Cast the original file" = "Przesyłaj oryginalny plik";
 "Cast to speakers and TVs" = "Przesyłaj na głośniki i telewizory";
-"Casting" = "Przesyłanie";
 "Ceiling %1$@ dB" = "Próg %1$@ dB";
 "Change favorites and playlists" = "Zmieniać ulubione i playlisty";
 "Change key" = "Zmień klucz";
@@ -409,8 +408,8 @@
 "Effects" = "Efekty";
 "Empty for Libre.fm. Another GNU FM server: its API address" = "Puste dla Libre.fm. Inny serwer GNU FM: jego adres API";
 "Empty for ListenBrainz. Maloja, Koito: their ListenBrainz API address" = "Puste dla ListenBrainz. Maloja, Koito: ich adres API ListenBrainz";
-"End" = "Zakończ";
 "End of track" = "Koniec utworu";
+"End the Jam" = "Zakończ sesję Jam";
 "End-to-end encrypted" = "Szyfrowanie end-to-end";
 "Ends %@" = "Koniec: %@";
 "Enter a password." = "Wpisz hasło.";
@@ -520,7 +519,6 @@
 "How much streamed music to keep on this device" = "Ile miejsca przeznaczyć na muzykę odtwarzaną z sieci";
 "Icon" = "Ikona";
 "Id" = "ID";
-"Idle" = "Bezczynne";
 "If the server drops, keep playing from downloads" = "Po utracie połączenia z serwerem odtwarzaj pobrane utwory";
 "If your server has one" = "Jeśli Twój serwer go ma";
 "Import" = "Importuj";
@@ -564,7 +562,6 @@
 "Join" = "Dołącz";
 "Join %@’s devices?" = "Dołączyć do urządzeń: %@?";
 "Join a Jam" = "Dołącz do sesji Jam";
-"Join a Jam…" = "Dołącz do sesji Jam…";
 "Joining…" = "Dołączanie…";
 "Keep" = "Zachowaj";
 "Keep albums gapless" = "Albumy bez przerw";
@@ -619,6 +616,7 @@
 "Link works for" = "Link działa przez";
 "Listen Here" = "Słuchaj tutaj";
 "Listen again" = "Posłuchaj ponownie";
+"Listen here" = "Słuchaj tutaj";
 "Listen now" = "Słuchaj teraz";
 "Listening" = "Słuchanie";
 "Listening history" = "Historia słuchania";
@@ -660,6 +658,7 @@
 "Make admin" = "Ustaw jako admina";
 "Make guest" = "Ustaw jako gościa";
 "Make it yours" = "Dopasuj do siebie";
+"Manage devices" = "Zarządzaj urządzeniami";
 "Manage profiles" = "Zarządzaj profilami";
 "Match all" = "Wszystkie";
 "Match any" = "Dowolny";
@@ -808,6 +807,7 @@
 "Offset" = "Przesunięcie";
 "Oldest goes first. Downloads stay." = "Najstarsze idą pierwsze. Pobrane zostają.";
 "On" = "Włączone";
+"On %@" = "Na %@";
 "On another device" = "Na innym urządzeniu";
 "On mobile data" = "W sieci komórkowej";
 "On this device" = "Na tym urządzeniu";
@@ -871,11 +871,11 @@
 "PaxSenix: Musixmatch" = "PaxSenix: Musixmatch";
 "PaxSenix: Spotify" = "PaxSenix: Spotify";
 "Peak" = "Dzwonowy";
-"People" = "Osoby";
 "Phone speaker" = "Głośnik telefonu";
 "Play" = "Odtwórz";
 "Play downloads when offline" = "Odtwarzaj pobrane utwory offline";
 "Play from search" = "Znajdź i odtwórz";
+"Play here to change" = "Odtwarzaj tutaj, aby zmienić";
 "Play music as a music source" = "Udostępnianie muzyki do odtwarzania";
 "Play next" = "Odtwórz następny";
 "Play on" = "Odtwarzaj na";
@@ -883,13 +883,13 @@
 "Playback" = "Odtwarzanie";
 "Played" = "Odtwarzane";
 "Player" = "Odtwarzacz";
+"Playing %@" = "Gra %@";
 "Playing Here" = "Gra tutaj";
 "Playing downloads until you’re online" = "Gra z pobranych do powrotu sieci";
 "Playing next" = "Zagra jako następny";
 "Playing now" = "Teraz gra";
 "Playing on" = "Gra na";
 "Playing on %@" = "Gra na %@";
-"Playing there" = "Gra tam";
 "Playlist" = "Playlista";
 "Playlist descriptions. The text under a playlist's name" = "Opisy playlist. Tekst pod nazwą playlisty";
 "Playlist notes" = "Opisy playlist";

@@ -55,7 +55,7 @@
   </div>
   <div class="right" class:guest={!!remote.jam?.audio}>
     {#if s && !s.station && !n?.asks}<Seal what="song" id={s.id} source={s.source} on={!!s.starred} />{/if}
-    {#if !n?.asks && remote.devices.on}<span class="output-slot" class:on={showing === "devices"}><OutputButton /></span>{/if}
+    <span class="output-slot" class:on={ui.output}><OutputButton named /></span>
     {#each panes as [pane, icon, label] (pane)}
       <button class="glyph quiet" class:on={showing === pane} title={label} aria-label={label} aria-pressed={showing === pane} data-pane={pane} onclick={() => ui.show(pane)}><Icon name={icon} /></button>
     {/each}
@@ -179,6 +179,23 @@
   }
   .right :global(.seal:not(.on)) {
     color: var(--idle);
+  }
+  .output-slot :global(.output.named) {
+    padding: 0;
+  }
+  @container bar (min-width: 1000px) or (720px <= width < 900px) {
+    .output-slot :global(.output.named) {
+      width: 130px;
+      gap: 6px;
+      padding: 0 6px;
+      font-size: 13px;
+    }
+  }
+  @container bar (width < 720px) or (900px <= width < 1000px) {
+    .output-slot :global(.output span.clip) { display: none; }
+  }
+  @container bar (1000px <= width < 1100px) {
+    .right :global(.vol .range) { width: 48px; }
   }
   .output-slot.on :global(.output) {
     color: var(--accent);

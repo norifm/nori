@@ -13,15 +13,17 @@
 
   let { named = false }: { named?: boolean } = $props();
   const there = $derived(player.now?.deviceKind ?? null);
-  const name = $derived(there ? (player.now?.device ?? "") : W.thisBrowser);
+  const name = $derived(there ? (player.now?.device ?? "") : player.output?.label || W.thisBrowser);
+  const label = $derived(!there && player.outputMissing ? W.outputLost : `${W.devices} · ${W.playingOn(name)}`);
 </script>
 
 <button
   class="output"
   class:named
   class:lit={!!there}
-  aria-label={W.playingOn(name)}
-  title={W.playingOn(name)}
+  aria-pressed={ui.output}
+  aria-label={label}
+  title={label}
   data-pane="devices"
   onclick={(e) => {
     e.stopPropagation();

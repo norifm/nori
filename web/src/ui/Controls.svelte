@@ -6,6 +6,7 @@
   import { remote } from "../state/remote.svelte";
   import { W } from "../words";
   import Icon from "./Icon.svelte";
+  import { come, go } from "./motion";
 
   let { big = false, ends = true }: { big?: boolean; ends?: boolean } = $props();
   const n = $derived(player.now);
@@ -32,9 +33,12 @@
     <button class="glyph skip" title={W.previous} aria-label={W.previous} onclick={() => void player.control("previous")}><Icon name="rewind-solid" /></button>
   {/if}
   {#if audio}
+    <span class="here">
     <button class="glyph main jam-audio" data-audio={audio} title={label} aria-label={label} disabled={audio === "HostPaused"} onclick={() => void remote.toggleGuestAudio()}>
       <Icon name={audio === "Muted" ? "sound-off" : audio === "Listening" ? "pause-solid" : "play-solid"} />
     </button>
+    {#if (ends || big) && (audio === "Muted" || audio === "Paused")}<span class="says" in:come out:go>{audio === "Muted" ? W.jamListenHere : label}</span>{/if}
+    </span>
   {:else if remote.can("playPause")}
     <button class="glyph main" title={playing ? W.pause : W.play} aria-label={playing ? W.pause : W.play} onclick={() => void player.control("toggle")}>
       {#if waiting}<span class="spin"></span>{:else}{#key playing}<span class="turn"><Icon name={playing ? "pause-solid" : "play-solid"} /></span>{/key}{/if}
@@ -83,6 +87,25 @@
   .main :global(.icon) {
     width: 26px;
     height: 26px;
+  }
+  /* A guest's own button, with what it does beside it; under it in the full player. The words take no
+     width, so the button stays where it is as they come and go. */
+  .here {
+    position: relative;
+    display: flex;
+    align-items: center;
+  }
+  .says {
+    position: absolute;
+    left: calc(100% + 6px);
+    font-size: 13px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .big .says {
+    top: calc(100% + 2px);
+    left: 50%;
+    translate: -50%;
   }
   .turn {
     display: grid;

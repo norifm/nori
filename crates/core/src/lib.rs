@@ -39,6 +39,7 @@ pub mod jam_pick;
 pub mod jam_share;
 pub mod moved;
 pub mod destination;
+pub mod places;
 pub mod providers;
 pub mod scrobblers;
 pub mod sources;

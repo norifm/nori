@@ -139,7 +139,7 @@ impl Rig {
         let pill = self.top.window().take_snapshot().unwrap();
         let (w, h) = (page.width() as usize, page.height() as usize);
         let mut px = page.as_bytes().to_vec();
-        let x0 = ((self.width - self.top.window().size().width as f32) / 2.0) as usize;
+        let x0 = ((self.width - self.ui.get_dock_w() - self.top.window().size().width as f32) / 2.0).max(0.) as usize;
         let (pw, ph) = (pill.width() as usize, pill.height() as usize);
         for y in 0..ph {
             for x in 0..pw {

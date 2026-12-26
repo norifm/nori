@@ -360,7 +360,10 @@ pub fn draw(f: &mut Frame, app: &mut App, mut art: Option<&mut Art>, now: Instan
         now_playing(f, rows.now, app, &t);
     }
     foot(f, rows.foot, app, &t);
-    overlay(f, area, app, &t);
+    // In the player the output picker takes the place of Devices, leaving the song visible.
+    if !(app.full && app.panel == Panel::Devices && app.choosing_output()) {
+        overlay(f, area, app, &t);
+    }
     crate::art::finish(f.buffer_mut(), app.colors);
 }
 
@@ -480,6 +483,9 @@ fn work_line(w: &nori_core::transfers::Progress, t: &Theme) -> Line<'static> {
 /// The keys the line along the bottom shows for what has them.
 fn hints(app: &App) -> &'static [(&'static str, &'static str)] {
     use crate::text::hints as h;
+    if app.choosing_output() {
+        return h::DEVICE_CHOICE;
+    }
     if app.view == View::Search && app.search.editing && !app.full {
         return h::TYPING;
     }
@@ -487,9 +493,11 @@ fn hints(app: &App) -> &'static [(&'static str, &'static str)] {
         return match app.panel {
             Panel::Queue => h::QUEUE,
             Panel::Lyrics => h::LYRICS,
-            // Offline mode's row is switched, not played on.
-            Panel::Devices if app.devices.rows().get(app.devices.sel.at) == Some(&DeviceRow::Offline) => h::DEVICE_SWITCH,
-            Panel::Devices => h::DEVICES,
+            Panel::Devices => match app.devices.rows().get(app.devices.sel.at) {
+                Some(DeviceRow::Offline) => h::DEVICE_SWITCH,
+                Some(DeviceRow::AudioOutput | DeviceRow::Manage | DeviceRow::Pair | DeviceRow::Controlled(_)) => h::DEVICE_OPEN,
+                _ => h::DEVICES,
+            },
             Panel::Playing => h::PLAYING,
         };
     }
@@ -2242,14 +2250,54 @@ fn setting_line(line: &SLine<'_>, across: Option<usize>, w: usize, t: &Theme) ->
     spread(left, Span::styled(value + " ", value_style), w)
 }
 
-/// Where the music plays: this computer first, then the account's other devices with what each plays,
-/// the one playing ticked; then the jam.
+fn output_note() -> &'static str {
+    tr("System default follows your computer. A named output stays selected for nori only.")
+}
+
+/// Local sound, playback destinations, pairing and Jam actions.
 fn devices(f: &mut Frame, area: Rect, app: &mut App, focused: bool, t: &Theme) {
-    let rows = app.devices.rows();
+    if let Some(Overlay::Picker { target: Target::Device, title, options, sel }) = &mut app.overlay {
+        text(f, area, title, bold().fg(t.ink));
+        let body = below(area, 1);
+        if options.is_empty() {
+            return text(f, body, tr("Loading…"), t.dim());
+        }
+        let current = &app.settings.own.device;
+        list(f, body, sel, options.len(), ListRef::Picker, &mut app.hits, t, focused, &|i, w| {
+            let (label, value) = &options[i];
+            let checked = value == current;
+            let tick = if checked { "✓ " } else { "  " };
+            let style = if checked { t.current() } else { Style::default().fg(t.ink) };
+            Line::from(Span::styled(fit(&format!("{tick}{label}"), w).into_owned(), style))
+        });
+        let note = below(body, options.len() as u16 + 1);
+        let lines = wrap(output_note(), note.width as usize);
+        if lines.len() <= note.height as usize {
+            for (i, line) in lines.iter().enumerate() {
+                text(f, row_of(note, i as u16), line, t.dim());
+            }
+        }
+        return;
+    }
+    let places = app.devices.places();
+    let rows = app.devices.rows_for(&places);
+    let guest = app.guest();
+    let heading = if guest { tr("Listening along") } else { tr("Playing on") };
+    text(f, area, heading, bold().fg(t.ink));
+    let area = below(area, 1);
     let body = Rect { height: area.height.min(rows.len() as u16), ..area };
     let here = matches!(app.devices.destination(app.guest()), nori_core::destination::Destination::Here { .. });
     let App { devices, hits, .. } = app;
     let d = &*devices;
+    let plugin = |kind, i, id: &str| {
+        if places.rows.iter().any(|r| r.kind == kind && r.index as usize == i && r.detail == nori_core::places::PlaceDetail::Plugin) {
+            match id {
+                "nori.dlna" | "community.dlna" => "DLNA".to_string(),
+                "nori.chromecast" => "Chromecast".to_string(),
+                _ => d.plugins.iter().find(|c| c.id == id).map_or_else(|| id.into(), |c| c.name.clone()),
+            }
+        } else { String::new() }
+    };
     let active = d.active.as_ref().map(|(id, _)| id.as_str());
     let tick = |on: bool| Span::styled(if on { "✓ " } else { "  " }, t.current());
     let name = |s: &str, on: bool| Span::styled(s.to_string(), if on { t.current() } else { bold().fg(t.ink) });
@@ -2259,44 +2307,60 @@ fn devices(f: &mut Frame, area: Rect, app: &mut App, focused: bool, t: &Theme) {
         DeviceRow::Here => {
             Line::from(vec![tick(here), name(crate::text::this_computer(), here)])
         }
+        DeviceRow::AudioOutput => {
+            let title = tr("Audio output");
+            let room = w.saturating_sub(title.width() + 5);
+            let value = if !d.local_audio() {
+                fit(tr("Play here to change"), room + 2).into_owned()
+            } else {
+                let default = tr("System default");
+                let route = if !app.settings.own.device.is_empty() {
+                    app.settings.own.device.clone()
+                } else if d.output.is_empty() {
+                    default.to_string()
+                } else {
+                    format!("{default} · {}", crate::text::output_name(&d.output))
+                };
+                format!("{} ›", fit(&route, room))
+            };
+            let style = if d.local_audio() { Style::default().fg(t.ink) } else { t.dim() };
+            spread(vec![Span::raw("  "), Span::styled(title, style)], Span::styled(value, t.dim()), w)
+        }
         DeviceRow::Cast => {
             let c = d.cast.as_ref().expect("a cast row has its cast");
-            spread(vec![tick(true), name(&c.device, true)], Span::styled(crate::text::cast_line(c), t.dim()), w)
+            spread(vec![tick(active.is_none()), name(&c.device, active.is_none())], Span::styled(plugin(nori_core::places::PlaceKind::Cast, 0, &c.plugin), t.dim()), w)
         }
-        DeviceRow::Target(k) => Line::from(vec![tick(false), name(&d.targets[k].name, false)]),
+        DeviceRow::Target(k) => spread(vec![tick(false), name(&d.targets[k].name, false)], Span::styled(plugin(nori_core::places::PlaceKind::Target, k, &d.targets[k].plugin), t.dim()), w),
         DeviceRow::Reached(k) => spread(vec![tick(false), name(&d.reached[k].output.name, false)], Span::styled(crate::text::through(&d.reached[k].via), t.dim()), w),
         DeviceRow::Device(k) => {
             let x = &d.list[k];
             let on = active == Some(x.id.as_str());
-            spread(vec![tick(on), name(&x.name, on)], Span::styled(crate::text::device_kind(x.kind), t.dim()), w)
+            Line::from(vec![tick(on), name(&x.name, on)])
         }
-        DeviceRow::Playing(k) => {
+        DeviceRow::Detail(k, detail) => {
             let x = &d.list[k];
-            Line::from(Span::styled(fit(&format!("  {}", crate::text::device_line(x)), w).into_owned(), if x.refused.is_some() { Style::default().fg(Color::LightRed) } else { t.dim() }))
+            Line::from(Span::styled(fit(&format!("  {}", crate::text::device_line(x, detail)), w).into_owned(), if x.refused.is_some() { Style::default().fg(Color::LightRed) } else { t.dim() }))
         }
         DeviceRow::Pair => Line::from(vec![Span::raw("  "), name(crate::text::pair_a_device(), false)]),
-        DeviceRow::Manage => Line::from(vec![Span::raw("  "), name(crate::text::your_devices(), false)]),
-        DeviceRow::Jam if d.jam.is_some() => spread(vec![Span::raw("  "), name(&d.jam_news().unwrap_or_default(), true)], Span::styled(crate::text::jam_invite(), t.dim()), w),
-        DeviceRow::Jam => Line::from(vec![Span::raw("  "), Span::styled(crate::text::jam_start(), Style::default().fg(t.ink))]),
-        DeviceRow::Join => Line::from(vec![Span::raw("  "), Span::styled(crate::text::jam_join(), Style::default().fg(t.ink))]),
-        DeviceRow::Hosted(k) => Line::from(vec![Span::raw("  "), Span::styled(crate::text::nearby_jam(&d.jams[k].host), Style::default().fg(t.ink))]),
+        DeviceRow::Manage => spread(vec![Span::raw("  "), name(tr("Manage devices"), false)], Span::styled("›", t.dim()), w),
+        DeviceRow::Divider => Line::from(Span::styled("─".repeat(w), t.dim())),
+        DeviceRow::More(n) => Line::from(Span::styled(format!("  ↓ {}", tr("{n} more").replace("{n}", &n.to_string())), t.dim())),
+        DeviceRow::JamDevice => {
+            let device = d.jam.as_ref().and_then(|j| j.device.as_deref()).unwrap_or_default();
+            Line::from(vec![Span::raw("  "), Span::styled(tr("On %1$s").replace("%1$s", device), t.dim())])
+        }
+        DeviceRow::Jam if guest => spread(vec![name(&crate::text::nearby_jam(d.host()), true)], Span::styled(tr("Leave"), t.dim()), w),
+        DeviceRow::Jam if d.jam.is_some() => spread(vec![name(tr("Your Jam"), true)], Span::styled(crate::text::jam_invite(), t.dim()), w),
+        DeviceRow::Jam => spread(vec![Span::raw("  "), Span::styled(crate::text::jam_start(), if d.jam_start == Some(nori_core::remote::JamStart::Offered) { bold().fg(t.ink) } else { t.dim() })], Span::styled(format!("o  {}", tr("Join")), t.dim()), w),
+        DeviceRow::Hosted(k) => spread(vec![name(&crate::text::nearby_jam(&d.jams[k].host), false)], Span::styled(tr("Join"), t.dim()), w),
         DeviceRow::Controlled(k) => {
             let x = &d.controlled[k];
-            spread(vec![Span::raw("  "), name(&x.name, false)], Span::styled(crate::text::battery(&x.battery), t.dim()), w)
+            spread(vec![Span::raw("  "), name(&x.name, false)], Span::styled(format!("{} ›", crate::text::battery(&x.battery)), t.dim()), w)
         }
-        DeviceRow::Noise(k) => {
-            let x = &d.controlled[k];
-            spread(vec![Span::raw("  "), Span::styled(crate::text::noise_control(), Style::default().fg(t.ink))], Span::styled(x.noise.map_or("", crate::text::noise), t.dim()), w)
-        }
-        DeviceRow::Settings(_) => Line::from(vec![Span::raw("  "), Span::styled(crate::text::device_settings(), Style::default().fg(t.ink))]),
-        DeviceRow::PluginName(c) => {
+        DeviceRow::PluginStopped(c) => {
             let card = &d.plugins[c];
-            let mut label = format!("  {}", card.name.to_uppercase());
-            if let Some(reason) = card.stopped {
-                label.push_str(" · ");
-                label.push_str(crate::text::plugin_stopped(reason));
-            }
-            Line::from(Span::styled(label, t.dim()))
+            let reason = card.stopped.map_or("", crate::text::plugin_stopped);
+            Line::from(Span::styled(fit(&format!("  {} · {reason}", card.name), w).into_owned(), t.dim()))
         }
         DeviceRow::Plugin(c, r) => d.plugin_row(c, r).map_or_else(Line::default, |row| setting_line(&SLine::Row(&row), (i == d.sel.at).then_some(d.sel.across()), w, t)),
         DeviceRow::PluginHint(c, r) => Line::from(Span::styled(fit(&format!("    {}", d.plugins[c].rows[r].hint.as_deref().unwrap_or_default()), w).into_owned(), t.dim().add_modifier(Modifier::ITALIC))),
@@ -2720,8 +2784,13 @@ fn song_column(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, art: Option<
 /// play; on the right, the way back.
 fn panel_tabs(f: &mut Frame, app: &mut App, t: &Theme, r: Rect) {
     let mut x = r.x;
-    for (which, name) in PANELS.iter().filter(|(p, _)| *p != Panel::Devices || app.devices.shown()) {
-        let name = tr(name);
+    for which in PANELS.iter().filter(|p| **p != Panel::Devices || app.devices.shown()) {
+        let name = match which {
+            Panel::Playing => tr("Playing"),
+            Panel::Queue => tr("Queue"),
+            Panel::Lyrics => tr("Lyrics"),
+            Panel::Devices => tr("Devices"),
+        };
         let w = name.width() as u16;
         if x + w > r.x + r.width {
             break;
@@ -2745,9 +2814,9 @@ fn output_line(f: &mut Frame, r: Rect, app: &mut App, t: &Theme) {
     let (name, lit) = match &app.devices.active {
         Some((_, name)) => (crate::text::playing_on(name), true),
         // Headphones a plugin controls by their own name, with their battery.
-        None => match app.devices.output_device(&app.output) {
+        None => match app.devices.output_device() {
             Some(d) => (crate::text::headphones_line(d), false),
-            None => (crate::text::output_name(&app.output), false),
+            None => (crate::text::output_name(&app.devices.output), false),
         },
     };
     text(f, r, &name, if lit { bold().fg(t.ink) } else { t.dim() });
@@ -3563,6 +3632,7 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
         Overlay::Picker { title, options, sel, target } => {
             let visible = crate::app::picker_visible_options(options, target);
             let note = match target {
+                Target::Device => Some(output_note()),
                 Target::MoveDownloads(_) => Some(tr("This includes completed downloads from all profiles. Downloads in progress will finish where they started.")),
                 // The keys a saved profile answers to, where there are any.
                 Target::SoundProfile if options.iter().any(|(_, v)| v.starts_with(crate::app::SOUND_PROFILE)) => Some(tr("enter load  d delete")),
@@ -3576,6 +3646,8 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
                 _ => None,
             };
             let opts: Vec<String> = visible.iter().map(|(label, value)| match &*target {
+                Target::Device if value == &settings.own.device => format!("✓ {label}"),
+                Target::Device => format!("  {label}"),
                 Target::Playlist { query, .. } if value.is_empty() && !query.trim().is_empty() => format!("{label} “{}”", query.trim()),
                 _ => label.clone(),
             }).collect();
@@ -3583,7 +3655,7 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
             let w = widest.max(opts.last().map_or(0, |o| o.width())).min(area.width as usize) as u16 + 8;
             // A long note gets a wide sheet; a short one fits on a line of its own.
             let w = match (&*target, note) {
-                (Target::MoveDownloads(_), _) => w.max(64),
+                (Target::MoveDownloads(_) | Target::Device, _) => w.max(64),
                 (_, Some(note)) => w.max(note.width() as u16 + 4),
                 _ => w,
             }

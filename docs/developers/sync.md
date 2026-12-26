@@ -603,6 +603,12 @@ is not saved, and the device tells its user once (`SyncEvent::CopyTooLarge`).
 
 ## Remote control
 
+Open **Devices** from the player. The local device stays first. Use **Audio output** to choose
+where it plays and **Manage devices** to pair another device. A plugin that controls
+the current headphones opens from their row. The [picker](../../crates/core/src/places.rs)
+keeps the order within each group while it is open. Give it the previous order, including
+hidden rows, and discard that order when the picker closes.
+
 My devices, for remote control, are the group's devices that have the same synced profile open. The
 protocol is remote control's own (`crates/remote/src/wire.rs`, `GroupSaid`). The device that plays keeps
 the queue and has the last word. The others send it commands and show its state. The core's
@@ -1121,10 +1127,11 @@ expires after 30 minutes without renewal. The host deletes it when the jam ends.
 **Show to people nearby** is a choice of each jam, off when it starts (`Remote::jam_nearby`,
 `JamView::nearby`). While it is on and the jam runs, the host's sync announces the jam as a
 `_nori-jam._tcp` service (`NearbyService::Jam`): the host device's name and the invite link, nothing
-from an account or a password. Anyone on the network can join it, as anyone with the link can. Join a
-Jam looks for these only while it is open (`Syncing::jam_look`) and lists them at the top
-(`Syncing::nearby_jams`); joining one is joining its link. Ending the jam or turning the choice off
-withdraws it. A browser can neither announce nor look, so the web has neither that list nor the switch.
+from an account or a password. Anyone on the network can join it, as anyone with the link can.
+The output picker and **Join a Jam** look for these while open
+(`Syncing::jam_look`). The picker shows the first result and **Join a Jam** lists them all.
+Ending the jam or turning the choice off withdraws it. A browser can neither announce nor
+look on the local network.
 On Android 17, Join a Jam asks for the local network
 first, as a pairing screen does; refused, it finds nothing and the camera and a pasted link remain.
 
@@ -1199,7 +1206,7 @@ with its `Sockets`, its `SyncClient` and its `Reach`, and calls these:
 | A sign-in to a profile | `Client::synced_sign_in` |
 | Plugins the profiles need | `needed_plugins`, then `Kinds::install_needed` |
 | A pairing screen opened or closed | `pair_look`, then `nearby` lists the waiting devices |
-| Join a Jam opened or closed | `jam_look`, then `nearby_jams` lists the jams shown nearby |
+| Devices or Join a Jam opened or closed | `jam_look`, then `nearby_jams` lists the jams shown nearby |
 | Show to people nearby, on the jam's sheet | `Remote::jam_nearby`; `JamView::nearby` says whether it is on |
 | A session's remote control | Hand the `Syncing` to the session (`nori_host::session::Open::sync`, Android's `Remote` constructor) |
 

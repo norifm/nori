@@ -6,16 +6,14 @@ import SwiftUI
 
     struct Place { let name: String, look: String; var tv: Bool { look == "Tv" || look == "tv" } }
 
-    /// The device playing through a plugin; `target` where it plays by itself rather than the sound being sent to it.
+    /// The device playing through a plugin.
     private(set) var now: Place?
-    private(set) var target = false
     private(set) var volume: Int?
-    private(set) var targets: [[String: Any]] = []
 
     func read() async {
         let d = (try? await Ask.casts.answer()) as? [String: Any] ?? [:], cast = d["cast"] as? [String: Any]
         now = cast.map { Place(name: $0["device"] as? String ?? "", look: $0["look"] as? String ?? "") }
-        (target, volume, targets) = (cast?["target"] as? Bool ?? false, cast?["volume"] as? Int, d["targets"] as? [[String: Any]] ?? [])
+        volume = cast?["volume"] as? Int
     }
 
     static func glyph(_ look: String) -> [GlyphPart] {
@@ -29,10 +27,9 @@ import SwiftUI
 }
 
 /// The jam's button while one is on, hosted here or joined: lit while someone listens or waits for an answer. The host's
-/// opens the devices, a guest's the queue with the jam over it, unless `open` says otherwise.
+/// opens the devices, a guest’s the queue with the jam over it.
 struct JamButton: View {
     let size: CGFloat
-    var open: (() -> Void)?
     @State private var devices = false
     @Environment(\.push) private var push
     @Environment(\.look) private var look
@@ -41,7 +38,7 @@ struct JamButton: View {
         let nori = Nori.shared, hosted = HostedJam.shared
         if nori.now.jam || hosted.on {
             let lit = nori.now.jam ? nori.jam?.listeners.isEmpty == false || nori.jam?.knocking.isEmpty == false : hosted.joined > 0 || hosted.call != nil
-            Button { if let open { open() } else if nori.now.jam { PanelAsked.shared.panel = .queue; nori.playerOpen = true } else { devices = true } } label: {
+            Button { if nori.now.jam { PanelAsked.shared.panel = .queue; nori.playerOpen = true } else { devices = true } } label: {
                 Glyph(Iconoir.community, size).foregroundStyle(lit ? look.lit : look.soft).frame(width: 48, height: 48).contentShape(Rectangle())
             }
             .buttonStyle(Pressed())
@@ -87,87 +84,132 @@ struct AddedBy: View {
     }
 }
 
-/// The jam this phone is a guest in, over its host's queue: whose it is, who joined, Leave, and the songs asked for
-/// here until the host decides. Leave is there before anything of the jam is seen.
-struct GuestJamHeader: View {
-    let jam: Jam?
-    @State private var people = false
-    @State private var tall: CGFloat = 0
+/// Both the queue and Playing on open the same pages. A guest can leave even before the host answers.
+struct JamRow: View {
+    let guest: Bool
+    var open: ((JamSheet.Way) -> Void)?
+    @State private var next: JamSheet.Way?
+
+    private func show(_ way: JamSheet.Way) {
+        if let open { open(way) } else { next = way }
+    }
+
     @Environment(\.look) private var look
 
     var body: some View {
-        let known = jam?.listsPeople == true, guests = jam?.people.filter { $0.role != 0 }.map(\.name) ?? []
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                Glyph(Iconoir.community, 22)
-                Text(jam.map { Say.jamOf($0.host) } ?? "Jam").type(16, .semibold, most: 24).tracking(-0.2).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading).accessibilityAddTraits(.isHeader)
-                if !known { leave }
-            }
-            .frame(minHeight: 40)
-            .padding(.top, 2)
-            if known {
-                HStack(spacing: 0) {
-                    HStack(spacing: -8) {
-                        ForEach(Array(guests.prefix(4).enumerated()), id: \.offset) { _, name in Avatar(name: name, side: 24).padding(2).background(look.paper, in: Circle()) }
+        let hosted = HostedJam.shared, jam = Nori.shared.jam
+        let known = !guest || jam?.listsPeople == true
+        let names = guest ? jam?.people.sorted { $0.role == 0 && $1.role != 0 }.map(\.name) ?? [] : hosted.people.filter { $0.role != "host" }.map(\.name)
+        HStack(spacing: 0) {
+            Button { show(guest ? .guest : .people) } label: {
+                HStack(spacing: 10) {
+                    if known && !names.isEmpty {
+                        HStack(spacing: -9) {
+                            ForEach(Array(names.prefix(3).enumerated()), id: \.offset) { _, name in
+                                Avatar(name: name, side: 32).padding(2).background(look.paper, in: Circle())
+                            }
+                        }
+                    } else {
+                        Glyph(Iconoir.community, 20).foregroundStyle(look.lit).frame(width: 36, height: 36).background(look.veil(0.13), in: Circle())
                     }
-                    Text(Say.listening(guests.count)).type(15, most: 21).foregroundStyle(look.soft).lineLimit(1).padding(.leading, guests.isEmpty ? 0 : 8).frame(maxWidth: .infinity, alignment: .leading)
-                    Pill(title: L("People"), glyph: Iconoir.community, filled: false, height: 40) { people = true }
-                    leave
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(guest ? Say.jamOf(jam?.host ?? "") : Say.yourJam).type(16, .semibold, most: 24)
+                        if known {
+                            Text(guest ? LP("jam_people", names.count, "%1$d person", "%1$d people") : hosted.device.map { LF("On %@", $0) } ?? Say.listening(names.count)).type(13).foregroundStyle(look.soft)
+                        }
+                    }
+                    .lineLimit(1).foregroundStyle(look.text).frame(maxWidth: .infinity, alignment: .leading)
+                    if known { Glyph(Iconoir.navArrowRight, 18).foregroundStyle(look.soft).accessibilityHidden(true) }
                 }
-                .padding(.top, 8)
+                .padding(.trailing, 6).frame(minHeight: 56).contentShape(Rectangle())
             }
+            .buttonStyle(Pressed()).disabled(guest && !known)
+            if guest {
+                Pill(title: Say.leaveJam, filled: false, height: 36) { nori_ios_jam_leave() }
+            } else {
+                Pill(title: L("Invite"), height: 36) { show(.invite) }
+            }
+        }
+        .sheet(item: $next) { JamSheet(way: $0) }
+    }
+}
+
+/// Keep long lists of requests on the Jam page on a phone.
+struct JamWaiting: View {
+    let title: String
+    let count: Int
+    let page: JamSheet.Way
+    @State private var showing = false
+    @Environment(\.look) private var look
+
+    var body: some View {
+        Button { showing = true } label: {
+            HStack {
+                Text("\(title) · \(count)").type(16)
+                Spacer()
+                Glyph(Iconoir.navArrowRight, 19).foregroundStyle(look.soft)
+            }
+            .frame(minHeight: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(Pressed()).sheet(isPresented: $showing) { JamSheet(way: page) }
+    }
+}
+
+struct GuestJamHeader: View {
+    let jam: Jam?
+    @Environment(\.look) private var look
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            JamRow(guest: true)
             if let jam {
                 if let note = Say.jamAlong(jam.listening) { line(note) }
                 if let note = Say.jamNote(jam.note, host: jam.host, plugin: jam.plugin) { line(note) }
-                JamKnocks(jam.knocking.map { ($0.id, $0.name) }, side: 32).padding(.top, jam.knocking.isEmpty ? 0 : 6)
+                JamKnocks(jam.knocking, side: 32)
                 if let why = Say.refused(jam.refused) { Text(why).type(15).foregroundStyle(Color.wrong).padding(.top, 8) }
                 if !jam.asks.isEmpty {
-                    Text(Say.youAskedFor.uppercased()).type(11, .semibold, most: 16).kerning(0.5).foregroundStyle(look.soft).padding(.top, 12).padding(.bottom, 2)
-                    ScrollView {
-                        VStack(spacing: 0) { ForEach(Array(jam.asks.enumerated()), id: \.offset) { _, a in asked(a) } }.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { tall = $0 }
-                    }
-                    .scrollBounceBehavior(.basedOnSize)
-                    .frame(height: min(232, tall))
+                    JamWaiting(title: Say.youAskedFor, count: jam.asks.count, page: .guest)
                 }
             }
         }
         .padding(.bottom, 6)
-        .sheet(isPresented: $people) { GuestPeople() }
     }
-
-    private var leave: some View { GlyphButton(glyph: Iconoir.logOut, label: Say.leaveJam, size: 22, side: 40) { nori_ios_jam_leave() } }
 
     private func line(_ words: String) -> some View { Text(words).type(15).foregroundStyle(look.soft).fixedSize(horizontal: false, vertical: true).padding(.top, 8) }
-
-    private func asked(_ a: Item) -> some View {
-        HStack(spacing: 12) {
-            Cover(id: a.cover, side: 44)
-            VStack(alignment: .leading, spacing: 0) {
-                Text(Say.title(a.title)).type(16).lineLimit(1)
-                Text(L("Waiting for the host")).type(13).foregroundStyle(look.soft).lineLimit(1)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(.vertical, 6)
-    }
 }
 
-/// Who is in the jam, for a guest.
-private struct GuestPeople: View {
+struct GuestPeople: View {
     @Environment(\.look) private var look
 
     var body: some View {
         let jam = Nori.shared.jam
-        SheetPage {
-            Text(L("People")).type(19, .semibold, most: 32).tracking(-0.2).padding(.horizontal, Space.gutter).padding(.bottom, 4).accessibilityAddTraits(.isHeader)
+        VStack(spacing: 0) {
             VStack(spacing: 0) {
-                JamKnocks((jam?.knocking ?? []).map { ($0.id, $0.name) })
+                JamKnocks(jam?.knocking ?? [])
+                ForEach(Array((jam?.asks ?? []).enumerated()), id: \.offset) { _, a in
+                    HStack(spacing: 12) {
+                        Cover(id: a.cover, side: 44)
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(Say.title(a.title)).type(16).lineLimit(1)
+                            Text(L("Waiting for the host")).type(13).foregroundStyle(look.soft).lineLimit(1)
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                    }.padding(.vertical, 6)
+                }
                 ForEach(jam?.people ?? [], id: \.id) { m in
                     let role = m.role == 0 ? L("Host") : m.role == 1 ? L("Admin") : L("Guest")
                     PersonRow(name: m.name, line: m.you ? LF("You · %@", role) : role) { EmptyView() }
                 }
             }
             .padding(.leading, Space.gutter).padding(.trailing, 8)
+            Pill(title: Say.leaveJam, filled: false) { nori_ios_jam_leave() }.frame(maxWidth: .infinity).padding(.top, 8)
         }
+        .showingJamRequests()
+    }
+}
+
+extension View {
+    func showingJamRequests(joinsOnly: Bool = false) -> some View {
+        onAppear { Nori.shared.showingRequests(true, joinsOnly: joinsOnly) }
+            .onDisappear { Nori.shared.showingRequests(false, joinsOnly: joinsOnly) }
     }
 }

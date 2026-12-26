@@ -38,7 +38,22 @@ struct QueuePanel: View {
         let nori = Nori.shared, now = nori.now
         let jam = page.head["jam"] as? Bool == true ? nori.jam : nil
         VStack(spacing: 0) {
-            if page.head["jam"] as? Bool == true { GuestJamHeader(jam: jam) } else { JamRequests() }
+            if page.head["jam"] as? Bool == true || HostedJam.shared.on {
+                ScrollView {
+                    if page.head["jam"] as? Bool == true {
+                        GuestJamHeader(jam: jam)
+                    } else {
+                        VStack(spacing: 0) {
+                            JamRow(guest: false)
+                            JamRequests()
+                        }
+                    }
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(maxHeight: 220)
+                .fixedSize(horizontal: false, vertical: true)
+                .showingJamRequests()
+            }
             header
             modes
             ScrollViewReader { reader in

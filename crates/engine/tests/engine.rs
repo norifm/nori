@@ -394,6 +394,8 @@ impl Library for Songs {
 
 /// The card's puller: what it pulls from and everything it played; `underruns` counts short pulls.
 struct Card {
+    device: Option<String>,
+    disconnected: Option<String>,
     feed: Option<Feed>,
     /// Pulling began (once a block was there).
     started: bool,
@@ -457,6 +459,7 @@ impl common::Device for Card {
         self.due_ns = now_ns + (BLOCK as i64 * 1_000_000_000) / rate as i64;
         let Some(feed) = self.feed.as_mut() else { return false };
         if self.die.swap(false, Ordering::AcqRel) {
+            self.disconnected = self.device.clone();
             *self.failure.lock() = Some("the sound server died".into());
             feed.wake_engine();
             self.feed = None;
@@ -528,6 +531,7 @@ impl Card {
 
 /// The recording output ([`Card`]).
 struct Recorder {
+    wanted: Option<String>,
     card: Arc<Mutex<Card>>,
     /// Opens and closes.
     opened: Arc<AtomicU64>,
@@ -540,13 +544,30 @@ struct Recorder {
     shallow: Arc<AtomicBool>,
 }
 
+impl Recorder {
+    fn new(card: Arc<Mutex<Card>>) -> Self {
+        Self { wanted: None, card, opened: Arc::default(), shut: Arc::default(), watch: Arc::default(), flushes: Arc::default(), shallow: Arc::default() }
+    }
+}
+
 impl AudioOutput for Recorder {
+    fn select_output(&mut self, device: Option<&str>) -> bool {
+        let changed = self.wanted.as_deref() != device;
+        self.wanted = device.map(str::to_owned);
+        changed
+    }
+
     fn watch(&mut self, changed: DeviceWatch) {
         *self.watch.lock() = Some(changed);
     }
 
     fn open(&mut self, want: OutputFormat) -> Result<OutputFormat, String> {
         self.opened.fetch_add(1, Ordering::Relaxed);
+        let mut card = self.card.lock();
+        if let Some(name) = self.wanted.as_ref().filter(|n| Some(*n) == card.disconnected.as_ref()) {
+            return Err(format!("disconnected: {name}"));
+        }
+        card.device = self.wanted.clone();
         Ok(want)
     }
 
@@ -673,6 +694,8 @@ impl Rig {
         let underruns = Arc::new(AtomicU64::new(0));
         let die = Arc::new(AtomicBool::new(false));
         let card = Arc::new(Mutex::new(Card {
+            device: None,
+            disconnected: None,
             feed: None,
             started: false,
             playing: false,
@@ -696,7 +719,7 @@ impl Rig {
             paused_us: 0,
             pulls: Vec::new(),
         }));
-        let out = Recorder { card: card.clone(), opened: Arc::default(), shut: Arc::default(), watch: Arc::default(), flushes: Arc::default(), shallow: Arc::default() };
+        let out = Recorder::new(card.clone());
         let (opened, shut, watch, flushes, shallow) = (out.opened.clone(), out.shut.clone(), out.watch.clone(), out.flushes.clone(), out.shallow.clone());
         let clock = Virtual::default();
         *server.clock.lock() = Some(clock.clone());
@@ -2359,7 +2382,7 @@ fn a_card_put_in_during_a_network_wait_plays_the_song() {
     assert!(rig.wait_for(30, |r| r.engine.status().waiting), "{:?}", rig.events.lock());
     rig.server.cut.lock().clear();
     let heard = rig.heard.lock().len();
-    let next = Recorder { card: rig.card.clone(), opened: Arc::default(), shut: Arc::default(), watch: Arc::default(), flushes: Arc::default(), shallow: Arc::default() };
+    let next = Recorder::new(rig.card.clone());
     rig.engine.set_card(Box::new(next), None, false);
     assert!(rig.wait_for(4, |r| r.heard.lock().len() > heard + RATE as usize * 2), "played before the first try at 5 s");
     rig.engine.look();
@@ -5151,7 +5174,7 @@ fn another_card_plays_on_from_where_the_music_was() {
     rig.engine.play_at(0, 0);
     assert!(rig.wait_for(10, |r| r.heard.lock().len() > RATE as usize * 4));
     // The same card's recording, through an output of its own.
-    let next = Recorder { card: rig.card.clone(), opened: Arc::default(), shut: Arc::default(), watch: Arc::default(), flushes: Arc::default(), shallow: Arc::default() };
+    let next = Recorder::new(rig.card.clone());
     let (opened, shut, watched) = (next.opened.clone(), rig.shut.clone(), next.watch.clone());
     let left = rig.heard.lock().len();
     rig.engine.set_card(Box::new(next), None, false);
@@ -5159,9 +5182,81 @@ fn another_card_plays_on_from_where_the_music_was() {
     assert_eq!((shut.load(Ordering::Relaxed), opened.load(Ordering::Relaxed)), (1, 1), "the old one closed, the new one opened");
     assert!(watched.lock().is_some(), "the new one tells of its device's changes");
     assert_eq!(rig.engine.status().state, State::Playing);
+    assert_continues(&rig, &a, left);
+}
+
+fn assert_continues(rig: &Rig, a: &[i16], left: usize) {
     let heard = rig.heard.lock();
     let at = (0..a.len() - 256).step_by(2).find(|&k| heard[left..left + 256] == a[k..k + 256]).expect("the song, heard on");
     assert!(at.abs_diff(left) < RATE as usize / 5, "within 100 ms of where it was: {} ms", (at as i64 - left as i64) * 500 / RATE as i64);
+}
+
+#[test]
+fn selecting_an_output_keeps_the_entry_place_and_pause() {
+    let a = music(20.0, 94);
+    let rig = Rig::new(&[("a", &a), ("a", &a)], prefs_off(), Settings::default());
+    let seqs = rig.queue.lock().seqs().clone();
+    rig.engine.play_at(1, 0);
+    assert!(rig.wait_for(10, |r| r.heard.lock().len() > RATE as usize * 4));
+    let left = rig.heard.lock().len();
+    rig.engine.select_output(Some("phones".into()));
+    assert!(rig.wait_for(5, |r| r.heard.lock().len() > left + RATE as usize));
+    assert_eq!(rig.card.lock().device.as_deref(), Some("phones"));
+    assert_continues(&rig, &a, left);
+    assert_eq!(rig.engine.status().index, Some(1));
+    assert_eq!(rig.queue.lock().seqs(), &seqs);
+    assert!(!rig.events.lock().contains(&Event::State(State::Paused)));
+
+    rig.engine.pause_now();
+    rig.run(100);
+    let left = rig.heard.lock().len();
+    rig.engine.select_output(None);
+    rig.run(500);
+    assert_eq!(rig.engine.status().state, State::Paused);
+    assert_eq!(rig.heard.lock().len(), left);
+    rig.engine.play();
+    assert!(rig.wait_for(5, |r| r.heard.lock().len() > left + RATE as usize));
+    assert_eq!(rig.card.lock().device, None);
+    assert_continues(&rig, &a, left);
+}
+
+#[test]
+fn a_disconnected_output_stays_pinned_until_changed() {
+    let a = music(20.0, 94);
+    let rig = Rig::new(&[("a", &a)], prefs_off(), Settings::default());
+    rig.engine.select_output(Some("phones".into()));
+    rig.engine.play();
+    assert!(rig.wait_for(10, |r| r.heard.lock().len() > RATE as usize * 4));
+    rig.die.store(true, Ordering::Release);
+    assert!(rig.wait_for(5, |r| r.engine.status().state == State::Idle));
+    let left = rig.heard.lock().len();
+    rig.engine.play();
+    assert!(rig.wait_for(5, |r| r.events.lock().iter().any(|e| matches!(e, Event::Error { kind: nori_player::queue::PlaybackError::Output, message, .. } if message.contains("disconnected: phones")))));
+    assert_eq!(rig.engine.status().state, State::Idle);
+    assert_eq!(rig.heard.lock().len(), left);
+    rig.engine.select_output(None);
+    rig.engine.play();
+    assert!(rig.wait_for(5, |r| r.heard.lock().len() > left + RATE as usize));
+    assert_eq!(rig.card.lock().device, None);
+    assert_continues(&rig, &a, left);
+}
+
+#[test]
+fn selecting_a_local_output_waits_for_the_cast_to_end() {
+    let a = music(20.0, 94);
+    let rig = Rig::new(&[("a", &a)], prefs_off(), Settings::default());
+    let cast = Recorder::new(rig.card.clone());
+    let shut = cast.shut.clone();
+    rig.engine.set_card(Box::new(cast), None, true);
+    rig.engine.play();
+    assert!(rig.wait_for(10, |r| r.heard.lock().len() > RATE as usize));
+    rig.engine.select_output(Some("phones".into()));
+    rig.run(500);
+    assert_eq!(shut.load(Ordering::Relaxed), 0);
+    assert_eq!(rig.card.lock().device, None);
+    rig.engine.set_card(Box::new(Recorder::new(rig.card.clone())), None, false);
+    assert!(rig.wait_for(5, |r| r.card.lock().device.as_deref() == Some("phones")));
+    assert_eq!(rig.engine.status().state, State::Playing);
 }
 
 #[test]

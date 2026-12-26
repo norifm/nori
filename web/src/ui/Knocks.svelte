@@ -31,12 +31,12 @@
     overflow-wrap: anywhere;
   }
   .glyph {
-    width: 40px;
-    height: 40px;
+    width: 36px;
+    height: 36px;
   }
   .glyph :global(.icon) {
-    width: 20px;
-    height: 20px;
+    width: 18px;
+    height: 18px;
   }
   .glyph.solid {
     background: var(--ink);

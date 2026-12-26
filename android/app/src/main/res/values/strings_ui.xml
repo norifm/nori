@@ -1015,6 +1015,8 @@
     <string name="update_changelog_title">New in nori %1$s</string>
     <string name="update_changelog_done">OK</string>
     <!-- The devices sheet: where the music plays, and the account's other devices. -->
+    <string name="devices_playing">Playing %1$s</string>
+    <string name="devices_more">%1$d more</string>
     <string name="devices_title">Playing on</string>
     <string name="devices_this" translatable="false">@string/remote_this_phone</string>
     <!-- Told after a device's name when another has the same one: "Mac (terminal)". -->
@@ -1025,11 +1027,8 @@
     <string name="devices_kind_tv">TV</string>
     <string name="devices_output">Audio output</string>
     <string name="devices_nearby">Nearby</string>
-    <string name="devices_idle">Idle</string>
     <!-- Under a device a plugin casts to: nori's audio streams there, or the device plays the songs itself. -->
-    <string name="devices_casting">Casting</string>
     <string name="devices_via">Through %1$s</string>
-    <string name="devices_cast_target">Playing there</string>
     <string name="devices_playing_on">Playing on %1$s</string>
     <string name="devices_playing_here">Playing here</string>
     <string name="devices_stale">The queue changed there. Try again.</string>
@@ -1057,8 +1056,7 @@
     <string name="jam_copy_link">Copy link</string>
     <string name="jam_link_copied">Link copied</string>
     <string name="jam_share">Share</string>
-    <string name="jam_end_short">End</string>
-    <string name="jam_people">People</string>
+    <string name="jam_end">End the Jam</string>
     <string name="jam_people_none">No one has joined yet</string>
     <string name="jam_you_host">You · Host</string>
     <string name="jam_you_role">You · %1$s</string>
@@ -1083,7 +1081,6 @@
     <string name="jam_join_failed">Couldn’t join the Jam</string>
     <string name="jam_own">That’s your own Jam</string>
     <string name="jam_invite_ended">This Jam has ended</string>
-    <string name="jam_join">Join a Jam…</string>
     <string name="jam_join_title">Join a Jam</string>
     <string name="jam_join_scan_hint">Point at the invite code</string>
     <string name="jam_join_scan_other">That’s not a Jam invite.</string>
@@ -1097,6 +1094,13 @@
     <string name="home_offline_off">Turn off</string>
     <string name="home_closed_to_guests">The host’s server doesn’t share its library with guests yet. Search still works.</string>
     <string name="jam_leave">Leave</string>
+    <string name="jam_in">In the Jam</string>
+    <string name="jam_listen_here">Listen here</string>
+    <plurals name="jam_people">
+        <item quantity="one">%1$d person</item>
+        <item quantity="other">%1$d people</item>
+    </plurals>
+    <string name="jam_leave_long">Leave the Jam</string>
     <string name="jam_ended_by">%1$s ended the Jam</string>
     <string name="jam_ended">The Jam ended</string>
     <string name="jam_not_playing_here">Not playing here</string>
@@ -1221,7 +1225,6 @@
     <string name="device_battery_right">R %1$d%%</string>
     <string name="device_battery_case">Case %1$d%%</string>
     <string name="device_with_level">%1$s · %2$d%%</string>
-    <string name="device_settings">Device settings</string>
     <string name="plugins_may_change">Change settings: %1$s</string>
     <string name="plugins_may_read_playing">See what plays and the queue</string>
     <string name="plugins_may_control">Control playback and the queue</string>
@@ -1386,4 +1389,6 @@
     <string name="sync_keep_both">Keep both</string>
     <string name="sync_other_account">This profile syncs with %1$s. Sign in to that account.</string>
     <string name="sync_other_account_unnamed">This profile syncs with another account. Sign in to that one.</string>
+    <string name="play_here_to_change">Play here to change</string>
+    <string name="manage_devices">Manage devices</string>
 </resources>

@@ -440,6 +440,7 @@ enum Command {
     Seek(i64),
     Settings(Box<Settings>),
     Output(OutputFacts),
+    SelectOutput(Option<String>),
     Volume(f32),
     /// A plugin's data for a song came.
     Prepared,
@@ -729,6 +730,12 @@ impl Engine {
     /// the cast's device decoding songs itself), or the device's own output again after one.
     pub fn set_card(&self, card: Box<dyn AudioOutput>, offload: Option<Box<dyn OffloadOutput>>, casting: bool) {
         self.send(Command::Card(card, offload, casting));
+    }
+
+    /// Switches the local output by name, or follows the system default with None. During a cast
+    /// the choice takes effect on return. A missing device stops playback until the next play.
+    pub fn select_output(&self, device: Option<String>) {
+        self.send(Command::SelectOutput(device));
     }
 
     /// A cast's device plays the songs itself: the output here is let go and stays so while the queue
@@ -1232,6 +1239,9 @@ struct Worker<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> {
     following: Option<Following>,
     /// Whose card the music plays through ([`Engine::set_card`]).
     card: Card,
+    /// Override for the fresh local card supplied after a cast. None keeps its startup choice,
+    /// Some(None) explicitly returns to the system default.
+    selected_output: Option<Option<String>>,
     /// A cast's device plays the songs ([`Engine::play_elsewhere`]): the place is the parked one.
     away: Option<Away>,
     /// The volume and route plugins' stages read.
@@ -1285,6 +1295,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             why: String::new(),
             following: None,
             card: Card::Own,
+            selected_output: None,
             away: None,
             around: nori_player::stage::Around::default(),
             prepared,
@@ -2110,12 +2121,23 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                 self.release();
             }
             Command::Follow(lead) => self.follow(lead),
+            Command::SelectOutput(device) => {
+                if matches!(self.card, Card::Own) && self.p.sink.track.select_output(device.as_deref()) {
+                    self.switch_output();
+                }
+                self.selected_output = Some(device);
+            }
             Command::Card(card, offload, casting) => {
                 let going = self.going();
                 self.pause(now, 0);
                 self.release();
                 self.leave_offload();
                 self.p.sink.track.replace(card);
+                if !casting {
+                    if let Some(device) = &self.selected_output {
+                        self.p.sink.track.select_output(device.as_deref());
+                    }
+                }
                 // The device's own offload path waits out a cast whose device decodes; the cast's goes.
                 let waiting = match std::mem::replace(&mut self.card, Card::Own) {
                     Card::CastDecoding { own } => Some(own),
@@ -2155,6 +2177,29 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                 self.obey_away(Command::Elsewhere(playing, ms), now);
             }
             Command::Back | Command::Look | Command::Stop | Command::Focus(_) | Command::AskFocus(_) | Command::OnWake(_) => {}
+        }
+    }
+
+    /// Reopen at the ear, keeping the loaders and the public playback state. While paused the new
+    /// device waits for play. A song still loading or parked already needs no restart.
+    fn switch_output(&mut self) {
+        let open = self.p.sink.track.opened();
+        let playing = open && self.p.playing() && !self.pausing();
+        if open {
+            self.end_dip();
+            self.faded();
+            self.p.pause();
+            if self.state() == State::Ended {
+                self.release();
+            } else {
+                self.let_go();
+            }
+        }
+        self.apply(self.settings.clone());
+        if playing {
+            self.play();
+        } else if open && self.p.priming() {
+            self.reopen();
         }
     }
 

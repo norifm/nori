@@ -5,7 +5,7 @@ use std::ffi::{c_char, CString};
 use std::sync::{Arc, Mutex};
 
 use nori_core::remote::wire::Refusal;
-use nori_core::remote::{Announcement, Discovery, Remote, RemoteDevice};
+use nori_core::remote::{Announcement, Discovery, Remote};
 use nori_core::Param;
 use serde_json::{json, Map, Value};
 
@@ -144,27 +144,19 @@ pub(crate) fn me() -> nori_core::remote::RemoteMe {
     nori_core::remote::RemoteMe { name: crate::session::DEVICE_NAME.into(), kind: nori_core::remote::wire::DeviceKind::Phone }
 }
 
-/// What other devices cast to and this one does not, as last listed ([`nori_ios_remote_devices`]).
-static REACHED: std::sync::Mutex<Vec<nori_core::remote::ReachedOutput>> = std::sync::Mutex::new(Vec::new());
-
-/// Moves the music to `reached` number `at` of the last list, through the device that casts to it.
+/// Discovery can change while a row fades out. Never cast by an old index.
+///
+/// # Safety
+/// Both pointers are NUL-terminated strings for this call.
 #[no_mangle]
-pub extern "C" fn nori_ios_remote_cast_on(at: i32) {
+pub unsafe extern "C" fn nori_ios_remote_cast_on(plugin: *const c_char, id: *const c_char) {
     nori_core::door::door(|| {
-        let output = usize::try_from(at).ok().and_then(|at| REACHED.lock().unwrap_or_else(|e| e.into_inner()).get(at).cloned());
-        if let (Some(r), Some(output)) = (remote(), output) {
-            r.cast_on(output);
+        let (plugin, id) = (c_text(plugin), c_text(id));
+        if let Some(r) = remote() {
+            if let Some(output) = r.outputs().into_iter().find(|o| o.output.plugin == plugin && o.output.id == id) {
+                r.cast_on(output);
+            }
         }
-    })
-}
-
-fn device_json(d: &RemoteDevice, name: String, active: bool) -> Value {
-    let state = d.state.as_ref();
-    let song = d.now.as_ref();
-    json!({
-        "id": d.id, "name": name, "active": active, "nearby": d.nearby, "playing": state.is_some_and(|s| s.playing),
-        "title": song.map(|e| e.title.as_str()), "artist": song.map(|e| e.artist.as_str()),
-        "refused": refusal_code(d.refused), "kind": d.kind as u8,
     })
 }
 
@@ -183,27 +175,53 @@ pub extern "C" fn nori_ios_library_waits() -> i32 {
     })
 }
 
-/// Where the music can play, as JSON to free; NULL while remote control is off: `{"here": this iPhone plays,
-/// "devices": [{"id", "name", "kind", "active", "playing", "title", "artist", "nearby", "refused"}], "reached":
-/// [{"name", "look", "via"}], "refused": why the one playing turned the last command down}`, `kind` a `DeviceKind`.
+/// One snapshot for the output sheet. Resolve indexes here so discovery cannot change a tap's target.
+///
+/// # Safety
+/// `previous` is a NUL-terminated JSON array of keys, or NULL.
 #[no_mangle]
-pub extern "C" fn nori_ios_remote_devices() -> *mut c_char {
+pub unsafe extern "C" fn nori_ios_remote_devices(previous: *const c_char, expanded: i32) -> *mut c_char {
     nori_core::door::door(|| {
+        use nori_core::places::{places, PlaceKind, PlaceList};
+        let order = serde_json::from_str(&c_text(previous)).unwrap_or_default();
         with_session(|s| {
-            let r = s.remote()?;
-            let active = s.elsewhere().map(|e| e.mirror.id);
-            let listed = r.devices();
-            let names = nori_core::remote::device_names(listed.clone(), me(), kind_words());
-            let devices: Vec<Value> = listed.iter().zip(names).map(|(d, name)| device_json(d, name, active.as_ref() == Some(&d.id))).collect();
-            let outputs = r.outputs();
-            let reached: Vec<Value> = outputs.iter().map(|o| json!({ "name": o.output.name, "look": format!("{:?}", o.output.look), "via": o.via })).collect();
-            *REACHED.lock().unwrap_or_else(|e| e.into_inner()) = outputs;
-            let refused = refusal_code(r.active().and_then(|m| m.refused));
-            let here = matches!(s.destination(), nori_core::destination::Destination::Here { .. });
-            Some(owned(&json!({ "here": here, "devices": devices, "reached": reached, "refused": refused })))
-        })
-        .flatten()
-        .unwrap_or(std::ptr::null_mut())
+            let remote = s.remote();
+            let devices = remote.as_ref().map(|r| r.devices()).unwrap_or_default();
+            let names = nori_core::remote::device_names(devices.clone(), me(), kind_words());
+            let outputs = remote.as_ref().map(|r| r.outputs()).unwrap_or_default();
+            let plugins = crate::phone::plugged();
+            let cast = plugins.and_then(|p| p.host.cast());
+            let targets = plugins.map(|p| p.host.cast_targets()).unwrap_or_default();
+            let input = PlaceList {
+                active: s.elsewhere().map(|e| e.mirror.id),
+                linked: crate::sync::syncing().is_some_and(|s| !s.devices().is_empty()),
+                devices: devices.iter().map(Into::into).collect(),
+                reached: outputs.iter().map(Into::into).collect(),
+                ..Default::default()
+            }.outputs(cast.as_ref(), &targets);
+            let result = places(s.destination(), input, order, expanded != 0);
+            let rows: Vec<_> = result.rows.iter().map(|r| {
+                let i = r.index as usize;
+                let data = match r.kind {
+                    PlaceKind::Device => {
+                        let d = &devices[i];
+                        json!({"id": d.id, "name": names[i], "type": d.kind as u8, "title": d.now.as_ref().map(|e| &e.title), "refused": refusal_code(d.refused)})
+                    }
+                    PlaceKind::Reached => {
+                        let o = &outputs[i];
+                        json!({"name": o.output.name, "id": o.output.id, "plugin": o.output.plugin, "look": format!("{:?}", o.output.look), "via": o.via})
+                    }
+                    PlaceKind::Cast => cast.as_ref().map(|c| json!({"name": c.device, "look": format!("{:?}", c.look), "plugin": c.plugin})).unwrap_or_default(),
+                    PlaceKind::Target => {
+                        let t = &targets[i];
+                        json!({"name": t.name, "look": format!("{:?}", t.look), "plugin": t.plugin, "id": t.id})
+                    }
+                    _ => Value::Null,
+                };
+                json!({"row": r, "data": data})
+            }).collect();
+            owned(&json!({"rows": rows, "order": result.order, "more": result.more, "pair": result.pair}))
+        }).unwrap_or(std::ptr::null_mut())
     })
 }
 

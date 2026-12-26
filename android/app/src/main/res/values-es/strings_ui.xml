@@ -962,6 +962,8 @@
     <string name="update_whats_new">Novedades</string>
     <string name="update_changelog_title">Novedades de nori %1$s</string>
     <string name="update_changelog_done">Vale</string>
+    <string name="devices_playing">Reproduciendo %1$s</string>
+    <string name="devices_more">%1$d más</string>
     <string name="devices_title">Sonando en</string>
     <string name="devices_kind_phone">teléfono</string>
     <string name="devices_kind_desktop">ordenador</string>
@@ -970,10 +972,7 @@
     <string name="devices_kind_tv">TV</string>
     <string name="devices_output">Salida de audio</string>
     <string name="devices_nearby">Cerca</string>
-    <string name="devices_idle">Inactivo</string>
-    <string name="devices_casting">Transmitiendo</string>
     <string name="devices_via">A través de %1$s</string>
-    <string name="devices_cast_target">Sonando allí</string>
     <string name="devices_playing_on">Sonando en %1$s</string>
     <string name="devices_playing_here">Sonando aquí</string>
     <string name="devices_stale">La cola cambió allí. Inténtalo de nuevo.</string>
@@ -999,8 +998,7 @@
     <string name="jam_copy_link">Copiar enlace</string>
     <string name="jam_link_copied">Enlace copiado</string>
     <string name="jam_share">Compartir</string>
-    <string name="jam_end_short">Terminar</string>
-    <string name="jam_people">Personas</string>
+    <string name="jam_end">Terminar la Jam</string>
     <string name="jam_people_none">Aún no se ha unido nadie</string>
     <string name="jam_you_host">Tú · Anfitrión</string>
     <string name="jam_you_role">Tú · %1$s</string>
@@ -1025,7 +1023,6 @@
     <string name="jam_join_failed">No se pudo unir a la Jam</string>
     <string name="jam_own">Esa es tu propia Jam</string>
     <string name="jam_invite_ended">Esta Jam ha terminado</string>
-    <string name="jam_join">Unirse a una Jam…</string>
     <string name="jam_join_title">Unirse a una Jam</string>
     <string name="jam_join_scan_hint">Apunta al código de invitación</string>
     <string name="jam_join_scan_other">Eso no es una invitación a una Jam.</string>
@@ -1039,6 +1036,13 @@
     <string name="home_offline_off">Desactivar</string>
     <string name="home_closed_to_guests">El servidor del anfitrión aún no comparte su biblioteca con invitados. La búsqueda sí funciona.</string>
     <string name="jam_leave">Salir</string>
+    <string name="jam_in">En la Jam</string>
+    <string name="jam_listen_here">Escuchar aquí</string>
+    <plurals name="jam_people">
+        <item quantity="one">%1$d persona</item>
+        <item quantity="other">%1$d personas</item>
+    </plurals>
+    <string name="jam_leave_long">Salir de la Jam</string>
     <string name="jam_ended_by">%1$s terminó la Jam</string>
     <string name="jam_ended">La Jam terminó</string>
     <string name="jam_not_playing_here">No suena aquí</string>
@@ -1160,7 +1164,6 @@
     <string name="device_battery_right">D %1$d%%</string>
     <string name="device_battery_case">Estuche %1$d%%</string>
     <string name="device_with_level">%1$s · %2$d%%</string>
-    <string name="device_settings">Ajustes del dispositivo</string>
     <string name="plugins_may_change">Cambiar ajustes: %1$s</string>
     <string name="plugins_may_read_playing">Ver lo que suena y la cola</string>
     <string name="plugins_may_control">Controlar la reproducción y la cola</string>
@@ -1316,4 +1319,6 @@
     <string name="sync_keep_both">Conservar ambos</string>
     <string name="sync_other_account">Este perfil se sincroniza con %1$s. Inicia sesión en esa cuenta.</string>
     <string name="sync_other_account_unnamed">Este perfil se sincroniza con otra cuenta. Inicia sesión en esa.</string>
+    <string name="play_here_to_change">Reproduce aquí para cambiar</string>
+    <string name="manage_devices">Gestionar dispositivos</string>
 </resources>

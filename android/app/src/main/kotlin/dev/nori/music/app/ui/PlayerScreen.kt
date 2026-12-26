@@ -780,9 +780,11 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
                     if (state.offersSkip) IconButton({ if (!slide.ask(-1)) vm.next() }, Modifier.size(56.dp)) { LookIcon(Iconoir.ForwardSolid, say.next, Modifier.size(38.dp), ink) }
                     PanelButton(Iconoir.Playlist, say.queue, page == Panel.QUEUE) { choose(Panel.QUEUE) }
                 }
-                // Paused here while the jam plays on: play joins it again where it is.
+                // What a guest's button does, or why nothing sounds. Paused here while the jam plays on: play joins it
+                // again where it is.
                 val paused = when {
                     audio == JamAudio.HOST_PAUSED -> words(R.string.jam_host_paused)
+                    audio == JamAudio.MUTED -> words(R.string.jam_listen_here)
                     audio == JamAudio.PAUSED || (audio == null && state.jam?.pausedHere == true) -> say.jamPausedHere
                     else -> null
                 }
@@ -792,7 +794,7 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
                 )
 
                 if (page == Panel.ART && !across) Spacer(Modifier.weight(0.1f))
-                // A watching guest has no volume, but still the jam's button.
+                // A watching guest can still open the devices sheet to reach the Jam.
                 val jamOn = vm.jamStrip.collectAsStateWithLifecycle().value != null
                 if (state.offersVolume || jamOn) Box(kept("output")) { OutputRow(vm) }
                 if (page == Panel.ART && !across) Spacer(Modifier.weight(0.25f))
@@ -910,7 +912,6 @@ internal fun OutputButton(
 ) {
     val settings: SettingsViewModel = appViewModel()
     val output by settings.currentOutput.collectAsStateWithLifecycle()
-    val context = LocalContext.current
     val o = remember(output) { dev.nori.music.ffi.devices.outputLook(output) }
     // Where a plugin casts is where the music plays, whatever this phone's own output is.
     val cast by settings.pluginCast.collectAsStateWithLifecycle()
@@ -919,15 +920,7 @@ internal fun OutputButton(
     val description = remember(o, playingOn, say) { playingOn?.let(say::devicePlayingOn) ?: say.outputDescription(o.port, o.name) }
     // Headphones a plugin controls: their battery beside their name, and the button opens nori's devices.
     val here = outputHeadphones()
-    // With remote control or jams on, or a plugin's rows to show, the button opens nori's own devices
-    // first (RemoteScreens); this phone's outputs are one row of it.
-    val prefs by settings.effective.collectAsStateWithLifecycle()
-    val pluginDevices by settings.pluginDevices.collectAsStateWithLifecycle()
-    val finds by settings.pluginsFindOutputs.collectAsStateWithLifecycle()
-    val devices = prefs.remoteControl && LocalRules.current.remote || pluginDevices.isNotEmpty() || here != null || finds
-    val openDevices = LocalDevices.current
-    val tell = LocalMessages.current
-    val open = { if (devices) openDevices() else openOutputPicker(context, output, tell) }
+    val open = LocalDevices.current
     val color = if (otherDevice != null) lit else idle
     // The device's name beside the glyph, both one target.
     Row(
@@ -2561,35 +2554,29 @@ internal fun TitleButton(icon: ImageVector, label: String, selected: Boolean, st
     }
 }
 
-/**
- * Where the music plays, as one centered row: the speaker and the device's name, a tap away from changing it.
- * While a jam is on its button stands here instead; a jam guest's sound is its own, so it has no output to choose.
- */
+/** Keep the same way into the devices sheet even when the queue belongs to a Jam. */
 @Composable
 private fun OutputRow(vm: PlayerViewModel) {
     val state by vm.state.collectAsStateWithLifecycle()
     Column {
-    Row(Modifier.fillMaxWidth().padding(horizontal = PLAYER_GUTTER, vertical = 2.dp), Arrangement.Center, Alignment.CenterVertically) {
-        OutputChoice(vm)
-    }
-    PluginStatus(vm, state.current?.id)
+        Row(Modifier.fillMaxWidth().padding(horizontal = PLAYER_GUTTER, vertical = 2.dp), Arrangement.Center, Alignment.CenterVertically) {
+            OutputChoice(vm)
+        }
+        PluginStatus(vm, state.current?.id)
     }
 }
 
-/** A jam's button while one is on, else where the music plays; nothing for a jam guest, whose sound is its own. */
 @Composable
 internal fun OutputChoice(vm: PlayerViewModel, modifier: Modifier = Modifier) {
     val look = LocalLook.current
     val state by vm.state.collectAsStateWithLifecycle()
-    val jam by vm.jamStrip.collectAsStateWithLifecycle()
-    val jamOn = jam
-    if (jamOn != null) {
-        JamButton(jamOn, 20.dp, idle = { look.color(CoverLook.IDLE_ICON) }, lit = { look.color(CoverLook.ACCENT) })
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        OutputButton(
+            state.playingOnKind, state.playingOn, 22.dp,
+            idle = { look.color(CoverLook.ON_VARIANT) }, lit = { look.color(CoverLook.ON) }, modifier.weight(1f, fill = false),
+        )
         state.adminSpeaker?.let { JamAudioButton(it, 22.dp, { look.color(CoverLook.ON) }, modifier, speaker = true) }
-    } else if (!state.jamGuest) OutputButton(
-        state.playingOnKind, state.playingOn, 22.dp,
-        idle = { look.color(CoverLook.ON_VARIANT) }, lit = { look.color(CoverLook.ON) }, modifier,
-    )
+    }
 }
 
 /** How far the status lines sit up into the output row's touch target, which is taller than its name. */
@@ -3247,11 +3234,7 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
     // Shuffle and repeat live here, pinned above the list - not in the transport, and never scrolled
     // away (the list opens at the playing row, which would hide them).
     Column(Modifier.fillMaxSize()) {
-        val j = jam
-        if (j?.hosting == true) JamRequests(j) { vm.cover(it, CoverSize.ROW) }
-        else if (state.jamGuest) {
-            if (j != null) GuestJamHeader(j) { vm.cover(it, CoverSize.ROW) } else GuestLeaveHeader()
-        }
+        JamHeader(jam, state.jamGuest) { vm.cover(it, CoverSize.ROW) }
         // A jam guest's queue is the host's to change: it only shows it.
         val edits = !state.jamGuest
         // The queue's songs in play order, while a playlist is picked for them.

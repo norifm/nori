@@ -42,8 +42,6 @@ const README_HEADING: i32 = 18;
 const README_TEXT: i32 = 19;
 const README_ITEM: i32 = 20;
 const README_CODE: i32 = 21;
-/// A device a plugin controls: the headset, its name and its batteries.
-const CONTROLLED: i32 = 22;
 /// One of a few, as chips sharing the row.
 const SEGMENTS: i32 = 23;
 /// Any of a few, as chips sharing the row, each lit while on (`lit`); a chip sends its `values` name.
@@ -1177,9 +1175,7 @@ fn groups(p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, page: Se
     }
     // The device played through opens Sound's Output group; the equalizer's output link closes it.
     if page == SettingsPage::Sound {
-        let mut devices = vec![(tr("The system's own").to_string(), String::new())];
-        devices.extend(f.devices.iter().map(|d| (d.clone(), d.clone())));
-        let device = Row { kind: CHOICE, name: DEVICE.into(), title: tr("Play through").into(), detail: tr("Takes effect the next time nori starts").into(), options: devices, enabled: true, ..Default::default() };
+        let device = Row { kind: CHOICE, name: DEVICE.into(), title: tr("Audio output").into(), detail: tr("System default follows your computer. A named output stays selected for nori only.").into(), options: audio_outputs(f), enabled: true, ..Default::default() };
         let eq_output = Row { kind: LINK, name: "eq-output".into(), title: [tr("Balance"), tr("Mono"), tr("Limiter")].join(" · "), enabled: true, ..Default::default() };
         let output = section_title(SectionId::Output);
         let at = groups.iter().position(|(t, _)| t == output).unwrap_or_else(|| {
@@ -2510,13 +2506,6 @@ pub fn dialog_shown(p: &Plugged, prefs: &StoredPrefs, f: &Facts, today: Today) -
     Some(DialogShown { title: row.label.clone(), back, rows: dialog_lines(groups, prefs, f, today) })
 }
 
-/// The devices plugins control, which head the devices panel as Android's card does: each one's name over
-/// its batteries, its noise modes and a way on to its settings.
-pub fn controlled_rows(controlled: &[ControlledDevice], prefs: &StoredPrefs, f: &Facts, today: Today) -> ModelRc<SettingRow> {
-    let rows = lines(controlled.iter().map(|d| (String::new(), device_card(d))).collect(), prefs, f, today);
-    ModelRc::new(VecModel::from(rows.into_iter().filter(|r| r.kind != HEADING).collect::<Vec<_>>()))
-}
-
 /// The devices panel's plugin rows: those of the plugins `cards` show there, but a controlled device's,
 /// whose settings are in its dialog.
 pub fn device_rows(cards: &[PluginCard], controlled: &[ControlledDevice], off: &HashSet<(String, String)>, prefs: &StoredPrefs, f: &Facts, today: Today) -> ModelRc<SettingRow> {
@@ -2533,13 +2522,10 @@ fn dialog_lines(groups: Vec<(String, Vec<Row>)>, prefs: &StoredPrefs, f: &Facts,
     ModelRc::new(VecModel::from(rows))
 }
 
-/// A controlled device's batteries and noise modes; `named`, its name leads them, the batteries under it.
-fn device_controls(d: &ControlledDevice, named: bool) -> Vec<Row> {
+fn device_controls(d: &ControlledDevice) -> Vec<Row> {
     let mut rows = Vec::new();
     let battery = words::battery(&d.battery);
-    if named {
-        rows.push(Row { kind: CONTROLLED, title: d.name.clone(), detail: battery, ..Default::default() });
-    } else if !battery.is_empty() {
+    if !battery.is_empty() {
         rows.push(info(tr("Battery"), battery));
     }
     if !d.noise_modes.is_empty() {
@@ -2550,20 +2536,10 @@ fn device_controls(d: &ControlledDevice, named: bool) -> Vec<Row> {
     rows
 }
 
-/// A controlled device's card in the devices panel: what it is and its noise modes, then a way on to the
-/// settings its plugin has for it.
-fn device_card(d: &ControlledDevice) -> Vec<Row> {
-    let mut rows = device_controls(d, true);
-    if d.card.rows.iter().any(|r| nori_plugins::row_on_device_page(r.kind) && r.kind != RowKind::Section) {
-        rows.push(Row { kind: LINK, name: PluginAct::DeviceOpen(d.id.clone()).name(), title: tr("Device settings").into(), enabled: true, ..Default::default() });
-    }
-    rows
-}
-
 fn panel_groups(cards: &[PluginCard], controlled: &[ControlledDevice], off: &HashSet<(String, String)>) -> Vec<(String, Vec<Row>)> {
     let apart = cards.iter().filter(|c| !controlled.iter().any(|d| d.card.id == c.id));
     let mut groups: Vec<_> = apart.flat_map(|c| {
-        let head = c.stopped.into_iter().map(|s| note(words::plugin_stopped(s))).collect();
+        let head = c.stopped.into_iter().map(|s| info(&c.name, words::plugin_stopped(s).into())).collect();
         card_groups(c.name.clone(), c, None, head, off, |_| true, Opens::Dialog)
     }).collect();
     groups.retain(|(_, rows)| !rows.is_empty());
@@ -2571,10 +2547,20 @@ fn panel_groups(cards: &[PluginCard], controlled: &[ControlledDevice], off: &Has
 }
 
 fn device_page(d: &ControlledDevice, off: &HashSet<(String, String)>) -> Vec<(String, Vec<Row>)> {
-    let mut groups = vec![(String::new(), device_controls(d, false))];
+    let mut groups = vec![(String::new(), device_controls(d))];
     groups.extend(card_groups(String::new(), &d.card, None, Vec::new(), off, |r| nori_plugins::row_on_device_page(r.kind), Opens::Dialog));
     groups.retain(|(_, rows)| !rows.is_empty());
     groups
+}
+
+/// Keep a disconnected pin visible. Showing System default instead would imply a route change.
+pub fn audio_outputs(f: &Facts) -> Vec<(String, String)> {
+    let mut rows = vec![(tr("System default").to_string(), String::new())];
+    rows.extend(f.devices.iter().map(|d| (d.clone(), d.clone())));
+    if !f.device.is_empty() && !f.devices.contains(&f.device) {
+        rows.push((format!("{} · {}", f.device, tr("Offline")), f.device.clone()));
+    }
+    rows
 }
 
 /// The value of option `index` of `target`.
@@ -2804,6 +2790,19 @@ mod tests {
         assert_eq!(places("home"), []);
         assert_eq!(Act::of("place:1"), Some(Act::Place(1)));
         assert_eq!(Act::of(NEW_GROUP), Some(Act::NewGroup));
+    }
+
+    #[test]
+    fn a_missing_named_output_does_not_select_the_default() {
+        let mut f = Facts { devices: vec!["Speakers".into()], device: "Virtual Cable".into(), ..Default::default() };
+        let rows = audio_outputs(&f);
+        assert_eq!(rows[2].1, f.device);
+        assert_eq!(option_value(Target::Device, 0, &f).as_deref(), Some(""));
+        assert_eq!(option_value(Target::Device, 1, &f).as_deref(), Some("Speakers"));
+        assert!(option_value(Target::Device, 2, &f).is_none());
+        f.devices.push(f.device.clone());
+        assert_eq!(audio_outputs(&f).len(), 3);
+        assert_eq!(option_value(Target::Device, 2, &f), Some(f.device));
     }
 
     /// The device played through is Sound's, first in its Output group so the rows after it read as its own, and nowhere on Appearance.
@@ -3205,7 +3204,9 @@ mod tests {
         let head = &plugin_page(&p, "a.old")[0].1[0];
         assert_eq!((head.kind, head.detail.as_str()), (TOGGLE, words::plugin_stopped(reason)));
         let groups = panel_groups(&p.cards, &[], &Default::default());
-        assert_eq!((groups[0].0.as_str(), groups[0].1[0].title.as_str()), ("a.old", words::plugin_stopped(reason)));
+        // The flat output picker omits group headings.
+        let row = &groups[0].1[0];
+        assert_eq!((row.kind, row.title.as_str(), row.detail.as_str()), (INFO, "a.old", words::plugin_stopped(reason)));
     }
 
     /// The browser searches through the core and shows by name, while a row's Install still names the
@@ -3557,7 +3558,7 @@ mod tests {
     /// noise modes as chips (named so they parse back to the device) and a way on to its settings, which
     /// its dialog shows under its name.
     #[test]
-    fn a_controlled_device_is_a_card_of_its_name_its_noise_chips_and_its_settings() {
+    fn a_controlled_device_has_its_battery_noise_and_settings_in_its_dialog() {
         use nori_plugins::{Battery, Noise};
         use slint::Model;
         let card = |id: &str| PluginCard { id: id.into(), version: "1.0.0".into(), name: id.into(), about: None, enabled: true, repo: None, held: false, stopped: None, points: Vec::new(), overrides: Vec::new(), net: Vec::new(), server: false, any_host: None, lan: false, pipes: Vec::new(), pipes_asked: Vec::new(), package_id: None, bluetooth: true, usb: false, usb_writes: false, permissions: Vec::new(), hooks: Vec::new(), wakes: Vec::new(), commands: Vec::new(), cache_bytes: 0, asset_bytes: 0, rows: vec![PluginRow { id: "wear".into(), kind: RowKind::Switch, label: "Wear detection".into(), options: Vec::new(), min: None, max: None, step: None, value: Some(Value::Switch(true)), hint: None, unit: None, decimals: 0, url: None, page: None, glyph: None }] };
@@ -3566,13 +3567,6 @@ mod tests {
         let d = ControlledDevice { card: PluginCard { rows: vec![on], ..d.card.clone() }, ..d };
         let controlled = std::slice::from_ref(&d);
 
-        let rows = device_card(&d);
-        assert_eq!((rows[0].kind, rows[0].title.as_str(), rows[0].detail.as_str()), (CONTROLLED, "WH-1000XM5", "80%"));
-        assert_eq!((rows[1].kind, rows[1].chosen, PluginAct::of(&rows[1].name)), (SEGMENTS, Some(1), Some(PluginAct::Noise("AA".into()))));
-        assert_eq!(rows[1].options.iter().map(|o| o.0.as_str()).collect::<Vec<_>>(), ["Normal", "ANC"]);
-        assert_eq!((rows[2].kind, PluginAct::of(&rows[2].name)), (LINK, Some(PluginAct::DeviceOpen("AA".into()))));
-        let shown = controlled_rows(controlled, &Default::default(), &Default::default(), Today { month: 10, day: 19, southern: false });
-        assert_eq!(shown.iter().map(|r| (r.kind, r.first, r.last)).collect::<Vec<_>>(), [(CONTROLLED, true, false), (SEGMENTS, false, false), (LINK, false, true)], "one plate, no heading over it");
         assert!(panel_groups(&[card(&d.card.id), card("dev.other")], controlled, &HashSet::new()).iter().all(|(title, _)| title == "dev.other"), "its plugin's rows wait in its dialog");
 
         let mut p = Plugged { controlled: controlled.to_vec(), ..Default::default() };

@@ -989,6 +989,7 @@ fn offline_mode_from_devices_and_back_from_home() {
     key(&mut a, KeyCode::Char('C'));
     assert_eq!(a.panel, Panel::Devices);
     dump("online-devices", &draw(&mut a, 114, 28));
+    key(&mut a, KeyCode::Char('G'));
     key(&mut a, KeyCode::Enter);
     assert!(a.cmds.contains(&Cmd::Setting("offlineMode".into(), "true".into())));
     let mut prefs = a.prefs.clone();
@@ -2845,15 +2846,18 @@ fn devices_panel_keeps_the_chosen_action_when_devices_appear() {
     key(&mut a, KeyCode::Char('C'));
     key(&mut a, KeyCode::Down);
     let highlighted = |a: &App| a.devices.rows()[a.devices.sel.at];
+    assert_eq!(highlighted(&a), DeviceRow::AudioOutput);
+    key(&mut a, KeyCode::Down);
     assert_eq!(highlighted(&a), DeviceRow::Pair);
     let phone = |id| device(id, "Phone", DeviceKind::Phone, None);
     a.update_devices(|d| d.list.push(phone("one")));
     a.update_devices(|d| d.targets.push(nori_plugins::CastTarget {
         plugin: "speaker".into(), id: "room".into(), name: "Kitchen".into(), look: Default::default(),
     }));
-    assert_eq!(highlighted(&a), DeviceRow::Pair, "Enter must still pair, even after discovery");
+    assert_eq!(highlighted(&a), DeviceRow::Here, "losing Pair must never select a newly discovered output");
 
-    key(&mut a, KeyCode::Up);
+    key(&mut a, KeyCode::Down);
+    key(&mut a, KeyCode::Down);
     assert_eq!(highlighted(&a), DeviceRow::Device(0));
     a.update_devices(|d| d.list.insert(0, phone("two")));
     assert_eq!(highlighted(&a), DeviceRow::Device(1), "names can be the same");
@@ -2861,6 +2865,71 @@ fn devices_panel_keeps_the_chosen_action_when_devices_appear() {
     assert_eq!(a.cmds.last(), Some(&Cmd::Pick(Some("one".into()))));
     a.update_devices(|d| d.list.retain(|d| d.id != "one"));
     assert_eq!(highlighted(&a), DeviceRow::Here, "losing a device never selects another one");
+}
+
+#[test]
+fn devices_choose_local_sound_and_return_to_the_same_row() {
+    use crate::app::DeviceRow;
+    let mut a = app();
+    a.devices.show_offline = true;
+    key(&mut a, KeyCode::Char('C'));
+    assert!(a.devices.rows().starts_with(&[DeviceRow::Here, DeviceRow::AudioOutput]));
+    key(&mut a, KeyCode::Down);
+    let outputs = || Msg::Data(Req::Outputs, Ok(Data::Outputs(vec!["Studio DAC".into(), "Speakers".into()])));
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds.pop(), Some(Cmd::Load(Req::Outputs)));
+    key(&mut a, KeyCode::Esc);
+    a.handle(outputs());
+    assert!(a.overlay.is_none(), "late discovery must not reopen a dismissed picker");
+
+    key(&mut a, KeyCode::Enter);
+    a.handle(outputs());
+    let s = draw(&mut a, 100, 26);
+    assert!(s.contains("✓ System default") && s.contains("Studio DAC"), "{s}");
+    key(&mut a, KeyCode::Down);
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds.pop(), Some(Cmd::Device("Studio DAC".into())));
+    assert!(a.overlay.is_none() && a.full && a.panel == Panel::Devices);
+    assert_eq!(a.devices.rows()[a.devices.sel.at], DeviceRow::AudioOutput);
+    a.settings.own.device = "Studio DAC".into();
+    key(&mut a, KeyCode::Enter);
+    a.handle(outputs());
+    assert!(draw(&mut a, 80, 20).contains("✓ Studio DAC"));
+    key(&mut a, KeyCode::Up);
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds.pop(), Some(Cmd::Device(String::new())));
+
+    key(&mut a, KeyCode::Enter);
+    a.update_devices(|d| d.active = Some(("desk".into(), "Desk".into())));
+    a.handle(outputs());
+    assert!(a.overlay.is_none(), "the local picker closes when playback moves away");
+    assert_eq!(a.devices.rows()[a.devices.sel.at], DeviceRow::Here);
+}
+
+#[test]
+fn a_guest_can_choose_local_sound_without_moving_the_jam() {
+    use crate::app::DeviceRow;
+    let mut a = guest();
+    key(&mut a, KeyCode::Char('C'));
+    assert_eq!(a.devices.rows(), [DeviceRow::AudioOutput, DeviceRow::Jam]);
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds.pop(), Some(Cmd::Load(Req::Outputs)));
+    key(&mut a, KeyCode::Esc);
+    key(&mut a, KeyCode::Down);
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds.pop(), Some(Cmd::LeaveJam));
+}
+
+#[test]
+fn paired_host_keeps_the_invite_and_names_the_device_under_the_jam() {
+    let mut a = app();
+    a.devices.on = true;
+    a.devices.jam = Some(nori_core::remote::JamView { device: Some("Studio Mac".into()), ..jam() });
+    key(&mut a, KeyCode::Char('C'));
+    let screen = draw(&mut a, 160, 30);
+    let mut lines = screen.lines().skip_while(|line| !line.contains("Your Jam"));
+    assert!(lines.next().unwrap().contains(crate::text::jam_invite()), "{screen}");
+    assert!(lines.next().unwrap().contains("On Studio Mac"), "{screen}");
 }
 
 #[test]
@@ -2884,11 +2953,12 @@ fn devices_panel() {
     let row = |name: &str| s.lines().find(|l| l.contains(name)).unwrap_or_else(|| panic!("{name} missing:\n{s}")).to_string();
     assert!(row("This computer").contains("✓ This computer"), "this computer first, ticked while it plays:\n{s}");
     let under = |name: &str| s.lines().skip_while(|l| !l.contains(name)).nth(1).unwrap_or_default().to_string();
-    assert!(row("Desk").contains("computer") && under("Desk").contains("  Wish · Artist"), "what each plays, under it:\n{s}");
-    assert!(row("Pixel").contains("phone") && under("Pixel").contains("  Idle"), "{s}");
+    assert!(under("Desk").contains("Playing Wish"), "what each plays, under it:\n{s}");
+    assert!(!s.contains("Idle"), "{s}");
     assert!(s.contains("Start a Jam") && s.lines().next().unwrap().contains("Devices"), "{s}");
 
     // Enter moves the music there; the keys step device by device.
+    key(&mut a, KeyCode::Down);
     key(&mut a, KeyCode::Down);
     key(&mut a, KeyCode::Down);
     key(&mut a, KeyCode::Up);
@@ -2897,24 +2967,25 @@ fn devices_panel() {
     a.devices.active = Some(("desk".into(), "Desk".into()));
     let s = draw(&mut a, 160, 30);
     assert!(s.lines().any(|l| l.contains("✓ Desk")) && !s.contains("✓ This computer"), "the tick follows the music:\n{s}");
-    key(&mut a, KeyCode::Char('g'));
+    assert!(s.find("This computer").unwrap() < s.find("✓ Desk").unwrap() && s.contains("Play here to change"), "{s}");
+    key(&mut a, KeyCode::Up);
+    assert_eq!(a.devices.rows()[a.devices.sel.at], crate::app::DeviceRow::Here, "skip the disabled output row");
     key(&mut a, KeyCode::Enter);
     assert_eq!(a.cmds.last(), Some(&Cmd::Pick(None)), "back here");
     key(&mut a, KeyCode::Char('G'));
-    key(&mut a, KeyCode::Enter);
-    assert!(matches!(a.overlay, Some(Overlay::Join { .. })), "the last row joins someone's jam");
+    key(&mut a, KeyCode::Char('o'));
+    assert!(matches!(a.overlay, Some(Overlay::Join { .. })));
     key(&mut a, KeyCode::Esc);
-    key(&mut a, KeyCode::Up);
     key(&mut a, KeyCode::Enter);
     assert_eq!(a.cmds.last(), Some(&Cmd::JamStart));
 
     // Reopened, it selects the device playing.
     key(&mut a, KeyCode::Char('C'));
     key(&mut a, KeyCode::Char('C'));
-    assert_eq!(a.devices.sel.at, 1);
+    assert_eq!(a.devices.rows()[a.devices.sel.at], crate::app::DeviceRow::Device(0));
     // Clicking a device twice moves the music there.
     draw(&mut a, 160, 30);
-    let pixel = a.devices.rows().iter().position(|r| *r == crate::app::DeviceRow::Playing(1)).unwrap();
+    let pixel = a.devices.rows().iter().position(|r| *r == crate::app::DeviceRow::Device(1)).unwrap();
     let r = hit_rect(&a, Hit::Row(ListRef::Devices, pixel));
     click(&mut a, r.x + 2, r.y);
     click(&mut a, r.x + 2, r.y);
@@ -3039,11 +3110,12 @@ fn a_jam_starts_around_the_song_picked() {
     a.cmds.clear();
     key(&mut a, KeyCode::Char('i'));
     assert!(a.cmds.is_empty() && a.note.as_ref().is_some_and(|n| n.0 == crate::text::jams_off()), "jams off");
-    a.devices = crate::app::Devices { on: true, jam_start: Some(nori_core::remote::JamStart::Unsupported), ..Default::default() };
+    a.devices.on = true;
+    a.devices.jam_start = Some(nori_core::remote::JamStart::Unsupported);
     key(&mut a, KeyCode::Char('i'));
     assert!(a.cmds.is_empty() && a.note.as_ref().is_some_and(|n| n.0 == crate::text::jam_unsupported()), "no relay");
 
-    a.devices = crate::app::Devices { on: true, jam_start: Some(nori_core::remote::JamStart::Offered), ..Default::default() };
+    a.devices.jam_start = Some(nori_core::remote::JamStart::Offered);
     key(&mut a, KeyCode::Char('i'));
     let origin = Some(nori_core::PageOrigin::new(nori_core::OriginKind::Songs, ""));
     assert_eq!(a.cmds, [Cmd::Play { songs, start: 1, shuffle: false, from: origin }, Cmd::JamStart]);
@@ -4512,9 +4584,15 @@ fn a_controlled_device_shows_its_battery_and_sets_its_noise_control() {
     let s = draw(&mut a, 160, 30);
     dump("devices-controlled", &s);
     assert!(s.lines().any(|l| l.contains("WH-1000XM5") && l.contains("L 60% · R 40% · Case 90%")), "{s}");
-    assert!(s.lines().any(|l| l.contains("Noise control") && l.contains("ANC")), "{s}");
-    assert_eq!(a.devices.rows()[a.devices.sel.at], crate::app::DeviceRow::Noise(0), "the device's line is passed over");
+    assert!(!s.contains("Noise control"), "{s}");
+    a.settings.own.controlled = a.devices.controlled.clone();
+    key(&mut a, KeyCode::Down);
+    key(&mut a, KeyCode::Down);
     key(&mut a, KeyCode::Enter);
+    let s = draw(&mut a, 160, 30);
+    assert!(s.contains("Noise control") && s.contains("ANC"), "{s}");
+    key(&mut a, KeyCode::Esc);
+    key(&mut a, KeyCode::Char('b'));
     assert_eq!(a.cmds.pop(), Some(Cmd::Plugin(crate::app::PluginCmd::Noise("AA".into(), Noise::Transparency))));
 }
 
@@ -4538,9 +4616,9 @@ fn a_controlled_devices_settings_and_noise_key() {
     }];
     key(&mut a, KeyCode::Char('b'));
     assert_eq!(a.cmds.pop(), Some(Cmd::Plugin(crate::app::PluginCmd::Noise("AA".into(), Noise::Transparency))), "Normal is not in its cycle");
-    assert!(a.devices.rows().contains(&crate::app::DeviceRow::Settings(0)));
+    assert!(a.devices.rows().contains(&crate::app::DeviceRow::Controlled(0)));
     key(&mut a, KeyCode::Char('C'));
-    let at = a.devices.rows().iter().position(|r| *r == crate::app::DeviceRow::Settings(0)).unwrap();
+    let at = a.devices.rows().iter().position(|r| *r == crate::app::DeviceRow::Controlled(0)).unwrap();
     a.settings.own.controlled = a.devices.controlled.clone();
     a.go(View::Albums);
     a.pages.push(crate::app::Page::Album { id: "al".into(), source: None, known: None, detail: Default::default(), sel: Default::default() });
@@ -4666,7 +4744,7 @@ fn a_devices_pages_open_over_it_and_esc_returns_to_the_player() {
     a.settings.own.controlled = a.devices.controlled.clone();
     a.go(View::Albums);
     key(&mut a, KeyCode::Char('C'));
-    a.devices.sel.at = a.devices.rows().iter().position(|r| *r == crate::app::DeviceRow::Settings(0)).unwrap();
+    a.devices.sel.at = a.devices.rows().iter().position(|r| *r == crate::app::DeviceRow::Controlled(0)).unwrap();
     key(&mut a, KeyCode::Enter);
     let s = draw(&mut a, 140, 40);
     assert!(s.contains("Buds") && s.contains("Sound") && !s.contains("LDAC"), "{s}");
@@ -4706,8 +4784,11 @@ fn a_plugins_rows_show_hint_unit_and_link() {
     assert_eq!((a.full, a.panel), (true, Panel::Devices), "the panel shows for a plugin's rows alone");
     let s = draw(&mut a, 160, 30);
     dump("devices-plugin", &s);
-    assert!(s.contains("GAIN") && s.contains("Level row: 1.50 dB") && next("Level row: 1.50 dB").contains("Louder is closer") && !s.contains("This computer ›"), "{s}");
-    assert_eq!(a.devices.rows()[a.devices.sel.at], crate::app::DeviceRow::Plugin(0, 0), "the name is passed over");
+    assert!(!s.contains("GAIN") && s.contains("Level row: 1.50 dB") && next("Level row: 1.50 dB").contains("Louder is closer") && !s.contains("This computer ›"), "{s}");
+    key(&mut a, KeyCode::Down);
+    key(&mut a, KeyCode::Down);
+    key(&mut a, KeyCode::Down);
+    assert_eq!(a.devices.rows()[a.devices.sel.at], crate::app::DeviceRow::Plugin(0, 0));
     key(&mut a, KeyCode::Right);
     assert_eq!(a.cmds.pop(), Some(Cmd::Plugin(crate::app::PluginCmd::Set("dev.example.gain".into(), "gain".into(), Value::Level(1.75)))));
     key(&mut a, KeyCode::Down);
@@ -4722,7 +4803,7 @@ fn an_incompatible_plugin_explains_its_missing_device_rows() {
     key(&mut a, KeyCode::Char('C'));
     let s = draw(&mut a, 160, 30);
     dump("devices-incompatible", &s);
-    assert!(s.contains("GAIN") && s.contains(crate::text::plugin_stopped(nori_plugins::Stopped::Incompatible)), "{s}");
+    assert!(s.contains("Gain") && s.contains(crate::text::plugin_stopped(nori_plugins::Stopped::Incompatible)), "{s}");
 }
 
 /// A plugin's cast shows beside this computer, playing; picking this computer asks it to end.
@@ -4735,13 +4816,13 @@ fn the_devices_panel_lists_a_plugins_cast() {
     assert_eq!((a.full, a.panel), (true, Panel::Devices), "the panel shows for a cast alone");
     let s = draw(&mut a, 160, 30);
     dump("devices-cast", &s);
-    assert!(s.contains("✓ Kitchen") && s.contains("Casting · 40 %") && !s.contains("✓ This computer"), "{s}");
+    assert!(s.contains("✓ Kitchen") && !s.contains("Casting · 40 %") && !s.contains("✓ This computer"), "{s}");
     // The volume keys move the cast's volume by its own setting.
     a.volume = 0.4;
     a.effective.cast_volume_step = 1;
     key(&mut a, KeyCode::Char('+'));
     assert_eq!(a.cmds.pop(), Some(Cmd::Volume(0.41)));
-    a.devices.sel.at = 0;
+    key(&mut a, KeyCode::Up);
     key(&mut a, KeyCode::Enter);
     assert_eq!(a.cmds.pop(), Some(Cmd::Plugin(crate::app::PluginCmd::EndCast)));
     a.handle(Msg::Cast(None));
@@ -7808,4 +7889,39 @@ fn radio_stations_are_listed_played_added_and_deleted() {
     });
     a.menu_act(delete.expect("its Delete"), *item);
     assert!(matches!(&a.overlay, Some(Overlay::Confirm { cmd, .. }) if **cmd == Cmd::StationDelete(station("2", "NTS"))), "deleting asks first");
+}
+
+#[test]
+#[ignore = "pictures"]
+fn output_pictures() {
+    use nori_core::remote::wire::DeviceKind;
+    use nori_core::settings::ThemeMode;
+    for (theme, tone) in [(ThemeMode::Light, "day"), (ThemeMode::Dark, "night")] {
+        let mut a = app_over(StoredPrefs { theme, ..Default::default() });
+        a.devices.on = true;
+        a.devices.jam_start = Some(nori_core::remote::JamStart::Offered);
+        a.set_panel(Panel::Devices);
+        let shot = |a: &mut App, name| dump(&format!("terminal-{name}-{tone}"), &draw(a, 100, 26));
+        shot(&mut a, "idle");
+        a.devices.controlled.push(nori_plugins::ControlledDevice {
+            id: "AA".into(), name: "WH-1000XM5".into(), battery: nori_plugins::Battery { single: Some(82), ..Default::default() },
+            level: Some(82), noise: None, noise_modes: vec![], noise_cycle: vec![], card: card("dev.example.sony", "Sony", Vec::new()),
+        });
+        shot(&mut a, "headphones");
+        a.devices.controlled.clear();
+        a.devices.jam = Some(jam());
+        shot(&mut a, "hosting");
+        a.devices.jam = None;
+        a.devices.jams.push(nori_core::sync::NearbyJam { service: "desk".into(), host: "Ana".into(), link: String::new() });
+        shot(&mut a, "nearby");
+        a.devices.jams.clear();
+        a.devices.list.push(device("mac", "Studio Mac", DeviceKind::Desktop, Some("The Moon Rose")));
+        for name in ["Kitchen", "Living room TV", "Office", "Bedroom", "Patio", "Hall", "Den", "Loft"] {
+            a.devices.targets.push(nori_plugins::CastTarget { id: name.into(), name: name.into(), plugin: "nori.dlna".into(), look: Default::default() });
+        }
+        shot(&mut a, "more");
+        a.devices.sel.at = a.devices.rows().iter().position(|r| matches!(r, crate::app::DeviceRow::More(4))).unwrap();
+        key(&mut a, KeyCode::Enter);
+        shot(&mut a, "expanded");
+    }
 }

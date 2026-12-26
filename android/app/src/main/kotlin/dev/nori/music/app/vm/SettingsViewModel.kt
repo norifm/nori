@@ -550,15 +550,11 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     /** Installed plugins' names by id, which name their kinds of profile. */
     val pluginNames: StateFlow<Map<String, String>> = nori.plugins.names
 
-    /** The plugins whose rows show on the devices sheet too: with any, the output button opens that sheet. */
-    val pluginDevices = nori.plugins.deviceCards
-
     /** A plugin's cast while one runs: the devices sheet lists its device. */
     val pluginCast = nori.plugins.cast
 
-    /** The devices plugins can cast to now, and whether one looks for them while the sheet is open. */
+    /** The devices plugins can cast to now. */
     val pluginTargets = nori.plugins.castTargets
-    val pluginsFindOutputs = nori.plugins.findsOutputs
 
     /** The music goes to [target], from whatever played it. */
     fun castTo(target: dev.nori.music.ffi.plugins.CastTarget) {

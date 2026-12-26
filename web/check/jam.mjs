@@ -87,13 +87,14 @@ async function pair(a, b) {
 
 /** Opens pane `name` in the side sheet from the player bar. */
 async function pane(page, name) {
-  if (!(await page.$(`#side #${name}`))) await page.click(`#bar [data-pane=${name}]`);
-  await page.waitForSelector(`#side #${name}`);
+  const selector = name === "devices" ? "#devices" : `#side #${name}`;
+  if (!(await page.$(selector))) await page.click(`#bar [data-pane=${name}]`);
+  await page.waitForSelector(selector);
 }
 
 const host = await open("host");
 // The worker guesses 48 kHz until a page has a sound card: music moved to the guest opens before its card.
-const guest = await open("guest", 44100);
+let guest = await open("guest", 44100);
 
 async function join(link) {
   await guest.bringToFront();
@@ -119,7 +120,8 @@ if (embedded || !only || only.includes("jam")) {
   const link = await ask(host, "jam_open", false, false, false);
   await host.waitForSelector("#jam-invite");
   expect(await fits(), "the host's admission choices fit the devices pane");
-  await host.click("#bar [data-pane=devices]");
+  await host.keyboard.press("Escape");
+  await host.waitForSelector("#devices", { hidden: true });
   const phone = { width: 320, height: 685 };
   if (embedded) await guest.setViewport(phone);
   await join(link);
@@ -198,6 +200,8 @@ if (!only || only.includes("playon")) {
   // Back here.
   const back = await heard(host);
   await host.click('#devices [data-device=""]');
+  await host.keyboard.press("Escape");
+  await host.waitForSelector("#devices", { hidden: true });
   await until(host, async () => { const n = JSON.parse(await window.ask("now")); return n.state === "Playing" && !n.device; }, null, 30000).catch(() => {});
   await until(host, async (h) => ((await window.nori.heard?.())?.seconds ?? 0) > h + 2, back, 30000).catch(() => {});
   const home = await json(host, "now");
@@ -217,6 +221,16 @@ if (embedded || !only || only.includes("jam")) {
   report.host = { link: !!link, jam: await json(host, "jam") };
   expect(typeof link === "string" && link.length > 0, "the host's jam has an invite link");
 
+  if (!only || only.includes("playon")) {
+    // The browser paired above is another control for the same host. Only an unpaired guest can join.
+    await pane(guest, "devices");
+    await guest.waitForSelector("#devices #jam-invite");
+    const paired = await json(guest, "jam");
+    const rows = await guest.$$eval("#devices .jam-row", (rows) => rows.map((row) => row.innerText));
+    expect(paired.hosting && paired.device && paired.link === link && rows.length === 1 && rows[0].includes(paired.device), "one Jam row names the paired host and offers its invite");
+    await guest.browserContext().close();
+    guest = await open("guest", 44100);
+  }
   await join(link);
   await until(guest, async () => JSON.parse(await window.ask("jam"))?.guest === true, null, 60000);
   await until(guest, async () => JSON.parse(await window.ask("now"))?.song?.title, null, 60000);
@@ -289,7 +303,9 @@ if (embedded || !only || only.includes("jam")) {
   expect((await json(host, "now")).state === "Playing", "a local pause leaves the host playing");
   await ask(host, "pause");
   await until(host, async () => JSON.parse(await window.ask("now")).state === "Paused");
-  await guest.locator("#bar .jam-audio").click();
+  // The host pauses locally before its new state reaches the guest.
+  await until(guest, async () => JSON.parse(await window.ask("now")).state === "Paused");
+  await guest.locator('#bar .jam-audio[data-audio="Paused"]:enabled').click();
   await guest.waitForSelector('#bar .jam-audio[data-audio="HostPaused"]:disabled');
   await ask(host, "play_on");
   await guest.waitForSelector("#bar .vol input", { visible: true });
@@ -324,6 +340,9 @@ if (embedded || !only || only.includes("jam")) {
   // Under Ask me first the guest waits outside, with nothing made up about who is in there, and its Home fills
   // by itself once the host lets it in.
   if (!embedded) {
+    // The queue shows who knocks itself; with it closed a note does.
+    if (await host.$("#side #queue")) await host.click("#bar [data-pane=queue]");
+    await host.waitForSelector("#side #queue", { hidden: true });
     const asking = await ask(host, "jam_open", true, true, false);
     await join(asking);
     await until(guest, () => document.querySelector("#jam-note") && document.querySelector(".library-wait"), null, 60000);
