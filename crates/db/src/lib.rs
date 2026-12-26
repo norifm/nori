@@ -609,8 +609,8 @@ const OWN_TABLES: [&str; 8] = [
 ];
 
 /// Gives what the user did in profile `old` to `into`, a profile of the same account: history, favorites,
-/// playlists made here. Where both have a row, that of `into` stays. Returns whether `old` still holds
-/// files: its downloads, named after it, stay with it.
+/// playlists made here. Listening totals add up. Other conflicts keep the row in `into`. Returns whether
+/// `old` still holds files: its downloads, named after it, stay with it.
 pub fn merge_server(c: &mut Connection, old: &str, into: &str) -> rusqlite::Result<bool> {
     let tx = c.transaction()?;
     // The settings are open before the first library made its tables.
@@ -631,7 +631,8 @@ pub fn merge_server(c: &mut Connection, old: &str, into: &str) -> rusqlite::Resu
         tx.execute(
             "INSERT INTO song_stats SELECT ?2, song_id, plays, skips, last_played_ms, heard_ms_total, taste FROM song_stats WHERE server=?1
              ON CONFLICT(server, song_id) DO UPDATE SET plays=plays+excluded.plays, skips=skips+excluded.skips,
-               last_played_ms=max(last_played_ms, excluded.last_played_ms), heard_ms_total=heard_ms_total+excluded.heard_ms_total",
+               last_played_ms=max(last_played_ms, excluded.last_played_ms), heard_ms_total=heard_ms_total+excluded.heard_ms_total,
+               taste=taste+excluded.taste",
             [old, into],
         )?;
         tx.execute("DELETE FROM song_stats WHERE server=?1", [old])?;
@@ -1280,7 +1281,7 @@ mod tests {
         let mut c = open(dir.join("nori.db").to_str().unwrap(), "old").unwrap();
         c.execute_batch(
             r#"INSERT INTO plays(server, song_id, started_ms, heard_ms, duration_ms, completed, skipped, hour, day) VALUES('old','s',1,1,1,1,0,0,0), ('new','s',2,1,1,1,0,0,0);
-               INSERT INTO song_stats VALUES('old','s',2,1,5,10,0), ('new','s',3,0,4,20,0), ('old','t',1,0,1,1,0);
+               INSERT INTO song_stats VALUES('old','s',2,1,5,10,1.5), ('new','s',3,0,4,20,2), ('old','t',1,0,1,1,0);
                INSERT INTO searches VALUES('old','blue',1), ('new','blue',2);
                INSERT INTO mixed_playlists VALUES('old','1','Old',1), ('new','1','New',1);
                INSERT INTO mixed_playlist_songs VALUES('old','1',0,'a'), ('new','1',0,'b');
@@ -1291,6 +1292,7 @@ mod tests {
         assert!(!merge_server(&mut c, "old", "new").unwrap(), "a cached page is no file");
         let one = |sql: &str| c.query_row(sql, [], |r| r.get::<_, String>(0)).unwrap();
         assert_eq!(one("SELECT count(*) || '' FROM plays WHERE server='new'"), "2");
+        assert_eq!(c.query_row("SELECT taste FROM song_stats WHERE server='new' AND song_id='s'", [], |r| r.get::<_, f64>(0)).unwrap(), 3.5);
         assert_eq!(one("SELECT group_concat(song_id || plays || skips || last_played_ms || '-' || heard_ms_total) FROM song_stats WHERE server='new'"), "s515-30,t101-1");
         assert_eq!(one("SELECT group_concat(ts) || '' FROM searches WHERE server='new'"), "2");
         assert_eq!(one("SELECT group_concat(p.name || s.song) FROM mixed_playlists p JOIN mixed_playlist_songs s ON s.server=p.server AND s.playlist=p.id WHERE p.server='new'"), "Newb,Olda");
