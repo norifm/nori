@@ -138,8 +138,9 @@ impl Session {
     /// The fetch for the songs after entry `after` returned `count`: whether to append them
     /// (`Refill::arrived`). Clients ask through `Client::autofill_arrived`, which also records the picks.
     pub fn autofill_arrived(&self, count: u32, after: Option<u64>) -> bool {
-        let end = self.end_entry();
-        self.refill.lock().arrived(count as usize, after, end)
+        // Repeat can turn on without changing the last entry. Let Refill clear only the matching fetch and its waiting next.
+        let (ok, _, end) = self.refill_facts();
+        self.refill.lock().arrived(if ok { count as usize } else { 0 }, after, end)
     }
 
 
@@ -494,6 +495,22 @@ mod tests {
         let played = s.end_entry();
         assert!(!s.autofill_arrived(15, restored), "the restored queue's songs stay out");
         assert!(s.autofill_arrived(15, played));
+    }
+
+    #[test]
+    fn repeat_drops_a_pending_refill_and_its_next() {
+        use nori_player::playlist::{Hand, REPEAT_ALL, REPEAT_OFF};
+        let s = crate::playlist::tests::session(&["last"], 0);
+        let after = s.end_entry();
+        assert_eq!(s.autofill_next_at(1_000), FillNext::Fetch);
+        s.repeat(REPEAT_ALL);
+        assert!(!s.autofill_arrived(1, after));
+
+        s.repeat(REPEAT_OFF);
+        assert!(s.autofill_start(), "the same end can fetch again");
+        assert!(s.autofill_arrived(1, after));
+        s.take(1, vec![ItemKey::own("new")], vec![Hand::Auto]);
+        assert!(!s.autofill_landed_at(1_500), "the previous next was canceled");
     }
 
     #[test]

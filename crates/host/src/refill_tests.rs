@@ -42,7 +42,7 @@ fn caught_up(s: &Session) {
 
 #[test]
 fn late_autofill_respects_playback_and_new_queues() {
-    for action in ["ended", "paused", "replaced", "stale_resume"] {
+    for action in ["ended", "paused", "repeat", "replaced", "stale_resume"] {
         let dir = nori_testdir::TempDir::new("host-refill");
         let prefs = nori_core::settings_store::Settings::new();
         let mut p = prefs.open(&dir.join("app.db").to_string_lossy()).unwrap();
@@ -75,7 +75,9 @@ fn late_autofill_respects_playback_and_new_queues() {
         // The session's own request, which this test answers itself (`filled`) once the queue has moved on.
         assert!(asked.recv_timeout(nori_testdir::STUCK).is_ok(), "the album begins its autofill request");
         let previous_end = s.core.session.playlist(|p| p.seqs()[1]);
-        if action == "paused" {
+        if action == "repeat" {
+            s.repeat(nori_core::rules::REPEAT_ALL);
+        } else if action == "paused" {
             time.run(Duration::from_millis(1_200));
             s.engine.pause();
             assert!(time.until(Duration::from_secs(2), || s.engine.status().state == State::Paused));
@@ -113,6 +115,7 @@ fn late_autofill_respects_playback_and_new_queues() {
         match action {
             "ended" => assert!(heard >= 88_200, "late autoplay must produce the next song: heard {heard} samples"),
             "paused" => assert_eq!(heard, 0, "autoplay preserves an explicit pause"),
+            "repeat" => assert_eq!(ids, [ItemKey::own("a"), ItemKey::own("b")], "repeat all keeps the original album"),
             "replaced" => assert_eq!(ids, [nori_core::ItemKey::own("d")], "the old album's refill leaves the new queue alone"),
             "stale_resume" => assert_eq!(heard, 0, "the same song in a new queue has a different entry"),
             _ => unreachable!(),
