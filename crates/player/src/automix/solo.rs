@@ -332,15 +332,23 @@ impl Follow {
     /// All bands one step on, with room for the gates' sums (reset, update, new) from the input and from the state.
     fn step(&self, x: &[f32], state: &mut [f32], sums: &mut [Vec<f32>; 2], rounded: &mut Rounded) {
         let [a, b] = sums;
-        self.input.run_on(&self.input_bias, x, a, rounded);
-        self.kept.run_on(&self.kept_bias, state, b, rounded);
+        self.input.run(x, a, rounded);
+        self.kept.run(state, b, rounded);
         let hidden = self.kept.inputs;
         for ((a, b), state) in a.chunks_exact(3 * hidden).zip(b.chunks_exact(3 * hidden)).zip(state.chunks_exact_mut(hidden)) {
-            let eights = |x: &[f32], gate: usize, i: usize| f32x8::from_array(x[gate * hidden..].as_chunks::<8>().0[i]);
             for (i, state) in state.as_chunks_mut::<8>().0.iter_mut().enumerate() {
-                let reset = sigmoid(eights(a, 0, i) + eights(b, 0, i));
-                let update = sigmoid(eights(a, 1, i) + eights(b, 1, i));
-                let new = tanh(eights(a, 2, i) + reset * eights(b, 2, i));
+                // Add each bias as we read its gate, saving two passes over the sums.
+                let gate = |g: usize| {
+                    let at = g * (hidden / 8) + i;
+                    let read = |x: &[f32]| f32x8::from_array(x.as_chunks::<8>().0[at]);
+                    (read(a) + read(&self.input_bias), read(b) + read(&self.kept_bias))
+                };
+                let (x, h) = gate(0);
+                let reset = sigmoid(x + h);
+                let (x, h) = gate(1);
+                let update = sigmoid(x + h);
+                let (x, h) = gate(2);
+                let new = tanh(x + reset * h);
                 *state = (new + update * (f32x8::from_array(*state) - new)).to_array();
             }
         }
