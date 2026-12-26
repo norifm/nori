@@ -1018,6 +1018,8 @@ class PlaybackService : MediaLibraryService() {
             if (!op.play) playWhenReady = false
             super.setMediaItems(made, c.at?.toInt() ?: 0, from)
             onQueueSet?.invoke()
+            // Saved at once: the device it came from has given it away.
+            persistQueue(false)
             prepare()
             playWhenReady = op.play
         }

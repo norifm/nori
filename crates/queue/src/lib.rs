@@ -46,6 +46,9 @@ pub struct Session {
     scrobbles: Mutex<Option<Arc<dyn scrobble::Scrobbles>>>,
     /// A jam hosted here lets its guests listen along ([`Session::listened_along`]).
     along: AtomicBool,
+    /// Music handed here that a jam's guests go on hearing: its place, ms, and when it was there
+    /// ([`nori_time::device_us`]).
+    running: Mutex<Option<(i64, i64)>>,
     /// The wall clock, ms since the epoch, that times an undo's window and how long songs stay registered.
     clock: fn() -> i64,
 }
@@ -70,7 +73,7 @@ impl Session {
         let db = Arc::new(nori_db::Profile::default());
         let read = settings.clone();
         let planner = Planner::new(db.clone(), Box::new(move || read.transition_prefs()));
-        Session { settings, db, planner, queue: Default::default(), store: Default::default(), controls: Default::default(), refill: Default::default(), scrobbler: Default::default(), deciders: Default::default(), decided: Default::default(), scrobbles: Default::default(), along: AtomicBool::new(false), clock }
+        Session { settings, db, planner, queue: Default::default(), store: Default::default(), controls: Default::default(), refill: Default::default(), scrobbler: Default::default(), deciders: Default::default(), decided: Default::default(), scrobbles: Default::default(), along: AtomicBool::new(false), running: Mutex::default(), clock }
     }
 
     /// Guests play in step with this device: its player says its place to the ms.
@@ -81,7 +84,24 @@ impl Session {
     pub fn set_listened_along(&self, on: bool) {
         self.along.store(on, Ordering::Relaxed);
     }
+
+    /// The queue about to be given to the player is of a jam handed to this device, whose guests go on
+    /// hearing it: it is at `ms` of its song now, and a start there joins them.
+    pub fn runs_on_from(&self, ms: i64) {
+        *self.running.lock() = Some((ms, nori_time::device_us()));
+    }
+
+    /// How long ago music others go on hearing was at `ms`, where it is about to start, µs. Told once, and
+    /// only while they would still wait for it.
+    pub fn runs_on(&self, ms: i64) -> Option<i64> {
+        let (from, at_us) = self.running.lock().take()?;
+        let ago_us = nori_time::device_us() - at_us;
+        (from == ms && (0..RUNS_ON_US).contains(&ago_us)).then_some(ago_us)
+    }
 }
+
+/// How long a jam's guests hear its music on by themselves while it moves to another device, µs.
+const RUNS_ON_US: i64 = 10_000_000;
 
 /// Over settings of its own, never opened (the defaults).
 impl Default for Session {

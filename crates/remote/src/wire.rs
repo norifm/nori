@@ -760,6 +760,9 @@ pub struct JamState {
     /// For the host's own devices, which act as the host too. Guests are not told.
     #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
     pub desk: Option<JamDesk>,
+    /// The music is on its way to another of the host's devices: guests play on until that one says where.
+    #[serde(skip_serializing_if = "unset")]
+    pub moves: bool,
 }
 
 /// What a jam's host sees that its guests do not. The invite is not in it: a state crosses the network

@@ -38,7 +38,9 @@ const AHEAD_MS: u64 = 1000;
 enum Order {
     /// Stop where it is, keeping what it holds.
     Pause,
-    Resume,
+    /// Go on; with `at`, the first frame plays at that frame of the AudioContext's, what is late by then
+    /// passed over.
+    Resume { at: Option<f64> },
     /// Drop what it holds, answered with the frames dropped ([`Nori::flushed`]).
     Flush,
     /// Fade to `to` over `ms`, from `from` or where it is.
@@ -55,26 +57,47 @@ struct Card {
     playing: bool,
     /// The AudioContext's rate.
     rate: u32,
-    /// From the AudioContext to the ear, µs.
-    ear_us: u64,
-    /// Frames pulled for the worklet, and those it had played at its last report, made at `reported_ms`.
+    /// From the AudioContext to the ear, ms.
+    ear_ms: f64,
+    /// What is heard: the AudioContext's time, ms, less the time here ([`Nori::card_heard`]), and whether
+    /// that is to be relied on: before there is an AudioContext, and just after it starts, it is a guess.
+    heard_ms: f64,
+    steady: bool,
+    /// Frames pulled for the worklet, and those it had played when it last said so, up to the
+    /// AudioContext's frame `frame`.
     sent: u64,
     played: u64,
-    reported_ms: f64,
+    frame: f64,
+    /// The music plays from `frame` on: the worklet said so, or was told when to start. Until then what is
+    /// heard stands still.
+    runs: bool,
+    /// When the first frame after the next resume is to be heard ([`AudioOutput::start_at`]), ms from the
+    /// time here to it in the AudioContext's.
+    start_at: Option<f64>,
     orders: Vec<Order>,
     /// Flushes the worklet has not answered: nothing is pulled until it has given back what it dropped.
     flushing: u32,
 }
 
+/// How long an order and the music after it take to the worklet, ms.
+const HAND_OVER_MS: f64 = 50.0;
+
+/// The time on this worker's clock, ms since the epoch, as the page tells the AudioContext's.
+fn time_ms() -> f64 {
+    thread_local!(static CLOCK: Option<(web_sys::Performance, f64)> = js_sys::global().dyn_into::<web_sys::WorkerGlobalScope>().ok().and_then(|w| w.performance()).map(|p| { let origin = p.time_origin(); (p, origin) }));
+    CLOCK.with(|c| c.as_ref().map_or_else(js_sys::Date::now, |(p, origin)| origin + p.now()))
+}
+
 impl Card {
-    /// Frames the worklet holds now: those sent less those played by its last report and since.
-    fn holds(&self) -> u64 {
-        let held = self.sent.saturating_sub(self.played);
-        if !self.playing {
-            return held;
-        }
-        let since = (js_sys::Date::now() - self.reported_ms).max(0.0) * self.rate as f64 / 1000.0;
-        held.saturating_sub(since as u64)
+    /// The AudioContext's frame heard now.
+    fn heard_frame(&self) -> f64 {
+        (time_ms() + self.heard_ms) * self.rate as f64 / 1000.0
+    }
+
+    /// The AudioContext's frame after which the music sent has played: it is counted on its clock, as a
+    /// message from the worklet comes when both threads get to it.
+    fn end_frame(&self) -> f64 {
+        self.frame + self.sent.saturating_sub(self.played) as f64
     }
 }
 
@@ -102,14 +125,34 @@ impl AudioOutput for Output {
     fn resume(&mut self) {
         let mut card = self.0.lock();
         card.playing = true;
-        // What was played before the pause was reported as it stopped: it goes on from now.
-        card.reported_ms = js_sys::Date::now();
-        card.orders.push(Order::Resume);
+        let at = card.start_at.take().map(|ms| (ms * card.rate as f64 / 1000.0).round());
+        card.runs = at.is_some();
+        card.frame = at.unwrap_or(card.frame);
+        card.orders.push(Order::Resume { at });
     }
 
     fn latency_us(&self) -> u64 {
         let card = self.0.lock();
-        card.holds() * 1_000_000 / card.rate.max(1) as u64 + card.ear_us
+        let rate = card.rate.max(1) as f64;
+        let ms = if card.playing && card.runs {
+            (card.end_frame() - card.heard_frame()) * 1000.0 / rate
+        } else {
+            card.sent.saturating_sub(card.played) as f64 * 1000.0 / rate + card.ear_ms
+        };
+        (ms.max(0.0) * 1000.0) as u64
+    }
+
+    fn start_lead_us(&self) -> i64 {
+        ((self.0.lock().ear_ms + HAND_OVER_MS) * 1000.0) as i64
+    }
+
+    fn keeps_time(&self) -> bool {
+        self.0.lock().steady
+    }
+
+    fn start_at(&mut self, in_us: i64) {
+        let mut card = self.0.lock();
+        card.start_at = Some(time_ms() + in_us as f64 / 1000.0 + card.heard_ms);
     }
 
     fn rewind_us(&self) -> u64 {
@@ -141,6 +184,10 @@ impl AudioOutput for Output {
     }
 
     fn close(&mut self) {
+        // What the worklet still holds was let go with the rest: it would play before the next music.
+        if self.holding() {
+            self.flush();
+        }
         self.0.lock().feed = None;
     }
 }
@@ -480,13 +527,12 @@ impl Nori {
 /// The player.
 #[wasm_bindgen]
 impl Nori {
-    /// The AudioContext's rate and its latency to the ear. Music opened before at another rate (played
+    /// The AudioContext's rate. Music opened before at another rate (played
     /// from another device before this page had a sound card) plays on through an output opened again.
-    pub fn set_card(&self, rate: u32, ear_ms: f64) {
+    pub fn set_card(&self, rate: u32) {
         let reopen = {
             let mut card = self.live.card.lock();
             card.rate = rate;
-            card.ear_us = (ear_ms.max(0.0) * 1000.0) as u64;
             card.feed.as_ref().is_some_and(|f| f.format().rate != rate)
         };
         if reopen {
@@ -964,7 +1010,7 @@ impl Nori {
             .into_iter()
             .map(|o| match o {
                 Order::Pause => json!({ "do": "pause" }),
-                Order::Resume => json!({ "do": "resume" }),
+                Order::Resume { at } => json!({ "do": "resume", "at": at }),
                 Order::Flush => json!({ "do": "flush" }),
                 Order::Ramp { from, to, ms } => json!({ "do": "ramp", "from": from, "to": to, "ms": ms }),
                 Order::Volume { level } => json!({ "do": "volume", "level": level }),
@@ -974,16 +1020,31 @@ impl Nori {
     }
 
     /// The worklet's report: `played` frames in all.
-    pub fn played(&self, played: f64) {
+    pub fn played(&self, played: f64, frame: f64, runs: bool) {
         let mut card = self.live.card.lock();
+        // Dry, it plays on once it holds enough again.
+        card.runs = runs;
         card.played = played as u64;
-        card.reported_ms = js_sys::Date::now();
+        card.frame = frame;
+    }
+
+    /// The AudioContext's time `context_ms` was heard at `at_ms` (since the epoch), and what it makes now
+    /// is heard `ear_ms` later; not `steady`, it is told again soon.
+    pub fn card_heard(&self, context_ms: f64, at_ms: f64, ear_ms: f64, steady: bool) {
+        let mut card = self.live.card.lock();
+        (card.heard_ms, card.ear_ms, card.steady) = (context_ms - at_ms, ear_ms.max(0.0), steady);
+    }
+
+    /// Other devices play in step with this one, or it with another: when each sample is heard matters,
+    /// and the sound card's clock runs at its own pace.
+    pub fn in_step(&self) -> bool {
+        self.with(|h| h.remote().is_some_and(|r| r.in_step())).unwrap_or(false)
     }
 
     /// The worklet answered `flushes` flushes, dropping `dropped` frames it held: they are taken back
     /// from the ring, as far as the flush kept them, so the place heard stays exact.
-    pub fn flushed(&self, played: f64, dropped: f64, flushes: u32) {
-        self.played(played);
+    pub fn flushed(&self, played: f64, frame: f64, runs: bool, dropped: f64, flushes: u32) {
+        self.played(played, frame, runs);
         let mut card = self.live.card.lock();
         let dropped = dropped as u64;
         card.sent = card.sent.saturating_sub(dropped);

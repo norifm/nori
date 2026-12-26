@@ -206,9 +206,9 @@ fn mix(at_ms: i64, secs: f64, tempo: f32, ramp_s: f64) -> Plan {
     Plan { incoming_id: ItemKey::own("b"), mixer: t, awaits_analysis: false }
 }
 
-/// The simulated app, planning a fixed mix out of `a` (or none), keeping the engine's log lines, and
-/// whether a device plays in step with it.
-struct Planned(sim::App, Option<Plan>, Arc<Mutex<Vec<String>>>, Arc<AtomicBool>);
+/// The simulated app, planning a fixed mix out of `a` (or none), keeping the engine's log lines, whether a
+/// device plays in step with it, and where others hear the music about to start ([`App::runs_on`]).
+struct Planned(sim::App, Option<Plan>, Arc<Mutex<Vec<String>>>, Arc<AtomicBool>, Arc<Mutex<Option<(i64, i64)>>>, Virtual);
 
 impl Host for Planned {
     fn plan_for(&mut self, id_key: &ItemKey, _seq: u64) -> Option<Plan> {
@@ -248,6 +248,10 @@ impl App for Planned {
     fn listened_along(&self) -> bool {
         self.3.load(Ordering::Relaxed)
     }
+    fn runs_on(&mut self, ms: i64) -> Option<i64> {
+        let (from, at_ns) = self.4.lock().take()?;
+        (from == ms).then_some((self.5.now_ns() - at_ns) / 1000)
+    }
     fn gain(&mut self, list: &Playlist, index: usize) -> f32 {
         self.0.gain(list, index)
     }
@@ -270,6 +274,8 @@ struct Pull {
     /// For this long after each resume the card says it holds only what it pulled, not its delay (an
     /// Android track before its first timestamp), ns.
     unsure_ns: i64,
+    /// Until then the card reads its own clock 17 ms wrong, and says that it can't keep time.
+    guesses_until_ns: i64,
     resumed_ns: i64,
     resumes: usize,
     /// When each block was pulled, ns.
@@ -400,6 +406,7 @@ impl AudioOutput for Card {
         let Some(at) = p.pulled_at else { return 0 };
         let now = self.1.now_ns();
         let delay = if now < p.resumed_ns + p.unsure_ns { 0 } else { p.delay_ns };
+        let delay = if now < p.guesses_until_ns { delay + 17_000_000 } else { delay };
         let spike = if p.spike_every_s > 0 && now / 1_000_000_000 % p.spike_every_s == 0 { p.spike_ns } else { 0 };
         if p.holds_ns > 0 {
             // As a phone's track says it: the frames it holds, at their nominal rate.
@@ -412,6 +419,9 @@ impl AudioOutput for Card {
     }
     fn start_latency_us(&self) -> u64 {
         self.0.lock().start_latency_us
+    }
+    fn keeps_time(&self) -> bool {
+        self.1.now_ns() >= self.0.lock().guesses_until_ns
     }
     fn takes_float(&mut self) -> bool {
         true
@@ -521,6 +531,8 @@ struct Rig {
     logs: Arc<Mutex<Vec<String>>>,
     /// A device plays in step with this one (on unless a test turns it off).
     along: Arc<AtomicBool>,
+    /// The place others hear the music at, handed to this engine, and when (ns).
+    runs_on: Arc<Mutex<Option<(i64, i64)>>>,
 }
 
 impl Rig {
@@ -540,7 +552,8 @@ impl Rig {
         let net = library.1.clone();
         let logs: Arc<Mutex<Vec<String>>> = Arc::default();
         let along = Arc::new(AtomicBool::new(true));
-        let engine = Engine::start_on(library, Planned(app, plan, logs.clone(), along.clone()), queue, Box::new(card.clone()), None, config, clock.clone(), move |e| {
+        let runs_on: Arc<Mutex<Option<(i64, i64)>>> = Arc::default();
+        let engine = Engine::start_on(library, Planned(app, plan, logs.clone(), along.clone(), runs_on.clone(), clock.clone()), queue, Box::new(card.clone()), None, config, clock.clone(), move |e| {
             let ns = e_clock.now_ns();
             // As a host tells its remote: the status on the events that move the place.
             if matches!(e, Event::Placed { .. } | Event::Position { .. } | Event::Song { .. } | Event::State(_)
@@ -561,7 +574,7 @@ impl Rig {
         let engine = Arc::new(engine);
         let _ = slot.set(engine.clone());
         engine.queue_changed();
-        Rig { engine, time: Stepper::new(clock, card.0.clone()), card, said, events, net, logs, along }
+        Rig { engine, time: Stepper::new(clock, card.0.clone()), card, said, events, net, logs, along, runs_on }
     }
 
     fn now_ns(&self) -> i64 {
@@ -1360,6 +1373,25 @@ fn a_guest_uses_the_music_ready_after_a_late_answer() {
     }
 }
 
+/// A browser's card just opened reads its clock wrong at first: a guest starts once it reads right, in step
+/// from its first sound, and learns nothing wrong for its next start.
+#[test]
+fn a_guest_starts_once_its_card_keeps_time() {
+    let a = song(60.0, 1, None);
+    let mut jam = Jam::new(&[("a", &a)], None, Settings::default(), &two_ways()[..1]);
+    jam.host.engine.play_at(0, 0);
+    jam.run(1_000);
+    let joined = jam.now_ns();
+    jam.guests[0].rig.card.0.lock().guesses_until_ns = joined + 600_000_000;
+    jam.join(0);
+    in_step(&mut jam, 650, 1_000, 1.0, 2.0);
+    let first_ms = (jam.guests[0].rig.card.0.lock().pulls[0].0 - joined) / 1_000_000;
+    assert!((600..=650).contains(&first_ms), "the first pull was {first_ms} ms after joining");
+    jam.host.engine.seek(35_000);
+    in_step(&mut jam, 650, 2_000, 1.0, 2.0);
+    assert_eq!(jam.guests[0].rig.card.0.lock().resumes, 2, "one start and one seek");
+}
+
 /// A route's estimate is available only after opening the output. The first song uses it,
 /// then the guest's output clock revises it for the next seek.
 #[test]
@@ -1453,6 +1485,168 @@ fn a_guest_whose_output_settles_late_slips_rather_than_restarts() {
         assert_eq!(jam.guests[0].rig.card.0.lock().resumes, 1, "unsure {unsure_ms} ms: started once");
         assert_eq!(jam.guests[0].rig.engine.status().underruns, 0);
     }
+}
+
+/// A host that says it plays before its output does (a sound card starting) puts its place right once it
+/// is heard: its guests, just started themselves, are in step again within a second.
+#[test]
+fn guests_follow_a_host_that_puts_its_start_right() {
+    let (a, b) = (song(60.0, 1, None), song(60.0, 2, None));
+    let mut jam = Jam::joined(&[("a", &a), ("b", &b)], None, Settings::default(), &two_ways(), 0);
+    in_step(&mut jam, 2_000, 1_000, 2.5, 5.0);
+    jam.host.engine.pause();
+    jam.run(1_000);
+    {
+        let mut card = jam.host.card.0.lock();
+        card.delay_ns = 170_000_000;
+        card.unsure_ns = 400_000_000;
+    }
+    jam.host.engine.next();
+    jam.host.engine.play();
+    in_step(&mut jam, 1_500, 3_000, 2.5, 5.0);
+}
+
+/// A host skips to a song and seeks in it while the bytes are slow to come and its card is slow to sound:
+/// it says it plays once each is heard and not before, as its guests start at that word.
+#[test]
+fn a_host_says_it_plays_only_once_its_new_place_is_heard() {
+    let (a, b) = (song(60.0, 1, None), song(60.0, 2, None));
+    let mut jam = Jam::new(&[("a", &a), ("b", &b)], None, Settings::default(), &two_ways()[..1]);
+    jam.host.card.0.lock().delay_ns = 100_000_000;
+    jam.host.engine.play_at(0, 0);
+    jam.run(1_000);
+    jam.join(0);
+    in_step(&mut jam, 2_000, 1_000, 2.5, 5.0);
+    let plays = |jam: &mut Jam| {
+        let said = |jam: &Jam| jam.host.engine.status();
+        let (mut was, mut plays) = (true, 0);
+        for _ in 0..300 {
+            jam.run(5);
+            let s = said(jam);
+            let now = s.state == nori_engine::State::Playing && !s.buffering;
+            plays += (now && !was) as i32;
+            was = now;
+        }
+        plays
+    };
+    for slow_ms in [0, 60, 300] {
+        for seek in [false, true] {
+            jam.host.net.stalled_until.store(jam.now_ns() + slow_ms * 1_000_000, Ordering::Relaxed);
+            if seek {
+                jam.host.engine.seek(30_000);
+            } else {
+                jam.host.engine.play_at(1, 0);
+            }
+            assert_eq!(plays(&mut jam), 1, "{slow_ms} ms, {}", if seek { "a seek" } else { "a skip" });
+            in_step(&mut jam, 500, 1_000, 2.5, 5.0);
+        }
+    }
+}
+
+/// A jam's music goes to another of its host's devices, whose guests hear it on meanwhile: that one starts where
+/// they are by then, however slow its song is to come and its card to sound, and says it plays only once it is
+/// heard. From then on it plays by itself.
+#[test]
+fn a_device_taking_a_jams_music_starts_where_the_guests_are() {
+    let a = song(60.0, 1, None);
+    // The last as a browser's: its card is made once music is there to play, and reads its clock wrong at first.
+    for (slow_ms, delay_ms, guesses_ms, card_ms) in [(0, 0, 0, 0), (0, 150, 0, 0), (600, 0, 0, 0), (2_000, 40, 0, 0), (0, 0, 900, 0), (0, 20, 700, 400)] {
+        for parked in [false, true] {
+            let case = format!("{slow_ms} ms to come, {delay_ms} ms to sound, a card that guesses for {guesses_ms} ms, made after {card_ms} ms, parked {parked}");
+            let host = Rig::new(&[("a", &a)], None, Settings::default());
+            host.run(500);
+            let from = host.now_ns();
+            {
+                let mut card = host.card.0.lock();
+                (card.delay_ns, card.start_latency_us, card.guesses_until_ns) = (delay_ms * 1_000_000, delay_ms as u64 * 1_000, from + guesses_ms * 1_000_000);
+            }
+            host.net.stalled_until.store(from + slow_ms * 1_000_000, Ordering::Relaxed);
+            // At 20 s now, for whoever hears it.
+            *host.runs_on.lock() = Some((20_000, from));
+            if parked {
+                host.engine.park_at(0, 20_000);
+                host.engine.play();
+            } else {
+                host.engine.play_at(0, 20_000);
+            }
+            let there = |ns: i64| 20_000.0 + (ns - from) as f64 / 1e6;
+            let mut gaps = Gaps::default();
+            let mut said = None;
+            for step in 0..900 {
+                host.run(5);
+                if card_ms > 0 && step == card_ms / 5 {
+                    host.engine.set_card(Box::new(host.card.clone()), None, false);
+                }
+                let (ns, s) = (host.now_ns(), host.engine.status());
+                assert_eq!(s.state, nori_engine::State::Playing, "{case}: on its way, it plays");
+                if !s.buffering && said.is_none() {
+                    said = Some(ns);
+                }
+                if let Some(heard) = host.card.place_at(ns, there(ns)) {
+                    let said = said.unwrap_or_else(|| panic!("{case}: heard and not said"));
+                    // As it fades in the sawtooth can't be read.
+                    if ns - said >= 50_000_000 {
+                        gaps.0.push(heard - there(ns));
+                    }
+                }
+                if let Some((_, says)) = host.followed(ns).filter(|_| said.is_some()) {
+                    assert!((says - there(ns)).abs() < 6.0, "{case}: says {says:.0} at {:.0}", there(ns));
+                }
+            }
+            eprintln!("{case}: {gaps}, {} ms until it was heard", said.map_or(0, |at| (at - from) / 1_000_000));
+            assert!(gaps.within(300, 3.0, 6.0), "{case}: {gaps}");
+            assert_eq!(host.card.0.lock().resumes, 1, "{case}: one start");
+            assert!(!host.events.lock().iter().any(|(_, e)| matches!(e, Event::Following(Some(_)))), "{case}: it follows no one");
+            // Its own player: a seek is obeyed.
+            host.engine.seek(5_000);
+            host.run(1_000);
+            let at = host.followed(host.now_ns()).expect("said").1;
+            assert!((5_500.0..6_100.0).contains(&at), "{case}: at {at:.0} ms");
+        }
+    }
+}
+
+/// Pressed while the music handed here is still on its way: each button does what it says, once.
+#[test]
+fn a_press_before_handed_music_is_heard_is_obeyed() {
+    let (a, b) = (song(60.0, 1, None), song(60.0, 2, None));
+    let handed = || {
+        let host = Rig::new(&[("a", &a), ("b", &b)], None, Settings::default());
+        host.run(500);
+        host.net.stalled_until.store(host.now_ns() + 1_000_000_000, Ordering::Relaxed);
+        *host.runs_on.lock() = Some((20_000, host.now_ns()));
+        host.engine.play_at(0, 20_000);
+        host.run(100);
+        host
+    };
+    let after = |host: &Rig| {
+        host.run(2_500);
+        let (index, ms) = host.followed(host.now_ns()).expect("said");
+        (host.engine.status().state, index, ms as i64)
+    };
+    for toggle in [false, true] {
+        let host = handed();
+        if toggle { host.engine.toggle() } else { host.engine.pause() }
+        let (state, index, ms) = after(&host);
+        assert_eq!((state, index), (nori_engine::State::Paused, 0));
+        assert!((20_000..20_600).contains(&ms), "paused at {ms}");
+        assert!(host.card.0.lock().heard.is_empty(), "and silent");
+        host.engine.play();
+        let (state, _, later) = after(&host);
+        assert!(state == nori_engine::State::Playing && (ms + 2_000..ms + 2_600).contains(&later), "plays on from there: {later}");
+    }
+    let host = handed();
+    host.engine.seek(40_000);
+    let (state, index, ms) = after(&host);
+    assert!(state == nori_engine::State::Playing && index == 0 && (41_000..42_600).contains(&ms), "sought: {state:?} {ms}");
+    let host = handed();
+    host.engine.next();
+    let (state, index, ms) = after(&host);
+    assert!(state == nori_engine::State::Playing && index == 1 && ms < 2_600, "next: {state:?} {index} {ms}");
+    let host = handed();
+    host.engine.play();
+    let (state, index, ms) = after(&host);
+    assert!(state == nori_engine::State::Playing && index == 0 && (22_500..22_700).contains(&ms), "a play changes nothing: {state:?} {ms}");
 }
 
 /// Guests whose cards play a little fast or slow against their clocks (each its own crystal), for five

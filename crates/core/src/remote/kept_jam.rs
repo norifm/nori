@@ -46,6 +46,9 @@ struct Kept<J> {
 struct Handoff {
     jam: Kept<Jam>,
     until: Until,
+    /// Guests are in it, to whom the music goes on meanwhile.
+    #[serde(default)]
+    guests: bool,
 }
 
 /// When an offer lapses, by the clock the device that offers dated it with.
@@ -160,7 +163,7 @@ pub(super) fn handoff(seal: &JamSeal, h: &mut Hosted, until: Until, rows: Option
     }
     jam.each_waiting(out);
     let kept = Kept { link: h.link.clone(), profile: String::new(), seal: seal.kept_text()?, along: h.along, nearby: h.nearby, jam, generation: Some(next), starts: 0, offered_as: 0 };
-    let text = serde_json::to_string(&Handoff { jam: kept, until }).ok()?;
+    let text = serde_json::to_string(&Handoff { jam: kept, until, guests: h.along && h.jam.state().members.len() > 1 }).ok()?;
     h.offered_as = next;
     Some((text, named(seal, next)))
 }
@@ -190,6 +193,7 @@ impl Taken {
 pub(super) struct Offered {
     pub(super) taken: Taken,
     until: Until,
+    guests: bool,
 }
 
 /// The offers this device took that could be handed to it again: each jam's room and generation, and when it
@@ -210,10 +214,10 @@ fn taken_before(settings: &Settings, server_us: Option<i64>, unix_ms: i64) -> Ve
 impl Offered {
     /// What [`handoff`] wrote, `name` naming its songs as this device does.
     pub(super) fn from_text(text: &str, name: impl FnMut(&mut Song)) -> Option<Offered> {
-        let Handoff { mut jam, until } = serde_json::from_str(text).ok()?;
+        let Handoff { mut jam, until, guests } = serde_json::from_str(text).ok()?;
         jam.jam.each_waiting(name);
         let generation = jam.generation.filter(|g| *g < 0xffff)?;
-        Some(Offered { taken: Taken::of(jam, generation, 0)?, until })
+        Some(Offered { taken: Taken::of(jam, generation, 0)?, until, guests })
     }
 
     /// Which jam and generation it is ([`handoff`]).
@@ -227,6 +231,17 @@ impl Offered {
         let (room, own) = (self.taken.seal.room(), generation(&self.taken.seal));
         let before = taken_before(settings, server_us, unix_ms);
         self.until.passed(server_us, unix_ms) != Some(false) || before.len() >= TAKEN_KEPT || before.iter().any(|(r, g, _)| r == room.as_str() && *g >= own)
+    }
+
+    /// How long ago a jam with guests was handed over, ms; None for one without. Two devices' clocks may be a
+    /// little apart: never before now.
+    pub(super) fn guests_wait(&self, server_us: Option<i64>, unix_ms: i64) -> Option<i64> {
+        let lasts = super::FORESEEN_US / 1_000;
+        let since = match self.until {
+            Until::Server(until) => server_us? / 1_000 - (until / 1_000 - lasts),
+            Until::Wall(until) => unix_ms - (until - lasts),
+        };
+        self.guests.then_some(since.clamp(0, lasts))
     }
 
     /// It is taken, and never again.
