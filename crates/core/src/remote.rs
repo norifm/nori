@@ -892,6 +892,8 @@ struct Hosted {
     offered: Option<Offer>,
     /// The highest generation it was offered as ([`kept_jam`]).
     offered_as: u64,
+    /// The offer lapsed: the jam is kept as taken back, and is once that is written.
+    withdrawing: bool,
     /// What shows the device that handed it to this one that it was taken ([`wire::JamDesk::taken`]).
     taken: Option<String>,
     /// Where `addressed` is resolved, once one is.
@@ -914,7 +916,7 @@ struct Offer {
 
 impl Hosted {
     fn new(jam: Jam, link: String) -> Hosted {
-        Hosted { jam, link, along: true, nearby: false, share: None, sharing: Default::default(), shared: HashMap::new(), whole_from_start: false, unshared: None, unreachable: None, door: None, plugin: None, addressed: HashMap::new(), at_door: HashSet::new(), written: Default::default(), heard: Default::default(), offered: None, offered_as: 0, taken: None, #[cfg(not(target_arch = "wasm32"))] resolving: None }
+        Hosted { jam, link, along: true, nearby: false, share: None, sharing: Default::default(), shared: HashMap::new(), whole_from_start: false, unshared: None, unreachable: None, door: None, plugin: None, addressed: HashMap::new(), at_door: HashSet::new(), written: Default::default(), heard: Default::default(), offered: None, offered_as: 0, withdrawing: false, taken: None, #[cfg(not(target_arch = "wasm32"))] resolving: None }
     }
 
     /// Every guest let in listens through this device's door, on its network: none of them meets what
@@ -2411,16 +2413,18 @@ impl Inner {
         self.offer().and_then(shown).unwrap_or(false)
     }
 
-    /// When the hosted jam's offer lapses; None once the other device took the jam: then only its word in
-    /// the jam's room is waited for.
+    /// When the hosted jam's offer lapses: at once when the other device refused it or is not shown here any
+    /// more. None once that one took the jam: then only its word in the jam's room is waited for.
     fn offer_until(&self) -> Option<i64> {
-        self.offer().filter(|_| !self.offer_taken()).map(|o| if o.refused { i64::MIN } else { o.until })
+        let o = self.offer()?;
+        if o.refused || (o.followed && self.active.mirror().is_none_or(|m| m.id != o.to)) {
+            return Some(i64::MIN);
+        }
+        (!self.offer_taken()).then_some(o.until)
     }
 
-    /// Whether the device the jam was offered to did not take it by `now`, or is not shown here any more.
     fn offer_lapsed(&self, now: i64) -> bool {
-        let Some(o) = self.offer() else { return false };
-        o.refused || (o.followed && self.active.mirror().is_none_or(|m| m.id != o.to)) || self.offer_until().is_some_and(|until| until <= now)
+        self.offer_until().is_some_and(|until| until <= now)
     }
 
     /// Why the jam hosted here cannot go to device `to`; `asks`: `to` asked for it and said it takes it.
@@ -4448,8 +4452,8 @@ impl Remote {
         }
     }
 
-    /// Lets each foresight of the mirrored device go once it has shown for long enough, in a task that
-    /// runs while there are any.
+    /// Lets each foresight of the mirrored device go once it has shown for long enough, and takes a jam's
+    /// offer back once it lapsed, in a task that runs while there are any.
     fn end_foresight(self: &Arc<Self>) {
         {
             let mut i = self.inner.lock();
@@ -5394,7 +5398,12 @@ impl Remote {
     fn follow_active(self: &Arc<Self>) {
         // Other devices' states arrived: a lyrics view following one looks again.
         self.client.core.lyrics_moved();
-        self.offer_failed();
+        // Taken back in a task: this may be the thread that draws, and it waits for the database.
+        let lapsed = self.inner.lock().offer_lapsed(self.now());
+        if lapsed {
+            self.timing.notify();
+            self.end_foresight();
+        }
         self.jam_taken_unheard();
         let gone = {
             let mut i = self.inner.lock();

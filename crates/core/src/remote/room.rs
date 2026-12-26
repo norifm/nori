@@ -12,7 +12,7 @@
 //! server, from the jam's Navidrome share or its own copy of the host's plugin, the first that works;
 //! a song it can get no way is skipped here.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Weak};
 
 use futures_util::future::select;
@@ -55,6 +55,11 @@ const NEXT_LATE: Duration = Duration::from_secs(15);
 /// The least between the host's word and a guest asking whether it is there: a song can run past the
 /// length its server states.
 const HOST_HEARD: Duration = Duration::from_secs(60);
+
+/// How long after its greeting a host greets again who did not say hello, doubled each time, and how often:
+/// a greeting or a hello can be lost, and a guest unknown to the host is told nothing.
+const GREET_AGAIN: Duration = Duration::from_secs(2);
+const GREETS: u32 = 4;
 
 /// How long a guest waits for the host to answer a read.
 const READ_WAIT: Duration = Duration::from_secs(15);
@@ -134,7 +139,9 @@ pub(super) struct RoomJam {
     /// The guests told the epoch's key, by number and id (the host's).
     keyed: HashSet<(u32, String)>,
     /// Everyone a broadcast reaches, including arrivals whose Hello has not yet reached the host.
-    present: usize,
+    others: BTreeSet<u32>,
+    /// While those of them that said no hello are greeted again: how often they were (the host's).
+    greeted: Option<u32>,
     /// The guests that said who they are, by their number in the room (the host's).
     guests: HashMap<u32, InRoom>,
     /// The waiting list last shown outside. Playback changes have no place there.
@@ -213,7 +220,7 @@ impl RoomJam {
 
     fn new(seal: JamSeal, room: Arc<dyn JamRoom>) -> RoomJam {
         let epoch = seal.hosts().then(|| (1, JamEpoch::default()));
-        RoomJam { seal, room, inside: false, has_guests: false, me: None, host: None, heard_seq: 0, session: None, epoch, key_asked: None, unopened: None, keyed: HashSet::new(), present: 0, guests: HashMap::new(), waiting: Vec::new(), signed_by: HashMap::new(), gone: None, song_ends: None, expected: None, asked: false, watched: false, silent: None, pages: HashMap::new(), reading: HashSet::new(), told_unreachable: false, door_key: None, door_nonce: None, door: None, given: HashMap::new(), refused: HashMap::new() }
+        RoomJam { seal, room, inside: false, has_guests: false, me: None, host: None, heard_seq: 0, session: None, epoch, key_asked: None, unopened: None, keyed: HashSet::new(), others: BTreeSet::new(), greeted: None, guests: HashMap::new(), waiting: Vec::new(), signed_by: HashMap::new(), gone: None, song_ends: None, expected: None, asked: false, watched: false, silent: None, pages: HashMap::new(), reading: HashSet::new(), told_unreachable: false, door_key: None, door_nonce: None, door: None, given: HashMap::new(), refused: HashMap::new() }
     }
 
     /// The room of a jam this device hosts on: its state keys are numbered on as its words are.
@@ -248,6 +255,11 @@ impl RoomJam {
             }
         };
         self.seal.seal(&plain, me, lock)
+    }
+
+    /// Who is in the room and did not say who it is.
+    fn strangers(&self) -> impl Iterator<Item = u32> + '_ {
+        self.others.iter().copied().filter(|n| !self.guests.contains_key(n))
     }
 
     pub(super) fn hosts(&self) -> bool {
@@ -497,7 +509,7 @@ impl Remote {
             i.returning = Some(returning);
             i.room_jam = Some(RoomJam::resumed(seal, heard.clone()));
         }
-        group.jam_open(server, room, true, heard);
+        self.enter_kept(group, server, room, heard, None);
         let me = self.clone();
         self.spawn(async move {
             // Out of reach for as long as a jam waits for its host: it is over.
@@ -506,6 +518,27 @@ impl Remote {
             if me.inner.lock().returning.take().is_some() {
                 me.drop_jam();
             }
+        });
+    }
+
+    /// Enters the room of the jam kept here, once what is kept is written: an app that ends now must not come
+    /// back to an older turn at hosting than its words told. In a task, as it waits for the database.
+    /// `receipt`: what then shows that the jam was taken.
+    fn enter_kept(self: &Arc<Self>, group: Arc<nori_sync::Syncing>, server: String, room: nori_sync::RoomName, heard: Arc<dyn JamRoom>, receipt: Option<String>) {
+        let me = self.clone();
+        self.spawn(async move {
+            me.client.core.session.settings.writer.flush();
+            let took = receipt.is_some();
+            {
+                let mut i = me.inner.lock();
+                // Left meanwhile.
+                if !i.room_jam.as_ref().is_some_and(|r| Arc::ptr_eq(&r.room, &heard)) { return }
+                if let Some(h) = i.hosted_mut().filter(|_| took) {
+                    h.taken = receipt;
+                }
+            }
+            group.jam_open(server, room, true, heard);
+            if took { me.publish(); }
         });
     }
 
@@ -579,10 +612,11 @@ impl Remote {
     pub(super) fn take_jam(self: &Arc<Self>, offered: kept_jam::Offered) -> Result<(), Refusal> {
         let group = self.group.clone().ok_or(Refusal::NotAllowed)?;
         let settings = &self.client.core.session.settings;
-        let (server, room, heard) = {
+        let (server, room, heard, receipt) = {
             let mut i = self.inner.lock();
             self.can_take(&i, &offered)?;
-            let kept_jam::Taken { server, seal, hosted } = offered.take(settings, self.tasks.unix_ms());
+            let kept_jam::Taken { server, seal, mut hosted } = offered.take(settings, self.server_now(), self.tasks.unix_ms());
+            let receipt = hosted.taken.take();
             let (room, heard): (_, Arc<dyn JamRoom>) = (seal.room(), Arc::new(Heard(Arc::downgrade(self))));
             super::remember_hosted(settings, &hosted.jam.invite);
             let mut hosted = self.hosting(&mut i, hosted);
@@ -592,12 +626,12 @@ impl Remote {
             i.room_jam = Some(RoomJam::resumed(seal, heard.clone()));
             i.unsaid = true;
             self.keep_jam(&mut i);
-            (server, room, heard)
+            (server, room, heard, receipt)
         };
         crate::alog::info("remote: took over a jam from another device");
         self.cancel.notify();
         self.clone().set_discovering(false);
-        group.jam_open(server, room.clone(), true, heard);
+        self.enter_kept(group, server, room.clone(), heard, receipt);
         self.start_share(room);
         self.show_hosted();
         self.retime();
@@ -614,7 +648,10 @@ impl Remote {
         let i = &mut *guard;
         let key = self.group.as_ref()?.handoff_key(&self.profile)?;
         let (HostJam::Hosting(h), Some(r)) = (&mut i.host, &i.room_jam) else { return None };
-        let until = kept_jam::Until { server_us: self.server_now().map(|now| now + super::FORESEEN_US), unix_ms: self.tasks.unix_ms() + super::FORESEEN_US / 1_000 };
+        let until = match self.server_now() {
+            Some(now) => kept_jam::Until::Server(now + super::FORESEEN_US),
+            None => kept_jam::Until::Wall(self.tasks.unix_ms() + super::FORESEEN_US / 1_000),
+        };
         let (text, jam) = kept_jam::handoff(&r.seal, h, until, |song| {
             self.prepare_song(song);
             if let Some(n) = &naming { n.out_song(song); }
@@ -626,12 +663,26 @@ impl Remote {
     }
 
     /// The device the jam was offered to did not take it: it and the queue stay here. Whether that was so.
+    /// Waits for the database.
     pub(super) fn offer_failed(self: &Arc<Self>) -> bool {
+        {
+            let mut i = self.inner.lock();
+            if !i.offer_lapsed(self.now()) {
+                return false;
+            }
+            i.hosted_mut().expect("it was offered").withdrawing = true;
+            self.keep_jam(&mut i);
+        }
+        // Before the new generation is said: an app that ends now must not come back below it.
+        self.client.core.session.settings.writer.flush();
         {
             let mut guard = self.inner.lock();
             let i = &mut *guard;
             let now = self.now();
+            // The other device may have taken it just now.
             if !i.offer_lapsed(now) {
+                if let Some(h) = i.hosted_mut() { h.withdrawing = false; }
+                self.keep_jam(i);
                 return false;
             }
             let Some(offer) = i.hosted_mut().and_then(|h| h.offered.take()) else { return false };
@@ -642,7 +693,7 @@ impl Remote {
                 i.mirror_went();
             }
             i.unsaid = true;
-            if let (HostJam::Hosting(h), Some(r)) = (&i.host, &i.room_jam) {
+            if let (HostJam::Hosting(h), Some(r)) = (&mut i.host, &i.room_jam) {
                 // Should it take the jam yet, it hears that this one hosts it.
                 kept_jam::withdraw(&r.seal, h);
                 self.say_in(r, None, &JamSaid::Here, &[]);
@@ -862,7 +913,7 @@ impl Remote {
             if let Some(payload) = payload.filter(|p| p.len() <= nori_sync::JAM_MOST) {
                 // Broadcast once when everyone can listen. An encrypted update sent outside
                 // would make waiting guests keep asking the host for a key they cannot have.
-                let to = (rest.is_empty() || listeners.len() != r.present).then_some(first);
+                let to = (rest.is_empty() || listeners.len() != r.others.len()).then_some(first);
                 if to.is_some() {
                     for &n in rest {
                         self.out(super::Out::Jam { to: Some(n), payload: payload.clone() });
@@ -1068,7 +1119,7 @@ impl Remote {
                         // The server may have numbered the room anew while this device was out, and
                         // one told the key may have been sent out meanwhile: a new session and key.
                         r.seal.new_session();
-                        r.present = members.len();
+                        r.others = members.iter().copied().collect();
                         r.guests.clear();
                         r.waiting.clear();
                         r.new_epoch();
@@ -1079,6 +1130,7 @@ impl Remote {
                 if hosting {
                     if !members.is_empty() {
                         self.jam_tell(None, &JamSaid::Here);
+                        self.greet_again();
                     }
                     self.publish();
                 } else {
@@ -1093,16 +1145,19 @@ impl Remote {
             JamHeard::Arrived { member } => {
                 // A guest that comes in says who it is in this session.
                 if hosting {
-                    let mut i = self.inner.lock();
-                    let Some(r) = i.room_jam.as_mut() else { return };
-                    r.present += 1;
-                    self.say_in(r, Some(member), &JamSaid::Here, &[]);
+                    {
+                        let mut i = self.inner.lock();
+                        let Some(r) = i.room_jam.as_mut() else { return };
+                        r.others.insert(member);
+                        self.say_in(r, Some(member), &JamSaid::Here, &[]);
+                    }
+                    self.greet_again();
                 }
             }
             JamHeard::Left { member } => {
                 if hosting {
                     let left = self.inner.lock().room_jam.as_mut().and_then(|r| {
-                        r.present = r.present.saturating_sub(1);
+                        r.others.remove(&member);
                         r.guests.remove(&member)
                     }).is_some();
                     if left {
@@ -1130,6 +1185,41 @@ impl Remote {
             }
             JamHeard::Woke => unreachable!("audio wakes handled above"),
         }
+    }
+
+    /// Greets who is in the room again until each said hello, [`GREETS`] times at most. No timer is left once
+    /// all did, which they do at once unless a word was lost.
+    fn greet_again(self: &Arc<Self>) {
+        let room = {
+            let mut i = self.inner.lock();
+            let Some(r) = i.room_jam.as_mut() else { return };
+            // The task that runs starts over for who came now.
+            if r.greeted.replace(0).is_some() { return }
+            r.room.clone()
+        };
+        let me = self.clone();
+        self.spawn(async move {
+            loop {
+                let greeted = {
+                    let mut i = me.inner.lock();
+                    let Some(r) = i.room_jam.as_mut().filter(|r| Arc::ptr_eq(&r.room, &room)) else { return };
+                    r.greeted = r.greeted.filter(|n| *n < GREETS && r.strangers().next().is_some());
+                    let Some(greeted) = r.greeted else { return };
+                    greeted
+                };
+                let missing = |i: &super::Inner| i.room_jam.as_ref().is_some_and(|r| Arc::ptr_eq(&r.room, &room) && r.strangers().next().is_some());
+                if let futures_util::future::Either::Right(_) = select(me.tasks.sleep(GREET_AGAIN * (1 << greeted)), std::pin::pin!(me.given_up(missing))).await {
+                    if me.inner.lock().stopped { return }
+                    continue;
+                }
+                let mut i = me.inner.lock();
+                let Some(r) = i.room_jam.as_mut().filter(|r| Arc::ptr_eq(&r.room, &room)) else { return };
+                // Someone who came during the wait started it over.
+                r.greeted = r.greeted.map(|n| n + 1);
+                let r = &*r;
+                r.strangers().for_each(|n| me.say_in(r, Some(n), &JamSaid::Here, &[]));
+            }
+        });
     }
 
     /// Says this guest is here, to the host, member `to`, with the lock what the host tells it alone is
@@ -1269,6 +1359,9 @@ impl Remote {
         {
             let mut i = self.inner.lock();
             let listed: Vec<Member> = i.room_jam.as_ref().map(|r| r.guests.values().map(|g| g.member.clone()).collect()).unwrap_or_default();
+            if i.room_jam.as_ref().is_some_and(|r| r.greeted.is_some() && r.strangers().next().is_none()) {
+                self.cancel.notify();
+            }
             let Some(h) = i.hosted_mut() else { return };
             h.jam.present(&listed);
             i.unsaid = true;

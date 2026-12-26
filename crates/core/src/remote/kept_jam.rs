@@ -48,20 +48,22 @@ struct Handoff {
     until: Until,
 }
 
-/// When an offer lapses: by the sync server's clock, which both devices know as a rule, and by the wall
-/// clock of the device that offers.
+/// When an offer lapses, by the clock the device that offers dated it with.
 #[derive(Clone, Copy, Serialize, Deserialize)]
-pub(super) struct Until {
-    pub(super) server_us: Option<i64>,
-    pub(super) unix_ms: i64,
+pub(super) enum Until {
+    /// The sync server's, µs.
+    Server(i64),
+    /// Its own wall clock, Unix ms: it does not know the server's.
+    Wall(i64),
 }
 
 impl Until {
-    /// Whether it lapsed by now, `server_us` and `unix_ms` on this device.
-    fn passed(self, server_us: Option<i64>, unix_ms: i64) -> bool {
-        match self.server_us.zip(server_us) {
-            Some((until, now)) => now > until,
-            None => unix_ms > self.unix_ms + SKEW_MS,
+    /// Whether it lapsed by now, `server_us` and `unix_ms` on this device; None while this one does not know
+    /// the clock it is dated by.
+    fn passed(self, server_us: Option<i64>, unix_ms: i64) -> Option<bool> {
+        match self {
+            Until::Server(until) => server_us.map(|now| now > until),
+            Until::Wall(until) => Some(unix_ms > until + SKEW_MS),
         }
     }
 }
@@ -71,10 +73,13 @@ const SKEW_MS: i64 = 300_000;
 
 /// The number the words of generation `generation`'s host start after, its app started again `starts` times.
 /// Guests drop a number heard, and of two devices holding the jam's key the one with the higher numbers hosts
-/// it. So a host's restarts must never reach into the next generation.
+/// it. So a host's restarts must never reach into the next generation ([`STARTS_MOST`]).
 fn first(generation: u64, starts: u64) -> u64 {
-    generation << 48 | starts.min(0xffff) << 32
+    generation << 48 | starts << 32
 }
+
+/// After more starts than this in one generation a jam is over: its host has no number left to be heard by.
+const STARTS_MOST: u64 = 0xffff;
 
 fn generation(seal: &JamSeal) -> u64 {
     seal.said() >> 48
@@ -86,9 +91,15 @@ fn next_offer(seal: &JamSeal, h: &Hosted) -> Option<u64> {
     Some(generation(seal).max(h.offered_as) + 2).filter(|g| *g < 0xffff)
 }
 
-/// The device the jam was offered to did not take it: this one's words are past any it may still say.
-pub(super) fn withdraw(seal: &JamSeal, h: &Hosted) {
-    seal.number_from(first(h.offered_as + 1, 0));
+/// The device the jam was offered to did not take it: this one's words are past any it may still say. Kept
+/// before ([`Hosted::withdrawing`]).
+pub(super) fn withdraw(seal: &JamSeal, h: &mut Hosted) {
+    seal.number_from(withdrawn(h));
+    h.withdrawing = false;
+}
+
+fn withdrawn(h: &Hosted) -> u64 {
+    first(h.offered_as + 1, 0)
 }
 
 /// What was last written of the hosted jam, and when, Unix ms.
@@ -113,7 +124,8 @@ impl Returning {
 
 /// Writes what the hosted jam needs to come back, when that changed or its time is old.
 pub(super) fn keep(settings: &Settings, profile: &str, seal: &JamSeal, h: &mut Hosted, now_ms: i64) {
-    let (generation, starts) = (Some(generation(seal)), seal.said() >> 32 & 0xffff);
+    let said = if h.withdrawing { withdrawn(h) } else { seal.said() };
+    let (generation, starts) = (Some(said >> 48), said >> 32 & STARTS_MOST);
     let Some(seal) = seal.kept_text() else { return };
     let kept = Kept { link: h.link.clone(), profile: profile.to_string(), seal, along: h.along, nearby: h.nearby, jam: &h.jam, generation, starts, offered_as: h.offered_as };
     let jam = serde_json::to_string(&kept).expect("a jam serializes");
@@ -171,19 +183,19 @@ pub(super) struct Offered {
     until: Until,
 }
 
-/// The jams handed to this device, each with the latest generation it took and until when that could be handed
-/// to it again (Unix ms). A door's requests can be recorded and sent again.
+/// The offers this device took that could be handed to it again: each jam's room and generation, and when it
+/// lapses. A door's requests can be recorded and sent again.
 const TAKEN: &str = "takenJams";
 
-/// Jams [`TAKEN`] keeps: more than anyone moves in the minutes an offer could be sent again.
+/// Offers [`TAKEN`] keeps, more than anyone makes in the minutes one could be sent again. No other is taken
+/// until one of them lapsed.
 const TAKEN_KEPT: usize = 16;
 
-fn taken_before(settings: &Settings) -> Vec<(String, u64, i64)> {
-    let read = |line: &str| -> Option<(String, u64, i64)> {
-        let mut parts = line.split(' ');
-        Some((parts.next()?.to_string(), parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
-    };
-    settings.app_value(TAKEN).map(|v| v.lines().filter_map(read).collect()).unwrap_or_default()
+/// Those of [`TAKEN`] not known to have lapsed by now.
+fn taken_before(settings: &Settings, server_us: Option<i64>, unix_ms: i64) -> Vec<(String, u64, Until)> {
+    let mut taken: Vec<(String, u64, Until)> = settings.app_value(TAKEN).and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+    taken.retain(|(_, _, until)| until.passed(server_us, unix_ms) != Some(true));
+    taken
 }
 
 impl Offered {
@@ -200,21 +212,19 @@ impl Offered {
         named(&self.taken.seal, generation(&self.taken.seal))
     }
 
-    /// Whether it is to be taken no more: it lapsed, or it or a later one of the jam was taken here.
+    /// Whether it is not to be taken: it lapsed or may have, it or a later one of the jam was taken here, or
+    /// this device could not remember that it took it.
     pub(super) fn over(&self, settings: &Settings, server_us: Option<i64>, unix_ms: i64) -> bool {
         let (room, own) = (self.taken.seal.room(), generation(&self.taken.seal));
-        self.until.passed(server_us, unix_ms) || taken_before(settings).iter().any(|(r, g, _)| r == room.as_str() && *g >= own)
+        let before = taken_before(settings, server_us, unix_ms);
+        self.until.passed(server_us, unix_ms) != Some(false) || before.len() >= TAKEN_KEPT || before.iter().any(|(r, g, _)| r == room.as_str() && *g >= own)
     }
 
     /// It is taken, and never again.
-    pub(super) fn take(self, settings: &Settings, unix_ms: i64) -> Taken {
-        let room = self.taken.seal.room();
-        let mut before = taken_before(settings);
-        before.retain(|(r, _, until)| r != room.as_str() && *until >= unix_ms);
-        before.push((room.as_str().to_string(), generation(&self.taken.seal), self.until.unix_ms.max(unix_ms) + SKEW_MS));
-        let late = before.len().saturating_sub(TAKEN_KEPT);
-        let lines: Vec<String> = before[late..].iter().map(|(r, g, until)| format!("{r} {g} {until}")).collect();
-        settings.keep_app_value(TAKEN, lines.join("\n"));
+    pub(super) fn take(self, settings: &Settings, server_us: Option<i64>, unix_ms: i64) -> Taken {
+        let mut taken = taken_before(settings, server_us, unix_ms);
+        taken.push((self.taken.seal.room().as_str().to_string(), generation(&self.taken.seal), self.until));
+        settings.keep_app_value(TAKEN, serde_json::to_string(&taken).expect("plain data"));
         self.taken
     }
 }
@@ -237,7 +247,12 @@ pub(super) fn left(settings: &Settings, profile: &str, instance: u64) -> Option<
     }
     let generation = *kept.generation.get_or_insert((instance >> 16) + 1);
     kept.starts += 1;
-    // Before a word is said: the next start is past this one's however soon it comes.
+    if kept.starts > STARTS_MOST {
+        forget(settings);
+        return None;
+    }
+    // An offer made just before the app went may not have been written: the next one is past it too.
+    kept.offered_as = kept.offered_as.max(generation) + 2;
     settings.keep_app_value(KEPT, format!("{at_ms}\n{}", serde_json::to_string(&kept).ok()?));
     let starts = kept.starts;
     let Taken { server, seal, hosted } = Taken::of(kept, generation, starts)?;
@@ -254,7 +269,7 @@ mod tests {
         settings
     }
 
-    const UNTIL: Until = Until { server_us: Some(3_000_000), unix_ms: 3_000 };
+    const UNTIL: Until = Until::Server(3_000_000);
 
     fn hosted() -> (JamSeal, Hosted) {
         let seal = JamSeal::hosting();
@@ -263,8 +278,8 @@ mod tests {
         (seal, Hosted::new(jam, link))
     }
 
-    fn offered(seal: &JamSeal, h: &mut Hosted) -> Offered {
-        let (text, named) = handoff(seal, h, UNTIL, |_| {}).unwrap();
+    fn offered(seal: &JamSeal, h: &mut Hosted, until: Until) -> Offered {
+        let (text, named) = handoff(seal, h, until, |_| {}).unwrap();
         let offered = Offered::from_text(&text, |_| {}).unwrap();
         assert_eq!(offered.named(), named, "both name the same offer");
         offered
@@ -277,12 +292,15 @@ mod tests {
         let dir = nori_testdir::TempDir::new("kept-jam");
         let (phone, desk) = (settings(&dir, "phone.db"), settings(&dir, "desk.db"));
         let (seal, mut h) = hosted();
-        let mut late = offered(&seal, &mut h).take(&desk, 0);
+        let mut late = offered(&seal, &mut h, UNTIL).take(&desk, Some(0), 0);
         keep(&phone, "home", &seal, &mut h, 0);
-        let (_, died, _) = left(&phone, "home", 100).unwrap();
+        let never_written = phone.app_value(KEPT).unwrap().replace("\"offered_as\":2", "\"offered_as\":0");
+        phone.keep_app_value(KEPT, never_written);
+        let (_, died, mut back) = left(&phone, "home", 100).unwrap();
         assert!(died.said() > seal.said() && died.said() < late.seal.said(), "died while it offered");
+        assert!(offered(&died, &mut back.hosted, UNTIL).taken.seal.said() > late.seal.said(), "and offers it again");
 
-        withdraw(&seal, &h);
+        withdraw(&seal, &mut h);
         assert!(seal.said() > late.seal.said());
         keep(&desk, "home", &late.seal, &mut late.hosted, 0);
         let mut last = late.seal.said();
@@ -291,10 +309,16 @@ mod tests {
             assert!(again.said() > last && again.said() < seal.said(), "start {instance}");
             last = again.said();
         }
-        assert!(offered(&seal, &mut h).taken.seal.said() > seal.said(), "offered again");
+        assert!(offered(&seal, &mut h, UNTIL).taken.seal.said() > seal.said(), "offered again");
+
+        // No number is said twice, so there is a last start.
+        desk.keep_app_value(KEPT, desk.app_value(KEPT).unwrap().replace("\"starts\":3", "\"starts\":65534"));
+        let kept = desk.app_value(KEPT).unwrap();
+        assert!(left(&desk, "home", 70_001).unwrap().1.said() < seal.said());
+        assert!(left(&desk, "home", 70_001).is_none());
 
         // Kept by a nori that numbered its words by its starts alone.
-        let kept = desk.app_value(KEPT).unwrap().replace("\"generation\":2", "\"old\":2");
+        let kept = kept.replace("\"generation\":2", "\"old\":2").replace("\"starts\":65534", "\"starts\":0");
         desk.keep_app_value(KEPT, kept);
         assert!(left(&desk, "home", 70_002).unwrap().1.said() > 70_002 << 32);
     }
@@ -306,20 +330,33 @@ mod tests {
         let dir = nori_testdir::TempDir::new("taken-jam");
         let desk = settings(&dir, "desk.db");
         let (seal, mut h) = hosted();
-        let first = offered(&seal, &mut h);
+        let first = offered(&seal, &mut h, UNTIL);
         assert!(!first.over(&desk, Some(3_000_000), 0) && first.over(&desk, Some(3_000_001), 0), "by the sync server's clock");
-        assert!(!first.over(&desk, None, 3_000 + SKEW_MS) && first.over(&desk, None, 3_001 + SKEW_MS), "by the wall clock");
-        let second = offered(&seal, &mut h);
-        second.take(&desk, 0);
-        assert!(first.over(&desk, None, 0), "one before the one taken");
-        let third = offered(&seal, &mut h);
-        assert!(!third.over(&desk, None, 0), "a later one");
-        third.take(&desk, 0);
-        assert_eq!(taken_before(&desk).len(), 1, "once a jam");
-        for _ in 0..TAKEN_KEPT + 4 {
-            let (seal, mut h) = hosted();
-            offered(&seal, &mut h).take(&desk, 0);
+        assert!(first.over(&desk, None, 0), "dated by a clock not known here");
+        let apart = offered(&seal, &mut h, Until::Wall(3_000));
+        assert!([None, Some(i64::MAX)].iter().all(|server| !apart.over(&desk, *server, 3_000 + SKEW_MS)), "no server's clock where it comes from");
+        assert!(apart.over(&desk, None, 3_001 + SKEW_MS), "by the wall clock");
+        offered(&seal, &mut h, UNTIL).take(&desk, Some(0), 0);
+        assert!(apart.over(&desk, Some(0), 0), "one before the one taken");
+        assert!(!offered(&seal, &mut h, UNTIL).over(&desk, Some(0), 0), "a later one");
+    }
+
+    /// However many jams come in the time one could be sent again, none taken is forgotten: the next waits.
+    #[test]
+    fn a_jam_taken_is_remembered_until_its_offer_lapsed() {
+        let dir = nori_testdir::TempDir::new("taken-jams");
+        let desk = settings(&dir, "desk.db");
+        let mut texts = (0..TAKEN_KEPT).map(|_| hosted()).map(|(seal, mut h)| handoff(&seal, &mut h, UNTIL, |_| {}).unwrap().0).collect::<Vec<_>>();
+        let read = |text: &String| Offered::from_text(text, |_| {}).unwrap();
+        for text in &texts {
+            assert!(!read(text).over(&desk, Some(0), 0));
+            read(text).take(&desk, Some(0), 0);
         }
-        assert_eq!(taken_before(&desk).len(), TAKEN_KEPT);
+        let (seal, mut h) = hosted();
+        let next = offered(&seal, &mut h, Until::Server(9_000_000));
+        assert!(next.over(&desk, Some(3_000_000), 0), "one more than it remembers");
+        texts.retain(|text| !read(text).over(&desk, Some(3_000_000), 0));
+        assert!(texts.is_empty(), "taken again: {}", texts.len());
+        assert!(!next.over(&desk, Some(3_000_001), 0), "the others lapsed");
     }
 }

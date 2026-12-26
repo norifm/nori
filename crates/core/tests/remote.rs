@@ -5440,6 +5440,134 @@ fn a_new_host_is_known_by_its_word_in_the_jams_room() {
     relay.close();
 }
 
+/// The greetings said in the jam `link` invites to from now on, by their host's turn at hosting; the sync
+/// server loses those at `lost`.
+fn greetings(relay: &Relay, link: &str, lost: &'static [usize]) -> Arc<Mutex<Vec<u64>>> {
+    let Some(nori_core::remote::Invite::Sync { key, host, .. }) = nori_core::remote::parse_invite(link) else { panic!("{link}") };
+    let seal = nori_sync::JamSeal::joining(&key, &host).unwrap();
+    let said = Arc::new(Mutex::new(Vec::new()));
+    let heard = said.clone();
+    relay.sync.lose(move |p| {
+        let Some((plain, nori_sync::Signed::Host(by))) = seal.open(p) else { return false };
+        if !String::from_utf8_lossy(&plain).contains(r#""t":"here""#) { return false }
+        let mut heard = heard.lock();
+        heard.push(by.seq >> 48);
+        lost.contains(&(heard.len() - 1))
+    });
+    said
+}
+
+/// The sync server loses the new host's greeting: to everyone, and then again to one of two guests, so the
+/// host already tells the other what plays. Each hears a later one, and the host asks no one for ever.
+#[test]
+fn a_new_host_greets_again_who_did_not_answer() {
+    for (guests, lost) in [(&["Bo"][..], &[0][..]), (&["Bo", "Cy"], &[0, 3])] {
+        let relay = Relay::new();
+        let (phone, desk) = (mine(&relay, DeviceKind::Phone, "Phone"), mine(&relay, DeviceKind::Desktop, "Desk"));
+        listed(&[&phone, &desk]);
+        phone.playing(&["s1"], 0);
+        let link = opened(&phone);
+        let guests: Vec<Device> = guests.iter().map(|name| Device::guest(&relay, link.clone(), name)).collect();
+        guests.iter().for_each(|g| drop(hosted_by(g, "Phone")));
+        let said = greetings(&relay, &link, lost);
+        phone.remote.clone().pick(Some(desk.remote.id()));
+        pauses(&phone);
+        plays_on(&desk);
+        for guest in &guests {
+            hosted_by(guest, "Desk");
+            assert!(guest.shown.ended.lock().is_empty());
+        }
+        eventually(&relay, "the phone out of the room", || relay.sync.members(&room_of(&link)) == 1 + guests.len());
+        assert!(said.lock().len() > lost.len(), "lost: {:?}", said.lock());
+
+        // One that never says who it is.
+        said.lock().clear();
+        let stranger = Intruder::new(&relay, &link);
+        relay.sim.pass(Duration::from_secs(120));
+        let asked = said.lock().len();
+        assert!((2..=5).contains(&asked), "greeted {asked} times");
+        relay.sim.pass(Duration::from_secs(600));
+        assert_eq!(said.lock().len(), asked);
+        drop(stranger);
+        relay.close();
+    }
+}
+
+/// A device whose database is written only where something waits for it.
+fn unwritten(relay: &Arc<Relay>, dir: &nori_testdir::TempDir, kind: DeviceKind, name: &str) -> Device {
+    let mut settings = nori_core::settings_store::Settings::new();
+    Arc::get_mut(&mut settings).unwrap().writer = nori_core::background::Writer::held();
+    let mut prefs = settings.open(&dir.path().join("app.db").to_string_lossy()).unwrap();
+    prefs.remote_control = true;
+    settings.put(prefs);
+    let d = Device::with(relay, ann(), kind, name, None, queue(settings));
+    d.remote.clone().serve(true);
+    d.remote.clone().watch(true);
+    d
+}
+
+/// What an app that ended now would find of the jam it hosts.
+fn written(d: &Device) -> Option<serde_json::Value> {
+    let db = d.core.session.settings.app_db().unwrap();
+    let kept: String = db.lock().query_row("SELECT value FROM app_kv WHERE key='hostedJam'", [], |r| r.get(0)).ok()?;
+    serde_json::from_str(kept.split_once('\n')?.1).ok()
+}
+
+/// A device that takes a jam writes so before it enters the jam's room.
+#[test]
+fn a_jam_taken_is_written_before_its_room_is_entered() {
+    let relay = Relay::new();
+    let dir = nori_testdir::TempDir::new("remote-jam-taken");
+    let (phone, desk) = (mine(&relay, DeviceKind::Phone, "Phone"), unwritten(&relay, &dir, DeviceKind::Desktop, "Desk"));
+    listed(&[&phone, &desk]);
+    phone.playing(&["s1"], 0);
+    let link = opened(&phone);
+    let guest = Device::guest(&relay, link.clone(), "Bo");
+    hosted_by(&guest, "Phone");
+    let there = Arc::new(Mutex::new(None));
+    let (at, hub, room) = (there.clone(), relay.sync.clone(), room_of(&link));
+    desk.core.session.settings.writer.run(move || *at.lock() = Some(hub.members(&room)));
+    phone.remote.clone().pick(Some(desk.remote.id()));
+    pauses(&phone);
+    plays_on(&desk);
+    hosted_by(&guest, "Desk");
+    assert_eq!(*there.lock(), Some(2), "the phone and Bo in the room as it was written");
+    assert_eq!(written(&desk).expect("the jam")["generation"], 2);
+    let db = desk.core.session.settings.app_db().unwrap();
+    let taken: String = db.lock().query_row("SELECT value FROM app_kv WHERE key='takenJams'", [], |r| r.get(0)).unwrap();
+    assert!(taken.contains(room_of(&link).as_str()));
+    relay.close();
+}
+
+/// A host that takes its offer back writes its new turn at hosting before it says it.
+#[test]
+fn an_offer_taken_back_is_written_before_it_is_said() {
+    let relay = Relay::new();
+    let dir = nori_testdir::TempDir::new("remote-jam-kept");
+    let phone = unwritten(&relay, &dir, DeviceKind::Phone, "Phone");
+    let tab = Puppet::new(&relay, "tab");
+    phone.playing(&["s1"], 0);
+    let link = opened(&phone);
+    let guest = Device::guest(&relay, link.clone(), "Bo");
+    hosted_by(&guest, "Phone");
+    phone.until("the tab there", |r| {
+        tab.here(DeviceState { seq: 1, takes_jam: true, ..Default::default() });
+        r.devices().into_iter().find(|d| d.id == "tab" && d.state.is_some())
+    });
+    phone.remote.clone().pick(Some("tab".into()));
+    pauses(&phone);
+    let (from, id, _) = relay.sim.until("the jam offered", || tab.commands().into_iter().find(|(_, _, op)| matches!(op, Op::Replace { .. })));
+    let said = greetings(&relay, &link, &[]);
+    let before = Arc::new(Mutex::new(None));
+    let (at, heard) = (before.clone(), said.clone());
+    phone.core.session.settings.writer.run(move || *at.lock() = Some(heard.lock().len()));
+    tab.say(Some(&phone), GroupSaid::Event { from: "tab".into(), to: from, body: Body::Ack { id, refusal: Some(Refusal::HostsAJam) }, at: None });
+    eventually(&relay, "the phone's word that it hosts on", || !said.lock().is_empty());
+    assert_eq!((*before.lock(), &said.lock()[..]), (Some(0), &[3][..]));
+    assert_eq!(written(&phone).expect("the jam")["generation"], 3);
+    relay.close();
+}
+
 /// My other device showing the host's playback acts as the jam's host: it sees who waits and what was asked
 /// for, with the invite and the settings, lets guests in, changes the settings and ends the jam.
 #[test]

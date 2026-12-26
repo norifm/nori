@@ -960,8 +960,10 @@ What makes a device the host is the host's private key, the jam key and the jam'
 `hostedJam` keeps. They travel as `Op::Replace::jam`. A LAN door between paired devices is plain HTTP, so
 the packet is always sealed first, with a key of the group's for that profile, target device and command
 (`HandoffKey`). It opens on no other device. Requests at a door can be recorded and sent again, so the
-packet says when the offer lapses, and a device remembers the jams it took (`takenJams`), across restarts,
-for as long as an offer could still be accepted. It checks both before it touches its queue.
+packet says when the offer lapses, and a device remembers the offers it took (`takenJams`), across restarts,
+until each lapsed. It checks both before it touches its queue. An offer is dated by the sync server's clock,
+and by the wall clock only where the device that makes it does not know that one. A device that does not
+know the clock an offer is dated by refuses it, and one that cannot remember another offer does too.
 
 There is one host at a time. Each turn at hosting is a generation, and the numbers of the words the host
 signs start with it (`kept_jam::first`), so guests and hosts alike take the newer host's word:
@@ -970,6 +972,9 @@ signs start with it (`kept_jam::first`), so guests and hosts alike take the newe
   time a command gets, the old host goes one further and says so in the jam's room (`offer_failed`). A late
   taker hears that and lets go.
 - A restart counts below the generation. A host that comes back never passes one that took the jam since.
+- A new turn, or a restart, is in the database before a word is said with its numbers. An app that ends
+  right after would otherwise come back with older ones, and nobody would hear it. The write is waited for
+  in a task, with no lock held.
 - The old host keeps the jam, paused, until it hears the new one in the jam's room. Out of that room it
   goes by the receipt the new host shows with its state (`JamDesk::taken`). The receipt is made with the
   group's key and names the jam, the generation and the command. A state that only shows a jam proves
@@ -977,7 +982,9 @@ signs start with it (`kept_jam::first`), so guests and hosts alike take the newe
 - A host that hears a newer word than its own lets the jam go and pauses (`other_host`). It answers an
   older one with `Here`, and then the other lets go. A host lets go, or claims the jam, under the lock that
   numbers its words. It never does both.
-- A guest that missed the new host's `Here` says hello at that host's next word.
+- A host tells a guest nothing until it says hello, so a lost `Here` would leave both waiting. The host
+  greets those who did not answer again, four times in half a minute (`greet_again`). No timer stays once
+  everyone did. A guest also says hello to a host it does not know at that host's next word.
 
 A device sends commands to another's door as signed requests. In the answer to a poll it sends only the
 queue it was asked for, so any other command in an answer is refused (`Via::Peer`).
