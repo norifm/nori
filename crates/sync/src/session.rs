@@ -689,14 +689,21 @@ impl Session {
 
     /// This device, alone in its group, goes on in a new one of its own on `server`, and the copy kept
     /// where it was goes. The client connects the session there.
-    pub(crate) fn moved_alone(&mut self, relay: &dyn Relay, server: String) {
+    pub(crate) fn moved_alone(&mut self, relay: &dyn Relay, server: String, now_ms: i64) {
         if self.keeps_copy() {
-            relay.copy_off(&self.room(), self.group().key.copy_secret(), self.off_marker(), None);
+            let access = crate::auth::key(&self.store, self.server()).map(|key| key.access());
+            let mut cleanup = Parting::new(self.group(), access, now_ms);
+            cleanup.remove_copy = Some(self.off_marker());
+            crate::parting::remember(&self.store, cleanup);
         }
         self.leave_rooms(relay);
         self.start_over();
         self.kept.group.server = server;
         self.save();
+    }
+
+    pub(crate) fn removing(&self) -> bool {
+        self.removing.is_some()
     }
 
     /// Whether the group has no other device.
@@ -1168,10 +1175,10 @@ impl Session {
             }
             Heard::CopyOff { room: r } if r == room && self.removing.is_some() => {
                 // An unseen opt-out beat our handoff. Retry once with backup disabled.
-                if let Some(device) = self.removing.take() {
-                    if let Some(blob) = rotation::Rotation::seal(self.group(), &device, false) {
-                        relay.swap_copy(&room, self.key().copy_secret(), Replaces::Retire { keep: false }, blob);
-                    }
+                if let Some(blob) = self.removing.as_ref().and_then(|device| rotation::Rotation::seal(self.group(), device, false)) {
+                    relay.swap_copy(&room, self.key().copy_secret(), Replaces::Retire { keep: false }, blob);
+                } else {
+                    self.removing = None;
                 }
                 Outcome::default()
             }
