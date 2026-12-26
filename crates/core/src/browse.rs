@@ -741,7 +741,12 @@ const ALBUM_LAST_PLAYED: &str = "coalesce((SELECT max(max(coalesce((SELECT st.la
 /// full records only for the requested page. The rowid breaks ties in either direction.
 pub(crate) fn songs_sql(members: Option<&[String]>, sort: &str, descending: bool, starred_only: bool, years: bool) -> String {
     let recent = sort == "played";
-    let key_expr = if recent {
+    let oldest_first = recent && !descending;
+    // Turn "never played" into NULL in the projected key. Sorting by its alias avoids a second
+    // history lookup and works directly on a group's UNION ALL.
+    let key_expr = if oldest_first {
+        format!("nullif({SONG_LAST_PLAYED}, 0)")
+    } else if recent {
         SONG_LAST_PLAYED.to_string()
     } else {
         let col = match sort {
@@ -759,8 +764,8 @@ pub(crate) fn songs_sql(members: Option<&[String]>, sort: &str, descending: bool
     let items = if starred_only { "items i INDEXED BY items_starred" } else { "items i" };
     let way = if descending { "DESC" } else { "ASC" };
     let order = |key_ref: &str, row_ref: &str| {
-        if recent && !descending {
-            format!("({key_ref} = 0) ASC, {key_ref} ASC, {row_ref} ASC")
+        if oldest_first {
+            format!("{key_ref} ASC NULLS LAST, {row_ref} ASC")
         } else {
             format!("{key_ref} {way}, {row_ref} {way}")
         }
@@ -785,8 +790,6 @@ pub(crate) fn songs_sql(members: Option<&[String]>, sort: &str, descending: bool
         return format!("{full} ORDER BY {ord} {page}");
     }
     let union = lanes.iter().map(|rows| read(rows, &keys)).collect::<Vec<_>>().join(" UNION ALL ");
-    // SQLite requires a compound ORDER BY expression to be one of its result columns.
-    let union = if lanes.len() > 1 && recent && !descending { format!("SELECT * FROM ({union})") } else { union };
     let ord = order("shown_key", "shown_row");
     format!("SELECT {} FROM ({union} ORDER BY {ord} {page}) p CROSS JOIN items i ON i.rowid=p.shown_row ORDER BY {ord}", db::items::SONG)
 }
@@ -809,7 +812,7 @@ fn albums_order_sql(sort: AlbumSort, reversed: bool) -> String {
         AlbumSort::Newest => format!("created {down}, {name}"),
         AlbumSort::Recent => {
             if reversed {
-                format!("(({ALBUM_LAST_PLAYED}) = 0) ASC, ({ALBUM_LAST_PLAYED}) ASC, {name}")
+                format!("nullif({ALBUM_LAST_PLAYED}, 0) ASC NULLS LAST, {name}")
             } else {
                 format!("({ALBUM_LAST_PLAYED}) DESC, {name}")
             }
@@ -905,7 +908,7 @@ fn songs_order(sort: &str, descending: bool) -> String {
         _ => "i.rowid".to_string(),
     };
     if sort == "played" && !descending {
-        return format!("({key} = 0) ASC, ({key}) ASC, i.rowid ASC");
+        return format!("nullif({key}, 0) ASC NULLS LAST, i.rowid ASC");
     }
     let way = if descending { "DESC" } else { "ASC" };
     format!("({key}) {way}, i.rowid {way}")
@@ -1527,6 +1530,9 @@ pub(crate) mod tests {
                         let pages: Vec<Song> = [0, SONG_PAGE, 2 * SONG_PAGE].into_iter().flat_map(|at| core.songs_filtered(sort.into(), reversed, false, scope.clone(), at).unwrap().songs).collect();
                         assert_eq!(whole.len(), 450);
                         assert!(whole == pages, "{whose}: {sort}, reversed {reversed}, {scope:?}");
+                        if sort == "RECENT" && reversed {
+                            assert!(pages.iter().is_sorted_by_key(|s| s.played.as_deref().map_or(i64::MAX, db::iso_ms)), "{whose}: oldest first, unplayed last, {scope:?}");
+                        }
                     }
                 }
             }
