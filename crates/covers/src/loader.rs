@@ -166,6 +166,9 @@ pub trait Paint: Send + Sync + 'static {
     /// Size in bytes, for the memory cache.
     fn bytes(picture: &Self::Picture) -> usize;
 
+    /// Limit square stand-ins to the file's size. Painters that already do so need no extra header read.
+    const LIMIT_STAND_INS: bool = false;
+
     /// Whether [`Paint::paint_tile`] gives tiles.
     const COPIES: bool = false;
 
@@ -231,6 +234,7 @@ impl Paint for Rgba {
         picture.pixels.len()
     }
 
+    const LIMIT_STAND_INS: bool = true;
     const COPIES: bool = true;
 
     /// Straight alpha only: a premultiplied picture would be premultiplied again.
@@ -244,21 +248,31 @@ impl Paint for Rgba {
 
 type Done<P> = Box<dyn FnOnce(Result<P, Error>) + Send>;
 
-/// What a flight makes: a view's picture at a size, the same from what is kept only (never fetched), or
-/// only the file on disk (`Loader::warm`); none shares a flight with another kind.
+/// What a flight makes. Only requests of the same kind share a flight.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Job {
     Picture(Sized),
+    /// Like `Picture`, from what is kept only (never fetched).
     Kept(Sized),
+    /// Like `Kept`, but may be smaller than requested.
+    StandIn(Sized),
+    /// Only the file on disk ([`Loader::warm`]).
     Disk(Key),
 }
 
 impl Job {
     fn key(&self) -> Key {
         match self {
-            Job::Picture(s) | Job::Kept(s) => s.key,
+            Job::Picture(s) | Job::Kept(s) | Job::StandIn(s) => s.key,
             Job::Disk(k) => *k,
         }
+    }
+
+    /// Keep a square stand-in at its own size when it would be enlarged. Leave other crops alone.
+    fn smaller_stand_in(self, bytes: &[u8]) -> Option<Sized> {
+        let Job::StandIn(size) = self else { return None };
+        let h = header(bytes).ok()?;
+        (h.width == h.height && h.width < size.width as usize).then_some(Sized { key: size.key, width: h.width as u32, height: h.height as u32 })
     }
 }
 
@@ -537,7 +551,8 @@ impl<P: Paint> Loader<P> {
     /// [`Loader::request`] of a cover whose other renditions are at `stand_ins`, best first: while its
     /// own picture comes, `done` is given the largest one of the cover kept in memory at any size, at
     /// once, else the first stand-in kept on disk ([`Shown::StandIn`]); then its own ([`Shown::Own`]). A
-    /// stand-in never comes after the cover's own picture, nor when that is in memory.
+    /// stand-in may be smaller than the view. It never comes after the cover's own picture, nor when
+    /// that is in memory.
     pub fn request_standing_in(&self, url: &str, stand_ins: &[String], width: u32, height: u32, done: impl FnMut(Result<P::Picture, Error>, Shown) + Send + 'static) -> Ticket {
         let own = Sized { key: self.key(url), width, height };
         let mut done = done;
@@ -555,12 +570,19 @@ impl<P: Paint> Loader<P> {
             }
             (None, Some(first)) => {
                 let shown = shared.clone();
-                Some(Box::new(self.request_kept(first, width, height, move |r| {
+                let size = Sized { key: keys[1], ..own };
+                let job = if P::LIMIT_STAND_INS && width != 0 && width == height && nori_core::local::cover_path(first).is_none() {
+                    Job::StandIn(size)
+                } else {
+                    Job::Kept(size)
+                };
+                let ready = move |r| {
                     let mut s = shown.lock();
                     if let (Ok(picture), false) = (r, s.1) {
                         (s.0)(Ok(picture), Shown::StandIn);
                     }
-                })))
+                };
+                Some(Box::new(self.ask(job, first, Box::new(ready))))
             }
             (None, None) => None,
         };
@@ -574,7 +596,7 @@ impl<P: Paint> Loader<P> {
     }
 
     fn ask(&self, job: Job, url: &str, done: Done<P::Picture>) -> Ticket {
-        let (Job::Picture(key) | Job::Kept(key)) = job else { unreachable!("a view asks for a picture") };
+        let (Job::Picture(key) | Job::Kept(key) | Job::StandIn(key)) = job else { unreachable!("a view asks for a picture") };
         let inner = &self.inner;
         if let Some(picture) = inner.memory.get(&key) {
             done(Ok(picture));
@@ -1080,8 +1102,8 @@ impl<P: Paint> Inner<P> {
                     None
                 }
                 (Job::Disk(_), Work::Decode(_)) => None,
-                (Job::Picture(sized) | Job::Kept(sized), Work::Look(url)) => self.look(job, &sized, url, &mut w, returning),
-                (Job::Picture(sized) | Job::Kept(sized), Work::Decode(bytes)) => {
+                (Job::Picture(sized) | Job::Kept(sized) | Job::StandIn(sized), Work::Look(url)) => self.look(job, &sized, url, &mut w, returning),
+                (Job::Picture(sized) | Job::Kept(sized) | Job::StandIn(sized), Work::Decode(bytes)) => {
                     w.bytes = bytes;
                     self.decode(job, &sized, &mut w, None)
                 }
@@ -1240,7 +1262,7 @@ impl<P: Paint> Inner<P> {
 
     /// Reads the kept file (a local picture's tile from its copy) and decodes it; a file not kept is handed
     /// to a fetch thread for a [`Job::Picture`] (None: the flight goes on there) and is
-    /// [`Error::NotKept`] for a [`Job::Kept`].
+    /// [`Error::NotKept`] for a [`Job::Kept`] or [`Job::StandIn`].
     fn look(self: &Arc<Self>, job: Job, key: &Sized, url: String, w: &mut Worker, returning: &mut bool) -> Option<Result<P::Picture, Error>> {
         // Named before the original is read: one changed meanwhile leaves a copy that is never asked for.
         let copy = self.copy_key(&url, key);
@@ -1273,6 +1295,13 @@ impl<P: Paint> Inner<P> {
                 return None;
             }
         }
+        // A row may already have decoded the stand-in while we read its file. Use the same cache
+        // entry, leaving the requested size for an exact decode.
+        let smaller = job.smaller_stand_in(&w.bytes);
+        if let Some(picture) = smaller.as_ref().and_then(|size| self.memory.get(size)) {
+            return Some(Ok(picture));
+        }
+        let key = smaller.as_ref().unwrap_or(key);
         let copy = copy.filter(|_| Self::worth_a_copy(&w.bytes, key));
         let painted = match copy {
             Some(copy) => self.paint.paint_tile(&mut w.decoder, &w.bytes, key.width, key.height).map(|(picture, tile)| {
