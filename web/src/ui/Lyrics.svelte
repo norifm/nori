@@ -5,6 +5,7 @@
   // sung one in place, by a transform the browser draws; a wheel or a drag browses them until the next
   // line. In the full player the lines away from the sung one go soft. A click on a line plays from it.
   import { untrack } from "svelte";
+  import { pieces } from "../lyricwords";
   import { unlessElsewhere } from "../rpc";
   import { player } from "../state/player.svelte";
   import { remote } from "../state/remote.svelte";
@@ -100,12 +101,6 @@
     return Math.min(5, Math.max(0, away + 16) / 90);
   }
 
-  /** The words of line `text` with where each starts and ends, in UTF-16 units (JavaScript's own). */
-  function words(text: string): { word: string; from: number; to: number }[] {
-    const out: { word: string; from: number; to: number }[] = [];
-    for (const m of text.matchAll(/\S+\s*/g)) out.push({ word: m[0], from: m.index, to: m.index + m[0].length });
-    return out;
-  }
   /** How much of a word from `from` to `to` is sung, 0 to 1, with `cut` units of its line sung. */
   const part = (from: number, to: number, cut: number) => Math.min(1, Math.max(0, (cut - from) / Math.max(1, to - from)));
 </script>
@@ -140,12 +135,12 @@
           <button class="line" class:on={lit} class:back={l.background} class:duet={l.voice === 1} disabled={!taps} data-i={i} style:filter={blur(i) ? `blur(${blur(i).toFixed(2)}px)` : null} onclick={() => void player.tapLine(i)}>
             {#if lit && player.sung >= 0}
               <!-- The sung edge glides through each word as the core's place moves, softly, as the other clients draw it. -->
-              {#each words(l.text) as w}{@const p = part(w.from, w.to, player.sung)}<span class="word" class:lift={p > 0 && p < 1} style:--p={p}>{w.word}</span>{/each}
+              {#each pieces(l.text) as w}{@const p = part(w.from, w.to, player.sung)}<span class="word" class:lift={p > 0 && p < 1} style:--p={p}>{w.word}</span>{w.space}{/each}
             {:else}{l.text}{/if}
             {#if l.backing}
               <!-- Backing vocals sung over the line: smaller, under it, lit as they are sung. -->
               <span class="backing">
-                {#if lit && player.sung >= 0}{#each words(l.backing) as w}{@const p = part(w.from, w.to, player.backingSung)}<span class="word" class:lift={p > 0 && p < 1} style:--p={p}>{w.word}</span>{/each}{:else}{l.backing}{/if}
+                {#if lit && player.sung >= 0}{#each pieces(l.backing) as w}{@const p = part(w.from, w.to, player.backingSung)}<span class="word" class:lift={p > 0 && p < 1} style:--p={p}>{w.word}</span>{w.space}{/each}{:else}{l.backing}{/if}
               </span>
             {/if}
             {#if l.translation}<span class="tr">{l.translation}</span>{/if}
@@ -218,11 +213,11 @@
     margin-top: 2px;
   }
   /* A word as it is sung: the ink up to where the line is sung, softly, then the quiet ink. The soft edge
-     runs from before the word to past it, so a word not yet sung is all quiet and one sung all ink. */
+     runs from before the word to past it, so a word not yet sung is all quiet and one sung all ink.
+     The space after it stays outside, to hang past a row's end as it does in the unlit line. */
   .word {
     --feather: 0.3em;
     display: inline-block;
-    white-space: pre;
     color: transparent;
     background: linear-gradient(90deg, var(--ink) calc(var(--p) * (100% + 2 * var(--feather)) - 2 * var(--feather)), var(--quiet) calc(var(--p) * (100% + 2 * var(--feather))));
     background-clip: text;
