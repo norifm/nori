@@ -252,7 +252,7 @@ mod tests {
     #[test]
     fn a_guest_has_the_hosts_library_and_no_account() {
         let guest = rules_json(&nori_core::browse::profile_rules(true));
-        assert_eq!(guest, json!({ "asks": true, "account": false, "playlists": false, "downloads": false, "stars": false, "feed": false, "indexed": false, "sections": [0, 2, 3, 7], "settings": [0, 2, 3, 4, 5, 7, 9, 10] }));
+        assert_eq!(guest, json!({ "asks": true, "account": false, "playlists": false, "downloads": false, "stars": false, "feed": false, "indexed": false, "sections": [0, 2, 3, 7], "settings": [0, 2, 3, 4, 5, 7, 9, 10], "signedOut": [] }));
         let mut rules = nori_core::browse::profile_rules(false);
         let account = rules_json(&rules);
         assert_eq!(account["asks"], false);
