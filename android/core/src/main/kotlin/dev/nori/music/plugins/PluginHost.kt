@@ -373,6 +373,9 @@ class PluginHost(
     /** Fetches and installs [version], on when new, with no sheet: pipes it names wait to be allowed. Its id. Throws [dev.nori.music.ffi.plugins.Refusal]. */
     suspend fun installVersion(version: Version): String = withContext(Dispatchers.IO) { plugins.installVersion(version).also { refresh() } }
 
+    /** Installs the plugins synced profiles need (the core's `Kinds::install_needed`): one waiting for its plugin opens. */
+    suspend fun installNeeded(needed: List<dev.nori.music.ffi.sync.NeededPlugin>) = withContext(Dispatchers.IO) { kinds.installNeeded(needed); refresh() }
+
     suspend fun turn(id: String, on: Boolean) = withContext(Dispatchers.IO) { plugins.turn(id, on); refresh() }
 
     suspend fun place(id: String, index: Int) = withContext(Dispatchers.IO) { plugins.place(id, index.toUInt()); refresh() }

@@ -288,10 +288,10 @@ if (embedded || !only || only.includes("jam")) {
   await guest.waitForSelector('#bar .jam-audio[data-audio="Paused"]');
   expect((await json(host, "now")).state === "Playing", "a local pause leaves the host playing");
   await ask(host, "pause");
+  await until(host, async () => JSON.parse(await window.ask("now")).state === "Paused");
+  await guest.locator("#bar .jam-audio").click();
   await guest.waitForSelector('#bar .jam-audio[data-audio="HostPaused"]:disabled');
   await ask(host, "play_on");
-  await guest.waitForSelector('#bar .jam-audio[data-audio="Paused"]');
-  await guest.locator("#bar .jam-audio").click();
   await guest.waitForSelector("#bar .vol input", { visible: true });
   await ask(guest, "volume", 0.03);
   await guest.$eval("#bar .vol", (v) => v.dispatchEvent(new WheelEvent("wheel", { deltaY: 100 })));

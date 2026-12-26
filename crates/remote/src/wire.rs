@@ -140,6 +140,9 @@ pub enum GroupSaid {
         write: HostWrite,
     },
     CatalogPage { id: u64, page: Option<Box<HostPage>> },
+    /// Device `id`, with another profile open, holds these libraries of this one (as in `Here`), and takes
+    /// reads of them at `doors` on its network. None of either: it no longer does.
+    Library { id: String, instance: Option<u64>, catalogs: Vec<Option<String>>, doors: Vec<String> },
     /// Its remote stopped.
     Gone { id: String, instance: Option<u64> },
     /// An event from device `from` for device `to`. `at`: when a command was said, Unix ms by its

@@ -570,6 +570,14 @@ fn a_plugin_built_for_an_older_api_runs_nothing_until_its_update_replaces_it() {
     assert_eq!(listed.iter().map(|i| (i.manifest.id.as_str(), i.manifest.api, i.enabled, i.held)).collect::<Vec<_>>(), [(ID, 3, true, true)], "listed as it was");
     assert!(!listed[0].runs_here());
     assert!(plugins.running().is_empty() && plugins.worker(ID).is_none(), "it runs nothing");
+    let devices = plugins.device_cards("en".into());
+    assert_eq!(devices.len(), 1, "the enabled plugin explains its missing controls on Playing on");
+    assert_eq!(devices[0].stopped, Some(Stopped::Incompatible));
+    assert!(devices[0].rows.is_empty());
+    assert_eq!(plugins.cards("en".into())[0].stopped, Some(Stopped::Incompatible));
+    *session.all_off.lock().unwrap() = true;
+    assert!(plugins.device_cards("en".into()).is_empty());
+    *session.all_off.lock().unwrap() = false;
     assert!(plugins.updates_due(0), "looked for at once, not within a day");
 
     let version = listed[0].manifest.version.clone();
@@ -579,6 +587,8 @@ fn a_plugin_built_for_an_older_api_runs_nothing_until_its_update_replaces_it() {
     assert_eq!(updated.iter().map(|u| (u.id.as_str(), u.to.as_str())).collect::<Vec<_>>(), [(ID, version.as_str())]);
     let now = plugins.installed();
     assert!(now[0].runs_here() && now[0].held && now[0].enabled, "still held, still on");
+    let devices = plugins.device_cards("en".into());
+    assert!(devices[0].stopped.is_none() && !devices[0].rows.is_empty(), "the update restores its controls");
     assert_eq!(std::fs::read_dir(dir.path().join(ID).join("store")).unwrap().count(), 1, "its store kept");
     assert_eq!(plugins.running().len(), 1);
     let w = plugins.worker(ID).expect("it runs");

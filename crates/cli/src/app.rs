@@ -2126,6 +2126,8 @@ pub struct Devices {
     pub finds: bool,
     /// What other devices can cast to and this one cannot.
     pub reached: Vec<nori_core::remote::ReachedOutput>,
+    /// The jams the user's other devices host, and those shown nearby while they are looked for.
+    pub jams: Vec<nori_core::sync::NearbyJam>,
 }
 
 /// The sheet before installing what `p` shows: what it is, what it may reach, where it comes from.
@@ -2196,6 +2198,8 @@ pub enum DeviceRow {
     Jam,
     /// Joins someone's jam.
     Join,
+    /// Index into [`Devices::jams`]: joins that one.
+    Hosted(usize),
     Pair,
     Manage,
     /// The way on to a controlled device's settings: its plugin's page.
@@ -2226,6 +2230,7 @@ impl Devices {
             Target(i) => (&self.targets[i].plugin, &self.targets[i].id),
             Reached(i) => (&self.reached[i].output.plugin, &self.reached[i].output.id),
             Controlled(i) | Settings(i) | Noise(i) => (&self.controlled[i].card.id, &self.controlled[i].id),
+            Hosted(i) => ("", &self.jams[i].link),
             PluginName(i) => (&self.plugins[i].id, ""),
             Plugin(i, j) | PluginHint(i, j) => (&self.plugins[i].id, &self.plugins[i].rows[j].id),
             Here | Cast | Pair | Manage | Jam | Join | Offline => ("", ""),
@@ -2260,6 +2265,9 @@ impl Devices {
                 rows.push(DeviceRow::Jam);
             }
             rows.push(DeviceRow::Join);
+            if self.jam.is_none() {
+                rows.extend((0..self.jams.len()).map(DeviceRow::Hosted));
+            }
         }
         for (c, card) in self.plugins.iter().enumerate() {
             rows.push(DeviceRow::PluginName(c));
@@ -7936,6 +7944,12 @@ impl App {
             Some(DeviceRow::Jam) if d.jam.is_some() => self.invite(),
             Some(DeviceRow::Jam) => self.jam_start(),
             Some(DeviceRow::Join) => self.join(),
+            // Over Join a jam, which lists the same ones and says how joining goes.
+            Some(DeviceRow::Hosted(i)) => {
+                let Some(link) = d.jams.get(i).map(|j| j.link.clone()) else { return };
+                self.overlay = Some(Overlay::Join { text: String::new(), at: i, error: None, busy: true });
+                self.cmds.push(Cmd::JoinJam(link));
+            }
             Some(DeviceRow::Pair) if self.prefs.sync => self.pair_open(),
             Some(DeviceRow::Pair | DeviceRow::Manage) => self.open_over_player(crate::settings_view::PluginPage::YourDevices),
             Some(DeviceRow::Plugin(c, r)) => match self.devices.plugin_row(c, r).and_then(|row| crate::settings_view::open_row(row, self.devices.sel.across())) {
@@ -8117,6 +8131,8 @@ impl App {
                 self.pair_close();
             }
         }
+        // The jam selected stays selected when others come and go around it.
+        self.update_devices(|d| d.jams.clone_from(&shown.jams));
         self.settings.own.sync = shown;
         self.settings.invalidate();
         self.dirty = true;

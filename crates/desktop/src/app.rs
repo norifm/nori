@@ -2992,10 +2992,7 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
             r.jam_nearby(on);
         }
     });
-    on!(ui.on_join_look, h, |a, on| {
-        a.sync.jam_look(on);
-        a.join_nearby_shown();
-    });
+    on!(ui.on_join_look, h, |a, _on| a.join_nearby_shown());
     on!(ui.on_join_nearby_picked, h, |a, i| {
         if let Some(j) = a.nearby_jams.get(i as usize) {
             a.join_jam(j.link.clone());
@@ -9374,7 +9371,11 @@ impl App {
             Msg::Joined(Err(e)) => {
                 let ui = self.ui();
                 ui.set_join_busy(false);
-                ui.set_join_error(e.into());
+                // Joined from the devices panel, there is no sheet to say it in.
+                match ui.get_join_open() {
+                    true => ui.set_join_error(e.into()),
+                    false => self.say(&e, true),
+                }
             }
             Msg::JamEnded(host) => self.left(&words::jam_ended(host.as_deref())),
             Msg::JamCalled(call) => self.jam_called(&call),
@@ -10074,7 +10075,7 @@ impl App {
 
     /// Follows the other devices while their panel is open (remote control, plugins' devices), and
     /// lists them.
-    fn devices_watched(&self) {
+    fn devices_watched(&mut self) {
         let ui = self.ui();
         let open = devices_open(&ui);
         #[cfg(unix)]
@@ -10089,6 +10090,7 @@ impl App {
         if open {
             self.devices_shown();
         }
+        self.join_nearby_shown();
     }
 
     /// The devices panel's rows: this computer, then the remote's devices, the one playing ticked.
@@ -10520,10 +10522,12 @@ impl App {
         }
     }
 
-    /// The jams shown to people nearby on Join a jam, while it is open.
+    /// The jams to join, looked for nearby and listed while Join a jam or a devices panel is open.
     fn join_nearby_shown(&mut self) {
         let ui = self.ui();
-        self.nearby_jams = if ui.get_join_open() { self.sync.nearby_jams() } else { Vec::new() };
+        let open = ui.get_join_open() || (devices_open(&ui) && !self.guest());
+        self.sync.jam_look(open);
+        self.nearby_jams = if open { self.sync.nearby_jams() } else { Vec::new() };
         let names: Vec<slint::SharedString> = self.nearby_jams.iter().map(|j| words::nearby_jam(&j.host).into()).collect();
         ui.set_join_nearby(std::rc::Rc::new(slint::VecModel::from(names)).into());
     }

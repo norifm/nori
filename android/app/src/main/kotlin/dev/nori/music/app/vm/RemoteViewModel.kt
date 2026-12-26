@@ -75,10 +75,10 @@ class RemoteViewModel(app: Application) : NoriViewModel(app) {
     /** Whether a jam here offers "Allow remote songs": the profile's server is octo-fiesta. */
     val remoteSongsOffered: StateFlow<Boolean> = remotes.jamRemoteSongsOffered
 
-    /** The jams shown to people nearby, while Join a Jam looks for them ([lookForJams]). */
+    /** The jams the user's other devices host, and those shown to people nearby while they are looked for ([lookForJams]). */
     val nearbyJams: StateFlow<List<dev.nori.music.ffi.sync.NearbyJam>> = nori.sync.nearbyJams
 
-    /** Join a Jam opened or closed: while open, the jams shown nearby are listed. */
+    /** The devices sheet opened or closed: while open, the jams shown nearby are listed too. */
     fun lookForJams(on: Boolean) = nori.sync.lookForJams(on)
 
     /** Whether a jam can be started here; song, album and playlist menus offer "Start a Jam" only then. */

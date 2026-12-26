@@ -47,7 +47,7 @@ struct Test {
     /// Samples of a song being analysed.
     analysed: Option<u64>,
     /// The open profile named "ended" starts with its session ended (true) and takes it up again at its
-    /// first read (false); any other profile has no account.
+    /// first read (false), one named "signed in" is; any other profile has no account.
     ended: Option<bool>,
     /// Which of [`CHANNELS`] it acts as.
     channel: usize,
@@ -242,7 +242,11 @@ impl Provider for Test {
     }
 
     fn open(&mut self, profile: provider::Profile) {
-        self.ended = (profile.name == "ended").then_some(true);
+        self.ended = match profile.name.as_str() {
+            "ended" => Some(true),
+            "signed in" => Some(false),
+            _ => None,
+        };
         self.opened = profile.id;
     }
 

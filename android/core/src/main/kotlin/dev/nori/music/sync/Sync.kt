@@ -134,7 +134,7 @@ class Sync(private val nori: Nori, context: Context) : SyncClient {
 
     private val _nearbyJams = MutableStateFlow<List<NearbyJam>>(emptyList())
 
-    /** The jams shown to people nearby that Join a Jam lists, while it looks ([lookForJams]). */
+    /** The jams the group's other devices host, and those shown to people nearby while they are looked for ([lookForJams]). */
     val nearbyJams: StateFlow<List<NearbyJam>> = _nearbyJams.asStateFlow()
 
     /** Bumped when where sync stands, the pairing, the group's devices or the nearby list changed; screens read them again. */

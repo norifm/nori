@@ -957,9 +957,18 @@ struct State {
     /// Readers woken, counted as they are woken.
     #[cfg(test)]
     readers_woken: usize,
+    /// The cache entry is being taken over from the fetching ahead ([`Filling::begin`]).
+    begins: bool,
+    /// Requests that failed so far and why the last did, for a stall report.
+    failed_tries: Option<(u32, String)>,
 }
 
 impl State {
+    fn failed_try(&mut self, why: &str) {
+        let n = self.failed_tries.take().map_or(0, |(n, _)| n);
+        self.failed_tries = Some((n + 1, why.to_string()));
+    }
+
     /// No more bytes come from the fetch under way: it ended or failed.
     fn done(&self) -> bool {
         !matches!(self.outcome, Outcome::Fetching)
@@ -1370,7 +1379,11 @@ impl Filling {
     fn begin(&mut self) {
         let Some((keep, taker)) = self.start.take() else { return };
         self.run.taker = taker;
-        self.run.keep = keep.and_then(|k| k());
+        if let Some(keep) = keep {
+            self.loaded.state.lock().begins = true;
+            self.run.keep = keep();
+            self.loaded.state.lock().begins = false;
+        }
         let Some(k) = self.run.keep.as_mut().filter(|k| k.written() > 0) else { return };
         match k.read_back() {
             Ok(bytes) => {
@@ -1715,6 +1728,12 @@ impl Loader {
             w.push_str(", closed");
         }
         w.push_str(&format!(", {} bursts", s.bursts));
+        if s.begins {
+            w.push_str(", its cache entry not handed over yet");
+        }
+        if let Some((n, why)) = &s.failed_tries {
+            w.push_str(&format!(", {n} failed tries, the last: {why}"));
+        }
         w
     }
 
@@ -2310,6 +2329,7 @@ impl Loaded {
             Err(_) if self.cancel.closed() => None,
             Err(e) => {
                 run.failures += 1;
+                self.state.lock().failed_try(&e.to_string());
                 // A timeout or a refusal fails at once: retrying a server that never answers (octo-fiesta
                 // fetching an unobtainable song), or one that said no, only keeps the player waiting. A
                 // request past the start reads on a song the server gave, from the network or the cache.
@@ -2379,6 +2399,7 @@ impl Loaded {
             Err(e) => {
                 run.let_go(&mut s);
                 let stalled = self.cancel.timed_out();
+                s.failed_try(&e);
                 if stalled || !run.brought {
                     run.failures += 1;
                     let retries = if !run.brought && s.fail_fast { 0 } else { RETRIES };

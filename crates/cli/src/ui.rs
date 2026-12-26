@@ -2279,6 +2279,7 @@ fn devices(f: &mut Frame, area: Rect, app: &mut App, focused: bool, t: &Theme) {
         DeviceRow::Jam if d.jam.is_some() => spread(vec![Span::raw("  "), name(&d.jam_news().unwrap_or_default(), true)], Span::styled(crate::text::jam_invite(), t.dim()), w),
         DeviceRow::Jam => Line::from(vec![Span::raw("  "), Span::styled(crate::text::jam_start(), Style::default().fg(t.ink))]),
         DeviceRow::Join => Line::from(vec![Span::raw("  "), Span::styled(crate::text::jam_join(), Style::default().fg(t.ink))]),
+        DeviceRow::Hosted(k) => Line::from(vec![Span::raw("  "), Span::styled(crate::text::nearby_jam(&d.jams[k].host), Style::default().fg(t.ink))]),
         DeviceRow::Controlled(k) => {
             let x = &d.controlled[k];
             spread(vec![Span::raw("  "), name(&x.name, false)], Span::styled(crate::text::battery(&x.battery), t.dim()), w)
@@ -2288,7 +2289,15 @@ fn devices(f: &mut Frame, area: Rect, app: &mut App, focused: bool, t: &Theme) {
             spread(vec![Span::raw("  "), Span::styled(crate::text::noise_control(), Style::default().fg(t.ink))], Span::styled(x.noise.map_or("", crate::text::noise), t.dim()), w)
         }
         DeviceRow::Settings(_) => Line::from(vec![Span::raw("  "), Span::styled(crate::text::device_settings(), Style::default().fg(t.ink))]),
-        DeviceRow::PluginName(c) => Line::from(Span::styled(format!("  {}", d.plugins[c].name.to_uppercase()), t.dim())),
+        DeviceRow::PluginName(c) => {
+            let card = &d.plugins[c];
+            let mut label = format!("  {}", card.name.to_uppercase());
+            if let Some(reason) = card.stopped {
+                label.push_str(" · ");
+                label.push_str(crate::text::plugin_stopped(reason));
+            }
+            Line::from(Span::styled(label, t.dim()))
+        }
         DeviceRow::Plugin(c, r) => d.plugin_row(c, r).map_or_else(Line::default, |row| setting_line(&SLine::Row(&row), (i == d.sel.at).then_some(d.sel.across()), w, t)),
         DeviceRow::PluginHint(c, r) => Line::from(Span::styled(fit(&format!("    {}", d.plugins[c].rows[r].hint.as_deref().unwrap_or_default()), w).into_owned(), t.dim().add_modifier(Modifier::ITALIC))),
     });

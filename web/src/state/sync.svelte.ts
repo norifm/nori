@@ -41,6 +41,8 @@ export type SyncView = {
   keepsCopy: boolean;
   offers: { a: string; b: string }[];
   synced: string[];
+  /** The jams the other devices in the group host. */
+  jams: { host: string; link: string }[];
   /** The device that unpaired this browser, until the notice saying so is closed or it pairs again. */
   unpairedBy: string | null;
 };

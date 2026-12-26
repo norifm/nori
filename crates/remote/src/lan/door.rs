@@ -109,6 +109,8 @@ struct Shared {
     handler: Handler,
     carry: Mutex<Option<Arc<Carry>>>,
     library: Mutex<Option<Arc<Library>>>,
+    /// The keys a library read may be signed with besides `secret`.
+    readers: Mutex<Vec<String>>,
     jam: Mutex<Option<LanJam>>,
     /// Keeps this device's clock ([`crate::clock::now_us`] but where a test simulates it), the wall
     /// clock requests are signed by, and the deadlines of the door's threads.
@@ -163,7 +165,7 @@ impl Door {
     pub fn open(me: Member, secret: String, handler: Handler, tasks: Arc<dyn Tasks>) -> std::io::Result<Door> {
         let listener = TcpListener::bind(("0.0.0.0", 0))?;
         let port = listener.local_addr()?.port();
-        let shared = Arc::new(Shared { secret: Mutex::new(secret), closed: AtomicBool::new(false), live: AtomicUsize::new(0), inside: Mutex::new(Inside { seq: 1, me, events: VecDeque::new(), holds: HashMap::new(), holds_opened: 0, holding: HashMap::new() }), handler, carry: Mutex::new(None), library: Mutex::new(None), jam: Mutex::new(None), tasks });
+        let shared = Arc::new(Shared { secret: Mutex::new(secret), closed: AtomicBool::new(false), live: AtomicUsize::new(0), inside: Mutex::new(Inside { seq: 1, me, events: VecDeque::new(), holds: HashMap::new(), holds_opened: 0, holding: HashMap::new() }), handler, carry: Mutex::new(None), library: Mutex::new(None), readers: Mutex::default(), jam: Mutex::new(None), tasks });
         let s = shared.clone();
         std::thread::Builder::new().name("nori-door".into()).spawn(move || accept_each(&s, listener.incoming()))?;
         Ok(Door { port, wake: SocketAddr::from((Ipv4Addr::LOCALHOST, port)), shared })
@@ -219,6 +221,12 @@ impl Door {
     /// A read-only local library. Unlike Jam requests this requires the paired profile's key.
     pub fn library(&self, read: impl Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync + 'static) {
         *self.shared.library.lock() = Some(Arc::new(read));
+    }
+
+    /// The keys that may read the library besides the one that controls this device: those of its other
+    /// profiles.
+    pub fn library_readers(&self, secrets: Vec<String>) {
+        *self.shared.readers.lock() = secrets;
     }
 
     /// Where profile sync's messages from my devices go; None refuses them.
@@ -350,9 +358,10 @@ fn serve(s: &Arc<Shared>, conn: TcpStream) {
         let Some((method, target, body, range)) = read_request(&mut reader) else { break };
         if target.split('?').next() == Some("/rest/noriRemote.library") {
             let handler = s.library.lock().clone();
-            let reply = handler.filter(|_| method == "POST" && body.len() <= super::LIBRARY_REQUEST_MAX && s.signed_with(&s.secret.lock(), &method, &target, &body))
+            let reads = || s.signed_with(&s.secret.lock(), &method, &target, &body) || s.readers.lock().iter().any(|k| s.signed_with(k, &method, &target, &body));
+            let reply = handler.filter(|_| method == "POST" && body.len() <= super::LIBRARY_REQUEST_MAX && reads())
                 .and_then(|read| read(&body))
-                .filter(|_| !s.closed.load(Ordering::Acquire) && s.signed_with(&s.secret.lock(), &method, &target, &body));
+                .filter(|_| !s.closed.load(Ordering::Acquire) && reads());
             let (status, bytes) = reply.map_or(("403 Forbidden", Vec::new()), |b| ("200 OK", b));
             let head = format!("HTTP/1.1 {status}\r\nContent-Type: application/octet-stream\r\nCache-Control: no-store\r\nContent-Length: {}\r\n\r\n", bytes.len());
             if out.write_all(head.as_bytes()).and_then(|_| out.write_all(&bytes)).is_err() {

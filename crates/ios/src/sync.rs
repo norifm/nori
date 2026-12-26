@@ -33,7 +33,7 @@ struct Told {
 
 impl SyncClient for Told {
     fn here(&self) -> Here {
-        nori_core::providers::Kinds::builtin().sync_here(nori_core::remote::wire::DeviceKind::Phone)
+        crate::kinds().sync_here(nori_core::remote::wire::DeviceKind::Phone)
     }
 
     fn profiles(&self, synced: ProfilesSynced) {
@@ -252,13 +252,17 @@ pub extern "C" fn nori_ios_sync_look(on: i32) {
     })
 }
 
-/// Join a Jam opened (`on` 1) or closed: while open, `nearbyJams` in the state lists the jams shown to
-/// people nearby.
+/// The devices sheet or Join a Jam opened (`on` 1) or closed: while either is open, `nearbyJams` in the
+/// state lists the jams shown to people nearby beside the group's own. Join a Jam opens over the sheet.
 #[no_mangle]
 pub extern "C" fn nori_ios_sync_jam_look(on: i32) {
     nori_core::door::door(|| {
         if let Some(s) = SYNC.get() {
-            s.jam_look(on != 0);
+            static OPEN: std::sync::Mutex<u32> = std::sync::Mutex::new(0);
+            // Held while it is told, so an opening and a closing at once end as the count does.
+            let mut open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
+            *open = if on != 0 { *open + 1 } else { open.saturating_sub(1) };
+            s.jam_look(*open > 0);
         }
     })
 }

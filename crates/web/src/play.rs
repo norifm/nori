@@ -776,9 +776,10 @@ impl Nori {
     /// A tap on lyric line `line`: shows it at once and plays from where it is sung, the lyrics' timing
     /// applied. `{ active, swept, ms }`: the line lit (`swept` as in `lyrics_now`) and the place sought;
     /// null without synced lyrics, or for a
-    /// jam guest who asks the host for what plays (its taps reach nothing, as on Android).
+    /// jam guest who may not seek for everyone (its taps reach nothing, as on Android).
     pub fn lyrics_tap(&self, line: usize) -> String {
-        if self.rules().asks {
+        let jam = self.with(|h| h.remote().and_then(|r| r.jam_controls())).flatten();
+        if self.guest() && jam.is_none_or(|j| j.controls.seek == nori_core::remote::Reach::Nowhere) {
             return "null".into();
         }
         let lyrics = self.live.lyrics.borrow();

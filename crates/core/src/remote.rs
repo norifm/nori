@@ -41,6 +41,7 @@ mod jam_note;
 mod kept_jam;
 mod providers;
 mod room;
+mod shelves;
 pub use jam_note::{jam_admits, jam_call, jam_lists_people, jam_note, jam_waits, JamCall, JamNote};
 use room::RoomJam;
 pub use room::JamGuests;
@@ -101,6 +102,10 @@ const POSITION_SLACK_MS: i64 = 5;
 
 /// The sync server's clock learned this close to as last published is not sent again, µs.
 const SERVER_SLACK_US: i64 = 1_000;
+
+/// The same for the clock a watched playhead moves by, which is heard by nobody: less than one sample of
+/// it is off by.
+const SYNC_SLACK_US: i64 = 5_000;
 
 /// Time exchanges of a burst go out this far apart: more than most round trips, so an answer does not
 /// wait behind the one before.
@@ -790,7 +795,9 @@ enum Out {
     Group { to: Option<String>, said: Box<GroupSaid> },
     /// A selected read may span several of the relay's one-minute windows.
     #[cfg(not(target_arch = "wasm32"))]
-    Catalog { to: String, id: u64, page: Box<wire::HostPage> },
+    Catalog { profile: Option<String>, to: String, id: u64, page: Box<wire::HostPage> },
+    /// Said to device `to` as one of profile `profile`, which is not the one open here: of its library.
+    Beside { profile: String, to: String, said: Box<GroupSaid> },
     /// A GET to a LAN jam's host (leaving it).
     Get(String),
     /// Said (sealed) in the jam's room, to the member the server numbered so or everyone.
@@ -1058,6 +1065,15 @@ impl Change {
     }
 }
 
+/// The queue in this device's own player while it shows another's.
+struct OwnQueue {
+    /// In list order.
+    songs: Vec<crate::ItemKey>,
+    /// The order it plays in, while shuffled.
+    order: Option<Vec<u32>>,
+    marks: nori_model::QueueMarks,
+}
+
 /// The id of the song `state` is at.
 fn song_at(state: &DeviceState) -> Option<&str> {
     state.entries.iter().find(|e| Some(e.index) == state.index).map(|e| e.id.as_str())
@@ -1088,6 +1104,58 @@ impl Mirrored {
             }
         }
         Some(kept)
+    }
+
+    /// Its queue as shown at `now`, for this device's player to hold paused once it is gone: the songs in
+    /// list order, or the ones known around the song playing. None while it has no song, or has not said
+    /// it plays what this device handed it: that queue is still in the player here.
+    ///
+    /// `own` is the queue in the player here. While the device's is only known in part and what is known
+    /// is that one, as after it was handed over, that one goes on whole.
+    fn left(&mut self, now: i64, own: impl FnOnce() -> OwnQueue) -> Option<Op> {
+        if matches!(self.known, Known::Handed) || self.foreseen.iter().any(|f| matches!(f.change, Change::Handed { .. })) {
+            return None;
+        }
+        let (view, rows) = self.view(String::new(), DeviceKind::default(), None)?;
+        let playing = view.at?;
+        if (rows.len() as u32) < view.len {
+            let own = own();
+            let at = rows[playing as usize].index;
+            if own.songs.len() == view.len as usize && rows.iter().all(|r| own.songs.get(r.index as usize).is_some_and(|k| k.id == r.song.id && k.source == r.song.source)) {
+                return Some(Op::Replace {
+                    songs: own.songs.into_iter().map(Song::only_key).collect(),
+                    index: at,
+                    position_ms: view.position_at(now),
+                    play: false,
+                    order: own.order.filter(|_| view.shuffle),
+                    shuffle: view.shuffle,
+                    repeat: view.repeat,
+                    transfer: None,
+                    listen: None,
+                    mix: None,
+                    marks: Some(own.marks),
+                });
+            }
+        }
+        let mut listed: Vec<usize> = (0..rows.len()).collect();
+        listed.sort_unstable_by_key(|&row| rows[row].index);
+        let mut order = vec![0; rows.len()];
+        for (index, &row) in listed.iter().enumerate() {
+            order[row] = index as u32;
+        }
+        Some(Op::Replace {
+            songs: listed.iter().map(|&row| rows[row].song.clone()).collect(),
+            index: order[playing as usize],
+            position_ms: view.position_at(now),
+            play: false,
+            order: view.shuffle.then_some(order),
+            shuffle: view.shuffle,
+            repeat: view.repeat,
+            transfer: None,
+            listen: None,
+            mix: None,
+            marks: view.page.map(|page| nori_model::QueueMarks { origin: Some(page), ..Default::default() }),
+        })
     }
 
     /// A state arrived from the device at `at` on this device's clock. `offset` is the difference
@@ -2023,11 +2091,13 @@ impl Inner {
         }
     }
 
-    /// How far ahead the player is, by the shared clock or a direct exchange with its door.
+    /// How far ahead the player is: by quick direct exchanges with its door, whose error is a few
+    /// milliseconds, else by the shared clock, each of whose two readings crossed the internet.
     fn player_offset(&self, id: &str, state: &DeviceState, clock: Option<i64>, at: i64) -> Option<i64> {
-        state.sync_us.zip(clock).map(|(there, here)| here - there).or_else(|| {
-            self.peers.iter().find(|p| p.member.id == id)?.clock.offset_at(at)
-        })
+        let door = self.peers.iter().find(|p| p.member.id == id).map(|p| &p.clock);
+        door.and_then(|d| d.sure_offset_at(at))
+            .or_else(|| state.sync_us.zip(clock).map(|(there, here)| here - there))
+            .or_else(|| door?.offset_at(at))
     }
 
     /// The group devices with this profile open that do not hear this device on the network: its state
@@ -2321,7 +2391,8 @@ impl Inner {
                 _ => here || listening && there,
             };
         let audio = st.jam.as_ref()?.along.as_ref().map(|_| match role {
-            Role::Guest if !there && !st.buffering && st.index.is_some() => JamAudio::HostPaused,
+            // Only of one listening: another can turn listening on now, and hears the host's play.
+            Role::Guest if listening && !there && !st.buffering && st.index.is_some() => JamAudio::HostPaused,
             Role::Guest if paused_here => JamAudio::Paused,
             Role::Guest if matches!(self.guest, GuestJam::Paused) => JamAudio::Paused,
             _ if listening => JamAudio::Listening,
@@ -2410,6 +2481,8 @@ pub struct Remote {
     /// What the group's room tells this remote, while attached.
     room: Mutex<Option<Arc<dyn RemoteRoom>>>,
     inner: Mutex<Inner>,
+    /// This device's other profiles' files, opened for paired devices. Never locked while `inner` is.
+    shelves: Mutex<shelves::Shelves>,
     /// Where the pollers, the time keeper and the sender run.
     tasks: Arc<dyn Tasks>,
     /// Wakes a door poller waiting to try again.
@@ -2483,6 +2556,16 @@ impl RemoteRoom for GroupRoom {
         }
     }
 
+    fn asked(&self, profile: String, device: String, message: serde_json::Value) {
+        // Playback of other profiles passes here too: only what is asked of a library is read.
+        let asks = message.get("t").and_then(|t| t.as_str()).is_some_and(|t| matches!(t, "catalogRead" | "catalogWrite"));
+        if let (true, Some(r)) = (asks, self.0.upgrade()) {
+            if let Ok(said) = serde_json::from_value(message) {
+                r.asked(profile, device, said);
+            }
+        }
+    }
+
     fn left(&self, device: String) {
         if let Some(r) = self.0.upgrade() {
             r.group_left(&device, false);
@@ -2497,6 +2580,7 @@ impl RemoteRoom for GroupRoom {
 
     fn elsewhere(&self) {
         if let Some(r) = self.0.upgrade() {
+            r.tell_readers();
             r.shown.changed();
         }
     }
@@ -2763,6 +2847,7 @@ impl Remote {
         } else {
             self.say_here(None, false);
         }
+        self.tell_readers();
         self.keep_polling();
     }
 
@@ -3162,7 +3247,7 @@ impl Remote {
             h.nearby = on;
             self.keep_jam(&mut i);
         }
-        self.show_nearby();
+        self.show_hosted();
         self.shown.changed();
     }
 
@@ -3231,7 +3316,7 @@ impl Remote {
                 }
             });
         }
-        self.show_nearby();
+        self.show_hosted();
         self.retime();
         self.hear_plans();
         #[cfg(not(target_arch = "wasm32"))]
@@ -3382,6 +3467,7 @@ impl Remote {
             i.end_peer_polls();
             i.timing += 1;
         }
+        *self.shelves.lock() = Default::default();
         self.unfollow();
         self.leave_room(false);
         self.out(Out::Group { to: None, said: Box::new(GroupSaid::Gone { id: self.id.clone(), instance: self.instance }) });
@@ -3876,10 +3962,17 @@ impl Outward {
                 return;
             }
             #[cfg(not(target_arch = "wasm32"))]
-            Out::Catalog { to, id, page } => {
+            Out::Catalog { profile, to, id, page } => {
                 if let Some(group) = &self.group {
+                    let profile = profile.as_ref().unwrap_or(&self.profile);
                     let answer = |page| GroupSaid::CatalogPage { id, page: Some(page) }.message().expect("a catalog page serializes");
-                    group.remote_page(&self.profile, to, answer(page), |ms| answer(Box::new(wire::HostPage::Wait { ms })));
+                    group.remote_page(profile, to, answer(page), |ms| answer(Box::new(wire::HostPage::Wait { ms })));
+                }
+                return;
+            }
+            Out::Beside { profile, to, said } => {
+                if let Some(group) = &self.group {
+                    group.remote_say(&profile, Some(to), said.message().expect("what is said serializes"));
                 }
                 return;
             }
@@ -4034,7 +4127,7 @@ impl Remote {
         });
         let profile = settings.with_prefs(|p| p.active_server_id.clone()).unwrap_or_default();
         let sends = Arc::new(Sends::default());
-        let remote = Arc::new(Remote { client, id, guest, id_lock: Mutex::new(id_lock), instance, me, player, shown, discovery, group, profile, room: Mutex::default(), inner: Mutex::new(Inner { next_id: instance.map_or(0, |n| n << 32), ..Inner::default() }), tasks, retry: Notify::default(), library_ready: Notify::default(), timing: Notify::default(), cancel: Notify::default(), out: Mutex::new(Some(Outbox(sends.clone()))), #[cfg(not(target_arch = "wasm32"))] sends: sends.clone(), running: Arc::default(), follower: Mutex::default() });
+        let remote = Arc::new(Remote { client, id, guest, id_lock: Mutex::new(id_lock), instance, me, player, shown, discovery, group, profile, room: Mutex::default(), inner: Mutex::new(Inner { next_id: instance.map_or(0, |n| n << 32), ..Inner::default() }), shelves: Mutex::default(), tasks, retry: Notify::default(), library_ready: Notify::default(), timing: Notify::default(), cancel: Notify::default(), out: Mutex::new(Some(Outbox(sends.clone()))), #[cfg(not(target_arch = "wasm32"))] sends: sends.clone(), running: Arc::default(), follower: Mutex::default() });
         let me = Member { id: remote.id.clone(), name: remote.me.name.clone(), kind: remote.me.kind, state: None };
         let card = serde_json::to_value(&me).expect("a member serializes");
         let to = Outward { client: remote.client.clone(), group: remote.group.clone(), me, profile: remote.profile.clone(), tasks: remote.tasks.clone() };
@@ -4429,8 +4522,10 @@ impl Remote {
         i.library.clear();
         i.catalogs.offered = if serving { self.offered_catalogs() } else { Vec::new() };
         i.file_routes.clear();
-        if let Some(door) = i.door.as_ref().filter(|_| !i.catalogs.offered.is_empty()) {
+        if let Some(door) = &i.door {
             self.share_files(door);
+        }
+        if let Some(door) = i.door.as_ref().filter(|_| !i.catalogs.offered.is_empty()) {
             i.library = door_ips().into_iter().map(|ip| std::net::SocketAddr::new(ip, door.port()).to_string()).collect();
         }
         i.door.as_ref().filter(|_| serving).map(|d| self.announcement(d.port()))
@@ -4472,6 +4567,7 @@ impl Remote {
             i.unsaid = true;
             link
         };
+        self.show_hosted();
         self.retime();
         self.publish();
         self.hear_plans();
@@ -4578,11 +4674,13 @@ impl Remote {
         Some(door)
     }
 
-    /// Announces the hosted jam to people nearby while it is shown to them; withdraws it otherwise.
-    fn show_nearby(&self) {
-        let shown = self.inner.lock().hosted().filter(|h| h.nearby).map(|h| (self.me.name.clone(), h.link.clone()));
+    /// Lists the hosted jam on the group's other devices, and announces it to people nearby while it is shown
+    /// to them; withdraws it once it ended.
+    fn show_hosted(&self) {
+        let hosted = self.inner.lock().hosted().map(|h| (h.link.clone(), h.nearby));
         if let Some(group) = &self.group {
-            group.jam_nearby(shown);
+            group.jam_nearby(hosted.as_ref().filter(|(_, nearby)| *nearby).map(|(link, _)| (self.me.name.clone(), link.clone())));
+            group.jam_hosted(hosted.map(|(link, _)| link));
         }
     }
 
@@ -5065,11 +5163,15 @@ impl Remote {
             let mut i = self.inner.lock();
             let Some(id) = i.active.mirror().map(|m| m.id.clone()) else { return };
             if !i.listed(&id) {
+                let left = i.active.mirror_mut().and_then(|m| m.left(self.now(), || self.own_queue()));
                 i.mirror_went();
                 drop(i);
                 self.retime();
                 self.keep_polling();
                 self.discover_again();
+                if let Some(left) = left {
+                    self.keep_left(left);
+                }
                 return;
             }
             let heard = i.state_of(&id).map(|(s, at)| (s.clone(), at.unwrap_or_else(|| self.now())));
@@ -5130,6 +5232,53 @@ impl Remote {
         if let Some(id) = gone {
             self.inner.lock().refused.insert(id, Refusal::Stale);
             self.shown.changed();
+        }
+    }
+
+    /// The device mirrored went, and nothing else plays: the queue it showed stays in this device's player,
+    /// paused, unless its songs cannot play without that device.
+    fn keep_left(&self, mut left: Op) {
+        let Op::Replace { songs, .. } = &mut left else { return };
+        // The device only said what a screen shows of them: what is known of a song here says more.
+        let session = &self.client.core.session;
+        for song in songs.iter_mut() {
+            if let Some(known) = session.song(&crate::Keyed::key(song)) {
+                *song = known;
+            }
+        }
+        // A station plays by its address, which only the device that is gone had.
+        if songs.iter().any(|s| crate::is_radio(&s.id) && s.path.is_none()) {
+            return;
+        }
+        {
+            let mut i = self.inner.lock();
+            if i.stopped || i.playing.playing || i.jams() || i.joined().is_some() || !matches!(i.active, Active::Here { .. }) || !self.plays_alone(songs) {
+                return;
+            }
+            // Its own from here on: whoever this one handed its playback to before is not followed to.
+            i.handed_to = None;
+        }
+        self.player.apply(left);
+    }
+
+    fn own_queue(&self) -> OwnQueue {
+        let session = &self.client.core.session;
+        let (songs, order) = session.playlist(|p| (p.ids().to_vec(), p.lit().then(|| p.play_order().map(|i| i as u32).collect())));
+        OwnQueue { songs, order, marks: session.marks() }
+    }
+
+    /// Whether every one of `songs` opens here with no other device's help: none is a paired device's file,
+    /// or of a source this profile does not have.
+    fn plays_alone(&self, songs: &[Song]) -> bool {
+        use crate::settings::ServerKind;
+        let core = &self.client.core;
+        let elsewhere = |id: &str| nori_sync::imported_files(&core.session.settings, id);
+        match core.kind() {
+            ServerKind::Local => !elsewhere(&self.profile),
+            _ => {
+                let sources: HashSet<&str> = songs.iter().filter_map(|s| s.source.as_deref()).collect();
+                sources.into_iter().all(|id| core.source(id).is_some_and(|c| c.core.kind() != ServerKind::Local || !elsewhere(id)))
+            }
         }
     }
 
@@ -5340,6 +5489,7 @@ impl Remote {
                 // A queue sent here plays here: this is the active device.
                 let replaced = matches!(op, Op::Replace { .. });
                 if let Op::Replace { listen, songs, mix, .. } = &op {
+                    crate::alog::info(&format!("remote: {} songs to play here from {from}", songs.len()));
                     // Before the song starts: its ending mixes by the plan it came with.
                     if let Some(m) = mix {
                         if let (Some(from), Ok(plan)) = (songs.get(m.from as usize), serde_json::from_str::<TransitionPlan>(&m.plan)) {
@@ -5644,6 +5794,7 @@ impl Remote {
         } else if let Some(link) = link {
             self.out(Out::send(link, Outgoing { to: Some(to.clone()), body: Some(command), ..Default::default() }));
         }
+        crate::alog::info(&format!("remote: playback handed to {to}"));
         self.player.apply(Op::Pause);
         self.set_active(Some(to), Becomes::HandedAs { id, state: Box::new(handed), at: self.now() });
         self.end_foresight();
@@ -5915,6 +6066,7 @@ impl Remote {
         if let Some(d) = &self.discovery {
             d.announce(announce);
         }
+        self.tell_readers();
         if lost {
             self.library_ready.notify();
             self.follow_active();
@@ -5979,6 +6131,12 @@ impl Remote {
         // Its songs are named by the sources shared until now.
         if now == InRoom::Left {
             self.inner.lock().kept = None;
+        }
+        if now != InRoom::Renamed {
+            self.shelves.lock().disconnected();
+        }
+        if open {
+            self.tell_readers();
         }
         self.shown.changed();
     }
@@ -6080,13 +6238,20 @@ impl Remote {
             match said {
                 GroupSaid::CatalogRead { id, member, read, select } => {
                     drop(i);
-                    return self.serve_catalog(device, id, member, read, select);
+                    return self.serve_catalog(None, device, id, member, read, select);
                 }
                 GroupSaid::CatalogWrite { id, member, write } => {
                     drop(i);
-                    return self.serve_write(device, id, member, write);
+                    return self.serve_write(None, device, id, member, write);
                 }
                 GroupSaid::CatalogPage { id, page } => return i.catalogs.answer(device, id, page),
+                GroupSaid::Library { id, instance, catalogs, doors } => {
+                    if id == self.id || i.older(&id, instance) {
+                        return;
+                    }
+                    returned = i.catalogs.announce(&device, catalogs);
+                    i.catalogs.reached_at(&device, id, doors);
+                }
                 GroupSaid::Here { member, ask, instance, catalogs } => {
                     if member.id == self.id || i.older(&member.id, instance) {
                         return;
@@ -6099,6 +6264,7 @@ impl Remote {
                     // A device asked to open this profile opened it in time: what waited for it goes on.
                     switched = i.switching.take_if(|s| s.id == member.id).filter(|s| received - s.at <= SWITCH_WAIT_US);
                     returned = i.catalogs.announce(&device, catalogs);
+                    i.catalogs.reached_at(&device, String::new(), Vec::new());
                     let new = i.routes.insert(member.id.clone(), device.clone()).is_none();
                     // Read while it still counts as away: what waited for it was kept for this.
                     if new {
@@ -6197,6 +6363,7 @@ impl Remote {
             i.introduced.remove(device);
             i.catalogs.left(device);
         }
+        self.shelves.lock().left(device);
         self.library_ready.notify();
         self.end_away();
         self.follow_active();
@@ -6553,7 +6720,7 @@ fn same_but_time(last: &DeviceState, now: &DeviceState) -> bool {
     };
     // Each field named, so a new one is compared too.
     let sync_same = match (last.sync_us, now.sync_us) {
-        (Some(a), Some(b)) => (a - b).abs() <= SERVER_SLACK_US,
+        (Some(a), Some(b)) => (a - b).abs() <= SYNC_SLACK_US,
         (a, b) => a == b,
     };
     let DeviceState { instance, seq: _, listen_handoff, playing, buffering, mixing, mix_out, position_ms: _, at_us: _, server_us: _, sync_us: _, rate, index, rev, len, entries, volume, shuffle, repeat, jam, handed_to, obeyed, source, sources, library, library_sources, outputs, lyrics, page } = last;
@@ -7371,6 +7538,33 @@ mod tests {
         m.heard(&DeviceState { seq: 6, rev: 5, len: 400, index: Some(0), entries: entries(&other, 0..41), ..edited }, 0, "me", None);
         let new = view(&mut m);
         assert_eq!((new.rows.len(), new.rev, new.rows[0].song.id.as_str()), (41, 5, "s1000"));
+    }
+
+    /// A device that goes before its queue was read whole leaves the one in the player here, where it is the
+    /// same queue: the songs known of it are only those around the one playing.
+    #[test]
+    fn a_device_gone_before_its_queue_was_read_leaves_the_same_queue_here_whole() {
+        let ids = |of: std::ops::Range<u32>| of.map(|n| crate::ItemKey::own(format!("s{n}"))).collect::<Vec<_>>();
+        let order: Vec<u32> = (0..300).rev().collect();
+        let own = |songs| OwnQueue { songs, order: Some(order.clone()), marks: nori_model::QueueMarks { queued: vec![7], ..Default::default() } };
+        for shuffle in [false, true] {
+            let entries = (100..151).map(|turn| {
+                let index = if shuffle { 299 - turn } else { turn };
+                Entry { index, turn, id: format!("s{index}"), title: "Shown".into(), ..Default::default() }
+            }).collect::<Vec<_>>();
+            let state = DeviceState { instance: Some(7), seq: 1, index: Some(entries[10].index), rev: 3, len: 300, shuffle, position_ms: 9_000, entries: entries.clone(), ..Default::default() };
+            let left = |songs| {
+                let mut m = Mirrored::new("desk".into(), 0);
+                m.heard(&state, 0, "me", None);
+                let Some(Op::Replace { songs, index, position_ms, play, order, marks, .. }) = m.left(0, || own(songs)) else { panic!("nothing left") };
+                (songs.iter().map(crate::Keyed::key).collect::<Vec<_>>(), index, position_ms, play, order, marks.unwrap_or_default().queued)
+            };
+            assert_eq!(left(ids(0..300)), (ids(0..300), entries[10].index, 9_000, false, shuffle.then(|| order.clone()), vec![7]));
+            // Another queue here: the songs known of the one shown.
+            let (songs, _, _, _, _, queued) = left(ids(1..301));
+            assert_eq!((songs.len(), queued.len()), (51, 0));
+            assert_eq!(left(ids(0..299)).0.len(), 51);
+        }
     }
 
     /// The rows from before a device went show again only once it says they are still its queue's.

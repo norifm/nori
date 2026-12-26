@@ -3450,9 +3450,10 @@ fn equalizer_toggles_cleanly() {
     assert!(moved <= elapsed + 150 && moved >= elapsed - 8 * 150, "{moved} ms on in {elapsed} ms: {s:?} {notes:?}");
     let positions: Vec<i64> = events.iter().filter_map(|e| if let Event::Position { ms, .. } = e { Some(*ms) } else { None }).collect();
     assert!(positions.windows(2).all(|w| w[1] >= w[0] - 150 && w[1] <= w[0] + 400), "no jump: {positions:?}");
-    // Each move is said with its position.
+    // Each of the eight moves is said with its position, and each of the four to the CPU at most once more,
+    // as its first sound is heard.
     let placed = events.iter().filter(|e| matches!(e, Event::Placed { index: 0, .. })).count();
-    assert!((2..=8).contains(&placed), "{events:?}");
+    assert!((2..=12).contains(&placed), "{events:?}");
     rig.engine.stop();
 
     // On the CPU with AutoMix: the equalizer takes effect at once, and rapid toggling never runs dry.

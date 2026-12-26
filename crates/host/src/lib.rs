@@ -705,6 +705,35 @@ mod tests {
         assert!(servers[1].scrobblers.is_empty());
     }
 
+    #[test]
+    fn merged_downloads_remain_under_their_original_ids_until_explicitly_removed() {
+        use nori_core::transfers::{download_name, download_owner, profile_download_names};
+        let dir = nori_testdir::TempDir::new("host-merged");
+        let data = dir.path();
+        let db = super::db_path(data);
+        let settings = Settings::new();
+        settings.open(&db).unwrap();
+        let store = nori_engine::Store::open(super::music_dir(data), 1 << 20).unwrap();
+        let old = download_name("same", "a");
+        let kept = download_name("same", "b");
+        let partial = download_name("half", "a");
+        let files = [store.download_path(&old), store.download_path(&kept), store.download_part(&partial, "192opus")];
+        for (i, path) in files.iter().enumerate() {
+            std::fs::write(path, [i as u8; 8]).unwrap();
+        }
+        let c = nori_core::db::open(&db, "a").unwrap();
+        c.execute_batch("INSERT INTO downloads(server,id,ts,named,done) VALUES ('a','same',0,1,1),('b','same',0,1,1),('a','half',0,1,0)").unwrap();
+        drop(c);
+        assert_eq!(download_owner(&old).as_deref(), Some("a"));
+        let names = profile_download_names(&db, "a").unwrap();
+        assert!(names.contains(&old) && names.contains(&partial) && !names.contains(&kept));
+        super::forget_profile(data, "b", &settings).unwrap();
+        assert_eq!(std::fs::read(&files[0]).unwrap(), [0; 8]);
+        assert_eq!(std::fs::read(&files[2]).unwrap(), [2; 8]);
+        assert!(!files[1].exists());
+        assert_eq!(profile_download_names(&db, "a").unwrap(), names);
+    }
+
     /// A removed profile's downloads go with its rows, whole and in part; another profile's (a group's
     /// other member's) stay.
     #[test]

@@ -141,7 +141,7 @@ impl Provider for HostedProvider {
     }
 
     fn cover_address(&self, _: &Core, cover: &str, size: u32) -> String {
-        if matches!(self.kind, ServerKind::Subsonic | ServerKind::Local) {
+        if matches!(self.kind, ServerKind::Subsonic | ServerKind::Local | ServerKind::Group) {
             // One thumbnail across all views. A reopened guest profile has a new cache namespace.
             format!("nori-jam://{}/{}", self.cover_scope, URL_SAFE_NO_PAD.encode(cover))
         } else {
@@ -1168,6 +1168,25 @@ mod tests {
         let back: Vec<_> = songs.into_iter().map(host_song).map(|s| (s.key(), s.album_id, s.artist_id)).collect();
         assert_eq!(back, [(ItemKey { source: Some("a".into()), id: "1".into() }, Some("al".into()), Some("ar".into()))], "the guest's songs are the member's");
         assert!(b.asked().is_empty(), "{:?}", b.asked());
+    }
+
+    /// A group's covers name the member they are of, whom only the host knows: a guest asks for them as
+    /// they were named, whether its host's Home names one or the queue does.
+    #[test]
+    fn a_guest_of_a_group_host_asks_for_its_members_covers() {
+        let (_dir, g, a, b) = crate::sources::tests::saved_group();
+        let (guest, wire) = crate::client::tests::client(crate::client::NetProfile::default());
+        for (kind, member) in [(ServerKind::Subsonic, "a"), (ServerKind::Group, "b")] {
+            guest.core.configure_profile(SavedServer { id: "j".into(), kind, url: "http://10.0.0.2:4100".into(), api_key: nori_remote::guest_key("lan-s3cret"), ..Default::default() }).unwrap();
+            let named = ItemKey { source: Some(member.into()), id: "mf-1".into() }.text().into_owned();
+            let address = guest.core.cover_address(named.clone(), 640).expect("an address");
+            assert!(guest.core.cover_addresses(&named, 640).is_some());
+            let (_, id) = guest.jam_cover_of(&address).expect("this session's own");
+            assert_eq!(id, named);
+            let _ = block(answer_read(&g, HostRead::Cover { id }, false));
+        }
+        assert_eq!((a.asked().len(), b.asked().len()), (1, 1), "each member's server for its own");
+        assert!(wire.asked().is_empty());
     }
 
     /// A LAN jam guest of a group's host plays the host's songs as its own: it is no group itself.

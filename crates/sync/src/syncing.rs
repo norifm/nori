@@ -66,6 +66,9 @@ pub trait RemoteRoom: Send + Sync {
     fn ready(&self, device: String);
     /// Device `device` (its group id) with the same synced profile open said `message`.
     fn heard(&self, device: String, message: serde_json::Value);
+    /// The same of device `device` with another synced profile open, `profile` (its id here): what it asks
+    /// of a library this device holds.
+    fn asked(&self, _profile: String, _device: String, _message: serde_json::Value) {}
     /// Device `device`'s connection to the room ended. It may be back in a moment: a reconnect takes
     /// a second or two.
     fn left(&self, device: String);
@@ -98,6 +101,43 @@ pub enum InRoom {
 /// delay is one way. Listening along in a jam uses a separate clock.
 const FAST_CLOCK_US: i64 = 20_000;
 
+/// A sample of the server's clock this old is taken again the next time the group's room is used.
+const OLD_CLOCK_US: i64 = 600_000_000;
+
+/// How the server's clock stands to the executor's, as one answer of it told.
+#[derive(Clone, Copy)]
+struct ServerClock {
+    /// The server's clock less the executor's, µs.
+    offset: i64,
+    rtt_us: i64,
+    /// When the answer came, on the executor's clock.
+    at: i64,
+    /// When the server was last asked again.
+    asked: i64,
+}
+
+impl ServerClock {
+    /// How far off the offset may be at `now`, µs: the answer's way back may have taken any part of the
+    /// way there and back, and two clocks drift apart by up to 0.05 ms a second.
+    fn unsure_us(&self, now: i64) -> i64 {
+        self.rtt_us / 2 + (now - self.at) / 20_000
+    }
+
+    fn old(&self, now: i64) -> bool {
+        now - self.at > OLD_CLOCK_US
+    }
+
+    /// Whether the server is asked again now, which counts as asked: once for each [`OLD_CLOCK_US`],
+    /// though the answer be slower than what is known.
+    fn asks(&mut self, now: i64) -> bool {
+        let due = now - self.at.max(self.asked) > OLD_CLOCK_US;
+        if due {
+            self.asked = now;
+        }
+        due
+    }
+}
+
 /// The remote attached, the profile it is for, and what it was last told.
 struct Attached {
     playing: bool,
@@ -121,6 +161,7 @@ enum ToRemote {
     Clock,
     Changed(LanTargets),
     Heard { device: String, message: serde_json::Value },
+    Asked { profile: String, device: String, message: serde_json::Value },
     Left { device: String },
     Gone { device: String },
     Elsewhere,
@@ -147,11 +188,15 @@ pub enum ActiveProfile {
 }
 
 /// `servers`, as sync left them, kept in `prefs`: the profile in use stays if it is there, otherwise the
-/// first one left is.
-pub(crate) fn synced(prefs: &StoredPrefs, servers: Vec<SavedServer>) -> (StoredPrefs, ProfilesSynced) {
-    let removed = prefs.servers.iter().filter(|s| !servers.iter().any(|n| n.id == s.id)).map(|s| s.id.clone()).collect();
-    let kept = servers.iter().any(|s| s.id == prefs.active_server_id);
-    let active_server_id = if kept { prefs.active_server_id.clone() } else { servers.first().map(|s| s.id.clone()).unwrap_or_default() };
+/// first one left is. `replaced` names the profiles a merge dropped, each with the one in its place.
+pub(crate) fn synced(prefs: &StoredPrefs, servers: Vec<SavedServer>, replaced: &[(String, String)]) -> (StoredPrefs, ProfilesSynced) {
+    // Only a deletion authorizes clients to erase rows and files.
+    let removed = prefs.servers.iter().filter(|s| !servers.iter().any(|n| n.id == s.id)
+        && !replaced.iter().any(|(old, _)| old == &s.id)).map(|s| s.id.clone()).collect();
+    // The profile in use, or what several merges in a row made of it.
+    let in_use = replaced.iter().fold(&prefs.active_server_id, |id, (dropped, kept)| if dropped == id { kept } else { id });
+    let kept = servers.iter().any(|s| s.id == *in_use);
+    let active_server_id = if kept { in_use.clone() } else { servers.first().map(|s| s.id.clone()).unwrap_or_default() };
     let after = StoredPrefs { servers, active_server_id, ..prefs.clone() };
     // An open group also holds its members' connections, including their sign-ins.
     let unchanged = |id: &String| prefs.servers.iter().find(|s| s.id == *id) == after.servers.iter().find(|s| s.id == *id);
@@ -257,6 +302,8 @@ enum GroupStart {
 
 /// The paired device's session and its connection.
 struct Paired {
+    /// Last attempt with the open client's connections. Retry on reconnect, with no timer.
+    asked_accounts: Option<i64>,
     session: Session,
     link: Link,
     /// Let go while paused in the background.
@@ -398,14 +445,16 @@ impl Running {
     }
 }
 
+type Identify = Box<dyn Fn(Arc<Syncing>) -> nori_tasks::Task + Send + Sync>;
+
 struct Inner {
+    identify: Option<Identify>,
     presence: Presence,
     running: Option<Running>,
     pairing: PairingView,
     remote: Option<Attached>,
-    /// The server's clock less the executor's (µs), from the answer that came back fastest since the
-    /// group room last opened: (the way there and back, the offset).
-    clock: Option<(i64, i64)>,
+    /// The server's clock, from the surest answer since the group room last opened.
+    clock: Option<ServerClock>,
     nearby: NearbyState,
 }
 
@@ -423,6 +472,8 @@ struct NearbyState {
     looking: bool,
     /// The waiting devices found, with their pairing doors.
     found: Vec<(NearbyDevice, Vec<String>)>,
+    /// The invite of the jam this device hosts, which the group's other devices list.
+    hosted: Option<String>,
     /// The jam this device hosts, shown to people nearby: its host's name and invite.
     jam: Option<(String, String)>,
     jam_announced: Option<NearbyAnnouncement>,
@@ -586,7 +637,7 @@ impl Syncing {
             executor,
             nearby_hook: Mutex::default(),
             pair_door: Mutex::default(),
-            inner: Mutex::new(Inner { presence: Presence::new(reach), running: None, pairing: PairingView::Idle, remote: None, clock: None, nearby: NearbyState::default() }),
+            inner: Mutex::new(Inner { identify: None, presence: Presence::new(reach), running: None, pairing: PairingView::Idle, remote: None, clock: None, nearby: NearbyState::default() }),
             sockets_made: Arc::default(),
             wake: Arc::default(),
             profiles_changed: AtomicBool::new(false),
@@ -618,6 +669,16 @@ impl Syncing {
     /// The executor's clock while sync runs, the device's otherwise (the same clock natively).
     fn now(inner: &Inner) -> i64 {
         inner.running.as_ref().map_or_else(nori_time::device_us, |r| r.tasks.now_us())
+    }
+
+    /// The open client can identify pre-pairing plugin sessions, independent of remote control.
+    pub fn on_accounts(&self, identify: impl Fn(Arc<Syncing>) -> nori_tasks::Task + Send + Sync + 'static) {
+        self.with(|_, inner, _| {
+            inner.identify = Some(Box::new(identify));
+            if let Some(p) = inner.running.as_mut().and_then(|r| r.paired.as_mut()) {
+                p.asked_accounts = None;
+            }
+        });
     }
 
     /// Runs `f` over the state, then catches up with what the links heard and tells the client what
@@ -653,8 +714,21 @@ impl Syncing {
         }
         Syncing::tell_remote(&mut inner, &mut tells, now);
         self.tell_nearby(&mut inner, &mut tells);
-        if self.shown(&inner, now) != shown {
+        let after = self.shown(&inner, now);
+        let connected = after.state == SyncState::Connected && shown.state != SyncState::Connected;
+        if after != shown {
             tells.push(Tell::Changed);
+        }
+        let inner_ref = &mut *inner;
+        if let (Some(identify), Some(running)) = (&inner_ref.identify, &mut inner_ref.running) {
+            if let Some(p) = &mut running.paired {
+                if p.asked_accounts.is_none_or(|last| connected && now - last >= 600_000_000) {
+                    p.asked_accounts = Some(now);
+                    if let Some(sync) = self.me.upgrade() {
+                        running.tasks.spawn(identify(sync));
+                    }
+                }
+            }
         }
         self.woken_ping_at.store(self.woken_ping(&inner), Ordering::Relaxed);
         self.hosting_jam.store(inner.running.as_ref().and_then(|r| r.jam.as_ref()).is_some_and(|j| j.hosting), Ordering::Relaxed);
@@ -732,7 +806,7 @@ impl Syncing {
         // even when there is no kept copy to bring the two sides together.
         let session = Session::open_with(self.settings.clone(), |kept| {
             let here = self.client.here();
-            self.settings.with_prefs(|p| kept.book.resume(&p.servers, &here, &kept.group.device, (now + running.unix_offset) / 1000));
+            self.settings.update(|p| kept.book.resume(&mut p.servers, &here, &kept.group.device, (now + running.unix_offset) / 1000));
         });
         let Some(session) = session else { return };
         running.paired = Some(self.paired(session, running, &inner.presence, now, first));
@@ -748,7 +822,7 @@ impl Syncing {
                 _ => link.restore_group(&session.room(), &session.group().device, &session.group().seen, matches!(start, GroupStart::BeforePlayer)),
             }
         }
-        Paired { session, link, resting }
+        Paired { session, link, resting, asked_accounts: None }
     }
 
     /// The next moment the timer task acts at, on the executor's clock.
@@ -890,14 +964,18 @@ impl Syncing {
         }
     }
 
-    /// Hands remote control what the group room said for the profile it is in the room for.
-    fn remote_heard(remote: Option<&Attached>, heard: Vec<RemoteHeard>, tells: &mut Vec<Tell>) {
+    /// Hands remote control what the group room said for the profile it is in the room for, and what was
+    /// asked for another profile that syncs here.
+    fn remote_heard(remote: Option<&Attached>, session: &Session, heard: Vec<RemoteHeard>, tells: &mut Vec<Tell>) {
         let Some((a, (ours, _))) = remote.and_then(|a| Some((a, a.in_room.as_ref()?))) else { return };
         for h in heard {
             let told = match h {
                 RemoteHeard::Ready { device } => ToRemote::Ready(device),
                 RemoteHeard::Said { profile, device, message } if profile == *ours => ToRemote::Heard { device, message },
-                RemoteHeard::Said { .. } => continue,
+                RemoteHeard::Said { profile, device, message } => match session.local_of(&profile) {
+                    Some(local) => ToRemote::Asked { profile: local.to_string(), device, message },
+                    None => continue,
+                },
                 RemoteHeard::Left { device, for_good: false } => ToRemote::Left { device },
                 RemoteHeard::Left { device, for_good: true } => ToRemote::Gone { device },
                 RemoteHeard::Opened => ToRemote::Elsewhere,
@@ -913,6 +991,7 @@ impl Syncing {
             let open = inner.remote.as_ref().and_then(|a| Some(Open { playing: a.playing, profile: p.session.sync_id(&a.local)?.to_string(), remote: a.card.clone() }));
             let in_room = !p.resting && p.link.room(&p.session.room()) == Some(RoomState::Open);
             p.session.opened(&p.link, open, in_room, inner.remote.as_ref().is_some_and(|a| a.in_room.is_none()), now);
+            p.session.hosts(&p.link, inner.nearby.hosted.clone(), in_room);
         }
         let paired = inner.running.as_ref().and_then(|r| r.paired.as_ref());
         let open = paired.filter(|p| !p.resting && p.link.room(&p.session.room()) == Some(RoomState::Open));
@@ -1001,10 +1080,17 @@ impl Syncing {
                             paired.link.sample_group_clock(room, 1);
                         }
                     }
+                    // Beside a word that came anyway: the radio is up, and what it says of a playhead
+                    // is read by this clock.
+                    if let Heard::Message { room, .. } = &h {
+                        if remote.as_ref().is_some_and(|a| a.in_room.is_some()) && clock.as_mut().is_some_and(|c| c.asks(now)) {
+                            paired.link.sample_group_clock(room, 1);
+                        }
+                    }
                     if let Heard::Time { room, ms, rtt_us } = &h {
-                        if *room == paired.session.room() && clock.is_none_or(|(best, _)| *rtt_us < best) {
-                            let slow_start = clock.is_none() && *rtt_us > FAST_CLOCK_US;
-                            *clock = Some((*rtt_us, ms * 1000 - now));
+                        if *room == paired.session.room() && clock.is_none_or(|had| rtt_us / 2 < had.unsure_us(now)) {
+                            let slow_start = clock.is_none_or(|had| had.old(now)) && *rtt_us > FAST_CLOCK_US;
+                            *clock = Some(ServerClock { offset: ms * 1000 - now, rtt_us: *rtt_us, at: now, asked: now });
                             if let Some(a) = remote.as_ref().filter(|a| a.in_room.is_some()) {
                                 // A burst sent together can put all three requests behind the same
                                 // slow packet. After a slow first trip, sample again and keep the best.
@@ -1019,7 +1105,7 @@ impl Syncing {
                     look |= matches!(h, Heard::Joined { .. } | Heard::Retired { .. });
                     let here = here.get_or_insert_with(|| self.client.here());
                     let mut out = paired.session.receive(&paired.link, h, Profiles::Stored(&self.settings), here, unix_ms);
-                    Syncing::remote_heard(remote.as_ref(), std::mem::take(&mut out.remote), tells);
+                    Syncing::remote_heard(remote.as_ref(), &paired.session, std::mem::take(&mut out.remote), tells);
                     let removed = paired.session.unpaired();
                     if removed && paired.session.left_out() && auth::key(&self.settings, paired.session.server()).is_some() {
                         // Nobody's wish: the key brings it back in by itself.
@@ -1279,7 +1365,7 @@ impl Syncing {
         let paired = inner.running.as_ref().and_then(|r| r.paired.as_ref());
         let keeps_copy = paired.is_some_and(|p| p.session.keeps_copy());
         let devices = paired.map(|p| p.session.devices().into_iter().map(|d| (d.device, d.online)).collect()).unwrap_or_default();
-        Shown { state: self.state_of(inner, now), keeps_copy, pairing: inner.pairing.clone(), devices, nearby: self.nearby_of(inner), jams: inner.nearby.jams.clone() }
+        Shown { state: self.state_of(inner, now), keeps_copy, pairing: inner.pairing.clone(), devices, nearby: self.nearby_of(inner), jams: self.jams_of(inner) }
     }
 
     fn nearby_of(&self, inner: &Inner) -> Vec<NearbyDevice> {
@@ -1922,11 +2008,50 @@ impl Syncing {
     /// for the account the profile syncs with.
     pub fn signed_in(&self, local: String, account: Option<String>, name: Option<String>) -> SignInCheck {
         let (check, events) = self.with(|_, inner, _| match inner.running.as_mut().and_then(|r| r.paired.as_mut()) {
-            Some(p) => p.session.signed_in(&p.link, &local, account, name),
+            Some(p) => {
+                let result = p.session.signed_in(&p.link, &local, account, name.clone());
+                // Android updates its form asynchronously. Record an accepted login before a
+                // reply to the sign-in can merge this profile with one that signed out.
+                if let Some(name) = name.filter(|_| !matches!(result.0, SignInCheck::OtherAccount { .. })) {
+                    self.settings.update(|prefs| {
+                        if let Some(s) = prefs.servers.iter_mut().find(|s| s.id == local) {
+                            s.user = name;
+                        }
+                    });
+                }
+                result
+            }
             None => (SignInCheck::Accepted, Vec::new()),
         });
         self.tell(events.into_iter().map(Tell::Event).collect());
         check
+    }
+
+    /// The synced profiles whose sign-in here no provider has named yet, for the core to ask
+    /// ([`Syncing::account_named`]): one made before the pairing. None while no other device is paired.
+    pub fn unnamed_accounts(&self) -> Vec<SavedServer> {
+        let inner = self.inner();
+        let Some(p) = inner.running.as_ref().and_then(|r| r.paired.as_ref()) else { return Vec::new() };
+        let unnamed = p.session.unnamed();
+        if unnamed.is_empty() {
+            return Vec::new();
+        }
+        self.settings.with_prefs(|p| p.servers.iter().filter(|s| unnamed.contains(&s.id.as_str())).cloned().collect()).unwrap_or_default()
+    }
+
+    /// The sign-in saved profile `local` has had here is `account`'s, which its provider calls `name`. The
+    /// same account's profile from another device becomes one with it, the one signed in here staying.
+    pub fn account_named(&self, local: String, account: String, name: Option<String>) {
+        let here = self.client.here();
+        let mut tells = Vec::new();
+        self.with(|s, inner, now| {
+            let unix_ms = Syncing::unix_ms(inner, now);
+            if let Some(p) = inner.running.as_mut().and_then(|r| r.paired.as_mut()) {
+                let out = p.session.account_named(&p.link, &local, account, name, Profiles::Stored(&s.settings), &here, unix_ms);
+                s.outcome(out, &mut tells);
+            }
+        });
+        self.tell(tells);
     }
 
     /// Takes the side of synced profile `id` that a [`SyncEvent::Conflict`] or
@@ -2153,9 +2278,10 @@ impl Syncing {
         self.nearby_of(&self.inner())
     }
 
-    /// The jams shown to people nearby that Join a Jam lists.
+    /// The jams a device can join without their invite: those the group's other devices host, always, and
+    /// those shown to people nearby while [`Syncing::jam_look`] is on.
     pub fn nearby_jams(&self) -> Vec<NearbyJam> {
-        self.inner().nearby.jams.clone()
+        self.jams_of(&self.inner())
     }
 
     /// Stops the pairing under way, or forgets how the last one ended.
@@ -2171,6 +2297,14 @@ impl Syncing {
 
 /// Pairing's helpers, outside the bindings.
 impl Syncing {
+    fn jams_of(&self, inner: &Inner) -> Vec<NearbyJam> {
+        let group = inner.running.as_ref().and_then(|r| r.paired.as_ref()).map(|p| p.session.jams()).unwrap_or_default();
+        let mut jams: Vec<NearbyJam> = group.into_iter().map(|(device, host, link)| NearbyJam { service: device, host, link }).collect();
+        // One of the group's shown to people nearby too is found both ways.
+        jams.extend(inner.nearby.jams.iter().filter(|j| !jams.iter().any(|g| g.link == j.link)).cloned().collect::<Vec<_>>());
+        jams
+    }
+
     /// The sync server a pairing meets on: the one the settings name, which a typed code is looked for
     /// on and a shown code waits on.
     fn wants_copy(&self) -> bool {
@@ -2220,6 +2354,12 @@ impl Syncing {
                 p.link.answered(command);
             }
         });
+    }
+
+    /// The invite of the jam this device hosts, or that it hosts none: the group's other devices list it
+    /// ([`Syncing::nearby_jams`]), shown to people nearby or not.
+    pub fn jam_hosted(&self, link: Option<String>) {
+        self.with(|_, inner, _| inner.nearby.hosted = link);
     }
 
     /// Shows the jam this device hosts to people nearby, as hosted by `host` with invite `link`, or stops
@@ -2291,6 +2431,30 @@ impl Syncing {
         p.session.sync_id(local).map(|id| p.session.elsewhere(id, &kind)).unwrap_or_default()
     }
 
+    /// The synced local-files profiles whose music is on this device, by their ids here: their libraries are
+    /// this device's to serve, whichever profile is open.
+    pub fn own_libraries(&self) -> Vec<String> {
+        let inner = self.inner();
+        inner.running.as_ref().and_then(|r| r.paired.as_ref()).map(|p| p.session.own_libraries()).unwrap_or_default()
+    }
+
+    /// The group's devices in the room that have one of `profiles` (ids here) open, by group id, each with
+    /// that profile.
+    pub fn remote_readers(&self, profiles: &[String]) -> Vec<(String, String)> {
+        let inner = self.inner();
+        let Some(p) = inner.running.as_ref().and_then(|r| r.paired.as_ref()) else { return Vec::new() };
+        p.session.readers().into_iter().filter(|(_, local)| profiles.contains(local)).collect()
+    }
+
+    /// What a device with synced profile `local` open signs its asks of a library with and seals them by,
+    /// whichever profile is open here ([`Syncing::lan_secret`], [`Syncing::library_key`]).
+    pub fn library_access(&self, local: &str) -> Option<(String, crate::LibraryKey)> {
+        let inner = self.inner();
+        let session = &inner.running.as_ref()?.paired.as_ref()?.session;
+        let id = session.sync_id(local)?;
+        Some((session.key().lan_secret(id), crate::LibraryKey::new(session.key(), id)))
+    }
+
     /// Asks device `device` (its group id) to open profile `local` (its id here) for remote control;
     /// false when the profile does not sync or the device is not in the room.
     pub fn remote_switch(&self, local: &str, device: &str) -> bool {
@@ -2327,17 +2491,21 @@ impl Syncing {
             let Some(p) = inner.running.as_ref().and_then(|r| r.paired.as_ref()).filter(|p| !p.resting && p.link.room(&p.session.room()) == Some(RoomState::Open)) else { return false };
             let left_as = inner.remote.as_ref().filter(|a| a.local == local).and_then(|a| a.left_as.clone());
             let Some(profile) = p.session.sync_id(local).map(str::to_string).or(left_as) else { return false };
-            p.session.remote_say(&p.link, to.as_deref(), &profile, message, |frames, bytes| {
+            let said = p.session.remote_say(&p.link, to.as_deref(), &profile, message, |frames, bytes| {
                 let wait = wait?;
                 p.link.page_wait(&p.session.room(), now, frames, bytes).map(wait)
-            })
+            });
+            if said && inner.clock.as_mut().is_some_and(|c| c.asks(now)) {
+                p.link.sample_group_clock(&p.session.room(), 1);
+            }
+            said
         })
     }
 
     /// The sync server's clock less the clock this device's executors read, µs, once the server told it
     /// in the room remote control is in.
     pub fn server_clock(&self) -> Option<i64> {
-        self.inner().clock.map(|(_, offset)| offset)
+        self.inner().clock.map(|c| c.offset)
     }
 
     /// What the group's devices with profile `local` open sign their requests to each other's LAN doors
@@ -2513,6 +2681,7 @@ impl Syncing {
                 Tell::Remote(room, ToRemote::Clock) => room.clock_changed(),
                 Tell::Remote(room, ToRemote::Changed(targets)) => room.changed(targets),
                 Tell::Remote(room, ToRemote::Heard { device, message }) => room.heard(device, message),
+                Tell::Remote(room, ToRemote::Asked { profile, device, message }) => room.asked(profile, device, message),
                 Tell::Remote(room, ToRemote::Left { device }) => room.left(device),
                 Tell::Remote(room, ToRemote::Gone { device }) => room.gone(device),
                 Tell::Remote(room, ToRemote::Elsewhere) => room.elsewhere(),

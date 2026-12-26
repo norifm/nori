@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use parking_lot::{Condvar, Mutex};
 
-use crate::arriving::Listening;
+use crate::arriving::{Abandon, Listening};
 use crate::source::{open_watched, ByteSource, Cancel, Fetching, OpenError, Waits};
 
 /// Read size, as the loader's.
@@ -87,13 +87,29 @@ struct Run {
     keeping: Arc<dyn Keeping>,
     bytes: Arc<dyn ByteSource>,
     takers: Option<Takers>,
-    /// The key being fetched and its request, cancelled as soon as it is unwanted (a hung server never
-    /// sends the next chunk).
-    fetching: Option<(String, Cancel)>,
+    fetching: Option<Fetch>,
+}
+
+/// The fetch under way, called off as soon as its song is unwanted.
+struct Fetch {
+    key: String,
+    /// A hung server never sends the next chunk.
+    request: Cancel,
+    /// The measuring it feeds, which it may be waiting for.
+    measuring: Option<Abandon>,
+}
+
+impl Fetch {
+    fn call_off(&self) {
+        self.request.close();
+        if let Some(m) = &self.measuring {
+            m.now();
+        }
+    }
 }
 
 impl Plan {
-    fn fetching(&self) -> Option<&(String, Cancel)> {
+    fn fetching(&self) -> Option<&Fetch> {
         self.run.as_ref()?.fetching.as_ref()
     }
 }
@@ -124,8 +140,8 @@ impl Ahead {
             plan.taken.clear();
         }
         self.asked.fetch_add(1, Ordering::AcqRel);
-        if let Some((_, request)) = plan.fetching().filter(|(k, _)| !plan.songs.iter().any(|s| &s.key == k)) {
-            request.call_off(false);
+        if let Some(f) = plan.fetching().filter(|f| !plan.songs.iter().any(|s| s.key == f.key)) {
+            f.call_off();
         }
         if plan.songs.is_empty() {
             return;
@@ -157,18 +173,17 @@ impl Ahead {
     }
 
     /// The player takes `key`: no longer fetched here; a fetch under way stops where it got to. Returns
-    /// once it stopped (after a chunk at most).
+    /// once it stopped: its request hangs up, and it waits for no measuring.
     pub fn take_over(&self, key: &str) {
         let mut plan = self.plan.lock();
         if !plan.taken.contains(key) {
             plan.taken.insert(key.to_string());
         }
-        if let Some((_, request)) = plan.fetching().filter(|(k, _)| k == key) {
+        if let Some(f) = plan.fetching().filter(|f| f.key == key) {
             self.asked.fetch_add(1, Ordering::AcqRel);
-            // A hung request would never reach its next chunk.
-            request.call_off(false);
+            f.call_off();
         }
-        while plan.fetching().is_some_and(|(k, _)| k == key) {
+        while plan.fetching().is_some_and(|f| f.key == key) {
             self.cv.wait(&mut plan);
         }
     }
@@ -189,7 +204,7 @@ impl Ahead {
             (Some(song), Some((k, b, takers))) if wanted => {
                 let request = Cancel::stalling_after(&self.fetching, Waits::default().stall_ms);
                 if let Some(r) = plan.run.as_mut() {
-                    r.fetching = Some((song.key.clone(), request.clone()));
+                    r.fetching = Some(Fetch { key: song.key.clone(), request: request.clone(), measuring: None });
                 }
                 Some((song, k, b, takers, request))
             }
@@ -239,6 +254,18 @@ impl Ahead {
         let start = entry.written();
         // A taker needs every byte from the first.
         let mut taker = if start == 0 { takers.and_then(|t| t(song)) } else { None };
+        if let Some(t) = &taker {
+            let mut plan = self.plan.lock();
+            // The player may have taken the song while the measurement was starting.
+            if request.closed() {
+                drop(plan);
+                entry.leave();
+                return;
+            }
+            if let Some(f) = plan.run.as_mut().and_then(|r| r.fetching.as_mut()) {
+                f.measuring = Some(t.abandon());
+            }
+        }
         let mut chunk = vec![0u8; CHUNK];
         let mut asked = self.asked.load(Ordering::Acquire);
         let mut promised = None;
@@ -570,6 +597,70 @@ mod tests {
 
         s.fetch_ahead(net.clone(), Vec::new(), None);
         assert!(!s.fetching_ahead());
+    }
+
+    /// The measuring of a song fetched ahead may be far behind (it runs when nothing else wants the
+    /// machine): the player asking for the song never waits for it.
+    #[test]
+    fn a_song_taken_over_waits_for_no_measuring() {
+        use crate::arriving::{tests::wav, Heard, PIPE};
+
+        /// More music than waits for a decoder that stands still.
+        struct Long(Vec<u8>);
+        impl ByteSource for Long {
+            fn open(&self, _: &str, from: u64) -> Result<Body, crate::source::OpenError> {
+                Ok(Body { start: from, len: Some(self.0.len() as u64), reader: Box::new(Cursor::new(self.0[from as usize..].to_vec())) })
+            }
+        }
+        struct Stands(Sender<()>, Receiver<()>);
+        impl Heard for Stands {
+            fn samples(&mut self, _: u32, _: usize, _: &[f32]) {
+                let _ = self.0.send(());
+                let _ = self.1.recv();
+            }
+            fn done(self: Box<Self>, _: bool) {}
+        }
+
+        let (_dir, s) = store("behind");
+        let ((hears, heard), (go, stands)) = (channel(), channel());
+        let one = Mutex::new(Some(Stands(hears, stands)));
+        let takers: Takers = Arc::new(move |_| Listening::start(Some("wav".into()), true, Box::new(one.lock().take()?)));
+        s.fetch_ahead(Arc::new(Long(wav(PIPE))), songs(&["a"]), Some(takers));
+        heard.recv_timeout(STUCK).expect("measured as it comes");
+        let (took, taken) = channel();
+        let player = s.clone();
+        std::thread::spawn(move || took.send(player.writer_for_player("a:0").is_some()));
+        assert_eq!(taken.recv_timeout(STUCK), Ok(true), "handed over while the measuring stands still");
+        drop(go);
+        s.wait_ahead();
+    }
+
+    #[test]
+    fn takeover_while_measurement_starts_never_opens_the_request() {
+        struct Measure;
+        impl crate::arriving::Heard for Measure {
+            fn samples(&mut self, _: u32, _: usize, _: &[f32]) {}
+            fn done(self: Box<Self>, _: bool) {}
+        }
+
+        let (_dir, store) = store("starting-measurement");
+        let net = Arc::new(Net::default());
+        let (starting, started) = channel();
+        let (cancel, cancelled) = channel();
+        let gate = Mutex::new(cancelled);
+        let takers: Takers = Arc::new(move |_| {
+            starting.send(()).unwrap();
+            gate.lock().recv_timeout(STUCK).unwrap();
+            Listening::start(None, true, Box::new(Measure))
+        });
+        store.fetch_ahead(net.clone(), songs(&["a"]), Some(takers));
+        started.recv_timeout(STUCK).unwrap();
+        // Let the factory return only once the player has called off this job.
+        store.ahead.plan.lock().fetching().unwrap().request.on_cancel(move || cancel.send(()).unwrap());
+        let writer = store.writer_for_player("a:0").unwrap();
+        assert!(net.asked.lock().is_empty(), "the player already owns the song");
+        assert_eq!(writer.written(), 0);
+        store.wait_ahead();
     }
 
     #[test]

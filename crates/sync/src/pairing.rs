@@ -551,7 +551,8 @@ impl Welcomed {
             let mut list = current.to_vec();
             let mut book = if rejoining { book.rejoining(&mut list) } else { book };
             book.welcomed(self.profiles, &mut list, here, &self.group.device, now_ms);
-            (book, (list != current).then_some(list))
+            let edited = (list != current).then(|| crate::session::Edited { servers: list, replaced: book.took_place() });
+            (book, edited)
         })?;
         let mut group = *self.group;
         // Back in a group it left: this device is its member again, and says itself that its old id is gone.
@@ -869,7 +870,7 @@ pub(crate) fn alone(key: GroupKey, server: String, name: String, keep_copy: bool
         let mut book = previous.rejoining(&mut list);
         let keep = KeepCopy { on: keep_copy, stamp: book.next(&device), replaces: None };
         book.notice(&list, here, &device, now_ms);
-        ((book, keep), (list != current).then_some(list))
+        ((book, keep), (list != current).then(|| list.into()))
     })?;
     let group = Group { departed: Default::default(), seed: GroupKey::new(), pins: BTreeMap::new(), key, server, device, name, seen: Vec::new(), keep, unpaired_by: None };
     Some((Kept::new(group, book), out))

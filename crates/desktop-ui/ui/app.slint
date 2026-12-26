@@ -9658,6 +9658,10 @@ component DevicesView inherits Rectangle {
     // The jam's row was clicked while it is on: the queue panel shows it.
     callback open-jam();
     callback join-jam();
+    // The jams the user's other devices host and those shown nearby; one picked by its place, joining it.
+    in property <[string]> jams;
+    in property <bool> joining;
+    callback join-one(int);
     // Room under the list for a pill over its foot.
     in property <length> foot;
     Flickable {
@@ -9809,6 +9813,15 @@ component DevicesView inherits Rectangle {
                     title: L10n.t("Join a Jam…");
                     line: L10n.t("With an invite link");
                     clicked => { root.join-jam(); }
+                }
+                if !Jam.guest && !Jam.hosting && !Jam.starting: VerticalLayout {
+                    spacing: 2px;
+                    for name[i] in root.jams: PanelRow {
+                        icon: Icons.antenna-signal;
+                        title: name;
+                        enabled: !root.joining;
+                        clicked => { root.join-one(i); }
+                    }
                 }
 
             }
@@ -13536,8 +13549,8 @@ export component AppWindow inherits Window {
     in property <string> join-error;
     in property <bool> join-busy;
     callback join-jam(string);
-    // The jams shown to people nearby, by their hosts' names, listed while Join a jam is open (looked for
-    // while `join-look` is on); one picked by its place.
+    // The jams the user's other devices host and those shown to people nearby, by their hosts' names, listed
+    // while Join a jam (`join-look`) or a devices panel is open; one picked by its place.
     in property <[string]> join-nearby;
     callback join-look(bool);
     callback join-nearby-picked(int);
@@ -18367,6 +18380,9 @@ export component AppWindow inherits Window {
                     pick(id) => { root.pick-device(id); }
                     open-jam => { root.inspector = Panel.queue; }
                     join-jam => { root.join-open = true; }
+                    jams: root.join-nearby;
+                    joining: root.join-busy;
+                    join-one(i) => { root.join-nearby-picked(i); }
                     for r in root.device-plugin-rows: SettingLine {
                         item: r;
                         toggled(name, on) => { root.setting-toggled(name, on); }
@@ -19232,6 +19248,9 @@ export component AppWindow inherits Window {
                 pick(id) => { root.pick-device(id); }
                 open-jam => { root.full-panel = Panel.queue; }
                 join-jam => { root.join-open = true; }
+                jams: root.join-nearby;
+                joining: root.join-busy;
+                join-one(i) => { root.join-nearby-picked(i); }
                 for r in root.device-plugin-rows: SettingLine {
                     item: r;
                     toggled(name, on) => { root.setting-toggled(name, on); }

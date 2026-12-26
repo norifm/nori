@@ -213,7 +213,7 @@ class SyncViewModel(app: Application) : NoriViewModel(app) {
         if (view.value.installing || !installOffered(needed)) return
         _view.value = _view.value.copy(installing = true)
         viewModelScope.launch {
-            nori.plugins.kinds.installNeeded(needed)
+            nori.plugins.installNeeded(needed)
             _view.value = _view.value.copy(installing = false)
             read()
         }

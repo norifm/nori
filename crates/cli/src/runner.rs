@@ -1303,8 +1303,8 @@ impl Runner {
                 self.carry(app, c);
             }
         }
-        // Jams nearby are looked for only while Join a jam is open.
-        let joining = matches!(app.overlay, Some(crate::app::Overlay::Join { .. }));
+        // Jams nearby are looked for only while Join a jam or the devices panel is open.
+        let joining = matches!(app.overlay, Some(crate::app::Overlay::Join { .. })) || (app.full && app.panel == Panel::Devices && !app.guest());
         if joining != self.jams_looked {
             self.sync.jam_look(joining);
             self.jams_looked = joining;

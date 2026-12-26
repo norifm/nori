@@ -1058,6 +1058,138 @@ fn paired_lists() -> (Arc<Relay>, Device, Device, nori_testdir::TempDir) {
     (relay, desk, phone, dir)
 }
 
+/// The test plugin, installed under `dir`.
+fn test_plugin(dir: &nori_testdir::TempDir) -> Arc<nori_core::providers::Kinds> {
+    struct Quiet;
+    impl nori_plugins::Side for Quiet {
+        fn stored(&self, _: &str) -> Option<nori_plugins::Value> { None }
+        fn effective(&self, _: &str) -> Option<nori_plugins::Value> { None }
+        fn laid(&self, _: &str) {}
+        fn status(&self, _: &str, _: &str, _: &str, _: &[String]) {}
+        fn shown(&self, _: &str, _: &str, _: bool, _: bool) {}
+        fn notice(&self, _: &str, _: bool, _: &str, _: &[String]) {}
+        fn control(&self, _: nori_plugins::Control) {}
+    }
+    let plugins = nori_plugins::Plugins::open(dir.path().to_path_buf(), Arc::new(Quiet));
+    plugins.install(&nori_plugins::testing::fixture("")).unwrap();
+    plugins.turn(nori_plugins::testing::FIXTURE.into(), true);
+    nori_core::providers::Kinds::with_plugins(plugins)
+}
+
+/// Two devices signed in to one account of a plugin before they were paired: its two profiles become one
+/// on both, though neither has it open.
+#[test]
+fn an_account_both_devices_had_is_one_profile_once_paired() {
+    let relay = Relay::new();
+    let plugin = || nori_core::settings::ServerKind::Plugin { id: nori_plugins::testing::FIXTURE.into() };
+    let dir = nori_testdir::TempDir::new("remote-account");
+    let kinds = test_plugin(&dir);
+    let had = |id: &str| SavedServer { id: id.into(), name: "signed in".into(), kind: plugin(), ..Default::default() };
+    let device = |kind: DeviceKind, name: &str, id: &str| {
+        let settings = nori_core::settings_store::Settings::new();
+        let dir = nori_testdir::TempDir::new("remote-account-device");
+        let prefs = settings.open(&dir.path().join("app.db").to_string_lossy()).unwrap();
+        let home = profile_of(&ann());
+        settings.put(StoredPrefs { active_server_id: home.id.clone(), servers: vec![home, had(id)], sync: true, remote_control: false, ..prefs });
+        let device = Device::with(&relay, ann(), kind, name, None, queue(settings));
+        device.core.use_kinds(kinds.clone());
+        device.client.clone().identify_synced_accounts(device.group.as_ref().unwrap().0.clone());
+        (device, dir)
+    };
+    let (desk, _desk_dir) = device(DeviceKind::Desktop, "Desk", "on-desk");
+    let (phone, _phone_dir) = device(DeviceKind::Phone, "Phone", "on-phone");
+    let accounts = |d: &Device| d.core.session.settings.with_prefs(|p| p.servers.iter().filter(|s| s.kind == plugin()).map(|s| s.id.clone()).collect::<Vec<_>>()).unwrap();
+    desk.until("one profile on the computer", |_| (accounts(&desk) == ["on-desk"]).then_some(()));
+    phone.until("one profile on the phone", |_| (accounts(&phone) == ["on-phone"]).then_some(()));
+    assert!(phone.group.as_ref().unwrap().0.unnamed_accounts().is_empty());
+}
+
+/// A jam is listed on the account's other devices while it runs, whatever profile they have open, and joined
+/// from there.
+#[test]
+fn a_jam_is_listed_on_the_other_paired_devices_while_it_runs() {
+    let relay = Relay::new();
+    let desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
+    let phone = Device::account(&relay, DeviceKind::Phone, "Phone");
+    let listed = |d: &Device| d.group.as_ref().unwrap().0.nearby_jams();
+    let link = opened(&desk);
+    let jam = phone.until("the computer's jam", |_| listed(&phone).pop());
+    assert_eq!(jam.link, link);
+    assert!(listed(&desk).is_empty(), "its own is no jam to join");
+    // One that comes later hears of it too, before it has any profile open for remote control.
+    let late = Device::account(&relay, DeviceKind::Terminal, "Terminal");
+    late.until("the computer's jam", |_| listed(&late).pop());
+    let guest = Device::guest(&relay, jam.link, "Phone");
+    guest.until("in the jam", |r| r.jam_view()?.queue);
+    desk.remote.clone().jam_close();
+    phone.until("the jam over", |_| listed(&phone).is_empty().then_some(()));
+    late.until("the jam over", |_| listed(&late).is_empty().then_some(()));
+    relay.close();
+}
+
+/// The computer's files are browsed, changed and streamed while it has another profile open, on their own or
+/// as a member of a group, and it plays them once the listener picks it.
+#[test]
+fn a_computers_files_are_served_while_it_has_another_profile_open() {
+    use nori_core::cache_policy::{Page, Read as PageRead};
+    use nori_core::settings::ServerKind;
+    let relay = Relay::new();
+    let dir = nori_testdir::TempDir::new("remote-shelf");
+    let bytes = nori_local::testing::flac(440., &["TITLE=On the computer", "ALBUM=Home", "ARTIST=Test"], None);
+    std::fs::write(dir.join("music.flac"), &bytes).unwrap();
+    let mut desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
+    desk.core.session.settings.change(|p| {
+        let local = SavedServer { id: "local".into(), name: "Desktop music".into(), kind: ServerKind::Local, folders: vec![dir.display().to_string()], ..Default::default() };
+        let group = SavedServer { id: "group".into(), kind: ServerKind::Group, members: vec![p.active_server_id.clone(), local.id.clone()], ..Default::default() };
+        StoredPrefs { servers: p.servers.iter().cloned().chain([local, group]).collect(), ..p.clone() }
+    });
+    desk.group.as_ref().unwrap().0.settings_changed();
+    let mut phone = Device::account(&relay, DeviceKind::Phone, "Phone");
+    phone.until("the computer's profiles", |_| phone.core.session.settings.with_prefs(|p| p.servers.iter().any(|s| s.is_group() && s.members.len() == 2)).filter(|&b| b));
+    let reads = PageRead::Search { query: "computer".into(), songs: 5, artists: 0, albums: 0 };
+    let kinds = nori_core::providers::Kinds::builtin();
+    kinds.set_files(Arc::new(nori_local::Disk::folders()));
+    desk.core.use_kinds(kinds);
+    desk.remote.clone().serve(true);
+
+    phone.reopen(&relay, DeviceKind::Phone, "Phone", ServerKind::Local);
+    phone.until("the computer's library", |_| phone.core.library_waits().is_none().then_some(()));
+    // Off the network first: through the relay, before its files were ever looked through there.
+    *relay.doors_refuse.lock() = Some(Duration::ZERO);
+    let Page::Found { v } = phone.sim.run("search over the relay", phone.client.read_now(reads.clone())).unwrap() else { panic!("no catalog") };
+    let song = v.songs[0].clone();
+    assert_eq!(song.title, "On the computer");
+    phone.core.session.register(v.songs.clone());
+    let file = phone.client.file_of(&ItemKey::own(&song.id)).unwrap();
+    assert!(file.open().is_err(), "its sound never goes through the relay");
+    phone.sim.run("a favorite", phone.client.star(Starrable::Song, song.id.clone(), true, Arc::new(NoMarks))).unwrap();
+    *relay.doors_refuse.lock() = None;
+    assert_eq!(file.open().unwrap().byte_len(), Some(bytes.len() as u64), "on one network it streams");
+    let there = phone.until("the computer listed", |r| r.devices().into_iter().find(|d| d.id == desk.remote.id()));
+    assert!(there.elsewhere, "it still has its own profile open");
+
+    // Away from its network the computer still plays its own file.
+    *relay.doors_refuse.lock() = Some(Duration::ZERO);
+    phone.playing(&[&song.id], 0);
+    phone.remote.clone().hand_over(desk.remote.id());
+    desk.reopen(&relay, DeviceKind::Desktop, "Desk", ServerKind::Local);
+    let Op::Replace { songs, .. } = desk.told() else { panic!("the queue did not come") };
+    assert_eq!(songs[0].id, song.id);
+    // This rig opens each profile on a database of its own.
+    desk.sim.run("scan", desk.client.sync_library()).unwrap();
+
+    // A group with those files, while the computer has them open alone.
+    let members = phone.reopen(&relay, DeviceKind::Phone, "Phone", ServerKind::Group);
+    let member = Some(members[1].clone());
+    let Page::Found { v } = phone.sim.run("search the member", phone.client.clone().read_now_in(member.clone(), reads.clone())).unwrap() else { panic!("no catalog") };
+    assert_eq!(v.songs[0].title, "On the computer");
+    desk.remote.clone().serve(false);
+    phone.sim.pass(Duration::from_secs(1));
+    let page = PageRead::AlbumById { id: v.songs[0].album_id.clone().unwrap() };
+    assert!(phone.sim.run("a page once it stopped sharing", phone.client.clone().read_now_in(member, page)).is_err());
+    relay.close();
+}
+
 #[test]
 fn unpairing_retires_a_library_already_found_on_the_lan() {
     let (relay, mut desk, phone, _dir) = paired_lists();
@@ -3674,6 +3806,63 @@ fn a_mirrored_device_that_leaves_the_lists_is_no_longer_mirrored() {
     }
 }
 
+/// A device whose app is closed takes its player away from the one showing it: what was shown stays, paused
+/// here where it was, in place of the older queue of this device's own.
+#[test]
+fn a_mirrored_device_that_goes_leaves_its_queue_here_paused() {
+    for shuffled in [false, true] {
+        let relay = Relay::new();
+        let phone = Device::account(&relay, DeviceKind::Phone, "Phone");
+        phone.queued(&["old"]);
+        phone.remote.clone().serve(true);
+        phone.remote.clone().discover_active(true);
+        let desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
+        let ids: Vec<String> = (0..80).map(|n| format!("s{n}")).collect();
+        desk.playing(&ids.iter().map(String::as_str).collect::<Vec<_>>(), 60);
+        desk.core.session.shuffle(shuffled);
+        desk.remote.clone().played(Playing { playing: true, position_ms: 5_000, index: None, volume: Some(40), ..Default::default() });
+        desk.remote.clone().serve(true);
+        let shown = phone.until("the whole queue", |r| r.active().filter(|m| m.rows.len() == 80));
+        relay.sim.pass(Duration::from_secs(3));
+
+        desk.remote.clone().stop();
+        phone.until("the desk gone", |r| r.active().is_none().then_some(()));
+        let Op::Replace { songs, index, position_ms, play, order, shuffle, .. } = phone.told() else { panic!("not a queue") };
+        assert!(!play, "nothing starts by itself");
+        assert_eq!(songs.iter().map(|s| s.id.clone()).collect::<Vec<_>>(), ids, "in list order");
+        assert_eq!(index, 60, "at its song");
+        assert!((8_000..9_000).contains(&position_ms), "where it was: {position_ms}");
+        assert_eq!(shuffle, shuffled);
+        assert_eq!(order, shuffled.then(|| shown.rows.iter().map(|r| r.index).collect()), "in the order it played");
+        relay.sim.pass(Duration::from_secs(1));
+        assert!(phone.ops.try_recv().is_err(), "once");
+        relay.close();
+    }
+}
+
+/// This device plays by itself, or another one plays on: the queue of the one that went is left alone.
+#[test]
+fn a_mirrored_device_that_goes_leaves_nothing_where_another_plays() {
+    let relay = Relay::new();
+    let phone = Device::account(&relay, DeviceKind::Phone, "Phone");
+    phone.remote.clone().serve(true);
+    phone.remote.clone().discover_active(true);
+    let desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
+    desk.playing(&["s1"], 0);
+    desk.remote.clone().serve(true);
+    phone.until("the desk followed", |r| r.active().filter(|m| m.name == "Desk"));
+    let term = Device::account(&relay, DeviceKind::Terminal, "Term");
+    term.playing(&["s2"], 0);
+    term.remote.clone().serve(true);
+    phone.remote.clone().watch(true);
+    phone.until("the terminal heard", |r| r.devices().into_iter().find(|d| d.name == "Term").and_then(|d| d.state));
+    desk.remote.clone().stop();
+    phone.until("the terminal followed", |r| r.active().filter(|m| m.name == "Term"));
+    relay.sim.pass(Duration::from_secs(1));
+    assert!(phone.ops.try_recv().is_err());
+    relay.close();
+}
+
 /// A reconnect takes a second or two. The device this one controls stays picked through it, paused or
 /// playing, and a press made meanwhile arrives once the room is back.
 #[test]
@@ -4523,8 +4712,17 @@ fn a_guest_can_stop_listening_and_rejoin_the_live_song() {
     gus.remote.clone().listen(false);
     button(Some(JamAudio::Paused));
     assert_eq!(leads.last(), Some(None));
-    host.remote.clone().played(Playing { playing: false, index: Some(0), ..Default::default() });
+    // While the host is paused too, the guest may come back, and hears the host's play.
+    let host_plays = |on| host.remote.clone().played(Playing { playing: on, index: Some(0), rate: 1.0, ..Default::default() });
+    host_plays(false);
+    gus.until("the host's pause", |r| r.jam_playing().filter(|m| !m.playing));
+    button(Some(JamAudio::Paused));
+    gus.remote.clone().listen(true);
     button(Some(JamAudio::HostPaused));
+    host_plays(true);
+    button(Some(JamAudio::Listening));
+    gus.remote.clone().listen(false);
+    button(Some(JamAudio::Paused));
     host.playing(&["s1", "s2"], 1);
     host.remote.clone().played(Playing { playing: true, index: Some(1), position_ms: 41_000, rate: 1.0, ..Default::default() });
     button(Some(JamAudio::Paused));
@@ -5166,7 +5364,8 @@ fn the_controller_checks_a_slow_clock_reply_but_accepts_a_fast_one() {
 }
 
 /// The sync server bills each message it is sent, so nothing goes on a timer: an hour of listening, with
-/// another device showing the music on screen, costs one message a song.
+/// another device showing the music on screen, costs one message a song. Each device also asks the server's
+/// time again beside one of those every ten minutes or more, as its own clock drifts.
 #[test]
 fn an_hour_of_listening_watched_costs_a_message_a_song() {
     let relay = Relay::new();
@@ -5191,7 +5390,7 @@ fn an_hour_of_listening_watched_costs_a_message_a_song() {
         desk.until("the next song shown", |r| r.active().filter(|m| m.at.is_some_and(|at| m.rows[at as usize].song.id == format!("s{song}"))));
     }
     relay.sim.pass(Duration::from_secs(180));
-    assert_eq!(phone.billed() + desk.billed() - said, 19, "an hour, 19 songs after the first");
+    assert_eq!(phone.billed() + desk.billed() - said, 19 + 2 * 4, "an hour, 19 songs after the first, and four looks at the server's clock by each");
     relay.close();
 }
 

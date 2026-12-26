@@ -117,6 +117,13 @@ pub(crate) struct Shared {
     /// That account's name as its provider shows it, for a device to name the account it must sign in to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_name: Option<String>,
+    /// Device that created this identity. The last editor's stamp cannot tell us this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+    /// The device it was added on has another profile of the same account (one for each of its channels):
+    /// no device takes it for another of that account.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub beside: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin: Option<NeededPlugin>,
     /// What a newer nori says about the profile beside these, kept unchanged.
@@ -239,11 +246,9 @@ pub(crate) fn bases(stamps: impl IntoIterator<Item = Stamp>) -> Vec<Stamp> {
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 pub enum SignInCheck {
     Accepted,
-    /// Another account than the one the profile's other devices are signed in to, `name`d as its provider
-    /// showed it there when it did: the sign-in is to be signed out again.
+    /// The provider did not confirm the expected account. Sign out again.
     OtherAccount { name: Option<String> },
-    /// Kept, though the provider names no stable account (a plugin built before it could), so it may
-    /// be another account than the one the profile's other devices are signed in to.
+    /// Neither the provider nor the profile names a stable account yet.
     Unchecked,
 }
 
@@ -251,8 +256,8 @@ pub enum SignInCheck {
 /// account. The first account named becomes the profile's.
 pub(crate) fn sign_in_check(synced: Option<&str>, synced_name: Option<&str>, signed_in: Option<&str>) -> SignInCheck {
     match (synced, signed_in) {
-        (_, None) => SignInCheck::Unchecked,
-        (Some(a), Some(b)) if a != b => SignInCheck::OtherAccount { name: synced_name.map(str::to_string) },
+        (None, None) => SignInCheck::Unchecked,
+        (Some(a), b) if Some(a) != b => SignInCheck::OtherAccount { name: synced_name.map(str::to_string) },
         _ => SignInCheck::Accepted,
     }
 }
@@ -285,7 +290,7 @@ pub(crate) mod tests {
     }
 
     fn shared(server: &SavedServer, here: &Here) -> Shared {
-        Shared { id: "s".into(), stamp: Stamp::default(), base: Vec::new(), moved: None, profile: body(server, here, None), account: None, account_name: None, plugin: here.plugin(&server.kind), newer: Map::new() }
+        Shared { id: "s".into(), stamp: Stamp::default(), base: Vec::new(), moved: None, profile: body(server, here, None), account: None, account_name: None, beside: false, origin: None, plugin: here.plugin(&server.kind), newer: Map::new() }
     }
 
     #[test]
@@ -333,7 +338,7 @@ pub(crate) mod tests {
         assert_eq!(sign_in_check(Some("UC1"), Some("Ann"), Some("UC1")), SignInCheck::Accepted);
         assert_eq!(sign_in_check(Some("UC1"), Some("Ann"), Some("UC2")), SignInCheck::OtherAccount { name: Some("Ann".into()) }, "named as the other device knows it");
         assert_eq!(sign_in_check(None, None, Some("UC2")), SignInCheck::Accepted, "the first sign-in names the account");
-        assert_eq!(sign_in_check(Some("UC1"), None, None), SignInCheck::Unchecked, "a provider that names no account cannot be checked");
+        assert_eq!(sign_in_check(Some("UC1"), None, None), SignInCheck::OtherAccount { name: None }, "a known account requires confirmation");
         assert_eq!(sign_in_check(None, None, None), SignInCheck::Unchecked);
     }
 }

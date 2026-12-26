@@ -324,8 +324,19 @@ struct DevicesSheet: View {
         dismiss()
     }
 
+    /// Joins the jam at `link`, one of my other devices' or shown nearby; why it did not shows under the rows.
+    private func join(_ link: String) {
+        guard joining == nil else { return }
+        (joining, failed) = (link, nil)
+        Nori.shared.joinFailed = nil
+        Nori.shared.join(link, says: false)
+    }
+
     @State private var routes = false
     @State private var next: JamSheet.Way?
+    /// The invite of the jam being joined from its row, and why the last one was not.
+    @State private var joining: String?
+    @State private var failed: String?
 
     var body: some View {
         let nori = Nori.shared, now = nori.now
@@ -333,6 +344,7 @@ struct DevicesSheet: View {
         let d = takenJSON(nori_ios_remote_devices()) as? [String: Any] ?? [:], devices = d["devices"] as? [[String: Any]] ?? [], reached = d["reached"] as? [[String: Any]] ?? []
         let casts = Casts.shared, hosted = HostedJam.shared
         let remote = Setting.value("remoteControl") != "false", jams = remote && !now.jam
+        let found = SyncState.read().jams
         SheetPage(title: L("Playing on")) {
             Group {
                 PlaceRow(title: Say.thisIPhone, glyph: Iconoir.smartphoneDevice, plays: d["here"] as? Bool ?? true && casts.now == nil) { pick("") }
@@ -379,8 +391,13 @@ struct DevicesSheet: View {
                         SheetRow(title: Say.startJam, glyph: Iconoir.community, detail: L("This library can’t play for guests")) {}.disabled(true)
                     }
                     SheetRow(title: L("Join a Jam…"), glyph: Iconoir.userPlus) { next = .join }
+                    ForEach(found.indices, id: \.self) { i in
+                        let link = found[i]["link"] as? String ?? ""
+                        SheetRow(title: Say.nearbyJam(found[i]["host"] as? String ?? ""), glyph: Iconoir.antennaSignal, detail: joining == link ? Say.joining : nil) { join(link) }.transition(.opacity)
+                    }
                 }
             }
+            if let failed { Text(failed).type(15).foregroundStyle(Color.wrong).padding(.horizontal, Space.gutter).padding(.vertical, 6) }
             if hosted.on { JamPeople { next = $0 }.transition(.opacity) }
             Group {
                 if SyncState.read().on { SheetRow(title: Say.syncPair, glyph: Iconoir.plus) { dismiss(); push(.pair("")) } }
@@ -388,8 +405,11 @@ struct DevicesSheet: View {
             }
             PluginDevices()
         }
-        .onAppear { nori_ios_remote_watch(1); Ask.outputPicker(open: true).go() }
-        .onDisappear { nori_ios_remote_watch(0); Ask.outputPicker(open: false).go() }
+        .animation(Theme.shared.motion, value: found.count)
+        .onAppear { nori_ios_remote_watch(1); nori_ios_sync_jam_look(1); Ask.outputPicker(open: true).go() }
+        .onDisappear { nori_ios_remote_watch(0); nori_ios_sync_jam_look(0); Ask.outputPicker(open: false).go() }
+        .onChange(of: nori.joinFailed) { _, why in if let why, joining != nil { (joining, failed) = (nil, why) } }
+        .onChange(of: now.jam) { _, joined in if joined, joining != nil { dismiss() } }
         .task { await Casts.shared.read() }
         .task(id: nori.changes.devices) { await HostedJam.shared.read() }
         .sheet(item: $next) { JamSheet(way: $0).environment(\.look, look) }
