@@ -113,8 +113,9 @@ class BitPerfect(context: Context, private val language: dev.nori.music.AppLangu
     private var enabled = false
     private var sampleRate = 0
     private var encoding = AudioFormat.ENCODING_PCM_16BIT
-    /** The port the framework is currently holding preferred mixer attributes for. */
-    @Volatile private var applied: DacPort? = null
+    /** The one format the framework accepted, even when the port offers several. */
+    private class Applied(val port: DacPort, val mode: DacMode)
+    @Volatile private var applied: Applied? = null
     var onChanged: () -> Unit = {}
 
     /**
@@ -177,7 +178,7 @@ class BitPerfect(context: Context, private val language: dev.nori.music.AppLangu
     }
 
     /** The device the AudioTrack should be pinned to, or null to let Android route it. */
-    fun preferredDevice(): AudioDeviceInfo? = applied?.device
+    fun preferredDevice(): AudioDeviceInfo? = applied?.port?.device
 
     @Synchronized private fun refresh() {
         val port = runCatching { source.find() }.getOrNull()
@@ -195,11 +196,10 @@ class BitPerfect(context: Context, private val language: dev.nori.music.AppLangu
     private fun decide(port: DacPort?): DacState {
         if (port == null) { clear(); return DacState() }
         val track = _state.value.track
-        val held = applied?.takeIf { it.id == port.id }
+        val held = applied?.takeIf { it.port.id == port.id }?.mode
         val d = dacDecide(
             enabled, Build.VERSION.SDK_INT >= 34, port.name,
-            port.modes.map { it.sampleRate.toUInt() }, port.modes.map { it.encoding }, sampleRate.toUInt(), encoding,
-            held?.modes?.map { it.sampleRate.toUInt() }, held?.modes?.map { it.encoding }, _state.value.bitPerfect,
+            port.modes.map { it.sampleRate.toUInt() }, port.modes.map { it.encoding }, sampleRate.toUInt(), encoding, held,
         )
         val device = d.device ?: unnamed
         return when (val step = d.step) {
@@ -211,15 +211,16 @@ class BitPerfect(context: Context, private val language: dev.nori.music.AppLangu
             }
             is DacStep.Prefer -> {
                 clear()
-                val ok = runCatching { source.prefer(port, port.modes[step.index.toInt()]) }.getOrElse { Log.w("BitPerfect", "prefer refused", it); false }
-                applied = port.takeIf { ok }
+                val index = step.index.toInt()
+                val ok = runCatching { source.prefer(port, port.modes[index]) }.getOrElse { Log.w("BitPerfect", "prefer refused", it); false }
+                if (ok) applied = Applied(port, d.modes[index])
                 DacState(device, ok, sampleRate, d.bits.toInt(), true, d.modes, if (ok) null else DacBlock.Refused, d.playing, track)
             }
         }
     }
 
     private fun clear() {
-        val port = applied ?: return
+        val port = applied?.port ?: return
         applied = null
         runCatching { source.release(port) }.onFailure { Log.w("BitPerfect", "release failed", it) }
     }
