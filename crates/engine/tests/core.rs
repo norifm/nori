@@ -1039,14 +1039,49 @@ fn a_providers_answer_is_not_the_networks_failure() {
     assert_eq!(resolving.open("fails:preview", 0).err(), Some(nori_engine::OpenError::Refused("a preview only".into())));
 }
 
-/// A profile whose addresses are URLs gets its byte source as it is.
+/// A server's addresses are URLs: each opens as it is. A song it refuses for the login says so, one it refuses
+/// for anything else stays the song's own failure.
 #[test]
-fn a_servers_profile_resolves_nothing() {
-    let core = Core::new(String::new(), "t".into(), Default::default()).unwrap();
-    core.configure(ServerConfig { url: "http://music.test".into(), user: "u".into(), password: "p".into(), ..Default::default() }).unwrap();
-    let client = Client::new(core, Arc::new(NoApi::default()), Default::default());
-    let bytes: Arc<dyn ByteSource> = Arc::new(Served::default());
-    assert!(Arc::ptr_eq(&nori_engine::core::resolving(&client, bytes.clone()), &bytes));
+fn a_song_refused_for_the_login_says_so() {
+    struct Login(bool);
+    #[async_trait::async_trait]
+    impl nori_core::transport::Transport for Login {
+        async fn get(&self, url: String, _: u32) -> Result<nori_core::transport::TransportResponse, nori_core::transport::TransportError> {
+            assert!(url.contains("getMusicFolders"), "{url}");
+            let body = match self.0 {
+                true => r#"{"subsonic-response":{"status":"ok","musicFolders":{}}}"#,
+                false => r#"{"subsonic-response":{"status":"failed","error":{"code":40,"message":"no"}}}"#,
+            };
+            Ok(nori_core::transport::TransportResponse { status: 200, body: body.into(), headers: Vec::new() })
+        }
+
+        async fn send(&self, request: nori_core::transport::Exchange) -> Result<nori_core::transport::TransportResponse, nori_core::transport::TransportError> {
+            self.get(request.url, request.timeout_ms).await
+        }
+
+        fn address_changed(&self) {}
+
+        fn network(&self) -> nori_core::transport::Network {
+            nori_core::transport::Network::Unmetered
+        }
+    }
+    struct Json;
+    impl ByteSource for Json {
+        fn open(&self, _: &str, _: u64) -> Result<Body, nori_engine::OpenError> {
+            Err(nori_engine::OpenError::stream_response())
+        }
+    }
+    for (takes, meant) in [(true, nori_engine::OpenError::stream_response()), (false, nori_engine::OpenError::SignIn)] {
+        let core = Core::new(String::new(), "t".into(), Default::default()).unwrap();
+        core.configure(ServerConfig { url: "http://music.test".into(), user: "u".into(), password: "p".into(), ..Default::default() }).unwrap();
+        let client = Client::new(core, Arc::new(Login(takes)), Default::default());
+        client.set_profile(NetProfile { url: "http://music.test".into(), ..Default::default() });
+        let bytes = nori_engine::core::resolving(&client, Arc::new(Json));
+        assert_eq!(bytes.open("http://music.test/rest/stream?id=1", 0).err(), Some(meant));
+        assert_eq!(client.core().rules().signed_out.is_empty(), takes);
+        let served = nori_engine::core::resolving(&client, Arc::new(Served { opened: Mutex::new(vec![(String::new(), 0)]) }));
+        assert!(served.open("http://music.test/rest/stream?id=1", 0).is_ok());
+    }
 }
 
 /// Addresses `parts:<name>` resolve to `https://served/<name>` and are asked for 1000 bytes at a time

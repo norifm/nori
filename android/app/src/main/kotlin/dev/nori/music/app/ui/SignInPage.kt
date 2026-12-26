@@ -37,6 +37,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -93,6 +94,28 @@ fun SignInFlow(vm: SettingsViewModel, open: ServerKind) {
         (page.start ?: start)?.let { SignInSheet(vm, kind, it, words) }
     }
     NoriDialog(ui.flow.shown as? dev.nori.music.ffi.SignInShown.Code, vm::closeSignInPage) { shown -> CodeCard(vm, shown, ui.failed, words) }
+}
+
+/** A server that refuses its profile's login: the question, then the profile's form. */
+@Composable
+fun RefusedLogin(vm: SettingsViewModel) {
+    val refused by vm.refusedLogin.collectAsStateWithLifecycle()
+    var editing by rememberSaveable(stateSaver = ProfileOpen) { mutableStateOf<dev.nori.music.ffi.settings.SavedServer?>(null) }
+    NoriDialog(refused, vm::refusedLoginAnswered) { profile ->
+        val name = dev.nori.music.ffi.settings.serverCalled(profile).ifBlank { profileLabel(vm, profile) }
+        AlertCard(
+            confirmButton = {
+                TextAction(say.signInAction, {
+                    vm.refusedLoginAnswered()
+                    editing = profile.also(vm::openLogin)
+                }, Modifier.testTag("refused-sign-in"))
+            },
+            dismissButton = { TextAction(say.notNow, vm::refusedLoginAnswered, Modifier.testTag("refused-skip")) },
+            title = { Text(say.signInTo(name)) },
+            text = { Text(say.signedYouOut(name)) },
+        )
+    }
+    NoriDialog(editing, { editing = null }, DialogStyle.Page) { profile -> LoginScreen(vm, profile) { editing = null } }
 }
 
 /**

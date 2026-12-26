@@ -250,7 +250,7 @@ impl Transport for Relay {
             }
             "updatePlaylist" | "updateShare" | "deleteShare" | "deletePlaylist" if navidrome => br#"{"subsonic-response":{"status":"ok","version":"1.16.1"}}"#.to_vec(),
             "ping" | "star" | "unstar" => br#"{"subsonic-response":{"status":"ok","version":"1.16.1"}}"#.to_vec(),
-            _ => br#"{"subsonic-response":{"status":"failed","error":{"code":40,"message":"not here"}}}"#.to_vec(),
+            _ => br#"{"subsonic-response":{"status":"failed","error":{"code":70,"message":"not here"}}}"#.to_vec(),
         };
         Ok(TransportResponse { status: 200, body, headers: Vec::new() })
     }
@@ -790,7 +790,7 @@ impl Device {
         core.configure_profile(group.clone()).unwrap();
         for id in &group.members {
             let member = servers.iter().find(|s| &s.id == id).unwrap();
-            core.open_source(String::new(), member.clone(), relay.clone(), Default::default()).unwrap();
+            core.clone().open_source(String::new(), member.clone(), relay.clone(), Default::default()).unwrap();
         }
         self.client = Client::new(core.clone(), relay.clone(), Default::default());
         self.core = core;
@@ -2383,7 +2383,7 @@ fn a_seal_on_another_sources_song_reaches_that_source() {
     let phone = Device::found(&relay, ann(), DeviceKind::Phone, "Phone", Some(announced.clone()));
     let desk = Device::found(&relay, ann(), DeviceKind::Desktop, "Desk", Some(Arc::new(Announced::default())));
     let other = nori_core::settings::SavedServer { id: "acct2".into(), url: SERVER.into(), ..Default::default() };
-    let source = phone.core.open_source(String::new(), other, relay.clone(), Default::default()).unwrap();
+    let source = phone.core.clone().open_source(String::new(), other, relay.clone(), Default::default()).unwrap();
     let theirs = ItemKey { source: Some("acct2".into()), id: "s1".into() };
     phone.core.session.register(vec![
         Song { id: "s1".into(), title: "Own".into(), duration: 200, ..Default::default() },

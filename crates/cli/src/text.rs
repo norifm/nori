@@ -72,6 +72,11 @@ pub fn profile_label(sv: &nori_core::settings::SavedServer, kinds: &nori_core::p
     Some(nori_core::settings::label(&sv.name, &sv.url)).filter(|l| !l.is_empty()).unwrap_or_else(|| provider_name(kinds, sv))
 }
 
+/// What `sv`'s server is called where the server is meant (the core's `server_called`), else its provider's name.
+pub fn server_called(sv: &nori_core::settings::SavedServer, kinds: &nori_core::providers::Kinds) -> String {
+    Some(nori_core::settings::server_called(sv.clone())).filter(|l| !l.is_empty()).unwrap_or_else(|| provider_of(kinds, &sv.kind).name)
+}
+
 /// What `member` is called among `members`, its group's (the core's `member_label`), else its provider's name.
 pub fn member_label(members: &[nori_core::settings::SavedServer], member: &nori_core::settings::SavedServer, kinds: &nori_core::providers::Kinds) -> String {
     Some(nori_core::settings::member_label(members.to_vec(), member.clone())).filter(|l| !l.is_empty()).unwrap_or_else(|| provider_name(kinds, member))
@@ -1504,6 +1509,7 @@ pub fn playback_error(kind: nori_core::model::PlaybackError) -> &'static str {
         E::Source => tr("Could not read the song from its source. Check that you still have access."),
         E::Audio => tr("The audio is unsupported or damaged."),
         E::MissingFile => tr("The song file is missing."),
+        E::SignIn => tr("Sign in again."),
         E::Other => tr("Playback failed. Try playing the song again."),
     }
 }

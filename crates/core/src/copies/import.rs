@@ -1147,8 +1147,8 @@ mod tests {
         kinds.set_files(Arc::new(nori_local::Disk::folders()));
         core.use_kinds(kinds);
         core.configure_profile(SavedServer { id: "g".into(), kind: ServerKind::Group, members: vec!["nd".into(), "local".into()], ..Default::default() }).unwrap();
-        let nd = core.open_source(db_path.clone(), SavedServer { id: "nd".into(), url: "http://nd".into(), user: "u".into(), password: "p".into(), ..Default::default() }, wire.clone(), crate::covers::CoverNet::new()).unwrap();
-        let local = core.open_source(db_path.clone(), SavedServer { id: "local".into(), kind: ServerKind::Local, ..Default::default() }, wire.clone(), crate::covers::CoverNet::new()).unwrap();
+        let nd = core.clone().open_source(db_path.clone(), SavedServer { id: "nd".into(), url: "http://nd".into(), user: "u".into(), password: "p".into(), ..Default::default() }, wire.clone(), crate::covers::CoverNet::new()).unwrap();
+        let local = core.clone().open_source(db_path.clone(), SavedServer { id: "local".into(), kind: ServerKind::Local, ..Default::default() }, wire.clone(), crate::covers::CoverNet::new()).unwrap();
         let mut other = db::open(&db_path, "other").unwrap();
 
         let n = 2_500usize;

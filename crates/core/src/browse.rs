@@ -21,8 +21,8 @@ pub fn shelf_albums_read(sort: AlbumSort, size: u32, follows_stars: bool, offset
     }
 }
 
-/// Receives a profile's rules whenever they change: its source ended the account's session, or took it
-/// up again.
+/// Receives a profile's rules whenever they change: its source ended the account's session or refuses its
+/// login, or took it up again.
 #[cfg_attr(feature = "ffi", uniffi::export(with_foreign))]
 pub trait RulesShown: Send + Sync {
     fn rules(&self, rules: ProfileRules);
@@ -165,6 +165,18 @@ impl Core {
         let shown = self.rules_shown.read().clone();
         if let Some(shown) = shown.filter(|_| changed) {
             shown.rules(rules);
+        }
+    }
+
+    /// Whether the server refuses the profile's login, as last heard ([`ProfileRules::signed_out`]).
+    pub(crate) fn signed_out(&self) -> bool {
+        self.rules.read().signed_out.contains(&self.id)
+    }
+
+    pub(crate) fn set_signed_out(&self, refused: bool) {
+        if self.signed_out() != refused {
+            crate::alog::info(if refused { "the server refuses the profile's login" } else { "the server takes the profile's login again" });
+            self.set_rules(ProfileRules { signed_out: refused.then(|| self.id.clone()).into_iter().collect(), ..self.rules() });
         }
     }
 }

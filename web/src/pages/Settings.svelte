@@ -136,7 +136,8 @@
   const rows = $derived((profiles?.list ?? []).filter((r) => !r.group || !folded.includes(r.group)));
   const isGroup = (r: ProfileRow) => r.kind === "group";
   /** Under its name: a member's line among its group's; who signs in; an open group's, nothing. */
-  const detail = (r: ProfileRow) => (r.group ? (r.under ?? (r.noUser ? (r.elsewhere ? W.libraryElsewhere : W.noUser(r.kind)) : "")) : isGroup(r) && !folded.includes(r.id) && r.members?.length ? "" : sub(r));
+  const detail = (r: ProfileRow) => [who(r), ui.signedOut.includes(r.id) ? W.signedOut : ""].filter(Boolean).join(" · ");
+  const who = (r: ProfileRow) => (r.group ? (r.under ?? (r.noUser ? (r.elsewhere ? W.libraryElsewhere : W.noUser(r.kind)) : "")) : isGroup(r) && !folded.includes(r.id) && r.members?.length ? "" : sub(r));
 
   /** The profile whose Move to group dialog is open, and the places it offers. */
   let placing = $state.raw<{ profile: Profile; places: ProfilePlace[] } | null>(null);

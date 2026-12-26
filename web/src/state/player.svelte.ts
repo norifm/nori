@@ -9,9 +9,10 @@ import workletUrl from "../worklet.ts?worker&url";
 import { bound, library } from "./library.svelte";
 import { held, heldPicture } from "./heldCover";
 import { oneAtATime, PlaybackReads } from "./playback";
+import { href } from "./route.svelte";
 import { ui } from "./ui.svelte";
 import { W } from "../words";
-import type { Kept, LibraryFilter, LyricsNow, Now, Song, Whole } from "./types";
+import type { Kept, LibraryFilter, LyricsNow, Now, Profile, Song, Whole } from "./types";
 
 /** Where the song was at a moment of the page's clock, and how fast it runs on from there (0: it holds). */
 /** The place `ms` at `at` runs on at `pace` until `until` (page clock, ms). */
@@ -491,6 +492,10 @@ class Player {
         else if (n.what === "starFailed") ui.say(W.starFailed(n.error));
         else if (n.what === "indexStopped") ui.say(W.indexStopped(n.error));
       } else if (s.kind === "reachable" && !s.ok) ui.say(W.offline);
+      else if (s.kind === "signedOut") {
+        const named = async (id: string) => (JSON.parse(await ask<string>("profile", id)) as Profile).server || W.subsonic;
+        void ui.loginsRefused(s.profiles as string[], named).then((id) => id && (location.hash = `${href("settings", "Servers")}/${encodeURIComponent(id)}`)).catch(unlessElsewhere);
+      }
     });
     // What the sound card heard, asked for when read (the headless check's), so nothing is sent while playing.
     facts.heard = async () => {

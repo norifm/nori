@@ -671,12 +671,28 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
         }
     }
 
+    private val _refusedLogin = MutableStateFlow<SavedServer?>(null)
+
+    /** The profile whose server came to refuse its login, until the question to sign in again is answered. */
+    val refusedLogin: StateFlow<SavedServer?> = _refusedLogin
+
+    fun refusedLoginAnswered() {
+        _refusedLogin.value = null
+    }
+
     // Each time the open profile's rules change (it opened, or its account changed under it), a session the
     // provider ended offers to sign in again, until told not to, and closes once it is back (the core's `sign_in_due`);
     // the profile keeps the account's picture as it is now.
     init {
         viewModelScope.launch {
+            var before: Pair<String, dev.nori.music.ffi.library.ProfileRules>? = null
             nori.reportedRules.collect { reported ->
+                val known = before?.takeIf { it.first == reported?.first }?.second?.signedOut.orEmpty()
+                before = reported
+                val signedOut = reported?.second?.signedOut.orEmpty()
+                val refused = signedOut.firstOrNull { it !in known }
+                if (refused != null) _refusedLogin.value = prefs.value.servers.firstOrNull { it.id == refused }
+                else _refusedLogin.update { asked -> asked?.takeIf { it.id in signedOut } }
                 if (reported != null) {
                     logged("sign-in due") { nori.signInDue(null)?.let(::signInOn) }
                     logged("account picture") { nori.keepAccountPicture() }

@@ -170,6 +170,7 @@ fn rules() -> ProfileRules {
         mixes: true,
         shares: false,
         share_pages: false,
+        signed_out: Vec::new(),
     }
 }
 

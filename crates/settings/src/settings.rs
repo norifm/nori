@@ -3115,6 +3115,14 @@ pub fn server_label(name: String, url: String) -> String {
     label(&name, &url)
 }
 
+/// What `profile`'s server is called where the server itself is meant ("… signed you out"): its name, or its address
+/// when it has none or is only named after who signs in. Empty when it has neither.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn server_called(profile: SavedServer) -> String {
+    let own = profile.name.trim() != profile.user.trim() || profile.url.trim().is_empty();
+    label(if own { &profile.name } else { "" }, &profile.url)
+}
+
 /// What saved profile `member` is called among `members`, its group's ([`group_members`]; the profile an
 /// item comes from among those of the group in use): its name; else who signs in, with its server's
 /// address where another of them has that account too; else its server's address. Empty when it has
@@ -3772,6 +3780,12 @@ mod tests {
         assert_eq!(label(" ", "https://music.example.com:4533/navidrome"), "music.example.com:4533");
         assert_eq!(label("", "music.example.com/x"), "music.example.com");
         assert_eq!(label("", ""), "");
+        // The server itself is never called by who signs in.
+        let called = |name: &str, url: &str| server_called(SavedServer { name: name.into(), url: url.into(), user: "ann".into(), ..Default::default() });
+        assert_eq!(called("Home", "https://x"), "Home");
+        assert_eq!(called("ann", "https://music.example.com/x"), "music.example.com");
+        assert_eq!(called("", "https://music.example.com/x"), "music.example.com");
+        assert_eq!(called("ann", ""), "ann");
 
         // A folder stored alone, before a server could show several.
         let folders = |json: Value| server_from(&json).unwrap().music_folder_ids;

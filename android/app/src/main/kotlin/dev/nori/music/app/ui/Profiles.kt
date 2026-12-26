@@ -265,13 +265,16 @@ fun ProfileLine(
     val wait = waits[profile.id]
     val elsewhere by vm.librariesElsewhere.collectAsStateWithLifecycle()
     val prefs by vm.prefs.collectAsStateWithLifecycle()
-    val who = wait?.let(say::profileUnavailable) ?: detail ?: when (profile.kind) {
+    val reported by vm.reportedRules.collectAsStateWithLifecycle()
+    val signedOut = reported?.second?.signedOut.orEmpty().contains(profile.id)
+    val account = wait?.let(say::profileUnavailable) ?: detail ?: when (profile.kind) {
         ServerKind.Group -> dev.nori.music.ffi.settings.groupLine(prefs.servers, profile)?.let { ms ->
             ms.map { dev.nori.music.ffi.settings.memberLabel(ms, it).ifBlank { providerWords(vm, it).name } }.joinToString(", ").ifEmpty { say.groupEmpty }
         }.orEmpty()
         ServerKind.Local -> if (profile.id in elsewhere) say.libraryElsewhere else providerWords(vm, profile).noUser
         else -> if (dev.nori.music.ffi.remote.isGuestKey(profile.apiKey)) say.guest else profile.user.ifBlank { providerWords(vm, profile).noUser }
     }
+    val who = if (signedOut) listOf(account, say.signedOut).filter { it.isNotEmpty() }.joinToString(" · ") else account
     Column(modifier.fillMaxWidth().alpha(if (wait != null) 0.5f else 1f)) {
         Row(
             Modifier.fillMaxWidth().then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)

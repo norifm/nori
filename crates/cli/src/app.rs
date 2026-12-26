@@ -286,6 +286,8 @@ pub enum Cmd {
     Scrobbler { profile: String, change: ScrobblerChange },
     /// Makes a group of this name.
     NewGroup(String),
+    /// Opens saved profile `0`'s form: its server refuses the login it has.
+    EditProfile(String),
     /// Removes saved profile or group `0`.
     RemoveProfile(String),
     /// Saved profile or group `0`'s mark shows icon `1`.
@@ -507,6 +509,7 @@ impl Cmd {
             Cmd::Sync(SyncCmd::AuthKey { .. }) => "sync auth key".into(),
             Cmd::Sync(c) => format!("sync {c:?}"),
             Cmd::RemoveProfile(_) => "remove a profile".into(),
+            Cmd::EditProfile(_) => "edit a profile".into(),
             Cmd::Plugin(PluginCmd::Set(id, row, _)) => format!("plugin {id} row {row}"),
             Cmd::Plugin(c) => format!("plugin {c:?}"),
             _ => "an edit".into(),
@@ -5224,6 +5227,31 @@ impl App {
         let lines = vec![tr("What nori keeps for it on this computer goes with it.").into()];
         let emptied = groups.into_iter().map(|g| g.id).collect();
         Some(Overlay::Confirm { other: None, scroll: 0, link: None, title, lines, yes: tr("Remove").into(), cmd: Box::new(Cmd::PlaceProfile { id, to, emptied }) })
+    }
+
+    /// The profile's rules as they are now. A server that came to refuse its login asks to sign in again;
+    /// one that takes it again closes the question.
+    pub(crate) fn rules_changed(&mut self, rules: nori_core::browse::ProfileRules) {
+        let before = std::mem::replace(&mut self.rules, rules);
+        self.dirty = true;
+        self.settings.facts.rules.signed_out.clone_from(&self.rules.signed_out);
+        if let Some(Overlay::Confirm { cmd, .. }) = &self.overlay {
+            if matches!(&**cmd, Cmd::EditProfile(id) if !self.rules.signed_out.contains(id)) {
+                self.overlay = None;
+            }
+        }
+        let refused = self.rules.signed_out.iter().find(|id| !before.signed_out.contains(id));
+        let Some(profile) = refused.and_then(|id| self.prefs.servers.iter().find(|s| &s.id == id)) else { return };
+        let name = crate::text::server_called(profile, &self.settings.own.kinds);
+        self.overlay = Some(Overlay::Confirm {
+            title: crate::text::provider_sign_in(&name),
+            lines: vec![crate::text::signed_out_again(&name)],
+            yes: tr("Sign in").into(),
+            cmd: Box::new(Cmd::EditProfile(profile.id.clone())),
+            other: None,
+            scroll: 0,
+            link: None,
+        });
     }
 
     /// Saved profile `id`'s form, as Android's Edit opens it: the fields its provider asks, saved over it

@@ -1835,6 +1835,33 @@ fn a_signed_out_provider_seals_on_this_device() {
     assert!(!a.cmds.iter().any(|c| matches!(c, Cmd::OfferSignIn)));
 }
 
+/// A server that refuses the profile's login asks once to sign in again, over its form as it is saved, and
+/// says so among the profiles; the question closes once the server takes the login.
+#[test]
+fn a_refused_login_asks_to_sign_in_again() {
+    let mut a = app();
+    a.prefs.servers = vec![nori_core::settings::SavedServer { id: "home".into(), name: "Home".into(), url: "http://music.test".into(), user: "ann".into(), ..Default::default() }];
+    a.prefs.active_server_id = "home".into();
+    let taken = nori_core::browse::profile_rules(false);
+    let refused = nori_core::browse::ProfileRules { signed_out: vec!["home".into()], ..taken.clone() };
+    a.rules_changed(refused.clone());
+    let s = draw(&mut a, 100, 30);
+    assert!(s.contains("Sign in to Home") && s.contains("Home signed you out"), "{s}");
+    a.rules_changed(taken.clone());
+    assert!(a.overlay.is_none(), "taken again");
+
+    a.rules_changed(refused.clone());
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds.pop(), Some(Cmd::EditProfile("home".into())));
+    a.rules_changed(refused);
+    assert!(a.overlay.is_none(), "asked once");
+    a.go(View::Settings);
+    let s = draw(&mut a, 140, 40);
+    assert!(s.contains("ann · signed out · in use"), "{s}");
+    a.edit_profile("home");
+    assert!(a.view == View::Login && a.login.typed.url == "http://music.test" && a.login.typed.user == "ann");
+}
+
 fn account(user: &str, ended: bool) -> Overlay {
     let mut flow = nori_core::providers::flow::SignInFlow::default();
     flow.on(nori_core::providers::flow::SignInEvent::Offer { ended });
@@ -6620,7 +6647,7 @@ fn a_failed_playlist_load_closes_its_picker() {
 fn playback_errors_keep_their_cause_when_playback_stops() {
     use nori_core::model::PlaybackError as E;
     let mut a = app();
-    for (kind, cause) in [(E::Output, "audio output"), (E::Network, "music server"), (E::MissingFile, "file is missing"), (E::Audio, "unsupported or damaged")] {
+    for (kind, cause) in [(E::Output, "audio output"), (E::Network, "music server"), (E::MissingFile, "file is missing"), (E::SignIn, "Sign in again"), (E::Audio, "unsupported or damaged")] {
         a.handle(Msg::Engine(nori_engine::Event::Error { id: None, kind, message: "decoder diagnostic".into() }));
         a.handle(Msg::Engine(nori_engine::Event::Stopped { plays: 1 }));
         assert!(a.note.as_ref().is_some_and(|n| n.1 && n.0.contains(cause) && !n.0.contains("diagnostic")), "{kind:?}: {:?}", a.note);

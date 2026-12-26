@@ -48,14 +48,14 @@ fn join_failure(error: JamError) -> (i32, i32, Option<String>) {
 }
 
 /// `r` for the app: `{"asks", "account", "sections": [LibrarySection as numbers, in order], "settings":
-/// [SettingsPart as numbers]}`.
+/// [SettingsPart as numbers], "signedOut": [the profiles whose servers refuse their login, by id]}`.
 fn rules_json(r: &ProfileRules) -> Value {
     let mut sections: Vec<u8> = r.sections.iter().map(|s| *s as u8).collect();
     if library_sections_shown(r.sections.clone()).contains(&LibrarySection::All) {
         sections.insert(0, LibrarySection::All as u8);
     }
     let settings: Vec<u8> = r.settings.iter().map(|s| *s as u8).collect();
-    json!({ "asks": r.asks, "account": r.account, "playlists": r.playlists, "downloads": r.downloads, "stars": r.stars, "feed": r.feed, "indexed": r.indexed, "sections": sections, "settings": settings })
+    json!({ "asks": r.asks, "account": r.account, "playlists": r.playlists, "downloads": r.downloads, "stars": r.stars, "feed": r.feed, "indexed": r.indexed, "sections": sections, "settings": settings, "signedOut": r.signed_out })
 }
 
 /// What the open profile offers (a jam guest's: the host's library, its picks asked of the host), as JSON

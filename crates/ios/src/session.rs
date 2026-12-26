@@ -352,6 +352,7 @@ fn pack_event(p: &mut Packed, e: &Event) {
                 PlaybackError::Audio => 4,
                 PlaybackError::MissingFile => 5,
                 PlaybackError::Other => 6,
+                PlaybackError::SignIn => 7,
             };
             p.kind = REPORT_ERROR;
             p.id = c(&id.as_ref().map(|k| k.text().into_owned()).unwrap_or_default());
@@ -1061,7 +1062,7 @@ mod tests {
     fn playback_reports_distinguish_output_and_audio_failures() {
         use nori_core::PlaybackError;
         let codes: Vec<_> = [PlaybackError::Output, PlaybackError::Network, PlaybackError::Source,
-            PlaybackError::Audio, PlaybackError::MissingFile, PlaybackError::Other]
+            PlaybackError::Audio, PlaybackError::MissingFile, PlaybackError::Other, PlaybackError::SignIn]
             .into_iter()
             .map(|kind| {
                 let p = super::pack(super::Said::Engine(super::Event::Error {
@@ -1071,7 +1072,7 @@ mod tests {
                 p.flag
             })
             .collect();
-        assert_eq!(codes, [1, 2, 3, 4, 5, 6]);
+        assert_eq!(codes, [1, 2, 3, 4, 5, 6, 7]);
     }
 
     #[test]
