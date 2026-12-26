@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import os
+import plistlib
 import re
 import runpy
 import sys
@@ -659,7 +660,7 @@ class NixPackaging(unittest.TestCase):
 
 
 class MacosWidgetPackaging(unittest.TestCase):
-    def test_widget_gallery_uses_the_shipped_helper_name(self):
+    def test_bundle_ships_the_layered_icon_and_widget_gallery_helper(self):
         app = runpy.run_path(str(ROOT / "tools/host-release/app.py"))
 
         # Stand in for Xcode. The gallery sees the filename after packaging.
@@ -674,6 +675,10 @@ class MacosWidgetPackaging(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary, patch("platform.system", return_value="Darwin"), \
                 patch("subprocess.run", side_effect=build):
             bundle = app["bundle"](Path(sys.executable), Path(temporary), VERSION, "arm64")
+            info = plistlib.loads((bundle / "Contents/Info.plist").read_bytes())
+            self.assertEqual(info["CFBundleIconName"], "Nori")
+            self.assertEqual(info["CFBundleIconFile"], "nori")
+            self.assertTrue((bundle / "Contents/Resources/Assets.car").is_file())
             self.assertTrue((bundle / "Contents/Helpers/nori.app/Contents/MacOS/NoriWidgetHost").is_file())
 
     def test_widget_arch_maps_target_and_detects_macho_header(self):
@@ -690,7 +695,6 @@ class MacosWidgetPackaging(unittest.TestCase):
             self.assertEqual(app["widget_arch"](x64), "x86_64")
 
     def test_widget_builder_finds_bundled_fonts_and_icons(self):
-        import plistlib
         builder = runpy.run_path(str(ROOT / "macos/Widgets/build.py"))
         self.assertTrue((builder["FONTS_DIR"] / "literata.ttf").is_file())
         self.assertTrue((builder["FONTS_DIR"] / "inter.ttf").is_file())
@@ -698,6 +702,7 @@ class MacosWidgetPackaging(unittest.TestCase):
         self.assertTrue(builder["HOST_SRC"].is_file())
         self.assertTrue(builder["ICON_SRC"].is_file())
         host_plist = plistlib.loads((builder["HOST_DIR"] / "Info.plist").read_bytes())
+        self.assertEqual(host_plist["CFBundleIconName"], "Nori")
         self.assertIs(host_plist.get("LSBackgroundOnly"), True)
         self.assertEqual(host_plist.get("CFBundleIdentifier"), "dev.nori.desktop.widget-host")
         schemes = [s for item in host_plist.get("CFBundleURLTypes", []) for s in item.get("CFBundleURLSchemes", [])]

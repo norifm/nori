@@ -10,6 +10,8 @@
 	<string>NoriWidgetHost</string>
 	<key>CFBundleIconFile</key>
 	<string>nori</string>
+	<key>CFBundleIconName</key>
+	<string>Nori</string>
 	<key>CFBundleIdentifier</key>
 	<string>dev.nori.desktop.widget-host</string>
 	<key>CFBundleInfoDictionaryVersion</key>

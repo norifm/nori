@@ -86,6 +86,9 @@ def bundle(binary, directory, version, arch=None):
     executable.parent.mkdir(parents=True)
     resources.mkdir()
     shutil.copy2(binary, executable)
+    # The brand kit compiles Nori.icon for macOS so Linux can package the same
+    # appearances. Keep the full-size .icns for older systems and the DMG.
+    shutil.copy2(ROOT / "macos/Assets.car", resources / "Assets.car")
     icon = ROOT / "docs/brand/nori-macos.png"
     if platform.system() == "Darwin":
         import tempfile
@@ -104,7 +107,7 @@ def bundle(binary, directory, version, arch=None):
     info = {
         "CFBundleName": "nori", "CFBundleDisplayName": "nori",
         "CFBundleIdentifier": "dev.nori.desktop", "CFBundleExecutable": "nori",
-        "CFBundleIconFile": "nori", "CFBundlePackageType": "APPL",
+        "CFBundleIconFile": "nori", "CFBundleIconName": "Nori", "CFBundlePackageType": "APPL",
         "CFBundleShortVersionString": version.split("-", 1)[0],
         "CFBundleVersion": version.replace("-beta.", "b").replace("-nightly.", "d"), "LSMinimumSystemVersion": "11.0",
         "LSApplicationCategoryType": "public.app-category.music", "NSHighResolutionCapable": True,
