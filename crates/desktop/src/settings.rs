@@ -2133,10 +2133,11 @@ fn plugin_list(p: &Plugged, all_off: bool) -> Vec<(String, Vec<Row>)> {
     let installed = p.cards.iter().enumerate().map(|(at, c)| {
         let chosen = (p.cards.len() > 1).then_some(at as i32);
         let kinds = words::plugin_is(&c.points, !c.overrides.is_empty());
-        if let Some(stopped) = c.stopped {
-            return Row { chosen, control: PluginAct::TurnOn(c.id.clone()).name(), button: tr("Restart").into(), enabled: !all_off, ..plugin_line(p, &c.id, &c.name, None, words::plugin_stopped(stopped).into()) };
-        }
-        let line = [kinds, c.version.clone()].into_iter().filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" · ");
+        let line = match c.stopped {
+            Some(s @ nori_plugins::Stopped::Incompatible) => words::plugin_stopped(s).into(),
+            Some(s) => return Row { chosen, control: PluginAct::TurnOn(c.id.clone()).name(), button: tr("Restart").into(), enabled: !all_off, ..plugin_line(p, &c.id, &c.name, None, words::plugin_stopped(s).into()) },
+            None => [kinds, c.version.clone()].into_iter().filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" · "),
+        };
         Row { chosen, control: PluginAct::Turn(c.id.clone()).name(), on: c.enabled, enabled: !all_off, ..plugin_line(p, &c.id, &c.name, None, line) }
     });
     groups.push((tr("Installed").to_string(), installed.collect()));
@@ -2227,8 +2228,8 @@ fn plugin_page(p: &Plugged, id: &str) -> Vec<(String, Vec<Row>)> {
     let mut groups = Vec::new();
     if let Some(c) = card {
         let mut head = vec![match c.stopped {
-            Some(stopped) => Row { kind: ACTION, name: PluginAct::TurnOn(c.id.clone()).name(), title: words::plugin_stopped(stopped).into(), button: tr("Restart").into(), enabled: true, ..Default::default() },
-            None => Row { kind: TOGGLE, name: PluginAct::Turn(c.id.clone()).name(), title: tr("On").into(), on: c.enabled, enabled: true, ..Default::default() },
+            Some(s) if s != nori_plugins::Stopped::Incompatible => Row { kind: ACTION, name: PluginAct::TurnOn(c.id.clone()).name(), title: words::plugin_stopped(s).into(), button: tr("Restart").into(), enabled: true, ..Default::default() },
+            reason => Row { kind: TOGGLE, name: PluginAct::Turn(c.id.clone()).name(), title: tr("On").into(), detail: reason.map(words::plugin_stopped).unwrap_or_default().into(), on: c.enabled, enabled: true, ..Default::default() },
         }];
         if c.repo.is_some() {
             head.push(Row { kind: TOGGLE, name: PluginAct::Hold(c.id.clone()).name(), title: tr("Keep this version").into(), on: c.held, enabled: true, ..Default::default() });
@@ -2561,7 +2562,10 @@ fn device_card(d: &ControlledDevice) -> Vec<Row> {
 
 fn panel_groups(cards: &[PluginCard], controlled: &[ControlledDevice], off: &HashSet<(String, String)>) -> Vec<(String, Vec<Row>)> {
     let apart = cards.iter().filter(|c| !controlled.iter().any(|d| d.card.id == c.id));
-    let mut groups: Vec<_> = apart.flat_map(|c| card_groups(c.name.clone(), c, None, Vec::new(), off, |_| true, Opens::Dialog)).collect();
+    let mut groups: Vec<_> = apart.flat_map(|c| {
+        let head = c.stopped.into_iter().map(|s| note(words::plugin_stopped(s))).collect();
+        card_groups(c.name.clone(), c, None, head, off, |_| true, Opens::Dialog)
+    }).collect();
     groups.retain(|(_, rows)| !rows.is_empty());
     groups
 }
@@ -3189,6 +3193,19 @@ mod tests {
         assert_eq!((row.line.as_str(), row.button.as_str(), PluginAct::of(&row.control)), (words::plugin_stopped(nori_plugins::Stopped::Crashed), words::restart(), Some(PluginAct::TurnOn("a.crashed".into()))));
         let head = &plugin_page(&p, "a.crashed")[0].1[0];
         assert_eq!((head.kind, head.button.as_str(), PluginAct::of(&head.name)), (ACTION, words::restart(), Some(PluginAct::TurnOn("a.crashed".into()))));
+    }
+
+    #[test]
+    fn an_incompatible_plugin_explains_its_missing_device_rows_without_offering_restart() {
+        let reason = nori_plugins::Stopped::Incompatible;
+        let card = PluginCard { stopped: Some(reason), ..plugin_card("a.old", Vec::new()) };
+        let p = Plugged { cards: vec![card], ..Default::default() };
+        let row = &plugin_groups(&p, false)[0].1[0];
+        assert_eq!((row.line.as_str(), row.on, row.button.as_str()), (words::plugin_stopped(reason), true, ""));
+        let head = &plugin_page(&p, "a.old")[0].1[0];
+        assert_eq!((head.kind, head.detail.as_str()), (TOGGLE, words::plugin_stopped(reason)));
+        let groups = panel_groups(&p.cards, &[], &Default::default());
+        assert_eq!((groups[0].0.as_str(), groups[0].1[0].title.as_str()), ("a.old", words::plugin_stopped(reason)));
     }
 
     /// The browser searches through the core and shows by name, while a row's Install still names the
