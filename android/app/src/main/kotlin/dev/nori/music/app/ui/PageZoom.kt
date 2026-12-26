@@ -75,13 +75,19 @@ internal fun heldSpeed(from: CardPose, down: Offset, finger: Offset, speed: Offs
     val along = (finger.x - down.x) * side
     if (along <= 0f || along >= page.width) return CardPose.STILL
     val scaling = -shrink * speed.x * side / page.width
+    // Early in a drag the vertical weight itself changes as the finger moves sideways.
+    val span = page.width * VERTICAL_RAMP
+    val t = (along / span).coerceAtMost(1f)
+    val weightSpeed = 6f * t * (1f - t) * speed.x * side / span
+    val vertical = speed.y * loose(along, page) + (finger.y - down.y) * weightSpeed
     return CardPose(
-        speed.x - (down.x - from.left) * scaling, speed.y * loose(along, page) - (down.y - from.top) * scaling,
+        speed.x - (down.x - from.left) * scaling, vertical - (down.y - from.top) * scaling,
         from.width * scaling, from.height * scaling, 0f,
     )
 }
 
-private fun loose(along: Float, page: Size) = smooth(along / page.width, 0f, 0.15f)
+private const val VERTICAL_RAMP = 0.15f
+private fun loose(along: Float, page: Size) = smooth(along / page.width, 0f, VERTICAL_RAMP)
 
 /**
  * A spring without a bounce, [t] seconds after it left [from] at [speed] for [to]. The card's longer side goes

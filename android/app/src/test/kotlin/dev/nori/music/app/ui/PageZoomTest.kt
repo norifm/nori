@@ -32,6 +32,18 @@ class PageZoomTest {
         }
     }
 
+    @Test fun aShortDiagonalSwipeKeepsItsVerticalSpeedFromEitherEdge() {
+        for (side in listOf(1f, -1f)) {
+            val down = Offset(if (side > 0) 40f else 960f, 900f)
+            val finger = down + Offset(side * 75f, 50f)
+            val speed = Offset(side * 1800f, -400f)
+            val step = 0.0005f
+            fun top(t: Float) = heldPose(whole, down, finger + speed * t, side, page, 0.55f).top
+            val measured = (top(step) - top(-step)) / (2 * step)
+            assertEquals(measured, heldSpeed(whole, down, finger, speed, side, page, 0.55f).top, 1f)
+        }
+    }
+
     /** Let go, it goes on from where it is at the speed it had, and ends in the cover with no bounce at rest. */
     @Test fun theSpringCarriesOnFromTheFinger() {
         val down = Offset(40f, 900f)

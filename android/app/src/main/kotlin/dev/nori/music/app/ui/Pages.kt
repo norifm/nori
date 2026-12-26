@@ -47,6 +47,7 @@ import androidx.navigation.compose.LocalOwnersProvider
 import androidx.navigation.createGraph
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import androidx.compose.ui.focus.focusProperties
 import kotlin.math.abs
@@ -229,6 +230,7 @@ class Pages(private val controller: NavHostController, val navigator: PageNaviga
         val tab = tabbed
         tabbed = false
         held = false
+        running?.cancel()
         moving?.zoom?.end()
         changing = when {
             !alive -> null.also { settled = top }
@@ -244,11 +246,12 @@ class Pages(private val controller: NavHostController, val navigator: PageNaviga
         c.ran = true
         // Started after the frame the new page is first drawn in, however long that took, so none of it is skipped.
         withFrameNanos {}
+        if (changing !== c) return
         seek(c)
         val zoom = c.zoom
         if (zoom != null) {
-            // Its own job: a swipe back may take hold of the page while it still opens.
-            running = scope.launch { zoom.fly(into = c.pop) }.also { it.join() }
+            // Publish the job before waiting so a swipe can stop the spring on the frame it takes over.
+            coroutineScope { running = launch { zoom.fly(into = c.pop) } }
         } else
         // A fade either way as long as the chrome's colours and the tab's own take, so a tab tapped ends at once.
         animate(c.offset, if (c.pop) width else 0f, animationSpec = if (c.fade) AppMotion.fadeIn() else AppMotion.page()) { v, _ -> c.offset = v }

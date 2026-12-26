@@ -25,10 +25,15 @@ struct CardPose {
         let along = finger.x - down.x
         guard along > 0, along < page.width else { return CardPose() }
         let scaling = -Stage.shared.zoomShrink * speed.x / page.width
-        return CardPose(speed.x - (down.x - left) * scaling, speed.y * CardPose.loose(along, page) - (down.y - top) * scaling, width * scaling, height * scaling)
+        // Early in a drag the vertical weight itself changes as the finger moves sideways.
+        let span = page.width * CardPose.verticalRamp, t = min(1, along / span)
+        let weightSpeed = 6 * t * (1 - t) * speed.x / span
+        let vertical = speed.y * CardPose.loose(along, page) + (finger.y - down.y) * weightSpeed
+        return CardPose(speed.x - (down.x - left) * scaling, vertical - (down.y - top) * scaling, width * scaling, height * scaling)
     }
 
-    private static func loose(_ along: CGFloat, _ page: CGSize) -> CGFloat { smooth(along / page.width, 0, 0.15) }
+    private static let verticalRamp: CGFloat = 0.15
+    private static func loose(_ along: CGFloat, _ page: CGSize) -> CGFloat { smooth(along / page.width, 0, verticalRamp) }
 }
 
 /// A spring without a bounce, from `from` at `speed` to `end`. The card's longer side goes `ahead` times as fast: into a
