@@ -830,20 +830,15 @@ fn one_account_added_on_two_devices_merges_after_both_upgrade() {
         d.book = serde_json::from_value(old).unwrap();
         d.book.resume(&mut d.servers, &d.here, d.by, 1000);
     }
-    let said = a.say();
+    a.meet(&mut b);
+    let said = a.names_account("one", "UC1");
     b.hears(said);
-    let said = b.say();
+    assert_eq!(b.servers.len(), 2, "its own is not known to be that account yet");
+    let said = b.names_account("two", "UC1");
     a.hears(said);
-    for _ in 0..2 {
-        for id in a.ids().into_iter().map(String::from).collect::<Vec<_>>() {
-            let said = a.names_account(&id, "UC1");
-            b.hears(said);
-        }
-        for id in b.ids().into_iter().map(String::from).collect::<Vec<_>>() {
-            let said = b.names_account(&id, "UC1");
-            a.hears(said);
-        }
-    }
+    a.meet(&mut b);
+    assert_eq!((a.ids(), b.ids()), (vec!["one"], vec!["two"]), "each keeps its own");
+    a.meet(&mut b);
     assert_eq!((a.servers.len(), b.servers.len()), (1, 1));
 }
 

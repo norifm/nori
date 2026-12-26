@@ -2114,7 +2114,8 @@ fn the_current_login_wins_a_merge_and_takes_what_was_done_in_the_other() {
         let db = a.settings.app_db().unwrap();
         db.lock().execute("INSERT INTO favorites_here VALUES('own', 2, 'song', '{}', 0)", []).unwrap();
         if downloaded {
-            db.lock().execute("INSERT INTO downloads(server, id, ts, done) VALUES('own', 'song', 1, 1)", []).unwrap();
+            // The library makes the table when it opens; no library is open here.
+            db.lock().execute_batch("CREATE TABLE IF NOT EXISTS downloads(server TEXT NOT NULL, id TEXT NOT NULL); INSERT INTO downloads VALUES('own', 'song')").unwrap();
         }
         assert_eq!(sign_in(&imported), SignInCheck::Accepted);
         settle(&[&a, &b]);
