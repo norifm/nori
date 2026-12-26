@@ -5327,6 +5327,38 @@ fn plays_on(to: &Device) {
     to.playing(&ids, 0);
 }
 
+fn speaker_via(device: String) -> nori_core::remote::ReachedOutput {
+    let output = nori_remote::wire::CastOutput { plugin: "p".into(), id: "kitchen".into(), name: "Kitchen".into(), look: Default::default() };
+    nori_core::remote::ReachedOutput { device, via: "Desk".into(), output }
+}
+
+#[test]
+fn casting_a_jam_through_a_device_waits_for_it_to_take_the_jam() {
+    for paired in [false, true] {
+        let relay = Relay::new();
+        let phone = mine(&relay, DeviceKind::Phone, "Phone");
+        let desk = mine(&relay, DeviceKind::Desktop, "Desk");
+        let tv = mine(&relay, DeviceKind::Tv, "TV");
+        listed(&[&phone, &desk, &tv]);
+        phone.playing(&["s1"], 0);
+        opened(&phone);
+        let controller = if paired {
+            tv.until("the phone plays", |r| r.devices().into_iter().find(|d| d.id == phone.remote.id() && d.now.is_some()));
+            tv.remote.clone().pick(Some(phone.remote.id()));
+            tv.until("the phone hosts", |r| r.jam_view().filter(|v| v.device.as_deref() == Some("Phone")));
+            &tv
+        } else {
+            &phone
+        };
+        let speaker = speaker_via(desk.remote.id());
+        controller.remote.clone().cast_on(speaker.clone());
+        pauses(&phone);
+        plays_on(&desk);
+        assert_eq!(desk.told(), Op::CastTo { output: speaker.output });
+        relay.close();
+    }
+}
+
 /// Hosting, one of my devices hands the playback to another, which hosts the jam on: the same invite, guests,
 /// roles, requests and settings. It goes back the same way, taken from there or asked for by a third.
 #[test]
@@ -5433,7 +5465,10 @@ fn a_retried_transfer_keeps_its_refusal() {
 /// one that refuses, and one with an older nori, which is not even asked and says why.
 #[test]
 fn a_jam_no_other_device_takes_stays() {
-    for case in ["silent", "refuses", "fast refusal", "paused", "old"] {
+    for (case, speaker) in [
+        ("silent", false), ("refuses", false), ("fast refusal", false), ("paused", false), ("old", false),
+        ("old", true), ("refuses", true),
+    ] {
         let relay = Relay::new();
         let host = mine(&relay, DeviceKind::Phone, "Phone");
         let tab = Puppet::new(&relay, "tab");
@@ -5445,7 +5480,11 @@ fn a_jam_no_other_device_takes_stays() {
             tab.here(DeviceState { seq: 1, takes_jam: case != "old", ..Default::default() });
             r.devices().into_iter().find(|d| d.id == "tab" && d.state.is_some())
         });
-        host.remote.clone().pick(Some("tab".into()));
+        if speaker {
+            host.remote.clone().cast_on(speaker_via("tab".into()));
+        } else {
+            host.remote.clone().pick(Some("tab".into()));
+        }
         if case == "old" {
             assert!(host.ops.try_recv().is_err(), "it plays on");
             assert_eq!(host.remote.devices().into_iter().find(|d| d.id == "tab").unwrap().refused, Some(Refusal::JamNeedsUpdate));
@@ -5467,6 +5506,7 @@ fn a_jam_no_other_device_takes_stays() {
             host.until("the controls back here", |r| r.active().is_none().then_some(()));
         }
         relay.sim.pass(Duration::from_secs(20));
+        assert!(!tab.commands().iter().any(|(_, _, op)| matches!(op, Op::CastTo { .. })), "{case}: never cast the other device's previous queue");
         if matches!(case, "silent" | "refuses" | "fast refusal") {
             assert_eq!(host.told(), Op::Play, "the failed transfer paused our music");
         }

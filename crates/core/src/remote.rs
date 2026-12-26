@@ -1025,6 +1025,13 @@ struct Mirrored {
     /// Its state (instance, seq) when playback was handed to it: a hand-off said in that state or an
     /// older one came before, and is not followed.
     handed_at: Option<(Option<u64>, u64)>,
+    /// Dropped with the mirror if the transfer is refused.
+    cast_after_jam: Option<Box<PendingCast>>,
+}
+
+struct PendingCast {
+    output: CastOutput,
+    until: i64,
 }
 
 /// The queue of a mirrored device that went, by turn, as far as it was known.
@@ -1162,7 +1169,7 @@ fn song_key_at(state: &DeviceState) -> Option<(Option<&str>, &str)> {
 
 impl Mirrored {
     fn new(id: String, now: i64) -> Mirrored {
-        Mirrored { id, known: Known::Nothing, shown: None, at: now, device_at: None, clock: None, pages: Vec::new(), pages_of: None, kept: None, since: None, digest: None, pages_rev: 0, before: None, built: None, asking: None, lost: 0, resting: None, removed: None, held: Vec::new(), taken: Vec::new(), cleared: false, foreseen: Vec::new(), handed_at: None }
+        Mirrored { id, known: Known::Nothing, shown: None, at: now, device_at: None, clock: None, pages: Vec::new(), pages_of: None, kept: None, since: None, digest: None, pages_rev: 0, before: None, built: None, asking: None, lost: 0, resting: None, removed: None, held: Vec::new(), taken: Vec::new(), cleared: false, foreseen: Vec::new(), handed_at: None, cast_after_jam: None }
     }
 
     /// Its queue as it stands, for when the device is mirrored again. None when nothing of it had to be asked.
@@ -2561,6 +2568,23 @@ impl Inner {
         Some((id, state, state.jam.as_ref()?))
     }
 
+    /// The sender has the offer's receipt. Another controller sees the new host in its mirror.
+    fn jam_arrived(&self) -> bool {
+        self.offer_taken() || self.hosted_there().is_some()
+    }
+
+    fn take_jam_cast(&mut self, now: impl FnOnce() -> i64) -> Option<CastOutput> {
+        let pending = self.active.mirror()?.cast_after_jam.as_ref()?;
+        if now() >= pending.until || self.active.taking().is_some() || self.handed_at_rev.is_some() {
+            self.active.mirror_mut()?.cast_after_jam = None;
+            return None;
+        }
+        if !self.jam_arrived() {
+            return None;
+        }
+        Some(self.active.mirror_mut()?.cast_after_jam.take()?.output)
+    }
+
     /// This device hosts a jam whose guests may listen along.
     #[cfg(not(target_arch = "wasm32"))]
     fn hosts_along(&self) -> bool {
@@ -3210,10 +3234,25 @@ impl Remote {
         reached(&own, &self.devices(), active.as_deref())
     }
 
-    /// Moves the playback to `output`: the device reaching it takes the music and casts it there. Either
-    /// may come first: what plays on that device goes to the cast.
+    /// Moves the playback to `output`. A Jam can be refused, so the speaker must wait for the new host.
     pub fn cast_on(self: Arc<Self>, output: ReachedOutput) {
+        let moving_jam = {
+            let i = self.inner.lock();
+            i.jams() || (i.hosted_there().is_some() && !i.plays(&output.device))
+        };
         self.clone().pick_for(Some(output.device.clone()), true);
+        {
+            let mut i = self.inner.lock();
+            // An unconditional CastTo would clear a refusal and cast the destination's old queue.
+            let waiting = i.active.mirror().is_some_and(|m| m.cast_after_jam.is_some());
+            let wait = (moving_jam || waiting) && !i.jam_arrived();
+            let Some(mirror) = i.active.mirror_mut().filter(|m| m.id == output.device) else { return };
+            if wait {
+                mirror.cast_after_jam = Some(Box::new(PendingCast { output: output.output, until: self.now() + FORESEEN_US }));
+                return;
+            }
+            mirror.cast_after_jam = None;
+        }
         self.send(output.device, Op::CastTo { output: output.output });
     }
 
@@ -5659,6 +5698,9 @@ impl Remote {
                         Some(op) => pressed.push((press, id.clone(), op)),
                         None => gone = Some(id.clone()),
                     }
+                }
+                if let Some(output) = i.take_jam_cast(|| self.now()) {
+                    pressed.push((i.next_id(), id.clone(), Op::CastTo { output }));
                 }
             }
             moved
