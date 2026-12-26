@@ -172,6 +172,8 @@ class Plugins {
   private begun: Promise<unknown> = Promise.resolve();
   /** What the core was last told they fill, and which worker's core. */
   private filled = "";
+  /** Two requests for the same song can overlap when a plugin is switched off and back on. */
+  private sleeveRequest = 0;
 
   /** The list as kept, and everything that's on started. */
   load(): Promise<void> {
@@ -330,11 +332,16 @@ class Plugins {
 
   /** The first sleeve an installed plugin gives for `s`, shown while it plays. */
   async sleeve(s: NonNullable<typeof player.song>) {
+    const request = ++this.sleeveRequest;
     for (const i of this.installed) {
       if (!this.runs(i) || !i.plugin.points.includes("slots")) continue;
-      const answer = await this.runningOf(i.plugin.id)?.call<Sleeve | undefined>("slots", "artwork", song(s)).catch((e) => console.warn(`plugin artwork: ${e}`));
-      if (!answer || player.song?.key !== s.key) continue;
-      sleeves.current = answer.tag === "loop" ? { song: s.key, video: answer.val.video, poster: answer.val.poster } : { song: s.key, still: answer.val };
+      const plugin = i.plugin.id;
+      const worker = this.runningOf(plugin);
+      if (!worker) continue;
+      const answer = await worker.call<Sleeve | undefined>("slots", "artwork", song(s)).catch((e) => console.warn(`plugin artwork: ${e}`));
+      if (request !== this.sleeveRequest || player.song?.key !== s.key) return null;
+      if (!answer || !this.runs(i) || this.runningOf(plugin) !== worker) continue;
+      sleeves.current = answer.tag === "loop" ? { plugin, song: s.key, video: answer.val.video, poster: answer.val.poster } : { plugin, song: s.key, still: answer.val };
       return sleeves.current;
     }
     return null;
@@ -452,6 +459,7 @@ class Plugins {
   private stop(id: string) {
     const worker = this.running.get(id);
     if (!worker) return;
+    if (sleeves.current?.plugin === id) sleeves.current = null;
     this.running.delete(id);
     worker.stop();
     this.lay();
