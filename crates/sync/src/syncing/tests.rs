@@ -484,6 +484,29 @@ fn two_devices_pair_through_the_server_and_their_profiles_sync_both_ways() {
 }
 
 #[test]
+fn merging_two_addresses_of_the_same_server_keeps_both_local_histories() {
+    let hub = Hub::new(NOW);
+    let phone = Device::new(&hub, Reach::Computer, vec![navidrome("phone", "https://music.example")]);
+    let mac = Device::new(&hub, Reach::Computer, vec![navidrome("mac", "http://192.168.1.5:4533")]);
+    let db = mac.settings.app_db().unwrap();
+    // No library is open here, so make just the columns the merge needs.
+    db.lock().execute_batch("CREATE TABLE plays(server TEXT, song_id TEXT); INSERT INTO plays VALUES('mac', 'older')").unwrap();
+    pair(&phone, &mac);
+    let offer = mac.syncing.offers().pop().unwrap();
+    let imported = mac.settings.current().unwrap().servers[1].id.clone();
+    assert_eq!(mac.settings.current().unwrap().active_server_id, "mac");
+    mac.settings.update(|p| p.active_server_id = imported.clone());
+    db.lock().execute("INSERT INTO plays VALUES(?1, 'newer')", [&imported]).unwrap();
+    mac.syncing.merge(offer);
+    settle(&[&phone, &mac]);
+    let prefs = mac.settings.current().unwrap();
+    assert_eq!(prefs.active_server_id, "mac");
+    assert_eq!(prefs.servers.len(), 1);
+    assert_eq!(db.lock().query_row("SELECT count(*) FROM plays WHERE server='mac'", [], |r| r.get::<_, i64>(0)).unwrap(), 2);
+    assert!(!mac.told.synced.lock().unwrap().iter().any(|s| s.removed.iter().any(|id| id == "mac")));
+}
+
+#[test]
 fn resolving_a_conflict_keeps_edits_to_a_second_profile() {
     let hub = Hub::new(NOW);
     let desk = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://a.example"), navidrome("b", "https://b.example")]);
