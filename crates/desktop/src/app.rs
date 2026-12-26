@@ -7817,7 +7817,7 @@ impl App {
             None => (ui.get_full_seek_width(), ui.window().scale_factor()),
         };
         let step = nori_look::motion::step_px(ui.global::<Motion>().get_reduced(), scale);
-        let wait = nori_look::motion::wait_ms(at, ui.get_duration_ms() as i64, width * scale, self.pace, step);
+        let Some(wait) = nori_look::motion::wait_ms(at, ui.get_duration_ms() as i64, width * scale, self.pace, step) else { return };
         let me = self.me.clone();
         self.tick.start(TimerMode::SingleShot, Duration::from_millis(wait as u64), move || me.with(|a| a.seek_step()));
     }
@@ -7841,7 +7841,7 @@ impl App {
     fn place_runs(&self) -> bool {
         match (&self.playback, &self.session) {
             (Playback::Here, Some(s)) => s.engine.status_with(|st| st.runs_now()),
-            _ => self.playback.plays(false),
+            _ => self.playback.mirrored().is_some_and(|e| e.mirror.runs_now()),
         }
     }
 
@@ -11781,9 +11781,10 @@ impl App {
             }
             self.queue = Some(q);
         }
-        // The seek bar steps only while the song plays, heard here or not.
+        // A mirror can show Play while its stream is still opening. Both the
+        // seek bar and lyrics wait for the first advancing clock.
         self.pace = now.pace;
-        let ticks = self.playback.plays(playing) && !self.hidden;
+        let ticks = !self.hidden && self.place_runs();
         if ticks && !self.tick.running() {
             self.seek_step();
         } else if !ticks {

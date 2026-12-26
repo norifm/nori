@@ -526,6 +526,13 @@ pub struct ProfileSource {
     pub shared: String,
 }
 
+// A pause is a short ramp plus any output delay. Ignore a corrupt duration rather
+// than keeping a paused guest playing for minutes if the final state is lost.
+fn pause_tail<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    let us = u32::deserialize(d)?;
+    Ok(if us <= 5_000_000 { us } else { 0 })
+}
+
 /// What a device publishes whenever its playback or queue changes (not as time passes: a reader
 /// carries the position on from `at_us`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -556,6 +563,10 @@ pub struct DeviceState {
     /// Shown on the seek bar before the mix is audible. Absent on older devices.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mix_out: Option<MixRange>,
+    /// How long a paused output can still be heard from `at_us`, in microseconds.
+    /// Older players omit this and report a stationary pause.
+    #[serde(deserialize_with = "pause_tail", skip_serializing_if = "unset")]
+    pub fade_us: u32,
     /// Where the song was at `at_us`, or as this was published.
     #[serde(skip_serializing_if = "unset")]
     pub position_ms: i64,

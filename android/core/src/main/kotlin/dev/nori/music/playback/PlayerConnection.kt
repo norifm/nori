@@ -226,11 +226,18 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
         val songs = m.rows.map { it.song }
         val queue = if (songs == old.queue) old.queue else songs
         val at = m.at?.toInt() ?: -1
+        val fadeUs = if (!m.playing && m.fadeUs > 0u) m.fadeUs.toLong() - (android.os.SystemClock.elapsedRealtimeNanos() / 1000 - m.atUs).coerceAtLeast(0) else 0L
+        if (fadeUs > 0 && appShown) {
+            // Bound redraws even if the device disconnects before sending the final position.
+            main.postDelayed({
+                if (mirror === m) _state.value = _state.value.copy(advancing = false)
+            }, (fadeUs + 999) / 1000)
+        }
         _state.value = old.copy(
             connected = true, queue = queue, index = at,
             nextIndex = m.next?.toInt() ?: -1, previousIndex = m.previous?.toInt() ?: -1,
             order = if (old.order.size == queue.size && old.order.withIndex().all { (k, v) -> k == v }) old.order else queue.indices.toList(),
-            queued = emptySet(), onAir = null, playing = jam?.playing ?: m.playing, advancing = m.playing && !m.buffering, buffering = m.buffering && m.playing, shuffle = m.shuffle,
+            queued = emptySet(), onAir = null, playing = jam?.playing ?: m.playing, advancing = (m.playing || fadeUs > 0 && appShown) && !m.buffering, buffering = m.buffering && m.playing, shuffle = m.shuffle,
             repeat = when (m.repeat.toInt()) { Player.REPEAT_MODE_ALL -> Repeat.ALL; Player.REPEAT_MODE_ONE -> Repeat.ONE; else -> Repeat.OFF },
             durationMs = (queue.getOrNull(at)?.duration?.toLong() ?: 0L) * 1000, error = null, bridging = false, playingOn = m.name, playingOnKind = m.kind, originThere = m.page,
             jamGuest = guest, jam = jam, waiting = jam?.waiting == true,
@@ -240,12 +247,9 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
             ?.let { MixOnBar(it.startMs.toFloat() / length, 1f) }
     }
 
-    /** The mirrored device's place now: where its listener is, within the song (the core's clock is elapsedRealtime's). */
-    private fun mirrorPosition(m: Mirror): Long {
-        val ran = if (m.playing) ((android.os.SystemClock.elapsedRealtimeNanos() / 1_000 - m.atUs) / 1_000 * m.rate).toLong() else 0L
-        val end = _state.value.durationMs.takeIf { it > 0 } ?: Long.MAX_VALUE
-        return (m.positionMs + ran).coerceIn(0, end)
-    }
+    /** Use the host's playhead projection for both the seek bar and the lyrics. */
+    private fun mirrorPosition(m: Mirror): Long =
+        PlayheadJni.mirrorPosition(m)
 
     /**
      * [op] for the mirrored device; shown at once, as it is expected to come out. A jam guest's goes by its
@@ -995,6 +999,9 @@ internal object PlayheadJni {
      * the engine's place (nori_player::heard::drifted): the session must say its place again.
      */
     @JvmStatic @CriticalNative external fun position(h: Long, nowMs: Long, playing: Boolean, on: Int, positionMs: Long, shown: Int, player: Long): Long
+    @JvmStatic @CriticalNative external fun mirror(positionMs: Long, atUs: Long, rate: Double, durationS: Int, fadeUs: Int): Long
+    fun mirrorPosition(m: Mirror): Long =
+        mirror(m.positionMs, m.atUs, m.rate, m.duration.toInt(), m.fadeUs.toInt())
     /** The last place shown, run on from then if [playing]: for while the controller cannot be asked. */
     @JvmStatic @CriticalNative external fun runOn(h: Long, nowMs: Long, playing: Boolean): Long
     /** The listener asked for a place (a seek): the next reading is shown as it is, even a moment back in the song. */

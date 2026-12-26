@@ -1422,9 +1422,17 @@ fn a_seek_shows_its_place_at_once() {
     assert!(rig.wait_for(10, |r| r.heard.lock().len() > RATE as usize * 2));
     rig.engine.seek(20_000);
     assert_eq!(rig.engine.status().position_ms, 20_000, "asked");
+    let assert_held = |s: nori_engine::Status| {
+        assert_eq!(s.positions_at(s.at + Duration::from_millis(75), s.buffering).0, 20_000,
+            "the new place must not advance during the old song's dip");
+        assert!(!s.runs_now());
+    };
+    assert_held(rig.engine.status());
     assert!(rig.wait_for(5, |r| r.engine.status().switching), "the dip is on");
     assert_eq!(rig.engine.status().position_ms, 20_000, "and the place is the one asked for");
+    assert_held(rig.engine.status());
     assert!(rig.wait_for(5, |r| !r.engine.status().switching && r.engine.status().position_ms >= 20_000), "then the music is there");
+    assert!(rig.wait_for(2, |r| r.engine.status().runs_now() && r.engine.status().position_ms > 20_000));
 }
 
 #[test]

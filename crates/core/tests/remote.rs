@@ -2195,6 +2195,8 @@ fn a_device_with_another_profile_open_opens_this_one_when_picked() {
         eventually(&relay, "the phone on ann's profile", || phone.settings.with_prefs(|p| p.active_server_id.clone()).unwrap() == phone.profile);
         if late {
             relay.sim.pass(Duration::from_secs(21));
+            let failed = desk.remote.devices().into_iter().find(|d| d.id == "phone").and_then(|d| d.refused);
+            assert_eq!(failed, Some(Refusal::Unknown), "a switch that never answers shows why nothing moved");
         }
         // Its client opens the profile again, and its remote says it is there.
         let previous = phone.heard.lock().len();
@@ -2202,6 +2204,7 @@ fn a_device_with_another_profile_open_opens_this_one_when_picked() {
         eventually(&relay, "a late profile hears the desktop's state", || {
             phone.heard.lock()[previous..].iter().any(|said| matches!(said, GroupSaid::Here { member, .. } if member.id == desk.remote.id() && member.state.is_some()))
         });
+        phone.here(DeviceState::default());
         let handed = || phone.commands().into_iter().any(|(_, _, op)| matches!(op, Op::Replace { ref songs, .. } if songs.len() == 2));
         if late {
             relay.sim.pass(Duration::from_secs(5));
@@ -2213,6 +2216,29 @@ fn a_device_with_another_profile_open_opens_this_one_when_picked() {
         }
         relay.close();
     }
+}
+
+#[test]
+fn a_jam_waits_for_the_phone_to_serve_the_switched_profile() {
+    let relay = Relay::new();
+    let desk = mine(&relay, DeviceKind::Desktop, "Desk");
+    desk.playing(&["s1", "s2"], 0);
+    let other = SavedServer { id: "other".into(), name: "Other".into(), url: "http://other:1".into(), user: "ann".into(), ..Default::default() };
+    let phone = Puppet::on_another(&relay, "phone", vec![other]);
+    desk.until("phone on another profile", |r| r.devices().into_iter().find(|d| d.id == "phone" && d.elsewhere));
+    opened(&desk);
+    desk.remote.clone().pick(Some("phone".into()));
+    eventually(&relay, "phone switches", || phone.settings.with_prefs(|p| p.active_server_id == phone.profile).unwrap());
+    // Remote::new announces the profile before the playback service calls serve(true).
+    phone.opened(&phone.profile);
+    relay.sim.settle();
+    assert!(desk.ops.try_recv().is_err(), "keep playing until the phone can take the jam");
+    desk.remote.clone().pick(Some("phone".into()));
+    phone.here(DeviceState { takes_jam: true, ..Default::default() });
+    eventually(&relay, "the phone takes the jam", || !phone.commands().is_empty());
+    assert_eq!(phone.commands().iter().filter(|(_, _, op)| matches!(op, Op::Replace { jam: Some(_), play: true, .. })).count(), 1, "one pick should hand over the jam");
+    assert_eq!(desk.told(), Op::Pause);
+    relay.close();
 }
 
 #[test]
@@ -3358,6 +3384,64 @@ fn playback_taken_back_shows_where_it_was_until_the_queue_is_here() {
     relay.close();
 }
 
+/// A phone taking the queue can change its mind before it arrives, for instance by
+/// playing something of its own. Only an explicit refusal brings playback back.
+#[test]
+fn a_refused_handoff_returns_the_controls_to_the_sender() {
+    for paused in [false, true] {
+        let relay = Relay::new();
+        let desk = mine(&relay, DeviceKind::Desktop, "Desk");
+        let phone = Puppet::new(&relay, "phone");
+        desk.playing(&["s1"], 0);
+        desk.until("the phone", |r| {
+            phone.here(DeviceState { seq: 1, ..Default::default() });
+            r.devices().into_iter().find(|d| d.id == "phone" && d.state.is_some())
+        });
+        let op = Op::Transfer { to: "phone".into(), listen_handoff: true, sources: Vec::new(), takes_jam: true };
+        phone.say(Some(&desk), GroupSaid::Event { from: "phone".into(), to: desk.remote.id(), body: Body::Command { id: 7, op: Box::new(op) }, at: None });
+        pauses(&desk);
+        let (from, id, _) = relay.sim.until("the queue", || phone.commands().into_iter().find(|(_, _, op)| matches!(op, Op::Replace { transfer: Some(7), .. })));
+        if paused {
+            desk.remote.clone().send("phone".into(), Op::Pause);
+        }
+        phone.say(Some(&desk), GroupSaid::Event { from: "phone".into(), to: from, body: Body::Ack { id, refusal: Some(Refusal::Stale) }, at: None });
+        desk.until("refused", |r| r.devices().into_iter().find(|d| d.id == "phone" && d.refused == Some(Refusal::Stale)));
+        assert!(desk.remote.active().is_none(), "the phone never took this queue");
+        if !paused {
+            assert_eq!(desk.told(), Op::Play);
+        }
+        assert!(desk.ops.try_recv().is_err(), "a later pause wins");
+        relay.close();
+    }
+}
+
+/// The controller may see a valid destination that the device playing the queue
+/// can't reach or can't use with that source.
+#[test]
+fn a_refused_move_from_another_device_keeps_controlling_that_device() {
+    let relay = Relay::new();
+    let tablet = mine(&relay, DeviceKind::Phone, "Tablet");
+    let desk = mine(&relay, DeviceKind::Desktop, "Desk");
+    let phone = Puppet::new(&relay, "phone");
+    let playing = DeviceState { instance: Some(1), seq: 1, playing: true, index: Some(0), len: 1, ..Default::default() };
+    tablet.until("both", |r| {
+        phone.here(playing.clone());
+        (r.devices().iter().filter(|d| d.state.is_some()).count() == 2).then_some(())
+    });
+    tablet.remote.clone().pick(Some("phone".into()));
+    tablet.until("the phone shown", |r| r.active().filter(|m| m.id == "phone" && m.playing));
+    relay.sim.pass(Duration::from_secs(5));
+    let dest = desk.remote.id();
+    tablet.remote.clone().pick(Some(dest.clone()));
+    let (from, id, _) = relay.sim.until("the move", || phone.commands().into_iter().find(|(_, _, op)| matches!(op, Op::Transfer { to, .. } if to == &dest)));
+    phone.say(Some(&tablet), GroupSaid::Event { from: "phone".into(), to: from, body: Body::Ack { id, refusal: Some(Refusal::OtherSource) }, at: None });
+    tablet.until("the refusal", |r| r.devices().into_iter().find(|d| d.refused == Some(Refusal::OtherSource)));
+    assert_eq!(tablet.remote.active().unwrap().id, "phone");
+    assert!(tablet.remote.devices().iter().any(|d| d.id == dest && d.refused == Some(Refusal::OtherSource)));
+    assert!(tablet.ops.try_recv().is_err(), "a controller never plays this queue");
+    relay.close();
+}
+
 /// A controller moving playback from one device to another shows the second playing what the first
 /// handed it, never its song from before.
 #[test]
@@ -4458,6 +4542,69 @@ fn jam_guests_listen_along_by_the_sync_servers_clock() {
     relay.close();
 }
 
+#[test]
+fn the_paired_hosts_queue_shows_the_seek_while_the_answer_is_in_flight() {
+    let relay = Relay::new();
+    let phone = mine(&relay, DeviceKind::Phone, "Phone");
+    let desk = mine(&relay, DeviceKind::Desktop, "Desk");
+    listed(&[&desk, &phone]);
+    desk.playing(&["s1"], 0);
+    opened(&desk);
+    phone.remote.clone().pick(Some(desk.remote.id()));
+    phone.until("paired host", |r| r.jam_view().filter(|v| v.hosting));
+    phone.remote.clone().send(desk.remote.id(), Op::Seek { ms: 56_000 });
+    let view = phone.remote.jam_view().unwrap();
+    let position = nori_remote::position_now(&view.queue.unwrap(), view.age_ms);
+    assert_eq!(phone.remote.active().unwrap().position_at(relay.sim.now_us()), 56_000);
+    assert_eq!(position, 56_000);
+    relay.close();
+}
+
+#[test]
+fn a_transfer_uses_the_entry_playing_even_before_the_queue_has_caught_up() {
+    let relay = Relay::new();
+    let phone = mine(&relay, DeviceKind::Phone, "Phone");
+    let desk = mine(&relay, DeviceKind::Desktop, "Desk");
+    listed(&[&desk, &phone]);
+    desk.playing(&["a", "b", "a"], 0);
+    desk.remote.clone().played(Playing { playing: true, position_ms: 21_000, index: Some(2), ..Default::default() });
+    desk.remote.clone().pick(Some(phone.remote.id()));
+    assert!(matches!(phone.told(), Op::Replace { index: 2, position_ms: 21_000, .. }));
+    relay.close();
+}
+
+/// A guest can follow the lyrics without asking for the audio. The delay of the
+/// host's seek must not become a permanent offset on that guest's screen.
+#[test]
+fn a_guest_only_watching_uses_the_hosts_clock_for_a_delayed_seek() {
+    let relay = Relay::new();
+    let host = Device::account(&relay, DeviceKind::Desktop, "Host");
+    host.playing(&["s1"], 0);
+    let link = opened(&host);
+    let guest = Device::guest(&relay, link, "Guest");
+    let leads = Arc::new(Leads::default());
+    guest.remote.follow_with(Some(leads.clone()));
+    guest.until("watching", |r| r.jam_playing());
+    relay.sim.pass(Duration::from_secs(3));
+    host.group.as_ref().unwrap().1.lag(|_, time| if time { Duration::ZERO } else { Duration::from_millis(320) });
+    let sent = relay.sim.now_us();
+    host.remote.clone().played(Playing { playing: true, position_ms: 20_000, index: Some(0), rate: 1.25, ..Default::default() });
+    let view = guest.until("delayed seek", |r| r.jam_view().filter(|v| v.queue.as_ref().is_some_and(|s| s.position_ms >= 20_000)));
+    let now = relay.sim.now_us();
+    let position = guest.remote.jam_playing().unwrap().position_at(now);
+    let expected = 20_000 + (now - sent) * 5 / 4_000;
+    assert!(position.abs_diff(expected) <= 1, "guest at {position}, host at {expected}");
+    assert!(position.abs_diff(nori_remote::position_now(&view.queue.unwrap(), view.age_ms)) <= 1);
+    assert!(leads.last().flatten().is_none(), "watching never starts the guest player");
+    guest.remote.clone().sight(Sight::Nothing);
+    host.remote.clone().played(Playing { playing: false, position_ms: 21_000, index: Some(0), ..Default::default() });
+    guest.until("paused", |r| r.jam_playing().filter(|v| !v.playing));
+    let before = guest.billed();
+    relay.sim.pass(Duration::from_secs(181));
+    assert_eq!(guest.billed(), before, "no hidden playhead ticking");
+    relay.close();
+}
+
 /// Guests listen along from the start, the host never told again: let into its room only after the jam
 /// started here, it learns the room's clock then.
 #[test]
@@ -4845,11 +4992,19 @@ fn a_host_that_speaks_on_time_is_not_asked() {
     let guest = Device::guest(&relay, opened(&host), "Gus");
     guest.until("the host's queue", |r| r.jam_view().filter(|v| v.queue.is_some() && v.lists_people()));
     let play = |index, position_ms| host.remote.clone().played(Playing { playing: true, position_ms, index: Some(index), ..Default::default() });
-    // What the guest says in `run`, which takes 10 minutes: the clock is asked on a timer.
+    // Count requests separately from clock samples. Ten minutes covers either
+    // three or four samples, depending on where the interval starts.
+    let times = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let sent = times.clone();
+    guest.group.as_ref().unwrap().1.lag(move |_, time| {
+        if time { sent.fetch_add(1, Ordering::Relaxed); }
+        Duration::ZERO
+    });
+    let requests = || guest.billed() - times.load(Ordering::Relaxed);
     let said = |run: &dyn Fn()| {
-        let before = guest.billed();
+        let before = requests();
         run();
-        guest.billed() - before
+        requests() - before
     };
     host.remote.clone().played(Playing { playing: false, position_ms: 5_000, index: Some(0), ..Default::default() });
     relay.sim.pass(Duration::from_secs(60));
@@ -4867,7 +5022,8 @@ fn a_host_that_speaks_on_time_is_not_asked() {
         relay.sim.pass(Duration::from_secs(60));
         assert!(guest.remote.jam_view().is_some_and(|v| !v.host_gone));
     });
-    assert!((quiet + 5..=quiet + 10).contains(&long), "{long} messages, {quiet} of them the clock's");
+    assert_eq!(quiet, 0, "a paused host is not asked");
+    assert!((5..=10).contains(&long), "{long} requests");
     relay.close();
 }
 
@@ -5243,11 +5399,41 @@ fn a_jam_moves_between_my_devices_with_its_guests() {
     relay.close();
 }
 
+/// The door and the group can both carry the same press. The second copy must not
+/// move playback after the reason for refusing the first has gone away.
+#[test]
+fn a_retried_transfer_keeps_its_refusal() {
+    let relay = Relay::new();
+    let host = mine(&relay, DeviceKind::Desktop, "Desk");
+    let phone = Puppet::new(&relay, "phone");
+    host.playing(&["s1"], 0);
+    opened(&host);
+    host.until("the older phone", |r| {
+        phone.here(DeviceState { seq: 1, ..Default::default() });
+        r.devices().into_iter().find(|d| d.id == "phone" && d.state.is_some())
+    });
+    let ask = |id| {
+        let op = Op::Transfer { to: "phone".into(), listen_handoff: false, sources: Vec::new(), takes_jam: false };
+        phone.say(Some(&host), GroupSaid::Event { from: "phone".into(), to: host.remote.id(), body: Body::Command { id, op: Box::new(op) }, at: None });
+    };
+    ask(7);
+    eventually(&relay, "refused", || phone.answers().contains(&(7, Some(Refusal::NotAllowed))));
+    host.remote.clone().jam_close();
+    host.until("the jam ended", |r| r.jam_view().is_none().then_some(()));
+    ask(7);
+    eventually(&relay, "the second answer", || phone.answers().iter().filter(|(id, _)| *id == 7).count() == 2);
+    assert!(phone.answers().iter().filter(|(id, _)| *id == 7).all(|(_, why)| *why == Some(Refusal::NotAllowed)));
+    assert!(host.ops.try_recv().is_err(), "the retry left the player alone");
+    ask(8);
+    assert_eq!(host.told(), Op::Pause, "a fresh press can take it now");
+    relay.close();
+}
+
 /// A device that does not take the jam leaves it, and the queue, where they were: one that never answers,
 /// one that refuses, and one with an older nori, which is not even asked and says why.
 #[test]
 fn a_jam_no_other_device_takes_stays() {
-    for case in ["silent", "refuses", "old"] {
+    for case in ["silent", "refuses", "fast refusal", "paused", "old"] {
         let relay = Relay::new();
         let host = mine(&relay, DeviceKind::Phone, "Phone");
         let tab = Puppet::new(&relay, "tab");
@@ -5265,17 +5451,26 @@ fn a_jam_no_other_device_takes_stays() {
             assert_eq!(host.remote.devices().into_iter().find(|d| d.id == "tab").unwrap().refused, Some(Refusal::JamNeedsUpdate));
         } else {
             assert_eq!(host.told(), Op::Pause);
-            host.remote.clone().played(Playing { playing: false, index: Some(0), ..Default::default() });
+            if case != "fast refusal" {
+                host.remote.clone().played(Playing { playing: false, index: Some(0), ..Default::default() });
+            }
             let (from, id, op) = relay.sim.until("the jam offered", || tab.commands().into_iter().find(|(_, _, op)| matches!(op, Op::Replace { .. })));
             let Op::Replace { jam: Some(sealed), .. } = op else { panic!("no jam in it") };
             assert!(!sealed.contains("nori") && host.remote.jam_view().is_some_and(|v| v.device.is_none()), "sealed, and hosted here meanwhile");
             assert!(tab.commands().iter().filter(|(_, i, _)| *i == id).count() == 1);
-            if case == "refuses" {
+            if case == "paused" {
+                host.remote.clone().send("tab".into(), Op::Pause);
+            }
+            if matches!(case, "refuses" | "fast refusal") {
                 tab.say(Some(&host), GroupSaid::Event { from: "tab".into(), to: from, body: Body::Ack { id, refusal: Some(Refusal::HostsAJam) }, at: None });
             }
             host.until("the controls back here", |r| r.active().is_none().then_some(()));
         }
         relay.sim.pass(Duration::from_secs(20));
+        if matches!(case, "silent" | "refuses" | "fast refusal") {
+            assert_eq!(host.told(), Op::Play, "the failed transfer paused our music");
+        }
+        assert!(host.ops.try_recv().is_err(), "{case}: respect a later pause");
         let v = host.remote.jam_view().expect("its jam");
         assert!(v.hosting && v.device.is_none() && v.link.as_deref() == Some(link.as_str()), "{case}");
         assert_eq!(host.core.session.playlist(|p| p.len()), 2, "{case}: its queue");
@@ -5430,6 +5625,8 @@ fn a_new_host_is_known_by_its_word_in_the_jams_room() {
     shows(2, Some(nori_remote::wire::JamState { desk: Some(Default::default()), ..Default::default() }));
     phone.until("the controls back here", |r| r.active().is_none().then_some(()));
     assert!(phone.remote.jam_view().is_some_and(|v| v.hosting && v.device.is_none()));
+    assert_eq!(phone.told(), Op::Play, "the failed offer returns playback");
+    phone.playing(&["s1"], 0);
 
     let (id, sealed) = offer(1);
     let text = tab.syncing.handoff_key(&tab.profile).unwrap().open("tab", id, &sealed).unwrap();
@@ -5729,10 +5926,15 @@ fn a_device_handed_the_queue_does_not_follow_the_one_that_handed_it() {
     let (phone_id, desk_id) = (phone.remote.id(), desk.remote.id());
     desk.remote.clone().discover_active(true);
     desk.until("the desk follows the phone", |r| r.active().filter(|m| m.id == phone_id));
+    assert!(desk.remote.output_elsewhere());
     phone.until("the phone sees the desk", |r| r.devices().into_iter().find(|d| d.id == desk_id && d.state.is_some()));
     phone.remote.clone().pick(Some(desk_id.clone()));
     let queue = desk.told();
     assert!(matches!(queue, Op::Replace { play: true, .. }));
+    // A mirror update may arrive before the player reports taking the queue. The phone still
+    // supplies the screen, but releasing the output now would cancel the incoming stream.
+    assert!(desk.remote.active().is_some());
+    assert!(!desk.remote.output_elsewhere(), "a late update must not release the new player");
     desk.took(&queue);
     assert_eq!(phone.told(), Op::Pause);
     // The desk's song is still loading, and the phone has said a state since the hand-off but not its
@@ -6255,6 +6457,37 @@ fn a_command_the_door_does_not_take_goes_through_the_group() {
     relay.close();
 }
 
+/// The phone leaves Wi-Fi with its last poll still open. The group connection still works.
+#[test]
+fn a_stalled_local_connection_does_not_hold_up_a_transfer_or_expire_a_jam() {
+    for jam in [false, true] {
+        let relay = Relay::new();
+        let announced = Arc::new(Announced::default());
+        let phone = Device::found(&relay, ann(), DeviceKind::Phone, "Phone", Some(announced.clone()));
+        phone.remote.clone().serve(true);
+        let desk = mine(&relay, DeviceKind::Desktop, "Desk");
+        desk.playing(&["s1"], 0);
+        listed(&[&desk, &phone]);
+        if jam { opened(&desk); }
+        let door = announced.0.lock().clone().unwrap();
+        desk.remote.clone().lan_found(door.name, vec!["127.0.0.1".into()], door.port, door.txt);
+        desk.until("the phone nearby", |r| r.devices().into_iter().find(|d| d.nearby));
+        *relay.door_backlog.lock() = Some(Vec::new());
+        let start = relay.sim.now_us();
+        desk.remote.clone().pick(Some(phone.remote.id()));
+        relay.sim.pass(Duration::from_millis(500));
+        assert!(matches!(phone.ops.try_recv(), Ok(Op::Replace { play: true, .. })), "still waiting after {} ms, jam={jam}", (relay.sim.now_us() - start) / 1000);
+        assert_eq!(phone.remote.jam_view().is_some_and(|v| v.hosting), jam);
+        let waited = relay.door_backlog.lock().take().unwrap();
+        for request in waited.iter().filter(|r| r.url.contains("noriRemote.send")) {
+            assert_eq!(relay.lan_exchange(request).unwrap().status, 200);
+        }
+        relay.sim.settle();
+        assert!(phone.ops.try_recv().is_err(), "a late LAN copy never restarts the song");
+        relay.close();
+    }
+}
+
 /// An app that is frozen answers neither at its door nor in the group's room: after a press its device
 /// leaves the list like one farther away, though the poll its door holds is still open. Awake, it is back,
 /// and does not carry out what waited at its door.
@@ -6283,7 +6516,8 @@ fn a_device_nearby_that_sleeps_leaves_the_list() {
     desk.remote.clone().send(id.clone(), star.clone());
     desk.until("the controls back here", |r| (r.active().is_none() && r.devices().is_empty()).then_some(()));
     let after = (relay.sim.now_us() - start) / 1_000_000;
-    assert!((15..20).contains(&after), "gone {after} s after the press");
+    // The short LAN deadline leaves the group's full retry window.
+    assert!((13..16).contains(&after), "gone {after} s after the press");
 
     relay.sim.pass(Duration::from_secs(25));
     net.sleep(false);

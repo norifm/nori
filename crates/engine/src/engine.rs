@@ -30,7 +30,7 @@ use crate::clock::{Clock, Monotonic};
 use crate::demux::Demuxed;
 use crate::library::{Library, OpenResult, Sources};
 use crate::offload::{Offload, OffloadOutput, OnCpu, Step, Tail};
-use crate::output::{AudioOutput, Device, RingTrack, WAKE_LOW_US};
+use crate::output::{AudioOutput, Device, RingTrack, READY_US, WAKE_LOW_US};
 use crate::panic_words;
 use crate::source::{Announced, Fetching, Held, Loader};
 
@@ -196,9 +196,13 @@ pub struct Lead {
     /// That moment on the leader's own clock, µs: a jump there is told apart from its clock read better
     /// here.
     pub there_us: i64,
+    /// Host clock microseconds per local microsecond.
+    pub clock_rate: f64,
     /// Song ms per real ms there: its speed times a mix's tempo.
     pub rate: f64,
     pub playing: bool,
+    /// The host fades for this long from its timestamp.
+    pub fade_us: u32,
     /// The speed and pitch set there; a mix's tempo comes with its plan.
     pub speed: f32,
     pub pitch: f32,
@@ -231,7 +235,7 @@ pub struct Status {
     /// Paused while the music heard fades out: the place runs on until then ([`run_ms`]).
     pub fading_until: Option<Moment>,
     pub speed: f32,
-    /// How fast the position moves: speed times the tempo a mix plays the song at.
+    /// Speed times the tempo a mix plays the song at. Zero for a seek shown before it lands.
     pub pace: f32,
     pub mixing: bool,
     pub mix_from: Option<usize>,
@@ -365,13 +369,13 @@ impl Status {
     /// The position for a seek bar, and whether the reading is old enough to [`Engine::look`] again.
     pub fn screen_now(&self) -> (i64, bool) {
         let fading = self.state == State::Paused && self.fading_until.is_some();
-        let age = if fading { run_ms(self.state, false, self.at, self.fading_until, Moment::now()) } else { self.at.elapsed().as_secs_f64() * 1000.0 };
+        let age = run_ms(self.state, self.buffering, self.at, self.fading_until, Moment::now());
         nori_player::heard::screen_place(self.position_ms, age as i64, self.pace, self.state == State::Playing || fading)
     }
 
     /// The place runs on now ([`runs`]): a screen drawing it keeps drawing.
     pub fn runs_now(&self) -> bool {
-        runs(self.state, self.buffering, self.fading_until, Moment::now())
+        self.pace > 0.0 && runs(self.state, self.buffering, self.fading_until, Moment::now())
     }
 
     /// Playing again from where the place has run on to by now.
@@ -424,6 +428,7 @@ impl Default for Config {
 
 enum Command {
     PlayAt(usize, i64),
+    ParkAt(usize, i64),
     GoTo(usize, i64, Switch),
     PauseAtEnd(bool),
     Play,
@@ -470,7 +475,7 @@ pub type Woken = Box<dyn Fn() + Send>;
 impl Command {
     /// Sent by [`Engine::press`]: the status shows it until the worker takes it.
     fn pressed(&self) -> bool {
-        matches!(self, Command::PlayAt(..) | Command::GoTo(..) | Command::Play | Command::Pause(_) | Command::Seek(_))
+        matches!(self, Command::PlayAt(..) | Command::ParkAt(..) | Command::GoTo(..) | Command::Play | Command::Pause(_) | Command::Seek(_))
     }
 }
 
@@ -630,8 +635,13 @@ impl Engine {
         self.send(c);
     }
 
-    /// [`Engine::press`] of a jump to `index` at `ms`; `play`: it plays, else as before.
-    fn press_jump(&self, c: Command, index: usize, ms: i64, play: bool) -> u64 {
+    /// [`Engine::press`] of a jump to `index` at `ms`, with the requested playback state.
+    fn press_jump(&self, c: Command, index: usize, ms: i64) -> u64 {
+        let state = match c {
+            Command::PlayAt(..) => Some(State::Playing),
+            Command::ParkAt(..) => Some(State::Paused),
+            _ => None,
+        };
         let n = self.jumps.fetch_add(1, Ordering::AcqRel) + 1;
         self.press(c, |s| {
             // The mix out shown is the song's before: another song shows none until its own is planned.
@@ -644,8 +654,8 @@ impl Engine {
             s.at = Moment::now();
             // Where it lands stands: a pause's fade still heard is of the music before it.
             s.fading_until = None;
-            if play {
-                s.state = State::Playing;
+            if let Some(state) = state {
+                s.state = state;
             }
         });
         n
@@ -653,18 +663,24 @@ impl Engine {
 
     /// Plays queue index `index` from `ms`.
     pub fn play_at(&self, index: usize, ms: i64) -> u64 {
-        self.press_jump(Command::PlayAt(index, ms), index, ms, true)
+        self.press_jump(Command::PlayAt(index, ms), index, ms)
+    }
+
+    /// Replaces the previous playback with a paused queue. Even after the previous
+    /// queue ended, nothing is fetched until play.
+    pub fn park_at(&self, index: usize, ms: i64) -> u64 {
+        self.press_jump(Command::ParkAt(index, ms), index, ms)
     }
 
     /// Goes to queue index `index` at `ms`, playing or paused as before; paused, nothing is fetched
     /// until play.
     pub fn go_to(&self, index: usize, ms: i64) -> u64 {
-        self.press_jump(Command::GoTo(index, ms, Switch::ToSong), index, ms, false)
+        self.press_jump(Command::GoTo(index, ms, Switch::ToSong), index, ms)
     }
 
     /// A next or previous command with the target index already chosen by the controller.
     pub fn skip_to(&self, index: usize, ms: i64) -> u64 {
-        self.press_jump(Command::GoTo(index, ms, Switch::Skip), index, ms, false)
+        self.press_jump(Command::GoTo(index, ms, Switch::Skip), index, ms)
     }
 
     /// Pauses at the end of the current song, on the next one at its start (the sleep timer); nothing
@@ -770,6 +786,8 @@ impl Engine {
             if s.index.is_some() {
                 s.position_ms = ms.max(0);
                 s.at = Moment::now();
+                // This is the target, not a reading from the new music.
+                s.pace = 0.0;
                 // Where it lands stands: a pause's fade still heard is of the music before it.
                 s.fading_until = None;
             }
@@ -865,7 +883,7 @@ impl Engine {
     /// replace the settings', skipped silence comes as its jumps, and nothing is offloaded meanwhile.
     pub fn follow(&self, lead: Option<Lead>) {
         let leading = lead.map(|l| {
-            let led = Led { index: l.index, ms: l.ms, at_us: (self.now_us)() - l.ago_us, there_us: l.there_us, rate: l.rate, playing: l.playing };
+            let led = Led { index: l.index, ms: l.ms, at_us: (self.now_us)() - l.ago_us, there_us: l.there_us, clock_rate: l.clock_rate, rate: l.rate, playing: l.playing, fade_us: l.fade_us };
 
             let mix_place = l.mix_place.map(|(index, ms, rate)| Led {
                 index,
@@ -1083,11 +1101,10 @@ const PLACE_NEAR_MS: i64 = 50;
 /// After a start or jump the place is read again this long after the reading before, ms: an output's
 /// first delays are estimates, and the thread would sleep on them for all it wrote ahead.
 const LOOKS_AFTER_START_MS: [i64; 2] = [PLACE_SETTLE_MS + 50, 3_000];
-/// Music ready for a start: it plays only with this much made.
-const READY_US: i64 = 100_000;
 /// After a start, how far its place is from the leader's is looked at this much later, µs.
 const LOOK_AFTER_START_US: i64 = 500_000;
-/// Trim up to this much from a primed start when the thread wakes late. Beyond it, start again, µs.
+/// A small scheduling delay may use a little of the startup reserve. Beyond it the
+/// full reserve must still be there after trimming the expired frames, µs.
 const START_LATE_US: i64 = 15_000;
 /// A start's fades, ms.
 const START_FADE_MS: i64 = 10;
@@ -1926,6 +1943,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             Command::OnWake(woken) => return self.woken = woken,
             Command::Play | Command::Toggle if (matches!(c, Command::Play) || self.toggles_to_play()) && !self.focus_play() => return,
             Command::Pause(_) | Command::Release => self.focus_paused(),
+            Command::ParkAt(..) if self.following.is_none() => self.focus_paused(),
             Command::Toggle if !self.toggles_to_play() => self.focus_paused(),
             _ => {}
         }
@@ -1933,7 +1951,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         // still); its pause holds the listening here, and play joins the leader again where it is.
         if let Some(f) = self.following.as_mut() {
             let hold = match c {
-                Command::PlayAt(..) | Command::GoTo(..) | Command::Next | Command::Previous => return self.jumps += 1,
+                Command::PlayAt(..) | Command::ParkAt(..) | Command::GoTo(..) | Command::Next | Command::Previous => return self.jumps += 1,
                 Command::Seek(_) => return,
                 Command::Play => false,
                 Command::Toggle => self.playback.state() == State::Playing && !f.held,
@@ -1974,7 +1992,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             false => c,
         };
         // A press ends a wait as if paused there: play tries the song now, a seek or a jump plays on.
-        let pressed = matches!(c, Command::PlayAt(..) | Command::GoTo(..) | Command::Next | Command::Previous | Command::Seek(_) | Command::Play | Command::Pause(_) | Command::Toggle | Command::Release);
+        let pressed = matches!(c, Command::PlayAt(..) | Command::ParkAt(..) | Command::GoTo(..) | Command::Next | Command::Previous | Command::Seek(_) | Command::Play | Command::Pause(_) | Command::Toggle | Command::Release);
         if pressed && self.end_wait() {
             // Waiting shows as playing: a toggle was the pause ending the wait made.
             if matches!(c, Command::Toggle) {
@@ -1995,6 +2013,13 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                     return self.hold(Switched::To(i, ms));
                 }
                 self.switch(Switched::To(i, ms), Switch::ToSong, now)
+            }
+            Command::ParkAt(i, ms) => {
+                self.jumps += 1;
+                self.pause(now, 0);
+                self.release();
+                self.set_state(State::Paused);
+                self.hold(Switched::To(i, ms));
             }
             Command::GoTo(i, ms, kind) => {
                 self.jumps += 1;
@@ -2189,6 +2214,11 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                 self.hold(Switched::To(i, ms));
                 true
             }
+            Command::ParkAt(i, ms) => {
+                self.jumps += 1;
+                self.hold(Switched::To(i, ms));
+                false
+            }
             Command::GoTo(i, ms, _) => {
                 self.jumps += 1;
                 self.hold(Switched::To(i, ms));
@@ -2295,11 +2325,18 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                 return;
             }
             // The song may still be on its way: once it is, started again from where the leader is then.
-            let ready = self.p.sink.track.filled_us() >= READY_US || self.p.source_ended();
+            let filled = self.p.sink.track.filled_us();
+            let ready = filled >= READY_US || self.p.source_ended();
             if !ready && self.p.waiting_for_bytes() {
                 return;
             }
-            if !ready || now_us > st.at_us + START_LATE_US {
+            let late = now_us - st.at_us;
+            let hint = f.initial_delay(|| self.p.sink.track.start_latency_us());
+            // A route estimate may only use music above the startup reserve.
+            let delay = if filled - late >= READY_US + hint { hint } else { 0 };
+            // A late network answer may have made enough music for the leader's
+            // current place already. Don't reopen it and wait another full lead.
+            if !ready || (late > START_LATE_US && filled - late < READY_US) || !self.p.sink.track.trim_start(late + delay) {
                 f.starting = None;
                 f.not_ready();
                 let why = if ready { "late" } else { "not ready" };
@@ -2309,9 +2346,9 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                 }
             } else {
                 f.starting = None;
-                f.started();
+                f.started(delay);
                 f.look_at = Some(now_us + LOOK_AFTER_START_US);
-                self.p.sink.track.trim_start(now_us - st.at_us);
+                self.p.sink.track.prepare_guest_start();
                 self.ramp(Some(0.0), 1.0, START_FADE_MS);
                 self.go_on();
                 self.set_state(State::Playing);
@@ -2359,11 +2396,22 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         }
         match step {
             follow::Step::Stay => {}
-            follow::Step::Pause => self.pause(now, 0),
+            follow::Step::Pause => {
+                // A local hold is immediate. Otherwise end with the host's audible fade,
+                // discounting time in transit and any music already beyond our gain control.
+                let fade_ms = if f.held || f.led.playing || f.led.fade_us == 0 { 0 } else {
+                    let left = i64::from(f.led.fade_us) - now_us.saturating_sub(f.led.at_us).max(0);
+                    (left / 1000 - self.p.sink.track.ramp_delay_ms()).max(0)
+                };
+                self.pause(now, fade_ms as i32);
+            }
             follow::Step::Slip { rate, owed_ms, remake } => {
                 f.slip = rate;
                 self.p.sink.track.set_slip(rate, owed_ms, follow::CLOSE_MAX);
                 if remake {
+                    if f.catch_up(here, owed_ms) {
+                        self.p.sink.track.catch_up();
+                    }
                     self.p.remake();
                 }
             }
@@ -3358,7 +3406,8 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         } else if other {
             self.told.quality_for = None;
         }
-        let mixing_was = self.write_status(i, self.sought().unwrap_or(ms), self.p.placed_at(), |s| {
+        let sought = self.sought();
+        let mixing_was = self.write_status(i, sought.unwrap_or(ms), self.p.placed_at(), |s| {
             // Only song `i`'s, under song `i`: a jump pressed and not taken yet shows the song it asks for.
             mix_out = mix_out.filter(|_| s.index == Some(i));
             s.mix_out = mix_out;
@@ -3368,7 +3417,8 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                 }
             }
             s.speed = speed;
-            s.pace = if held { 1.0 } else { speed * tempo as f32 };
+            s.pace = if sought.is_some() || (awaiting && s.pace == 0.0) { 0.0 }
+                else if held { 1.0 } else { speed * tempo as f32 };
             s.mixing = mixing;
             s.mix_from = mix_from;
             s.mix_position_ms = mix_position_ms;
@@ -3437,14 +3487,15 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         } else if other {
             self.told.quality_for = None;
         }
-        let mixing_was = self.write_status(i, self.sought().unwrap_or(ms), Moment::now(), |s| {
+        let sought = self.sought();
+        let mixing_was = self.write_status(i, sought.unwrap_or(ms), Moment::now(), |s| {
             if let Some(fq) = file_quality {
                 if s.index == Some(i) {
                     s.file_quality = Some(fq);
                 }
             }
             s.speed = 1.0;
-            s.pace = 1.0;
+            s.pace = if sought.is_some() { 0.0 } else { 1.0 };
             s.mixing = false;
             s.mix_from = None;
             s.mix_out = None;
@@ -3473,7 +3524,8 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         let mut s = self.status.lock();
         let was = s.mixing;
         // A press not taken yet shows what it asks for: this reading is from before it.
-        if self.pressed.load(Ordering::Acquire) == 0 {
+        let pressed = self.pressed.load(Ordering::Acquire) != 0;
+        if !pressed {
             s.state = self.state();
             if s.index != Some(i) || s.id.as_ref() != id {
                 s.index = Some(i);
@@ -3492,7 +3544,11 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             };
         }
         s.releases = self.releases;
+        let pending_seek = pressed && s.pace == 0.0;
         more(&mut s);
+        if pending_seek {
+            s.pace = 0.0;
+        }
         was
     }
 

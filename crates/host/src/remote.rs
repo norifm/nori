@@ -159,9 +159,18 @@ impl RemoteShown for Shown {
     }
 
     fn changed(&self) {
-        let elsewhere = self.remotes.get().is_some_and(|r| r.mirroring());
-        if self.remotes.mirroring(elsewhere) {
-            self.engine.release_now();
+        {
+            // Neither a profile switch nor an incoming queue can overtake this release.
+            let slot = self.remotes.slot.lock();
+            if let Some(remote) = slot.as_ref() {
+                remote.with_output_elsewhere(|elsewhere| {
+                    if self.remotes.mirroring(elsewhere) {
+                        self.engine.release_now();
+                    }
+                });
+            } else {
+                self.remotes.mirroring(false);
+            }
         }
         (self.out)(Said::Remote);
     }
@@ -868,6 +877,7 @@ pub(crate) mod tests {
             kind: nori_remote::wire::DeviceKind::Desktop,
             rows: Vec::new(),
             duration: 200,
+            fade_us: 0,
             rows_rev: 1,
             page: None,
             at: Some(1),
@@ -941,6 +951,21 @@ pub(crate) mod tests {
     fn a_replace_keeps_the_devices_repeat() {
         let songs = vec![Song { id: "x".into(), ..Default::default() }];
         assert!(matches!(desk().replace(songs, 0, false, None, false), Op::Replace { play: true, position_ms: 0, shuffle: false, repeat: 0, .. }));
+    }
+
+    #[test]
+    fn a_mirrored_pause_runs_only_until_the_fade_ends() {
+        let mut m = desk().mirror;
+        m.playing = false;
+        m.rate = 1.25;
+        m.position_ms = 9_000;
+        m.at_us = 2_000_000;
+        m.fade_us = 180_000;
+        assert_eq!(m.position_at(1_999_000), 9_000);
+        assert_eq!(m.position_at(2_060_000), 9_075);
+        assert_eq!(m.fading_us(2_060_000), 120_000);
+        assert_eq!(m.position_at(2_400_000), 9_225);
+        assert_eq!(m.fading_us(2_400_000), 0);
     }
 
     #[test]

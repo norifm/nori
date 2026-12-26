@@ -1233,6 +1233,8 @@ impl Handle {
     pub fn seek(&self, ms: i64) {
         if !self.there(Press::Seek { ms }) {
             self.engine.seek(ms);
+            // A transfer can read our position before the decoder reports the seek.
+            self.remotes.played(&self.engine);
         }
     }
 
@@ -1241,6 +1243,7 @@ impl Handle {
         self.picked();
         if !self.there(Press::Jump { index: index as u32 }) {
             self.engine.play_at(index, 0);
+            self.remotes.played(&self.engine);
         }
     }
 
@@ -2606,7 +2609,7 @@ impl Handle {
         let index = index.min(songs.len() - 1);
         // The song playing here with another list around it, as a tap on it from afar asks: it goes on.
         let st = self.engine.status();
-        let goes_on = !shuffle && st.id == Some(songs[index].key()) && (st.state == State::Playing) == play && matches!(st.state, State::Playing | State::Paused)
+        let goes_on = play && !shuffle && st.state == State::Playing && st.id == Some(songs[index].key())
             && (st.position_now() - position_ms).abs() < GOES_ON_MS;
         let change = q.handed(songs.iter().map(Keyed::key).collect(), index as u32, order, shuffle, repeat, marks);
         self.engine.set_repeat(repeat);
@@ -2617,7 +2620,7 @@ impl Handle {
         } else if play {
             self.engine.play_at(at, position_ms);
         } else {
-            self.engine.go_to(at, position_ms);
+            self.engine.park_at(at, position_ms);
         }
         // The remotes hear of the queue with the song it plays: a handed queue shows playing at once.
         self.told_of_edit();

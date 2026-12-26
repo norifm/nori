@@ -84,6 +84,10 @@ pub(crate) trait Sink: Send {
     /// `setBufferSizeInFrames` (up to the opened size); keeps playing and drops nothing. Returns the size
     /// given.
     fn resize(&mut self, frames: u64) -> u64;
+    /// The driver's estimate of the delay beyond the track before its first timestamp.
+    fn route_latency_us(&self) -> Option<u64> {
+        None
+    }
     /// The current output route.
     fn route(&mut self) -> Route {
         Route::default()
@@ -366,6 +370,7 @@ impl Clock {
 #[derive(Default)]
 pub(crate) struct Control {
     pub playing: bool,
+    guest_start: bool,
     /// A fade: (from, or the current volume; to; ms).
     pub ramp: Option<(Option<f32>, f32, i64)>,
     pub stop: bool,
@@ -422,6 +427,7 @@ impl Depth {
 #[derive(Clone, Copy)]
 struct Settle {
     started_ns: i64,
+    guest: bool,
     /// Readings done.
     done: usize,
 }
@@ -429,6 +435,8 @@ struct Settle {
 /// How a top-up ended.
 enum TopUp {
     Full,
+    /// The rest of the guest's first burst is still correctable in the ring.
+    AwaitClock,
     /// The ring had no more to give.
     RingEmpty,
     /// The track failed and another was opened.
@@ -706,6 +714,7 @@ impl<R: Ring> Writer<R> {
             return wake;
         }
         if let Some(mut settle) = self.settle {
+            settle.guest |= std::mem::take(&mut c.guest_start);
             if now_ns >= settle.started_ns + SETTLE_MS[settle.done] * 1_000_000 {
                 settle.done += 1;
                 self.read_clock(now_ns);
@@ -729,7 +738,7 @@ impl<R: Ring> Writer<R> {
         if self.fill == Fill::Steady {
             self.fill = Fill::Filling;
         }
-        self.settle = Some(Settle { started_ns: now_ns, done: 0 });
+        self.settle = Some(Settle { started_ns: now_ns, done: 0, guest: false });
         self.starved_ms = FILL_TICK_MS;
     }
 
@@ -851,6 +860,7 @@ impl<R: Ring> Writer<R> {
             }
         }
         match self.top_up(now_ns) {
+            TopUp::AwaitClock => return None, // step already scheduled the timestamp read
             TopUp::Dead => return None,
             TopUp::Reopened => return Some(FILL_TICK_MS),
             TopUp::Full => {
@@ -902,6 +912,12 @@ impl<R: Ring> Writer<R> {
     /// Moves as much of the ring into the track as fits.
     fn top_up(&mut self, now_ns: i64) -> TopUp {
         let fb = self.frame_bytes();
+        // A Jam guest gets a reliable position only after play. Keep the rest of the
+        // decoded burst in the ring until the last startup clock read, so the engine
+        // can still align it. Keep a full low-water reserve beyond that read. No
+        // track resize, extra wake, or change to subsequent deep bursts.
+        let stage = !self.starts_full && matches!(self.depth, Depth::Deep { .. })
+            && self.settle.is_some_and(|s| s.guest);
         // 24-bit samples are pulled as floats and packed in place: a chunk is as many frames as floats fit.
         let chunk_frames = CHUNK_BYTES / if self.packed { self.channels * 4 } else { fb };
         loop {
@@ -916,6 +932,12 @@ impl<R: Ring> Writer<R> {
             if room == 0 {
                 return TopUp::Full;
             }
+            let room = if stage {
+                let through = self.frames(SETTLE_MS[SETTLE_MS.len() - 1] * 1000 + LOW_US);
+                let left = through.saturating_sub(self.clock.given());
+                if left == 0 { return TopUp::AwaitClock; }
+                room.min(left)
+            } else { room };
             let n = (room as usize).min(self.ring.available()).min(chunk_frames);
             if n == 0 {
                 return TopUp::RingEmpty;
@@ -1110,6 +1132,7 @@ pub(crate) struct TrackOutput {
     format: Option<OutputFormat>,
     /// What the track opened holds, µs.
     depth_us: i64,
+    start_latency_us: u64,
     thread: Option<JoinHandle<()>>,
     /// A test's: the writer is stepped by hand on the test's clock, not run on a thread of its own.
     #[cfg(test)]
@@ -1125,6 +1148,7 @@ impl TrackOutput {
             shared,
             format: None,
             depth_us: 0,
+            start_latency_us: 0,
             thread: None,
             #[cfg(test)]
             by_hand: None,
@@ -1154,6 +1178,9 @@ impl AudioOutput for TrackOutput {
         let shallow = self.shared.control.lock().shallow;
         let frames = track_frames(format.rate, false);
         let opened = open_fitting(&mut **self.opener.lock(), format, self.float, frames).inspect_err(|e| log(&format!("the AudioTrack would not open: {e}")))?;
+        // Once at open, before handing the track to its writer. A Jam guest needs this
+        // estimate before the first timestamp can tell us the actual presentation time.
+        self.start_latency_us = opened.sink.route_latency_us().unwrap_or_default();
         self.depth_us = (opened.frames * 1_000_000 / format.rate as u64) as i64;
         *self.shared.control.lock() = Control { shallow, ..Control::default() };
         *self.shared.failure.lock() = None;
@@ -1183,6 +1210,14 @@ impl AudioOutput for TrackOutput {
 
     fn latency_us(&self) -> u64 {
         self.shared.clock.latency_us(self.shared.now_ns())
+    }
+
+    fn start_latency_us(&self) -> u64 {
+        self.start_latency_us
+    }
+
+    fn prepare_guest_start(&mut self) {
+        self.shared.control.lock().guest_start = true;
     }
 
     fn mixed_us(&self) -> u64 {
@@ -1333,7 +1368,8 @@ fn run<R: Ring>(mut w: Writer<R>, shared: Arc<Shared>) {
 fn turn<R: Ring>(w: &mut Writer<R>, shared: &Shared) -> Option<Option<u64>> {
     let mut c = {
         let mut g = shared.control.lock();
-        Control { playing: g.playing, ramp: g.ramp.take(), stop: g.stop, shallow: g.shallow }
+        Control { playing: g.playing, guest_start: g.playing && std::mem::take(&mut g.guest_start),
+            ramp: g.ramp.take(), stop: g.stop, shallow: g.shallow }
     };
     if c.stop {
         log("released");
@@ -1957,6 +1993,33 @@ mod tests {
         fn play(&mut self) {
             self.control.playing = true;
             self.wake();
+        }
+    }
+
+    #[test]
+    fn guest_keeps_the_first_burst_correctable_until_the_start_clock_settles() {
+        for starts_full in [false, true] {
+            let mut s = Sim::new(120, true, starts_full);
+            let capacity = s.track.lock().capacity;
+            s.control.guest_start = true;
+            s.play();
+            s.run(850);
+            {
+                let t = s.track.lock();
+                assert!(t.played > 0);
+                assert_eq!(t.capacity, capacity);
+                if starts_full {
+                    assert_eq!(t.played + t.buffered, capacity);
+                } else {
+                    assert_eq!(t.played + t.buffered, 2 * RATE as u64);
+                }
+            }
+            s.run(650);
+            assert!(s.track.lock().buffered > 8 * RATE as u64);
+            let wakes = s.wakes;
+            s.run(60_000);
+            assert_eq!(s.track.lock().underruns, 0);
+            assert!(s.wakes - wakes <= 7, "the writer keeps sleeping between deep bursts");
         }
     }
 

@@ -2059,17 +2059,22 @@ pub fn follow(engine: &crate::Engine, session: &Session, lead: Option<nori_core:
             .checked_add_signed(from as isize - l.index as isize)
             .map(|from| (from, ms, rate))
     });
-    engine.follow(Some(crate::Lead { index, ms: l.ms, ago_us, there_us: l.there_us, rate: l.rate, playing: l.playing, speed: l.speed, pitch: l.pitch, mix: l.mix ,
+    engine.follow(Some(crate::Lead { index, ms: l.ms, ago_us, there_us: l.there_us, clock_rate: l.clock_rate, rate: l.rate, playing: l.playing, fade_us: l.fade_us, speed: l.speed, pitch: l.pitch, mix: l.mix ,
         mix_place}));
 }
 
 /// The playback the account's other devices see, from the engine's status `s` run on to now (held while
 /// it waits for audio), at `volume` (0 to 100) where it can be set.
 pub fn playing(s: &crate::Status, volume: Option<u8>) -> nori_core::remote::Playing {
-    let (position_ms, mix_position_ms) = s.positions_at(nori_time::Moment::now(), s.buffering);
+    let now = nori_time::Moment::now();
+    let (position_ms, mix_position_ms) = s.positions_at(now, s.buffering);
     nori_core::remote::Playing {
         playing: s.state == crate::State::Playing,
-        buffering: s.buffering,
+        fade_us: s.fading_until.filter(|_| s.state == crate::State::Paused && !s.buffering)
+            .map_or(0, |until| until.saturating_duration_since(now).as_micros() as u32),
+        // The wire represents a playhead waiting for its first sample as buffering.
+        // A zero song rate alone would read back as the default speed on older players.
+        buffering: s.buffering || (s.state == crate::State::Playing && s.pace == 0.0),
         held: s.held,
         waiting: s.waiting,
         mixing: s.mixing,

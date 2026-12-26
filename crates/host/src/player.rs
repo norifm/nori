@@ -33,6 +33,7 @@ impl Playback {
         session.seek(ms);
         if let Playback::There(e) = self {
             e.mirror.position_ms = ms;
+            e.mirror.fade_us = 0;
             e.mirror.at_us = nori_remote::clock::now_us();
         }
     }
@@ -118,6 +119,9 @@ impl Now {
     fn mirrored(e: &Elsewhere, jam: bool, playing: bool) -> Now {
         let m = &e.mirror;
         let row = e.row();
+        let now_us = nori_remote::clock::now_us();
+        let at = Moment::now();
+        let fade_us = m.fading_us(now_us);
         Now {
             state: match (m.playing, row) {
                 (true, _) => State::Playing,
@@ -127,9 +131,9 @@ impl Now {
             playing,
             song: row.map(|r| r.song.clone()),
             index: row.and(m.at).map(|a| a as usize),
-            position_ms: e.position_ms(),
-            at: Moment::now(),
-            fading_until: None,
+            position_ms: m.position_at(now_us),
+            at,
+            fading_until: (fade_us > 0).then(|| at + std::time::Duration::from_micros(fade_us)),
             pace: m.rate as f32,
             mixing: m.playing && m.mixing,
             mix_out: m.mix_out.map(|r| MixSpan { start_ms: r.start_ms, length_ms: r.length_ms }),

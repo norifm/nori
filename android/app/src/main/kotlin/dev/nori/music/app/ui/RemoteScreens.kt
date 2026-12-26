@@ -119,13 +119,14 @@ fun DevicesSheet(open: Boolean, onDismiss: () -> Unit, onOutput: () -> Unit, jam
         val cast by sound.pluginCast.collectAsStateWithLifecycle()
         val targets by sound.pluginTargets.collectAsStateWithLifecycle()
         val reached by vm.outputs.collectAsStateWithLifecycle()
+        val hosted = jam?.takeIf { it.hosting }
         val pick = { device: String? ->
             // The music goes to one place: wherever it goes now, a cast's device stops.
             if (cast != null) sound.endCast()
             vm.pick(device)
-            onDismiss()
+            // A host can see where the jam went, or why the device refused it.
+            if (hosted == null) onDismiss()
         }
-        val hosted = jam?.takeIf { it.hosting }
         var page by remember(hosted?.link) { mutableStateOf<RoomPage>(RoomPage.Main) }
         // Jams nearby are looked for while the sheet is open, for its rows and Join a Jam's.
         if (jams) LifecycleResumeEffect(Unit) { vm.lookForJams(true); onPauseOrDispose { vm.lookForJams(false) } }
@@ -183,7 +184,8 @@ fun DevicesSheet(open: Boolean, onDismiss: () -> Unit, onOutput: () -> Unit, jam
             } else {
                 SheetTitle(words(R.string.devices_title))
                 here?.let { d -> DeviceControls(plugins, d, Modifier.padding(bottom = 12.dp)) { page = RoomPage.Device(d.id) } }
-                val more = hosted == null && (devices.isNotEmpty() || reached.isNotEmpty())
+                val canMove = jam == null || hosted != null
+                val more = canMove && (devices.isNotEmpty() || reached.isNotEmpty())
                 GroupCard {
                     DeviceRow(words(R.string.devices_this), kindIcon(if (LocalTv.current) DeviceKind.TV else DeviceKind.PHONE), null, destination is dev.nori.music.ffi.Destination.Here, divider = cast != null || targets.isNotEmpty() || more) { pick(null) }
                     // A plugin's device, playing: picking this phone above ends the cast.
@@ -199,24 +201,24 @@ fun DevicesSheet(open: Boolean, onDismiss: () -> Unit, onOutput: () -> Unit, jam
                             onDismiss()
                         }
                     }
-                    if (hosted == null) devices.forEachIndexed { k, d ->
+                    if (canMove) devices.forEachIndexed { k, d ->
                         val now = d.now
                         DeviceRow(
                             names.getOrNull(k) ?: d.name, kindIcon(d.kind),
-                            now?.let { "${it.title} · ${it.artist}" } ?: words(R.string.devices_idle),
+                            d.refused?.let { refusal(it) } ?: now?.let { "${it.title} · ${it.artist}" } ?: words(R.string.devices_idle),
                             mirror?.id == d.id, k < devices.lastIndex || reached.isNotEmpty(), if (d.nearby) words(R.string.devices_nearby) else null,
                         ) { pick(d.id) }
                     }
                     // A speaker another device casts to: the music goes through that device.
-                    if (hosted == null) reached.forEachIndexed { k, r ->
+                    if (canMove) reached.forEachIndexed { k, r ->
                         DeviceRow(r.output.name, outputIcon(r.output.look), words(R.string.devices_via, r.via), false, k < reached.lastIndex) {
                             if (cast != null) sound.endCast()
                             vm.castOn(r)
-                            onDismiss()
+                            if (hosted == null) onDismiss()
                         }
                     }
                 }
-                if (hosted == null) {
+                if (canMove) {
                     mirror?.refused?.let { Text(refusal(it), Modifier.padding(horizontal = Space.gutter, vertical = 6.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
                 }
                 val start by vm.jamStarting.collectAsStateWithLifecycle()

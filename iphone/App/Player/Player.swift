@@ -321,7 +321,7 @@ struct DevicesSheet: View {
     private func pick(_ device: String) {
         if Casts.shared.now != nil { Ask.castStop.go() }
         nori_ios_remote_pick(device)
-        dismiss()
+        if !HostedJam.shared.on { dismiss() }
     }
 
     /// Joins the jam at `link`, one of my other devices' or shown nearby; why it did not shows under the rows.
@@ -359,23 +359,23 @@ struct DevicesSheet: View {
                         dismiss()
                     }
                 }
-                // While a jam is hosted the music stays here.
-                if !hosted.on {
+                // A paired host can move the jam with playback. Guests can only control it.
+                if !now.jam || hosted.on {
                     ForEach(devices.indices, id: \.self) { i in
                         let v = devices[i], song = [v["title"] as? String, v["artist"] as? String].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
-                        PlaceRow(title: v["name"] as? String ?? "", glyph: Glyph.device(v["kind"] as? Int ?? 0), detail: song.isEmpty ? Say.deviceIdle : song, end: v["nearby"] as? Bool == true ? L("Nearby") : nil, plays: v["active"] as? Bool == true) { pick(v["id"] as? String ?? "") }
+                        PlaceRow(title: v["name"] as? String ?? "", glyph: Glyph.device(v["kind"] as? Int ?? 0), detail: Say.refused(v["refused"] as? Int ?? 0) ?? (song.isEmpty ? Say.deviceIdle : song), end: v["nearby"] as? Bool == true ? L("Nearby") : nil, plays: v["active"] as? Bool == true) { pick(v["id"] as? String ?? "") }
                     }
                     // A speaker another device casts to: the music goes through that device.
                     ForEach(reached.indices, id: \.self) { i in
                         PlaceRow(title: reached[i]["name"] as? String ?? "", glyph: Casts.glyph(reached[i]["look"] as? String ?? ""), detail: LF("Through %@", reached[i]["via"] as? String ?? "")) {
                             if casts.now != nil { Ask.castStop.go() }
                             nori_ios_remote_cast_on(Int32(i))
-                            dismiss()
+                            if !hosted.on { dismiss() }
                         }
                     }
                 }
             }
-            if !hosted.on, let why = Say.refused(d["refused"] as? Int ?? 0) { Text(why).type(15).foregroundStyle(Color.wrong).padding(.horizontal, Space.gutter).padding(.vertical, 6) }
+            if let why = Say.refused(d["refused"] as? Int ?? 0) { Text(why).type(15).foregroundStyle(Color.wrong).padding(.horizontal, Space.gutter).padding(.vertical, 6) }
             if let volume = now.volume, now.device != nil {
                 VolumeBar(percent: volume).padding(.horizontal, Space.gutter).padding(.top, 10)
             }

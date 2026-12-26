@@ -39,6 +39,7 @@ pub(crate) static CLASS: Class = Class {
     methods: &[
         native!(c"create", c"(Ldev/nori/music/playback/RustBridge;JJIZI)J", create),
         native!(c"destroy", c"(J)V", destroy),
+        native!(c"parkAt", c"(JIJ)J", park_at),
         native!(c"goTo", c"(JIJZ)J", go_to),
         native!(c"pauseAtEnd", c"(JZ)V", pause_at_end),
         native!(c"play", c"(J)V", play),
@@ -371,6 +372,11 @@ struct JavaTrack {
     encoding: i32,
 }
 
+fn route_delay_us(ms: i32, capacity: i32, rate: u32) -> Option<u64> {
+    if ms <= 0 || capacity <= 0 || rate == 0 { return None; }
+    Some((ms as u64 * 1000).saturating_sub(capacity as u64 * 1_000_000 / rate as u64))
+}
+
 /// Releases a track never released explicitly (writer thread failed or panicked): it holds a mixer slot.
 impl Drop for JavaTrack {
     fn drop(&mut self) {
@@ -461,6 +467,14 @@ impl Sink for JavaTrack {
         given as u64
     }
 
+    fn route_latency_us(&self) -> Option<u64> {
+        let (java, mut env) = env()?;
+        // getLatency reports the entire buffer too, even when it contains no music yet.
+        let ms = call_int(&mut env, &self.track, java.track.latency?, &[])?;
+        let cap = call_int(&mut env, &self.track, java.track.capacity_frames, &[])?;
+        route_delay_us(ms, cap, self.rate)
+    }
+
     /// Min buffer for this format on the current route, the route's latency past the track, and its kind.
     fn route(&mut self) -> Route {
         let Some((java, mut env)) = env() else { return Route::default() };
@@ -470,12 +484,7 @@ impl Sink for JavaTrack {
         let min_bytes = call_static(&mut env, class, java.track.min_buffer_size, ReturnType::Primitive(Primitive::Int), &args).and_then(|v| v.i().ok());
         let frame = self.channels * sample_bytes(self.encoding == ENCODING_PCM_FLOAT, self.encoding == ENCODING_PCM_24BIT_PACKED);
         let min_frames = min_bytes.filter(|&b| b > 0).map(|b| b as u64 / frame.max(1) as u64);
-        // getLatency() is the output's latency plus the whole track buffer, in ms.
-        let latency_ms = java.track.latency.and_then(|m| call_int(&mut env, &self.track, m, &[]));
-        let latency_frames = match (latency_ms, call_int(&mut env, &self.track, java.track.capacity_frames, &[])) {
-            (Some(ms), Some(cap)) if ms > 0 && cap > 0 => Some((ms as i64 - cap as i64 * 1000 / self.rate.max(1) as i64).max(0) as u64 * self.rate as u64 / 1000),
-            _ => None,
-        };
+        let latency_frames = self.route_latency_us().map(|us| us * self.rate as u64 / 1_000_000);
         let device = call(&mut env, &self.track, java.track.routed_device, ReturnType::Object, &[]).and_then(|v| v.l().ok());
         let name = device.filter(|d| !d.is_null()).and_then(|d| {
             let kind = call_int(&mut env, &d, java.track.device_type, &[]);
@@ -1612,6 +1621,15 @@ extern "system" fn destroy(_: JNIEnv, _: JClass, h: jlong) {
     })
 }
 
+/// A paused replacement waits for play even when the previous queue ended.
+extern "system" fn park_at(h: jlong, index: jint, ms: jlong) -> jlong {
+    nori_core::door::door_or(0, || {
+        let (Some(p), Ok(i)) = (player(h), usize::try_from(index)) else { return 0 };
+        *p.jumped.lock() = Some((ms.max(0), nori_engine::Moment::now()));
+        p.engine.park_at(i, ms.max(0)) as jlong
+    })
+}
+
 /// A seek, skip or tap (`Engine::go_to`). Returns the jump number song events carry ([`event_jumps`]);
 /// 0 when nothing was sent.
 extern "system" fn go_to(h: jlong, index: jint, ms: jlong, skip: jboolean) -> jlong {
@@ -1857,8 +1875,7 @@ extern "system" fn remote_played(_: JNIEnv, _: JClass, h: jlong, remote: jlong, 
         // SAFETY: Kotlin passes `Remote.uniffiCloneHandle()`, once.
         let remote: Arc<nori_core::remote::Remote> = unsafe { crate::uniffi_object(remote) };
         let Some(p) = player(h) else { return };
-        let playing = p.engine.status_with(|s| nori_engine::core::playing(s, u8::try_from(volume).ok()));
-        remote.played(playing);
+        remote.played_read(|| p.engine.status_with(|s| nori_engine::core::playing(s, u8::try_from(volume).ok())));
     })
 }
 /// Whether the sound chain processes the samples.
@@ -2171,5 +2188,18 @@ mod tests {
         for (answer, support, words) in cases {
             assert_eq!(offload_support(answer), (support, words.to_string()), "{answer:#x}");
         }
+    }
+}
+
+
+#[cfg(test)]
+mod route_tests {
+    #[test]
+    fn only_the_delay_beyond_the_music_buffer_counts_on_start() {
+        use super::route_delay_us;
+        assert_eq!(route_delay_us(11_109, 485_100, 44_100), Some(109_000));
+        assert_eq!(route_delay_us(99, 4_800, 48_000), Some(0));
+        assert_eq!(route_delay_us(-1, 4_800, 48_000), None);
+        assert_eq!(route_delay_us(108, 0, 48_000), None);
     }
 }
