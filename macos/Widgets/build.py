@@ -119,6 +119,7 @@ def build_host(dev_dir: Path, sdk: Path, arch: str, version: str, output_dir: Pa
     ], check=True, env=env)
 
     # Bundle nori's icon so Widget Gallery lists the background host under nori's icon.
+    shutil.copy2(ROOT / "macos/Assets.car", resources_dir / "Assets.car")
     if icon and icon.is_file():
         shutil.copy2(icon, resources_dir / "nori.icns")
     else:
