@@ -601,5 +601,7 @@ class Library(
     fun onAccountChanged() {
         marksMoved()
         _playlistsVersion.update { it + 1 }
+        // A different channel can have exactly the same rules but a different Home.
+        readable()
     }
 }

@@ -21,12 +21,14 @@ import dev.nori.music.playback.Outputs
 import dev.nori.music.playback.MediaSources
 import dev.nori.music.playback.PlayerConnection
 import dev.nori.music.ffi.settings.SavedServer
+import dev.nori.music.ffi.settings.ServerKind
 import dev.nori.music.ffi.settings.ServerList
 import dev.nori.music.settings.Settings
 import dev.nori.music.settings.editedProfile
 import dev.nori.music.settings.serverList
 import dev.nori.music.settings.withServers
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -65,7 +67,12 @@ class Nori private constructor(private val context: Context) {
      * The active profile's core and the client over it, opened together. [key] is the active server id as
      * the settings hold it, [id] whose rows those are (the core's `server_db`: "default" before any).
      */
-    private class Opened(val key: String, val id: String, val core: Core, val client: Client)
+    private class Opened(
+        val key: String, val id: String, val core: Core, val client: Client, val profile: SavedServer?,
+        val providers: Set<String>, val members: Map<String, Client>,
+    ) {
+        fun clientFor(profile: String): Client? = if (key == profile) client else members[profile]
+    }
     @Volatile private var opened: Opened? = null
 
     /** The profile in use did not open: its key as the settings hold it, and what the core said. */
@@ -88,6 +95,8 @@ class Nori private constructor(private val context: Context) {
     val unopened: kotlinx.coroutines.flow.StateFlow<Unopened?> = _unopened
 
     // Before every field whose init may open the core (downloads reads it on a thread at once).
+    private val rulesLock = Any()
+    private var reporting: dev.nori.music.ffi.RulesShown? = null
     private val _reportedRules = kotlinx.coroutines.flow.MutableStateFlow<Pair<String, dev.nori.music.ffi.library.ProfileRules>?>(null)
 
     /** The rules the open profile's core last reported, by profile key: they change with the account. */
@@ -217,16 +226,27 @@ class Nori private constructor(private val context: Context) {
         val id = dev.nori.music.ffi.settings.serverDb(key)
         val core = openCore(id, p)
         // The account can change under the profile (its source ends the session): the core says so.
-        core.watchRules(object : dev.nori.music.ffi.RulesShown {
-            override fun rules(rules: dev.nori.music.ffi.library.ProfileRules) { _reportedRules.value = key to rules }
-        })
-        _reportedRules.value = key to core.rules()
+        // An older opening can finish loading the plugin after a new opening of the same key.
+        val observer = object : dev.nori.music.ffi.RulesShown {
+            override fun rules(rules: dev.nori.music.ffi.library.ProfileRules) {
+                synchronized(rulesLock) { if (reporting === this) _reportedRules.value = key to rules }
+            }
+        }
+        synchronized(rulesLock) { reporting = observer }
+        core.watchRules(observer)
+        observer.rules(core.rules())
         // A group's members, browsed as one library; one that can't open here (its plugin off) is
         // left out until the group opens again.
+        val providers = mutableSetOf<String>()
+        val members = mutableMapOf<String, Client>()
         p?.let { profile ->
             val db = File(context.filesDir, dev.nori.music.ffi.db.dbFileName()).path
+            if (!dev.nori.music.ffi.remote.isGuestKey(profile.apiKey)) (profile.kind as? ServerKind.Plugin)?.let { providers.add(it.id) }
             dev.nori.music.ffi.settings.groupMembers(prefs.servers, profile).forEach { source ->
-                runCatching { core.openSource(db, source, http.transportOf(source) { library.onServerChanged() }, coverNet) }.onFailure { NoriLog.w("source ${source.id} not opened: ${it.message}") }
+                (source.kind as? ServerKind.Plugin)?.let { providers.add(it.id) }
+                runCatching { core.openSource(db, source, http.transportOf(source) { library.onServerChanged() }, coverNet) }
+                    .onSuccess { members[source.id] = it }
+                    .onFailure { NoriLog.w("source ${source.id} not opened: ${it.message}") }
             }
         }
         // Its downloads, its members' among them, their files' names settled before anything looks one up.
@@ -237,7 +257,7 @@ class Nori private constructor(private val context: Context) {
         // A plugin still compiling (just installed or updated) gave no rules in time, and offers no Home or
         // library until it does: watched above, the pages are made again with them.
         pluginScope.launch { logged("settling the profile's rules") { client.rulesSettled() } }
-        return Opened(key, id, core, client)
+        return Opened(key, id, core, client, p, providers, members)
     }
 
     /**
@@ -280,6 +300,7 @@ class Nori private constructor(private val context: Context) {
         pluginScope.launch {
             logged("opening the profile") { active(retry = true) } ?: return@launch
             if (settings.value.loggedIn) player.showSaved()
+            remotes.refresh()
             syncWhenDue()
         }
     }
@@ -377,7 +398,10 @@ class Nori private constructor(private val context: Context) {
             // can't be read don't open at all.
             profile?.let { p ->
                 runCatching { c.configureProfile(p) }.onFailure {
-                    if (it is dev.nori.music.ffi.model.CoreException.Db || it is dev.nori.music.ffi.model.CoreException.Repairing) throw it
+                    // A missing provider leaves a fresh core configured for Subsonic. Publishing
+                    // that core under the plugin's key would make Home use it until a switch.
+                    if (it is dev.nori.music.ffi.model.CoreException.NoProvider ||
+                        it is dev.nori.music.ffi.model.CoreException.Db || it is dev.nori.music.ffi.model.CoreException.Repairing) throw it
                     NoriLog.w("profile ${p.id} not opened: ${it.message}")
                 }
             }
@@ -635,13 +659,17 @@ class Nori private constructor(private val context: Context) {
      * changed or another took its place. Main thread.
      */
     fun profilesSynced(synced: dev.nori.music.ffi.sync.ProfilesSynced) {
+        // The pairing screen may already have reloaded settings. Compare with the profile actually opened.
+        val previous = opened?.profile
         settings.reload()
         synced.removed.forEach(::forgetServer)
         when (synced.active) {
             dev.nori.music.ffi.sync.ActiveProfile.SAME -> {}
             dev.nori.music.ffi.sync.ActiveProfile.EDITED -> settings.value.server?.let { p ->
-                // A group's sources and their transports are built when it opens.
-                if (p.kind == dev.nori.music.ffi.settings.ServerKind.Group) activate(p)
+                // A plugin reads its sign-in when the profile opens, independently of HTTP.
+                val accountChanged = p.kind is ServerKind.Plugin && (previous?.kind != p.kind ||
+                    previous.user != p.user || previous.apiKey != p.apiKey || previous.password != p.password || previous.url != p.url)
+                if (p.kind == ServerKind.Group || accountChanged) activate(p)
                 else {
                     http.configure(p)
                     opened?.takeIf { it.key == p.id }?.client?.setProfile(p.net())
@@ -653,7 +681,11 @@ class Nori private constructor(private val context: Context) {
                 player.clear()
                 imports.close()
                 downloads.switching()
-                synchronized(lock) { opened = null }
+                // A collector may already have opened the new key when reload emitted it.
+                synchronized(lock) {
+                    if (opened?.key != settings.value.activeServerId) opened = null
+                    if (_unopened.value?.key != settings.value.activeServerId) _unopened.value = null
+                }
                 http.configure(settings.value.server)
                 library.onServerChanged()
                 library.onProfileChanged()
@@ -664,8 +696,8 @@ class Nori private constructor(private val context: Context) {
         }
     }
 
-    /** The account looked at for a profile other than the one in use: its id and a client of its own. */
-    @Volatile private var apart: Pair<String, Client>? = null
+    /** The account being edited. A group member already has a client using its own connections. */
+    @Volatile private var apart: Pair<String, Client?>? = null
 
     /**
      * The account calls below act on [profile]'s account from now on, through a client of its own over its own
@@ -674,26 +706,63 @@ class Nori private constructor(private val context: Context) {
      */
     fun lookAtAccountOf(profile: SavedServer?) {
         val active = settings.value.server
-        apart = if (profile == null || profile.id == active?.id) null else {
+        if (profile == null || profile.id == active?.id) {
+            apart = null
+            return
+        }
+        apart = profile.id to null
+        val member = opened?.takeIf { it.key == active?.id }?.members?.get(profile.id)
+        apart = profile.id to (member ?: run {
             val own = http.transportOf(profile)
-            Client(openCore(dev.nori.music.ffi.settings.serverDb(profile.id), profile), own, CoverNet().also { it.setTransport(own) }).also { it.setProfile(profile.net()) }.let { profile.id to it }
+            Client(openCore(dev.nori.music.ffi.settings.serverDb(profile.id), profile), own, CoverNet().also { it.setTransport(own) }).also { it.setProfile(profile.net()) }
+        })
+    }
+
+    /** Follow a reopened member, but keep the ID and client of a call together until it finishes. */
+    private fun accountNow(editing: Pair<String, Client?>? = apart): Pair<String, Client>? {
+        val active = settings.value.activeServerId
+        val current = opened?.takeIf { it.key == active }
+        return viewedAccount(active, current?.client, current?.members.orEmpty(), editing)
+    }
+
+    private suspend fun accountTarget(): Pair<String, Client> {
+        val editing = apart
+        accountNow(editing)?.let { return it }
+        val id = editing?.first ?: settings.value.activeServerId
+        val target = withContext(Dispatchers.IO) { active() }
+        return id to checkNotNull(target.clientFor(id))
+    }
+
+    private fun accountChanged(target: Pair<String, Client>) {
+        val (id, client) = target
+        val profile = settings.value.server ?: return
+        if (id != profile.id && id !in profile.members) return
+        val showing = opened?.takeIf { it.key == profile.id } ?: return
+        // Pairing can have reopened this account while the provider was signing it in.
+        if (showing.clientFor(id) !== client) return activate(profile)
+        if (id == profile.id) return library.onAccountChanged()
+        mainScope.launch {
+            // A second signed-in member may leave the group's combined rules unchanged.
+            // Update which sources feed its mixes before Home asks for them again.
+            logged("group account rules") { withContext(Dispatchers.IO) { showing.client.rulesSettled() } }
+            if (opened === showing) library.onAccountChanged()
         }
     }
 
-    /** The client the account calls go through, and the profile whose account it is. */
-    private val accountClient: Client get() = apart?.second ?: client
-    private fun accountProfile(): SavedServer? = apart?.first?.let { id -> settings.value.servers.firstOrNull { it.id == id } } ?: settings.value.server
-
     /** The proxy of the profile whose account is looked at, which its sign-in page goes through. */
-    fun accountProxy(): dev.nori.music.ffi.settings.SavedProxy? = accountProfile()?.proxy
+    fun accountProxy(): dev.nori.music.ffi.settings.SavedProxy? {
+        val id = apart?.first ?: settings.value.activeServerId
+        return settings.value.servers.firstOrNull { it.id == id }?.proxy
+    }
 
     /**
      * Signs the account looked at in with [answer] (the core's `Client::sign_in`, its provider's): signed
      * in, the profile keeps the account's name, which brings its library and hearts.
      */
     suspend fun signIn(answer: String): dev.nori.music.ffi.SignInResult {
-        val r = withContext(Dispatchers.IO) { accountClient.signIn(answer) }
-        signedIn(r)
+        val target = accountTarget()
+        val r = withContext(Dispatchers.IO) { target.second.signIn(answer) }
+        signedIn(target, r)
         return r
     }
 
@@ -702,22 +771,22 @@ class Nori private constructor(private val context: Context) {
      * accepts a sign-in only to the account the profile syncs with, and signs another one out again (the
      * core's `Client::synced_sign_in`): the profile keeps what it was called.
      */
-    fun signedIn(r: dev.nori.music.ffi.SignInResult) {
+    private fun signedIn(target: Pair<String, Client>, r: dev.nori.music.ffi.SignInResult) {
         if (r !is dev.nori.music.ffi.SignInResult.SignedIn) return
-        val before = accountProfile() ?: return
-        val client = accountClient
+        val (id, client) = target
         _otherAccount.value = null
         pluginScope.launch {
-            val check = client.syncedSignIn(sync.call { it }, before.id, r.name)
+            val check = client.syncedSignIn(sync.call { it }, id, r.name)
             val other = check as? dev.nori.music.ffi.sync.SignInCheck.OtherAccount
             withContext(Dispatchers.Main) {
                 if (other != null) {
-                    _otherAccount.value = OtherAccount(before.id, other.name)
+                    _otherAccount.value = OtherAccount(id, other.name)
                 } else {
-                    updateServer(before.id) { it.copy(user = r.name) }
+                    updateServer(id) { it.copy(user = r.name) }
                 }
+                accountChanged(target)
             }
-            if (other == null) logged("account picture") { keepAccountPicture() }
+            if (other == null) logged("account picture") { keepAccountPicture(target) }
         }
     }
 
@@ -732,40 +801,49 @@ class Nori private constructor(private val context: Context) {
      * (finished with [signedIn]). It checks until it comes to something or is stopped. Main thread: null
      * while the account's profile is not open.
      */
-    fun signInWithCode(heard: (dev.nori.music.ffi.SignInEvent) -> Unit): dev.nori.music.ffi.CodeSignIn? =
-        (apart?.second ?: clientNow)?.signInWithCode(object : dev.nori.music.ffi.CodeHeard {
-            override fun heard(event: dev.nori.music.ffi.SignInEvent) = heard(event)
+    fun signInWithCode(heard: (dev.nori.music.ffi.SignInEvent) -> Unit): dev.nori.music.ffi.CodeSignIn? {
+        val target = accountNow() ?: return null
+        return target.second.signInWithCode(object : dev.nori.music.ffi.CodeHeard {
+            override fun heard(event: dev.nori.music.ffi.SignInEvent) {
+                if (event is dev.nori.music.ffi.SignInEvent.Answered) mainScope.launch { signedIn(target, event.result) }
+                heard(event)
+            }
         })
+    }
 
     /** What the offer's sign-in opens: the provider's code or its page (the core's `sign_in_open`). */
-    suspend fun signInOpen(): dev.nori.music.ffi.SignInEvent? = withContext(Dispatchers.IO) { accountClient.signInOpen() }
+    suspend fun signInOpen(): dev.nori.music.ffi.SignInEvent? = accountTarget().second.let { withContext(Dispatchers.IO) { it.signInOpen() } }
 
     /** Signs the account looked at out here. From the main thread. */
     suspend fun signOut() {
-        val id = accountProfile()?.id
-        withContext(Dispatchers.IO) { accountClient.signOut() }
-        if (id != null) updateServer(id) { it.copy(user = "", picture = null) }
+        val target = accountTarget()
+        withContext(Dispatchers.IO) { target.second.signOut() }
+        updateServer(target.first) { it.copy(user = "", picture = null) }
+        accountChanged(target)
     }
 
     /** Keeps the picture of the account looked at as it acts now on its profile, for its circle (the core's `Client::account_picture`). */
-    suspend fun keepAccountPicture() {
-        val id = accountProfile()?.id ?: return
-        val picture = withContext(Dispatchers.IO) { accountClient.accountPicture() }
+    suspend fun keepAccountPicture() = keepAccountPicture(accountTarget())
+
+    private suspend fun keepAccountPicture(target: Pair<String, Client>) {
+        val (id, client) = target
+        val picture = withContext(Dispatchers.IO) { client.accountPicture() }
         withContext(Dispatchers.Main) {
             editProfile(id) { it.copy(picture = picture) }
         }
     }
 
-    suspend fun account(): dev.nori.music.ffi.AccountState = withContext(Dispatchers.IO) { accountClient.account() }
+    suspend fun account(): dev.nori.music.ffi.AccountState = accountTarget().second.let { withContext(Dispatchers.IO) { it.account() } }
 
     /** Those the signed-in account may act as, the account's own first (the core's `Client::identities`). */
-    suspend fun identities(): List<dev.nori.music.ffi.Identity> = withContext(Dispatchers.IO) { lifted { accountClient.identities() } }
+    suspend fun identities(): List<dev.nori.music.ffi.Identity> = accountTarget().second.let { withContext(Dispatchers.IO) { lifted { it.identities() } } }
 
     /** Acts as [identities]' entry [index] from now on: the library's lists and hearts are read again as its. */
     suspend fun chooseIdentity(index: Int) {
-        withContext(Dispatchers.IO) { lifted { accountClient.chooseIdentity(index.toUInt()) } }
-        if (apart == null) library.onAccountChanged()
-        keepAccountPicture()
+        val target = accountTarget()
+        withContext(Dispatchers.IO) { lifted { target.second.chooseIdentity(index.toUInt()) } }
+        accountChanged(target)
+        keepAccountPicture(target)
     }
 
     /**
@@ -775,6 +853,29 @@ class Nori private constructor(private val context: Context) {
     suspend fun signInDue(added: dev.nori.music.ffi.AfterAdding?): dev.nori.music.ffi.SignInEvent? = withContext(Dispatchers.IO) { client.signInDue(added) }
 
     suspend fun stopReminding() = withContext(Dispatchers.IO) { client.stopReminding() }
+
+    init {
+        pluginScope.launch {
+            plugins.restarted.collect { restarted ->
+                // A successfully opened profile (including a group missing one member) still
+                // points at the previous worker. A failed open is handled by readyProfiles below.
+                val old = synchronized(lock) { opened } ?: return@collect
+                if (old.providers.none { it in restarted }) return@collect
+                withContext(Dispatchers.Main) {
+                    if (opened === old && settings.value.activeServerId == old.key) settings.value.server?.let(::activate)
+                }
+            }
+        }
+        pluginScope.launch {
+            readyProfiles(
+                settings.prefs.map { prefs -> prefs.server?.let { p -> (p.kind as? ServerKind.Plugin)?.let { p.id to it.id } } }.distinctUntilChanged(),
+                unopened.map { it?.takeIf { u -> u.error is dev.nori.music.ffi.model.CoreException.NoProvider }?.key },
+                plugins.providers.map { providers -> providers.mapNotNull { (it.kind as? ServerKind.Plugin)?.id }.toSet() },
+            ).collect { key ->
+                if (settings.value.activeServerId == key && unopened.value?.key == key) retryOpen()
+            }
+        }
+    }
 
     // Last: the downloads thread opens the core, whose plugins may call back into any field above.
     init { downloads.start() }

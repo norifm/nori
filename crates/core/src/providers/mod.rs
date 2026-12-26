@@ -1692,6 +1692,17 @@ impl Client {
     }
 }
 
+impl Client {
+    fn signed_in(&self, result: SignInResult) -> SignInResult {
+        if matches!(result, SignInResult::SignedIn { .. }) {
+            if let Err(e) = self.core.saved_drop() {
+                crate::alog::info(&format!("sign in: the saved pages could not be dropped: {e}"));
+            }
+        }
+        result
+    }
+}
+
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Client {
     /// Resolves a provider address for a platform's download worker. May block on the provider.
@@ -1751,7 +1762,7 @@ impl Client {
     /// Signs the profile's account in with `answer` (a sign-in page's cookies, or what was pasted, a whole
     /// copied request included). Anything but success leaves the account as it was.
     pub async fn sign_in(&self, answer: String) -> SignInResult {
-        self.core.provider().sign_in(self, pasted::sign_in_answer(&answer)).await
+        self.signed_in(self.core.provider().sign_in(self, pasted::sign_in_answer(&answer)).await)
     }
 
     /// Signs the profile's account out here (a browser's session is not ended); the account's pages saved
@@ -1821,11 +1832,19 @@ impl Client {
     pub async fn rules_settled(&self) -> bool {
         let before = self.core.rules();
         self.core.provider().rules_settled(self).await;
-        let mut members = false;
-        for (_, source) in self.core.others() {
-            members |= source.core.provider().rules_settled(&source).await;
+        let members = self.core.others();
+        for (_, source) in &members {
+            source.core.provider().rules_settled(source).await;
         }
-        if members {
+        // A member's own account call can already have changed its rules before we get here.
+        if !members.is_empty() {
+            // The profile's temporary source table also decides whose songs Home mixes can draw.
+            // An account or even the member client itself can have changed during the wait.
+            for (id, source) in self.core.others() {
+                if let Err(e) = crate::db::source_read(&self.core.db.lock(), &id, source.core.rules().mixes) {
+                    crate::alog::info(&format!("updating the group's mix sources: {e}"));
+                }
+            }
             self.core.members_ruled();
         }
         self.core.rules() != before
@@ -1840,7 +1859,7 @@ impl Client {
     /// session's hearts were another's, so they go; the rules are asked anew.
     pub async fn choose_identity(&self, index: u32) -> NetResult<()> {
         self.core.provider().choose_identity(self, index).await?;
-        self.core.cache_evict(String::new())?;
+        self.core.evict_with_home("")?;
         self.core.forget_marks();
         Ok(())
     }

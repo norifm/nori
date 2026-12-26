@@ -128,7 +128,7 @@ async fn run(client: Arc<Client>, heard: Arc<dyn CodeHeard>, tasks: Arc<dyn Task
         match provider.check_code(&client, &code).await {
             CodeCheck::Waiting => {}
             CodeCheck::Expired => return heard.heard(SignInEvent::CodeExpired),
-            CodeCheck::Done(result) => return heard.heard(SignInEvent::Answered { result }),
+            CodeCheck::Done(result) => return heard.heard(SignInEvent::Answered { result: client.signed_in(result) }),
         }
     }
 }

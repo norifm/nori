@@ -310,6 +310,8 @@ class HomeViewModel(app: Application) : NoriViewModel(app) {
         return choice.value?.feed?.getOrNull(place)
     }
 
+    private data class HomeFeed(val shelves: List<FeedShelf>, val answered: Boolean = true, val filters: List<HomeFilter> = emptyList(), val error: String? = null)
+
     private var homeKey: HomeKey? = null
 
     /**
@@ -345,14 +347,17 @@ class HomeViewModel(app: Application) : NoriViewModel(app) {
                 flow {
                     emitAll(nori.library.homeFeedShowing())
                     emit(nori.library.homeFeedKept().orEmpty())
-                }.onEach { fed = it }.catch { failed(it); emit(fed) }.map { it to true }
-            }.onStart { emit(keptFeed to (keptFeed.isNotEmpty() || !rules.feed)) }
-                .map { (f, answered) -> Triple(f, answered, if (rules.feed) nori.library.homeFilters() else emptyList()) }
+                }.onEach { fed = it }.map { HomeFeed(it) }.catch {
+                    failed(it)
+                    emit(HomeFeed(fed, error = if (!library && fed.isEmpty()) dev.nori.music.app.ui.say.pageFailure(it) else null))
+                }
+            }.onStart { emit(HomeFeed(keptFeed, keptFeed.isNotEmpty() || !rules.feed)) }
+                .map { if (rules.feed) it.copy(filters = nori.library.homeFilters()) else it }
             if (!library) {
-                return@flow emitAll(feed.map { (f, answered, filters) ->
+                return@flow emitAll(feed.map { (f, answered, filters, error) ->
                     val places = if (f === keptFeed && kept != null) kept.places
                         else withContext(Dispatchers.Default) { dev.nori.music.ffi.homePlaces(emptyList(), f) }
-                    HomeUi(feed = f, filters = filters, places = places, reading = f.isEmpty() && !answered)
+                    HomeUi(feed = f, filters = filters, places = places, reading = f.isEmpty() && !answered, filterError = error)
                 })
             }
             val keptShelves = shown.zip(shelves).mapIndexed { i, (r, shelf) -> shelfOf(r, shelf, kept?.shelves?.getOrNull(i)) }
@@ -453,6 +458,8 @@ class HomeViewModel(app: Application) : NoriViewModel(app) {
         _refreshing.value = true
         viewModelScope.launch {
             try {
+                // A plugin that could not start may still have the provisional no-feed rules.
+                logged("home provider rules") { withContext(Dispatchers.IO) { nori.client.rulesSettled() } }
                 logged("home refresh") { nori.library.dropCached(*homeRefreshDrops().toTypedArray()) }
                 refreshed.update { it + 1 }
                 // Over once the newest answered, or could not.
