@@ -428,11 +428,14 @@ private fun ReleasesPage(ready: ArtistUi, group: dev.nori.music.ffi.library.Rele
         LargeTitle(shown.title)
         PrintGrid(onEnd = {}) {
             gridItems(shown.albums, key = { it.rowKey }, contentType = { "album" }) { a ->
-                AlbumCard(a, vm.cover(a.coverArt, CoverSize.CARD), PRINT, { open(a) }, Modifier.fillMaxWidth(), fill = true)
+                AlbumCard(a, vm.cover(a.coverArt, CoverSize.CARD), PRINT, { open(a) }, Modifier.fillMaxWidth(), fill = true, opens = albumAddress(vm, a))
             }
         }
     }
 }
+
+/** The address of [a]'s page from an artist's: a downloaded artist's albums are the ones on this phone. */
+private fun albumAddress(vm: ArtistViewModel, a: Album) = (if (vm is dev.nori.music.app.vm.DownloadedArtistViewModel) "downloaded/" else "album/") + a.id
 
 /** An artist's page: [ui] null while the detail is on the wire, [failed] when it did not come. */
 @Composable
@@ -520,7 +523,7 @@ private fun ArtistPage(artist: Artist, ui: ArtistUi?, failed: Load.Failed?, acti
                                     } else {
                                         { nav.album(a.id, a) }
                                     }
-                                    AlbumCard(a, vm.cover(a.coverArt, CoverSize.CARD), PRINT, open, itemMotion())
+                                    AlbumCard(a, vm.cover(a.coverArt, CoverSize.CARD), PRINT, open, itemMotion(), opens = albumAddress(vm, a))
                                 }
                             }
                         }

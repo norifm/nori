@@ -796,11 +796,14 @@ fun CoverCard(
     title: String, subtitle: String, coverUrl: String?, size: Dp, onClick: () -> Unit, modifier: Modifier = Modifier,
     fill: Boolean = false, remote: Boolean = false, onLongClick: (() -> Unit)? = null, mark: String? = null, enabled: Boolean = true,
     mosaic: List<String> = emptyList(),
+    /** The address of the page it opens, which grows out of its cover. */
+    opens: String? = null,
 ) {
+    val cover = Modifier.opensFrom(opens, Radius.card)
     Column((if (fill) modifier else modifier.width(size)).secondaryClick(onLongClick.takeIf { enabled }).combinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLongClick)) {
-        if (mosaic.isNotEmpty()) CardMosaic(mosaic, if (fill) Modifier.fillMaxWidth().aspectRatio(1f) else Modifier.size(size), mark)
-        else if (fill) Cover(coverUrl, 0.dp, Modifier.fillMaxWidth().aspectRatio(1f), radius = Radius.card, mark = mark)
-        else Cover(coverUrl, size, radius = Radius.card, mark = mark)
+        if (mosaic.isNotEmpty()) CardMosaic(mosaic, if (fill) cover.fillMaxWidth().aspectRatio(1f) else cover.size(size), mark)
+        else if (fill) Cover(coverUrl, 0.dp, cover.fillMaxWidth().aspectRatio(1f), radius = Radius.card, mark = mark)
+        else Cover(coverUrl, size, cover, radius = Radius.card, mark = mark)
         RemoteLine(
             title, remote && subtitle.isBlank(), color = Color.Unspecified,
             style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
@@ -851,9 +854,9 @@ fun RemoteLine(
 
 /** A round artist portrait. The cloud leads the subtitle, or the name if there is no subtitle. */
 @Composable
-fun ArtistCard(name: String, subtitle: String, coverUrl: String?, size: Dp, onClick: () -> Unit, modifier: Modifier = Modifier, remote: Boolean = false, onLongClick: (() -> Unit)? = null, mark: String? = null, enabled: Boolean = true, nameLines: Int = 2) {
+fun ArtistCard(name: String, subtitle: String, coverUrl: String?, size: Dp, onClick: () -> Unit, modifier: Modifier = Modifier, remote: Boolean = false, onLongClick: (() -> Unit)? = null, mark: String? = null, enabled: Boolean = true, nameLines: Int = 2, opens: String? = null) {
     Column(modifier.width(size).combinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLongClick), horizontalAlignment = Alignment.CenterHorizontally) {
-        Cover(coverUrl, size, radius = size / 2, mark = mark)
+        Cover(coverUrl, size, Modifier.opensFrom(opens, size / 2), radius = size / 2, mark = mark)
         // Two lines: names that start alike ("Aphex Twin", "Aphex Twin & …") are told apart by how they end.
         // Always two, so a shelf keeps its height while longer names scroll in; one ([nameLines]) beside prints,
         // to be as tall as they are.
@@ -867,14 +870,14 @@ fun ArtistCard(name: String, subtitle: String, coverUrl: String?, size: Dp, onCl
 
 /** A long press opens its menu, unless [menu] is off (a downloaded album plays from the phone). */
 @Composable
-fun AlbumCard(album: Album, coverUrl: String?, size: Dp, onClick: () -> Unit, modifier: Modifier = Modifier, fill: Boolean = false, menu: Boolean = true, enabled: Boolean = true) {
+fun AlbumCard(album: Album, coverUrl: String?, size: Dp, onClick: () -> Unit, modifier: Modifier = Modifier, fill: Boolean = false, menu: Boolean = true, enabled: Boolean = true, opens: String = "album/${album.id}") {
     val open = LocalCardMenu.current
     CoverCard(
         album.name,
         album.subtitle,
         coverUrl, size, onClick, modifier, fill, remote = album.isExternal,
         onLongClick = if (menu) { { open(dev.nori.music.app.vm.CardItem.OfAlbum(album)) } } else null,
-        mark = album.source, enabled = enabled,
+        mark = album.source, enabled = enabled, opens = opens,
     )
 }
 
