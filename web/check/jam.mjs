@@ -94,7 +94,7 @@ async function pane(page, name) {
 
 const host = await open("host");
 // The worker guesses 48 kHz until a page has a sound card: music moved to the guest opens before its card.
-const guest = await open("guest", 44100);
+let guest = await open("guest", 44100);
 
 async function join(link) {
   await guest.bringToFront();
@@ -221,6 +221,16 @@ if (embedded || !only || only.includes("jam")) {
   report.host = { link: !!link, jam: await json(host, "jam") };
   expect(typeof link === "string" && link.length > 0, "the host's jam has an invite link");
 
+  if (!only || only.includes("playon")) {
+    // The browser paired above is another control for the same host. Only an unpaired guest can join.
+    await pane(guest, "devices");
+    await guest.waitForSelector("#devices #jam-invite");
+    const paired = await json(guest, "jam");
+    const rows = await guest.$$eval("#devices .jam-row", (rows) => rows.map((row) => row.innerText));
+    expect(paired.hosting && paired.device && paired.link === link && rows.length === 1 && rows[0].includes(paired.device), "one Jam row names the paired host and offers its invite");
+    await guest.browserContext().close();
+    guest = await open("guest", 44100);
+  }
   await join(link);
   await until(guest, async () => JSON.parse(await window.ask("jam"))?.guest === true, null, 60000);
   await until(guest, async () => JSON.parse(await window.ask("now"))?.song?.title, null, 60000);
