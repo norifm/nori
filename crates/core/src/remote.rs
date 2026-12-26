@@ -1058,7 +1058,7 @@ struct Held {
     /// The rows it names, as they were then.
     row: Entry,
     to: Option<Entry>,
-    /// Their songs stood once in that queue: the first found in the newer one is the one meant.
+    /// Each named song occurred just once before the edit.
     once: bool,
 }
 
@@ -1336,7 +1336,12 @@ impl Mirrored {
                 self.pages_rev += 1;
             }
         }
-        if rev != Some((state.rev, state.len)) && self.since.is_none() && !self.whole() {
+        // An empty queue has no page to request or wait for. Release stale presses against it now.
+        if state.len == 0 {
+            self.before = None;
+            self.since = None;
+            self.kept = None;
+        } else if rev != Some((state.rev, state.len)) && self.since.is_none() && !self.whole() {
             self.since = self.before.as_ref().map(|(rev, _)| *rev);
         }
         let other = self.settle_pages(&state.entries);
@@ -1426,15 +1431,19 @@ impl Mirrored {
         self.foreseen.iter().filter_map(|f| f.until).chain(self.asking.map(|(_, until)| until)).chain(self.resting).min()
     }
 
-    /// Row `row` of an earlier queue in the one there is now: the nearest one of its song.
+    /// The new index of a song only when the rows received identify a single occurrence.
     fn row_now(&self, row: &Entry) -> Option<u32> {
-        self.pages.iter().flatten().filter(|e| same_song(e, row)).min_by_key(|e| e.turn.abs_diff(row.turn)).map(|e| e.index)
+        let mut matches = self.pages.iter().flatten().filter(|e| same_song(e, row));
+        let index = matches.next()?.index;
+        matches.next().is_none().then_some(index)
     }
 
     /// Press `h` with the row it names, one of a queue from before an edit, as it is now. None while that may
     /// still be on a page to come, or once it is not there.
     fn renamed(&self, h: &Held) -> Option<Op> {
-        if !h.once && !self.whole() {
+        // A duplicate may be the occurrence that disappeared. Never retarget an edit by proximity.
+        // Wait for all pages before mutating, since another copy could have been added out of view.
+        if !h.once || (!matches!(h.op, Op::Jump { .. }) && !self.whole()) {
             return None;
         }
         let rev = self.shown.as_ref()?.rev;
@@ -8571,11 +8580,31 @@ mod tests {
         let mut m = whole();
         m.heard(&DeviceState { index: None, len: 0, entries: vec![], ..state(2, &one) }, 0, "me", None);
         assert_eq!(m.wanted(), None);
+        assert!(shows(&mut m, &[]), "the owner cleared the queue");
         m.heard(&state(3, &two), 0, "me", None);
         while let Some((from, count)) = m.wanted() {
             m.page(3, from, rows(&two)[from as usize..(from + count).min(300) as usize].to_vec(), None, None, 0);
         }
         assert!(shows(&mut m, &two));
+
+        // The owner removed the same occurrence while the controller still showed both.
+        let mut twice = one.clone();
+        twice.insert(60, 120);
+        let mut m = Mirrored::new("desk".into(), 0);
+        m.heard(&state(1, &twice), 0, "me", None);
+        m.page(1, 41, rows(&twice)[41..].to_vec(), None, None, 0);
+        m.heard(&state(2, &one), 0, "me", None);
+        assert_eq!(m.placed(7, Op::Remove { index: 60, rev: 1 }), None);
+        m.page(2, 41, rows(&one)[41..].to_vec(), None, None, 0);
+        assert_eq!(m.released(), [(7, None)], "do not remove the remaining copy");
+
+        // A second copy can also arrive on a later page, after the first was already visible.
+        let mut m = whole();
+        twice[60] = 20;
+        m.heard(&state(2, &twice), 0, "me", None);
+        assert_eq!(m.placed(8, Op::Move { from: 20, to: 10, rev: 1 }), None);
+        m.page(2, 41, rows(&twice)[41..].to_vec(), None, None, 0);
+        assert_eq!(m.released(), [(8, None)], "do not guess which copy to move");
     }
 
     /// Each device names the sources of a profile of several its own way: a queue with one id from two of them,
