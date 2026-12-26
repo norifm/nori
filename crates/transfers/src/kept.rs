@@ -52,22 +52,41 @@ pub fn keep(c: &mut Connection, id: &str, songs: &[String], brought: &[String]) 
 
 /// [`keep`], also storing `name` when known so the playlist stays readable offline.
 pub fn keep_named(c: &mut Connection, id: &str, name: Option<&str>, songs: &[String], brought: &[String]) -> rusqlite::Result<Vec<String>> {
-    let tx = c.transaction()?;
-    tx.execute(
-        "INSERT INTO kept_playlists(server, id, name) VALUES(sid(), ?1, ?2) ON CONFLICT(server, id) DO UPDATE SET name=coalesce(excluded.name, kept_playlists.name)",
-        rusqlite::params![id, name],
-    )?;
-    let gone = follow(&tx, id, songs, brought)?;
-    tx.commit()?;
-    Ok(gone)
+    apply(c, &[Update::Keep { id: id.into(), name: name.map(str::to_owned), songs: songs.to_vec(), brought: brought.to_vec() }])
 }
 
-/// Playlist `id` is no more: it is let go, and the songs keeping it brought that no other kept playlist
-/// holds are returned, to go.
+/// Playlist `id` is no more. Remove its downloads that no other kept playlist holds.
 pub fn vanished(c: &mut Connection, id: &str) -> rusqlite::Result<Vec<String>> {
+    apply(c, &[Update::Vanished(id.into())])
+}
+
+/// One kept playlist's latest membership. A playlist may still exist with no songs.
+pub enum Update {
+    Keep { id: String, name: Option<String>, songs: Vec<String>, brought: Vec<String> },
+    Vanished(String),
+}
+
+/// Apply one source's updates together. A song leaving one playlist may join another later in
+/// the same sync, so decide which downloads to remove only after every membership is current.
+pub fn apply(c: &mut Connection, updates: &[Update]) -> rusqlite::Result<Vec<String>> {
     let tx = c.transaction()?;
-    let gone = follow(&tx, id, &[], &[])?;
-    let_go_in(&tx, id)?;
+    let mut left = Vec::new();
+    for update in updates {
+        match update {
+            Update::Keep { id, name, songs, brought } => {
+                tx.execute(
+                    "INSERT INTO kept_playlists(server, id, name) VALUES(sid(), ?1, ?2) ON CONFLICT(server, id) DO UPDATE SET name=coalesce(excluded.name, kept_playlists.name)",
+                    rusqlite::params![id, name],
+                )?;
+                left.extend(follow(&tx, id, songs, brought)?);
+            }
+            Update::Vanished(id) => {
+                left.extend(follow(&tx, id, &[], &[])?);
+                tx.execute("DELETE FROM kept_playlists WHERE server=sid() AND id=?1", [id])?;
+            }
+        }
+    }
+    let gone = unheld(&tx, left)?;
     tx.commit()?;
     Ok(gone)
 }
@@ -100,8 +119,7 @@ fn let_go_in(c: &Connection, id: &str) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Playlist `id` holds `songs` now; `brought` came into the downloads with it. Returns the songs that
-/// left it, keeping brought, and no kept playlist holds.
+/// Playlist `id` holds `songs` now; `brought` came into the downloads with it. Returns the songs that left it.
 fn follow(c: &Connection, id: &str, songs: &[String], brought: &[String]) -> rusqlite::Result<Vec<String>> {
     let now: HashSet<&str> = songs.iter().map(String::as_str).collect();
     let held: Vec<String> = nori_db::decoded(c.prepare_cached("SELECT song FROM kept_songs WHERE server=sid() AND playlist=?1")?.query_map([id], |r| r.get(0))?, "kept playlists")?;
@@ -118,11 +136,17 @@ fn follow(c: &Connection, id: &str, songs: &[String], brought: &[String]) -> rus
     for song in brought {
         bring.execute([song])?;
     }
-    let mut held_elsewhere = c.prepare_cached("SELECT 1 FROM kept_songs WHERE server=sid() AND song=?1")?;
-    let mut unbring = c.prepare_cached("DELETE FROM kept_brought WHERE server=sid() AND song=?1")?;
+    Ok(left)
+}
+
+fn unheld(c: &Connection, left: Vec<String>) -> rusqlite::Result<Vec<String>> {
+    let mut unbring = c.prepare_cached(
+        "DELETE FROM kept_brought WHERE server=sid() AND song=?1
+           AND NOT EXISTS (SELECT 1 FROM kept_songs WHERE server=sid() AND song=?1)",
+    )?;
     let mut gone = Vec::new();
     for song in left {
-        if !held_elsewhere.exists([&song])? && unbring.execute([&song])? > 0 {
+        if unbring.execute([&song])? > 0 {
             gone.push(song);
         }
     }
@@ -153,6 +177,19 @@ mod tests {
         assert_eq!(keep(&mut c, "q", &[], &[]).unwrap(), ["shared"], "brought by p, held by neither now");
         assert_eq!(vanished(&mut c, "p").unwrap(), ["b", "c"]);
         assert_eq!(kept(&mut c).unwrap(), ["q"], "empty, q stays kept");
+    }
+
+    #[test]
+    fn a_vanished_playlist_can_pass_a_download_to_another_in_the_same_sync() {
+        let mut c = nori_db::open("", "s").unwrap();
+        downloaded(&c, &["moved", "shared", "own"]);
+        keep(&mut c, "p", &ids(&["moved", "shared", "own"]), &ids(&["moved", "shared"])).unwrap();
+        keep(&mut c, "q", &ids(&["shared"]), &[]).unwrap();
+
+        let q = Update::Keep { id: "q".into(), name: None, songs: ids(&["moved", "own"]), brought: vec![] };
+        assert_eq!(apply(&mut c, &[Update::Vanished("p".into()), q]).unwrap(), ["shared"]);
+        assert_eq!(kept(&mut c).unwrap(), ["q"]);
+        assert_eq!(vanished(&mut c, "q").unwrap(), ["moved"], "the separate download stays");
     }
 
     #[test]

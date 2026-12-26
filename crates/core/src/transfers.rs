@@ -2,6 +2,8 @@
 
 use std::collections::{HashMap, HashSet};
 
+use nori_transfers::kept::{self, Update};
+
 use crate::automix::Lacking;
 use crate::cache_policy::{Page, Read};
 use crate::client::{Client, NetResult, Write};
@@ -426,13 +428,19 @@ impl Core {
     /// own), its songs queued here.
     pub(crate) fn keep_playlist(&self, member: Option<(&str, &Core)>, id: String, songs: Vec<crate::Song>) -> crate::Result<KeptChange> {
         let source = member.map(|(m, _)| m.to_string());
-        let held: Vec<String> = songs.iter().filter(|s| s.source == source).map(|s| s.id.clone()).collect();
-        let queued = self.download_queue(songs)?;
-        let brought: Vec<String> = queued.fresh.iter().filter(|k| k.source == source).map(|k| k.id.clone()).collect();
         let keeper = member.map_or(self, |(_, c)| c);
-        let name = keeper.known_playlist_name(&id);
-        let gone = nori_transfers::kept::keep_named(&mut keeper.db.lock(), &id, name.as_deref(), &held, &brought)?;
+        let (queued, update) = self.queue_playlist(keeper, &source, id, songs)?;
+        let gone = kept::apply(&mut keeper.db.lock(), &[update])?;
         Ok(KeptChange { queued, gone: gone.into_iter().map(|id| ItemKey { source: source.clone(), id }).collect() })
+    }
+
+    /// Keep just the song IDs for the membership update once the rest of the source has answered.
+    fn queue_playlist(&self, keeper: &Core, source: &Option<String>, id: String, songs: Vec<crate::Song>) -> crate::Result<(DownloadQueued, Update)> {
+        let held = songs.iter().filter(|s| s.source == *source).map(|s| s.id.clone()).collect();
+        let queued = self.download_queue(songs)?;
+        let brought = queued.fresh.iter().filter(|k| k.source == *source).map(|k| k.id.clone()).collect();
+        let name = keeper.known_playlist_name(&id);
+        Ok((queued, Update::Keep { id, name, songs: held, brought }))
     }
 
     /// Locally known name of playlist `id` in this core (from its cached playlist list or open page).
@@ -760,6 +768,8 @@ impl Client {
             return Ok(());
         }
         let Page::Playlists { v: listed } = c.read_now(Read::PlaylistList).await? else { return Ok(()) };
+        let mut updates = Vec::new();
+        let mut reads = Vec::new();
         for id in kept {
             if let Some(p) = listed.iter().find(|p| p.id == id) {
                 // As the list says it was when its songs were read last. A day on they are read anyway: Navidrome
@@ -773,10 +783,19 @@ impl Client {
                 // One that fails to come is looked at again next time; what the others changed stands.
                 let Ok(songs) = c.playlist_songs_answered(id.clone()).await else { continue };
                 let songs = songs.into_iter().map(|s| crate::Song { source: source.clone(), ..s }).collect();
-                change.add(self.core.keep_playlist(member.map(|(m, c)| (m, &*c.core)), id, songs)?);
-                c.core.kv_put(&key, &format!("{version} {now}"));
+                let (queued, update) = self.core.queue_playlist(&c.core, &source, id, songs)?;
+                change.add(KeptChange { queued, gone: Vec::new() });
+                updates.push(update);
+                reads.push((key, format!("{version} {now}")));
             } else {
-                change.gone.extend(nori_transfers::kept::vanished(&mut c.core.db.lock(), &id)?.into_iter().map(|id| ItemKey { source: source.clone(), id }));
+                updates.push(Update::Vanished(id));
+            }
+        }
+        if !updates.is_empty() {
+            let gone = kept::apply(&mut c.core.db.lock(), &updates)?;
+            change.gone.extend(gone.into_iter().map(|id| ItemKey { source: source.clone(), id }));
+            for (key, value) in reads {
+                c.core.kv_put(&key, &value);
             }
         }
         Ok(())
