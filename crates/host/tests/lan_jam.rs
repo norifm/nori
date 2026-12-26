@@ -120,7 +120,10 @@ fn guests_request_over_lan_and_leave_without_an_account() {
     assert_eq!((song.id.as_str(), song.title.as_str()), ("test-blue", "blue"));
     assert!(!song.starred, "the host's favorites are its own");
     let target = guest_client.resolve_now(&nori_core::Keyed::key(&song)).unwrap();
-    assert_eq!(target.key, host_client.resolve_now(&nori_core::Keyed::key(&song)).unwrap().key, "its bytes are kept as the host's source keeps them");
+    let host_key = host_client.resolve_now(&nori_core::Keyed::key(&song)).unwrap().key;
+    let (_, quality) = host_key.rsplit_once(':').unwrap();
+    assert_eq!(target.key, nori_core::stream::stream_cache_key(&song.id, "guest", quality), "same stream quality, cached under the guest profile");
+    assert_ne!(target.key, host_key);
     let resolver = guest_client.stream_resolver().expect("the guest resolves through the host");
     assert!(matches!(resolver.resolve(&target.url), Some(Err(NetError::Http { status: 403 }))), "a song the jam does not play has no source for guests");
     guest.clone().jam_act(Op::Request { song: song.clone() });
