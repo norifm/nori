@@ -229,6 +229,9 @@ opt-level = 2
 [profile.dev.package.sha2]
 opt-level = 2
 
+[profile.dev.package.curve25519-dalek]
+opt-level = 2
+
 [profile.dev.package.md-5]
 opt-level = 2
 

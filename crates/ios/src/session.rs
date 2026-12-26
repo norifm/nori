@@ -1795,7 +1795,7 @@ mod tests {
 
         // A queue handed over paused: the place shown is the iPhone's word alone, and stands still.
         let at = mark();
-        phone.clone().send(iphone.clone(), Op::Replace { songs, index: 0, position_ms: 12_000, play: false, order: None, shuffle: false, repeat: 0, transfer: None, listen: None, mix: None, marks: None });
+        phone.clone().send(iphone.clone(), Op::Replace { songs, index: 0, position_ms: 12_000, play: false, order: None, shuffle: false, repeat: 0, transfer: None, listen: None, mix: None, marks: None, jam: None });
         // The song moves only while the test steps the clock: it steps while a command travels only with the
         // iPhone paused, and while playing only up to what it waits for.
         unit.play_until("the queue handed over", || seen(at, REPORT_SONG, |r| r.id == "a").is_some());
@@ -1843,7 +1843,7 @@ mod tests {
         let heard_before = unit.heard_ms();
         let at = mark();
         phone.clone().send(iphone.clone(), Op::Replace {
-            songs: vec![next_album], index: 0, position_ms: 0, play: true, order: None, shuffle: false, repeat: 0, transfer: None, listen: None, mix: None, marks: None,
+            songs: vec![next_album], index: 0, position_ms: 0, play: true, order: None, shuffle: false, repeat: 0, transfer: None, listen: None, mix: None, marks: None, jam: None,
         });
         unit.play_until("the new remote album heard after the old one ended", || {
             seen(at, REPORT_SONG, |r| r.id == "b").is_some() && unit.heard_ms() >= heard_before + 500

@@ -150,6 +150,7 @@ mod tests {
         let member = |id: &str, role| JamMember { id: id.into(), name: id.to_uppercase(), role };
         JamView {
             hosting,
+            device: None,
             remote_songs_offered: false,
             remote_songs: false,
             auto_accept: false,

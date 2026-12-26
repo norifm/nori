@@ -73,6 +73,9 @@ internal fun refusal(r: Refusal): String = words(
         Refusal.TOO_MANY -> R.string.jam_too_many
         Refusal.OTHER_SOURCE -> R.string.devices_other_source
         Refusal.DEVICE_FILES -> R.string.devices_device_files
+        Refusal.JAM_NEEDS_UPDATE -> R.string.devices_jam_needs_update
+        Refusal.JAM_STAYS_HERE -> R.string.devices_jam_stays
+        Refusal.HOSTS_A_JAM -> R.string.devices_hosts_a_jam
     },
 )
 

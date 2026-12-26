@@ -950,6 +950,54 @@ change cancels the read. The limits live in [room.rs](../../crates/core/src/remo
 need a decision and external songs still need permission. In terminal jam settings, use `a` for
 auto-accept and `f` for **Ask me first**.
 
+### The host's other devices
+
+A jam goes with the playback. Picking another paired device while hosting makes that device the host:
+the same invite, members, roles, requests and settings, and no guest joins again. So does pulling the
+playback to this device, or moving it between two others from a third (`Op::Transfer`).
+
+What makes a device the host is the host's private key, the jam key and the jam's state, the same things
+`hostedJam` keeps. They travel as `Op::Replace::jam`. A LAN door between paired devices is plain HTTP, so
+the packet is always sealed first, with a key of the group's for that profile, target device and command
+(`HandoffKey`). It opens on no other device. Requests at a door can be recorded and sent again, so the
+packet says when the offer lapses, and a device remembers the offers it took (`takenJams`), across restarts,
+until each lapsed. It checks both before it touches its queue. An offer is dated by the sync server's clock,
+and by the wall clock only where the device that makes it does not know that one. A device that does not
+know the clock an offer is dated by refuses it, and one that cannot remember another offer does too.
+
+There is one host at a time. Each turn at hosting is a generation, and the numbers of the words the host
+signs start with it (`kept_jam::first`), so guests and hosts alike take the newer host's word:
+
+- The device that takes the jam hosts it two generations on. If it refuses, or does not take it within the
+  time a command gets, the old host goes one further and says so in the jam's room (`offer_failed`). A late
+  taker hears that and lets go.
+- A restart counts below the generation. A host that comes back never passes one that took the jam since.
+- A new turn, or a restart, is in the database before a word is said with its numbers. An app that ends
+  right after would otherwise come back with older ones, and nobody would hear it. The write is waited for
+  in a task, with no lock held.
+- The old host keeps the jam, paused, until it hears the new one in the jam's room. Out of that room it
+  goes by the receipt the new host shows with its state (`JamDesk::taken`). The receipt is made with the
+  group's key and names the jam, the generation and the command. A state that only shows a jam proves
+  nothing: it may be another one, and the answers of a LAN door are not signed.
+- A host that hears a newer word than its own lets the jam go and pauses (`other_host`). It answers an
+  older one with `Here`, and then the other lets go. A host lets go, or claims the jam, under the lock that
+  numbers its words. It never does both.
+- A host tells a guest nothing until it says hello, so a lost `Here` would leave both waiting. The host
+  greets those who did not answer again, four times in half a minute (`greet_again`). No timer stays once
+  everyone did. A guest also says hello to a host it does not know at that host's next word.
+
+A device sends commands to another's door as signed requests. In the answer to a poll it sends only the
+queue it was asked for, so any other command in an answer is refused (`Via::Peer`).
+
+A device says it can take a jam with `DeviceState::takes_jam`. The user is told why a jam can't move
+(`Refusal`): the other device is too old, it hosts a jam itself, or the jam is on this device's LAN door,
+whose address is in the invite.
+
+A paired device showing the hosting device acts as its host. It gets the members, requests and settings
+with the state (`JamState::desk`), and admits, promotes, sends out, changes settings and ends the jam with
+`Op::JamSet`, `Op::JamEnd` and the member commands. `JamView::device` names the device that hosts. Guests'
+copies carry none of this, and the host refuses these commands from any member, an admin too.
+
 ### Presence
 
 Nothing runs on a device that is not in a jam. The host's room keeps its connection on the audio's
@@ -970,8 +1018,9 @@ Quitting nori or opening another profile ends a hosted jam at once. A host whose
 (a crash, a phone ending it, a browser tab loaded again or gone to another page) comes back to its jam when nori starts with the
 same profile (`remote/kept_jam.rs`): the same invite, admitted guests, roles, requests and settings. The
 keys and that state are in the app database's `app_kv` table under `hostedJam`, a secret of this device
-as the pairing record is. The host's words and state keys are numbered on from its process instance,
-because guests drop a number they heard. A jam nobody is in any more comes back only within 15 minutes.
+as the pairing record is. The host's words and state keys are numbered on from its last start,
+because guests drop a number they heard. A jam nobody is
+in any more comes back only within 15 minutes. A jam another device took does not come back here.
 
 The host starts measuring the room clock when the first guest is admitted. Guests waiting for
 approval do not start these measurements. Each listening guest starts when they turn on listening.

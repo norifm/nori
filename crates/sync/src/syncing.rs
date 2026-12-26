@@ -2538,6 +2538,20 @@ impl Syncing {
         Some(crate::LibraryKey::new(session.key(), session.sync_id(local)?))
     }
 
+    /// What seals a jam handed to another device of the group with profile `local` (its id here) open.
+    pub fn handoff_key(&self, local: &str) -> Option<crate::HandoffKey> {
+        let inner = self.inner();
+        let session = &inner.running.as_ref()?.paired.as_ref()?.session;
+        Some(crate::HandoffKey::new(session.key(), session.sync_id(local)?))
+    }
+
+    /// The invite of the jam device `device` (its group id) of the group hosts, as it told the group.
+    pub fn jam_of(&self, device: &str) -> Option<String> {
+        let inner = self.inner();
+        let jams = inner.running.as_ref()?.paired.as_ref()?.session.jams();
+        jams.into_iter().find(|(id, _, _)| id == device).map(|(_, _, link)| link)
+    }
+
     /// What this device says first to a device of its group it reaches on the network, through that
     /// device's LAN door; None while not paired.
     pub fn direct_hello(&self) -> Option<Vec<u8>> {

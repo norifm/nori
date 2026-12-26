@@ -116,6 +116,16 @@ impl JamSeal {
         Some(JamSeal { key: bytes32(key)?, host: signer.verifying_key(), signer: Some(signer), session: JamSession(random()), lock: Lock::new(), signed: AtomicU64::new(after) })
     }
 
+    /// The number of the last word this device signed: a word with a higher one is newer.
+    pub fn said(&self) -> u64 {
+        self.signed.load(Ordering::Relaxed)
+    }
+
+    /// The next words are numbered from past `after`.
+    pub fn number_from(&self, after: u64) {
+        self.signed.fetch_max(after, Ordering::Relaxed);
+    }
+
     pub fn key_text(&self) -> String {
         b64(&self.key)
     }

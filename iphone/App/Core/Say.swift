@@ -1232,6 +1232,9 @@ enum Say {
         case 4: return L("Too many songs waiting")
         case 5: return L("That device plays from another source.")
         case 6: return L("Connect both devices to the same network")
+        case 7: return L("That device needs a newer nori for the jam.")
+        case 8: return L("A jam on your own network can’t move to another device.")
+        case 9: return L("That device hosts another jam.")
         default: return nil
         }
     }

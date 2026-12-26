@@ -862,7 +862,7 @@ class PlaybackService : MediaLibraryService() {
                 }
                 // The core keeps transfers, pages, time exchanges, lyrics timing and jam ops to itself.
                 is dev.nori.music.ffi.remote.Op.LibraryMarks, is dev.nori.music.ffi.remote.Op.Transfer, is dev.nori.music.ffi.remote.Op.Page, is dev.nori.music.ffi.remote.Op.Clock, is dev.nori.music.ffi.remote.Op.LyricsTiming, is dev.nori.music.ffi.remote.Op.Request,
-                is dev.nori.music.ffi.remote.Op.Decide, is dev.nori.music.ffi.remote.Op.Promote, is dev.nori.music.ffi.remote.Op.Kick, is dev.nori.music.ffi.remote.Op.Admit -> {}
+                is dev.nori.music.ffi.remote.Op.Decide, is dev.nori.music.ffi.remote.Op.Promote, is dev.nori.music.ffi.remote.Op.Kick, is dev.nori.music.ffi.remote.Op.Admit, is dev.nori.music.ffi.remote.Op.JamSet, is dev.nori.music.ffi.remote.Op.JamEnd -> {}
             }
             remoteState()
         }
@@ -1746,7 +1746,7 @@ class PlaybackService : MediaLibraryService() {
                 val at = m.at?.toInt() ?: return@launch
                 val heard = m.rows.take(at + 1).map { it.song }
                 if (heard.lastOrNull()?.key != from) return@launch
-                nori.remotes.command(dev.nori.music.ffi.remote.Op.Replace(heard + songs, at.toUInt(), elsewhere.currentPosition, m.playing, null, false, m.repeat, null, null, null, null))
+                nori.remotes.command(dev.nori.music.ffi.remote.Op.Replace(heard + songs, at.toUInt(), elsewhere.currentPosition, m.playing, null, false, m.repeat, null, null, null, null, null))
                 return@launch
             }
             nori.session.playlistShowShuffle(false)

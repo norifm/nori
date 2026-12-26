@@ -164,7 +164,7 @@ class RemoteDevicePlayer(private val context: Context, private val nori: Nori) :
         val position = if (startPositionMs == C.TIME_UNSET) 0 else startPositionMs
         val shuffled = startsShuffled ?: (mirror?.shuffle == true)
         startsShuffled = null
-        return send(Op.Replace(songs, start.toUInt(), position, true, null, shuffled, mirror?.repeat ?: 0u, null, null, null, null))
+        return send(Op.Replace(songs, start.toUInt(), position, true, null, shuffled, mirror?.repeat ?: 0u, null, null, null, null, null))
     }
 
     override fun handleAddMediaItems(index: Int, mediaItems: MutableList<MediaItem>): ListenableFuture<*> =

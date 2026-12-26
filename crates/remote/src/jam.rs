@@ -206,6 +206,11 @@ impl Jam {
         }
     }
 
+    /// `f` for each song asked for that waits.
+    pub fn each_waiting(&mut self, f: impl FnMut(&mut Song)) {
+        self.waiting.iter_mut().map(|w| &mut w.song).for_each(f);
+    }
+
     /// Who asked for song `id`, if it came in through the jam.
     pub fn added_by(&self, id: &str) -> Option<String> {
         self.added.get(id).cloned()
@@ -281,6 +286,10 @@ pub fn for_guest(state: &mut DeviceState) {
     state.library_sources.clear();
     state.handed_to = None;
     state.page = None;
+    state.takes_jam = false;
+    if let Some(jam) = &mut state.jam {
+        jam.desk = None;
+    }
     let pending = state.jam.iter_mut().flat_map(|j| j.pending.iter_mut().map(|p| &mut p.song));
     for entry in state.entries.iter_mut().chain(pending) {
         entry.starred = false;
