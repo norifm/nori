@@ -1249,6 +1249,12 @@ fn segue(p: &Pair, b: &TrackAnalysis, x: &Cut, l: &Landing, beat: f64, on_grid: 
             sweep.start_ms = m.out_fade_start_ms;
             sweep.end_ms = m.out_fade_end_ms;
         }
+        // An isolated hit can fall below the drum threshold for the
+        // whole bar. Cutting it here also cuts the tail we counted on.
+        if drums && m.reverb.is_none() {
+            m.reverb = Some(short_room(Window { start_ms: ms(lead - ROOM_BEATS * beat).max(0), end_ms: ms(lead) }));
+            ring_room(&mut m, p.room);
+        }
         if let Some(r) = &mut m.reverb {
             r.send.end_ms = r.send.end_ms.min(ms(lead));
             if early {
@@ -1850,7 +1856,7 @@ pub(super) fn reverb_wash(p: &Pair) -> Option<Move> {
     let land = if stop { bar } else { land };
     let fall = if stop { bar - 0.5 * beat } else { bar };
     let mut m = handover(TransitionKind::ReverbWash, x.at - bar, land, at, dur);
-    m.reverb = Some(Reverb { send: Window { start_ms: (bar - 2.0 * beat).round() as i64, end_ms: (bar + 2.0 * beat).round() as i64 }, decay_s: REVERB_DECAY_S, wet_db: REVERB_WET_DB, phrase_db: None, landing_db: None, fill_break: false, low_cut_hz: REVERB_LOW_CUT_HZ });
+    m.reverb = Some(short_room(Window { start_ms: (bar - 2.0 * beat).round() as i64, end_ms: (bar + 2.0 * beat).round() as i64 }));
     (m.out_fade_start_ms, m.out_fade_end_ms) = (fall.round() as i64, (bar + 2.0 * beat).round() as i64);
     (m.in_fade_start_ms, m.in_fade_end_ms) = (land.round() as i64, (land + REVERB_IN_BARS * bar).round() as i64);
     m.in_gain_db = loudness_trim(Some(a), Some(b), s);
@@ -1860,6 +1866,10 @@ pub(super) fn reverb_wash(p: &Pair) -> Option<Move> {
 }
 
 const REVERB_DECAY_S: f32 = 3.5;
+
+fn short_room(send: Window) -> Reverb {
+    Reverb { send, decay_s: REVERB_DECAY_S, wet_db: REVERB_WET_DB, phrase_db: None, landing_db: None, fill_break: false, low_cut_hz: REVERB_LOW_CUT_HZ }
+}
 
 /// A reverb's room to ring: the mix runs on at least [`RING_MS_PER_DECAY_S`] a second of its decay past its send's end,
 /// the outgoing song gone or not, so it rings on by itself before the mixer fades it over the last half of that; within

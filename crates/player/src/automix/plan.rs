@@ -6400,6 +6400,23 @@ mod tests {
     }
 
     #[test]
+    fn clearing_the_last_drum_for_a_quiet_word_leaves_a_short_tail() {
+        let mut tail = Edge { levels: vec![20; Edge::LEVELS], parts: vec![180; 4 * Edge::LEVELS], ..Edge::default() };
+        // A final hit at 234.12 s is loud for one beat but leaves the rest of the bar free.
+        tail.parts[..Edge::LEVELS - 28].fill(20);
+        let a = profiled(TrackAnalysis { tail: Some(tail), ..track(120.) }, band);
+        let mut b = quiet_first_line();
+        b.vocals.push(crate::types::VocalSpan { start_ms: 100, end_ms: 1_800 });
+        let p = moves::segues(&unmatched(&a, &b, &dj())).into_iter().map(|m| m.plan)
+            .find(|m| m.opening.is_some() && hits_at(m, 100) == 234_120).expect("a quiet answer on the last hit");
+        let word = hits_at(&p, b.vocal_start_ms) - p.out_start_ms;
+        assert!(p.out_fade_end_ms <= word + 125);
+        let r = p.reverb.expect("leave the room under the word");
+        assert_eq!(r.send.end_ms, word);
+        assert!(r.decay_s <= 4.0 && r.wet_db < 0.0);
+    }
+
+    #[test]
     fn a_word_before_a_breath_can_open_over_the_last_two_fading_beats() {
         let tail = Edge { levels: vec![40; Edge::LEVELS], parts: vec![180; 4 * Edge::LEVELS], ..Edge::default() };
         let mut a = profiled(TrackAnalysis { tail: Some(tail), stop_ms: 237_400, lufs: -12.0, ..track(120.) }, band);
