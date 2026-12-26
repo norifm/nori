@@ -312,6 +312,12 @@ impl Library for CoreLibrary {
         store.fetch_ahead(self.bytes.clone(), ahead_songs(self.client.precache_now(), next), Some(measuring_ahead(&self.analyses, self.client.session().clone())));
     }
 
+    fn cancel_ahead(&mut self) {
+        if let Some(store) = &self.store {
+            store.fetch_ahead(self.bytes.clone(), Vec::new(), None);
+        }
+    }
+
     fn taker(&self, id: &ItemKey, hint: Option<&str>) -> Option<Listening> {
         self.analyses.measure_as_it_comes(id, hint, false)
     }
