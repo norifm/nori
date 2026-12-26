@@ -218,6 +218,10 @@ impl Ear {
     /// How far and how long everything together sinks in `m` under both songs around it, dB times seconds: with the filters,
     /// the room and what the songs themselves do there.
     pub fn hole(&self, m: &TransitionPlan) -> f64 {
+        self.hole_from(m, -EARLY_STEPS * STEP)
+    }
+
+    pub(super) fn hole_from(&self, m: &TransitionPlan, from: i64) -> f64 {
         let gains = super::super::mixer::deck_gains(m);
         let (dur, last) = (m.duration_ms as f64, gains(m.duration_ms as f64).1);
         let square = |x: f64| x * x;
@@ -236,7 +240,7 @@ impl Ear {
         // The room, in the share it loses a step.
         let ring = m.reverb.map_or(0.0, |r| 10f64.powf(-6.0 * STEP as f64 / 1000.0 / f64::from(r.decay_s).max(0.1)));
         let (mut room, mut sunk, mut run) = (0.0, 0.0, [around; 3]);
-        for i in -EARLY_STEPS..m.duration_ms / STEP {
+        for i in from / STEP..m.duration_ms / STEP {
             let t = (i * STEP + STEP / 2) as f64;
             let (x, y) = gains(t.max(0.0));
             let heard = |p: [f32; 4], [low, high]: [f64; 2]| f64::from(p[BASS]) * low + f64::from(p[DRUMS] + p[BAND] + p[VOICE]) * high;

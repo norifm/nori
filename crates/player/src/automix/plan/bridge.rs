@@ -1952,6 +1952,24 @@ fn exposed_line(a: &TrackAnalysis, at: i64) -> bool {
         .any(|t| voice.db(t, 1_000 / STEP).is_some_and(|db| db >= a.lufs - SUNK_DB))
 }
 
+/// A last word can come back up inside what looks like a continuous fade
+/// over longer windows. Require both a timed line through it and a rise
+/// sustained for three blocks. The line time alone can run into silence.
+pub(super) fn returning_word(a: &TrackAnalysis) -> Option<i64> {
+    let end = a.vocals.last()?.end_ms;
+    let from = end - WORDS_MS as i64;
+    if from <= a.vocal_end_ms || end > a.duration_ms { return None; }
+    let tail = Levels::outro(a)?;
+    let blocks = (1..=WORDS_MS as i64 / STEP).map(|i| from + i * STEP);
+    let rises = blocks.clone().skip(2).any(|t| {
+        let (Some(level), Some(was)) = (tail.db(t - 3 * STEP, 3), tail.db(t - 11 * STEP, 8)) else { return false };
+        level > was + 6.0 && level > a.lufs - 10.0
+            && super::moves::sings_over(a, a.tail.as_ref(), true, (t - 2 * STEP) as f64, super::moves::LEAD_UNDER_DB) == Some(true)
+    });
+    if !rises { return None; }
+    blocks.rev().find(|&t| tail.db(t - STEP, 1).is_some_and(|db| db >= a.lufs - SUNK_DB))
+}
+
 /// Where a recorded fade-out stops holding up the next song, ms, in `style`, and where it is [`SUNK_DB`] down.
 pub(super) fn fades_from(a: &TrackAnalysis, style: crate::types::MixStyle) -> Option<(i64, i64)> {
     let deep = sinks_at(a, SUNK_DB);

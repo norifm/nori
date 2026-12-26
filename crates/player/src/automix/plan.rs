@@ -1847,7 +1847,21 @@ fn clearer_switch(mix: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ro
         return None;
     }
     let why_not = if clash { VOCALS_OVERLAP } else if solo { "the first voice would be buried" } else { "on one beat both sink" };
-    let (score, m) = clean_switch(&Pair { a, b: Some(b), room, s, why_not }, Some(&ear))?;
+    let pair = Pair { a, b: Some(b), room, s, why_not };
+    if s.filter_effects && clash {
+        if let Some(mut answer) = moves::after_return(&pair, b) {
+            soften(&mut answer);
+            // Until the old fader moves we're hearing the recorded pause
+            // before the last word. Count any gap the switch itself makes.
+            let heard = ear.hear(&answer);
+            if ear.hole_from(&answer, answer.out_fade_start_ms) <= HOLE_MATCHED_MOST && heard.voices_s <= CLASH_LEAST_S
+                && heard.cut_s <= LINE_LOST_S && opening_cost(&answer, b, s.style) <= OPENING_SUNG_COST {
+                answer.takeover_ms = bridge::takeover(&answer, a, b);
+                return Some(answer);
+            }
+        }
+    }
+    let (score, m) = clean_switch(&pair, Some(&ear))?;
     let remaining = ear.hole(&m.plan);
     let opens_singing = b.vocal_end_ms > 0 && b.vocal_start_ms <= m.plan.in_start_ms + MIN_FADE_MS;
     if remaining > HOLE_MATCHED_MOST || !clash && score <= SWITCH_LEAST && !(opens_singing && (solo || remaining <= HOLE_FREE)) {
@@ -5125,6 +5139,29 @@ mod tests {
         a.vocals.clear();
         for bar in &mut a.outro_bars { bar.level_db = 0.0; }
         assert!(fade(&a) < a.exit_ms);
+    }
+
+    #[test]
+    fn a_quiet_line_returns_after_the_apparent_fade() {
+        let last = crate::types::VocalSpan { start_ms: 208_000, end_ms: 234_000 };
+        let edge = Edge { levels: vec![70; Edge::LEVELS], parts: vec![180; 4 * Edge::LEVELS], ..Edge::default() };
+        // The last syllable is quieter than the chorus and ends a second
+        // before the lyric time. An uninterrupted fade would have no rise.
+        let voice = Edge::LEVELS - 40..Edge::LEVELS - 35;
+        let mut a = profiled(TrackAnalysis {
+            tail: Some(edge), vocals: vec![last], vocal_end_ms: 225_000, ..track(120.)
+        }, band);
+        let b = profiled(track(95.), band);
+        let answer = |a: &TrackAnalysis| moves::after_return(&unmatched(a, &b, &dj()), &b);
+        assert!(answer(&a).is_none());
+        a.tail.as_mut().unwrap().levels[voice.clone()].fill(32);
+        assert!(answer(&a).is_none(), "no voice at the time the lyrics suggest");
+        a.tail.as_mut().unwrap().parts[3 * Edge::LEVELS..][voice].fill(32);
+        let p = answer(&a).expect("a line after the rest");
+        assert!((hits_at(&p, p.in_start_ms) - 233_000).abs() <= 250);
+        assert!(p.out_start_ms + p.out_fade_start_ms >= 232_750);
+        a.vocals.clear();
+        assert!(answer(&a).is_none(), "a level change alone is not a word");
     }
 
     #[test]

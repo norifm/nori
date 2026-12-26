@@ -710,6 +710,33 @@ pub(super) fn last_bar(p: &Pair, b: &TrackAnalysis) -> Option<TransitionPlan> {
     Some(m)
 }
 
+/// At the end of a quiet last line, answer on its beat. With a long
+/// instrumental pickup, bring that in under the line and land on the bar.
+pub(super) fn after_return(p: &Pair, b: &TrackAnalysis) -> Option<TransitionPlan> {
+    let a = p.a;
+    let word = bridge::returning_word(a)? as f64;
+    let (beat, on_grid) = beat_of(a)?;
+    if !on_grid { return None; }
+    let bar = Bars::leaving(a, beat).from(word + 0.25 * beat);
+    if bar + beat > p.room.out_dur as f64 || drums_on(a, a.vocal_end_ms as f64, bar) {
+        return None;
+    }
+    landings(b, p.room.in_dur).into_iter().find_map(|l| {
+        let pickup = matches!(l.cue, Cue::Hit | Cue::Fill);
+        if l.from > b.silence_start_ms as f64 + beat || pickup && (l.at - l.from < bar_ms(a) || sings_before(b, l.at - 0.25 * beat)) {
+            return None;
+        }
+        let at = if pickup { bar } else { bar - ((bar - word) / beat).round() * beat };
+        let cut = Cut { at, cost: 0.0, on_line: false, chord: false };
+        let mut m = segue(p, b, &cut, &l, beat, on_grid)?.plan;
+        if pickup {
+            m.in_fade_end_ms = m.in_fade_end_ms.max((l.at - l.from).round() as i64 - MIN_FADE_MS);
+        }
+        m.reason += ", keeping the quiet last line";
+        Some(m)
+    })
+}
+
 /// A band can stop under the last word. Answer on the next beat, or
 /// directly after the word if both lines stand alone.
 fn after_last_word(p: &Pair, b: &TrackAnalysis, beat: f64) -> Option<Move> {
