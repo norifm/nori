@@ -365,9 +365,14 @@ impl Attention {
 #[inline]
 fn weigh(scores: &[f32], weights: &mut [float16x8_t]) -> float16x8_t {
     const FLOOR: f32 = -11.7;
-    // Raise every weight by 2^3 so the smallest ones stay normal numbers.
-    const BIAS: i16 = 15 + 3;
-    let all = |v: f32| half(&[v; 8]);
+    let all = |v: f32| {
+        let four = vcvt_f16_f32(vdupq_n_f32(v));
+        vcombine_f16(four, four)
+    };
+    // Half floats from 1024 through 2047 are consecutive integers. Adding this bias
+    // rounds the octave and leaves its exponent in the low bits. Beyond the usual
+    // bias of 15, three more powers of two keep the smallest weights normal.
+    let bias = all(1024. + 15. + 3.);
     let (floor, per_octave) = (all(FLOOR), all(std::f32::consts::LOG2_E));
     // ln(2) in two parts, the first of them exact.
     let (octave, rest) = (all(0.693_359_4), all(-0.000_212_194_44));
@@ -382,12 +387,14 @@ fn weigh(scores: &[f32], weights: &mut [float16x8_t]) -> float16x8_t {
             vcvt_high_f16_f32(vcvt_f16_f32(vsubq_f32(low, top)), vsubq_f32(high, top))
         };
         let x = vmaxq_f16(x, floor);
-        let n = vrndnq_f16(vmulq_f16(x, per_octave));
+        // The floor keeps even the lowest octave (-17) above 1024.
+        let rounded = vaddq_f16(vmulq_f16(x, per_octave), bias);
+        let n = vsubq_f16(rounded, bias);
         let r = vfmsq_f16(vfmsq_f16(x, n, octave), n, rest);
         let p = vfmaq_f16(a, r, vfmaq_f16(b, r, vfmaq_f16(c, r, d)));
-        let power = vshlq_n_s16::<10>(vaddq_s16(vcvtq_s16_f16(n), vdupq_n_s16(BIAS)));
-        // Everything at the floor becomes zero without a mask.
-        vsubq_f16(vmulq_f16(p, vreinterpretq_f16_s16(power)), least)
+        let power = vshlq_n_u16::<10>(vreinterpretq_u16_f16(rounded));
+        // Scaling by a power of two is exact here. Subtract the floor in the same instruction.
+        vfmaq_f16(vnegq_f16(least), p, vreinterpretq_f16_u16(power))
     };
     let (blocks, tail) = scores.as_chunks::<8>();
     let mut total = vdupq_n_f32(0.);
