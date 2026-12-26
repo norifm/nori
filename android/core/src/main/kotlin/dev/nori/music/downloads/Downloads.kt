@@ -543,7 +543,7 @@ class Downloads(
         if (ids.isEmpty() || c == null) return
         // A finished download is the permanent copy; the streamed one is the same bytes twice, so it
         // goes. (A song streamed before it was downloaded lives in both.)
-        for (i in ids.indices) if (done[i]) sources.dropStreamCopies(ids[i])
+        for (i in ids.indices) if (done[i]) sources.dropStreamCopies(c.streamCacheItem(ids[i]))
         runCatching { c.downloadSettle(ids, done) }.onFailure { Log.w(TAG, "could not write ${ids.size} settled downloads", it) }
         val got = ids.filterIndexed { i, _ -> done[i] }
         probeFinished(got)
@@ -714,8 +714,8 @@ class Downloads(
             val table = DefaultDownloadIndex(sources.database).getDownloads().use { c -> buildList { while (c.moveToNext()) add(c.download) } }
             table.mapNotNull { d -> d.request.key?.takeIf { it in pending }?.let { DownloadKnown(it, d.state, d.contentLength, d.bytesDownloaded) } }
         }.getOrDefault(emptyList())
-        val r = runCatching { core.downloadRecover(known) }.getOrElse { Log.w(TAG, "could not recover the queue", it); return }
-        for (id in r.finished) sources.dropStreamCopies(id)
+        val (owner, r) = runCatching { core.let { it to it.downloadRecover(known) } }.getOrElse { Log.w(TAG, "could not recover the queue", it); return }
+        for (id in r.finished) sources.dropStreamCopies(owner.streamCacheItem(id))
         if (r.finished.isNotEmpty()) { probeFinished(r.finished); publish(); readBack(r.finished) }
         for (f in r.failed) progress.getOrPut(f.id) { MutableStateFlow(f.progress) }
         if (r.failed.isNotEmpty()) main.post { refreshMarks() }

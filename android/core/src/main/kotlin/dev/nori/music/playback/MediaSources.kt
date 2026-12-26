@@ -422,8 +422,9 @@ class MediaSources(private val context: Context, private val clientOf: () -> Cli
      * The stream cache's copy of [id] (a whole one first) by its key, and whether it is whole; none. For the
      * perf build's timeline, which says where a song played from; asked once a song.
      */
-    fun streamCopy(id: String): Pair<String, Boolean>? {
-        val keys = streamCache.keys.filter { it.startsWith("$id:") }
+    fun streamCopy(id: ItemKey): Pair<String, Boolean>? {
+        val text = dev.nori.music.ffi.model.itemKeyTexts(listOf(id)).single()
+        val keys = streamCache.keys.filter { it.substringBeforeLast(':') == text }
         return keys.firstOrNull { isWhole(streamCache, it) }?.let { it to true } ?: keys.firstOrNull()?.let { it to false }
     }
 

@@ -120,7 +120,7 @@ impl Rig {
         let mut files = HashMap::new();
         for (s, pcm) in &made {
             let bytes = wav(pcm);
-            let mut w = store.writer(&format!("{}:0", s.0)).expect("a writer for the cache");
+            let mut w = store.writer(&format!("{}\u{1f}test:0", s.0)).expect("a writer for the cache");
             assert!(w.write(0, &bytes));
             assert!(w.finish(bytes.len() as u64), "{} is whole in the cache", s.0);
             files.insert(s.0.to_string(), Arc::new(bytes));

@@ -248,13 +248,13 @@ pub struct CoreLibrary {
     pub analyses: Arc<Analyses>,
 }
 
-/// The container a cache key names (`<id>:192opus` is Opus); None for the original file.
+/// The container a cache key names (`<song>:192opus` is Opus); None for the original file.
 pub fn key_format(key: &str) -> Option<String> {
     let q = key.rsplit_once(':')?.1.trim_start_matches(|c: char| c.is_ascii_digit());
     (!q.is_empty()).then(|| q.to_string())
 }
 
-/// The target bitrate (kbps) a stream cache key names (`<id>:128opus` -> 128); None for original
+/// The target bitrate (kbps) a stream cache key names (`<song>:128opus` -> 128); None for original
 /// quality or a download key.
 pub fn key_bit_rate(key: &str) -> Option<u32> {
     if nori_core::stream::download_name_of(key).is_some() {
@@ -1018,7 +1018,7 @@ impl Downloader {
             }
             core.transfers().with(|t| t.followed(&id, transfers::COMPLETED, now));
             drop(w);
-            self.store.drop_copies(&id);
+            self.store.drop_copies(&core.stream_cache_item(id.clone()));
             self.analyses.saved(vec![id]);
         }
     }

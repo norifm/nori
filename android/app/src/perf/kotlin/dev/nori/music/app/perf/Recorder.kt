@@ -243,7 +243,7 @@ internal class Recorder(private val app: Application) : PerfHooks.Recorder, Play
             // A song the queue does not know comes back with its id only.
             val key = dev.nori.music.ffi.model.itemKeysOf(listOf(id)).single()
             val s = nori.session.queueSongs(listOf(key)).firstOrNull()
-            val copy = if (s != null) runCatching { nori.sources.streamCopy(id) }.getOrNull() else null
+            val copy = if (s != null) runCatching { nori.sources.streamCopy(nori.core.streamCacheItem(key)) }.getOrNull() else null
             val song = PerfSong(
                 id = id, title = s?.title?.ifEmpty { null } ?: id, artist = s?.artist.orEmpty(), suffix = s?.suffix.orEmpty(),
                 bitRate = s?.bitRate?.toInt() ?: 0, samplingRate = s?.samplingRate?.toInt() ?: 0, bitDepth = s?.bitDepth?.toInt() ?: 0,

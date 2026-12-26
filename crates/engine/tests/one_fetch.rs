@@ -213,11 +213,11 @@ fn skip_resumes_fetch_ahead() {
     assert!(rig.until(120, |r| r.engine.status().index == Some(2) && r.engine.status().position_ms > 5_000), "k3 plays: {:?}", rig.engine.status());
     rig.settle();
     // The rest comes at once, in the same burst.
-    rig.whole.until(|_| rig.store.cached("k3:0").is_some());
+    rig.whole.until(|_| rig.store.cached("k3\u{1f}test:0").is_some());
     assert_eq!(rig.sent("k3"), rig.len("k3"), "k3 crossed the network once: {:?}", rig.net.requests.lock());
     let k3: Vec<u64> = rig.net.requests.lock().iter().filter(|(id, _)| id == "k3").map(|(_, from)| *from).collect();
     assert!(k3.len() == 2 && k3[0] == 0 && k3[1] > 0, "the player asked only for the rest: {k3:?}");
-    assert!(rig.store.cached("k3:0").is_some(), "and the whole of it is kept");
+    assert!(rig.store.cached("k3\u{1f}test:0").is_some(), "and the whole of it is kept");
 }
 
 /// Where the rhythm model runs outside (the web's own worker), it is handed both ends of each song measured as it came,

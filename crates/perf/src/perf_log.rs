@@ -998,7 +998,7 @@ pub struct PerfSong {
     pub channels: i32,
     /// Played from a finished download.
     pub downloaded: bool,
-    /// Stream cache key (`<id>:<quality>`, empty if none) and whether the entry is complete.
+    /// Stream cache key (`<source-qualified song>:<quality>`, empty if none) and whether the entry is complete.
     pub cache_key: String,
     pub cached_whole: bool,
 }

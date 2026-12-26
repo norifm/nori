@@ -1,5 +1,5 @@
 //! The songs whole in the platform's stream cache, which play without a network until they are evicted.
-//! The cache knows only its keys (`<song>:<quality>`) and drops songs by itself, so nothing here is taken
+//! The cache knows only its keys (`<source-qualified song>:<quality>`) and drops songs by itself, so nothing here is taken
 //! as still there without asking it: `stream_cached` keeps what each song was when its last piece came,
 //! and which key it is under.
 
@@ -51,14 +51,13 @@ pub(crate) struct Cached {
     copies: Mutex<HashMap<ItemKey, Vec<String>>>,
 }
 
-/// The song a stream cache key is of; None for a key that names no quality.
-fn song_of(key: &str) -> Option<ItemKey> {
-    let (song, _) = key.rsplit_once(':')?;
-    (!song.is_empty() && !crate::is_radio(song)).then(|| ItemKey::from_text(song))
-}
-
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Core {
+    /// The absolute song identity used to evict all qualities after a download finishes.
+    pub fn stream_cache_item(&self, id: ItemKey) -> ItemKey {
+        ItemKey { source: Some(id.source.unwrap_or_else(|| self.id.clone())), ..id }
+    }
+
     /// Songs stream into `cache` from now on. Lists it, so not for a thread that may not wait.
     pub fn stream_cache_opened(&self, cache: Arc<dyn StreamCache>) {
         *self.cached.cache.lock() = Some(cache);
@@ -70,7 +69,7 @@ impl Core {
     /// The song under `key` became whole in the stream cache. Its details are kept with it: a provider's
     /// song is in no index to look them up in later.
     pub fn stream_cached(&self, key: String) {
-        let Some(id) = song_of(&key).map(|id| self.as_own(id)) else { return };
+        let Some(id) = self.cached_item(&key) else { return };
         let Some(song) = self.session.song(&id).filter(|s| !s.title.is_empty()).or_else(|| self.indexed_song_of(&id)) else { return };
         let kept = self.db.lock().execute(&db::items::add_cached_sql(), rusqlite::params_from_iter(db::items::cached_params(&song, &key, db::now_ms())));
         if let Err(e) = kept {
@@ -84,9 +83,19 @@ impl Core {
 }
 
 impl Core {
-    /// `id` as this profile keys it: a member's song cached from its group, in the member's own profile.
-    fn as_own(&self, id: ItemKey) -> ItemKey {
-        ItemKey { source: id.source.filter(|s| *s != self.id), ..id }
+    /// A shared cache may report another profile's completion after a switch. Legacy
+    /// keys without an owner cannot be attributed safely, even if a database row remains.
+    fn cached_item(&self, key: &str) -> Option<ItemKey> {
+        let (song, quality) = key.rsplit_once(':')?;
+        let (id, owner) = song.split_once(ItemKey::SOURCE_MARK)?;
+        if id.is_empty() || owner.is_empty() || quality.is_empty() || crate::is_radio(id) {
+            return None;
+        }
+        if owner == self.id {
+            return Some(ItemKey::own(id));
+        }
+        self.source(owner)?;
+        Some(ItemKey { id: id.into(), source: Some(owner.into()) })
     }
 
     /// Brings the rows in line with what the cache holds: evicted songs go, and songs cached before they
@@ -108,8 +117,10 @@ impl Core {
             db::decoded(rows, "cached songs")?.into_iter().collect()
         };
         // A song may have become whole since the listing.
-        let gone: Vec<&String> = noted.iter().filter(|k| !whole.contains(*k) && cache.first_held(vec![k.to_string()]) == Ok(None)).collect();
-        let found: Vec<(String, Song)> = whole.iter().filter(|k| !noted.contains(*k)).filter_map(|k| Some((k.clone(), self.indexed_song_of(&self.as_own(song_of(k)?))?))).collect();
+        let gone: Vec<&String> = noted.iter().filter(|k| {
+            !k.contains(ItemKey::SOURCE_MARK) || (!whole.contains(*k) && cache.first_held(vec![k.to_string()]) == Ok(None))
+        }).collect();
+        let found: Vec<(String, Song)> = whole.iter().filter(|k| !noted.contains(*k)).filter_map(|k| Some((k.clone(), self.indexed_song_of(&self.cached_item(k)?)?))).collect();
         let mut c = self.db.lock();
         if !gone.is_empty() || !found.is_empty() {
             let tx = c.transaction()?;
@@ -205,23 +216,84 @@ mod tests {
     }
 
     #[test]
+    fn removing_a_profile_does_not_transfer_its_cached_stream() {
+        let dir = nori_testdir::TempDir::new("stream-owners");
+        let db = dir.join("nori.db").display().to_string();
+        let a = crate::providers::fake::source(db.clone(), "a");
+        let b = crate::providers::fake::source(db, "b");
+        let shelf = Arc::new(Shelf::default());
+        let id = ItemKey::own("f-1");
+        for c in [&a, &b] {
+            db::index(&mut c.core.db.lock(), &[], &[], &[song(&id.id)]).unwrap();
+        }
+        let key = a.resolve(id.clone(), false, false).unwrap().key;
+        shelf.0.lock().push(key.clone());
+        a.core.stream_cache_opened(shelf.clone());
+        assert_eq!(ids(&a.core), ["f-1"]);
+        db::forget_server(&b.core.db.lock(), "a").unwrap();
+        b.core.stream_cache_opened(shelf.clone());
+        assert!(ids(&b.core).is_empty());
+        assert_eq!(b.core.cached_copy(&id), None);
+        assert_ne!(b.resolve(id.clone(), false, false).unwrap().key, key);
+        b.core.stream_cached(key);
+        assert_eq!(b.core.cached_copy(&id), None);
+    }
+
+    #[test]
+    fn legacy_streams_are_ignored_even_with_an_existing_row() {
+        let (c, _) = client(NetProfile { url: "h".into(), ..Default::default() });
+        let shelf = Arc::new(Shelf::default());
+        let old = song("old");
+        db::index(&mut c.core.db.lock(), &[], &[], &[old.clone(), song("untracked")]).unwrap();
+        c.core.db.lock().execute(&db::items::add_cached_sql(), rusqlite::params_from_iter(db::items::cached_params(&old, "old:0", 1))).unwrap();
+        *shelf.0.lock() = vec!["old:0".into(), "untracked:0".into()];
+        c.core.stream_cache_opened(shelf);
+        c.core.stream_cached("old:0".into());
+        assert_eq!(c.core.cached_copy(&ItemKey::own("old")), None);
+        assert!(ids(&c.core).is_empty());
+    }
+
+    #[test]
+    fn a_group_and_its_member_share_one_stream() {
+        let dir = nori_testdir::TempDir::new("stream-member");
+        let db = dir.join("nori.db").display().to_string();
+        let group = crate::providers::fake::source(db.clone(), "group");
+        let member = crate::providers::fake::source(db, "member");
+        group.core.source_added("member".into(), member.clone()).unwrap();
+        let own = ItemKey::own("f-1");
+        let from_member = member.core.stream_cache_item(own.clone());
+        let key = member.resolve(own.clone(), false, false).unwrap().key;
+        assert_eq!(group.resolve(from_member.clone(), false, false).unwrap().key, key);
+        assert_eq!(group.core.stream_cache_item(from_member.clone()), from_member);
+        let shelf = Arc::new(Shelf::default());
+        shelf.0.lock().push(key.clone());
+        group.core.stream_cache_opened(shelf.clone());
+        group.core.session.register(vec![Song { source: from_member.source.clone(), ..song("f-1") }]);
+        group.core.stream_cached(key.clone());
+        assert_eq!(group.core.cached_copy(&from_member), Some(key.clone()));
+        assert_eq!(group.core.cached_copy(&own), None);
+        member.core.stream_cache_opened(shelf);
+        assert_eq!(member.core.cached_copy(&own), Some(key));
+    }
+
+    #[test]
     fn follows_what_the_cache_holds() {
         let (c, _) = client(NetProfile { url: "h".into(), ..Default::default() });
         let shelf = Arc::new(Shelf::default());
-        // Cached by a version that noted nothing: known through the index; without it, nothing to show.
+        // Whole before its completion was noted: known through the index; without it, nothing to show.
         crate::db::index(&mut c.core.db.lock(), &[], &[], &[song("old")]).unwrap();
-        *shelf.0.lock() = vec!["old:0".into(), "unknown:0".into()];
+        *shelf.0.lock() = vec!["old\u{1f}t:0".into(), "unknown\u{1f}t:0".into()];
         c.core.stream_cache_opened(shelf.clone());
         assert_eq!(ids(&c.core), ["old"]);
 
         // A provider's song is in no index: its details are the queue's.
         c.core.session.register(vec![song("ext-deezer-1")]);
-        for key in ["ext-deezer-1:0", "ext-deezer-1:192opus"] {
+        for key in ["ext-deezer-1\u{1f}t:0", "ext-deezer-1\u{1f}t:192opus"] {
             shelf.0.lock().push(key.into());
             c.core.stream_cached(key.into());
         }
         let provider = ItemKey::own("ext-deezer-1");
-        assert_eq!(c.core.cached_copy(&provider).as_deref(), Some("ext-deezer-1:192opus"), "the newest copy");
+        assert_eq!(c.core.cached_copy(&provider).as_deref(), Some("ext-deezer-1\u{1f}t:192opus"), "the newest copy");
         assert_eq!(ids(&c.core), ["ext-deezer-1", "old"], "newest first, two copies once");
         assert_eq!(c.core.cached_songs().unwrap()[0].title, "Title ext-deezer-1");
 
@@ -232,9 +304,9 @@ mod tests {
         assert_eq!(ids(&c.core), ["ext-deezer-1", "old"]);
 
         // Evicted without a word: gone at once, copy by copy.
-        shelf.0.lock().retain(|k| k != "ext-deezer-1:192opus");
-        assert_eq!(c.core.cached_copy(&provider).as_deref(), Some("ext-deezer-1:0"));
-        shelf.0.lock().retain(|k| k == "old:0");
+        shelf.0.lock().retain(|k| k != "ext-deezer-1\u{1f}t:192opus");
+        assert_eq!(c.core.cached_copy(&provider).as_deref(), Some("ext-deezer-1\u{1f}t:0"));
+        shelf.0.lock().retain(|k| k == "old\u{1f}t:0");
         assert_eq!((c.core.cached_copy(&provider), ids(&c.core)), (None, vec!["old".to_string()]));
 
         // Downloaded, it is a download's.

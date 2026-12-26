@@ -753,7 +753,7 @@ mod tests {
     fn songs_play_from_the_providers_addresses() {
         let (c, _) = fake();
         let t = c.resolve(ItemKey::own("f-1"), false, false).unwrap();
-        assert_eq!((t.url.as_str(), t.key.as_str()), ("fake:f-1", "f-1:0"));
+        assert_eq!((t.url.as_str(), t.key.as_str()), ("fake:f-1", "f-1\u{1f}fake:0"));
         let opens = c.stream_resolver().unwrap();
         assert_eq!(opens.resolve(&t.url).unwrap().unwrap(), "https://fake.example/f-1");
         c.session().register(album().songs);

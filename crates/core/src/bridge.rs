@@ -188,17 +188,17 @@ pub(crate) mod tests {
             shelf.0.lock().push(key.into());
             c.core.stream_cached(key.into());
         };
-        cache("on3:192opus");
+        cache("on3\u{1f}t:192opus");
         assert!(matches!(c.core.bridge_take(), BridgeTake::Jump { index: 2 }), "still queued");
         c.core.session.moved_to(2);
-        cache("kept:192opus");
+        cache("kept\u{1f}t:192opus");
         match c.core.bridge_take() {
             BridgeTake::Bridged { edit } => assert_eq!(edit.songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["kept"]),
             t => panic!("{t:?}"),
         }
-        assert_eq!(c.resolve_now(&ItemKey::own("kept")).unwrap().key, "kept:192opus", "bridging, the copy that is here plays");
+        assert_eq!(c.resolve_now(&ItemKey::own("kept")).unwrap().key, "kept\u{1f}t:192opus", "bridging, the copy that is here plays");
         shelf.0.lock().clear();
-        assert_eq!(c.resolve_now(&ItemKey::own("kept")).unwrap().key, "kept:0", "evicted");
+        assert_eq!(c.resolve_now(&ItemKey::own("kept")).unwrap().key, "kept\u{1f}t:0", "evicted");
     }
 
     /// The parked queue comes back when the server answers a ping, on the parked song or another network.

@@ -1068,7 +1068,7 @@ pub(crate) mod tests {
         let s = song();
         let asked = LyricsLookup { services: vec![], plugins: false, ..lrclib() };
         let shelf = Arc::new(crate::cached::Shelf::default());
-        let key = format!("{}:0", s.id);
+        let key = format!("{}\u{1f}t:0", s.id);
         shelf.0.lock().push(key.clone());
         c.core.stream_cache_opened(shelf.clone());
         c.core.session.register(vec![s.clone()]);

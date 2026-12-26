@@ -1,4 +1,4 @@
-//! Songs on disk in a client-named directory: the stream cache (by the core's `<id>:<quality>` keys)
+//! Songs on disk in a client-named directory: the stream cache (by the core's `<source-qualified song>:<quality>` keys)
 //! and downloads (by id), as plain files.
 //!
 //! A streamed song is written as it loads and becomes an entry only when whole; until then it is a
@@ -641,7 +641,7 @@ impl Store {
         }
     }
 
-    /// Drops every cached copy of song `id`, at any quality (`<id>:<quality>` keys): the order knows them
+    /// Drops every cached copy of the source-qualified song `id`, at any quality: the order knows them
     /// all once the cache was counted, without listing the folder.
     pub fn drop_copies(&self, id: &ItemKey) {
         let mut h = self.held.lock();
