@@ -155,16 +155,20 @@ impl Client {
     /// One whole album not already queued or played, ranked by [`rank`]: the first with at least
     /// [`ALBUM_MIN`] songs. None when every one is shorter (singles).
     async fn next_album(&self, seeds: &[Song], basis: AutoFillBasis, queue: &[ItemKey], left_out: &HashSet<ItemKey>, allowed: Allowed) -> Refill {
-        let played: HashSet<ItemKey> = self.core.session.albums(queue.to_vec()).into_iter().collect();
+        let played = self.core.session.queued_albums(queue, allowed.remote);
         let candidates = self.album_candidates(seeds, basis, queue, left_out, allowed).await.unwrap_or_default();
         let seed_albums: HashSet<ItemKey> = seeds.iter().filter_map(|s| Some(ItemKey { source: s.source.clone(), id: s.album_id.clone()? })).collect();
-        let pool: Vec<ItemKey> = candidates.into_iter().filter(|a| !seed_albums.contains(a) && !played.contains(a)).collect();
+        let pool: Vec<ItemKey> = candidates.into_iter().filter(|a| !seed_albums.contains(a) && !played.ids.contains(a)).collect();
         let ranked = self.turns(Picked::Album, pool);
         // Fetched concurrently, chosen in ranked order.
         let picks: Vec<ItemKey> = ranked.into_iter().take(ALBUM_TRIES).collect();
         let reads = join_all(picks.iter().map(|pick| self.album_songs_keyed(pick, allowed.remote))).await;
         for (pick, read) in picks.into_iter().zip(reads) {
-            let songs: Vec<Song> = read.unwrap_or_default().into_iter().filter(|s| !left_out.contains(&s.key()) && allowed.song(s)).collect();
+            let Ok(mut songs) = read else { continue };
+            if played.overlaps(&songs) {
+                continue;
+            }
+            songs.retain(|s| !left_out.contains(&s.key()) && allowed.song(s));
             if songs.len() >= ALBUM_MIN {
                 return Refill { songs, picked: Some(Picked::Album), album: Some(pick), ..Refill::default() };
             }
@@ -235,10 +239,10 @@ impl Client {
 
     /// `count` whole random library albums not already queued, those `allowed`.
     async fn random_albums(&self, ids: &[ItemKey], count: usize, allowed: Allowed) -> Vec<Song> {
-        let queued: HashSet<ItemKey> = self.core.session.albums(ids.to_vec()).into_iter().collect();
+        let queued = self.core.session.queued_albums(ids, false);
         let read = Read::AlbumList { kind: crate::browse::AlbumSort::Random, size: crate::actions::SHUFFLE_ALBUMS, offset: 0, genre: None };
-        let albums = self.read_now(read).await.map(Page::albums).unwrap_or_default().into_iter().filter(|a| !queued.contains(&a.key()) && allowed.album(a)).collect();
-        let mut fresh = self.library_albums(albums, count).await;
+        let albums = self.read_now(read).await.map(Page::albums).unwrap_or_default().into_iter().filter(|a| !queued.ids.contains(&a.key()) && allowed.album(a)).collect();
+        let mut fresh = self.library_albums(albums, count, |songs| !queued.overlaps(songs)).await;
         fresh.retain(|s| allowed.song(s));
         self.core.session.register(fresh.clone());
         fresh
@@ -744,6 +748,43 @@ pub(crate) mod tests {
 
     fn provider(id: &str, artist: &str) -> Song {
         Song { id: id.into(), artist: artist.into(), album_id: Some("ext-deezer-album-1".into()), is_external: true, ..Default::default() }
+    }
+
+    #[test]
+    fn album_refills_skip_the_library_copy_of_a_provider_album() {
+        let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+        let stream = Song { title: "Two".into(), album: "Live".into(), track: 2, ..provider("ext-deezer-song-2", "Band") };
+        c.core.session.register(vec![stream]);
+        queued(&c, &["ext-deezer-song-2"], 0);
+        no_artists(&fake);
+        fake.route("getSimilarSongs?", &songs_json(&[("one", "local")]));
+        fake.route("id=local", r#"{"subsonic-response":{"status":"ok","album":{"id":"local","name":"Live","song":[
+            {"id":"one","title":"One","albumId":"local"},
+            {"id":"two","title":"Two","albumId":"local","artist":"Band","album":"Live","track":2,"discNumber":1},
+            {"id":"three","title":"Three","albumId":"local"}]}}}"#);
+        // The random fallback offers the same release, then a different band with the same album title.
+        fake.route("getAlbumList2", r#"{"subsonic-response":{"status":"ok","albumList2":{"album":[{"id":"local","name":"Live"},{"id":"other","name":"Live"}]}}}"#);
+        fake.route("id=other", r#"{"subsonic-response":{"status":"ok","album":{"id":"other","name":"Live","song":[
+            {"id":"a","title":"One","albumId":"other"},
+            {"id":"b","title":"Two","albumId":"other","artist":"Other","album":"Live","track":2},
+            {"id":"c","title":"Three","albumId":"other"}]}}}"#);
+        let got = block(c.autofill_as(Some(AutoFillKind::Albums), AutoFillBasis::Similar, true));
+        assert_eq!(ids(&got.songs), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn a_mixed_album_can_still_identify_the_provider_release() {
+        let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+        c.core.session.register(vec![provider("ext-deezer-song-2", "Band")]);
+        queued(&c, &["ext-deezer-song-2"], 0);
+        no_artists(&fake);
+        fake.route("getSimilarSongs?", &songs_json(&[("one", "local")]));
+        fake.route("id=local", r#"{"subsonic-response":{"status":"ok","album":{"id":"local","name":"Live","song":[
+            {"id":"one","title":"One","albumId":"local"},
+            {"id":"two","title":"Two","albumId":"local"},
+            {"id":"ext-deezer-song-3","title":"Three","albumId":"ext-deezer-album-1"}]}}}"#);
+        fake.route("getAlbumList2", r#"{"subsonic-response":{"status":"ok","albumList2":{"album":[{"id":"local","name":"Live"}]}}}"#);
+        assert!(block(c.autofill_as(Some(AutoFillKind::Albums), AutoFillBasis::Similar, true)).songs.is_empty());
     }
 
     #[test]

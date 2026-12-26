@@ -1,7 +1,7 @@
 //! Queued songs by key (their source and id). The platform player holds only keys; everything needing
 //! song data (planner window, ReplayGain, the queue view, the saved queue) reads it here.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use nori_model::{ItemKey, Keyed, Song};
@@ -65,6 +65,29 @@ fn measured_lufs(db: &nori_db::Profile, id: &ItemKey) -> Option<f32> {
     let db = db.rows(&id.source)?;
     let a = nori_automix::store::get(&db.lock(), &id.id).ok().flatten()?;
     Some(a.lufs)
+}
+
+/// Releases already in the queue, including the songs that can change ids after a download.
+#[derive(Default)]
+pub struct QueuedAlbums {
+    pub ids: HashSet<ItemKey>,
+    tracks: HashMap<String, Vec<Arc<Song>>>,
+}
+
+impl QueuedAlbums {
+    /// An album name only narrows the search. Check the source, disc, track and credits as
+    /// the album page does when a provider download changes both ids.
+    pub fn overlaps(&self, songs: &[Song]) -> bool {
+        // On a partially downloaded album, some rows can still carry the original album id.
+        let same_album = |a: &Song, b: &Song| a.source == b.source && a.album_id == b.album_id && a.album == b.album;
+        songs.chunk_by(same_album).any(|group| {
+            let first = &group[0];
+            first.album_id.as_ref().is_some_and(|id| self.ids.contains(&ItemKey { source: first.source.clone(), id: id.clone() }))
+                || self.tracks.get(&first.album).is_some_and(|tracks| {
+                    tracks.iter().any(|song| nori_library::pages::album_playing_row(songs, song, true).is_some())
+                })
+        })
+    }
 }
 
 impl Session {
@@ -174,11 +197,20 @@ impl Session {
         self.store(|s| s.song(id).is_some_and(|song| song.explicit_status == nori_model::ExplicitStatus::Explicit))
     }
 
-    /// The distinct albums of `ids`, as their sources tell them apart.
-    pub fn albums(&self, ids: Vec<ItemKey>) -> Vec<ItemKey> {
+    /// Album ids exclude known releases before fetching. Keep the tracks that could appear under
+    /// another id too: a provider stream can become a library file while it is still queued.
+    pub fn queued_albums(&self, ids: &[ItemKey], remote: bool) -> QueuedAlbums {
         self.store(|s| {
-            let mut seen = std::collections::HashSet::new();
-            ids.iter().filter_map(|id| Some(ItemKey { source: id.source.clone(), id: s.song(id)?.album_id.clone()? })).filter(|a| seen.insert(a.clone())).collect()
+            let mut albums = QueuedAlbums::default();
+            for song in ids.iter().filter_map(|id| s.song(id)) {
+                if let Some(id) = song.album_id.as_ref().filter(|id| !id.is_empty()) {
+                    albums.ids.insert(ItemKey { source: song.source.clone(), id: id.clone() });
+                }
+                if (remote || song.is_provider()) && !song.album.is_empty() {
+                    albums.tracks.entry(song.album.clone()).or_default().push(song.clone());
+                }
+            }
+            albums
         })
     }
 

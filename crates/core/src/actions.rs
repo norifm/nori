@@ -53,13 +53,16 @@ impl Client {
         })
     }
 
-    /// The library songs of the first `wanted` albums that have any; provider albums and songs are skipped
-    /// (playing one makes the server download it).
-    pub(crate) async fn library_albums(&self, albums: Vec<Album>, wanted: usize) -> Vec<Song> {
+    /// The first `wanted` albums with library songs that pass `accept`. Check the whole album before
+    /// dropping provider songs so a mixed album can still be recognized by its provider id.
+    pub(crate) async fn library_albums(&self, albums: Vec<Album>, wanted: usize, accept: impl Fn(&[Song]) -> bool) -> Vec<Song> {
         let mut out = Vec::new();
         let mut found = 0;
         for a in albums.into_iter().filter(|a| !a.is_provider()) {
             let mut songs: Vec<Song> = self.album_songs_keyed(&a.key(), false).await.unwrap_or_default();
+            if !accept(&songs) {
+                continue;
+            }
             songs.retain(|s| !s.is_provider());
             if songs.is_empty() {
                 continue;
@@ -259,7 +262,7 @@ impl Client {
     /// One random library album, whole; refills add more ([`crate::OriginKind::ShuffleAlbums`]).
     pub async fn shuffle_albums(&self) -> NetResult<Vec<Song>> {
         let albums = self.read_now(Read::AlbumList { kind: crate::browse::AlbumSort::Random, size: SHUFFLE_ALBUMS, offset: 0, genre: None }).await?.albums();
-        Ok(self.library_albums(albums, 1).await)
+        Ok(self.library_albums(albums, 1, |_| true).await)
     }
 }
 
