@@ -43,7 +43,10 @@ async fn run(mut fill: Filling, wake: impl Fn()) {
                         body = Some(open);
                         fill.opened(from, Ok((start, len)))
                     }
-                    Err(e) => fill.opened(from, Err(e)),
+                    Err(e) => {
+                        let e = fill.meant(e).await;
+                        fill.opened(from, Err(e))
+                    }
                 },
                 Err(e) => fill.opened(from, Err(e)),
             },

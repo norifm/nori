@@ -355,6 +355,13 @@ pub fn continue_as_guest() -> &'static str {
 pub fn provider_sign_in(name: &str) -> String {
     tr("Sign in to {name}").replace("{name}", name)
 }
+/// Under it, for a profile whose server refuses its login.
+pub fn signed_you_out(name: &str) -> String {
+    tr("{name} signed you out. Sign in again to see your library and likes.").replace("{name}", name)
+}
+pub fn sign_in() -> &'static str {
+    tr("Sign in")
+}
 pub fn looking() -> &'static str {
     tr("Looking…")
 }
@@ -1231,6 +1238,7 @@ pub fn playback_error(kind: nori_core::model::PlaybackError) -> &'static str {
         E::Source => tr("Could not read the song from its source. Check that you still have access."),
         E::Audio => tr("The audio is unsupported or damaged."),
         E::MissingFile => tr("The song file is missing."),
+        E::SignIn => tr("Sign in again."),
         E::Other => tr("Playback failed. Try playing the song again."),
     }
 }
@@ -2062,6 +2070,11 @@ pub fn album<'a>(name: &'a str, id: Option<&str>) -> &'a str {
 /// What a profile is called: its name or address, else its provider's name.
 pub fn profile_label(p: &nori_core::settings::SavedServer, kinds: &nori_core::providers::Kinds) -> String {
     Some(nori_core::settings::label(&p.name, &p.url)).filter(|l| !l.is_empty()).unwrap_or_else(|| provider_name(kinds, p))
+}
+
+/// What `p`'s server is called where the server is meant (the core's `server_called`), else its provider's name.
+pub fn server_called(p: &nori_core::settings::SavedServer, kinds: &nori_core::providers::Kinds) -> String {
+    Some(nori_core::settings::server_called(p.clone())).filter(|l| !l.is_empty()).unwrap_or_else(|| provider_of(kinds, &p.kind).name)
 }
 
 /// What `member` is called among `members`, its group's (the core's `member_label`), else its provider's name.

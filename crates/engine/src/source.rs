@@ -11,8 +11,10 @@
 
 use std::collections::VecDeque;
 use std::fs::File;
+use std::future::Future;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::task::{Context, Poll, Waker};
@@ -56,6 +58,8 @@ pub enum OpenError {
     /// The provider answered that it will not serve the song, and why: not the network's failure, and
     /// not retried.
     Refused(String),
+    /// The server refuses the profile's login: no song of it plays until it is signed in again. Not retried.
+    SignIn,
     /// No answer or next byte within [`Waits::stall_ms`]. Fails a song whose first bytes never come;
     /// a body that stalls half way is asked again from where it stopped.
     TimedOut,
@@ -122,6 +126,7 @@ impl std::fmt::Display for OpenError {
             OpenError::PastEnd { len: None } => f.write_str("past the end"),
             OpenError::Status(status) => write!(f, "HTTP {status}"),
             OpenError::Failed(why) | OpenError::Refused(why) => f.write_str(why),
+            OpenError::SignIn => f.write_str("The server refuses the login"),
             OpenError::TimedOut => f.write_str("The audio stream timed out"),
             OpenError::Moved => f.write_str("The song's source refused it; another is left"),
         }
@@ -775,6 +780,11 @@ pub trait ByteSource: Send + Sync {
     fn unavailable(&self, _url: &str) -> bool {
         false
     }
+
+    /// Whether the server of `url`, which refused the song, refuses the profile's login: asked of it.
+    fn login_refused<'a>(&'a self, _url: &'a str) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
+        Box::pin(std::future::ready(false))
+    }
 }
 
 /// Bytes from a multiple of this on are a stream read from a segment on ([`ByteSource::enter`]): counted
@@ -874,6 +884,8 @@ enum Failure {
     Network,
     /// The server answered with an error status or a refusal.
     Server,
+    /// The server refuses the profile's login.
+    Login,
     Missing,
     /// The loader itself died (panicked): the song's failure.
     Loader,
@@ -1344,6 +1356,15 @@ impl Filling {
         match &self.resolving {
             Some(by) => by.resolve(&self.url),
             None => Ok(self.url.clone()),
+        }
+    }
+
+    /// `e`, a pushed open's failure, as its server means it: a song refused for the login is
+    /// [`OpenError::SignIn`]. Asked before [`Filling::opened`].
+    pub async fn meant(&self, e: OpenError) -> OpenError {
+        match &self.resolving {
+            Some(by) if e.refusal() && by.login_refused(&self.url).await => OpenError::SignIn,
+            _ => e,
         }
     }
 
@@ -2021,6 +2042,7 @@ impl Loader {
         let kind = match by {
             Failure::Network => PlaybackError::Network,
             Failure::Missing => PlaybackError::MissingFile,
+            Failure::Login => PlaybackError::SignIn,
             Failure::Server | Failure::Loader | Failure::Changed => PlaybackError::Source,
         };
         Some((kind, why.clone()))
@@ -2398,7 +2420,7 @@ impl Loaded {
                 // request past the start reads on a song the server gave, from the network or the cache.
                 let fail_fast = from == 0 && self.state.lock().fail_fast;
                 let retries = match e {
-                    OpenError::TimedOut | OpenError::Refused(_) => 0,
+                    OpenError::TimedOut | OpenError::Refused(_) | OpenError::SignIn => 0,
                     _ if fail_fast => 0,
                     OpenError::Status(status) if passes(status) && (from > 0 || self.state.lock().patience == Patience::Full) => RETRIES,
                     OpenError::Status(_) => ANSWERED_RETRIES,
@@ -2408,6 +2430,7 @@ impl Loaded {
                     let mut s = self.state.lock();
                     let by = match e {
                         OpenError::Status(404 | 410) => Failure::Missing,
+                        OpenError::SignIn => Failure::Login,
                         OpenError::Status(_) | OpenError::Refused(_) => Failure::Server,
                         OpenError::TimedOut if s.timeout_is_the_songs() => Failure::Server,
                         _ => Failure::Network,
@@ -3580,19 +3603,20 @@ mod tests {
 
     #[test]
     fn a_refusal_fails_at_once_and_not_on_the_network() {
-        struct No(Mutex<u32>);
+        struct No(Mutex<u32>, OpenError);
         impl ByteSource for No {
             fn open(&self, _: &str, _: u64) -> Result<Body, OpenError> {
                 *self.0.lock() += 1;
-                Err(OpenError::Refused("a preview only".into()))
+                Err(self.1.clone())
             }
         }
-        let s = Arc::new(No(Mutex::new(0)));
-        let l = start(s.clone(), "addr:1", LOAD, Some(3_000));
-        assert!(l.reader().read(&mut [0u8; 16]).is_err());
-        assert_eq!(l.error().as_deref(), Some("a preview only"));
-        assert_eq!(l.playback_failure(), Some((PlaybackError::Source, "a preview only".into())));
-        assert_eq!(*s.0.lock(), 1, "asked once");
+        for (refusal, kind) in [(OpenError::Refused("a preview only".into()), PlaybackError::Source), (OpenError::SignIn, PlaybackError::SignIn)] {
+            let s = Arc::new(No(Mutex::new(0), refusal.clone()));
+            let l = start(s.clone(), "addr:1", LOAD, Some(3_000));
+            assert!(l.reader().read(&mut [0u8; 16]).is_err());
+            assert_eq!(l.playback_failure(), Some((kind, refusal.to_string())));
+            assert_eq!(*s.0.lock(), 1, "asked once");
+        }
     }
 
     /// A server that answers with an error status is asked again: one that may pass (a gateway failing,

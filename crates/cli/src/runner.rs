@@ -454,7 +454,7 @@ impl Runner {
                 *app = App::new(app.shared.clone());
                 (app.mouse, app.images, app.volume, app.protocol, app.offline, app.settings.own, app.colors, app.paint, app.reduced_motion, app.welcome, app.repair, app.unpaired, app.import_serial) = keep;
                 prefs_changed(app);
-                app.rules = self.session.as_ref().map(|s| s.rules()).unwrap_or_default();
+                app.rules_changed(self.session.as_ref().map(|s| s.rules()).unwrap_or_default());
                 app.client = self.session.as_ref().map(|s| std::sync::Arc::downgrade(&s.client)).unwrap_or_default();
                 app.seals = crate::app::Seals(self.session.as_ref().map(|s| s.core.clone()));
                 app.devices.silent = self.o.output == Some(Output::Silent);
@@ -568,7 +568,7 @@ impl Runner {
     fn account_changed(&mut self, app: &mut App) {
         let Some(s) = &self.session else { return };
         let Some(state) = s.account_changed() else { return };
-        app.rules = s.rules();
+        app.rules_changed(s.rules());
         app.excluded = s.core.mix_excluded_songs().unwrap_or_default().into_iter().collect();
         app.dirty = true;
         if let Some(offer) = s.client.sign_in_due(None).filter(|_| state == nori_core::providers::AccountState::Ended) {
@@ -1540,6 +1540,7 @@ impl Runner {
                 self.root.app.settings.update(|p| p.list_prefs.insert(pref.key, pref.value));
                 return prefs_changed(app);
             }
+            Cmd::EditProfile(id) => return app.edit_profile(&id),
             Cmd::RenameProfile(id, name) => {
                 nori_host::profile_renamed(&self.root.app.settings, &id, &name);
                 return prefs_changed(app);
@@ -2029,7 +2030,7 @@ impl Runner {
                     }
                 }
             }
-            Cmd::Quit | Cmd::AskAnyHost(_) | Cmd::Keep(_) | Cmd::Mouse(_) | Cmd::Images(_) | Cmd::Paint(_) | Cmd::Device(_) | Cmd::Login(_) | Cmd::SaveProfile { .. } | Cmd::ImportCert { .. } | Cmd::SwitchServer(_) | Cmd::RenameProfile(..) | Cmd::Scrobbler { .. } | Cmd::NewGroup(_) | Cmd::Grouped { .. } | Cmd::ProfileIcon(..) | Cmd::SourcesShown(..) | Cmd::ProfilePicture(..) | Cmd::PlaceProfile { .. } | Cmd::RemoveProfile(_) | Cmd::ReportCrash(_) | Cmd::ChooseIdentity(_) | Cmd::Setting(..) | Cmd::CheckDownloadLocation(_) | Cmd::SetDownloadLocation { .. } | Cmd::JoinJam(_) | Cmd::OfferSignIn | Cmd::SignInWindow | Cmd::SignIn(_) | Cmd::SignInCode | Cmd::SignOut | Cmd::StopReminding | Cmd::RepairSaid | Cmd::Plugin(_) | Cmd::Backup { .. } | Cmd::Sync(_) => {}
+            Cmd::Quit | Cmd::AskAnyHost(_) | Cmd::Keep(_) | Cmd::Mouse(_) | Cmd::Images(_) | Cmd::Paint(_) | Cmd::Device(_) | Cmd::Login(_) | Cmd::SaveProfile { .. } | Cmd::ImportCert { .. } | Cmd::SwitchServer(_) | Cmd::RenameProfile(..) | Cmd::Scrobbler { .. } | Cmd::NewGroup(_) | Cmd::Grouped { .. } | Cmd::ProfileIcon(..) | Cmd::SourcesShown(..) | Cmd::ProfilePicture(..) | Cmd::PlaceProfile { .. } | Cmd::RemoveProfile(_) | Cmd::EditProfile(_) | Cmd::ReportCrash(_) | Cmd::ChooseIdentity(_) | Cmd::Setting(..) | Cmd::CheckDownloadLocation(_) | Cmd::SetDownloadLocation { .. } | Cmd::JoinJam(_) | Cmd::OfferSignIn | Cmd::SignInWindow | Cmd::SignIn(_) | Cmd::SignInCode | Cmd::SignOut | Cmd::StopReminding | Cmd::RepairSaid | Cmd::Plugin(_) | Cmd::Backup { .. } | Cmd::Sync(_) => {}
         }
     }
 }

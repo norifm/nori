@@ -386,10 +386,10 @@ mod tests {
         core.use_kinds(kinds);
         core.configure_profile(SavedServer { id: "g".into(), kind: ServerKind::Group, members: vec!["nd".into(), "local".into()], ..Default::default() }).unwrap();
         let nd = SavedServer { id: "nd".into(), url: "http://nd".into(), user: "u".into(), password: "p".into(), ..Default::default() };
-        let server = core.open_source(db.clone(), nd, wire.clone(), crate::covers::CoverNet::new()).unwrap();
+        let server = core.clone().open_source(db.clone(), nd, wire.clone(), crate::covers::CoverNet::new()).unwrap();
         db::index(&mut server.core.db.lock(), &[], &[], songs).unwrap();
         let local = SavedServer { id: "local".into(), kind: ServerKind::Local, folders: vec![music.to_string_lossy().into()], ..Default::default() };
-        core.open_source(db, local, wire.clone(), crate::covers::CoverNet::new()).unwrap();
+        core.clone().open_source(db, local, wire.clone(), crate::covers::CoverNet::new()).unwrap();
         Client::new(core, wire, crate::covers::CoverNet::new())
     }
 

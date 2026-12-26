@@ -5,7 +5,7 @@
 mod native;
 mod reads;
 pub(crate) mod rows;
-mod server;
+pub(crate) mod server;
 mod sharing;
 pub(crate) mod wire;
 

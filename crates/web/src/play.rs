@@ -467,7 +467,9 @@ impl Nori {
                     }
                 }
             }
-            if let Some(v) = told(&s) {
+            if matches!(s, Said::Rules) {
+                self.live.tell.say(&crate::signed_out(&self.rules()));
+            } else if let Some(v) = told(&s) {
                 self.live.tell.say(&v);
             }
         }
@@ -1276,6 +1278,7 @@ fn told(s: &Said) -> Option<Value> {
                 PlaybackError::Source => "source",
                 PlaybackError::Audio => "audio",
                 PlaybackError::MissingFile => "missingFile",
+                PlaybackError::SignIn => "signIn",
                 PlaybackError::Other => "other",
             };
             json!({ "kind": "playbackError", "song": id.as_ref().map(|id| id.text()), "error": { "kind": kind, "detail": message } })
@@ -1287,15 +1290,16 @@ fn told(s: &Said) -> Option<Value> {
         Said::Lyrics(_) => return None,
         Said::Search(_) => return None,
         Said::Note(n) => json!({ "kind": "note", "note": note(n) }),
-        Said::Reachable(r) => json!({ "kind": "reachable", "ok": r.is_ok() }),
+        // A server that answers, if only to refuse the login, was reached.
+        Said::Reachable(r) => json!({ "kind": "reachable", "ok": matches!(r, Ok(()) | Err(nori_core::transport::NetError::Api { .. })) }),
         Said::Remote => json!({ "kind": "remote" }),
         Said::JamEnded { host } => json!({ "kind": "jamEnded", "host": host }),
         Said::JamCalled(call) => json!({ "kind": "jamCalled", "call": jam_call(call) }),
         Said::Volume(v) => json!({ "kind": "volume", "volume": v }),
         Said::Curve(_) => return None,
         Said::Starred => json!({ "kind": "starred" }),
-        // The page keeps no downloads and no account pictures, the server it comes from updates it, it has
-        // no plugins, whose rules come late, and the pages' worker syncs imported playlists and the library.
+        // The page keeps no downloads and no account pictures, the server it comes from updates it, `drain`
+        // tells the rules, and the pages' worker syncs imported playlists and the library.
         Said::NetworkBack | Said::Working | Said::Pictured | Said::Update(_) | Said::AnalysisOffer(_) | Said::DownloadAsk(_) | Said::DownloadMobile(_) | Said::Overridden | Said::Rules | Said::Imported | Said::Syncing | Said::OnboardEq(_) => return None,
     })
 }

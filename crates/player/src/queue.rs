@@ -138,6 +138,8 @@ pub enum PlaybackError {
     Audio,
     /// The local file or remote resource is missing.
     MissingFile,
+    /// The server refuses the profile's login: every song of it fails alike until it is signed in again.
+    SignIn,
     Other,
 }
 
@@ -154,13 +156,14 @@ pub enum OnError {
 }
 
 /// What to do when a song will not play: an offload refusal drops offload, a network error goes to the
-/// bridge if enabled and otherwise waits on the song (the songs ahead need the same network), anything
-/// else skips (at most three in a row), else stop.
+/// bridge if enabled and otherwise waits on the song (the songs ahead need the same network), a refused
+/// login stops on the song, anything else skips (at most three in a row), else stop.
 pub fn on_error(kind: PlaybackError, offload_refused: bool, bridge: bool, has_next: bool, errors_in_a_row: u32) -> OnError {
     match kind {
         PlaybackError::Output if !offload_refused => OnError::GiveUpOffload,
         PlaybackError::Network if bridge => OnError::Bridge,
         PlaybackError::Network => OnError::Wait,
+        PlaybackError::SignIn => OnError::Stop,
         _ if has_next && errors_in_a_row < 3 => OnError::Skip,
         _ => OnError::Stop,
     }
@@ -411,6 +414,7 @@ mod tests {
         assert_eq!(on_error(PlaybackError::Network, false, true, true, 0), OnError::Bridge);
         // Every song ahead needs the same network: a skip would only fail again, ten seconds a song.
         assert_eq!(on_error(PlaybackError::Network, false, false, true, 0), OnError::Wait, "no bridge: waits on the song");
+        assert_eq!(on_error(PlaybackError::SignIn, false, true, true, 0), OnError::Stop, "the songs after it need the same login");
         assert_eq!(on_error(PlaybackError::Other, false, true, true, 2), OnError::Skip);
         assert_eq!(on_error(PlaybackError::Other, false, true, true, 3), OnError::Stop);
         assert_eq!(on_error(PlaybackError::Other, false, false, false, 0), OnError::Stop, "nothing after it");

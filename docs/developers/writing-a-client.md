@@ -139,6 +139,21 @@ The desktop and terminal apps run the embedded sign-in page in a child process
 (`crates/sign-in-window`). The child signals when the web view is ready. If it exits before then,
 the client offers cookie paste and keeps the original sign-in URL available to copy.
 
+### A login the server stops taking
+
+When a server refuses the saved login (Subsonic errors 40 to 44), the core lists the profile in
+`ProfileRules::signed_out` and reports the rules. A group lists the members concerned. The profile leaves the
+list when the server takes a login again.
+
+- When an id joins the list, ask once to sign in, naming the server with `server_called`. "Sign in"
+  opens that profile's form filled in. Close the question when the id leaves the list.
+- Show "Signed out" beside the profile while it is listed.
+- Playback stops on the song it cannot load with `PlaybackError::SignIn` instead of skipping on.
+
+Leave retries to the core. It lets one request through every ten seconds and answers the rest
+itself, the covers `CoverNet` loads included (a browser loads its own). Navidrome locks an account for
+20 seconds after a few refused logins, and then refuses the new password too.
+
 ### The profile's connection options
 
 Render `form_fields(info, platform, profile, adding)` in order. It reads

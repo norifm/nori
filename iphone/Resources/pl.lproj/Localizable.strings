@@ -1087,12 +1087,14 @@
 "Sideways" = "Poziomo";
 "Sign in" = "Zaloguj się";
 "Sign in again to download." = "Zaloguj się ponownie, aby pobrać.";
+"Sign in again." = "Zaloguj się ponownie.";
 "Sign in to %1$@" = "Zaloguj się do %1$@";
 "Sign in to %1$@?" = "Zalogować się do %1$@?";
 "Sign in to see listening history across devices." = "Zaloguj się, aby zobaczyć historię słuchania ze wszystkich urządzeń.";
 "Sign in with a code" = "Zaloguj się kodem";
 "Sign out" = "Wyloguj się";
 "Signed in" = "Zalogowano";
+"Signed out" = "Wylogowano";
 "Signed until" = "Podpis ważny do";
 "Signed, and thanks for sticking with us" = "Podpisane. Dzięki, że jesteś z nami";
 "Signing in through a plugin may be against %1$@’s terms. Music still plays without signing in." = "Logowanie przez wtyczkę może naruszać zasady %1$@. Muzyka gra też bez logowania.";

@@ -32,12 +32,23 @@ pub(crate) struct Source {
     pub(crate) client: Arc<Client>,
 }
 
+/// Tells a group that a member's server refuses its login, or takes it again.
+struct MemberRules(std::sync::Weak<Core>);
+
+impl crate::browse::RulesShown for MemberRules {
+    fn rules(&self, _: crate::browse::ProfileRules) {
+        let Some(group) = self.0.upgrade().filter(|g| g.is_group()) else { return };
+        let signed_out: Vec<String> = group.others().into_iter().flat_map(|(_, c)| c.core.rules().signed_out).collect();
+        group.set_rules(crate::browse::ProfileRules { signed_out, ..group.rules() });
+    }
+}
+
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Core {
     /// Opens saved profile `source` as the next of this profile's other sources, over `transport`: a core
     /// of its own on the database at `db_path`, with the kinds this one opens; one open already is opened
     /// again in its place, as it is saved now. Its client.
-    pub fn open_source(&self, db_path: String, source: SavedServer, transport: Arc<dyn Transport>, covers: Arc<crate::covers::CoverNet>) -> nori_model::Result<Arc<Client>> {
+    pub fn open_source(self: Arc<Self>, db_path: String, source: SavedServer, transport: Arc<dyn Transport>, covers: Arc<crate::covers::CoverNet>) -> nori_model::Result<Arc<Client>> {
         let queue = Arc::new(nori_queue::Session::new(self.session.settings.clone()));
         let core = Core::new(db_path, crate::settings::server_db_id(&source.id), queue)?;
         *core.kinds.write() = self.kinds.read().clone();
@@ -53,7 +64,7 @@ impl Core {
     /// `client` is the profile's next other source, `id`: its songs' plays go to its rows, and the
     /// profile reads those rows with its own, its downloads among them, and its mixes draw from them
     /// where the source's rules have mixes.
-    pub(crate) fn source_added(&self, id: String, client: Arc<Client>) -> crate::Result<()> {
+    pub(crate) fn source_added(self: &Arc<Self>, id: String, client: Arc<Client>) -> crate::Result<()> {
         let again = self.sources.read().iter().any(|s| s.id == id);
         {
             let c = self.db.lock();
@@ -63,6 +74,7 @@ impl Core {
             }
         }
         self.session.db.source_opened(id.clone(), &client.core.session.db);
+        client.core.watch_rules(Some(Arc::new(MemberRules(Arc::downgrade(self)))));
         {
             let mut sources = self.sources.write();
             match sources.iter_mut().find(|s| s.id == id) {
@@ -3227,7 +3239,7 @@ pub(crate) mod tests {
         let home_sv = SavedServer { id: "home".into(), url: "http://home".into(), user: "u".into(), password: "p".into(), ..Default::default() };
         core.configure_profile(home_sv.clone()).unwrap();
         let local_sv = SavedServer { id: "local".into(), kind: crate::settings::ServerKind::Local, folders: vec![music.to_string_lossy().into()], ..Default::default() };
-        core.open_source(db, local_sv, wire.clone(), crate::covers::CoverNet::new()).unwrap();
+        core.clone().open_source(db, local_sv, wire.clone(), crate::covers::CoverNet::new()).unwrap();
         let client = Client::new(core, wire.clone(), crate::covers::CoverNet::new());
         client.set_profile(crate::net_profile(&home_sv));
 
@@ -3279,7 +3291,7 @@ pub(crate) mod tests {
         let home_sv = SavedServer { id: "home".into(), url: "http://home".into(), user: "u".into(), password: "p".into(), ..Default::default() };
         core.configure_profile(home_sv.clone()).unwrap();
         let local_sv = SavedServer { id: "local".into(), kind: crate::settings::ServerKind::Local, folders: vec![music.to_string_lossy().into()], ..Default::default() };
-        core.open_source(db, local_sv, wire.clone(), crate::covers::CoverNet::new()).unwrap();
+        core.clone().open_source(db, local_sv, wire.clone(), crate::covers::CoverNet::new()).unwrap();
         let client = Client::new(core, wire.clone(), crate::covers::CoverNet::new());
         client.set_profile(crate::net_profile(&home_sv));
 

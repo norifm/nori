@@ -27,14 +27,20 @@ struct Profile: Identifiable {
     @MainActor var called: String { text("label").isEmpty ? provider : text("label") }
     /// What its provider is called: a plugin that isn't installed here as another device says.
     @MainActor var provider: String { Sources.name(kind, elsewhere: text("provider")) }
+    /// What its server is called where the server is meant, never who signs in.
+    @MainActor var server: String { text("server").isEmpty ? called : text("server") }
     var name: String { text("name") }
     /// What it waits for before it opens here, by the core's name; nil for one that opens.
     var wait: String? { d["wait"] as? String }
     /// Not a group's member, or a group itself.
     var listed: Bool { d["listed"] as? Bool ?? true }
 
-    /// Why it can't be used, whose it is, or what a group or a folder of files is made of.
+    /// Why it can't be used, whose it is, or what a group or a folder of files is made of; and that its server refuses its login.
     @MainActor var who: String {
+        [account, Nori.shared.rules.signedOut.contains(id) ? L("Signed out") : ""].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    @MainActor private var account: String {
         if let wait { return Say.unavailable(wait) }
         if isGroup { return members }
         if !group.isEmpty { return d["noUser"] as? Bool == true ? noUser : url }

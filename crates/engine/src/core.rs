@@ -403,11 +403,22 @@ impl ByteSource for CheckedStream {
 }
 
 /// `bytes`, opening the stream addresses of `client`'s provider at the URLs they resolve to
-/// ([`Resolving`]); `bytes` itself when its addresses are URLs already.
+/// ([`Resolving`]), a song the server refuses for the profile's login told apart from any other.
 pub fn resolving(client: &Arc<Client>, bytes: Arc<dyn ByteSource>) -> Arc<dyn ByteSource> {
-    match client.stream_resolver() {
-        Some(resolver) => Arc::new(Resolving::new(bytes, resolver)),
-        None => bytes,
+    let resolver = client.stream_resolver().unwrap_or_else(|| Arc::new(Urls));
+    Arc::new(Resolving { client: Some(client.clone()), ..Resolving::new(bytes, resolver) })
+}
+
+/// A server's addresses are URLs already.
+struct Urls;
+
+impl ResolveStream for Urls {
+    fn resolve(&self, _: &str) -> Option<nori_core::client::NetResult<String>> {
+        None
+    }
+
+    fn refused(&self, _: &str) -> bool {
+        false
     }
 }
 
@@ -421,6 +432,8 @@ pub struct Resolving {
     resolver: Arc<dyn ResolveStream>,
     playlists: Playlists,
     moved: Moved,
+    /// Asks a server that refused a song about the login.
+    client: Option<Arc<Client>>,
 }
 
 /// The addresses a body read refused with another way to the song left: their next open is
@@ -451,7 +464,10 @@ impl ByteSource for Resolving {
 
     fn open_cancellable(&self, url: &str, key: Option<&str>, from: u64, cancel: &crate::source::Cancel) -> Result<crate::source::Body, OpenError> {
         let asked = nori_time::Instant::now();
-        let opened = self.open_resolved(url, key, from, cancel);
+        let opened = match self.open_resolved(url, key, from, cancel) {
+            Err(e) if e.refusal() && !cancel.cancelled() && nori_core::transport::block_on(self.login_refused(url)) => Err(OpenError::SignIn),
+            opened => opened,
+        };
         let waited = asked.elapsed();
         if waited >= SLOW_ANSWER {
             let kind = if url.contains("id=ext-") { "not on the server yet" } else { "on the server" };
@@ -510,6 +526,13 @@ impl ByteSource for Resolving {
     fn unavailable(&self, url: &str) -> bool {
         self.resolver.unavailable(url)
     }
+
+    fn login_refused<'a>(&'a self, url: &'a str) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
+        match &self.client {
+            Some(client) => Box::pin(client.login_refused_at(url)),
+            None => Box::pin(std::future::ready(false)),
+        }
+    }
 }
 
 impl Resolving {
@@ -547,7 +570,7 @@ fn provider_error(e: nori_core::transport::NetError) -> OpenError {
 
 impl Resolving {
     pub fn new(bytes: Arc<dyn ByteSource>, resolver: Arc<dyn ResolveStream>) -> Resolving {
-        Resolving { bytes, resolver, playlists: Arc::default(), moved: Arc::default() }
+        Resolving { bytes, resolver, playlists: Arc::default(), moved: Arc::default(), client: None }
     }
 
     /// The playlist `address` was lately served as.
@@ -1107,7 +1130,7 @@ impl Downloader {
                 }
                 Err(e) => {
                     let reason = match e {
-                        OpenError::Status(401 | 407) => Failure::Authentication,
+                        OpenError::Status(401 | 407) | OpenError::SignIn => Failure::Authentication,
                         OpenError::Status(403) => Failure::Forbidden,
                         OpenError::Status(404 | 410) => Failure::NotFound,
                         OpenError::Status(408 | 504) | OpenError::TimedOut => Failure::Timeout,

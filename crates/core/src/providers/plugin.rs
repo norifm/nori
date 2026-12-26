@@ -214,6 +214,7 @@ fn rules(said: Option<w::ProfileRules>, guest: bool) -> ProfileRules {
         mixes: r.account && !guest,
         shares: false,
         share_pages: false,
+        signed_out: Vec::new(),
     };
     if guest {
         shown.settings.retain(|p| !matches!(p, ServerOptions | Downloads));

@@ -1087,12 +1087,14 @@
 "Sideways" = "横屏时";
 "Sign in" = "登录";
 "Sign in again to download." = "请重新登录以下载。";
+"Sign in again." = "请重新登录。";
 "Sign in to %1$@" = "登录%1$@";
 "Sign in to %1$@?" = "登录 %1$@？";
 "Sign in to see listening history across devices." = "请登录以查看所有设备的播放记录。";
 "Sign in with a code" = "用代码登录";
 "Sign out" = "退出登录";
 "Signed in" = "已登录";
+"Signed out" = "已退出登录";
 "Signed until" = "签名有效期至";
 "Signed, and thanks for sticking with us" = "签好了，谢谢你一直陪着我们";
 "Signing in through a plugin may be against %1$@’s terms. Music still plays without signing in." = "通过插件登录可能违反 %1$@ 的条款。不登录也能播放音乐。";

@@ -59,6 +59,7 @@
   const named = (p: Profile) => p.label || (p.kind === "local" ? W.local : W.subsonic);
   const line = (p: Profile) => {
     if (p.elsewhere) return W.libraryElsewhere;
+    if (ui.signedOut.includes(p.id)) return W.signedOut;
     const base = p.user && p.user !== named(p) ? p.user : p.host;
     return p.kind === "group" ? W.membersLine(p.members) : base;
   };

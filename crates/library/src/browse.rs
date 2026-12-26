@@ -1218,6 +1218,9 @@ pub struct ProfileRules {
     pub shares: bool,
     /// An album or playlist can be shared by a link: a server account's share.
     pub share_pages: bool,
+    /// The saved profiles whose servers refuse their login now, this one's or a group's members': each
+    /// has to be signed in again.
+    pub signed_out: Vec<String>,
 }
 
 /// An account's.
@@ -1239,7 +1242,7 @@ pub fn profile_rules(guest: bool) -> ProfileRules {
     let sections = if guest { vec![Albums, Artists, Songs, Genres] } else { vec![Albums, Favourites, Artists, Songs, Playlists, Smart, History, Genres, Decades, Folders, Radio, Downloads] };
     let account_only = [SettingsPart::ServerOptions, SettingsPart::Library, SettingsPart::Devices, SettingsPart::Downloads];
     let settings = SETTINGS_PARTS.into_iter().filter(|p| !guest || !account_only.contains(p)).collect();
-    ProfileRules { asks: guest, account: !guest, playlists: !guest, downloads: !guest, radio: !guest, indexed: !guest, rescans: false, sections, settings, remote: true, measures: !guest, stars: !guest, stars_here: false, scrobbles: !guest, feed: false, mixes: !guest, shares: !guest, share_pages: !guest }
+    ProfileRules { asks: guest, account: !guest, playlists: !guest, downloads: !guest, radio: !guest, indexed: !guest, rescans: false, sections, settings, remote: true, measures: !guest, stars: !guest, stars_here: false, scrobbles: !guest, feed: false, mixes: !guest, shares: !guest, share_pages: !guest, signed_out: Vec::new() }
 }
 
 /// What a group offers, its members' rules `members`: whatever any of them offers, its sections and
@@ -1269,6 +1272,7 @@ pub fn group_rules(members: Vec<ProfileRules>) -> ProfileRules {
         mixes: any(|r| r.mixes),
         shares: any(|r| r.shares),
         share_pages: any(|r| r.share_pages),
+        signed_out: members.iter().flat_map(|r| r.signed_out.clone()).collect(),
     }
 }
 
