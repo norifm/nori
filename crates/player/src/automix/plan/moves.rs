@@ -526,8 +526,14 @@ fn cuts(a: &TrackAnalysis, out_dur: i64, beat: f64, on_grid: bool) -> Vec<Cut> {
     // Its level is known a second at a time: a song loud to the end of its file is heard to there.
     let heard_to = |under: f32| bridge::loud_to(a, under).map(|t| t as f64).filter(|t| t + 1_000.0 < out_dur as f64).map_or(ending.music_end, |t| t.min(ending.music_end));
     let (up, heard) = (heard_to(LANDS_UNDER_DB), heard_to(RING_UNDER_DB));
-    // A song that ends on its last word is not cut off.
+    // A distorted last hit can register as a voice. Don't wait for
+    // silence after a cold stop when the last bar was instrumental.
+    let heard = ending.stop.filter(|&t| !sings_after(a, t - bar)).map_or(heard, |t| t.min(heard));
     let hushed = |x: f64| if x >= heard - 0.5 * beat { 0.0 } else { CUT_HUSH_COST * (1.0 - hush(a, x) / CUT_HUSH_MS).max(0.0) };
+    // The vocal reading includes a block on either side. Center the
+    // rest on the attack and make sure the singer stays out past it.
+    let rest = |t| hush(a, t + Edge::LEVEL_MS as f64) >= CUT_BREATH_MS
+        && heard_singing(a, a.tail.as_ref(), true, t + 0.5 * beat) == Some(false);
     let mut cuts: Vec<Cut> = downbeats.chain(word.map(|t| (t, 0)))
         .filter(|&(x, _)| x - bar >= a.silence_start_ms as f64 && ending.skipped(x + beat) <= most(x))
         .map(|(x, n)| {
@@ -558,19 +564,14 @@ fn cuts(a: &TrackAnalysis, out_dur: i64, beat: f64, on_grid: bool) -> Vec<Cut> {
         // A lyric timestamp can span an entire fading refrain. If the singer is still
         // up at the last loud bar, wait for the first measured break in the line.
         if sings_after(a, last) && hush(a, last) < CUT_BREATH_MS {
-            let clear = |t| {
-                let quiet = hush(a, t);
-                // A short rest on the bar works too if it stays clear
-                // through the next attack and no timed line is due.
-                (quiet >= CUT_HUSH_MS || quiet >= CUT_BREATH_MS && heard_singing(a, a.tail.as_ref(), true, t + 0.5 * beat) == Some(false))
-                    && !a.vocals.iter().any(|v| v.start_ms as f64 >= t)
-            };
-            let rest = a.outro_bars.iter().map(|b| b.start_ms as f64).find(|&t| t > last && t < up && clear(t));
-            if let Some(rest) = rest {
-                // A band can slow into that rest. The bar profile averages a whole
-                // bar, but the measured attack tells us where to put the answer.
-                let at = a.outro_beats.iter().filter(|x| x.sure && x.downbeat).map(|x| x.at_ms as f64)
-                    .find(|&t| t >= rest && t - rest < beat && clear(t)).unwrap_or(rest);
+            let clear = |t| (hush(a, t) >= CUT_HUSH_MS || rest(t)) && !a.vocals.iter().any(|v| v.start_ms as f64 >= t);
+            // A band can slow into the rest. The measured downbeat can
+            // be clear even when the start of the fixed bar isn't.
+            let answer = a.outro_bars.iter().map(|b| b.start_ms as f64).filter(|&t| t > last && t < up).find_map(|t| {
+                a.outro_beats.iter().filter(|x| x.sure && x.downbeat).map(|x| x.at_ms as f64)
+                    .find(|&d| d >= t && d - t < beat && clear(d)).or_else(|| clear(t).then_some(t))
+            });
+            if let Some(at) = answer {
                 cuts.push(Cut { at, cost: CUT_SUNG_COST * sung(at), on_line: on_line(at), chord: false });
             }
         }
@@ -578,7 +579,7 @@ fn cuts(a: &TrackAnalysis, out_dur: i64, beat: f64, on_grid: bool) -> Vec<Cut> {
     // A downbeat the file is too short for by a hair is its end.
     cuts.iter_mut().for_each(|x| x.at = x.at.min(out_dur as f64 - DECLICK_MS));
     // Never in the middle of a line where it can be left anywhere else.
-    let mid_line = |x: f64| sings_after(a, x) && hush(a, x) < CUT_BREATH_MS;
+    let mid_line = |x: f64| sings_after(a, x) && hush(a, x) < CUT_BREATH_MS && !rest(x);
     if cuts.iter().any(|x| !mid_line(x.at)) {
         cuts.retain(|x| !mid_line(x.at));
     }
@@ -690,6 +691,14 @@ pub(super) fn starts_solo(b: &TrackAnalysis) -> bool {
 
 fn solo_at(b: &TrackAnalysis, start: i64) -> bool {
     solo_blocks(b, start, 5, LEAD_UNDER_DB) >= 3
+}
+
+/// An exposed first word after an instrumental opening. A bass riff
+/// under it is a separate cue that can already carry the transition.
+pub(super) fn solo_pickup(b: &TrackAnalysis) -> bool {
+    let word = b.vocal_start_ms;
+    b.vocal_end_ms > word && word > b.silence_start_ms + MIN_FADE_MS && solo_at(b, word)
+        && b.head.as_ref().and_then(|h| h.bass_percent.get((word / Edge::LEVEL_MS) as usize)).is_some_and(|&low| low < 70)
 }
 
 fn solo_blocks(b: &TrackAnalysis, start: i64, blocks: usize, under: f32) -> usize {
@@ -954,6 +963,8 @@ enum Cue {
     /// A hit with a drum fill in the last bar of an otherwise undrummed opening.
     Fill,
     FirstWord,
+    /// An exposed syllable leading into the first drum hit.
+    VocalPickup,
     /// The voice comes in over the old bass. Its band takes over on the beat.
     Pickup,
     Start,
@@ -974,8 +985,17 @@ fn landings(b: &TrackAnalysis, in_dur: i64) -> Vec<Landing> {
     let mut hits: Vec<f64> = all_hits(b).into_iter().chain(drums).filter(|t| t - music >= 0.75 * bar).collect();
     hits.sort_by(f64::total_cmp);
     hits.dedup_by(|x, y| (*x - *y).abs() < 0.125 * bar);
-    let mut found = Vec::new();
+    let mut found: Vec<Landing> = Vec::new();
+    let word = b.vocal_start_ms as f64;
+    let pickup = (word - Edge::LEVEL_MS as f64).max(b.silence_start_ms as f64);
+    let solo = word - music >= bar && solo_pickup(b) && cued(b, pickup, DRUMLESS_MS);
     for at in hits {
+        // A singer can anticipate the first downbeat. Keep that pickup
+        // with the hit, leaving one level block for the first consonant.
+        let sung = solo && (MIN_FADE_MS as f64..=bar).contains(&(at - word)) && no_drums(b, word - bar, at);
+        if sung && !found.iter().any(|l| l.cue == Cue::VocalPickup) {
+            found.push(Landing { from: pickup, at: pickup, cue: Cue::VocalPickup });
+        }
         // A long opening without drums may be left out: a DJ drops such a song in where its beat starts.
         let opening = if drums.is_some_and(|t| (t - at).abs() < 0.5 * bar) { DRUMLESS_MS } else { BLENDED_MS };
         // A snare fill into the downbeat belongs with the downbeat. Test for a groove and for
@@ -986,7 +1006,7 @@ fn landings(b: &TrackAnalysis, in_dur: i64) -> Vec<Landing> {
             from >= music - 0.5 * bar && (n == 1 && fill || no_drums(b, from, from + bar)) && bar_at(&b.intro_bars, from + 0.5 * bar).is_none_or(|x| x.level_db >= UNDER_DB)
         }).count() as i32;
         for n in [0, 1, 2, 4, 8] {
-            if n > build_up || fill && n > 0 && (build_up < 3 || n == 1) {
+            if n == 0 && sung || n > build_up || fill && n > 0 && (build_up < 3 || n == 1) {
                 continue;
             }
             let from = (at - f64::from(n) * bar).max(0.0);
@@ -1046,7 +1066,7 @@ fn segue(p: &Pair, b: &TrackAnalysis, x: &Cut, l: &Landing, beat: f64, on_grid: 
     // stroke of the fill on that beat. Waiting for the following downbeat
     // would leave two drummers playing through the roll at different speeds.
     let soft = l.cue == Cue::Quiet;
-    let solo = l.cue == Cue::FirstWord;
+    let solo = matches!(l.cue, Cue::FirstWord | Cue::VocalPickup);
     let fill = if l.cue == Cue::Fill { bar_ms(b) } else { 0.0 };
     let cross = fill > 0.0 && drums_on(a, x.at - fill, x.at);
     let roll = if cross && !sings_after(a, x.at) { roll_ms(b, l.at, beat)? } else { 0.0 };
@@ -1173,6 +1193,7 @@ fn segue(p: &Pair, b: &TrackAnalysis, x: &Cut, l: &Landing, beat: f64, on_grid: 
     let (how, value) = match l.cue {
         Cue::Hit | Cue::Fill => ("on its hit", SEGUE_HIT_WORTH + UNDER_WORTH * opening / 1000.0),
         Cue::FirstWord => ("on its first word", SEGUE_HIT_WORTH),
+        Cue::VocalPickup => ("on its vocal pickup", SEGUE_HIT_WORTH + RIDES_WORTH),
         Cue::Pickup => ("after its first line over the bass", SEGUE_HIT_WORTH + RIDES_WORTH),
         Cue::Start => ("from its start", SEGUE_WORTH),
         Cue::Quiet => ("from its quiet start", SEGUE_SOFT_WORTH),
@@ -1186,7 +1207,14 @@ fn segue(p: &Pair, b: &TrackAnalysis, x: &Cut, l: &Landing, beat: f64, on_grid: 
         && !sings_after(a, landing - bar) && !drums_on(a, landing - bar, landing)
         && bar_at(&a.outro_bars, landing - beat).is_some_and(|b| b.level_db >= -CUT_UNDER_DB && b.pulse <= KICK_PULSE);
     let phrase = if resolves { PHRASE_START_WORTH } else { 0.0 };
-    let worth = value + phrase + carry - x.cost - SWITCH_SKIP_COST * skips - if on_grid { 0.0 } else { OFF_GRID_COST };
+    // Let the old groove carry a long sung opening up to the new beat.
+    // Landing several bars after it breaks down leaves the line stranded.
+    let late = if answer && opening >= 2.0 * bar && sings_before(b, l.at - bar_ms(b))
+        && a.exit_ms > 0 && !sings_after(a, a.exit_ms as f64)
+    {
+        ((landing - a.exit_ms as f64) / bar).clamp(0.0, 2.0)
+    } else { 0.0 };
+    let worth = value + phrase + carry - RIDES_WORTH * late - x.cost - SWITCH_SKIP_COST * skips - if on_grid { 0.0 } else { OFF_GRID_COST };
     Some(Move { plan: m, worth })
 }
 
@@ -2192,6 +2220,14 @@ mod tests {
         a.vocals.clear();
         a.tail.as_mut().unwrap().parts[voice + 242] = 20;
         assert!(!offered(&a), "the old singer comes back on the next beat");
+        let parts = &mut a.tail.as_mut().unwrap().parts;
+        parts[voice + 242] = 180;
+        parts[voice + 237] = 20;
+        a.outro_beats.push(crate::types::Beat { at_ms: 48_320, downbeat: true, sure: true });
+        let later = |a: &TrackAnalysis| cuts(a, a.duration_ms, 500.0, true).iter().any(|x| x.at == 48_320.);
+        assert!(!offered(&a) && later(&a), "the line ends too late for the fixed grid, before the measured downbeat");
+        a.outro_beats[0].sure = false;
+        assert!(!later(&a), "don't move the entrance on a guessed beat");
     }
 
     #[test]

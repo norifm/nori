@@ -1909,6 +1909,7 @@ struct Switch<'a> {
 fn clean_switch(p: &Pair, ear: Option<&ear::Ear>, allow: impl Fn(Switch<'_>) -> bool) -> Option<Move> {
     let (a, b, style) = (p.a, p.b?, p.s.style);
     let solo = moves::starts_solo(b);
+    let pickup = moves::solo_pickup(b);
     let made = moves::segues(p).into_iter().filter_map(|m| {
         let Some(ear) = ear else {
             let sung = sung_cost(&m.plan, Some(a), Some(b), style);
@@ -1917,7 +1918,8 @@ fn clean_switch(p: &Pair, ear: Option<&ear::Ear>, allow: impl Fn(Switch<'_>) -> 
         let mut heard = ear::Heard { dip_db: 0.0, lull_s: 0.0, ..ear.hear(&m.plan) };
         // An unaccompanied first line brings the energy down by design.
         // Still count a gap between the songs, and any overlapping voices.
-        let exposed = solo && m.plan.in_start_ms <= b.vocal_start_ms + MIN_FADE_MS;
+        let exposed = solo && m.plan.in_start_ms <= b.vocal_start_ms + MIN_FADE_MS
+            || pickup && (0..=MIN_FADE_MS).contains(&(b.vocal_start_ms - m.plan.in_start_ms));
         if exposed {
             heard.falls_db = 0.0;
             heard.no_bass_s = 0.0;
@@ -1925,7 +1927,13 @@ fn clean_switch(p: &Pair, ear: Option<&ear::Ear>, allow: impl Fn(Switch<'_>) -> 
         let lifted = exposed && matches!(m.plan.opening, Some(crate::types::Opening::Lead { .. }));
         let gap = if lifted { ear.hole_at_entry(&m.plan) } else { ear.hole(&m.plan) };
         let opening = opening_cost(&m.plan, b, style);
-        let score = m.worth - (CLEAN_HEARD * heard.cost() + opening) - hole_cost(gap);
+        // When an instrumental ending carries the next song from its
+        // start, a gap before the two meet costs as much as on the beat.
+        let instrumental = !exposed && m.plan.in_start_ms < b.silence_start_ms + MIN_FADE_MS
+            && a.exit_ms > 0 && a.exit_ms >= m.plan.out_start_ms - crate::types::Edge::LEVEL_MS
+            && !sings_after(a, m.plan.out_start_ms as f64);
+        let lost = if instrumental { HOLE_MATCHED_COST * (gap - HOLE_FREE).max(0.0) } else { hole_cost(gap) };
+        let score = m.worth - (CLEAN_HEARD * heard.cost() + opening) - lost;
         allow(Switch { plan: &m.plan, heard, gap, opening, score }).then_some((score, m))
     });
     let (_, mut m) = made.max_by(|x, y| x.0.total_cmp(&y.0))?;
@@ -6145,6 +6153,31 @@ mod tests {
         assert!(p.in_fade_start_ms < p.in_fade_end_ms && p.bass_swap.is_none(), "{p:?}");
         assert_eq!(hits_at(&p, drop), p.out_start_ms + p.in_fade_end_ms);
         assert!(on_downbeat(&a, hits_at(&p, drop) as f64));
+    }
+
+    #[test]
+    fn a_solo_pickup_belongs_with_the_first_drum_hit() {
+        let a = profiled(track(95.0), band);
+        let (word, hit) = (7_000, 8_120);
+        let n = Edge::LEVELS;
+        let mut head = Edge { levels: vec![26; n], bass_percent: vec![10; n], parts: vec![180; 4 * n], ..Edge::default() };
+        head.parts[3 * n + 35..].fill(28);
+        head.parts[41..n].fill(26);
+        let mut b = profiled(TrackAnalysis {
+            head: Some(head), vocal_start_ms: word, vocal_end_ms: 180_000, drop_ms: hit, intro_end_ms: hit, ..track(120.)
+        }, |i| if i < 4 { held_back(i) } else { band(i) });
+        let offers = |b: &TrackAnalysis| {
+            let moves = moves::segues(&unmatched(&a, b, &dj()));
+            let from = |t: i64| moves.iter().any(|m| (m.plan.in_start_ms - t).abs() <= 60);
+            (from(word - Edge::LEVEL_MS), from(hit))
+        };
+        assert_eq!(offers(&b), (true, false), "don't drop the singer's pickup to enter on the kick");
+        b.head.as_mut().unwrap().bass_percent[35] = 80;
+        assert_eq!(offers(&b), (false, true), "a bass groove can already support the entrance");
+        let head = b.head.as_mut().unwrap();
+        head.bass_percent[35] = 10;
+        head.parts[..41].fill(26);
+        assert_eq!(offers(&b), (false, true), "don't lay a different beat across the old one");
     }
 
     #[test]
