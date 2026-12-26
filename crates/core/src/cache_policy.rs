@@ -1176,6 +1176,25 @@ impl Client {
         Ok(self.read_refresh(read, stored.digest).await?.or(stored.page))
     }
 
+    /// An empty refresh or a song gone from the server must not erase the words of a
+    /// playable offline copy. Renew the old answer so reopening doesn't repeat the request.
+    fn renew_offline_lyrics(&self, read: &Read, key: &str, revision: u64) -> NetResult<bool> {
+        let Read::LyricsBySong { song_id } = read else { return Ok(false) };
+        let id = crate::ItemKey::own(song_id);
+        if self.core.download_song(&id).is_none() && self.core.cached_copy(&id).is_none() {
+            return Ok(false);
+        }
+        let Some(Page::LyricsPage { v }) = self.read_stored(read.clone())?.page else { return Ok(false) };
+        if v.lines.is_empty() {
+            return Ok(false);
+        }
+        let c = self.core.db.lock();
+        if revision == self.core.cache_revision.load(std::sync::atomic::Ordering::Relaxed) {
+            c.execute("UPDATE cache SET ts = ?2 WHERE server=sid() AND key=?1", rusqlite::params![key, crate::db::now_ms()])?;
+        }
+        Ok(true)
+    }
+
     /// Asks the source; returns the page only if it differs from the kept one of `stored_digest`, and
     /// keeps it either way (restarting the window). Reads never kept always return their page. A write
     /// meanwhile makes the answer stale: it is not kept then.
@@ -1200,8 +1219,12 @@ impl Client {
             Some(Answer::Raw(body)) => {
                 let page = if stored_digest != Some(digest(&body)) {
                     match provider.parse(self, &read, &body) {
+                        Ok(Page::LyricsPage { ref v }) if v.lines.is_empty() && stored_digest.is_some()
+                            && self.renew_offline_lyrics(&read, &k, revision)? => return Ok(None),
                         Err(e) if provider.gone(&e) => {
-                            self.core.cache_drop(&k)?;
+                            if !self.renew_offline_lyrics(&read, &k, revision)? {
+                                self.core.cache_drop(&k)?;
+                            }
                             return Err(e);
                         }
                         page => {
