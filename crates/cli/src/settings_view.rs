@@ -1876,7 +1876,7 @@ fn row_of(r: settings_pages::SettingsRow, p: &StoredPrefs, s: &SettingsState, f:
                 SettingsAction::ClearCovers => chore(tr("Covers"), tr("Fetched again when needed.").into(), tr("Clear"), Chore::ClearCovers),
                 SettingsAction::ClearLyrics => chore(tr("Lyrics"), tr("{value} from the web. Fetched again when needed.").replace("{value}", &numbers::bytes(f.storage.lyrics, POINT)), tr("Clear"), Chore::ClearLyrics),
                 SettingsAction::AddServer => Row::Button { title: tr("Add server").into(), action: Act::AddServer },
-                SettingsAction::JoinJam => Row::Button { title: tr("Join a Jam").into(), action: Act::JoinJam },
+                SettingsAction::JoinJam => Row::Button { title: crate::text::jam_join().into(), action: Act::JoinJam },
                 SettingsAction::MakeBackup => Row::Action { title: tr("Back up").into(), detail: tr("Settings, sound profiles and plugins, server passwords included, locked with a password.").into(), button: tr("Save").into(), enabled, action: Act::Backup { restore: false } },
                 SettingsAction::RestoreBackup => Row::Action { title: tr("Restore a backup").into(), detail: tr("Its settings replace these. Your profiles stay.").into(), button: tr("Open").into(), enabled, action: Act::Backup { restore: true } },
                 SettingsAction::CheckUpdate => Row::Action { title: tr("Check for updates").into(), detail: tr("Version {version}").replace("{version}", env!("CARGO_PKG_VERSION")), button: tr("Check").into(), enabled: true, action: Act::CheckUpdate },

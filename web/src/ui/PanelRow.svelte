@@ -1,6 +1,4 @@
 <script lang="ts">
-  // A row of the devices panel, as the desktop's: its glyph in a disc (raised while `lit`), its name and a
-  // line under it, and what follows at its end.
   import type { Snippet } from "svelte";
   import Icon from "./Icon.svelte";
 
@@ -19,7 +17,7 @@
     align-items: center;
     gap: 10px;
     width: 100%;
-    min-height: 52px;
+    min-height: 44px;
     padding: 0 8px;
     border-radius: 10px;
     text-align: left;
@@ -33,15 +31,15 @@
   .disc {
     display: grid;
     place-items: center;
-    width: 34px;
-    height: 34px;
+    width: 24px;
     flex: none;
-    border-radius: 50%;
-    background: color-mix(in srgb, var(--ink) 7%, transparent);
   }
-  .lit .disc {
-    background: color-mix(in srgb, var(--ink) 14%, transparent);
+  .panel-row.lit {
+    background: color-mix(in srgb, var(--accent) 10%, transparent);
+    color: var(--accent);
   }
+  .panel-row:disabled { opacity: 0.55; }
+  @media (max-width: 999px) { .panel-row { min-height: 54px; } }
   .disc :global(.icon) {
     width: 18px;
     height: 18px;

@@ -108,10 +108,11 @@ for (const [theme, season] of [["LIGHT", "AUTUMN"], ["DARK", "AUTUMN"], ["LIGHT"
       await page.click("#side [data-pane=queue]");
       await wait(400);
       await shot(name("player-bar-queue"));
-      await page.click("#side [data-pane=devices]");
+      await page.click("#bar [data-pane=devices]");
       await wait(400);
       await shot(name("devices"));
-      await page.click("#side [data-pane=devices]");
+      await page.keyboard.press("Escape");
+      await page.waitForSelector("#devices", { hidden: true });
       await page.click("#bar .art");
     } else {
       await shot(name("mini-player"));
@@ -133,6 +134,8 @@ for (const [theme, season] of [["LIGHT", "AUTUMN"], ["DARK", "AUTUMN"], ["LIGHT"
       await page.click("#full [data-pane=devices]");
       await wait(400);
       await shot(name("devices"));
+      await page.keyboard.press("Escape");
+      await page.waitForSelector("#devices", { hidden: true });
     }
     await page.click("#full .close");
   }

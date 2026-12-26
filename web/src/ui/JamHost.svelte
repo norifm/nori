@@ -7,6 +7,7 @@
   import { sync } from "../state/sync.svelte";
   import { ui } from "../state/ui.svelte";
   import { W } from "../words";
+  import { come, go } from "./motion";
   import JamRow from "./JamRow.svelte";
   import JamSettings from "./JamSettings.svelte";
   import PanelRow from "./PanelRow.svelte";
@@ -47,17 +48,10 @@
 </script>
 
 <div class="jam" id="jam-host">
-  {#if !player.up || !j}
-    <!-- The player module runs the remote: it loads in the background, or now. -->
-    <PanelRow icon="community" title={W.jamStart} onclick={act(() => playerUp())} />
-  {:else if j.hosting || j.guest}
+  {#if j?.hosting || j?.guest}
     <JamRow calls />
-  {:else}
-    {#if j.start === "Unsupported"}
-      <!-- Grayed, with the reason: no guest could get anything from this library. -->
-      <PanelRow icon="community" title={W.jamStart} id="jam-start" disabled />
-      <p class="sub">{W.jamUnavailable}</p>
-    {:else if j.start !== "Unavailable" && starting}
+  {:else if starting && j}
+    <div in:come out:go>
       <h3>{W.jamStart}</h3>
       <JamSettings {...choice} remoteSongsOffered={j.remoteSongsOffered} set={(what, on) => (choice = { ...choice, [what]: on })} />
       <p class="sub">{W.jamStreams}</p>
@@ -66,19 +60,30 @@
         <button class="pill small quiet" onclick={() => (starting = false)}>{W.cancel}</button>
         <button class="pill small" id="jam-start-go" onclick={start}>{W.jamStart}</button>
       </div>
-    {:else if j.start !== "Unavailable"}
-      <PanelRow icon="community" title={W.jamStart} id="jam-start" onclick={() => (starting = true)} />
-    {/if}
-    {#if !starting}<PanelRow icon="user-plus" title={W.jamJoin} id="jam-join-open" onclick={() => (ui.joining = true)} />
-      {#each sync.view?.jams ?? [] as x (x.link)}
-        <PanelRow icon="antenna-signal" title={W.jamOf(x.host)} sub={joining === x.link ? W.joining : ""} disabled={!!joining} data-jam={x.link} onclick={() => void join(x.link)} />
-      {/each}
-    {/if}
+    </div>
+  {:else}
+    {#each (sync.view?.jams ?? []).slice(0, 1) as x (x.link)}
+      <div in:come out:go>
+        <PanelRow icon="community" title={W.jamOf(x.host)} sub={joining === x.link ? W.joining : ""} disabled={!!joining} data-jam={x.link} onclick={() => void join(x.link)}>
+          {#snippet end()}<span class="join">{W.join}</span>{/snippet}
+        </PanelRow>
+      </div>
+    {/each}
+    <div class="start" in:come out:go>
+      <PanelRow icon="community" title={W.jamStart} id="jam-start" disabled={!!j && j.start !== "Offered"} onclick={act(async () => {
+        if (!player.up) await playerUp();
+        starting = true;
+      })} />
+      <button class="join" id="jam-join-open" onclick={() => (ui.joining = true)}>{W.join}</button>
+    </div>
+    {#if j?.start === "Unsupported"}<p class="sub">{W.jamUnavailable}</p>{/if}
   {/if}
   {#if said}<p class="sub">{said}</p>{/if}
 </div>
 
 <style>
+  .start { display: flex; align-items: center; }
+  .join { color: var(--accent); padding: 10px 12px; font-weight: 600; }
   .jam {
     display: flex;
     flex-direction: column;
@@ -88,7 +93,7 @@
     border-top: var(--hairline) solid var(--hair);
     margin-top: 8px;
   }
-  .jam:has(> :global(.panel-row), > :global(.jam-row)) {
+  .jam:has(> .start, > :global(.jam-row)) {
     padding: 4px 0;
     gap: 2px;
   }

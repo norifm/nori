@@ -1095,7 +1095,6 @@ enum Say {
     static var playOn: String { L("Play on") }
     static var thisIPhone: String { L("This iPhone") }
     static var volume: String { L("Volume") }
-    static var deviceIdle: String { L("Idle") }
     static func playingOn(_ device: String) -> String { LF("Playing on %@", device) }
 
     // Jams, from the desktop's words.rs (jam_*).

@@ -2383,13 +2383,6 @@ pub fn no_sign_in_window(why: crate::app::NoWindow) -> &'static str {
 pub fn this_computer() -> &'static str {
     tr("This computer")
 }
-pub fn noise_control() -> &'static str {
-    tr("Noise control")
-}
-pub fn device_settings() -> &'static str {
-    tr("Device settings")
-}
-
 /// Headphones a plugin controls: their name, battery and noise control.
 pub fn headphones_line(d: &nori_plugins::ControlledDevice) -> String {
     let named = d.level.map_or_else(|| d.name.clone(), |l| with_level(&d.name, l));
@@ -2437,18 +2430,6 @@ pub fn remote_off() -> &'static str {
     tr("Turn on remote control and Jams in Settings → Devices.")
 }
 
-/// What a plugin's cast is, beside its device's name.
-pub fn cast_line(c: &nori_plugins::Cast) -> String {
-    let what = match c.kind {
-        nori_plugins::CastKind::Sink => tr("Casting"),
-        nori_plugins::CastKind::Target => tr("Playing there"),
-    };
-    match c.volume {
-        Some(v) => format!("{what} · {v} %"),
-        None => what.to_string(),
-    }
-}
-
 /// The player bar's line while another device plays: "Playing on Desk".
 pub fn playing_on(device: &str) -> String {
     tr("Playing on {device}").replace("{device}", device)
@@ -2471,7 +2452,14 @@ pub fn kind_words() -> KindWords {
 }
 
 /// What a device of the account plays, or its answer to the last command when it said no.
-pub fn device_line(d: &RemoteDevice) -> String {
+pub fn device_line(d: &RemoteDevice, detail: nori_core::places::PlaceDetail) -> String {
+    use nori_core::places::PlaceDetail;
+    match detail {
+        PlaceDetail::Playing => return tr("Playing {title}").replace("{title}", d.now.as_ref().map_or("", |e| &e.title)),
+        PlaceDetail::Offline => return tr("Offline").into(),
+        PlaceDetail::Refused => {}
+        _ => return String::new(),
+    }
     let refused = match d.refused {
         Some(Refusal::Stale) => tr("The queue changed there. Try again."),
         Some(Refusal::NotAllowed) => tr("That device doesn’t allow this."),
@@ -2481,14 +2469,7 @@ pub fn device_line(d: &RemoteDevice) -> String {
         Some(Refusal::DeviceFiles) => tr("Connect both devices to the same network"),
         None => "",
     };
-    if !refused.is_empty() {
-        return refused.into();
-    }
-    match &d.now {
-        Some(e) if d.state.as_ref().is_some_and(|s| s.playing) => format!("{} · {}", e.title, e.artist),
-        Some(e) => tr("Paused · {value}").replace("{value}", &e.title.to_string()),
-        None => tr("Idle").into(),
-    }
+    refused.into()
 }
 
 pub fn jam_start() -> &'static str {
@@ -3315,11 +3296,17 @@ mod tests {
         };
         let wish = state(true).entries.pop();
         let mut d = RemoteDevice { id: "d".into(), name: "Desk".into(), kind: DeviceKind::Desktop, state: Some(state(true)), now: wish.clone(), age_ms: 0, nearby: true, refused: None, elsewhere: false };
-        assert_eq!(device_line(&d), "Wish · Gus");
+        let device_line = |device: &RemoteDevice| {
+            use nori_core::places::{places, PlaceList};
+            let list = PlaceList { devices: vec![device.into()], ..Default::default() };
+            let rows = places(nori_core::destination::Destination::Here { hosting: false }, list, vec![], false);
+            super::device_line(device, rows.rows[1].detail)
+        };
+        assert_eq!(device_line(&d), "Playing Wish");
         d.state = Some(state(false));
-        assert_eq!(device_line(&d), "Paused · Wish", "the active device, paused");
+        assert_eq!(device_line(&d), "", "the active device, paused");
         d.now = None;
-        assert_eq!(device_line(&d), "Idle", "a device another took over from");
+        assert_eq!(device_line(&d), "", "a device another took over from");
         d.now = wish;
         d.refused = Some(Refusal::Stale);
         assert_eq!(device_line(&d), "The queue changed there. Try again.", "a refusal over what it plays");

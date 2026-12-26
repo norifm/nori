@@ -120,8 +120,7 @@ struct PluginDevices: View {
     var body: some View {
         VStack(spacing: 0) {
             ForEach(cards.indices, id: \.self) { i in
-                let name = cards[i]["name"] as? String ?? ""
-                PluginRows(plugin: cards[i]["id"] as? String ?? "", rows: (cards[i]["rows"] as? [[String: Any]] ?? []).filter { $0["page"] as? String == nil }, title: name) { Task { await read() } }
+                PluginRows(plugin: cards[i]["id"] as? String ?? "", rows: (cards[i]["rows"] as? [[String: Any]] ?? []).filter { $0["page"] as? String == nil }, flat: true) { Task { await read() } }
             }
         }
         .task(id: Nori.shared.changes.plugins) { await read() }

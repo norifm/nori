@@ -122,7 +122,7 @@ pub enum Panel {
     Devices,
 }
 
-pub const PANELS: [(Panel, &str); 4] = [(Panel::Playing, "Playing"), (Panel::Queue, "Queue"), (Panel::Lyrics, "Lyrics"), (Panel::Devices, "Devices")];
+pub const PANELS: [Panel; 4] = [Panel::Playing, Panel::Queue, Panel::Lyrics, Panel::Devices];
 
 /// Work for the runner.
 #[derive(Debug, Clone, PartialEq)]
@@ -2091,6 +2091,10 @@ impl MusicClock {
 /// Remote control and jams as the runner last read them from the session; empty while both are off.
 #[derive(Default)]
 pub struct Devices {
+    pub linked: bool,
+    order: Vec<String>,
+    expanded: bool,
+    output: String,
     /// Why the open profile's library can't be read yet.
     pub library_waits: Option<LibraryWait>,
     /// Offline mode is available outside a guest session.
@@ -2193,23 +2197,17 @@ pub enum DeviceRow {
     Reached(usize),
     /// Index into [`Devices::list`]: its name, then what it plays.
     Device(usize),
-    Playing(usize),
+    Detail(usize, nori_core::places::PlaceDetail),
     /// Starts a jam, or shows the one hosted.
     Jam,
-    /// Joins someone's jam.
-    Join,
+    More(usize),
     /// Index into [`Devices::jams`]: joins that one.
     Hosted(usize),
     Pair,
     Manage,
-    /// The way on to a controlled device's settings: its plugin's page.
-    Settings(usize),
+    Divider,
     /// A device a plugin controls, with its battery: index into [`Devices::controlled`].
     Controlled(usize),
-    /// Its noise control; Enter moves it to the next mode.
-    Noise(usize),
-    /// A plugin's name over its rows: index into [`Devices::plugins`].
-    PluginName(usize),
     /// Row `.1` of plugin `.0`, then its hint.
     Plugin(usize, usize),
     PluginHint(usize, usize),
@@ -2226,51 +2224,63 @@ impl Devices {
     fn identity(&self, row: DeviceRow) -> (std::mem::Discriminant<DeviceRow>, &str, &str) {
         use DeviceRow::*;
         let (source, id): (&str, &str) = match row {
-            Device(i) | Playing(i) => ("", &self.list[i].id),
+            Device(i) | Detail(i, _) => ("", &self.list[i].id),
             Target(i) => (&self.targets[i].plugin, &self.targets[i].id),
             Reached(i) => (&self.reached[i].output.plugin, &self.reached[i].output.id),
-            Controlled(i) | Settings(i) | Noise(i) => (&self.controlled[i].card.id, &self.controlled[i].id),
+            Controlled(i) => (&self.controlled[i].card.id, &self.controlled[i].id),
             Hosted(i) => ("", &self.jams[i].link),
-            PluginName(i) => (&self.plugins[i].id, ""),
             Plugin(i, j) | PluginHint(i, j) => (&self.plugins[i].id, &self.plugins[i].rows[j].id),
-            Here | Cast | Pair | Manage | Jam | Join | Offline => ("", ""),
+            Here | Cast | Pair | Manage | Divider | Jam | More(_) | Offline => ("", ""),
         };
         (std::mem::discriminant(&row), source, id)
     }
 
-    /// The panel's rows, the plugins' last.
+    pub fn places(&self) -> nori_core::places::Places {
+        let input = nori_core::places::PlaceList {
+            active: self.active.as_ref().map(|a| a.0.clone()),
+            headphones: self.output_device(&self.output).map(|d| d.name.clone()),
+            devices: self.list.iter().map(Into::into).collect(),
+            reached: self.reached.iter().map(Into::into).collect(),
+            hosting: self.jam.as_ref().is_some_and(|j| j.hosting),
+            linked: self.linked,
+            ..Default::default()
+        }.outputs(self.cast.as_ref(), &self.targets);
+        nori_core::places::places(self.destination(self.jam.as_ref().is_some_and(|j| !j.hosting)), input, self.order.clone(), self.expanded)
+    }
+
     pub fn rows(&self) -> Vec<DeviceRow> {
-        let mut rows = Vec::new();
-        for (i, d) in self.controlled.iter().enumerate() {
-            rows.push(DeviceRow::Controlled(i));
-            if !d.noise_modes.is_empty() {
-                rows.push(DeviceRow::Noise(i));
-            }
-            if d.card.rows.iter().any(|r| nori_plugins::row_on_device_page(r.kind) && r.kind != nori_plugins::RowKind::Section) {
-                rows.push(DeviceRow::Settings(i));
+        self.rows_for(&self.places())
+    }
+
+    pub fn rows_for(&self, places: &nori_core::places::Places) -> Vec<DeviceRow> {
+        use nori_core::places::{PlaceDetail, PlaceKind};
+        if self.jam.as_ref().is_some_and(|j| !j.hosting) {
+            return vec![DeviceRow::Jam];
+        }
+        let mut rows = vec![DeviceRow::Manage];
+        for row in &places.rows {
+            let i = row.index as usize;
+            match row.kind {
+                PlaceKind::Headphones => {
+                    if let Some(d) = self.output_device(&self.output) {
+                        if let Some(i) = self.controlled.iter().position(|c| c.id == d.id) {
+                            rows.push(DeviceRow::Controlled(i));
+                        }
+                    }
+                }
+                PlaceKind::Here => rows.push(DeviceRow::Here),
+                PlaceKind::Cast => rows.push(DeviceRow::Cast),
+                PlaceKind::Target => rows.push(DeviceRow::Target(i)),
+                PlaceKind::Reached => rows.push(DeviceRow::Reached(i)),
+                PlaceKind::Device => {
+                    rows.push(DeviceRow::Device(i));
+                    if row.detail != PlaceDetail::None { rows.push(DeviceRow::Detail(i, row.detail)); }
+                }
             }
         }
-        if self.on || self.cast.is_some() || !self.targets.is_empty() {
-            rows.push(DeviceRow::Here);
-        }
-        if self.cast.is_some() {
-            rows.push(DeviceRow::Cast);
-        }
-        rows.extend((0..self.targets.len()).map(DeviceRow::Target));
-        if self.on {
-            rows.extend((0..self.list.len()).flat_map(|i| [DeviceRow::Device(i), DeviceRow::Playing(i)]));
-            rows.extend((0..self.reached.len()).map(DeviceRow::Reached));
-            rows.extend([DeviceRow::Pair, DeviceRow::Manage]);
-            if self.jam_start == Some(JamStart::Offered) || self.jam.is_some() {
-                rows.push(DeviceRow::Jam);
-            }
-            rows.push(DeviceRow::Join);
-            if self.jam.is_none() {
-                rows.extend((0..self.jams.len()).map(DeviceRow::Hosted));
-            }
-        }
+        if places.more > 0 { rows.push(DeviceRow::More(places.more as usize)); }
+        if places.pair && self.on { rows.push(DeviceRow::Pair); }
         for (c, card) in self.plugins.iter().enumerate() {
-            rows.push(DeviceRow::PluginName(c));
             for (r, row) in card.rows.iter().enumerate().filter(|(_, row)| row.page.is_none()) {
                 rows.push(DeviceRow::Plugin(c, r));
                 if row.hint.is_some() {
@@ -2278,9 +2288,11 @@ impl Devices {
                 }
             }
         }
-        // After the jam's rows, as Android's sheet has it.
-        if self.show_offline {
-            rows.push(DeviceRow::Offline);
+        if self.show_offline { rows.push(DeviceRow::Offline); }
+        if self.on && (self.jam.is_some() || !self.jams.is_empty() || self.jam_start != Some(JamStart::Unavailable)) {
+            rows.push(DeviceRow::Divider);
+            if self.jam.is_none() && !self.jams.is_empty() { rows.push(DeviceRow::Hosted(0)); }
+            if self.jam.is_some() || !matches!(self.jam_start, Some(JamStart::Unavailable)) { rows.push(DeviceRow::Jam); }
         }
         rows
     }
@@ -2289,7 +2301,7 @@ impl Devices {
     /// or hint), in direction `down`.
     fn settle(&mut self, down: bool) {
         let rows = self.rows();
-        let picks = |at: &usize| !matches!(rows[*at], DeviceRow::Playing(_) | DeviceRow::Controlled(_) | DeviceRow::PluginName(_) | DeviceRow::PluginHint(..));
+        let picks = |at: &usize| !matches!(rows[*at], DeviceRow::Detail(..) | DeviceRow::Divider | DeviceRow::PluginHint(..));
         if self.sel.at >= rows.len() || picks(&self.sel.at) {
             return;
         }
@@ -2308,7 +2320,7 @@ impl Devices {
 
     /// The panel shows: other devices or jams are on, a plugin has rows here, casts or controls a device.
     pub fn shown(&self) -> bool {
-        self.show_offline || self.on || !self.plugins.is_empty() || self.cast.is_some() || !self.controlled.is_empty() || self.finds
+        self.show_offline || self.on || self.jam.is_some() || !self.plugins.is_empty() || self.cast.is_some() || !self.controlled.is_empty() || self.finds
     }
 
     /// The headphones this computer plays on, when a plugin controls their noise and the music plays here.
@@ -3839,6 +3851,7 @@ impl App {
             let (kind, source, id) = d.identity(row);
             (kind, source.to_owned(), id.to_owned())
         });
+        d.order = d.places().order;
         update(d);
         if let Some((kind, source, id)) = selected {
             let rows = d.rows();
@@ -3875,8 +3888,10 @@ impl App {
             // Select the device playing.
             Panel::Devices => {
                 let d = &mut self.devices;
-                let active = d.active.as_ref().and_then(|(id, _)| d.list.iter().position(|x| &x.id == id));
-                d.sel.at = active.map_or(0, |i| d.rows().iter().position(|r| *r == DeviceRow::Device(i)).unwrap_or(0));
+                d.expanded = false;
+                d.output.clone_from(&self.output);
+                d.order.clear();
+                d.sel.at = usize::from(d.rows().first() == Some(&DeviceRow::Manage));
                 d.settle(true);
             }
             Panel::Lyrics => self.lyrics_wake = Some(Instant::now()),
@@ -3922,7 +3937,7 @@ impl App {
         if !self.full {
             return self.dirty = false;
         }
-        let shown: Vec<Panel> = PANELS.iter().map(|p| p.0).filter(|p| *p != Panel::Devices || self.devices.shown()).collect();
+        let shown: Vec<Panel> = PANELS.into_iter().filter(|p| *p != Panel::Devices || self.devices.shown()).collect();
         let at = shown.iter().position(|p| *p == self.panel).unwrap_or(0);
         let n = shown.len();
         let to = shown[if forward { (at + 1) % n } else { (at + n - 1) % n }];
@@ -4285,6 +4300,7 @@ impl App {
             Event::Buffering(on) => self.now.buffering = on,
             Event::Output { name } => {
                 self.say(tr("Playing on {name}").replace("{name}", &name), false);
+                self.update_devices(|d| d.output.clone_from(&name));
                 self.output = name;
             }
             Event::Mixing(on) => self.now.mixing = on,
@@ -7933,7 +7949,7 @@ impl App {
                     self.cmds.push(Cmd::Plugin(PluginCmd::CastTo(t)));
                 }
             }
-            Some(DeviceRow::Device(i) | DeviceRow::Playing(i)) => {
+            Some(DeviceRow::Device(i) | DeviceRow::Detail(i, _)) => {
                 if let Some(id) = d.list.get(i).map(|x| x.id.clone()) {
                     if d.cast.is_some() {
                         self.cmds.push(Cmd::Plugin(PluginCmd::EndCast));
@@ -7941,9 +7957,10 @@ impl App {
                     self.cmds.push(Cmd::Pick(Some(id)));
                 }
             }
+            Some(DeviceRow::Jam) if self.guest() => self.cmds.push(Cmd::LeaveJam),
             Some(DeviceRow::Jam) if d.jam.is_some() => self.invite(),
             Some(DeviceRow::Jam) => self.jam_start(),
-            Some(DeviceRow::Join) => self.join(),
+            Some(DeviceRow::More(_)) => self.devices.expanded = true,
             // Over Join a jam, which lists the same ones and says how joining goes.
             Some(DeviceRow::Hosted(i)) => {
                 let Some(link) = d.jams.get(i).map(|j| j.link.clone()) else { return };
@@ -7958,18 +7975,12 @@ impl App {
                 Some(Opened::Plugins(page)) => self.open_over_player(page),
                 _ => self.dirty = false,
             },
-            Some(DeviceRow::Settings(i)) => {
+            Some(DeviceRow::Controlled(i)) => {
                 let Some(c) = d.controlled.get(i) else { return };
                 let id = c.id.clone();
                 self.open_over_player(crate::settings_view::PluginPage::Device(id));
             }
-            Some(DeviceRow::Noise(i)) => {
-                let Some(c) = d.controlled.get(i) else { return };
-                if let Some(next) = nori_plugins::next_noise(c.noise_cycle.clone(), c.noise) {
-                    self.cmds.push(Cmd::Plugin(PluginCmd::Noise(c.id.clone(), next)));
-                }
-            }
-            Some(DeviceRow::Controlled(_) | DeviceRow::PluginName(_) | DeviceRow::PluginHint(..)) | None => self.dirty = false,
+            Some(DeviceRow::Divider | DeviceRow::PluginHint(..)) | None => self.dirty = false,
         }
     }
 

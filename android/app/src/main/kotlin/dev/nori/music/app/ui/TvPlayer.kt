@@ -230,7 +230,7 @@ internal fun TvPlayer(vm: PlayerViewModel, actions: ActionsViewModel) {
                             else if (state.offersPlayPause) IconButton(vm::toggle, play) {
                                 PlayPauseGlyph(state.playing, state.buffering, 52.dp, 22.dp, ink)
                             }
-                            if (audio == dev.nori.music.ffi.JamAudio.MUTED) LookText(words(R.string.jam_listen_here), ink, style = MaterialTheme.typography.labelLarge)
+                            if (audio == dev.nori.music.ffi.JamAudio.MUTED) LookText(words(dev.nori.music.app.R.string.jam_listen_here), ink, style = MaterialTheme.typography.labelLarge)
                             if (state.offersSkip) TvButton(Iconoir.ForwardSolid, say.next, 34.dp, ink) { vm.next() }
                             song?.takeIf { LocalRules.current.stars && !radio }?.let { s ->
                                 val starred = seal.of(s)

@@ -229,8 +229,7 @@ export struct DeviceRow {
     kind: int,
     // The music plays there.
     active: bool,
-    // Its answer to the last command, when it refused.
-    note: string,
+    controls: string,
 }
 
 // Someone in the jam this computer hosts: their initial for the avatar, and their role in words.
@@ -6099,7 +6098,7 @@ component Field inherits Rectangle {
 global Glyphs {
     // A nori device by its kind (`DeviceRow::kind`).
     public pure function device(kind: int) -> Glyph {
-        return kind == 1 ? Icons.smartphone-device : kind == 2 ? Icons.terminal : kind == 3 ? Icons.user : kind == 4 ? Icons.tv : Icons.computer;
+        return kind == 5 ? Icons.sound-high : kind == 6 ? Icons.headset : kind == 7 ? Icons.airplay : kind == 1 ? Icons.smartphone-device : kind == 2 ? Icons.terminal : kind == 3 ? Icons.user : kind == 4 ? Icons.tv : Icons.computer;
     }
     // This computer's output by the core's `output_look`: 0 its own speakers, 1 headphones, 2 Bluetooth, 3 another.
     public pure function port(glyph: int) -> Glyph {
@@ -6186,6 +6185,7 @@ component JamSpeaker inherits IconButton {
 // the song's words (its cover stays), the seek bar's length, and last the devices, lyrics and the queue fold into
 // one button for the panel shown last.
 component PlayerControls inherits Rectangle {
+    out property <length> output-x: panels.absolute-position.x - 26px;
     // The seek bar's width, which paces its steps.
     out property <length> seek-width;
     in property <bool> has-song;
@@ -6564,7 +6564,7 @@ component PlayerControls inherits Rectangle {
                     idle: root.inspector == Panel.devices ? Theme.accent : Theme.idle-icon;
                     accessible-role: button;
                     accessible-label: root.playing-on != "" ? root.playing-on : L10n.t("Devices");
-                    clicked => { root.set-inspector(root.inspector == Panel.devices ? Panel.none : Panel.devices); }
+                    clicked => { root.set-inspector(Panel.devices); }
                 }
             }
             panels := Reveal {
@@ -6680,8 +6680,7 @@ component JamWhoJoins inherits VerticalLayout {
     }
 }
 
-// A row of the devices panel: its glyph in a disc (lit in the accent for what is chosen), a title and a
-// line under it; what it holds after them (an icon button) sits at its end.
+// One flat output or jam action.
 component PanelRow inherits Rectangle {
     in property <Glyph> icon;
     in property <string> title;
@@ -6690,9 +6689,9 @@ component PanelRow inherits Rectangle {
     // Off, the row is quiet and takes no click (what it holds after its words still does).
     in property <bool> enabled: true;
     callback clicked;
-    height: 52px;
+    height: 44px;
     border-radius: 10px;
-    background: Theme.wash(rt.has-hover && root.enabled, rt.pressed && root.enabled, transparent);
+    background: Theme.wash(rt.has-hover && root.enabled, rt.pressed && root.enabled, root.lit ? Theme.accent.with-alpha(0.10) : transparent);
     animate background { duration: Motion.reduced || rt.pressed ? 0ms : 140ms; enabled: !Motion.reduced; easing: ease-out; }
     rt := TouchArea {
         enabled: root.enabled;
@@ -6705,11 +6704,8 @@ component PanelRow inherits Rectangle {
         spacing: 10px;
         Rectangle {
             y: (parent.height - self.height) / 2;
-            width: 34px;
-            height: 34px;
-            border-radius: 17px;
-            background: root.lit ? Theme.chosen : Theme.fill;
-            animate background { duration: Motion.reduced ? 0ms : 180ms; enabled: !Motion.reduced; easing: ease-out; }
+            width: 24px;
+            height: 24px;
             Icon {
                 glyph: root.icon;
                 colour: root.lit ? Theme.accent : root.enabled ? Theme.text : Theme.dim;
@@ -8481,11 +8477,13 @@ component RowMenu inherits IconButton {
 // A row's part of its group's card, as Android's: the surface with a hairline edge round the whole group,
 // the card's corners where the group starts and ends.
 component Plate inherits Rectangle {
+    in property <bool> flat;
     in property <bool> first;
     in property <bool> last;
     in property <color> ground: Theme.panel;
     clip: true;
     Rectangle {
+        visible: !root.flat;
         y: root.first ? 0 : -20px;
         height: root.height + (root.first ? 0 : 20px) + (root.last ? 0 : 20px);
         border-radius: 18px;
@@ -9002,6 +9000,7 @@ component ProfileLine inherits Rectangle {
 }
 
 component SettingLine inherits VerticalLayout {
+    in property <bool> flat;
     // Where usage part `i` starts along the bar: the parts before it.
     pure function usage-start(i: int) -> float {
         let shares = root.item.shares;
@@ -9138,7 +9137,7 @@ component SettingLine inherits VerticalLayout {
         }
     }
     // A group's heading: small capitals over its card (settings.rs gives the words in capitals).
-    if root.item.kind == 0: HorizontalLayout {
+    if root.item.kind == 0 && !root.flat: HorizontalLayout {
         padding-left: 16px;
         padding-right: root.item.button == "" ? 16px : 6px;
         padding-top: 22px;
@@ -9402,6 +9401,7 @@ component SettingLine inherits VerticalLayout {
         }
     }
     if (root.item.kind != 0 && root.item.kind != 6 && root.item.kind != 8 && root.item.kind != 9 && root.item.kind != 13 && root.item.kind < 17) || root.item.kind == 25 || root.item.kind == 26: Plate {
+        flat: root.flat;
         first: root.item.first;
         last: root.item.last;
         min-height: 54px;
@@ -9570,49 +9570,6 @@ component SettingLine inherits VerticalLayout {
             background: Theme.hairline;
         }
     }
-    // A device a plugin controls, as Android's card names it: the headset, its name, its batteries under it.
-    if root.item.kind == 22: Plate {
-        first: root.item.first;
-        last: root.item.last;
-        min-height: 54px;
-        HorizontalLayout {
-            padding-left: 16px;
-            padding-right: 14px;
-            padding-top: 10px;
-            padding-bottom: 10px;
-            spacing: 12px;
-            Icon {
-                y: (parent.height - self.height) / 2;
-                glyph: Icons.headset;
-                colour: Theme.text;
-                width: 20px;
-                height: 20px;
-            }
-            VerticalLayout {
-                alignment: center;
-                horizontal-stretch: 1;
-                Text {
-                    text: root.item.title;
-                    color: Theme.text;
-                    font-size: 14px;
-                    overflow: elide;
-                }
-                if root.item.detail != "": Text {
-                    text: root.item.detail;
-                    color: Theme.dim;
-                    font-size: 12px;
-                    overflow: elide;
-                }
-            }
-        }
-        if !root.item.last: Rectangle {
-            x: 16px;
-            y: parent.height - 1px;
-            width: parent.width - 32px;
-            height: 1px;
-            background: Theme.hairline;
-        }
-    }
     // A few as chips sharing the row, as Android's: one of them (a setting's or a plugin's segments under their
     // name, a device's noise modes alone) or any of them (a plugin's flags, each lit while on). Each chip is as wide
     // as its word needs and they share what is left over. One of them never wraps to a second line: where they
@@ -9718,120 +9675,103 @@ component SettingLine inherits VerticalLayout {
     }
 }
 
-// Where the music plays (remote control), as Music's AirPlay list and Spotify's devices: this computer
-// first, then the account's other devices with what each plays, the one playing ticked. A click moves the
-// music there; this player then shows and controls it. Under them the jam.
-component DevicesView inherits Rectangle {
+// A short, scrollable popover. The player and library keep their full width.
+component DevicesView inherits Popover {
     in property <[DeviceRow]> devices;
-    in property <bool> can-pair;
-    // The devices plugins control (Android's card: the headphones, their noise modes, the way on to their
-    // settings, which open in a dialog), which head the panel.
-    in property <[SettingRow]> controls;
-    callback control-chosen(string, int);
+    in property <bool> pair;
+    in property <string> more;
+    callback expand;
     callback control-action(string);
     callback pick(string);
     callback join-jam();
-    // The jams the user's other devices host and those shown nearby; one picked by its place, joining it.
     in property <[string]> jams;
     in property <bool> joining;
     callback join-one(int);
-    // Room under the list for a pill over its foot.
-    in property <length> foot;
+    out property <length> wanted: rows.preferred-height + 12px;
+    TouchArea {}
     Flickable {
+        x: 6px;
+        y: 6px;
+        width: parent.width - 12px;
+        height: parent.height - 12px;
         content-width: self.width;
-        VerticalLayout {
+        content-height: rows.preferred-height;
+        rows := VerticalLayout {
+            width: parent.width;
             alignment: start;
-            padding-left: 10px;
-            padding-right: 10px;
-            padding-bottom: root.foot;
-            spacing: 2px;
-            if root.controls.length > 0: VerticalLayout {
-                padding-bottom: 10px;
-                for r in root.controls: SettingLine {
-                    item: r;
-                    chosen(name, i) => { root.control-chosen(name, i); }
-                    action(name) => { root.control-action(name); }
+            HorizontalLayout {
+                height: 44px;
+                padding-left: 10px;
+                Text {
+                    text: L10n.t("Playing on");
+                    color: Theme.text;
+                    font-size: 17px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
                 }
-            }
-            VerticalLayout {
-                spacing: 2px;
-                for d in root.devices: VerticalLayout {
-                    PanelRow {
-                        icon: Glyphs.device(d.kind);
-                        title: d.name;
-                        line: d.line;
-                        lit: d.active;
-                        clicked => { root.pick(d.id); }
-                        if d.active: VerticalLayout {
-                            alignment: center;
-                            Icon {
-                                glyph: Icons.check;
-                                colour: Theme.accent;
-                                width: 16px;
-                                height: 16px;
-                            }
-                        }
-                    }
-                    if d.note != "": HorizontalLayout {
-                        padding-left: 50px;
-                        padding-right: 6px;
-                        Text {
-                            text: d.note;
-                            color: Theme.danger;
-                            font-size: 11px;
-                            wrap: word-wrap;
-                        }
-                    }
-                }
-                PanelRule {}
-                if root.can-pair: PanelRow {
-                    icon: Icons.plus;
-                    title: L10n.t("Pair a device");
-                    clicked => { root.control-action("sync-pair"); }
-                }
-                PanelRow {
-                    icon: Icons.settings;
-                    title: L10n.t("Your devices");
+                if !Jam.guest: IconButton {
+                    y: (parent.height - self.height) / 2;
+                    glyph: Icons.settings;
+                    accessible-label: L10n.t("Your devices");
+                    size: 36px;
+                    icon: 19px;
                     clicked => { root.control-action("your-devices"); }
                 }
-                // The jam: the one on, as over the queue, or starting one.
-                if Jam.on || Jam.hosting || Jam.guest || Jam.note != "": PanelRule {}
-                if Jam.note != "": Wrapped {
-                    text: Jam.note;
-                    color: Theme.dim;
-                    font-size: 12px;
+            }
+            for d in root.devices: PanelRow {
+                icon: Glyphs.device(d.kind);
+                title: d.name;
+                line: d.line;
+                lit: d.active;
+                clicked => {
+                    if d.controls != "" { root.control-action(d.controls); }
+                    else if !d.active { root.pick(d.id); }
                 }
-                if Jam.hosting || Jam.guest: JamRow { calls: true; }
-                if !Jam.hosting && !Jam.guest && (Jam.on || Jam.note != ""): PanelRow {
-                    icon: Icons.community;
-                    title: L10n.t("Start a Jam");
-                    line: L10n.t("Others join with a link and ask for songs");
-                    // Grayed where no guest could get anything: the note above says why.
-                    enabled: Jam.note == "";
-                    clicked => { Jam.starting = true; }
+                if d.controls != "": VerticalLayout {
+                    alignment: center;
+                    Icon { glyph: Icons.nav-arrow-right; colour: Theme.accent; width: 16px; height: 16px; }
                 }
-                // Someone else's jam, joined with their invite link.
-                if !Jam.guest && !Jam.hosting: PanelRow {
-                    icon: Icons.user-plus;
-                    title: L10n.t("Join a Jam…");
-                    line: L10n.t("With an invite link");
+            }
+            if root.more != "": PanelRow {
+                icon: Icons.nav-arrow-down;
+                title: root.more;
+                clicked => { root.expand(); }
+            }
+            if root.pair: PanelRow {
+                icon: Icons.plus;
+                title: L10n.t("Pair a device");
+                clicked => { root.control-action("sync-pair"); }
+            }
+            @children
+            if !Jam.guest && (Jam.on || Jam.hosting || Jam.note != ""): PanelRule {}
+            if Jam.hosting || Jam.guest: JamRow { calls: true; }
+            if !Jam.hosting && !Jam.guest && root.jams.length > 0: PanelRow {
+                icon: Icons.community;
+                title: root.jams[0];
+                enabled: !root.joining;
+                clicked => { root.join-one(0); }
+                SmallButton {
+                    y: (parent.height - self.height) / 2;
+                    text: L10n.t("Join");
+                    clicked => { if !root.joining { root.join-one(0); } }
+                }
+            }
+            if !Jam.hosting && !Jam.guest && (Jam.on || Jam.note != ""): PanelRow {
+                icon: Icons.community;
+                title: L10n.t("Start a Jam");
+                enabled: Jam.note == "";
+                clicked => { Jam.starting = true; }
+                SmallButton {
+                    y: (parent.height - self.height) / 2;
+                    text: L10n.t("Join");
                     clicked => { root.join-jam(); }
                 }
-                if !Jam.guest && !Jam.hosting: VerticalLayout {
-                    spacing: 2px;
-                    for name[i] in root.jams: PanelRow {
-                        icon: Icons.antenna-signal;
-                        title: name;
-                        enabled: !root.joining;
-                        clicked => { root.join-one(i); }
-                    }
-                }
-
             }
-            // A controlled device's settings, or the plugins' rows that show here too, joined as one group.
-            VerticalLayout {
-                spacing: 0;
-                @children
+            if Jam.note != "": Wrapped {
+                text: Jam.note;
+                color: Theme.dim;
+                font-size: 12px;
             }
         }
     }
@@ -12532,7 +12472,7 @@ export component AppWindow inherits Window {
     callback note-act();
     // The queue, the devices or the jam's dialog shows who and what waits in the jam, so no note says it too.
     out property <bool> jam-seen: Jam.page == JamPage.jam
-        || (root.full-player ? root.full-panel == Panel.queue || root.full-panel == Panel.devices : root.inspector == Panel.queue || root.inspector == Panel.devices);
+        || root.output-open || (root.full-player ? root.full-panel == Panel.queue : root.inspector == Panel.queue);
     callback jam-was-seen();
     changed jam-seen => {
         if root.jam-seen {
@@ -13365,8 +13305,16 @@ export component AppWindow inherits Window {
     in property <bool> sleeved;
     // The plugins' rows the devices panel shows too.
     in property <[SettingRow]> device-plugin-rows;
-    // The devices plugins control, which head the devices panel (app.rs).
-    in property <[SettingRow]> device-controls;
+    in-out property <bool> output-open;
+    in-out property <length> output-x: root.width - 180px;
+    in-out property <bool> output-expanded;
+    in property <[string]> output-order;
+    in property <string> output-more;
+    in property <bool> output-pair;
+    changed output-open => {
+        if !self.output-open { self.output-expanded = false; }
+        self.player-changed();
+    }
     // One's settings in a dialog, or a page of a plugin's the panel opened; its plugin's pages open in it,
     // and closing it is the `device-close` action.
     in property <bool> device-open;
@@ -13896,6 +13844,10 @@ export component AppWindow inherits Window {
     keys := FocusScope {
         init => { self.focus(); }
         key-pressed(e) => {
+            if e.text == Key.Escape && root.output-open && !root.dialog-open {
+                root.output-open = false;
+                return accept;
+            }
             if e.text == Key.Escape && root.full-player {
                 root.full-player = false;
                 return accept;
@@ -18223,7 +18175,7 @@ export component AppWindow inherits Window {
                     width: self.preferred-width;
                     y: sheet.tabs-y;
                     current: root.shown-panel;
-                    devices: root.devices-on;
+                    devices: false;
                     picked(p) => { root.inspector = root.inspector == p ? Panel.none : p; }
                 }
                 if root.shown-panel == Panel.lyrics && (root.lyrics-lines.length == 0 || root.lyrics-waiting): Text {
@@ -18389,32 +18341,6 @@ export component AppWindow inherits Window {
                             color: Theme.faint;
                             font-size: 11px;
                         }
-                    }
-                }
-                if root.shown-panel == Panel.devices: DevicesView {
-                    y: sheet.content-y;
-                    height: parent.height - sheet.content-y;
-                    foot: sheet.foot;
-                    devices: root.devices;
-                    controls: root.device-controls;
-                    can-pair: root.can-pair;
-                    control-chosen(name, i) => { root.setting-chosen(name, i); }
-                    control-action(name) => {
-                        if name == "your-devices" { root.inspector = Panel.none; }
-                        root.setting-action(name);
-                    }
-                    pick(id) => { root.pick-device(id); }
-                    join-jam => { root.join-open = true; }
-                    jams: root.join-nearby;
-                    joining: root.join-busy;
-                    join-one(i) => { root.join-nearby-picked(i); }
-                    for r in root.device-plugin-rows: SettingLine {
-                        item: r;
-                        toggled(name, on) => { root.setting-toggled(name, on); }
-                        chosen(name, i) => { root.setting-chosen(name, i); }
-                        action(name) => { root.setting-action(name); }
-                        slid(name, v, last) => { root.setting-slid(name, v, last); }
-                        typed(name, text) => { root.setting-typed(name, text); }
                     }
                 }
                 if root.shown-panel == Panel.queue && root.panel-in > 0: QueueView {
@@ -18863,8 +18789,8 @@ export component AppWindow inherits Window {
                                 TouchArea {
                                     mouse-cursor: pointer;
                                     clicked => {
-                                        root.full-player = false;
-                                        root.inspector = Panel.devices;
+                                        root.output-x = self.absolute-position.x;
+                                        root.output-open = true;
                                     }
                                 }
                             }
@@ -19260,20 +19186,38 @@ export component AppWindow inherits Window {
                 y: full-screen.toolbar-y;
                 current: root.full-panel;
                 devices: root.devices-on;
-                picked(p) => { root.full-panel = p; }
+                picked(p) => {
+                    if p == Panel.devices {
+                        root.output-x = self.absolute-position.x + 20px;
+                        root.output-open = true;
+                    } else { root.full-panel = p; }
+                }
             }
-            if full-screen.visible && root.full-panel == Panel.devices: DevicesView {
-                x: full-screen.panel-x - 16px;
-                width: parent.width - self.x - (root.stacked-player ? 8px : 60px);
-                y: 64px;
-                height: root.stacked-player ? full-screen.panel-height : root.height - 64px - 40px;
+        }
+
+        output-popup := Rectangle {
+            property <float> showing: root.output-open ? 1 : 0;
+            animate showing { duration: Motion.reduced ? 0ms : 160ms; easing: ease-out; }
+            visible: self.showing > 0;
+            opacity: self.showing;
+            if self.visible: TouchArea { clicked => { root.output-open = false; } }
+            if self.visible: DevicesView {
+                width: min(320px, parent.width - 16px);
+                property <length> bottom: root.full-player ? root.height - 12px : root.height - Chrome.bottom-room - 6px;
+                x: clamp(root.output-x - self.width / 2, 8px, parent.width - self.width - 8px);
+                height: min(self.wanted, self.bottom - 8px);
+                animate height { duration: Motion.reduced ? 0ms : 180ms; easing: ease-out; }
+                y: root.full-player ? min(56px, self.bottom - self.height) : self.bottom - self.height;
                 devices: root.devices;
-                controls: root.device-controls;
-                can-pair: root.can-pair;
-                control-chosen(name, i) => { root.setting-chosen(name, i); }
+                more: root.output-more;
+                pair: root.output-pair;
+                expand => { root.output-expanded = true; root.player-changed(); }
                 control-action(name) => {
-                    if name == "your-devices" { root.full-player = false; }
-                    root.setting-action(name);
+                    if name == "your-devices" || (name == "sync-pair" && !root.can-pair) {
+                        root.output-open = false;
+                        root.full-player = false;
+                        root.setting-action("your-devices");
+                    } else { root.setting-action(name); }
                 }
                 pick(id) => { root.pick-device(id); }
                 join-jam => { root.join-open = true; }
@@ -19282,6 +19226,7 @@ export component AppWindow inherits Window {
                 join-one(i) => { root.join-nearby-picked(i); }
                 for r in root.device-plugin-rows: SettingLine {
                     item: r;
+                    flat: true;
                     toggled(name, on) => { root.setting-toggled(name, on); }
                     chosen(name, i) => { root.setting-chosen(name, i); }
                     action(name) => { root.setting-action(name); }
@@ -22216,6 +22161,7 @@ export component PlayerBar inherits Window {
         border-width: 1px;
         border-color: Theme.outline;
     }
+    out property <length> output-x: controls.output-x;
     controls := PlayerControls {
         width: parent.width;
         height: parent.height;

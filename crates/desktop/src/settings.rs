@@ -42,8 +42,6 @@ const README_HEADING: i32 = 18;
 const README_TEXT: i32 = 19;
 const README_ITEM: i32 = 20;
 const README_CODE: i32 = 21;
-/// A device a plugin controls: the headset, its name and its batteries.
-const CONTROLLED: i32 = 22;
 /// One of a few, as chips sharing the row.
 const SEGMENTS: i32 = 23;
 /// Any of a few, as chips sharing the row, each lit while on (`lit`); a chip sends its `values` name.
@@ -2509,13 +2507,6 @@ pub fn dialog_shown(p: &Plugged, prefs: &StoredPrefs, f: &Facts, today: Today) -
     Some(DialogShown { title: row.label.clone(), back, rows: dialog_lines(groups, prefs, f, today) })
 }
 
-/// The devices plugins control, which head the devices panel as Android's card does: each one's name over
-/// its batteries, its noise modes and a way on to its settings.
-pub fn controlled_rows(controlled: &[ControlledDevice], prefs: &StoredPrefs, f: &Facts, today: Today) -> ModelRc<SettingRow> {
-    let rows = lines(controlled.iter().map(|d| (String::new(), device_card(d))).collect(), prefs, f, today);
-    ModelRc::new(VecModel::from(rows.into_iter().filter(|r| r.kind != HEADING).collect::<Vec<_>>()))
-}
-
 /// The devices panel's plugin rows: those of the plugins `cards` show there, but a controlled device's,
 /// whose settings are in its dialog.
 pub fn device_rows(cards: &[PluginCard], controlled: &[ControlledDevice], off: &HashSet<(String, String)>, prefs: &StoredPrefs, f: &Facts, today: Today) -> ModelRc<SettingRow> {
@@ -2532,29 +2523,16 @@ fn dialog_lines(groups: Vec<(String, Vec<Row>)>, prefs: &StoredPrefs, f: &Facts,
     ModelRc::new(VecModel::from(rows))
 }
 
-/// A controlled device's batteries and noise modes; `named`, its name leads them, the batteries under it.
-fn device_controls(d: &ControlledDevice, named: bool) -> Vec<Row> {
+fn device_controls(d: &ControlledDevice) -> Vec<Row> {
     let mut rows = Vec::new();
     let battery = words::battery(&d.battery);
-    if named {
-        rows.push(Row { kind: CONTROLLED, title: d.name.clone(), detail: battery, ..Default::default() });
-    } else if !battery.is_empty() {
+    if !battery.is_empty() {
         rows.push(info(tr("Battery"), battery));
     }
     if !d.noise_modes.is_empty() {
         let options = d.noise_modes.iter().map(|m| (words::noise(*m).to_string(), String::new())).collect();
         let chosen = d.noise.and_then(|n| d.noise_modes.iter().position(|m| *m == n)).map_or(-1, |i| i as i32);
         rows.push(Row { kind: SEGMENTS, name: PluginAct::Noise(d.id.clone()).name(), options, chosen: Some(chosen), enabled: true, ..Default::default() });
-    }
-    rows
-}
-
-/// A controlled device's card in the devices panel: what it is and its noise modes, then a way on to the
-/// settings its plugin has for it.
-fn device_card(d: &ControlledDevice) -> Vec<Row> {
-    let mut rows = device_controls(d, true);
-    if d.card.rows.iter().any(|r| nori_plugins::row_on_device_page(r.kind) && r.kind != RowKind::Section) {
-        rows.push(Row { kind: LINK, name: PluginAct::DeviceOpen(d.id.clone()).name(), title: tr("Device settings").into(), enabled: true, ..Default::default() });
     }
     rows
 }
@@ -2567,7 +2545,7 @@ fn panel_groups(cards: &[PluginCard], controlled: &[ControlledDevice], off: &Has
 }
 
 fn device_page(d: &ControlledDevice, off: &HashSet<(String, String)>) -> Vec<(String, Vec<Row>)> {
-    let mut groups = vec![(String::new(), device_controls(d, false))];
+    let mut groups = vec![(String::new(), device_controls(d))];
     groups.extend(card_groups(String::new(), &d.card, None, Vec::new(), off, |r| nori_plugins::row_on_device_page(r.kind), Opens::Dialog));
     groups.retain(|(_, rows)| !rows.is_empty());
     groups
@@ -3540,7 +3518,7 @@ mod tests {
     /// noise modes as chips (named so they parse back to the device) and a way on to its settings, which
     /// its dialog shows under its name.
     #[test]
-    fn a_controlled_device_is_a_card_of_its_name_its_noise_chips_and_its_settings() {
+    fn a_controlled_device_has_its_battery_noise_and_settings_in_its_dialog() {
         use nori_plugins::{Battery, Noise};
         use slint::Model;
         let card = |id: &str| PluginCard { id: id.into(), version: "1.0.0".into(), name: id.into(), about: None, enabled: true, repo: None, held: false, stopped: None, points: Vec::new(), overrides: Vec::new(), net: Vec::new(), server: false, any_host: None, lan: false, pipes: Vec::new(), pipes_asked: Vec::new(), package_id: None, bluetooth: true, usb: false, usb_writes: false, permissions: Vec::new(), hooks: Vec::new(), wakes: Vec::new(), commands: Vec::new(), cache_bytes: 0, asset_bytes: 0, rows: vec![PluginRow { id: "wear".into(), kind: RowKind::Switch, label: "Wear detection".into(), options: Vec::new(), min: None, max: None, step: None, value: Some(Value::Switch(true)), hint: None, unit: None, decimals: 0, url: None, page: None, glyph: None }] };
@@ -3549,13 +3527,6 @@ mod tests {
         let d = ControlledDevice { card: PluginCard { rows: vec![on], ..d.card.clone() }, ..d };
         let controlled = std::slice::from_ref(&d);
 
-        let rows = device_card(&d);
-        assert_eq!((rows[0].kind, rows[0].title.as_str(), rows[0].detail.as_str()), (CONTROLLED, "WH-1000XM5", "80%"));
-        assert_eq!((rows[1].kind, rows[1].chosen, PluginAct::of(&rows[1].name)), (SEGMENTS, Some(1), Some(PluginAct::Noise("AA".into()))));
-        assert_eq!(rows[1].options.iter().map(|o| o.0.as_str()).collect::<Vec<_>>(), ["Normal", "ANC"]);
-        assert_eq!((rows[2].kind, PluginAct::of(&rows[2].name)), (LINK, Some(PluginAct::DeviceOpen("AA".into()))));
-        let shown = controlled_rows(controlled, &Default::default(), &Default::default(), Today { month: 10, day: 19, southern: false });
-        assert_eq!(shown.iter().map(|r| (r.kind, r.first, r.last)).collect::<Vec<_>>(), [(CONTROLLED, true, false), (SEGMENTS, false, false), (LINK, false, true)], "one plate, no heading over it");
         assert!(panel_groups(&[card(&d.card.id), card("dev.other")], controlled, &HashSet::new()).iter().all(|(title, _)| title == "dev.other"), "its plugin's rows wait in its dialog");
 
         let mut p = Plugged { controlled: controlled.to_vec(), ..Default::default() };
