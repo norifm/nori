@@ -370,8 +370,8 @@ impl Client {
         Ok(playlist_songs(self.read_now(Read::PlaylistSongs { id }).await?))
     }
 
-    /// Draws mix `id` unless this period's draw exists (`again`: redraw), falling back to random server
-    /// songs without history. True when the draw changed.
+    /// Updates Top songs or draws mix `id` if missing for this period (`again`: redraw), falling back to
+    /// random server songs without history. True when the mix changed.
     pub async fn mix_ensure(&self, id: String, again: bool) -> bool {
         let day = local_epoch_day();
         match self.core.mix_draw(id.clone(), day, again, None) {
@@ -716,8 +716,7 @@ impl Client {
         Ok(())
     }
 
-    /// Mix `id`'s songs, as its page lists them: the favourites handed first, a mix drawn if this
-    /// period's draw is missing. Empty for an id no mix has.
+    /// Mix `id`'s songs, prepared as for its page. Empty for an id no mix has.
     pub async fn mix_songs(&self, id: String) -> NetResult<Vec<Song>> {
         if id == FAVOURITES_MIX {
             self.mix_hand_favourites().await?;
@@ -1343,6 +1342,25 @@ pub(crate) mod tests {
         fake.answer(r#"{"subsonic-response":{"status":"ok","randomSongs":{"song":[{"id":"x","title":"x","isDir":false}]}}}"#);
         assert!(block(c.mix_ensure("top".into(), false)));
         assert!(fake.asked()[1].contains("getRandomSongs"));
+    }
+
+    #[test]
+    fn the_first_listen_replaces_random_top_songs_without_another_request() {
+        use crate::history::tests::{listen, song, NOW};
+        let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+        fake.answer(r#"{"subsonic-response":{"status":"ok","randomSongs":{"song":[{"id":"x","title":"x","isDir":false}]}}}"#);
+        let top = || block(c.mix_songs("top".into())).unwrap();
+        assert_eq!(top()[0].id, "x");
+        assert!(!block(c.mix_ensure("top".into(), false)), "keep the fallback while there are no listens");
+        let played = song("y", "Listen", "A", "B", "", 0);
+        listen(&c.core, &played, NOW);
+        let mut page = None;
+        block(c.mix_each("top".into(), || page = Some(c.core.mix_page("top".into())))).unwrap();
+        assert!(matches!(page, Some(MixLookup::Ready { sheet }) if sheet.songs == std::slice::from_ref(&played)));
+        assert_eq!(top(), [played]);
+        c.core.history_clear().unwrap();
+        assert!(top().is_empty());
+        assert_eq!(fake.asked().len(), 1);
     }
 
     #[test]

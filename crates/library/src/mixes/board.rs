@@ -1,4 +1,4 @@
-//! The "For you" row: its mixes, each drawn once per day (or week) or on request, and the favourites.
+//! The "For you" row: daily and weekly mixes, the current Top songs ranking and the favourites.
 //! Tiles, pages and playback read the same draw, kept per core and stored, so a restart shows the
 //! period's draw at once and the same one: a draw again over an index that has grown since would differ.
 
@@ -189,6 +189,9 @@ pub struct Drawn {
     pub songs: Vec<Song>,
     pub period: i64,
     pub generation: i64,
+    /// Random songs standing in until the first ranked songs are available.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fallback: bool,
     /// The songs of the draws before this one, the latest first, up to [`SHOWN`]: Discover's next draw
     /// brings others, by key ([`nori_model::ItemKey::text`]). Empty for the other mixes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -209,6 +212,8 @@ pub const SHOWN: usize = 10 * DRAW;
 #[derive(Default)]
 pub struct Board {
     pub drawn: HashMap<&'static str, Drawn>,
+    /// Connection-local database revision at the last Top songs check. Recheck after reopening.
+    pub top_checked: Option<(u64, i64)>,
     /// None until the app has handed the starred songs over once.
     pub favourites: Option<Vec<Song>>,
 }
@@ -217,7 +222,7 @@ impl Board {
     /// The draws [`Board::stored`] wrote; those of mixes this build no longer has are left out.
     pub fn from_stored(stored: &str) -> Board {
         let drawn: HashMap<String, Drawn> = serde_json::from_str(stored).unwrap_or_default();
-        Board { drawn: drawn.into_iter().filter_map(|(id, d)| Some((spec_of(&id)?.id, d))).collect(), favourites: None }
+        Board { drawn: drawn.into_iter().filter_map(|(id, d)| Some((spec_of(&id)?.id, d))).collect(), ..Board::default() }
     }
 
     /// The draws, as the next run reads them back.
