@@ -8,8 +8,8 @@
   import { go as navigate } from "../state/route.svelte";
   import { W } from "../words";
   import { come, go, settle } from "./motion";
-  import AudioOutput from "./AudioOutput.svelte";
   import JamHost from "./JamHost.svelte";
+  import LocalDevice from "./LocalDevice.svelte";
   import PanelRow from "./PanelRow.svelte";
   import { kindGlyph } from "./OutputButton.svelte";
 
@@ -38,27 +38,22 @@
 <div class="devices" id="devices">
   <h2>{W.outputTitle}</h2>
   <div class="places">
-    {#if remote.jam?.guest}
-      <AudioOutput away={false} />
-    {:else}
-      {#each rows as { row, device, output } (row.key)}
-        <div class:local={row.kind === "Here"} class:here={row.kind === "Here" && row.active} in:come out:go animate:settle>
-          {#if row.kind === "Here"}
-            <PanelRow icon="computer" title={W.thisBrowser} lit={row.active} data-device="" onclick={() => { if (!row.active) void remote.pick(""); }} />
-            <AudioOutput away={!row.active} />
-          {:else if row.kind === "Device"}
-            {@const x = device}
-            <PanelRow icon={kindGlyph[x.kind] ?? "computer"} title={x.name} lit={row.active} data-device={x.id}
-              sub={row.detail === "Refused" ? W.refused[x.refused!] : row.detail === "Playing" ? W.devicePlaying(x.title!) : row.detail === "Offline" ? W.offline : ""}
-              onclick={() => { if (!row.active) void remote.pick(x.id); }} />
-          {:else}
-            {@const x = output!}
-            <PanelRow icon={x.look === "Tv" ? "tv" : "sound-high"} title={x.name} sub={W.throughDevice(x.via)} onclick={() => void remote.act(() => ask("cast_on", x.plugin, x.id))} />
-          {/if}
-        </div>
-      {/each}
-      {#if d.places?.more}<div in:come out:go><PanelRow icon="nav-arrow-down" title={W.moreDevices(d.places.more)} onclick={more} /></div>{/if}
-    {/if}
+    {#each rows as { row, device, output } (row.key)}
+      <div in:come out:go animate:settle>
+        {#if row.kind === "Here"}
+          <LocalDevice active={row.active} />
+        {:else if row.kind === "Device"}
+          {@const x = device}
+          <PanelRow icon={kindGlyph[x.kind] ?? "computer"} title={x.name} lit={row.active} data-device={x.id}
+            sub={row.detail === "Refused" ? W.refused[x.refused!] : row.detail === "Playing" ? W.devicePlaying(x.title!) : row.detail === "Offline" ? W.offline : ""}
+            onclick={() => { if (!row.active) void remote.pick(x.id); }} />
+        {:else}
+          {@const x = output!}
+          <PanelRow icon={x.look === "Tv" ? "tv" : "sound-high"} title={x.name} sub={W.throughDevice(x.via)} onclick={() => void remote.act(() => ask("cast_on", x.plugin, x.id))} />
+        {/if}
+      </div>
+    {/each}
+    {#if d.places?.more}<div in:come out:go><PanelRow icon="nav-arrow-down" title={W.moreDevices(d.places.more)} onclick={more} /></div>{/if}
   </div>
   {#if !remote.jam?.guest}
     {#if d.places?.pair && sync.view && !sync.view.devices.length}
@@ -88,25 +83,5 @@
     overflow-y: auto;
     min-height: 124px;
     scrollbar-width: thin;
-  }
-  .local {
-    margin-bottom: 8px;
-    border: var(--hairline) solid var(--hair);
-    border-radius: var(--r-tile);
-    overflow: hidden;
-  }
-  .local.here { background: color-mix(in srgb, var(--accent) 8%, transparent); }
-  .local :global(.panel-row) {
-    padding: 0 12px;
-    border-radius: 0;
-    min-height: 52px;
-    position: relative;
-  }
-  .local :global(.panel-row.lit) { background: transparent; }
-  .local :global(.panel-row)::after {
-    content: "";
-    position: absolute;
-    inset: auto 0 0 46px;
-    border-bottom: var(--hairline) solid var(--hair);
   }
 </style>

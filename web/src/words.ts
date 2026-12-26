@@ -1006,7 +1006,6 @@ export const W = localized({
   outputSettings: "Change the output in your system sound settings.",
   outputLost: "Audio output disconnected. Choose another output.",
   outputFailed: "Couldn’t switch audio output.",
-  outputHere: "Play here to change",
   manageDevices: "Manage devices",
   devicePlaying: (title: string) => tf("Playing %1$s", title),
   throughDevice: (name: string) => tf("Through %1$s", name),

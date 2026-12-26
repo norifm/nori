@@ -1294,6 +1294,5 @@
     <string name="sync_keep_both">都保留</string>
     <string name="sync_other_account">此档案与 %1$s 同步。请登录该账号。</string>
     <string name="sync_other_account_unnamed">此档案与另一个账号同步。请登录那个账号。</string>
-    <string name="play_here_to_change">在此播放以更改</string>
     <string name="manage_devices">管理设备</string>
 </resources>

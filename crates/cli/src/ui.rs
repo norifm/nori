@@ -495,7 +495,8 @@ fn hints(app: &App) -> &'static [(&'static str, &'static str)] {
             Panel::Lyrics => h::LYRICS,
             Panel::Devices => match app.devices.rows().get(app.devices.sel.at) {
                 Some(DeviceRow::Offline) => h::DEVICE_SWITCH,
-                Some(DeviceRow::AudioOutput | DeviceRow::Manage | DeviceRow::Pair | DeviceRow::Controlled(_)) => h::DEVICE_OPEN,
+                Some(DeviceRow::Here) if app.devices.picks_output() => h::DEVICE_OPEN,
+                Some(DeviceRow::Manage | DeviceRow::Pair | DeviceRow::Controlled(_)) => h::DEVICE_OPEN,
                 _ => h::DEVICES,
             },
             Panel::Playing => h::PLAYING,
@@ -2286,7 +2287,6 @@ fn devices(f: &mut Frame, area: Rect, app: &mut App, focused: bool, t: &Theme) {
     text(f, area, heading, bold().fg(t.ink));
     let area = below(area, 1);
     let body = Rect { height: area.height.min(rows.len() as u16), ..area };
-    let here = matches!(app.devices.destination(app.guest()), nori_core::destination::Destination::Here { .. });
     let App { devices, hits, .. } = app;
     let d = &*devices;
     let plugin = |kind, i, id: &str| {
@@ -2305,26 +2305,11 @@ fn devices(f: &mut Frame, area: Rect, app: &mut App, focused: bool, t: &Theme) {
     list(f, body, &mut sel, rows.len(), ListRef::Devices, hits, t, focused, &|i, w| match rows[i] {
         DeviceRow::Offline => Line::from(vec![tick(app.effective.offline_mode), name(tr("Offline mode"), app.effective.offline_mode)]),
         DeviceRow::Here => {
-            Line::from(vec![tick(here), name(crate::text::this_computer(), here)])
-        }
-        DeviceRow::AudioOutput => {
-            let title = tr("Audio output");
-            let room = w.saturating_sub(title.width() + 5);
-            let value = if !d.local_audio() {
-                fit(tr("Play here to change"), room + 2).into_owned()
-            } else {
-                let default = tr("System default");
-                let route = if !app.settings.own.device.is_empty() {
-                    app.settings.own.device.clone()
-                } else if d.output.is_empty() {
-                    default.to_string()
-                } else {
-                    format!("{default} · {}", crate::text::output_name(&d.output))
-                };
-                format!("{} ›", fit(&route, room))
-            };
-            let style = if d.local_audio() { Style::default().fg(t.ink) } else { t.dim() };
-            spread(vec![Span::raw("  "), Span::styled(title, style)], Span::styled(value, t.dim()), w)
+            let (title, here) = (crate::text::this_computer(), d.local_audio());
+            let value = if d.picks_output() {
+                format!("{} ›", fit(&app.settings.own.device, w.saturating_sub(title.width() + 5)))
+            } else { String::new() };
+            spread(vec![tick(here), name(title, here)], Span::styled(value, t.dim()), w)
         }
         DeviceRow::Cast => {
             let c = d.cast.as_ref().expect("a cast row has its cast");

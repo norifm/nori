@@ -2193,8 +2193,8 @@ impl Slots {
 pub enum DeviceRow {
     /// Offline mode's switch.
     Offline,
+    /// Choose an output locally or bring playback back from another device.
     Here,
-    AudioOutput,
     /// The device a plugin casts to.
     Cast,
     /// Index into [`Devices::targets`]: a device a plugin can cast to.
@@ -2240,7 +2240,7 @@ impl Devices {
             Hosted(i) => ("", &self.jams[i].link),
             Plugin(i, j) | PluginHint(i, j) => (&self.plugins[i].id, &self.plugins[i].rows[j].id),
             PluginStopped(i) => (&self.plugins[i].id, ""),
-            Here | AudioOutput | Cast | Pair | Manage | Divider | Jam | JamDevice | More(_) | Offline => ("", ""),
+            Here | Cast | Pair | Manage | Divider | Jam | JamDevice | More(_) | Offline => ("", ""),
         };
         (std::mem::discriminant(&row), source, id)
     }
@@ -2262,28 +2262,26 @@ impl Devices {
     }
 
     pub fn local_audio(&self) -> bool {
-        self.active.is_none() && self.cast.is_none()
+        self.jam.as_ref().is_some_and(|j| !j.hosting) || (self.active.is_none() && self.cast.is_none())
+    }
+
+    pub fn picks_output(&self) -> bool {
+        self.local_audio() && !self.silent
     }
 
     pub fn rows_for(&self, places: &nori_core::places::Places) -> Vec<DeviceRow> {
         use nori_core::places::{PlaceDetail, PlaceKind};
         if self.jam.as_ref().is_some_and(|j| !j.hosting) {
-            return if self.silent { vec![DeviceRow::Jam] } else { vec![DeviceRow::AudioOutput, DeviceRow::Jam] };
+            return if self.silent { vec![DeviceRow::Jam] } else { vec![DeviceRow::Here, DeviceRow::Jam] };
         }
         let mut rows = Vec::new();
         for row in &places.rows {
             let i = row.index as usize;
             match row.kind {
-                PlaceKind::Here | PlaceKind::Headphones => {
-                    rows.push(DeviceRow::Here);
-                    if !self.silent {
-                        rows.push(DeviceRow::AudioOutput);
-                    }
-                    if row.kind == PlaceKind::Headphones {
-                        let headphones = self.output_device();
-                        if let Some(i) = headphones.and_then(|d| self.controlled.iter().position(|c| c.id == d.id)) {
-                            rows.push(DeviceRow::Controlled(i));
-                        }
+                PlaceKind::Here => rows.push(DeviceRow::Here),
+                PlaceKind::Headphones => {
+                    if let Some(i) = self.output_device().and_then(|d| self.controlled.iter().position(|c| c.id == d.id)) {
+                        rows.push(DeviceRow::Controlled(i));
                     }
                 }
                 PlaceKind::Cast => rows.push(DeviceRow::Cast),
@@ -2320,11 +2318,9 @@ impl Devices {
     /// or hint), in direction `down`.
     fn settle(&mut self, down: bool) {
         let rows = self.rows();
-        let picks = |at: &usize| match rows[*at] {
-            DeviceRow::AudioOutput => self.local_audio(),
-            DeviceRow::Detail(..) | DeviceRow::JamDevice | DeviceRow::Divider | DeviceRow::PluginHint(..) | DeviceRow::PluginStopped(..) => false,
-            _ => true,
-        };
+        let picks = |at: &usize| !matches!(rows[*at],
+            DeviceRow::Detail(..) | DeviceRow::JamDevice | DeviceRow::Divider | DeviceRow::PluginHint(..) | DeviceRow::PluginStopped(..)
+        );
         if self.sel.at >= rows.len() || picks(&self.sel.at) {
             return;
         }
@@ -3880,7 +3876,7 @@ impl App {
         if let Some((kind, source, id)) = selected {
             let rows = d.rows();
             let at = rows.iter().position(|&r| d.identity(r) == (kind, source.as_str(), id.as_str()));
-            if let Some(at) = at.filter(|&i| rows[i] != DeviceRow::AudioOutput || d.local_audio()) {
+            if let Some(at) = at {
                 d.sel.across = (at, d.sel.across());
                 d.sel.at = at;
             } else {
@@ -7972,12 +7968,16 @@ impl App {
         self.update_devices(|d| d.output = if name.is_empty() { d.reported_output.clone() } else { name });
     }
 
-    /// Enter on a devices panel row: the music moves there, or the jam starts or shows its invite.
+    /// Enter on a device opens its outputs locally or moves playback to that device.
     fn device_open(&mut self) {
         let d = &self.devices;
         match d.rows().get(d.sel.at).copied() {
             Some(DeviceRow::Offline) => self.cmds.push(Cmd::Setting("offlineMode".into(), (!self.effective.offline_mode).to_string())),
-            Some(DeviceRow::Here) => {
+            Some(DeviceRow::Here) if d.picks_output() => {
+                self.overlay = Some(Overlay::Picker { title: tr("Audio output").into(), options: Vec::new(), sel: Sel::default(), target: Target::Device });
+                self.cmds.push(Cmd::Load(Req::Outputs));
+            }
+            Some(DeviceRow::Here) if !d.local_audio() => {
                 if d.cast.is_some() {
                     self.cmds.push(Cmd::Plugin(PluginCmd::EndCast));
                 }
@@ -7985,11 +7985,7 @@ impl App {
                     self.cmds.push(Cmd::Pick(None));
                 }
             }
-            Some(DeviceRow::AudioOutput) if d.local_audio() => {
-                self.overlay = Some(Overlay::Picker { title: tr("Audio output").into(), options: Vec::new(), sel: Sel::default(), target: Target::Device });
-                self.cmds.push(Cmd::Load(Req::Outputs));
-            }
-            Some(DeviceRow::AudioOutput | DeviceRow::Cast) => self.dirty = false,
+            Some(DeviceRow::Here | DeviceRow::Cast) => self.dirty = false,
             Some(DeviceRow::Reached(i)) => {
                 if let Some(o) = d.reached.get(i).cloned() {
                     if d.cast.is_some() {

@@ -1,17 +1,18 @@
 <script lang="ts">
   import { player } from "../state/player.svelte";
+  import { remote } from "../state/remote.svelte";
   import { beside, ui, type Item } from "../state/ui.svelte";
   import { W } from "../words";
   import Icon from "./Icon.svelte";
+  import PanelRow from "./PanelRow.svelte";
 
-  let { away }: { away: boolean } = $props();
+  let { active }: { active: boolean } = $props();
   // Only list outputs this origin can use. Never ask for a microphone to reveal speaker names.
   const media = navigator.mediaDevices as (MediaDevices & { selectAudioOutput?(): Promise<MediaDeviceInfo> }) | undefined;
   const supported = media && typeof AudioContext !== "undefined" && "setSinkId" in AudioContext.prototype;
   const canChoose = $derived(!!supported && !!(media?.selectAudioOutput || player.outputs?.length || player.output));
   let button = $state<HTMLButtonElement>();
   const expanded = $derived(!!button && ui.open?.picker === button);
-  const name = $derived(player.output?.label || W.systemDefault);
   $effect(() => {
     if (!supported || player.output) return;
     // A named route is watched by the player even while this pane is closed.
@@ -26,7 +27,7 @@
     if (!expanded) return;
     const menu = ui.open;
     void player.outputs;
-    if (away || !canChoose) ui.open = null;
+    if (!active || !canChoose) ui.open = null;
     return () => { if (ui.open === menu) ui.open = null; };
   });
 
@@ -42,11 +43,15 @@
     }
   }
 
-  function open(e: MouseEvent) {
+  function click(e: MouseEvent) {
+    if (!active) return void remote.pick("");
+    if (!canChoose) return ui.say(W.outputSettings);
+    if (player.switchingOutput) return;
     if (expanded) {
       ui.open = null;
       return;
     }
+    button = e.currentTarget as HTMLButtonElement;
     const option = (x: MediaDeviceInfo | null): Item => ({
       label: x?.label || W.systemDefault,
       chosen: !player.outputMissing && x?.deviceId === player.output?.deviceId,
@@ -58,35 +63,13 @@
   }
 </script>
 
-<button class="audio-output" id="audio-output" aria-haspopup={canChoose ? "menu" : undefined} aria-expanded={canChoose ? expanded : undefined}
-  bind:this={button}
-  title={name} disabled={away || !canChoose || player.switchingOutput} onclick={open}>
-  <Icon name="sound-high" />
-  <span class="label">{W.audioOutput}</span>
-  <span class="value clip">{away ? W.outputHere : name}</span>
-  {#if !away && canChoose}<Icon name="nav-arrow-down" />{/if}
-</button>
-{#if !away && (player.outputMissing || (!canChoose && (!supported || player.outputs)))}
-  <p class="sub" role="status">{player.outputMissing ? W.outputLost : W.outputSettings}</p>
-{/if}
+{#snippet chevron()}<Icon name="nav-arrow-down" />{/snippet}
+<PanelRow icon="computer" title={W.thisBrowser} sub={active ? player.output?.label : ""} lit={active} data-device=""
+  aria-haspopup={active && canChoose ? "menu" : undefined} aria-expanded={active && canChoose ? expanded : undefined}
+  aria-description={active ? (canChoose ? W.audioOutput : W.outputSettings) : undefined}
+  onclick={click} end={active && canChoose ? chevron : undefined} />
+{#if active && player.outputMissing}<p class="sub" role="status">{W.outputLost}</p>{/if}
 
 <style>
-  .audio-output {
-    display: flex;
-    align-items: center;
-    gap: 13px;
-    width: 100%;
-    padding: 0 15px;
-    min-height: 48px;
-    text-align: left;
-    border-radius: 0;
-    font-size: 13px;
-  }
-  .audio-output:enabled:hover { background: var(--hover); }
-  .audio-output:enabled:active { background: var(--press); }
-  .audio-output:disabled { cursor: default; }
-  .audio-output :global(.icon) { width: 18px; height: 18px; flex: none; }
-  .label { font-weight: 600; }
-  .value { margin-left: auto; color: var(--ink2); max-width: 48%; }
-  .sub { margin: -4px 15px 10px 46px; color: var(--ink2); font-size: 12px; }
+  .sub { margin: 4px 8px 8px 42px; color: var(--ink2); font-size: 12px; }
 </style>

@@ -289,7 +289,7 @@ extension View {
     fileprivate func measured(_ height: @escaping (CGFloat) -> Void) -> some View { onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height($0) } }
 }
 
-/// The native control receives the tap across the row. Its own AirPlay glyph would cover the route name.
+/// The native control receives the tap across the row. Its own AirPlay glyph would cover the row's words.
 private struct RoutePicker: UIViewRepresentable {
     func makeUIView(context: Context) -> AVRoutePickerView {
         let picker = AVRoutePickerView()
@@ -380,8 +380,6 @@ struct DevicesSheet: View {
         let keys = snapshot["order"] as? [String] ?? []
         let rows = (snapshot["rows"] as? [[String: Any]] ?? []).map(OutputPlace.init)
         let sync = SyncState.read()
-        let local = rows.first(where: \.local)
-        let away = rows.contains { $0.active && !$0.local }
         let showJam = now.jam || hosted.on || Setting.value("remoteControl") != "false"
         VStack(spacing: 0) {
             if let next {
@@ -390,17 +388,15 @@ struct DevicesSheet: View {
                 PlaybackSheet(title: now.jam ? L("On this device") : L("Playing on")) {
                     ScrollView {
                         VStack(spacing: 0) {
-                            Group {
-                                if let local, !now.jam { place(local) }
-                                audioOutput(away: !now.jam && away)
+                            ForEach(rows) { output in
+                                if output.local && output.active { speakers(output) } else { place(output) }
                             }
+                            .padding(.horizontal, Space.gutter - Space.groupInset)
                             if now.jam {
                                 if let jam = nori.jam, let note = Say.jamAlong(jam.listening) {
                                     Text(note).type(15).foregroundStyle(look.soft).padding(Space.gutter)
                                 }
                             } else {
-                                ForEach(rows.filter { !$0.local }) { output in place(output) }
-                                    .padding(.horizontal, Space.gutter - Space.groupInset)
                                 PluginDevices()
                                 if !hosted.on, showJam,
                                    let nearby = sync.jams.first, let link = nearby["link"] as? String {
@@ -450,16 +446,15 @@ struct DevicesSheet: View {
         .disabled(output.active)
     }
 
-    private func audioOutput(away: Bool) -> some View {
-        let output = takenJSON(nori_ios_output_look()) as? [String: Any] ?? [:]
-        let name = Say.outputName(port: output["port"] as? Int ?? 0, name: output["name"] as? String)
-        let glyph = output["glyph"] as? Int ?? 0
-        return PlaceLabel(title: L("Audio output"), glyph: glyph == 0 ? Iconoir.soundHigh : Glyph.output(glyph),
-                          detail: away ? L("Play here to change") : nil, value: name, chevron: !away)
-            .opacity(away ? 0.65 : 1)
-            .accessibilityHidden(!away)
+    /// This iPhone while it plays: a tap opens the system's outputs.
+    private func speakers(_ output: OutputPlace) -> some View {
+        let look = takenJSON(nori_ios_output_look()) as? [String: Any] ?? [:]
+        let port = look["port"] as? Int ?? 0
+        let name = Say.outputName(port: port, name: look["name"] as? String)
+        return PlaceLabel(title: output.name, glyph: output.glyph, detail: port == 0 ? nil : name, plays: true, chevron: true)
+            .accessibilityHidden(true)
             .overlay {
-                if !away { RoutePicker().accessibilityLabel(L("Audio output")).accessibilityValue(name) }
+                RoutePicker().accessibilityLabel(output.name).accessibilityValue(name).accessibilityHint(L("Audio output")).accessibilityAddTraits(.isSelected)
             }
     }
 }
@@ -544,7 +539,6 @@ private struct PlaceRow: View {
 private struct PlaceLabel: View {
     let title: String, glyph: [GlyphPart]
     var detail: String?
-    var value: String?
     var plays = false, remote = false, chevron = false
     @Environment(\.look) private var look
 
@@ -558,9 +552,7 @@ private struct PlaceLabel: View {
             }
             .layoutPriority(1)
             Spacer(minLength: 8)
-            if let value { Text(value).type(15).lineLimit(1).foregroundStyle(look.soft).padding(.trailing, 6) }
-            if plays { Glyph(Iconoir.check, 21) }
-            if chevron { Glyph(Iconoir.navArrowRight, 18).foregroundStyle(look.soft) }
+            if chevron { Glyph(Iconoir.navArrowRight, 18).foregroundStyle(plays ? ink : look.soft) } else if plays { Glyph(Iconoir.check, 21) }
         }
         .foregroundStyle(ink)
         .padding(.horizontal, Space.groupInset).padding(.vertical, 4).frame(minHeight: 54).contentShape(Rectangle())

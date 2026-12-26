@@ -9717,14 +9717,14 @@ component SettingLine inherits VerticalLayout {
     }
 }
 
-// Hardware routes belong to the local player. Remote destinations keep their own rows.
+// The first row chooses a local output or brings playback back from another device.
 component DevicesView inherits Rectangle {
     in property <length> foot;
     in property <[string]> options;
     in property <int> chosen;
     callback refresh();
     callback choose(int);
-    property <bool> here: Jam.guest || (root.devices.length > 0 && root.devices[0].active);
+    property <bool> here: root.devices.length > 0 && root.devices[0].active;
     in property <[DeviceRow]> devices;
     in property <bool> pair;
     in property <string> more;
@@ -9752,58 +9752,47 @@ component DevicesView inherits Rectangle {
                 font-size: 17px;
                 vertical-alignment: center;
             }
-            if root.devices.length > 0: PanelRow {
-                icon: Glyphs.device(root.devices[0].kind);
-                title: root.devices[0].name;
+            local := PanelRow {
+                visible: root.devices.length > 0;
+                icon: Glyphs.device(0);
+                title: root.devices.length > 0 ? root.devices[0].name : "";
+                line: root.here && root.chosen > 0 && root.chosen < root.options.length ? root.options[root.chosen] : "";
                 lit: root.here;
+                accessible-description: root.here ? L10n.t("Audio output") : "";
                 clicked => {
-                    if root.devices[0].controls != "" { root.control-action(root.devices[0].controls); }
-                    else if !root.here { root.pick(""); }
+                    if root.here { root.refresh(); menu.show(); }
+                    else { root.pick(""); }
                 }
+                changed lit => { if !self.lit && menu.is-open { menu.close(); } }
                 if root.here: VerticalLayout {
                     alignment: center;
-                    Icon { glyph: root.devices[0].controls != "" ? Icons.nav-arrow-right : Icons.check; colour: Theme.accent; width: 18px; height: 18px; }
-                }
-            }
-            audio := PanelRow {
-                icon: Icons.sound-high;
-                title: L10n.t("Audio output");
-                enabled: root.here;
-                property <string> value: root.options.length > 0 ? root.options[root.chosen] : L10n.t("System default");
-                accessible-description: root.here ? self.value : L10n.t("Play here to change");
-                Text {
-                    text: !root.here ? L10n.t("Play here to change") : audio.value;
-                    color: Theme.dim;
-                    font-size: 12px;
-                    max-width: audio.width * 0.46;
-                    overflow: elide;
-                    horizontal-alignment: right;
-                    vertical-alignment: center;
-                }
-                clicked => { root.refresh(); menu.show(); }
-                if root.here: VerticalLayout {
-                    alignment: center;
-                    Icon { glyph: Icons.nav-arrow-down; colour: Theme.dim; width: 18px; height: 18px; }
+                    Icon { glyph: Icons.nav-arrow-down; colour: Theme.accent; width: 18px; height: 18px; }
                 }
                 property <bool> menu-open: menu.is-open;
                 menu := ChoiceMenu {
-                    opened: audio.menu-open;
+                    opened: local.menu-open;
                     y: parent.height + 2px;
-                    width: audio.width;
+                    width: local.width;
                     options: root.options;
                     chosen: root.chosen;
                     keyboard: true;
                     picked(i) => { if root.here { root.choose(i); } }
                 }
             }
-            if root.devices.length > 1: PanelRule {}
             for i in max(0, root.devices.length - 1): PanelRow {
                 property <DeviceRow> d: root.devices[i + 1];
                 icon: Glyphs.device(self.d.kind);
                 title: self.d.name;
                 line: self.d.line;
                 selected: self.d.active;
-                clicked => { if !self.d.active { root.pick(self.d.id); } }
+                clicked => {
+                    if self.d.controls != "" { root.control-action(self.d.controls); }
+                    else if !self.d.active { root.pick(self.d.id); }
+                }
+                if root.devices[i + 1].controls != "": VerticalLayout {
+                    alignment: center;
+                    Icon { glyph: Icons.nav-arrow-right; colour: Theme.dim; width: 18px; height: 18px; }
+                }
                 if root.devices[i + 1].active: VerticalLayout {
                     alignment: center;
                     Icon { glyph: Icons.check; colour: Theme.text; width: 18px; height: 18px; }

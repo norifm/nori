@@ -1369,6 +1369,5 @@
     <string name="sync_keep_both">Zachowaj oba</string>
     <string name="sync_other_account">Ten profil synchronizuje się z %1$s. Zaloguj się na to konto.</string>
     <string name="sync_other_account_unnamed">Ten profil synchronizuje się z innym kontem. Zaloguj się na nie.</string>
-    <string name="play_here_to_change">Odtwarzaj tutaj, aby zmienić</string>
     <string name="manage_devices">Zarządzaj urządzeniami</string>
 </resources>

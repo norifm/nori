@@ -15862,9 +15862,10 @@ pub(crate) mod tests {
         ui.set_devices_on(true);
         let words = |w: &[&str]| ModelRc::new(VecModel::from(w.iter().map(|o| slint::SharedString::from(*o)).collect::<Vec<_>>()));
         let noise = |first| crate::SettingRow { kind: 23, name: "device-noise:AA".into(), options: words(&["Normal", "ANC", "Transparent"]), chosen: 1, enabled: true, first, ..Default::default() };
-        ui.set_devices(ModelRc::new(VecModel::from(vec![crate::DeviceRow {
-            name: "WH-1000XM5  80%".into(), controls: "device-open:AA".into(), active: true, kind: 6, ..Default::default()
-        }])));
+        ui.set_devices(ModelRc::new(VecModel::from(vec![
+            crate::DeviceRow { name: "This computer".into(), active: true, ..Default::default() },
+            crate::DeviceRow { name: "WH-1000XM5  80%".into(), controls: "device-open:AA".into(), kind: 6, ..Default::default() },
+        ])));
         let did = Rc::new(RefCell::new(Vec::new()));
         let seen = did.clone();
         ui.on_setting_action(move |name| seen.borrow_mut().push(name.to_string()));
@@ -15887,7 +15888,7 @@ pub(crate) mod tests {
         assert!(sheet().is_none() && !ui.get_dialog_open());
         let view = ElementHandle::find_by_element_type_name(&ui, "DevicesView").next().expect("the devices panel");
         let chips = || view.query_descendants().match_inherits("Chip").find_all().len();
-        let open = view.query_descendants().match_inherits("PanelRow").find_all().into_iter().next().expect("the way on to its settings");
+        let open = ElementHandle::find_by_accessible_label(&ui, "WH-1000XM5  80%").next().expect("headphone controls");
         click(middle(&open));
         assert_eq!(did.borrow_mut().drain(..).collect::<Vec<_>>(), ["device-open:AA"]);
 

@@ -603,9 +603,10 @@ is not saved, and the device tells its user once (`SyncEvent::CopyTooLarge`).
 
 ## Remote control
 
-Open **Devices** from the player. The local device stays first. Use **Audio output** to choose
-where it plays and **Manage devices** to pair another device. A plugin that controls
-the current headphones opens from their row. The [picker](../../crates/core/src/places.rs)
+Open **Devices** from the player. Select the local device at the top to choose its speakers
+or bring playback back from another device. Jam guests can choose their own speakers.
+Use **Manage devices** to pair another device. A plugin that controls the current
+headphones opens from their row. The [picker](../../crates/core/src/places.rs)
 keeps the order within each group while it is open. Give it the previous order, including
 hidden rows, and discard that order when the picker closes.
 
