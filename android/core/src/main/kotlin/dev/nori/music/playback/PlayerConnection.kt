@@ -21,6 +21,7 @@ import dev.nori.music.Nori
 import dev.nori.music.core.R
 import dev.nori.music.ffi.queue.Hand
 import dev.nori.music.ffi.queue.NextAction
+import dev.nori.music.ffi.queue.Sleep
 import dev.nori.music.ffi.model.PageOrigin
 import dev.nori.music.ffi.model.QueueMarks
 import dev.nori.music.ffi.model.RadioStation
@@ -65,7 +66,7 @@ data class PlayerState(
     /** Why the music stopped, the core's kind; the page says it in its words. */
     val error: dev.nori.music.ffi.model.PlaybackError? = null,
     /** The sleep timer (the core's); a time is on elapsedRealtime's clock. */
-    val sleep: dev.nori.music.ffi.queue.Sleep = dev.nori.music.ffi.queue.Sleep.Off,
+    val sleep: Sleep = Sleep.Off,
     /**
      * Playing from downloads while the server is unreachable; the original queue is parked after the
      * bridge block and comes back when the network does.
@@ -965,6 +966,11 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
             it.sessionCommand?.customAction == PlaybackService.CMD_PLUGIN_BUTTON -> "plugin:" + it.sessionCommand?.customExtras?.getString(PlaybackService.ARG_ACTION)
             else -> it.sessionCommand?.customAction ?: "?"
         }
+    }
+
+    /** An alarm can expire while paused, with no player event to refresh the timer. */
+    internal fun sleepEnded() {
+        if (_state.value.sleep !is Sleep.Off) _state.value = _state.value.copy(sleep = Sleep.Off)
     }
 
     /** [minutes] 0 and [endOfTrack] false cancels. */
