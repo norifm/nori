@@ -237,8 +237,10 @@ impl Client {
         if let Some(cached) = self.cached_instead(id) {
             return Some(cached);
         }
-        let s = self.in_song_source(id, |c| c.core.provider().stream(c, id.id.clone(), c.quality(metered, wifi, mobile)))?;
-        Some(StreamTarget { url: s.url, key: stream_cache_key(id, &s.quality) })
+        self.in_song_source(id, |c| {
+            let s = c.core.provider().stream(c, id.id.clone(), c.quality(metered, wifi, mobile));
+            StreamTarget { url: s.url, key: stream_cache_key(&id.id, &c.core.id, &s.quality) }
+        })
     }
 
     /// The address of the queued radio station `id` ([`crate::RadioStation::song`]); None for any other
@@ -291,17 +293,17 @@ mod tests {
     fn stream_quality() {
         let (c, fake) = client(NetProfile { alt_max_bit_rate: 128, ..two_addresses() });
         let t = c.stream_target(&ItemKey::own("s1"), false, q(0, ""), q(192, "opus")).unwrap();
-        assert_eq!(t.key, "s1:0");
+        assert_eq!(t.key, "s1\u{1f}t:0");
         assert!(t.url.contains("/rest/stream?") && t.url.ends_with("&id=s1"));
-        assert_eq!(c.stream_key(ItemKey::own("s1"), true, q(0, ""), q(192, "opus")).unwrap(), "s1:192opus");
+        assert_eq!(c.stream_key(ItemKey::own("s1"), true, q(0, ""), q(192, "opus")).unwrap(), "s1\u{1f}t:192opus");
 
         fake.fail(FailureKind::Connect);
         assert!(block(c.choose_address()));
         let t = c.stream_target(&ItemKey::own("s1"), false, q(0, ""), q(192, "opus")).unwrap();
-        assert_eq!(t.key, "s1:128opus");
+        assert_eq!(t.key, "s1\u{1f}t:128opus");
         assert!(t.url.starts_with("https://wan.example/rest/stream?") && t.url.ends_with("&id=s1&maxBitRate=128&format=opus"));
-        assert_eq!(c.stream_key(ItemKey::own("s1"), false, q(96, "mp3"), q(0, "")).unwrap(), "s1:96mp3", "under the cap");
-        assert_eq!(c.stream_key(ItemKey::own("s1"), false, q(320, "mp3"), q(0, "")).unwrap(), "s1:128mp3");
+        assert_eq!(c.stream_key(ItemKey::own("s1"), false, q(96, "mp3"), q(0, "")).unwrap(), "s1\u{1f}t:96mp3", "under the cap");
+        assert_eq!(c.stream_key(ItemKey::own("s1"), false, q(320, "mp3"), q(0, "")).unwrap(), "s1\u{1f}t:128mp3");
     }
 
     /// A song cached on mobile data plays without a network, though Wi-Fi's quality is another.
@@ -310,19 +312,19 @@ mod tests {
         let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
         c.session().settings.open("").unwrap();
         let shelf = std::sync::Arc::new(crate::cached::Shelf::default());
-        shelf.0.lock().push("s1:192opus".into());
+        shelf.0.lock().push("s1\u{1f}t:192opus".into());
         c.core.stream_cache_opened(shelf);
         c.core.session.register(vec![crate::Song { id: "s1".into(), title: "S".into(), ..Default::default() }]);
-        c.core.stream_cached("s1:192opus".into());
+        c.core.stream_cached("s1\u{1f}t:192opus".into());
         let id = ItemKey::own("s1");
-        assert_eq!(c.resolve_now(&id).unwrap().key, "s1:0", "online: as the settings ask");
+        assert_eq!(c.resolve_now(&id).unwrap().key, "s1\u{1f}t:0", "online: as the settings ask");
         *fake.offline.lock() = true;
         let t = c.resolve_now(&id).unwrap();
-        assert!(t.key == "s1:192opus" && t.url.ends_with("&id=s1&maxBitRate=192&format=opus"), "{t:?}");
-        assert_eq!(c.resolve_now(&ItemKey::own("s2")).unwrap().key, "s2:0", "not cached");
+        assert!(t.key == "s1\u{1f}t:192opus" && t.url.ends_with("&id=s1&maxBitRate=192&format=opus"), "{t:?}");
+        assert_eq!(c.resolve_now(&ItemKey::own("s2")).unwrap().key, "s2\u{1f}t:0", "not cached");
         *fake.offline.lock() = false;
         c.session().settings.put(crate::settings::StoredPrefs { offline_mode: true, ..Default::default() });
-        assert_eq!(c.resolve_now(&id).unwrap().key, "s1:192opus", "offline mode spends no data on it either");
+        assert_eq!(c.resolve_now(&id).unwrap().key, "s1\u{1f}t:192opus", "offline mode spends no data on it either");
     }
 
     #[test]
@@ -332,9 +334,9 @@ mod tests {
         c.session().settings.open(&dir.join("app.db").to_string_lossy()).unwrap();
         c.session().settings.edit_by_name("mobile", "192:opus");
         *fake.metered.lock() = true;
-        assert_eq!(c.resolve_now(&ItemKey::own("s1")).unwrap().key, "s1:192opus");
+        assert_eq!(c.resolve_now(&ItemKey::own("s1")).unwrap().key, "s1\u{1f}t:192opus");
         *fake.metered.lock() = false;
-        assert_eq!(c.resolve_now(&ItemKey::own("s1")).unwrap().key, "s1:0");
+        assert_eq!(c.resolve_now(&ItemKey::own("s1")).unwrap().key, "s1\u{1f}t:0");
         c.core.download_queue(vec![crate::Song { id: "s1".into(), ..Default::default() }]).unwrap();
         c.core.download_settle(vec![ItemKey::own("s1")], vec![true]).unwrap();
         *fake.metered.lock() = true;
@@ -347,7 +349,7 @@ mod tests {
         let ids = crate::tests::keys(&["a", "radio:1", "ext-2", "queued", "done", "b"]);
         let skip = |id: &ItemKey| matches!(id.id.as_str(), "queued" | "done");
         let f = c.fetches(ids, true, &q(0, ""), &q(192, "opus"), skip);
-        assert_eq!(f.iter().map(|f| (f.id.id.as_str(), f.key.as_str())).collect::<Vec<_>>(), [("a", "a:192opus"), ("b", "b:192opus")]);
+        assert_eq!(f.iter().map(|f| (f.id.id.as_str(), f.key.as_str())).collect::<Vec<_>>(), [("a", "a\u{1f}t:192opus"), ("b", "b\u{1f}t:192opus")]);
         assert!(f[0].url.ends_with("&id=a&maxBitRate=192&format=opus"), "{}", f[0].url);
     }
 
@@ -355,7 +357,7 @@ mod tests {
     fn downloads() {
         let (c, _) = client(NetProfile { url: "h".into(), ..Default::default() });
         assert_eq!(c.resolve(ItemKey::own("s1"), true, true).unwrap().key, "dl:s1\u{1f}t");
-        assert_eq!(c.resolve(ItemKey::own("s1"), false, false).unwrap().key, "s1:0", "not downloaded: streamed");
+        assert_eq!(c.resolve(ItemKey::own("s1"), false, false).unwrap().key, "s1\u{1f}t:0", "not downloaded: streamed");
 
         // Download keys and stream copies.
         let (c, _) = client(NetProfile { url: "h".into(), ..Default::default() });
@@ -387,7 +389,7 @@ mod tests {
         core.download_record_quality(ItemKey::own("s1"), crate::FileQuality { suffix: "opus".into(), content_type: "audio/opus".into(), bit_rate: 112, size: 2_500_000, sampling_rate: 48_000, bit_depth: 0, channel_count: 2 }).unwrap();
 
         // Wi-Fi (Original > 128k opus download): stream server original.
-        assert_eq!(c.resolve_now(&ItemKey::own("s1")).unwrap().key, "s1:0");
+        assert_eq!(c.resolve_now(&ItemKey::own("s1")).unwrap().key, "s1\u{1f}t:0");
         assert!(matches!(c.choice(&ItemKey::own("s1"), Network::Unmetered), Choice::Stream));
 
         // Mobile (128k opus == 128k opus download): play local download, zero mobile bandwidth.
@@ -401,7 +403,7 @@ mod tests {
 
         // Mobile higher than download (192k > 128k): intended edge case streams 192k.
         settings.edit_by_name("mobile", "192:opus");
-        assert_eq!(c.resolve_now(&ItemKey::own("s1")).unwrap().key, "s1:192opus");
+        assert_eq!(c.resolve_now(&ItemKey::own("s1")).unwrap().key, "s1\u{1f}t:192opus");
 
         // Offline: always play download, precache returns nothing.
         *fake.offline.lock() = true;
@@ -413,7 +415,7 @@ mod tests {
 
         // Precache follows the same rule: Wi-Fi prefetches s1 at original; mobile at 128k skips s1.
         *fake.metered.lock() = false;
-        assert!(c.precache_now().iter().any(|f| f.id == ItemKey::own("s1") && f.key == "s1:0"));
+        assert!(c.precache_now().iter().any(|f| f.id == ItemKey::own("s1") && f.key == "s1\u{1f}t:0"));
         settings.edit_by_name("mobile", "128:opus");
         *fake.metered.lock() = true;
         assert!(c.precache_now().iter().all(|f| f.id != ItemKey::own("s1")), "mobile at download quality skips prefetching s1");
@@ -423,7 +425,7 @@ mod tests {
         settings.edit_by_name("wifi", "128:mp3");
         assert_eq!(c.resolve_now(&ItemKey::own("s1")).unwrap().key, "dl:s1\u{1f}t");
         settings.edit_by_name("wifi", "320:mp3");
-        assert_eq!(c.resolve_now(&ItemKey::own("s1")).unwrap().key, "s1:320mp3");
+        assert_eq!(c.resolve_now(&ItemKey::own("s1")).unwrap().key, "s1\u{1f}t:320mp3");
         settings.edit_by_name("wifi", "0:");
 
         // Second address with alt_max_bit_rate cap: cap == 128 plays download, cap == 192 streams 192k.
@@ -431,7 +433,7 @@ mod tests {
         assert!(block(c.choose_address()));
         assert_eq!(c.resolve_now(&ItemKey::own("s1")).unwrap().key, "dl:s1\u{1f}t", "WAN cap 128 matches 128k download");
         c.set_profile(NetProfile { alt_max_bit_rate: 192, ..two_addresses() });
-        assert_eq!(c.resolve_now(&ItemKey::own("s1")).unwrap().key, "s1:192opus", "WAN cap 192 exceeds 128k download");
+        assert_eq!(c.resolve_now(&ItemKey::own("s1")).unwrap().key, "s1\u{1f}t:192opus", "WAN cap 192 exceeds 128k download");
 
         // Wi-Fi-only server on metered network plays download even if mobile quality is Original.
         let mut prefs = settings.current().unwrap();
@@ -495,7 +497,7 @@ mod tests {
         ]);
         // Legacy probed VBR Opus (115k) with FLAC on server: Wi-Fi streams Original, mobile 128k stays on download (VBR margin), mobile 192k streams.
         let (target, check) = rc.resolve_playback(&ItemKey::own("s1")).unwrap();
-        assert_eq!(target.key, "s1:0");
+        assert_eq!(target.key, "s1\u{1f}t:0");
         fake.answer(r#"{"subsonic-response":{"status":"ok","song":{"id":"s1","title":"Q","suffix":"flac","bitRate":950,"size":25000000,"isDir":false}}}"#);
         assert!(block(check.unwrap().improves(&rc)));
         assert!(fake.asked().last().unwrap().contains("getSong"));
@@ -503,7 +505,7 @@ mod tests {
         settings.edit_by_name("mobile", "128:opus");
         assert_eq!(rc.resolve_playback(&ItemKey::own("s1")).unwrap().0.key, "dl:s1\u{1f}t", "VBR margin keeps 115k probed download at 128k mobile");
         settings.edit_by_name("mobile", "192:opus");
-        assert_eq!(rc.resolve_playback(&ItemKey::own("s1")).unwrap().0.key, "s1:192opus");
+        assert_eq!(rc.resolve_playback(&ItemKey::own("s1")).unwrap().0.key, "s1\u{1f}t:192opus");
         *fake.metered.lock() = false;
         // Legacy unprobed download stays on download.
         assert_eq!(rc.resolve_now(&ItemKey::own("s4")).unwrap().key, "dl:s4\u{1f}t");

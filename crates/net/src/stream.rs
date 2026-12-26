@@ -21,7 +21,7 @@ pub struct StreamQuality {
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct StreamTarget {
     pub url: String,
-    /// The cache key: `<song>:<quality>` in the rolling stream cache ([`stream_cache_key`]), `dl:<name>`
+    /// The cache key: `<source-qualified song>:<quality>` in the rolling stream cache ([`stream_cache_key`]), `dl:<name>`
     /// for downloads ([`download_key`]).
     pub key: String,
 }
@@ -41,10 +41,10 @@ pub struct Fetch {
     pub key: String,
 }
 
-/// Song `song`'s key in the rolling stream cache at `quality`; [`ItemKey::text`] keeps a song of the
-/// profile's own source under `<id>:<quality>`, as before.
-pub fn stream_cache_key(song: &ItemKey, quality: &str) -> String {
-    format!("{}:{quality}", song.text())
+/// The rolling cache is shared across profiles. Always include the owning source, even
+/// when playing directly from that profile, in the same form as [`ItemKey::text`].
+pub fn stream_cache_key(id: &str, owner: &str, quality: &str) -> String {
+    format!("{id}{}{owner}:{quality}", ItemKey::SOURCE_MARK)
 }
 
 /// The cache key of the download saved under `name`: the name its row keeps (nori-transfers'
@@ -71,9 +71,8 @@ mod tests {
     }
 
     #[test]
-    fn stream_keys_of_one_id_in_two_sources_differ_and_own_ones_stay() {
-        let (own, theirs) = (ItemKey::own("s1"), ItemKey { source: Some("nd2".into()), id: "s1".into() });
-        assert_eq!(stream_cache_key(&own, "192opus"), "s1:192opus");
-        assert_eq!(stream_cache_key(&theirs, "0"), "s1\u{1f}nd2:0");
+    fn stream_keys_include_the_owner_at_every_quality() {
+        assert_ne!(stream_cache_key("s1", "nd1", "0"), stream_cache_key("s1", "nd2", "0"));
+        assert_eq!(stream_cache_key("s1", "nd2", "0"), "s1\u{1f}nd2:0");
     }
 }

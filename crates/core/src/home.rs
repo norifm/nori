@@ -633,7 +633,7 @@ mod tests {
         c.core.download_queue(vec![songs[0].clone(), songs[5].clone()]).unwrap();
         c.core.download_settle(["d1", "b1"].map(crate::ItemKey::own).to_vec(), vec![true; 2]).unwrap();
         let shelf = std::sync::Arc::new(crate::cached::Shelf::default());
-        *shelf.0.lock() = ["w1:0", "w2:192opus", "p1:0", "b2:0", "d1:0"].map(String::from).to_vec();
+        *shelf.0.lock() = ["w1\u{1f}t:0", "w2\u{1f}t:192opus", "p1\u{1f}t:0", "b2\u{1f}t:0", "d1\u{1f}t:0"].map(String::from).to_vec();
         c.core.stream_cache_opened(shelf.clone());
         c.core.session.settings.open("").unwrap();
         c.core.session.settings.put(crate::settings::StoredPrefs { offline_mode: true, ..Default::default() });

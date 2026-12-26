@@ -148,9 +148,16 @@ fn downloads_and_measuring_over_core() {
 
     let song = Song { id: "dl-1".into(), title: "One".into(), duration: 3, suffix: "mp3".into(), ..Default::default() };
     core.download_queue(vec![song.clone()]).unwrap();
+    for key in ["dl-1\u{1f}test:0", "dl-1\u{1f}test:192opus", "dl-1\u{1f}other:0"] {
+        let mut writer = store.writer(key).unwrap();
+        assert!(writer.write(0, b"song"));
+        assert!(writer.finish(4));
+    }
     let d = Downloader::new(client.clone(), audio.clone(), store.clone(), analyses.clone());
     d.start(2);
     d.wait();
+    assert!(store.peek("dl-1\u{1f}test:0").is_none() && store.peek("dl-1\u{1f}test:192opus").is_none());
+    assert!(store.peek("dl-1\u{1f}other:0").is_some());
 
     let path = store.downloaded(&core.download_name(&ItemKey::own("dl-1"))).expect("downloaded");
     let url = client.resolve(ItemKey::own("dl-1"), true, false).unwrap().url;
@@ -167,7 +174,7 @@ fn downloads_and_measuring_over_core() {
         _ => panic!("a downloaded song is read from the disk"),
     }
     match library.locate(&ItemKey::own("other")).unwrap().source {
-        Source::Cached { key, .. } => assert_eq!(key, "other:0", "streamed, and kept in the cache"),
+        Source::Cached { key, .. } => assert_eq!(key, "other\u{1f}test:0", "streamed, and kept in the cache"),
         _ => panic!("a song that is not downloaded streams"),
     }
     metered_and_ahead(&client, &net, &store, &analyses);
@@ -741,8 +748,8 @@ fn metered_and_ahead(client: &Arc<Client>, network: &NoApi, store: &Arc<Store>, 
     let _playing = sources.open(&ItemKey::own("p-1"), 0, Patience::Full).unwrap();
     sources.upcoming(&ItemKey::own("p-2"));
     store.wait_ahead();
-    assert!(store.peek("p-3:0").is_some() && store.peek("p-4:0").is_some(), "the songs after the next, fetched whole ahead");
-    assert!(store.peek("p-5:0").is_none(), "three ahead on Wi-Fi: the next (the engine's own) and these two");
+    assert!(store.peek("p-3\u{1f}test:0").is_some() && store.peek("p-4\u{1f}test:0").is_some(), "the songs after the next, fetched whole ahead");
+    assert!(store.peek("p-5\u{1f}test:0").is_none(), "three ahead on Wi-Fi: the next (the engine's own) and these two");
     assert_eq!(net.0.lock().iter().filter(|u| u.ends_with("&id=p-3")).count(), 1, "in one request");
 
     // A lower metered quality makes the switch visible.
@@ -772,7 +779,7 @@ fn metered_and_ahead(client: &Arc<Client>, network: &NoApi, store: &Arc<Store>, 
     drop(asked_for);
     let opened: Vec<String> = net.0.lock()[asked..].to_vec();
     assert!(opened.iter().any(|u| u.ends_with("&id=p-5&maxBitRate=192&format=opus")), "the next song fetched streams at the metered quality: {opened:?}");
-    assert!(store.peek("p-6:0").is_none() && store.peek("p-6:192opus").is_none(), "one ahead on mobile data: the engine's own next song, none more");
+    assert!(store.peek("p-6\u{1f}test:0").is_none() && store.peek("p-6\u{1f}test:192opus").is_none(), "one ahead on mobile data: the engine's own next song, none more");
     network.metered.store(false, std::sync::atomic::Ordering::Relaxed);
 }
 

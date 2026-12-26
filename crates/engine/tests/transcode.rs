@@ -196,7 +196,7 @@ fn transcode_plays_to_its_end() {
         let rig = Rig::new(net.clone(), true, Virtual::default());
         let heard = rig.play_a(0);
         assert!(heard >= A_SECS as f64 - 0.1, "all of a (estimate {estimate}): {heard} s");
-        let kept = std::fs::metadata(rig.store.as_ref().unwrap().peek("a:192opus").expect("a cached")).unwrap().len();
+        let kept = std::fs::metadata(rig.store.as_ref().unwrap().peek("a\u{1f}test:192opus").expect("a cached")).unwrap().len();
         assert_eq!(kept, net.songs["a"].len() as u64, "the whole of a cached (estimate {estimate})");
         let asked = net.asked.lock().len();
         assert!(rig.play_a(0) >= A_SECS as f64 - 0.1, "all of a again (estimate {estimate})");
@@ -228,10 +228,10 @@ fn cut_copy_fetched_anew() {
     let cut = &a[..a.len() * 9 / 10];
     let rig = Rig::new(net.clone(), true, Virtual::default());
     let store = rig.store.clone().unwrap();
-    let mut w = store.writer("a:192opus").unwrap();
+    let mut w = store.writer("a\u{1f}test:192opus").unwrap();
     assert!(w.write(0, cut) && w.finish(cut.len() as u64));
     assert!(rig.play_a(0) >= A_SECS as f64 - 0.1, "all of a");
-    assert_eq!(std::fs::read(store.peek("a:192opus").expect("a cached")).unwrap(), *a, "the cut copy replaced");
+    assert_eq!(std::fs::read(store.peek("a\u{1f}test:192opus").expect("a cached")).unwrap(), *a, "the cut copy replaced");
     drop(rig);
 
     // The same in the phone's cache in front of the network.

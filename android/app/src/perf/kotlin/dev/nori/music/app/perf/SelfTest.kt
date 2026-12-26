@@ -387,7 +387,11 @@ internal class SelfTest(private val app: Application, private val recorder: Reco
             val sources = nori.sources
             // The profile's own songs: the index lists them.
             val downloaded = runCatching { nori.core.downloadIds(true).filter { it.source == null }.map { it.id }.toSet() }.getOrDefault(emptySet())
-            val cached = runCatching { sources.streamCache.keys.map { it.substringBefore(':') }.toSet() }.getOrDefault(emptySet())
+            val cached = runCatching {
+                val owner = dev.nori.music.ffi.settings.serverDb(nori.settings.value.activeServerId)
+                val songs = sources.streamCache.keys.map { it.substringBeforeLast(':') }
+                dev.nori.music.ffi.model.itemKeysOf(songs).filter { it.source == owner }.map { it.id }.toSet()
+            }.getOrDefault(emptySet())
             fun local(id: String) = id in downloaded || (id in cached && runCatching { sources.streamKey(ItemKey(null, id))?.let { MediaSources.isWhole(sources.streamCache, it) } }.getOrNull() == true)
             fun cand(song: Song) = Candidate(
                 song.id, song.suffix, song.duration.toInt(), local(song.id), song.albumId ?: song.album, song.replayGain != null, song.isExternal,

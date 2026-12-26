@@ -2012,7 +2012,7 @@ pub(crate) mod tests {
         let theirs = c.stream_target(&yt, false, q.clone(), q.clone()).unwrap();
         assert_eq!((theirs.url.as_str(), theirs.key.as_str()), ("fake:f-1", "f-1\u{1f}yt:0"));
         let own = c.stream_target(&ItemKey::own("s1"), false, q.clone(), q).unwrap();
-        assert!(own.url.starts_with("http://nd/rest/stream?") && own.key == "s1:0", "{own:?}");
+        assert!(own.url.starts_with("http://nd/rest/stream?") && own.key == "s1\u{1f}t:0", "{own:?}");
         let resolver = c.stream_resolver().expect("the service's");
         assert_eq!(resolver.resolve("fake:f-1").map(Result::unwrap).as_deref(), Some("https://fake.example/f-1"));
         assert!(resolver.resolve(&own.url).is_none());
