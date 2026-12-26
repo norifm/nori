@@ -193,6 +193,9 @@
     <string name="match_all">符合全部</string>
     <string name="match_any">符合任一</string>
     <string name="remove_rule">移除規則</string>
+    <string name="add_group">新增群組</string>
+    <string name="remove_group">移除群組</string>
+    <string name="unreadable_smart">無法讀取此智慧播放清單的規則。</string>
     <string name="add_rule">新增規則</string>
     <string name="sort_by">排序方式</string>
     <string name="sort_by_order">依%1$s排序</string>

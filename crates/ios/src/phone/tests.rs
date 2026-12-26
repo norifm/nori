@@ -61,6 +61,11 @@ fn the_smart_editor_opens_blank_and_says_what_is_wrong() {
     }
     let schema = ask(dir.path(), json!({ "ask": "smartSchema" }))["value"].clone();
     assert!(schema["ops"]["title"].as_array().unwrap().contains(&json!("contains")));
+    let mut grouped = draft;
+    grouped["rules"] = json!([{"field":"starred","op":"isTrue","value":""}]);
+    grouped["groups"] = json!([{"all":false,"rules":[{"field":"year","op":"is","value":"soon"}]}]);
+    let refused = ask(dir.path(), json!({"ask":"smartSave","draft":grouped}));
+    assert_eq!(refused["refused"], "SmartNotNumber", "{refused}");
     let wrong = json!({ "id": "", "name": "x", "all": true, "rules": [{ "field": "year", "op": "is", "value": "soon" }], "sort": "random", "descending": false, "limit": 0 });
     let refused = ask(dir.path(), json!({ "ask": "smartSave", "draft": wrong }));
     assert!(refused["refused"].is_string() && refused["refused"] != "closed", "{refused}");

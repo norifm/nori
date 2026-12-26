@@ -249,9 +249,19 @@ private struct Hours: View {
 /// A smart playlist's rules, order and limit.
 struct SmartEditor: View {
     let id: String
-    private struct Rule: Identifiable, Equatable { let id = UUID(); var field: String; var op: String; var value: String }
+    private struct Rule: Identifiable, Equatable {
+        let id = UUID()
+        var field = "genre", op = "contains", value = ""
+        var sent: [String: String] { ["field": field, "op": op, "value": value] }
+    }
+    private struct RuleGroup: Identifiable, Equatable {
+        let id = UUID()
+        var all: Bool
+        var rules: [Rule]
+        var sent: [String: Any] { ["all": all, "rules": rules.map(\.sent)] }
+    }
     /// What the form holds; `id` is the one it saves over, empty for a new one, as a ready made one opened is.
-    private struct Draft: Equatable { var id = "", name = "", all = true, rules: [Rule] = [], sort = "random", descending = false, limit = "" }
+    private struct Draft: Equatable { var id = "", name = "", all = true, rules: [Rule] = [], groups: [RuleGroup] = [], sort = "random", descending = false, limit = "" }
     @State private var draft = Draft()
     @State private var opened = Draft()
     @State private var schema: [String: Any] = [:]
@@ -263,31 +273,35 @@ struct SmartEditor: View {
     @Environment(\.tab) private var tab
 
     var body: some View {
-        let fields = ["texts", "numbers", "dates", "flags"].flatMap { schema[$0] as? [String] ?? [] }, dates = schema["dates"] as? [String] ?? []
         SettingsScroll {
             PushedTitle(text: L("Smart playlist")) {
                 if read { Button(action: save) { Text(Say.save).type(14, .semibold, most: 20).padding(.horizontal, 12).frame(minHeight: 44).contentShape(Rectangle()) }.buttonStyle(Pressed()) }
             }
             if unshown { Text(L("This playlist has rules within rules, which this editor can’t show.")).type(15).foregroundStyle(look.soft).padding(.horizontal, Space.gutter) } else if read {
+                if !failure.isEmpty { Text(failure).type(16).foregroundStyle(Color.wrong).padding(Space.gutter) }
                 Group { line($draft.name, Say.name) }.padding(.top, 8)
                 Group(title: L("Rules")) {
                     Strip(all: [true, false], now: draft.all, words: { $0 ? L("Match all") : L("Match any") }) { draft.all = $0 }.padding(.vertical, 6)
-                    ForEach($draft.rules) { $r in
-                        VStack(alignment: .leading, spacing: 0) {
+                    conditions($draft.rules)
+                    ForEach($draft.groups) { $group in
+                        VStack(spacing: 0) {
                             HStack(spacing: 0) {
-                                pick(SmartWords.field(r.field), fields, SmartWords.field) { f in r.field = f; r.op = ops(f).first ?? "is"; r.value = "" }
-                                pick(SmartWords.op(r.op, dates: dates.contains(r.field)), ops(r.field), { SmartWords.op($0, dates: dates.contains(r.field)) }) { r.op = $0 }
-                                Spacer(minLength: 0)
-                                GlyphButton(glyph: Iconoir.xmark, label: L("Remove rule"), size: 18, side: 48, quiet: true) { withAnimation(Theme.shared.motion) { draft.rules.removeAll { $0.id == r.id } } }
+                                Strip(all: [true, false], now: group.all, words: { $0 ? L("Match all") : L("Match any") }) { group.all = $0 }
+                                GlyphButton(glyph: Iconoir.xmark, label: L("Remove group"), size: 18, side: 48, quiet: true) {
+                                    let id = group.id
+                                    withAnimation(Theme.shared.motion) { draft.groups.removeAll { $0.id == id } }
+                                }
                             }
-                            .padding(.leading, Space.groupInset - 8).padding(.trailing, 4).padding(.top, 4)
-                            if !r.op.hasPrefix("isTrue"), !r.op.hasPrefix("isFalse") {
-                                let days = r.op.hasSuffix("Days"), number = days || r.op != "between" && (schema["numbers"] as? [String] ?? []).contains(r.field)
-                                line($r.value, r.op == "between" ? L("From and to, like 1990 1999") : days ? L("Days") : L("Value"), numbers: number)
-                            }
+                            Hairline()
+                            conditions($group.rules)
+                            GroupRow(L("Add rule"), glyph: Iconoir.plus) { group.rules.append(Rule()) }
                         }
+                        .background(look.paper, in: RoundedRectangle(cornerRadius: Radius.card))
+                        .overlay(RoundedRectangle(cornerRadius: Radius.card).strokeBorder(look.line, lineWidth: 0.5))
+                        .padding(6)
                     }
-                    GroupRow(L("Add rule"), glyph: Iconoir.plus) { withAnimation(Theme.shared.motion) { draft.rules.append(Rule(field: "title", op: "contains", value: "")) } }
+                    GroupRow(L("Add rule"), glyph: Iconoir.plus) { withAnimation(Theme.shared.motion) { draft.rules.append(Rule(field: "title")) } }
+                    GroupRow(L("Add group"), glyph: Iconoir.plus) { withAnimation(Theme.shared.motion) { draft.groups.append(RuleGroup(all: !draft.all, rules: [Rule()])) } }
                 }
                 Group(title: L("Order")) {
                     HStack(spacing: 0) { Text(Say.sortBy).type(16); Spacer(); pick(SmartWords.field(draft.sort), schema["sorts"] as? [String] ?? [], SmartWords.field) { draft.sort = $0 } }.padding(.leading, Space.groupInset).padding(.trailing, Space.groupInset - 8).frame(minHeight: 52)
@@ -298,10 +312,10 @@ struct SmartEditor: View {
                     }
                     .padding(.horizontal, Space.groupInset).frame(minHeight: 52)
                 }
-                if !failure.isEmpty { Text(failure).type(16).foregroundStyle(Color.wrong).padding(Space.gutter) }
             }
         }
         // Changes are not dropped by a stray swipe back: it asks first.
+        .onChange(of: draft) { _, _ in failure = "" }
         .onChange(of: draft != opened) { _, changed in Turns.asks[tab] = changed ? leave : nil }
         .onDisappear { Turns.asks[tab] = nil }
         .task {
@@ -309,9 +323,35 @@ struct SmartEditor: View {
             schema = (try? await Ask.smartSchema.answer()) as? [String: Any] ?? [:]
             guard let d = (try? await Ask.smartOpen(id).answer()) as? [String: Any] else { unshown = true; return }
             draft = Draft(id: d["id"] as? String ?? "", name: (d["builtin"] as? Int).map(Say.smart) ?? d["name"] as? String ?? "", all: d["all"] as? Bool ?? true,
-                          rules: (d["rules"] as? [[String: String]] ?? []).map { Rule(field: $0["field"] ?? "", op: $0["op"] ?? "", value: $0["value"] ?? "") },
+                          rules: rules(d), groups: (d["groups"] as? [[String: Any]] ?? []).map { RuleGroup(all: $0["all"] as? Bool ?? true, rules: rules($0)) },
                           sort: d["sort"] as? String ?? "random", descending: d["descending"] as? Bool ?? false, limit: (d["limit"] as? Int).flatMap { $0 > 0 ? String($0) : nil } ?? "")
             (opened, read) = (draft, true)
+        }
+    }
+
+    private func rules(_ d: [String: Any]) -> [Rule] {
+        (d["rules"] as? [[String: String]] ?? []).map { Rule(field: $0["field"] ?? "", op: $0["op"] ?? "", value: $0["value"] ?? "") }
+    }
+
+    private func conditions(_ rules: Binding<[Rule]>) -> some View {
+        let fields = ["texts", "numbers", "dates", "flags"].flatMap { schema[$0] as? [String] ?? [] }, dates = schema["dates"] as? [String] ?? []
+        return ForEach(rules) { $r in
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 0) {
+                    pick(SmartWords.field(r.field), fields, SmartWords.field) { f in r.field = f; r.op = ops(f).first ?? "is"; r.value = "" }
+                    pick(SmartWords.op(r.op, dates: dates.contains(r.field)), ops(r.field), { SmartWords.op($0, dates: dates.contains(r.field)) }) { r.op = $0 }
+                    Spacer(minLength: 0)
+                    GlyphButton(glyph: Iconoir.xmark, label: L("Remove rule"), size: 18, side: 48, quiet: true) {
+                        let id = r.id
+                        withAnimation(Theme.shared.motion) { rules.wrappedValue.removeAll { $0.id == id } }
+                    }
+                }
+                .padding(.leading, Space.groupInset - 8).padding(.trailing, 4).padding(.top, 4)
+                if !r.op.hasPrefix("isTrue"), !r.op.hasPrefix("isFalse") {
+                    let days = r.op.hasSuffix("Days"), number = days || r.op != "between" && (schema["numbers"] as? [String] ?? []).contains(r.field)
+                    line($r.value, r.op == "between" ? L("From and to, like 1990 1999") : days ? L("Days") : L("Value"), numbers: number)
+                }
+            }
         }
     }
 
@@ -332,7 +372,7 @@ struct SmartEditor: View {
 
     private func save() {
         let name = draft.name.trimmingCharacters(in: .whitespaces)
-        let sent: [String: Any] = ["id": draft.id, "name": name.isEmpty ? L("Smart playlist") : name, "all": draft.all, "rules": draft.rules.map { ["field": $0.field, "op": $0.op, "value": $0.value] }, "sort": draft.sort, "descending": draft.descending, "limit": Int(draft.limit) ?? 0]
+        let sent: [String: Any] = ["id": draft.id, "name": name.isEmpty ? L("Smart playlist") : name, "all": draft.all, "rules": draft.rules.map(\.sent), "groups": draft.groups.map(\.sent), "sort": draft.sort, "descending": draft.descending, "limit": Int(draft.limit) ?? 0]
         Task {
             do { _ = try await Ask.smartSave(sent).answer(); Haptics.done(); Nori.shared.playlistsChanged(); Turns.asks[tab] = nil; dismiss() } catch { failure = (error as? Ask.Failure)?.said(during: Say.failed) ?? Say.failed }
         }

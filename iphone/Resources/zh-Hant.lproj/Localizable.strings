@@ -111,6 +111,7 @@
 "Add a scrobbler" = "新增記錄服務";
 "Add albums" = "加入專輯";
 "Add band" = "新增頻段";
+"Add group" = "新增群組";
 "Add key" = "新增金鑰";
 "Add one in Settings → Profiles." = "請在「設定 → 設定檔」中新增。";
 "Add profile" = "新增設定檔";
@@ -973,6 +974,7 @@
 "Remove from favorites" = "取消收藏";
 "Remove from playlist" = "從播放清單移除";
 "Remove from the Jam" = "移出 Jam";
+"Remove group" = "移除群組";
 "Remove picture" = "移除圖片";
 "Remove proxy" = "移除 Proxy";
 "Remove rule" = "移除規則";

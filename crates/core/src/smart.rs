@@ -130,6 +130,24 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn favorites_by_any_of_three_artists_survive_save_and_reopen() {
+        use super::draft::*;
+        let core = library();
+        let mut edit = smart_edit_open(None).unwrap();
+        edit.rules = vec![SmartEditRule { field: "starred".into(), op: "isTrue".into(), value: String::new() }];
+        let mut artists = smart_edit_group(edit.all);
+        artists.rules = ["Pink Floyd", "Björk", "Crystal Waters"].map(|artist| SmartEditRule { field: "artist".into(), op: "is".into(), value: artist.into() }).to_vec();
+        edit.groups.push(artists);
+        let prepared = smart_edit_prepare(edit.clone());
+        assert_eq!(prepared.error, None);
+        edit.id = core.smart_save(prepared.id, prepared.name, prepared.json).unwrap();
+        let saved = core.smart_list().unwrap().pop().unwrap();
+        // Pigs is by a chosen artist but not starred. So What is starred but by Miles Davis.
+        assert_eq!(eval(&core, &saved.json, &[]), ["dogs"]);
+        assert_eq!(smart_edit_open(Some(saved)), Some(edit));
+    }
+
+    #[test]
     fn order_and_budget() {
         let core = library();
         let by = |field: &str, descending: bool| json!({ "sort": { "field": field, "descending": descending } }).to_string();

@@ -111,6 +111,7 @@
 "Add a scrobbler" = "Dodaj scrobbler";
 "Add albums" = "Dodaj albumy";
 "Add band" = "Dodaj pasmo";
+"Add group" = "Dodaj grupę";
 "Add key" = "Dodaj klucz";
 "Add one in Settings → Profiles." = "Dodaj go w Ustawienia → Profile.";
 "Add profile" = "Dodaj profil";
@@ -973,6 +974,7 @@
 "Remove from favorites" = "Usuń z ulubionych";
 "Remove from playlist" = "Usuń z playlisty";
 "Remove from the Jam" = "Usuń z sesji Jam";
+"Remove group" = "Usuń grupę";
 "Remove picture" = "Usuń zdjęcie";
 "Remove proxy" = "Usuń proxy";
 "Remove rule" = "Usuń regułę";

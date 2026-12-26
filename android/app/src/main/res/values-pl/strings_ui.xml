@@ -202,6 +202,9 @@
     <string name="match_all">Wszystkie</string>
     <string name="match_any">Dowolny</string>
     <string name="remove_rule">Usuń regułę</string>
+    <string name="add_group">Dodaj grupę</string>
+    <string name="remove_group">Usuń grupę</string>
+    <string name="unreadable_smart">Nie da się odczytać reguł tej inteligentnej playlisty.</string>
     <string name="add_rule">Dodaj regułę</string>
     <string name="sort_by">Sortuj według</string>
     <string name="sort_by_order">Sortuj: %1$s</string>
