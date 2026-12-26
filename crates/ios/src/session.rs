@@ -877,17 +877,7 @@ pub unsafe extern "C" fn nori_ios_reopen(data_dir: *const c_char) -> *mut c_char
 #[no_mangle]
 pub extern "C" fn nori_ios_play_at(index: i32, ms: i64) -> u64 {
     nori_core::door::door(|| {
-        let index = index.max(0) as usize;
-        // A jam guest's queue is its host's, which it plays nothing of.
-        with_session(|s| {
-            if s.elsewhere().is_some() || s.guest {
-                s.jump(index);
-                0
-            } else {
-                s.engine.play_at(index, ms)
-            }
-        })
-        .unwrap_or(0)
+        with_session(|s| s.jump_at(index.max(0) as usize, ms)).flatten().unwrap_or(0)
     })
 }
 
@@ -1101,6 +1091,7 @@ mod tests {
         flag: i32,
         index: i32,
         ms: i64,
+        jumps: u64,
         id: String,
         text: String,
     }
@@ -1115,6 +1106,7 @@ mod tests {
             flag: r.flag,
             index: r.index,
             ms: r.ms,
+            jumps: r.jumps,
             id: copy_c(r.id),
             text: copy_c(r.text),
         };
@@ -1455,6 +1447,58 @@ mod tests {
     }
 
     #[test]
+    fn a_late_album_leaves_the_song_tapped_in_the_queue_playing() {
+        use crate::pages::{keep_list, nori_ios_play_collection, nori_ios_play_list, PAGE_ALBUM};
+        use std::io::{BufRead, BufReader, Write};
+
+        let _one = one_session();
+        hear_reports();
+        let dir = nori_testdir::TempDir::new("ios-late-album");
+        let _close = Close;
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", server.local_addr().unwrap());
+        let (asked, album) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for conn in server.incoming().flatten() {
+                let mut lines = BufReader::new(&conn).lines().map_while(Result::ok);
+                if lines.next().is_some_and(|line| line.contains("getAlbum?")) && lines.any(|line| line.is_empty()) {
+                    let _ = asked.send(conn);
+                    break;
+                }
+            }
+        });
+        let (unit, out, clock) = Unit::new();
+        let tasks = std::sync::Arc::new(nori_tasks::Native::new("ios-album").unwrap());
+        super::start_opening(dir.path(), SavedServer { url, ..profile() }, Box::new(out), false, None, None, |o| {
+            super::Session::open_on(super::Open { tasks: tasks.clone(), ..o }, clock)
+        }).unwrap();
+        let songs = vec![song("a"), song("b")];
+        downloaded(&songs, 20);
+        nori_ios_play_list(keep_list(81, songs, None), 0, 0);
+        unit.play_until("the first song", || unit.heard_ms() >= 500);
+
+        unsafe { nori_ios_play_collection(PAGE_ALBUM, c"al".as_ptr(), 0) };
+        let mut reply = album.recv_timeout(nori_testdir::STUCK).expect("album requested");
+        let at = mark();
+        assert!(super::nori_ios_play_at(1, 0) > 0);
+        unit.play_until("the queue pick", || seen(at, REPORT_SONG, |r| r.index == 1 && r.id == "b").is_some());
+
+        let body = r#"{"subsonic-response":{"status":"ok","version":"1.16.1","album":{"id":"al","name":"al","song":[{"id":"x","title":"Late","duration":20,"suffix":"wav"}]}}}"#;
+        write!(reply, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        // The fetch indexes the reply and decides whether to play it in the same task.
+        let s = super::held().unwrap();
+        let core = s.core.clone();
+        let waiting = move || core.local_search("Late".into(), 1).unwrap().songs.is_empty();
+        assert!(!unit.time.clock.hang_while(waiting, nori_testdir::STUCK).held(), "album indexed");
+        tasks.settle();
+        let ids = s.core.session.playlist(|p| p.ids().iter().map(|k| k.id.clone()).collect::<Vec<_>>());
+        assert_eq!(ids, ["a", "b"]);
+        let heard = unit.heard_ms();
+        unit.play_until("the picked song keeps playing", || unit.heard_ms() >= heard + 500);
+        assert_eq!(s.engine.status().index, Some(1));
+    }
+
+    #[test]
     fn the_controls_play_a_queue_of_files() {
         let _one = one_session();
         hear_reports();
@@ -1506,8 +1550,11 @@ mod tests {
         song_of(at, "a", 0);
 
         let at = mark();
-        assert!(super::nori_ios_play_at(1, 0) > 0);
-        song_of(at, "b", 1);
+        let jump = super::nori_ios_play_at(1, 4_000);
+        assert!(jump > 0);
+        assert_eq!(song_of(at, "b", 1).jumps, jump);
+        let landed = expect(at, REPORT_POSITION, |r| r.jumps == jump);
+        assert_eq!((landed.index, landed.ms), (1, 4_000));
 
         super::nori_ios_cycle_repeat();
         super::nori_ios_shuffle(1);
