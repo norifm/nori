@@ -476,6 +476,9 @@ impl PendingStar {
 
 #[derive(Clone, Copy)]
 pub(crate) enum MarkOrigin {
+    /// A snapshot of the playing device's queue can predate our last successful write.
+    Mirror,
+    /// An explicit library change sent by a nearby device.
     Peer,
     /// A press here sent to the device playing supersedes an earlier write here.
     LocalPress,
@@ -489,6 +492,14 @@ impl crate::Core {
         for press in pending.iter_mut().filter(|p| p.active(kind, &id)) {
             press.fallback = match origin {
                 MarkOrigin::LocalPress => Fallback::Superseded,
+                MarkOrigin::Mirror => {
+                    deferred = true;
+                    // A snapshot can fill a gap, but cannot supersede a known mark.
+                    match press.fallback {
+                        Fallback::Before(None) => Fallback::Peer(on),
+                        known => known,
+                    }
+                }
                 MarkOrigin::Peer => {
                     deferred = true;
                     // The peer can still be showing the value from before our accepted write.

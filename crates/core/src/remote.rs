@@ -5810,7 +5810,7 @@ impl Remote {
             moved
         };
         if stop_cast { self.player.stop_cast(); }
-        self.marked(liked, MarkOrigin::Peer);
+        self.marked(liked, MarkOrigin::Mirror);
         if let Some(to) = next {
             return self.set_active(Some(to), Becomes::Handed);
         }
@@ -8012,6 +8012,19 @@ mod tests {
                 assert!(!source.star_on_its_way(&favorites).unwrap());
             }
         }
+        // A poll taken before an accepted unstar can arrive during a later, refused star.
+        wire.answer(OK);
+        block(press(false)).unwrap();
+        assert_eq!(announced(), [false]);
+        *wire.held.lock() = true;
+        let mut add = std::pin::pin!(press(true));
+        assert!(add.as_mut().now_or_never().is_none());
+        remote.marked(vec![wire::LibraryMark { kind: Song, id: "1".into(), source: Some("a".into()), on: true }], MarkOrigin::Mirror);
+        wire.answer(REFUSED);
+        wire.release();
+        assert!(block(add).is_err());
+        assert_eq!(announced(), [false]);
+        assert!(!shown());
         remote.stop();
     }
 
