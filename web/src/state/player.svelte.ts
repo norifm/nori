@@ -410,6 +410,11 @@ class Player {
       if (was) URL.revokeObjectURL(was);
     }
   }
+  /** Covers are worth loading again: the system loads the one it shows by itself. */
+  coversAgain() {
+    this.songChanged();
+  }
+
   /** The address made for the cover the system shows. */
   private artwork?: string;
 

@@ -60,6 +60,9 @@ pub enum OpenError {
     Refused(String),
     /// The server refuses the profile's login: no song of it plays until it is signed in again. Not retried.
     SignIn,
+    /// The server refuses the right login while the account is locked for wrong ones from another device: asked
+    /// again every [`LOCKED_REST`], which is no failure.
+    Locked,
     /// No answer or next byte within [`Waits::stall_ms`]. Fails a song whose first bytes never come;
     /// a body that stalls half way is asked again from where it stopped.
     TimedOut,
@@ -127,6 +130,7 @@ impl std::fmt::Display for OpenError {
             OpenError::Status(status) => write!(f, "HTTP {status}"),
             OpenError::Failed(why) | OpenError::Refused(why) => f.write_str(why),
             OpenError::SignIn => f.write_str("The server refuses the login"),
+            OpenError::Locked => f.write_str("The server has the account locked for a moment"),
             OpenError::TimedOut => f.write_str("The audio stream timed out"),
             OpenError::Moved => f.write_str("The song's source refused it; another is left"),
         }
@@ -460,7 +464,7 @@ impl Fetching {
     }
 
     /// Rests `d` on the engine's clock when it keeps its own time ([`Clock::rest_until`]); false otherwise.
-    fn rest(&self, d: Duration) -> bool {
+    pub(crate) fn rest(&self, d: Duration) -> bool {
         self.rest_until(self.now() + d)
     }
 
@@ -781,9 +785,10 @@ pub trait ByteSource: Send + Sync {
         false
     }
 
-    /// Whether the server of `url`, which refused the song, refuses the profile's login: asked of it.
-    fn login_refused<'a>(&'a self, _url: &'a str) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
-        Box::pin(std::future::ready(false))
+    /// `e`, a song the server of `url` refused, as that server means it: [`OpenError::SignIn`] or
+    /// [`OpenError::Locked`] when it is for the profile's login, asked of it.
+    fn meant<'a>(&'a self, _url: &'a str, e: OpenError) -> Pin<Box<dyn Future<Output = OpenError> + Send + 'a>> {
+        Box::pin(std::future::ready(e))
     }
 }
 
@@ -837,6 +842,11 @@ const RETRIES: u32 = 3;
 /// Any other error status is asked again this many times: once, for a provider's address resolved anew
 /// or a gateway restarting. The server was reached, so waiting longer only keeps the player buffering.
 const ANSWERED_RETRIES: u32 = 1;
+
+/// A song whose account is locked ([`OpenError::Locked`]) is asked for again after this, at most
+/// [`LOCKED_TRIES`] times: Navidrome's lock lasts 20 s.
+pub(crate) const LOCKED_REST: Duration = Duration::from_secs(1);
+pub(crate) const LOCKED_TRIES: u32 = 25;
 
 /// An error status that may pass by itself: the server or a gateway in front of it failing, or asking
 /// the client to slow down. A 401 does not: the same credentials are sent again.
@@ -1305,6 +1315,8 @@ struct Run {
     open: bool,
     /// Failures in a row.
     failures: u32,
+    /// Opens in a row that found the account locked.
+    locked: u32,
     /// The open body brought bytes.
     brought: bool,
     /// An entry the fetching ahead began: its start is read from disk and the rest fetched at once.
@@ -1364,10 +1376,10 @@ impl Filling {
     }
 
     /// `e`, a pushed open's failure, as its server means it: a song refused for the login is
-    /// [`OpenError::SignIn`]. Asked before [`Filling::opened`].
+    /// [`OpenError::SignIn`] or [`OpenError::Locked`]. Asked before [`Filling::opened`].
     pub async fn meant(&self, e: OpenError) -> OpenError {
         match &self.resolving {
-            Some(by) if e.refusal() && by.login_refused(&self.url).await => OpenError::SignIn,
+            Some(by) if e.refusal() => by.meant(&self.url, e).await,
             _ => e,
         }
     }
@@ -1715,7 +1727,7 @@ impl Loader {
         };
         let loaded = Arc::new(Loaded::new(fetching, State { ranges, budget, pushed: true, patience, fail_fast, provider, ..State::default() }, waits));
         fetching.alive(&loaded);
-        let run = Run { load, duration_ms, open: false, failures: 0, brought: false, go_on: false, keep: None, taker: None };
+        let run = Run { load, duration_ms, open: false, failures: 0, locked: 0, brought: false, go_on: false, keep: None, taker: None };
         let fill = Filling { loaded: loaded.clone(), run, url: url.clone(), start: Some((keep, taker)), skipping: None, rewound: None, resolving: None };
         if let Some(fill) = source.push(fill) {
             loaded.state.lock().pushed = false;
@@ -2375,9 +2387,14 @@ impl Loaded {
                 }
                 None
             }
+            Err(OpenError::Locked) if run.locked < LOCKED_TRIES && !self.cancel.closed() => {
+                run.locked += 1;
+                Some(LOCKED_REST)
+            }
             Ok(len) => {
                 run.go_on = false;
                 run.brought = false;
+                run.locked = 0;
                 let mut s = self.state.lock();
                 s.first_sized.get_or_insert(len.is_some());
                 let promised = len.filter(|&l| s.before.is_none_or(|b| l < b));
@@ -2429,7 +2446,7 @@ impl Loaded {
                 // request past the start reads on a song the server gave, from the network or the cache.
                 let fail_fast = from == 0 && self.state.lock().fail_fast;
                 let retries = match e {
-                    OpenError::TimedOut | OpenError::Refused(_) | OpenError::SignIn => 0,
+                    OpenError::TimedOut | OpenError::Refused(_) | OpenError::SignIn | OpenError::Locked => 0,
                     _ if fail_fast => 0,
                     OpenError::Status(status) if passes(status) && (from > 0 || self.state.lock().patience == Patience::Full) => RETRIES,
                     OpenError::Status(_) => ANSWERED_RETRIES,
@@ -2440,7 +2457,7 @@ impl Loaded {
                     let by = match e {
                         OpenError::Status(404 | 410) => Failure::Missing,
                         OpenError::SignIn => Failure::Login,
-                        OpenError::Status(_) | OpenError::Refused(_) => Failure::Server,
+                        OpenError::Status(_) | OpenError::Refused(_) | OpenError::Locked => Failure::Server,
                         OpenError::TimedOut if s.timeout_is_the_songs() => Failure::Server,
                         _ => Failure::Network,
                     };
@@ -3625,6 +3642,31 @@ mod tests {
             assert!(l.reader().read(&mut [0u8; 16]).is_err());
             assert_eq!(l.playback_failure(), Some((kind, refusal.to_string())));
             assert_eq!(*s.0.lock(), 1, "asked once");
+        }
+    }
+
+    /// A song of an account the server has locked for a moment is asked for until it comes, however short its
+    /// patience: no try counts as a failure.
+    #[test]
+    fn a_locked_account_is_waited_for() {
+        struct Locked(Mutex<u32>, u32);
+        impl ByteSource for Locked {
+            fn open(&self, _: &str, _: u64) -> Result<Body, OpenError> {
+                let mut asked = self.0.lock();
+                *asked += 1;
+                match *asked > self.1 {
+                    true => Ok(Body { start: 0, len: Some(4), reader: Box::new(std::io::Cursor::new(vec![7u8; 4])) }),
+                    false => Err(OpenError::Locked),
+                }
+            }
+        }
+        for (locked, plays) in [(20, true), (u32::MAX, false)] {
+            let s = Arc::new(Locked(Mutex::new(0), locked));
+            let d = Driven::new();
+            let l = Loader::start_within(&d.fetching, s.clone(), "song".into(), LOAD, Some(3_000), None, None, None, RETRYING, Patience::Short, false);
+            until(&l, "the song comes or fails", State::done);
+            assert_eq!(l.playback_failure().is_none(), plays);
+            assert_eq!(*s.0.lock(), if plays { locked + 1 } else { LOCKED_TRIES + 1 });
         }
     }
 

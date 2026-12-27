@@ -2,6 +2,7 @@
 //! URLs the UI requests, so a warmed cover is a cache hit.
 
 use crate::client::Client;
+use crate::providers::Login;
 use crate::Core;
 
 /// Row and card size. Shared because servers render each requested size on demand (over 1 s each).
@@ -288,9 +289,12 @@ pub struct CoverNet {
     transport_set: std::sync::Condvar,
     /// (alt host, primary host) pairs.
     alike: std::sync::RwLock<Vec<(String, String)>>,
-    /// The profiles whose servers came to refuse their login, by their addresses; checked against the profile itself.
-    refused: std::sync::RwLock<Vec<(std::sync::Weak<Core>, Vec<String>)>>,
+    /// The open profiles, the last opened last: whose login a server refused with a cover.
+    clients: std::sync::RwLock<Vec<std::sync::Weak<Client>>>,
 }
+
+/// How often a cover is asked for anew whose server locked the account, unlocked it, and locked it again.
+const RELOCKED: usize = 4;
 
 /// How long a cover fetch waits for [`CoverNet::set_transport`] at startup.
 const TRANSPORT_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
@@ -317,16 +321,16 @@ impl CoverNet {
         net
     }
 
-    /// Asks the server at `addresses` for no covers while it refuses the login of `core`'s profile: each would count as a failed sign-in.
-    pub(crate) fn refused(&self, core: &std::sync::Arc<Core>, addresses: Vec<String>) {
-        let mut refused = self.refused.write().unwrap_or_else(|e| e.into_inner());
-        refused.retain(|(c, _)| c.upgrade().is_some_and(|c| c.id != core.id));
-        refused.push((std::sync::Arc::downgrade(core), addresses));
+    /// Covers at the addresses of `client`'s profile are asked for with its login.
+    pub(crate) fn serves(&self, client: &std::sync::Arc<Client>) {
+        let mut clients = self.clients.write().unwrap_or_else(|e| e.into_inner());
+        clients.retain(|c| c.strong_count() > 0);
+        clients.push(std::sync::Arc::downgrade(client));
     }
 
-    fn refuses(&self, url: &str) -> bool {
-        let refused = self.refused.read().unwrap_or_else(|e| e.into_inner());
-        refused.iter().any(|(core, addresses)| addresses.iter().any(|a| url.strip_prefix(a.as_str()).is_some_and(|rest| rest.starts_with('/'))) && core.upgrade().is_some_and(|c| c.signed_out()))
+    fn client(&self, url: &str) -> Option<std::sync::Arc<Client>> {
+        let clients = self.clients.read().unwrap_or_else(|e| e.into_inner()).clone();
+        crate::providers::subsonic::server::signed_for(clients.iter().rev().filter_map(std::sync::Weak::upgrade), url)
     }
 
     /// Registers `alt` as another address of `primary` for [`CoverNet::key_parts`].
@@ -377,19 +381,16 @@ impl CoverNet {
 
 #[async_trait::async_trait]
 impl crate::transport::Transport for CoverNet {
+    /// Waits while the server has the account locked; one that stays so is too busy (429).
     async fn get(&self, url: String, timeout_ms: u32) -> Result<crate::transport::TransportResponse, crate::transport::TransportError> {
-        if url.starts_with("nori-jam://") {
-            let client = self.guest.lock().upgrade();
-            let body = match client {
-                Some(client) => client.jam_cover_asked(&url).await.map_err(|e| crate::transport::TransportError::Failed { kind: crate::transport::FailureKind::Connect, detail: Some(e.to_string()) })?,
-                None => None,
-            };
-            return Ok(crate::transport::TransportResponse { status: if body.is_some() { 200 } else { 404 }, body: body.unwrap_or_default(), headers: Vec::new() });
+        for _ in 0..RELOCKED {
+            match self.unless_locked(&url, timeout_ms).await? {
+                Some(answer) => return Ok(answer),
+                None if self.unlocked(&url).await => {}
+                None => break,
+            }
         }
-        if self.refuses(&url) {
-            return Ok(crate::transport::TransportResponse { status: 200, body: crate::providers::subsonic::server::LOGIN_REFUSED.to_vec(), headers: Vec::new() });
-        }
-        self.transport()?.get(url, timeout_ms).await
+        Ok(crate::transport::TransportResponse { status: 429, body: Vec::new(), headers: Vec::new() })
     }
 
     async fn send(&self, request: crate::transport::Exchange) -> Result<crate::transport::TransportResponse, crate::transport::TransportError> {
@@ -400,6 +401,44 @@ impl crate::transport::Transport for CoverNet {
 
     fn network(&self) -> crate::transport::Network {
         self.transport().map_or(crate::transport::Network::Unmetered, |t| t.network())
+    }
+}
+
+impl CoverNet {
+    /// The cover at `url`, or None while its server has the account locked: worth asking for again once
+    /// [`CoverNet::unlocked`].
+    pub async fn unless_locked(&self, url: &str, timeout_ms: u32) -> Result<Option<crate::transport::TransportResponse>, crate::transport::TransportError> {
+        if url.starts_with("nori-jam://") {
+            let client = self.guest.lock().upgrade();
+            let body = match client {
+                Some(client) => client.jam_cover_asked(url).await.map_err(|e| crate::transport::TransportError::Failed { kind: crate::transport::FailureKind::Connect, detail: Some(e.to_string()) })?,
+                None => None,
+            };
+            return Ok(Some(crate::transport::TransportResponse { status: if body.is_some() { 200 } else { 404 }, body: body.unwrap_or_default(), headers: Vec::new() }));
+        }
+        let client = self.client(url);
+        // Each would count as one more wrong login.
+        if client.as_ref().is_some_and(|c| c.core().signed_out()) {
+            return Ok(Some(crate::transport::TransportResponse { status: 200, body: crate::providers::subsonic::server::LOGIN_REFUSED.to_vec(), headers: Vec::new() }));
+        }
+        let sent = nori_time::Instant::now();
+        let answer = self.transport()?.get(url.to_string(), timeout_ms).await?;
+        let Some(client) = client.filter(|c| c.may_be_locked(&answer.body)) else { return Ok(Some(answer)) };
+        match client.login_since(sent).await {
+            Login::Locked => Ok(None),
+            Login::Refused => Ok(Some(answer)),
+            // The lock has just ended.
+            Login::Taken => self.transport()?.get(url.to_string(), timeout_ms).await.map(Some),
+        }
+    }
+
+    /// Waits until the server of the cover at `url` takes the login again; false when the account stays locked
+    /// longer than a lock lasts.
+    pub async fn unlocked(&self, url: &str) -> bool {
+        match self.client(url) {
+            Some(c) => c.login_past_lock(nori_time::Instant::now()).await != Login::Locked,
+            None => true,
+        }
     }
 }
 
