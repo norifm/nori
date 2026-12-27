@@ -642,9 +642,14 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         invalidateState()
     }
 
+    private fun parkPlayback() {
+        want = want.withoutReplay()
+        RustPlayerJni.pause(h)
+    }
+
     /** Stopped: the engine pauses and keeps its place, to start from after the next prepare. */
     override fun handleStop(): ListenableFuture<*> {
-        RustPlayerJni.pause(h)
+        parkPlayback()
         prepared = false
         follow()
         return done()
@@ -680,7 +685,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         replaceItems(mediaItems)
         edited()
         val at = if (startIndex == C.INDEX_UNSET || items.isEmpty()) timeline().getFirstWindowIndex(shuffle).coerceAtLeast(0) else startIndex.coerceIn(0, items.size - 1)
-        if (items.isEmpty()) { current = 0; RustPlayerJni.pause(h); return done() }
+        if (items.isEmpty()) { current = 0; parkPlayback(); return done() }
         // The song playing, kept in a queue made around it: its entry stays (`Playlist::set`), so the
         // engine carries on with it, playing or paused, with no jump.
         if (items[at].isKept() && items[at].mediaId == was) { current = at; return done() }
@@ -692,6 +697,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         } else {
             // A normal jump resumes an ended queue. A paused replacement must wait.
             current = at
+            want = want.withoutReplay()
             arrivals.sent(RustPlayerJni.parkAt(h, at, ms))
         }
         return done()
@@ -726,7 +732,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         }
         edited()
         if (items.isEmpty()) {
-            RustPlayerJni.pause(h)
+            parkPlayback()
         } else if (gone) {
             // The song playing went: the one after it plays (or waits, paused), as media3 moves on.
             goTo(current, 0)
@@ -753,7 +759,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         current = at.coerceAtMost(items.size - 1).coerceAtLeast(0)
         edited()
         if (items.isEmpty()) {
-            RustPlayerJni.pause(h)
+            parkPlayback()
         } else if (playingGone) {
             goTo(current, 0)
         }

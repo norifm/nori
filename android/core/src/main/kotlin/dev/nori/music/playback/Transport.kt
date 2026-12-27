@@ -20,6 +20,9 @@ internal sealed class Want {
 
     fun afterJump(number: Long): Want = if (this == PAUSED) Jump(number) else this
 
+    /** A stop or parked replacement supersedes any replay still in the callback queue. */
+    fun withoutReplay(): Want = if (playWhenReady) this else PAUSED
+
     /** Play, pause, seek can all precede the first play's callback. Wait for a jump after the pause. */
     fun afterLanding(number: Long): Want = when {
         this !is Jump || number < first -> this

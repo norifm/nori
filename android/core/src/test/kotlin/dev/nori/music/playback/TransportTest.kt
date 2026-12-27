@@ -64,6 +64,15 @@ class TransportTest {
         assertEquals(false, resumed.afterState(EngineState.PLAYING, EngineState.PAUSED).afterLanding(2).playWhenReady)
     }
 
+    @Test fun aParkedReplacementIgnoresTheOldQueuesReplay() {
+        for (old in listOf(Want.STOPPED, Want.PAUSED.afterJump(1))) {
+            val parked = old.withoutReplay().afterState(EngineState.ENDED, EngineState.PLAYING).afterLanding(1)
+            assertEquals(Want.PAUSED, parked.afterState(EngineState.PLAYING, EngineState.PAUSED).afterLanding(2))
+        }
+        // Stop keeps an explicit play request for the next prepare.
+        for (want in listOf(Want.PLAYING, Want.HELD_BY_CALL)) assertEquals(want, want.withoutReplay())
+    }
+
     @Test fun theEnginesFocusHoldMovesWhatIsWanted() {
         // was, the engine's hold -> now.
         val table = listOf(
