@@ -489,7 +489,12 @@ impl Ear {
             // same exit and give the old fader at least three beats.
             m.out_fade_start_ms = m.out_fade_start_ms.max((end - beat).min(m.out_fade_end_ms - 3 * beat));
             if let Some(lp) = &mut m.low_pass {
-                lp.start_ms = lp.start_ms.max(m.out_fade_start_ms).min(lp.end_ms);
+                // Sliding the sweep up to the last word can put its
+                // start past the old end. Give it a beat of the fade.
+                if lp.start_ms < m.out_fade_start_ms {
+                    lp.start_ms = m.out_fade_start_ms;
+                    lp.end_ms = lp.end_ms.max((lp.start_ms + beat).min(m.out_fade_end_ms));
+                }
             }
             super::soften(m);
         }
@@ -883,6 +888,17 @@ mod tests {
         assert!(eq.low.is_none() && eq.high.is_none() && mid.db < 0.0);
         assert_eq!(mid.window, crate::types::Window { start_ms: 15_500, end_ms: 17_000 });
         assert!(!ear.after_line(&mut m, &a, &b), "preserve existing EQ");
+
+        // A sweep tied to the old fade can end before the last
+        // syllable. It should still move smoothly once the line ends.
+        let mut early = mix();
+        early.out_tail = m.out_tail;
+        early.out_fade_end_ms = m.out_fade_end_ms;
+        early.low_pass = Some(crate::types::Sweep { start_ms: 12_000, end_ms: 15_000, from_hz: 18_000.0, to_hz: 500.0 });
+        assert!(ear.after_line(&mut early, &a, &b));
+        let lp = early.low_pass.unwrap();
+        assert_eq!(lp.start_ms, early.out_fade_start_ms);
+        assert!(lp.end_ms - lp.start_ms >= 500 && lp.end_ms <= early.out_fade_end_ms);
 
         a.vocal_end_ms = 59_000;
         let mut late = mix();
