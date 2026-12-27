@@ -462,6 +462,30 @@ mod tests {
     }
 
     #[test]
+    fn a_replay_does_not_send_a_delete_another_client_already_completed() {
+        let (c, fake) = client(NetProfile { url: "http://s".into(), ..Default::default() });
+        c.core.import_keep(false, "p1", LINK, &[], 0).unwrap();
+        c.core.pending_add("star", &[("id".into(), "song".into())]).unwrap();
+        c.core.pending_add("deletePlaylist", &[("id".into(), "p1".into())]).unwrap();
+        *fake.held_route.lock() = Some("/star?".into());
+        let mut replay = std::pin::pin!(c.flush_pending());
+        assert!(std::future::Future::poll(replay.as_mut(), &mut std::task::Context::from_waker(std::task::Waker::noop())).is_pending());
+        let other = Arc::new(crate::client::tests::Fake::default());
+        let reopened = Client::new(c.core.clone(), other.clone(), Default::default());
+        other.answer(OK);
+        other.answer(OK);
+        block(reopened.flush_pending()).unwrap();
+        assert_eq!(c.unsent().unwrap().waiting, 0);
+        c.core.import_keep(false, "p1", "replacement", &[], 0).unwrap();
+        fake.answer(OK);
+        fake.answer(OK);
+        fake.release();
+        block(replay).unwrap();
+        assert_eq!(fake.asked().len(), 1, "only the first request was still pending");
+        assert_eq!(c.core.import_kept(false, "p1").unwrap().unwrap().link, "replacement");
+    }
+
+    #[test]
     fn a_login_retry_only_deletes_on_the_original_account() {
         const LOCKED: &str = r#"{"subsonic-response":{"status":"failed","type":"navidrome","error":{"code":40,"message":"Wrong username or password"}}}"#;
         for replay in [false, true] {

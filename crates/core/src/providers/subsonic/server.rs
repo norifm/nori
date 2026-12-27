@@ -346,6 +346,11 @@ pub(crate) struct PendingCall {
 }
 
 impl PendingCall {
+    fn clear_uncertainty(&self, c: &rusqlite::Connection) -> Result<()> {
+        c.execute("DELETE FROM kv WHERE server=sid() AND key=?1 AND value=?2", params![UNSURE, self.row_id.to_string()])?;
+        Ok(())
+    }
+
     fn params(&self) -> Vec<(String, String)> {
         serde_json::from_str(&self.json).unwrap_or_default()
     }
@@ -522,7 +527,11 @@ impl Core {
         }
         let row_id = p.row_id;
         c.execute("UPDATE pending SET tries=tries+1, tried_ms=?2 WHERE server=sid() AND rowid=?1 AND ?2-tried_ms>=?3", params![row_id, now, TRY_SPACING_MS])?;
-        Ok(c.execute("DELETE FROM pending WHERE server=sid() AND rowid=?1 AND (tries>=?2 OR ?3-queued_ms>=?4)", params![row_id, MOST_TRIES, now, OLDEST_MS])? > 0)
+        let dropped = c.execute("DELETE FROM pending WHERE server=sid() AND rowid=?1 AND (tries>=?2 OR ?3-queued_ms>=?4)", params![row_id, MOST_TRIES, now, OLDEST_MS])? > 0;
+        if dropped {
+            p.clear_uncertainty(c)?;
+        }
+        Ok(dropped)
     }
 
     fn pending_count(&self) -> Result<u32> {
@@ -558,7 +567,7 @@ impl Core {
             return Ok(false);
         }
         c.execute("DELETE FROM pending WHERE server=sid() AND rowid=?1", [p.row_id])?;
-        c.execute("DELETE FROM kv WHERE server=sid() AND key=?1 AND value=?2", params![UNSURE, p.row_id.to_string()])?;
+        p.clear_uncertainty(c)?;
         Ok(true)
     }
 }
@@ -1222,9 +1231,19 @@ impl Client {
                 let params = p.params();
                 let delete_id = deleted_playlist_id(&p.endpoint, &params);
                 let deletion = if let Some(id) = delete_id {
-                    let Some(marker) = self.core.apply_reply(account.as_deref(), |c| Core::playlist_delete_marker(c, id))? else {
+                    // A second client may have finished this delete while we were
+                    // sending an earlier row. Never start a new delete for an old batch.
+                    let Some((pending, marker)) = self.core.apply_reply(account.as_deref(), |c| {
+                        if !p.still_pending(c)? {
+                            return Ok((false, None));
+                        }
+                        Ok((true, Core::playlist_delete_marker(c, id)?))
+                    })? else {
                         return Ok(refused);
                     };
+                    if !pending {
+                        continue;
+                    }
                     marker.map(|marker| PlaylistDelete { core: &self.core, marker })
                 } else {
                     None
@@ -1888,6 +1907,23 @@ mod tests {
         block(c.flush_pending()).unwrap();
         assert_eq!(head(), None, "two weeks old");
         assert_eq!(c.unsent().unwrap(), Unsent { waiting: 0, dropped: 1 });
+    }
+
+    #[test]
+    fn an_expired_write_leaves_no_doubt_about_a_reused_row() {
+        for switch in [false, true] {
+            let (c, _) = client(NetProfile { url: "h".into(), ..Default::default() });
+            let id = c.core.pending_add("createPlaylist", &[("name".into(), "Trip".into())]).unwrap();
+            crate::db::kv_put(&c.core.db.lock(), UNSURE, &id.to_string()).unwrap();
+            if switch {
+                c.core.serves("http://s|another").unwrap();
+            } else {
+                let row = c.core.pending_list().unwrap().remove(0);
+                assert!(Core::pending_put_off(&c.core.db.lock(), &row, row.queued_ms + OLDEST_MS).unwrap());
+            }
+            assert_eq!(c.core.pending_add("createPlaylist", &[("name".into(), "Trip".into())]).unwrap(), id);
+            assert_eq!(c.core.kv_get(UNSURE), None);
+        }
     }
 
     /// Offline, one saved play queue waits, the newest, behind the other changes; other profiles' stay. One
