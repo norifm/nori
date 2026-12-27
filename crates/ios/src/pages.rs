@@ -911,7 +911,10 @@ fn stats(client: &nori_core::client::Client, arg: &str, sync: bool) -> Value {
 }
 
 fn section(key: &str, grid: bool, items: Vec<Value>) -> Value {
-    json!({ "key": key, "grid": grid, "items": items })
+    // Move the rows into place. Passing them through json! would rebuild every value.
+    let mut section = json!({ "key": key, "grid": grid });
+    section["items"] = Value::Array(items);
+    section
 }
 
 /// A shelf of the sources' own Homes or of a plugin as sections (key `feed`): its songs (after `songs`, the
@@ -2108,17 +2111,18 @@ fn queue_sections(songs: &[std::sync::Arc<Song>], rows: &QueueRows, repeat: u8, 
         Ok(n) if n < rows.order.len() => (&rows.order[..n], &rows.order[n..=n], &rows.order[n + 1..]),
         _ => (&[], &[], &rows.order),
     };
-    json!({
+    let mut queue = json!({
         "head": {
             "cur": shown, "repeat": repeat, "shuffle": shuffle, "reorderable": rows.reorderable,
             "kept": rows.kept, "from": rows.from, "nextSongs": rows.next_songs, "nextSeconds": rows.next_seconds,
         },
-        "sections": [
-            section("history", false, items(history)),
-            section("now", false, items(now)),
-            section("next", false, items(next)),
-        ],
-    })
+    });
+    queue["sections"] = Value::Array(vec![
+        section("history", false, items(history)),
+        section("now", false, items(now)),
+        section("next", false, items(next)),
+    ]);
+    queue
 }
 
 /// What plays now (`Handle::now`), for the mini player, the card and the lock screen: this iPhone's, the
