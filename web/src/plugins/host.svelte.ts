@@ -46,7 +46,7 @@ class Running {
   shown = $state<Record<string, { shown: boolean; enabled: boolean }>>({});
   /** What the plugin says is true now, by row: a device's settings, a meter's level. */
   now = $state<Record<string, number>>({});
-  overrides: [string, string][];
+  overrides?: [string, string][];
 
   constructor(
     i: Installed,
@@ -58,7 +58,6 @@ class Running {
     private timedOut: (worker: Running) => void,
   ) {
     const id = i.plugin.id;
-    this.overrides = overridesIn(data);
     this.started = new Promise((started, failed) => {
       this.startFailed = failed;
       this.worker.onmessage = (e: MessageEvent) => {
@@ -168,6 +167,8 @@ class Plugins {
   /** The workers of the plugins on, starting or started; one that could not start has none. A page open as one
    * starts shows what it says. */
   private running = new SvelteMap<string, Running>();
+  /** While saving an update, the list still shows the old manifest but the code may already be new. */
+  private replacing = new Set<string>();
   /** Stages added to the worklet, as `id` at `version`: a worklet can't take a module away. */
   private added = new Set<string>();
   private loaded?: Promise<void>;
@@ -179,6 +180,8 @@ class Plugins {
   private begun: Promise<unknown> = Promise.resolve();
   /** What the core was last told they fill, and which worker's core. */
   private filled = "";
+  /** The layer may already have reached this core during lifecycle.start. */
+  private lastLayer = "";
   /** Startup can finish while a song's artwork is on the way. Reuse even empty answers. */
   private sleeveRequest?: { song: string; answers: WeakMap<Running, Promise<Sleeve | undefined>> };
 
@@ -244,14 +247,18 @@ class Plugins {
     try {
       const servers = i.plugin.net.includes("server") ? ask<string[]>("plugin_server_urls") : Promise.resolve([]);
       const [code, data, urls] = await Promise.all([db.code(id), db.data(id), servers]);
-      // Started meanwhile, or turned off or removed.
-      const still = this.find(id);
-      if (this.runningOf(id) || !still || !this.runs(still)) return;
+      // Moving a plugin keeps its installation. Replacing it invalidates a pending start.
+      if (this.runningOf(id) || this.replacing.has(id) || this.find(id) !== i || !this.runs(i)) return;
       worker = new Running(i, code, data, urls, this.proxied ? PROXY : null, () => this.lay(), (r) => this.timedOut(id, r));
       this.running.set(id, worker);
       await worker.started;
       worker.songState = "due";
       if (i.plugin.points.includes("lifecycle")) await worker.call("lifecycle", "start");
+      // Unless start set or cleared overrides, restore them without waiting for other plugins.
+      if (!worker.overrides) {
+        worker.overrides = overridesIn(data, i.plugin.overrides);
+        if (worker.overrides.length) this.lay();
+      }
     } catch (e) {
       // Stopped while it started (perhaps for another one): nothing failed.
       if (this.runningOf(id) !== worker) return;
@@ -262,8 +269,11 @@ class Plugins {
 
   /** Tells the core what the plugins running override, in their order: the last says. The page then wears the look in effect. */
   private lay() {
-    const overrides = this.installed.flatMap((i) => this.runningOf(i.plugin.id)?.overrides ?? []);
-    void ask("plugin_overrides", JSON.stringify(overrides)).then(refreshTheme).catch(unlessElsewhere);
+    const overrides = JSON.stringify(this.installed.flatMap((i) => this.runningOf(i.plugin.id)?.overrides ?? []));
+    const layer = `${workers} ${overrides}`;
+    if (layer === this.lastLayer) return;
+    this.lastLayer = layer;
+    void ask("plugin_overrides", overrides).then(refreshTheme).catch(unlessElsewhere);
   }
 
   /** Tells the core what the plugins on fill of Home and Search, where that is not what it holds or a row of one
@@ -405,8 +415,13 @@ class Plugins {
     const s = JSON.parse(await ask<string>("plugin_installed_over", standing ?? "", next)) as { on: boolean; held: boolean; place: number };
     this.stop(id);
     const i: Installed = { plugin, on: s.on, values: had ? $state.snapshot(had.values) : {}, icon, readme, held: s.held, fromFile, key: had?.key ?? key, at: s.place, anyHost };
-    await db.saveCode(id, code);
-    await db.save(i);
+    this.replacing.add(id);
+    try {
+      await db.saveCode(id, code);
+      await db.save(i);
+    } finally {
+      this.replacing.delete(id);
+    }
     this.installed = had ? this.installed.map((x) => (x.plugin.id === id ? i : x)) : [...this.installed, i];
     localStorage.setItem(MARK, "1");
     await this.apply(this.find(id)!);
@@ -445,6 +460,8 @@ class Plugins {
     await ask("setting", "pluginsOff", off ? "true" : "false");
     this.allOff = off;
     for (const i of this.installed) {
+      // A replacement may have started while an earlier plugin was loading.
+      if (this.find(i.plugin.id) !== i) continue;
       if (this.runs(i)) await this.begin(i);
       else this.stop(i.plugin.id);
     }
