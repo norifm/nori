@@ -125,22 +125,30 @@ mod tests {
     fn what_discover_knows_is_learned_once() {
         let (c, fake) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
         let song = |id: &str, artist: &str, starred| Song { id: id.into(), title: id.into(), artist: artist.into(), artist_id: Some(format!("ar-{artist}")), starred, ..Default::default() };
-        db::index(&mut c.core.db.lock(), &[], &[], &[song("loved", "Loved", true), song("mine", "Other", false), song("theirs", "Alike", false)]).unwrap();
+        db::index(&mut c.core.db.lock(), &[], &[], &[song("loved", "Loved", true), song("other", "Other", false), song("alike", "Alike", false)]).unwrap();
         c.core.kv_put("index.synced_state", "1");
         fake.route("getPlaylists", r#"{"subsonic-response":{"status":"ok","playlists":{"playlist":[{"id":"p1","name":"Mine","owner":"u","changed":"2026-01-01T00:00:00Z"},{"id":"p2","name":"Theirs","owner":"you","changed":"2026-01-01T00:00:00Z"}]}}}"#);
         for (list, held) in [("p1", "mine"), ("p2", "theirs")] {
             fake.route(&format!("id={list}"), &format!(r#"{{"subsonic-response":{{"status":"ok","playlist":{{"id":"{list}","name":"{list}","entry":[{{"id":"{held}","title":"{held}","isDir":false}}]}}}}}}"#));
         }
         fake.route("getArtistInfo2", r#"{"subsonic-response":{"status":"ok","artistInfo2":{"similarArtist":[{"id":"ar-Alike","name":"Alike"}]}}}"#);
+        fake.route("acr-lookup", r#"[{"recording_mbid":"mb-loved","artist_mbids":["mb-artist"]}]"#);
+        fake.route("similar-artists", r#"[{"name":"Other","score":100},{"name":"Alike","score":50}]"#);
         fake.route("getSimilarSongs?", r#"{"subsonic-response":{"status":"ok","similarSongs":{"song":[]}}}"#);
+        fake.route("similar-recordings", "[]");
         block(c.index_playlists()).unwrap();
         block(c.learn_for_discover());
         let known = c.core.discover_known(&["shown".into()]);
         assert_eq!(known.playlisted, [ItemKey::own("mine")].into());
+        // Alike scores 1 from the server and 0.5 from ListenBrainz. Other scores 1 from ListenBrainz.
         assert_eq!(known.near.get("ar-Alike"), Some(&1.0));
+        assert_eq!(known.near.get("ar-Other"), Some(&(2.0 / 3.0)));
         assert_eq!(known.shown, [ItemKey::own("shown")].into());
-        let asked = fake.asked().len();
+        let asked = fake.asked();
+        let calls = |part: &str| asked.iter().filter(|url| url.contains(part)).count();
+        assert_eq!((calls("getArtistInfo2"), calls("acr-lookup"), calls("similar-artists")), (1, 1, 1));
+        assert_eq!((calls("getSimilarSongs"), calls("similar-recordings")), (0, 0));
         block(c.learn_for_discover());
-        assert_eq!(fake.asked().len(), asked, "learned lately");
+        assert_eq!(fake.asked().len(), asked.len(), "learned lately");
     }
 }
