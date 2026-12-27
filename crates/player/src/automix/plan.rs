@@ -3362,6 +3362,13 @@ fn drop_aligned(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, bpm_b: f64, k:
                         if on_phrase || after_line {
                             score += prof.phrase_worth;
                         }
+                        // A long instrumental blend can catch two phrase starts.
+                        // Enter on the last drop, then trade bass on the next section.
+                        if prof.layers && on_phrase && runup > 0 && runup % prof.phrase == 0
+                            && a.last_drop_ms > 0 && (start - a.last_drop_ms as f64).abs() <= 0.5 * beat
+                            && !sings_after(a, start) && !sings_before(b, in_end) {
+                            score += prof.phrase_worth;
+                        }
                         // The fill itself is a cue. Put the new kick on its last hit
                         // before the strings, so the two rhythms needn't compete.
                         if drums_end.is_some_and(|end| (at - end as f64).abs() <= 0.5 * beat) {
@@ -5380,6 +5387,21 @@ mod tests {
         let p = plan(Some(&a), Some(&pads), 240_000, 240_000, &long);
         assert!(p.duration_ms as f64 <= 8.25 * 4.0 * beat + 1.0, "{}", p.reason);
         check_skip(&p, &a, &pads, 240_000);
+    }
+
+    #[test]
+    fn instrumental_intro_starts_on_the_last_drop_and_lands_on_the_outro_phrase() {
+        let bar = 2_000;
+        let mut a = profiled(track(120.0), band);
+        let last = a.outro_bars.last().unwrap().start_ms + bar;
+        a.last_drop_ms = last - 16 * bar;
+        a.outro_start_ms = a.last_drop_ms - 4 * bar;
+        let b = profiled(TrackAnalysis { intro_end_ms: 120 + 16 * bar, ..track(120.0) }, band);
+        let p = plan(Some(&a), Some(&b), 240_000, 240_000, &dj());
+        assert_eq!(p.out_start_ms, a.last_drop_ms, "{}", p.reason);
+        assert_eq!(p.in_start_ms, 120);
+        assert_eq!(p.in_delay_ms, 0);
+        assert_eq!(p.out_start_ms + swap_at(&p), last);
     }
 
     #[test]
