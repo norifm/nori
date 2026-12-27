@@ -3055,10 +3055,10 @@ pub(crate) mod tests {
         {
             let mut press = std::pin::pin!(remove());
             assert!(press.as_mut().now_or_never().is_none());
-            home.core.mark_from_device(Starrable::Song, "1".into(), true, MarkOrigin::Peer);
-            second.core.mark_from_device(Starrable::Album, "1".into(), true, MarkOrigin::Peer);
-            second.core.mark_from_device(Starrable::Song, "2".into(), true, MarkOrigin::Peer);
-            second.core.mark_from_device(Starrable::Song, "1".into(), true, MarkOrigin::Peer);
+            home.core.mark_from_device(&home, Starrable::Song, crate::ItemKey::own("1"), true, MarkOrigin::Peer);
+            second.core.mark_from_device(&home, Starrable::Album, crate::ItemKey { source: source.clone(), id: "1".into() }, true, MarkOrigin::Peer);
+            second.core.mark_from_device(&home, Starrable::Song, crate::ItemKey { source: source.clone(), id: "2".into() }, true, MarkOrigin::Peer);
+            second.core.mark_from_device(&home, Starrable::Song, crate::ItemKey { source: source.clone(), id: "1".into() }, true, MarkOrigin::Peer);
             assert!(home.core.starred(Starrable::Song, "1", false));
             assert!(second.core.starred(Starrable::Album, "1", false));
             assert!(second.core.starred(Starrable::Song, "2", false));
@@ -3069,7 +3069,7 @@ pub(crate) mod tests {
         // A press on the mirrored player is a local choice too.
         let mut routed = std::pin::pin!(remove());
         assert!(routed.as_mut().now_or_never().is_none());
-        second.core.mark_from_device(Starrable::Song, "1".into(), true, MarkOrigin::LocalPress);
+        second.core.mark_from_device(&home, Starrable::Song, crate::ItemKey { source: source.clone(), id: "1".into() }, true, MarkOrigin::LocalPress);
         assert!(second.core.starred(Starrable::Song, "1", false));
 
         let mut old = std::pin::pin!(remove());

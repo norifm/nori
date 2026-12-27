@@ -476,6 +476,15 @@ impl PendingStar {
         self.kind == kind && self.key.id == id && !matches!(self.fallback, Fallback::Superseded)
     }
 
+    // A paired write goes straight to the member. A group press or a deferred
+    // peer mark tells us where to publish the member's final value.
+    fn remember_group(&mut self, profile: &Client, key: &crate::ItemKey) {
+        if self.key.source.is_none() && key.source.is_some() {
+            self.profile = Arc::downgrade(&profile.core);
+            self.key = key.clone();
+        }
+    }
+
     fn reveal_on_rollback(&self, reply: StarReply) -> Option<bool> {
         let (latest, origin) = self.deferred?;
         // A queue poll can predate an accepted write even if its reply arrives later.
@@ -503,13 +512,14 @@ pub(crate) enum MarkOrigin {
 
 impl crate::Core {
     /// True if the mark can be shown now. A deferred mark is reported when it is revealed.
-    pub(crate) fn mark_from_device(&self, kind: Starrable, id: String, on: bool, origin: MarkOrigin) -> bool {
+    pub(crate) fn mark_from_device(&self, profile: &Client, kind: Starrable, key: crate::ItemKey, on: bool, origin: MarkOrigin) -> bool {
         let mut pending = self.starring.lock();
         let mut deferred = false;
-        for press in pending.iter_mut().filter(|p| p.active(kind, &id)) {
+        for press in pending.iter_mut().filter(|p| p.active(kind, &key.id)) {
             match origin {
                 MarkOrigin::LocalPress => press.fallback = Fallback::Superseded,
                 MarkOrigin::Mirror | MarkOrigin::Peer => {
+                    press.remember_group(profile, &key);
                     // A matching queue snapshot does not make an explicit peer change stale.
                     let confirms_peer = matches!((origin, press.deferred), (MarkOrigin::Mirror, Some((value, MarkOrigin::Peer))) if value == on);
                     if !confirms_peer { press.deferred = Some((on, origin)); }
@@ -517,7 +527,7 @@ impl crate::Core {
                 }
             }
         }
-        if !deferred { self.stars.lock().insert(kind, id, on); }
+        if !deferred { self.stars.lock().insert(kind, key.id, on); }
         !deferred
     }
 }
@@ -540,19 +550,13 @@ impl<'a> OnItsWay<'a> {
         let active = pending.iter().rev().find(|p| p.active(kind, &key.id));
         let fallback = active.map_or(Fallback::Before(previous), |p| p.fallback);
         let deferred = active.and_then(|p| p.deferred);
-        // A paired write goes straight to a member. Only the group can announce its mark.
-        let (profile, key) = match active {
-            Some(p) if key.source.is_none() && p.key.source.is_some() => (p.profile.clone(), p.key.clone()),
-            _ => (Arc::downgrade(&profile.core), key.clone()),
-        };
-        // A member write may also have started first. If the group request fails,
-        // that earlier write can still determine the mark the group must announce.
+        let route = active.filter(|p| key.source.is_none() && p.key.source.is_some()).map(|p| (p.profile.clone(), p.key.clone()));
         if key.source.is_some() {
-            for p in pending.iter_mut().filter(|p| p.active(kind, &key.id) && p.key.source.is_none()) {
-                p.profile = profile.clone();
-                p.key = key.clone();
+            for p in pending.iter_mut().filter(|p| p.active(kind, &key.id)) {
+                p.remember_group(profile, key);
             }
         }
+        let (profile, key) = route.unwrap_or_else(|| (Arc::downgrade(&profile.core), key.clone()));
         let ticket = Arc::new(());
         pending.push(PendingStar { kind, key, profile, ticket: ticket.clone(), on, fallback, deferred, observers: Vec::new() });
         Self { core, ticket: Some(ticket), marked }

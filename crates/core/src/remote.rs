@@ -5012,7 +5012,7 @@ impl Remote {
             // Older peers also announced playlist favorites kept only on their device.
             if mark.kind == crate::client::Starrable::Playlist && kept.seals_playlist_here(&mark.id) { continue }
             let paired = kept.core.paired_files().then(|| (mark.id.clone(), mark.on));
-            changed |= kept.core.mark_from_device(mark.kind, mark.id, mark.on, origin);
+            changed |= kept.core.mark_from_device(&self.client, mark.kind, crate::ItemKey { source: mark.source, id: mark.id }, mark.on, origin);
             let _ = kept.star_moved(mark.kind, paired);
         }
         if changed { self.peer_mark_shown(); }
@@ -8211,6 +8211,28 @@ mod tests {
         crate::client::tests::block(press).unwrap();
         assert_eq!(*seen.1.lock(), [true, false]);
         assert!(!published());
+        remote.stop();
+
+        // A paired write reaches the member directly. A peer mark can arrive via
+        // the group even if nobody on this device pressed its heart.
+        let (_dir, group, wire, _) = crate::sources::tests::saved_group();
+        let member = group.core.source("a").unwrap();
+        let key = ItemKey { id: "1".into(), source: Some("a".into()) };
+        group.core.session.register(vec![crate::Song { source: key.source.clone(), ..crate::Song::only_id(key.id.clone()) }]);
+        group.core.session.set(vec![key.clone()], Some(0), false, None);
+        let seen = Arc::new(Seen(member.core.clone(), Mutex::default()));
+        let remote = Remote::new(group.clone(), RemoteMe { name: "Test".into(), kind: DeviceKind::Desktop }, Arc::new(Quiet), seen.clone(), None, None);
+        *wire.held.lock() = true;
+        let mut press = std::pin::pin!(member.star(Song, key.id.clone(), false, Arc::new(Quiet)));
+        assert!(press.as_mut().now_or_never().is_none());
+        remote.marked(vec![wire::LibraryMark { kind: Song, id: key.id, source: key.source, on: true }], MarkOrigin::Peer);
+        remote.publish();
+        assert!(seen.1.lock().is_empty());
+        wire.answer(REFUSED);
+        wire.release();
+        assert!(crate::client::tests::block(press).is_err());
+        assert_eq!(*seen.1.lock(), [true]);
+        assert!(remote.inner.lock().published.as_ref().unwrap().0.entries[0].starred);
         remote.stop();
     }
 
