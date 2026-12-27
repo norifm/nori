@@ -762,6 +762,20 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
     /** Runs [action] on the main thread once the service is up (connecting to it starts it). */
     fun connected(action: () -> Unit) = with { action() }
 
+    /** A remote favorite only needs the service. End its wait even if the controller fails
+     * so the next start cannot deliver an old press. Called on the main thread. */
+    internal fun startForFavorites(done: () -> Unit) {
+        try {
+            connect()
+        } catch (e: Exception) {
+            dev.nori.music.NoriLog.w("player: could not start for a favorite: $e")
+            return done()
+        }
+        holdWhileHidden()
+        val starting = link as? Link.Connecting ?: return done()
+        starting.future.addListener({ done() }) { main.post(it) }
+    }
+
     fun skipTo(index: Int) = with { c ->
         _picks.value++
         mirror?.let { m -> remoteIndex(m, index)?.let { press(m, Press.Jump(it)) }; return@with }

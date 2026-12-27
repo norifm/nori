@@ -37,6 +37,23 @@ import kotlinx.coroutines.launch
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 
+/** On the main thread, the service can register before its starting controller answers.
+ * Keep presses arriving in that interval with the one that started it. */
+internal class ForwardedFavorites(private val ready: () -> Boolean, private val start: (() -> Unit) -> Unit) {
+    private var waiting: MutableList<() -> Unit>? = null
+
+    fun deliver(press: () -> Unit) {
+        waiting?.let { it += press; return }
+        if (ready()) return press()
+        val presses = mutableListOf(press)
+        waiting = presses
+        start {
+            waiting = null
+            if (ready()) presses.forEach { it() }
+        }
+    }
+}
+
 /** This without its queue's rows, for a question to the core they do not matter to: they would all cross over. */
 internal fun Mirror.bare(): Mirror = copy(rows = emptyList())
 
@@ -139,17 +156,23 @@ class Remotes(private val context: Context, private val nori: Nori) {
     // before the handoff must never make the service release the new stream afterward.
     private val replacements = AtomicLong()
     private fun playerFor(owner: Client) = object : RemotePlayer {
+        private val favorites = ForwardedFavorites({ service != null }) { done -> nori.player.startForFavorites(done) }
+
         override fun stopCast() {
             main.post { service?.stopCast() }
         }
 
         override fun apply(op: Op) {
             if (op is Op.Replace) replacements.incrementAndGet()
-            // The profile can change while a forwarded press waits for the service.
-            fun deliver(player: RemotePlayer) {
-                if (op !is Op.Star || nori.clientNow === owner) player.apply(op)
+            main.post {
+                if (op is Op.Star) {
+                    favorites.deliver {
+                        if (nori.clientNow === owner) service?.apply(op)
+                    }
+                } else {
+                    service?.apply(op) ?: nori.player.connected { service?.apply(op) }
+                }
             }
-            main.post { service?.let(::deliver) ?: nori.player.connected { service?.let(::deliver) } }
         }
     }
 
