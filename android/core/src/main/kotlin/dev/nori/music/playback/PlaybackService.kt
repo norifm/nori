@@ -875,9 +875,7 @@ class PlaybackService : MediaLibraryService() {
                 is dev.nori.music.ffi.remote.Op.Shuffle -> controls.shuffleModeEnabled = op.on
                 is dev.nori.music.ffi.remote.Op.Repeat -> controls.repeatMode = op.mode.toInt()
                 is dev.nori.music.ffi.remote.Op.Star -> scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                    // The song in the source it names (an older device names none: the queue's song of that id).
-                    val key = nori.remotes.starAsked(op.id, op.source) ?: return@launch dev.nori.music.NoriLog.w("star from another device: songs of two sources in the queue have its id")
-                    runCatching { nori.library.star(StarKind.SONG, key.id, op.on, key.source) }.onFailure { dev.nori.music.NoriLog.w("star from another device failed: $it") }
+                    runCatching { nori.remotes.starFromAfar(op) }.onFailure { dev.nori.music.NoriLog.w("star from another device failed: $it") }
                 }
                 // The core keeps transfers, pages, time exchanges, lyrics timing and jam ops to itself.
                 is dev.nori.music.ffi.remote.Op.LibraryMarks, is dev.nori.music.ffi.remote.Op.Transfer, is dev.nori.music.ffi.remote.Op.Page, is dev.nori.music.ffi.remote.Op.Clock, is dev.nori.music.ffi.remote.Op.LyricsTiming, is dev.nori.music.ffi.remote.Op.Request,
@@ -1541,9 +1539,8 @@ class PlaybackService : MediaLibraryService() {
                         val on = command.customAction == CMD_FAVOURITE
                         // The same path as the app's heart: the mark goes up at once (and redraws both hearts),
                         // the request runs on an IO thread inside Library, and a failure puts the mark back.
-                        scope.launch {
-                            val key = item.key
-                            runCatching { if (!nori.remotes.starWherePlaying(key, on)) nori.library.star(StarKind.SONG, key.id, on, key.source) }
+                        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                            runCatching { nori.remotes.starWherePlaying(on) { item.key } }
                                 .onFailure { dev.nori.music.NoriLog.w("star from the notification failed: $it") }
                         }
                     }

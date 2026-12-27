@@ -8,6 +8,7 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import dev.nori.music.Nori
 import dev.nori.music.SafeHandler
+import dev.nori.music.data.StarKind
 import dev.nori.music.ffi.Client
 import dev.nori.music.ffi.JamCall
 import dev.nori.music.ffi.JamControls
@@ -25,6 +26,7 @@ import dev.nori.music.ffi.remote.Reach
 import dev.nori.music.ffi.remote.isGuestKey
 import dev.nori.music.playback.PlaylistJni
 import dev.nori.music.settings.server
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -121,6 +123,7 @@ class Remotes(private val context: Context, private val nori: Nori) {
     private val main = SafeHandler()
     /** Calls into the core leave the main thread here, one at a time. */
     private val worker by lazy { Executors.newSingleThreadExecutor { Thread(it, "nori-remote-calls") } }
+    internal val favoriteCalls by lazy { worker.asCoroutineDispatcher() }
     private val discovery by lazy { NsdDiscovery(context) { remote } }
     @Volatile private var remote: Remote? = null
     private var client: Client? = null
@@ -477,18 +480,25 @@ class Remotes(private val context: Context, private val nori: Nori) {
         mirrorNow()
     }
 
-    /**
-     * A heart pressed for song [id]: sent to the mirrored device when its queue has the song (the core's
-     * `star_where_playing`), so the server hears it once. False when this phone stars it itself.
-     */
-    suspend fun starWherePlaying(key: dev.nori.music.ffi.model.ItemKey, on: Boolean): Boolean = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        val starred = remote?.starWherePlaying(key, on) == true
-        if (starred) mirrorNow()
-        starred
-    }
+    private fun remoteFor(owner: Client) = synchronized(this) { remote.takeIf { client === owner } }
 
-    /** The song an `Op.Star` from another device for [id] of [source] asks this phone to star (the core's `star_asked`). */
-    fun starAsked(id: String, source: String?): dev.nori.music.ffi.model.ItemKey? = remote?.starAsked(id, source)
+    /** Resolve the notification's media ID on the worker too. Forward a mirrored song or reserve it here. */
+    suspend fun starWherePlaying(on: Boolean, song: () -> dev.nori.music.ffi.model.ItemKey) =
+        nori.library.star(StarKind.SONG, on) { owner ->
+            val key = song()
+            if (remoteFor(owner)?.starWherePlaying(key, on) == true) {
+                mirrorNow()
+                null
+            } else key
+        }
+
+    /** Older devices omit the source. Resolve it from this profile's queue before reserving. */
+    suspend fun starFromAfar(op: Op.Star) = nori.library.star(StarKind.SONG, op.on) { owner ->
+        val playing = remoteFor(owner) ?: return@star null
+        playing.starAsked(op.id, op.source).also {
+            if (it == null) dev.nori.music.NoriLog.w("star from another device: songs of two sources in the queue have its id")
+        }
+    }
 
     /** Asks the host of the jam this phone is a guest in for [song]. */
 

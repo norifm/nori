@@ -232,6 +232,7 @@ impl Client {
     /// A refusal restores the previous mark and returns the error.
     async fn star_marked(&self, kind: Starrable, id: &str, on: bool, mut press: OnItsWay) -> NetResult<()> {
         press.turn().await?;
+        let write = || self.write_change(Write::Star { kind, id: id.to_owned(), on }, press.ticket.clone());
         let provider = self.core.provider();
         let nowhere = || provider.favorites_here() && !provider.keeps_favorites(kind);
         // A playlist the account can save to its library is the account's; its own, and nori's, are sealed here.
@@ -241,13 +242,13 @@ impl Client {
         } else if !on && self.core.here.lock().has(kind, id) {
             let listed = self.core.listed.lock().has(kind, id);
             match self.star_here(kind, id, false).await {
-                Ok(()) if listed => self.write(Write::Star { kind, id: id.to_owned(), on }).await,
+                Ok(()) if listed => write().await,
                 done => done,
             }
         } else {
-            match self.write(Write::Star { kind, id: id.to_owned(), on }).await {
+            match write().await {
                 // The account said only now that it has nowhere for one of this kind.
-                Err(_) if nowhere() => self.star_here(kind, id, on).await,
+                Err(_) if nowhere() && press.current() => self.star_here(kind, id, on).await,
                 sent => sent,
             }
         };
@@ -495,6 +496,13 @@ impl PendingStar {
         self.kind == kind && self.key.id == id && !matches!(self.fallback, Fallback::Superseded)
     }
 
+    /// Reapply presses in order after following the paired owner's records.
+    pub(crate) fn keep_visible(&self, marks: &mut crate::stars::Marks) {
+        if !matches!(self.fallback, Fallback::Superseded) && marks.get(self.kind, &self.key.id) != Some(self.on) {
+            marks.insert(self.kind, self.key.id.clone(), self.on);
+        }
+    }
+
     // A paired write goes straight to the member. A group press or a deferred
     // peer mark tells us where to publish the member's final value.
     fn remember_group(&mut self, profile: &Client, key: &crate::ItemKey) {
@@ -538,6 +546,10 @@ impl crate::Core {
         let old = std::mem::take(&mut *pending);
         drop(pending);
         drop(old);
+    }
+
+    pub(crate) fn has_star_ticket(&self, ticket: &Arc<()>) -> bool {
+        self.starring.lock().iter().any(|p| Arc::ptr_eq(&p.ticket, ticket))
     }
 
     /// True if the mark can be shown now. A deferred mark is reported when it is revealed.
@@ -617,13 +629,17 @@ impl OnItsWay {
         press
     }
 
+    fn current(&self) -> bool {
+        self.ticket.as_ref().is_some_and(|ticket| self.core.has_star_ticket(ticket))
+    }
+
     async fn turn(&mut self) -> NetResult<()> {
         if let Some(ready) = self.ready.take() {
             let _ = ready.await;
         }
         // Switching accounts clears the list, including a write already
         // released by its predecessor but not yet polled on the worker.
-        if !self.ticket.as_ref().is_some_and(|ticket| self.core.starring.lock().iter().any(|p| Arc::ptr_eq(&p.ticket, ticket))) {
+        if !self.current() {
             return Err(crate::providers::nowhere("pending favorite change"));
         }
         self.started = true;

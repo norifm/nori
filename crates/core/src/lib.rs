@@ -350,6 +350,7 @@ impl Core {
     }
 
     /// Drops this session's star marks and the favourites listed: they were another account's.
+    #[cfg(any(feature = "plugins", test))]
     pub(crate) fn forget_marks(&self) {
         self.clear_stars();
         *self.listed.lock() = Default::default();

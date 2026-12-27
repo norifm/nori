@@ -189,13 +189,23 @@ impl Client {
     /// Sends one change to the profile's provider; once it took it (or queued it), the pages it changes
     /// are stale ([`Client::stale`]).
     pub async fn write(&self, w: Write) -> NetResult<()> {
+        self.write_change(w, None).await
+    }
+}
+
+impl Client {
+    pub(crate) async fn write_change(&self, w: Write, ticket: Option<Arc<()>>) -> NetResult<()> {
         let (stale, playlist) = self.stale(&w);
         let deleted = matches!(w, Write::DeletePlaylist { .. });
         let starred = match &w {
             Write::Star { kind, id, on } => Some((*kind, self.core.paired_files().then(|| (id.clone(), *on)))),
             _ => None,
         };
-        self.core.provider().write(self, w).await?;
+        let provider = self.core.provider();
+        match ticket {
+            Some(ticket) => provider.write_star(self, w, ticket).await?,
+            None => provider.write(self, w).await?,
+        }
         if let Some(key) = playlist {
             self.core.playlist_written(&key, deleted)?;
         }

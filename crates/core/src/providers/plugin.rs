@@ -456,19 +456,11 @@ impl Provider for PluginProvider {
     }
 
     async fn write(&self, client: &Client, c: Write) -> NetResult<()> {
-        let star = match &c {
-            Write::Star { kind, .. } => Some(*kind),
-            _ => None,
-        };
-        let Some(c) = change(c) else { return Err(super::nowhere("place for this change")) };
-        let said = self.calls(client).call(move |s, x| x.nori_plugin_provider().call_write(s, &c)).await.ok_or_else(stopped)?;
-        if let (Some(kind), Err(t::Error { kind: t::ErrorKind::Unsupported, .. })) = (star, &said) {
-            let mut unkept = self.unkept.write();
-            if !unkept.contains(&kind) {
-                unkept.push(kind);
-            }
-        }
-        self.heard(client, said).await
+        self.write_change(client, c, None).await
+    }
+
+    async fn write_star(&self, client: &Client, c: Write, ticket: Arc<()>) -> NetResult<()> {
+        self.write_change(client, c, Some(ticket)).await
     }
 
     /// The plugin resolves its songs where they open; the bytes are kept by song and bit rate.
@@ -557,7 +549,14 @@ impl Provider for PluginProvider {
     }
 
     async fn choose_identity(&self, client: &Client, index: u32) -> NetResult<()> {
-        let said = self.calls(client).call(move |s, x| x.nori_plugin_provider().call_choose_identity(s, index)).await.ok_or_else(stopped)?;
+        let core = client.core.clone();
+        let said = self.calls(client).call(move |s, x| {
+            let said = x.nori_plugin_provider().call_choose_identity(s, index)?;
+            // Retire the old identity before the worker takes its next call,
+            // even if the caller is still waiting for the refreshed rules.
+            if said.is_ok() { core.forget_marks(); }
+            Ok(said)
+        }).await.ok_or_else(stopped)?;
         self.heard(client, said).await?;
         self.rules_again(client).await;
         Ok(())
@@ -565,6 +564,27 @@ impl Provider for PluginProvider {
 }
 
 impl PluginProvider {
+    async fn write_change(&self, client: &Client, c: Write, ticket: Option<Arc<()>>) -> NetResult<()> {
+        let star = match &c {
+            Write::Star { kind, .. } => Some(*kind),
+            _ => None,
+        };
+        let Some(c) = change(c) else { return Err(super::nowhere("place for this change")) };
+        let core = client.core.clone();
+        let said = self.calls(client).call(move |s, x| {
+            // The worker can switch identities after this write was queued.
+            if ticket.is_some_and(|t| !core.has_star_ticket(&t)) { return Ok(None) }
+            x.nori_plugin_provider().call_write(s, &c).map(Some)
+        }).await.ok_or_else(stopped)?.ok_or_else(|| super::nowhere("pending favorite change"))?;
+        if let (Some(kind), Err(t::Error { kind: t::ErrorKind::Unsupported, .. })) = (star, &said) {
+            let mut unkept = self.unkept.write();
+            if !unkept.contains(&kind) {
+                unkept.push(kind);
+            }
+        }
+        self.heard(client, said).await
+    }
+
     /// What the plugin answers to `read`, the parts it shows before the whole sent to `parts`.
     async fn answer(&self, client: &Client, read: Read, parts: Option<Parts>) -> NetResult<Option<Answer>> {
         if matches!(read, Read::StarredItems) && self.rules.read().as_ref().is_some_and(|(r, _)| r.stars_here) {
@@ -818,6 +838,50 @@ mod tests {
         assert_eq!(client.account(), AccountState::SignedIn);
         open("ended").unwrap();
         assert_eq!(client.account(), AccountState::Ended);
+    }
+
+    #[test]
+    fn favorites_queued_before_an_identity_change_cannot_reach_the_new_channel() {
+        use crate::providers::harness::Marked;
+        use futures_util::FutureExt;
+        use nori_plugins::testing::{fixture, Quiet, FIXTURE};
+
+        let dir = nori_testdir::TempDir::new("favorite-identity");
+        let plugins = nori_plugins::open(dir.join("plugins"), crate::settings_store::Settings::new(), Arc::new(Quiet));
+        plugins.install(&fixture("home")).unwrap();
+        let (client, _) = crate::client::tests::client(Default::default());
+        client.core.use_kinds(crate::providers::Kinds::with_plugins(plugins.clone()));
+        client.core.configure_profile(SavedServer {
+            id: "paired".into(), name: "ended".into(), kind: ServerKind::Plugin { id: FIXTURE.into() }, ..Default::default()
+        }).unwrap();
+        block_on(client.rules_settled());
+        // The fixture resumes the account on the first read.
+        block_on(client.read_now(Read::SongById { id: "who".into() })).unwrap();
+        assert!(!client.core.rules().stars_here);
+
+        let press = |on| client.clone().prepare_star(None, Starrable::Song, "who".into(), on, Arc::new(Marked)).unwrap();
+        let (first, next) = (press(true), press(false));
+        let mut next = std::pin::pin!(next.send());
+        assert!(next.as_mut().now_or_never().is_none());
+
+        // Dispatch the first press behind the switch, while both still see the old account.
+        let worker = plugins.worker(FIXTURE).unwrap();
+        let (release, held) = std::sync::mpsc::channel();
+        worker.post(move |_, _| { let _ = held.recv_timeout(nori_testdir::STUCK); Ok(()) });
+        let mut choose = std::pin::pin!(client.choose_identity(1));
+        assert!(choose.as_mut().now_or_never().is_none());
+        let mut first = std::pin::pin!(first.send());
+        assert!(first.as_mut().now_or_never().is_none());
+        release.send(()).unwrap();
+        block_on(worker.call(|_, _| Ok(()))).unwrap();
+
+        // The worker has switched. The caller has yet to ask for the new channel's rules.
+        assert!(matches!(first.now_or_never(), Some(Err(NetError::Api { reason, .. })) if reason.contains("pending favorite")));
+        assert!(next.now_or_never().unwrap().is_err());
+        assert!(client.core.starring.lock().is_empty());
+        let _new = press(true);
+        block_on(choose).unwrap();
+        assert!(client.core.starred(Starrable::Song, "who", false));
     }
 
     /// Where the account can't keep favorites (signed out, or none at all), seals are kept here and
