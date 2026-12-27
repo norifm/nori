@@ -496,6 +496,12 @@ pub enum Fetch {
 }
 
 impl Fetch {
+    /// What to queue when a playlist page has only shown part of the list.
+    pub fn filling_playlist(playlist: &nori_core::Playlist, order: nori_core::browse::PlaylistSongOrder) -> Self {
+        let at = nori_core::sources::playlist_at(playlist);
+        if order.is_own() { Self::Playlist(playlist.id.clone(), at) } else { Self::SortedPlaylist(playlist.id.clone(), at, order) }
+    }
+
     /// The page these songs are the list of.
     pub fn origin(&self) -> PageOrigin {
         match self {

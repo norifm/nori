@@ -698,9 +698,8 @@ impl Nori {
     pub async fn queue_playlist(&self, playlist: String, name: String, reversed: bool) -> Result<usize, JsValue> {
         use nori_core::browse::{PlaylistSongOrder, PlaylistSongSort};
         let playlist: nori_core::Playlist = serde_json::from_str(&playlist).map_err(error)?;
-        let at = nori_core::sources::playlist_at(&playlist);
         let sort = PlaylistSongSort::of_name(&name).ok_or_else(|| error(format!("no playlist order {name}")))?;
-        let what = nori_host::Fetch::SortedPlaylist(playlist.id, at, PlaylistSongOrder { sort, reversed });
+        let what = nori_host::Fetch::filling_playlist(&playlist, PlaylistSongOrder { sort, reversed });
         self.queue_fetch(what, false).await
     }
 

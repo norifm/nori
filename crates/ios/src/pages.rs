@@ -2348,13 +2348,26 @@ pub unsafe extern "C" fn nori_ios_search_pick(key: *const c_char) {
     })
 }
 
+/// Only a whole-list append needs the pages that have not arrived yet.
+fn filling_playlist(list: u64) -> Option<Fetch> {
+    let lists = lock(&LISTS);
+    let order = lists.iter().find(|l| l.id == list)?.order.as_ref()?;
+    order.filling.then(|| Fetch::filling_playlist(&order.playlist, order.order))
+}
+
 /// Adds song `index` of list `list` (or all of them for -1) next or at the end.
 #[no_mangle]
 pub extern "C" fn nori_ios_enqueue_list(list: u64, index: i32, next: i32) {
     nori_core::door::door(|| {
         let songs = match usize::try_from(index) {
             Ok(i) => list_song(list, i).map(|s| vec![s]),
-            Err(_) => list_songs(list).map(|l| l.0),
+            Err(_) => {
+                if let Some(fetch) = filling_playlist(list) {
+                    with_session(|s| s.enqueue_later(fetch, next != 0));
+                    return;
+                }
+                list_songs(list).map(|l| l.0)
+            }
         };
         let Some(songs) = songs else { return };
         with_session(|s| s.enqueue(songs, next != 0));
@@ -3952,6 +3965,14 @@ mod tests {
         assert_eq!((&sorts["now"], &sorts["ways"][1]), (&json!("title"), &json!(1)));
         let list = keep(List { id: 0, token: 72, songs: shown, origin: None, editable: Some(playlist.clone()), kept: Some("p".into()), order: Some(order), parts: Vec::new() });
         assert_eq!(ids(&list_songs(list).unwrap().0), ["b", "c", "a"], "Play and a tap take the songs as shown");
+        assert_eq!(filling_playlist(list), None, "a complete list needs no fetch");
+        let other = Playlist { source: Some("other".into()), ..playlist.clone() };
+        let reversed = keep_playlist_order(&mut prefs, other.clone(), PlaylistSongSort::Custom);
+        let (songs, mut order, _) = in_kept_order(&own[..2], &other, prefs.clone());
+        order.filling = true;
+        let part = keep(List { id: 0, token: 74, songs, origin: None, editable: None, kept: None, order: Some(order), parts: Vec::new() });
+        assert!(reversed.reversed);
+        assert_eq!(filling_playlist(part), Some(Fetch::SortedPlaylist("p".into(), nori_host::PlaylistAt::Source { source: Some("other".into()) }, reversed)));
         assert_eq!(list_edits(list, 0), [PlaylistEdit::Remove]);
         assert!(list_move(list, 2, 0).is_none());
         let change = nori_host::session::PlaylistChange::Edit { songs: vec!["a".into(), "b".into(), "c".into()], index: 1, edit: PlaylistEdit::Remove };
