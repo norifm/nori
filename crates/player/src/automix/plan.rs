@@ -1286,9 +1286,16 @@ fn beats_hold(p: &TransitionPlan, a: &TrackAnalysis, beats: &warp::Kept) -> i64 
     after.iter().take_while(|x| moves::beatless(x)).last().map_or(kept, |x| x.start_ms + bar)
 }
 
+/// When the outro reaches a point in the recording, in ms from the start
+/// of the mix. Round the grid and the fade alike. Otherwise a fraction
+/// of a millisecond after a glide can turn bars of a fade into a quiet tail.
+fn outro_in_mix(p: &TransitionPlan, song_ms: f64) -> i64 {
+    p.wall_of_out_heard(song_ms - p.out_start_ms as f64).round() as i64
+}
+
 /// Where the old song starts to slow down, ms into `p`.
 fn slows_at(p: &TransitionPlan, room: Room) -> i64 {
-    room.slows.map_or(i64::MAX, |t| p.wall_of_out_heard(t - p.out_start_ms as f64) as i64)
+    room.slows.map_or(i64::MAX, |t| outro_in_mix(p, t))
 }
 
 /// An old song that still plays goes down over bars after its bass has gone, and not with it: the mix is made longer by
@@ -1297,7 +1304,7 @@ fn let_go_slowly(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, r
     let Some(swap) = p.bass_swap.filter(|_| p.out_tail.is_none() && p.roll.is_none() && p.brake.is_none() && p.out_loop.is_none()) else { return };
     let gone = swap.at_ms + swap.len_ms;
     let bar = bar_ms(a);
-    let most = p.wall_of_out_heard((beats_hold(p, a, beats).min(a.silence_end_ms) - p.out_start_ms) as f64) as i64;
+    let most = outro_in_mix(p, beats_hold(p, a, beats).min(a.silence_end_ms) as f64);
     let end = (gone + (LET_GO_BARS.1 * bar) as i64).min(most).min(room.max_len + p.in_delay_ms).min(slows_at(p, room));
     if end - p.out_fade_end_ms < (0.5 * bar) as i64 || !bridge::plays_on(p, a, end) {
         return;
@@ -2194,7 +2201,7 @@ fn finish_matched(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, 
         let bars = if sung(p.out_fade_end_ms) { LET_GO_BARS.0 } else { LET_GO_BARS.1 };
         // No further than its beats are known to hold: two grooves apart are for a murmur only.
         let kept = beats_hold(p, a, known.beats);
-        let holds = if kept == i64::MAX { tail.end_ms } else { p.wall_of_out_heard((kept - p.out_start_ms) as f64) as i64 };
+        let holds = if kept == i64::MAX { tail.end_ms } else { outro_in_mix(p, kept as f64) };
         let holds = holds.min(slows_at(p, room));
         let end = tail.end_ms.min(p.out_fade_end_ms + (bars * bar_ms(a)).round() as i64);
         if end <= holds && end > p.out_fade_end_ms {
@@ -2528,7 +2535,7 @@ fn play_out(p: &mut TransitionPlan, a: &TrackAnalysis, b: Option<&TrackAnalysis>
         return;
     }
     let ending = Ending::of(a, room.out_dur);
-    let stop = ending.stop.map(|t| p.wall_of_out_heard(t - p.out_start_ms as f64).round() as i64);
+    let stop = ending.stop.map(|t| outro_in_mix(p, t));
     if let Some(at) = stop.filter(|&at| (0..at).contains(&p.out_fade_start_ms) && at < p.out_fade_end_ms) {
         // The last hit can fall away just before the singer releases a word.
         // If the music is still up, allow the existing fade to cover that release.
@@ -2554,7 +2561,7 @@ fn play_out(p: &mut TransitionPlan, a: &TrackAnalysis, b: Option<&TrackAnalysis>
     if p.kind.beat_matched() {
         end = room.slows.filter(|&t| t > gone && t < ending.exit).map_or(end, |t| t.min(end));
     }
-    let heard = p.wall_of_out_heard(end - p.out_start_ms as f64).round() as i64;
+    let heard = outro_in_mix(p, end);
     let tail_end = heard.min(fade_end + TAIL_MAX_MS).min(room.max_len);
     if tail_end - fade_end < TAIL_MIN_MS {
         return;
@@ -6647,6 +6654,32 @@ mod tests {
         assert!((p.in_start_ms - hit).abs() <= 60, "{p:?}");
         // Smooth leaves far tempos to a fade.
         assert!(!plan(Some(&a), Some(&b(12)), 240_000, 240_000, &AutoMixSettings::default()).reason.starts_with("switch"));
+    }
+
+    #[test]
+    fn rounding_a_glide_at_the_end_of_the_grid_keeps_the_same_fade() {
+        let b = track(124.8);
+        let s = AutoMixSettings { filter_effects: false, ..dj() };
+        let mix = |end, grid| {
+            let a = TrackAnalysis {
+                duration_ms: end, silence_end_ms: end, mixramp_end_ms: end, outro_grid_to_ms: grid, ..track(120.0)
+            };
+            let room = Room::new(Some(&a), Some(&b), end, b.duration_ms, &s);
+            let mut p = blank(TransitionKind::BeatMatched, 219_280, 0, 18_000, String::new());
+            p.out_glide = Some(Glide { window: crate::types::Window { start_ms: 0, end_ms: 4_000 }, to: 1.04 });
+            (p.out_fade_start_ms, p.out_fade_end_ms) = (14_000, 18_000);
+            play_out(&mut p, &a, Some(&b), room, &s);
+            let beats = warp::Kept::of(&a, &b);
+            finish_matched(&mut p, &a, &b, room, &s, Known { beats: &beats, ear: None });
+            p
+        };
+        // At this speed the extra millisecond of audio takes 0.96 ms to play.
+        for end in [240_000, 240_001] {
+            let p = mix(end, end);
+            assert_eq!(p.out_tail, None);
+            assert_eq!(p.out_fade_end_ms, end - 220_000);
+        }
+        assert!(mix(240_001, 239_500).out_tail.is_some(), "the beats really do part before the end");
     }
 
     #[test]
