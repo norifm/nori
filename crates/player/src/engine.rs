@@ -2593,7 +2593,8 @@ impl TransitionEngine {
         let incoming_from = self.flight.mix_from_us.filter(|&from| self.flight.shift.is_none() && self.flight.held_from_us.is_some() && at >= from);
         let taking_over = incoming_from.is_some_and(|from| at < from + self.flight.takeover.incoming_us);
         match &self.flight.held_id {
-            Some(id) if self.reported > ear + 20_000 || taking_over => {
+            // Exact from the first sample held: a jam's guests start by it.
+            Some(id) if self.held_us() > 0 || self.reported > ear + 20_000 || taking_over => {
                 let start = self.flight.held_from_us.map(|from| from - self.held_offset_us);
                 // Never read the incoming song's clock as the outgoing song's position.
                 self.heard.us = match (start, incoming_from) {
@@ -4269,6 +4270,20 @@ mod tests {
         assert_eq!(heard.us, 500_000);
         // The fade starts at 1 s and crosses over at its middle.
         assert!((heard.until_us - 2_000_000).abs() <= 23, "the ear leaves a where b becomes the louder, to the frame: {}", heard.until_us);
+    }
+
+    /// Regression: with less than 20 ms held yet, the place said was ahead by what was held, and a jam's guests
+    /// starting by it started that much early.
+    #[test]
+    fn the_place_heard_is_exact_from_the_first_sample_held() {
+        let (mut e, mut d, mut h) = (TransitionEngine::new(), Down::default(), Host_::default());
+        h.plans.insert("a".into(), fade("b", 1_000_000));
+        e.configure(&mut d, &mut h, stream("a", FMT));
+        feed(&mut e, &mut d, &mut h, &tone(1000, 1.016), 0);
+        d.position = Some(500_000);
+        let reported = e.position_us(&mut d, &mut h, false).unwrap();
+        assert!((515_000..517_000).contains(&reported), "16 ms are held: {reported}");
+        assert_eq!((e.heard().id, e.heard().us), (Some(b'a' as u64), 500_000));
     }
 
     #[test]
