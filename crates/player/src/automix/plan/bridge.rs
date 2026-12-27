@@ -4893,7 +4893,7 @@ mod tests {
         let play = |a: &TrackAnalysis, b: &TrackAnalysis| opening_line(&m, a, b, &ear::Ear::of(a, b).unwrap(), DJ_DRIFT_LIMIT);
         let q = play(&a, &b).expect("keep the first bar of the chorus");
         let enters = q.wall_of_in_song((b.vocal_start_ms - q.in_start_ms) as f64);
-        assert!(enters >= 11_600.0 && enters < 13_000.0);
+        assert!((11_600.0..13_000.0).contains(&enters));
         assert!(q.in_fade_end_ms as f64 <= enters && q.out_fade_end_ms >= 11_600);
         assert!(warp::entrance_holds(&q, &warp::Kept::of(&a, &b), 12_000.0));
         a.outro_beats.retain(|beat| beat.at_ms < a.vocal_end_ms);
