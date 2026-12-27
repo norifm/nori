@@ -13,7 +13,7 @@ use nori_core::client::Client;
 use nori_core::settings::{SavedServer, ServerKind};
 use nori_core::transfers::HeldState;
 use nori_core::{Core, ItemKey, Keyed, Song};
-use nori_engine::core::{settings, Analyses, CoreApp, CoreLibrary, CoreQueue, Downloader};
+use nori_engine::core::{settings, Analyses, CoreApp, CoreLibrary, CoreQueue, Downloader, MobileData};
 use nori_engine::{Body, ByteSource, Config, Engine, Library, Source, State, Store};
 use parking_lot::Mutex;
 
@@ -762,4 +762,103 @@ fn downloads_begun_on_wifi_stop_at_mobile_data() {
         assert_eq!(r.counts(), (0, 0));
         assert!(ids.iter().all(|id| r.whole("away", id)));
     }
+}
+
+/// A worker left running as another profile opens no longer receives the phone's network callbacks.
+#[test]
+fn a_download_that_misses_the_handoff_still_waits_for_wifi() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let r = Roamer::new("sources-missed-handoff", &[], &["a", "b"]);
+    let api = r.api.clone();
+    *r.net.meanwhile.lock() = Some(Box::new(move || api.metered.store(true, SeqCst)));
+    r.d.start(1);
+    r.d.wait();
+    assert_eq!(*r.net.served.lock(), [("a".to_string(), 0)]);
+    assert_eq!(r.counts(), (2, 0), "the first request stopped and the second never started");
+    assert!(r.held());
+
+    r.api.metered.store(false, SeqCst);
+    assert!(r.d.network_back());
+    r.d.wait();
+    assert!(r.whole("away", "a") && r.whole("away", "b"));
+    assert_eq!(r.counts(), (0, 0));
+}
+
+/// A server's refusal still counts if the network changes while the request is open.
+#[test]
+fn a_missing_download_stays_failed_through_a_handoff() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let r = Roamer::new("sources-handoff-missing", &[], &["missing-a", "b"]);
+    let (api, d) = (r.api.clone(), r.d.clone());
+    *r.net.meanwhile.lock() = Some(Box::new(move || {
+        api.metered.store(true, SeqCst);
+        assert!(!d.network_back());
+    }));
+    r.d.start(1);
+    r.d.wait();
+    let missing = ItemKey { source: Some("away".into()), id: "missing-a".into() };
+    assert_eq!(r.core.download_failures(vec![missing]), [Some(nori_core::transfers::DownloadFailure::NotFound)]);
+    assert_eq!(r.counts(), (1, 1));
+    r.api.metered.store(false, SeqCst);
+    assert!(r.d.network_back());
+    r.d.wait();
+    assert_eq!(*r.net.served.lock(), [("missing-a".to_string(), 0), ("b".to_string(), 0)]);
+    assert_eq!(r.counts(), (0, 1));
+}
+
+/// Retry and Retry all on mobile data leave the rest of the same server's queue waiting for Wi-Fi.
+#[test]
+fn mobile_retries_only_start_the_approved_songs() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let r = Roamer::new("sources-mobile-retry", &[], &["missing-a", "missing-b"]);
+    r.d.start(1);
+    r.d.wait();
+    assert_eq!(r.counts(), (0, 2));
+
+    let song = |id: &str| Song { source: Some("away".into()), id: id.into(), duration: 1, ..Default::default() };
+    let start = |songs, mobile| r.d.start_queued(1, &r.core.download_queue(songs).unwrap(), mobile);
+    let (api, d) = (r.api.clone(), r.d.clone());
+    *r.net.meanwhile.lock() = Some(Box::new(move || {
+        api.metered.store(true, SeqCst);
+        assert!(!d.network_back());
+    }));
+    start(vec![song("b"), song("c")], MobileData::Unapproved);
+    r.d.wait();
+    assert!(r.held());
+    assert_eq!(r.counts(), (2, 2));
+    r.net.served.lock().clear();
+
+    start(vec![song("missing-a")], MobileData::Approved);
+    r.d.wait();
+    assert_eq!(*r.net.served.lock(), [("missing-a".to_string(), 0)]);
+    assert!(r.held());
+    r.net.served.lock().clear();
+
+    start(r.core.download_failed().unwrap(), MobileData::Approved);
+    r.d.wait();
+    assert_eq!(*r.net.served.lock(), [("missing-a".to_string(), 0), ("missing-b".to_string(), 0)]);
+    assert!(r.held());
+    assert!(!r.d.network_back(), "still on mobile data");
+
+    // A fresh song approved on mobile data can recover there, even on the held songs' server.
+    r.net.served.lock().clear();
+    r.net.lose("away.test");
+    start(vec![song("new")], MobileData::Approved);
+    r.d.wait();
+    assert_eq!(r.net.lost(), 1);
+    r.net.regain();
+    assert!(r.d.network_back());
+    r.d.wait();
+    assert_eq!(*r.net.served.lock(), [("new".to_string(), 0)]);
+    assert_eq!(r.counts(), (2, 2));
+    assert!(r.held());
+
+    r.net.served.lock().clear();
+    r.api.metered.store(false, SeqCst);
+    assert!(r.d.network_back());
+    r.d.wait();
+    assert_eq!(*r.net.served.lock(), [("b".to_string(), 0), ("c".to_string(), 0)]);
+    assert!(r.whole("away", "b") && r.whole("away", "c"));
+    assert_eq!(r.counts(), (0, 2), "the failures stay failed");
+    assert!(!r.held());
 }

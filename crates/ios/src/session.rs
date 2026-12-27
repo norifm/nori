@@ -87,7 +87,7 @@ pub const REPORT_MIX_OUT: i32 = 28;
 /// Imported playlists synced by themselves: the playlists, and one shown, are read again.
 pub const REPORT_IMPORTED: i32 = 29;
 /// A download asks first: [`Report::index`] songs of about [`Report::ms`] bytes, [`Report::text`] the bytes
-/// free (empty: not known), `flag` 1 when they fit. `nori_ios_download_answer` answers it.
+/// free (empty: not known), `flag` 1 when they fit. Pass the request in [`Report::id`] to `nori_ios_download_answer`.
 pub const REPORT_DOWNLOAD_ASK: i32 = 30;
 /// Sync told the app something: `flag` is a `SYNC_*` (crates/ios/src/sync.rs).
 pub const REPORT_SYNC: i32 = 31;
@@ -290,10 +290,11 @@ fn pack(said: Said) -> Packed {
             p.ms = o.minutes.into();
             p.flag = i32::from(o.reason == nori_core::automix::AnalysisReason::Changed) | i32::from(o.heavy) << 1;
         }
-        Said::DownloadAsk(_) | Said::DownloadMobile(_) => {
-            let mobile = matches!(said, Said::DownloadMobile(_));
+        Said::DownloadAsk(id, _) | Said::DownloadMobile(id, _) => {
+            let mobile = matches!(said, Said::DownloadMobile(..));
             p.kind = REPORT_DOWNLOAD_ASK;
-            if let Said::DownloadAsk(a) | Said::DownloadMobile(Some(a)) = said {
+            p.id = c(&id.to_string());
+            if let Said::DownloadAsk(_, a) | Said::DownloadMobile(_, Some(a)) = said {
                 p.index = i32::try_from(a.songs).unwrap_or(i32::MAX);
                 p.ms = i64::try_from(a.bytes).unwrap_or(i64::MAX);
                 p.text = c(&a.free_bytes.map(|f| f.to_string()).unwrap_or_default());
@@ -554,7 +555,7 @@ pub(crate) fn start(
     offline: bool,
     discovery: Option<Arc<dyn Discovery>>,
 ) -> Result<(), String> {
-    start_opening(dir, profile, output, offline, discovery, None, Session::open)
+    start_opening(dir, profile, output, offline, discovery, None, Session::prepare)
 }
 
 /// [`start`] with the engine on the test's `clock`.
@@ -568,7 +569,7 @@ pub(crate) fn start_on(
     sync: Option<Arc<nori_core::sync::Syncing>>,
     clock: nori_engine::testing::Virtual,
 ) -> Result<(), String> {
-    start_opening(dir, profile, output, offline, discovery, sync, |o| Session::open_on(o, clock))
+    start_opening(dir, profile, output, offline, discovery, sync, |o| Session::prepare_on(o, clock))
 }
 
 #[cfg(test)]
@@ -579,10 +580,10 @@ fn start_opening(
     offline: bool,
     discovery: Option<Arc<dyn Discovery>>,
     sync: Option<Arc<nori_core::sync::Syncing>>,
-    open: impl FnOnce(Open<'_>) -> Result<Session, OpenError>,
+    prepare: impl FnOnce(Open<'_>) -> Result<Session, OpenError>,
 ) -> Result<(), String> {
     let queue = crate::app::app(dir)?;
-    start_queue(dir, queue, profile, output, offline, discovery, sync, open).map_err(String::from)
+    start_queue(dir, queue, profile, output, offline, discovery, sync, prepare).map_err(String::from)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -594,7 +595,7 @@ fn start_queue(
     offline: bool,
     discovery: Option<Arc<dyn Discovery>>,
     sync: Option<Arc<nori_core::sync::Syncing>>,
-    open: impl FnOnce(Open<'_>) -> Result<Session, OpenError>,
+    prepare: impl FnOnce(Open<'_>) -> Result<Session, OpenError>,
 ) -> Result<(), OpenError> {
     if held().is_some() {
         return Err(OpenError::Other("already open".into()));
@@ -602,7 +603,7 @@ fn start_queue(
     let volume = level().clone();
     let out: Out = Arc::new(enqueue);
     let http = Http::in_use(&profile, &queue.settings.prefs(|p| p.servers.clone()), dir);
-    let session = open(Open {
+    let session = prepare(Open {
         queue,
         data: dir,
         member_net: Arc::new(http.member_net()),
@@ -624,10 +625,7 @@ fn start_queue(
         decoders: Default::default(),
         out,
     })?;
-    if !offline {
-        session.check();
-    }
-    session.analysis_offer();
+    let session = Arc::new(session);
     crate::phone::opened(&session, || device_output().ok());
     crate::sync::ride(&session.engine);
     {
@@ -636,8 +634,15 @@ fn start_queue(
             session.close();
             return Err(OpenError::Other("already open".into()));
         }
-        *slot = Some(Arc::new(session));
+        *slot = Some(session.clone());
     }
+    // A path change before installation only updated the HTTP transport. Sample it now, when
+    // subsequent changes can also reach the workers through nori_ios_network_back.
+    session.begin_downloads();
+    if !offline {
+        session.check();
+    }
+    session.analysis_offer();
     OUT.call_once(|| {
         std::thread::Builder::new()
             .name("nori-ios-out".into())
@@ -675,7 +680,7 @@ fn open_saved(
 /// A session on this device's sound card, finding nearby devices through Bonjour.
 fn on_device(dir: &Path) -> impl FnOnce(Arc<nori_core::queue::Session>, SavedServer) -> Result<(), OpenError> + '_ {
     move |queue, profile| {
-        start_queue(dir, queue, profile, device_output()?, false, Some(Arc::new(crate::remote::Bonjour)), crate::sync::syncing(), Session::open)
+        start_queue(dir, queue, profile, device_output()?, false, Some(Arc::new(crate::remote::Bonjour)), crate::sync::syncing(), Session::prepare)
     }
 }
 
@@ -1273,6 +1278,84 @@ mod tests {
         }
     }
 
+    struct RestoreNetwork;
+
+    impl Drop for RestoreNetwork {
+        fn drop(&mut self) {
+            nori_http::set_network(nori_core::transport::Network::Unmetered);
+        }
+    }
+
+    #[test]
+    fn a_switch_to_mobile_while_opening_holds_the_saved_queue() {
+        use serde_json::json;
+        let _one = one_session();
+        hear_reports();
+        let dir = nori_testdir::TempDir::new("ios-opening-network");
+        let _restore = RestoreNetwork;
+        let _close = Close;
+        let output = || Box::new(WavOutput::new(dir.join("heard.wav"), 2.0));
+        super::start(dir.path(), profile(), output(), true, None).unwrap();
+        super::held().unwrap().core.download_queue(vec![song("saved")]).unwrap();
+        super::close();
+
+        let ask = crate::phone::ask_for_test;
+        ask(json!({ "ask": "network", "kind": "unmetered" }));
+        super::start_opening(dir.path(), profile(), output(), false, None, None, |o| {
+            let session = super::Session::prepare(o)?;
+            assert_eq!(session.core.download_counts().pending, 1);
+            assert!(session.progress().is_none(), "the saved queue has not started yet");
+            assert!(super::held().is_none());
+            ask(json!({ "ask": "network", "kind": "metered" }));
+            super::nori_ios_network_back();
+            Ok(session)
+        }).unwrap();
+        let session = super::held().unwrap();
+        assert!(session.progress().is_some_and(|p| p.held()), "the queue waits for Wi-Fi");
+        assert!(session.core.download_failed().unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_download_queue_retries_only_a_still_failed_row() {
+        use nori_core::Keyed;
+        use serde_json::json;
+        let _one = one_session();
+        hear_reports();
+        let dir = nori_testdir::TempDir::new("ios-retry");
+        let _close = Close;
+        super::start(dir.path(), profile(), Box::new(WavOutput::new(dir.join("heard.wav"), 2.0)), false, None).unwrap();
+        let s = super::held().unwrap();
+        let row = song("failed");
+        let key = row.key();
+        s.core.download_queue(vec![row.clone()]).unwrap();
+        s.core.transfers().with(|t| t.failed(&key, nori_core::transfers::DownloadFailure::NotFound, nori_core::db::now_ms()));
+        let list = crate::pages::keep_list(u64::MAX, vec![row], None);
+        let ask = crate::phone::ask_for_test;
+        let retry = || ask(json!({ "ask": "downloadsRetry", "list": list, "index": 0 }));
+
+        let _restore = RestoreNetwork;
+        ask(json!({ "ask": "network", "kind": "metered" }));
+        let from = mark();
+        ask(json!({ "ask": "downloadsRetryFailed" }));
+        let all = expect(from, super::REPORT_DOWNLOAD_ASK, |_| true);
+        assert_ne!(all.flag & 2, 0);
+        crate::pages::nori_ios_download_answer(all.id.parse().unwrap(), 0);
+        assert_eq!(s.core.download_failed().unwrap().len(), 1, "canceling Retry all preserves the failure");
+
+        let from = mark();
+        retry();
+        let prompt = expect(from, super::REPORT_DOWNLOAD_ASK, |_| true);
+        assert_ne!(prompt.flag & 2, 0, "the question asks about mobile data");
+        assert_eq!(s.core.download_failed().unwrap().len(), 1);
+        crate::menu::nori_ios_song_act(list, 0, 5, 0);
+        crate::pages::nori_ios_download_answer(prompt.id.parse().unwrap(), 1);
+        assert_eq!(s.core.download_counts().pending, 0, "Stop wins over a late yes");
+
+        ask(json!({ "ask": "network", "kind": "unmetered" }));
+        retry();
+        assert_eq!(s.core.download_counts().pending, 0, "a stale Retry cannot queue a new download");
+    }
+
     /// What a plugin adds to the menus, a song's info, the player and the devices sheet, asked in a session.
     #[test]
     fn a_plugin_fills_its_places_in_noris_screens() {
@@ -1507,7 +1590,7 @@ mod tests {
         let (unit, out, clock) = Unit::new();
         let tasks = std::sync::Arc::new(nori_tasks::Native::new("ios-album").unwrap());
         super::start_opening(dir.path(), SavedServer { url, ..profile() }, Box::new(out), false, None, None, |o| {
-            super::Session::open_on(super::Open { tasks: tasks.clone(), ..o }, clock)
+            super::Session::prepare_on(super::Open { tasks: tasks.clone(), ..o }, clock)
         }).unwrap();
         let songs = vec![song("a"), song("b")];
         downloaded(&songs, 20);
@@ -1701,7 +1784,7 @@ mod tests {
         let pass = nori_core::remote::JamPass { url: "http://127.0.0.1:9".into(), api_key: nori_remote::guest_key("k"), kind: Default::default() };
         let guest = nori_host::jam_joined(&queue.settings, pass, "Jam");
         queue.settings.writer.flush();
-        super::start_queue(dir.path(), queue.clone(), guest, Box::new(WavOutput::new(dir.path().join("heard.wav"), 2.0)), true, None, None, nori_host::session::Session::open).unwrap();
+        super::start_queue(dir.path(), queue.clone(), guest, Box::new(WavOutput::new(dir.path().join("heard.wav"), 2.0)), true, None, None, nori_host::session::Session::prepare).unwrap();
 
         let json = |p: *mut std::ffi::c_char| -> serde_json::Value {
             let v = serde_json::from_str(unsafe { CStr::from_ptr(p) }.to_str().unwrap()).unwrap();
@@ -2077,7 +2160,7 @@ mod tests {
         dir: &std::path::Path,
     ) -> impl FnOnce(std::sync::Arc<nori_core::queue::Session>, SavedServer) -> Result<(), nori_host::session::OpenError> + '_ {
         move |queue, profile| {
-            super::start_queue(dir, queue, profile, Box::new(WavOutput::new(dir.join("heard.wav"), 2.0)), true, None, None, nori_host::session::Session::open)
+            super::start_queue(dir, queue, profile, Box::new(WavOutput::new(dir.join("heard.wav"), 2.0)), true, None, None, nori_host::session::Session::prepare)
         }
     }
 
