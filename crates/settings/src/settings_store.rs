@@ -30,6 +30,11 @@ pub const PLAYER: u32 = 16;
 /// The stream cache's size limit, applied at once.
 pub const CACHE_LIMIT: u32 = 32;
 
+/// `app_kv` key for the sound from before a bound device took over.
+pub const LOOSE_SOUND: &str = "looseSound";
+/// `app_kv` key for the profile that receives edits to the current sound.
+pub const PLAYING_PROFILE: &str = "playingProfile";
+
 /// Only writes that have not reached this database yet. A queued deletion shadows the old row too.
 type AppWrites = Mutex<HashMap<&'static str, Arc<Option<String>>>>;
 
@@ -362,6 +367,8 @@ pub struct Settings {
     kept_in_memory: Mutex<Option<db::repair::Repair>>,
     /// Told after each change of the saved profiles, while profile sync runs.
     profiles_watch: RwLock<Option<ProfilesWatch>>,
+    /// The pictures of profiles a browser handed.
+    pictures: crate::pictures::Pictures,
 }
 
 /// See [`Settings::watch`].
@@ -899,14 +906,17 @@ impl Settings {
         Ok(db::decoded(rows, "sound profiles")?)
     }
 
-    /// Saves `profiles`, each replacing one of its name.
-    pub fn keep_sound_profiles(&self, profiles: &[SoundProfile]) -> nori_model::Result<()> {
+    /// Restores a backup's sound profiles, each replacing one of its name.
+    pub fn restore_sound_profiles(&self, profiles: &[SoundProfile]) -> nori_model::Result<()> {
         let Some(db) = self.app_db() else { return Ok(()) };
         let mut c = db.lock();
         let tx = c.transaction()?;
         for p in profiles {
             tx.execute("INSERT OR REPLACE INTO profiles(name, json, outputs) VALUES(?1, ?2, ?3)", params![p.name, p.json, p.outputs.join("\n")])?;
         }
+        // The restored settings replace the sound that was playing. The next output must neither
+        // save them into the previous profile nor bring back its old fallback sound.
+        tx.execute("DELETE FROM app_kv WHERE key IN (?1, ?2)", [PLAYING_PROFILE, LOOSE_SOUND])?;
         tx.commit()?;
         Ok(())
     }
@@ -915,6 +925,11 @@ impl Settings {
     /// None before the settings are open, or with the database in memory.
     pub fn data_dir(&self) -> Option<std::path::PathBuf> {
         self.kept.read().as_ref().and_then(|k| std::path::Path::new(&k.asked).parent().map(std::path::Path::to_path_buf))
+    }
+
+    /// Where the pictures picked for profiles are. Taken before a change to the settings, not within one.
+    pub fn pictures(&self) -> crate::pictures::Pictures {
+        self.pictures.at(self.data_dir())
     }
 
     /// `f` applied to the settings as the user set them, without copying them; None before they are open.

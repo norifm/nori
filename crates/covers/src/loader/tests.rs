@@ -3,7 +3,7 @@
 //! clock stands still until the test moves it ([`pass`]).
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -363,6 +363,75 @@ fn shared_fetches() {
     loader.load(PHOTO, 30, 30).unwrap();
     assert_eq!(painted.load(Ordering::SeqCst), 2);
     drop(tickets);
+}
+
+/// Navidrome refusing its account's right login until the test lets it in. Its own API takes the login.
+struct Locks {
+    photos: Arc<Server>,
+    locked: AtomicBool,
+}
+
+#[async_trait::async_trait]
+impl Transport for Locks {
+    async fn get(&self, url: String, timeout_ms: u32) -> Result<TransportResponse, TransportError> {
+        let cover = url.contains("getCoverArt");
+        let mut answer = self.photos.get(url.clone(), timeout_ms).await?;
+        if url.starts_with("http://nav/") {
+            answer.body = match self.locked.load(Ordering::SeqCst) {
+                true => br#"{"subsonic-response":{"status":"failed","type":"navidrome","error":{"code":40,"message":"Wrong"}}}"#.to_vec(),
+                false if cover => answer.body,
+                false => br#"{"subsonic-response":{"status":"ok","type":"navidrome"}}"#.to_vec(),
+            };
+        }
+        Ok(answer)
+    }
+
+    async fn send(&self, _: Exchange) -> Result<TransportResponse, TransportError> {
+        Ok(TransportResponse { status: 200, body: br#"{"token":"t"}"#.to_vec(), headers: Vec::new() })
+    }
+
+    fn address_changed(&self) {}
+
+    fn network(&self) -> nori_core::transport::Network {
+        nori_core::transport::Network::Unmetered
+    }
+}
+
+/// Covers of a server that has the account locked wait beside the fetch threads: another server's come
+/// meanwhile, those left are not fetched, and the rest come once it is unlocked.
+#[test]
+fn covers_of_a_locked_account_hold_up_no_others() {
+    let server = Arc::new(Locks { photos: Server::new(200), locked: AtomicBool::new(true) });
+    let net = CoverNet::over(server.clone());
+    let core = nori_core::Core::new(String::new(), "nav".into(), Default::default()).unwrap();
+    let saved = nori_core::settings::SavedServer { id: "nav".into(), url: "http://nav".into(), user: "ann".into(), password: "new".into(), ..Default::default() };
+    core.configure_profile(saved).unwrap();
+    let client = nori_core::client::Client::new(core, server.clone(), net.clone());
+    client.set_profile(nori_core::client::NetProfile { url: "http://nav".into(), ..Default::default() });
+    let loader = Loader::new(config(None, 2), net);
+    let (tx, rx) = mpsc::channel();
+    let cover = |i: usize| format!("http://nav/rest/getCoverArt.view?u=ann&id=al-{i}&size=320");
+    let mut tickets: Vec<_> = (0..6)
+        .map(|i| {
+            let tx = tx.clone();
+            loader.request(&cover(i), 8, 8, move |r| tx.send((i, r.is_ok())).unwrap())
+        })
+        .collect();
+    let deadline = Instant::now() + STUCK;
+    while loader.inner.jobs.lock().locked.len() < 6 {
+        assert!(Instant::now() < deadline, "not all set aside");
+        std::thread::yield_now();
+    }
+    assert!(loader.load(PHOTO, 8, 8).is_ok(), "another server's cover comes");
+    assert!(rx.try_recv().is_err());
+    drop(tickets.pop());
+    server.locked.store(false, Ordering::SeqCst);
+    let mut got: Vec<_> = (0..5).map(|_| rx.recv_timeout(STUCK).expect("a cover")).collect();
+    got.sort();
+    assert_eq!(got, (0..5).map(|i| (i, true)).collect::<Vec<_>>());
+    let asked = server.photos.asked.lock();
+    let times = |i| asked.iter().filter(|u| **u == cover(i)).count();
+    assert_eq!((times(0), times(5)), (2, 1), "the one left was not asked for again");
 }
 
 #[test]
@@ -1085,6 +1154,31 @@ fn a_kept_rendition_stands_in_until_the_cover_comes() {
     assert_eq!(rx.try_recv(), Ok((Shown::StandIn, Ok(40))), "at once, from memory, at another size");
     assert_eq!(next(), (Shown::Own, Ok(50)));
     assert!(rx.recv_timeout(Duration::from_millis(100)).is_err(), "nothing after its own");
+}
+
+/// A square stand-in can serve a row again, but never as the exact picture for a larger view.
+#[test]
+fn a_disk_stand_in_is_cached_at_its_own_size() {
+    let d = dir("square-stand-in");
+    let server = Server::new(200);
+    let loader = Loader::new(config(Some(d.to_path_buf()), 2), CoverNet::over(server.clone()));
+    let row = noise(32, 7, false);
+    loader.disk().unwrap().put(loader.key(PHOTO), &row).unwrap();
+    server.hold();
+    let (tx, rx) = mpsc::channel();
+    let _ticket = loader.request_standing_in("http://s/head", &[PHOTO.to_string()], 50, 50, move |r, shown| tx.send((shown, r)).unwrap());
+    let first = rx.recv_timeout(STUCK);
+    server.release();
+    let (shown, picture) = first.unwrap();
+    let picture = picture.unwrap();
+    assert_eq!(shown, Shown::StandIn);
+    assert_eq!((picture.width, picture.height), (32, 32));
+    assert!(Arc::ptr_eq(&picture, &loader.load(PHOTO, 32, 32).unwrap()));
+    assert_eq!(*loader.load(PHOTO, 50, 50).unwrap().pixels, *whole(&row, 50));
+    let (shown, own) = rx.recv_timeout(STUCK).unwrap();
+    assert_eq!(shown, Shown::Own);
+    assert_eq!(*own.unwrap().pixels, *whole(&server.body.lock(), 50));
+    assert_eq!(*server.asked.lock(), ["http://s/head"]);
 }
 
 /// A cover kept on the disk is not held up by covers the server is still answering: a slow server (one

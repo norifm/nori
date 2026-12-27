@@ -5,6 +5,7 @@
 // worker that crashed is started again over the saved session.
 
 import { RpcError } from "./errors";
+import type { CardClock } from "./worker";
 
 export type Said = { kind: string; [k: string]: unknown };
 export type Heard = { played: number; dry: number; dryAt: number[]; peak: number; silences: [number, number][]; lastLoud: number; soundAt: number; freshAt: number };
@@ -98,7 +99,7 @@ let panicked = "";
 
 const lost: (() => void)[] = [];
 
-/** `f` runs once no worker is left: the next call tries to start one. */
+/** `f` runs once no worker is left. A tab still holding the databases can try again. */
 export function onLost(f: () => void) {
   lost.push(f);
 }
@@ -153,6 +154,8 @@ function start(b: Build): Promise<void> {
         panicked = m.panicked;
       } else if (m.crashed) {
         crashed(w, m.crashed);
+      } else if (m.hears) {
+        tellHeard(w);
       } else if (m.said) {
         listeners.forEach((l) => l(m.said));
       } else if (m.id && m.part !== undefined) {
@@ -195,7 +198,7 @@ export async function ask<T = unknown>(call: string, ...args: unknown[]): Promis
  * the network it loads over may be back. */
 async function callable() {
   await gate;
-  if (phase === "failed" && performance.now() - failedAt > REVIVE_MS) await revive();
+  if (phase === "failed" && release && performance.now() - failedAt > REVIVE_MS) await revive();
   if (phase === "lockedOut" || phase === "movedAway") throw new Elsewhere("nori is open in another tab");
   if (phase === "failed") throw workerFailure;
 }
@@ -411,13 +414,23 @@ export function playerUp(soon = false): Promise<void> {
   return switching;
 }
 
-/** A line to the sound card: its port for the player worker, the card's rate, and its latency to the ear, s. */
-type Line = { port: MessagePort; rate: number; ear: number };
+/** A line to the sound card: its port for the player worker, and the card's rate and clock. */
+type Line = { port: MessagePort; rate: number; clock: () => CardClock };
+/** Reads the sound card's clock, for the player worker. */
+let cardClock: (() => CardClock) | undefined;
+/** Tells the player worker what the sound card plays now, and again until its clock runs steady. */
+function tellHeard(w: Worker) {
+  if (!cardClock || w !== worker) return;
+  const clock = cardClock();
+  void send("card_heard", [clock]).catch(() => {});
+  if (!clock.steady) setTimeout(tellHeard, 100, w);
+}
 /** Makes a new line to the sound card. */
 let sound: (() => Line) | undefined;
 
-function connectSound({ port, rate, ear }: Line) {
-  return send("audio", [port, rate, ear], [port]);
+function connectSound({ port, rate, clock }: Line) {
+  cardClock = clock;
+  return send("audio", [port, rate, clock()], [port]);
 }
 
 /** Joins the sound card to the player worker, now and after every restart. */
@@ -452,27 +465,38 @@ function hold(): Promise<boolean> {
   });
 }
 
+function releaseDatabases() {
+  worker?.terminate();
+  player = false;
+  release?.();
+  release = undefined;
+}
+
 tabs.onmessage = async (e: MessageEvent) => {
   if (e.data !== "take" || !release) return;
   // Another tab wants nori: the session is saved and closed, the worker goes, the lock is let go.
   await ask("close").catch(() => {});
-  worker.terminate();
-  player = false;
+  // Boot may have failed and let go while the close waited for a worker.
+  if (!release) return;
+  releaseDatabases();
   enter("movedAway");
   dropWaiting(() => new Elsewhere("nori moved to another tab"));
-  const r = release;
-  release = undefined;
-  r();
   movedAway.forEach((f) => f());
 };
 
 /** Starts nori in this tab: false when another tab has it (then nothing starts). */
 export async function boot(): Promise<boolean> {
-  if (!(await hold())) {
-    enter("lockedOut");
-    return false;
+  try {
+    if (!(await hold())) {
+      enter("lockedOut");
+      return false;
+    }
+    await start({ kind: "core" });
+  } catch (e) {
+    releaseDatabases();
+    failed(e);
+    throw e;
   }
-  await start({ kind: "core" });
   enter("core");
   return true;
 }

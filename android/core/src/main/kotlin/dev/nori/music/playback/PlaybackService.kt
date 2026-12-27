@@ -1018,6 +1018,8 @@ class PlaybackService : MediaLibraryService() {
             if (!op.play) playWhenReady = false
             super.setMediaItems(made, c.at?.toInt() ?: 0, from)
             onQueueSet?.invoke()
+            // Saved at once: the device it came from has given it away.
+            persistQueue(false)
             prepare()
             playWhenReady = op.play
         }
@@ -1143,11 +1145,13 @@ class PlaybackService : MediaLibraryService() {
             // The queue played out while these were on the way: the music goes on with them.
             val ended = player.playbackState == Player.STATE_ENDED && player.playWhenReady && player.repeatMode == Player.REPEAT_MODE_OFF
             val added = nori.library.autofillArrived(fresh)
-            if (added.isNotEmpty()) controls.addMediaItems(held(added).map { it.queued(Hand.AUTO) })
+            // Calling autofillLanded for a stale reply would clear the new queue's fetch and pending Next.
+            if (added.isEmpty()) return@launch
+            controls.addMediaItems(held(added).map { it.queued(Hand.AUTO) })
             // A next pressed at the end while these were on the way is taken now, if the user is still there
             // and pressed it moments ago; a press the user has long since settled after is not.
             if (nori.session.autofillLanded()) player.seekToNextMediaItem()
-            else if (added.isNotEmpty() && ended && nori.remotes.mirror.value == null) {
+            else if (ended && nori.remotes.mirror.value == null) {
                 player.seekToNextMediaItem()
                 player.prepare()
                 player.play()
@@ -1179,12 +1183,14 @@ class PlaybackService : MediaLibraryService() {
     /** The queue played out: a plugin may say what plays now (the core's `Client::queue_ended`). */
     private fun queueEnded() = scope.launch {
         val asked = holder
+        val end = nori.session.queueEnd()
         dev.nori.music.logged("queue ended") {
-            val fresh = nori.library.queueEnded()
-            if (holder !== asked) return@launch
-            // Something else started meanwhile: that plays.
-            if (fresh.songs.isEmpty() || player.playbackState != Player.STATE_ENDED) return@launch
-            controls.addMediaItems(held(fresh.songs).map { it.queued(Hand.AUTO) })
+            val songs = nori.library.queueEnded(end.last)
+            if (holder !== asked || songs.isEmpty() || player.playbackState != Player.STATE_ENDED) return@launch
+            letGo()
+            val at = nori.session.appendAfterEnd(end, songs.map { it.key }) ?: return@launch
+            claim()
+            player.addMediaItems(at.toInt(), held(songs).map { it.queued(Hand.AUTO) })
             player.seekToNextMediaItem()
             player.prepare()
             player.play()

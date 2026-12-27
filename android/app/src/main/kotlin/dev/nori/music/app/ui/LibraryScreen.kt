@@ -538,11 +538,11 @@ private fun All(actions: ActionsViewModel, onOpen: (LibrarySection) -> Unit, vm:
                     is LibraryShelfItems.Songs -> songColumns(title, items.v, vm, actions, ALL_SONGS, section.name, key, first = i == 0, more = more)
                     is LibraryShelfItems.Genres -> tileShelf(title, items.v, row.covers, vm, key, i == 0, more, { it.name }) { g, mosaic, modifier ->
                         val nav = LocalNav.current
-                        GenreCard(g.name, g.songCount, vm.cover(g.coverArt, CoverSize.ROW), { nav.genre(g.name) }, modifier, mosaic)
+                        GenreCard(g.name, g.songCount, vm.cover(g.coverArt, CoverSize.ROW), { nav.genre(g.name) }, modifier.opensFrom("genre/${g.name}", Radius.tile), mosaic)
                     }
                     is LibraryShelfItems.Decades -> tileShelf(title, items.v, row.covers, vm, key, i == 0, more, { it.start.toInt() }) { d, mosaic, modifier ->
                         val nav = LocalNav.current
-                        GenreCard(remember(d.start, say) { say.decade(d.start.toInt()) }, d.songCount, null, { nav.decade(d.start.toInt()) }, modifier, mosaic)
+                        GenreCard(remember(d.start, say) { say.decade(d.start.toInt()) }, d.songCount, null, { nav.decade(d.start.toInt()) }, modifier.opensFrom("decade/${d.start}", Radius.tile), mosaic)
                     }
                 }
             }
@@ -564,7 +564,7 @@ internal fun ArtistPrint(a: Artist, vm: dev.nori.music.app.vm.NoriViewModel, siz
     ArtistCard(
         a.name, remember(a.albumCount, say) { a.albumCount?.takeIf { it > 0u }?.let { say.albums(it.toInt()) }.orEmpty() }, vm.cover(a.coverArt, CoverSize.ROW), size,
         onClick = { nav.artist(a.id, a) }, modifier = modifier, remote = a.isExternal,
-        onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfArtist(a)) }, mark = a.source, nameLines = nameLines,
+        onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfArtist(a)) }, mark = a.source, nameLines = nameLines, opens = "artist/${a.id}",
     )
 }
 
@@ -785,7 +785,7 @@ private fun ArtistRows(vm: AlbumsViewModel, read: Int, find: String) {
                 LazyRow(Modifier.remoteRestores().bleedsToEdges(), contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     items(row, key = { it.rowKey }, contentType = { "cover" }) { a ->
                         val cardMenu = LocalCardMenu.current
-                        CoverCard(a.name, if (a.year > 0u) "${a.year}" else "", vm.cover(a.coverArt, CoverSize.CARD), ARTIST_COVER, { nav.album(a.id, a) }, itemMotion(), remote = a.isExternal, onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfAlbum(a)) }, mark = a.source)
+                        CoverCard(a.name, if (a.year > 0u) "${a.year}" else "", vm.cover(a.coverArt, CoverSize.CARD), ARTIST_COVER, { nav.album(a.id, a) }, itemMotion(), remote = a.isExternal, onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfAlbum(a)) }, mark = a.source, opens = "album/${a.id}")
                     }
                 }
             }
@@ -823,7 +823,7 @@ internal fun Artists(vm: ArtistsViewModel = viewModel()) {
                     val cardMenu = LocalCardMenu.current
                     Column {
                         Row(Modifier.fillMaxWidth().combinedClickable(onClick = { nav.artist(a.id, a) }, onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfArtist(a)) }).padding(horizontal = Space.gutter, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Cover(vm.cover(a.coverArt, CoverSize.ROW), 48.dp, radius = 24.dp, mark = a.source)
+                            Cover(vm.cover(a.coverArt, CoverSize.ROW), 48.dp, Modifier.opensFrom("artist/${a.id}", 24.dp), radius = 24.dp, mark = a.source)
                             Column(Modifier.padding(start = 12.dp)) {
                                 Text(a.name, style = MaterialTheme.typography.bodyLarge)
                                 a.albumCount?.let { n -> Text(remember(n, say) { say.albums(n.toInt()) }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
@@ -1091,7 +1091,7 @@ private fun Playlists(actions: ActionsViewModel, vm: PlaylistsViewModel = viewMo
             NavRow(
                 p.name, { nav.playlist(p.id, p) }, onLongClick = menu,
                 subtitle = subtitle,
-                leading = { Cover(vm.cover(p.coverArt, CoverSize.ROW), 48.dp, mark = p.source) },
+                leading = { Cover(vm.cover(p.coverArt, CoverSize.ROW), 48.dp, Modifier.opensFrom("playlist/${p.id}", Radius.cover), mark = p.source) },
                 action = { IconButton(menu, Modifier.size(40.dp)) { Icon(Iconoir.MoreHoriz, say.more, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) } },
             )
         }
@@ -1144,7 +1144,7 @@ private fun Favourites(actions: ActionsViewModel, vm: StarredViewModel = viewMod
                 val cardMenu = LocalCardMenu.current
                 NavRow(
                     a.name, { nav.artist(a.id, a) }, chevron = true, onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfArtist(a)) },
-                    leading = { Cover(vm.cover(a.coverArt, CoverSize.ROW), 44.dp, radius = 22.dp, mark = a.source) },
+                    leading = { Cover(vm.cover(a.coverArt, CoverSize.ROW), 44.dp, Modifier.opensFrom("artist/${a.id}", 22.dp), radius = 22.dp, mark = a.source) },
                 )
             }
             // Others' playlists saved to the account's library, where the source keeps such.
@@ -1152,7 +1152,7 @@ private fun Favourites(actions: ActionsViewModel, vm: StarredViewModel = viewMod
                 val cardMenu = LocalCardMenu.current
                 NavRow(
                     p.name, { nav.playlist(p.id, p) }, chevron = true, onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfPlaylist(p)) },
-                    leading = { Cover(vm.cover(p.coverArt, CoverSize.ROW), 44.dp, mark = p.source) },
+                    leading = { Cover(vm.cover(p.coverArt, CoverSize.ROW), 44.dp, Modifier.opensFrom("playlist/${p.id}", Radius.cover), mark = p.source) },
                 )
             }
             songRows(sealed, actions, list, cover = { vm.cover(it.coverArt, CoverSize.ROW) })
@@ -1294,7 +1294,7 @@ private fun Downloads(actions: ActionsViewModel) {
                     NavRow(
                         p.name, { nav.downloadedPlaylist(p.id, p) },
                         subtitle = subtitle,
-                        leading = { Cover(actions.cover(p.coverArt, CoverSize.ROW), 48.dp, mark = p.source) },
+                        leading = { Cover(actions.cover(p.coverArt, CoverSize.ROW), 48.dp, Modifier.opensFrom("downloaded-playlist/${p.id}", Radius.cover), mark = p.source) },
                     )
                 }
             }
@@ -1304,7 +1304,7 @@ private fun Downloads(actions: ActionsViewModel) {
                 items(albums.chunked(2), key = { it.first().rowKey }, contentType = { "albums" }) { row ->
                     Row(Modifier.fillMaxWidth().padding(horizontal = Space.gutter, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         row.forEach { album ->
-                            AlbumCard(album, actions.cover(album.coverArt, CoverSize.CARD), 132.dp, { nav.downloadedAlbum(album.id, album) }, Modifier.weight(1f), fill = true, menu = false)
+                            AlbumCard(album, actions.cover(album.coverArt, CoverSize.CARD), 132.dp, { nav.downloadedAlbum(album.id, album) }, Modifier.weight(1f), fill = true, menu = false, opens = "downloaded/${album.id}")
                         }
                         if (row.size == 1) Spacer(Modifier.weight(1f))
                     }
@@ -1317,7 +1317,7 @@ private fun Downloads(actions: ActionsViewModel) {
                             Modifier.fillMaxWidth().clickable { nav.downloadedArtist(a.id, a) }.padding(horizontal = Space.gutter, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Cover(actions.cover(a.coverArt, CoverSize.ROW), 48.dp, radius = 24.dp, mark = a.source)
+                            Cover(actions.cover(a.coverArt, CoverSize.ROW), 48.dp, Modifier.opensFrom("downloaded-artist/${a.id.ifEmpty { a.name }}", 24.dp), radius = 24.dp, mark = a.source)
                             Column(Modifier.padding(start = 12.dp)) {
                                 Text(a.name, style = MaterialTheme.typography.bodyLarge)
                                 a.albumCount?.let { n -> Text(remember(n, say) { say.albums(n.toInt()) }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }

@@ -434,6 +434,7 @@
     <string name="dont_show_again">Don’t Show Again</string>
     <string name="provider_cookies">Copied request</string>
     <string name="provider_paste_guide">Guide with screenshots</string>
+    <string name="signed_out">Signed out</string>
     <string name="sign_in_action">Sign in</string>
     <string name="provider_account_risk">Signing in through a plugin may be against %1$s’s terms. Music still plays without signing in.</string>
     <string name="provider_no_session">These aren’t a signed-in session’s cookies. Copy them while signed in.</string>
@@ -657,6 +658,7 @@
     <string name="playback_error_source">The server would not send this song</string>
     <string name="playback_error_audio">This song\'s audio is unsupported or damaged</string>
     <string name="playback_error_missing_file">The song file is missing</string>
+    <string name="playback_error_sign_in">Sign in again</string>
     <string name="playback_error_other">This song would not play</string>
     <string name="up_next">Playing next</string>
     <string name="sleep_end_of_track">Sleep · end of track</string>

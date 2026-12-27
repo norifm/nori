@@ -25,12 +25,12 @@ const report = {};
 // Two albums: one with its cover beside it, one whose first file holds its picture.
 const music = fs.mkdtempSync(path.join(os.tmpdir(), "nori-local-"));
 const ffmpeg = (...a) => execFileSync("ffmpeg", ["-v", "error", "-y", ...a]);
-const tone = (rel, hz, tags, picture) => {
+const tone = (rel, hz, tags, picture, seconds = 4) => {
   const out = path.join(music, rel);
   fs.mkdirSync(path.dirname(out), { recursive: true });
   const meta = Object.entries(tags).flatMap(([k, v]) => ["-metadata", `${k}=${v}`]);
   const art = picture ? ["-i", picture, "-map", "0:a", "-map", "1:v", "-c:v", "png", "-disposition:v", "attached_pic"] : [];
-  ffmpeg("-f", "lavfi", "-i", `sine=frequency=${hz}:duration=4`, ...art, ...meta, out);
+  ffmpeg("-f", "lavfi", "-i", `sine=frequency=${hz}:duration=${seconds}`, ...art, ...meta, out);
 };
 const picture = (out, color) => ffmpeg("-f", "lavfi", "-i", `color=c=${color}:s=300x300`, "-frames:v", "1", out);
 fs.mkdirSync(path.join(music, "Ann/First"), { recursive: true });
@@ -77,6 +77,22 @@ const shot = async (name) => shots && (await page.screenshot({ path: path.join(s
 const settle = () => new Promise((r) => setTimeout(r, 800));
 /** Until `f` (run in the page) is true, `ms` at most. */
 const until = (f, ms = 30000, ...a) => page.waitForFunction(f, { timeout: ms, polling: 250 }, ...a);
+const playForMetadata = async (song) => {
+  await ask("play", JSON.stringify([song]), 0, false, "", "");
+  await until((title) => navigator.mediaSession.metadata?.title === title, 10000, song.title);
+  await ask("pause");
+};
+const mediaCoverMatches = async (song) => {
+  await until(() => navigator.mediaSession.metadata?.artwork.length, 5000).catch(() => {});
+  return page.evaluate(async (cover) => {
+    const src = navigator.mediaSession.metadata?.artwork[0]?.src;
+    if (!src?.startsWith("blob:")) return false;
+    if (cover.startsWith("blob:")) return src === cover;
+    const expected = await window.ask("held_cover", cover);
+    const bytes = new Uint8Array(await (await fetch(src)).arrayBuffer());
+    return bytes.length > 0 && bytes.length === expected?.length && bytes.every((b, i) => b === expected[i]);
+  }, song.cover);
+};
 
 await page.goto(url, { waitUntil: "load" });
 await until(() => document.querySelector("#welcome"));
@@ -205,6 +221,10 @@ await until(async (b) => ((await window.nori.heard?.())?.seconds ?? 0) >= b + 2,
 const again = (await page.evaluate(async () => (await window.nori.heard?.()) ?? null))?.seconds ?? 0;
 report.heardAgainS = again - before;
 expect(again - before >= 2, "after a reload its songs play from their files");
+const hits = await read({ kind: "album", id: albums[2].id });
+await playForMetadata(hits.songs[0]);
+report.standaloneArt = await mediaCoverMatches(hits.songs[0]);
+expect(report.standaloneArt, "Media Session shows the file's picture in a standalone folder");
 
 // A group of the folder and the local server (web/serve.py passes /rest/ on to it): the two recordings of
 // "Far Song One" look alike, so each names its member on its cover, in the worker's answer and drawn.
@@ -244,23 +264,128 @@ await shot("web-lookalike");
 
 // A second folder, another local member of the group, handed over and read: each member's index keeps its
 // own folder's songs, the first's untouched by the second's files.
-tone("Zed/Other/01.flac", 880, { title: "Other Song", artist: "Zed", album: "Other", track: "1" });
+const otherArt = path.join(music, "other.png");
+picture(otherArt, "0x76b947");
+const otherFiles = ["Other", "Return"].map((album, i) => {
+  const file = `Zed/${album}/01.flac`;
+  tone(file, 880 + i * 110, { title: `${album} Song`, artist: "Zed", album, track: "1" }, otherArt);
+  return { path: file, bytes: fs.readFileSync(path.join(music, file)).toString("base64") };
+});
+// The same file as track three of Alpha Waves' First Light in tools/dev-server.sh.
+const copy = "Alpha Waves/First Light/03 - Track 3.flac";
+tone(copy, 275, { title: "Track 3 of First Light", artist: "Alpha Waves", album_artist: "Alpha Waves", album: "First Light", track: "3", date: "2003", genre: "Test" }, null, 49);
 const other = await ask("new_profile_id");
 await ask("add_local", other, "Other");
 await ask("profile_place", other, into, []);
 await ask("profile_open", group);
-const otherFile = fs.readFileSync(path.join(music, "Zed/Other/01.flac")).toString("base64");
-await page.evaluate(async (id, b) => {
-  const file = new File([Uint8Array.from(atob(b), (c) => c.charCodeAt(0))], "01.flac");
-  await window.ask("local_files", id, [{ path: "Zed/Other/01.flac", size: file.size, modified: 1, file }]);
-}, other, otherFile);
+const copyBytes = fs.readFileSync(path.join(music, copy));
+await page.evaluate(async (id, entries, path, data) => {
+  const files = entries.map(({ path, bytes }) => {
+    const file = new File([Uint8Array.from(atob(bytes), (c) => c.charCodeAt(0))], "01.flac");
+    return { path, size: file.size, modified: 1, file };
+  });
+  const handle = await (await navigator.storage.getDirectory()).getFileHandle("copy.flac", { create: true });
+  const writer = await handle.createWritable();
+  await writer.write(Uint8Array.from(atob(data), (c) => c.charCodeAt(0)));
+  await writer.close();
+  const file = await handle.getFile();
+  files.push({ path, size: file.size, modified: file.lastModified, file });
+  await window.ask("local_files", id, files);
+}, other, otherFiles, copy, copyBytes.toString("base64"));
 await ask("sync_index").catch(() => {});
-const titlesOf = async (member) => ((await read({ kind: "songs", sort: "TITLE", offset: 0 })).songs ?? []).filter((s) => s.source === member).map((s) => s.title).sort();
-const ownTitles = await titlesOf(open.id);
-const otherTitles = await titlesOf(other);
+const songs = (await read({ kind: "songs", sort: "TITLE", offset: 0 })).songs ?? [];
+const titlesOf = (member) => songs.filter((s) => s.source === member).map((s) => s.title).sort();
+const ownTitles = titlesOf(open.id);
+const otherTitles = titlesOf(other);
 report.members = { own: ownTitles, other: otherTitles };
 expect(ownTitles.includes("Opening") && !ownTitles.includes("Other Song"), "a local member keeps its own folder's songs when another member's folder is read");
-expect(otherTitles.join() === "Other Song", "the other local member reads its own folder alone");
+expect(otherTitles.join() === "Other Song,Return Song", "the other local member reads its own folder alone");
+
+// Keep a real picture reply until the song has changed. Only this call waits.
+const delayCover = (song) => page.evaluate((cover) => {
+  delete window.releaseCover;
+  const post = Worker.prototype.postMessage;
+  Worker.prototype.postMessage = function (message, ...rest) {
+    if (message.call === "held_cover" && message.args[0] === cover) {
+      Worker.prototype.postMessage = post;
+      const receive = this.onmessage;
+      this.onmessage = (event) => {
+        if (event.data.id !== message.id) return receive.call(this, event);
+        this.onmessage = receive;
+        window.releaseCover = () => receive.call(this, event);
+      };
+    }
+    return post.call(this, message, ...rest);
+  };
+}, song.cover);
+
+const embedded = songs.find((s) => s.source === other && s.title === "Other Song");
+const opening = songs.find((s) => s.source === open.id && s.title === "Opening");
+await delayCover(embedded);
+await playForMetadata(embedded);
+await until(() => !!window.releaseCover);
+expect(await page.evaluate(() => !navigator.mediaSession.metadata.artwork.length), "the song title appears while its picture is pending");
+await playForMetadata(opening);
+await page.evaluate(() => window.releaseCover());
+report.afterLateCover = await page.evaluate(() => navigator.mediaSession.metadata?.title);
+expect(report.afterLateCover === opening.title && await mediaCoverMatches(opening), "a late cover cannot replace another member's Media Session metadata");
+await playForMetadata(embedded);
+report.groupedArt = await mediaCoverMatches(embedded);
+expect(report.groupedArt, "Media Session shows the file's picture in a group");
+
+// Both visits share the pending read. Publishing twice would leave the first blob URL unrevoked.
+const returning = songs.find((s) => s.source === other && s.title === "Return Song");
+await delayCover(returning);
+await playForMetadata(returning);
+await until(() => !!window.releaseCover);
+await playForMetadata(opening);
+await playForMetadata(returning);
+report.published = await page.evaluate(async () => {
+  const Metadata = window.MediaMetadata;
+  let published = 0;
+  window.MediaMetadata = class extends Metadata {
+    constructor(data) {
+      super(data);
+      if (this.artwork.length) published++;
+    }
+  };
+  window.releaseCover();
+  await new Promise(requestAnimationFrame);
+  window.MediaMetadata = Metadata;
+  return published;
+});
+expect(await mediaCoverMatches(returning), "returning to a song before its cover arrives still shows its picture");
+expect(report.published === 1, "only the latest visit publishes a Media Session artwork URL");
+
+// Play the group's one server entry with streaming blocked, then remove its copy without a rescan.
+const matches = songs.filter((s) => s.artist === "Alpha Waves" && s.title === "Track 3 of First Light");
+expect(matches.length === 1 && matches[0].source === server.id, "the group shows the server's song once");
+await ask("setting", "autoFill", "OFF");
+const streams = [];
+let removed = false;
+await page.setRequestInterception(true);
+page.on("request", (r) => {
+  const url = new URL(r.url());
+  if (url.pathname !== "/rest/stream") return r.continue();
+  streams.push(url.searchParams.get("id"));
+  if (!removed) return r.abort();
+  return r.respond({ status: 200, contentType: "audio/flac", body: copyBytes });
+});
+const playCopy = async () => {
+  const start = (await page.evaluate(() => window.nori.heard()))?.seconds ?? 0;
+  await ask("play", JSON.stringify(matches), 0, false, "", "");
+  await until(async (b) => ((await window.nori.heard())?.seconds ?? 0) >= b + 2, 30000, start).catch(() => {});
+  const played = (await page.evaluate(() => window.nori.heard()))?.seconds ?? 0;
+  await ask("pause");
+  return { heardS: played - start, streams: streams.splice(0) };
+};
+report.copy = await playCopy();
+expect(report.copy.heardS >= 2 && !report.copy.streams.length, "the server song plays from the browser folder without streaming");
+// The worker still has the File. Only reading it reveals that the underlying file is gone.
+await page.evaluate(async () => (await navigator.storage.getDirectory()).removeEntry("copy.flac"));
+removed = true;
+report.removed = await playCopy();
+expect(report.removed.heardS >= 2 && report.removed.streams[0] === matches[0]?.id, "the same server song streams after its copy was deleted");
 
 report.logs = logs;
 console.log(JSON.stringify(report, null, 2));

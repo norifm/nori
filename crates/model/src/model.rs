@@ -1575,6 +1575,7 @@ pub enum PlaybackError {
     Source,
     Audio,
     MissingFile,
+    SignIn,
     Other,
 }
 

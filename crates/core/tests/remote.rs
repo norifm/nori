@@ -4,7 +4,7 @@
 
 use nori_core::ItemKey;
 use std::collections::HashMap;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Weak};
 use std::task::{Poll, Waker};
@@ -250,7 +250,7 @@ impl Transport for Relay {
             }
             "updatePlaylist" | "updateShare" | "deleteShare" | "deletePlaylist" if navidrome => br#"{"subsonic-response":{"status":"ok","version":"1.16.1"}}"#.to_vec(),
             "ping" | "star" | "unstar" => br#"{"subsonic-response":{"status":"ok","version":"1.16.1"}}"#.to_vec(),
-            _ => br#"{"subsonic-response":{"status":"failed","error":{"code":40,"message":"not here"}}}"#.to_vec(),
+            _ => br#"{"subsonic-response":{"status":"failed","error":{"code":70,"message":"not here"}}}"#.to_vec(),
         };
         Ok(TransportResponse { status: 200, body, headers: Vec::new() })
     }
@@ -411,18 +411,29 @@ impl RemotePlayer for Player {
     }
 }
 
+type Look = Box<dyn Fn() + Send>;
+
 /// Keeps each jam end the remote was told of (the host's name), and each caller it was told of.
 #[derive(Clone, Default)]
 struct Shown {
     casts_stopped: Arc<std::sync::atomic::AtomicUsize>,
     ended: Arc<Mutex<Vec<Option<String>>>>,
     called: Arc<Mutex<Vec<JamCall>>>,
+    /// How often it was told to read the devices again.
+    changes: Arc<AtomicUsize>,
+    /// What is looked at each time.
+    look: Arc<Mutex<Option<Look>>>,
 }
 
 impl RemoteShown for Shown {
     fn marks_changed(&self) {}
 
-    fn changed(&self) {}
+    fn changed(&self) {
+        self.changes.fetch_add(1, Ordering::Relaxed);
+        if let Some(look) = &*self.look.lock() {
+            look();
+        }
+    }
 
     fn jam_ended(&self, host: Option<String>) {
         self.ended.lock().push(host);
@@ -786,7 +797,7 @@ impl Device {
         core.configure_profile(group.clone()).unwrap();
         for id in &group.members {
             let member = servers.iter().find(|s| &s.id == id).unwrap();
-            core.open_source(String::new(), member.clone(), relay.clone(), Default::default()).unwrap();
+            core.clone().open_source(String::new(), member.clone(), relay.clone(), Default::default()).unwrap();
         }
         self.client = Client::new(core.clone(), relay.clone(), Default::default());
         self.core = core;
@@ -1189,10 +1200,15 @@ fn a_computers_files_are_served_while_it_has_another_profile_open() {
     let kinds = nori_core::providers::Kinds::builtin();
     kinds.set_files(Arc::new(nori_local::Disk::folders()));
     desk.core.use_kinds(kinds);
-    desk.remote.clone().serve(true);
 
+    // The phone waits on their page until nori opens on the computer, and is told so to read it.
     phone.reopen(&relay, DeviceKind::Phone, "Phone", ServerKind::Local);
+    phone.sim.pass(Duration::from_secs(5));
+    assert_eq!(phone.core.library_waits(), Some(nori_core::providers::LibraryWait::Owner));
+    let told = phone.shown.changes.load(Ordering::Relaxed);
+    desk.remote.clone().serve(true);
     phone.until("the computer's library", |_| phone.core.library_waits().is_none().then_some(()));
+    assert!(phone.shown.changes.load(Ordering::Relaxed) > told);
     // Off the network first: through the relay, before its files were ever looked through there.
     *relay.doors_refuse.lock() = Some(Duration::ZERO);
     let Page::Found { v } = phone.sim.run("search over the relay", phone.client.read_now(reads.clone())).unwrap() else { panic!("no catalog") };
@@ -2374,7 +2390,7 @@ fn a_seal_on_another_sources_song_reaches_that_source() {
     let phone = Device::found(&relay, ann(), DeviceKind::Phone, "Phone", Some(announced.clone()));
     let desk = Device::found(&relay, ann(), DeviceKind::Desktop, "Desk", Some(Arc::new(Announced::default())));
     let other = nori_core::settings::SavedServer { id: "acct2".into(), url: SERVER.into(), ..Default::default() };
-    let source = phone.core.open_source(String::new(), other, relay.clone(), Default::default()).unwrap();
+    let source = phone.core.clone().open_source(String::new(), other, relay.clone(), Default::default()).unwrap();
     let theirs = ItemKey { source: Some("acct2".into()), id: "s1".into() };
     phone.core.session.register(vec![
         Song { id: "s1".into(), title: "Own".into(), duration: 200, ..Default::default() },
@@ -5384,12 +5400,13 @@ fn pauses(from: &Device) {
 }
 
 /// The queue handed to `to` with the jam, taken and playing there.
-fn plays_on(to: &Device) {
+fn plays_on(to: &Device) -> i64 {
     let queue = to.told();
-    let Op::Replace { songs, jam: None, .. } = &queue else { panic!("not the queue: {queue:?}") };
+    let Op::Replace { songs, position_ms, jam: None, .. } = &queue else { panic!("not the queue: {queue:?}") };
     let ids: Vec<&str> = songs.iter().map(|s| s.id.as_str()).collect();
     to.took(&queue);
     to.playing(&ids, 0);
+    *position_ms
 }
 
 fn speaker_via(device: String) -> nori_core::remote::ReachedOutput {
@@ -5470,11 +5487,34 @@ fn a_jam_moves_between_my_devices_with_its_guests() {
         eventually(&relay, "one host and three guests in the room", || relay.sync.members(&room_of(&link)) == 4);
     };
 
+    // Bo listens, all along.
+    let leads = Arc::new(Leads::default());
+    bo.remote.follow_with(Some(leads.clone()));
+    bo.remote.clone().listen(true);
+    bo.until("the music", |_| leads.last().flatten().filter(|l| l.playing));
+    let heard = leads.0.lock().len();
+    // Neither one who listens nor one who watches is shown a pause.
+    let pauses_shown = Arc::new(Mutex::new(Vec::new()));
+    for (name, guest) in [("Bo", &bo), ("Dee", &dee)] {
+        let (remote, seen) = (Arc::downgrade(&guest.remote), pauses_shown.clone());
+        *guest.shown.look.lock() = Some(Box::new(move || {
+            let Some(r) = remote.upgrade() else { return };
+            let (note, playing) = (r.jam_view().and_then(|v| v.note()), r.jam_controls().is_some_and(|c| c.playing));
+            if note.is_some() || !playing && name == "Bo" {
+                seen.lock().push((name, note, playing));
+            }
+        }));
+    }
+
+    // Picked on the host. The music went on meanwhile, as the guests hear it.
+    let at = phone.until("its place", |r| r.jam_view()?.queue);
     // A setting chosen while the old host still shows the jam follows it.
     phone.remote.clone().pick(Some(desk.remote.id()));
     phone.remote.clone().jam_auto_accept(true);
     pauses(&phone);
-    plays_on(&desk);
+    let from = plays_on(&desk);
+    assert!((0..400).contains(&(from - at.position_ms)), "left at {} ms, goes on from {from} ms", at.position_ms);
+    assert!(desk.core.session.runs_on(from).is_some(), "its player starts where the guests are by then");
     phone.until("the jam gone from the phone", |r| r.jam_view().filter(|v| v.device.as_deref() == Some("Desk")));
     as_it_was(&desk, "Desk");
     desk.until("the setting chosen during the move", |r| r.jam_view().filter(|v| v.auto_accept));
@@ -5499,6 +5539,12 @@ fn a_jam_moves_between_my_devices_with_its_guests() {
     pauses(&phone);
     plays_on(&tv);
     as_it_was(&tv, "TV");
+    // The host's devices pause and start in turn; the guest's music goes on through each move.
+    relay.sim.pass(Duration::from_secs(5));
+    let leads = leads.0.lock();
+    assert_eq!(*pauses_shown.lock(), []);
+    assert!(leads.len() > heard && leads[heard..].iter().all(|l| l.as_ref().is_some_and(|l| l.playing)), "{:?}", leads[heard..].iter().map(|l| l.as_ref().map(|l| l.playing)).collect::<Vec<_>>());
+    drop(leads);
     relay.close();
 }
 
@@ -7440,8 +7486,10 @@ fn a_guest_can_listen_when_the_share_arrives_mid_song() {
     guest.until("the repeated song", |_| leads.last().flatten().filter(|l| l.index == 2));
     let resolver = guest.client.stream_resolver().unwrap();
     let song = "jam-song:0/s1";
-    assert!(resolver.resolve(song).unwrap().is_err(), "nothing to stream yet");
-    assert_eq!(leads.last(), Some(None));
+    let waits = || leads.last().flatten().is_some_and(|l| !l.playing && l.index == 2);
+    assert!(matches!(resolver.resolve(song), Some(Err(nori_core::transport::NetError::Transport { .. }))), "nothing to stream yet: asked for again");
+    assert!(!resolver.refused(song));
+    assert!(waits() && guest.remote.jam_view().unwrap().unplayable.is_empty(), "nothing is opened again until it has an address, and nothing skipped");
     relay.sim.pass(Duration::from_secs(10));
     assert!(leads.last().flatten().is_some_and(|l| l.playing && l.index == 2), "the guest can play the current entry now");
     assert!(resolver.whole(song), "the guest learned how to fetch the share before resolving it");
@@ -7449,6 +7497,7 @@ fn a_guest_can_listen_when_the_share_arrives_mid_song() {
     let url = resolver.resolve(song).unwrap().unwrap();
     assert!(url.contains("/share/"), "the share of the current entry");
     assert!(guest.remote.jam_view().unwrap().unplayable.is_empty());
+    assert_eq!(host.remote.jam_view().unwrap().guests, JamGuests::Listen, "no guest had trouble");
     assert!(!resolver.refused(song), "no alternative after a real refusal");
     host.remote.clone().volume_changed(Some(60));
     relay.sim.pass(Duration::from_secs(1));

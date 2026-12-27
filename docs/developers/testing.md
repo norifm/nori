@@ -769,13 +769,26 @@ The checks time sound to tens of milliseconds. On a computer where other work bu
 `python3 tools/with-resource.py build node web/check/check.mjs ...`: under load, the first sound, a lyric
 line's tap and a crossfade miss their times or run dry.
 
-Two more scripts need a sync server (`tools/sync-check.sh --web <url>` starts one and runs `jam.mjs`):
+More scripts need a sync server (`tools/sync-check.sh --web <url>` starts one and runs `jam.mjs` and `jam-sync.mjs`):
 
 ```sh
 python3 web/serve.py --port 8081 --server http://localhost:4533
 node web/check/jam.mjs http://localhost:8081/ <sync server>            # Play On and a jam between two browser profiles
 node web/check/shots.mjs http://localhost:8081/ <folder> <sync server> # screenshots of both layouts in Day, Night, Midnight and two seasons
 ```
+
+`jam-sync.mjs` needs the page on its sync server's address:
+
+```sh
+python3 web/serve.py --port 8081 --server http://localhost:4533 --sync <sync server>
+node web/check/jam-sync.mjs mix http://localhost:8081/                # what a jam's guest hears beside its host
+```
+
+It records what the host's and the guest's sound cards play and compares the recordings: how soon
+the guest hears the jam, how many ms it is off, and each silence. `mix` goes through a mix, a seek and a skip,
+`move` moves the jam to the host's other browser and back. The guest has no account and hears the jam's share.
+It reads the sound card's own clock, so it does not see what a wireless headset adds after it. Try a slow music
+server with `web/serve.py --octo --delay 60 --kbps 20000` and `--start-within 5`.
 
 In a second terminal, choose a script.
 

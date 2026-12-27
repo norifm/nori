@@ -653,6 +653,10 @@ class Nori private constructor(private val context: Context) {
         }, "nori-forget").start()
     }
 
+    private val _syncs = MutableStateFlow(0)
+    /** How often sync changed the saved profiles: a picture alone leaves each as it was. */
+    val syncs: StateFlow<Int> = _syncs
+
     /**
      * Sync changed the saved profiles, which the core already keeps (the core's `ProfilesSynced`): the
      * settings here follow, a removed profile's rows go, and the profile in use opens again when it
@@ -662,6 +666,7 @@ class Nori private constructor(private val context: Context) {
         // The pairing screen may already have reloaded settings. Compare with the profile actually opened.
         val previous = opened?.profile
         settings.reload()
+        _syncs.value++
         synced.removed.forEach(::forgetServer)
         when (synced.active) {
             dev.nori.music.ffi.sync.ActiveProfile.SAME -> {}
@@ -786,7 +791,7 @@ class Nori private constructor(private val context: Context) {
                 }
                 accountChanged(target)
             }
-            if (other == null) logged("account picture") { keepAccountPicture(target) }
+            if (other == null) logged("account picture") { keepAccountPicture(target, new = true) }
         }
     }
 
@@ -822,12 +827,18 @@ class Nori private constructor(private val context: Context) {
         accountChanged(target)
     }
 
-    /** Keeps the picture of the account looked at as it acts now on its profile, for its circle (the core's `Client::account_picture`). */
-    suspend fun keepAccountPicture() = keepAccountPicture(accountTarget())
+    /**
+     * Keeps the picture of the account looked at as it acts now on its profile, for its circle (the core's
+     * `Client::account_picture`). With none to be had (signed out here, or away from the network) the one
+     * kept stays: it may be another device's, and it syncs.
+     */
+    suspend fun keepAccountPicture() = keepAccountPicture(accountTarget(), new = false)
 
-    private suspend fun keepAccountPicture(target: Pair<String, Client>) {
+    /** Of a [new] account, one without a picture leaves none. */
+    private suspend fun keepAccountPicture(target: Pair<String, Client>, new: Boolean) {
         val (id, client) = target
         val picture = withContext(Dispatchers.IO) { client.accountPicture() }
+        if (picture == null && !new) return
         withContext(Dispatchers.Main) {
             editProfile(id) { it.copy(picture = picture) }
         }
@@ -843,7 +854,7 @@ class Nori private constructor(private val context: Context) {
         val target = accountTarget()
         withContext(Dispatchers.IO) { lifted { target.second.chooseIdentity(index.toUInt()) } }
         accountChanged(target)
-        keepAccountPicture(target)
+        keepAccountPicture(target, new = true)
     }
 
     /**

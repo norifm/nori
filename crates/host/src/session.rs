@@ -85,8 +85,8 @@ pub enum Said {
     /// Imported playlists followed their links by themselves ([`Handle::imports_update`]): the playlists,
     /// and a playlist's page shown, are read again.
     Imported,
-    /// The profile's rules came after it opened (its provider answered late): the client follows them
-    /// ([`Handle::account_changed`]).
+    /// The profile's rules changed after it opened (its provider answered late, or its server refuses the
+    /// login now): the client follows them ([`Handle::account_changed`]).
     Rules,
     /// A sync of the library started or ended: the client follows [`Handle::syncing`] and
     /// [`Handle::sync_progress`] until it ends, then reads the index's counts again.
@@ -322,6 +322,15 @@ impl Transport for Offline {
 
     fn network(&self) -> nori_core::transport::Network {
         nori_core::transport::Network::Offline
+    }
+}
+
+/// The core's rules moved: the client follows them, whatever thread the answer that moved them came on.
+struct Ruled(Out);
+
+impl nori_core::browse::RulesShown for Ruled {
+    fn rules(&self, _: ProfileRules) {
+        (self.0)(Said::Rules);
     }
 }
 
@@ -630,7 +639,7 @@ impl Session {
         let servers = o.queue.settings.prefs(|p| p.servers.clone());
         for source in nori_core::settings::group_members(servers, o.profile.clone()) {
             let own = (o.member_net)(&source.id).filter(|_| !o.offline).unwrap_or_else(|| transport.clone());
-            if let Err(e) = core.open_source(db.clone(), source, own, cover_net.clone()) {
+            if let Err(e) = core.clone().open_source(db.clone(), source, own, cover_net.clone()) {
                 nori_core::alog::info(&format!("a source of the profile did not open: {e}"));
             }
         }
@@ -703,6 +712,7 @@ impl Session {
         let media = o.mpris.map(|m| crate::remote::Media::new(m, covers.clone(), core.clone()));
         let pictured = o.out.clone();
         let account = crate::account::Account::new(client.clone(), core.session.settings.clone(), o.profile.id.clone(), Box::new(move || pictured(Said::Pictured)));
+        core.watch_rules(Some(Arc::new(Ruled(o.out.clone()))));
         let parts = Parts {
             account,
             core,
@@ -1241,11 +1251,19 @@ impl Handle {
 
     /// Plays the song at list index `index`.
     pub fn jump(&self, index: usize) {
+        self.jump_at(index, 0);
+    }
+
+    /// Like [`Handle::jump`], starting at `ms` and returning the engine's jump number when playing
+    /// here. A remote jump carries only the index and has no local number.
+    pub fn jump_at(&self, index: usize, ms: i64) -> Option<u64> {
         self.picked();
-        if !self.there(Press::Jump { index: index as u32 }) {
-            self.engine.play_at(index, 0);
-            self.remotes.played(&self.engine);
+        if self.there(Press::Jump { index: index as u32 }) {
+            return None;
         }
+        let jump = self.engine.play_at(index, ms);
+        self.remotes.played(&self.engine);
+        Some(jump)
     }
 
     /// Sends `press` to the active device while it is another one; false while this one plays. A jam
@@ -2104,7 +2122,7 @@ impl Handle {
             self.core.configure_profile(saved.clone()).map(|()| self.client.set_profile(net(&saved)))
         } else {
             let door = (r.member_net)(id).filter(|_| !self.offline).unwrap_or_else(|| r.transport.clone());
-            self.core.open_source(self.db.to_string_lossy().into_owned(), saved, door, r.cover_net.clone()).map(drop)
+            self.core.clone().open_source(self.db.to_string_lossy().into_owned(), saved, door, r.cover_net.clone()).map(drop)
         };
         match opened {
             Ok(()) => {
@@ -2129,11 +2147,8 @@ impl Handle {
     fn settle_rules(&self) {
         let (me, downloads) = (self.clone(), self.rules().downloads);
         self.run(async move {
-            if me.client.rules_settled().await {
-                (me.out)(Said::Rules);
-                if !downloads {
-                    me.resume_downloads();
-                }
+            if me.client.rules_settled().await && !downloads {
+                me.resume_downloads();
             }
         });
     }
@@ -2372,20 +2387,16 @@ impl Handle {
         if self.core.session.deciders().is_none() {
             return;
         }
+        let end = self.core.session.queue_end();
         let me = self.clone();
         self.run(async move {
-            let fresh = me.client.queue_ended().await;
-            let ids: Vec<ItemKey> = fresh.songs.iter().map(Keyed::key).collect();
-            let q = &me.core.session;
-            let (len, end) = q.playlist(|p| (p.len(), p.play_order().last().map(|at| p.seqs()[at])));
-            // A queue started meanwhile plays instead.
-            if ids.is_empty() || end != fresh.after {
+            let songs = me.client.queue_ended(end.last.clone()).await;
+            let after = end.after;
+            if me.core.session.append_after_end(end, songs.iter().map(Keyed::key).collect()).is_none() {
                 return;
             }
-            let n = ids.len();
-            q.take(len as u32, ids, vec![Hand::Auto; n]);
             me.edited();
-            if let Some(end) = end {
+            if let Some(end) = after {
                 me.engine.resume_after_refill(end);
             }
         });
@@ -2623,6 +2634,13 @@ impl Handle {
         } else {
             self.engine.park_at(at, position_ms);
         }
+        // Saved at once: the device it came from has given it away.
+        let core = self.core.clone();
+        self.run(async move {
+            if let Err(e) = core.playlist_save(position_ms.max(0) as u64) {
+                nori_core::alog::info(&format!("the queue handed over is not saved yet: {e}"));
+            }
+        });
         // The remotes hear of the queue with the song it plays: a handed queue shows playing at once.
         self.told_of_edit();
     }

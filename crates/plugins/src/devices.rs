@@ -16,9 +16,6 @@ use crate::runtime::points::{device_control as dc, hooks};
 use crate::view::PluginCard;
 use crate::{Plugins, Store, Worker};
 
-/// The services of a device sound plays on: A2DP's audio sink and hands-free.
-const AUDIO: [&str; 2] = ["0000110b-0000-1000-8000-00805f9b34fb", "0000111e-0000-1000-8000-00805f9b34fb"];
-
 /// A device's noise control.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
@@ -446,10 +443,10 @@ impl Plugins {
 
     /// Tells the hook plugins reaching `device` it came or went; one not running is started only for a
     /// device that came.
-    fn tell_device(&self, device: &BtDevice, came: bool) {
-        for id in self.reaching(device, "hooks") {
-            let w = if came { self.worker(&id) } else { self.live_worker(&id) };
-            let event = if came { hooks::Event::DeviceConnected(device.id.clone()) } else { hooks::Event::DeviceDisconnected(device.id.clone()) };
+    fn tell_device(&self, device: &str, by_id: &[String], came: bool) {
+        for id in by_id {
+            let w = if came { self.worker(id) } else { self.live_worker(id) };
+            let event = if came { hooks::Event::DeviceConnected(device.to_string()) } else { hooks::Event::DeviceDisconnected(device.to_string()) };
             if let Some(w) = w {
                 w.post(move |s, p| p.nori_plugin_hooks().call_on(s, &event));
             }
@@ -549,34 +546,29 @@ impl Plugins {
         Some(control.plugin)
     }
 
-    /// `device` is connected: the plugins reaching it hear so and it is offered to them; with `came`
-    /// (not one already there when the watch began) it is also an output connecting.
+    /// Plugins hear about a new device by id even if its audio services arrive later.
     fn arrived(&self, device: BtDevice, came: bool) {
-        if self.radio.arrived(device.clone()) {
+        let running = self.running();
+        let by_id: Vec<_> = running.iter().filter(|i| i.manifest.extends("hooks") && i.manifest.reaches_device(&device)).map(|i| i.manifest.id.clone()).collect();
+        let by_name = |told: &[String]| {
+            running.iter().filter(|i| i.manifest.hears(Hook::DeviceConnected) && !told.contains(&i.manifest.id)).map(|i| i.manifest.id.clone()).collect()
+        };
+        let listener = self.output_connected.read().unwrap_or_else(PoisonError::into_inner);
+        let (new, output) = self.radio.arrived(device.clone(), came && self.bluetooth_outputs.load(Ordering::Relaxed), &by_id, by_name);
+        let heard = listener.as_ref().filter(|_| output.as_ref().is_some_and(|p| p.client)).cloned();
+        drop(listener);
+        if new {
             self.controls.fresh_tries(&device.id);
             self.controls.forgive(&device.id);
-            self.tell_device(&device, true);
-            if came {
-                self.output_device(&device, true);
-            }
+            self.tell_device(&device.id, &by_id, true);
+        }
+        if let Some(heard) = heard {
+            heard();
+        }
+        if let Some(output) = output {
+            self.tell_but(Hook::DeviceConnected, &output.by_id, || hooks::Event::DeviceConnected(device.name.clone()));
         }
         self.offer(device);
-    }
-
-    /// An audio device connected or went, as the `device-connected` hook hears outputs, where the
-    /// platform's Bluetooth is how this client hears them; not to the plugins reaching it, which heard of
-    /// it by its id ([`Plugins::tell_device`]).
-    fn output_device(&self, device: &BtDevice, connected: bool) {
-        let audio = device.services.iter().any(|s| AUDIO.iter().any(|a| s.eq_ignore_ascii_case(a)));
-        if audio && self.bluetooth_outputs.load(Ordering::Relaxed) {
-            let heard = self.output_connected.read().unwrap_or_else(PoisonError::into_inner).clone();
-            if let Some(heard) = heard.filter(|_| connected) {
-                heard();
-            }
-            let told = self.reaching(device, "hooks");
-            let name = device.name.clone();
-            self.tell_but(Hook::DeviceConnected, &told, || if connected { hooks::Event::DeviceConnected(name) } else { hooks::Event::DeviceDisconnected(name) });
-        }
     }
 
     /// `plugin`'s instance is a new one, which knows nothing of the devices the last controlled: they are
@@ -593,7 +585,12 @@ impl Plugins {
     /// (the client plays on one connecting); None stops it.
     pub fn hear_outputs_connect(&self, heard: Option<Arc<dyn Fn() + Send + Sync>>) {
         let now = heard.is_some();
-        let was = std::mem::replace(&mut *self.output_connected.write().unwrap_or_else(PoisonError::into_inner), heard).is_some();
+        let mut listener = self.output_connected.write().unwrap_or_else(PoisonError::into_inner);
+        let was = std::mem::replace(&mut *listener, heard).is_some();
+        if now && !was {
+            self.radio.client_started_listening();
+        }
+        drop(listener);
         if now != was {
             self.rewatch();
         }
@@ -611,7 +608,7 @@ impl Plugins {
         let was = std::mem::replace(&mut *self.watching.lock().unwrap_or_else(PoisonError::into_inner), want);
         // Before watching: a platform may tell of connected devices as soon as it is watched.
         if want && !was {
-            self.radio.set_connected(Vec::new());
+            self.radio.clear_connected();
         }
         if want != was {
             platform.watch(want);
@@ -627,7 +624,7 @@ impl Plugins {
         }
         if !want {
             self.controls.clear_retries();
-            self.radio.set_connected(Vec::new());
+            self.radio.clear_connected();
         } else if !was {
             for d in platform.connected() {
                 self.arrived(d, false);
@@ -672,13 +669,25 @@ impl Plugins {
 
     pub fn bluetooth_disconnected(&self, id: String) {
         self.controls.disconnected(&id);
-        let device = self.radio.connected().into_iter().find(|d| d.id == id);
-        if !self.radio.went(&id) {
-            return;
+        let Some(mut connection) = self.radio.went(&id) else { return };
+        let mut by_id = self.reaching(&connection.device, "hooks");
+        if let Some(announced) = &mut connection.announced {
+            // Pair hooks already sent. New listeners use the current device and filters.
+            by_id.retain(|p| !announced.by_name.contains(p) && !announced.by_id.contains(p));
+            by_id.append(&mut announced.by_id);
         }
-        if let Some(d) = &device {
-            self.tell_device(d, false);
-            self.output_device(d, false);
+        self.tell_device(&id, &by_id, false);
+        if self.bluetooth_outputs.load(Ordering::Relaxed) {
+            let mut told = by_id;
+            if let Some(announced) = connection.announced {
+                for plugin in &announced.by_name {
+                    self.tell_one(plugin, hooks::Event::DeviceDisconnected(announced.name.clone()));
+                }
+                told.extend(announced.by_name);
+            }
+            if connection.device.is_audio() {
+                self.tell_but(Hook::DeviceConnected, &told, || hooks::Event::DeviceDisconnected(connection.device.name));
+            }
         }
         if let Some(plugin) = self.release(&id) {
             let keeps = self.controls.lock().iter().any(|o| o.plugin == plugin);

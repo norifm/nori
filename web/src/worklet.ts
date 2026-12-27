@@ -11,6 +11,7 @@ declare abstract class AudioWorkletProcessor {
 declare function registerProcessor(name: string, processor: unknown): void;
 declare const sampleRate: number;
 declare const currentTime: number;
+declare const currentFrame: number;
 declare const noriStages: Record<string, (core: (name: string) => WebAssembly.Module | undefined, imports: unknown, make: unknown) => Promise<{ soundStage: Stage["calls"]; lifecycle: { start(): void } }>>;
 
 /** Frames between reports to the worker, which tops the music up at each (it keeps a second here, `play.rs`'s
@@ -34,8 +35,9 @@ const inputs = (rows: number[]) => ({ rows: Float64Array.from(rows), volumeDb: 0
 type Chunk = { pcm: Float32Array; channels: number };
 /** From the engine's output: stop where it is keeping the music held, go on from there, drop the music
  * held (answered with the frames dropped), fade to `to` over `ms` (from `from`, or where it is), or the
- * listener's volume. */
-type Order = { do: "pause" } | { do: "resume" } | { do: "flush" } | { do: "ramp"; from: number | null; to: number; ms: number } | { do: "volume"; level: number };
+ * listener's volume. A resume told `at` plays the next frame of the music at that frame of the sound card's
+ * clock and every one after it in turn: what comes too late is passed over, not played late. */
+type Order = { do: "pause" } | { do: "resume"; at?: number | null } | { do: "flush" } | { do: "ramp"; from: number | null; to: number; ms: number } | { do: "volume"; level: number };
 /** From the worker: music, an order, whether the player is holding (paused or stopped: running out is
  * no fault), or a request for the diagnostics. */
 type Message = Chunk | Order | { held: boolean } | { diagnose: true };
@@ -79,6 +81,8 @@ class Out extends AudioWorkletProcessor {
   private held = true;
   /** Paused: stopped where it is, once the edge has closed. */
   private paused = true;
+  /** The sound card's frame that the first of the music goes at (`played` 0), while it was told. */
+  private origin?: number;
   /** Flushes told: the music held goes once the edge has closed. */
   private flushes = 0;
   /** The short fade of a pause or flush: 0 closed, 1 open. */
@@ -189,8 +193,13 @@ class Out extends AudioWorkletProcessor {
     else if ("pcm" in m) {
       this.chunks.push(m);
       this.queued += m.pcm.length / m.channels;
-    } else if (m.do === "pause") this.paused = true;
-    else if (m.do === "resume") this.paused = false;
+    } else if (m.do === "pause") {
+      this.paused = true;
+      this.origin = undefined;
+    } else if (m.do === "resume") {
+      this.paused = false;
+      this.origin = m.at == null ? undefined : m.at - this.played;
+    }
     else if (m.do === "flush") this.flushes++;
     else if (m.do === "volume") {
       // Start at the saved level, including silence. Ramp only after playback has begun.
@@ -240,7 +249,11 @@ class Out extends AudioWorkletProcessor {
     const frames = out[0].length;
     if (!this.running && (this.queued >= START || (this.held && this.queued > 0))) this.running = true;
     const closing = this.paused || this.flushes > 0;
-    let made = 0;
+    // Told when to play: the frames of this block before then stay silent, and music late by then goes.
+    const due = this.origin === undefined || !this.running || closing ? currentFrame : this.origin + this.played;
+    if (due < currentFrame) this.pass(currentFrame - due);
+    const from = Math.max(0, Math.min(frames, due - currentFrame));
+    let made = from;
     while (this.running && made < frames && this.chunks.length > 0 && !(closing && this.edge === 0)) {
       const { pcm, channels } = this.chunks[0];
       const n = Math.min(pcm.length / channels - this.at, frames - made);
@@ -278,8 +291,9 @@ class Out extends AudioWorkletProcessor {
       if (this.measureSamples) this.measure(out, made);
       if (this.stages.length > 0) this.stage(out, made);
     }
-    this.queued -= made;
-    this.played += made;
+    const played = made - from;
+    this.queued -= played;
+    this.played += played;
     if (this.running && made < frames && !closing) {
       this.running = false;
       if (!this.held) {
@@ -297,21 +311,37 @@ class Out extends AudioWorkletProcessor {
       this.edge = 0;
       d.fresh = this.measureSamples;
       this.flushes = 0;
-      this.report({ dropped, flushes });
-    } else if (this.played - this.reported >= REPORT || (made < frames && this.played > this.reported) || (made > 0 && this.silent)) {
+      this.report(currentFrame + made, { dropped, flushes });
+    } else if (this.played - this.reported >= REPORT || (made < frames && this.played > this.reported) || (played > 0 && this.silent)) {
       // Also as music starts: the worker counts on from the report until the next.
-      this.report();
+      this.report(currentFrame + made);
     }
-    this.silent = made === 0;
+    this.silent = played === 0;
     return true;
   }
 
-  /** Tells the worker what was played, and with `flushed` the flushes done and the frames they dropped.
-   * The diagnostics wait until it asks for them. */
-  private report(flushed?: { dropped: number; flushes: number }) {
+  /** Passes over the next `n` frames of the music, or all it holds. */
+  private pass(n: number) {
+    for (let left = Math.min(n, this.queued); left > 0; ) {
+      const { pcm, channels } = this.chunks[0];
+      const some = Math.min(pcm.length / channels - this.at, left);
+      this.at += some;
+      this.played += some;
+      this.queued -= some;
+      left -= some;
+      if (this.at * channels < pcm.length) break;
+      this.chunks.shift();
+      this.at = 0;
+    }
+  }
+
+  /** Tells the worker what was played, up to which frame of the sound card's clock (`frame`), whether what
+   * follows plays right after it (`runs`), whether the music starts now, and with `flushed` the flushes done and the frames they dropped. The diagnostics wait
+   * until it asks for them. */
+  private report(frame: number, flushed?: { dropped: number; flushes: number }) {
     if (!this.worker) return;
     this.reported = this.played;
-    this.worker.postMessage({ played: this.played, flushed });
+    this.worker.postMessage({ played: this.played, frame: this.origin === undefined ? frame : this.origin + this.played, runs: this.running || this.origin !== undefined, starts: this.silent, flushed });
   }
 }
 

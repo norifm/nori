@@ -942,6 +942,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
                 dev.nori.music.ffi.model.PlaybackError.SOURCE -> PlaybackException.ERROR_CODE_IO_NO_PERMISSION
                 dev.nori.music.ffi.model.PlaybackError.MISSING_FILE -> PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND
                 dev.nori.music.ffi.model.PlaybackError.AUDIO -> PlaybackException.ERROR_CODE_DECODING_FAILED
+                dev.nori.music.ffi.model.PlaybackError.SIGN_IN -> PlaybackException.ERROR_CODE_AUTHENTICATION_EXPIRED
                 dev.nori.music.ffi.model.PlaybackError.OTHER -> PlaybackException.ERROR_CODE_UNSPECIFIED
             }
             error = PlaybackException(lastError ?: "a song would not play", null, code)
@@ -1095,14 +1096,15 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
     internal fun openTrack(rate: Int, channels: Int, encoding: Int, frames: Int): AudioTrack? = runCatching {
         val width = when (encoding) { AudioFormat.ENCODING_PCM_FLOAT -> 4; AudioFormat.ENCODING_PCM_24BIT_PACKED -> 3; else -> 2 }
         // The DAC's mixer attributes are read by the framework when the track is built: set for this format first.
-        nori.dac.onFormat(rate, encoding)
+        val channelMask = mask(channels)
+        nori.dac.onFormat(rate, encoding, channelMask)
         val bitPerfect = nori.dac.state.value.bitPerfect
         // Always opened deep, in power saving mode: a sound page's shallow buffer is the same
         // track made smaller in place (setBufferSizeInFrames, crates/android/src/track.rs), not another one.
         val mode = if (bitPerfect) AudioTrack.PERFORMANCE_MODE_NONE else AudioTrack.PERFORMANCE_MODE_POWER_SAVING
         val track = AudioTrack.Builder()
             .setAudioAttributes(PLATFORM_ATTRIBUTES)
-            .setAudioFormat(AudioFormat.Builder().setSampleRate(rate).setEncoding(encoding).setChannelMask(mask(channels)).build())
+            .setAudioFormat(AudioFormat.Builder().setSampleRate(rate).setEncoding(encoding).setChannelMask(channelMask).build())
             .setTransferMode(AudioTrack.MODE_STREAM)
             .setBufferSizeInBytes(frames * channels * width)
             .setPerformanceMode(mode)

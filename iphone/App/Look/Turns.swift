@@ -1,10 +1,11 @@
 import SwiftUI
 import UIKit
 
-/// A change of page, as on Android. A page opened fades in over the one that opened it, with nothing moving. Going back,
-/// the two cross-fade, each shifting a little the same way (`Stage.pageShift`): run from rest, or held under a finger that
-/// swipes right anywhere nothing else takes the drag, and, let go, finished or put back. A tab tapped from deep in its
-/// stack only fades: its pages are siblings, not one under the other.
+/// A change of page, as on Android. A page opened from a cover grows out of it and goes back into it (`ZoomTurn`).
+/// Any other fades in over the one that opened it, with nothing moving, and going back, the two cross-fade, each
+/// shifting a little the same way (`Stage.pageShift`): run from rest, or held under a finger that swipes right
+/// anywhere nothing else takes the drag, and, let go, finished or put back. A tab tapped from deep in its stack only
+/// fades: its pages are siblings, not one under the other.
 ///
 /// UIKit asks a stack's delegate for all of it. SwiftUI's own stays behind this one and hears everything else.
 @MainActor final class Turns: NSObject, UINavigationControllerDelegate {
@@ -19,7 +20,19 @@ import UIKit
     private weak var stack: UINavigationController?
     /// The page under comes to the front, or goes back under: the chrome takes its colors from the start of the swipe.
     var fronted: (Bool) -> Void = { _ in }
+    /// The stack's pages by route, over its first.
+    var path: () -> [Route] = { [] }
     private var held: Turn?
+    /// The page between its cover and the screen, until it is there, and whether a finger has it.
+    private var zoom: ZoomTurn?
+    private var holds = false
+    /// Where each page came from, and where a finger last came down.
+    private let opened = NSMapTable<UIViewController, Box>.weakToStrongObjects()
+    private final class Box { var from: Opened; init(_ from: Opened) { self.from = from } }
+    static var pressed: CGPoint?
+
+    /// A page on its way in or back to its place: a finger may take it.
+    var opening: Bool { zoom.map { $0.underway && !$0.into } ?? false }
 
     /// Stands before the stack's delegate, again wherever another was put in its place.
     func take(_ stack: UINavigationController) {
@@ -36,31 +49,73 @@ import UIKit
         let tab = Turns.tabbed
         if operation == .pop { Turns.tabbed = false }
         guard operation != .none else { return nil }
+        if let zoom, holds { return zoom }
+        if held == nil, !tab, let zoom = zooms(pop: operation == .pop, over: operation == .pop ? from : to, under: operation == .pop ? to : from) { return zoom }
         return held ?? Turn(pop: operation == .pop, fades: operation == .push || tab || !Theme.shared.moves)
     }
 
     func navigationController(_: UINavigationController, interactionControllerFor turn: UIViewControllerAnimatedTransitioning) -> UIViewControllerInteractiveTransitioning? {
-        held.flatMap { $0 === turn ? $0 : nil }
+        if let zoom, holds, zoom === turn { return zoom }
+        return held.flatMap { $0 === turn ? $0 : nil }
+    }
+
+    /// `over` between the screen and the cover on `under` it was opened from; nil where none is in sight.
+    private func zooms(pop: Bool, over: UIViewController, under: UIViewController) -> ZoomTurn? {
+        guard Theme.shared.moves, let stack else { return nil }
+        let path = path(), at = stack.viewControllers.firstIndex(of: over) ?? stack.viewControllers.count
+        guard var from = opened.object(forKey: over)?.from ?? path[safe: at - 1].map({ Opened(route: $0) }), let address = from.route.address else { return nil }
+        // Turned on its side, or never drawn, since it was left.
+        if pop, let size = over.view?.bounds.size, under.view.bounds.size != size { under.view.frame.size = size; under.view.layoutIfNeeded() }
+        guard let seat = ZoomSeat.find(address, on: under.view, near: pop ? from.at : Turns.pressed.map { under.view.convert($0, from: nil) }) else {
+            if !pop { opened.setObject(Box(from), forKey: over) }
+            return nil
+        }
+        let place = seat.place(on: under.view)
+        if !pop {
+            from.at = CGPoint(x: place.midX, y: place.midY)
+            (from.art, from.look) = (under.view.resizableSnapshotView(from: place, afterScreenUpdates: false, withCapInsets: .zero), Theme.shared.look)
+            opened.setObject(Box(from), forKey: over)
+        } else if from.look != Theme.shared.look || from.art?.bounds.size != place.size { from.art = nil }
+        let below = stack.viewControllers.firstIndex(of: under).flatMap { path[safe: $0 - 1] }
+        let turn = ZoomTurn(pop: pop, seat: seat, opened: from, bleeds: below?.bleeds ?? false) { [weak self] leaves in
+            guard let self else { return }
+            (zoom, holds) = (nil, false)
+            if leaves { self.stack?.popViewController(animated: false) }
+        }
+        zoom = turn
+        return turn
     }
 
     /// The finger's way, right of where it came down, takes the page back.
     @objc func swiped(_ pan: UIPanGestureRecognizer) {
         guard let stack, let view = pan.view else { return }
-        let x = max(0, pan.translation(in: view).x), width = max(1, view.bounds.width)
+        let x = max(0, pan.translation(in: view).x), width = max(1, view.bounds.width), at = pan.location(in: view)
         switch pan.state {
+        case .began where opening:
+            holds = true
+            zoom?.take(at)
+            fronted(true)
         case .began:
             guard stack.viewControllers.count > 1, stack.transitionCoordinator == nil else { return }
-            held = Turn(pop: true, fades: !Theme.shared.moves)
+            let pages = stack.viewControllers
+            if let zoom = zooms(pop: true, over: pages[pages.count - 1], under: pages[pages.count - 2]) {
+                holds = true
+                zoom.take(at)
+            } else { held = Turn(pop: true, fades: !Theme.shared.moves) }
             fronted(true)
             stack.popViewController(animated: true)
-        case .changed: held?.go(to: x / width)
+        case .changed: if holds { zoom?.follow(at) } else { held?.go(to: x / width) }
         case .ended, .cancelled, .failed:
-            guard let turn = held else { return }
-            held = nil
-            let speed = pan.velocity(in: view).x
-            let back = pan.state == .ended && (speed > Turns.flick || x > width * Turns.commit && speed > -Turns.flick)
+            guard holds || held != nil else { return }
+            let speed = pan.velocity(in: view)
+            let back = pan.state == .ended && (speed.x > Turns.flick || x > width * Turns.commit && speed.x > -Turns.flick)
             if !back { fronted(false) }
-            turn.letGo(back: back)
+            if holds {
+                holds = false
+                return zoom?.letGo(into: back, speed: speed) ?? ()
+            }
+            held?.letGo(back: back)
+            held = nil
         default: break
         }
     }

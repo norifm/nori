@@ -77,6 +77,15 @@ fun providerWords(vm: SettingsViewModel, kind: dev.nori.music.ffi.settings.Serve
     return remember(kind, names, cards, say) { say.provider(kind, id?.let(names::get), cards.firstOrNull { it.id == id }?.about) }
 }
 
+/** The words of [profile]'s provider: a plugin that isn't installed here goes by what another device calls it. */
+@Composable
+fun providerWords(vm: SettingsViewModel, profile: SavedServer): ProviderWords {
+    val words = providerWords(vm, profile.kind)
+    val names by vm.pluginNames.collectAsStateWithLifecycle()
+    val id = (profile.kind as? dev.nori.music.ffi.settings.ServerKind.Plugin)?.id
+    return if (id == null || id in names) words else remember(profile, say) { say.provider(profile.kind, dev.nori.music.ffi.settings.pluginCalled(profile)) }
+}
+
 /**
  * The account of a profile whose provider signs it in apart from the form (the core's
  * `ProviderInfo.sign_in`), as one row: who is signed in, opening the account's sheet (those it may act as,
@@ -272,7 +281,7 @@ fun LoginScreen(vm: SettingsViewModel, initial: SavedServer? = null, kind: Serve
     val adding = remember { initial == null || vm.prefs.value.servers.none { it.id == initial.id } }
     val providers by vm.providers.collectAsStateWithLifecycle()
     val info = providers.firstOrNull { it.kind == p.kind }
-    val words = providerWords(vm, p.kind)
+    val words = providerWords(vm, p)
     // The fields the form shows, the core's: an API key typed takes the user and password away, and a saved
     // profile is renamed from its menu.
     val shown = remember(info, p.apiKey, adding) { info?.let { dev.nori.music.ffi.formFields(it, dev.nori.music.ffi.Platform.PHONE, p, adding) }.orEmpty() }

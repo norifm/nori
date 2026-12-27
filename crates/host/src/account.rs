@@ -56,7 +56,7 @@ impl Account {
     pub fn signed_in(&self, r: &SignInResult) {
         if let SignInResult::SignedIn { name } = r {
             self.keep(|s| std::mem::replace(&mut s.user, name.clone()) != *name);
-            self.keep_picture();
+            self.read_picture(true);
         }
     }
 
@@ -78,16 +78,25 @@ impl Account {
     /// Acts as [`Account::identities`]' entry `index` from now on; the profile keeps its picture.
     pub fn choose_identity(&self, index: u32) -> Result<(), NetError> {
         block_on(self.0.client.choose_identity(index))?;
-        self.keep_picture();
+        self.read_picture(true);
         Ok(())
     }
 
     /// Keeps the picture of the account as it acts now on the profile, off this thread; `pictured` hears
-    /// when it changed.
+    /// when it changed. With none to be had (signed out here, or away from the network) the one kept
+    /// stays: it may be another device's, and it syncs.
     pub(crate) fn keep_picture(&self) {
+        self.read_picture(false);
+    }
+
+    /// [`Account::keep_picture`]; of a `new` account, one without a picture leaves none.
+    fn read_picture(&self, new: bool) {
         let me = self.clone();
         crate::spawn("nori-picture", move || {
             let picture = block_on(me.0.client.account_picture());
+            if picture.is_none() && !new {
+                return;
+            }
             if me.keep(|s| std::mem::replace(&mut s.picture, picture.clone()) != picture) {
                 (me.0.pictured)();
             }

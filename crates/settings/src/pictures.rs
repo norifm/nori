@@ -2,10 +2,58 @@
 //! directory, each named by its profile and a fresh suffix, so a new picture is a new address and no
 //! cache shows the old one. nori-covers makes them from the file picked (`profile_picture_kept`).
 
+use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use parking_lot::Mutex;
 
 use crate::settings::{new_server_id, ProfileIcon, SavedServer};
+
+/// Where the pictures are read and kept, for profile sync to take along: the data directory, and beside it
+/// those a browser handed, whose files this process can't open.
+#[derive(Debug, Clone, Default)]
+pub struct Pictures {
+    data_dir: Option<PathBuf>,
+    handed: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+}
+
+/// It says where pictures are, not which.
+impl PartialEq for Pictures {
+    fn eq(&self, _: &Pictures) -> bool {
+        true
+    }
+}
+
+impl Pictures {
+    pub(crate) fn at(&self, data_dir: Option<PathBuf>) -> Pictures {
+        Pictures { data_dir, handed: self.handed.clone() }
+    }
+
+    /// Picture `name`; None for one that isn't here or can't be read. One handed is given once.
+    pub fn read(&self, name: &str) -> Option<Vec<u8>> {
+        self.handed.lock().remove(name).or_else(|| std::fs::read(picture_path(self.data_dir.as_ref()?, name)?).ok())
+    }
+
+    /// Takes picture `name` from a browser, which keeps its files itself.
+    pub fn hand(&self, name: String, png: Vec<u8>) {
+        self.handed.lock().insert(name, png);
+    }
+
+    /// Keeps picture `name`, come from another device, unless it is here already; whether it is new here.
+    pub fn keep(&self, name: &str, png: &[u8]) -> bool {
+        let Some(dir) = &self.data_dir else { return false };
+        if picture_path(dir, name).is_none_or(|p| p.exists()) {
+            return false;
+        }
+        let kept = keep_picture_file(dir, name, png);
+        if let Err(e) = &kept {
+            nori_model::alog::info(&format!("pictures: one from another device was not kept: {e}"));
+        }
+        kept.is_ok()
+    }
+}
 
 /// The directory under the data directory the pictures are kept in.
 fn pictures(data_dir: &Path) -> PathBuf {
@@ -81,6 +129,21 @@ pub fn forget_unused_pictures(data_dir: String, servers: Vec<SavedServer>) {
 mod tests {
     use super::*;
     use crate::settings::profile_with_picture;
+
+    /// One from another device is kept once, and no name leaves the directory.
+    #[test]
+    fn a_picture_from_another_device_is_kept_beside_the_own() {
+        let dir = nori_testdir::TempDir::new("settings-pictures-synced");
+        let pictures = Pictures::default().at(Some(dir.path().into()));
+        pictures.keep("a-1.png", b"one");
+        pictures.keep("a-1.png", b"two");
+        assert_eq!(pictures.read("a-1.png").as_deref(), Some(&b"one"[..]));
+        pictures.keep("../a-1.png", b"out");
+        assert!(!dir.join("a-1.png").exists());
+        pictures.hand("b-1.png".into(), b"handed".to_vec());
+        assert_eq!(pictures.read("b-1.png").as_deref(), Some(&b"handed"[..]));
+        assert_eq!(pictures.read("b-1.png"), None);
+    }
 
     /// A picture is kept under its profile's name; the files in use are listed, the others forgotten, and
     /// a name that would leave the directory is refused.

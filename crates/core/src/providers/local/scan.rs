@@ -8,6 +8,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Read as _};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -85,7 +86,9 @@ pub(super) async fn scan(core: &Core, files: &dyn Files, folders: &[String], mut
     let listed = files.list(folders).ok_or_else(|| NetError::LocalScan { reason: "Could not list the music folders".into() })?;
     let of_kind = |kind| listed.iter().filter(move |f| nori_local::kind_of(&f.path) == Some(kind));
     let music: Vec<FoundFile> = of_kind(FileKind::Music).cloned().collect();
-    let mut others: Vec<&FoundFile> = of_kind(FileKind::Picture).chain(of_kind(FileKind::Playlist)).collect();
+    let mut others: Vec<&FoundFile> = of_kind(FileKind::Picture).collect();
+    let disc_pictures = others.iter().any(|f| Path::new(&f.path).parent().is_some_and(group::is_disc_folder));
+    others.extend(of_kind(FileKind::Playlist));
     others.sort_by(|a, b| a.path.cmp(&b.path));
     let kept_lists = files.playlists().map_err(|e| {
         crate::alog::info(&format!("local: the device's playlists could not be read: {e}"));
@@ -95,6 +98,8 @@ pub(super) async fn scan(core: &Core, files: &dyn Files, folders: &[String], mut
         .iter()
         .map(|f| format!("{}\u{1f}{}\u{1f}{}", f.path, f.size, f.modified_ms))
         .chain(kept_lists.iter().map(|p| format!("{}\u{1f}{}\u{1f}{}", p.path, p.name, p.songs.join("\u{1f}"))))
+        // Older indexes ignored disc pictures. Regroup those libraries once from saved tags.
+        .chain(disc_pictures.then(|| "disc covers".to_string()))
         .collect::<Vec<_>>()
         .join("\u{1e}");
     let (known, others_then, lists_unread) = {

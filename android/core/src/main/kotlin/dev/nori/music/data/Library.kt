@@ -358,7 +358,7 @@ class Library(
     suspend fun queueFollow(): dev.nori.music.ffi.queue.Followed? = withContext(Dispatchers.IO) { client.queueFollow() }
 
     /** What a plugin plays when the queue ended; empty while none decides. */
-    suspend fun queueEnded(): dev.nori.music.ffi.Refill = withContext(Dispatchers.IO) { client.queueEnded() }
+    suspend fun queueEnded(last: ItemKey?): List<Song> = withContext(Dispatchers.IO) { client.queueEnded(last) }
 
     /** The songs of [fresh] to append (empty: none); the core records what it picked. */
     suspend fun autofillArrived(fresh: dev.nori.music.ffi.Refill): List<Song> = withContext(Dispatchers.IO) { client.autofillArrived(fresh) }

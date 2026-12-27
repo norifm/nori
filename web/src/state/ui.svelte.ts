@@ -55,6 +55,7 @@ class Ui {
    * caller.
    */
   async opening(open: () => Promise<unknown>): Promise<boolean> {
+    this.signedOut = [];
     try {
       await open();
       this.unopened = null;
@@ -71,6 +72,24 @@ class Ui {
     if (said.unopened === undefined) return false;
     this.unopened = { name: said.unopened, reason: W.unopened(err) };
     return true;
+  }
+  /** The profiles whose servers refuse their login, by id; `asked` the one a question to sign in again is open for. */
+  signedOut = $state.raw<string[]>([]);
+  private asked = "";
+  /** The servers of the profiles `now` refuse their login. One that came to refuse it is asked about: its id if the
+   * user wants to sign in again. One that takes it again closes its question. */
+  async loginsRefused(now: string[], named: (id: string) => Promise<string>): Promise<string | null> {
+    const id = now.find((p) => !this.signedOut.includes(p));
+    this.signedOut = now;
+    if (this.asked && !now.includes(this.asked)) this.confirming?.done(false);
+    if (!id) return null;
+    const name = await named(id);
+    if (!this.signedOut.includes(id)) return null;
+    const asked = this.confirm(W.signInAgainTitle(name), W.signInAgainLine(name), W.signIn);
+    this.asked = id;
+    const yes = await asked;
+    this.asked = "";
+    return yes ? id : null;
   }
   /** Moves on whenever a saved profile changes (added, renamed, removed, its icon), for what shows them. */
   profilesRev = $state(0);

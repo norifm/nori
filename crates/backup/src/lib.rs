@@ -146,7 +146,7 @@ fn make_at(settings: &Settings, plugins: &Plugins, password: &str, cost: seal::C
 /// connection. Nothing changes when the file can't be opened.
 pub async fn restore(settings: &Settings, plugins: &Plugins, file: &[u8], password: &str) -> Result<Restored, BackupError> {
     let contents: Contents = serde_json::from_slice(&seal::open(file, password)?).map_err(|_| BackupError::Damaged)?;
-    settings.keep_sound_profiles(&contents.sound_profiles).map_err(database)?;
+    settings.restore_sound_profiles(&contents.sound_profiles).map_err(database)?;
     // Before the profiles that use them open.
     let dir = settings.data_dir();
     if let Some(dir) = &dir {

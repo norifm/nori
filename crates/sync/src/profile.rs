@@ -6,6 +6,8 @@ use nori_settings::settings::{server_from, server_json, SavedServer, ServerKind,
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::picture::Picture;
+
 /// Whether a provider's sign-in may go to another device. A plugin that says nothing is
 /// [`SignInCopy::EachDevice`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -43,6 +45,10 @@ pub struct NeededPlugin {
     /// None when it was installed from a file, which no other device can fetch.
     pub repo: Option<String>,
     pub key: Option<String>,
+    /// What it calls itself, in English; travels with the profile ([`SavedServer::provider_name`]).
+    #[serde(skip)]
+    #[cfg_attr(feature = "ffi", uniffi(default))]
+    pub name: Option<String>,
 }
 
 /// What this device brings to profile sync; the client builds it from its providers and plugins.
@@ -68,7 +74,13 @@ impl Here {
     /// The plugin `kind` needs, as installed here.
     pub(crate) fn plugin(&self, kind: &ServerKind) -> Option<NeededPlugin> {
         let ServerKind::Plugin { id } = kind else { return None };
-        self.plugins.iter().find(|p| p.id == *id).cloned()
+        self.plugins.iter().find(|p| p.id == *id).map(|p| NeededPlugin { name: None, ..p.clone() })
+    }
+
+    /// What the plugin of `kind` calls itself, where it is installed.
+    fn plugin_name(&self, kind: &ServerKind) -> Option<&str> {
+        let ServerKind::Plugin { id } = kind else { return None };
+        self.plugins.iter().find(|p| p.id == *id)?.name.as_deref()
     }
 }
 
@@ -126,10 +138,17 @@ pub(crate) struct Shared {
     pub beside: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin: Option<NeededPlugin>,
+    /// The picture the user picked for its circle; `profile` only names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<Picture>,
     /// What a newer nori says about the profile beside these, kept unchanged.
     #[serde(flatten)]
     pub newer: Map<String, Value>,
 }
+
+/// The key of the picture's name, and of what the profile's plugin calls itself.
+const OWN_PICTURE: &str = "ownPicture";
+const PROVIDER_NAME: &str = "providerName";
 
 /// `server` as this device sends it, keeping what a newer nori put in `before`, and the address there when
 /// this device has its own.
@@ -142,6 +161,14 @@ pub(crate) fn body(server: &SavedServer, here: &Here, before: Option<&Map<String
         for key in SIGN_IN {
             map.remove(key);
         }
+        // Signed out here, or signing in, this device knows of no account picture. The others keep theirs.
+        if let Some(picture) = before.and_then(|b| b.get("picture")).filter(|_| server.picture.is_none()) {
+            map.insert("picture".into(), picture.clone());
+        }
+    }
+    // The first device to name the plugin does: another version's name would go back and forth.
+    if let Some(name) = before.and_then(|b| b.get(PROVIDER_NAME)).cloned().or_else(|| here.plugin_name(&server.kind).map(Value::from)) {
+        map.insert(PROVIDER_NAME.into(), name);
     }
     for (key, value) in before.into_iter().flatten().filter(|(k, _)| !SERVER_KEYS.contains(&k.as_str())) {
         map.insert(key.clone(), value.clone());
@@ -174,6 +201,69 @@ impl Shared {
                 self.profile.remove(key);
             }
         }
+    }
+
+    /// Fills in what no edit made: the name of a plugin profile's plugin where this device has it. No new
+    /// version, so two devices doing so at once don't clash.
+    pub(crate) fn name_plugin(&mut self, here: &Here) {
+        if let Some(name) = here.plugin_name(&self.kind()).filter(|_| !self.profile.contains_key(PROVIDER_NAME)) {
+            self.profile.insert(PROVIDER_NAME.into(), name.into());
+        }
+    }
+
+    /// The picture it names, its bytes here or only said to be held.
+    fn named(&self) -> Option<&Picture> {
+        let name = self.profile.get(OWN_PICTURE)?.as_str()?;
+        self.picture.as_ref().filter(|p| p.name == name)
+    }
+
+    /// The picture it names, when it came along.
+    pub(crate) fn picture(&self) -> Option<&Picture> {
+        self.named().filter(|p| p.came())
+    }
+
+    /// This one with its picture only said to be held.
+    pub(crate) fn picture_held(self) -> Shared {
+        Shared { picture: self.picture().map(Picture::held), ..self }
+    }
+
+    /// What its plugin calls itself.
+    fn provider_name(&self) -> Option<&str> {
+        self.profile.get(PROVIDER_NAME)?.as_str()
+    }
+
+    /// Whether `other`, the same version, lacks a picture this one has, or its plugin's name. Of two names,
+    /// from two versions of the plugin, every device keeps the later in the alphabet.
+    pub(crate) fn completes(&self, other: &Shared) -> bool {
+        self.stamp == other.stamp && (self.picture().is_some() && other.named().is_none() || self.provider_name() > other.provider_name())
+    }
+
+    /// Whether `other`, the same version, says its device holds the picture this one lacks.
+    pub(crate) fn wants(&self, other: &Shared) -> bool {
+        self.stamp == other.stamp && self.named().is_none() && other.named().is_some_and(|p| !p.came())
+    }
+
+    /// Takes from `other` what this one lacks of its picture and its plugin's name; whether it did.
+    pub(crate) fn complete(&mut self, other: &Shared) -> bool {
+        let mut took = false;
+        if self.picture().is_none() {
+            if let Some(p) = other.picture().filter(|p| self.profile.get(OWN_PICTURE).and_then(Value::as_str) == Some(&p.name)) {
+                (self.picture, took) = (Some(p.clone()), true);
+            }
+        }
+        if let Some(name) = other.provider_name().filter(|name| self.provider_name() < Some(name)) {
+            self.profile.insert(PROVIDER_NAME.into(), name.into());
+            took = true;
+        }
+        took
+    }
+
+    /// Whether `other` says the same of the profile and its account, so two changes that made them are no
+    /// conflict.
+    pub(crate) fn says_as(&self, other: &Shared) -> bool {
+        let said = |s: &Shared| s.profile.iter().filter(|(k, _)| *k != PROVIDER_NAME).map(|(k, v)| (k.clone(), v.clone())).collect::<Map<_, _>>();
+        let beside = |s: &Shared| (s.plugin.clone(), s.account.clone(), s.account_name.clone(), s.origin.clone(), s.beside, s.newer.clone());
+        said(self) == said(other) && beside(self) == beside(other)
     }
 
     /// Whether this version is `stamp` or was made over it.
@@ -274,7 +364,7 @@ pub(crate) mod tests {
     pub(crate) const PLUGIN: &str = "fm.nori.youtube-music";
 
     pub(crate) fn phone() -> Here {
-        Here { kind: DeviceKind::Phone, plays: Plays::ServersAndPlugins, copied: vec!["subsonic".into()], plugins: vec![NeededPlugin { id: PLUGIN.into(), repo: Some("https://repo.example".into()), key: Some("k".into()) }] }
+        Here { kind: DeviceKind::Phone, plays: Plays::ServersAndPlugins, copied: vec!["subsonic".into()], plugins: vec![NeededPlugin { id: PLUGIN.into(), repo: Some("https://repo.example".into()), key: Some("k".into()), name: Some("YouTube Music".into()) }] }
     }
 
     pub(crate) fn browser() -> Here {
@@ -290,7 +380,7 @@ pub(crate) mod tests {
     }
 
     fn shared(server: &SavedServer, here: &Here) -> Shared {
-        Shared { id: "s".into(), stamp: Stamp::default(), base: Vec::new(), moved: None, profile: body(server, here, None), account: None, account_name: None, beside: false, origin: None, plugin: here.plugin(&server.kind), newer: Map::new() }
+        Shared { id: "s".into(), stamp: Stamp::default(), base: Vec::new(), moved: None, profile: body(server, here, None), account: None, account_name: None, beside: false, origin: None, plugin: here.plugin(&server.kind), picture: None, newer: Map::new() }
     }
 
     #[test]

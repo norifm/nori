@@ -1,4 +1,4 @@
-use nori_settings::settings::SavedServer;
+use nori_settings::settings::{ProfileIcon, SavedServer};
 
 use super::*;
 use crate::profile::tests::{browser, navidrome, phone, youtube, PLUGIN};
@@ -36,12 +36,12 @@ impl Device {
     fn meet(&mut self, other: &mut Device) {
         self.say();
         other.say();
-        let (mine, theirs) = (self.book.state(), other.book.state());
+        let (mine, theirs) = (self.book.state().with_pictures(0), other.book.state().with_pictures(0));
         other.hear(mine.clone());
         let back = other.book.answer(&mine, true);
-        self.hear(theirs);
+        self.hear(theirs.clone());
+        let more = self.book.answer(&theirs, true);
         self.hear(back);
-        let more = self.book.answer(&other.book.state(), true);
         other.hear(more);
     }
 
@@ -932,4 +932,134 @@ fn resuming_an_old_book_isolates_a_session_that_was_never_checked() {
     assert_eq!(a.servers[0].api_key, "cookie");
     assert!(a.servers[1].api_key.is_empty());
     assert!(a.book.unnamed().contains(&"own"));
+}
+
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\none";
+const OTHER_PNG: &[u8] = b"\x89PNG\r\n\x1a\nother";
+
+#[test]
+fn a_picked_picture_travels_with_its_profile() {
+    let (mut a, mut b) = (Device::new("a", vec![named("Home", "https://home.example")]), Device::new("b", vec![]));
+    a.edit("Home", |p| (p.icon, p.own_picture) = (ProfileIcon::Picture, Some("p.png".into())));
+    a.book.pictures.hand("p.png".into(), PNG.to_vec());
+    a.meet(&mut b);
+    assert_eq!(b.get("Home").own_picture.as_deref(), Some("p.png"));
+    assert_eq!(b.book.picture("p.png").as_deref(), Some(PNG));
+    // Another one replaces it, and an edit to anything else leaves it.
+    b.edit("Home", |p| p.own_picture = Some("q.png".into()));
+    b.book.pictures.hand("q.png".into(), OTHER_PNG.to_vec());
+    b.meet(&mut a);
+    a.edit("Home", |p| p.user = "Ann".into());
+    a.meet(&mut b);
+    assert_eq!(b.book.picture("q.png").as_deref(), Some(OTHER_PNG));
+    assert_eq!(b.book.picture("p.png"), None);
+    assert!(b.notices.is_empty());
+}
+
+#[test]
+fn a_picture_synced_by_its_name_alone_follows_later() {
+    let (mut a, mut b) = (Device::new("a", vec![named("Home", "https://home.example")]), Device::new("b", vec![]));
+    a.edit("Home", |p| (p.icon, p.own_picture) = (ProfileIcon::Picture, Some("p.png".into())));
+    a.meet(&mut b);
+    assert_eq!(a.book.pictures_unsent(), ["p.png"]);
+    a.book.pictures.hand("p.png".into(), PNG.to_vec());
+    assert!(a.say().is_empty(), "no edit, so no new version");
+    a.meet(&mut b);
+    assert_eq!(b.book.picture("p.png").as_deref(), Some(PNG));
+    assert_eq!(a.book.state(), b.book.state());
+    assert!(a.book.pictures_unsent().is_empty());
+}
+
+#[test]
+fn a_browser_calls_a_plugin_profile_as_the_phone_does() {
+    let mut native = Device::new("phone", vec![SavedServer { name: String::new(), ..youtube("yt") }]);
+    let mut web = Device { here: browser(), ..Device::new("web", vec![]) };
+    native.meet(&mut web);
+    assert_eq!(nori_settings::settings::plugin_called(web.servers[0].clone()).as_deref(), Some("YouTube Music"));
+    // Synced before names traveled, by both.
+    for d in [&mut native, &mut web] {
+        d.book.records[0].shared.profile.remove("providerName");
+        d.servers[0].provider_name = None;
+    }
+    web.meet(&mut native);
+    assert_eq!(web.servers[0].provider_name.as_deref(), Some("YouTube Music"));
+    assert_eq!(native.book.state(), web.book.state());
+    assert!(native.say().is_empty() && web.say().is_empty(), "a name is no edit");
+}
+
+#[test]
+fn a_device_signed_out_leaves_the_account_s_picture() {
+    let picture = Some("https://yt.example/a=s{size}".to_string());
+    let mut signed_in = Device::new("a", vec![SavedServer { user: "Ann".into(), picture: picture.clone(), ..youtube("yt") }]);
+    let mut out = Device::new("b", vec![]);
+    signed_in.meet(&mut out);
+    assert_eq!(out.get("YT").picture, picture);
+    // Signing in, it knows the account's name before its picture.
+    out.edit("YT", |p| (p.user, p.picture) = ("Ann".into(), None));
+    out.meet(&mut signed_in);
+    assert_eq!(signed_in.get("YT").picture, picture);
+    out.edit("YT", |p| p.user = String::new());
+    // It opened the profile, and an earlier nori found no picture to show for it.
+    out.edit("YT", |p| (p.picture, p.icon) = (None, ProfileIcon::Sing));
+    out.meet(&mut signed_in);
+    assert_eq!((signed_in.get("YT").icon, &signed_in.get("YT").picture), (ProfileIcon::Sing, &picture));
+}
+
+#[test]
+fn an_edit_leaves_out_the_picture_the_others_have_and_one_without_it_asks() {
+    let (mut a, mut b, mut c) = (Device::new("a", vec![named("Home", "https://home.example")]), Device::new("b", vec![]), Device::new("c", vec![]));
+    a.edit("Home", |p| (p.icon, p.own_picture) = (ProfileIcon::Picture, Some("p.png".into())));
+    a.book.pictures.hand("p.png".into(), PNG.to_vec());
+    a.meet(&mut b);
+    a.edit("Home", |p| p.user = "Ann".into());
+    let edit = a.say();
+    assert_eq!(edit.profiles[0].picture(), None, "only named");
+    b.hear(edit.clone());
+    assert_eq!((b.get("Home").user.as_str(), b.book.picture("p.png").as_deref()), ("Ann", Some(PNG)));
+    assert!(b.book.answer(&edit, false).is_empty(), "it has the picture");
+    c.hear(edit.clone());
+    let asks = c.book.answer(&edit, false);
+    c.hear(a.book.answer(&asks, false));
+    assert_eq!(c.book.picture("p.png").as_deref(), Some(PNG));
+    assert!(c.book.answer(&edit, false).is_empty() && a.book.state() == c.book.state());
+}
+
+#[test]
+fn two_names_for_one_plugin_settle_on_one() {
+    let mut a = Device::new("a", vec![youtube("yt")]);
+    let mut b = Device::new("b", vec![]);
+    a.meet(&mut b);
+    for (d, name) in [(&mut a, "YouTube"), (&mut b, "YouTube Music")] {
+        d.book.records[0].shared.profile.insert("providerName".into(), name.into());
+    }
+    a.meet(&mut b);
+    assert_eq!(a.servers[0].provider_name.as_deref(), Some("YouTube Music"));
+    assert_eq!(a.book.state(), b.book.state());
+    assert!(a.say().is_empty() && b.say().is_empty());
+}
+
+#[test]
+fn the_same_edit_under_two_accounts_is_a_conflict() {
+    let mut a = Device::new("a", vec![youtube("yt")]);
+    let mut b = Device::new("b", vec![]);
+    a.meet(&mut b);
+    for (d, account) in [(&mut a, "UC1"), (&mut b, "UC2")] {
+        d.edit("YT", |p| p.icon = ProfileIcon::Think);
+        d.say();
+        d.book.records[0].shared.account = Some(account.into());
+    }
+    a.meet(&mut b);
+    assert!(!a.notices.is_empty() && !b.notices.is_empty(), "neither account is dropped unsaid");
+}
+
+#[test]
+fn the_same_change_on_two_devices_is_no_conflict() {
+    let (mut a, mut b) = (Device::new("a", vec![named("Home", "https://home.example")]), Device::new("b", vec![]));
+    a.meet(&mut b);
+    for d in [&mut a, &mut b] {
+        d.edit("Home", |p| p.icon = ProfileIcon::Think);
+    }
+    a.meet(&mut b);
+    assert!(a.notices.is_empty() && b.notices.is_empty());
+    assert_eq!(a.book.state(), b.book.state());
 }

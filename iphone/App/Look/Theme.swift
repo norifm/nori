@@ -122,6 +122,8 @@ struct Stage {
 
     let moveMs, fadeMs, fadeOutMs, pageMs, colorFadeMs, sheenMs, readingMs, riseMinMs, settleMs, heldMs, glowFadeMs, spinnerMs, quickMs, holdMs: Double
     let settle, pageShift, fadeMelt, softFrom, softTo, acrossMelt, shade, shadeTo, unsung: CGFloat
+    /// A page between its cover and the whole screen (`ZoomTurn`).
+    let zoomStiffness, zoomShrink, zoomUnder, zoomCorner, zoomMeltFrom, zoomMeltTo: CGFloat
     let moveEase, pageEase: [Double]
     let floor: [CGFloat]
     /// How much of the sleeve is kept down its fading foot, how much of it is the blurred copy, and how much of
@@ -138,6 +140,9 @@ struct Stage {
         (readingMs, riseMinMs, settleMs, heldMs, glowFadeMs, spinnerMs, quickMs, holdMs) = (n("readingMs"), n("riseMinMs"), n("settleMs"), n("heldMs"), n("glowFadeMs"), n("spinnerMs"), n("quickMs"), n("holdMs"))
         (settle, pageShift, fadeMelt, softFrom, softTo) = (n("settle"), n("pageShift"), n("fadeMelt"), n("softFrom"), n("softTo"))
         (acrossMelt, shade, shadeTo, unsung) = (n("acrossMelt"), n("shade"), n("shadeTo"), n("unsung"))
+        let zoom = d["zoom"] as? [String: NSNumber] ?? [:]
+        func z(_ k: String) -> CGFloat { CGFloat(zoom[k]?.doubleValue ?? 0) }
+        (zoomStiffness, zoomShrink, zoomUnder, zoomCorner, zoomMeltFrom, zoomMeltTo) = (z("stiffness"), z("shrink"), z("under"), z("corner"), z("meltFrom"), z("meltTo"))
         (moveEase, pageEase, floor) = (list("moveEase"), list("pageEase"), list("floor").map { CGFloat($0) })
         (keep, soft, acrossRubOut, acrossSoft, lyricsMask) = (stops("keep"), stops("soft"), stops("acrossRubOut"), stops("acrossSoft"), stops("lyricsMask"))
     }

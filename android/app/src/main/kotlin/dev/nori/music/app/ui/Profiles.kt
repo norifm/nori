@@ -58,7 +58,7 @@ import dev.nori.music.settings.label
 /** What a profile is called: its name, else its provider's. */
 @Composable
 fun profileLabel(vm: SettingsViewModel, profile: SavedServer): String {
-    val words = providerWords(vm, profile.kind)
+    val words = providerWords(vm, profile)
     return profile.label.ifBlank { words.name }
 }
 
@@ -73,8 +73,10 @@ fun ProfileMark(profile: SavedServer, label: String, side: Dp, modifier: Modifie
         val context = androidx.compose.ui.platform.LocalContext.current
         val dir = remember(context) { context.filesDir.path }
         val px = with(androidx.compose.ui.platform.LocalDensity.current) { side.roundToPx() }
+        // One picked on another device comes a moment after its profile.
+        val came = if (icon == ProfileIcon.PICTURE) viewModel<SettingsViewModel>().syncs.collectAsStateWithLifecycle().value else 0
         // Drawn as [icon] would show it: the picker draws every icon of one profile.
-        val picture = remember(profile, icon, px) { profilePicture(dir, if (icon == profile.icon) profile else profileWithIcon(profile, icon), px.toUInt()) }
+        val picture = remember(profile, icon, px, came) { profilePicture(dir, if (icon == profile.icon) profile else profileWithIcon(profile, icon), px.toUInt()) }
         if (picture != null) {
             Cover(picture, side, modifier, radius = side / 2)
             return
@@ -124,7 +126,7 @@ fun ProfileIconPicker(vm: SettingsViewModel, profile: SavedServer?, onDismiss: (
     NoriSheet(profile != null, close) {
         val shown = profile ?: return@NoriSheet
         val label = profileLabel(vm, shown)
-        val provider = providerWords(vm, shown.kind).name
+        val provider = providerWords(vm, shown).name
         val own = shown.ownPicture != null
         Column(Modifier.windowInsetsPadding(gestureBarRoom)) {
             SheetTitle(say.profileIcon)
@@ -263,13 +265,16 @@ fun ProfileLine(
     val wait = waits[profile.id]
     val elsewhere by vm.librariesElsewhere.collectAsStateWithLifecycle()
     val prefs by vm.prefs.collectAsStateWithLifecycle()
-    val who = wait?.let(say::profileUnavailable) ?: detail ?: when (profile.kind) {
+    val reported by vm.reportedRules.collectAsStateWithLifecycle()
+    val signedOut = reported?.second?.signedOut.orEmpty().contains(profile.id)
+    val account = wait?.let(say::profileUnavailable) ?: detail ?: when (profile.kind) {
         ServerKind.Group -> dev.nori.music.ffi.settings.groupLine(prefs.servers, profile)?.let { ms ->
-            ms.map { dev.nori.music.ffi.settings.memberLabel(ms, it).ifBlank { providerWords(vm, it.kind).name } }.joinToString(", ").ifEmpty { say.groupEmpty }
+            ms.map { dev.nori.music.ffi.settings.memberLabel(ms, it).ifBlank { providerWords(vm, it).name } }.joinToString(", ").ifEmpty { say.groupEmpty }
         }.orEmpty()
-        ServerKind.Local -> if (profile.id in elsewhere) say.libraryElsewhere else providerWords(vm, profile.kind).noUser
-        else -> if (dev.nori.music.ffi.remote.isGuestKey(profile.apiKey)) say.guest else profile.user.ifBlank { providerWords(vm, profile.kind).noUser }
+        ServerKind.Local -> if (profile.id in elsewhere) say.libraryElsewhere else providerWords(vm, profile).noUser
+        else -> if (dev.nori.music.ffi.remote.isGuestKey(profile.apiKey)) say.guest else profile.user.ifBlank { providerWords(vm, profile).noUser }
     }
+    val who = if (signedOut) listOf(account, say.signedOut).filter { it.isNotEmpty() }.joinToString(" · ") else account
     Column(modifier.fillMaxWidth().alpha(if (wait != null) 0.5f else 1f)) {
         Row(
             Modifier.fillMaxWidth().then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)

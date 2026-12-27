@@ -62,8 +62,12 @@ impl Client {
     /// The file server song `id` plays from, its copy's, while it is there: a song whose file is on a
     /// drive unplugged since, or deleted, streams.
     pub(crate) fn copy_file(&self, id: &ItemKey) -> Option<crate::providers::local::SongFile> {
-        let file = self.source_file(&self.copy_of(id)?)?;
-        std::path::Path::new(&file.path).is_file().then_some(file)
+        self.source_file(&self.copy_of(id)?).filter(|file| file.available())
+    }
+
+    /// Only a matched server song can fall back to streaming when its file fails to open.
+    pub fn can_stream_copy(&self, id: &ItemKey) -> bool {
+        !self.is_provider(id) && self.copy_of(id).is_some()
     }
 
     /// The song of the profile's files that server song `id` plays from, as the last sync matched them;
@@ -379,17 +383,21 @@ mod tests {
     }
 
     fn with_server(dir: &TempDir, music: &std::path::Path, songs: &[Song], wire: Arc<Fake>) -> Arc<Client> {
+        with_files(dir, music, songs, wire, Arc::new(nori_local::Disk::folders()))
+    }
+
+    fn with_files(dir: &TempDir, music: &std::path::Path, songs: &[Song], wire: Arc<Fake>, files: Arc<dyn nori_local::Files>) -> Arc<Client> {
         let db = dir.join("nori.db").to_string_lossy().into_owned();
         let kinds = crate::providers::Kinds::builtin();
-        kinds.set_files(Arc::new(nori_local::Disk::folders()));
+        kinds.set_files(files);
         let core = crate::Core::new(db.clone(), "g".into(), Arc::default()).unwrap();
         core.use_kinds(kinds);
         core.configure_profile(SavedServer { id: "g".into(), kind: ServerKind::Group, members: vec!["nd".into(), "local".into()], ..Default::default() }).unwrap();
         let nd = SavedServer { id: "nd".into(), url: "http://nd".into(), user: "u".into(), password: "p".into(), ..Default::default() };
-        let server = core.open_source(db.clone(), nd, wire.clone(), crate::covers::CoverNet::new()).unwrap();
+        let server = core.clone().open_source(db.clone(), nd, wire.clone(), crate::covers::CoverNet::new()).unwrap();
         db::index(&mut server.core.db.lock(), &[], &[], songs).unwrap();
         let local = SavedServer { id: "local".into(), kind: ServerKind::Local, folders: vec![music.to_string_lossy().into()], ..Default::default() };
-        core.open_source(db, local, wire.clone(), crate::covers::CoverNet::new()).unwrap();
+        core.clone().open_source(db, local, wire.clone(), crate::covers::CoverNet::new()).unwrap();
         Client::new(core, wire, crate::covers::CoverNet::new())
     }
 
@@ -403,6 +411,47 @@ mod tests {
 
     fn indexed(id: &str, title: &str, path: &str, size: u64) -> Song {
         Song { id: id.into(), title: title.into(), artist: "Ann".into(), album: "First".into(), suffix: "flac".into(), size, path: Some(path.into()), duration: 1, ..Default::default() }
+    }
+
+    #[test]
+    fn a_virtual_copy_plays_only_while_its_folder_has_the_file() {
+        use nori_local::{Files, FoundFile, MediaSource, MusicPlace};
+
+        struct Folder(parking_lot::Mutex<Option<&'static str>>);
+
+        impl Files for Folder {
+            fn place(&self) -> MusicPlace { MusicPlace::Device }
+
+            fn list(&self, _: &[String]) -> Option<Vec<FoundFile>> {
+                panic!("looking up a copy must not scan the folder")
+            }
+
+            fn is_file(&self, path: &str) -> bool {
+                *self.0.lock() == Some(path)
+            }
+
+            fn open(&self, _: &str) -> std::io::Result<Box<dyn MediaSource>> {
+                panic!("looking up a copy must not open it")
+            }
+        }
+
+        let dir = TempDir::new("copy-virtual");
+        let path = "Music/Ann/First/01.flac";
+        let folder = Arc::new(Folder(Default::default()));
+        let wire = Arc::new(Fake::default());
+        let g = with_files(&dir, &dir, &[indexed("s1", "Opening", "Ann/First/01.flac", 100)], wire.clone(), folder.clone());
+        let local = g.core.source("local").unwrap();
+        db::index(&mut local.core.db.lock(), &[], &[], &[indexed("f1", "Opening", path, 100)]).unwrap();
+        g.refresh_copies().unwrap();
+        let server = ItemKey { source: Some("nd".into()), id: "s1".into() };
+        assert_eq!(played_from(&g, &server), None, "folder not granted yet");
+        *folder.0.lock() = Some(path);
+        assert_eq!(played_from(&g, &server).as_deref(), Some(path));
+        assert!(g.can_stream_copy(&server));
+        assert!(!g.can_stream_copy(&ItemKey { source: Some("local".into()), id: "f1".into() }));
+        *folder.0.lock() = None;
+        assert_eq!(played_from(&g, &server), None, "removed since the last scan");
+        assert!(wire.asked().is_empty());
     }
 
     /// A server's song plays from its file in the group's local profile and is not fetched ahead; the

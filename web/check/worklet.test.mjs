@@ -13,6 +13,7 @@ async function listen(diagnostics) {
   const scope = {
     sampleRate: rate,
     currentTime: 0,
+    currentFrame: 0,
     AudioWorkletProcessor: class { port = {}; },
     registerProcessor: (_, processor) => { Out = processor; },
     wasi: () => ({}),
@@ -87,7 +88,7 @@ test("only an automated check measures samples, from the first frame through the
 
 test("the worker is told twice a second what was played, and again when the music goes on", () => {
   let Out;
-  const scope = { sampleRate: rate, currentTime: 0, AudioWorkletProcessor: class { port = {}; }, registerProcessor: (_, processor) => { Out = processor; } };
+  const scope = { sampleRate: rate, currentTime: 0, currentFrame: 0, AudioWorkletProcessor: class { port = {}; }, registerProcessor: (_, processor) => { Out = processor; } };
   runInNewContext(worklet, scope);
   const card = new Out();
   const reports = [];
@@ -112,7 +113,7 @@ test("the worker is told twice a second what was played, and again when the musi
 
 test("a steady block sounds as one whose fades have just ended", () => {
   let Out;
-  runInNewContext(worklet, { sampleRate: rate, currentTime: 0, AudioWorkletProcessor: class { port = {}; }, registerProcessor: (_, processor) => { Out = processor; } });
+  runInNewContext(worklet, { sampleRate: rate, currentTime: 0, currentFrame: 0, AudioWorkletProcessor: class { port = {}; }, registerProcessor: (_, processor) => { Out = processor; } });
   const card = new Out();
   const worker = { postMessage: () => {} };
   card.port.onmessage({ data: worker });
@@ -129,4 +130,36 @@ test("a steady block sounds as one whose fades have just ended", () => {
   }
   // Past the 30 ms the edge and the volume take to settle.
   for (let i = 2 * 0.04 * rate; i < heard.length; i++) assert.equal(heard[i], Math.fround(pcm[i] * 0.5));
+});
+
+test("told when to start, the music plays from that very frame, and what comes too late is passed over", () => {
+  for (const late of [0, 300]) {
+    let Out;
+    const scope = { sampleRate: rate, currentTime: 0, currentFrame: 0, AudioWorkletProcessor: class { port = {}; }, registerProcessor: (_, processor) => { Out = processor; } };
+    runInNewContext(worklet, scope);
+    const card = new Out();
+    const reports = [];
+    const worker = { postMessage: (data) => reports.push(structuredClone(data)) };
+    card.port.onmessage({ data: worker });
+    const heard = [];
+    const block = () => {
+      const out = [new Float32Array(128), new Float32Array(128)];
+      card.process([], [out]);
+      heard.push(...out[0]);
+      scope.currentFrame += 128;
+    };
+    const from = 1000 - late;
+    // The block the order comes in is already past its frame when it is late.
+    while (late > 0 && scope.currentFrame < 1000) block();
+    const first = late > 0 ? scope.currentFrame : from;
+    worker.onmessage({ data: { do: "resume", at: from } });
+    // A ramp of values that tell their own place; the edge opens over the first of them.
+    worker.onmessage({ data: { pcm: Float32Array.from({ length: rate }, (_, i) => 0.1 + i / rate / 2), channels: 1 } });
+    while (scope.currentFrame < 12_000) block();
+    assert.ok(heard.slice(0, first).every((v) => v === 0), "silent until then");
+    const at = 10_000;
+    assert.ok(Math.abs(heard[at] - (0.1 + (at - from) / rate / 2)) < 1e-6, "the frame due then");
+    const { played, frame, runs } = reports.at(-1);
+    assert.deepEqual([frame - played, runs], [from, true]);
+  }
 });

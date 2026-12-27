@@ -6,12 +6,14 @@
 //! this run first, then least recently used).
 
 use nori_player::key::ItemKey;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fs::{self, File};
+use std::hash::RandomState;
 use std::io::{self, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use hashlink::LinkedHashMap;
 use parking_lot::Mutex;
 
 #[cfg(feature = "core")]
@@ -21,22 +23,15 @@ use nori_core::{settings::DownloadFolders, settings_store::Settings};
 /// least recently used. Android's media3 cache is held to it too (crates/android stream_cache.rs).
 #[derive(Default)]
 pub struct CacheOrder {
-    /// Key use times: positive touch counts for this process, negative (counting down) for keys an
-    /// earlier run left, so those are always older.
-    used: HashMap<String, i64>,
-    clock: i64,
-    left: i64,
+    /// Oldest first. Each new leftover goes ahead of all earlier seeds and touches.
+    used: LinkedHashMap<String, (), RandomState>,
 }
 
 impl CacheOrder {
     /// `key` was just used.
     pub fn touch(&mut self, key: &str) {
-        self.clock += 1;
-        match self.used.get_mut(key) {
-            Some(u) => *u = self.clock,
-            None => {
-                self.used.insert(key.to_string(), self.clock);
-            }
+        if self.used.to_back(key).is_none() {
+            self.used.insert(key.to_string(), ());
         }
     }
 
@@ -44,17 +39,14 @@ impl CacheOrder {
     pub fn seed<'a>(&mut self, held: impl IntoIterator<Item = &'a str>) {
         for k in held {
             if !self.used.contains_key(k) {
-                self.left -= 1;
-                self.used.insert(k.to_string(), self.left);
+                self.used.insert_front(k.to_string(), ());
             }
         }
     }
 
     /// The next key to drop, forgotten as it is returned (a later use makes it known again).
     pub fn pop_oldest(&mut self) -> Option<String> {
-        let key = self.used.iter().min_by_key(|(_, t)| **t).map(|(k, _)| k.clone())?;
-        self.used.remove(&key);
-        Some(key)
+        self.used.pop_front().map(|(key, ())| key)
     }
 
     /// Every cached copy of song `id` at any quality (`nori_net::stream_cache_key`: its text, a colon and
@@ -895,9 +887,13 @@ mod tests {
         let mut o = CacheOrder::default();
         o.touch("a");
         o.touch("b");
-        o.seed(["a", "old", "b"]);
+        o.seed(["a", "old", "b", "played", "older"]);
+        o.touch("played");
         o.touch("a");
-        assert_eq!([o.pop_oldest(), o.pop_oldest(), o.pop_oldest(), o.pop_oldest()], [Some("old".into()), Some("b".into()), Some("a".into()), None]);
+        o.seed(["old", "gone", "oldest", "played"]);
+        o.forget("gone");
+        let evicted: Vec<_> = std::iter::from_fn(|| o.pop_oldest()).collect();
+        assert_eq!(evicted, ["oldest", "older", "old", "b", "played", "a"]);
         o.touch("b");
         assert_eq!(o.pop_oldest().as_deref(), Some("b"), "known again after use");
     }

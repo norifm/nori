@@ -32,6 +32,8 @@ const DRIFT_OVER_US: i64 = 60_000_000;
 const DRIFT_FROM_US: i64 = 8_000_000;
 /// Readings this far off where the last runs on to start the drift's readings afresh, ms.
 const STEP_MS: f64 = 3.0;
+/// The leader's word moving its place this far is put right from what the output can still replace, ms.
+const RELINED_MS: f64 = 2.0;
 /// The gap now is the median of this many readings, each run on to now.
 const LEVEL_OF: usize = 3;
 /// Further than this from the leader, ms, the place is started again rather than slipped back.
@@ -194,17 +196,24 @@ pub(super) struct Following {
     settling: Settling,
     /// How long a start is planned ahead.
     start_lead_us: i64,
+    /// How long before its moment the output wants to be told of a start, µs.
+    pub output_lead_us: i64,
     /// Since when this one plays another song than the leader's, µs.
     elsewhere: Option<i64>,
     /// A reading off the line the others make, held back until the next says whether the gap stepped
     /// (when, µs; the gap with the time slipped in, ms).
     odd: Option<(i64, f64)>,
+    /// The leader's last word moved its place [`RELINED_MS`] or more: looked at in the next step.
+    relined: bool,
     /// This device's own pause holds its listening here.
     pub held: bool,
     /// The leader's speed and pitch, played here.
     pub speed: (f32, f32),
     /// The place in the outgoing song of a mix there, at the moment of `led`'s.
     pub mix_place: Option<Led>,
+    /// Only until it is heard: music handed to this device, which others go on hearing, is started where they
+    /// are, and is this device's own from then on.
+    pub joins: bool,
 }
 
 impl Following {
@@ -223,12 +232,20 @@ impl Following {
             realigned: false,
             settling: Settling::Settled,
             start_lead_us: START_LEAD_US,
+            output_lead_us: 0,
             elsewhere: None,
             odd: None,
+            relined: false,
             held: false,
             speed: (1.0, 1.0),
             mix_place: None,
+            joins: false,
         }
+    }
+
+    /// Starts where `led` runs on, and follows it no further.
+    pub fn joining(led: Led) -> Following {
+        Following { joins: true, ..Following::new(led) }
     }
 
     /// Holds the listening here (this device's own pause), or lets it join the leader again where it is.
@@ -246,6 +263,11 @@ impl Following {
     /// it: the next is planned further ahead.
     pub fn not_ready(&mut self) {
         self.start_lead_us = (self.start_lead_us * 2).min(START_LEAD_MAX_US);
+    }
+
+    /// Its music was not ready in time again and again.
+    pub fn never_ready(&self) -> bool {
+        self.start_lead_us == START_LEAD_MAX_US
     }
 
     /// Starts afresh where the leader is, a start under way given up.
@@ -288,14 +310,15 @@ impl Following {
         let new = &self.led;
         // A new clock sample shifts our estimate here. A seek moves the song on the leader's clock.
         let ran_on = old.ms + (new.there_us - old.there_us) as f64 / 1000.0 * old.rate;
-        let threshold = if now_us - self.started_at <= LEAP_QUIET_US { STRAY_MS } else { LEAP_MS };
-        let jumped = old.playing && new.playing && if old.index == new.index {
-            (new.ms - ran_on).abs() > threshold
-        } else {
+        let quiet = now_us - self.started_at <= LEAP_QUIET_US;
+        let repaced = old.rate != new.rate;
+        let moved_ms = if old.playing && new.playing && old.index == new.index { (new.ms - ran_on).abs() } else { 0.0 };
+        let jumped = moved_ms > if quiet { STRAY_MS } else { LEAP_MS }
             // A song already playing can be mixing into the next. A pending start is still replaceable.
-            self.starting.is_some()
-        };
+            || old.playing && new.playing && old.index != new.index && self.starting.is_some();
         if !new.playing || jumped {
+            // Also when it goes on before this one's next step: it may go on from elsewhere.
+            self.leapt = true;
             self.starting = None;
         } else if let Some(start) = &mut self.starting {
             // The first report can precede the host's first audible frame. Keep the decoded
@@ -321,15 +344,39 @@ impl Following {
                 }
             }
         }
-        self.leapt |= jumped;
+        // The leader's own output settles too: it says its place anew once it is heard there. Judged
+        // again from here, as after a start, rather than as one odd reading among the drift's.
+        if quiet && !jumped && moved_ms > SETTLED_MS && self.starting.is_none() {
+            self.resettle();
+            self.look_at = Some(now_us);
+        } else if old.playing && new.playing && old.index == new.index && !repaced && !self.leapt && self.starting.is_none() {
+            // Its clock learned better, or its music on another of its devices: the readings until now stand
+            // against the new line, or the step would be taken for a drift and made up for seconds ahead.
+            let off = new.place_at(now_us) - old.place_at(now_us);
+            self.readings.iter_mut().chain(&mut self.odd).for_each(|r| r.1 -= off);
+            if let Settling::Settling { read: Some(r), .. } = &mut self.settling {
+                r.gap -= off;
+            }
+            if off.abs() >= RELINED_MS && !self.readings.is_empty() {
+                self.relined = true;
+                self.look_at = Some(now_us);
+            }
+        }
         // Another pace there moves the gap once, as each side hears it (a change of speed writes the
         // output again anyway): not a drift, judged once it settles, as a start is.
-        if old.rate != new.rate {
-            self.readings.clear();
-            self.odd = None;
-            let mixed = matches!(self.settling, Settling::Settling { mixed: true, .. });
-            self.settling = Settling::Settling { read: None, mixed, paced: true };
+        if repaced {
+            self.resettle();
         }
+    }
+
+    /// The gap moved for a reason of the leader's: judged once it settles, saying nothing of how late
+    /// starts are heard here.
+    fn resettle(&mut self) {
+        self.readings.clear();
+        self.odd = None;
+        self.relined = false;
+        let mixed = matches!(self.settling, Settling::Settling { mixed: true, .. });
+        self.settling = Settling::Settling { read: None, mixed, paced: true };
     }
 
     /// Where to start now: the leader's song and its place when the music made now is heard.
@@ -344,7 +391,7 @@ impl Following {
         // prefix, and a missed refill or a mix retains the full planning window.
         let warm = self.leapt && self.start_delay_us.is_some()
             && self.mix_place.is_none() && self.start_lead_us == START_LEAD_US;
-        self.start_at(now_us + if warm { super::READY_US } else { self.start_lead_us })
+        self.start_at(now_us + if warm { super::READY_US + self.output_lead_us } else { self.start_lead_us })
     }
 
     fn start_at(&mut self, at_us: i64) -> Step {
@@ -355,6 +402,7 @@ impl Following {
         self.settling = Settling::Settling { read: None, mixed: false, paced: false };
         self.readings.clear();
         self.odd = None;
+        self.relined = false;
         Step::Start { index: self.led.index, ms: self.led.place_at(at_us + self.start_delay_us.unwrap_or_default()), at_us }
     }
 
@@ -368,9 +416,22 @@ impl Following {
         if self.starting.is_some() {
             return Step::Stay;
         }
-        let Some((index, ms)) = here.at.filter(|_| here.playing) else { return self.start(now_us) };
+        let Some((index, ms)) = here.at.filter(|_| here.playing && !self.joins) else { return self.start(now_us) };
         if self.leapt {
-            return self.start(now_us);
+            // Close by, or a little further on in the same song: put right in the music queued, unheard.
+            let gap = ms - self.led.place_at(now_us);
+            let near = gap.abs() <= LEAP_MS || gap >= -STRAY_MS && here.can_catch_up(gap, self.led.local_rate());
+            if !near || index != self.led.index || here.mix.is_some() || self.mix_place.is_some() {
+                return self.start(now_us);
+            }
+            self.leapt = false;
+            self.realigned = false;
+            // The leader's output may have just started there (a jam moved to another device), and says its
+            // place anew once that settles.
+            self.started_at = now_us;
+            self.resettle();
+            self.look_at = Some(now_us + SETTLE_US);
+            return Step::Slip { rate: self.slip, owed_ms: gap, remake: true };
         }
         if let Some(pair) = here.mix {
             if !pair.contains(&self.led.index) {
@@ -438,7 +499,8 @@ impl Following {
                 }
             }
         }
-        if let Some(at) = self.readings.back().map(|r| r.0).max(self.odd.map(|o| o.0)).filter(|at| now_us - at < LOOK_EVERY_US) {
+        let relined = std::mem::take(&mut self.relined);
+        if let Some(at) = self.readings.back().map(|r| r.0).max(self.odd.map(|o| o.0)).filter(|at| !relined && now_us - at < LOOK_EVERY_US) {
             self.look_at = Some(at + LOOK_EVERY_US);
             return Step::Stay;
         }
@@ -471,15 +533,17 @@ impl Following {
                 self.start_delay_us = Some(delay);
                 self.late_start_us = None;
             }
-            // A deep track could take seconds just to reach the first corrected
-            // frame. Re-prime once after two agreeing readings of a large error.
-            // The song is open: leave time only for the dip and its refill.
-            if !self.realigned && !can_catch_up && here.held_ms > STRAY_MS && gap.abs() > LEAP_MS && gap.abs() <= STRAY_MS {
-                self.realigned = true;
-                return self.start_at(now_us + 2 * super::START_FADE_MS * 1000);
-            }
         }
         let judged = settled_now || early_step;
+        // A deep track could take seconds just to reach the first corrected
+        // frame, and music ahead of the leader's is slipped back far too slowly to
+        // go unheard. Re-prime once after two agreeing readings of a large error.
+        // The song is open: leave time only for the dip and its refill.
+        if judged && !self.realigned && (LEAP_MS..=STRAY_MS).contains(&gap.abs())
+            && !here.can_catch_up(gap, self.led.local_rate()) && (here.held_ms > STRAY_MS || gap > 0.0) {
+            self.realigned = true;
+            return self.start_at(now_us + (2 * super::START_FADE_MS * 1000).max(super::READY_US + self.output_lead_us));
+        }
         // The gap now, steadier than one reading.
         let mut level: Vec<f64> = self.readings.iter().rev().take(LEVEL_OF).map(|&(at, u)| u + self.drift * (now_us - at) as f64 / 1000.0 - slipped).collect();
         level.sort_by(f64::total_cmp);
@@ -492,7 +556,11 @@ impl Following {
         let then = level + self.drift * written_ms - ahead_ms - owed_ms;
         // Frames slipped put the place back by the song time they would have carried.
         let rate = (self.drift / self.led.rate).clamp(-DRIFT_MAX, DRIFT_MAX);
-        if judged && then.abs() >= DEADBAND_MS {
+        // A later step too is put right from what the output can still replace: owed to the music not written
+        // yet, it would be heard only once the seconds written ahead have played. What a deep output holds is
+        // dropped for a large one alone.
+        let worth = here.held_ms < LOOK_EVERY_US as f64 / 1000.0 || level.abs() > LEAP_MS;
+        if (judged || (relined || reading == Reading::Stepped) && worth) && then.abs() >= DEADBAND_MS {
             // Owed from as the device's music ends (its slips taken as spread evenly).
             let held = here.held_ms.min(written_ms);
             let at = level + self.drift * held - ahead_ms * held / written_ms.max(1.0);
@@ -634,6 +702,47 @@ mod tests {
         assert!((f.drift - 0.0003).abs() < 0.000_02, "drift {}", f.drift);
     }
 
+    /// The leader's music went on from another of its devices, a little off the first one's line: made up for
+    /// once, and not taken for a drift, which would be slipped away seconds ahead of what is heard.
+    #[test]
+    fn a_small_move_of_the_leaders_line_is_made_up_for_once() {
+        for off in [2.9, -2.9, 1.5] {
+            let mut f = Following::new(Led { rate: 1.0, ..led(0.0, 0) });
+            f.leapt = false;
+            let ms = |us: i64| us as f64 / 1000.0;
+            // Ten seconds of music are written ahead, of which the device holds one.
+            let heard = |us: i64, back: f64, ahead: f64| Here {
+                slipped: Slipped { heard_ms: back, ahead_ms: ahead, owed_ms: 0.0, written_ms: 10_000.0 },
+                held_ms: 900.0,
+                ..here(Some((2, ms(us) - back)))
+            };
+            for k in 0..4 {
+                assert_eq!(f.step(k * LOOK_EVERY_US, heard(k * LOOK_EVERY_US, 0.0, 0.0)), Step::Stay);
+            }
+            let told = 7_000_000;
+            f.lead(Led { rate: 1.0, ..led(ms(told) - off, told) }, told, None);
+            let mut slipped = 0.0;
+            if off == 1.5 {
+                assert!(!f.relined, "too little to write the music again");
+            } else {
+                let Step::Slip { owed_ms, remake: true, .. } = f.step(told, heard(told, 0.0, 0.0)) else { panic!("{off}: put right at once") };
+                assert!((owed_ms - off).abs() < 0.01, "{off}: {owed_ms} ms owed");
+                slipped = off;
+            }
+            for k in 4..15 {
+                let now = k * LOOK_EVERY_US + 1_000_000;
+                match f.step(now, heard(now, if k > 9 { slipped } else { 0.0 }, if k > 9 { 0.0 } else { slipped })) {
+                    Step::Slip { owed_ms, .. } if slipped == 0.0 => {
+                        assert!((owed_ms - off).abs() < 0.01, "{off}: {owed_ms} ms owed");
+                        slipped = off;
+                    }
+                    step => assert_eq!(step, Step::Stay, "{off}: {} s", now / 1_000_000),
+                }
+                assert!(f.drift.abs() < SLIP_STEP, "{off}: {} is no drift", f.drift);
+            }
+        }
+    }
+
     #[test]
     fn a_stalled_first_audio_burst_is_not_the_next_seeks_latency() {
         let mut f = Following::new(Led { rate: 1.0, ..led(0.0, 0) });
@@ -673,8 +782,34 @@ mod tests {
         // Its clock read 40 ms better here: the same word, timed anew. Not a jump.
         f.lead(Led { at_us: 40_000, ..led(10_000.0, 0) }, 1_000_000, None);
         assert!(!matches!(f.step(1_000_000, here(Some((2, 11_250.0)))), Step::Start { .. }), "not a jump");
+        // Jumped a little: on, what is queued passes over it; back, or too far, the music starts again.
+        for (jump, on) in [(40.0, true), (-40.0, false), (600.0, false)] {
+            let mut f = Following::new(led(10_000.0, 0));
+            f.leapt = false;
+            f.lead(led(10_000.0 + jump, 0), 1_000_000, None);
+            match f.step(1_000_000, here(Some((2, 11_250.0)))) {
+                Step::Slip { owed_ms, remake: true, .. } if on => assert!((owed_ms + jump).abs() < 0.01, "{owed_ms} ms owed"),
+                Step::Start { .. } if !on => {}
+                step => panic!("the leader jumped {jump} ms: {step:?}"),
+            }
+        }
+        // It paused and went on from elsewhere, both words read before the next step.
+        let mut f = Following::new(led(10_000.0, 0));
+        f.leapt = false;
+        f.lead(Led { playing: false, ..led(10_000.0, 0) }, 1_000_000, None);
+        f.lead(led(10_130.0, 0), 1_000_000, None);
+        assert!(matches!(f.step(1_000_000, here(Some((2, 11_250.0)))), Step::Slip { owed_ms, remake: true, .. } if (owed_ms + 130.0).abs() < 0.01), "followed at once");
+        // The leader's new output settles, 16 ms off its first word: put right after two readings, not
+        // seconds later as one odd one would be.
+        let mut f = Following::new(led(10_000.0, 0));
+        f.leapt = false;
         f.lead(led(10_040.0, 0), 1_000_000, None);
-        assert!(matches!(f.step(1_000_000, here(Some((2, 11_250.0)))), Step::Start { .. }), "the leader jumped 40 ms");
+        f.step(1_000_000, here(Some((2, 11_250.0))));
+        f.lead(led(10_024.0, 0), 1_600_000, None);
+        let heard = |us: i64| here(Some((2, 10_040.0 + us as f64 * 1.25 / 1000.0)));
+        assert_eq!(f.step(1_600_000, heard(1_600_000)), Step::Stay);
+        let Step::Slip { owed_ms, remake: true, .. } = f.step(1_600_000 + SETTLE_US, heard(1_600_000 + SETTLE_US)) else { panic!("put right at once") };
+        assert!((owed_ms - 16.0).abs() < 0.01, "{owed_ms} ms owed");
         // The leader on the next song: this one's own change is under way while it mixes, or at the end of
         // its song; else the leader went there another way.
         let mixing = Here { mix: Some([2, 3]), ..here(Some((2, 13_000.0))) };
@@ -796,10 +931,10 @@ mod tests {
         };
         let steps = settled(&[0.0, 0.0, 0.0, 120.0, 0.0, 0.0]);
         assert!(steps.iter().all(|s| *s == Step::Stay), "{steps:?}");
-        // The gap stepped (two readings agree): closed from then on.
+        // The gap stepped (two readings agree): closed at once.
         let steps = settled(&[0.0, 0.0, 0.0, 120.0, 120.0]);
         assert_eq!(steps[3], Step::Stay);
-        assert!(matches!(steps[4], Step::Slip { owed_ms, remake: false, .. } if (owed_ms - 120.0).abs() < 0.01), "{steps:?}");
+        assert!(matches!(steps[4], Step::Slip { owed_ms, remake: true, .. } if (owed_ms - 120.0).abs() < 0.01), "{steps:?}");
     }
 
     #[test]
@@ -815,7 +950,7 @@ mod tests {
         assert_eq!(f.step(odd_at, in_step(odd_at, 120.0)), Step::Stay);
         assert!(f.odd.is_some());
         f.leapt = true;
-        let Step::Start { ms, at_us, .. } = f.step(odd_at + 100_000, in_step(odd_at, 0.0)) else { panic!("started") };
+        let Step::Start { ms, at_us, .. } = f.step(odd_at + 100_000, in_step(odd_at, 2_000.0)) else { panic!("started") };
         let heard = |us: i64| here(Some((2, ms + (us - at_us) as f64 / 1000.0)));
         f.step(at_us, heard(at_us));
         f.step(at_us + SETTLE_US, heard(at_us + SETTLE_US));

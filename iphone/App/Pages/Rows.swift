@@ -108,6 +108,7 @@ struct ItemRow: View {
                     if item.station, current { Playing(moving: Nori.shared.now.playing).foregroundStyle(.white).frame(width: 18, height: 18).frame(width: 48, height: 48).background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: Radius.cover, style: .continuous)) }
                 }
                 .overlay(alignment: .bottomTrailing) { if let mark = item.mark { SourceMark(mark: mark) } }
+                .opens(item, radius: item.kind.lowercased().hasSuffix("artist") ? (featured ? 32 : 24) : Radius.cover)
                 .padding(.trailing, 12)
         }
     }
@@ -184,6 +185,7 @@ struct TopResult: View {
         .frame(height: 178)
         .background(look[.containerHigh])
         .clipShape(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
+        .opens(item, radius: Radius.tile)
         .contentShape(Rectangle())
         .padding(.horizontal, Space.gutter)
         .accessibilityElement(children: .contain)
@@ -294,6 +296,7 @@ struct Card: View {
                     }
                 }
                 .overlay(alignment: .bottomTrailing) { if let mark = item.mark { SourceMark(mark: mark) } }
+                .opens(item, radius: round ? side / 2 : Radius.card)
                 .padding(.bottom, round ? 7 : 8)
                 if round {
                     // Two lines, always: names that start alike are told apart by how they end.
@@ -344,6 +347,7 @@ struct MixCard: View {
         }
         .frame(width: width, height: width + 30)
         .clipShape(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
+        .opens(item, radius: Radius.tile)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Say.mix(item.count))
         .accessibilityAddTraits(.isButton)
@@ -425,7 +429,7 @@ private struct AlbumTile: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            Cover(id: item.cover, side: 44).overlay(alignment: .bottomTrailing) { if let mark = item.mark { SourceMark(mark: mark) } }.padding(.leading, 8)
+            Cover(id: item.cover, side: 44).overlay(alignment: .bottomTrailing) { if let mark = item.mark { SourceMark(mark: mark) } }.opens(item, radius: Radius.cover).padding(.leading, 8)
             VStack(alignment: .leading, spacing: 0) {
                 Text(item.title).type(14, .medium, most: 18).foregroundStyle(look.text).lineLimit(1)
                 ItemWords(text: item.subtitle, external: item.external, size: 12.5, most: 16).foregroundStyle(look.soft)
@@ -463,6 +467,7 @@ struct GenreTile: View {
         .background(look.raised)
         .clipShape(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous).strokeBorder(look.line, lineWidth: 0.5))
+        .opens(item, radius: Radius.tile)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
     }

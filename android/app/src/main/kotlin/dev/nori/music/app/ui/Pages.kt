@@ -25,14 +25,16 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
-import androidx.compose.ui.input.pointer.util.VelocityTracker1D
 import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.navigation.NavBackStackEntry
@@ -45,6 +47,7 @@ import androidx.navigation.compose.LocalOwnersProvider
 import androidx.navigation.createGraph
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import androidx.compose.ui.focus.focusProperties
 import kotlin.math.abs
@@ -70,9 +73,7 @@ class PageNavigator : Navigator<PageNavigator.Destination>(NAME) {
 
     /** The page now on top, for a crash's report ([dev.nori.music.Report.page]): its route, arguments filled in. */
     private fun noteTop() {
-        val top = state.backStack.value.lastOrNull() ?: return
-        val args = top.arguments
-        dev.nori.music.Report.page = top.destination.route?.replace(Regex("""\{(\w+)\}""")) { m -> args?.getString(m.groupValues[1]) ?: m.value }
+        dev.nori.music.Report.page = state.backStack.value.lastOrNull()?.address ?: return
     }
 
     override fun popBackStack(popUpTo: NavBackStackEntry, savedState: Boolean) {
@@ -94,6 +95,11 @@ class PageNavigator : Navigator<PageNavigator.Destination>(NAME) {
     }
 }
 
+/** The page's route, its arguments filled in. */
+private val NavBackStackEntry.address: String?
+    get() = destination.route?.replace(ARGUMENT) { m -> arguments?.getString(m.groupValues[1]) ?: m.value }
+private val ARGUMENT = Regex("""\{(\w+)\}""")
+
 /** One route of the app and what it shows, for [PageStack]'s graph. */
 fun NavGraphBuilder.addPage(route: String, content: @Composable (NavBackStackEntry) -> Unit) {
     addDestination(PageNavigator.Destination(provider.getNavigator(PageNavigator.NAME), content).also { it.route = route })
@@ -106,20 +112,32 @@ fun NavGraphBuilder.addPage(route: String, content: @Composable (NavBackStackEnt
  * number as [over]'s opacity alone, with nothing moving.
  */
 @Stable
-class PageChange(val over: NavBackStackEntry, val under: NavBackStackEntry, val pop: Boolean, val fade: Boolean, start: Float, val side: Float = 1f) {
+class PageChange(
+    val over: NavBackStackEntry, val under: NavBackStackEntry, val pop: Boolean, val fade: Boolean, start: Float, val side: Float = 1f,
+    /** Between two tabs. */
+    internal val tabbed: Boolean = false,
+) {
     var offset by mutableFloatStateOf(start)
     /** The page shown once this is over. */
     val target: NavBackStackEntry get() = if (pop) under else over
     /** Started running by itself; a change is run once. */
     internal var ran = false
-    /** Held by a swipe on [over], which needs that page's touches until the finger is up. */
+
+    /** [over] between the cover it was opened from, on [under], and the whole screen; null when it has none in sight. */
+    internal var zoom by mutableStateOf<PageZoom?>(null)
+    /** Whether that cover was looked for: once, when [under] is laid out. */
+    internal var sought = false
+    /** A swipe on the page holds it, so the page keeps its touches. */
     internal var swiped = false
+    /** The page on top is going, whatever is still to be shown of it. */
+    internal var gone = false
 }
 
 /**
- * The pages: a page opened fades in over the page that opened it, as a tab tapped does, with nothing moving.
- * Going back, the two pages cross-fade, each shifting a little the same way (stage.pageShift), neither crossing
- * the screen: run from rest by the back button or key, or held under the finger by a swipe on the page or
+ * The pages: a page opened from a cover grows out of it and goes back into it, a card held under the finger on the
+ * way back ([PageZoom]). Any other page fades in over the one that opened it, as a tab tapped does, with nothing
+ * moving, and going back, the two pages cross-fade, each shifting a little the same way (stage.pageShift), neither
+ * crossing the screen: run from rest by the back button or key, or held under the finger by a swipe on the page or
  * Android's back gesture from either edge, and, let go, finished or put back. A tab tapped from deep in a stack
  * pops, but fades all the same: Home and Library are siblings, not one under the other.
  *
@@ -158,6 +176,28 @@ class Pages(private val controller: NavHostController, val navigator: PageNaviga
     val change: PageChange? get() { shownVersion; return changing }
     private var changing: PageChange? = null
 
+    /** Each composed page's covers, by the page's entry. */
+    private val covers = HashMap<String, ZoomSources>()
+    internal fun coversOf(entry: NavBackStackEntry): ZoomSources = covers.getOrPut(entry.id) { ZoomSources() }
+    internal fun forget(entry: NavBackStackEntry) { covers.remove(entry.id) }
+
+    /** Where a finger last came down, and where the cover was that each open page came from: one page may have several. */
+    internal var pressed: Offset? = null
+    private val openedAt = HashMap<String, Offset>()
+    private var size = androidx.compose.ui.geometry.Size.Zero
+    internal fun sized(w: Int, h: Int) { width = w.toFloat(); size = androidx.compose.ui.geometry.Size(w.toFloat(), h.toFloat()) }
+
+    /** Finds the cover [c] goes between, once the page under it is laid out; a tab or motion made direct has none. */
+    internal fun seek(c: PageChange) {
+        if (c.sought || size.width <= 0f) return
+        val on = covers[c.under.id]?.takeIf { it.page?.isAttached == true } ?: return
+        c.sought = true
+        if (AppMotion.reduce || c.tabbed) return
+        val address = c.over.address ?: return
+        val source = on.find(address, if (c.pop) openedAt[c.over.id] else pressed) ?: return
+        c.zoom = PageZoom(on, source, address, size, coversOf(c.over), opening = !c.pop).also { if (!c.pop) openedAt[c.over.id] = it.at }
+    }
+
     /** Held by a finger (a swipe or the back gesture) rather than run by itself. */
     private var held = false
     private var running: Job? = null
@@ -187,13 +227,15 @@ class Pages(private val controller: NavHostController, val navigator: PageNaviga
         if (from == top) return moving
         val stack = navigator.backStack.value
         val alive = from in stack || from in navigator.transitions.value
-        val fade = tabbed || AppMotion.reduce
+        val tab = tabbed
         tabbed = false
         held = false
+        running?.cancel()
+        moving?.zoom?.end()
         changing = when {
             !alive -> null.also { settled = top }
-            from in stack -> PageChange(over = top, under = from, pop = false, fade = true, start = width)
-            else -> PageChange(over = from, under = top, pop = true, fade = fade, start = 0f)
+            from in stack -> PageChange(over = top, under = from, pop = false, fade = true, start = width, tabbed = tab)
+            else -> PageChange(over = from, under = top, pop = true, fade = tab || AppMotion.reduce, start = 0f, tabbed = tab).also { it.gone = true }
         }
         return changing
     }
@@ -204,6 +246,13 @@ class Pages(private val controller: NavHostController, val navigator: PageNaviga
         c.ran = true
         // Started after the frame the new page is first drawn in, however long that took, so none of it is skipped.
         withFrameNanos {}
+        if (changing !== c) return
+        seek(c)
+        val zoom = c.zoom
+        if (zoom != null) {
+            // Publish the job before waiting so a swipe can stop the spring on the frame it takes over.
+            coroutineScope { running = launch { zoom.fly(into = c.pop) } }
+        } else
         // A fade either way as long as the chrome's colours and the tab's own take, so a tab tapped ends at once.
         animate(c.offset, if (c.pop) width else 0f, animationSpec = if (c.fade) AppMotion.fadeIn() else AppMotion.page()) { v, _ -> c.offset = v }
         if (changing === c) settle(c.target)
@@ -211,6 +260,7 @@ class Pages(private val controller: NavHostController, val navigator: PageNaviga
 
     private fun settle(top: NavBackStackEntry) {
         settled = top
+        changing?.let { c -> c.zoom?.end(); if (c.over != top) openedAt.remove(c.over.id) }
         changing = null
         held = false
         shownVersion++
@@ -229,35 +279,65 @@ class Pages(private val controller: NavHostController, val navigator: PageNaviga
     fun canGoBack(stack: List<NavBackStackEntry>, edge: Boolean): Boolean =
         !asks && stack.size > 1 && (edge || stack.last().destination.route !in ROOTS)
 
-    /** Starts holding the page on top for a swipe back from [side] (1 the left edge, -1 the right); false when it cannot go. */
-    fun begin(edge: Boolean, side: Float = 1f): Boolean {
+    /**
+     * Starts holding the page on top, taken [at] a point of it, for a swipe back from [side] (1 the left edge, -1 the
+     * right); false when it cannot go. A page still growing out of its cover, or going back to its place, is taken
+     * hold of where it is.
+     */
+    fun begin(edge: Boolean, side: Float = 1f, at: Offset = Offset.Zero): Boolean {
         val stack = navigator.backStack.value
-        if (changing != null || width <= 0f || !canGoBack(stack, edge)) return false
+        if (width <= 0f || !canGoBack(stack, edge)) return false
         val under = stack[stack.size - 2]
+        val moving = changing
+        val zoom = moving?.zoom
+        if (moving != null) {
+            if (zoom == null || moving.gone || moving.over != stack.last() || moving.under != under) return false
+            running?.cancel()
+            navigator.settle()
+        }
         navigator.prepare(under)
         held = true
-        changing = PageChange(over = stack.last(), under = under, pop = true, fade = false, start = 0f, side = side).also { it.swiped = !edge }
+        val c = PageChange(over = stack.last(), under = under, pop = true, fade = false, start = 0f, side = side)
+        c.swiped = !edge
+        if (zoom != null) { c.zoom = zoom; c.sought = true } else seek(c)
+        c.zoom?.take(at, side)
+        changing = c
         shownVersion++
         return true
     }
 
-    /** Puts the page held at [x] px from its place, towards the side the swipe goes. */
-    fun dragTo(x: Float) { changing?.takeIf { held }?.offset = x.coerceIn(0f, width) }
+    /** Puts the page held at [x] px from its place, towards the side the swipe goes, the finger being [at]. */
+    fun dragTo(x: Float, at: Offset) {
+        val c = changing?.takeIf { held } ?: return
+        c.offset = x.coerceIn(0f, width)
+        // The page under was laid out only now.
+        if (!c.sought) { seek(c); c.zoom?.take(at, c.side) }
+        c.zoom?.follow(at)
+    }
 
     /**
-     * The finger let go at [velocity] px/s towards going back: the rest of the change runs. [commit] says whether to go back: when null,
-     * the motion decides - a flick, or past [COMMIT] of the width without the finger turning back. [flung]:
+     * The finger let go at [velocity] px/s towards going back ([speed] as the screen measures it): the rest of the
+     * change runs. [commit] says whether to go back: when null, the motion decides - a flick, or past [COMMIT] of the width without the finger turning back. [flung]:
      * the system decided it was a back from a gesture, which goes at least at a flick's speed - a quick edge
      * flick can end on one or two finger positions, too few to measure a speed from.
      */
-    fun release(velocity: Float, commit: Boolean? = null, flung: Boolean = false) {
+    fun release(velocity: Float, commit: Boolean? = null, flung: Boolean = false, speed: Offset = Offset.Zero) {
         val c = changing?.takeIf { held } ?: return
         val along = if (flung) maxOf(velocity, FLICK * 2f) else velocity
         val back = commit ?: (along > FLICK || c.offset > width * COMMIT && along > -FLICK)
+        c.gone = back
+        c.zoom?.letGo(speed)
+        if (c.swiped) { c.swiped = false; shownVersion++ }
         if (back) controller.popBackStack()
         running?.cancel()
         running = scope.launch {
-            if (back) {
+            // From rest, the page under may be laid out for the first time in this frame.
+            if (!c.sought) { withFrameNanos {}; seek(c) }
+            val zoom = c.zoom
+            if (zoom != null) {
+                zoom.fly(into = back)
+                if (changing === c) settle(if (back) c.under else c.over)
+            } else if (back) {
                 animate(c.offset, width, animationSpec = AppMotion.page(1f - c.offset / width)) { v, _ -> c.offset = v }
                 if (changing === c) settle(c.under)
             } else {
@@ -277,8 +357,8 @@ class Pages(private val controller: NavHostController, val navigator: PageNaviga
      */
     fun back() {
         when {
-            changing != null -> queued++
             begin(edge = true) -> release(0f, commit = true)
+            changing != null -> queued++
             else -> controller.popBackStack()
         }
     }
@@ -361,7 +441,7 @@ fun PageStack(controller: NavHostController, pages: Pages, start: String, store:
         else -> listOfNotNull(stack.getOrNull(stack.size - 2)?.takeIf { idle || it.id in composed }?.let { it to Role.HIDDEN }, top to Role.TOP)
     }
     androidx.compose.runtime.SideEffect { composed.clear(); shown.forEach { composed += it.first.id } }
-    Box(modifier.fillMaxSize().onSizeChanged { pages.width = it.width.toFloat() }.onFocusChanged { pages.focused = it.hasFocus }) {
+    Box(modifier.fillMaxSize().onSizeChanged { pages.sized(it.width, it.height) }.notesPress(pages).onFocusChanged { pages.focused = it.hasFocus }) {
         for ((entry, role) in shown) key(entry.id) {
             ShownPage(pages, entry, role, change) {
                 entry.LocalOwnersProvider(holder) { (entry.destination as PageNavigator.Destination).content(entry) }
@@ -388,15 +468,26 @@ private fun ShownPage(pages: Pages, entry: NavBackStackEntry, role: Role, change
         Role.OVER -> change?.pop == false
         Role.UNDER -> change?.pop == true
     }
-    val swipes = entry.destination.route !in Pages.ROOTS && (role == Role.TOP || role == Role.OVER && change?.swiped == true)
+    // A page on its way in can be swiped back already, and one held keeps the finger that holds it.
+    val swipes = entry.destination.route !in Pages.ROOTS && (role == Role.TOP || role == Role.OVER && change != null && (!change.gone || change.swiped))
+    // By its id: a tab tapped puts a copy of the entry in the stack, and the page it shows is the same one.
+    val covers = remember(pages, entry.id) { pages.coversOf(entry) }
+    androidx.compose.runtime.DisposableEffect(pages, entry.id) { onDispose { pages.forget(entry) } }
     Box(
         Modifier.fillMaxSize()
             .layout { measurable, constraints ->
                 val p = measurable.measure(constraints)
-                layout(p.width, p.height) { if (role != Role.HIDDEN) p.place(0, 0) }
+                layout(p.width, p.height) {
+                    // Before it is first drawn, so a page opened stands in its cover from the first frame.
+                    if (role == Role.OVER && change != null) pages.seek(change)
+                    if (role != Role.HIDDEN) p.place(0, 0)
+                }
             }
+            // Outside the card, whose own place and size follow the finger.
+            .swipeBack(pages, enabled = swipes)
             .graphicsLayer {
                 val c = change ?: return@graphicsLayer
+                c.zoom?.let { z -> if (role == Role.OVER) z.card(this) else if (role == Role.UNDER) z.under(this); return@graphicsLayer }
                 val w = pages.width.takeIf { it > 0f } ?: return@graphicsLayer
                 val gone = (c.offset / w).coerceIn(0f, 1f)
                 val shift = c.side * stage.pageShift.dp.toPx()
@@ -406,8 +497,13 @@ private fun ShownPage(pages: Pages, entry: NavBackStackEntry, role: Role, change
                     role == Role.UNDER && !c.fade -> { alpha = gone; translationX = -shift * (1f - gone) }
                 }
             }
-            .drawBehind { if (change?.fade == true) drawRect(background) }
-            .swipeBack(pages, enabled = swipes),
+            .onPlaced { covers.page = it }
+            .drawWithContent {
+                val zoom = change?.zoom?.takeIf { role == Role.OVER }
+                if (change?.fade == true || zoom != null) drawRect(background)
+                drawContent()
+                zoom?.lent?.let { drawLayer(it) }
+            },
     ) {
         val tv = LocalTv.current
         val start = remember { androidx.compose.ui.focus.FocusRequester() }
@@ -415,7 +511,9 @@ private fun ShownPage(pages: Pages, entry: NavBackStackEntry, role: Role, change
         // page (Back from the album opened from it) lands on what it was on.
         val entered = remember { mutableStateOf(false) }
         val self = remember { androidx.compose.ui.focus.FocusRequester() }
-        CompositionLocalProvider(LocalPageFront provides front, LocalPageOnTop provides (role == Role.TOP), LocalPageFocusStart provides start) {
+        CompositionLocalProvider(
+            LocalPageFront provides front, LocalPageOnTop provides (role == Role.TOP), LocalPageFocusStart provides start, LocalZoomSources provides covers,
+        ) {
             Box(
                 Modifier.fillMaxSize().padding(start = outStart, end = outEnd)
                     .then(if (front) Modifier.focusRequester(pages.focus) else Modifier)
@@ -443,6 +541,11 @@ private fun ShownPage(pages: Pages, entry: NavBackStackEntry, role: Role, change
     }
 }
 
+/** Notes where each finger comes down, before anything on the page takes it. */
+private fun Modifier.notesPress(pages: Pages): Modifier = pointerInput(pages) {
+    awaitEachGesture { pages.pressed = awaitFirstDown(requireUnconsumed = false, pass = androidx.compose.ui.input.pointer.PointerEventPass.Initial).position }
+}
+
 /** The swipe right on a page that takes it back; a child that takes the drag (a row of covers, a slider) keeps it. */
 private fun Modifier.swipeBack(pages: Pages, enabled: Boolean): Modifier = if (!enabled) this else pointerInput(pages) {
     val slop = viewConfiguration.touchSlop
@@ -460,7 +563,7 @@ private fun Modifier.swipeBack(pages: Pages, enabled: Boolean): Modifier = if (!
             dy += d.y
             if (abs(dy) > slop && abs(dy) >= abs(dx)) return@awaitEachGesture
             if (dx > slop && dx > abs(dy) * 1.5f) {
-                if (!pages.begin(edge = false)) return@awaitEachGesture
+                if (!pages.begin(edge = false, at = change.position)) return@awaitEachGesture
                 change.consume()
                 break
             }
@@ -469,11 +572,12 @@ private fun Modifier.swipeBack(pages: Pages, enabled: Boolean): Modifier = if (!
         var x = 0f
         val done = drag(down.id) { change ->
             x = (x + change.positionChange().x).coerceAtLeast(0f)
-            pages.dragTo(x)
+            pages.dragTo(x, change.position)
             tracker.addPointerInputChange(change)
             change.consume()
         }
-        pages.release(if (done) tracker.calculateVelocity().x else 0f, commit = if (done) null else false)
+        val v = if (done) tracker.calculateVelocity() else androidx.compose.ui.unit.Velocity.Zero
+        pages.release(v.x, commit = if (done) null else false, speed = Offset(v.x, v.y))
     }
 }
 
@@ -490,24 +594,25 @@ fun EdgeBack(pages: Pages, sheet: PlayerSheet) {
         // swipe, while the first page is still leaving, is a back of its own, run after it.
         var side = 0f
         var start = Float.NaN
-        val speed = VelocityTracker1D(isDataDifferential = false)
+        val speed = VelocityTracker()
         try {
             dev.nori.music.logged("back failed") {
                 events.collect { e ->
                     if (start.isNaN()) {
                         start = e.touchX
                         side = if (e.swipeEdge == androidx.activity.BackEventCompat.EDGE_RIGHT) -1f else 1f
-                        if (!pages.begin(edge = true, side = side)) side = 0f
+                        if (!pages.begin(edge = true, side = side, at = Offset(e.touchX, e.touchY))) side = 0f
                     }
                     if (side == 0f) return@collect
-                    pages.dragTo((e.touchX - start) * side)
-                    speed.addDataPoint(android.os.SystemClock.uptimeMillis(), (e.touchX - start) * side)
+                    val at = Offset(e.touchX, e.touchY)
+                    pages.dragTo((e.touchX - start) * side, at)
+                    speed.addPosition(android.os.SystemClock.uptimeMillis(), at)
                 }
                 // The back key, with no gesture, runs from rest; a gesture the system took as back goes at a flick's speed at least.
                 when {
                     start.isNaN() -> pages.back()
                     side == 0f -> pages.back()
-                    else -> pages.release(speed.calculateVelocity(), commit = true, flung = true)
+                    else -> speed.calculateVelocity().let { v -> pages.release(v.x * side, commit = true, flung = true, speed = Offset(v.x, v.y)) }
                 }
             }
         } catch (e: kotlinx.coroutines.CancellationException) {

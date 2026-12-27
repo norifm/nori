@@ -117,7 +117,7 @@ fun SearchScreen(actions: ActionsViewModel, vm: SearchViewModel = viewModel()) {
                     item(key = "genres") { SectionTitle(say.librarySection(dev.nori.music.ffi.settings.LibrarySection.GENRES), onMore = { nav.librarySection(dev.nori.music.ffi.settings.LibrarySection.GENRES) }, first = shown.history.isEmpty()) }
                     items(browse.genres.chunked(2), key = { "g-" + it.first().name }) { pair ->
                         Row(Modifier.padding(start = Space.gutter, end = Space.gutter, bottom = GRID_GAP), horizontalArrangement = Arrangement.spacedBy(GRID_GAP)) {
-                            pair.forEach { g -> GenreCard(g.name, g.songCount, vm.cover(g.coverArt, CoverSize.ROW), { nav.genre(g.name) }, Modifier.weight(1f)) }
+                            pair.forEach { g -> GenreCard(g.name, g.songCount, vm.cover(g.coverArt, CoverSize.ROW), { nav.genre(g.name) }, Modifier.weight(1f).opensFrom("genre/${g.name}", Radius.tile)) }
                             if (pair.size == 1) androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
                         }
                     }
@@ -332,13 +332,19 @@ private fun TopResultCard(t: dev.nori.music.ffi.library.SearchItem, r: SearchRes
             Top(p.name, p.songCount?.takeIf { it > 0u }?.let { say.songs(it.toInt()) } ?: p.comment.orEmpty(), p.coverArt, remember(p.id) { isProviderId(p.id) }, { vm.remember(); nav.playlist(p.id, p) }, { vm.remember(); actions.play(dev.nori.music.app.vm.CardItem.OfPlaylist(p)) })
         }
     }
+    val address = when (t.kind) {
+        SearchKind.SONGS -> null
+        SearchKind.ALBUMS -> "album/${r.albums[at].id}"
+        SearchKind.ARTISTS -> "artist/${r.artists[at].id}"
+        SearchKind.PLAYLISTS -> "playlist/${r.playlists[at].id}"
+    }
     val scheme = MaterialTheme.colorScheme
     val enabled = cloud.enabled(top.remote)
     val page = scheme.surfaceContainerHigh
     val ink = scheme.onSurface
     val url = vm.cover(top.cover, CoverSize.CARD)
     Box(
-        Modifier.fillMaxWidth().padding(horizontal = Space.gutter).height(TOP_HEIGHT).then(cloud.style(top.remote)).clip(TileShape).background(page)
+        Modifier.fillMaxWidth().padding(horizontal = Space.gutter).height(TOP_HEIGHT).opensFrom(address, Radius.tile).then(cloud.style(top.remote)).clip(TileShape).background(page)
             .secondaryClick(hold.takeIf { enabled }).combinedClickable(enabled = enabled, onClick = top.open, onLongClick = hold).testTag("search-top"),
     ) {
         Row {
@@ -403,7 +409,7 @@ private fun FoundArtist(a: dev.nori.music.ffi.model.Artist, vm: SearchViewModel,
     ArtistCard(
         a.name, remember(a.albumCount, say) { a.albumCount?.takeIf { it > 0u }?.let { say.albums(it.toInt()) }.orEmpty() }, vm.cover(a.coverArt, CoverSize.ROW), size,
         onClick = { vm.remember(); nav.artist(a.id, a) }, modifier = modifier.then(cloud.style(a.isExternal)), remote = a.isExternal, onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfArtist(a)) },
-        mark = a.source, enabled = cloud.enabled(a.isExternal),
+        mark = a.source, enabled = cloud.enabled(a.isExternal), opens = "artist/${a.id}",
     )
 }
 
@@ -417,7 +423,7 @@ private fun FoundPlaylist(p: dev.nori.music.ffi.model.Playlist, vm: SearchViewMo
     CoverCard(
         p.name, line, vm.cover(p.coverArt, CoverSize.CARD), 120.dp, { vm.remember(); nav.playlist(p.id, p) },
         modifier.then(cloud.style(remote)), fill = fill, remote = remote, enabled = cloud.enabled(remote),
-        onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfPlaylist(p)) }, mark = p.source,
+        onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfPlaylist(p)) }, mark = p.source, opens = "playlist/${p.id}",
     )
 }
 

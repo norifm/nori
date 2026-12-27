@@ -1,7 +1,7 @@
 //! The listener's own timing for a song's lyrics: a step sooner or later takes the place of the vocal
 //! sync check's offset, kept per song and per set of words, and reset gives the check's back.
 
-use nori_look::lyrics::NUDGE_STEP_MS;
+use nori_look::lyrics::{LineStarts, NUDGE_STEP_MS};
 use nori_model::{Lyrics, LyricsTiming};
 use nori_settings::lyrics_sources::LyricsOrigin;
 
@@ -74,24 +74,44 @@ const WIDGET_WAIT_MIN_MS: i64 = 50;
 /// Slowest speed the wait is scaled by.
 const WIDGET_SPEED_MIN: f32 = 0.1;
 
-/// The lines a one-line view shows for `lyrics` with the playhead at `position_ms` while playing at
-/// `speed`; none when no line has words. Unsynced lyrics show their first two lines with words.
-#[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn widget_lines(lyrics: Lyrics, position_ms: i64, speed: f32) -> Option<WidgetLines> {
-    let said = |from: usize| lyrics.lines.iter().enumerate().skip(from).find(|(_, l)| !l.text.trim().is_empty()).map(|(i, _)| i as u32);
-    let first = said(0)?;
-    if !lyrics.synced {
-        return Some(WidgetLines { line: Some(first), next: said(first as usize + 1), wait_ms: None });
+/// An immutable index into one accepted set of lyrics. A seek only changes the query.
+#[cfg_attr(feature = "ffi", derive(uniffi::Object))]
+pub struct WidgetTiming {
+    starts: Option<LineStarts>,
+    offset_ms: i64,
+    /// Indices with words, in source order. Blank lines still count for the next wake.
+    words: Vec<u32>,
+}
+
+impl WidgetTiming {
+    pub(crate) fn new(lyrics: &Lyrics) -> Option<Self> {
+        let words: Vec<_> = lyrics.lines.iter().enumerate().filter(|(_, l)| !l.text.trim().is_empty()).map(|(i, _)| i as u32).collect();
+        if words.is_empty() {
+            return None;
+        }
+        let starts = lyrics.synced.then(|| LineStarts::new(lyrics.lines.iter().map(|l| l.start_ms).collect()));
+        Some(Self { starts, offset_ms: lyrics.timing.offset_ms(), words })
     }
-    let t = position_ms + lyrics.timing.offset_ms();
-    let at = crate::look::clock_on(&lyrics, 0).timing().sung_line(t);
-    let ahead = at.map_or(0, |i| i + 1);
-    let wait_ms = lyrics.lines.get(ahead).map(|l| (((l.start_ms - t) as f32 / speed.max(WIDGET_SPEED_MIN)) as i64).max(WIDGET_WAIT_MIN_MS) as u64);
-    Some(WidgetLines {
-        line: at.filter(|&i| !lyrics.lines[i].text.trim().is_empty()).map(|i| i as u32),
-        next: said(ahead),
-        wait_ms,
-    })
+}
+
+#[cfg_attr(feature = "ffi", uniffi::export)]
+impl WidgetTiming {
+    /// Unsynced lyrics stay on the first two lines with words.
+    pub fn at(&self, position_ms: i64, speed: f32) -> WidgetLines {
+        let Some(starts) = &self.starts else {
+            return WidgetLines { line: Some(self.words[0]), next: self.words.get(1).copied(), wait_ms: None };
+        };
+        let t = position_ms + self.offset_ms;
+        let at = starts.sung_line(t);
+        let ahead = at.map_or(0, |i| i + 1);
+        let (line, next) = match at.map(|i| self.words.binary_search(&(i as u32))) {
+            None => (None, 0),
+            Some(Ok(i)) => (Some(self.words[i]), i + 1),
+            Some(Err(i)) => (None, i),
+        };
+        let wait_ms = starts.start_ms(ahead).map(|start| (((start - t) as f32 / speed.max(WIDGET_SPEED_MIN)) as i64).max(WIDGET_WAIT_MIN_MS) as u64);
+        WidgetLines { line, next: self.words.get(next).copied(), wait_ms }
+    }
 }
 
 #[cfg(test)]
@@ -124,7 +144,7 @@ mod tests {
 
     fn widget(timing: LyricsTiming, synced: bool, at: i64, speed: f32, lines: &[(i64, &str)]) -> Option<WidgetLines> {
         let lines = lines.iter().map(|&(start_ms, text)| LyricLine { start_ms, text: text.into(), ..Default::default() }).collect();
-        widget_lines(Lyrics { synced, lines, timing, ..Default::default() }, at, speed)
+        WidgetTiming::new(&Lyrics { synced, lines, timing, ..Default::default() }).map(|widget| widget.at(at, speed))
     }
 
     #[test]

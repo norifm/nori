@@ -17,7 +17,7 @@ use std::sync::Arc;
 use parking_lot::{Condvar, Mutex};
 
 use crate::arriving::{Abandon, Listening};
-use crate::source::{open_watched, ByteSource, Cancel, Fetching, OpenError, Waits};
+use crate::source::{open_watched, ByteSource, Cancel, Fetching, OpenError, Waits, LOCKED_REST, LOCKED_TRIES};
 
 /// Read size, as the loader's.
 const CHUNK: usize = 256 * 1024;
@@ -276,11 +276,18 @@ impl Ahead {
                 entry.leave();
                 return;
             }
+            let mut locked = 0;
             let opened = loop {
                 match open_watched(bytes, &song.url, Some(&song.key), from, request) {
                     // Another way to the song before any of its bytes: that way. After some, the part
                     // is dropped rather than spliced onto another source's bytes.
                     Err(OpenError::Moved) if from == 0 => {}
+                    Err(OpenError::Locked) if locked < LOCKED_TRIES && !request.closed() && self.wanted(&song.key) => {
+                        locked += 1;
+                        if !self.fetching.rest(LOCKED_REST) {
+                            std::thread::sleep(LOCKED_REST);
+                        }
+                    }
                     opened => break opened,
                 }
             };

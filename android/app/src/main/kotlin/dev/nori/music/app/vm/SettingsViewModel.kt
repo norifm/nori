@@ -590,6 +590,9 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     /** Opens the profile in use again after it did not open. */
     fun retryOpen() = nori.retryOpen()
 
+    /** Counts what sync brought ([dev.nori.music.Nori.syncs]). */
+    val syncs: StateFlow<Int> = nori.syncs
+
     /** What each saved profile that doesn't open here waits for, by its id: a list shows those unavailable. */
     val profileWaits: StateFlow<Map<String, dev.nori.music.ffi.ProfileWait>> =
         combine(prefs.map { it.servers to it.pluginsOff }.distinctUntilChanged(), nori.plugins.cards, nori.plugins.providers) { (servers, _), _, _ -> servers }
@@ -668,12 +671,28 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
         }
     }
 
+    private val _refusedLogin = MutableStateFlow<SavedServer?>(null)
+
+    /** The profile whose server came to refuse its login, until the question to sign in again is answered. */
+    val refusedLogin: StateFlow<SavedServer?> = _refusedLogin
+
+    fun refusedLoginAnswered() {
+        _refusedLogin.value = null
+    }
+
     // Each time the open profile's rules change (it opened, or its account changed under it), a session the
     // provider ended offers to sign in again, until told not to, and closes once it is back (the core's `sign_in_due`);
     // the profile keeps the account's picture as it is now.
     init {
         viewModelScope.launch {
+            var before: Pair<String, dev.nori.music.ffi.library.ProfileRules>? = null
             nori.reportedRules.collect { reported ->
+                val known = before?.takeIf { it.first == reported?.first }?.second?.signedOut.orEmpty()
+                before = reported
+                val signedOut = reported?.second?.signedOut.orEmpty()
+                val refused = signedOut.firstOrNull { it !in known }
+                if (refused != null) _refusedLogin.value = prefs.value.servers.firstOrNull { it.id == refused }
+                else _refusedLogin.update { asked -> asked?.takeIf { it.id in signedOut } }
                 if (reported != null) {
                     logged("sign-in due") { nori.signInDue(null)?.let(::signInOn) }
                     logged("account picture") { nori.keepAccountPicture() }
@@ -1337,7 +1356,7 @@ fun sourceName(prefs: StoredPrefs, p: SavedServer, pluginNames: Map<String, Stri
 /** What [member] is called among [members], its group's (the core's `member_label`), else its provider's name ([pluginNames] for a plugin's). */
 fun memberName(members: List<SavedServer>, member: SavedServer, pluginNames: Map<String, String>): String =
     dev.nori.music.ffi.settings.memberLabel(members, member).ifBlank {
-        dev.nori.music.app.ui.say.provider(member.kind, (member.kind as? dev.nori.music.ffi.settings.ServerKind.Plugin)?.id?.let(pluginNames::get)).name
+        dev.nori.music.app.ui.say.provider(member.kind, (member.kind as? dev.nori.music.ffi.settings.ServerKind.Plugin)?.let { pluginNames[it.id] ?: dev.nori.music.ffi.settings.pluginCalled(member) }).name
     }
 
 /** The most read of a file picked to be restored or imported: a video picked by mistake is no backup, cut short or whole. */

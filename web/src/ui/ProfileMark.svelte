@@ -1,8 +1,9 @@
 <script lang="ts">
   // A profile's mark on a circle, as its icon says: its letter, its provider's mark (a server's glyph, a
-  // folder for local files, people for a group), one of Iconoir's faces, or the picture picked for it
-  // (`picture`, its name), on the bare circle while it is read and as its letter where it can't be.
-  // `side` its width, px.
+  // folder for local files, people for a group, the letter of a plugin, whose own mark a browser hasn't
+  // got), one of Iconoir's faces, or a picture: the one picked for it (`picture`, its name), on the bare
+  // circle while it is read, or its account's (`picture`, its address) in the letter's place; its letter
+  // where neither can be shown. `side` its width, px.
   import { holdPicture, pictureUrl } from "../state/pictures.svelte";
   import type { ProfileIcon } from "../state/types";
   import Icon from "./Icon.svelte";
@@ -21,10 +22,14 @@
     if (icon === "Picture" && picture) return holdPicture(picture);
   });
   const url = $derived(icon === "Picture" && picture ? pictureUrl(picture) : null);
+  /** The account's picture that didn't load. */
+  let failed = $state<string | null>(null);
+  const account = $derived(icon === "Letter" && picture !== failed ? picture : null);
+  const plugin = $derived(!["subsonic", "local", "group"].includes(kind));
 </script>
 
 <span class="mark" style:--side="{side}px" data-icon={icon}
-  >{#if icon === "Picture" && url}<img src={url} alt="" />{:else if icon === "Picture" && url === undefined}{:else if icon === "Letter" || icon === "Picture"}{letter}{:else}<Icon name={icon === "Provider" && kind === "local" ? "folder" : icon === "Provider" && kind === "group" ? "community" : glyphs[icon]} />{/if}</span
+  >{#if icon === "Picture" && url}<img src={url} alt="" />{:else if icon === "Picture" && url === undefined}{:else if account}<img src={account} alt="" referrerpolicy="no-referrer" onerror={() => (failed = account)} />{:else if icon === "Letter" || icon === "Picture" || (icon === "Provider" && plugin)}{letter}{:else}<Icon name={icon === "Provider" && kind === "local" ? "folder" : icon === "Provider" && kind === "group" ? "community" : glyphs[icon]} />{/if}</span
 >
 
 <style>

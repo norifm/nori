@@ -129,6 +129,7 @@ impl Core {
         let tx = c.transaction()?;
         tx.execute("DELETE FROM mixed_playlist_songs WHERE server=sid() AND playlist=?1", [&id])?;
         tx.execute("DELETE FROM mixed_playlists WHERE server=sid() AND id=?1", [&id])?;
+        crate::imported::forget(&tx, true, &id)?;
         tx.commit()?;
         Ok(())
     }

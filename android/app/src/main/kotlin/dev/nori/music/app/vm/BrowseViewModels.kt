@@ -321,8 +321,8 @@ class HomeViewModel(app: Application) : NoriViewModel(app) {
      */
     val ui: StateFlow<Load<HomeUi>> = combine(nori.settings.prefs, nori.opens, nori.reportedRules, nori.plugins.homeVersion, nori.plugins.systemLocale) { p, (key, core), _, feedVersion, locale ->
         // Built anew as the profile opens (a group once its members are open), as its rules change and as a
-        // member is added or removed (the group opens again with another core).
-        HomeKey(p.homeRows, dev.nori.music.ffi.settings.serverDb(key), core, nori.rules, feedVersion, p.offlineMode, p.language, locale).takeIf { key == p.activeServerId }
+        // member is added or removed (the group opens again with another core); a refused login leaves the page be.
+        HomeKey(p.homeRows, dev.nori.music.ffi.settings.serverDb(key), core, nori.rules.copy(signedOut = emptyList()), feedVersion, p.offlineMode, p.language, locale).takeIf { key == p.activeServerId }
     }.filterNotNull().distinctUntilChanged().flatMapLatest { key ->
         if (key != homeKey) select(null)
         homeKey = key
@@ -957,7 +957,7 @@ class LibraryAllViewModel(app: Application) : NoriViewModel(app) {
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    val shelves: StateFlow<Load<Shelves>> = combine(nori.opens, nori.reportedRules, order) { (_, core), _, choice -> Triple(core, nori.rules, choice) }
+    val shelves: StateFlow<Load<Shelves>> = combine(nori.opens, nori.reportedRules, order) { (_, core), _, choice -> Triple(core, nori.rules.copy(signedOut = emptyList()), choice) }
         // Anew as the profile opens and as its rules change (which sections it offers, whether it keeps an index).
         .distinctUntilChanged()
         .flatMapLatest { (core, _, choice) ->

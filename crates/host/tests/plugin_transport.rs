@@ -136,8 +136,8 @@ fn each_member_of_a_group_is_served_as_its_own_account() {
     let (open, a_net, b_net) = (Arc::new(Connections::default()), Arc::new(Connections::default()), Arc::new(Connections::default()));
     let session = r.client(&group, open.clone());
     r.kinds.set_transport(open.clone());
-    let a = session.core().open_source(r.path.clone(), a, a_net.clone(), Default::default()).unwrap();
-    session.core().open_source(r.path.clone(), b, b_net.clone(), Default::default()).unwrap();
+    let a = session.core().clone().open_source(r.path.clone(), a, a_net.clone(), Default::default()).unwrap();
+    session.core().clone().open_source(r.path.clone(), b, b_net.clone(), Default::default()).unwrap();
     let who = |source: &str| match block_on(session.clone().in_source(&Some(source.into())).unwrap().read_now(Read::SongById { id: "who".into() })) {
         Ok(Page::OneSong { v: Some(song) }) => song.title,
         other => panic!("{other:?}"),
@@ -165,8 +165,8 @@ fn a_members_playlist_played_while_it_comes_follows_on() {
     let net = Arc::new(Connections { hold: Some(Mutex::new(held)), ..Default::default() });
     let session = r.client(&group, net.clone());
     r.kinds.set_transport(net.clone());
-    session.core().open_source(r.path.clone(), a, net.clone(), Default::default()).unwrap();
-    session.core().open_source(r.path.clone(), b, net, Default::default()).unwrap();
+    session.core().clone().open_source(r.path.clone(), a, net.clone(), Default::default()).unwrap();
+    session.core().clone().open_source(r.path.clone(), b, net, Default::default()).unwrap();
     let origin = PageOrigin::of(OriginKind::Playlist, "test-long", Some("a".into()));
     let queue = &session.core().session;
     let mut started = false;
