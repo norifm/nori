@@ -270,7 +270,7 @@ class PlaybackService : MediaLibraryService() {
         // core handed a failure to the bridge.
         offlineBridge = OfflineBridge(this, player, { nori.coreNow }, { nori.client }, nori.session, scope, ::applyEdit, ::skipAfterError)
         player.onBridge = ::bridge
-        player.onOutputPlayingChanged = { scrobbler.onPlaying(it && player.isPlaying) }
+        player.onOutputPlayingChanged = { on, creditMs -> scrobbler.onPlaying(on && player.isPlaying, creditMs) }
         // Paused a long while: the engine let its output go and opens it again on play. The session stays
         // paused, its notification with it (onUpdateNotificationAsync); the place is saved in case the process
         // goes meanwhile.
@@ -622,6 +622,7 @@ class PlaybackService : MediaLibraryService() {
                 sounded = true
                 nori.session.queuePlaying()
             }
+            scrobbler.onPlaying(isPlaying && player.outputPlaying)
             observer?.playing(isPlaying)
             nori.sync.playing(isPlaying)
             announce()

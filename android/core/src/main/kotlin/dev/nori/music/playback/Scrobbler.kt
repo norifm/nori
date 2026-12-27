@@ -13,8 +13,9 @@ import kotlinx.coroutines.launch
  * profile's scrobbling accounts.
  */
 class Scrobbler(private val nori: Nori, private val scope: CoroutineScope) {
-    fun onPlaying(playing: Boolean) {
-        nori.session.scrobblePlaying(playing, SystemClock.elapsedRealtime(), System.currentTimeMillis())?.let(::dispatch)
+    fun onPlaying(playing: Boolean, creditMs: Long = 0L) {
+        val credit = if (playing) creditMs.coerceAtLeast(0L) else 0L
+        nori.session.scrobblePlaying(playing, SystemClock.elapsedRealtime() - credit, System.currentTimeMillis() - credit)?.let(::dispatch)
     }
 
     /** The player's song changed to [id] ([why]). */

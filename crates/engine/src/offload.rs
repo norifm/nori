@@ -529,6 +529,21 @@ impl Offload {
         self.started() && self.t.heard_at > 0
     }
 
+    /// Milliseconds already presented since playback last started, bounded by wall elapsed time.
+    pub(crate) fn presented_since_play_ms(&self) -> i64 {
+        if !self.presenting() {
+            return 0;
+        }
+        let Some((start_ms, start_frames)) = self.t.play_clock else { return 0 };
+        let rate = self.rate() as u128;
+        if rate == 0 {
+            return 0;
+        }
+        let frames_ms = (self.t.heard_at.saturating_sub(start_frames) as u128 * 1000 / rate) as i64;
+        let elapsed_ms = (self.now_ms - start_ms).max(0);
+        frames_ms.min(elapsed_ms).max(0)
+    }
+
     /// A track is playing, so this path's watchdog judges stalls ([`Offload::stuck`]).
     pub(crate) fn watching(&self) -> bool {
         self.started()
@@ -1149,6 +1164,13 @@ impl Offload {
             return false;
         }
         if self.t.strikes > 0 || self.t.eos == Eos::Due || self.t.head.lower.is_some() || self.t.stamp.lower.is_some() {
+            return false;
+        }
+        // Keep the CPU awake until the first frame is observed (bounded by FIRST_FRAME_MS).
+        if self.t.heard_at == 0
+            && self.t.written_frames > 0
+            && self.t.play_clock.is_some_and(|(start, _)| start + *FIRST_FRAME_MS.last().unwrap() > self.now_ms)
+        {
             return false;
         }
         // A platform that never asked is topped up on the engine's time.

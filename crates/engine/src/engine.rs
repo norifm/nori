@@ -147,7 +147,8 @@ pub enum Event {
     /// Playback ran dry waiting for a song's bytes (`true`), or resumed.
     Buffering(bool),
     /// Listening started or stopped. Offload can be Playing before the first frame reaches the output.
-    OutputPlaying(bool),
+    /// `jumps`: as [`Event::Song`]'s. `credit_ms`: offload audio already presented before first observation.
+    OutputPlaying { playing: bool, jumps: u64, credit_ms: i64 },
     /// Playback stopped by itself (the queue's rules). `plays`: see [`Engine::superseded`].
     Stopped { plays: u64 },
     /// What a live stream announces, when playback reaches it.
@@ -1032,6 +1033,7 @@ struct Told {
     /// Music was heard playing at the last report, through any jump since.
     audible: bool,
     output_playing: bool,
+    output_playing_jumps: u64,
     /// A start or jump is not heard yet: its place is said again on the first output clock reading that
     /// has it, the output's delay off the place said as it was made.
     awaiting_audio: bool,
@@ -3350,10 +3352,17 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         let was = self.told.output_playing;
         self.told.output_playing = false;
         self.report_status(now);
+        let jumps = self.made();
         // Say the song first, so a start belongs to the new entry even after a jump.
-        if self.told.output_playing != was {
+        if self.told.output_playing != was || (self.told.output_playing && jumps != self.told.output_playing_jumps) {
+            self.told.output_playing_jumps = jumps;
             self.status.lock().output_playing = self.told.output_playing;
-            (self.events)(Event::OutputPlaying(self.told.output_playing));
+            let credit_ms = if self.told.output_playing {
+                self.chip().map_or(0, Offload::presented_since_play_ms)
+            } else {
+                0
+            };
+            (self.events)(Event::OutputPlaying { playing: self.told.output_playing, jumps, credit_ms });
         }
     }
 

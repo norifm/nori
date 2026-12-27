@@ -1053,7 +1053,10 @@ fn offload_scrobble_waits_for_the_first_frame() {
     let announcements = || {
         let now = rig.now_ms();
         rig.events.lock().drain(..).filter_map(|e| match e {
-            Event::OutputPlaying(on) => session.scrobble_playing(on, now, 10_000 + now)?.playing,
+            Event::OutputPlaying { playing, credit_ms, .. } => {
+                let credit = if playing { credit_ms.max(0) } else { 0 };
+                session.scrobble_playing(playing, now - credit, 10_000 + now - credit)?.playing
+            }
             _ => None,
         }).map(|song| song.id).collect::<Vec<_>>()
     };
@@ -1087,7 +1090,8 @@ fn offload_scrobble_waits_for_the_first_frame() {
     rig.run(200);
     assert_eq!(fake.0.lock().played, 4_410);
     assert_eq!(announcements(), ["a"]);
-    let started = 10_000 + rig.now_ms();
+    // 4,410 frames at 44,100 Hz = 100 ms already presented before observation.
+    let started = 10_000 + rig.now_ms() - 100;
     rig.engine.pause_now();
     rig.run(100);
     rig.engine.play();
@@ -1114,15 +1118,22 @@ fn offload_scrobble_after_a_slow_chip_start() {
     let rig = Rig::new(server, vec![("a".into(), "mp3".into(), 15_000)], app(), Some(fake.clone()), offload());
     rig.engine.play_at(0, 0);
     rig.run(1_050);
-    let starts = || rig.events.lock().iter().filter(|e| **e == Event::OutputPlaying(true)).count();
+    let starts = || rig.events.lock().iter().filter(|e| matches!(e, Event::OutputPlaying { playing: true, .. })).count();
+    let credited = || rig.events.lock().iter().find_map(|e| match e {
+        Event::OutputPlaying { playing: true, credit_ms, .. } => Some(*credit_ms),
+        _ => None,
+    }).unwrap_or(0);
     assert_eq!(fake.0.lock().written, 15 * 44_100);
     assert_eq!(fake.0.lock().played, 0);
     assert_eq!(starts(), 0);
+    assert!(rig.engine.status().awake, "CPU stays awake during startup first-frame window");
 
     // No position updates, platform requests or other wakes.
     fake.0.lock().stalled = false;
     rig.run(2_000);
     let started = starts();
+    let credit_ms = credited();
+    assert!(credit_ms >= 900, "expected pre-observation offload audio credited, got {credit_ms} ms");
     let sleeps = rig.time.clock.sleeps();
     rig.run(10_000);
     let extra = rig.time.clock.sleeps() - sleeps;

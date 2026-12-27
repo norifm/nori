@@ -2263,7 +2263,10 @@ impl Handle {
             Event::Song { id, .. } => Some(q.scrobble_track(Some(id.clone()), TrackChange::Moved, playing(), now, wall, tz)),
             Event::Looped { id, .. } => Some(q.scrobble_track(Some(id.clone()), TrackChange::Looped, playing(), now, wall, tz)),
             Event::State(State::Ended) => Some(q.scrobble_track(None, TrackChange::Ended, false, now, wall, tz)),
-            Event::OutputPlaying(on) => q.scrobble_playing(*on, now, wall),
+            Event::OutputPlaying { playing, credit_ms, .. } => {
+                let credit = if *playing { (*credit_ms).max(0) } else { 0 };
+                q.scrobble_playing(*playing, now - credit, wall - credit)
+            }
             _ => None,
         };
         if let Some(send) = send.filter(|s| s.counted.is_some() || s.playing.is_some()) {
