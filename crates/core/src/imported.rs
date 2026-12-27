@@ -422,6 +422,28 @@ mod tests {
     }
 
     #[test]
+    fn a_confirmed_delete_stands_when_a_second_replay_already_dropped_the_write() {
+        let (c, fake) = client(NetProfile { url: "http://s".into(), ..Default::default() });
+        let p = crate::Playlist { id: "p1".into(), ..Default::default() };
+        c.core.import_keep(false, &p.id, LINK, &[], 0).unwrap();
+        fake.fail(crate::transport::FailureKind::Connect);
+        block(c.clone().playlist_change(p.clone(), PlaylistChange::Delete)).unwrap();
+
+        *fake.held_route.lock() = Some("deletePlaylist".into());
+        let mut replay = std::pin::pin!(c.flush_pending());
+        assert!(std::future::Future::poll(replay.as_mut(), &mut std::task::Context::from_waker(std::task::Waker::noop())).is_pending());
+        let other = Arc::new(crate::client::tests::Fake::default());
+        let reopened = Client::new(c.core.clone(), other.clone(), Default::default());
+        other.answer(r#"{"subsonic-response":{"status":"failed","error":{"code":70,"message":"Not found"}}}"#);
+        block(reopened.flush_pending()).unwrap();
+        assert_eq!(reopened.unsent().unwrap().dropped, 1);
+        fake.answer(OK);
+        fake.release();
+        block(replay).unwrap();
+        assert!(!c.clone().playlist_imported(p));
+    }
+
+    #[test]
     fn an_old_delete_reply_leaves_the_new_accounts_import_alone() {
         let (c, fake) = client(NetProfile { url: "http://s".into(), ..Default::default() });
         let p = crate::Playlist { id: "p1".into(), ..Default::default() };
@@ -433,6 +455,7 @@ mod tests {
         let mut replay = std::pin::pin!(c.flush_pending());
         assert!(std::future::Future::poll(replay.as_mut(), &mut std::task::Context::from_waker(std::task::Waker::noop())).is_pending());
         c.core.serves("http://s|another").unwrap();
+        assert!(!c.clone().playlist_imported(p.clone()), "the previous account's import stays hidden");
         c.core.import_keep(false, &p.id, "another link", &[], 0).unwrap();
         fake.answer(OK);
         fake.release();

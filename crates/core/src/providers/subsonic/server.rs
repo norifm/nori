@@ -310,8 +310,9 @@ impl Core {
                 "DELETE FROM pending WHERE server=sid() AND rowid=?1 AND endpoint=?2 AND params=?3",
                 params![row, DELETE_PLAYLIST, delete_playlist_params(delete.id)],
             )?;
-            if removed == 0 { return Ok(()) }
-            crate::db::kv_delete(&tx, UNSURE)?;
+            // Another client replaying the same call may already have dropped it after a
+            // not-found response. Our success still confirms deletion on this account.
+            if removed != 0 { crate::db::kv_delete(&tx, UNSURE)?; }
         }
         crate::imported::forget(&tx, false, delete.id)?;
         tx.commit()?;
