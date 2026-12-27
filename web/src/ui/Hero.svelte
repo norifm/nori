@@ -28,12 +28,13 @@
     page,
     onplay,
     playable = true,
+    seal,
     actions,
     item,
     record,
     collection = false,
     pending = false,
-  }: { cover?: string; mosaic?: string[]; title: string; round?: boolean; fallback?: string; by?: Snippet; label?: string; page?: PlayedPage; onplay: (shuffle: boolean) => void; playable?: boolean; actions?: Snippet; item?: ReturnType<typeof itemMark>; record?: string; collection?: boolean; pending?: boolean } = $props();
+  }: { cover?: string; mosaic?: string[]; title: string; round?: boolean; fallback?: string; by?: Snippet; label?: string; page?: PlayedPage; onplay: (shuffle: boolean) => void; playable?: boolean; seal?: Snippet; actions?: Snippet; item?: ReturnType<typeof itemMark>; record?: string; collection?: boolean; pending?: boolean } = $props();
 
   // The cover's colors, lent to the page and the chrome while it is open; the season's until they come. The
   // page of one `record` (its id) keeps those of the first cover it had.
@@ -46,14 +47,26 @@
   <div class="text">
     <h1 {...item}>{title}</h1>
     {#if by}<div class="by">{@render by()}</div>{/if}
-    <!-- What the list holds fades in when the page's answer brings it, and from one count to the next. -->
-    {#if label || pending}<div class="label">{#key label}<span in:fade={{ duration: still() ? 0 : motion.fadeMs }}>{label || "\u00a0"}</span>{/key}</div>{/if}
+    <!-- What the list holds fades in when the page's answer brings it, and from one count to the next.
+         On a phone it moves into the list head under the transport row, matching Android and iOS. -->
+    {#if ui.wide && (label || pending)}<div class="label">{#key label}<span in:fade={{ duration: still() ? 0 : motion.fadeMs }}>{label || "\u00a0"}</span>{/key}</div>{/if}
     <div class="hero-actions">
       <button class="pill" disabled={!playable && !play.toggles} data-key-play onclick={() => play.press(() => onplay(false))}><Icon name={play.pausing ? "pause-solid" : "play-solid"} />{play.pausing ? W.pause : W.play}</button>
       <button class="pill quiet shuffle" disabled={!playable} data-key-shuffle aria-label={W.shuffle} title={W.shuffle} onclick={() => onplay(true)}><Icon name="shuffle" /><span>{W.shuffle}</span></button>
-      <span class="grow"></span>
-      {@render actions?.()}
+      {#if ui.wide}
+        {@render seal?.()}
+        <span class="grow"></span>
+        {@render actions?.()}
+      {:else}
+        <span class="seal-slot">{@render seal?.()}</span>
+      {/if}
     </div>
+    {#if !ui.wide && (label || pending || actions)}
+      <div class="list-head">
+        <div class="label">{#if label || pending}{#key label}<span in:fade={{ duration: still() ? 0 : motion.fadeMs }}>{label || "\u00a0"}</span>{/key}{/if}</div>
+        {#if actions}<div class="head-actions">{@render actions()}</div>{/if}
+      </div>
+    {/if}
   </div>
 </div>
 
@@ -179,6 +192,7 @@
       align-items: center;
       text-align: center;
       gap: 18px;
+      margin-bottom: 16px;
     }
     .art {
       width: min(260px, 70vw);
@@ -187,10 +201,25 @@
       --hero-art: 0px;
       position: relative;
       margin-top: calc(-1 * var(--top-h) - 50px);
-      margin-bottom: -48px;
+      margin-bottom: -64px;
       width: 100vw;
-      height: min(100vw, 54dvh);
-      mask-image: linear-gradient(black 62%, transparent);
+      height: min(calc(100vw + 44px), 58dvh);
+      /* Eased fade matching crates/look/src/sleeve.rs sleeve_keep(t) over 58.2%..100%:
+         zero slope at both ends so no cutoff line appears where the cover meets the page. */
+      mask-image: linear-gradient(
+        black 0%,
+        black 58.2%,
+        rgb(0 0 0 / 0.961) 62.4%,
+        rgb(0 0 0 / 0.859) 66.6%,
+        rgb(0 0 0 / 0.717) 70.7%,
+        rgb(0 0 0 / 0.558) 74.9%,
+        rgb(0 0 0 / 0.398) 79.1%,
+        rgb(0 0 0 / 0.253) 83.3%,
+        rgb(0 0 0 / 0.136) 87.5%,
+        rgb(0 0 0 / 0.054) 91.6%,
+        rgb(0 0 0 / 0.01) 95.8%,
+        transparent 100%
+      );
     }
     .illustrated .art :global(.cover) {
       height: 100%;
@@ -199,51 +228,84 @@
       position: relative;
       width: 100%;
     }
-    .label {
-      color: var(--ink2);
-      font-size: clamp(12px, 3.5vw, 13px);
-      white-space: nowrap;
-      overflow-x: auto;
-      scrollbar-width: none;
-    }
     h1 {
       font-size: 27px;
     }
     .by {
       font-size: 17px;
     }
+    /* Phone transport row: Shuffle, Play and Seal only, mirroring Android and iOS. */
     .hero-actions {
       align-self: stretch;
       justify-content: center;
-      gap: 4px;
+      gap: 6px;
+      margin-top: 14px;
     }
     .hero-actions .pill {
       flex: 1;
       min-width: 0;
-      max-width: 170px;
-      padding: 0 12px;
+      padding: 0 16px;
     }
     .hero-actions .shuffle {
       order: -1;
-      flex: 0 0 40px;
+      flex: 0 0 48px;
+      width: 48px;
+      height: 48px;
       padding: 0;
       background: transparent;
     }
     .shuffle span {
       display: none;
     }
-    .grow {
-      display: none;
+    /* Keep the seal's slot even on pages without one so Play stays centered. */
+    .seal-slot {
+      flex: 0 0 48px;
+      min-width: 48px;
+      min-height: 48px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .list-head {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      min-height: 48px;
+      margin-top: 10px;
+      border-bottom: 1px solid var(--hair);
+      text-align: left;
+    }
+    .list-head .label {
+      flex: 1;
+      min-width: 0;
+      color: var(--ink2);
+      font-size: clamp(12px, 3.5vw, 13px);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .head-actions {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      flex: none;
     }
   }
   @media (max-width: 359px) {
     .hero-actions {
-      gap: 0;
+      gap: 4px;
+    }
+    .hero-actions .shuffle,
+    .seal-slot {
+      flex-basis: 40px;
+      min-width: 40px;
+      width: 40px;
     }
     .hero-actions .pill:not(.shuffle) {
-      padding-inline: 4px;
+      padding-inline: 12px;
     }
-    .hero-actions :global(.glyph) {
+    .hero-actions :global(.glyph),
+    .head-actions :global(.glyph) {
       width: 40px;
     }
   }
@@ -283,17 +345,12 @@
     .collection h1 {
       overflow-wrap: anywhere;
     }
-    .collection .label {
-      order: 1;
-      text-align: left;
-      margin-top: 8px;
+    .collection .list-head {
+      margin-top: 6px;
+      border-bottom: none;
     }
     .collection .hero-actions {
       margin-top: 8px;
-    }
-    .collection .pill:not(.shuffle) {
-      flex: 1;
-      max-width: none;
     }
   }
 </style>

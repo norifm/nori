@@ -192,7 +192,7 @@
   };
 </script>
 
-<Page libraryPage={!shared} back sketch="Playlist" ready={!!pl} error={page.error} again={page.again}>
+<Page libraryPage={!shared} back narrow sketch="Playlist" ready={!!pl} error={page.error} again={page.again}>
   {#if pl}
     <Hero
       cover={pl.cover}
@@ -209,8 +209,10 @@
         {#if data?.playlist.comment}<span class="comment">{data.playlist.comment}</span>
         {:else if lineAwaited}<span class="awaited" class:given={!!data || !!page.error}><Reads ready={!!data || !!page.error} reading="Playlist" known line /></span>{/if}
       {/snippet}
-      {#snippet actions()}
+      {#snippet seal()}
         {#if remote.jam?.guest}{:else if seals}<Seal what="playlist" id={pl.id} source={at.source} on={playlistSeal(pl)} />{/if}
+      {/snippet}
+      {#snippet actions()}
         {#if data}<PageTools tools={data.tools} onqueue={ordering.enqueue} onsync={() => void sync()} share={{ kind: "Playlist", id: data.playlist.id, source: data.playlist.source ?? undefined, title: data.playlist.name, line: data.playlist.owner ?? "", cover: data.playlist.cover ?? "" }} />{/if}
         {#if data && pl.editable}<button class="glyph" aria-label={W.more} title={W.more} onclick={more}><Icon name="more-horiz" /></button>{/if}
       {/snippet}
