@@ -64,6 +64,7 @@ internal fun kindIcon(kind: DeviceKind): ImageVector = when (kind) {
     DeviceKind.TERMINAL -> Iconoir.Terminal
     DeviceKind.GUEST -> Iconoir.User
     DeviceKind.TV -> Iconoir.Tv
+    DeviceKind.BROWSER -> Iconoir.Globe
 }
 
 @Composable

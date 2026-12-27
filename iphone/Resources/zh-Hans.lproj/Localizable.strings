@@ -1468,6 +1468,7 @@
 "albums" = "专辑";
 "artists" = "艺人";
 "backup export import restore save file password move phone" = "备份 导出 导入 恢复 保存 文件 密码 迁移 手机 backup";
+"browser" = "浏览器";
 "center" = "居中";
 "changes not yet sent" = "尚未发送的更改";
 "computer" = "电脑";

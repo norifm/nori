@@ -37,7 +37,7 @@ export enum PageLayout { album, artist, list }
 // (its `title`, not pressed), or a bare glyph on that line. A menu lists its lines in this order.
 export enum SongPlace { main, names, rest, title, note, glyphs }
 // The glyph a tile draws in place of an icon or letter: nori's own provider's server, or a profile's face.
-export enum MarkGlyph { none, server, files, group, plus, sing, surprise, talking, look-up, satisfied, think, computer, phone, terminal, guest, tv, log-out }
+export enum MarkGlyph { none, server, files, group, plus, sing, surprise, talking, look-up, satisfied, think, computer, phone, terminal, guest, tv, browser, log-out }
 
 // A profile row on the profiles page: on its own, a group's folder open or shut, or a member under its group.
 export enum Fold { loose, open, shut, member }
@@ -6135,7 +6135,7 @@ component Field inherits Rectangle {
 global Glyphs {
     // A nori device by its kind (`DeviceRow::kind`).
     public pure function device(kind: int) -> Glyph {
-        return kind == 5 ? Icons.sound-high : kind == 6 ? Icons.headset : kind == 7 ? Icons.airplay : kind == 1 ? Icons.smartphone-device : kind == 2 ? Icons.terminal : kind == 3 ? Icons.user : kind == 4 ? Icons.tv : Icons.computer;
+        return kind == 5 ? Icons.sound-high : kind == 6 ? Icons.headset : kind == 7 ? Icons.airplay : kind == 1 ? Icons.smartphone-device : kind == 2 ? Icons.terminal : kind == 3 ? Icons.user : kind == 4 ? Icons.tv : kind == 8 ? Icons.globe : Icons.computer;
     }
     // This computer's output by the core's `output_look`: 0 its own speakers, 1 headphones, 2 Bluetooth, 3 another.
     public pure function port(glyph: int) -> Glyph {
@@ -9542,7 +9542,7 @@ component SettingLine inherits VerticalLayout {
                 // A row adding something, one of the user's devices, or the way out of their group: its glyph in ink, as Android's.
                 if (root.item.kind == 12 || root.item.kind == 3 || (root.item.kind == 4 && root.item.name == "")) && root.item.glyph != MarkGlyph.none: Icon {
                     y: (parent.height - self.height) / 2;
-                    glyph: root.item.glyph == MarkGlyph.group ? Icons.community : root.item.glyph == MarkGlyph.computer ? Icons.computer : root.item.glyph == MarkGlyph.phone ? Icons.smartphone-device : root.item.glyph == MarkGlyph.terminal ? Icons.terminal : root.item.glyph == MarkGlyph.guest ? Icons.user : root.item.glyph == MarkGlyph.tv ? Icons.tv : root.item.glyph == MarkGlyph.log-out ? Icons.log-out : Icons.plus;
+                    glyph: root.item.glyph == MarkGlyph.group ? Icons.community : root.item.glyph == MarkGlyph.computer ? Icons.computer : root.item.glyph == MarkGlyph.phone ? Icons.smartphone-device : root.item.glyph == MarkGlyph.terminal ? Icons.terminal : root.item.glyph == MarkGlyph.guest ? Icons.user : root.item.glyph == MarkGlyph.tv ? Icons.tv : root.item.glyph == MarkGlyph.browser ? Icons.globe : root.item.glyph == MarkGlyph.log-out ? Icons.log-out : Icons.plus;
                     colour: Theme.text;
                 }
                 VerticalLayout {

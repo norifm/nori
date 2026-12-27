@@ -120,7 +120,7 @@ impl Told {
 
 impl SyncClient for Told {
     fn here(&self) -> Here {
-        nori_core::providers::Kinds::builtin().sync_here(DeviceKind::Desktop)
+        nori_core::providers::Kinds::builtin().sync_here(DeviceKind::Browser)
     }
 
     /// The page opens the profile in use again when it changed; the rows of removed ones go here.
@@ -182,7 +182,7 @@ pub(crate) fn syncing(settings: Arc<Settings>, tell: js_sys::Function) -> Arc<Sy
 /// The page's words for the kinds of device, from its JSON.
 pub(crate) fn kind_words(json: &str) -> nori_core::remote::KindWords {
     let k: Kinds = serde_json::from_str(json).unwrap_or_default();
-    nori_core::remote::KindWords { phone: k.phone, desktop: k.desktop, terminal: k.terminal, guest: k.guest, tv: k.tv }
+    nori_core::remote::KindWords { phone: k.phone, desktop: k.desktop, terminal: k.terminal, guest: k.guest, tv: k.tv, browser: k.browser }
 }
 
 #[derive(serde::Deserialize, Default)]
@@ -193,6 +193,7 @@ struct Kinds {
     terminal: String,
     guest: String,
     tv: String,
+    browser: String,
 }
 
 /// Where sync stands, as the page reads it: `{ paired, on, ownServer, serverFixed, authKey, state, refused?, retryMs?, pairing,
@@ -204,7 +205,7 @@ pub(crate) fn state(sync: &Syncing, settings: &Settings, kinds: nori_core::remot
     let prefs = settings.current().unwrap_or_default();
     let paired = nori_core::sync::paired(settings);
     let pairing = sync.pairing();
-    let me = nori_core::remote::RemoteMe { name: crate::device_name(), kind: DeviceKind::Desktop };
+    let me = nori_core::remote::RemoteMe { name: crate::device_name(), kind: DeviceKind::Browser };
     let server = sync.server_in_use();
     let mut v = json!({
         "paired": paired,

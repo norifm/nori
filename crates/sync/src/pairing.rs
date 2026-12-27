@@ -97,7 +97,7 @@ pub struct Confirmation {
 }
 
 /// How a code says what the device showing it is.
-const KINDS: [(DeviceKind, &str); 4] = [(DeviceKind::Phone, "p"), (DeviceKind::Desktop, "d"), (DeviceKind::Terminal, "t"), (DeviceKind::Tv, "v")];
+const KINDS: [(DeviceKind, &str); 5] = [(DeviceKind::Phone, "p"), (DeviceKind::Desktop, "d"), (DeviceKind::Terminal, "t"), (DeviceKind::Tv, "v"), (DeviceKind::Browser, "b")];
 
 /// A pairing code, as the new device shows it.
 #[derive(Debug, Clone, PartialEq)]

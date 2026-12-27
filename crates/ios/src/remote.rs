@@ -136,7 +136,7 @@ pub(crate) fn call_kinds(words: nori_core::remote::KindWords) {
 }
 
 pub(crate) fn kind_words() -> nori_core::remote::KindWords {
-    KINDS.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or(nori_core::remote::KindWords { phone: "phone".into(), desktop: "computer".into(), terminal: "terminal".into(), guest: "guest".into(), tv: "TV".into() })
+    KINDS.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or(nori_core::remote::KindWords { phone: "phone".into(), desktop: "computer".into(), terminal: "terminal".into(), guest: "guest".into(), tv: "TV".into(), browser: "browser".into() })
 }
 
 /// This device as the others list it.

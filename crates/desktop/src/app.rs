@@ -19852,7 +19852,7 @@ pub(crate) mod tests {
         let today = crate::look::Today { month: 10, day: 19, southern: false };
         let seen = |name: &str, kind, online| nori_core::sync::Seen { device: name.to_lowercase(), name: name.into(), kind, online, last_ms: 0 };
         use nori_core::remote::wire::DeviceKind as K;
-        let group = |server| crate::settings::SyncFacts { paired: true, name: "Desk".into(), state: nori_core::sync::SyncState::Connected, devices: vec![seen("Pixel 8", K::Phone, true), seen("Living room", K::Tv, false)], server, now_ms: 3 * 3_600_000, ..Default::default() };
+        let group = |server| crate::settings::SyncFacts { paired: true, name: "Desk".into(), state: nori_core::sync::SyncState::Connected, devices: vec![seen("Pixel 8", K::Phone, true), seen("Living room", K::Tv, false), seen("Chrome (macOS)", K::Browser, true)], server, now_ms: 3 * 3_600_000, ..Default::default() };
         let fixed = |own: bool| crate::pairing::ServerDraft { own, address: if own { "https://sync.example".into() } else { String::new() }, fixed: true, ..Default::default() };
         for (theme, dress) in [("day", ThemeMode::Light), ("night", ThemeMode::Dark)] {
             let ui = sync_window(dress);

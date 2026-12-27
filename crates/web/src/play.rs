@@ -403,7 +403,7 @@ impl Nori {
             covers: None,
             offline: false,
             mpris: None,
-            device: nori_core::remote::RemoteMe { name: crate::device_name(), kind: nori_core::remote::wire::DeviceKind::Desktop },
+            device: nori_core::remote::RemoteMe { name: crate::device_name(), kind: nori_core::remote::wire::DeviceKind::Browser },
             discovery: None,
             sync: Some(self.sync.clone()),
             tasks: Arc::new(Local),

@@ -24,6 +24,8 @@ pub enum DeviceKind {
     Guest,
     /// A TV. Older versions read it as a phone.
     Tv,
+    /// A web browser's page. Older versions read it as a phone.
+    Browser,
 }
 
 /// One member of a room as the relay lists it.

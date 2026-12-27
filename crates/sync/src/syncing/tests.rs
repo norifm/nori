@@ -218,6 +218,7 @@ fn each_device_is_listed_as_what_it_is_also_while_away() {
     let pixel = of(DeviceKind::Phone, vec![navidrome("a", "https://music.example")]);
     let mac = of(DeviceKind::Desktop, vec![]);
     let tv = of(DeviceKind::Tv, vec![]);
+    let chrome = of(DeviceKind::Browser, vec![]);
     let kinds = |d: &Device| {
         let mut kinds: Vec<_> = d.syncing.devices().iter().map(|d| (format!("{:?}", d.kind), d.online)).collect();
         kinds.sort();
@@ -232,6 +233,9 @@ fn each_device_is_listed_as_what_it_is_also_while_away() {
     pixel.told.events.lock().unwrap().clear();
     pair(&pixel, &tv);
     assert_eq!(kinds(&tv), [("Desktop".to_string(), false), on("Phone")], "a new device learns of one that is away");
+    pixel.told.events.lock().unwrap().clear();
+    pair(&pixel, &chrome);
+    assert!(kinds(&pixel).contains(&on("Browser")));
 }
 
 #[test]

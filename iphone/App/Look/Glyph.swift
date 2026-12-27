@@ -50,7 +50,7 @@ struct Glyph: View {
 
     /// Another nori device, by its kind: a phone, a computer, a terminal, a guest, a TV.
     static func device(_ kind: Int) -> [GlyphPart] {
-        [Iconoir.smartphoneDevice, Iconoir.computer, Iconoir.terminal, Iconoir.user, Iconoir.tv][safe: kind] ?? Iconoir.smartphoneDevice
+        [Iconoir.smartphoneDevice, Iconoir.computer, Iconoir.terminal, Iconoir.user, Iconoir.tv, Iconoir.globe][safe: kind] ?? Iconoir.smartphoneDevice
     }
 
     static func profile(_ icon: ProfileIcon, group: Bool) -> [GlyphPart] {
