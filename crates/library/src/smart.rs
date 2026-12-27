@@ -519,7 +519,9 @@ impl Compiler {
                             if share_genres && !*all && !v.is_empty() && matches!(op, Op::Is | Op::Contains | Op::StartsWith | Op::EndsWith) =>
                         {
                             first_genre.get_or_insert(parts.len());
-                            genres.push(self.text("genre_each.value", *op, v));
+                            // A shared scan can reach lower_text on a numeric tag before a later tag matches.
+                            let value = if v.is_ascii() { "genre_each.value" } else { "CAST(genre_each.value AS TEXT)" };
+                            genres.push(self.text(value, *op, v));
                         }
                         _ => parts.push(self.compile(child, share_genres)),
                     }
@@ -764,6 +766,9 @@ mod tests {
         for negative in [genre("isNot", "house"), genre("notContains", "éle")] {
             check(json!({"all": false, "rules": [genre("is", "jazz"), negative, genre("is", "folk")]}), 2, &["one", "other", "bare"]);
         }
+        // A non-text tag must not abort the Unicode comparison before the next tag matches.
+        c.execute(r#"UPDATE items SET genres='[1,"Rock"]' WHERE id='one'"#, []).unwrap();
+        check(json!({"all": false, "rules": [genre("is", "Rock"), genre("is", "Électro")]}), 1, &["two", "one"]);
     }
 
     #[test]
