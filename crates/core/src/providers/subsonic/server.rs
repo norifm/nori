@@ -186,7 +186,7 @@ async fn takes_login(transport: &dyn Transport, server: &api::Server) -> (NetRes
 /// The endpoint that says whether the server takes the login: small, and never public.
 const LOGIN_ASKED: &str = "getMusicFolders";
 
-/// Endpoints a server may answer whatever the login.
+/// Endpoints a server may answer whatever the login: only a refusal says something of it.
 const PUBLIC: [&str; 2] = ["ping", "getOpenSubsonicExtensions"];
 
 /// How often a request is sent anew that found the account locked, unlocked, and locked again.
@@ -657,10 +657,10 @@ impl Client {
     /// asked about the login itself: one endpoint's own refusal signs nobody out. What came of a refusal, `waits`
     /// for a lock to end; None for any other answer.
     async fn login_heard(&self, endpoint: &str, body: &[u8], sent: Instant, waits: bool) -> Option<Login> {
-        if PUBLIC.contains(&endpoint) || !self.has_login() {
+        let refused = refusal(body);
+        if (PUBLIC.contains(&endpoint) && !refused) || !self.has_login() {
             return None;
         }
-        let refused = refusal(body);
         if refused == self.core.signed_out() {
             if refused {
                 lockout::refused(&self.core.server.read());
@@ -1378,7 +1378,7 @@ mod tests {
         let song = cover.replace("getCoverArt", "stream");
         assert_eq!(block(c.login_at(&song)), Login::Locked, "a song is told at once");
         nav.left_alone();
-        let page = futures_util::future::join_all((0..8).map(|_| c.fetch("getAlbumList2", vec![])));
+        let page = futures_util::future::join_all(["getAlbumList2", "ping", "getOpenSubsonicExtensions", "getStarred2"].map(|e| c.fetch(e, vec![])));
         let loaded = crate::transport::Transport::get(&*c.covers, cover.clone(), 0);
         let (pages, loaded, again) = block(futures_util::future::join3(page, loaded, c.cover_failed(&cover)));
         assert!(pages.into_iter().all(|p| wire::parse(&p.unwrap()).is_ok()));
@@ -1391,6 +1391,18 @@ mod tests {
         assert_eq!(block(c.login_at(&song)), Login::Locked);
         std::thread::sleep(JUST_UNLOCKED);
         assert_eq!(block(c.login_at(&song)), Login::Taken);
+    }
+
+    /// A like the server did not take while the account was locked is kept: it was no refusal of the like.
+    #[test]
+    fn a_like_waits_out_a_locked_account() {
+        let nav = Navidrome::locked(true);
+        let c = nav.client("new");
+        let refused = NetError::Http { status: 404 };
+        assert!(block(c.outcome_of(&refused)) == Outcome::Offline);
+        nav.left_alone();
+        std::thread::sleep(Navidrome::LOCKED);
+        assert!(block(c.outcome_of(&refused)) == Outcome::Refused);
     }
 
     /// The other device goes on: a request refused again after a lock waits for the next one's end too.
