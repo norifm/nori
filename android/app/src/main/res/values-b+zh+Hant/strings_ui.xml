@@ -958,6 +958,7 @@
     <string name="devices_kind_terminal">終端機</string>
     <string name="devices_kind_guest">訪客</string>
     <string name="devices_kind_tv">電視</string>
+    <string name="devices_kind_browser">瀏覽器</string>
     <string name="devices_output">音訊輸出</string>
     <string name="devices_nearby">附近</string>
     <string name="devices_via">透過 %1$s</string>

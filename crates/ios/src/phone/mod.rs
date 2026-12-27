@@ -231,7 +231,7 @@ enum Ask {
     /// Runs a plugin's command, as a shortcut asks.
     PluginCommand { plugin: String, command: String },
     /// What the app calls each kind of device.
-    KindWords { phone: String, desktop: String, terminal: String, guest: String, tv: String },
+    KindWords { phone: String, desktop: String, terminal: String, guest: String, tv: String, browser: String },
     /// Installs the plugins the synced profiles need, each from its repo.
     NeededInstall,
     /// Home pulled down: what is stored of it goes, so that it is read from the server, and the library syncs.
@@ -442,8 +442,8 @@ fn answered(dir: &Path, ask: Ask) -> Answer {
             }
             Value::Null
         }
-        Ask::KindWords { phone, desktop, terminal, guest, tv } => {
-            crate::remote::call_kinds(nori_core::remote::KindWords { phone, desktop, terminal, guest, tv });
+        Ask::KindWords { phone, desktop, terminal, guest, tv, browser } => {
+            crate::remote::call_kinds(nori_core::remote::KindWords { phone, desktop, terminal, guest, tv, browser });
             Value::Null
         }
         Ask::NeededInstall => {

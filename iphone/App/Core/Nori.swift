@@ -466,7 +466,7 @@ final class Nori {
         if named != Say.lang {
             named = Say.lang
             QuickActions.offer()
-            Ask(name: "kindWords", fields: ["phone": L("phone"), "desktop": L("computer"), "terminal": L("terminal"), "guest": L("guest"), "tv": L("TV")]).go()
+            Ask(name: "kindWords", fields: ["phone": L("phone"), "desktop": L("computer"), "terminal": L("terminal"), "guest": L("guest"), "tv": L("TV"), "browser": L("browser")]).go()
         }
     }
 

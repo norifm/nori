@@ -1032,7 +1032,7 @@ export const W = localized({
     jamStaysHere: "A jam on your own network can’t move to another device.",
     hostsAJam: "That device hosts another jam.",
   } as Record<string, string>,
-  kinds: { phone: "phone", desktop: "computer", terminal: "terminal", guest: "guest", tv: "TV" },
+  kinds: { phone: "phone", desktop: "computer", terminal: "terminal", guest: "guest", tv: "TV", browser: "browser" },
   tapToPlay: "Click to play here",
   queued: (n: number, next: boolean) => (next ? tp("queued_next", n, "%d song plays next", "%d songs play next") : tp("queued_end", n, "%d song added to the queue", "%d songs added to the queue")),
   songsFailed: "The songs could not be fetched.",

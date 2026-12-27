@@ -368,7 +368,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn browser() -> Here {
-        Here { kind: DeviceKind::Desktop, plays: Plays::Servers, copied: vec!["subsonic".into()], plugins: vec![] }
+        Here { kind: DeviceKind::Browser, plays: Plays::Servers, copied: vec!["subsonic".into()], plugins: vec![] }
     }
 
     pub(crate) fn navidrome(id: &str, url: &str) -> SavedServer {

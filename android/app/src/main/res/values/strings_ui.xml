@@ -1034,6 +1034,7 @@
     <string name="devices_kind_terminal">terminal</string>
     <string name="devices_kind_guest">guest</string>
     <string name="devices_kind_tv">TV</string>
+    <string name="devices_kind_browser">browser</string>
     <string name="devices_output">Audio output</string>
     <string name="devices_nearby">Nearby</string>
     <!-- Under a device a plugin casts to: nori's audio streams there, or the device plays the songs itself. -->

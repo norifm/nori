@@ -27,7 +27,7 @@ internal fun kindWords() = dev.nori.music.app.ui.say.resources.let { r ->
     dev.nori.music.ffi.KindWords(
         r.getString(dev.nori.music.app.R.string.devices_kind_phone), r.getString(dev.nori.music.app.R.string.devices_kind_desktop),
         r.getString(dev.nori.music.app.R.string.devices_kind_terminal), r.getString(dev.nori.music.app.R.string.devices_kind_guest),
-        r.getString(dev.nori.music.app.R.string.devices_kind_tv),
+        r.getString(dev.nori.music.app.R.string.devices_kind_tv), r.getString(dev.nori.music.app.R.string.devices_kind_browser),
     )
 }
 

@@ -1003,6 +1003,7 @@ fn device_mark(kind: nori_core::remote::wire::DeviceKind) -> MarkGlyph {
         K::Terminal => MarkGlyph::Terminal,
         K::Guest => MarkGlyph::Guest,
         K::Tv => MarkGlyph::Tv,
+        K::Browser => MarkGlyph::Browser,
     }
 }
 

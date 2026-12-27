@@ -3065,7 +3065,8 @@ fn claim_device_id(settings: &Settings, kind: DeviceKind) -> (String, IdLock, Op
             _ => (nori_remote::new_id(), None, None),
         };
     };
-    let name = kind_name(kind);
+    // A browser's id was kept as a computer's before it was a kind of its own.
+    let name = kind_name(if kind == DeviceKind::Browser { DeviceKind::Desktop } else { kind });
     let path = db.lock().path().filter(|p| !p.is_empty()).map(str::to_string);
     let (key, lock) = (0..)
         .map(|copy| format!("{SHARED_DEVICE_ID}.{name}.{copy}"))
@@ -4258,6 +4259,7 @@ pub struct KindWords {
     pub terminal: String,
     pub guest: String,
     pub tv: String,
+    pub browser: String,
 }
 
 impl KindWords {
@@ -4268,6 +4270,7 @@ impl KindWords {
             DeviceKind::Terminal => &self.terminal,
             DeviceKind::Guest => &self.guest,
             DeviceKind::Tv => &self.tv,
+            DeviceKind::Browser => &self.browser,
         }
     }
 }
@@ -9572,7 +9575,7 @@ mod tests {
     #[test]
     fn devices_of_one_name_are_told_apart() {
         use DeviceKind::*;
-        let words = KindWords { phone: "phone".into(), desktop: "computer".into(), terminal: "terminal".into(), guest: "guest".into(), tv: "TV".into() };
+        let words = KindWords { phone: "phone".into(), desktop: "computer".into(), terminal: "terminal".into(), guest: "guest".into(), tv: "TV".into(), browser: "browser".into() };
         let me = RemoteMe { name: "Mac".into(), kind: Desktop };
         /// (name, kind, id) of each device.
         type Listed = &'static [(&'static str, DeviceKind, &'static str)];
@@ -9582,6 +9585,7 @@ mod tests {
             (&[("Mac", Desktop, "3fa29c01")], &["Mac (3fa2)"]),
             (&[("Pixel", Phone, "aa11"), ("Pixel", Terminal, "bb22"), ("Desk", Desktop, "cc33")], &["Pixel (phone)", "Pixel (terminal)", "Desk"]),
             (&[("Mac", Terminal, "1111ab"), ("Mac", Terminal, "2222cd")], &["Mac (1111)", "Mac (2222)"]),
+            (&[("Mac", Browser, "bb22")], &["Mac (browser)"]),
             (&[("Living room", Tv, "dd44"), ("Living room", Phone, "ee55")], &["Living room (TV)", "Living room (phone)"]),
         ];
         for (devices, want) in cases {
