@@ -1596,6 +1596,8 @@ fn a_device_taking_a_jams_music_starts_where_the_guests_are() {
             eprintln!("{case}: {gaps}, {} ms until it was heard", said.map_or(0, |at| (at - from) / 1_000_000));
             assert!(gaps.within(300, 3.0, 6.0), "{case}: {gaps}");
             assert_eq!(host.card.0.lock().resumes, 1, "{case}: one start");
+            let loaded: Vec<i64> = host.events.lock().iter().filter(|(_, e)| matches!(e, Event::Buffering(false))).map(|e| e.0).collect();
+            assert!(matches!(loaded[..], [at] if Some(at) <= said), "{case}: loading until it is heard, once: {loaded:?}, {said:?}");
             assert!(!host.events.lock().iter().any(|(_, e)| matches!(e, Event::Following(Some(_)))), "{case}: it follows no one");
             // Its own player: a seek is obeyed.
             host.engine.seek(5_000);

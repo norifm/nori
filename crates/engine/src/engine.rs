@@ -3469,7 +3469,10 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                 Parking::Chosen(id) => Some(self.other(i, Some(id)).then(|| id.clone())),
                 Parking::LetGo => None,
             };
-            self.unstall();
+            // Playing all the same, a start among others opens it again on its new output: still loading.
+            if chosen.is_some() || self.state() != State::Playing {
+                self.unstall();
+            }
             let Some(another) = chosen else {
                 // Let go: the place last reported stands.
                 let mut s = self.status.lock();
