@@ -1946,6 +1946,32 @@ PY
   check "the playing row's bars move while it plays" wait_until 5 bars_moved
   "$app" do pause >/dev/null; check "paused again" wait_for playing False 5
   check "and stand still while paused" wait_until 5 bars_still
+  # The head's buttons end on two lines, whatever room each has around its drawing: + over Repeat, Clear over
+  # Shuffle. The last column $1 draws in.
+  glyph_end() {
+    local tree; tree=$(ui) || return 1
+    adb exec-out screencap -p > "$shots/edge.png"
+    python3 - "$tree" "$1" "$shots/edge.png" <<'PY'
+import re, sys
+from PIL import Image
+tree, label, shot = sys.argv[1:]
+m = re.search(r'(?:text|content-desc)="' + re.escape(label) + r'"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', tree)
+if not m: sys.exit(1)
+box = tuple(map(int, m.groups()))
+glyph = Image.open(shot).convert("L").crop(box)
+width, shades = glyph.width, glyph.tobytes()
+back = sorted(shades)[len(shades) // 2]
+off = [abs(s - back) for s in shades]
+print(box[0] + max(i % width for i, d in enumerate(off) if d > max(off) / 2))
+PY
+  }
+  ends_level() { above=$(glyph_end "$1") && end=$(glyph_end "$2") && [ $((above - end)) -le "$3" ] && [ $((end - above)) -le "$3" ]; }
+  for mode in all one off; do
+    tapnode content-desc Repeat
+    check "Repeat ($mode) ends where the plus above it does" wait_until 5 ends_level "Add to playlist" Repeat 1 || echo "     (the plus at $above, Repeat at $end)"
+  done
+  # A letter has a little room of its own after it.
+  check "Shuffle ends where Clear above it does" wait_until 5 ends_level Clear Shuffle 3 || echo "     (Clear at $above, Shuffle at $end)"
   # Clear and its Undo: which songs go and where they come back are the core's (crates/queue undo.rs);
   # here, the session command the service carries out, and media3's list following the core's both ways.
   check "Clear is offered with a song after the one playing" wait_until 5 on_screen 'text="Clear"'
