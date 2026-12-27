@@ -100,6 +100,7 @@ struct Ask {
     static func upNext(_ n: Int) -> Ask { Ask(name: "upNext", fields: ["n": n]) }
     static func downloading(since: Int64) -> Ask { Ask(name: "downloading", fields: ["since": since]) }
     static let downloadsStopAll = Ask(name: "downloadsStopAll")
+    static func downloadsRetry(list: UInt64, index: Int) -> Ask { Ask(name: "downloadsRetry", fields: ["list": list, "index": index]) }
     static let downloadsRetryFailed = Ask(name: "downloadsRetryFailed")
 
     /// Home pulled down: its stored pages go, and the library syncs.

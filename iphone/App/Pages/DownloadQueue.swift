@@ -240,7 +240,10 @@ struct DownloadQueuePage: View {
                 .frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 12).padding(.trailing, 8)
                 switch section {
                 case "failed":
-                    GlyphButton(glyph: Iconoir.refresh, label: L("Retry"), size: 20, side: 40) { act(list, item, 6) }
+                    GlyphButton(glyph: Iconoir.refresh, label: L("Retry"), size: 20, side: 40) {
+                        let retry = Ask.downloadsRetry(list: list, index: item.index)
+                        off({ retry.send() }) { _ in page.reload() }
+                    }
                     GlyphButton(glyph: Iconoir.xmark, label: Say.remove, size: 19, side: 40, quiet: true) { act(list, item, 5) }
                 case "finished": Glyph(Iconoir.checkCircle, 15).foregroundStyle(look.soft).frame(width: 40, height: 44).accessibilityLabel(L("Downloaded"))
                 default: StopRing(fill: mark?.processing == true ? .unknown : mark?.fill ?? .waiting, stops: mark?.processing != true) { act(list, item, 5) }

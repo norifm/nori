@@ -1274,6 +1274,53 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_download_queue_retries_only_a_still_failed_row() {
+        use nori_core::Keyed;
+        use serde_json::json;
+        let _one = one_session();
+        hear_reports();
+        let dir = nori_testdir::TempDir::new("ios-retry");
+        let _close = Close;
+        super::start(dir.path(), profile(), Box::new(WavOutput::new(dir.join("heard.wav"), 2.0)), false, None).unwrap();
+        let s = super::held().unwrap();
+        let row = song("failed");
+        let key = row.key();
+        s.core.download_queue(vec![row.clone()]).unwrap();
+        s.core.transfers().with(|t| t.failed(&key, nori_core::transfers::DownloadFailure::NotFound, nori_core::db::now_ms()));
+        let list = crate::pages::keep_list(u64::MAX, vec![row], None);
+        let ask = crate::phone::ask_for_test;
+        let retry = || ask(json!({ "ask": "downloadsRetry", "list": list, "index": 0 }));
+
+        struct RestoreNetwork;
+        impl Drop for RestoreNetwork {
+            fn drop(&mut self) {
+                nori_http::set_network(nori_core::transport::Network::Unmetered);
+            }
+        }
+        let _restore = RestoreNetwork;
+        ask(json!({ "ask": "network", "kind": "metered" }));
+        let from = mark();
+        ask(json!({ "ask": "downloadsRetryFailed" }));
+        let all = expect(from, super::REPORT_DOWNLOAD_ASK, |_| true);
+        assert_ne!(all.flag & 2, 0);
+        crate::pages::nori_ios_download_answer(all.id.parse().unwrap(), 0);
+        assert_eq!(s.core.download_failed().unwrap().len(), 1, "canceling Retry all preserves the failure");
+
+        let from = mark();
+        retry();
+        let prompt = expect(from, super::REPORT_DOWNLOAD_ASK, |_| true);
+        assert_ne!(prompt.flag & 2, 0, "the question asks about mobile data");
+        assert_eq!(s.core.download_failed().unwrap().len(), 1);
+        crate::menu::nori_ios_song_act(list, 0, 5, 0);
+        crate::pages::nori_ios_download_answer(prompt.id.parse().unwrap(), 1);
+        assert_eq!(s.core.download_counts().pending, 0, "Stop wins over a late yes");
+
+        ask(json!({ "ask": "network", "kind": "unmetered" }));
+        retry();
+        assert_eq!(s.core.download_counts().pending, 0, "a stale Retry cannot queue a new download");
+    }
+
     /// What a plugin adds to the menus, a song's info, the player and the devices sheet, asked in a session.
     #[test]
     fn a_plugin_fills_its_places_in_noris_screens() {
