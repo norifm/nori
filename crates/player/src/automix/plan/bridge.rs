@@ -4608,6 +4608,34 @@ mod tests {
     }
 
     #[test]
+    fn let_a_drumless_verse_in_before_the_kick_without_moving_the_drop() {
+        use super::super::ear;
+        use crate::types::{Glide, Tail};
+        let (mut m, mut a, mut b) = steady_pair();
+        m.out_glide = Some(Glide { window: Window { start_ms: 0, end_ms: 2_000 }, to: 0.96 });
+        m.out_unsung_from_ms = Some(44_200);
+        m.out_tail = Some(Tail { db: -12.0, end_ms: 20_000 });
+        m.out_fade_end_ms = 16_000;
+        (m.in_delay_ms, m.in_fade_start_ms, m.in_fade_end_ms) = (2_000, 2_000, 8_000);
+        m.bass_swap.as_mut().unwrap().at_ms = 11_500;
+        let window = Window { start_ms: 8_500, end_ms: 11_500 };
+        m.fader_ride = Some(FaderRide { window, db: -9.0, outgoing: false, approach: None });
+        a.vocal_end_ms = 55_000;
+        a.tail.as_mut().unwrap().parts = sung_parts(200..213);
+        a.tail.as_mut().unwrap().parts[255..Edge::LEVELS].fill(160);
+        b.head.as_mut().unwrap().parts = sung_parts(10..120);
+        b.head.as_mut().unwrap().parts[..50].fill(160);
+        (b.vocal_start_ms, b.vocal_end_ms, b.drop_ms) = (2_000, 30_000, 10_000);
+        let play = |a: &TrackAnalysis| opening_line(&m, a, &b, &ear::Ear::of(a, &b).unwrap());
+        let q = play(&a).unwrap();
+        assert_eq!((q.in_start_ms, q.in_delay_ms, q.out_glide, q.bass_swap), (m.in_start_ms, m.in_delay_ms, m.out_glide, m.bass_swap));
+        assert!(q.in_fade_end_ms < q.wall_of_in_song(b.vocal_start_ms as f64) as i64);
+        assert!(q.fader_ride.is_none() && q.out_eq.unwrap().mid.unwrap().db < 0.0);
+        a.tail.as_mut().unwrap().parts[3 * Edge::LEVELS + 216..].fill(22);
+        assert!(play(&a).is_none(), "the old singer is still audible");
+    }
+
+    #[test]
     fn let_the_riff_lead_into_a_sung_drop_after_the_last_drum() {
         use super::super::{ear, warp};
         use crate::types::{Glide, Sweep};
@@ -4680,6 +4708,23 @@ mod tests {
         b.head.as_mut().unwrap().parts[n..2 * n].fill(44);
         a.vocal_end_ms = 56_000;
         assert!(play(&a, &b).is_none(), "the old singer is still leading");
+
+        // With the old voice gone and a riser, the fader alone can
+        // open in time. Keep that earlier entry over the closing drums.
+        use crate::types::{NoiseSweep, Sweep};
+        a.vocal_end_ms = 39_000;
+        a.silence_end_ms = 60_000;
+        a.tail.as_mut().unwrap().parts = sung_parts(0..0);
+        let window = Window { start_ms: 10_500, end_ms: 13_500 };
+        m.in_fade_end_ms = 13_000;
+        m.bass_swap.as_mut().unwrap().at_ms = 13_500;
+        m.fader_ride = Some(FaderRide { window, db: -9.0, outgoing: false, approach: None });
+        m.noise = Some(NoiseSweep { window, from_hz: 500.0, to_hz: 9_000.0, db: -18.0 });
+        m.low_pass = Some(Sweep { start_ms: 14_000, end_ms: 18_000, from_hz: 18_000.0, to_hz: 900.0 });
+        m.high_pass = Some(Sweep { start_ms: 10_000, end_ms: 14_000, from_hz: 40.0, to_hz: 300.0 });
+        assert!(opening_line(&m, &a, &b, &ear::Ear::of(&a, &b).unwrap()).is_none());
+        open_verse(&mut m, &a, &b, a.duration_ms);
+        assert_eq!((m.in_delay_ms, m.in_fade_end_ms), (0, 6_000));
     }
 
     #[test]

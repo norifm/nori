@@ -55,6 +55,15 @@ fn uncover_line(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ear: &
     Some(q)
 }
 
+// The last pass can open the fader over the old kit. Prefer that
+// full verse to a later entrance when the same beats still line up.
+fn opens_on_time(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> bool {
+    if m.noise.is_none() { return false; }
+    let mut opening = m.clone();
+    super::open_verse(&mut opening, a, b, a.duration_ms);
+    opening.in_fade_end_ms != m.in_fade_end_ms
+}
+
 /// If the new deck is running under a closed fader, its first line
 /// can be over before the duck lets go. Move it by whole bars and
 /// finish fading in the instrumental before the voice arrives.
@@ -76,7 +85,7 @@ fn wait_for_word(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ear: 
     let bars = ((m.in_song_ms(free as f64) - intro as f64) / bar).round();
     let span = (bar / m.tempo_ratio).round() as i64;
     let fade = ((intro as f64 / m.tempo_ratio).round() as i64 - STEP).min(4 * span);
-    if fade < STEP { return None; }
+    if fade < STEP || opens_on_time(m, a, b) { return None; }
     let old = ear.hear(m);
     for n in [bars, bars - 1.0, bars - 2.0] {
         if n < 1.0 { break; }
@@ -403,6 +412,32 @@ fn keep_riser(m: &TransitionPlan, a: &TrackAnalysis, free: i64) -> bool {
         && plan::Ending::of(a, a.duration_ms).skipped(out(free)) <= plan::MAX_SKIP_MS as f64
 }
 
+/// The old drums stop just as the new ones arrive. Moving the verse
+/// back would leave a hole before the drop. Keep the two clocks locked
+/// and make room for the first word on the outgoing deck instead.
+fn before_kick(m: &TransitionPlan, a: &TrackAnalysis, first: i64, span: i64) -> Option<TransitionPlan> {
+    let line = m.wall_of_in_song((first - m.in_start_ms) as f64).round() as i64;
+    let beat = span / 4;
+    if m.held_back.is_some() || m.vocal_duck.is_some() || m.noise.is_some()
+        || line <= m.in_fade_start_ms + beat.max(STEP) || line + STEP >= m.in_fade_end_ms
+        || line + beat > m.out_fade_start_ms || m.out_sung((line + beat) as f64) {
+        return None;
+    }
+    // The prepared backing can begin a fraction of a beat after the
+    // pickup. Only open early over a measured rest in the old vocal.
+    if m.out_sung(line as f64) {
+        let data = a.tail.as_ref()?.part(ear::VOICE);
+        let voice = super::Levels { start: (a.duration_ms - data.len() as i64 * STEP).max(0), data };
+        let at = m.out_start_ms + m.out_heard_ms(line as f64).round() as i64;
+        if voice.db(at, (beat + STEP - 1) / STEP)? > a.lufs - 12.0 { return None; }
+    }
+    let mut q = m.clone();
+    q.in_fade_end_ms = line - STEP;
+    clear_line(&mut q, Window { start_ms: (line - span).max(0), end_ms: line + beat }, -4.0, -2.0);
+    q.reason = "beat-matched, the verse over the last drums before the drop".into();
+    Some(q)
+}
+
 /// The new deck may start its verse under several bars
 /// of fade and a deep gain cut. Move the pickup, keeping the old kit
 /// in charge until the original bass exchange.
@@ -446,9 +481,7 @@ fn over_groove(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ear: &e
     // the original timing. The riser can also be over a tail or a
     // solo too loud to leave the singer there.
     if let Some(noise) = m.noise {
-        let mut opening = m.clone();
-        super::open_verse(&mut opening, a, b, a.duration_ms);
-        if opening.in_fade_end_ms != m.in_fade_end_ms
+        if opens_on_time(m, a, b)
             || m.out_glide.is_some() && ride.db > -5.0 && first - m.in_start_ms < 4 * bar as i64 && !under_fader { return None; }
         // A riser that announces the first word on the drop can
         // land both the voice and bass together on the next bar.
@@ -468,10 +501,10 @@ fn over_groove(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ear: &e
     // kick moves off the swap and both recordings have gone quiet.
     if m.out_unsung_from_ms.is_some() && m.out_glide.is_some() {
         let start = m.out_start_ms as f64 + m.out_heard_ms(free as f64);
-        if first <= m.in_start_ms + STEP && voice > first + 2 * STEP
-            || (song(free) - b.drop_ms as f64).abs() < bar / 6.0 && moves::no_drums(b, first as f64, b.drop_ms as f64)
-                && !moves::drums_on(a, start, plan::faded_out(m).1) {
-            return None;
+        if first <= m.in_start_ms + STEP && voice > first + 2 * STEP { return None; }
+        if (song(free) - b.drop_ms as f64).abs() < bar / 6.0 && moves::no_drums(b, first as f64, b.drop_ms as f64)
+            && !moves::drums_on(a, start, plan::faded_out(m).1) {
+            return before_kick(m, a, first, span);
         }
     }
     let old = ear.hear(m);
