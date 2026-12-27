@@ -126,9 +126,35 @@ fn loop_after_hook(p: &Pair, b: &TrackAnalysis, pulse: f64, next: f64) -> Option
     Some(m)
 }
 
-/// When a recorded fade is about to repeat the hook, let the new
-/// pickup answer the completed line instead of cutting through the next.
-pub(in crate::automix::plan) fn answer_fade(old: &TransitionPlan, p: &Pair, b: &TrackAnalysis) -> Option<TransitionPlan> {
+/// A final shout on a downbeat can leave a drum tail after the
+/// singer stops. Start the answering figure on the next beat, so its
+/// pickup is already in motion when the drums recede.
+fn after_shout(old: &TransitionPlan, p: &Pair, b: &TrackAnalysis, beat: i64, hit: i64) -> Option<TransitionPlan> {
+    let a = p.a;
+    let last = a.outro_beats.iter().rfind(|x| x.sure)?;
+    let at = last.at_ms + beat;
+    let voice = first_lead(b)?;
+    if !last.downbeat || !a.vocals.is_empty() || !(last.at_ms..=at).contains(&a.vocal_end_ms)
+        || !(0..beat).contains(&hit) || !(hit..=hit + beat * 2).contains(&voice)
+        || b.vocal_start_ms <= voice + beat || !no_drums(b, 0.0, bar_ms(b))
+        || old.in_start_ms.abs_diff(hit) > Edge::LEVEL_MS as u64 || old.out_start_ms + old.in_delay_ms < at + beat / 2
+        || !bridge::fades_away(a, last.at_ms, a.silence_end_ms)
+        || !heard_singing(a, a.tail.as_ref(), true, last.at_ms as f64)?
+        || heard_singing(a, a.tail.as_ref(), true, (at + beat) as f64)? {
+        return None;
+    }
+    let mut m = handover(TransitionKind::MixRampFade, (at - 4 * beat) as f64, (4 * beat - hit) as f64, 0.0, (16 * beat) as f64);
+    m.in_fade_end_ms = 4 * beat - hit / 6;
+    m.out_fade_start_ms = 4 * beat;
+    m.out_fade_end_ms = 4 * beat + 9 * beat / 4;
+    let send = Window { start_ms: beat + beat / 4, end_ms: 4 * beat };
+    m.reverb = Some(Reverb { wet_db: -4.0, decay_s: 3.6, low_cut_hz: 370.0, freeze_ms: 11 * beat / 4, ..short_room(send) });
+    m.reason = "the opening figure answers the final shout".into();
+    Some(m)
+}
+
+/// Answer a completed line or a final hit with the next pickup.
+pub(in crate::automix::plan) fn answer_ending(old: &TransitionPlan, p: &Pair, b: &TrackAnalysis) -> Option<TransitionPlan> {
     let a = p.a;
     let (pulse, true) = beat_of(a)? else { return None };
     let next = beat_of(b)?.0;
@@ -137,15 +163,22 @@ pub(in crate::automix::plan) fn answer_fade(old: &TransitionPlan, p: &Pair, b: &
     if p.s.style != MixStyle::Dj || !p.s.filter_effects || !p.s.beat_match || !grid_ok(b)
         || bar_beats(a) != 4 || bar_beats(b) != 4 || old.held_back.is_some() || old.out_unsung_from_ms.is_some()
         || old.echo.is_some() || old.in_loop.is_some() || old.out_loop.is_some() || old.tempo_ratio != 1.0
-        || a.gap_ms > 0 || a.stop_ms > 0 || b.vocal_start_ms <= 0 || b.vocal_end_ms <= b.vocal_start_ms {
+        || a.gap_ms > 0 || b.vocal_start_ms <= 0 || b.vocal_end_ms <= b.vocal_start_ms {
         return None;
     }
     let kick = b.intro_beats.iter().find(|x| x.sure && x.downbeat)?.at_ms;
-    let mut m = if a.exit_ms == 0 && old.in_start_ms == 0 && old.high_pass.is_some() && old.out_fade_start_ms > old.in_delay_ms {
+    let mut m = if a.stop_ms > 0 {
+        pickup::meet_stop(old, p, b, pulse, next, kick)?
+    } else if a.exit_ms == 0 && old.in_start_ms > 0 && old.high_pass.is_some() {
+        after_shout(old, p, b, beat, kick)?
+    } else if a.exit_ms == 0 && old.in_start_ms == 0 && old.high_pass.is_some() && old.out_fade_start_ms > old.in_delay_ms {
         pickup::after_last_word(p, b, pulse, next)?
     } else if a.exit_ms <= 0 || old.out_start_ms.abs_diff(a.exit_ms) > bar as u64
         || !bridge::fades_away(a, a.exit_ms, a.silence_end_ms) {
         return None;
+    } else if old.in_start_ms.abs_diff(kick) <= Edge::LEVEL_MS as u64 && old.high_pass.is_some()
+        && old.out_start_ms.abs_diff(a.exit_ms) < (beat / 4) as u64 && old.in_delay_ms > 0 {
+        pickup::drum_reply(p, b, pulse, next, kick)?
     } else if old.in_start_ms >= 2 * bar && (old.in_start_ms - b.drop_ms).abs() < Edge::LEVEL_MS
         && b.vocal_start_ms as f64 <= 2.0 * next && b.drop_ms as f64 >= 7.0 * next && kick > 0 && kick < beat {
         // A count-in over a guitar fill. Land the first stroke on a

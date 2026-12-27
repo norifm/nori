@@ -1874,7 +1874,7 @@ fn made(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_duration_m
     }
     if let Some((a, b)) = a.zip(b).filter(|_| is_hit && p.kind == TransitionKind::ReverbWash) {
         let pair = Pair { a, b: Some(b), room, s, why_not: "" };
-        if let Some(answer) = moves::answer_fade(&p, &pair, b) { return answer; }
+        if let Some(answer) = moves::answer_ending(&p, &pair, b) { return answer; }
     }
     // Both constant grids are sound but a common beat is out of
     // reach. A build can still resolve on the old song's downbeat.
@@ -1982,7 +1982,7 @@ fn clearer_switch(mix: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ro
             && ear.hole_from(x.plan, x.plan.out_fade_start_ms) <= HOLE_MATCHED_MOST
     }).map(|m| {
         if m.plan.kind == TransitionKind::ReverbWash {
-            if let Some(answer) = moves::answer_fade(&m.plan, &pair, b) {
+            if let Some(answer) = moves::answer_ending(&m.plan, &pair, b) {
                 let heard = ear.hear(&answer);
                 // A solo pickup can have its own rests after the handoff.
                 let gap = if answer.in_start_ms > b.vocal_start_ms { ear.hole_at_entry(&answer) } else { ear.hole(&answer) };
@@ -6624,7 +6624,7 @@ mod tests {
         wash.in_delay_ms = 700;
         wash.out_fade_start_ms = 2_000;
         wash.high_pass = Some(Sweep { start_ms: 2_000, end_ms: 6_000, from_hz: 20.0, to_hz: 300.0 });
-        let play = |a: &TrackAnalysis, b: &TrackAnalysis| moves::answer_fade(&wash, &unmatched(a, b, &s), b);
+        let play = |a: &TrackAnalysis, b: &TrackAnalysis| moves::answer_ending(&wash, &unmatched(a, b, &s), b);
         let answer = play(&a, &b).unwrap();
         assert!(answer.in_start_ms < 8_120 && answer.in_start_ms > 8_000);
         assert!(answer.in_fade_end_ms <= answer.in_delay_ms + 8_120 - answer.in_start_ms);
@@ -6847,7 +6847,7 @@ mod tests {
         let mut wash = blank(TransitionKind::ReverbWash, 231_500, 300, 6_000, String::new());
         wash.in_delay_ms = 2_000;
         wash.in_fade_end_ms = 3_600;
-        let play = |a: &TrackAnalysis, b: &TrackAnalysis| moves::answer_fade(&wash, &unmatched(a, b, &s), b);
+        let play = |a: &TrackAnalysis, b: &TrackAnalysis| moves::answer_ending(&wash, &unmatched(a, b, &s), b);
         let answer = play(&a, &b).unwrap();
         let drums = answer.out_loop.unwrap();
         assert_eq!((answer.out_start_ms + drums.at_ms, drums.ms), (230_000, 1_000));
@@ -6877,7 +6877,7 @@ mod tests {
         };
         let s = dj();
         let wash = blank(TransitionKind::ReverbWash, a.exit_ms, b.drop_ms, 5_000, String::new());
-        let play = |a: &TrackAnalysis| moves::answer_fade(&wash, &unmatched(a, &b, &s), &b);
+        let play = |a: &TrackAnalysis| moves::answer_ending(&wash, &unmatched(a, &b, &s), &b);
         let answer = play(&a).unwrap();
         assert_eq!(answer.in_start_ms, 0);
         assert_eq!(hits_at(&answer, 200), 230_000);
@@ -6907,7 +6907,7 @@ mod tests {
         wash.in_delay_ms = 2_000;
         wash.out_fade_end_ms = 8_000;
         wash.high_pass = Some(Sweep { start_ms: 2_000, end_ms: 8_000, from_hz: 20.0, to_hz: 300.0 });
-        let play = |a: &TrackAnalysis, b: &TrackAnalysis| moves::answer_fade(&wash, &unmatched(a, b, &s), b);
+        let play = |a: &TrackAnalysis, b: &TrackAnalysis| moves::answer_ending(&wash, &unmatched(a, b, &s), b);
         let answer = play(&a, &b).unwrap();
         let echo = answer.echo.unwrap();
         assert_eq!(echo.delay_ms, 400);
@@ -6919,6 +6919,102 @@ mod tests {
         b.vocal_start_ms = 4_000;
         a.tail.as_mut().unwrap().parts[3 * n + 252] = 18;
         assert!(play(&a, &b).is_none(), "a longer line is still in progress");
+    }
+
+    #[test]
+    fn a_quiet_pickup_can_reach_the_last_strike_but_a_voice_cannot() {
+        use crate::types::{Beat, Reverb, Window};
+        let n = Edge::LEVELS;
+        let mut tail = Edge { levels: vec![18; n], parts: vec![180; 4 * n], ..Edge::default() };
+        tail.parts[..n].fill(22);
+        let a = TrackAnalysis {
+            stop_ms: 238_200, vocal_end_ms: 237_400, tail: Some(tail),
+            outro_beats: (0..4).map(|i| Beat { at_ms: 237_000 + i * 400, sure: true, downbeat: i == 0 }).collect(),
+            ..track(150.0)
+        };
+        let mut head = Edge { levels: vec![54; n], parts: vec![180; 4 * n], ..Edge::default() };
+        head.parts[20] = 18;
+        let mut b = TrackAnalysis {
+            head: Some(head), vocal_start_ms: 9_000, vocal_end_ms: 180_000,
+            intro_beats: vec![Beat { at_ms: 4_140, sure: true, downbeat: true }], ..track(120.0)
+        };
+        let mut wash = blank(TransitionKind::ReverbWash, 237_000, 4_120, 6_000, String::new());
+        wash.in_delay_ms = 1_580;
+        wash.reverb = Some(Reverb {
+            send: Window { start_ms: 0, end_ms: 1_600 }, wet_db: 0.0, decay_s: 9.0, low_cut_hz: 250.0,
+            freeze_ms: 0, phrase_db: None, landing_db: None, fill_break: false,
+        });
+        let play = |b: &TrackAnalysis| moves::answer_ending(&wash, &unmatched(&a, b, &dj()), b);
+        let reply = play(&b).unwrap();
+        assert_eq!(hits_at(&reply, 4_140), a.stop_ms);
+        assert!(reply.out_start_ms + reply.out_fade_start_ms >= a.vocal_end_ms);
+        assert!(reply.in_fade_end_ms < reply.in_delay_ms + 4_140);
+        check_skip(&reply, &a, &b, a.duration_ms);
+        b.head.as_mut().unwrap().parts[3 * n + 4] = 18;
+        assert!(play(&b).is_none(), "a pickup missing from the lyrics");
+    }
+
+    #[test]
+    fn a_drum_reply_needs_every_shared_attack_and_no_competing_band() {
+        use crate::types::Beat;
+        let n = Edge::LEVELS;
+        let mut tail = Edge { levels: vec![18; n], parts: vec![180; 4 * n], ..Edge::default() };
+        tail.levels[275..].fill(70);
+        tail.parts[..n].fill(26);
+        let a = TrackAnalysis {
+            exit_ms: 230_000, tail: Some(tail),
+            outro_beats: (0..=6).map(|i| Beat { at_ms: 227_000 + i * 500, sure: true, downbeat: i % 4 == 0 }).collect(),
+            ..track(120.0)
+        };
+        let mut head = Edge { levels: vec![24; n], parts: vec![180; 4 * n], ..Edge::default() };
+        head.parts[..n].fill(24);
+        let mut b = TrackAnalysis {
+            head: Some(head), vocal_start_ms: 10_000, vocal_end_ms: 170_000,
+            intro_beats: (0..=4).map(|i| Beat { at_ms: 300 + i * 750, sure: true, downbeat: i % 4 == 0 }).collect(),
+            ..track(80.0)
+        };
+        let mut wash = blank(TransitionKind::ReverbWash, a.exit_ms, 280, 6_000, String::new());
+        wash.in_delay_ms = 1_230;
+        wash.high_pass = Some(Sweep { start_ms: 2_000, end_ms: 6_000, from_hz: 20.0, to_hz: 300.0 });
+        let play = |b: &TrackAnalysis| moves::answer_ending(&wash, &unmatched(&a, b, &dj()), b);
+        let reply = play(&b).unwrap();
+        for i in 0..=2 {
+            assert_eq!(hits_at(&reply, b.intro_beats[2 * i].at_ms), a.outro_beats[3 * i].at_ms);
+        }
+        check_skip(&reply, &a, &b, a.duration_ms);
+        b.intro_beats[2].sure = false;
+        assert!(play(&b).is_none());
+        b.intro_beats[2].sure = true;
+        b.head.as_mut().unwrap().parts[2 * n..3 * n].fill(22);
+        assert!(play(&b).is_none());
+    }
+
+    #[test]
+    fn the_first_answer_follows_the_shout_before_its_drum_tail_fades() {
+        use crate::types::Beat;
+        let n = Edge::LEVELS;
+        let mut tail = Edge { levels: vec![20; n], parts: vec![180; 4 * n], ..Edge::default() };
+        tail.levels[285..].fill(65);
+        tail.parts[3 * n + 275] = 18;
+        let mut a = TrackAnalysis {
+            vocal_end_ms: 235_300, tail: Some(tail),
+            outro_beats: vec![Beat { at_ms: 235_000, sure: true, downbeat: true }], ..track(120.0)
+        };
+        let mut head = Edge { levels: vec![22; n], parts: vec![180; 4 * n], ..Edge::default() };
+        head.parts[3 * n + 5..3 * n + 8].fill(20);
+        let b = TrackAnalysis {
+            head: Some(head), vocal_start_ms: 7_000, vocal_end_ms: 190_000,
+            intro_beats: vec![Beat { at_ms: 400, sure: true, downbeat: true }], ..track(100.0)
+        };
+        let mut wash = blank(TransitionKind::ReverbWash, 234_000, 380, 6_000, String::new());
+        wash.in_delay_ms = 1_980;
+        wash.high_pass = Some(Sweep { start_ms: 2_000, end_ms: 6_000, from_hz: 20.0, to_hz: 300.0 });
+        let play = |a: &TrackAnalysis| moves::answer_ending(&wash, &unmatched(a, &b, &dj()), &b);
+        let reply = play(&a).unwrap();
+        assert_eq!(hits_at(&reply, 400), 235_500);
+        check_skip(&reply, &a, &b, a.duration_ms);
+        a.tail.as_mut().unwrap().parts[3 * n + 280] = 18;
+        assert!(play(&a).is_none(), "the singer comes back");
     }
 
     #[test]

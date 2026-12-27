@@ -79,6 +79,85 @@ fn power(values: &[u8]) -> f64 {
     values.iter().map(|&x| edge_power(x)).sum::<f64>() / values.len() as f64
 }
 
+/// A quiet instrumental pickup is safe under the last line when it
+/// has no beat of its own. Land its first kick on the closing strike
+/// instead of waiting a beat in the reverb after a cold stop.
+pub(super) fn meet_stop(old: &TransitionPlan, p: &Pair, b: &TrackAnalysis, pulse: f64, next: f64, hit: i64) -> Option<TransitionPlan> {
+    let a = p.a;
+    if !p.s.bass_swap || old.reverb?.freeze_ms != 0 || old.in_start_ms.abs_diff(hit) > STEP as u64
+        || next < 1.1 * pulse || !(4.0..=12.0).contains(&(hit as f64 / next))
+        || sings_before(b, hit as f64 + 4.0 * next) || !no_drums(b, 0.0, hit as f64 - STEP as f64) {
+        return None;
+    }
+    let head = b.head.as_ref()?;
+    let before = |x| levels(x, 0, 0.0, (hit - STEP) as f64);
+    // Use the block containing the attack. Rounding to the next
+    // block can skip a short kick entirely.
+    let drum = *head.part(ear::DRUMS).get((hit / STEP) as usize)?;
+    if active(before(&head.levels)?, b.lufs - 10.0) > 0.1
+        || active(before(head.part(ear::VOICE))?, b.lufs - LEAD_UNDER_DB) > 0.0
+        || -0.5 * f32::from(drum) < b.lufs + LOUD_DB {
+        return None;
+    }
+    let at = attack(&a.outro_beats, a.stop_ms as f64)?;
+    let strike = at.round() as i64;
+    let beat = pulse.round() as i64;
+    let lead = ((hit + beat - 1) / beat + 1) * beat;
+    if !(1..=3).all(|n| attack(&a.outro_beats, at - n as f64 * pulse).is_some())
+        || !drums_on(a, at - 2.0 * pulse, at) || sings_after(a, at - pulse)
+        || a.vocals.iter().any(|v| v.end_ms > strike - beat)
+        || old.out_start_ms + old.in_delay_ms < strike + beat / 2 || a.silence_end_ms < strike + beat / 6 {
+        return None;
+    }
+    let mut m = handover(TransitionKind::MixRampFade, (strike - lead) as f64, (lead - hit) as f64, 0.0, (lead + hit) as f64);
+    m.in_fade_end_ms = m.in_delay_ms + hit / 2;
+    m.out_fade_start_ms = lead - 3 * beat / 4;
+    m.out_fade_end_ms = lead + beat / 6;
+    m.bass_swap = Some(BassSwap { at_ms: lead - beat / 2, len_ms: beat / 2, cut_hz: BASS_CUT_HZ });
+    let send = Window { start_ms: lead - 4 * beat, end_ms: lead - beat / 3 };
+    m.reverb = Some(Reverb { wet_db: -4.0, decay_s: 3.2, low_cut_hz: 370.0, freeze_ms: 3 * beat, ..short_room(send) });
+    m.reason = "first kick on the last hit, pickup under the final line".into();
+    Some(m)
+}
+
+/// Two slower beats take the place of three. Check the three shared
+/// attacks over the whole incoming bar. Only a bare kit can play this
+/// figure through a fading refrain without competing with its harmony.
+pub(super) fn drum_reply(p: &Pair, b: &TrackAnalysis, pulse: f64, next: f64, hit: i64) -> Option<TransitionPlan> {
+    let a = p.a;
+    if !p.s.bass_swap || (2.0 * next - 3.0 * pulse).abs() > 0.05 * pulse || hit < 0 || hit as f64 >= pulse
+        || sings_before(b, hit as f64 + 6.0 * next) || !drums_on(a, a.exit_ms as f64 - 6.0 * pulse, a.exit_ms as f64) {
+        return None;
+    }
+    let at = attack(&a.outro_beats, a.exit_ms as f64)?;
+    let t = |n: f64| (n * pulse).round() as i64;
+    let head = b.head.as_ref()?;
+    let part = |k| levels(head.part(k), 0, hit as f64, hit as f64 + 4.0 * next).map(power);
+    let kit = part(ear::DRUMS)?;
+    if kit < 10.0_f64.powf((b.lufs + LOUD_DB) as f64 / 10.0)
+        || part(ear::BAND)? + part(ear::BASS)? + part(ear::VOICE)? > 0.2 * kit
+        || a.vocals.iter().any(|v| v.end_ms > at as i64)
+        || heard_singing(a, a.tail.as_ref(), true, at + pulse)? {
+        return None;
+    }
+    for i in 0..=2 {
+        let old = attack(&a.outro_beats, at - (6 - 3 * i) as f64 * pulse)?;
+        let new = attack(&b.intro_beats, hit as f64 + (2 * i) as f64 * next)?;
+        if (old - (at - 6.0 * pulse) - (new - hit as f64)).abs() > 35.0 { return None; }
+    }
+    let mut m = handover(TransitionKind::MixRampFade, at - 8.0 * pulse, (t(2.0) - hit) as f64, 0.0, 20.0 * pulse);
+    m.in_fade_end_ms = m.in_delay_ms + t(3.0);
+    m.out_fade_start_ms = t(8.0);
+    m.out_fade_end_ms = t(10.25);
+    m.bass_swap = Some(BassSwap { at_ms: t(7.5), len_ms: t(0.5), cut_hz: BASS_CUT_HZ });
+    let window = Window { start_ms: t(2.75), end_ms: t(6.25) };
+    m.out_eq = Some(DeckEq { high: Some(BandMove { window, db: -9.0 }), mid: None, low: None });
+    let send = Window { start_ms: t(5.5), end_ms: t(8.25) };
+    m.reverb = Some(Reverb { wet_db: -5.0, decay_s: 3.2, low_cut_hz: 370.0, freeze_ms: t(1.75), ..short_room(send) });
+    m.reason = "opening drums two to three under the fading refrain".into();
+    Some(m)
+}
+
 /// One exposed word over the last hit. Let the room carry its decay
 /// and answer on beat four, with one pass through the vocal sample.
 /// The fade detector can end the vocal at the hit itself, so also
