@@ -161,7 +161,27 @@ pub(in crate::automix::plan) fn after_last_note(old: &TransitionPlan, a: &TrackA
     if kick_in.is_some() || hand > 4 * beat && !no_drums(b, cue as f64, (entry - beat) as f64) {
         m.held_back = Some(HeldBack { part: Part::Drums, from_ms: 0, at_ms: hand - 3 * beat / 2, db: -24.0 });
     }
-    if kick_in.is_some() || bare {
+    // In a long pause the next riff can answer the held note before
+    // the singer comes back. Check the actual parts under the fade,
+    // and stop feeding the reverb before that quiet reply.
+    let note = at - from;
+    let bare_riff = kick_in.is_some() && answer.is_some() && note >= 2 * beat && land - at >= 8 * beat
+        && b.head.as_ref().is_some_and(|head| {
+            let from = (cue + note) as f64;
+            let part = |k| levels(head.part(k), 0, from, from + (6 * beat) as f64);
+            part(ear::DRUMS).is_some_and(|x| active(x, b.lufs - NO_DRUMS_DB) <= NO_DRUMS_SHARE)
+                && part(ear::VOICE).is_some_and(|x| active(x, b.lufs - LEAD_UNDER_DB) == 0.0)
+                && part(ear::BAND).is_some_and(|x| (-14.0..=-4.0).contains(&(10.0 * power(x).log10() as f32 - b.lufs)))
+        });
+    if bare_riff {
+        let send = Window { start_ms: note - 2 * beat, end_ms: note + beat };
+        m.reverb = Some(Reverb { wet_db: -3.5, decay_s: 5.0, freeze_ms: beat / 2, low_cut_hz: 370.0, ..short_room(send) });
+        m.in_fade_end_ms = note + 6 * beat;
+        if let Some(kit) = &mut m.held_back { kit.at_ms = note + 5 * beat; }
+        let end_ms = hand - 7 * beat / 4;
+        let window = Window { start_ms: end_ms - 3 * beat, end_ms };
+        m.fader_ride = Some(FaderRide { window, outgoing: false, approach: None, db: 3.0 });
+    } else if kick_in.is_some() || bare {
         let window = Window { start_ms: hand - beat / 2, end_ms: hand + 5 * beat };
         m.fader_ride = Some(FaderRide { window, outgoing: false, approach: None, db: -1.5 });
     } else if answer.is_some() && loud {
