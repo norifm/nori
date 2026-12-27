@@ -2008,9 +2008,9 @@ mod tests {
                 if !mirrored {
                     nori_core::transport::block_on(client.star(kind, id.into(), on, Arc::new(NoMarks))).unwrap();
                 }
-                expect(at, super::REPORT_STARRED, |_| true);
+                // A press is told more than once, so a late report of the one before may come first.
                 let h = super::held().unwrap();
-                assert_eq!(h.core.starred(kind, id, !on), on);
+                expect(at, super::REPORT_STARRED, |_| h.core.starred(kind, id, !on) == on);
             }
         }
 
