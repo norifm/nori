@@ -491,7 +491,11 @@ impl crate::Core {
                 MarkOrigin::LocalPress => Fallback::Superseded,
                 MarkOrigin::Peer => {
                     deferred = true;
-                    Fallback::Peer(on)
+                    // The peer can still be showing the value from before our accepted write.
+                    match press.fallback {
+                        Fallback::Accepted(value) => Fallback::Accepted(value),
+                        _ => Fallback::Peer(on),
+                    }
                 }
             };
         }

@@ -7999,6 +7999,10 @@ mod tests {
                     wire.answer(if ok { OK } else { REFUSED });
                     assert_eq!(block(write).is_ok(), ok);
                     if i == 0 {
+                        // The mirror can still show the old heart after the server accepted the removal.
+                        if !latest_first && removed {
+                            remote.marked(vec![wire::LibraryMark { kind: Song, id: "1".into(), source: Some("a".into()), on: true }], MarkOrigin::Peer);
+                        }
                         assert_eq!(shown(), !latest_first || added, "the other press is still pending");
                         assert!(source.star_on_its_way(&favorites).unwrap(), "keep cached reads until both writes finish");
                     }
