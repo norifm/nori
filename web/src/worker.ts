@@ -266,8 +266,10 @@ function pump() {
   let next = nori.turn() as number;
   order();
   if (!singers && nori.wants_singers()) void tellSingers();
-  const channels = nori.channels() as number;
-  while (worklet && channels > 0) {
+  while (worklet) {
+    // wasm-bindgen copies the whole buffer both ways even when pull returns zero.
+    const channels = nori.channels() as number;
+    if (channels === 0) break;
     if (out.length !== CHUNK * channels) out = new Float32Array(CHUNK * channels);
     const frames = nori.pull(out) as number;
     if (frames === 0) break;

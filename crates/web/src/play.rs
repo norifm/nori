@@ -89,6 +89,17 @@ fn time_ms() -> f64 {
 }
 
 impl Card {
+    /// The feed and how many frames the worklet can take, counting only playback it has reported.
+    fn ready(&mut self) -> Option<(&mut Feed, usize)> {
+        if !self.playing || self.flushing > 0 {
+            return None;
+        }
+        let feed = self.feed.as_mut()?;
+        let room = (self.rate as u64 * AHEAD_MS / 1000).saturating_sub(self.sent.saturating_sub(self.played)) as usize;
+        let frames = room.min(feed.available());
+        (frames > 0).then_some((feed, frames))
+    }
+
     /// The AudioContext's frame heard now.
     fn heard_frame(&self) -> f64 {
         (time_ms() + self.heard_ms) * self.rate as f64 / 1000.0
@@ -985,17 +996,13 @@ impl Nori {
     /// flush is unanswered.
     pub fn pull(&self, out: &mut [f32]) -> usize {
         let mut card = self.live.card.lock();
-        let room = (card.rate as u64 * AHEAD_MS / 1000).saturating_sub(card.sent.saturating_sub(card.played)) as usize;
-        if !card.playing || card.flushing > 0 {
-            return 0;
-        }
-        let Some(f) = card.feed.as_mut() else { return 0 };
-        let ch = f.format().channels.max(1);
-        let n = (out.len() / ch).min(f.available()).min(room);
+        let Some((feed, frames)) = card.ready() else { return 0 };
+        let ch = feed.format().channels.max(1);
+        let n = (out.len() / ch).min(frames);
         if n == 0 {
             return 0;
         }
-        let got = f.pull(&mut out[..n * ch]);
+        let got = feed.pull(&mut out[..n * ch]);
         card.sent += got as u64;
         got
     }
@@ -1054,9 +1061,9 @@ impl Nori {
         }
     }
 
-    /// The output's channels once open, else 0.
+    /// Channels for the next pull, or 0 when there is nothing to send.
     pub fn channels(&self) -> usize {
-        self.live.card.lock().feed.as_ref().map_or(0, |f| f.format().channels)
+        self.live.card.lock().ready().map_or(0, |(feed, _)| feed.format().channels)
     }
 
     /// Whether music plays and more is to come: the worklet running dry is then a fault. Held, it plays
