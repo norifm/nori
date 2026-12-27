@@ -4,9 +4,9 @@
 //! docs/research/automix-dj.md and automix-software.md (B6 to B14).
 
 mod pickup;
-pub(super) use pickup::across_tempos;
+pub(super) use pickup::{across_tempos, after_ring};
 mod response;
-pub(super) use response::{answer_ending, answer_on_kick};
+pub(super) use response::{answer_ending, answer_on_kick, over_fade, trade_bar};
 
 use super::*;
 use crate::automix::mixer::fader_gains;
@@ -764,9 +764,15 @@ pub(super) fn finish_hum(m: &mut TransitionPlan, a: &TrackAnalysis, room: Room) 
 /// A wordless hook can be the first line, well before the first timed word.
 /// Require a second strong block so a single hit cannot stand in for a voice.
 pub(super) fn first_lead(b: &TrackAnalysis) -> Option<i64> {
+    lead_from(b, 0)
+}
+
+pub(super) fn lead_from(b: &TrackAnalysis, from: i64) -> Option<i64> {
     let up = |x: &u8| -0.5 * f32::from(*x) >= b.lufs - LEAD_UNDER_DB;
-    let first = b.head.as_ref()?.part(ear::VOICE).windows(3).position(|w| up(&w[0]) && w[1..].iter().any(up))?;
-    Some(first as i64 * Edge::LEVEL_MS + Edge::LEVEL_MS / 2)
+    let start = (from + Edge::LEVEL_MS / 2) / Edge::LEVEL_MS;
+    let voice = b.head.as_ref()?.part(ear::VOICE).get(start as usize..)?;
+    let first = voice.windows(3).position(|w| up(&w[0]) && w[1..].iter().any(up))?;
+    Some((start + first as i64) * Edge::LEVEL_MS + Edge::LEVEL_MS / 2)
 }
 
 /// A voice enters over a drumless first bar. Check the recorded level too:
@@ -1613,7 +1619,7 @@ pub(super) fn drums_end(a: &TrackAnalysis) -> Option<i64> {
 }
 
 /// Whether somebody drums in the old song from `from` to `to`, as [`no_drums`] asks it of the next one.
-fn drums_on(a: &TrackAnalysis, from: f64, to: f64) -> bool {
+pub(super) fn drums_on(a: &TrackAnalysis, from: f64, to: f64) -> bool {
     let part = a.tail.as_ref().map_or(&[][..], |t| t.part(super::ear::DRUMS));
     let start = a.duration_ms - part.len() as i64 * Edge::LEVEL_MS;
     let at = |t: f64| ((t - start as f64) / Edge::LEVEL_MS as f64).max(0.0) as usize;
@@ -2035,6 +2041,7 @@ pub(super) fn rise(p: &Pair) -> Option<Move> {
     (m.out_fade_start_ms, m.out_fade_end_ms) = (ms(len), ms(dur));
     m.in_gain_db = loudness_trim(Some(a), Some(b), s);
     m.reason = format!("rise over {:.0} s{}{}", dur / 1000.0, x.reason(), tail(p.why_not));
+    pickup::under_note(&mut m, p, b, ms(beat));
     Some(Move { plan: m, worth: crossing_worth(suits(b, at) == Suits::Rise, &x) })
 }
 
@@ -2075,6 +2082,7 @@ pub(super) fn reverb_wash(p: &Pair) -> Option<Move> {
     m.in_gain_db = loudness_trim(Some(a), Some(b), s);
     ring_room(&mut m, p.room);
     m.reason = format!("reverb wash into a calmer song{}", tail(p.why_not));
+    pickup::after_note(&mut m, p, b, beat.round() as i64);
     Some(Move { plan: m, worth: REVERB_WORTH })
 }
 

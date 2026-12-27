@@ -2,6 +2,117 @@
 
 use super::*;
 
+/// Keep a fading band's pulse under the first line. At similar tempos
+/// the first kick can take the last downbeat at the recorded speed,
+/// without ducking the words before it or removing either singer.
+pub(in crate::automix::plan) fn over_fade(p: &Pair, b: &TrackAnalysis, ear: &ear::Ear) -> Option<TransitionPlan> {
+    use crate::types::BandMove;
+    let a = p.a;
+    if p.s.style != MixStyle::Dj || !p.s.beat_match || !p.s.filter_effects || !p.s.bass_swap
+        || a.exit_ms <= 0 || a.stop_ms > 0 || a.gap_ms > 0 || b.vocal_end_ms <= b.vocal_start_ms {
+        return None;
+    }
+    let (pulse, true) = beat_of(a)? else { return None };
+    let (next, true) = beat_of(b)? else { return None };
+    let beat = next.round() as i64;
+    let bar = beat * bar_beats(b);
+    let onset = first_lead(b)?;
+    let word = onset.min(b.vocal_start_ms);
+    let cue = music_start(Some(b), p.room.in_dur);
+    if (pulse / next - 1.0).abs() > 0.01 || word - cue < 2 * bar || word - cue > UNDER_MAX_MS as i64
+        || onset.abs_diff(b.vocal_start_ms) > 1_000 {
+        return None;
+    }
+    let at = a.outro_beats.iter().find(|x| x.sure && x.downbeat && x.at_ms.abs_diff(a.exit_ms) <= 35)?.at_ms;
+    let hit = b.intro_bars.iter().find(|x| x.start_ms >= word && kick(x) && x.level_db >= -LEAP_UNDER_DB)?.start_ms;
+    let kick = b.intro_beats.iter().find(|x| x.sure && x.downbeat && x.at_ms.abs_diff(hit) <= 35)?.at_ms;
+    let lead = kick - cue;
+    let start = at - lead;
+    let length = lead + 6 * beat;
+    if !(beat..bar).contains(&(kick - word)) || !no_drums(b, cue as f64, (kick - Edge::LEVEL_MS) as f64)
+        || !drums_on(a, (at - bar) as f64, at as f64) || !bridge::fades_away(a, at - bar, a.silence_end_ms)
+        || start < a.silence_start_ms || at + 2 * beat > p.room.out_dur.min(a.silence_end_ms)
+        || length > p.room.max_len || cue + length > p.room.in_dur
+        || Ending::of(a, p.room.out_dur).skipped((at + 2 * beat) as f64) > MAX_SKIP_MS as f64 {
+        return None;
+    }
+    // Timed lyrics can span a repeating chorus well into the fade.
+    // Only a quiet backing voice may continue under the new pickup.
+    let voice = a.tail.as_ref()?.part(ear::VOICE);
+    let base = a.duration_ms - voice.len() as i64 * Edge::LEVEL_MS;
+    let first = start + word - cue;
+    let from = (first - base) / Edge::LEVEL_MS;
+    if first < base || from as usize >= voice.len() || voice[from as usize..].iter().any(|&v| -0.5 * f32::from(v) > a.lufs - 10.0) {
+        return None;
+    }
+    let mut m = blank(TransitionKind::MixRampFade, start, cue, length, "opening pickup over the fading drums".into());
+    let up = (word - cue - Edge::LEVEL_MS).min(lead - 3 * beat);
+    m.fade_curve = FadeCurve::SineSquared;
+    m.in_gain_db = loudness_trim(Some(a), Some(b), p.s);
+    m.in_fade_end_ms = up;
+    m.out_fade_start_ms = lead;
+    m.out_fade_end_ms = lead + 2 * beat;
+    m.bass_swap = Some(BassSwap { at_ms: lead - beat / 3, len_ms: beat / 3, cut_hz: BASS_CUT_HZ });
+    let window = Window { start_ms: up - beat, end_ms: lead - beat };
+    m.out_eq = Some(DeckEq { low: None, mid: Some(BandMove { window, db: -4.0 }), high: Some(BandMove { window, db: -1.5 }) });
+    m.high_pass = Some(Sweep { start_ms: up, end_ms: lead + beat, from_hz: 24.0, to_hz: 420.0 });
+    let send = Window { start_ms: up - 2 * beat, end_ms: lead - 2 * beat };
+    m.reverb = Some(Reverb { wet_db: -6.0, decay_s: 2.7, low_cut_hz: 370.0, freeze_ms: beat, ..short_room(send) });
+    let heard = ear.hear(&m);
+    if ear.hole_at_entry(&m) > HOLE_MATCHED_MOST || heard.holes_s > 0.0 || heard.voices_s * 1000.0 >= bar_ms(b) || heard.cut_s > CLASH_LEAST_S {
+        return None;
+    }
+    m.takeover_ms = bridge::takeover(&m, a, b);
+    Some(m)
+}
+
+/// A long beat match can mute the whole opening chant. Instead,
+/// trade downbeats after the last sung line, with the three following
+/// beats still on the same clock.
+pub(in crate::automix::plan) fn trade_bar(mix: &TransitionPlan, p: &Pair, b: &TrackAnalysis) -> Option<TransitionPlan> {
+    let a = p.a;
+    let h = mix.held_back.filter(|h| h.part == Part::Voice)?;
+    let (pulse, true) = beat_of(a)? else { return None };
+    let (next, true) = beat_of(b)? else { return None };
+    let ratio = next / pulse;
+    let beat = pulse.round() as i64;
+    let word = a.vocal_end_ms;
+    let first = b.intro_beats.first()?;
+    if p.s.style != MixStyle::Dj || !p.s.bass_swap || !p.s.beat_match || !p.s.filter_effects
+        || !mix.kind.beat_matched() || mix.in_loop.is_some() || mix.out_loop.is_some()
+        || bar_beats(a) != 4 || bar_beats(b) != 4 || !first.downbeat || !first.sure
+        || (mix.tempo_ratio - ratio).abs() > 0.001 || (ratio - 1.0).abs() > tempo_limit(p.s).min(0.06)
+        || word <= 0 || !(0..beat).contains(&first.at_ms) || b.vocal_start_ms > 4 * beat
+        || first_lead(b)? > 4 * beat || h.at_ms - h.from_ms < 4 * beat
+        || no_drums(b, first.at_ms as f64, first.at_ms as f64 + 3.0 * next) {
+        return None;
+    }
+    let at = a.outro_beats.iter().find(|x| x.at_ms > word && x.sure && x.downbeat)?.at_ms;
+    let lead = 2 * beat;
+    let start = at - lead;
+    let end = at + 3 * beat;
+    if at > word + 4 * beat || start < a.silence_start_ms || end > p.room.out_dur.min(a.silence_end_ms)
+        || end - start > p.room.max_len || first.at_ms as f64 + 4.0 * next > p.room.in_dur as f64
+        || Ending::of(a, p.room.out_dur).skipped(end as f64) > MAX_SKIP_MS as f64
+        || !drums_on(a, (at - beat) as f64, end as f64) || heard_singing(a, a.tail.as_ref(), true, at as f64)? {
+        return None;
+    }
+    let mut m = blank(TransitionKind::BeatMatched, start, 0, end - start, "downbeats together after the last line".into());
+    m.tempo_ratio = ratio;
+    m.keep_pitch = p.s.keep_pitch;
+    if ratio != 1.0 {
+        return_to_tempo(&mut m, b, easing_bars(ratio));
+    }
+    m.in_gain_db = loudness_trim(Some(a), Some(b), p.s);
+    m.in_delay_ms = lead - (first.at_ms as f64 / ratio).round() as i64;
+    m.in_fade_start_ms = m.in_delay_ms;
+    m.in_fade_end_ms = lead.max(m.in_delay_ms + 35);
+    m.out_fade_start_ms = lead;
+    m.fade_curve = FadeCurve::SineSquared;
+    m.bass_swap = Some(BassSwap { at_ms: lead - beat / 3, len_ms: beat / 3, cut_hz: BASS_CUT_HZ });
+    warp::entrance_holds(&m, &warp::Kept::of(a, b), lead as f64).then_some(m)
+}
+
 /// A singer and kick that start together should arrive together. If the
 /// match hides both, let the last shout resolve and answer it on the beat.
 pub(in crate::automix::plan) fn answer_on_kick(mix: &TransitionPlan, p: &Pair, b: &TrackAnalysis) -> Option<TransitionPlan> {
@@ -153,6 +264,44 @@ fn after_shout(old: &TransitionPlan, p: &Pair, b: &TrackAnalysis, beat: i64, hit
     Some(m)
 }
 
+/// A half-heard spoken pickup can clash with the old acoustic ending.
+/// If the opening was already cued mid-line, answer the last word
+/// with the brief vocal rest on the drop.
+fn after_acoustic(old: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, beat: i64) -> Option<TransitionPlan> {
+    let line = a.vocals.last()?.end_ms;
+    let hit = b.drop_ms;
+    let enter = old.out_start_ms + old.in_heard_ms();
+    if a.exit_ms <= 0 || a.stop_ms > 0 || enter <= a.exit_ms || line <= enter || line >= a.silence_end_ms
+        || hit <= old.in_start_ms || hit - b.silence_start_ms > MAX_SKIP_MS
+        || b.vocal_start_ms + 4 * beat >= old.in_start_ms || b.vocals.is_empty()
+        || old.in_start_ms.abs_diff(hit - old.out_fade_start_ms + old.in_delay_ms) > Edge::LEVEL_MS as u64
+        || !b.intro_beats.iter().any(|x| x.sure && x.downbeat && x.at_ms.abs_diff(hit) <= 35)
+        || drums_on(a, enter as f64, line as f64) || !no_drums(b, old.in_start_ms as f64, (hit - beat) as f64)
+        || !heard_singing(b, b.head.as_ref(), false, (hit - beat) as f64)?
+        || heard_singing(b, b.head.as_ref(), false, hit as f64)?
+        || !sings_over(b, b.head.as_ref(), false, (hit + 2 * beat) as f64, LANDS_UNDER_DB)? {
+        return None;
+    }
+    let at = line - beat / 2;
+    let mut over = (enter..at).step_by(Edge::LEVEL_MS as usize);
+    if heard_singing(a, a.tail.as_ref(), true, at as f64)? || !over.any(|x| heard_singing(a, a.tail.as_ref(), true, x as f64) == Some(true)) {
+        return None;
+    }
+    let lead = 2 * beat;
+    let pre = beat / 8;
+    let mut m = handover(TransitionKind::ReverbWash, (at - lead) as f64, (lead - pre) as f64, (hit - pre) as f64, (7 * beat) as f64);
+    m.out_fade_start_ms = lead - 5 * beat / 6;
+    m.out_fade_end_ms = lead + 5 * beat / 6;
+    m.in_fade_end_ms = lead;
+    m.high_pass = Some(Sweep { start_ms: 0, end_ms: lead, from_hz: 24.0, to_hz: 465.0 });
+    let send = Window { start_ms: 0, end_ms: lead };
+    m.reverb = Some(Reverb { wet_db: -7.0, decay_s: 2.7, low_cut_hz: 370.0, freeze_ms: 3 * beat / 4, ..short_room(send) });
+    let window = Window { start_ms: lead + beat / 4, end_ms: lead + 7 * beat / 2 };
+    m.fader_ride = Some(FaderRide { outgoing: false, approach: None, window, db: -3.5 });
+    m.reason = "first kick after the acoustic ending".into();
+    Some(m)
+}
+
 /// Answer a completed line or a final hit with the next pickup.
 pub(in crate::automix::plan) fn answer_ending(old: &TransitionPlan, p: &Pair, b: &TrackAnalysis) -> Option<TransitionPlan> {
     let a = p.a;
@@ -167,8 +316,14 @@ pub(in crate::automix::plan) fn answer_ending(old: &TransitionPlan, p: &Pair, b:
         return None;
     }
     let kick = b.intro_beats.iter().find(|x| x.sure && x.downbeat)?.at_ms;
-    let mut m = if a.stop_ms > 0 {
-        pickup::meet_stop(old, p, b, pulse, next, kick)?
+    let reply = after_acoustic(old, a, b, next.round() as i64)
+        .or_else(|| pickup::meet_break(old, a, b, pulse))
+        .or_else(|| pickup::last_crash(old, a, b, beat, kick))
+        .or_else(|| pickup::final_strike(old, a, b, beat, next.round() as i64));
+    let mut m = if let Some(join) = reply {
+        join
+    } else if a.stop_ms > 0 {
+        pickup::carry_fill(old, a, b, next.round() as i64).or_else(|| pickup::meet_stop(old, p, b, pulse, next, kick))?
     } else if a.exit_ms == 0 && old.in_start_ms > 0 && old.high_pass.is_some() {
         after_shout(old, p, b, beat, kick)?
     } else if a.exit_ms == 0 && old.in_start_ms == 0 && old.high_pass.is_some() && old.out_fade_start_ms > old.in_delay_ms {

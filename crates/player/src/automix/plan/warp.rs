@@ -386,6 +386,74 @@ pub(super) fn entrance_holds(p: &TransitionPlan, beats: &Kept, swap: f64) -> boo
         && matches!(paired(p, &beats.out, inc, swap), Ok(Some(pairs)) if locked(p, &pairs))
 }
 
+/// The last hit or two are too few to fit a tempo curve. A pickup
+/// can still take them on the existing clock if the preceding beats
+/// have the same spacing and every shared hit meets its partner.
+pub(super) fn last_hits(p: &TransitionPlan, beats: &Kept) -> bool {
+    let at = |x: &Beat| p.wall_of_out_song((x.at_ms - p.out_start_ms) as f64);
+    let first = beats.out.partition_point(|x| at(x) < p.in_delay_ms as f64);
+    let left = &beats.out[first..];
+    if first < 2 || !(1..MIN_CHECK_PAIRS).contains(&left.len()) || !left.iter().any(|x| x.sure)
+        || at(&left[left.len() - 1]) > p.out_heard_until_ms() {
+        return false;
+    }
+    let right = &beats.inc[beats.inc.partition_point(|x| x.at_ms <= p.in_start_ms)..];
+    if right.len() < left.len() + 2 || !right.iter().take(5).any(|x| x.sure) { return false; }
+    let time = |x: &Beat| p.wall_of_in_song((x.at_ms - p.in_start_ms) as f64);
+    let step = time(&right[1]) - time(&right[0]);
+    if beats.out[first - 2..].windows(2).any(|s| (at(&s[1]) - at(&s[0]) - step).abs() > LOCK_SOFT_MS) {
+        return false;
+    }
+    let mut apart = [(0.0, false); MIN_CHECK_PAIRS - 1];
+    for ((gap, x), y) in apart.iter_mut().zip(left).zip(right) {
+        *gap = (time(y) - at(x), x.sure && y.sure);
+    }
+    together(&apart[..left.len()])
+}
+
+/// Fit the last two live hits to a double-time pickup. A slowing
+/// final beat can lie outside the steady run used to set the tempo.
+/// Intersect the two allowed start windows on the original clock.
+pub(super) fn last_pair(p: &TransitionPlan, old: &TrackAnalysis, new: &TrackAnalysis, cue: i64, delay: i64) -> Option<i64> {
+    let [.., previous, first, last] = old.outro_beats.as_slice() else { return None };
+    let [down, _, next, ..] = new.intro_beats.as_slice() else { return None };
+    let out = |t| p.wall_of_out_song((t - p.out_start_ms) as f64);
+    if !first.downbeat || !last.sure || !down.downbeat || !down.sure || down.at_ms < cue
+        || out(last.at_ms) > p.out_heard_until_ms() || out(previous.at_ms) >= delay as f64 {
+        return None;
+    }
+    let window = |a: &Beat, b: &Beat| {
+        let room = if a.sure { LOCK_SURE_MS } else { LOCK_SOFT_MS };
+        let start = |d| p.wall_of_in_song(p.in_song_ms(out(a.at_ms) + d) - (b.at_ms - cue) as f64);
+        (start(-room).ceil() as i64, start(room).floor() as i64)
+    };
+    let (a, b) = window(first, down);
+    let (x, y) = window(last, next);
+    let lo = a.max(x).max(delay - 2 * LOCK_SOFT_MS as i64);
+    let hi = b.min(y).min(delay + 2 * LOCK_SOFT_MS as i64);
+    (lo <= hi && out(previous.at_ms) < lo as f64).then(|| delay.clamp(lo, hi))
+}
+
+/// A pickup on the last downbeat may leave just one shared beat,
+/// too few for a lock. Check the two attacks leading to it and the
+/// first two beats of the double-time answer on the playback clock.
+pub(super) fn last_downbeat(p: &TransitionPlan, beats: &Kept, at: i64, beat: f64) -> bool {
+    let [first, second, ..] = beats.inc.as_slice() else { return false };
+    let near = |x: f64, y: f64| (x - y).abs() <= LOCK_SURE_MS;
+    let at = at as f64;
+    let end = p.out_heard_until_ms() - at;
+    if !(0.5 * beat..=1.5 * beat).contains(&end) || !first.downbeat || !first.sure || !second.sure
+        || !near(first.at_ms as f64 / p.tempo_ratio, 0.5 * beat)
+        || !near(second.at_ms as f64 / p.tempo_ratio, beat) {
+        return false;
+    }
+    (-2..=1).all(|n| {
+        let t = at + f64::from(n) * beat;
+        beats.out.iter().any(|b| (n >= 0 || b.sure) && (n != 0 || b.downbeat)
+            && near(p.wall_of_out_song((b.at_ms - p.out_start_ms) as f64), t))
+    })
+}
+
 /// A plan laid out after its lock (the outgoing song gliding alone to meet the other, or a bend): its beats heard
 /// together still within the lock; Err where they drift apart. False where there are none to check it by.
 pub(super) fn check(p: &TransitionPlan, beats: &Kept, swap: f64) -> Result<bool, String> {
