@@ -475,7 +475,8 @@ fn a_playlist_queued_while_filling_appends_every_row_in_the_picked_order() {
     let (card, clock) = (Card::new(), Virtual::default());
     let (s, songs) = session_of_songs(&dir, &url, &card, clock.clone());
     s.play(vec![songs[3].clone()], 0, false, None);
-    s.enqueue_playlist_later("p".into(), crate::PlaylistAt::Source { source: None }, PlaylistSongOrder { sort: PlaylistSongSort::Title, reversed: false });
+    let order = PlaylistSongOrder { sort: PlaylistSongSort::Title, reversed: false };
+    s.enqueue_later(Fetch::SortedPlaylist("p".into(), crate::PlaylistAt::Source { source: None }, order), false);
     let core = s.core.clone();
     assert!(!clock.hang_while(move || core.session.playlist(|p| p.len()) != 5, nori_testdir::STUCK).held());
     assert_eq!(s.core.session.snapshot().1, ["d", "a", "a", "b", "c"].map(ItemKey::own));

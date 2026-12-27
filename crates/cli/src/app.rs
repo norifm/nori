@@ -144,7 +144,6 @@ pub enum Cmd {
     PlayFetch(Fetch, bool),
     Enqueue(Vec<Song>, bool),
     EnqueueFetch(Fetch, bool),
-    EnqueuePlaylist(String, PlaylistAt, PlaylistSongOrder),
     Toggle,
     Next,
     Previous,
@@ -7782,7 +7781,7 @@ impl App {
             if !order.is_own() {
                 // A partial page still needs the whole playlist. Apply the order picked here once it arrives.
                 if detail.ready().is_some_and(|d| d.filling) {
-                    self.cmds.push(Cmd::EnqueuePlaylist(id.clone(), at.clone(), *order));
+                    self.cmds.push(Cmd::EnqueueFetch(Fetch::SortedPlaylist(id.clone(), at.clone(), *order), false));
                 } else if let Some(songs) = page.playlist_shown() {
                     self.cmds.push(Cmd::Enqueue(songs, false));
                 }

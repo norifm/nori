@@ -13,7 +13,7 @@ import { href } from "./route.svelte";
 import { ui } from "./ui.svelte";
 import { W } from "../words";
 import type { CardClock } from "../worker";
-import type { Kept, LibraryFilter, LyricsNow, Now, Profile, Song, Whole } from "./types";
+import type { Kept, LibraryFilter, LyricsNow, Now, Playlist, Profile, Song, Whole } from "./types";
 
 /** What a sound card adds to a browser's own latency, s, until the browser can tell: about what computers have. */
 const CARD_LATENCY = 0.045;
@@ -295,6 +295,11 @@ class Player {
 
   enqueue(songs: Song[], next: boolean) {
     return this.command("enqueue", [JSON.stringify(songs), next], true);
+  }
+
+  queuePlaylist(playlist: Playlist, order?: { name: string; reversed: boolean; own: boolean }) {
+    if (!order || order.own) return this.queueWhole("playlist", playlist.id, false, playlist);
+    return this.command("queue_playlist", [JSON.stringify(playlist), order.name, order.reversed], true, W.nothingToPlay);
   }
 
   /** A radio from `song`, in its source. */

@@ -347,6 +347,18 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     fun queueArtist(artist: Artist) = attempt(null) { enqueue(nori.library.artistSongs(artist.id, artist.source)) }
     fun downloadArtist(artist: Artist) = attempt(null) { download(nori.library.artistSongs(artist.id, artist.source)) }
 
+    /** A manual append cannot follow a partial page. Keep the playlist and order from the tap. */
+    fun queuePlaylist(shown: PlaylistShown) {
+        if (!shown.detail.filling) return enqueue(shown.songs)
+        attempt(null) {
+            val songs = nori.library.playlistSongs(shown.detail.playlist)
+            val ordered = if (shown.own) songs else withContext(Dispatchers.Default) {
+                dev.nori.music.ffi.library.playlistSongsOrdered(songs, shown.order).places.map { songs[it.toInt()] }
+            }
+            enqueue(ordered)
+        }
+    }
+
     /** An album, playlist, artist, mix or folder [CardMenu] opened on, played, shuffled, queued or downloaded whole. */
     fun play(c: CardItem) = starts { start(songsOf(c), from = originOf(c)) }
     fun shuffle(c: CardItem) = starts {

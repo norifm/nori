@@ -2047,7 +2047,7 @@ fn a_playlist_filling_in_grows_in_place() {
     key(&mut a, KeyCode::Char('V'));
     a.page_act(PageAction::AddToQueue);
     let order = PlaylistSongOrder { reversed: true, ..PlaylistSongOrder::OWN };
-    assert_eq!(a.cmds.last(), Some(&Cmd::EnqueuePlaylist("long".into(), PlaylistAt::Source { source: None }, order)));
+    assert_eq!(a.cmds.last(), Some(&Cmd::EnqueueFetch(crate::backend::Fetch::SortedPlaylist("long".into(), PlaylistAt::Source { source: None }, order), false)));
     a.handle(page(&["One", "Two"], false));
     let s = draw(&mut a, 170, 40);
     assert!(s.contains("Two") && !s.contains("more on the way"), "{s}");
