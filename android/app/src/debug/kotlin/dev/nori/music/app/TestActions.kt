@@ -72,9 +72,9 @@ object TestActions {
             "autoEqIndex" -> settings.downloadAutoEqIndex()
             "eqNotice" -> devices.lastNotice?.let { n ->
                 settings.viewModelScope.launch {
-                    when (n) {
-                        is dev.nori.music.ffi.devices.CurveNotice.Offer -> if (value == "apply") devices.accept(n)
-                        is dev.nori.music.ffi.devices.CurveNotice.Applied -> if (value == "undo") devices.undo(n)
+                    when (n.source) {
+                        is dev.nori.music.ffi.devices.CurveNotice.Offer -> if (value == "apply") devices.answer(n)
+                        is dev.nori.music.ffi.devices.CurveNotice.Applied -> if (value == "undo") devices.answer(n)
                     }
                     devices.consume(n)
                 }
