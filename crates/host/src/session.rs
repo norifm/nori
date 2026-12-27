@@ -21,6 +21,7 @@ pub use nori_core::sources::{PlaylistChange, PlaylistChanged};
 use nori_core::update::UpdateCheck;
 use nori_core::settings::{SavedServer, SettingChange, StoredPrefs};
 use nori_core::settings_store::{APPLY_AUDIO, APPLY_GAIN, CACHE_LIMIT, PLAYER, REPLAN, SOUND};
+use nori_core::transfers::{DownloadQueued, DOWNLOADS_AT_ONCE};
 use nori_core::transport::{block_on, Exchange, FailureKind, NetError, Transport, TransportError, TransportResponse};
 use nori_tasks::Tasks;
 use nori_core::{Core, CoreError, IngestStats, ItemKey, Keyed, PageOrigin, Song};
@@ -1509,9 +1510,13 @@ impl Handle {
         self.repeat(nori_core::rules::queue_next_repeat(now));
     }
 
-    fn start_downloads(&self) {
+    /// Starts work for a submission, or resumes the whole queue when opening a profile.
+    fn start_downloads(&self, queued: Option<&DownloadQueued>) {
         if let Some(d) = &self.downloader {
-            d.start(nori_core::transfers::DOWNLOADS_AT_ONCE);
+            match queued {
+                Some(q) => d.start_queued(DOWNLOADS_AT_ONCE, q),
+                None => d.start(DOWNLOADS_AT_ONCE),
+            }
             (self.out)(Said::Working);
         }
     }
@@ -1533,9 +1538,14 @@ impl Handle {
     }
 
     fn download_now(&self, songs: Vec<Song>) {
-        self.note(queue_downloads(&self.core, songs));
-        self.keep_download_covers();
-        self.start_downloads();
+        match self.core.download_queue(songs) {
+            Ok(queued) => {
+                self.note(queued_note(&queued));
+                self.keep_download_covers();
+                self.start_downloads(Some(&queued));
+            }
+            Err(e) => self.note(Note::DownloadFailed(e)),
+        }
     }
 
     /// Holds `songs` (playlist `playlist`'s) and asks the client, when downloading them asks first: a big
@@ -1587,6 +1597,15 @@ impl Handle {
         (self.out)(Said::Working);
     }
 
+    /// Retries one failed row, with the same mobile data confirmation as a song download.
+    pub fn downloads_retry(&self, id: &ItemKey) {
+        match self.core.download_failed_song(id) {
+            Ok(Some(song)) => self.download(vec![song]),
+            Ok(None) => {}
+            Err(e) => self.note(Note::DownloadFailed(e)),
+        }
+    }
+
     /// Every failed download queued again, listed on the screen or not.
     pub fn downloads_retry_failed(&self) {
         match self.core.download_failed() {
@@ -1629,7 +1648,7 @@ impl Handle {
     fn download_playlist_now(&self, id: String, songs: Vec<Song>) {
         match self.core.download_playlist(id, songs) {
             Ok(change) => {
-                self.note(Note::Downloading(change.queued.fresh.len() + change.queued.again.len()));
+                self.note(queued_note(&change.queued));
                 self.kept_changed(change);
             }
             Err(e) => self.note(Note::DownloadFailed(e)),
@@ -1728,7 +1747,7 @@ impl Handle {
         self.downloads_remove(&change.gone);
         if !change.queued.fresh.is_empty() || !change.queued.again.is_empty() {
             self.keep_download_covers();
-            self.start_downloads();
+            self.start_downloads(Some(&change.queued));
         }
     }
 
@@ -2138,7 +2157,7 @@ impl Handle {
     /// Downloads left waiting go on, where the profile's rules have them.
     fn resume_downloads(&self) {
         if !self.offline && self.rules().downloads && self.core.download_counts().pending > 0 {
-            self.start_downloads();
+            self.start_downloads(None);
         }
     }
 
@@ -2245,10 +2264,11 @@ impl Handle {
         match chore {
             Chore::SyncLibrary => return self.sync(),
             Chore::DownloadLibrary => {
-                let r = self.core.download_queue_library();
-                self.start_downloads();
-                return match r {
-                    Ok(q) => self.note(Note::Downloading(q.fresh.len() + q.again.len())),
+                return match self.core.download_queue_library() {
+                    Ok(queued) => {
+                        self.start_downloads(Some(&queued));
+                        self.note(queued_note(&queued));
+                    }
                     Err(e) => self.note(Note::DownloadFailed(e)),
                 };
             }
@@ -2783,12 +2803,9 @@ fn download_question(ask: Option<nori_core::transfers::DownloadAsk>, metered: bo
     if metered { Some(Said::DownloadMobile(ask)) } else { ask.map(Said::DownloadAsk) }
 }
 
-/// Queues `songs` for download; what to say of it.
-fn queue_downloads(core: &Core, songs: Vec<Song>) -> Note {
-    match core.download_queue(songs) {
-        Ok(q) => Note::Downloading(q.fresh.len() + q.again.len()),
-        Err(e) => Note::DownloadFailed(e),
-    }
+/// What to say of the songs accepted into the download queue.
+fn queued_note(queued: &DownloadQueued) -> Note {
+    Note::Downloading(queued.fresh.len() + queued.again.len())
 }
 
 /// Runs `Client::read_each` (the stored copy, then the server's if different; an error only when
@@ -2920,7 +2937,7 @@ mod tests {
         let song = |id: &str| Song { id: id.into(), ..Default::default() };
         core.download_queue(vec![song("done")]).unwrap();
         core.download_settle(vec![ItemKey::own("done")], vec![true]).unwrap();
-        let said = queue_downloads(&core, vec![song("done"), song("new"), song("ext-1")]);
+        let said = queued_note(&core.download_queue(vec![song("done"), song("new"), song("ext-1")]).unwrap());
         assert!(matches!(said, Note::Downloading(2)), "the finished song is not downloaded again; a provider's is");
     }
 
@@ -3226,6 +3243,50 @@ mod tests {
             self.0.lock().push(url.into());
             Err("refused".into())
         }
+    }
+
+    #[test]
+    fn retrying_one_download_leaves_the_other_servers_failure_alone() {
+        let dir = nori_testdir::TempDir::new("host-retry");
+        let (queue, group) = saved_group(dir.path());
+        let server = Arc::new(Asked::default());
+        let s = Session::open(Open { http: server.clone(), ..test_open(queue, dir.path(), group, Box::new(test_card::Card::new())) }).unwrap();
+        let d = s.downloader.as_ref().unwrap();
+        let song = |source: &str, id: &str| Song { source: Some(source.into()), id: id.into(), duration: 1, ..Default::default() };
+        let requests = || (server.of("http://own/rest/stream"), server.of("http://other/rest/stream"));
+        s.download(vec![song("nd1", "x"), song("nd2", "x")]);
+        d.wait();
+        assert_eq!(requests(), (1, 1));
+        let failed = s.core.download_sections().unwrap().failed;
+        assert_eq!(failed.len(), 2);
+        let selected = failed.into_iter().find(|song| song.source.as_deref() == Some("nd1")).unwrap();
+        let id = selected.key();
+        assert!(s.core.download_song(&id).is_none(), "a failure is not a saved download");
+        s.core.download_marks_changed();
+        // Hold the writer so progress can be read before the fixture refuses the retry.
+        let writing = s.store.as_ref().unwrap().download_writing(&s.core.download_name(&id)).unwrap();
+        s.downloads_retry(&id);
+        let progress = s.progress();
+        drop(writing);
+        d.wait();
+        let Some(nori_core::transfers::Progress::Fetching(n)) = progress else { panic!("the retry started") };
+        assert_eq!((n.position, n.total), (1, 1), "only the selected song is in this batch");
+        assert_eq!(requests(), (2, 1));
+        assert_eq!(s.core.download_marks_changed().ids, std::slice::from_ref(&id));
+        s.download(vec![song("nd2", "new")]);
+        d.wait();
+        assert_eq!(requests(), (2, 2));
+        s.downloads_retry_failed();
+        d.wait();
+        assert_eq!(requests(), (3, 4));
+        s.downloads_stop(std::slice::from_ref(&id));
+        s.downloads_retry(&id);
+        d.wait();
+        assert_eq!(requests(), (3, 4), "a stale retry cannot bring a stopped song back");
+        s.download(vec![selected]);
+        d.wait();
+        assert_eq!(requests(), (4, 4), "the song can still be queued afresh");
+        s.close();
     }
 
     /// A profile saved with another address has its emptied index filled at once, not as the app next comes

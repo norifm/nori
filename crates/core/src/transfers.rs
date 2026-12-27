@@ -61,8 +61,7 @@ impl Core {
     /// What the downloads are doing at the platform's `now` (`waiting` for a network), for a client that
     /// draws its own progress; None once all is done.
     pub fn download_progress(&self, waiting: bool, now: i64) -> Option<Progress> {
-        let listed = self.download_counts().pending as i32;
-        self.downloads.with(|t| t.progress(listed, waiting, now))
+        self.downloads.with(|t| t.progress(waiting, now))
     }
 
     /// The bytes this profile's finished downloads take, as listed.

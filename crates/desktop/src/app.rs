@@ -8456,9 +8456,7 @@ impl App {
         let Some(id) = usize::try_from(at).ok().and_then(|at| self.download_keys.get(at)).cloned() else { return };
         let Some(s) = &self.session else { return };
         if retry {
-            if let Some(song) = s.core.download_song(&id) {
-                s.download(vec![song]);
-            }
+            s.downloads_retry(&id);
         } else {
             s.downloads_stop(&[id]);
         }
