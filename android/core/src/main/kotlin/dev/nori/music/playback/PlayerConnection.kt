@@ -615,8 +615,11 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
         return nori.session.playlistViewOf(items.keys(), items.map { it.queuedAs() ?: dev.nori.music.ffi.queue.Hand.NO }, order)
     }
 
-    private fun items(songs: List<Song>): List<MediaItem> = songs.toMediaItems(nori.session) { CarArt.cover(context, it.coverArt, NOTIFICATION_ART)?.toString() }
-        .map { if (it.isRadio) it.asStation() else it }
+    private fun items(songs: List<Song>, register: Boolean = true): List<MediaItem> {
+        val cover = { song: Song -> CarArt.cover(context, song.coverArt, NOTIFICATION_ART)?.toString() }
+        val items = if (register) songs.toMediaItems(nori.session, cover) else songs.heldMediaItems(cover)
+        return items.map { if (it.isRadio) it.asStation() else it }
+    }
 
     /**
      * [songs] as the player's items, finished by [with], handed to [then] with the controller. A long list is
@@ -624,12 +627,15 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
      * lands in the order asked for. A queue picked meanwhile ([pick]: this is one) leaves out what was still
      * being made for the last.
      */
-    private fun made(songs: List<Song>, pick: Boolean, with: (List<MediaItem>) -> List<MediaItem>, then: (MediaController, List<MediaItem>) -> Unit) {
+    private fun made(songs: List<Song>, pick: Boolean, with: (List<MediaItem>) -> List<MediaItem>, owner: Client? = null, then: (MediaController, List<MediaItem>) -> Unit) {
         if (pick) dropMaking()
         val before = making?.takeIf { it.isActive }
-        if (before == null && songs.size <= LONG_LIST) return with(edit = !pick) { c -> then(c, with(items(songs))) }
+        if (owner == null && before == null && songs.size <= LONG_LIST) return with(edit = !pick) { c -> then(c, with(items(songs))) }
         making = scope.launch {
-            val made = kotlinx.coroutines.withContext(Dispatchers.Default) { with(items(songs)) }
+            val made = kotlinx.coroutines.withContext(Dispatchers.Default) {
+                val prepared = with(items(songs, register = owner == null))
+                if (owner == null || nori.registerQueued(owner, songs)) prepared else null
+            } ?: return@launch
             before?.join()
             with(edit = !pick) { c -> then(c, made) }
         }
@@ -743,7 +749,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
         added(songs, Hand.NEXT)
     }
 
-    private fun added(songs: List<Song>, how: Hand, owner: Client? = null) = made(songs, pick = false, { all -> all.map { it.queued(how) } }) { c, made ->
+    private fun added(songs: List<Song>, how: Hand, owner: Client? = null) = made(songs, pick = false, { all -> all.map { it.queued(how) } }, owner) { c, made ->
         change(c, many = made.size > LONG_LIST) { p ->
             // Connecting and preparing a long playlist can both outlive the profile that asked.
             if (owner != null && nori.clientNow !== owner) return@change

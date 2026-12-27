@@ -63,6 +63,8 @@ class Nori private constructor(private val context: Context) {
     // time anything needs the core it is normally there; the UI thread itself only ever needs [settings] and
     // the cheap shells ([library], [downloads], [player]) to draw its first frame.
     private val lock = Any()
+    // The next client must not restore its queue while the previous client is registering songs.
+    private val queueRegistration = Any()
     /**
      * The active profile's core and the client over it, opened together. [key] is the active server id as
      * the settings hold it, [id] whose rows those are (the core's `server_db`: "default" before any).
@@ -186,7 +188,13 @@ class Nori private constructor(private val context: Context) {
             opened?.takeIf { it.key == key }?.let { return it }
             if (!retry) _unopened.value?.takeIf { it.key == key }?.let { throw it.error }
             try {
-                open(now).also { opened = it; _unopened.value = null; downloads.opened(); _openedCore.value = key to it.core; followCached(it.core) }
+                open(now).also {
+                    synchronized(queueRegistration) { opened = it }
+                    _unopened.value = null
+                    downloads.opened()
+                    _openedCore.value = key to it.core
+                    followCached(it.core)
+                }
             } catch (e: Exception) {
                 NoriLog.w("profile $key not opened", e)
                 _unopened.value = Unopened(key, e)
@@ -290,6 +298,13 @@ class Nori private constructor(private val context: Context) {
 
     /** [client] as [coreNow]. */
     val clientNow: Client? get() = opened?.takeIf { it.key == settings.value.activeServerId }?.client
+
+    /** Off the main thread. The queue's records are shared across profile changes, even for the same key. */
+    internal fun registerQueued(owner: Client, songs: List<dev.nori.music.ffi.model.Song>): Boolean = synchronized(queueRegistration) {
+        if (clientNow !== owner) return false
+        session.queueRegister(songs)
+        true
+    }
 
     /**
      * Opens the profile in use again after it did not open, off the main thread: asked for by the user, and
