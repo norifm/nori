@@ -1352,12 +1352,6 @@ impl Client {
                 return Ok(PlaylistChanged::Refused { why });
             }
         }
-        if change == PlaylistChange::Delete {
-            let owner = if playlist.mixed { Some(self.clone()) } else { self.in_source(&playlist.source).ok() };
-            if let Some(owner) = owner {
-                owner.core.import_forget(playlist.mixed, &id)?;
-            }
-        }
         if playlist.mixed {
             match change {
                 PlaylistChange::Add { songs } => self.core.mixed_playlist_add(id, songs),
@@ -1404,6 +1398,9 @@ impl Client {
             _ => false,
         };
         if !applied { c.write(write.clone()).await?; }
+        if let Write::DeletePlaylist { id } = &write {
+            crate::imported::forget(&c.core.db.lock(), false, id)?;
+        }
         // The write stands; a kept playlist not brought up to date now is at the next look.
         let kept = self.kept_written_in(playlist.source.as_deref().map(|m| (m, &*c)), write).await.unwrap_or_default();
         Ok(PlaylistChanged::Done { kept })
