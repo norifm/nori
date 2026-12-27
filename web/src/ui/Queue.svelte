@@ -32,18 +32,19 @@
   $effect(() => {
     void ask<string>("queue_actions", rows.filter((s) => !s.unsealed).length, after, !!remote.jam?.guest).then((j) => (offers = JSON.parse(j) as string[]));
   });
-  /** AutoMix and autofill as Settings has them (the core's `queue_settings`); none while the queue plays on
-   * another device. Asked again after a setting changes (`ui.settingsRev`). */
+  /** AutoMix and autofill as the device playing the queue has them (the core's `queue_settings`); none in a
+   * jam. Asked again after a setting changes, here (`ui.settingsRev`) or on that device (`now.modes`). */
   type QueueSetting = { name: string; options: string[]; value: string; on: boolean };
   let settings = $state<QueueSetting[]>([]);
-  const elsewhere = $derived(!remote.devices.here || !!remote.jam?.guest);
+  const plays = $derived(`${n?.device} ${n?.modes} ${!!remote.jam?.guest}`);
   $effect(() => {
     void ui.settingsRev;
-    void ask<string>("queue_settings", elsewhere).then((j) => (settings = JSON.parse(j) as QueueSetting[]));
+    void plays;
+    void ask<string>("queue_settings").then((j) => (settings = JSON.parse(j) as QueueSetting[]));
   });
   /** Autoplay before AutoMix, as Android's row has them (`queue_settings` gives AutoMix first). */
   const modes = $derived([...settings].sort((a, b) => Number(a.name === "autoMix") - Number(b.name === "autoMix")));
-  const set = (q: QueueSetting, o: string) => void ask("setting", q.name, o).then(() => ui.settingsRev++);
+  const set = (q: QueueSetting, o: string) => void ask("queue_setting", q.name, o).then(() => ui.settingsRev++);
   const choose = (e: MouseEvent, q: QueueSetting) => {
     ui.drop(e, q.options.map((o) => ({ label: W.choice(q.name, o), chosen: o === q.value, run: () => set(q, o) })));
   };

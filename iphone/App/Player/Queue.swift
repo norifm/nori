@@ -114,7 +114,7 @@ struct QueuePanel: View {
         }
         .overlay(alignment: .bottom) { undoBar }
         .onAppear { page.reload() }
-        .onChange(of: "\(now.index) \(now.length) \(now.shuffle) \(now.repeatMode) \(now.song?.key ?? "")") { changed() }
+        .onChange(of: "\(now.index) \(now.length) \(now.shuffle) \(now.repeatMode) \(now.modes) \(now.song?.key ?? "")") { changed() }
         .onChange(of: nori.changes) { changed() }
         .onChange(of: PlayerSheet.shared.shown) { _, shown in if shown, stale { changed() } }
     }
@@ -184,7 +184,7 @@ struct QueuePanel: View {
                 let s = settings[i], name = s["name"] as? String ?? "", value = s["value"] as? String ?? "", on = s["on"] as? Bool ?? false
                 Menu {
                     ForEach(s["options"] as? [String] ?? [], id: \.self) { o in
-                        Button { Setting.set(name, o); page.reload() } label: { if o == value { Label(SettingWords.option(name, o), systemImage: "checkmark") } else { Text(SettingWords.option(name, o)) } }
+                        Button { choose(name, o) } label: { if o == value { Label(SettingWords.option(name, o), systemImage: "checkmark") } else { Text(SettingWords.option(name, o)) } }
                     }
                 } label: {
                     HStack(spacing: 6) {
@@ -208,6 +208,13 @@ struct QueuePanel: View {
             }
         }
         .padding(.bottom, 2)
+    }
+
+    /// Autoplay or AutoMix, on the device playing the queue.
+    private func choose(_ name: String, _ option: String) {
+        nori_ios_queue_setting(name, option)
+        if Nori.shared.now.device == nil { Nori.shared.settingsChanged() } else { Nori.shared.refresh() }
+        page.reload()
     }
 
     private func caption(_ words: String) -> some View {

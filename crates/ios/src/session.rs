@@ -925,6 +925,18 @@ pub extern "C" fn nori_ios_cycle_repeat() {
     })
 }
 
+/// Sets AutoMix or autofill of the queue shown, on the device playing it (`Handle::queue_setting`).
+///
+/// # Safety
+/// Both are NUL-terminated UTF-8.
+#[no_mangle]
+pub unsafe extern "C" fn nori_ios_queue_setting(name: *const c_char, value: *const c_char) {
+    nori_core::door::door(|| {
+        let (name, value) = (c_text(name), c_text(value));
+        with_session(|s| s.queue_setting(&name, &value));
+    })
+}
+
 /// `on` is 0 or 1.
 #[no_mangle]
 pub extern "C" fn nori_ios_shuffle(on: i32) {

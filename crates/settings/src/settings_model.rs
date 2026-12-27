@@ -7,6 +7,7 @@ use nori_player::automix::beats;
 
 use crate::lyrics_sources;
 use crate::codec::K;
+pub use nori_model::QueueModes;
 use crate::settings_store::Settings;
 use crate::settings::{row, value_of_special, SettingChange, StoredPrefs, ROWS, SPECIAL_SPECS};
 
@@ -66,6 +67,10 @@ pub fn value_of(p: &StoredPrefs, name: &str) -> Option<String> {
     Some(if r.lookups && !p.third_party_lookups { false.to_string() } else { (r.show)(p) })
 }
 
+const AUTO_MIX: &str = "autoMix";
+const AUTO_FILL: &str = "autoFill";
+const OFF: &str = "OFF";
+
 /// A setting the queue offers beside its list: the choice Settings has for it, and whether it is on.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
@@ -76,18 +81,29 @@ pub struct QueueSetting {
     pub on: bool,
 }
 
-/// The settings the queue offers, AutoMix then autofill; none while the queue shown plays `elsewhere`
-/// (another device this one controls, or the host of a jam it is a guest in), whose own settings play it.
+/// The settings a queue plays on by, of the device playing it.
 #[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn queue_settings(prefs: StoredPrefs, elsewhere: bool) -> Vec<QueueSetting> {
-    if elsewhere {
-        return Vec::new();
-    }
+pub fn queue_modes(prefs: &StoredPrefs) -> QueueModes {
+    let value = |name| value_of(prefs, name).unwrap_or_default();
+    QueueModes { auto_mix: value(AUTO_MIX), auto_fill: value(AUTO_FILL) }
+}
+
+/// The settings the queue shown offers, AutoMix then autofill, as the device playing it has them (`modes`:
+/// this one's, or those of the one it controls); none for a jam's guest, whose host's settings play it, and
+/// for a device that doesn't tell them.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn queue_settings(modes: Option<QueueModes>) -> Vec<QueueSetting> {
+    let Some(modes) = modes else { return Vec::new() };
     let specs = specs();
-    [("autoMix", prefs.auto_mix.on()), ("autoFill", prefs.auto_fill.is_some())]
+    [(AUTO_MIX, modes.auto_mix), (AUTO_FILL, modes.auto_fill)]
         .into_iter()
-        .filter_map(|(name, on)| Some(QueueSetting { spec: specs.iter().find(|s| s.name == name)?.clone(), value: value_of(&prefs, name)?, on }))
+        .filter_map(|(name, value)| Some(QueueSetting { spec: specs.iter().find(|s| s.name == name)?.clone(), on: value != OFF, value }))
         .collect()
+}
+
+/// Whether another of the user's devices may set `name` to `value` here ([`queue_settings`]).
+pub fn is_queue_mode(name: &str, value: &str) -> bool {
+    [AUTO_MIX, AUTO_FILL].contains(&name) && specs().iter().any(|s| s.name == name && s.options.iter().any(|o| o == value))
 }
 
 /// One lyrics service in rank order. Changed by name with `lyricsService:<id>`, `lyricsKey:<id>` (its
@@ -368,12 +384,16 @@ mod tests {
         let off = set_by_name(&set_by_name(&StoredPrefs::default(), "autoMix", "OFF").unwrap().prefs, "autoFill", "OFF").unwrap().prefs;
         let dj = set_by_name(&off, "autoMix", "DJ").unwrap().prefs;
         let albums = set_by_name(&off, "autoFill", "ALBUMS").unwrap().prefs;
-        let shown = |p: &StoredPrefs| queue_settings(p.clone(), false).into_iter().map(|s| (s.spec.name, s.value, s.on)).collect::<Vec<_>>();
+        let shown = |p: &StoredPrefs| queue_settings(Some(queue_modes(p))).into_iter().map(|s| (s.spec.name, s.value, s.on)).collect::<Vec<_>>();
         let row = |name: &str, value: &str, on| (name.to_string(), value.to_string(), on);
         assert_eq!(shown(&off), [row("autoMix", "OFF", false), row("autoFill", "OFF", false)]);
         assert_eq!(shown(&dj), [row("autoMix", "DJ", true), row("autoFill", "OFF", false)]);
         assert_eq!(shown(&albums), [row("autoMix", "OFF", false), row("autoFill", "ALBUMS", true)]);
-        assert!(queue_settings(dj, true).is_empty(), "another device's queue plays by its own settings");
+        assert!(queue_settings(None).is_empty(), "a jam's guest changes nothing of its host's");
+        assert!(is_queue_mode("autoMix", "DJ") && is_queue_mode("autoFill", "OFF"));
+        for (name, value) in [("autoMix", "LOUD"), ("autoFill", ""), ("theme", "DARK"), ("servers", "[]")] {
+            assert!(!is_queue_mode(name, value), "{name} {value}");
+        }
     }
 
     #[test]

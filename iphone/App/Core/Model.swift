@@ -171,6 +171,8 @@ struct Now {
     /// Another device plays, and this is its music: its name and kind (`DeviceKind`).
     var device: String?
     var deviceKind = 0
+    /// Its AutoMix and autofill.
+    var modes = ""
     /// Remote control is on: the music can move to the account's other devices.
     var remote = false
     /// The other device's volume in percent, when music plays there and it can be set.

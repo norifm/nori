@@ -715,6 +715,7 @@ extension Now {
         bits = d["bits"] as? Int ?? 0
         device = d["device"] as? String
         deviceKind = d["kind"] as? Int ?? 0
+        modes = d["modes"] as? String ?? ""
         remote = d["remote"] as? Bool ?? false
         volume = d["volume"] as? Int
         jam = d["jam"] as? Bool ?? false

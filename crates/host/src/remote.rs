@@ -141,6 +141,7 @@ impl RemotePlayer for HostPlayer {
             Op::Replace { songs, index, position_ms, play, order, shuffle, repeat, marks, .. } => h.replace(songs, index as usize, position_ms, play, order, shuffle, repeat, marks),
             Op::Shuffle { on } => h.shuffle_here(on),
             Op::Repeat { mode } => h.repeat_here(mode),
+            Op::QueueMode { name, value } => h.queue_mode_from_afar(&name, &value),
             Op::Volume { percent } => return h.volume_from_afar(percent as f32 / 100.0),
             Op::CastTo { output } => return h.cast_from_afar(output),
             // The devices see it once the core has marked it.
@@ -901,6 +902,7 @@ pub(crate) mod tests {
             at_us: 0,
             shuffle: true,
             repeat: 0,
+            modes: None,
             next: Some(2),
             previous: Some(0),
             volume: Some(40),

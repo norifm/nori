@@ -51,6 +51,7 @@ use parking_lot::Mutex;
 use crate::client::Client;
 use crate::transport::{self, Exchange, NetError, Transport};
 use crate::{db, Param, Song};
+use nori_model::QueueModes;
 use nori_remote::edits;
 use nori_settings::settings_store::Settings;
 
@@ -369,6 +370,8 @@ pub struct Mirror {
     pub at_us: i64,
     pub shuffle: bool,
     pub repeat: u8,
+    /// How its queue plays on, which [`Op::QueueMode`] changes; None when it doesn't say, and in a jam.
+    pub modes: Option<QueueModes>,
     /// The rows the next and previous buttons go to; None when they go nowhere.
     pub next: Option<u32>,
     pub previous: Option<u32>,
@@ -1227,6 +1230,8 @@ enum Change {
     Seek { index: Option<u32>, ms: i64, at: i64 },
     Shuffle(bool),
     Repeat(u8),
+    /// One of its [`QueueModes`]: AutoMix's, else autofill's.
+    Mode { auto_mix: bool, value: String },
     Volume(u8),
     Star { key: crate::ItemKey, on: bool },
     /// Playback handed to it as `state`, as of `at` (this device's clock).
@@ -1252,6 +1257,7 @@ impl Change {
                 // to fit the wire can move the handed entry to a different index.
                 state.playing == handed.playing && (state.len < handed.len || state.index == handed.index) && song_key_at(state) == song_key_at(handed)
             }
+            Change::Mode { auto_mix, ref value } => state.modes.as_ref().is_none_or(|m| value == if auto_mix { &m.auto_mix } else { &m.auto_fill }),
             _ => true,
         }
     }
@@ -1648,6 +1654,12 @@ impl Mirrored {
             }
             Change::Shuffle(on) => return st.shuffle = on,
             Change::Repeat(mode) => return st.repeat = mode,
+            Change::Mode { auto_mix, ref value } => {
+                if let Some(modes) = &mut st.modes {
+                    *(if auto_mix { &mut modes.auto_mix } else { &mut modes.auto_fill }) = value.clone();
+                }
+                return;
+            }
             Change::Volume(percent) => return st.volume = Some(percent),
             Change::Star { ref key, on } => {
                 self.pages_rev += 1;
@@ -1862,6 +1874,7 @@ impl Mirrored {
             Op::Jump { index, .. } => place(Some(index), 0),
             Op::Shuffle { on } => Change::Shuffle(on),
             Op::Repeat { mode } => Change::Repeat(mode),
+            Op::QueueMode { ref name, ref value } => Change::Mode { auto_mix: name == "autoMix", value: value.clone() },
             Op::Volume { percent } => Change::Volume(percent),
             Op::Star { ref id, on, ref source } => Change::Star { key: crate::ItemKey { source: source.clone(), id: id.clone() }, on },
             _ => return,
@@ -1908,6 +1921,7 @@ impl Mirrored {
             at_us: self.shown_at(),
             shuffle: st.shuffle,
             repeat: st.repeat,
+            modes: st.modes.clone(),
             volume: st.volume,
             refused,
         };
@@ -4019,6 +4033,7 @@ impl Remote {
             at_us,
             shuffle: st.shuffle,
             repeat: st.repeat,
+            modes: None,
             volume: None,
             refused: None,
         })
@@ -4827,6 +4842,17 @@ impl Remote {
         let to = Outward { client: remote.client.clone(), group: remote.group.clone(), me, profile: remote.profile.clone(), tasks: remote.tasks.clone() };
         remote.tasks.spawn(Box::pin(send_all(sends, to)));
         *remote.client.core.remote.lock() = Arc::downgrade(&remote);
+        let me = Arc::downgrade(&remote);
+        // Settings are written on a client's UI thread, which is not to wait for the state to be made and sent.
+        remote.client.core.session.settings.watch_queue_modes(Arc::new(move || {
+            let Some(tasks) = me.upgrade().map(|r| r.tasks.clone()) else { return };
+            let me = me.clone();
+            tasks.spawn(Box::pin(async move {
+                if let Some(remote) = me.upgrade() {
+                    remote.modes_changed();
+                }
+            }));
+        }));
         let mut files = remote.client.core.paired_files();
         for (_, member) in remote.client.core.others().into_iter().filter(|(_, c)| c.core.paired_files()) {
             *member.core.remote.lock() = Arc::downgrade(&remote);
@@ -4855,6 +4881,17 @@ impl Remote {
             group.remote_open(remote.profile.clone(), room, card);
         }
         remote
+    }
+
+    /// AutoMix or autofill was changed here: the devices showing this one's queue show it.
+    fn modes_changed(self: &Arc<Self>) {
+        let publish = {
+            let i = self.inner.lock();
+            i.serving || i.hosted().is_some()
+        };
+        if publish {
+            self.publish();
+        }
     }
 
     /// Plays along with a jam's host through `follower` while this guest listens along.
@@ -5762,8 +5799,10 @@ impl Remote {
             let before = i.browsing();
             let mirror = to.map(|id| {
                 let mut m = Mirrored { handed_at, ..i.mirror_of(id, self.now()) };
-                if let Becomes::HandedAs { id, state, at, by } = how {
+                if let Becomes::HandedAs { id, mut state, at, by } = how {
                     let dest = i.state_of(&m.id).map(|(s, _)| s);
+                    // The queue goes there; how it plays on is that device's own setting.
+                    state.modes = dest.and_then(|s| s.modes.clone());
                     let (by, wait) = match by {
                         HandedBy::Here { rev, index, whole } => {
                             // A shortened queue cannot be checked against the original list.
@@ -6284,6 +6323,9 @@ impl Remote {
         };
         let (rev, len) = self.client.core.session.playlist(|p| (p.rev(), p.len() as u32));
         admit(&op, sender, rev, len)?;
+        if matches!(&op, Op::QueueMode { name, value } if !crate::settings_model::is_queue_mode(name, value)) {
+            return Err(Refusal::Unknown);
+        }
         if in_jam {
             let mut i = self.inner.lock();
             let h = i.hosted_mut().ok_or(Refusal::Unknown)?;
@@ -6857,6 +6899,7 @@ impl Remote {
             volume: p.volume,
             shuffle: q.shuffle,
             repeat: q.repeat,
+            modes: Some(self.client.core.session.settings.prefs(crate::settings_model::queue_modes)),
             jam,
             handed_to: i.handed_to.clone(),
             received_queue: i.received_queue.as_ref().filter(|(_, before)| *before != q.rev).map(|(command, _)| command.clone()),
@@ -7719,7 +7762,7 @@ fn same_but_time(last: &DeviceState, now: &DeviceState) -> bool {
         (Some(a), Some(b)) => (a - b).abs() <= SERVER_SLACK_US,
         (a, b) => a == b,
     };
-    let DeviceState { instance, seq: _, listen_handoff, takes_jam, playing, fade_us, buffering, mixing, mix_out, position_ms: _, at_us: _, server_us: _, sync_us: _, rate, index, rev, len, entries, volume, shuffle, repeat, jam, handed_to, received_queue, obeyed, source, sources, library, library_sources, outputs, lyrics, page } = last;
+    let DeviceState { instance, seq: _, listen_handoff, takes_jam, playing, fade_us, buffering, mixing, mix_out, position_ms: _, at_us: _, server_us: _, sync_us: _, rate, index, rev, len, entries, volume, shuffle, repeat, modes, jam, handed_to, received_queue, obeyed, source, sources, library, library_sources, outputs, lyrics, page } = last;
     let ran = |rate: Option<f32>| if *playing && !*buffering { (elapsed_ms as f64 * rate.unwrap_or(1.0) as f64) as i64 } else { 0 };
     let jam_same = match (jam, &now.jam) {
         (Some(a), Some(b)) => jam_same_but_time(a, b, ran),
@@ -7747,6 +7790,7 @@ fn same_but_time(last: &DeviceState, now: &DeviceState) -> bool {
         && *volume == now.volume
         && *shuffle == now.shuffle
         && *repeat == now.repeat
+        && *modes == now.modes
         && *handed_to == now.handed_to
         && *received_queue == now.received_queue
         && *obeyed == now.obeyed
@@ -7895,7 +7939,7 @@ mod tests {
 
     #[test]
     fn the_players_controls_become_the_devices_commands() {
-        let mut m = Mirror { id: "desk".into(), name: "Desk".into(), kind: DeviceKind::Desktop, rows: Vec::new(), rows_rev: 0, page: None, fade_us: 0, duration: 0, at: None, len: 3, rev: 7, playing: true, buffering: false, mixing: false, mix_out: None, position_ms: 0, rate: 1.0, at_us: 0, shuffle: false, repeat: 0, next: None, previous: None, volume: Some(40), refused: None };
+        let mut m = Mirror { id: "desk".into(), name: "Desk".into(), kind: DeviceKind::Desktop, rows: Vec::new(), rows_rev: 0, page: None, fade_us: 0, duration: 0, at: None, len: 3, rev: 7, playing: true, buffering: false, mixing: false, mix_out: None, position_ms: 0, rate: 1.0, at_us: 0, shuffle: false, repeat: 0, modes: None, next: None, previous: None, volume: Some(40), refused: None };
         let pressed = [
             (Press::Toggle, Some(Op::Pause)),
             (Press::Play, Some(Op::Play)),
@@ -7919,7 +7963,7 @@ mod tests {
 
     #[test]
     fn a_bluetooth_play_or_pause_leaves_the_device_playing_and_its_skips_reach_it() {
-        let m = Mirror { id: "desk".into(), name: "Desk".into(), kind: DeviceKind::Desktop, rows: Vec::new(), rows_rev: 0, page: None, fade_us: 0, duration: 0, at: None, len: 3, rev: 7, playing: true, buffering: false, mixing: false, mix_out: None, position_ms: 0, rate: 1.0, at_us: 0, shuffle: false, repeat: 0, next: None, previous: None, volume: Some(40), refused: None };
+        let m = Mirror { id: "desk".into(), name: "Desk".into(), kind: DeviceKind::Desktop, rows: Vec::new(), rows_rev: 0, page: None, fade_us: 0, duration: 0, at: None, len: 3, rev: 7, playing: true, buffering: false, mixing: false, mix_out: None, position_ms: 0, rate: 1.0, at_us: 0, shuffle: false, repeat: 0, modes: None, next: None, previous: None, volume: Some(40), refused: None };
         // press: from this device, from Bluetooth
         let table = [
             (Press::Pause, Some(Op::Pause), None),
@@ -7936,7 +7980,7 @@ mod tests {
 
     #[test]
     fn a_volume_key_steps_the_devices_volume_by_fives_within_its_range() {
-        let mut m = Mirror { id: "desk".into(), name: "Desk".into(), kind: DeviceKind::Desktop, rows: Vec::new(), rows_rev: 0, page: None, fade_us: 0, duration: 0, at: None, len: 0, rev: 0, playing: true, buffering: false, mixing: false, mix_out: None, position_ms: 0, rate: 1.0, at_us: 0, shuffle: false, repeat: 0, next: None, previous: None, volume: None, refused: None };
+        let mut m = Mirror { id: "desk".into(), name: "Desk".into(), kind: DeviceKind::Desktop, rows: Vec::new(), rows_rev: 0, page: None, fade_us: 0, duration: 0, at: None, len: 0, rev: 0, playing: true, buffering: false, mixing: false, mix_out: None, position_ms: 0, rate: 1.0, at_us: 0, shuffle: false, repeat: 0, modes: None, next: None, previous: None, volume: None, refused: None };
         assert_eq!(m.volume_key(true), None, "a volume the device does not offer");
         // volume now: up, down
         let table = [(40, 45, 35), (42, 45, 40), (98, 100, 95), (100, 100, 95), (3, 5, 0), (0, 5, 0)];
@@ -7948,7 +7992,7 @@ mod tests {
 
     #[test]
     fn a_system_volume_panel_sees_the_devices_volume_one_key_step_a_notch() {
-        let mut m = Mirror { id: "desk".into(), name: "Desk".into(), kind: DeviceKind::Desktop, rows: Vec::new(), rows_rev: 0, page: None, fade_us: 0, duration: 0, at: None, len: 0, rev: 0, playing: true, buffering: false, mixing: false, mix_out: None, position_ms: 0, rate: 1.0, at_us: 0, shuffle: false, repeat: 0, next: None, previous: None, volume: None, refused: None };
+        let mut m = Mirror { id: "desk".into(), name: "Desk".into(), kind: DeviceKind::Desktop, rows: Vec::new(), rows_rev: 0, page: None, fade_us: 0, duration: 0, at: None, len: 0, rev: 0, playing: true, buffering: false, mixing: false, mix_out: None, position_ms: 0, rate: 1.0, at_us: 0, shuffle: false, repeat: 0, modes: None, next: None, previous: None, volume: None, refused: None };
         assert_eq!(m.volume_step(), None, "a volume the device does not offer");
         // volume now: the notch shown, the volume of the notch above
         for (now, step, above) in [(0, 0, 5), (2, 0, 5), (3, 1, 10), (45, 9, 50), (47, 9, 50), (100, 20, 100)] {

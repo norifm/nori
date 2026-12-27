@@ -318,6 +318,7 @@ pub fn for_guest(state: &mut DeviceState) {
     let moves = state.handed_to.take().is_some();
     state.received_queue = None;
     state.page = None;
+    state.modes = None;
     state.takes_jam = false;
     if let Some(jam) = &mut state.jam {
         jam.desk = None;

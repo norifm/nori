@@ -3292,16 +3292,16 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
                 }
             }
         }
-        // How the queue plays on: AutoMix and autofill, worded as Settings words them, each a tap from its choice;
-        // none while another device plays the queue.
+        // How the queue plays on: AutoMix and autofill, worded as Settings words them, each a tap from its choice,
+        // of the device playing it; none in a jam.
         val settingsVm: SettingsViewModel = appViewModel()
         val prefs by settingsVm.prefs.collectAsStateWithLifecycle()
         val elsewhere = state.playingOn != null || state.jamGuest
-        val modes = remember(prefs, elsewhere, say) {
-            dev.nori.music.app.vm.queueSettings(say.resources, prefs, elsewhere).sortedBy { it.row.name == "autoMix" }
+        val modes = remember(prefs, elsewhere, state.modes, say) {
+            dev.nori.music.app.vm.queueSettings(say.resources, if (elsewhere) state.modes else dev.nori.music.ffi.settings.queueModes(prefs)).sortedBy { it.row.name == "autoMix" }
         }
         if (state.offersReorder || modes.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(bottom = 2.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
-            if (modes.isNotEmpty()) QueueModes(modes, Modifier.weight(1f)) { name, value -> settingsVm.set(name, value) }
+            if (modes.isNotEmpty()) QueueModes(modes, Modifier.weight(1f)) { name, value -> if (elsewhere) vm.queueMode(name, value) else settingsVm.set(name, value) }
             if (state.offersReorder) {
                 if (modes.isEmpty()) Spacer(Modifier.weight(1f))
                 val repeats = state.repeat != Repeat.OFF

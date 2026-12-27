@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use nori_core::destination::Destination;
 use nori_core::playlist::PlaylistView;
+use nori_core::settings_model::QueueModes;
 use nori_core::stage::QueueRows;
 use nori_core::Song;
 use nori_engine::{MixSpan, State};
@@ -52,6 +53,16 @@ impl Playback {
         match self {
             Playback::Here => here,
             _ => self.mirrored().is_some_and(|e| e.mirror.playing),
+        }
+    }
+
+    /// The settings its queue plays on by, `here` for this device's own; None in a jam, and for a device that
+    /// doesn't tell them ([`nori_core::settings_model::queue_settings`]).
+    pub fn modes(&self, here: impl FnOnce() -> QueueModes) -> Option<QueueModes> {
+        match self {
+            Playback::Here => Some(here()),
+            Playback::There(e) => e.mirror.modes.clone(),
+            Playback::Jam(_) => None,
         }
     }
 

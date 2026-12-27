@@ -1010,6 +1010,15 @@ pub struct PlayQueue {
     pub auto: Vec<u32>,
 }
 
+/// How a device's queue plays on: the values of its AutoMix and autofill settings, as they are stored.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+#[serde(rename_all = "camelCase")]
+pub struct QueueModes {
+    pub auto_mix: String,
+    pub auto_fill: String,
+}
+
 /// What a queue handed to another device keeps besides its songs and order, as [`PlayQueue`] has it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]

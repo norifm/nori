@@ -2538,7 +2538,7 @@ fn queue(f: &mut Frame, area: Rect, app: &mut App, focused: bool, t: &Theme) {
             .zip(crate::text::QUEUE_SETTING_KEYS)
             .enumerate()
             .filter_map(|(i, ((row, on), key))| match row {
-                crate::settings_view::Row::Choice { target: crate::app::Target::Setting(name), title, .. } => {
+                crate::settings_view::Row::Choice { target: crate::app::Target::QueueSetting(name), title, .. } => {
                     let fill = name == "autoFill";
                     Some((fill, (Span::styled(format!("{key} {}", if fill { crate::text::autoplay() } else { title.as_str() }), lit(on)), Button::QueueSetting(i))))
                 }

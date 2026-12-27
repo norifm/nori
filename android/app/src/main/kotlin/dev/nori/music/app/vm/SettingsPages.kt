@@ -445,9 +445,9 @@ fun settingsPage(res: Resources, id: String, p: StoredPrefs, f: SettingsFacts, s
 /** A setting the queue offers: its choice row as Settings words it, and whether it is on. */
 data class QueueSettingUi(val row: SettingRow.Choice, val on: Boolean)
 
-/** The settings the queue offers for settings [p] (the core's `queue_settings`; none while it plays [elsewhere]), in [res]'s language. */
-fun queueSettings(res: Resources, p: StoredPrefs, elsewhere: Boolean): List<QueueSettingUi> =
-    dev.nori.music.ffi.settings.queueSettings(p, elsewhere).map { q ->
+/** The settings the queue offers (the core's `queue_settings`) as [modes], those of the device playing it, have them, in [res]'s language. */
+fun queueSettings(res: Resources, modes: dev.nori.music.ffi.model.QueueModes?): List<QueueSettingUi> =
+    dev.nori.music.ffi.settings.queueSettings(modes).map { q ->
         val name = q.spec.name
         val title = SETTING_WORDS[name]?.first?.let(res::getString) ?: name
         val labels = NAMED[name]

@@ -1360,11 +1360,11 @@ pub fn home_rows(p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, t
     self::model(groups(p, f, kinds, plugged, SettingsPage::HomeRows, today), p, f, today)
 }
 
-/// The settings the queue offers (the core's `queue_settings`; none while it plays `elsewhere`) as choice rows
-/// in Settings' words, `on` while each is lit.
-pub fn queue_settings(p: StoredPrefs, elsewhere: bool) -> ModelRc<SettingRow> {
-    let state = settings_model::state(&p, settings_model::Output::default());
-    let rows: Vec<SettingRow> = settings_model::queue_settings(p, elsewhere)
+/// The settings the queue offers (the core's `queue_settings`) as `modes`, those of the device playing it, have
+/// them, as choice rows in Settings' words, `on` while each is lit.
+pub fn queue_settings(p: &StoredPrefs, modes: Option<settings_model::QueueModes>) -> ModelRc<SettingRow> {
+    let state = settings_model::state(p, settings_model::Output::default());
+    let rows: Vec<SettingRow> = settings_model::queue_settings(modes)
         .into_iter()
         .map(|q| {
             let options: Vec<SharedString> = q.spec.options.iter().map(|v| option_words(&q.spec.name, v).into()).collect();

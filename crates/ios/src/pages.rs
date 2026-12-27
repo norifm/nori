@@ -2064,8 +2064,8 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
 /// The queue the player shows (`Handle::queue_shown`): this iPhone's, the device's it mirrors (`remote`),
 /// or a jam guest's host's (`jam`), each song
 /// with who asked for it in the jam (`by`) where someone did. `offers`: what its head offers for the whole
-/// queue, by name (`menus::queue_actions`); `settings`: AutoMix and autofill as Settings has them
-/// (`queue_settings`, `[{ name, options, value, on }]`), none for another device's queue.
+/// queue, by name (`menus::queue_actions`); `settings`: AutoMix and autofill as the device playing it has them
+/// (`queue_settings`, `[{ name, options, value, on }]`), none in a jam.
 fn queue_json(s: &nori_host::session::Session) -> Value {
     let mut q = s.queue_shown(None);
     let shown = q.heard().map_or(-1, |i| i as i32);
@@ -2078,8 +2078,7 @@ fn queue_json(s: &nori_host::session::Session) -> Value {
     let mut v = queue_sections(&q.songs, &q.rows, q.view.repeat, q.view.shuffle, shown);
     let offers = nori_core::menus::queue_actions(q.rows.listable, q.upcoming().count() as u32, s.rules().playlists, s.guest);
     v["head"]["offers"] = offers.iter().map(|a| format!("{a:?}")).collect();
-    let prefs = s.core.session.settings.current().unwrap_or_default();
-    v["head"]["settings"] = nori_core::settings_model::queue_settings(prefs, q.mirrored || q.jam)
+    v["head"]["settings"] = nori_core::settings_model::queue_settings(s.queue_modes())
         .into_iter()
         .map(|q| json!({ "name": q.spec.name, "options": q.spec.options, "value": q.value, "on": q.on }))
         .collect();
@@ -2129,7 +2128,7 @@ fn queue_sections(songs: &[std::sync::Arc<Song>], rows: &QueueRows, repeat: u8, 
 }
 
 /// What plays now (`Handle::now`), for the mini player, the card and the lock screen: this iPhone's, the
-/// device's it mirrors (`device` its name), or for a jam guest the jam's (`jam`). `remote`: the
+/// device's it mirrors (`device` its name, `modes` its AutoMix and autofill), or for a jam guest the jam's (`jam`). `remote`: the
 /// controls reach another device, or remote control is on here. `system`: the lock screen shows it
 /// (`Playback::shown_to_system`).
 fn now_json(s: &nori_host::session::Session) -> Value {
@@ -2157,6 +2156,7 @@ fn now_json(s: &nori_host::session::Session) -> Value {
         // The device's kind (`DeviceKind`), for its glyph.
         if let Some(e) = s.elsewhere() {
             v["kind"] = json!(e.mirror.kind as u8);
+            v["modes"] = json!(e.mirror.modes.map(|m| format!("{} {}", m.auto_mix, m.auto_fill)));
         }
     }
     if let Some(song) = &n.song {

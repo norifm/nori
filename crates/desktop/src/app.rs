@@ -3241,6 +3241,7 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
         Some(act) => a.plugin_set(act, nori_plugins::Value::Choice(i.max(0) as u32)),
         None => a.setting_chosen(&name, i.max(0) as usize),
     });
+    on!(ui.on_queue_setting_chosen, h, |a, name, i| a.queue_setting_chosen(&name, i.max(0) as usize));
     on!(ui.on_download_location_chosen, h, |a, move_existing| a.download_location_chosen(move_existing));
     on!(ui.on_download_location_dismissed, h, |a| a.download_location_change = None);
     on!(ui.on_setting_action, h, |a, name| match (crate::settings::PluginAct::of(&name), crate::settings::ProfilePart::of(&name)) {
@@ -9451,7 +9452,7 @@ impl App {
             Msg::OnboardEq(view) => crate::onboard::shown(&self.ui(), &view, self.root.app.settings.current().as_ref()),
             Msg::Overridden => {
                 self.window_settings();
-                self.repaint();
+                self.settings_shown();
             }
             Msg::Rules => self.account_changed(),
             Msg::Syncing => self.sync_said(),
@@ -10389,11 +10390,11 @@ impl App {
         };
         ui.set_playing_on(there.as_deref().map_or_else(String::new, words::playing_on).into());
         let moved = there.is_some() != self.there().is_some();
-        let here = matches!(playback, Playback::Here);
-        let was_here = matches!(self.playback, Playback::Here);
+        let modes = |p: &Playback| (matches!(p, Playback::Here), p.modes(Default::default));
+        let set = modes(&playback) != modes(&self.playback);
         self.playback = playback;
         self.output_shown();
-        if here != was_here {
+        if set {
             self.queue_settings_shown();
         }
         if moved {
@@ -10439,10 +10440,21 @@ impl App {
         }
     }
 
-    /// AutoMix and autofill over the queue, as Settings has them; none while another device plays it.
+    /// AutoMix and autofill over the queue, as the device playing it has them; none in a jam.
     fn queue_settings_shown(&self) {
         let prefs = self.root.app.settings.current().unwrap_or_default();
-        self.ui().set_queue_settings(crate::settings::queue_settings(prefs, !matches!(self.playback, Playback::Here)));
+        let modes = self.playback.modes(|| nori_core::settings_model::queue_modes(&prefs));
+        self.ui().set_queue_settings(crate::settings::queue_settings(&prefs, modes));
+    }
+
+    /// Choice `i` of AutoMix or autofill over the queue: this computer's, or the playing device's.
+    fn queue_setting_chosen(&mut self, name: &str, i: usize) {
+        if self.there().is_none() {
+            return self.setting_chosen(name, i);
+        }
+        if let Some(v) = crate::settings::option_value(crate::settings::Target::of(name), i, &self.facts) {
+            self.on_session(|s| s.queue_setting(name, &v));
+        }
     }
 
     /// Redraws the settings or equalizer page from the current settings.
@@ -17345,6 +17357,10 @@ pub(crate) mod tests {
         }
     }
 
+    fn queue_settings(p: &nori_core::settings::StoredPrefs) -> ModelRc<crate::SettingRow> {
+        crate::settings::queue_settings(p, Some(nori_core::settings_model::queue_modes(p)))
+    }
+
     #[test]
     fn full_player_panels_share_the_tabs_left_edge() {
         use i_slint_backend_testing::ElementHandle;
@@ -17353,7 +17369,7 @@ pub(crate) mod tests {
         ui.set_devices_on(true);
         ui.set_full_player(true);
         ui.set_full_panel(Panel::Queue);
-        ui.set_queue_settings(crate::settings::queue_settings(Default::default(), false));
+        ui.set_queue_settings(queue_settings(&Default::default()));
         ui.show().unwrap();
         settled(&ui);
         let tabs = ElementHandle::find_by_element_type_name(&ui, "PanelTabs").find(|e| e.absolute_position().x > 500.0).unwrap();
@@ -17388,13 +17404,13 @@ pub(crate) mod tests {
         let ui = testing_window();
         ui.set_has_song(true);
         let prefs = nori_core::settings::StoredPrefs { auto_fill: None, ..Default::default() };
-        let modes = crate::settings::queue_settings(prefs, false);
+        let modes = queue_settings(&prefs);
         ui.set_queue_settings(modes.clone());
         ui.set_queue_keepable(true);
         ui.set_queue_next("8 songs".into());
         let choices = Rc::new(RefCell::new(Vec::new()));
         let seen = choices.clone();
-        ui.on_setting_chosen(move |name, i| seen.borrow_mut().push((name, i)));
+        ui.on_queue_setting_chosen(move |name, i| seen.borrow_mut().push((name, i)));
         ui.show().unwrap();
         settled(&ui);
         for full in [false, true] {
