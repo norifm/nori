@@ -527,6 +527,8 @@ struct AskedDownload {
 
 /// What a session opened its profile's account and members with, to open one again in place.
 struct Reopening {
+    /// The profiles we actually opened. An unchanged member keeps its pending writes.
+    members: parking_lot::Mutex<Vec<SavedServer>>,
     member_net: MemberNet,
     retake: Retake,
     /// The profile's own requests (offline: none go out).
@@ -638,15 +640,17 @@ impl Session {
         let cover_net = CoverNet::over(o.http.clone());
         // A source that can't open here (its plugin off) is left out until the profile opens again.
         let servers = o.queue.settings.prefs(|p| p.servers.clone());
+        let mut members = Vec::new();
         for source in nori_core::settings::group_members(servers, o.profile.clone()) {
             let own = (o.member_net)(&source.id).filter(|_| !o.offline).unwrap_or_else(|| transport.clone());
-            if let Err(e) = core.clone().open_source(db.clone(), source, own, cover_net.clone()) {
-                nori_core::alog::info(&format!("a source of the profile did not open: {e}"));
+            match core.clone().open_source(db.clone(), source.clone(), own, cover_net.clone()) {
+                Ok(_) => members.push(source),
+                Err(e) => nori_core::alog::info(&format!("a source of the profile did not open: {e}")),
             }
         }
         let client = Client::new(core.clone(), transport.clone(), cover_net.clone());
         client.set_profile(net(&o.profile));
-        let reopening = Reopening { member_net: o.member_net, retake: o.retake, transport, cover_net: cover_net.clone() };
+        let reopening = Reopening { members: parking_lot::Mutex::new(members), member_net: o.member_net, retake: o.retake, transport, cover_net: cover_net.clone() };
         // Plugins reach the open profile: its session, its songs' URLs for a cast.
         #[cfg(feature = "plugins")]
         o.kinds.open_client(client.clone());
@@ -2136,12 +2140,19 @@ impl Handle {
             return false;
         }
         let r = &self.reopening;
+        if id != self.profile_id && r.members.lock().contains(&saved) {
+            return true;
+        }
         (r.retake)(&open, &prefs.servers);
         let opened = if id == self.profile_id {
             self.core.configure_profile(saved.clone()).map(|()| self.client.set_profile(net(&saved)))
         } else {
             let door = (r.member_net)(id).filter(|_| !self.offline).unwrap_or_else(|| r.transport.clone());
-            self.core.clone().open_source(self.db.to_string_lossy().into_owned(), saved, door, r.cover_net.clone()).map(drop)
+            self.core.clone().open_source(self.db.to_string_lossy().into_owned(), saved.clone(), door, r.cover_net.clone()).map(|_| {
+                let mut members = r.members.lock();
+                members.retain(|p| p.id != id);
+                members.push(saved);
+            })
         };
         match opened {
             Ok(()) => {

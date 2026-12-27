@@ -353,7 +353,6 @@ impl Core {
     #[cfg(any(feature = "plugins", test))]
     pub(crate) fn forget_marks(&self) {
         self.clear_stars();
-        *self.listed.lock() = Default::default();
         self.ratings.lock().clear();
     }
 

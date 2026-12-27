@@ -387,7 +387,6 @@ impl Provider for PluginProvider {
     fn configure(&self, core: &Core, profile: &SavedServer) -> nori_model::Result<()> {
         core.serves(&format!("plugin:{}", self.id))?;
         *core.server.write() = crate::api::Server::default();
-        let serves = self.serving(profile);
         // Keep new calls behind the reopen, and retire the old tickets before
         // the worker can take a queued write with the new credentials.
         let retired = {
@@ -401,8 +400,10 @@ impl Provider for PluginProvider {
             let retired = changed.then(|| core.take_stars());
             *self.open.write() = profile.clone();
             // The plugin reads the profile name too. An unchanged save keeps the live session.
-            if reopen { serves.reopen(); }
-            *worker = serves;
+            if reopen {
+                *worker = self.serving(profile);
+                worker.reopen();
+            }
             retired
         };
         drop(retired);
@@ -602,8 +603,9 @@ impl PluginProvider {
         };
         let Some(c) = change(c) else { return Err(super::nowhere("place for this change")) };
         let core = client.core.clone();
-        let said = self.calls(client).call(move |s, x| {
-            // The worker can switch identities after this write was queued.
+        // A replacement core can reopen this profile on the shared worker.
+        // An identity change on this core retires its own tickets instead.
+        let said = self.calls(client).call_checked(ticket.is_some(), move |s, x| {
             if ticket.is_some_and(|t| !matches!(core.star_ticket_current(&t), Ok(true))) { return Ok(None) }
             x.nori_plugin_provider().call_write(s, &c).map(Some)
         }).await.ok_or_else(stopped)?.ok_or_else(|| super::nowhere("pending favorite change"))?;
