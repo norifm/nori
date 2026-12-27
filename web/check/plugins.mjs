@@ -234,6 +234,20 @@ if (installs("fm.nori.playback")) {
   await resuming;
   const running = await page.evaluate((id) => !!window.plugins.runningOf(id), id);
   check("resuming startup leaves the replaced worker and its speed override off", !running && await paceIs(1));
+
+  // The old switch was off. The pending loop must not stop an enabled replacement either.
+  await page.evaluate((id) => window.plugins.setOn(id, false), id);
+  await page.evaluate(() => window.plugins.setAllOff(true));
+  await page.evaluate((pack) => window.plugins.install(pack), stalled);
+  await page.evaluate((id) => window.plugins.move(id, -1), slow);
+  const enabling = page.evaluate(() => window.plugins.setAllOff(false));
+  await page.waitForFunction((id) => !!window.plugins.runningOf(id), {}, slow);
+  await page.evaluate((pack) => window.plugins.install(pack), { plugin: { ...plugin, version: "5" }, code });
+  await page.evaluate((id) => window.plugins.setOn(id, true), id);
+  await page.evaluate((id) => window.plugins.remove(id), slow);
+  await enabling;
+  const enabled = await page.evaluate((id) => !!window.plugins.runningOf(id), id);
+  check("resuming startup leaves the enabled replacement running", enabled && await paceIs(1.5));
   await page.evaluate((id) => window.plugins.remove(id), id);
 }
 

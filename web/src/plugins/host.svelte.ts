@@ -460,6 +460,8 @@ class Plugins {
     await ask("setting", "pluginsOff", off ? "true" : "false");
     this.allOff = off;
     for (const i of this.installed) {
+      // A replacement may have started while an earlier plugin was loading.
+      if (this.find(i.plugin.id) !== i) continue;
       if (this.runs(i)) await this.begin(i);
       else this.stop(i.plugin.id);
     }
