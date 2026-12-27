@@ -38,9 +38,9 @@ impl Packed {
                 }
             }
         }
-        let mut scale = scale.to_vec();
-        scale.resize(outputs.next_multiple_of(BLOCK), 0.);
-        Self { bytes, scale, inputs, outputs }
+        let mut gain = vec![0.; outputs.next_multiple_of(BLOCK)];
+        gain[..outputs].copy_from_slice(scale);
+        Self { bytes, scale: gain, inputs, outputs }
     }
 
     /// The six-bit projections are already in the order `products` reads.

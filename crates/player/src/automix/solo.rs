@@ -334,6 +334,8 @@ impl Follow {
     /// All bands one step on, with room for the gates' sums (reset, update, new) from the input and from the state.
     fn step(&self, x: &[f32], state: &mut [f32], sums: &mut [Vec<f32>; 2], rounded: &mut Rounded) {
         let [a, b] = sums;
+        let gates = 3 * state.len();
+        let (a, b) = (&mut a[..gates], &mut b[..gates]);
         self.input.run(x, a, rounded);
         self.kept.run(state, b, rounded);
         let hidden = self.kept.inputs;
@@ -359,15 +361,23 @@ impl Follow {
 
 /// Lambert's continued fraction, off by less than 1e-4 everywhere.
 fn tanh(x: f32x8) -> f32x8 {
-    let x = x.fast_max(f32x8::splat(-4.97)).fast_min(f32x8::splat(4.97));
+    // Keep these as vectors. A scalar on the right can build a new splat on every gate.
+    const LIMIT: f32x8 = f32x8::splat(4.97);
+    const BASE: f32x8 = f32x8::splat(135_135.);
+    const P2: f32x8 = f32x8::splat(378.);
+    const P1: f32x8 = f32x8::splat(17_325.);
+    const Q3: f32x8 = f32x8::splat(28.);
+    const Q2: f32x8 = f32x8::splat(3_150.);
+    const Q1: f32x8 = f32x8::splat(62_370.);
+    let x = x.fast_max(-LIMIT).fast_min(LIMIT);
     let s = x * x;
-    let up = x * (((s + 378.0) * s + 17_325.0) * s + 135_135.0);
-    let down = ((s * 28.0 + 3_150.0) * s + 62_370.0) * s + 135_135.0;
-    (up / down).fast_max(f32x8::splat(-1.0)).fast_min(f32x8::splat(1.0))
+    let up = x * (((s + P2) * s + P1) * s + BASE);
+    let down = ((s * Q3 + Q2) * s + Q1) * s + BASE;
+    (up / down).fast_max(-f32x8::ONE).fast_min(f32x8::ONE)
 }
 
 fn sigmoid(x: f32x8) -> f32x8 {
-    tanh(x * 0.5) * 0.5 + 0.5
+    tanh(x * f32x8::HALF) * f32x8::HALF + f32x8::HALF
 }
 
 struct Layer {
@@ -513,9 +523,8 @@ pub(crate) struct Solo {
     /// Where a direction is, all bands; and where each layer was at the end of the block before.
     state: Vec<f32>,
     kept: Vec<Vec<f32>>,
+    /// The gates' sums during a step, rows of one product between steps.
     sums: [Vec<f32>; 2],
-    /// Rows for the products of one band or channel.
-    rows: [Vec<f32>; 2],
     rounded: Rounded,
     /// What stays of a bin for what of it is the singer's.
     stays: fn(Complex32) -> Complex32,
@@ -537,9 +546,11 @@ impl Solo {
         let steps = block + ahead;
         let jobs: Vec<_> = network.jobs(steps).collect();
         let rounded = network.matrices().map(Matrix::room).fold((0, 0), |a, b| (a.0.max(b.0), a.1.max(b.1)));
-        // Only the first buffer holds all bins of a band. The second holds one projection at a time.
+        // Before the first layer and after the last, the normalized steps can hold a band's bins.
         let bins = network.into.iter().map(|m| m.inputs).max().unwrap_or(0);
-        let rows = (bins * steps).max(width * block.max(BANDS));
+        let even = steps * (BANDS * width).max(bins);
+        let gates = BANDS * 3 * hidden;
+        let rows = BANDS * steps.max(width);
         let projected = (steps * width.max(inner)).max(block * masks);
         Solo {
             // A block's first frame plays once the last one it hears is here.
@@ -552,11 +563,10 @@ impl Solo {
             from: 0,
             loud: 0.0,
             values: vec![0.0; steps * BANDS * width],
-            even: vec![0.0; steps * BANDS * width],
+            even: vec![0.0; even],
             state: vec![0.0; BANDS * hidden],
             kept: vec![vec![0.0; BANDS * hidden]; network.layers.len()],
-            sums: [vec![0.0; BANDS * 3 * hidden], vec![0.0; BANDS * 3 * hidden]],
-            rows: [vec![0.0; rows], vec![0.0; projected]],
+            sums: [vec![0.0; gates.max(rows)], vec![0.0; gates.max(projected)]],
             rounded: Rounded {
                 rows: vec![0; rounded.0],
                 #[cfg(target_arch = "aarch64")]
@@ -630,7 +640,7 @@ impl Solo {
             Job::Hear(b) => {
                 self.hear(b);
                 let matrix = &self.network.into[b];
-                let [x, y] = &mut self.rows;
+                let (x, y) = (&mut self.even, &mut self.sums[1]);
                 let y = &mut y[..steps * width];
                 matrix.run_on(&self.network.level[b * width..(b + 1) * width], &x[..steps * matrix.inputs], y, &mut self.rounded);
                 for (y, to) in y.chunks_exact(width).zip(self.values.chunks_exact_mut(BANDS * width)) {
@@ -647,7 +657,7 @@ impl Solo {
                 if t == block - 1 {
                     self.kept[l].copy_from_slice(&self.state);
                 }
-                let change = &mut self.rows[0][..BANDS * width];
+                let change = &mut self.sums[0][..BANDS * width];
                 layer.out[0].run(&self.state, change, &mut self.rounded);
                 self.values[step(t, width)].iter_mut().zip(change).for_each(|(x, d)| *x += *d);
             }
@@ -657,7 +667,7 @@ impl Solo {
                     self.state.fill(0.0);
                 }
                 layer.follow[1].step(&self.even[step(t, width)], &mut self.state, &mut self.sums, &mut self.rounded);
-                let (values, change) = (&mut self.values[step(t, width)], &mut self.rows[0][..BANDS * width]);
+                let (values, change) = (&mut self.values[step(t, width)], &mut self.sums[0][..BANDS * width]);
                 layer.out[1].run_on(&layer.out_bias, &self.state, change, &mut self.rounded);
                 values.iter_mut().zip(change).for_each(|(x, d)| *x += *d);
                 // Neither direction needs what this step was any more.
@@ -666,7 +676,7 @@ impl Solo {
             Job::Tell(l, c) => {
                 let layer = &network.layers[l];
                 let (gather, tell) = (&layer.gather[c], &layer.tell[c]);
-                let [x, y] = &mut self.rows;
+                let [x, y] = &mut self.sums;
                 let (x, y) = (&mut x[..steps * BANDS], &mut y[..steps * gather.outputs]);
                 x.iter_mut().zip(self.even.iter().skip(c).step_by(width)).for_each(|(to, v)| *to = *v);
                 gather.run_on(&layer.gather_bias[c * gather.outputs..(c + 1) * gather.outputs], x, y, &mut self.rounded);
@@ -675,7 +685,7 @@ impl Solo {
                 self.values.iter_mut().skip(c).step_by(width).zip(x).for_each(|(to, d)| *to += *d);
             }
             Job::Mask(b) => {
-                let [x, y] = &mut self.rows;
+                let (x, y) = (&mut self.even, &mut self.sums[1]);
                 for (x, values) in x.chunks_exact_mut(width).zip(self.values.chunks_exact(BANDS * width)).take(block) {
                     network.norm.run(&values[b * width..(b + 1) * width], x);
                 }
@@ -692,11 +702,13 @@ impl Solo {
     /// A band of the song at every step, as the network takes it: loud and quiet closer together, angles as they are.
     fn hear(&mut self, b: usize) {
         let Some((first, bins)) = bands().nth(b) else { return };
+        const FLOOR: f32x8 = f32x8::splat(1e-10);
+        const POWER: f32x8 = f32x8::splat(-0.35);
         let (right, steps) = (usize::from(self.frames.ch > 1), self.steps);
         let scale = std::f32::consts::FRAC_1_SQRT_2 / (self.loud + 1e-5);
         for i in 0..steps * PATCH {
             let (left, right) = (self.frames.earlier(0, self.ago(i)), self.frames.earlier(right, self.ago(i)));
-            let row = &mut self.rows[0][i / PATCH * PER_BIN * bins..][..PER_BIN * bins];
+            let row = &mut self.even[i / PATCH * PER_BIN * bins..][..PER_BIN * bins];
             for (at, to) in row.chunks_mut(4 * PER_BIN).enumerate() {
                 let mut z = [Complex32::default(); 8];
                 for (k, z) in z.as_chunks_mut::<2>().0.iter_mut().enumerate() {
@@ -705,8 +717,8 @@ impl Solo {
                         *z = [(l + r) * scale, (l - r) * scale];
                     }
                 }
-                let size = f32x8::from_array(z.map(|z| z.norm_sqr())) + 1e-10;
-                let gain = (size.ln() * -0.35).exp().to_array();
+                let size = f32x8::from_array(z.map(|z| z.norm_sqr())) + FLOOR;
+                let gain = (size.ln() * POWER).exp().to_array();
                 for (to, (z, gain)) in to.as_chunks_mut::<4>().0.iter_mut().zip(z.iter().zip(gain)) {
                     let at = i % PATCH * 2;
                     (to[at], to[at + 1]) = (z.re * gain, z.im * gain);
@@ -719,7 +731,7 @@ impl Solo {
     fn mask(&mut self, b: usize) {
         let Some((first, bins)) = bands().nth(b) else { return };
         for i in 0..self.block * PATCH {
-            let row = &self.rows[0][i / PATCH * PER_BIN * bins..][..PER_BIN * bins];
+            let row = &self.even[i / PATCH * PER_BIN * bins..][..PER_BIN * bins];
             let at = i % PATCH * 2;
             let of = |x: &[f32; 4]| (self.stays)(Complex32::new(x[at], x[at + 1]));
             let masks = row.as_chunks::<PER_BIN>().0.iter().map(|x| [of(x.first_chunk().expect("four")), of(x.last_chunk().expect("four"))]);
