@@ -1015,12 +1015,14 @@ impl Downloader {
     /// that and puts its other songs on the free slots.
     fn again(self: &Arc<Self>, id: &ItemKey, failure: Option<transfers::DownloadFailure>) -> bool {
         let mut w = self.work.lock();
+        // A canceled probe leaves the next song to find out whether the network is back.
+        if w.stopped.contains(id) {
+            return false;
+        }
         let Some(tries) = w.returning.get_mut(&id.source) else { return false };
         if let (Some(transfers::DownloadFailure::Network), Some(wait)) = (failure, RETURN_WAITS_MS.get(*tries)) {
             *tries += 1;
-            if !w.stopped.contains(id) {
-                self.woken.wait_for(&mut w, std::time::Duration::from_millis(*wait));
-            }
+            self.woken.wait_for(&mut w, std::time::Duration::from_millis(*wait));
             return !w.stopped.contains(id) && !w.away.contains(&id.source);
         }
         w.returning.remove(&id.source);

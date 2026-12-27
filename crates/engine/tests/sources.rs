@@ -703,6 +703,37 @@ fn waiting_downloads_bear_with_the_meantime() {
     assert!(r.net.served.lock().is_empty(), "nor is asked for");
 }
 
+/// A stopped song tells us nothing about whether the server is reachable again.
+#[test]
+fn stopping_the_first_download_after_reconnect_leaves_the_next_one_its_retries() {
+    let r = Roamer::new("sources-stop-on-return", &[], &["ext-stop", "ext-keep"]);
+    r.net.lose("away.test");
+    r.d.start(1);
+    r.d.wait();
+    assert!(r.held());
+
+    // Hold the first worker before it has a request that Stop can cancel.
+    let id = ItemKey { source: Some("away".into()), id: "ext-stop".into() };
+    let writing = r.store.download_writing(&r.core.download_name(&id)).unwrap();
+    r.net.regain();
+    *r.net.late.lock() = 1;
+    assert!(r.d.network_back());
+    let deadline = std::time::Instant::now() + nori_testdir::STUCK;
+    while r.core.transfers().with(|t| t.phase(&id)) != Some(nori_core::DownloadPhase::Downloading) {
+        assert!(std::time::Instant::now() < deadline, "the first worker takes the song");
+        std::thread::yield_now();
+    }
+    r.core.download_remove(id.clone()).unwrap();
+    r.core.transfers().with(|t| _ = t.removed(&id));
+    r.d.stop(&[id]);
+    drop(writing);
+    r.d.wait();
+
+    assert_eq!(r.counts(), (0, 0));
+    assert!(r.whole("away", "ext-keep"));
+    assert_eq!(*r.net.served.lock(), [("ext-keep".into(), 0)]);
+}
+
 /// From Wi-Fi straight to mobile data, with no moment without a network between: what was begun on Wi-Fi waits
 /// for the next one, and started by hand it goes on.
 #[test]
