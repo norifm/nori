@@ -178,7 +178,7 @@ class Plugins {
   /** What the core was last told they fill, and which worker's core. */
   private filled = "";
   /** Two requests for the same song can overlap when a plugin is switched off and back on. */
-  private sleeveRequest?: { song: string };
+  private sleeveRequest?: { song: string; pending: boolean };
   /** A worker finished starting and has yet to hear what's playing. */
   private songDue = false;
 
@@ -341,7 +341,8 @@ class Plugins {
 
   /** The first sleeve an installed plugin gives for `s`, shown while it plays. */
   async sleeve(s: NonNullable<typeof player.song>) {
-    const request = (this.sleeveRequest = { song: s.key });
+    const request = { song: s.key, pending: true };
+    this.sleeveRequest = request;
     try {
       for (const i of this.installed) {
         if (!this.runs(i) || !i.plugin.points.includes("slots")) continue;
@@ -356,7 +357,8 @@ class Plugins {
       }
       return null;
     } finally {
-      if (request === this.sleeveRequest) this.sleeveRequest = undefined;
+      // Remember even an empty answer so a delayed startup won't repeat the lookup.
+      request.pending = false;
     }
   }
 
@@ -420,7 +422,7 @@ class Plugins {
     await this.stages();
     // A song change during startup may already have asked every surviving worker.
     if (!starting || this.songDue) await this.asked(player.song);
-    else if (player.song && !sleeves.current && !this.sleeveRequest) await this.sleeve(player.song);
+    else if (player.song && !sleeves.current && this.sleeveRequest?.song !== player.song.key) await this.sleeve(player.song);
   }
 
   /** The switch over every plugin: each one's own switch stays as it is. */
@@ -478,13 +480,16 @@ class Plugins {
     this.stop(id);
     // A pending artwork request will try the next plugin when the stopped worker rejects.
     const s = player.song;
-    if (s && current?.plugin === id && current.song === s.key && this.sleeveRequest?.song !== s.key) void this.sleeve(s);
+    if (s && current?.plugin === id && current.song === s.key && !this.sleeveRequest?.pending) void this.sleeve(s);
   }
 
   private stop(id: string) {
     const worker = this.running.get(id);
     if (!worker) return;
-    if (sleeves.current?.plugin === id) sleeves.current = null;
+    if (sleeves.current?.plugin === id) {
+      if (!this.sleeveRequest?.pending || this.sleeveRequest.song !== sleeves.current.song) this.sleeveRequest = undefined;
+      sleeves.current = null;
+    }
     this.running.delete(id);
     worker.stop();
     this.lay();
