@@ -1557,6 +1557,9 @@ pub fn plan(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_durati
         warp::settle(&mut p, &four_a, &four_b);
         if s.style == MixStyle::Dj {
             in_tune(&mut p, a, b, in_duration_ms, s);
+            if s.filter_effects {
+                bridge::trade_last_line(&mut p, a, b, out_duration_ms);
+            }
         }
     }
     p
@@ -1864,6 +1867,9 @@ fn made(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_duration_m
         }
     }
     let (_, mut p, is_hit) = best.expect("a fade is always a candidate");
+    if let Some(a) = a.filter(|_| is_hit) {
+        moves::finish_hum(&mut p, a, room);
+    }
     // Both constant grids are sound but a common beat is out of
     // reach. A build can still resolve on the old song's downbeat.
     if let Some((a, b)) = a.zip(b).filter(|_| !by_beats && !p.kind.beat_matched()) {
@@ -1877,6 +1883,11 @@ fn made(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_duration_m
     if s.style == MixStyle::Dj && s.filter_effects && p.kind == TransitionKind::MixRampFade {
         if let Some(b) = b.filter(|b| moves::starts_solo(b)) {
             bridge::lift_first_line(&mut p, b);
+            // The mix grid shortens the vocal span at the start of
+            // a recorded fade. Look for actual repeats on the recording.
+            if let Some(answer) = out.and_then(|a| bridge::after_refrain(&p, a, room)) {
+                p = answer;
+            }
         }
     }
     soften(&mut p);
@@ -1890,7 +1901,11 @@ fn clearer_switch(mix: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ro
     if s.filter_effects {
         let pair = Pair { a, b: Some(b), room, s, why_not: VOCALS_OVERLAP };
         let held = mix.held_back.is_some_and(|h| h.part == crate::types::Part::Voice && h.at_ms - h.from_ms >= 1_000);
-        let alternate = if held { moves::last_bar(&pair, b) } else { moves::spoken_outro(mix, &pair, b) };
+        let alternate = if held {
+            moves::last_bar(&pair, b)
+        } else {
+            moves::spoken_outro(mix, &pair, b).or_else(|| moves::answer_chord(mix, &pair, b))
+        };
         if let Some(mut m) = alternate.filter(|m| ear.hole(m) <= HOLE_MATCHED_MOST && ear.hear(m).voices_s <= CLASH_LEAST_S) {
             m.takeover_ms = bridge::takeover(&m, a, b);
             return Some(m);
@@ -6592,6 +6607,42 @@ mod tests {
         let p = pickup(&fading).find(|p| (p.out_start_ms + 6_000 - fading.vocal_end_ms).abs() < 800).expect("a last line over the riff");
         assert!(p.out_start_ms + p.out_fade_start_ms >= fading.vocal_end_ms - 320);
         assert!(p.out_fade_end_ms >= 8_000);
+    }
+
+    #[test]
+    fn the_opening_riff_answers_a_chord_only_when_the_next_line_is_buried() {
+        use crate::types::Beat;
+        let n = Edge::LEVELS;
+        let mut tail = Edge { levels: vec![20; n], parts: vec![180; 4 * n], ..Edge::default() };
+        tail.levels[275..].fill(72);
+        tail.parts[..261].fill(24);
+        tail.parts[2 * n..2 * n + 275].fill(20);
+        let mut a = TrackAnalysis {
+            exit_ms: 232_000, outro_beats: vec![Beat { at_ms: 232_000, sure: true, downbeat: true }],
+            tail: Some(tail), ..track(120.0)
+        };
+        let mut head = Edge { levels: vec![24; n], parts: vec![180; 4 * n], ..Edge::default() };
+        head.parts[2 * n..2 * n + 8].fill(30);
+        head.parts[3 * n + 8..3 * n + 16].fill(34);
+        let b = TrackAnalysis {
+            vocal_start_ms: 1_600, vocal_end_ms: 120_000, head: Some(head),
+            intro_beats: vec![Beat { at_ms: 200, sure: true, downbeat: true }], ..track(120.0)
+        };
+        let s = dj();
+        let mut m = blank(TransitionKind::BeatMatched, 220_000, 0, 16_000, String::new());
+        (m.in_fade_end_ms, m.out_fade_start_ms) = (400, 12_000);
+        let answer = |a: &TrackAnalysis, m: &TransitionPlan| moves::answer_chord(m, &unmatched(a, &b, &s), &b);
+        let p = answer(&a, &m).unwrap();
+        assert_eq!(hits_at(&p, 200), 232_500);
+        assert!(p.out_start_ms + p.out_heard_until_ms() as i64 <= hits_at(&p, b.vocal_start_ms));
+        check_skip(&p, &a, &b, a.duration_ms);
+        m.out_gain_db = -12.0;
+        assert!(answer(&a, &m).is_none(), "the faders already protect the voice");
+        m.out_gain_db = 0.0;
+        a.tail.as_mut().unwrap().parts[3 * n + 260..3 * n + 263].fill(24);
+        assert_eq!(hits_at(&answer(&a, &m).unwrap(), 200), 233_000, "wait another beat for the chant");
+        a.tail.as_mut().unwrap().parts[265] = 24;
+        assert!(answer(&a, &m).is_none(), "the drummer returns");
     }
 
     #[test]

@@ -891,6 +891,8 @@ impl BreakFill {
 /// pause in the incoming recording once the outgoing fader is down.
 struct ReverbFx {
     fill: Option<BreakFill>,
+    /// After closing the send, hold the diffused sound up to this frame.
+    freeze_end: Option<u64>,
     /// An existing wash keeps its audible accent during the planned send.
     wash: bool,
     send: Span,
@@ -1613,7 +1615,12 @@ impl Mixer {
             let phrase = r.phrase_db.filter(|db| r.fill_break && (-55.0..=0.0).contains(db));
             let power = |db: f32| db_to_gain(db as f64).powi(2) * self.ch as f64;
             let landing = r.landing_db.filter(|db| (-55.0..=0.0).contains(db)).or(phrase);
-            let tail = if phrase.is_some() {
+            let hold = frames(r.freeze_ms.clamp(0, 3_000) as f64);
+            let freeze_end = (!r.fill_break && hold > 0 && send.start < send.end && send.end + hold < len)
+                .then_some(send.end + hold);
+            let tail = if let Some(until) = freeze_end {
+                Span { start: send.end + hold / 2, end: (until + frames(decay * 500.0)).min(len) }
+            } else if phrase.is_some() {
                 // Give a reflection that crosses the handoff a longer
                 // fade. The send still closes inside the overlap.
                 let extra = frames(p.room_tail_ms.clamp(0, ROOM_TAIL_MS) as f64);
@@ -1641,6 +1648,7 @@ impl Mixer {
             let carry = !wash && (p.out_fade_start_ms < p.in_fade_end_ms || r.decay_s >= LONG_BREAK_DECAY_S);
             let settle_early = wash && rings_out && landing.zip(phrase).is_some_and(|(to, from)| to < from);
             ReverbFx {
+                freeze_end,
                 fill: r.fill_break.then(|| BreakFill {
                     phrase: phrase.map_or(0.0, power),
                     max_return: if carry { 12.0 } else { 8.0 },
@@ -2076,7 +2084,11 @@ impl Mixer {
             let ducked = e.duck.map_or(1.0, |(s, floor)| 1.0 - (1.0 - floor) * raised_cos(s.progress(p)));
             (e.send.map_or(1.0, |s| window_gain(s, self.send_ramp, p)), tail(e.tail) * ducked)
         });
-        let (verb_send, verb) = self.reverb.as_ref().map_or((0.0, 0.0), |r| (window_gain(r.send, self.send_ramp, p), tail(r.tail)));
+        let (verb_send, verb) = self.reverb.as_ref().map_or((0.0, 0.0), |r| {
+            // Bring the held sound up behind the attack of the new kick.
+            let bloom = if r.freeze_end.is_some() { (p.saturating_sub(r.send.end) as f64 / (self.rate * 0.3)).min(1.0) } else { 0.0 };
+            (window_gain(r.send, self.send_ramp, p), tail(r.tail) * (1.0 + 0.55 * bloom))
+        });
         let mut carry_ceiling = 0.0;
         let mut arrival = 0.0;
         if let Some(f) = self.reverb.as_ref().and_then(|r| r.fill.as_ref()).filter(|f| f.phrase > 0.0) {
@@ -2302,6 +2314,17 @@ impl Mixer {
             // to return if the music stops before its planned accent.
             let source = if r.fill.is_some() { &o[..ch] } else { &sent[..ch] };
             let input = source.iter().sum::<f64>() / ch as f64;
+            if let Some(until) = r.freeze_end {
+                // Change feedback only with the input closed. A little
+                // loss on each pass keeps a sustained note bounded.
+                if p == r.send.end {
+                    r.damp.fill(0.008);
+                    r.feedback.fill(0.998);
+                } else if p == until {
+                    r.damp.fill(0.12);
+                    r.feedback.fill(0.89);
+                }
+            }
             let (l, rr) = self.room.run(r, if r.wash { input } else { input * send });
             let gain = match (&mut r.fill, &self.return_duck) {
                 (Some(fill), Some(d)) => {
@@ -3674,8 +3697,27 @@ mod tests {
         assert!(ratio(78_000, 90_000) > 0.98);
     }
 
+    #[test]
+    fn a_frozen_room_carries_the_last_accent_then_clears() {
+        let mut p = outgoing_only(4_000);
+        p.reverb = reverb(Window { start_ms: 0, end_ms: 500 }, 2.4);
+        let source = burst(sine(630.0, 192_000), 500);
+        let silence = vec![0.0; source.len()];
+        let plain = mix(&p, &source, &silence);
+        p.reverb.as_mut().unwrap().freeze_ms = 2_000;
+        let held = mix(&p, &source, &silence);
+        assert_eq!(held[..24_000], plain[..24_000]);
+        let last = 96_000..108_000;
+        assert!(rms(&held[last.clone()]) > 0.01 && rms(&held[last.clone()]) > 4.0 * rms(&plain[last]));
+        assert!(held[178_000..].iter().all(|&x| x == 0.0));
+        assert!(held.iter().all(|x| x.is_finite() && x.abs() < 2.0));
+        let mut later = source;
+        later[30_000..60_000].fill(0.1);
+        assert_eq!(mix(&p, &later, &silence)[60_000..], held[60_000..], "only the captured beat can ring");
+    }
+
     fn reverb(send: Window, decay_s: f32) -> Option<Reverb> {
-        Some(Reverb { send, decay_s, wet_db: 0.0, phrase_db: None, landing_db: None, fill_break: false, low_cut_hz: 100.0 })
+        Some(Reverb { send, decay_s, wet_db: 0.0, phrase_db: None, landing_db: None, freeze_ms: 0, fill_break: false, low_cut_hz: 100.0 })
     }
 
     /// `x` through a band-pass around `hz`, about an octave wide.
@@ -3795,7 +3837,7 @@ mod tests {
         p.room_tail_ms = 1200;
         p.reverb = Some(Reverb {
             send: Window { start_ms: 0, end_ms: 2000 }, decay_s: 6.0, wet_db: 0.0, low_cut_hz: 180.0,
-            fill_break: true, phrase_db: Some(-18.0), landing_db: Some(-18.0),
+            freeze_ms: 0, fill_break: true, phrase_db: Some(-18.0), landing_db: Some(-18.0),
         });
         let render = |chunk: usize, rate, encoding| {
             let mut mixer = Mixer::new(48000, 1);
@@ -3831,7 +3873,7 @@ mod tests {
         let mut p = outgoing_only(5000);
         p.reverb = Some(Reverb {
             send: Window { start_ms: 0, end_ms: 5000 }, decay_s: 10.0, wet_db: 0.0,
-            low_cut_hz: 250.0, fill_break: true, phrase_db: Some(-20.0), landing_db: Some(-20.0),
+            low_cut_hz: 250.0, freeze_ms: 0, fill_break: true, phrase_db: Some(-20.0), landing_db: Some(-20.0),
         });
         let mut line = noise(240_000);
         let scale = 0.1 / rms(&line[..48_000]);
@@ -3847,7 +3889,7 @@ mod tests {
     fn a_break_fill_stays_dry_until_the_band_stops_and_clears_on_the_next_hit() {
         let mut p = outgoing_only(5000);
         p.reverb = Some(Reverb {
-            send: Window { start_ms: 0, end_ms: 2000 }, decay_s: 12.0, wet_db: -3.0, low_cut_hz: 250.0, phrase_db: None, landing_db: None, fill_break: true,
+            send: Window { start_ms: 0, end_ms: 2000 }, decay_s: 12.0, wet_db: -3.0, low_cut_hz: 250.0, phrase_db: None, landing_db: None, freeze_ms: 0, fill_break: true,
         });
         let mut band = noise(240_000);
         for x in &mut band {
@@ -3875,7 +3917,7 @@ mod tests {
             p.kind = TransitionKind::FilterRide;
             p.reverb = Some(Reverb {
                 send: Window { start_ms: 0, end_ms: 6000 }, decay_s, wet_db: 0.0, low_cut_hz: 250.0,
-                fill_break: true, phrase_db: Some(-15.0), landing_db: None,
+                freeze_ms: 0, fill_break: true, phrase_db: Some(-15.0), landing_db: None,
             });
             let wet = mix(&p, &note, &vec![0.0; note.len()]);
             rms(&wet[4000 * 48..4200 * 48]) / rms(&note[..180 * 48])
@@ -3892,7 +3934,7 @@ mod tests {
         let mut p = outgoing_only(4000);
         p.reverb = Some(Reverb {
             send: Window { start_ms: 0, end_ms: 4000 }, decay_s: 10.0, wet_db: 0.0, low_cut_hz: 250.0,
-            fill_break: true, phrase_db: Some(-20.0), landing_db: None,
+            freeze_ms: 0, fill_break: true, phrase_db: Some(-20.0), landing_db: None,
         });
         // The mixer joins after the band has already faded to half the
         // preceding phrase's level. It cannot infer that level from the send.
@@ -3925,7 +3967,7 @@ mod tests {
         p.in_fade_start_ms = 0;
         p.in_fade_end_ms = 1500;
         p.reverb = Some(Reverb {
-            send: Window { start_ms: 0, end_ms: 8000 }, decay_s: 6.0, wet_db: 0.0, low_cut_hz: 250.0, phrase_db: None, landing_db: None, fill_break: true,
+            send: Window { start_ms: 0, end_ms: 8000 }, decay_s: 6.0, wet_db: 0.0, low_cut_hz: 250.0, phrase_db: None, landing_db: None, freeze_ms: 0, fill_break: true,
         });
         let mut pickup = noise(8 * 48_000);
         for x in &mut pickup {
@@ -3952,7 +3994,7 @@ mod tests {
         let hear = |mut p: TransitionPlan, landing_db| {
             p.reverb = Some(Reverb {
                 send: Window { start_ms: 0, end_ms: 4000 }, decay_s: 10.0, wet_db: 0.0, low_cut_hz: 250.0,
-                fill_break: true, phrase_db: Some(-39.0), landing_db: Some(landing_db),
+                freeze_ms: 0, fill_break: true, phrase_db: Some(-39.0), landing_db: Some(landing_db),
             });
             mix(&p, &loud, &quiet)
         };
@@ -3976,7 +4018,7 @@ mod tests {
         let mut hear = |landing| {
             p.reverb = Some(Reverb {
                 send: Window { start_ms: 0, end_ms: 4000 }, decay_s: 10.0, wet_db: 0.0, low_cut_hz: 250.0,
-                fill_break: true, phrase_db: Some(db), landing_db: Some(landing),
+                freeze_ms: 0, fill_break: true, phrase_db: Some(db), landing_db: Some(landing),
             });
             mix(&p, &chord, &vec![0.0; chord.len()])
         };
@@ -4000,7 +4042,7 @@ mod tests {
         let mut hear = |landing, send_end| {
             p.reverb = Some(Reverb {
                 send: Window { start_ms: 0, end_ms: send_end }, decay_s: 6.0, wet_db: -8.0, low_cut_hz: 180.0,
-                fill_break: true, phrase_db: Some(db), landing_db: Some(landing),
+                freeze_ms: 0, fill_break: true, phrase_db: Some(db), landing_db: Some(landing),
             });
             mix(&p, &loud, &vec![0.0; loud.len()])
         };
@@ -4022,7 +4064,7 @@ mod tests {
         p.out_fade_end_ms = 1000;
         p.in_gain_db = 9.0;
         p.reverb = Some(Reverb {
-            send: Window { start_ms: 0, end_ms: 8000 }, decay_s: 6.0, wet_db: 0.0, low_cut_hz: 250.0, phrase_db: None, landing_db: None, fill_break: true,
+            send: Window { start_ms: 0, end_ms: 8000 }, decay_s: 6.0, wet_db: 0.0, low_cut_hz: 250.0, phrase_db: None, landing_db: None, freeze_ms: 0, fill_break: true,
         });
         let mut intro = noise(8 * 48_000);
         intro[6 * 48_000..].fill(0.0);
@@ -4035,7 +4077,7 @@ mod tests {
     #[test]
     fn reverb_is_wet_db_under_a_steady_send_without_its_lows() {
         let mut p = outgoing_only(6000);
-        p.reverb = Some(Reverb { send: Window { start_ms: 0, end_ms: 6000 }, decay_s: 1.0, wet_db: -6.0, phrase_db: None, landing_db: None, fill_break: false, low_cut_hz: 250.0 });
+        p.reverb = Some(Reverb { send: Window { start_ms: 0, end_ms: 6000 }, decay_s: 1.0, wet_db: -6.0, phrase_db: None, landing_db: None, freeze_ms: 0, fill_break: false, low_cut_hz: 250.0 });
         let zeros = vec![0f32; 288000];
         let wet = |x: &[f32]| {
             let y = mix(&p, x, &zeros);
@@ -4163,7 +4205,7 @@ mod tests {
             ("drums held", TransitionPlan { held_back: Some(crate::types::HeldBack { part: crate::types::Part::Drums, from_ms: 0, at_ms: 10_000, db: -24.0 }), ..trimmed.clone() }),
             ("mid dip", TransitionPlan { mid_dip: Some(MidDip { window: Window { start_ms: 0, end_ms: 12_000 }, db: -6.0, hz: 1_000.0, outgoing: true, incoming: true }), ..trimmed.clone() }),
             ("echo, band, duck, swap", TransitionPlan { echo: Some(Echo { delay_ms: 500, feedback: 0.5, wet_db: -6.0, send: None, band: Some(Band { low_hz: 250.0, high_hz: 3_500.0 }), duck: Some(Duck { at_ms: 8_000, len_ms: 500, db: -12.0 }) }), bass_swap: Some(BassSwap { at_ms: 4_000, len_ms: 2_000, cut_hz: 180.0 }), ..trimmed.clone() }),
-            ("reverb", TransitionPlan { reverb: Some(Reverb { send: Window { start_ms: 0, end_ms: 12_000 }, decay_s: 3.5, wet_db: -3.0, phrase_db: None, landing_db: None, fill_break: false, low_cut_hz: 250.0 }), ..trimmed }),
+            ("reverb", TransitionPlan { reverb: Some(Reverb { send: Window { start_ms: 0, end_ms: 12_000 }, decay_s: 3.5, wet_db: -3.0, phrase_db: None, landing_db: None, freeze_ms: 0, fill_break: false, low_cut_hz: 250.0 }), ..trimmed }),
         ];
         let frames = 44_100 * 12;
         let stereo = |f: f64| -> Vec<f32> { sine(f, frames).iter().flat_map(|v| [*v, -*v]).collect() };

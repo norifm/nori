@@ -261,7 +261,7 @@ mod tests {
             in_high_pass: Some(Sweep { start_ms: 0, end_ms: 4_000, from_hz: 1_200.0, to_hz: 20.0 }),
             in_low_pass: Some(Sweep { start_ms: 2_000, end_ms: 8_000, from_hz: 300.0, to_hz: 18_000.0 }),
             mid_dip: Some(MidDip { window: w(2_000, 6_000), db: -6.0, hz: 1_000.0, outgoing: true, incoming: true }),
-            reverb: Some(Reverb { send: w(4_000, 8_000), decay_s: 3.0, wet_db: -6.0, phrase_db: None, landing_db: None, fill_break: false, low_cut_hz: 250.0 }),
+            reverb: Some(Reverb { send: w(4_000, 8_000), decay_s: 3.0, wet_db: -6.0, phrase_db: None, landing_db: None, freeze_ms: 2_000, fill_break: false, low_cut_hz: 250.0 }),
             ..nori()
         };
         let half = adopt(&fx, proposal(Proposed::EchoOut, 180_000, 4_000, 2_000, 1.0), 200_000, 200_000, 6.0).unwrap();
@@ -272,6 +272,7 @@ mod tests {
         assert_eq!((echo.delay_ms, echo.send, echo.duck.map(|d| (d.at_ms, d.len_ms))), (500, Some(w(1_000, 2_000)), Some((3_000, 200))));
         assert_eq!((half.in_high_pass.map(|s| s.end_ms), half.in_low_pass.map(|s| (s.start_ms, s.end_ms))), (Some(2_000), Some((1_000, 4_000))));
         assert_eq!((half.mid_dip.map(|d| d.window), half.reverb.map(|r| r.send)), (Some(w(1_000, 3_000)), Some(w(2_000, 4_000))));
+        assert_eq!(half.reverb.unwrap().freeze_ms, 1_000);
         let cut = adopt(&nori(), proposal(Proposed::Cut, 150_000, 9_999, 0, 1.0), 200_000, 200_000, 6.0).unwrap();
         assert_eq!(cut.duration_ms, CUT_MS);
         let gapless = adopt(&nori(), proposal(Proposed::Gapless, 0, 0, 0, 1.0), 200_000, 200_000, 6.0).unwrap();

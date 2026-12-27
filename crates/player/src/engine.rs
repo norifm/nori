@@ -3851,7 +3851,7 @@ mod tests {
         p.mixer.room_tail_ms = 1500;
         p.mixer.reverb = Some(Reverb {
             send: Window { start_ms: 0, end_ms: 2000 }, decay_s: 8.0, wet_db: 0.0, low_cut_hz: 180.0,
-            fill_break: true, phrase_db: Some(-20.0), landing_db: Some(-20.0),
+            freeze_ms: 0, fill_break: true, phrase_db: Some(-20.0), landing_db: Some(-20.0),
         });
         h.plans.insert("a".into(), p);
         e.configure(&mut d, &mut h, stream("a", FMT));
@@ -4163,7 +4163,7 @@ mod tests {
         let mut p = fade("b", 1_000_000);
         let m = &mut p.mixer;
         (m.duration_ms, m.out_fade_start_ms, m.out_fade_end_ms, m.in_fade_start_ms, m.in_fade_end_ms) = (3313, 531, 1131, 531, 831);
-        m.reverb = Some(crate::types::Reverb { send: crate::types::Window { start_ms: 0, end_ms: 1063 }, decay_s: 4.5, wet_db: -8.0, phrase_db: None, landing_db: None, fill_break: false, low_cut_hz: 250.0 });
+        m.reverb = Some(crate::types::Reverb { send: crate::types::Window { start_ms: 0, end_ms: 1063 }, decay_s: 4.5, wet_db: -8.0, phrase_db: None, landing_db: None, freeze_ms: 0, fill_break: false, low_cut_hz: 250.0 });
         h.plans.insert("a".into(), p);
         e.configure(&mut d, &mut h, stream("a", FMT));
         // The song ends where its fade does.

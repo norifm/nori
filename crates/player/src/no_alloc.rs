@@ -154,7 +154,7 @@ fn transition_effects_are_prepared_with_the_plan() {
     use crate::types::{Echo, Reverb, Window};
     let plain = short_plan();
     let echo = Some(Echo { delay_ms: 500, feedback: 0.5, wet_db: -6.0, send: None, band: None, duck: None });
-    let reverb = Some(Reverb { send: Window { start_ms: 0, end_ms: 3_000 }, decay_s: 2.0, wet_db: -6.0, phrase_db: Some(-18.0), landing_db: Some(-16.0), fill_break: true, low_cut_hz: 200.0 });
+    let reverb = Some(Reverb { send: Window { start_ms: 0, end_ms: 3_000 }, decay_s: 2.0, wet_db: -6.0, phrase_db: Some(-18.0), landing_db: Some(-16.0), freeze_ms: 0, fill_break: true, low_cut_hz: 200.0 });
     let effects = |part| TransitionPlan { echo, reverb, held_back: Some(crate::types::HeldBack { part, from_ms: 0, at_ms: 4_000, db: -24.0 }), ..plain.clone() };
     let at_start = |t: &TransitionPlan| {
         let (_, switch, mixed) = hold_and_mix(t, 1.0, 1.0, 0);
@@ -217,7 +217,7 @@ fn holding_and_mixing() {
     });
     late.reverb = Some(crate::types::Reverb {
         send: crate::types::Window { start_ms: 0, end_ms: 4500 }, decay_s: 6.0, wet_db: 0.0, low_cut_hz: 180.0,
-        fill_break: true, phrase_db: Some(-20.0), landing_db: Some(-20.0),
+        freeze_ms: 0, fill_break: true, phrase_db: Some(-20.0), landing_db: Some(-20.0),
     });
     late.room_tail_ms = 1800;
     late.kind = crate::types::TransitionKind::MixRampFade;
@@ -258,7 +258,7 @@ fn transition_effects() {
     t.noise = Some(crate::types::NoiseSweep { window: w(2_000, 6_000), from_hz: 300.0, to_hz: 9_000.0, db: -14.0 });
     let duck = Some(Duck { at_ms: 6_000, len_ms: 500, db: -12.0 });
     t.echo = Some(Echo { delay_ms: 500, feedback: 0.5, wet_db: -6.0, send: Some(w(2_000, 5_000)), band: Some(Band { low_hz: 250.0, high_hz: 3_500.0 }), duck });
-    t.reverb = Some(Reverb { send: w(3_000, 6_000), decay_s: 2.0, wet_db: -6.0, phrase_db: Some(-18.0), landing_db: Some(-18.0), fill_break: true, low_cut_hz: 250.0 });
+    t.reverb = Some(Reverb { send: w(3_000, 6_000), decay_s: 2.0, wet_db: -6.0, phrase_db: Some(-18.0), landing_db: Some(-18.0), freeze_ms: 0, fill_break: true, low_cut_hz: 250.0 });
     t.room_tail_ms = 1000;
     t.brake = Some(crate::types::Brake { start_ms: 6_000, len_ms: 1_500 });
     t.roll = Some(crate::types::Roll { start_ms: 1_000, end_ms: 5_000, beat_ms: 500.0, incoming: false });
@@ -273,6 +273,13 @@ fn transition_effects() {
         }
         let mut release = m.release(FMT).unwrap();
         assert!(!release.apply(&mut out, FMT, Some(&mut m)));
+        let room = t.reverb.as_mut().unwrap();
+        room.fill_break = false;
+        room.freeze_ms = 1_000;
+        m.configure(&t);
+        for (i, o) in out.chunks_mut(CHUNK).enumerate() {
+            m.process_bytes(o, &inc[i * CHUNK..], Encoding::Pcm16);
+        }
     });
     assert!(m.done());
     assert_eq!(n, 0);

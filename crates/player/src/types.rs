@@ -544,6 +544,9 @@ pub struct Reverb {
     pub decay_s: f32,
     pub wet_db: f32,
     pub low_cut_hz: f32,
+    /// Once the send closes, sustain just its reflections for this long.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub freeze_ms: i64,
     /// Feed the room from both decks and cover a pause in their combined level.
     /// A reverb wash keeps its planned accent over the send window.
     #[cfg_attr(feature = "serde", serde(default))]
@@ -901,6 +904,9 @@ impl TransitionPlan {
         }
         if let Some(tail) = self.out_tail.as_mut() {
             at(&mut tail.end_ms);
+        }
+        if let Some(r) = self.reverb.as_mut() {
+            at(&mut r.freeze_ms);
         }
         if let Some(s) = self.bass_swap.as_mut() {
             at(&mut s.at_ms);
