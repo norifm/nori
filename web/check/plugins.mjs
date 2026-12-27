@@ -224,6 +224,25 @@ if (installs(movingCovers)) {
   await reopenPlayer("turning all plugins off restores the song's cover", false);
   await page.evaluate(() => window.plugins.setAllOff(false));
   await reopenPlayer("turning plugins back on restarts the loop", true);
+
+  const timedOut = await page.evaluate(async (id) => {
+    // Expire the next artwork call before the worker can answer, even on a cache hit.
+    const timer = window.setTimeout;
+    let request;
+    try {
+      window.setTimeout = (fn, ms, ...args) => ms === 60_000 ? queueMicrotask(fn) : timer(fn, ms, ...args);
+      request = window.plugins.sleeve(window.player.song);
+    } finally {
+      window.setTimeout = timer;
+    }
+    await request;
+    return !window.plugins.runningOf(id) && window.plugins.find(id).on;
+  }, movingCovers);
+  check("a timeout removes the worker and leaves the plugin on", timedOut);
+  await reopenPlayer("a timeout restores the song's cover", false);
+  await page.evaluate((id) => window.plugins.setOn(id, false), movingCovers);
+  await page.evaluate((id) => window.plugins.setOn(id, true), movingCovers);
+  await reopenPlayer("switching off and on after a timeout restarts the loop", true);
 }
 
 if (installed.length > 1) {
