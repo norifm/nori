@@ -1,10 +1,20 @@
 package dev.nori.music.playback
 
+import androidx.media3.common.Player
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
 class TransportTest {
+    @Test fun seekingAfterATimerEndAllowsTheReplayToContinue() {
+        val replay = Want.PAUSED.afterSeek(Player.STATE_ENDED, following = false)
+        assertEquals(Want.PLAYING, replay)
+        assertEquals(Want.PAUSED, Want.PAUSED.afterSeek(Player.STATE_READY, following = false))
+        assertEquals(Want.PAUSED, Want.PAUSED.afterSeek(Player.STATE_IDLE, following = false))
+        assertEquals(Want.PAUSED, Want.PAUSED.afterSeek(Player.STATE_ENDED, following = true))
+        assertEquals(Want.HELD_BY_CALL, Want.HELD_BY_CALL.afterSeek(Player.STATE_ENDED, following = false))
+    }
+
     @Test fun theEnginesFocusHoldMovesWhatIsWanted() {
         // was, the engine's hold -> now.
         val table = listOf(

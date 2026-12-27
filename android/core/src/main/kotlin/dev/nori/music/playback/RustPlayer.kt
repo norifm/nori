@@ -801,6 +801,12 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
             Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> true
             else -> false
         }
+        // This includes a pending Next that the service takes when its songs arrive.
+        val after = want.afterSeek(playbackState(), following)
+        if (after != want) {
+            want = after
+            whyPlayWhenReady = Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST
+        }
         goTo(target, if (positionMs == C.TIME_UNSET) 0 else positionMs.coerceAtLeast(0), skip)
         return done()
     }

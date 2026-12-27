@@ -13,6 +13,10 @@ internal enum class Want {
     val suppression: Int get() =
         if (this == HELD_BY_CALL) Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS else Player.PLAYBACK_SUPPRESSION_REASON_NONE
 
+    /** A seek after the queue ends plays again (Worker::go). A paused seek only picks a place. */
+    fun afterSeek(state: Int, following: Boolean): Want =
+        if (this == PAUSED && state == Player.STATE_ENDED && !following) PLAYING else this
+
     /**
      * What is wanted once the engine says where the audio focus holds the music (nori-engine's
      * `Event::Focus`; [hold] 0 nothing, 1 a call for a while, 2 for good, a refused play too).

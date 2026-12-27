@@ -42,7 +42,7 @@ fn caught_up(s: &Session) {
 
 #[test]
 fn late_autofill_respects_playback_and_new_queues() {
-    for action in ["ended", "paused", "repeat", "replaced", "stale_resume", "canceled", "sleep"] {
+    for action in ["ended", "paused", "repeat", "replaced", "stale_resume", "canceled", "sleep", "replay"] {
         let dir = nori_testdir::TempDir::new("host-refill");
         let prefs = nori_core::settings_store::Settings::new();
         let mut p = prefs.open(&dir.join("app.db").to_string_lossy()).unwrap();
@@ -84,7 +84,7 @@ fn late_autofill_respects_playback_and_new_queues() {
             // The pause fades out before the sound stops.
             time.run(Duration::from_millis(500));
         } else {
-            if matches!(action, "sleep" | "canceled") {
+            if matches!(action, "sleep" | "canceled" | "replay") {
                 assert!(time.until(Duration::from_secs(3), || card.secs() >= 1.3));
                 let timer = nori_core::menus::SleepChoice { minutes: 0, end_of_track: true, songs: 0 };
                 s.sleep_pick(timer);
@@ -93,6 +93,14 @@ fn late_autofill_respects_playback_and_new_queues() {
                 }
             }
             assert!(time.until(Duration::from_secs(5), || s.engine.status().state == State::Ended));
+        }
+        if action == "replay" {
+            // Seeking back after the timer replays the last song. Its next end is natural.
+            let before = card.heard.lock().len();
+            s.engine.go_to(1, 0);
+            assert!(time.until(Duration::from_secs(3), || card.heard.lock().len() >= before + 88_200));
+            assert!((card.last_second_hz() - 440.0).abs() <= 1.0);
+            assert!(time.until(Duration::from_secs(2), || s.engine.status().state == State::Ended));
         }
         if action == "replaced" {
             let before = card.heard.lock().len();
@@ -120,7 +128,7 @@ fn late_autofill_respects_playback_and_new_queues() {
         let heard = card.heard.lock().len() - before;
         let ids = s.core.session.playlist(|p| p.ids().to_vec());
         match action {
-            "ended" | "canceled" => assert!(heard >= 88_200, "late autoplay must produce the next song: heard {heard} samples"),
+            "ended" | "canceled" | "replay" => assert!(heard >= 88_200, "late autoplay must produce the next song: heard {heard} samples"),
             "sleep" => {
                 assert_eq!(s.sleep(), nori_core::sleep::Sleep::Off);
                 assert_eq!(heard, 0, "a late refill must not undo the sleep timer");
