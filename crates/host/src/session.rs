@@ -3127,9 +3127,19 @@ mod tests {
             assert_eq!(http.requests.load(Ordering::Relaxed), if reconnect { 2 } else { 1 });
             assert!(notices.try_recv().is_err());
             assert!(bound() && sound().eq_enabled);
-            s.curve_answer(id);
-            assert_eq!(sound(), original);
-            assert!(!bound());
+            if reconnect {
+                changed(Device { kind: OutputKind::Speaker, name: String::new() });
+                changed(Device { kind: OutputKind::Bluetooth, name: "WH-1000XM6".into() });
+                s.curve_answer(id);
+                assert!(bound() && sound().eq_enabled, "the button belongs to the previous connection");
+                engine.turn().unwrap();
+                tasks.settle();
+                assert!(bound() && sound().eq_enabled);
+            } else {
+                s.curve_answer(id);
+                assert_eq!(sound(), original);
+                assert!(!bound());
+            }
             s.close();
             return;
         }
