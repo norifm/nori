@@ -692,7 +692,7 @@ impl Session {
                 // Even the event task can run after a disconnect and reconnect with the same name.
                 // Capture the connection here and report the output before its notice.
                 if let Event::Output { name } = &e {
-                    let arrival = h.core.output_arrival();
+                    let Some(arrival) = h.core.output_arrival() else { return };
                     h.curve.lock().take();
                     let output = name.clone();
                     out(Said::Engine(e.clone()));
@@ -809,6 +809,8 @@ impl Session {
 
     /// Saves the queue and stops the engine and the remote, which sends what it still has meanwhile.
     fn end(&self) {
+        self.core.close_output();
+        self.curve.lock().take();
         #[cfg(feature = "desktop")]
         if let Some(m) = &self.media {
             m.mpris.serve(None);
@@ -1907,30 +1909,31 @@ impl Handle {
     /// Applies a settings change's `effect` bits to the engine; a change to what is heard made while a
     /// sound page is in sight makes the next ones heard at once ([`Parts::sound_page`]).
     pub fn apply(&self, effect: u32, prefs: &StoredPrefs) {
-        self.apply_for(effect, prefs, None);
+        self.core.with_current_output(|arrival| self.apply_for(effect, prefs, arrival));
     }
 
-    fn apply_for(&self, effect: u32, prefs: &StoredPrefs, arrival: Option<&OutputArrival>) {
+    fn apply_for(&self, effect: u32, prefs: &StoredPrefs, arrival: &OutputArrival) {
         if effect & (APPLY_AUDIO | APPLY_GAIN | SOUND) != 0 {
             self.sound_edited();
         }
         if effect & (APPLY_AUDIO | SOUND | PLAYER) != 0 {
-            let next = settings(prefs, self.core.session.settings.layer());
-            if let Some(arrival) = arrival {
-                let (core, arrival) = (self.core.clone(), arrival.clone());
-                self.engine.set_device_settings(move || {
-                    if core.output_current(&arrival) {
-                        return Some(next);
+            // Even a change to offload carries a complete sound. An output may have changed
+            // since the edit, or its device command may still be ahead of us in the queue.
+            let store = &self.core.session.settings;
+            let layer = store.layer();
+            let next = store.with_prefs(|p| settings(p, layer)).unwrap_or_else(|| settings(prefs, store.layer()));
+            let (core, arrival) = (self.core.clone(), arrival.clone());
+            self.engine.set_device_settings(move || {
+                core.with_current_output(|current| {
+                    if *current == arrival {
+                        return next;
                     }
-                    // Undo may have cleared the loose sound before an unbound output arrived.
-                    // That arrival leaves the old EQ in the engine until we load the current sound.
+                    // An unbound output may have supplied no sound after Undo cleared the loose one.
                     let store = &core.session.settings;
                     let layer = store.layer();
-                    store.with_prefs(|p| settings(p, layer))
-                });
-            } else {
-                self.engine.set_settings(next);
-            }
+                    store.prefs(|p| settings(p, layer))
+                })
+            });
         }
         if effect & APPLY_GAIN != 0 {
             self.engine.gain_changed();
@@ -1948,11 +1951,11 @@ impl Handle {
             self.apply(change.effect, &change.prefs);
         }
         if effect.arrive {
-            let arrival = self.core.device_arrive_with(output.to_string(), |arrival, effect| {
+            let Some(arrival) = self.core.device_arrive_with(output.to_string(), |arrival, effect| {
                 self.curve.lock().take();
                 self.curve_sound(arrival, &effect);
                 arrival.clone()
-            });
+            }) else { return };
             let (me, output) = (self.clone(), output.to_string());
             self.run(async move { me.device_curve(arrival, output).await });
         }
@@ -1962,7 +1965,7 @@ impl Handle {
     fn curve_sound(&self, arrival: &OutputArrival, effect: &DeviceEffect) {
         let settings = &self.core.session.settings;
         if let Some(change) = effect.apply.as_ref().and_then(|s| settings.change(|p| p.clone().with_sound(s.clone()))) {
-            self.apply_for(change.effect, &change.prefs, Some(arrival));
+            self.apply_for(change.effect, &change.prefs, arrival);
         }
     }
 

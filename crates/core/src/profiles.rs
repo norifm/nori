@@ -68,14 +68,14 @@ impl Client {
     /// fetched first when it has no match and is due (`metered`: the network costs); an entry AutoEQ has
     /// no curve for gives way to the next best; a failed request offers the curve instead.
     pub async fn device_curve(&self, output: String, metered: bool) -> DeviceCurve {
-        let arrival = self.core.output_arrival();
+        let Some(arrival) = self.core.output_arrival() else { return DeviceCurve::none() };
         self.device_curve_for(&arrival, &output, metered, |_| {}).await
     }
 
     /// Yes to an offer: `entry`'s curve becomes `output`'s sound, loaded now. When AutoEQ has no curve for
     /// it, the next best is offered. Errors when the request fails.
     pub async fn device_accept(&self, output: String, entry: AutoEqEntry) -> NetResult<DeviceCurve> {
-        let arrival = self.core.output_arrival();
+        let Some(arrival) = self.core.output_arrival() else { return Ok(DeviceCurve::none()) };
         self.device_accept_for(&arrival, &output, entry, |_| {}).await
     }
 }
@@ -89,27 +89,38 @@ pub struct OutputArrival {
 
 impl Core {
     /// Change the playing profile and load its sound before another arrival can save its edits.
-    pub fn device_arrive_with<T>(&self, output: String, load: impl FnOnce(&OutputArrival, DeviceEffect) -> T) -> T {
+    pub fn device_arrive_with<T>(&self, output: String, load: impl FnOnce(&OutputArrival, DeviceEffect) -> T) -> Option<T> {
         // A button can outlive its session, so even a new core must use a fresh number.
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        let mut current = self.output.lock();
+        let mut state = self.output.lock();
+        let current = state.as_mut()?;
         *current = OutputArrival { name: Some(output.as_str().into()), id: NEXT.fetch_add(1, Ordering::Relaxed) };
-        load(&current, self.arrive_as(output, &Now::read(&self.session.settings)))
+        Some(load(current, self.arrive_as(output, &Now::read(&self.session.settings))))
     }
 
-    pub fn output_arrival(&self) -> OutputArrival {
+    /// A closing session can still receive engine events and network replies. Its successor
+    /// shares the settings and database, so no further arrival can take ownership here.
+    pub fn close_output(&self) {
+        self.output.lock().take();
+    }
+
+    pub fn output_arrival(&self) -> Option<OutputArrival> {
         self.output.lock().clone()
     }
 
     pub fn output_current(&self, arrival: &OutputArrival) -> bool {
-        *self.output.lock() == *arrival
+        self.output.lock().as_ref() == Some(arrival)
     }
 
     /// Keep a profile change and the corresponding settings change together. Never wait for the
     /// network here. The next arrival reads those settings to save edits to the outgoing profile.
+    pub fn with_current_output<T>(&self, f: impl FnOnce(&OutputArrival) -> T) -> Option<T> {
+        self.output.lock().as_ref().map(f)
+    }
+
+    /// Only for the arrival that started the work.
     pub fn with_output<T>(&self, arrival: &OutputArrival, f: impl FnOnce() -> T) -> Option<T> {
-        let current = self.output.lock();
-        (*current == *arrival).then(f)
+        self.with_current_output(|current| (current == arrival).then(f)).flatten()
     }
 }
 
@@ -189,7 +200,7 @@ impl Client {
         let name = entry.name.clone();
         let response = self.autoeq_curve(entry).await;
         let current = self.core.output.lock();
-        if *current != *arrival {
+        if current.as_ref() != Some(arrival) {
             return Ok(Some(DeviceCurve::none()));
         }
         let Some(text) = response? else { return Ok(None) };
@@ -207,7 +218,7 @@ impl Core {
     /// Music now plays to `output`: its own sound, or the one from before a device took over. Its AutoEQ
     /// curve is [`Client::device_curve`]'s, after this.
     pub fn device_arrive(&self, output: String) -> DeviceEffect {
-        self.device_arrive_with(output, |_, effect| effect)
+        self.device_arrive_with(output, |_, effect| effect).unwrap_or_else(DeviceEffect::none)
     }
 
     /// Applies AutoEQ curve `name` (`preset` text) over the current sound, saves it as profile `name`
