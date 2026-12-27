@@ -192,36 +192,33 @@ fn same_name(name: &str, shared: &str) -> bool {
 }
 
 impl Client {
-    /// The page kept for `read` at any age, else the source's, kept for the screen about to show it; the
-    /// offline index's when the source can't be reached.
-    async fn page_to_open(&self, read: Read) -> Option<Page> {
-        if let Some(page) = self.read_stored(read.clone()).ok().and_then(|stored| stored.page) {
-            return Some(page);
-        }
-        match self.read_refresh(read.clone(), None).await {
-            Err(e) if e.unserved() => self.indexed_page(&read).ok()?,
-            answer => answer.ok()?,
-        }
-    }
-
     /// The page showing `shared` in this source, when it holds the item under that id and name. A song
     /// shows on its album; one without an album has no page.
     async fn shared_page(&self, shared: &Shared) -> Option<(ShareKind, String, String)> {
+        let matching = |page| match (shared.kind, page) {
+            (ShareKind::Song, Page::OneSong { v: Some(song) }) if same_name(&song.title, &shared.name) => Some((ShareKind::Album, song.album_id?, song.album)),
+            (ShareKind::Album, Page::AlbumPage { v }) if same_name(&v.album.name, &shared.name) => Some((ShareKind::Album, v.album.id, v.album.name)),
+            (ShareKind::Playlist, Page::PlaylistPage { v }) if same_name(&v.playlist.name, &shared.name) => Some((ShareKind::Playlist, v.playlist.id, v.playlist.name)),
+            _ => None,
+        };
         let id = shared.id.clone();
-        match shared.kind {
-            ShareKind::Song => match self.first(Read::SongById { id }).await.ok()? {
-                Page::OneSong { v: Some(song) } if same_name(&song.title, &shared.name) => Some((ShareKind::Album, song.album_id?, song.album)),
-                _ => None,
-            },
-            ShareKind::Album => match self.page_to_open(Read::AlbumById { id }).await? {
-                Page::AlbumPage { v } if same_name(&v.album.name, &shared.name) => Some((ShareKind::Album, v.album.id, v.album.name)),
-                _ => None,
-            },
-            ShareKind::Playlist => match self.page_to_open(Read::PlaylistById { id }).await? {
-                Page::PlaylistPage { v } if same_name(&v.playlist.name, &shared.name) => Some((ShareKind::Playlist, v.playlist.id, v.playlist.name)),
-                _ => None,
-            },
+        let read = match shared.kind {
+            ShareKind::Song => return matching(self.first(Read::SongById { id }).await.ok()?),
+            ShareKind::Album => Read::AlbumById { id },
+            ShareKind::Playlist => Read::PlaylistById { id },
+        };
+        // A match is enough at any age. A stale mismatch may just mean the item was renamed.
+        if let Ok(stored) = self.read_stored(read.clone()) {
+            let found = stored.page.and_then(matching);
+            if found.is_some() || stored.fresh {
+                return found;
+            }
         }
+        let page = match self.read_refresh(read.clone(), None).await {
+            Err(e) if e.unserved() => self.indexed_page(&read).ok()?,
+            answer => answer.ok()?,
+        };
+        page.and_then(matching)
     }
 }
 
@@ -421,7 +418,7 @@ mod tests {
     }
 
     /// The page a link leads to opens from the answer the link was looked up with. A failed lookup is not
-    /// kept, a page kept earlier is taken at any age, and the offline index stands in for a server out of reach.
+    /// kept, a matching page is taken at any age, and the offline index stands in for a server out of reach.
     #[test]
     fn a_nori_links_page_is_asked_for_once() {
         let playlist = r#"{"subsonic-response":{"status":"ok","playlist":{"id":"p1","name":"Road","entry":[{"id":"s1","title":"All I Want"}]}}}"#;
@@ -434,17 +431,34 @@ mod tests {
             wire.answer(MISSING);
             assert!(!found(), "{link}: not on the server");
             wire.answer(answer);
-            wire.answer(answer);
             let before = wire.asked().len();
             assert!(found(), "{link}: there by now");
             let mut pages = Vec::new();
-            block(c.clone().read_each_in(None, read, |p| pages.push(p))).unwrap();
+            block(c.clone().read_each_in(None, read.clone(), |p| pages.push(p))).unwrap();
             assert!(matches!(&pages[..], [Page::AlbumPage { .. } | Page::PlaylistPage { .. }]), "{pages:?}");
             assert_eq!(wire.asked().len() - before, 1, "{link}: requests to look it up and show it");
 
             c.core.db.lock().execute("UPDATE cache SET ts=0", []).unwrap();
             assert!(found(), "{link}: a page kept long ago");
             assert_eq!(wire.asked().len() - before, 1, "{link}: opened without asking");
+
+            let mut renamed = Shared::parse(link).unwrap();
+            let answer = answer.replace(&renamed.name, "New name");
+            renamed.name = "New name".into();
+            wire.answer(&answer);
+            assert_eq!(
+                block(c.clone().shared_at(renamed.app_link())),
+                Some(SharedAt::Here { source: None, kind: renamed.kind, id: renamed.id, name: renamed.name }),
+                "{link}: renamed since the page was kept"
+            );
+            block(c.clone().read_each_in(None, read, |_| {})).unwrap();
+            assert!(!found(), "{link}: the old name no longer matches");
+            assert_eq!(wire.asked().len() - before, 2, "{link}: one refresh to look up and show the renamed page");
+
+            c.core.db.lock().execute("UPDATE cache SET ts=0", []).unwrap();
+            wire.answer(&answer);
+            assert!(!found(), "{link}: the refreshed name must still match the link");
+            assert_eq!(wire.asked().len() - before, 3, "{link}: rechecked the stale name");
         }
 
         let (c, wire) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
