@@ -277,7 +277,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
     private var current = 0
     private val arrivals = Arrivals()
     private var prepared = false
-    private var want = Want.PAUSED
+    private var want: Want = Want.PAUSED
     private var whyPlayWhenReady = Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST
     private var engineState = EngineState.IDLE
     private var repeat = Player.REPEAT_MODE_OFF
@@ -581,7 +581,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         current = index
         val jump = RustPlayerJni.goTo(h, index, ms, skip)
         arrivals.sent(jump)
-        if (jump > 0 && prepared && !following) want = want.afterJump()
+        if (jump > 0 && prepared && !following) want = want.afterJump(jump)
     }
 
     override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
@@ -861,7 +861,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
                     EVENT_LONG_PAUSE -> { longPause = true; outputHeld = false }
                     EVENT_FOCUS -> onFocusHold(arg)
                     // The engine is where a jump or seek asked: the session says that place, not its own guess.
-                    EVENT_LANDED -> { arrivals.landed(RustPlayerJni.eventJumps(h)); discontinuity = discontinuity.and(Discontinuity.PLACED); remoteChanged = true; PlaybackService.onLanded?.invoke() }
+                    EVENT_LANDED -> { onLanded(RustPlayerJni.eventJumps(h)); discontinuity = discontinuity.and(Discontinuity.PLACED); remoteChanged = true; PlaybackService.onLanded?.invoke() }
                     // Handed on after the batch: the bridge edits and seeks this player itself.
                     EVENT_BRIDGE -> main.post { if (onBridge?.invoke() != true) { stoppedByItself(); follow(); invalidateState() } }
                     // The output device's own sound is DeviceSound's, from Outputs: its name is not asked for,
@@ -878,14 +878,19 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         if (following != wasFollowing) onFollowingChanged?.invoke()
     }
 
+    private fun onLanded(jumps: Long) {
+        arrivals.landed(jumps)
+        updateReplay(want.afterLanding(jumps))
+    }
+
+    private fun updateReplay(next: Want) {
+        if (!prepared || following || next == want) return
+        if (next == Want.PLAYING) whyPlayWhenReady = Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST
+        want = next
+    }
+
     private fun onState(state: EngineState) {
-        if (prepared && !following) {
-            val next = want.afterState(engineState, state)
-            if (next != want) {
-                want = next
-                whyPlayWhenReady = Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST
-            }
-        }
+        updateReplay(want.afterState(engineState, state))
         engineState = state
         when (state) {
             // Played to the end of the queue: ExoPlayer keeps wanting to play, and says it ended.

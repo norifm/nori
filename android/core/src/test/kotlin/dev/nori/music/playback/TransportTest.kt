@@ -26,18 +26,29 @@ class TransportTest {
         // Headphones pulled out before a fresh seek, with the timer's end already seen or still queued.
         val paused = Want.PAUSED
         val ended = paused.afterState(EngineState.PLAYING, EngineState.ENDED)
-        val jumped = paused.afterJump()
-        for (replay in listOf(ended.afterJump(), jumped.afterState(EngineState.PLAYING, EngineState.ENDED))) {
+        val jumped = paused.afterJump(2)
+        for (replay in listOf(ended.afterJump(2), jumped.afterState(EngineState.PLAYING, EngineState.ENDED))) {
             assertEquals(false, replay.playWhenReady)
-            assertEquals(Want.PLAYING, replay.afterState(EngineState.ENDED, EngineState.PLAYING))
+            assertEquals(Want.PLAYING, replay.afterLanding(2).afterState(EngineState.ENDED, EngineState.PLAYING))
+            assertEquals(Want.PLAYING, replay.afterState(EngineState.ENDED, EngineState.PLAYING).afterLanding(2))
             val refused = replay.held(2, ended = true).held(0)
             assertEquals(false, refused.playWhenReady)
-            assertEquals(Want.PLAYING, refused.afterJump().afterState(EngineState.ENDED, EngineState.PLAYING))
+            assertEquals(Want.PLAYING, refused.afterJump(3).afterLanding(3).afterState(EngineState.ENDED, EngineState.PLAYING))
         }
         // A paused mid-song seek stays parked. A call still holds playback.
         assertEquals(false, jumped.afterState(EngineState.PAUSED, EngineState.PLAYING).playWhenReady)
-        assertEquals(Want.HELD_BY_CALL, Want.HELD_BY_CALL.afterJump())
-        assertEquals(Want.PLAYING, Want.PLAYING.afterJump())
+        assertEquals(Want.HELD_BY_CALL, Want.HELD_BY_CALL.afterJump(2))
+        assertEquals(Want.PLAYING, Want.PLAYING.afterJump(2))
+    }
+
+    @Test fun aReplayBeforePauseCannotStartTheSeekThatFollowedIt() {
+        // Play, pause and seek were sent before the replay's Playing and the pause's Paused arrived.
+        val seeking = Want.PAUSED.afterJump(2)
+        val oldPlay = seeking.afterState(EngineState.ENDED, EngineState.PLAYING)
+        assertEquals(false, oldPlay.playWhenReady)
+        assertEquals(false, oldPlay.afterLanding(1).playWhenReady)
+        val parked = oldPlay.afterState(EngineState.PLAYING, EngineState.PAUSED).afterLanding(2)
+        assertEquals(false, parked.playWhenReady)
     }
 
     @Test fun theEnginesFocusHoldMovesWhatIsWanted() {

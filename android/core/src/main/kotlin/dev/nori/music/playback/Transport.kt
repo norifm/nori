@@ -3,26 +3,38 @@ package dev.nori.music.playback
 import androidx.media3.common.Player
 
 /** What the listener wants of [EnginePlayer]'s music: media3's playWhenReady with its suppression. */
-internal enum class Want {
-    PAUSED,
+internal sealed class Want {
+    data object PAUSED : Want()
     /** Paused unless the engine confirms a replay from the end of the queue. */
-    STOPPED,
-    PLAYING,
+    data object STOPPED : Want()
+    data object PLAYING : Want()
     /** Wanted, held paused while another app has the focus for a while (a call). */
-    HELD_BY_CALL;
+    data object HELD_BY_CALL : Want()
+
+    /** The first jump after a pause. Its landing and the start of playback can arrive in either order. */
+    private data class Jump(val first: Long, val replaying: Boolean = false) : Want()
 
     val playWhenReady: Boolean get() = this == PLAYING || this == HELD_BY_CALL
     val suppression: Int get() =
         if (this == HELD_BY_CALL) Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS else Player.PLAYBACK_SUPPRESSION_REASON_NONE
 
-    /**
-     * The end may still be queued when a seek follows a pause (such as unplugging headphones).
-     * A later pause overrides the jump. A mid-song jump stays parked until play.
-     */
-    fun afterJump(): Want = if (this == PAUSED) STOPPED else this
+    fun afterJump(number: Long): Want = if (this == PAUSED) Jump(number) else this
 
-    fun afterState(previous: EngineState, now: EngineState): Want =
-        if (this == STOPPED && previous == EngineState.ENDED && now == EngineState.PLAYING) PLAYING else this
+    /** Play, pause, seek can all precede the first play's callback. Wait for a jump after the pause. */
+    fun afterLanding(number: Long): Want = when {
+        this !is Jump || number < first -> this
+        replaying -> PLAYING
+        else -> STOPPED
+    }
+
+    fun afterState(previous: EngineState, now: EngineState): Want {
+        val replay = previous == EngineState.ENDED && now == EngineState.PLAYING
+        return when {
+            this is Jump && replaying != replay -> copy(replaying = replay)
+            this == STOPPED && replay -> PLAYING
+            else -> this
+        }
+    }
 
     /**
      * What is wanted once the engine says where the audio focus holds the music (nori-engine's
@@ -31,7 +43,7 @@ internal enum class Want {
     fun held(hold: Int, ended: Boolean = false): Want = when {
         hold == 1 && playWhenReady -> HELD_BY_CALL
         // A refused replay is still stopped. Only a later successful jump can start it.
-        hold == 2 && ended && this != PAUSED -> STOPPED
+        hold == 2 && ended -> if (playWhenReady) STOPPED else this
         hold == 2 -> PAUSED
         hold == 0 && this == HELD_BY_CALL -> PLAYING
         else -> this
