@@ -7777,16 +7777,13 @@ impl App {
     /// Does one of the page's actions.
     pub(crate) fn page_act(&mut self, a: PageAction) {
         let Some(page) = self.page() else { return };
-        if let (PageAction::AddToQueue, Page::Playlist { id, at, order, detail, .. }) = (a, page) {
-            if !order.is_own() {
-                // A partial page still needs the whole playlist. Apply the order picked here once it arrives.
-                if detail.ready().is_some_and(|d| d.filling) {
-                    self.cmds.push(Cmd::EnqueueFetch(Fetch::SortedPlaylist(id.clone(), at.clone(), *order), false));
-                } else if let Some(songs) = page.playlist_shown() {
-                    self.cmds.push(Cmd::Enqueue(songs, false));
-                }
-                return;
+        if let (PageAction::AddToQueue, Page::Playlist { order, detail: Load::Ready(d), .. }) = (a, page) {
+            if d.filling {
+                self.cmds.push(Cmd::EnqueueFetch(Fetch::filling_playlist(&d.playlist, *order), false));
+            } else if let Some(songs) = page.playlist_shown() {
+                self.cmds.push(Cmd::Enqueue(songs, false));
             }
+            return;
         }
         let songs = page.songs().map(<[Song]>::to_vec).unwrap_or_default();
         let fetch = match page {

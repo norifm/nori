@@ -2068,6 +2068,8 @@ fn a_sorted_playlist_plays_as_shown_and_removes_its_own_row() {
     a.handle(Msg::Data(Req::Playlist("own-1".into(), nori_core::sources::PlaylistAt::Source { source: None }), Ok(Data::Playlist(Box::new(detail), true))));
     let s = draw(&mut a, 120, 30);
     assert!(s.contains("Sort by  Custom order ↑") && s.find("Cherry") < s.find("Apple"), "untouched, its own order: {s}");
+    a.page_act(nori_core::menus::PageAction::AddToQueue);
+    assert_eq!(a.cmds.last(), Some(&Cmd::Enqueue(songs.clone(), false)), "a complete playlist needs no fetch");
     // Cherry stays selected while the order changes under it.
     key(&mut a, KeyCode::Char('S'));
     let title = PlaylistSongOrder { sort: PlaylistSongSort::Title, reversed: false };
