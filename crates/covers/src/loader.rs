@@ -10,6 +10,8 @@
 //! - Workers only read what is kept and decode. A cover to fetch goes to a fetch thread of its own (up
 //!   to [`Config::fetches`] at once), then back to a worker: a server that makes each size on demand
 //!   never keeps a kept cover waiting.
+//! - Covers of a server that has the account locked for a moment are set aside until one thread finds it
+//!   unlocked, and take no fetch thread from other servers' meanwhile.
 //! - A tile drawn from a large picture of this device's own (a folder's, a song's) is kept as a small
 //!   lossless copy ([`COPY_FROM_PIXELS`]), so the original is read and decoded once per drawn size.
 //! - Workers exit and free their buffers when the loader rests: after [`Config::idle`] with no work,
@@ -32,7 +34,7 @@ use std::time::{Duration, Instant};
 
 use nori_core::covers::is_provider_cover;
 use nori_core::covers::CoverNet;
-use nori_core::transport::{FailureKind, Transport, TransportError};
+use nori_core::transport::{FailureKind, Transport, TransportError, TransportResponse};
 use parking_lot::{Condvar, Mutex, MutexGuard};
 
 /// What idle workers wait on; in tests, the rig's ([`tests::WorkSignal`]).
@@ -307,7 +309,7 @@ enum FlightState {
     Queued { url: String },
     /// A worker took it.
     Running,
-    /// Not kept: for a fetch thread.
+    /// Not kept: for a fetch thread, also while set aside ([`Jobs::locked`]).
     ToFetch { url: String },
     /// A fetch thread took it.
     Fetching,
@@ -353,6 +355,10 @@ struct Jobs<P> {
     /// Flights to fetch, newest last, and the fetch threads running.
     to_fetch: Vec<Job>,
     fetchers: usize,
+    /// Flights set aside, newest last, while their server has the account locked, and whether a thread waits
+    /// for its end.
+    locked: Vec<Job>,
+    unlocking: bool,
     /// Fetched files waiting for a worker; a fetch thread takes no other cover while there are as many as
     /// workers.
     fetched: usize,
@@ -360,7 +366,7 @@ struct Jobs<P> {
 
 impl<P> Default for Jobs<P> {
     fn default() -> Jobs<P> {
-        Jobs { flights: HashMap::new(), queue: Vec::new(), workers: 0, idle: 0, returning: 0, taken: 0, generation: 0, current: 0, pool: Pool::Shown, next_id: 0, to_fetch: Vec::new(), fetchers: 0, fetched: 0 }
+        Jobs { flights: HashMap::new(), queue: Vec::new(), workers: 0, idle: 0, returning: 0, taken: 0, generation: 0, current: 0, pool: Pool::Shown, next_id: 0, to_fetch: Vec::new(), fetchers: 0, locked: Vec::new(), unlocking: false, fetched: 0 }
     }
 }
 
@@ -440,7 +446,10 @@ impl<P: Paint> Leave for Inner<P> {
         // A flight waiting for a thread ends with its entry there: asked for again, it is a new one.
         let queue = match f.state {
             FlightState::Queued { .. } => &mut jobs.queue,
-            FlightState::ToFetch { .. } => &mut jobs.to_fetch,
+            FlightState::ToFetch { .. } => {
+                jobs.locked.retain(|j| j != job);
+                &mut jobs.to_fetch
+            }
             FlightState::Fetched { .. } => {
                 jobs.fetched -= 1;
                 self.room.notify_one();
@@ -796,6 +805,11 @@ impl<P: Paint> Drop for Loader<P> {
             }
         }
     }
+}
+
+/// The server a cover's `url` is at.
+fn server_of(url: &str) -> &str {
+    url.split("/rest/").next().unwrap_or(url)
 }
 
 /// Waker that unparks the thread blocked in [`block_on`].
@@ -1221,6 +1235,19 @@ impl<P: Paint> Inner<P> {
             let fetched = panic::catch_unwind(AssertUnwindSafe(|| self.fetch(job.key(), &url, &waker))).unwrap_or_else(|p| Err(Error::Panicked(panic_message(&*p))));
             let mut jobs = self.jobs.lock();
             let Some(f) = jobs.flights.get_mut(&job) else { continue };
+            let fetched = match fetched {
+                Ok(Some(bytes)) => Ok(bytes),
+                Ok(None) if f.waiters.is_empty() && !matches!(job, Job::Disk(_)) => Ok(Vec::new()),
+                Ok(None) if jobs.unlocking || self.unlock(&url) => {
+                    jobs.unlocking = true;
+                    jobs.locked.push(job);
+                    jobs.flights.get_mut(&job).expect("held under the lock").state = FlightState::ToFetch { url };
+                    continue;
+                }
+                Ok(None) => Err(Error::NoThread),
+                Err(e) => Err(e),
+            };
+            let Some(f) = jobs.flights.get_mut(&job) else { continue };
             match (job, fetched) {
                 (Job::Disk(_), _) => {
                     jobs.flights.remove(&job);
@@ -1252,6 +1279,52 @@ impl<P: Paint> Inner<P> {
         }
     }
 
+    /// Starts the thread that waits until the server of the cover at `url` takes the login again; whether one
+    /// started. It waits for the lock held here.
+    fn unlock(self: &Arc<Self>, url: &str) -> bool {
+        // Waiting keeps no loader that is gone.
+        let (inner, net, url) = (Arc::downgrade(self), self.net.clone(), url.to_owned());
+        self.start("nori-covers-locked", move || {
+            let waker = Waker::from(Arc::new(Unpark(thread::current())));
+            let unlocked = panic::catch_unwind(AssertUnwindSafe(|| block_on(net.unlocked(&url), &waker))).unwrap_or(false);
+            if let Some(inner) = inner.upgrade() {
+                inner.unlocked(&url, unlocked);
+            }
+        })
+    }
+
+    /// Has the covers set aside fetched now that the server of the cover at `url` was waited for; those of
+    /// another one still locked are set aside again. A server that stays locked fails its own.
+    fn unlocked(self: Arc<Self>, url: &str, unlocked: bool) {
+        let mut jobs = self.jobs.lock();
+        jobs.unlocking = false;
+        let locked = std::mem::take(&mut jobs.locked);
+        if jobs.pool == Pool::Closed {
+            return;
+        }
+        let (mut again, failed): (Vec<Job>, Vec<Job>) = locked.into_iter().partition(|job| {
+            unlocked || !matches!(jobs.flights.get(job).map(|f| &f.state), Some(FlightState::ToFetch { url: u }) if server_of(u) == server_of(url))
+        });
+        let mut failed: Vec<_> = failed.into_iter().map(|job| (job, Error::Status(429))).collect();
+        // Before those asked for since, which are newer.
+        jobs.to_fetch.splice(0..0, again.iter().copied());
+        while jobs.fetchers < self.fetches.min(jobs.to_fetch.len()) {
+            let inner = self.clone();
+            if !self.start("nori-covers-fetch", move || inner.fetching()) {
+                break;
+            }
+            jobs.fetchers += 1;
+        }
+        if jobs.fetchers == 0 {
+            jobs.to_fetch.clear();
+            failed.extend(again.drain(..).map(|job| (job, Error::NoThread)));
+        }
+        drop(jobs);
+        for (job, e) in failed {
+            self.deliver(job, Err(e));
+        }
+    }
+
     /// Has the file fetched to disk if missing, else ends the (waiter-less) flight.
     fn warm(self: &Arc<Self>, key: Key, url: String, returning: &mut bool) {
         if self.disk().is_some_and(|d| !d.contains(key)) && self.to_fetch(Job::Disk(key), url, returning).is_ok() {
@@ -1277,10 +1350,11 @@ impl<P: Paint> Inner<P> {
     }
 
     /// The file at `url`, fetched and kept (provider covers: in memory).
-    fn fetch(&self, key: Key, url: &str, waker: &Waker) -> Result<Vec<u8>, Error> {
+    fn fetch(&self, key: Key, url: &str, waker: &Waker) -> Result<Option<Vec<u8>>, Error> {
+        let Some(answer) = block_on(self.net.unless_locked(url, self.timeout_ms), waker)? else { return Ok(None) };
         let mut bytes = Vec::new();
-        self.fetched(key, url, &mut bytes, waker)?;
-        Ok(bytes)
+        self.answered(key, url, &mut bytes, answer)?;
+        Ok(Some(bytes))
     }
 
     /// Decodes `w.bytes` for `key`, its tile left in `w` for `copy` to keep where it is worth one. None when
@@ -1370,8 +1444,13 @@ impl<P: Paint> Inner<P> {
 
     /// Fetches the file at `url` into `out` and keeps it.
     fn fetched(&self, key: Key, url: &str, out: &mut Vec<u8>, waker: &Waker) -> Result<(), Error> {
+        let answer = block_on(self.net.get(url.to_owned(), self.timeout_ms), waker)?;
+        self.answered(key, url, out, answer)
+    }
+
+    /// Takes the answer to a fetch into `out` and keeps it.
+    fn answered(&self, key: Key, url: &str, out: &mut Vec<u8>, r: TransportResponse) -> Result<(), Error> {
         let provider = is_provider_cover(url);
-        let r = block_on(self.net.get(url.to_owned(), self.timeout_ms), waker)?;
         if !(200..300).contains(&r.status) || r.body.is_empty() {
             return Err(Error::Status(r.status));
         }

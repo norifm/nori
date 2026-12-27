@@ -22,6 +22,8 @@
 #   Pale Ink / Paper Sleeve     one song under a near-white cover: the status bar's icons over a pale page
 #                               (tools/feature-e2e.sh status-bar); "Pale Song" one of admin's favorites
 #                               (the web's Favorites filter)
+#   Nori Beats / Floor 1 to 4   songs with a beat, an album each, which AutoMix mixes (web/check/beats.mjs):
+#                               what a jam's guest hears of a mix (web/check/jam-sync.mjs). Needs Node.
 #   Nori Bench 1000 (playlist)  a thousand songs, for opening a long page (tools/open-bench.sh) and the
 #                               web's playlist filter
 set -euo pipefail
@@ -138,6 +140,12 @@ if [ ! -f "$d/.done" ]; then
   encode "$d/cover.jpg" -f lavfi -i "color=c=0xf4f1ea:s=600x600" -frames:v 1
   song "$d/01 - Pale Song.mp3" "Pale Song" "Pale Ink" "Paper Sleeve" 1 30 51
   wait_jobs
+  touch "$d/.done"; seeded=1
+fi
+d="$music/Nori Beats"
+if [ ! -f "$d/.done" ] && command -v node >/dev/null; then
+  mkdir -p "$d"
+  node "$(dirname "$0")/../web/check/beats.mjs" "$d"
   touch "$d/.done"; seeded=1
 fi
 

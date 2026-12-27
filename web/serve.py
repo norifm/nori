@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
 """Serves web/dist and proxies Subsonic calls and jam media, so the page and the API share one origin
 (no CORS). For development only: python3 web/serve.py [--port 8080] [--server http://localhost:4533]
-[--log] [--kbps N] [--files-kbps N]. --log prints each API request (endpoint, range, status); --kbps
-sends the API's answers (songs) at most that fast, --files-kbps the client's own files, as a slow network
-would. /plugin-http carries a plugin's requests, which browsers won't send themselves: it is what a
-server gives the page for plugins that reach other sites."""
+[--log] [--kbps N] [--files-kbps N] [--delay MS] [--octo] [--sync http://localhost:3030]. --log prints each API request (endpoint, range,
+status); --kbps sends the API's answers (songs) at most that fast, --files-kbps the client's own files, and
+--delay waits before each API request, as a slow network would. --octo answers for part of a shared song as
+octo-fiesta does: that part, labeled as the whole file. --sync carries a nori-sync server on this address, as
+the container does: the page syncs there and opens jam invitations. /plugin-http carries a plugin's requests,
+which browsers won't send themselves: it is what a server gives the page for plugins that reach other sites."""
 import argparse
 import http.server
 import ipaddress
 import json
 import re
 import socket
+import threading
 import time
 import urllib.parse
 import urllib.error
@@ -40,7 +43,7 @@ def jam_media(path):
     return re.match(r"^/share/(?:[^/]+/m3u$|s/|img/)", path.split("?", 1)[0]) is not None
 
 
-def handler(server, log, kbps, files_kbps):
+def handler(server, log, kbps, files_kbps, delay_ms=0, octo=False, sync=None):
     class Handler(http.server.SimpleHTTPRequestHandler):
         encoding = None
 
@@ -93,6 +96,10 @@ def handler(server, log, kbps, files_kbps):
                 return self.plugin_http()
             if self.path.startswith(("/rest/", "/nori/")) or jam_media(self.path):
                 return self.forward()
+            if sync and self.path.startswith("/room/"):
+                return self.room()
+            if sync and self.path == "/nori-config.json":
+                return self.config()
             super().do_GET()
 
         def do_POST(self):
@@ -108,6 +115,36 @@ def handler(server, log, kbps, files_kbps):
             if jam_media(self.path):
                 return self.forward()
             super().do_HEAD()
+
+        def config(self):
+            data = json.dumps({"syncServer": True}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def room(self):
+            """The sync server's WebSocket: this request as it came, then the bytes both ways until either ends."""
+            self.close_connection = True
+            at = urllib.parse.urlsplit(sync)
+            with socket.create_connection((at.hostname, at.port or 80)) as there:
+                there.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                there.sendall(f"{self.requestline}\r\n{self.headers}".encode())
+
+                def pass_on(source, sink):
+                    try:
+                        while data := source(64 * 1024):
+                            sink.sendall(data)
+                        sink.shutdown(socket.SHUT_WR)
+                    except OSError:
+                        pass
+
+                back = threading.Thread(target=pass_on, args=(there.recv, self.connection), daemon=True)
+                back.start()
+                pass_on(self.rfile.read1, there)
+                back.join()
 
         def plugin_http(self):
             query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query, keep_blank_values=True)
@@ -147,15 +184,19 @@ def handler(server, log, kbps, files_kbps):
         def forward(self):
             length = int(self.headers.get("Content-Length") or 0)
             body = self.rfile.read(length) if length else None
-            keep = {k: v for k, v in self.headers.items() if k.lower() in ("range", "content-type", "accept", "x-nd-authorization")}
+            keep = {k: v for k, v in self.headers.items() if k.lower() in ("range", "content-type", "accept", "x-nd-authorization", "origin")}
             request = urllib.request.Request(server + self.path, data=body, headers=keep, method=self.command)
+            time.sleep(delay_ms / 1000)
             try:
                 answer = urllib.request.urlopen(request, timeout=60)
             except urllib.error.HTTPError as e:
                 answer = e
-            self.send_response(answer.status)
+            mislabeled = octo and answer.status == 206 and jam_media(self.path)
+            self.send_response(200 if mislabeled else answer.status)
             for k, v in answer.headers.items():
-                if k.lower() in ("content-type", "content-range", "content-length", "accept-ranges", "cache-control", "last-modified", "etag"):
+                if mislabeled and k.lower() == "content-range":
+                    continue
+                if k.lower() in ("content-type", "content-range", "content-length", "accept-ranges", "cache-control", "last-modified", "etag", "access-control-allow-origin", "access-control-expose-headers"):
                     self.send_header(k, v)
             if answer.headers.get("Content-Length") is None:
                 self.send_header("Connection", "close")
@@ -164,7 +205,7 @@ def handler(server, log, kbps, files_kbps):
             if log:
                 # Signed media paths contain the access token even without a query string.
                 path = "/share/…" if jam_media(self.path) else self.path.split("?")[0]
-                print(self.command, path, self.headers.get("Range") or "", answer.status, flush=True)
+                print(f"{time.time():.2f}", self.command, path, self.headers.get("Range") or "", answer.status, flush=True)
             # Passed on as it comes, so a song streams.
             self.paced(answer.read1, self.wfile.write, kbps)
 
@@ -181,11 +222,14 @@ def main():
     parser.add_argument("--log", action="store_true")
     parser.add_argument("--kbps", type=int, default=0)
     parser.add_argument("--files-kbps", type=int, default=0)
+    parser.add_argument("--delay", type=int, default=0)
+    parser.add_argument("--octo", action="store_true")
+    parser.add_argument("--sync")
     a = parser.parse_args()
     print(f"http://localhost:{a.port} (API from {a.server})", flush=True)
     # Home asks for its covers all at once; Python's default listen queue of 5 drops some.
     http.server.ThreadingHTTPServer.request_queue_size = 256
-    http.server.ThreadingHTTPServer(("127.0.0.1", a.port), handler(a.server.rstrip("/"), a.log, a.kbps, a.files_kbps)).serve_forever()
+    http.server.ThreadingHTTPServer(("127.0.0.1", a.port), handler(a.server.rstrip("/"), a.log, a.kbps, a.files_kbps, a.delay, a.octo, a.sync)).serve_forever()
 
 
 if __name__ == "__main__":

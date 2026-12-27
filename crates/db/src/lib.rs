@@ -71,6 +71,7 @@ CREATE INDEX IF NOT EXISTS kept_songs_song ON kept_songs(server, song);
 CREATE TABLE IF NOT EXISTS kept_brought(server TEXT NOT NULL, song TEXT NOT NULL, PRIMARY KEY(server, song)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS local_files(rowid INTEGER PRIMARY KEY, server TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL, modified INTEGER NOT NULL, fingerprint INTEGER, added INTEGER NOT NULL, tags TEXT, gone INTEGER, UNIQUE(server, path));
 CREATE INDEX IF NOT EXISTS local_paths ON local_files(server, path, size, modified, fingerprint, gone);
+CREATE INDEX IF NOT EXISTS local_gone ON local_files(server, gone) WHERE gone IS NOT NULL;
 CREATE TABLE IF NOT EXISTS mixed_playlists(server TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, changed_ms INTEGER NOT NULL, PRIMARY KEY(server, id)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS mixed_playlist_songs(server TEXT NOT NULL, playlist TEXT NOT NULL, at INTEGER NOT NULL, song TEXT NOT NULL, PRIMARY KEY(server, playlist, at)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS copy_matches(server TEXT NOT NULL, song_source TEXT NOT NULL, song_id TEXT NOT NULL, file_source TEXT NOT NULL, file_id TEXT NOT NULL, PRIMARY KEY(server, song_source, song_id)) WITHOUT ROWID;

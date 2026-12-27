@@ -11,13 +11,12 @@
   let busy = $state(false);
   let said = $state("");
 
-  async function join(e: SubmitEvent) {
-    e.preventDefault();
-    if (!link.trim() || busy) return;
+  async function join(invite: string) {
+    if (!invite.trim() || busy) return;
     busy = true;
     said = "";
     try {
-      const r = await remote.join(link, "");
+      const r = await remote.join(invite, "");
       if (r === "joined") (joined ?? close)();
       else said = r === "own" ? W.jamOwn : W.jamEnded;
     } catch (err) {
@@ -32,11 +31,11 @@
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div class="scrim" in:come|global out:go|global onclick={(e) => !busy && e.target === e.currentTarget && close()}>
   <div class="sheet tinted" role="dialog" aria-modal="true" aria-label={W.jamJoinTitle}>
-  <form class="form" id="jam-join" onsubmit={join}>
+  <form class="form" id="jam-join" onsubmit={(e) => { e.preventDefault(); void join(link); }}>
     <Icon name="community" />
     <h2>{W.jamJoinTitle}</h2>
     {#each sync.view?.jams ?? [] as jam (jam.link)}
-      <button class="group-row" type="submit" disabled={busy} onclick={() => (link = jam.link)}>{W.jamOf(jam.host)}</button>
+      <button class="group-row" type="button" disabled={busy} onclick={() => void join(jam.link)}>{W.jamOf(jam.host)}</button>
     {/each}
     <p class="lead">{W.jamJoinLead}</p>
     <label class="field">

@@ -25,6 +25,14 @@ pub struct BtDevice {
     pub product: Option<u16>,
 }
 
+impl BtDevice {
+    pub(crate) fn is_audio(&self) -> bool {
+        // A2DP audio sink and hands-free.
+        const AUDIO: [&str; 2] = ["0000110b-0000-1000-8000-00805f9b34fb", "0000111e-0000-1000-8000-00805f9b34fb"];
+        self.services.iter().any(|s| AUDIO.iter().any(|a| s.eq_ignore_ascii_case(a)))
+    }
+}
+
 /// Why a Bluetooth call failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Error))]
@@ -108,11 +116,29 @@ pub(crate) struct Heard {
     pub rfcomm: Option<String>,
 }
 
+pub(crate) struct Connection {
+    pub device: BtDevice,
+    // Only a live arrival on a platform reporting outputs waits for an audio service.
+    pending: Option<PendingOutput>,
+    pub announced: Option<AnnouncedOutput>,
+}
+
+pub(crate) struct PendingOutput {
+    pub client: bool,
+    pub by_id: Vec<String>,
+}
+
+pub(crate) struct AnnouncedOutput {
+    pub name: String,
+    pub by_id: Vec<String>,
+    pub by_name: Vec<String>,
+}
+
 /// What the host knows of Bluetooth: the platform, the devices connected and the links plugins hold.
 #[derive(Default)]
 pub(crate) struct Radio {
     platform: Mutex<Option<Arc<dyn Bluetooth>>>,
-    connected: Mutex<Vec<BtDevice>>,
+    connected: Mutex<Vec<Connection>>,
     links: Mutex<Links>,
     came: Condvar,
 }
@@ -127,40 +153,69 @@ impl Radio {
     }
 
     pub(crate) fn connected(&self) -> Vec<BtDevice> {
-        self.connected.lock().unwrap_or_else(PoisonError::into_inner).clone()
+        self.connected.lock().unwrap_or_else(PoisonError::into_inner).iter().map(|c| c.device.clone()).collect()
     }
 
-    pub(crate) fn set_connected(&self, devices: Vec<BtDevice>) {
-        *self.connected.lock().unwrap_or_else(PoisonError::into_inner) = devices;
+    pub(crate) fn clear_connected(&self) {
+        self.connected.lock().unwrap_or_else(PoisonError::into_inner).clear();
     }
 
-    /// Adds or replaces `d`; whether it is new.
-    pub(crate) fn arrived(&self, d: BtDevice) -> bool {
-        let mut c = self.connected.lock().unwrap_or_else(PoisonError::into_inner);
-        match c.iter_mut().find(|x| x.id == d.id) {
-            Some(x) => {
-                *x = d;
-                false
+    /// A replacement with the same plugin id hasn't heard the old instance's hooks.
+    pub(crate) fn forget_plugin(&self, id: &str) {
+        for c in self.connected.lock().unwrap_or_else(PoisonError::into_inner).iter_mut() {
+            if let Some(pending) = &mut c.pending {
+                pending.by_id.retain(|p| p != id);
             }
-            None => {
-                c.push(d);
-                true
+            if let Some(output) = &mut c.announced {
+                output.by_id.retain(|p| p != id);
+                output.by_name.retain(|p| p != id);
             }
         }
     }
 
-    /// Device `id` went: its links are lost. Whether it was connected.
-    pub(crate) fn went(&self, id: &str) -> bool {
-        let was = {
+    /// A plugin may already be watching when the client starts listening.
+    pub(crate) fn client_started_listening(&self) {
+        for c in self.connected.lock().unwrap_or_else(PoisonError::into_inner).iter_mut() {
+            if let Some(pending) = &mut c.pending {
+                pending.client = false;
+            }
+        }
+    }
+
+    /// The device can arrive before BlueZ reports its audio UUIDs. Announce it only once.
+    pub(crate) fn arrived(&self, device: BtDevice, came: bool, by_id: &[String], by_name: impl FnOnce(&[String]) -> Vec<String>) -> (bool, Option<PendingOutput>) {
+        let mut connected = self.connected.lock().unwrap_or_else(PoisonError::into_inner);
+        let (new, connection) = match connected.iter_mut().find(|c| c.device.id == device.id) {
+            Some(c) => {
+                c.device = device;
+                (false, c)
+            }
+            None => {
+                let pending = came.then(|| PendingOutput { client: true, by_id: by_id.to_vec() });
+                (true, connected.push_mut(Connection { device, pending, announced: None }))
+            }
+        };
+        let output = if connection.pending.is_some() && connection.device.is_audio() {
+            // A rescan can find the audio service too. Keep it and later updates silent.
+            connection.pending.take().filter(|_| came).inspect(|p| {
+                connection.announced = Some(AnnouncedOutput { name: connection.device.name.clone(), by_name: by_name(&p.by_id), by_id: p.by_id.clone() });
+            })
+        } else {
+            None
+        };
+        (new, output)
+    }
+
+    /// Device `id` went: its links are lost. Return its connection to pair the hooks.
+    pub(crate) fn went(&self, id: &str) -> Option<Connection> {
+        let connection = {
             let mut c = self.connected.lock().unwrap_or_else(PoisonError::into_inner);
-            let n = c.len();
-            c.retain(|d| d.id != id);
-            c.len() != n
+            c.iter().position(|d| d.device.id == id).map(|at| c.remove(at))
         };
         let mut links = self.links.lock().unwrap_or_else(PoisonError::into_inner);
         links.open.values_mut().filter(|l| l.device == id).for_each(|l| l.lost = true);
         self.came.notify_all();
-        was
+        connection
     }
 
     fn open(&self, plugin: &str, device: &str, kind: LinkKind) -> u64 {

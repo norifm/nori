@@ -5,6 +5,7 @@
 // worker that crashed is started again over the saved session.
 
 import { RpcError } from "./errors";
+import type { CardClock } from "./worker";
 
 export type Said = { kind: string; [k: string]: unknown };
 export type Heard = { played: number; dry: number; dryAt: number[]; peak: number; silences: [number, number][]; lastLoud: number; soundAt: number; freshAt: number };
@@ -153,6 +154,8 @@ function start(b: Build): Promise<void> {
         panicked = m.panicked;
       } else if (m.crashed) {
         crashed(w, m.crashed);
+      } else if (m.hears) {
+        tellHeard(w);
       } else if (m.said) {
         listeners.forEach((l) => l(m.said));
       } else if (m.id && m.part !== undefined) {
@@ -411,13 +414,23 @@ export function playerUp(soon = false): Promise<void> {
   return switching;
 }
 
-/** A line to the sound card: its port for the player worker, the card's rate, and its latency to the ear, s. */
-type Line = { port: MessagePort; rate: number; ear: number };
+/** A line to the sound card: its port for the player worker, and the card's rate and clock. */
+type Line = { port: MessagePort; rate: number; clock: () => CardClock };
+/** Reads the sound card's clock, for the player worker. */
+let cardClock: (() => CardClock) | undefined;
+/** Tells the player worker what the sound card plays now, and again until its clock runs steady. */
+function tellHeard(w: Worker) {
+  if (!cardClock || w !== worker) return;
+  const clock = cardClock();
+  void send("card_heard", [clock]).catch(() => {});
+  if (!clock.steady) setTimeout(tellHeard, 100, w);
+}
 /** Makes a new line to the sound card. */
 let sound: (() => Line) | undefined;
 
-function connectSound({ port, rate, ear }: Line) {
-  return send("audio", [port, rate, ear], [port]);
+function connectSound({ port, rate, clock }: Line) {
+  cardClock = clock;
+  return send("audio", [port, rate, clock()], [port]);
 }
 
 /** Joins the sound card to the player worker, now and after every restart. */

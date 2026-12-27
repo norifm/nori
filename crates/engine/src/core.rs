@@ -22,7 +22,7 @@ use nori_player::types::TrackAnalysis;
 use nori_core::automix::store::AnalysisStream;
 use nori_core::automix::Measured;
 use nori_core::client::Client;
-use nori_core::providers::{ResolveStream, StreamParts};
+use nori_core::providers::{Login, ResolveStream, StreamParts};
 use nori_core::queue::Session;
 use nori_core::overrides::Layer;
 use nori_core::settings::StoredPrefs;
@@ -38,7 +38,7 @@ use crate::ahead::{AheadSong, Takers};
 use crate::arriving::{Heard, Listening, Steps};
 use crate::engine::Settings;
 use crate::library::{Library, Located, Source};
-use crate::source::{open_watched, ByteSource, Cancel, Fetching, OpenError, APART};
+use crate::source::{open_watched, ByteSource, Cancel, Fetching, OpenError, APART, LOCKED_REST, LOCKED_TRIES};
 use crate::store::Store;
 
 /// A core session's queue. Edit it there, then call [`crate::Engine::queue_changed`].
@@ -217,6 +217,10 @@ impl App for CoreApp {
         self.session.listened_along()
     }
 
+    fn runs_on(&mut self, ms: i64) -> Option<i64> {
+        self.session.runs_on(ms)
+    }
+
     fn loudness(&mut self, id: &ItemKey) -> Option<f32> {
         self.session.loudness(id)
     }
@@ -265,8 +269,8 @@ pub fn key_bit_rate(key: &str) -> Option<u32> {
     digits.parse::<u32>().ok().filter(|&n| n > 0)
 }
 
-impl Library for CoreLibrary {
-    fn locate(&mut self, id: &ItemKey) -> Result<Located, String> {
+impl CoreLibrary {
+    fn locate_song(&self, id: &ItemKey, try_file: bool) -> Result<Located, String> {
         let song = self.client.session().song(id);
         let duration_ms = song.as_ref().map(|s| s.duration as i64 * 1000).filter(|&d| d > 0);
         // A download may be transcoded: the file says what it is.
@@ -278,7 +282,7 @@ impl Library for CoreLibrary {
             }
             candidate = None; // The row survived removal of the file.
         }
-        if let Some(file) = self.client.file_of(id) {
+        if let Some(file) = try_file.then(|| self.client.file_of(id)).flatten() {
             nori_core::alog::info(&format!("{id} opens from its file"));
             return Ok(Located { hint: Some(file.extension()), source: Source::Opened(Arc::new(move || file.open())), duration_ms, estimated: false, from_second: None });
         }
@@ -300,6 +304,17 @@ impl Library for CoreLibrary {
             None => Source::Url { url, bytes },
         };
         Ok(Located { source, hint, duration_ms, estimated: false, from_second })
+    }
+}
+
+impl Library for CoreLibrary {
+    fn locate(&mut self, id: &ItemKey) -> Result<Located, String> {
+        self.locate_song(id, true)
+    }
+
+    fn after_file_error(&mut self, id: &ItemKey) -> Option<Located> {
+        if !self.client.can_stream_copy(id) { return None; }
+        self.locate_song(id, false).ok()
     }
 
     fn about(&self, id: &ItemKey) -> WindowSong {
@@ -465,7 +480,7 @@ impl ByteSource for Resolving {
     fn open_cancellable(&self, url: &str, key: Option<&str>, from: u64, cancel: &crate::source::Cancel) -> Result<crate::source::Body, OpenError> {
         let asked = nori_time::Instant::now();
         let opened = match self.open_resolved(url, key, from, cancel) {
-            Err(e) if e.refusal() && !cancel.cancelled() && nori_core::transport::block_on(self.login_refused(url)) => Err(OpenError::SignIn),
+            Err(e) if e.refusal() && !cancel.cancelled() => Err(nori_core::transport::block_on(self.meant(url, e))),
             opened => opened,
         };
         let waited = asked.elapsed();
@@ -527,11 +542,15 @@ impl ByteSource for Resolving {
         self.resolver.unavailable(url)
     }
 
-    fn login_refused<'a>(&'a self, url: &'a str) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
-        match &self.client {
-            Some(client) => Box::pin(client.login_refused_at(url)),
-            None => Box::pin(std::future::ready(false)),
-        }
+    fn meant<'a>(&'a self, url: &'a str, e: OpenError) -> std::pin::Pin<Box<dyn std::future::Future<Output = OpenError> + Send + 'a>> {
+        Box::pin(async move {
+            let Some(client) = &self.client else { return e };
+            match client.login_at(url).await {
+                Login::Taken => e,
+                Login::Refused => OpenError::SignIn,
+                Login::Locked => OpenError::Locked,
+            }
+        })
     }
 }
 
@@ -1105,7 +1124,7 @@ impl Downloader {
         // Measured as it downloads from the first byte; one taken up is measured from the disk later.
         let hint = core.session.song(id).or_else(|| core.download_song(id)).map(|s| s.suffix).filter(|s| !s.is_empty());
         let mut taker = if size(&part.path)? == 0 { self.analyses.measure_download_as_it_comes(id, hint.as_deref()) } else { None };
-        let mut idle = 0;
+        let (mut idle, mut locked) = (0, 0);
         // The furthest any connection got: a rangeless server's file starts over, so its size can shrink.
         let mut furthest = 0;
         loop {
@@ -1120,6 +1139,13 @@ impl Downloader {
                     continue;
                 }
                 Ok(b) => b,
+                Err(OpenError::Locked) if locked < LOCKED_TRIES && !self.stopped(id) => {
+                    locked += 1;
+                    if !self.fetching.rest(LOCKED_REST) {
+                        std::thread::sleep(LOCKED_REST);
+                    }
+                    continue;
+                }
                 // Nothing past what is on disk: complete (a transcode's length was an estimate).
                 Err(OpenError::PastEnd { len }) if have > 0 && len.is_none_or(|l| l == have) => return Store::finish_download(&part.path, &name).map(|()| writing).map_err(storage),
                 // A shorter file than the one begun.

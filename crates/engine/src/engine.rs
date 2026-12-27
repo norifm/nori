@@ -1033,7 +1033,7 @@ struct Told {
     /// This reading is that first one.
     first_heard: bool,
     /// When the place is read again after a start or jump, whatever wakes the thread meanwhile, and how
-    /// many times after that ([`LOOKS_AFTER_START_MS`]).
+    /// many times after that ([`LOOKS_AFTER_START_MS`], [`LOOKS_IN_STEP_MS`]).
     settles: Option<(i64, usize)>,
     placed: bool,
     seek_landed: bool,
@@ -1101,6 +1101,9 @@ const PLACE_SETTLE_MS: i64 = 1_000;
 const PLACE_STARTING_MS: i64 = 250;
 /// A place heard this far from the one said jumped (a skipped silence): it is said at once.
 const PLACE_LEAP_MS: i64 = 50;
+/// While other devices play in step, a place this far from the one said as the output started is put right as
+/// soon as the output has found its pace: they are about to start by it.
+const PLACE_WRONG_MS: i64 = 30;
 /// The music written moving the place this far from the one said (speed, a mix's tempo, a skipped
 /// silence) is said where that happens, while other devices play in step ([`App::listened_along`]).
 const PLACE_DUE_MS: i64 = 4;
@@ -1109,6 +1112,9 @@ const PLACE_NEAR_MS: i64 = 50;
 /// After a start or jump the place is read again this long after the reading before, ms: an output's
 /// first delays are estimates, and the thread would sleep on them for all it wrote ahead.
 const LOOKS_AFTER_START_MS: [i64; 2] = [PLACE_SETTLE_MS + 50, 3_000];
+/// The same while other devices play in step: they start by what is said, and each correction said late has
+/// them start again.
+const LOOKS_IN_STEP_MS: [i64; 4] = [PLACE_STARTING_MS + 50, 300, 450, 3_000];
 /// After a start, how far its place is from the leader's is looked at this much later, µs.
 const LOOK_AFTER_START_US: i64 = 500_000;
 /// A small scheduling delay may use a little of the startup reserve. Beyond it the
@@ -1883,7 +1889,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     /// While music should move, opens the song again from scratch ([`Worker::start_again`]) once the
     /// position stood still [`STALL_RESTART_MS`] with no bytes on their way.
     fn restart_if_stalled(&mut self, now: i64) {
-        if !(self.going() && !self.waiting() && self.dip.is_none() && self.parked.is_none() && self.p.queue.read(|q| !q.is_empty())) {
+        if !(self.going() && !self.waiting() && !self.joins() && self.dip.is_none() && self.parked.is_none() && self.p.queue.read(|q| !q.is_empty())) {
             self.stall = None;
             return;
         }
@@ -1960,13 +1966,13 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             Command::OnWake(woken) => return self.woken = woken,
             Command::Play | Command::Toggle if (matches!(c, Command::Play) || self.toggles_to_play()) && !self.focus_play() => return,
             Command::Pause(_) | Command::Release => self.focus_paused(),
-            Command::ParkAt(..) if self.following.is_none() => self.focus_paused(),
+            Command::ParkAt(..) if self.led().is_none() => self.focus_paused(),
             Command::Toggle if !self.toggles_to_play() => self.focus_paused(),
             _ => {}
         }
         // Following another device, its place rules: this one's own skips and seeks do nothing (counted
         // still); its pause holds the listening here, and play joins the leader again where it is.
-        if let Some(f) = self.following.as_mut() {
+        if let Some(f) = self.following.as_mut().filter(|f| !f.joins) {
             let hold = match c {
                 Command::PlayAt(..) | Command::ParkAt(..) | Command::GoTo(..) | Command::Next | Command::Previous => return self.jumps += 1,
                 Command::Seek(_) => return,
@@ -1992,7 +1998,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
 
     /// Whether a toggle now plays, rather than pauses.
     fn toggles_to_play(&self) -> bool {
-        match (&self.following, &self.away) {
+        match (self.led(), &self.away) {
             (Some(f), _) => !(self.state() == State::Playing && !f.held),
             (None, Some(a)) => !a.playing,
             (None, None) => self.state() != State::Playing,
@@ -2010,7 +2016,11 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         };
         // A press ends a wait as if paused there: play tries the song now, a seek or a jump plays on.
         let pressed = matches!(c, Command::PlayAt(..) | Command::ParkAt(..) | Command::GoTo(..) | Command::Next | Command::Previous | Command::Seek(_) | Command::Play | Command::Pause(_) | Command::Toggle | Command::Release);
-        if pressed && self.end_wait() {
+        // About to start by itself already.
+        if matches!(c, Command::Play) && self.joins() {
+            return;
+        }
+        if pressed && (self.end_wait() || self.end_join()) {
             // Waiting shows as playing: a toggle was the pause ending the wait made.
             if matches!(c, Command::Toggle) {
                 return;
@@ -2029,7 +2039,9 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                 if (!self.playing() || self.pausing()) && !self.focus_play() {
                     return self.hold(Switched::To(i, ms));
                 }
-                self.switch(Switched::To(i, ms), Switch::ToSong, now)
+                if !self.join(i, ms, now) {
+                    self.switch(Switched::To(i, ms), Switch::ToSong, now)
+                }
             }
             Command::ParkAt(i, ms) => {
                 self.jumps += 1;
@@ -2162,8 +2174,14 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                     }
                 };
                 self.apply(self.settings.clone());
+                if let Some(f) = self.following.as_mut() {
+                    // Its place is where the others are by the time this one sounds.
+                    f.start_again();
+                }
                 if going {
-                    self.play();
+                    if self.following.is_none() {
+                        self.play();
+                    }
                 } else if casting {
                     // Paused: the device shows the song it would play.
                     let at = self.shown().or_else(|| self.p.queue.read(|q| q.current()).map(|i| (i, 0)));
@@ -2305,8 +2323,55 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         None
     }
 
+    /// Another device this one plays along with.
+    fn led(&self) -> Option<&Following> {
+        self.following.as_ref().filter(|f| !f.joins)
+    }
+
+    /// Starting where others hear the same music go on ([`Worker::join`]).
+    fn joins(&self) -> bool {
+        self.following.as_ref().is_some_and(|f| f.joins)
+    }
+
+    /// Starts song `i`, asked for from `ms`, where others who hear it go on have got to by the time it is heard
+    /// here ([`App::runs_on`]), however long it takes to load and to start; from then on it plays by itself.
+    /// False when no one does, or other music plays here, which gives way first: started as any other.
+    fn join(&mut self, i: usize, ms: i64, now: i64) -> bool {
+        let Some(ago_us) = self.p.app.runs_on(ms).filter(|_| !self.playing() || self.pausing()) else { return false };
+        self.pause(now, 0);
+        let at_us = self.clock.now_us() - ago_us;
+        let led = Led { index: i, ms: ms as f64, at_us, there_us: at_us, clock_rate: 1.0, rate: f64::from(self.settings.speed), playing: true, fade_us: 0 };
+        self.following = Some(Following::joining(led));
+        self.parked = None;
+        self.set_state(State::Playing);
+        // Opened before anything is said: its place counts to the others once it is heard.
+        self.follow_lead(now);
+        true
+    }
+
+    /// No start joins others any more. Whether one was about to: the player stands paused on its song.
+    fn end_join(&mut self) -> bool {
+        if !self.joins() {
+            return false;
+        }
+        self.following = None;
+        self.p.unprime();
+        self.set_state(State::Paused);
+        true
+    }
+
+    /// The start joining others did not come about: the song plays from where they are now, as any other start.
+    fn join_failed(&mut self, now: i64) {
+        let Some(f) = self.following.take_if(|f| f.joins) else { return };
+        self.p.unprime();
+        let (i, ms) = (f.led.index, f.led.place_at(self.clock.now_us()) as i64);
+        self.p.app.log(&format!("a start among others came to nothing: song {i} plays from {ms} ms"));
+        self.switch(Switched::To(i, ms), Switch::ToSong, now);
+    }
+
     /// The leader's newer word, or none (playing on its own again).
     fn follow(&mut self, leading: Option<Box<Leading>>) {
+        self.end_join();
         let was = self.following.is_some();
         let Some(l) = leading else {
             self.following = None;
@@ -2372,7 +2437,12 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                 self.prime(index, now, ms);
                 return;
             }
-            if st.jump.is_some() || now_us < st.at_us - 500 {
+            // An output told when to start is told that much sooner.
+            let heard_us = now_us + self.p.sink.track.start_lead_us();
+            if st.jump.is_some() || heard_us < st.at_us - 500 {
+                return;
+            }
+            if !self.p.sink.track.keeps_time() {
                 return;
             }
             // The song may still be on its way: once it is, started again from where the leader is then.
@@ -2381,7 +2451,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             if !ready && self.p.waiting_for_bytes() {
                 return;
             }
-            let late = now_us - st.at_us;
+            let late = heard_us - st.at_us;
             let hint = f.initial_delay(|| self.p.sink.track.start_latency_us());
             // A route estimate may only use music above the startup reserve.
             let delay = if filled - late >= READY_US + hint { hint } else { 0 };
@@ -2390,8 +2460,12 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             if !ready || (late > START_LATE_US && filled - late < READY_US) || !self.p.sink.track.trim_start(late + delay) {
                 f.starting = None;
                 f.not_ready();
+                let gives_up = f.joins && (f.never_ready() || !ready && self.p.stopped_for().is_some());
                 let why = if ready { "late" } else { "not ready" };
                 self.p.app.log(&format!("following: the start {} ms after its moment, {why}", (now_us - st.at_us) / 1000));
+                if gives_up {
+                    return self.join_failed(now);
+                }
                 if !ready && self.p.stopped_for() == Some(Halt::Wait) {
                     self.wait();
                 }
@@ -2399,10 +2473,14 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                 f.starting = None;
                 f.started(delay);
                 f.look_at = Some(now_us + LOOK_AFTER_START_US);
-                self.p.sink.track.prepare_guest_start();
+                let joined = f.joins;
+                self.p.sink.track.prepare_guest_start(st.at_us + late.max(0) - now_us);
                 self.ramp(Some(0.0), 1.0, START_FADE_MS);
                 self.go_on();
                 self.set_state(State::Playing);
+                if joined {
+                    self.following = None;
+                }
                 return;
             }
         }
@@ -2417,7 +2495,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             let Some(length) = length.filter(|_| led.playing) else { break };
             // Over by when a start would be heard: nothing to start.
             if led.index + 1 >= len && led.place_at(now_us + follow::START_LEAD_US) >= length as f64 {
-                return;
+                return self.join_failed(now);
             }
             if led.place_at(now_us) < length as f64 {
                 break;
@@ -2440,6 +2518,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             let left_ms = if length > 0 { length as f64 - ms } else { f64::INFINITY };
             Here { playing, at: s.index.map(|i| (i, ms)), mix: self.p.mix_entries(), left_ms, slipped: self.p.sink.track.slipped(), held_ms: self.p.sink.track.latency_us() as f64 / 1000.0 }
         };
+        f.output_lead_us = self.p.sink.track.start_lead_us();
         let step = f.step(now_us, here);
         if step != follow::Step::Stay {
             let led = f.led.place_at(now_us);
@@ -2493,7 +2572,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
 
     /// Says how another device is followed when that changed.
     fn say_followed(&mut self) {
-        let now = self.following.as_ref().map(|f| Followed { playing: f.led.playing, held: f.held });
+        let now = self.led().map(|f| Followed { playing: f.led.playing, held: f.held });
         if now != self.told.followed {
             self.told.followed = now;
             (self.events)(Event::Following(now));
@@ -2527,9 +2606,10 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     fn wake_to_start(&self) -> Option<i64> {
         let f = self.following.as_ref()?;
         let at = match f.starting {
-            // Waiting for the song's bytes: the loader wakes the thread; this is a fallback.
-            Some(st) if st.jump.is_none() && self.clock.now_us() >= st.at_us => return Some(1_000),
-            Some(st) => st.jump.map_or(st.at_us, |j| j.2),
+            // Waiting for the song's bytes: the loader wakes the thread; this is a fallback. Or for the
+            // output to keep time.
+            Some(st) if st.jump.is_none() && self.clock.now_us() >= st.at_us - self.p.sink.track.start_lead_us() => return Some(if self.p.sink.track.keeps_time() { 1_000 } else { 20 }),
+            Some(st) => st.jump.map_or_else(|| st.at_us - self.p.sink.track.start_lead_us(), |j| j.2),
             None => f.look_at?,
         };
         Some(((at - self.clock.now_us()) as f64 / 1000.0).ceil().max(1.0) as i64)
@@ -2600,7 +2680,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         let hi_res = s.hi_res && self.p.sink.track.takes_float();
         let bit_perfect = self.facts.bit_perfect;
         // Following, the leader's speed plays, its jumps skip silence, and nothing is offloaded.
-        let (speed, pitch, skip_silence) = match &self.following {
+        let (speed, pitch, skip_silence) = match self.led() {
             Some(f) => (f.speed.0, f.speed.1, false),
             None => (s.speed, s.pitch, s.skip_silence),
         };
@@ -2611,7 +2691,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             Card::Cast => false,
             Card::CastDecoding { .. } => true,
         };
-        let offload = card_offloads && self.off.is_some() && self.following.is_none();
+        let offload = card_offloads && self.off.is_some() && self.led().is_none();
         let prefs = AudioPrefs { dsp: s.sound.on() || !s.stages.is_empty(), skip_silence, offload, crossfade_s: s.crossfade_s, auto_mix: s.auto_mix, speed, pitch };
         let state = OutputState { hi_res, bit_perfect, usb: self.facts.usb && matches!(self.card, Card::Own), offload_refused: self.record.refused && !cast_decodes };
         let policy = audio_policy(&prefs, &state);
@@ -2802,6 +2882,9 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             return;
         }
         if let Some(p) = self.parked.take_if(|p| p.is_chosen()) {
+            if self.join(p.at, p.ms, self.now()) {
+                return;
+            }
             self.jump(p.at, p.ms);
             return self.resume();
         }
@@ -3197,7 +3280,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         } else if ended {
             self.p.pause();
             self.set_state(State::Ended);
-        } else if !self.p.playing() && self.playback == Playback::Playing && self.dip.is_none() && !self.p.priming() {
+        } else if !self.p.playing() && self.playback == Playback::Playing && self.dip.is_none() && !self.p.priming() && !self.joins() {
             // The queue's rules stopped playback (a run of songs that would not play), the bridge takes
             // over, or the song waits for the network.
             match self.p.stopped_for() {
@@ -3386,7 +3469,10 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                 Parking::Chosen(id) => Some(self.other(i, Some(id)).then(|| id.clone())),
                 Parking::LetGo => None,
             };
-            self.unstall();
+            // Playing all the same, a start among others opens it again on its new output: still loading.
+            if chosen.is_some() || self.state() != State::Playing {
+                self.unstall();
+            }
             let Some(another) = chosen else {
                 // Let go: the place last reported stands.
                 let mut s = self.status.lock();
@@ -3439,8 +3525,9 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         let awaiting = self.p.unheard() && self.state() == State::Playing;
         self.told.first_heard |= self.told.awaiting_audio && !self.p.unheard() && self.state() == State::Playing;
         self.told.awaiting_audio = awaiting;
-        // A guest may already have the new song decoded while waiting for its start deadline.
-        let unheard = self.p.unheard() && (!self.told.audible || self.following.is_some());
+        // A guest may already have the new song decoded while waiting for its start deadline; a jam's host
+        // plays its new place to the others once it is heard there, as they start at that word.
+        let unheard = self.p.unheard() && (!self.told.audible || self.following.is_some() || self.p.app.listened_along());
         let stalled = self.state() == State::Playing && ((self.p.starved() && track.filled_us() < STALL_US && track.latency_us() < STALL_US) || unheard);
         self.told.audible = self.state() == State::Playing && !stalled && (self.told.audible || !self.p.unheard());
         if self.told.audible {
@@ -3663,7 +3750,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         let left = moving
             && off(self.told.said).is_some_and(|o| {
                 let age = self.told.said.map_or(0, |s| now - s.2);
-                let jumped = age >= PLACE_STARTING_MS && (o > PLACE_LEAP_MS as f64 || (due && o.abs() > near));
+                let jumped = age >= PLACE_STARTING_MS && (o > PLACE_LEAP_MS as f64 || (due && o.abs() > near) || (along && o.abs() > PLACE_WRONG_MS as f64));
                 jumped || (age >= PLACE_SETTLE_MS && o.abs() > PLACE_LEFT_MS as f64)
             });
         let placed = std::mem::take(&mut self.told.placed) || first || (left && !other && !looped);
@@ -3679,11 +3766,12 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             State::Playing => self.told.said,
             _ => None,
         };
+        let looks_after: &[i64] = if along { &LOOKS_IN_STEP_MS } else { &LOOKS_AFTER_START_MS };
         self.told.settles = match self.told.settles {
             // The chip's own count is read there, and waking for it costs battery.
             _ if self.told.said.is_none() || self.offloading() || self.waiting() => None,
-            _ if started => Some((now + LOOKS_AFTER_START_MS[0], 1)),
-            Some((at, looks)) if now >= at => LOOKS_AFTER_START_MS.get(looks).map(|ms| (now + ms, looks + 1)),
+            _ if started => Some((now + looks_after[0], 1)),
+            Some((at, looks)) if now >= at => looks_after.get(looks).map(|ms| (now + ms, looks + 1)),
             waiting => waiting,
         };
         // Where the music written will move the place away from what was said, it is looked at again. A

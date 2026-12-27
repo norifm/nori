@@ -2634,6 +2634,13 @@ impl Handle {
         } else {
             self.engine.park_at(at, position_ms);
         }
+        // Saved at once: the device it came from has given it away.
+        let core = self.core.clone();
+        self.run(async move {
+            if let Err(e) = core.playlist_save(position_ms.max(0) as u64) {
+                nori_core::alog::info(&format!("the queue handed over is not saved yet: {e}"));
+            }
+        });
         // The remotes hear of the queue with the song it plays: a handed queue shows playing at once.
         self.told_of_edit();
     }

@@ -393,8 +393,14 @@ fn an_audio_device_connecting_plays_while_the_switch_is_on() {
     s.setting("playOnBluetooth", "true").expect("a setting");
     assert_eq!(*radio.0.lock().unwrap(), [true]);
     let speaker = nori_plugins::BtDevice { id: "CAR".into(), name: "Car".into(), services: vec!["0000110b-0000-1000-8000-00805f9b34fb".into()], vendor: None, product: None };
-    plugins.bluetooth_connected(speaker);
+    plugins.bluetooth_connected(speaker.clone());
     assert!(time.until(Duration::from_secs(2), || s.engine.status().state == State::Playing), "the queue plays");
+    plugins.bluetooth_disconnected(speaker.id.clone());
+    s.engine.pause();
+    assert!(time.until(Duration::from_secs(2), || s.engine.status().state == State::Paused));
+    plugins.bluetooth_connected(nori_plugins::BtDevice { services: Vec::new(), ..speaker.clone() });
+    plugins.bluetooth_connected(speaker);
+    assert!(time.until(Duration::from_secs(2), || s.engine.status().state == State::Playing), "the queue plays with late audio services");
     s.setting("playOnBluetooth", "false").expect("a setting");
     assert_eq!(*radio.0.lock().unwrap(), [true, false]);
     s.close();
@@ -503,6 +509,18 @@ fn picking_the_playing_song_as_track_one_replaces_the_queue_without_restarting()
     let heard = card.secs();
     s.close();
     assert!(heard < 7.5, "track one restarted, heard {heard:.1} seconds through track two");
+}
+
+/// The device a queue came from has given it away: this one keeps it even if it dies right after.
+#[test]
+fn a_queue_handed_here_is_saved_at_once() {
+    let dir = nori_testdir::TempDir::new("host-handed");
+    let (s, songs) = session_of_songs(&dir, "http://127.0.0.1:1", &Card::new(), Virtual::default());
+    s.replace(songs[..3].to_vec(), 1, 9_000, false, None, false, 0, None);
+    caught_up(&s);
+    let kept = s.core.load_queue().unwrap();
+    assert_eq!((kept.songs.len(), kept.index, kept.position_ms), (3, 1, 9_000));
+    s.close();
 }
 
 #[test]

@@ -266,8 +266,10 @@ function pump() {
   let next = nori.turn() as number;
   order();
   if (!singers && nori.wants_singers()) void tellSingers();
-  const channels = nori.channels() as number;
-  while (worklet && channels > 0) {
+  while (worklet) {
+    // wasm-bindgen copies the whole buffer both ways even when pull returns zero.
+    const channels = nori.channels() as number;
+    if (channels === 0) break;
     if (out.length !== CHUNK * channels) out = new Float32Array(CHUNK * channels);
     const frames = nori.pull(out) as number;
     if (frames === 0) break;
@@ -281,6 +283,7 @@ function pump() {
     held = nowHeld;
     worklet.postMessage({ held });
   }
+  stepping();
   // Fed and idle: the worklet's next report brings the next turn.
   if (next >= 0) timer = setTimeout(pump, Math.max(next, 1)) as unknown as number;
 }
@@ -304,17 +307,49 @@ function diagnose(): Promise<unknown> {
   });
 }
 
-/** The sound card's port, rate and latency to the ear (s), from the page on the first Play. */
-function audio(port: MessagePort, rate: number, ear: number) {
-  nori!.set_card(rate, ear * 1000);
+/** The sound card's port and rate, from the page on the first Play, and its clock. */
+function audio(port: MessagePort, rate: number, clock: CardClock) {
+  nori!.set_card(rate);
+  hears(clock);
   worklet = port;
   worklet.onmessage = (w: MessageEvent) => {
     if (w.data.heard) return diagnosing.splice(0).forEach((r) => r(w.data.heard));
-    const { played, flushed } = w.data;
-    if (flushed) nori!.flushed(played, flushed.dropped, flushed.flushes);
-    else nori!.played(played);
+    const { played, frame, starts, runs, flushed } = w.data;
+    if (flushed) nori!.flushed(played, frame, runs, flushed.dropped, flushed.flushes);
+    else nori!.played(played, frame, runs);
+    // A sound card tells its latency only once it plays.
+    if (starts) askHeard();
     pump();
   };
+}
+
+/** What the sound card plays to the ear, on its own clock: `context` (ms) was heard at `at` (ms since the
+ * epoch), and what it makes now is heard `ear` ms later. A card just started is not `steady` yet: its first
+ * readings are guesses, and a jam's guest waits for better. */
+export type CardClock = { context: number; at: number; ear: number; steady: boolean };
+
+/** While others play in step with this browser, what is heard is asked for again after this long, ms: a
+ * card's clock runs at its own pace, some 0.05 ms a second. */
+const HEARD_FOR = 2000;
+let heardAt = -Infinity;
+let inStep = false;
+
+/** Asks the page what is heard now: only it can read the sound card's clock. */
+function askHeard() {
+  heardAt = performance.now();
+  scope.postMessage({ hears: true });
+}
+
+function hears({ context, at, ear, steady }: CardClock) {
+  heardAt = performance.now();
+  nori!.card_heard(context, at, ear, steady);
+}
+
+/** Keeps the sound card's clock known while devices play in step. */
+function stepping() {
+  const was = inStep;
+  inStep = !!worklet && (nori!.in_step() as boolean);
+  if (inStep && (!was || performance.now() - heardAt > HEARD_FOR)) askHeard();
 }
 
 scope.onmessage = async (e: MessageEvent) => {
@@ -323,7 +358,8 @@ scope.onmessage = async (e: MessageEvent) => {
   try {
     await ready;
     let value: unknown;
-    if (call === "audio") audio(args[0] as MessagePort, args[1] as number, args[2] as number);
+    if (call === "audio") audio(args[0] as MessagePort, args[1] as number, args[2] as CardClock);
+    else if (call === "card_heard") hears(args[0] as CardClock);
     else if (call === "heard") value = await diagnose();
     else if (call === "picture_kept") value = await pictureKept(args[0] as string, args[1] as Blob);
     // What the page shows before the answer goes to it as it comes, a part of this call.

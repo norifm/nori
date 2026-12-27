@@ -106,9 +106,9 @@ const POSITION_SLACK_MS: i64 = 5;
 /// The sync server's clock learned this close to as last published is not sent again, µs.
 const SERVER_SLACK_US: i64 = 1_000;
 
-/// Time exchanges of a burst go out this far apart: more than most round trips, so an answer does not
-/// wait behind the one before.
-const BURST_GAP_MS: u64 = 250;
+/// Time exchanges of a burst go out this far apart: a guest starts once they are answered, and answers
+/// that take longer than this do not wait for each other.
+const BURST_GAP_MS: u64 = 90;
 
 /// How long a device asked to open this profile has to say it is here before the pick waiting for it is
 /// let go, µs.
@@ -901,6 +901,8 @@ struct Hosted {
     /// where each stands, while the profile shares; how guests fetch from it.
     share: Option<Arc<crate::jam_share::JamShare>>,
     sharing: std::collections::HashSet<u64>,
+    /// Those of `sharing` that are over, the last over last.
+    behind: VecDeque<u64>,
     shared: HashMap<u64, crate::jam_share::SharedSong>,
     whole_from_start: bool,
     /// Why the share could not be made, for [`JamGuests`].
@@ -1019,7 +1021,7 @@ impl Hosted {
     }
 
     fn new(jam: Jam, link: String) -> Hosted {
-        Hosted { jam, credits: Credits::default(), link, along: true, nearby: false, share: None, sharing: Default::default(), shared: HashMap::new(), whole_from_start: false, unshared: None, unreachable: None, door: None, plugin: None, addressed: HashMap::new(), at_door: HashSet::new(), written: Default::default(), heard: Default::default(), offered: None, offered_as: 0, withdrawing: false, taken: None, #[cfg(not(target_arch = "wasm32"))] resolving: None }
+        Hosted { jam, credits: Credits::default(), link, along: true, nearby: false, share: None, sharing: Default::default(), behind: VecDeque::new(), shared: HashMap::new(), whole_from_start: false, unshared: None, unreachable: None, door: None, plugin: None, addressed: HashMap::new(), at_door: HashSet::new(), written: Default::default(), heard: Default::default(), offered: None, offered_as: 0, withdrawing: false, taken: None, #[cfg(not(target_arch = "wasm32"))] resolving: None }
     }
 
     /// Every guest let in listens through this device's door, on its network: none of them meets what
@@ -1039,7 +1041,15 @@ impl Hosted {
 #[derive(Default)]
 struct Listen {
     given: Option<Lead>,
+    /// The host's device it is of.
+    from: String,
+    /// Since when the host's music has been on its way to another of their devices ([`Inner::through_move`]).
+    moving: Option<i64>,
 }
+
+/// How long a guest's music runs on by itself while the host's moves to another device, µs: a little past
+/// the moment an offer lapses.
+const MOVES_US: i64 = FORESEEN_US + 1_000_000;
 
 /// A point shared by the two clocks, and player microseconds per local microsecond.
 #[derive(Clone, Copy)]
@@ -2114,6 +2124,9 @@ struct Inner {
     /// The LAN host's clock, shared by the visible playhead and the audio follower.
     host_clock: ClockSync,
     guest: GuestJam,
+    /// The host's device whose music is on its way to another of theirs, and since when: paused on the one and
+    /// not yet playing on the other, which is no pause of the jam's.
+    passing: Option<(String, i64)>,
     /// The name of the host of the jam this guest is in, as last seen.
     jam_host: Option<String>,
     /// Who waits for this guest to decide while it is an admin, as last told.
@@ -2560,6 +2573,27 @@ impl Inner {
         Some((room, room.members.iter().find(|m| m.state.as_ref().is_some_and(|s| s.jam.is_some()))))
     }
 
+    /// Whether the music of the jam this guest is in goes on: it plays, or is on its way to another of the
+    /// host's devices.
+    fn jam_plays(&self, now: i64) -> bool {
+        let plays = || Some(self.joined()?.1?.state.as_ref()?.playing);
+        self.passing.as_ref().is_some_and(|(_, at)| now - at < MOVES_US) || plays().unwrap_or(false)
+    }
+
+    /// Takes in where the jam's music is, which went on (or not) on device `was` until now. True when it
+    /// has just left.
+    fn passes(&mut self, was: Option<(String, bool)>, now: i64) -> bool {
+        let passing = self.passing.take();
+        let begins = passing.is_none();
+        let host = self.joined().and_then(|(_, h)| h).and_then(|h| Some((h.id.as_str(), h.state.as_ref()?)));
+        let (Some((id, st)), Some((was, true))) = (host, was) else { return false };
+        let (from, at) = passing.unwrap_or((was, now));
+        if !st.playing && (*id != from || st.jam.as_ref().is_some_and(|j| j.moves)) {
+            self.passing = Some((from, at));
+        }
+        begins && self.passing.is_some()
+    }
+
     /// The jam this guest is in, as its host last told it.
     fn joined_jam(&self) -> Option<&wire::JamState> {
         self.joined()?.1?.state.as_ref()?.jam.as_ref()
@@ -2716,7 +2750,7 @@ impl Inner {
     }
 
     /// This guest's player controls by its role in the jam it is in; None while hosting or in no jam.
-    fn jam_controls(&self) -> Option<JamControls> {
+    fn jam_controls(&self, now: i64) -> Option<JamControls> {
         if self.hosted().is_some() {
             return None;
         }
@@ -2724,7 +2758,8 @@ impl Inner {
         let role = st.jam.as_ref()?.members.iter().find(|m| m.id == self.you).map_or(Role::Guest, |m| m.role);
         let listening = self.listening() == Listening::Playing;
         let controls = Controls::of(role, listening);
-        let (there, here) = (st.playing, self.playing.playing);
+        let there = self.jam_plays(now) || self.guest.listen().is_some_and(|l| l.moving.is_some());
+        let here = self.playing.playing;
         // Its own pause, not music still on its way or that would not come.
         let paused_here = listening && there && self.playing.held;
         // Its music on its way plays too: the button pauses it.
@@ -2796,6 +2831,25 @@ impl Inner {
             mix,
             mix_place,
         })
+    }
+
+    /// What to follow while the host's music moves to another of their devices: it pauses on one before the
+    /// other plays, whose clock is not known at once either. What was followed runs on until that one says where
+    /// it plays, for [`MOVES_US`] at most. True when such a move has just begun.
+    fn through_move(&mut self, lead: Option<Lead>, now: i64) -> (Option<Lead>, bool) {
+        let host = self.joined().and_then(|(_, h)| h).map(|h| (h.id.clone(), h.state.as_ref().and_then(|s| s.jam.as_ref()).is_some_and(|j| j.moves)));
+        let Some(l) = self.guest.listen_mut() else { return (lead, false) };
+        // Back on that one, its clock is learned anew.
+        let stays = host.as_ref().is_some_and(|(id, going)| *id == l.from && !going) && (l.moving.is_none() || lead.is_some());
+        let runs = l.given.as_ref().is_some_and(|g| g.playing);
+        let begins = l.moving.is_none();
+        if stays || !runs || lead.as_ref().is_some_and(|n| n.playing) || l.moving.is_some_and(|at| now - at >= MOVES_US) {
+            l.from = host.map(|(id, _)| id).unwrap_or_default();
+            l.moving = None;
+            return (lead, false);
+        }
+        l.moving.get_or_insert(now);
+        (l.given.clone(), begins)
     }
 
     /// The host's position on the guest's clock and its pace until the next update.
@@ -3656,13 +3710,19 @@ impl Remote {
         self.jam_set(JamChange::AutoAccept { on });
     }
 
+    /// Whether other devices play in step with this one, or this one with another.
+    pub fn in_step(&self) -> bool {
+        let i = self.inner.lock();
+        i.hosted().is_some_and(|h| h.along) || i.guest.listen().is_some()
+    }
+
     /// Listens along with the jam this guest is in (plays its host's music here, in step), or only shows it.
     pub fn listen(self: Arc<Self>, on: bool) {
         {
             let mut i = self.inner.lock();
             // A media key can pause the player without disconnecting the follower.
             // Resume locally only while the button still controls this device.
-            if on && i.guest.listen().is_some() && i.jam_controls().is_some_and(|c| c.audio == Some(JamAudio::Paused)) {
+            if on && i.guest.listen().is_some() && i.jam_controls(self.now()).is_some_and(|c| c.audio == Some(JamAudio::Paused)) {
                 drop(i);
                 self.player.apply(Op::Play);
                 return;
@@ -3762,7 +3822,7 @@ impl Remote {
             knocking: jam.knocking,
             members: jam.members,
             pending: jam.pending,
-            queue: state.map(|s| DeviceState { jam: None, ..s }),
+            queue: state.map(|s| DeviceState { jam: None, playing: i.jam_plays(now), ..s }),
         })
     }
 
@@ -3784,7 +3844,7 @@ impl Remote {
     /// This jam guest's player controls by its role (Spotify's Jam): what each reaches, and what the play
     /// button shows. None while hosting or in no jam.
     pub fn jam_controls(&self) -> Option<JamControls> {
-        self.inner.lock().jam_controls()
+        self.inner.lock().jam_controls(self.now())
     }
 
     /// Carries out this jam guest's player control `op` by its role: sent to the host when it reaches the
@@ -3793,7 +3853,7 @@ impl Remote {
     pub fn jam_press(self: Arc<Self>, op: Op) -> Reach {
         let (reach, to) = {
             let mut i = self.inner.lock();
-            let Some(c) = i.jam_controls() else { return Reach::Nowhere };
+            let Some(c) = i.jam_controls(self.now()) else { return Reach::Nowhere };
             let reach = match op {
                 // Paused here while the jam plays on: play joins it again, whoever presses it.
                 Op::Play if c.paused_here => Reach::Here,
@@ -3898,9 +3958,10 @@ impl Remote {
         let host = i.joined()?.1?;
         let st = host.state.as_ref()?;
         let at = st.entries.iter().position(|e| Some(e.index) == st.index).map(|p| p as u32);
-        let skip = i.jam_controls().is_none_or(|c| c.controls.skip != Reach::Nowhere);
+        let now = self.now();
+        let skip = i.jam_controls(now).is_none_or(|c| c.controls.skip != Reach::Nowhere);
         let (next, previous) = if skip { skips(at, st.entries.len() as u32, st.len, st.repeat) } else { (None, None) };
-        let (at_us, clock_rate) = i.jam_timing(host, self.now());
+        let (at_us, clock_rate) = i.jam_timing(host, now);
         Some(Mirror {
             id: host.id.clone(),
             name: host.name.clone(),
@@ -3913,7 +3974,7 @@ impl Remote {
             previous,
             len: st.len,
             rev: st.rev,
-            playing: st.playing,
+            playing: i.jam_plays(now),
             buffering: st.buffering,
 
             mixing: st.mixing,
@@ -4773,18 +4834,35 @@ impl Remote {
         // Held from working the lead out until the follower has it, so leads reach it in the order they
         // were made, and the last one it is given is the one noted.
         let follower = self.follower.lock();
-        let lead = {
+        let playing = |i: &Inner| song_at(i.joined()?.1?.state.as_ref()?).map(str::to_string);
+        let song = { let i = self.inner.lock(); i.guest.listen().and_then(|_| playing(&i)) };
+        let coming = song.is_some_and(|id| self.jam_song_coming(&id));
+        let (lead, moves) = {
             let mut i = self.inner.lock();
-            let lead = i.lead(self.now());
-            match i.guest.listen_mut() {
-                Some(l) if l.given == lead => return,
-                Some(l) => l.given = lead.clone(),
-                None => {}
+            let mut lead = i.lead(self.now());
+            // As while the host itself waits for its music.
+            if let (true, Some(l)) = (coming, &mut lead) {
+                l.playing = false;
             }
-            lead
+            let (lead, moves) = i.through_move(lead, self.now());
+            match i.guest.listen_mut() {
+                Some(l) if l.given == lead => (None, moves),
+                Some(l) => {
+                    l.given = lead.clone();
+                    (Some(lead), moves)
+                }
+                None => (Some(lead), moves),
+            }
         };
-        if let Some(f) = &*follower {
+        if let (Some(f), Some(lead)) = (&*follower, lead) {
             f.lead(lead);
+        }
+        if moves {
+            let me = self.clone();
+            self.spawn(async move {
+                me.tasks.sleep(Duration::from_micros(MOVES_US as u64)).await;
+                me.follow_lead();
+            });
         }
     }
 
@@ -5489,8 +5567,9 @@ impl Remote {
     /// The jam this guest is in as its host last said it, received at `received` (this device's clock),
     /// and what the host said to it meanwhile.
     fn took_rooms(self: &Arc<Self>, rooms: Vec<Room>, events: Vec<(String, Body)>, received: i64) {
-        let (call, retime) = {
+        let (call, retime, left) = {
             let mut i = self.inner.lock();
+            let was = i.joined().and_then(|(_, h)| h).map(|h| (h.id.clone(), i.jam_plays(received)));
             let clock_before = i.timed();
             let timing = i.times_guest();
             for m in rooms.iter().flat_map(|r| &r.members) {
@@ -5512,6 +5591,7 @@ impl Remote {
                 let _ = heard(&mut i, &from, body, received);
             }
             i.rooms = rooms;
+            let left = i.passes(was, received);
             if i.timed() != clock_before {
                 i.host_clock = ClockSync::default();
                 self.timing.notify();
@@ -5521,8 +5601,15 @@ impl Remote {
             }
             // An admin lets people in too; the songs asked for are the host's to decide.
             let knocking = i.joined_jam().filter(|j| j.members.iter().any(|m| m.id == i.you && m.role == wire::Role::Admin)).map(|j| j.knocking.clone());
-            (knocking.and_then(|k| i.heard.news(&k, &[])), timing != i.times_guest())
+            (knocking.and_then(|k| i.heard.news(&k, &[])), timing != i.times_guest(), left)
         };
+        if left {
+            let me = self.clone();
+            self.spawn(async move {
+                me.tasks.sleep(Duration::from_micros(MOVES_US as u64)).await;
+                me.shown.changed();
+            });
+        }
         if retime {
             self.retime();
         }
@@ -6155,6 +6242,16 @@ impl Remote {
         // Before the queue: a jam that can't be taken any more leaves what plays here alone.
         let took = jam.is_some();
         if let Some(jam) = jam {
+            // Its guests hear the music on: the player starts it where they are then.
+            if let (Op::Replace { songs, index, position_ms, play: true, mix: None, .. }, Some(since)) = (&mut op, jam.guests_wait(self.server_now(), self.tasks.unix_ms())) {
+                let length = songs.get(*index as usize).map_or(0, |s| i64::from(s.duration) * 1_000);
+                let ms = *position_ms + since;
+                if ms < length {
+                    crate::alog::info(&format!("remote: handed over {since} ms ago, the jam's song is at {ms} ms now, not {position_ms}"));
+                    *position_ms = ms;
+                    self.client.core.session.runs_on_from(ms);
+                }
+            }
             if let Err(why) = self.take_jam(jam) {
                 self.inner.lock().handed_at_rev = None;
                 return Err(why);
@@ -7570,7 +7667,7 @@ fn same_but_time(last: &DeviceState, now: &DeviceState) -> bool {
 
 /// Whether jam state `now` is `last` with only its mix's position run on, `ran(rate)` ms at the mix's rate.
 fn jam_same_but_time(last: &JamState, now: &JamState, ran: impl Fn(Option<f32>) -> i64) -> bool {
-    let JamState { remote_songs, members, pending, along, lyrics, ask_first, knocking, music, desk } = last;
+    let JamState { remote_songs, members, pending, along, lyrics, ask_first, knocking, music, desk, moves } = last;
     let along_same = match (along, &now.along) {
         (Some(Along { speed, pitch, mix }), Some(b)) => {
             let mix_same = match (mix, &b.mix) {
@@ -7587,7 +7684,7 @@ fn jam_same_but_time(last: &JamState, now: &JamState, ran: impl Fn(Option<f32>) 
         }
         (a, b) => a == b,
     };
-    along_same && *remote_songs == now.remote_songs && *members == now.members && *pending == now.pending && *lyrics == now.lyrics && *ask_first == now.ask_first && *knocking == now.knocking && *music == now.music && *desk == now.desk
+    along_same && *remote_songs == now.remote_songs && *members == now.members && *pending == now.pending && *lyrics == now.lyrics && *ask_first == now.ask_first && *knocking == now.knocking && *music == now.music && *desk == now.desk && *moves == now.moves
 }
 
 /// Why songs of a device playing from `here` and one playing from `there` (a profile's kind as its
@@ -8161,6 +8258,42 @@ mod tests {
         remote.sent();
         assert!(ended(), "sent returned before the sender ended");
         assert_eq!(fake.sent.lock().len(), 1, "the send queued before stop went");
+    }
+
+    /// The player is on the next song as soon as it has read this one to its end. Guests hear this one
+    /// still: it stays shared until it is over, through the mix too.
+    #[test]
+    fn the_song_heard_stays_shared_while_the_player_reads_the_next() {
+        let remote = computer();
+        let session = remote.client.session();
+        session.set((0..8).map(|i| ItemKey::own(format!("s{i}"))).collect(), Some(0), false, None);
+        {
+            let mut hosted = Hosted::new(Jam::new("room".into(), "invite".into(), remote.id.clone(), "Test".into()), "link".into());
+            hosted.plugin = Some(wire::JamPlugin { id: "p".into(), streams: wire::GuestStreams::HostAddress, name: "P".into() });
+            remote.inner.lock().host = HostJam::Hosting(Box::new(hosted));
+        }
+        let shares = |playing: Playing| {
+            remote.inner.lock().playing = playing;
+            remote.share_window();
+            let i = remote.inner.lock();
+            let mut at: Vec<usize> = session.playlist(|p| i.hosted().unwrap().sharing.iter().filter_map(|seq| p.index_of(*seq)).collect());
+            at.sort();
+            at
+        };
+        let hears = |index| Playing { playing: true, index: Some(index), ..Default::default() };
+        assert_eq!(shares(Playing::default()), [0, 1]);
+        session.moved_to(1);
+        assert_eq!(shares(hears(0)), [0, 1, 2], "read to its end, heard still");
+        assert_eq!(shares(Playing { mixing: true, mix_from: Some(0), ..hears(1) }), [0, 1, 2], "mixed out of");
+        assert_eq!(shares(Playing { mix_from: Some(0), ..hears(1) }), [0, 1, 2], "over, and kept a while");
+        session.moved_to(5);
+        assert_eq!(shares(hears(1)), [0, 1, 2, 5, 6], "a jump shares nothing it passes over");
+        assert_eq!(shares(hears(5)), [0, 1, 2, 5, 6]);
+        session.moved_to(6);
+        assert_eq!(shares(hears(6)), [1, 2, 5, 6, 7], "the one over longest goes");
+        session.moved_to(1);
+        assert_eq!(shares(hears(1)), [1, 2, 5, 6, 7], "back to one still shared");
+        remote.stop();
     }
 
     /// The addresses a plugin's songs are resolved to for a jam's guests come on a thread of their own:

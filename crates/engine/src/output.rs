@@ -65,6 +65,18 @@ pub trait AudioOutput: Send {
     /// The next resume follows a host. The engine can correct the first burst
     /// once the device has reported a presentation timestamp.
     fn prepare_guest_start(&mut self) {}
+    /// How long before its first sample is to be heard a resume wants to come, µs, for an output that can
+    /// be told that moment ([`AudioOutput::start_at`]); 0: it starts as soon as it can.
+    fn start_lead_us(&self) -> i64 {
+        0
+    }
+    /// The first sample after the next resume is to be heard `in_us` from now.
+    fn start_at(&mut self, _in_us: i64) {}
+    /// Whether the device can tell when a sample is heard: a start with a moment to keep waits until it
+    /// can, where a device just opened reads its own clock wrong for a moment.
+    fn keeps_time(&self) -> bool {
+        true
+    }
     /// Of [`AudioOutput::latency_us`], what the device has mixed already and sends on to the ear (a
     /// Bluetooth link's): a sound change comes no sooner for dropping it.
     fn mixed_us(&self) -> u64 {
@@ -1040,8 +1052,18 @@ impl RingTrack {
         self.output.start_latency_us()
     }
 
-    pub(crate) fn prepare_guest_start(&mut self) {
+    pub(crate) fn start_lead_us(&self) -> i64 {
+        self.output.start_lead_us()
+    }
+
+    pub(crate) fn keeps_time(&self) -> bool {
+        self.output.keeps_time()
+    }
+
+    /// The next resume follows a host, its first sample to be heard `in_us` from now.
+    pub(crate) fn prepare_guest_start(&mut self, in_us: i64) {
         self.output.prepare_guest_start();
+        self.output.start_at(in_us);
     }
 
     /// The device pulls in bursts ([`AudioOutput::bursts`]).

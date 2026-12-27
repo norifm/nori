@@ -626,6 +626,9 @@ impl Files for Paired {
     fn place(&self) -> MusicPlace { MusicPlace::Device }
     fn list(&self, _: &[String]) -> Option<Vec<FoundFile>> { None }
 
+    // The path is a format hint. Reading the song requires a request to the paired device.
+    fn is_file(&self, _: &str) -> bool { false }
+
     fn open(&self, _: &str) -> io::Result<Box<dyn MediaSource>> {
         let mut file = Reading { song: self.clone(), at: 0, len: None, start: 0, block: Vec::new() };
         file.fill()?;

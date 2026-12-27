@@ -111,6 +111,48 @@ fn account(id: &str) -> SavedServer {
     SavedServer { id: id.into(), url: "http://music.test".into(), user: "u".into(), password: "p".into(), ..Default::default() }
 }
 
+#[test]
+fn an_unreadable_copy_plays_the_original_server_song() {
+    let dir = nori_testdir::TempDir::new("copy-fallback");
+    let db = dir.join("nori.db").to_string_lossy().into_owned();
+    let music = dir.join("music");
+    std::fs::create_dir(&music).unwrap();
+    let path = music.join("tone.wav");
+    let bytes = tone(440.0);
+    std::fs::write(&path, &bytes).unwrap();
+    let (core, client) = common::own_core(&dir, |_| {});
+    let kinds = nori_core::providers::Kinds::builtin();
+    kinds.set_files(Arc::new(nori_local::Disk::folders()));
+    core.use_kinds(kinds);
+    core.configure_profile(SavedServer { id: "test".into(), kind: ServerKind::Group, members: vec!["nd".into(), "local".into()], ..Default::default() }).unwrap();
+    let local = SavedServer { id: "local".into(), kind: ServerKind::Local, folders: vec![music.to_string_lossy().into_owned()], ..Default::default() };
+    for member in [account("nd"), local] {
+        core.clone().open_source(db.clone(), member, Arc::new(NoApi::default()), Default::default()).unwrap();
+    }
+    let song = Song { id: "1".into(), title: "Tone".into(), duration: SECS as u32, suffix: "wav".into(), path: Some("tone.wav".into()), size: bytes.len() as u64, ..Default::default() };
+    nori_core::db::index(&mut nori_core::db::open(&db, "nd").unwrap(), &[], &[], &[song]).unwrap();
+    nori_core::transport::block_on(client.sync_automatic(true)).unwrap();
+    let song = core.songs_page("title".into(), false, false, 0, 0, 0).unwrap().songs.remove(0);
+    assert_eq!(song.source.as_deref(), Some("nd"));
+    std::fs::write(&path, b"damaged since the scan").unwrap();
+    assert!(client.file_of(&song.key()).is_some(), "the file is still present");
+    core.session.register(vec![song.clone()]);
+    core.session.set(vec![song.key()], Some(0), false, None);
+    let server = Arc::new(Server { songs: vec![("u", Arc::new(bytes))], asked: Mutex::default() });
+    let analyses = Analyses::of(client.clone());
+    let library = CoreLibrary { client, bytes: server.clone(), store: None, analyses: analyses.clone() };
+    let card = Card::new();
+    let clock = Virtual::default();
+    let engine = common::Running(Engine::start_on(library, CoreApp::new(core.session.clone(), analyses), CoreQueue(core.session.clone()), Box::new(card.clone()), None, Config::default(), clock.clone(), |_| {}));
+    let time = Stepper::new(clock, card.pull.clone());
+    engine.play_at(0, 0);
+    assert!(time.until(Duration::from_secs(20), || engine.status().state == State::Ended), "{:?}", engine.status());
+    let asked = server.asked.lock();
+    assert_eq!(asked.len(), 1);
+    assert!(asked[0].contains("/rest/stream?") && asked[0].contains("&id=1"));
+    assert!((card.last_second_hz() - 440.0).abs() < 5.0);
+}
+
 /// Profile `id`'s own view of the database at `db`, opened as a client opens it: its core and client.
 fn profile(db: &str, id: &str) -> (Arc<Core>, Arc<Client>) {
     let core = Core::new(db.into(), id.into(), Default::default()).unwrap();
