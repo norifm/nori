@@ -545,6 +545,14 @@ impl<'a> OnItsWay<'a> {
             Some(p) if key.source.is_none() && p.key.source.is_some() => (p.profile.clone(), p.key.clone()),
             _ => (Arc::downgrade(&profile.core), key.clone()),
         };
+        // A member write may also have started first. If the group request fails,
+        // that earlier write can still determine the mark the group must announce.
+        if key.source.is_some() {
+            for p in pending.iter_mut().filter(|p| p.active(kind, &key.id) && p.key.source.is_none()) {
+                p.profile = profile.clone();
+                p.key = key.clone();
+            }
+        }
         let ticket = Arc::new(());
         pending.push(PendingStar { kind, key, profile, ticket: ticket.clone(), on, fallback, deferred, observers: Vec::new() });
         Self { core, ticket: Some(ticket), marked }

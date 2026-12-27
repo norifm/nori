@@ -8047,19 +8047,27 @@ mod tests {
         let (dir, group, wire, _) = crate::sources::tests::saved_group();
         let (remote, sends) = with_nearby_phone(&group, &dir);
         let source = group.core.source("a").unwrap();
-        *wire.held.lock() = true;
-        let mut local = std::pin::pin!(group.clone().star_in(Some("a".into()), Song, "1".into(), false, Arc::new(Quiet)));
-        assert!(local.as_mut().now_or_never().is_none());
-        // A paired device writes directly to the member that owns the files.
-        let mut paired = std::pin::pin!(crate::providers::hosted::answer_write(&source, wire::HostWrite::Star { kind: Song, id: "1".into(), on: false }));
-        assert!(paired.as_mut().now_or_never().is_none());
-        wire.release();
-        wire.answer(OK);
-        block(local).unwrap();
-        assert!(announced_favorites(&sends).is_empty());
-        wire.answer(OK);
-        block(paired).unwrap();
-        assert_eq!(announced_favorites(&sends), [false]);
+        for member_first in [false, true] {
+            source.core.stars.lock().insert(Song, "1".into(), true);
+            *wire.held.lock() = true;
+            let mut local = std::pin::pin!(group.clone().star_in(Some("a".into()), Song, "1".into(), false, Arc::new(Quiet)));
+            // A paired device writes directly to the member that owns the files.
+            let mut paired = std::pin::pin!(crate::providers::hosted::answer_write(&source, wire::HostWrite::Star { kind: Song, id: "1".into(), on: false }));
+            if member_first {
+                assert!(paired.as_mut().now_or_never().is_none());
+                assert!(local.as_mut().now_or_never().is_none());
+            } else {
+                assert!(local.as_mut().now_or_never().is_none());
+                assert!(paired.as_mut().now_or_never().is_none());
+            }
+            wire.release();
+            wire.answer(if member_first { REFUSED } else { OK });
+            assert_eq!(block(local).is_err(), member_first);
+            assert!(announced_favorites(&sends).is_empty());
+            wire.answer(OK);
+            block(paired).unwrap();
+            assert_eq!(announced_favorites(&sends), [false]);
+        }
         remote.stop();
     }
 
