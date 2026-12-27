@@ -55,6 +55,13 @@ fn restore_intro(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ear: 
     if pickup.iter().filter(|&&v| -0.5 * f32::from(v) >= b.lufs - moves::LEAD_UNDER_DB).count() * 2 > pickup.len() {
         return None;
     }
+    // Keep an entry that can already expose the whole verse and
+    // release the old band on the bass change.
+    if m.noise.is_some() {
+        let mut opening = m.clone();
+        super::open_verse(&mut opening, a, b, a.duration_ms);
+        if opening.in_fade_end_ms < m.in_fade_end_ms && opening.out_fade_end_ms < m.out_fade_end_ms { return None; }
+    }
     let mut q = m.clone();
     q.in_start_ms = cue;
     let fade = (((first - cue) as f64 / m.tempo_ratio).round() as i64 - beat / 3).min(7 * beat);
@@ -77,10 +84,17 @@ fn restore_intro(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ear: 
         q.low_pass.as_mut()?.end_ms = m.low_pass?.end_ms.min(end);
         if !place(&mut q) { return None; }
     }
-    let line = q.wall_of_in_song((first - cue) as f64).round() as i64;
+    let line = q.wall_of_in_song((first - q.in_start_ms) as f64).round() as i64;
     if line < q.in_fade_end_ms || line > swap.at_ms { return None; }
-    let window = Window { start_ms: (line - 4 * beat).max(q.in_delay_ms), end_ms: (swap.at_ms + 4 * beat).min(q.out_fade_end_ms) };
-    clear_line(&mut q, window, -5.0, -2.75);
+    let start_ms = (line - 4 * beat).max(q.in_delay_ms);
+    // If the original mix held the singer back, take the competing
+    // mids out of the old deck before the first syllable instead.
+    if m.vocal_duck.is_some_and(|d| d.until_ms > line) {
+        clear_line(&mut q, Window { start_ms, end_ms: line }, -8.0, -3.0);
+    } else {
+        let end_ms = (swap.at_ms + 4 * beat).min(q.out_fade_end_ms);
+        clear_line(&mut q, Window { start_ms, end_ms }, -5.0, -2.75);
+    }
     if covered(&ear.hear(m), &ear.hear(&q)) { return None; }
     q.reason = "beat-matched, opening the instrumental before the first word".into();
     Some(q)

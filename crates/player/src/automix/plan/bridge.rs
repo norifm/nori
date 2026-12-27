@@ -4837,8 +4837,21 @@ mod tests {
         let q = play(&m, &b).expect("a verse was buried under an instrumental ending");
         assert!(q.in_start_ms < m.in_start_ms && q.vocal_duck.is_none());
         assert_eq!(q.bass_swap, m.bass_swap);
-        assert!(q.in_fade_end_ms as f64 <= q.wall_of_in_song((b.vocal_start_ms - q.in_start_ms) as f64));
+        let line = q.wall_of_in_song((b.vocal_start_ms - q.in_start_ms) as f64).round() as i64;
+        assert!(q.in_fade_end_ms <= line);
+        assert_eq!(q.out_eq.unwrap().mid.unwrap().window.end_ms, line);
         assert!(warp::entrance_holds(&q, &warp::Kept::of(&a, &b), 12_500.0));
+        // A shorter handoff can already release the old band on the
+        // bass change. Keep that opening instead of extending the solo.
+        let mut shorter = m.clone();
+        let window = Window { start_ms: 9_000, end_ms: 12_000 };
+        shorter.noise = Some(crate::types::NoiseSweep { window, from_hz: 500.0, to_hz: 9_000.0, db: -18.0 });
+        shorter.fader_ride = Some(crate::types::FaderRide { window, db: -9.0, outgoing: false, approach: None });
+        shorter.high_pass = Some(crate::types::Sweep { start_ms: 9_000, end_ms: 12_000, from_hz: 40.0, to_hz: 300.0 });
+        shorter.low_pass = Some(super::super::low_pass(12_500, 20_000, 800.0));
+        assert!(play(&shorter, &b).is_none());
+        open_verse(&mut shorter, &a, &b, a.duration_ms);
+        assert!(shorter.in_fade_end_ms <= 4_200 && shorter.out_fade_end_ms == 12_500);
         m.in_fade_end_ms = 4_100;
         assert!(play(&m, &b).is_none(), "the fader is already up");
         m.in_fade_end_ms = 10_000;
