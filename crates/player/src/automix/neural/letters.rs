@@ -57,25 +57,35 @@ impl Block {
         Self { along: w.floats(KERNEL * width), shift: w.floats(width), up: Linear::load(w, width, 2 * width), down: Linear::load(w, 2 * width, width), dilation }
     }
 
-    fn apply_all<const N: usize>(blocks: &[Self], x: &mut [f32]) {
-        let x = x.as_chunks_mut::<N>().0;
-        // Reuse one input chunk, its double-width projection, and a few earlier rows.
-        let past = if x.len() > ROWS { blocks.iter().map(|b| KERNEL / 2 * b.dilation).max().unwrap_or(0) } else { 0 };
-        let mut scratch = vec![0.; (x.len().min(ROWS) * 3 + past) * N];
-        for block in blocks {
-            block.apply(x, &mut scratch);
-        }
+    /// Input rows that can reach any retained output through this stack.
+    fn context(blocks: &[Self], keep: std::ops::Range<usize>, n: usize) -> std::ops::Range<usize> {
+        let reach: usize = blocks.iter().map(|b| KERNEL / 2 * b.dilation).sum();
+        keep.start.saturating_sub(reach)..(keep.end + reach).min(n)
     }
 
-    fn apply<const N: usize>(&self, x: &mut [[f32; N]], scratch: &mut [f32]) {
+    /// The slow projection can reuse the workspace once the blocks finish.
+    fn apply_all<const N: usize>(blocks: &[Self], x: &mut [f32]) -> Vec<f32> {
+        let x = x.as_chunks_mut::<N>().0;
+        // Hold the same number of activations for either channel width.
+        let rows = ROWS * WIDE / N;
+        // Reuse one input chunk, its double-width projection, and a few earlier rows.
+        let past = if x.len() > rows { blocks.iter().map(|b| KERNEL / 2 * b.dilation).max().unwrap_or(0) } else { 0 };
+        let mut scratch = vec![0.; (x.len().min(rows) * 3 + past) * N];
+        for block in blocks {
+            block.apply(x, &mut scratch, rows);
+        }
+        scratch
+    }
+
+    fn apply<const N: usize>(&self, x: &mut [[f32; N]], scratch: &mut [f32], rows: usize) {
         let radius = KERNEL / 2 * self.dilation;
-        debug_assert!(radius <= ROWS);
+        debug_assert!(radius <= rows);
         let (mut up, mut down) = (self.up.weights.unpack(), self.down.weights.unpack());
-        let count = x.len().min(ROWS);
+        let count = x.len().min(rows);
         let (heard, rest) = scratch.as_chunks_mut::<N>().0.split_at_mut(count);
         let (mixed, previous) = rest.split_at_mut(2 * count);
-        for first in (0..x.len()).step_by(ROWS) {
-            let last = (first + ROWS).min(x.len());
+        for first in (0..x.len()).step_by(rows) {
+            let last = (first + rows).min(x.len());
             let heard = &mut heard[..last - first];
             for (row, to) in heard.iter_mut().enumerate() {
                 to.copy_from_slice(&self.shift);
@@ -207,9 +217,21 @@ impl LetterModel {
         h
     }
 
-    /// How likely each letter is, as logarithms and twice for each frame, and logits for someone singing and for a syllable
-    /// that starts.
-    fn run(&self, x: &[[f32; BANDS]]) -> (Vec<[f32; KINDS]>, Vec<[f32; 2]>) {
+    /// Add each slow frame to the group it describes without projecting the entire window at once.
+    fn add_slow(&self, h: &mut [f32], low: &[f32], mut change: Vec<f32>) {
+        let batch = (change.len() / WIDTH).max(1);
+        let mut weights = self.more.weights.unpack();
+        for (high, low) in h.chunks_mut(batch * SLOW * WIDTH).zip(low.chunks(batch * WIDE)) {
+            let change = &mut change[..low.len() / WIDE * WIDTH];
+            self.more.apply_into(&mut weights, low, change);
+            for (rows, more) in high.chunks_mut(SLOW * WIDTH).zip(change.as_chunks::<WIDTH>().0) {
+                rows.as_chunks_mut::<WIDTH>().0.iter_mut().for_each(|row| super::network::add(row, more));
+            }
+        }
+    }
+
+    /// The full window supplies context, but only the retained frames need letter and event scores.
+    fn run(&self, x: &[[f32; BANDS]], keep: std::ops::Range<usize>, out: &mut Sung) {
         let mut h = self.features(x);
         let (before, after) = self.blocks.split_at(self.blocks.len() / 2);
         Block::apply_all::<WIDTH>(before, &mut h);
@@ -217,26 +239,36 @@ impl LetterModel {
         h.resize(frames.next_multiple_of(SLOW * WIDTH), 0.);
         let mut low = self.less.apply(&h);
         h.truncate(frames);
-        Block::apply_all::<WIDE>(&self.slow, &mut low);
-        relu(&mut low);
-        for (rows, more) in h.chunks_mut(SLOW * WIDTH).zip(self.more.apply(&low).as_chunks::<WIDTH>().0) {
-            rows.as_chunks_mut::<WIDTH>().0.iter_mut().for_each(|row| super::network::add(row, more));
-        }
-        drop(low);
-        Block::apply_all::<WIDTH>(after, &mut h);
-        for row in h.as_chunks_mut::<WIDTH>().0 {
+        // Work back from the requested outputs. A group touched even at one end
+        // needs its entire slow frame, plus the history used by the slow blocks.
+        let middle = Block::context(after, keep.clone(), x.len());
+        let groups = middle.start / SLOW..middle.end.div_ceil(SLOW);
+        let slow = Block::context(&self.slow, groups.clone(), low.len() / WIDE);
+        let scratch = Block::apply_all::<WIDE>(&self.slow, &mut low[slow.start * WIDE..slow.end * WIDE]);
+        let active = &mut low[groups.start * WIDE..groups.end * WIDE];
+        relu(active);
+        self.add_slow(&mut h[groups.start * SLOW * WIDTH..(groups.end * SLOW * WIDTH).min(frames)], active, scratch);
+        Block::apply_all::<WIDTH>(after, &mut h[middle.start * WIDTH..middle.end * WIDTH]);
+        let kept = &mut h[keep.start * WIDTH..keep.end * WIDTH];
+        for row in kept.as_chunks_mut::<WIDTH>().0 {
             row.iter_mut().zip(self.gain.iter().zip(&self.shift)).for_each(|(v, (gain, shift))| *v = (*v * gain + shift).max(0.));
         }
-        let (mut letters, mut events) = (Vec::with_capacity(2 * x.len()), Vec::with_capacity(x.len()));
-        for row in self.heads.apply(&h).as_chunks::<{ 2 * KINDS + 2 }>().0 {
+        // Each slow row has room for all four frames of logits, including the final partial group.
+        const SCORES: usize = 2 * KINDS + 2;
+        const { assert!(SLOW * SCORES <= WIDE) };
+        low.truncate(keep.len() * SCORES);
+        self.heads.apply_into(&mut self.heads.weights.unpack(), kept, &mut low);
+        drop(h);
+        out.letters.reserve(2 * keep.len());
+        out.events.reserve(keep.len());
+        for row in low.as_chunks::<SCORES>().0 {
             for some in row.as_chunks::<KINDS>().0 {
                 let top = some.iter().copied().fold(f32::MIN, f32::max);
                 let total = top + some.iter().map(|v| (v - top).exp()).sum::<f32>().ln();
-                letters.push(some.map(|v| v - total));
+                out.letters.push(some.map(|v| v - total));
             }
-            events.push([row[2 * KINDS], row[2 * KINDS + 1]]);
+            out.events.push([row[2 * KINDS], row[2 * KINDS + 1]]);
         }
-        (letters, events)
     }
 }
 
@@ -267,9 +299,7 @@ impl LetterListener {
     /// Answers `count` frames.
     fn read(&mut self, count: usize) {
         let (from, to) = (self.answered, self.answered + count);
-        let (letters, events) = self.model.run(&self.frames[..(to + EDGE).min(self.frames.len())]);
-        self.sung.letters.extend(&letters[2 * from..2 * to]);
-        self.sung.events.extend(&events[from..to]);
+        self.model.run(&self.frames[..(to + EDGE).min(self.frames.len())], from..to, &mut self.sung);
         let gone = to.saturating_sub(EDGE);
         self.frames.drain(..gone);
         self.answered = to - gone;
@@ -375,6 +405,21 @@ impl Spectrum {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keeping_one_frame_between_cuts_preserves_both_sides() {
+        let model = LetterModel::bundled();
+        let n = 2 * EDGE + 7;
+        let frames: Vec<_> = (0..n).map(|t| std::array::from_fn(|b| ((t * 13 + b * 3) % 97) as f32 / 24.)).collect();
+        let mut all = Sung::default();
+        model.run(&frames, 0..n, &mut all);
+        // Both cuts are inside one slow group. The final group is incomplete.
+        let mut joined = Sung::default();
+        for keep in [0..EDGE + 1, EDGE + 1..EDGE + 2, EDGE + 2..n] {
+            model.run(&frames, keep, &mut joined);
+        }
+        assert!(all == joined);
+    }
 
     #[test]
     fn a_chunk_boundary_never_sounds_like_a_gap() {
