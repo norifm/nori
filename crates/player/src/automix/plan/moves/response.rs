@@ -367,6 +367,7 @@ pub(in crate::automix::plan) fn answer_ending(old: &TransitionPlan, p: &Pair, b:
     let reply = pickup::opening_tag(old, p, b, beat)
         .or_else(|| after_acoustic(old, a, b, next.round() as i64))
         .or_else(|| pickup::meet_break(old, a, b, pulse))
+        .or_else(|| pickup::before_break(old, p, b, pulse, next))
         .or_else(|| pickup::last_crash(old, p, b, beat, kick))
         .or_else(|| pickup::final_strike(old, a, b, beat, next.round() as i64));
     let mut m = if let Some(join) = reply {

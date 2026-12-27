@@ -372,6 +372,53 @@ pub(super) fn opening_tag(old: &TransitionPlan, p: &Pair, b: &TrackAnalysis, bea
     Some(m)
 }
 
+/// A long instrumental ending can thin out before a late drop cue.
+/// Run the drumless opening over the last full groove so the voice
+/// comes in as the band drops away, ahead of the incoming bass.
+pub(super) fn before_break(old: &TransitionPlan, p: &Pair, b: &TrackAnalysis, pulse: f64, next: f64) -> Option<TransitionPlan> {
+    let a = p.a;
+    let cue = music_start(Some(b), p.room.in_dur);
+    let hit = b.intro_end_ms;
+    let lead = hit.checked_sub(cue)?;
+    if !p.s.bass_swap || a.stop_ms > 0 || a.exit_ms > 0 || cue < 0 || !(1..=MAX_SKIP_MS).contains(&lead)
+        || old.in_start_ms < hit + (4.0 * next) as i64
+        || b.vocal_start_ms < cue + 2 * lead / 3 || b.vocal_start_ms > hit
+        || (lead as f64) < 4.0 * pulse || hit >= p.room.in_dur
+        || !b.intro_beats.iter().any(|x| x.sure && x.downbeat && x.at_ms.abs_diff(hit) <= 35) {
+        return None;
+    }
+    let head = b.head.as_ref()?;
+    let kit = head.part(ear::DRUMS);
+    let voice = head.part(ear::VOICE);
+    if active(levels(kit, 0, cue as f64, hit as f64 - STEP as f64)?, b.lufs - NO_DRUMS_DB) > NO_DRUMS_SHARE
+        || active(levels(voice, 0, hit as f64, hit as f64 + 4.0 * next)?, b.lufs - LEAD_UNDER_DB) < 0.5 {
+        return None;
+    }
+    let t = |beats: f64| (pulse * beats).round() as i64;
+    let end = Ending::of(a, p.room.out_dur);
+    let at = a.outro_bars.windows(3).rev().find(|w| {
+        w[0].level_db >= -8.0 && w[1..].iter().all(|bar| bar.level_db <= -10.0 && bar.level_db <= w[0].level_db - 6.0)
+            && w[1].start_ms + t(4.0) <= old.out_start_ms + old.in_delay_ms
+            && end.skipped((w[1].start_ms + t(7.0)) as f64) <= MAX_SKIP_MS as f64
+    })?[1].start_ms;
+    let start = at - lead;
+    if sings_after(a, start as f64) || !drums_on(a, start as f64, at as f64) || cue + lead + t(7.0) > p.room.in_dur {
+        return None;
+    }
+    let mut m = handover(TransitionKind::MixRampFade, start as f64, 0.0, cue as f64, (lead + t(7.0)) as f64);
+    m.in_fade_end_ms = 2 * lead / 3;
+    m.out_fade_start_ms = lead - t(1.5);
+    m.out_fade_end_ms = lead + t(1.5);
+    m.out_tail = Some(Tail { db: -10.0, end_ms: m.duration_ms });
+    m.high_pass = Some(Sweep { start_ms: lead - t(2.0), end_ms: m.duration_ms, from_hz: 20.0, to_hz: 430.0 });
+    m.bass_swap = Some(BassSwap { at_ms: lead - t(0.6), len_ms: t(0.6), cut_hz: BASS_CUT_HZ });
+    let release = (8.0 * next).round() as i64;
+    let window = Window { start_ms: lead, end_ms: (lead + release).min(m.duration_ms + crate::automix::mixer::SOLO_RELEASE_MS) };
+    m.fader_ride = Some(FaderRide { outgoing: false, approach: None, window, db: -4.0 });
+    m.reason = "first line over the break in the instrumental ending".into();
+    Some(m)
+}
+
 /// Two quiet sections can line up even with the faders wide open.
 /// If the kit and the voice have both fallen away, move the whole
 /// pickup so the new drums answer the last accent of the band.

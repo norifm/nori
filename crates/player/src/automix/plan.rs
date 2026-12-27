@@ -7367,6 +7367,42 @@ mod tests {
     }
 
     #[test]
+    fn bring_the_first_line_over_the_groove_before_two_quiet_bars() {
+        let (mut old, mut a, mut b) = last_kit();
+        a.outro_bars = bars(212_120., 2_000., 12, |i| if (4..6).contains(&i) { held_back(i) } else { band(i) });
+        b.silence_start_ms = 0;
+        b.vocal_start_ms = 7_000;
+        b.intro_end_ms = 8_000;
+        b.intro_beats[0].at_ms = b.intro_end_ms;
+        b.drop_ms = 18_000;
+        let hit = (b.intro_end_ms / Edge::LEVEL_MS) as usize;
+        let first = (b.vocal_start_ms / Edge::LEVEL_MS) as usize;
+        let head = b.head.as_mut().unwrap();
+        head.parts[..Edge::LEVELS].fill(160);
+        head.parts[3 * Edge::LEVELS + first..].fill(22);
+        old.in_start_ms = b.drop_ms;
+        old.out_start_ms = 232_000;
+        let play = |a: &TrackAnalysis, b: &TrackAnalysis| moves::answer_ending(&old, &unmatched(a, b, &dj()), b);
+        let m = play(&a, &b).expect("the old cue missed the entire first line");
+        assert_eq!(hits_at(&m, b.intro_end_ms), a.outro_bars[4].start_ms);
+        assert_eq!(m.in_start_ms, 0);
+        assert!(m.in_fade_end_ms < b.vocal_start_ms);
+        assert_eq!(swap_at(&m), b.intro_end_ms);
+        check_skip(&m, &a, &b, a.duration_ms);
+        a.vocal_end_ms = 221_000;
+        assert!(play(&a, &b).is_none(), "keep the final line");
+        a.vocal_end_ms = 0;
+        b.head.as_mut().unwrap().parts[..hit].fill(22);
+        assert!(play(&a, &b).is_none(), "two kits at different speeds");
+        b.head.as_mut().unwrap().parts[..hit].fill(160);
+        b.head.as_mut().unwrap().parts[3 * Edge::LEVELS..].fill(160);
+        assert!(play(&a, &b).is_none(), "no voice to carry the break");
+        b.head.as_mut().unwrap().parts[3 * Edge::LEVELS + first..].fill(22);
+        a.outro_bars[5] = BarProfile { start_ms: 222_120, ..band(5) };
+        assert!(play(&a, &b).is_none(), "only a short dip");
+    }
+
+    #[test]
     fn answer_the_sustained_last_note_instead_of_losing_the_refrain() {
         let (_, mut a, mut b) = last_kit();
         let n = Edge::LEVELS;
