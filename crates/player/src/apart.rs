@@ -381,9 +381,16 @@ impl<R: Reading> Work<R> {
         }
         if !self.reading.fill() {
             self.ended = true;
-            // Its bytes ran out, not the song: what is missing would be heard as silence.
-            let there = self.reading.error().is_none() && self.next >= self.to - spare;
-            return if there { Step::More } else { Step::Done };
+            if self.reading.error().is_some() { return Step::Done; }
+            if self.next >= self.to - spare { return Step::More; }
+            // The plan uses the nearest millisecond of music and
+            // Spans::passage rounds a bent ending up. Allow the extra
+            // millisecond only at the decoder's actual end of song.
+            let end = self.reading.duration_us();
+            let wanted = (self.passage.to_ms - SPARE_MS) * 1_000;
+            let complete = end > 0 && (wanted - 1_500..wanted).contains(&end)
+                && self.next >= frame_at(end, self.reading.format().rate);
+            return if complete { Step::More } else { Step::Done };
         }
         let have = self.reading.buffer().len() / fb;
         // An empty one says nothing of its place.

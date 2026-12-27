@@ -157,6 +157,33 @@ fn a_high_rate_does_not_make_an_unbounded_passage() {
 }
 
 #[test]
+fn a_tempo_bend_can_end_a_fraction_of_a_millisecond_past_the_last_frame() {
+    let song = song(7);
+    let mut m = mix();
+    m.out_start_ms = 1_000;
+    m.out_unsung_from_ms = Some(5_800);
+    m.duration_ms = 5_800;
+    m.out_fade_start_ms = 4_000;
+    m.out_fade_end_ms = m.duration_ms;
+    m.bend = Some(crate::types::Bend { start_ms: 0, end_ms: m.duration_ms });
+    m.tempo_ratio = 2_900.0 / 3_100.4;
+    let s = Spans::ending(&m).unwrap();
+    assert_eq!(s.passage().1, 7_001 + SPARE_MS);
+    let make = |song: &[i16], held| {
+        let p = Passage::new(s.passage());
+        worked(&p, Read { held, ..Read::new(song, Encoding::Pcm16) });
+        p.done()
+    };
+    let frames = song.len() / 2;
+    assert_eq!(make(&song, frames), Some(true));
+    assert_eq!(make(&song[..song.len() - 2], frames - 1), Some(true), "duration rounded to 7000 ms");
+    assert_eq!(make(&song, frames - 1), Some(false), "missing bytes before EOF");
+    let beyond = Passage::new((5_300, 7_002 + SPARE_MS));
+    worked(&beyond, Read::new(&song, Encoding::Pcm16));
+    assert_eq!(beyond.done(), Some(false));
+}
+
+#[test]
 fn a_passage_nobody_wants_or_without_its_bytes_is_given_up() {
     let song = song(7);
     // The bytes at hand end inside it.
