@@ -348,8 +348,9 @@ impl Spectrum {
         let wide = rate / size as f64 / (LEARNED.1 / LEARNED.0);
         let gain = f64::from(GAIN) / LEARNED.0.sqrt() * LEARNED.0 / long as f64 * wide;
         let bank = Bank::new(rate, size, bins, SPAN, gain as f32);
+        let used = bank.bins();
         let scratch = vec![Complex32::default(); fft.get_inplace_scratch_len()];
-        Self { rate, channels: channels.max(1), kept: vec![0.; long / 2], first: 0, made: 0, fft, size, window, bank, work: vec![Complex32::default(); size], scratch, magnitude: vec![0.; bins] }
+        Self { rate, channels: channels.max(1), kept: vec![0.; long / 2], first: 0, made: 0, fft, size, window, bank, work: vec![Complex32::default(); size], scratch, magnitude: vec![0.; used] }
     }
 
     /// The first sample of a frame's window. Half a window of silence comes before the song.
@@ -358,8 +359,14 @@ impl Spectrum {
     }
 
     fn feed(&mut self, samples: &[f32], out: &mut Vec<[f32; BANDS]>) {
-        let share = 1. / self.channels as f32;
-        self.kept.extend(samples.chunks_exact(self.channels).map(|c| c.iter().sum::<f32>() * share));
+        match self.channels {
+            1 => self.kept.extend_from_slice(samples),
+            2 => self.kept.extend(samples.as_chunks::<2>().0.iter().map(|c| c.iter().sum::<f32>() * 0.5)),
+            n => {
+                let share = 1. / n as f32;
+                self.kept.extend(samples.chunks_exact(n).map(|c| c.iter().sum::<f32>() * share));
+            }
+        }
         while self.start(self.made + 1) + self.window.len() <= self.first + self.kept.len() {
             self.two(out);
         }
@@ -368,7 +375,8 @@ impl Spectrum {
     /// Two frames with one transform.
     fn two(&mut self, out: &mut Vec<[f32; BANDS]>) {
         let [a, b] = [0, 1].map(|k| self.start(self.made + k) - self.first);
-        self.work.fill(Complex32::default());
+        // The loop below overwrites both halves of each windowed sample.
+        self.work[self.window.len()..].fill(Complex32::default());
         for (i, (to, w)) in self.work.iter_mut().zip(&self.window).enumerate() {
             *to = Complex32::new(self.kept[a + i] * w, self.kept[b + i] * w);
         }
@@ -419,6 +427,26 @@ mod tests {
             model.run(&frames, keep, &mut joined);
         }
         assert!(all == joined);
+    }
+
+    #[test]
+    fn stereo_windows_use_only_the_spectrum_the_bands_cover() {
+        for rate in [16_000, 44_100, 48_000, 96_000] {
+            let samples: Vec<f32> = (0..16_385).map(|i| (i as f32 * 0.13).sin()).collect();
+            let mono: Vec<f32> = samples.as_chunks::<2>().0.iter().map(|c| (c[0] + c[1]) * 0.5).collect();
+            let mut reference = Spectrum::new(rate, 1);
+            reference.magnitude.resize(reference.size / 2 + 1, 0.);
+            let mut expected = Vec::new();
+            reference.feed(&mono, &mut expected);
+            reference.finish(&mut expected);
+            let mut stereo = Spectrum::new(rate, 2);
+            let mut actual = Vec::new();
+            for chunk in samples.chunks(514) {
+                stereo.feed(chunk, &mut actual);
+            }
+            stereo.finish(&mut actual);
+            assert_eq!(actual, expected);
+        }
     }
 
     #[test]

@@ -57,6 +57,11 @@ impl<const BANDS: usize> Bank<BANDS> {
         Self { filters, weights, gain }
     }
 
+    /// Only bins covered by the ordered, overlapping filters need a magnitude.
+    pub(super) fn bins(&self) -> usize {
+        self.filters.last().map_or(0, |(first, weights)| first + weights.len())
+    }
+
     /// Each band before the logarithm.
     pub(super) fn energies(&self, magnitude: &[f32]) -> [f32; BANDS] {
         let mut row = [0.; BANDS];
