@@ -3,13 +3,14 @@
 // computer.
 //
 //   python3 web/serve.py --port 8081 --server http://localhost:4533 --sync SYNC_SERVER [--kbps N] [--delay MS] [--octo]
-//   node web/check/jam-sync.mjs mix|move http://localhost:8081/ [--start-within S] [--trace FILE]
+//   node web/check/jam-sync.mjs mix|move http://localhost:8081/ [--automix DJ] [--start-within S] [--trace FILE]
 //
 // The guest is a new browser that opens the invite, with no account: signed in to the host's server it would stream
 // with that account and never touch the jam's share. It joins in the middle of a song and starts to listen. mix: the
 // host's song mixes into the next one, the host seeks, and skips to another song. move: the jam and its music go to the
-// host's other browser, and back. Through all of it the guest plays, in step with the host. A slow server (--kbps) needs
-// a longer --start-within than the 2.5 s asked for.
+// host's other browser, and back. Through all of it the guest plays, in step with the host. DJ mixes are the longest
+// ones, so a guest is likelier to join near one. A slow server (--kbps) needs a longer --start-within than the 2.5 s
+// asked for.
 import fs from "node:fs";
 import puppeteer from "puppeteer-core";
 import { parseArgs } from "node:util";
@@ -18,10 +19,10 @@ import { album } from "./fixtures.mjs";
 import { signIn } from "./signin.mjs";
 import { beside, loud, recording, tap } from "./tap.mjs";
 
-const { values, positionals } = parseArgs({ allowPositionals: true, options: { "start-within": { type: "string", default: "2.5" }, trace: { type: "string" } } });
+const { values, positionals } = parseArgs({ allowPositionals: true, options: { automix: { type: "string", default: "SMOOTH" }, "start-within": { type: "string", default: "2.5" }, trace: { type: "string" } } });
 const [scene, url] = positionals;
 if (!["mix", "move"].includes(scene) || !url) {
-  console.error("usage: node web/check/jam-sync.mjs mix|move URL [--start-within S] [--trace FILE]");
+  console.error("usage: node web/check/jam-sync.mjs mix|move URL [--automix SMOOTH|DJ] [--start-within S] [--trace FILE]");
   process.exit(2);
 }
 const args = ["--autoplay-policy=no-user-gesture-required", "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows"];
@@ -71,7 +72,7 @@ if (desk) {
   step("paired");
 }
 await ask(host, "setting", "crossfadeSec", "0");
-await ask(host, "setting", "autoMix", "SMOOTH");
+await ask(host, "setting", "autoMix", values.automix);
 const songs = [];
 for (const n of [1, 2, 3, 4]) {
   const { id } = await album(host, `Floor ${n}`, "Nori Beats");
@@ -168,9 +169,11 @@ const pages = [host, guest, ...(desk ? [desk] : [])];
 
 const [h, g, d] = await Promise.all(pages.map(recording));
 const lines = [];
+// Short enough that a correction gliding a few ms a second still sounds alike.
+const HEARD_MS = 250;
 for (let t = pressed; t < ended - 1500; t += 250) {
   // Beside whichever of the host's browsers plays the music.
-  const m = [h, d].filter(Boolean).map((r) => beside(r, g, t)).sort((a, b) => b.host - a.host)[0];
+  const m = [h, d].filter(Boolean).map((r) => beside(r, g, t, HEARD_MS)).sort((a, b) => b.host - a.host)[0];
   lines.push({ at: t, s: (t - pressed) / 1000, ...m, along: m.like > 0.5 });
 }
 // Its first music is known as the page writes it, a little before it is heard.
@@ -196,11 +199,13 @@ const inStep = (from) => {
 report.pressToSoundS = inStep(pressed);
 parts.forEach(({ name, at, settleS }, i) => {
   const to = parts[i + 1]?.at ?? ended;
-  const whole = lines.filter((l) => l.at >= at + settleS * 1000 && l.at + 1000 <= to);
-  // A second heard across a slip of a few ms is like neither side of it: unlike only when that lasts.
-  const apart = whole.some((_, i) => i + 5 <= whole.length && whole.slice(i, i + 5).every((l) => !l.along));
-  const late = whole.filter((l) => l.along).map((l) => Math.abs(l.lateMs)).sort((a, b) => a - b);
-  report[name] = { lastsS: (to - at) / 1000, inStepAfterS: inStep(at), windows: whole.length, along: late.length, apart, medianMs: late[late.length >> 1], worstMs: late.at(-1), silences: gaps(at, to - 1000) };
+  const whole = lines.filter((l) => l.at >= at + settleS * 1000 && l.at + HEARD_MS <= to);
+  // Music heard across a slip is like neither side of it, or like the beat beside it: it counts only when that lasts.
+  const apart = whole.some((_, i) => i + 5 <= whole.length && !whole.slice(i, i + 5).some(near));
+  const late = whole.map((l) => (l.along ? Math.abs(l.lateMs) : 0));
+  const worstMs = Math.max(0, ...late.slice(1).map((ms, i) => Math.min(ms, late[i])));
+  const inOrder = late.filter((_, i) => whole[i].along).sort((x, y) => x - y);
+  report[name] = { lastsS: (to - at) / 1000, inStepAfterS: inStep(at), windows: whole.length, along: inOrder.length, apart, medianMs: inOrder[inOrder.length >> 1], worstMs, silences: gaps(at, to - 1000) };
 });
 report.told = [...toasts];
 

@@ -1548,10 +1548,30 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         self.engine.mix_position_us().map(|us| us / 1000)
     }
 
-    /// The mix planned out of the song at queue `index`, as its latest stream has it.
+    /// The mix planned out of the song at queue `index`, as its latest stream has it. None for a plan that came once the song
+    /// was read past its start: the ending plays alone.
     pub fn mix_out(&self, index: usize) -> Option<crate::types::MixSpan> {
         let period = self.periods.iter().rev().find(|p| p.index == index)?;
-        self.engine.mix_out(period.serial)
+        self.engine.mix_out(period.serial).filter(|mix| !self.reads_past(index, mix.start_ms * 1000))
+    }
+
+    /// Song `cur` is read on past `start_us` with no mix begun there ([`Player::ending_made`], every turn and so without a copy).
+    fn reads_past(&self, cur: usize, start_us: i64) -> bool {
+        let reading = self.head.reader().filter(|r| r.index == cur);
+        match self.serial_at(cur).and_then(|s| self.engine.made(s)) {
+            Some(made) if self.engine.holding() || reading.is_none() => made.is_none(),
+            _ => reading.is_some_and(|r| start_us < r.r.at_us()),
+        }
+    }
+
+    /// Whether the mix out of the audible song is made already and begins within `ms`.
+    pub fn mix_begins_within(&mut self, ms: i64) -> bool {
+        if self.playing() {
+            self.follow_clock();
+        }
+        let Some((cur, at_ms)) = self.ear() else { return false };
+        let made = self.serial_at(cur).and_then(|s| self.engine.made(s)).flatten();
+        made.is_some_and(|plan| (0..=ms).contains(&(plan.out_start_us() / 1000 - at_ms)))
     }
 
     /// A mix is audible now.

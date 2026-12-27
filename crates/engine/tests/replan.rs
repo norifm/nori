@@ -275,6 +275,27 @@ fn a_replan_keeps_the_mix_out() {
     assert!(rig.mix_outs.lock().unwrap().iter().all(|s| *s == shown), "{:?}", rig.mix_outs.lock().unwrap());
 }
 
+/// News of a measured song in the last second before a mix leaves it as it was made; earlier it is made again.
+#[test]
+fn a_mix_about_to_begin_is_not_made_again() {
+    for (before_ms, again) in [(700, false), (4_000, true)] {
+        let ids = ["n1", "n2"];
+        let rig = Rig::new("replan-news", &ids, false);
+        rig.set("autoMix", "OFF");
+        rig.set("crossfadeSec", "6");
+        rig.engine.play_at(0, SECS as i64 * 1000 - 25_000);
+        assert!(rig.until(5, |r| r.engine.status().mix_out.is_some()), "{:?}", rig.engine.status());
+        let made = rig.engine.status().mix_out.unwrap();
+        assert!(rig.until(SECS as u64, |r| r.engine.status().position_ms >= made.start_ms - before_ms));
+        // Planned again it would be a shorter one.
+        rig.set_only("crossfadeSec", "3");
+        rig.engine.measured();
+        assert!(rig.until(SECS as u64, |r| r.engine.status().mixing), "{:?}", rig.engine.status());
+        let heard = rig.engine.status().mix_out;
+        assert_eq!(heard != Some(made), again, "{before_ms} ms before {made:?}: {heard:?}");
+    }
+}
+
 /// Paused with a mix planned out of the song, another song chosen while paused shows no mix out: the
 /// mark was the first song's.
 #[test]
@@ -341,7 +362,7 @@ fn a_mix_out_shows_once_its_songs_are_analysed() {
             assert!(blank, "nothing shows while the songs wait to be analysed");
             let rig = rig.measured(&ids);
             // As the measurer's news of a stored analysis asks.
-            rig.engine.replan();
+            rig.engine.measured();
             rig
         };
         let (mut shown, mut first_at, mut went) = (Vec::new(), None, false);

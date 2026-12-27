@@ -466,6 +466,8 @@ enum Command {
     /// A plugin's data for a song came.
     Prepared,
     Replan,
+    /// Something mixes are planned by came by itself.
+    Measured,
     QueueChanged,
     Refilled(u64),
     Repeat(u8),
@@ -841,9 +843,15 @@ impl Engine {
         self.send(Command::Volume(level));
     }
 
-    /// The transition out of the current song is planned again (settings or an analysis changed).
+    /// The transition out of the current song is planned again, at once: someone changed what it goes by.
     pub fn replan(&self) {
         self.send(Command::Replan);
+    }
+
+    /// Something mixes are planned by came by itself (a song measured, a model fetched): the transition out of the
+    /// current song is planned again, unless it is about to begin.
+    pub fn measured(&self) {
+        self.send(Command::Measured);
     }
 
     pub fn queue_changed(&self) {
@@ -1135,6 +1143,8 @@ const PLACE_WRONG_MS: i64 = 30;
 /// The music written moving the place this far from the one said (speed, a mix's tempo, a skipped
 /// silence) is said where that happens, while other devices play in step ([`App::listened_along`]).
 const PLACE_DUE_MS: i64 = 4;
+/// A mix made that begins this soon is not made again for a song measured only now ([`Worker::replan_for_news`]).
+const MIX_SETTLED_MS: i64 = 1_000;
 /// The same for a seek bar, lyrics or a notification alone: a mix's tempo gliding is not said every second.
 const PLACE_NEAR_MS: i64 = 50;
 /// After a start or jump the place is read again this long after the reading before, ms: an output's
@@ -1450,7 +1460,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         self.due(now);
         self.follow_gain();
         if self.p.app.measured() {
-            self.replan();
+            self.replan_for_news();
         }
         self.start_again_if_changed();
         if self.offloading() {
@@ -2152,6 +2162,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                 self.apply(self.settings.clone());
             }
             Command::Replan => self.replan(),
+            Command::Measured => self.replan_for_news(),
             Command::QueueChanged => {
                 let heard = self.current().and_then(|i| self.seqs.get(i)).copied();
                 self.p.queue_changed();
@@ -2829,6 +2840,15 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             return self.p.replan();
         }
         self.p.replan_ending();
+    }
+
+    /// [`Engine::measured`]. A mix about to begin plays as it was made. Made again that late its first sound may not be
+    /// ready, least of all at a jam's guests, who hear of it later still.
+    fn replan_for_news(&mut self) {
+        self.p.now_ms = self.now();
+        if self.offloading() || !self.p.mix_begins_within(MIX_SETTLED_MS) {
+            self.replan();
+        }
     }
 
     /// The settings and output allow offload.

@@ -50,6 +50,7 @@ pub(crate) static CLASS: Class = Class {
         native!(c"resumeAfterRefill", c"(JJ)V", resume_after_refill),
         native!(c"setRepeat", c"(JI)V", set_repeat),
         native!(c"replan", c"(J)V", replan),
+        native!(c"measured", c"(J)V", measured),
         native!(c"gainChanged", c"(J)V", gain_changed),
         native!(c"setShallow", c"(JZ)V", set_shallow),
         native!(c"applySettings", c"(J)Z", apply_settings),
@@ -1764,6 +1765,14 @@ extern "system" fn replan(h: jlong) {
     nori_core::door::door(|| {
         if let Some(p) = player(h) {
             p.engine.replan();
+        }
+    })
+}
+
+extern "system" fn measured(h: jlong) {
+    nori_core::door::door(|| {
+        if let Some(p) = player(h) {
+            p.engine.measured();
         }
     })
 }

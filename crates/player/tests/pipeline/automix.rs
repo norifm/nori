@@ -149,6 +149,32 @@ fn a_song_measured_elsewhere_is_not_measured_again_as_it_plays() {
     assert!(!p.app.log.iter().any(|l| l.starts_with("analysed a")), "a measured once: {:?}", p.app.log);
 }
 
+/// The measurements can land once a song is past where its mix would have begun. Its ending plays as it was made, and nobody
+/// is told of the other mix: a jam's guests would play one the host does not.
+#[test]
+fn a_mix_planned_too_late_is_not_said() {
+    let minute = |id: &str| {
+        let mut s = Synth::new(118.0);
+        (s.rate, s.secs) = (22_050, 60.0);
+        let stereo: Vec<i16> = s.render().iter().flat_map(|v| [(v * 0.7 * 32767.0).round() as i16; 2]).collect();
+        Track::new(id, Audio::pcm(22_050, 2, &stereo))
+    };
+    let mut p = Player::with_prefs(vec![minute("a"), minute("b")], automix());
+    p.measure_on_move = false;
+    p.play_from(0);
+    p.seek(34_000);
+    p.run_for(1_000);
+    for id in ["a", "b"] {
+        // Its music ends 15 s before the song does, so its mix would have begun some ten seconds before that.
+        let end = 45_000;
+        let heard = TrackAnalysis { duration_ms: 60_000, silence_end_ms: end, mixramp_end_ms: end, outro_start_ms: 32_750, ..measured(id, 118.0) };
+        p.app.analyses.insert(id.into(), heard);
+    }
+    p.replan_ending();
+    assert!(p.app.logged("a is not made again from"), "planned before the place: {:#?} at {}", p.app.log, p.position_ms());
+    assert_eq!(p.mix_out(0), None, "{:?}", p.app.log);
+}
+
 #[test]
 fn unmeasured_fade_bar_waits() {
     // The first boundary on a phone that has never heard these songs: they were still on their way
