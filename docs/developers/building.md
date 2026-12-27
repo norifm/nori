@@ -410,8 +410,11 @@ cargo check --target wasm32-unknown-unknown -p nori-web --no-default-features  #
 
 ### Deploy it
 
-`web/dist` is static. Serve it over HTTPS or on localhost. A page served over HTTPS cannot contact a
-server over plain HTTP. For a server on another origin, allow CORS preflights from the web app.
+`web/dist` is static. Use `http://localhost:8080` on the host computer. On another device, use
+[HTTPS even on a LAN](https://nori.fm/docs/clients/web/#open-nori-on-another-device).
+Browsers require a secure context for Web Locks at startup and AudioWorklet during playback.
+Use HTTPS for servers the browser contacts directly. For a server on another origin, allow CORS
+preflights from the web app.
 
 Serve `.wasm` as `application/wasm` and use the `.br` and `.gz` copies that the build writes beside
 each file. In nginx, enable `gzip_static on;` and, with the Brotli module, `brotli_static on;`.

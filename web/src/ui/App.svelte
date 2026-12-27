@@ -14,7 +14,7 @@
   import { folder, pick } from "../state/folder.svelte";
   import { hostConfig, matchesRelay, publicApp, publicRelay } from "../state/hostConfig.svelte";
   import { handOver } from "../state/handover";
-  import { refreshLanguage } from "../state/i18n.svelte";
+  import { i18n, refreshLanguage } from "../state/i18n.svelte";
   import { readMotion } from "./motion";
   import { covers } from "../state/covers.svelte";
   import { drawn, library, syncImports } from "../state/library.svelte";
@@ -384,6 +384,15 @@
   }
 
   async function start() {
+    if (!window.isSecureContext) {
+      // Web Locks are unavailable, so we can't start the core to resolve the language.
+      const locale = new Intl.Locale(navigator.language);
+      const tag = locale.language === "zh" ? `zh-${locale.maximize().script}` : locale.language;
+      await i18n.apply({ tag, plurals: [] });
+      failed = W.httpsRequired;
+      return;
+    }
+
     // Asked beside the check for a new build, so a host that does not answer is waited for once, not twice.
     const configReady = hostConfig.load();
     const configLate = new Promise<boolean>((r) => setTimeout(r, UPDATE_CHECK_MS, false));

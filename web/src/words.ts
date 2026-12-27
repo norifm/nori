@@ -113,6 +113,7 @@ export const W = localized({
   signIn: "Sign In",
   signingIn: "Signing In",
   signInFailed: (error: unknown) => `${t("Couldn’t sign in.")} ${serverProblem(error, true) ?? t("Try again.")}`,
+  httpsRequired: "Open nori over HTTPS, or use localhost on the computer running nori.",
   startupFailed: "Couldn’t start nori. Reload the page to try again.",
   /** Why the profile in use did not open: its data unreadable, or what was said. */
   unopened: (error: unknown) => {

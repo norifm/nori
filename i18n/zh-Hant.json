@@ -1692,6 +1692,7 @@
     "Open in browser?": "要在瀏覽器中開啟嗎？",
     "Open in nori": "在 nori 中開啟",
     "Open nori": "開啟 nori",
+    "Open nori over HTTPS, or use localhost on the computer running nori.": "請透過 HTTPS 開啟 nori，或在執行 nori 的電腦上使用 localhost。",
     "Open playlist in Navidrome": "在 Navidrome 中開啟播放清單",
     "Open source": "開源",
     "Open source libraries, fonts and data, and their terms": "開源程式庫、字型和資料及其條款",
