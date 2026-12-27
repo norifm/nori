@@ -570,7 +570,10 @@ impl Core {
             return Ok(false);
         }
         c.execute("DELETE FROM pending WHERE server=sid() AND rowid=?1", [p.row_id])?;
-        PendingCall::clear_uncertainty(c, p.row_id)?;
+        // Replay stops at the first uncertain write. While this row is still
+        // pending, a marker for any later row must be stale (older databases
+        // could reuse an expired row number before the app was upgraded).
+        crate::db::kv_delete(c, UNSURE)?;
         Ok(true)
     }
 }
@@ -1910,6 +1913,23 @@ mod tests {
         block(c.flush_pending()).unwrap();
         assert_eq!(head(), None, "two weeks old");
         assert_eq!(c.unsent().unwrap(), Unsent { waiting: 0, dropped: 1 });
+    }
+
+    #[test]
+    fn upgrading_with_a_reused_row_already_queued_still_creates_the_playlist() {
+        let (c, fake) = client(NetProfile { url: "http://s".into(), ..Default::default() });
+        c.core.pending_add("star", &[("id".into(), "s1".into())]).unwrap();
+        let second = c.core.pending_add("createPlaylist", &[("name".into(), "Trip".into()), ("songId".into(), "s2".into())]).unwrap();
+        // Both rows were queued by an older version after an unrelated write expired.
+        crate::db::kv_put(&c.core.db.lock(), UNSURE, &second.to_string()).unwrap();
+        fake.route("getPlaylists", r#"{"subsonic-response":{"status":"ok","playlists":{"playlist":[{"id":"other","name":"Trip","songCount":1}]}}}"#);
+        fake.answer(OK);
+        fake.answer(OK);
+        block(c.flush_pending()).unwrap();
+        let asked = fake.asked();
+        assert_eq!(asked.len(), 2);
+        assert!(asked[1].contains("/rest/createPlaylist?") && asked[1].ends_with("&songId=s2"));
+        assert_eq!(c.unsent().unwrap().waiting, 0);
     }
 
     #[test]
