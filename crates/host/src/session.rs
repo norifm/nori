@@ -1251,11 +1251,19 @@ impl Handle {
 
     /// Plays the song at list index `index`.
     pub fn jump(&self, index: usize) {
+        self.jump_at(index, 0);
+    }
+
+    /// Like [`Handle::jump`], starting at `ms` and returning the engine's jump number when playing
+    /// here. A remote jump carries only the index and has no local number.
+    pub fn jump_at(&self, index: usize, ms: i64) -> Option<u64> {
         self.picked();
-        if !self.there(Press::Jump { index: index as u32 }) {
-            self.engine.play_at(index, 0);
-            self.remotes.played(&self.engine);
+        if self.there(Press::Jump { index: index as u32 }) {
+            return None;
         }
+        let jump = self.engine.play_at(index, ms);
+        self.remotes.played(&self.engine);
+        Some(jump)
     }
 
     /// Sends `press` to the active device while it is another one; false while this one plays. A jam

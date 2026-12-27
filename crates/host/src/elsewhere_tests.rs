@@ -132,6 +132,16 @@ fn a_device_playing_elsewhere_is_not_shown_to_the_system_as_playing_here() {
 }
 
 #[test]
+fn a_mirrored_queue_pick_jumps_only_on_the_playing_device() {
+    with_phone(|mac, _, commands, _| {
+        assert_eq!(mac.jump_at(0, 4_000), None);
+        let op = commands.recv_timeout(nori_testdir::STUCK).expect("phone receives the jump");
+        assert!(matches!(op, Op::Jump { index: 0, .. }), "got {op:?}");
+        assert_eq!(mac.engine.status().state, State::Idle);
+    });
+}
+
+#[test]
 fn a_late_phone_report_does_not_pull_the_seekbar_back() {
     with_phone(|mac, phone, commands, heard| {
         mac.seek(15_000);
