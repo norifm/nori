@@ -1734,6 +1734,7 @@ mod tests {
     /// `a_mirrored_playhead_runs_on_from_when_it_was_heard_there`.
     #[test]
     fn a_phone_controls_the_iphone_and_mirrors_the_place_heard() {
+        use nori_core::client::Starrable;
         use nori_core::remote::wire::{DeviceKind, Op};
         use nori_core::remote::{Remote, RemoteMe};
         use std::sync::atomic::Ordering;
@@ -1779,7 +1780,7 @@ mod tests {
         client.set_profile(nori_host::net(&profile()));
         let (news_to, news) = std::sync::mpsc::channel();
         let me = RemoteMe { name: "Phone".into(), kind: DeviceKind::Phone };
-        let phone = Remote::new(client, me, Arc::new(Obeys), Arc::new(News(Mutex::new(news_to))), None, Some(phone_sync.clone()));
+        let phone = Remote::new(client.clone(), me, Arc::new(Obeys), Arc::new(News(Mutex::new(news_to))), None, Some(phone_sync.clone()));
         // Announced as the group's devices sign once both are in it.
         let door = announced.0.lock().unwrap().clone().expect("the door announced");
         phone.clone().watch(true);
@@ -1824,13 +1825,25 @@ mod tests {
         expect(at, REPORT_VOLUME, |r| r.ms == 300);
         super::nori_ios_volume(0.55);
         until("the iPhone's own volume", &|r| volume(r) == Some(55));
-        for kind in [nori_core::client::Starrable::Song, nori_core::client::Starrable::Album] {
+
+        struct NoMarks;
+        impl nori_core::library::StarsShown for NoMarks {
+            fn moved(&self) {}
+        }
+
+        // The iPhone stars songs in its queue. For everything else the phone stars locally
+        // and shares the mark over LAN, even when playback commands use the sync group.
+        for (kind, id) in [(Starrable::Song, "a"), (Starrable::Song, "elsewhere"), (Starrable::Album, "a")] {
             for on in [true, false] {
                 let at = mark();
-                phone.clone().send(iphone.clone(), Op::LibraryMarks { marks: vec![nori_core::remote::wire::LibraryMark { kind, id: "a".into(), on, source: None }] });
+                let mirrored = kind == Starrable::Song && phone.clone().star_where_playing(nori_core::ItemKey::own(id), on);
+                assert_eq!(mirrored, kind == Starrable::Song && id == "a");
+                if !mirrored {
+                    nori_core::transport::block_on(client.star(kind, id.into(), on, Arc::new(NoMarks))).unwrap();
+                }
                 expect(at, super::REPORT_STARRED, |_| true);
                 let h = super::held().unwrap();
-                assert_eq!(h.core.starred(kind, "a", !on), on);
+                assert_eq!(h.core.starred(kind, id, !on), on);
             }
         }
 
