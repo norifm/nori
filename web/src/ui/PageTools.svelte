@@ -9,14 +9,19 @@
   import { W } from "../words";
   import Icon from "./Icon.svelte";
 
-  let { tools, songs = [], artist, onsync, share }: { tools: string[]; songs?: Song[]; artist?: Kept & { id: string }; onsync?: () => void; share?: NonNullable<typeof ui.sharing> } = $props();
+  let { tools, songs = [], artist, onqueue, onsync, share }: { tools: string[]; songs?: Song[]; artist?: Kept & { id: string }; onqueue?: () => void; onsync?: () => void; share?: NonNullable<typeof ui.sharing> } = $props();
+
+  function enqueue() {
+    if (artist) void player.queueWhole("artist", artist.id, false, artist);
+    else void player.enqueue(songs, false);
+  }
 </script>
 
 {#each tools as t (t)}
   {#if t === "Update" && onsync}
     <button class="glyph quiet" aria-label={W.sync} title={W.sync} onclick={onsync}><Icon name="refresh-double" /></button>
   {:else if t === "AddToQueue"}
-    <button class="glyph quiet" aria-label={W.addToQueue} title={W.addToQueue} onclick={() => void (artist ? player.queueWhole("artist", artist.id, false, artist) : player.enqueue(songs, false))}><Icon name="playlist" /></button>
+    <button class="glyph quiet" aria-label={W.addToQueue} title={W.addToQueue} onclick={onqueue ?? enqueue}><Icon name="playlist" /></button>
   {:else if t === "InstantMix" && artist}
     <button class="glyph quiet" aria-label={W.radio} title={W.radio} onclick={() => void player.artistRadio(artist.id, artist)}><Icon name="sparks" /></button>
   {:else if t === "Share" && share}

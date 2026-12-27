@@ -468,6 +468,72 @@ fn playlist_server(entries: &'static [&'static str]) -> String {
 }
 
 #[test]
+fn a_playlist_queued_while_filling_appends_every_row_in_the_picked_order() {
+    use nori_core::browse::{PlaylistSongOrder, PlaylistSongSort};
+    let dir = nori_testdir::TempDir::new("host-queue-playlist");
+    let url = playlist_server(&["c", "a", "b", "a"]);
+    let (card, clock) = (Card::new(), Virtual::default());
+    let (s, songs) = session_of_songs(&dir, &url, &card, clock.clone());
+    s.play(vec![songs[3].clone()], 0, false, None);
+    let order = PlaylistSongOrder { sort: PlaylistSongSort::Title, reversed: false };
+    s.enqueue_later(Fetch::SortedPlaylist("p".into(), crate::PlaylistAt::Source { source: None }, order), false);
+    let core = s.core.clone();
+    assert!(!clock.hang_while(move || core.session.playlist(|p| p.len()) != 5, nori_testdir::STUCK).held());
+    assert_eq!(s.core.session.snapshot().1, ["d", "a", "a", "b", "c"].map(ItemKey::own));
+    s.close();
+}
+
+/// The queue is shared across openings, even when the previous profile is immediately opened again.
+#[test]
+fn a_delayed_playlist_append_stays_with_its_opening() {
+    use nori_core::browse::PlaylistSongOrder;
+    use std::io::Write as _;
+    for back in [false, true] {
+        let dir = nori_testdir::TempDir::new("host-queue-switch");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (asked, held) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for mut c in listener.incoming().flatten() {
+                let mut buf = [0; 4096];
+                let n = c.read(&mut buf).unwrap_or(0);
+                if String::from_utf8_lossy(&buf[..n]).contains("/getPlaylist?") {
+                    let _ = asked.send(c);
+                    break;
+                }
+                let _ = c.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            }
+        });
+        let (a, songs) = session_of_songs(&dir, &url, &Card::new(), Virtual::default());
+        let order = PlaylistSongOrder { reversed: true, ..PlaylistSongOrder::OWN };
+        a.enqueue_later(Fetch::SortedPlaylist("p".into(), crate::PlaylistAt::Source { source: None }, order), false);
+        let mut reply = held.recv_timeout(nori_testdir::STUCK).unwrap();
+        let queue = a.core.session.clone();
+        let old = a.weak();
+        let profile = |id: &str| SavedServer { id: id.into(), url: url.clone(), user: "ann".into(), password: "pw".into(), ..Default::default() };
+        let open = |p, clock| Session::open_on(test_open(queue.clone(), dir.path(), p, Box::new(Card::new())), clock).unwrap();
+        a.close_for(Some(&profile("other")));
+        let clock = Virtual::default();
+        if back {
+            let b = open(profile("other"), Virtual::default());
+            b.close_for(Some(&profile("test")));
+        }
+        let current = open(profile(if back { "test" } else { "other" }), clock.clone());
+        current.enqueue(vec![songs[3].clone()], false);
+        // A whole list may also finish copying while the session it belongs to closes.
+        a.enqueue(vec![Song { title: "stale".into(), ..songs[3].clone() }], false);
+        drop(a);
+        let body = r#"{"subsonic-response":{"status":"ok","version":"1.16.1","playlist":{"id":"p","name":"P","entry":[{"id":"x","title":"X"},{"id":"y","title":"Y"}]}}}"#;
+        write!(reply, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        drop(reply);
+        assert!(!clock.hang_while(move || old.strong_count() != 0, nori_testdir::STUCK).held());
+        assert_eq!(queue.songs(vec![ItemKey::own("d")])[0].title, songs[3].title);
+        assert_eq!(queue.snapshot().1, [ItemKey::own("d")]);
+        current.close();
+    }
+}
+
+#[test]
 fn removing_a_download_waits_for_its_drive() {
     let dir = nori_testdir::TempDir::new("host-drive");
     let (s, _) = session_of_songs(&dir, "http://127.0.0.1:1", &Card::new(), Virtual::default());
