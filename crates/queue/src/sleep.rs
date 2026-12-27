@@ -50,6 +50,13 @@ impl Sleep {
         }
     }
 
+    fn alarm(self) -> Option<SleepAlarm> {
+        match self {
+            Sleep::At { at_ms } => Some(SleepAlarm { at_ms, window_ms: ALARM_WINDOW_MS }),
+            _ => None,
+        }
+    }
+
     /// A new song arrived.
     fn song_changed(self) -> Sleep {
         match self {
@@ -66,11 +73,18 @@ impl Session {
     pub fn sleep_pick(&self, choice: SleepChoice, now_ms: i64) -> SleepPlan {
         let sleep = Sleep::of(choice, now_ms);
         self.controls.lock().sleep = sleep;
-        let alarm = match sleep {
-            Sleep::At { at_ms } => Some(SleepAlarm { at_ms, window_ms: ALARM_WINDOW_MS }),
-            _ => None,
-        };
-        SleepPlan { pause_at_end: sleep == Sleep::EndOfSong, alarm }
+        SleepPlan { pause_at_end: sleep == Sleep::EndOfSong, alarm: sleep.alarm() }
+    }
+
+    /// A replacement player can rearm a future deadline. An expired timer or a song count tied
+    /// to the previous player's queue must not stop music started on the new player.
+    pub fn sleep_resume(&self, now_ms: i64) -> Option<SleepAlarm> {
+        let mut c = self.controls.lock();
+        let alarm = c.sleep.alarm().filter(|a| a.at_ms > now_ms);
+        if alarm.is_none() {
+            c.sleep = Sleep::Off;
+        }
+        alarm
     }
 
     /// The sleep timer as it runs now, for the player to show.
@@ -141,6 +155,32 @@ mod tests {
         assert!(!s.sleep_song_changed(), "asked once");
         s.sleep_stopped();
         assert_eq!(s.sleep(), Sleep::Off, "over once the music stopped there");
+    }
+
+    #[test]
+    fn a_replacement_player_keeps_the_deadline_until_it_fires_or_is_canceled() {
+        let s = Session::default();
+        let alarm = s.sleep_pick(choice(1, false, 0), 500).alarm.unwrap();
+        assert_eq!(s.sleep_resume(20_000), Some(alarm));
+        assert_eq!(s.sleep_resume(alarm.at_ms - 1), Some(alarm));
+        assert!(s.sleep_due(alarm.at_ms));
+        assert_eq!(s.sleep_resume(alarm.at_ms + 1), None);
+
+        s.sleep_pick(choice(1, false, 0), 100_000);
+        s.sleep_pick(choice(0, false, 0), 101_000);
+        assert_eq!(s.sleep_resume(102_000), None);
+        assert!(!s.sleep_due(160_000));
+    }
+
+    #[test]
+    fn a_replacement_player_discards_expired_deadlines_and_song_timers() {
+        let s = Session::default();
+        for (c, now) in [(choice(1, false, 0), 60_000), (choice(1, false, 0), 60_001), (choice(0, true, 0), 100), (choice(0, false, 3), 100)] {
+            s.sleep_pick(c, 0);
+            assert_eq!(s.sleep_resume(now), None);
+            assert_eq!(s.sleep(), Sleep::Off, "{c:?}");
+            assert!(!s.sleep_due(60_001));
+        }
     }
 
     #[test]

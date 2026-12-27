@@ -276,10 +276,12 @@ impl Cli {
 
     fn download(&self, songs: &[Song]) {
         match self.core.download_queue(songs.to_vec()) {
-            Ok(q) => println!("downloading {} ({} asked again)", q.fresh.len(), q.again.len()),
+            Ok(q) => {
+                println!("downloading {} ({} asked again)", q.fresh.len(), q.again.len());
+                self.downloader.start_queued(nori_core::transfers::DOWNLOADS_AT_ONCE, &q, nori_engine::core::MobileData::Unapproved);
+            }
             Err(e) => println!("download failed: {e}"),
         }
-        self.downloader.start(nori_core::transfers::DOWNLOADS_AT_ONCE);
     }
 
     /// The stored settings; a device's own sound may have been loaded since the last put.
@@ -560,4 +562,39 @@ pub fn main(argv: Vec<String>) {
         }
     }
     cli.engine.stop();
+}
+
+#[test]
+fn a_script_download_leaves_previous_failures_alone() {
+    #[derive(Default)]
+    struct Refused(Mutex<Vec<String>>);
+
+    impl nori_engine::ByteSource for Refused {
+        fn open(&self, url: &str, _: u64) -> Result<nori_engine::Body, nori_engine::OpenError> {
+            self.0.lock().unwrap().push(url.to_owned());
+            Err(nori_engine::OpenError::Status(404))
+        }
+    }
+
+    let dir = nori_testdir::TempDir::new("script-download");
+    let core = Core::new(String::new(), "cli".into(), Default::default()).unwrap();
+    core.configure(nori_core::ServerConfig { url: "http://music.test".into(), user: "u".into(), password: "p".into(), ..Default::default() }).unwrap();
+    let client = Client::new(core.clone(), Http::new(), Default::default());
+    let store = Store::open(dir.join("music"), 1 << 20).unwrap();
+    let bytes = Arc::new(Refused::default());
+    let analyses = Analyses::of(client.clone());
+    let downloader = Downloader::new(client.clone(), bytes.clone(), store.clone(), analyses.clone());
+    let app = CoreApp::new(core.session.clone(), analyses.clone());
+    let library = CoreLibrary { client: client.clone(), bytes: bytes.clone(), store: Some(store), analyses };
+    let output = Box::new(WavOutput::new(dir.join("out.wav"), 1.0));
+    let engine = Engine::start(library, app, CoreQueue(core.session.clone()), output, None, Config::default(), |_| {});
+    let cli = Cli { core, client, prefs: StoredPrefs::default(), engine: Arc::new(engine), songs: Arc::default(), downloader };
+    for id in ["a", "b"] {
+        cli.download(&[Song { id: id.into(), duration: 1, ..Default::default() }]);
+        cli.downloader.wait();
+    }
+    cli.engine.stop();
+    let requests = bytes.0.lock().unwrap();
+    assert_eq!(requests.len(), 2, "submitting b must not retry a");
+    assert!(requests[0].contains("id=a") && requests[1].contains("id=b"));
 }

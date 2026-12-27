@@ -19,8 +19,10 @@ import dalvik.annotation.optimization.CriticalNative
 import dalvik.annotation.optimization.FastNative
 import dev.nori.music.Nori
 import dev.nori.music.core.R
+import dev.nori.music.ffi.Client
 import dev.nori.music.ffi.queue.Hand
 import dev.nori.music.ffi.queue.NextAction
+import dev.nori.music.ffi.queue.Sleep
 import dev.nori.music.ffi.model.PageOrigin
 import dev.nori.music.ffi.model.QueueMarks
 import dev.nori.music.ffi.model.RadioStation
@@ -65,7 +67,7 @@ data class PlayerState(
     /** Why the music stopped, the core's kind; the page says it in its words. */
     val error: dev.nori.music.ffi.model.PlaybackError? = null,
     /** The sleep timer (the core's); a time is on elapsedRealtime's clock. */
-    val sleep: dev.nori.music.ffi.queue.Sleep = dev.nori.music.ffi.queue.Sleep.Off,
+    val sleep: Sleep = Sleep.Off,
     /**
      * Playing from downloads while the server is unreachable; the original queue is parked after the
      * bridge block and comes back when the network does.
@@ -255,14 +257,14 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
      * [op] for the mirrored device; shown at once, as it is expected to come out. A jam guest's goes by its
      * role (the core's `jam_press`): to the host, or its play and pause to this phone's own listening.
      */
-    private fun remote(op: Op) {
-        if (!jamGuest) return run { nori.remotes.command(op) }
+    private fun remote(op: Op, owner: Client? = null) {
+        if (!jamGuest) return run { nori.remotes.command(op, owner) }
         nori.remotes.jamPress(op) { with { c -> if (op is Op.Pause) c.pause() else if (op is Op.Play) c.play() } }
     }
 
     /** [press] as the core asks it of the mirrored device [m] (`Mirror::op`). */
     private fun press(m: Mirror, press: Press) {
-        mirrorOp(m.bare(), press)?.let(::remote)
+        mirrorOp(m.bare(), press)?.let { remote(it) }
     }
 
     /** The mirrored device's list index for the page's row [row]. */
@@ -613,8 +615,11 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
         return nori.session.playlistViewOf(items.keys(), items.map { it.queuedAs() ?: dev.nori.music.ffi.queue.Hand.NO }, order)
     }
 
-    private fun items(songs: List<Song>): List<MediaItem> = songs.toMediaItems(nori.session) { CarArt.cover(context, it.coverArt, NOTIFICATION_ART)?.toString() }
-        .map { if (it.isRadio) it.asStation() else it }
+    private fun items(songs: List<Song>, register: Boolean = true): List<MediaItem> {
+        val cover = { song: Song -> CarArt.cover(context, song.coverArt, NOTIFICATION_ART)?.toString() }
+        val items = if (register) songs.toMediaItems(nori.session, cover) else songs.heldMediaItems(cover)
+        return items.map { if (it.isRadio) it.asStation() else it }
+    }
 
     /**
      * [songs] as the player's items, finished by [with], handed to [then] with the controller. A long list is
@@ -622,12 +627,15 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
      * lands in the order asked for. A queue picked meanwhile ([pick]: this is one) leaves out what was still
      * being made for the last.
      */
-    private fun made(songs: List<Song>, pick: Boolean, with: (List<MediaItem>) -> List<MediaItem>, then: (MediaController, List<MediaItem>) -> Unit) {
+    private fun made(songs: List<Song>, pick: Boolean, with: (List<MediaItem>) -> List<MediaItem>, owner: Client? = null, then: (MediaController, List<MediaItem>) -> Unit) {
         if (pick) dropMaking()
         val before = making?.takeIf { it.isActive }
-        if (before == null && songs.size <= LONG_LIST) return with(edit = !pick) { c -> then(c, with(items(songs))) }
+        if (owner == null && before == null && songs.size <= LONG_LIST) return with(edit = !pick) { c -> then(c, with(items(songs))) }
         making = scope.launch {
-            val made = kotlinx.coroutines.withContext(Dispatchers.Default) { with(items(songs)) }
+            val made = kotlinx.coroutines.withContext(Dispatchers.Default) {
+                val prepared = with(items(songs, register = owner == null))
+                if (owner == null || nori.registerQueued(owner, songs)) prepared else null
+            } ?: return@launch
             before?.join()
             with(edit = !pick) { c -> then(c, made) }
         }
@@ -741,16 +749,19 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
         added(songs, Hand.NEXT)
     }
 
-    private fun added(songs: List<Song>, how: Hand) = made(songs, pick = false, { all -> all.map { it.queued(how) } }) { c, made ->
+    private fun added(songs: List<Song>, how: Hand, owner: Client? = null) = made(songs, pick = false, { all -> all.map { it.queued(how) } }, owner) { c, made ->
         change(c, many = made.size > LONG_LIST) { p ->
+            // Connecting and preparing a long playlist can both outlive the profile that asked.
+            if (owner != null && nori.clientNow !== owner) return@change
             p.addMediaItems(made)
             if (p.playbackState == Player.STATE_IDLE) p.prepare()
         }
     }
 
-    fun enqueue(songs: List<Song>) = with(edit = true) {
-        if (mirror != null) return@with run { remote(Op.Add(songs, false)) }
-        added(songs, Hand.LAST)
+    fun enqueue(songs: List<Song>, owner: Client? = null) = with(edit = true) {
+        if (owner != null && nori.clientNow !== owner) return@with
+        if (mirror != null) return@with run { remote(Op.Add(songs, false), owner) }
+        added(songs, Hand.LAST, owner)
     }
 
     /** [station] as the queue, on the device playing; a jam guest's listening is the host's. */
@@ -966,6 +977,11 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
             it.sessionCommand?.customAction == PlaybackService.CMD_PLUGIN_BUTTON -> "plugin:" + it.sessionCommand?.customExtras?.getString(PlaybackService.ARG_ACTION)
             else -> it.sessionCommand?.customAction ?: "?"
         }
+    }
+
+    /** An alarm can expire while paused, with no player event to refresh the timer. */
+    internal fun sleepEnded() {
+        if (_state.value.sleep !is Sleep.Off) _state.value = _state.value.copy(sleep = Sleep.Off)
     }
 
     /** [minutes] 0 and [endOfTrack] false cancels. */

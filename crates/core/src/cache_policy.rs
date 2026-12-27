@@ -362,6 +362,15 @@ impl Client {
         }
     }
 
+    /// The server's queue is another now: the kept answer is not offered at the next start
+    /// ([`Client::queue_offer_kept`]).
+    pub(crate) fn queue_replaced(&self) -> crate::Result<()> {
+        let Some((key, _)) = self.kept_key(&Read::PullQueue) else { return Ok(()) };
+        self.core.cache_drop(&key)?;
+        self.core.kept.lock().remove(&key);
+        Ok(())
+    }
+
     pub(crate) fn playlist_key(&self, id: &str) -> Option<String> {
         self.kept_key(&Read::PlaylistById { id: id.into() }).map(|(key, _)| key)
     }
@@ -1028,7 +1037,7 @@ impl Client {
         }
         let others = self.others_for(read);
         let sources = || (!self.core.is_group()).then_some(self).into_iter().chain(others.iter().map(|(_, c)| &**c));
-        if sources().all(|c| c.core.starring.load(std::sync::atomic::Ordering::Relaxed) == 0) {
+        if sources().all(|c| c.core.starring.lock().is_empty()) {
             return Ok(false);
         }
         for c in sources() {

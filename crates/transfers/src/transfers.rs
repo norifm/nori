@@ -1313,12 +1313,13 @@ impl Tracker {
         self.processing_at(now)
     }
 
-    /// What the downloads are doing at the platform's `now` (`listed` more queued, `waiting` for a network):
+    /// What the downloads are doing at the platform's `now` (`waiting` for a network):
     /// the batch's bytes while any song of it is open, then the work on the saved songs; None once all is done.
     /// While the batch waits, the work on the songs already saved comes first.
-    pub fn progress(&mut self, listed: i32, waiting: bool, now: i64) -> Option<Progress> {
+    pub fn progress(&mut self, waiting: bool, now: i64) -> Option<Progress> {
         if !self.batch.open.is_empty() && !(waiting && self.processing() != [0; 3]) {
-            self.notice(listed, waiting, now);
+            // The engine reports every queued song. Unfinished rows on disk also include past failures.
+            self.notice(self.batch.open.len() as i32, waiting, now);
             self.fetched = true;
             return Some(Progress::Fetching(self.notice.clone()));
         }
@@ -1985,11 +1986,15 @@ pub fn queue_rows(c: &mut Connection, songs: impl IntoIterator<Item = Song>, qua
         let mut ts = newest.max(nori_db::now_ms());
         let mut done = tx.prepare_cached(concat!("SELECT done FROM downloads WHERE ", nori_db::of_key!()))?;
         let mut add = tx.prepare_cached(&nori_db::items::add_download_sql())?;
+        let mut forget = tx.prepare_cached("DELETE FROM kept_brought WHERE server=coalesce(?1, sid()) AND song=?2")?;
         let mut seen = HashSet::new();
         for song in songs.into_iter().filter(|s| seen.insert(s.key())) {
             let key = song.key();
             match done.query_row(nori_db::key_params(&key), |r| r.get::<_, bool>(0)).optional()? {
                 None => {
+                    // A new copy cannot inherit a pending removal from an interrupted playlist sync.
+                    // Keeping a playlist records ownership of its fresh downloads after queueing.
+                    forget.execute(nori_db::key_params(&key))?;
                     ts += 1;
                     add.execute(rusqlite::params_from_iter(nori_db::items::download_params(&song, ts, quality)))?;
                     out.fresh.push(key);
@@ -2556,24 +2561,24 @@ mod tests {
     fn progress_is_the_bytes_then_the_work_after_them() {
         let mut t = tracker(&["ext-p"], 1_000_000);
         t.info.get_mut(&ItemKey::own("ext-p")).unwrap().title = "Blue".into();
-        assert_eq!(t.progress(0, false, 0), None);
+        assert_eq!(t.progress(false, 0), None);
         t.followed(&ItemKey::own("ext-p"), QUEUED, 0);
         t.open(&ItemKey::own("ext-p"), 0);
-        assert!(matches!(t.progress(0, false, 0), Some(Progress::Fetching(n)) if n.current == "Blue"));
+        assert!(matches!(t.progress(false, 0), Some(Progress::Fetching(n)) if n.current == "Blue"));
         t.followed(&ItemKey::own("ext-p"), COMPLETED, 1_000);
-        let Some(Progress::Processing { work, after_fetching: true }) = t.progress(0, false, 1_000) else { panic!("its lyrics follow the bytes") };
+        let Some(Progress::Processing { work, after_fetching: true }) = t.progress(false, 1_000) else { panic!("its lyrics follow the bytes") };
         assert_eq!(work.lyrics, 1);
         t.work_done(&ItemKey::own("ext-p"), Work::Lyrics);
-        assert_eq!(t.progress(0, false, 2_000), None);
+        assert_eq!(t.progress(false, 2_000), None);
         // Measuring the downloads again, nothing downloads first.
         t.plan(&ItemKey::own("ext-p"), Needs { analysis: true, beats: false }, None);
-        assert!(matches!(t.progress(0, false, 3_000), Some(Progress::Processing { after_fetching: false, .. })));
+        assert!(matches!(t.progress(false, 3_000), Some(Progress::Processing { after_fetching: false, .. })));
         // Another waits for a network: the work on this one is shown until it is done, then the wait.
         t.followed(&ItemKey::own("ext-q"), QUEUED, 4_000);
-        assert!(matches!(t.progress(1, true, 4_000), Some(Progress::Processing { .. })));
+        assert!(matches!(t.progress(true, 4_000), Some(Progress::Processing { .. })));
         t.work_done(&ItemKey::own("ext-p"), Work::Analysis);
-        assert!(t.progress(1, true, 5_000).is_some_and(|p| p.held()));
-        assert!(t.progress(1, false, 6_000).is_some_and(|p| !p.held()), "the network is back");
+        assert!(t.progress(true, 5_000).is_some_and(|p| p.held()));
+        assert!(t.progress(false, 6_000).is_some_and(|p| !p.held()), "the network is back");
     }
 
     #[test]

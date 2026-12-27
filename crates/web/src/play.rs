@@ -507,6 +507,21 @@ impl Nori {
         self.live.open.borrow().as_ref().map(|o| f(&o.host))
     }
 
+    async fn queue_fetch(&self, what: nori_host::Fetch, next: bool) -> Result<usize, JsValue> {
+        let client = self.client().ok_or_else(|| error("not signed in"))?;
+        let songs = what.songs(&client).await.map_err(net_error)?;
+        let n = songs.len();
+        if n > 0 {
+            // The same profile may have reopened while the playlist was still loading.
+            self.with(|h| {
+                if Arc::ptr_eq(&h.client, &client) {
+                    h.enqueue(songs, next);
+                }
+            });
+        }
+        Ok(n)
+    }
+
     /// Hands what the session said to the page, and the engine's events to the session.
     fn drain(&self) {
         let said = std::mem::take(&mut *self.live.said.lock());
@@ -571,7 +586,10 @@ impl Nori {
     }
 
     /// Adds `songs` (JSON) after the current one (`next`) or at the end.
-    pub fn enqueue(&self, songs: String, next: bool) -> Result<(), JsValue> {
+    pub fn enqueue(&self, songs: String, next: bool, profile: Option<String>) -> Result<(), JsValue> {
+        if profile.is_some_and(|id| self.app.settings.prefs(|p| p.active_server_id != id)) {
+            return Ok(());
+        }
         let songs: Vec<Song> = serde_json::from_str(&songs).map_err(error)?;
         self.with(|h| h.enqueue(songs, next)).ok_or_else(|| error("not signed in"))
     }
@@ -684,16 +702,22 @@ impl Nori {
         Ok(n)
     }
 
+    /// Append a playlist still filling in the order chosen when Add to queue was pressed.
+    pub async fn queue_playlist(&self, playlist: String, name: String, reversed: bool, profile: String) -> Result<Option<usize>, JsValue> {
+        use nori_core::browse::{PlaylistSongOrder, PlaylistSongSort};
+        if self.app.settings.prefs(|p| p.active_server_id != profile) {
+            return Ok(None);
+        }
+        let playlist: nori_core::Playlist = serde_json::from_str(&playlist).map_err(error)?;
+        let sort = PlaylistSongSort::of_name(&name).ok_or_else(|| error(format!("no playlist order {name}")))?;
+        let what = nori_host::Fetch::filling_playlist(&playlist, PlaylistSongOrder { sort, reversed });
+        self.queue_fetch(what, false).await.map(Some)
+    }
+
     /// Adds album, playlist or artist (`kind`) `id` whole to the queue, after the song playing with `next`:
     /// the songs added (0: none).
     pub async fn queue_whole(&self, kind: String, id: String, next: bool, source: Option<String>, mixed: Option<bool>) -> Result<usize, JsValue> {
-        let client = self.client().ok_or_else(|| error("not signed in"))?;
-        let songs = whole(&kind, id, source, mixed.unwrap_or(false))?.songs(&client).await.map_err(net_error)?;
-        let n = songs.len();
-        if n > 0 {
-            self.with(|h| h.enqueue(songs, next));
-        }
-        Ok(n)
+        self.queue_fetch(whole(&kind, id, source, mixed.unwrap_or(false))?, next).await
     }
 
     /// The Library's Shuffle: random albums, each whole, or with `listed` (`{ favorites, filter }`, as the
@@ -1369,7 +1393,7 @@ fn told(s: &Said) -> Option<Value> {
         Said::Starred => json!({ "kind": "starred" }),
         // The page keeps no downloads and no account pictures, the server it comes from updates it, `drain`
         // tells the rules, and the pages' worker syncs imported playlists and the library.
-        Said::NetworkBack | Said::Working | Said::Pictured | Said::Update(_) | Said::AnalysisOffer(_) | Said::DownloadAsk(_) | Said::DownloadMobile(_) | Said::Overridden | Said::Rules | Said::Imported | Said::Syncing | Said::OnboardEq(_) => return None,
+        Said::NetworkBack | Said::Working | Said::Pictured | Said::Update(_) | Said::AnalysisOffer(_) | Said::DownloadAsk(..) | Said::DownloadMobile(..) | Said::Overridden | Said::Rules | Said::Imported | Said::Syncing | Said::OnboardEq(_) => return None,
     })
 }
 

@@ -1834,7 +1834,7 @@ impl Runner {
                 s.downloads_remove(&ids);
                 s.load(crate::backend::Req::Downloads);
             }
-            Cmd::DownloadAnswered(yes) => s.download_answered(yes),
+            Cmd::DownloadAnswered(id, yes) => s.download_answered(id, yes),
             Cmd::DownloadStop(ids) => {
                 s.downloads_stop(&ids);
                 s.load(crate::backend::Req::Downloads);

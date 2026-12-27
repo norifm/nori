@@ -702,6 +702,59 @@ fn a_device_not_paired_or_with_sync_off_opens_nothing() {
 }
 
 #[test]
+fn a_browser_keeps_a_picture_private_until_its_profile_syncs_again_after_reload() {
+    use nori_settings::settings::{profile_with_picture, servers_updated};
+
+    fn edit(tab: &Device, change: impl FnOnce(SavedServer) -> SavedServer) {
+        tab.settings.profiles_change(|list| {
+            let profile = change(list.servers[0].clone());
+            Some(servers_updated(list, profile))
+        }).unwrap();
+    }
+
+    let hub = Hub::new(NOW);
+    let home = profile_with_picture(navidrome("a", "https://music.example"), "old.png".into());
+    let mut tab = Device::new(&hub, Reach::Computer, vec![home, navidrome("b", "https://other.example")]);
+    let desk = Device::new(&hub, Reach::Computer, vec![]);
+    tab.syncing.hand_picture("old.png".into(), b"\x89PNG\r\n\x1a\nold".to_vec());
+    pair(&tab, &desk);
+    tab.syncing.sync_off("a".into(), false);
+    edit(&tab, |p| SavedServer { sync_off: true, ..p });
+    let png = b"\x89PNG\r\n\x1a\nnew";
+    tab.syncing.hand_picture("new.png".into(), png.to_vec());
+    edit(&tab, |p| profile_with_picture(p, "new.png".into()));
+    settle(&[&tab, &desk]);
+    assert_eq!(desk.settings.current().unwrap().servers[0].own_picture.as_deref(), Some("old.png"));
+
+    // A new worker has the database, but only the browser can read the PNG again.
+    tab.syncing.shutdown();
+    settle(&[&tab, &desk]);
+    tab.settings.writer.flush();
+    tab.settings = Settings::new();
+    tab.settings.open(&tab._dir.join("nori.db").display().to_string()).unwrap();
+    tab.net = Net::new(&hub, None);
+    let tasks = tab.tasks.clone();
+    tab.syncing = Syncing::new(tab.settings.clone(), tab.net.clone(), tab.told.clone(), Reach::Computer, Box::new(move || tasks.clone()));
+    for name in tab.syncing.pictures_unsent() {
+        assert_eq!(name, "new.png");
+        tab.syncing.hand_picture(name, png.to_vec());
+    }
+    settle(&[&tab, &desk]);
+    assert_eq!(tab.syncing.synced_picture("new.png".into()), None, "the private picture stays out of the sync book");
+    assert_eq!(desk.settings.current().unwrap().servers[0].own_picture.as_deref(), Some("old.png"));
+    assert_eq!(desk.settings.pictures().read("new.png"), None);
+
+    edit(&tab, |p| SavedServer { sync_off: false, ..p });
+    settle(&[&tab, &desk]);
+    edit(&tab, |p| SavedServer { name: "Music".into(), ..p });
+    settle(&[&tab, &desk]);
+    assert_eq!(desk.names(), ["Music", "Home"]);
+    assert_eq!(desk.settings.current().unwrap().servers[0].own_picture.as_deref(), Some("new.png"));
+    assert_eq!(desk.settings.pictures().read("new.png").as_deref(), Some(png.as_slice()));
+    assert!(tab.syncing.pictures_unsent().is_empty());
+}
+
+#[test]
 fn the_startup_worker_leaves_one_connection_for_the_player() {
     let hub = Hub::new(NOW);
     let desk = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);

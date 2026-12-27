@@ -182,13 +182,45 @@ const SERVER_TABLES: [&str; 29] = [
     "stream_cached",
 ];
 
+/// With STAT4 samples SQLite can call `sid()` while planning, with a null argument array.
+/// rusqlite 0.40.2 makes a slice from it even for zero arguments. Ignore the array here
+/// and keep `sid()` deterministic so scans can read the id once for all rows.
+fn register_sid(c: &Connection, server: &str) -> rusqlite::Result<()> {
+    use rusqlite::ffi;
+    use std::ffi::{c_int, c_void};
+
+    unsafe extern "C" fn sid(ctx: *mut ffi::sqlite3_context, _: c_int, _: *mut *mut ffi::sqlite3_value) {
+        // SAFETY: SQLite keeps the boxed String alive through this call. TRANSIENT copies its bytes before returning.
+        unsafe {
+            let server = &*ffi::sqlite3_user_data(ctx).cast::<String>();
+            let text = if server.is_empty() { c"".as_ptr() } else { server.as_ptr().cast() };
+            ffi::sqlite3_result_text64(ctx, text, server.len() as u64, ffi::SQLITE_TRANSIENT(), ffi::SQLITE_UTF8 as u8);
+        }
+    }
+
+    unsafe extern "C" fn free_server(data: *mut c_void) {
+        // SAFETY: create_function_v2 calls this once with the original pointer, even if registration fails.
+        unsafe { drop(Box::from_raw(data.cast::<String>())) }
+    }
+
+    let data = Box::into_raw(Box::new(server.to_owned()));
+    // SAFETY: the connection is open and SQLite takes ownership of data with its matching destructor.
+    let rc = unsafe {
+        ffi::sqlite3_create_function_v2(
+            c.handle(), c"sid".as_ptr(), 0, ffi::SQLITE_UTF8 | ffi::SQLITE_DETERMINISTIC,
+            data.cast(), Some(sid), None, None, Some(free_server),
+        )
+    };
+    if rc != ffi::SQLITE_OK {
+        return Err(rusqlite::Error::SqliteFailure(ffi::Error::new(rc), Some("registering sid()".into())));
+    }
+    Ok(())
+}
+
 /// Opens the database for `server`'s rows (in memory for an empty `path`).
 pub fn open(path: &str, server: &str) -> rusqlite::Result<Connection> {
     let mut c = connect(path)?;
-    let sid = server.to_string();
-    c.create_scalar_function("sid", 0, rusqlite::functions::FunctionFlags::SQLITE_UTF8 | rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC, move |_| {
-        Ok(sid.clone())
-    })?;
+    register_sid(&c, server)?;
     // Unicode lower-casing as Rust does it; SQLite's own `lower` and LIKE fold ASCII only.
     c.create_scalar_function("lower_text", 1, rusqlite::functions::FunctionFlags::SQLITE_UTF8 | rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC, |ctx| {
         Ok(ctx.get::<String>(0)?.to_lowercase())
@@ -900,31 +932,80 @@ fn fts_query(q: &str) -> Option<String> {
     (!out.is_empty()).then_some(out)
 }
 
-/// The best `limit` matches of each kind. One ranked pass over all kinds (the FTS table holds them
-/// together); json is read only for the rows kept.
+/// The best `limit` matches of each kind. One ranked pass over all kinds, loading only the rows kept.
 pub fn search(c: &Connection, query: &str, limit: u32) -> rusqlite::Result<SearchResult> {
-    let Some(q) = fts_query(query) else { return Ok(SearchResult::default()) };
-    let mut kept: [Vec<i64>; 3] = Default::default();
+    let Some(q) = fts_query(query).filter(|_| limit > 0) else { return Ok(SearchResult::default()) };
+    let mut kept = SearchHits::default();
     let mut st = c.prepare_cached("SELECT i.rowid, i.kind FROM fts JOIN items i ON i.rowid = fts.rowid WHERE fts MATCH ?1 AND i.server = sid() ORDER BY rank")?;
     let mut rows = st.query([&q])?;
     let mut left = Undecodable::new("search");
     while let Some(r) = rows.next()? {
-        let read = || -> rusqlite::Result<(i64, i64)> { Ok((r.get(0)?, r.get(1)?)) };
-        let Some((rowid, kind)) = left.kept(read())? else { continue };
-        if let Some(of_kind) = kept.get_mut(kind as usize).filter(|k| k.len() < limit as usize) {
-            of_kind.push(rowid);
-        }
-        if kept.iter().all(|k| k.len() >= limit as usize) {
+        if left.kept(kept.keep(r, limit))? == Some(true) {
             break;
         }
     }
-    let [artists, albums, songs] = kept;
-    Ok(SearchResult {
-        artists: load(c, items::LOAD_ARTIST, &artists, items::artist)?,
-        albums: load(c, items::LOAD_ALBUM, &albums, items::album)?,
-        songs: load(c, items::LOAD_SONG, &songs, items::song)?,
-        playlists: Vec::new(),
-    })
+    kept.load(c)
+}
+
+/// One result per indexed source, in `sources` order. None when the sources must be searched separately.
+pub fn search_sources(c: &mut Connection, sources: &[&str], query: &str, limit: u32) -> rusqlite::Result<Option<Vec<SearchResult>>> {
+    let Some(q) = fts_query(query).filter(|_| limit > 0) else { return Ok(Some(vec![SearchResult::default(); sources.len()])) };
+    // Keep the rowids and their contents in one read snapshot even if a member reindexes meanwhile.
+    let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
+    // Normally FTS ranks the whole file before the server filter. After ANALYZE a member's
+    // query can start from the items index instead, breaking rank ties in a different order.
+    if tx.prepare_cached("SELECT 1 FROM sqlite_schema WHERE name='sqlite_stat1'")?.exists([])? {
+        return Ok(None);
+    }
+    let mut kept = vec![SearchHits::default(); sources.len()];
+    let mut remaining = sources.len();
+    {
+        let mut st = tx.prepare_cached(
+            "WITH members AS MATERIALIZED (SELECT key, value FROM json_each(?2))
+             SELECT i.rowid, i.kind, m.key FROM fts JOIN items i ON i.rowid = fts.rowid
+             CROSS JOIN members m ON m.value = i.server WHERE fts MATCH ?1 ORDER BY rank",
+        )?;
+        let mut rows = st.query(params![q, serde_json::to_string(sources).expect("profile ids are strings")])?;
+        let mut left = Undecodable::new("search");
+        while let Some(r) = rows.next()? {
+            let member = r.get::<_, i64>(2)? as usize;
+            if left.kept(kept[member].keep(r, limit))? == Some(true) {
+                remaining -= 1;
+                if remaining == 0 {
+                    break;
+                }
+            }
+        }
+    }
+    let found = kept.into_iter().map(|hits| hits.load(&tx)).collect::<rusqlite::Result<_>>()?;
+    tx.commit()?;
+    Ok(Some(found))
+}
+
+#[derive(Clone, Default)]
+struct SearchHits {
+    kinds: [Vec<i64>; 3],
+}
+
+impl SearchHits {
+    /// True only on the row that fills the last kind.
+    fn keep(&mut self, r: &rusqlite::Row, limit: u32) -> rusqlite::Result<bool> {
+        let kind: i64 = r.get(1)?;
+        let limit = limit as usize;
+        let Some(rows) = self.kinds.get_mut(kind as usize).filter(|k| k.len() < limit) else { return Ok(false) };
+        rows.push(r.get(0)?);
+        Ok(rows.len() == limit && self.kinds.iter().all(|k| k.len() == limit))
+    }
+
+    fn load(self, c: &Connection) -> rusqlite::Result<SearchResult> {
+        let [artists, albums, songs] = self.kinds;
+        Ok(SearchResult {
+            artists: load(c, items::LOAD_ARTIST, &artists, items::artist)?,
+            albums: load(c, items::LOAD_ALBUM, &albums, items::album)?,
+            songs: load(c, items::LOAD_SONG, &songs, items::song)?,
+            playlists: Vec::new(),
+        })
+    }
 }
 
 /// The items at `rowids`, in that order, read by `sql` and `read`.
@@ -949,9 +1030,18 @@ pub fn count(c: &Connection, kind: ItemKind) -> rusqlite::Result<u32> {
 /// the account's play history; for local files, what the scans kept of them and their seals.
 pub fn clear_library(c: &Connection) -> rusqlite::Result<()> {
     let tx = c.unchecked_transaction()?;
+    // Neither a queued delete nor a direct request still awaiting a reply should leave
+    // the old link for the new account's playlist of the same ID.
+    tx.execute(
+        "DELETE FROM imported_playlists WHERE server=sid() AND mixed=0 AND (
+             json_array(json_array('id', id)) IN (SELECT params FROM pending WHERE server=sid() AND endpoint='deletePlaylist')
+             OR id IN (SELECT value FROM kv WHERE server=sid() AND key GLOB 'import.deleting.*'))",
+        [],
+    )?;
+    tx.execute("DELETE FROM kv WHERE server=sid() AND key GLOB 'import.deleting.*'", [])?;
     tx.execute_batch(
         "DELETE FROM fts WHERE rowid IN (SELECT rowid FROM items WHERE server=sid()); DELETE FROM items WHERE server=sid();
-         DELETE FROM cache WHERE server=sid(); DELETE FROM pending WHERE server=sid(); DELETE FROM kv WHERE server=sid() AND key IN ('queue', 'queue_place', 'mix_draws', 'discover_learned', 'index.synced_state', 'index.state_checked_ms');
+         DELETE FROM cache WHERE server=sid(); DELETE FROM pending WHERE server=sid(); DELETE FROM kv WHERE server=sid() AND key IN ('pending.unsure', 'queue', 'queue_place', 'mix_draws', 'discover_learned', 'index.synced_state', 'index.state_checked_ms');
          DELETE FROM queue_songs WHERE server=sid();
          DELETE FROM server_plays WHERE server=sid(); DELETE FROM local_files WHERE server=sid(); DELETE FROM local_sealed WHERE server=sid();",
     )?;
@@ -1757,6 +1847,28 @@ mod tests {
         let sql = format!("SELECT ts, done, {} FROM downloads i", items::SONG);
         let (ts, done, back): (i64, bool, Song) = c.query_row(&sql, [], |r| Ok((r.get(0)?, r.get(1)?, items::song(r, 2)?))).unwrap();
         assert_eq!((ts, done, back), (42, true, song));
+    }
+
+    #[test]
+    fn profile_reads_after_analyze() {
+        let dir = nori_testdir::TempDir::new("db-analyze");
+        let path = dir.join("library.db").to_string_lossy().into_owned();
+        {
+            let mut c = open(&path, "Łódź").unwrap();
+            let mut other = open(&path, "").unwrap();
+            index(&mut c, &[], &[full_album()], &[]).unwrap();
+            song(&mut c, "1", "Song one");
+            song(&mut other, "1", "Song two");
+        }
+        Connection::open(&path).unwrap().execute_batch("PRAGMA analysis_limit=0; ANALYZE items;").unwrap();
+
+        for (server, albums, title) in [("Łódź", 1, "Song one"), ("", 0, "Song two")] {
+            let c = open(&path, server).unwrap();
+            assert_eq!(count(&c, ItemKind::Album).unwrap(), albums);
+            let found = search(&c, "song", 5).unwrap();
+            assert_eq!(found.songs.len(), 1);
+            assert_eq!(found.songs[0].title, title);
+        }
     }
 
     #[test]

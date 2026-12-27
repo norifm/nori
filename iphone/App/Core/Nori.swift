@@ -643,9 +643,10 @@ final class Nori {
             question = Question(title: Say.analysisOfferTitle(Int(count)), text: Say.analysisOfferText(minutes: Int(ms), changed: flag & 1 != 0, heavy: flag & 2 != 0),
                                 yes: Say.analysisOfferYes, no: Say.analysisOfferNo) { nori_ios_analyse_downloads() }
         case NORI_REPORT_DOWNLOAD_ASK:
+            guard let request = UInt64(id) else { return }
             question = Question(title: count > 0 ? Say.downloadAskTitle(Int(count)) : L("Download on mobile data?"), text: Say.downloadQuestion(big: count > 0, bytes: Int(ms), free: Int(text), fits: flag & 1 != 0, mobile: flag & 2 != 0),
-                                yes: Say.download, no: Say.cancel, declined: { nori_ios_download_answer(0) }) {
-                nori_ios_download_answer(1)
+                                yes: Say.download, no: Say.cancel, declined: { nori_ios_download_answer(request, 0) }) {
+                nori_ios_download_answer(request, 1)
                 self.changes.downloads += 1
             }
         case NORI_REPORT_PLUGINS:

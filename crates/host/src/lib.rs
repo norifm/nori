@@ -478,6 +478,8 @@ pub enum Fetch {
     DownloadedArtist { id: String, name: String, source: Option<String> },
     DownloadedPlaylist { id: String, source: Option<String>, mixed: bool },
     Playlist(String, PlaylistAt),
+    /// Add to queue while the page is filling needs the whole list in the order picked on the page.
+    SortedPlaylist(String, PlaylistAt, nori_core::browse::PlaylistSongOrder),
     Artist(String, Option<String>),
     /// The radio of a song.
     Radio(String, Option<String>),
@@ -494,6 +496,12 @@ pub enum Fetch {
 }
 
 impl Fetch {
+    /// What to queue when a playlist page has only shown part of the list.
+    pub fn filling_playlist(playlist: &nori_core::Playlist, order: nori_core::browse::PlaylistSongOrder) -> Self {
+        let at = nori_core::sources::playlist_at(playlist);
+        if order.is_own() { Self::Playlist(playlist.id.clone(), at) } else { Self::SortedPlaylist(playlist.id.clone(), at, order) }
+    }
+
     /// The page these songs are the list of.
     pub fn origin(&self) -> PageOrigin {
         match self {
@@ -501,7 +509,7 @@ impl Fetch {
             Fetch::DownloadedAlbum(id, source) => PageOrigin::of(OriginKind::Downloads, id.as_str(), source.clone()),
             Fetch::DownloadedArtist { id, source, .. } => PageOrigin::of(OriginKind::Downloads, id.as_str(), source.clone()),
             Fetch::DownloadedPlaylist { id, source, .. } => PageOrigin::of(OriginKind::Downloads, id.as_str(), source.clone()),
-            Fetch::Playlist(id, at) => PageOrigin::of(OriginKind::Playlist, id.as_str(), match at {
+            Fetch::Playlist(id, at) | Fetch::SortedPlaylist(id, at, _) => PageOrigin::of(OriginKind::Playlist, id.as_str(), match at {
                 crate::PlaylistAt::Source { source } => source.clone(),
                 crate::PlaylistAt::Device => None,
             }),
@@ -522,6 +530,11 @@ impl Fetch {
             Fetch::DownloadedPlaylist { id, source, mixed } => client.core().downloaded_playlist(id, source, mixed)?.map(|p| p.songs).unwrap_or_default(),
             Fetch::Album(id, source) => client.clone().album_songs_in(source, id).await?,
             Fetch::Playlist(id, at) => client.clone().playlist_songs_at(id, at).await?,
+            Fetch::SortedPlaylist(id, at, order) => {
+                let mut songs = client.clone().playlist_songs_at(id, at).await?;
+                let places = nori_core::browse::playlist_songs_in_order(&songs, order).places;
+                places.into_iter().map(|i| std::mem::take(&mut songs[i as usize])).collect()
+            }
             Fetch::Artist(id, source) => client.clone().artist_songs_in(source, id).await?,
             Fetch::Mix(id) => client.mix_songs(id).await?,
             Fetch::Radio(id, source) => client.clone().radio_in(source, id).await?,

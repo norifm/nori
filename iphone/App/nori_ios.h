@@ -87,7 +87,7 @@ typedef struct NoriReport {
 #define NORI_REPORT_IMPORTED 29
 /// A download asks first: count songs of about ms bytes, text the bytes free (empty: not known), flag's bit 0
 /// set when they fit. Bit 1: it goes over mobile data, which alone asks with a count of 0.
-/// nori_ios_download_answer answers it.
+/// Pass the request number in id to nori_ios_download_answer.
 #define NORI_REPORT_DOWNLOAD_ASK 30
 /// Someone, text by name, knocks at the jam this iPhone is an admin in: its queue lets them in.
 #define NORI_REPORT_JAM_KNOCK 32
@@ -610,8 +610,8 @@ void nori_ios_device_forget(const char *output);
 void nori_ios_curve_answer(uint64_t arrival);
 /// The yes to the last NORI_REPORT_ANALYSIS_OFFER: the downloads are read back.
 void nori_ios_analyse_downloads(void);
-/// The answer to the last NORI_REPORT_DOWNLOAD_ASK: 1 downloads what it asked about.
-void nori_ios_download_answer(int32_t yes);
+/// The answer to NORI_REPORT_DOWNLOAD_ASK for request: 1 downloads what it asked about.
+void nori_ios_download_answer(uint64_t request, int32_t yes);
 
 /// The AutoEQ list's hits, JSON to free: {short, count, hits: [{name, source, form, target, path}]}.
 char *nori_ios_autoeq_browse(const char *query);

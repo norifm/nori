@@ -96,7 +96,7 @@ pub enum Msg {
     /// Downloaded songs to offer an analysis (`Said::AnalysisOffer`).
     AnalysisOffer(nori_core::automix::AnalysisOffer),
     /// Downloading some songs asks first (`Said::DownloadAsk`).
-    DownloadAsk(nori_core::transfers::DownloadAsk),
+    DownloadAsk(u64, nori_core::transfers::DownloadAsk),
     /// The share sheet's link, or None when none was made.
     Shared(Option<String>),
     /// Where a nori link given to the app leads.
@@ -220,7 +220,7 @@ impl Msg {
             Msg::Volume(v) => format!("volume {v}"),
             Msg::OnboardEq(v) => format!("onboard eq {:?} {:?}", v.read, v.save),
             Msg::AnalysisOffer(o) => format!("analysis offer {o:?}"),
-            Msg::DownloadAsk(a) => format!("download ask {a:?}"),
+            Msg::DownloadAsk(_, a) => format!("download ask {a:?}"),
             Msg::Shared(link) => format!("shared: {}", link.is_some()),
             Msg::SharedAt(at) => format!("a nori link leads {}", if matches!(at, nori_core::share::SharedAt::Here { .. }) { "here" } else { "elsewhere" }),
             Msg::Starred => "star marks".into(),
@@ -678,9 +678,9 @@ fn worded(s: Said) -> Option<Msg> {
         Said::OnboardEq(view) => Msg::OnboardEq(view),
         Said::Curve { arrival, notice } => Msg::Curve { text: crate::text::curve_notice(&notice), arrival },
         Said::AnalysisOffer(o) => Msg::AnalysisOffer(o),
-        Said::DownloadAsk(a) => Msg::DownloadAsk(a),
+        Said::DownloadAsk(id, a) => Msg::DownloadAsk(id, a),
         // No computer says its network is metered.
-        Said::DownloadMobile(_) => return None,
+        Said::DownloadMobile(..) => return None,
         Said::Update(found) => match found {
             UpdateFound::Newer { version, page } => note(tr("nori {version} is out: {page}").replace("{version}", &version).replace("{page}", &page), false),
             UpdateFound::Latest(latest) => note(crate::text::android_form(tr("You have the latest version (%1$s)"), &latest), false),

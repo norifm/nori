@@ -240,7 +240,7 @@ pub enum Cmd {
     /// Reads back the downloads an analysis was offered for (`Session::analyse_downloads`).
     AnalyseDownloads,
     /// The answer to a big download's ask (`Session::download_answered`).
-    DownloadAnswered(bool),
+    DownloadAnswered(u64, bool),
     /// Stops downloading these songs: out of the queue, or a failed one let go.
     DownloadStop(Vec<nori_core::ItemKey>),
     DownloadStopAll,
@@ -824,7 +824,7 @@ impl Page {
         Page::Playlist { id: p.id.clone(), at: nori_core::sources::playlist_at(&p), known: Some(Box::new(p)), detail: Load::Loading, editable: false, sel, filter: Filter::default(), order, places: Vec::new() }
     }
 
-    /// A playlist page's songs as shown: in its order, for Play and Shuffle and a tapped row to play.
+    /// All the playlist's songs in the order shown, even while a filter hides some rows.
     pub fn playlist_shown(&self) -> Option<Vec<Song>> {
         let Page::Playlist { detail: Load::Ready(d), places, .. } = self else { return None };
         Some(places.iter().map(|&i| d.songs[i as usize].clone()).collect())
@@ -4172,9 +4172,9 @@ impl App {
                 let (title, lines) = crate::text::analysis_offer(&offer);
                 self.overlay = Some(Overlay::Confirm { scroll: 0, link: None, title, lines, yes: crate::text::analyze().into(), cmd: Box::new(Cmd::AnalyseDownloads), other: None });
             }
-            Msg::DownloadAsk(ask) => {
+            Msg::DownloadAsk(id, ask) => {
                 let (title, note) = crate::text::download_ask(&ask);
-                self.overlay = Some(Overlay::Confirm { other: None, scroll: 0, link: None, title, lines: vec![note], yes: crate::text::download().into(), cmd: Box::new(Cmd::DownloadAnswered(true)) });
+                self.overlay = Some(Overlay::Confirm { other: None, scroll: 0, link: None, title, lines: vec![note], yes: crate::text::download().into(), cmd: Box::new(Cmd::DownloadAnswered(id, true)) });
             }
             Msg::DownloadLocationChecked(result) => {
                 self.download_location_work = None;
@@ -7783,6 +7783,14 @@ impl App {
     /// Does one of the page's actions.
     pub(crate) fn page_act(&mut self, a: PageAction) {
         let Some(page) = self.page() else { return };
+        if let (PageAction::AddToQueue, Page::Playlist { order, detail: Load::Ready(d), .. }) = (a, page) {
+            if d.filling {
+                self.cmds.push(Cmd::EnqueueFetch(Fetch::filling_playlist(&d.playlist, *order), false));
+            } else if let Some(songs) = page.playlist_shown() {
+                self.cmds.push(Cmd::Enqueue(songs, false));
+            }
+            return;
+        }
         let songs = page.songs().map(<[Song]>::to_vec).unwrap_or_default();
         let fetch = match page {
             Page::Album { id, source, .. } => Some(Fetch::Album(id.clone(), source.clone())),

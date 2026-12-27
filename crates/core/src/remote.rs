@@ -32,6 +32,7 @@ use nori_remote::lan::Door;
 use nori_player::engine::Plan;
 use nori_player::transitions::engine_plan;
 use nori_player::types::TransitionPlan;
+use crate::library::MarkOrigin;
 use crate::race::LyricsPick;
 use nori_remote::wire::{Along, Answer, Body, CastOutput, DeviceKind, DeviceState, Edited, Entry, GroupSaid, JamChange, JamLyrics, JamMember, JamState, Member, Mix, Obeyed, Op, Outgoing, Pending, Refusal, Role, Room, SongLyrics, HOLD_MS};
 use nori_sync::{InRoom, LanTargets, RemoteRoom, Syncing};
@@ -1123,13 +1124,14 @@ struct PendingCast {
     from: String,
     command: u64,
     stop_here: bool,
+    accepted: bool,
     wait: CastWait,
 }
 
 enum CastWait {
     Jam,
-    Direct,
-    Forwarded { accepted: bool, previous: Option<u64> },
+    Direct { previous: Option<u64>, rev: u64, index: u32 },
+    Forwarded { previous: Option<u64> },
     Refused,
 }
 
@@ -1750,6 +1752,17 @@ impl Mirrored {
         self.since.is_none() && self.digest.is_none() && !self.pages.is_empty() && self.pages.iter().all(Option::is_some)
     }
 
+    /// Older players can acknowledge a replacement while still showing their previous queue.
+    /// Compare every turn with the list we sent, including duplicate songs and their sources.
+    fn has_queue(&self, session: &crate::queue::Session, rev: u64) -> bool {
+        self.whole() && session.playlist(|p| {
+            p.rev() == rev && p.len() == self.pages.len() && p.play_order().zip(self.pages.iter().flatten()).all(|(index, entry)| {
+                let key = &p.ids()[index];
+                entry.index as usize == index && entry.id == key.id && entry.source == key.source
+            })
+        })
+    }
+
     /// Lets go of the queue from before an edit once the newer one is whole, or when it is no longer the
     /// queue `window` shows part of (another one was started): that one is returned.
     fn settle_pages(&mut self, window: &[Entry]) -> Option<(u64, Vec<Entry>)> {
@@ -1920,7 +1933,12 @@ enum Becomes {
     Handed,
     /// Playback was handed to it by command `id` as `state`, as of `at` (this device's clock): shown so
     /// until it plays that.
-    HandedAs { id: u64, state: Box<DeviceState>, at: i64, by: Option<String> },
+    HandedAs { id: u64, state: Box<DeviceState>, at: i64, by: HandedBy },
+}
+
+enum HandedBy {
+    Here { rev: u64, index: u32, whole: bool },
+    Device(String),
 }
 
 /// The queue asked for, by command `id`, after this device took its controls back from `from`.
@@ -2711,7 +2729,7 @@ impl Inner {
         self.offer_taken() || self.hosted_there().is_some()
     }
 
-    fn take_cast(&mut self, now: i64) -> Option<Box<PendingCast>> {
+    fn take_cast(&mut self, now: i64, session: &crate::queue::Session) -> Option<Box<PendingCast>> {
         let mirror = self.active.mirror()?;
         let pending = mirror.pending_cast.as_ref()?;
         if now >= pending.until || self.active.taking().is_some() || self.handed_at_rev.is_some() {
@@ -2721,11 +2739,22 @@ impl Inner {
         let ready = match pending.wait {
             CastWait::Refused => false,
             CastWait::Jam => self.jam_arrived(),
-            CastWait::Direct => self.state_of(&mirror.id)?.0.received_queue.as_ref()
-                .is_some_and(|o| o.from == pending.from && o.id == pending.command),
+            CastWait::Direct { previous, rev, index } => {
+                let state = self.state_of(&mirror.id)?.0;
+                let ours = |o: &Obeyed| o.from == pending.from && o.id == pending.command;
+                match &state.received_queue {
+                    Some(receipt) => ours(receipt),
+                    None => pending.accepted && state.obeyed.iter().any(ours)
+                        && mirror.handed_at.is_some_and(|(instance, seq)| instance == state.instance && state.seq > seq)
+                        && previous.is_some_and(|before| state.rev > before)
+                        && state.jam.is_none() && state.handed_to.is_none()
+                        && mirror.pages_of == Some((state.rev, state.len))
+                        && state.index == Some(index) && mirror.has_queue(session, rev),
+                }
+            }
             // The sender assigns its own command ID. Both its acceptance of this request and a
             // fresh queue from that sender must arrive, in either order.
-            CastWait::Forwarded { accepted, previous } => accepted && self.state_of(&mirror.id)?.0.received_queue.as_ref()
+            CastWait::Forwarded { previous } => pending.accepted && self.state_of(&mirror.id)?.0.received_queue.as_ref()
                 .is_some_and(|o| o.from == pending.from && Some(o.id) != previous),
         };
         if !ready { return None }
@@ -3162,7 +3191,7 @@ impl Remote {
                 let id = self.next_id();
                 let shown = self.inner.lock().active.mirror().and_then(|m| Some((m.shown.clone()?, m.shown_at())));
                 let how = match shown {
-                    Some((state, at)) => Becomes::HandedAs { id, state: Box::new(DeviceState { handed_to: None, obeyed: Vec::new(), ..state }), at, by: Some(a.clone()) },
+                    Some((state, at)) => Becomes::HandedAs { id, state: Box::new(DeviceState { handed_to: None, obeyed: Vec::new(), ..state }), at, by: HandedBy::Device(a.clone()) },
                     None if cast => return self.refused_by(&d, Refusal::Stale),
                     None => Becomes::Handed,
                 };
@@ -3566,7 +3595,7 @@ impl Remote {
         let device = self.inner.lock().active.mirror().filter(|m| m.starred(&key).is_some()).map(|m| m.id.clone());
         let Some(device) = device else { return false };
         self.clone().send(device, Op::Star { id: key.id.clone(), on, source: key.source.clone() });
-        self.marked(vec![wire::LibraryMark { kind: crate::client::Starrable::Song, id: key.id, on, source: key.source }]);
+        self.marked(vec![wire::LibraryMark { kind: crate::client::Starrable::Song, id: key.id, on, source: key.source }], MarkOrigin::LocalPress);
         true
     }
 
@@ -5082,23 +5111,26 @@ impl Remote {
 
     /// Likes this account made on another device: this session's marks in the source each is kept in,
     /// and the cached pages they touch stale. A mark of a source the profile does not have is passed over.
-    fn marked(&self, marks: Vec<wire::LibraryMark>) {
+    fn marked(&self, marks: Vec<wire::LibraryMark>, origin: MarkOrigin) {
         let mut changed = false;
         for mark in marks {
             let Ok(kept) = self.client.in_source(&mark.source) else { continue };
             // Older peers also announced playlist favorites kept only on their device.
             if mark.kind == crate::client::Starrable::Playlist && kept.seals_playlist_here(&mark.id) { continue }
             let paired = kept.core.paired_files().then(|| (mark.id.clone(), mark.on));
-            kept.core.stars.lock().insert(mark.kind, mark.id, mark.on);
+            changed |= kept.core.mark_from_device(&self.client, mark.kind, crate::ItemKey { source: mark.source, id: mark.id }, mark.on, origin);
             let _ = kept.star_moved(mark.kind, paired);
-            changed = true;
         }
-        if changed { self.shown.marks_changed(); }
+        if changed { self.peer_mark_shown(); }
+    }
+
+    pub(crate) fn peer_mark_shown(&self) {
+        self.shown.marks_changed();
     }
 
     /// A like made here, of item `key`: shown in this device's state, and sent to nearby devices that keep
     /// marks.
-    pub(crate) fn sync_mark(self: &Arc<Self>, kind: crate::client::Starrable, key: crate::ItemKey) {
+    pub(crate) fn sync_mark(self: &Arc<Self>, kind: crate::client::Starrable, key: crate::ItemKey, on: Option<bool>) {
         // Only songs in the published queue window can change a heart in that state.
         // An unrelated like should not rebuild the queue or send a clock correction.
         if kind == crate::client::Starrable::Song && self.inner.lock().published.as_ref().is_some_and(|(state, _)| {
@@ -5111,7 +5143,8 @@ impl Remote {
         }
         let Ok(kept) = self.client.in_source(&key.source) else { return };
         if kind == crate::client::Starrable::Playlist && kept.seals_playlist_here(&key.id) { return }
-        let Some(on) = kept.core.stars.lock().get(kind, &key.id) else { return };
+        let Some(on) = on else { return };
+        if kept.core.stars.lock().get(kind, &key.id) != Some(on) { return }
         let (command, peers) = {
             let mut i = self.inner.lock();
             if i.stopped { return }
@@ -5671,19 +5704,21 @@ impl Remote {
             let mirror = to.map(|id| {
                 let mut m = Mirrored { handed_at, ..i.mirror_of(id, self.now()) };
                 if let Becomes::HandedAs { id, state, at, by } = how {
-                    let from = by.as_ref().unwrap_or(&self.id);
-                    let wait = if i.jams() || i.hosted_there().is_some() {
-                        CastWait::Jam
-                    } else {
-                        match &by {
-                            None => CastWait::Direct,
-                            Some(_) => {
-                                let previous = i.state_of(&m.id).and_then(|(s, _)| s.received_queue.as_ref()).filter(|o| o.from == *from).map(|o| o.id);
-                                CastWait::Forwarded { accepted: false, previous }
-                            }
+                    let dest = i.state_of(&m.id).map(|(s, _)| s);
+                    let (by, wait) = match by {
+                        HandedBy::Here { rev, index, whole } => {
+                            // A shortened queue cannot be checked against the original list.
+                            let previous = dest.filter(|s| whole && s.received_queue.is_none()).map(|s| s.rev);
+                            (None, CastWait::Direct { previous, rev, index })
+                        }
+                        HandedBy::Device(from) => {
+                            let previous = dest.and_then(|s| s.received_queue.as_ref()).filter(|o| o.from == from).map(|o| o.id);
+                            (Some(from), CastWait::Forwarded { previous })
                         }
                     };
-                    m.pending_cast = Some(Box::new(PendingCast { output: None, until: self.now() + FORESEEN_US, from: from.clone(), command: id, stop_here: by.is_none(), wait }));
+                    let wait = if i.jams() || i.hosted_there().is_some() { CastWait::Jam } else { wait };
+                    let from = by.as_ref().unwrap_or(&self.id);
+                    m.pending_cast = Some(Box::new(PendingCast { output: None, until: self.now() + FORESEEN_US, from: from.clone(), command: id, stop_here: by.is_none(), accepted: false, wait }));
                     m.handed(id, state, at, by);
                 }
                 m
@@ -5882,7 +5917,7 @@ impl Remote {
                         None => gone = Some(id.clone()),
                     }
                 }
-                if let Some(pending) = i.take_cast(self.now()) {
+                if let Some(pending) = i.take_cast(self.now(), &self.client.core.session) {
                     stop_cast = pending.stop_here;
                     if let Some(output) = pending.output {
                         pressed.push((i.next_id(), id.clone(), Op::CastTo { output }));
@@ -5892,7 +5927,7 @@ impl Remote {
             moved
         };
         if stop_cast { self.player.stop_cast(); }
-        self.marked(liked);
+        self.marked(liked, MarkOrigin::Mirror);
         if let Some(to) = next {
             return self.set_active(Some(to), Becomes::Handed);
         }
@@ -5978,7 +6013,7 @@ impl Remote {
                 let allowed = matches!(via, Via::Door) && !self.inner.lock().stopped
                     && self.client.core.session.settings.with_effective(|p| p.remote_control).unwrap_or(false);
                 let refusal = if allowed {
-                    self.marked(marks);
+                    self.marked(marks, MarkOrigin::Peer);
                     self.publish();
                     None
                 } else {
@@ -6543,9 +6578,9 @@ impl Remote {
         };
         let session = &self.client.core.session;
         // A weighted shuffle's list is already in play order: shown shuffled, it goes as that order.
-        let (entries, index, order, shuffle, repeat) = session.playlist(|p| {
+        let (entries, index, order, shuffle, repeat, rev) = session.playlist(|p| {
             let entries: Vec<_> = p.ids().iter().cloned().zip(p.seqs().iter().copied()).collect();
-            (entries, p.current(), p.lit().then(|| p.play_order().map(|i| i as u32).collect()), p.lit(), p.repeat())
+            (entries, p.current(), p.lit().then(|| p.play_order().map(|i| i as u32).collect()), p.lit(), p.repeat(), p.rev())
         });
         let marks = session.marks();
         let Some(current) = index.or(hosts.then_some(0)) else {
@@ -6599,7 +6634,8 @@ impl Remote {
         let mut op = fitted_with(op, self.songs_most(), |rows| {
             if hosts && rows.contains(&false) { kept = Some(rows.to_vec()); }
         });
-        let Op::Replace { jam, listen, marks, .. } = &mut op else { unreachable!() };
+        let Op::Replace { jam, listen, marks, songs, .. } = &mut op else { unreachable!() };
+        let whole = songs.len() == entries.len();
         if hosts {
             *jam = Some(self.offer_jam(&to, id, kept.as_deref()).ok_or(Refusal::NotAllowed)?);
         }
@@ -6625,7 +6661,7 @@ impl Remote {
         // A nearby player can answer before the sender finishes pausing.
         // Install the mirror and queue the pause before it can reply.
         let at = handed.at_us.unwrap_or_else(|| self.now());
-        self.set_active(Some(to.clone()), Becomes::HandedAs { id, state: Box::new(handed), at, by: None });
+        self.set_active(Some(to.clone()), Becomes::HandedAs { id, state: Box::new(handed), at, by: HandedBy::Here { rev, index, whole } });
         self.player.apply(Op::Pause);
         if to == from {
             self.inner.lock().handed = transfer.map(|asked| Handed { to: to.clone(), asked, command: id, body: command.clone() });
@@ -7567,8 +7603,8 @@ fn note(i: &mut Inner, from: &str, id: u64, refusal: Option<Refusal>, now: i64) 
             if refusal.is_some() {
                 // A nearby player can refuse before cast_on attaches the output to the mirror.
                 p.wait = CastWait::Refused;
-            } else if let CastWait::Forwarded { accepted, .. } = &mut p.wait {
-                *accepted = true;
+            } else {
+                p.accepted = true;
             }
         }
     }
@@ -7742,6 +7778,10 @@ mod tests {
 
     struct Quiet;
     impl RemotePlayer for Quiet { fn apply(&self, _: Op) {} fn stop_cast(&self) {} }
+    impl crate::library::StarsShown for Quiet {
+        fn moved(&self) {}
+    }
+
     impl RemoteShown for Quiet {
         fn changed(&self) {}
         fn marks_changed(&self) {}
@@ -8029,19 +8069,307 @@ mod tests {
         assert_eq!(i.refused.get("laptop").copied(), Some(Refusal::OtherSource), "said why");
     }
 
+    fn with_nearby_phone(group: &Arc<Client>, dir: &nori_testdir::TempDir) -> (Arc<Remote>, Arc<Sends>) {
+        let mut prefs = group.core.session.settings.open(&dir.join("app.db").to_string_lossy()).unwrap();
+        prefs.remote_control = true;
+        group.core.session.settings.put(prefs);
+        let remote = Remote::new(group.clone(), RemoteMe { name: "T".into(), kind: DeviceKind::Desktop }, Arc::new(Quiet), Arc::new(Quiet), None, None);
+        let sends = Arc::new(Sends::default());
+        *remote.out.lock() = Some(Outbox(sends.clone()));
+        let member = Member { id: "phone".into(), name: "phone".into(), kind: DeviceKind::Phone, state: None };
+        remote.inner.lock().peers.push(Peer { tag: String::new(), clock: ClockSync::default(), library_marks: true, service: "phone".into(), bases: vec!["http://phone.test".into()], failed: 0, member, received: 0, since: None, poller: None, lost: false });
+        (remote, sends)
+    }
+
+    fn announced_favorites(sends: &Sends) -> Vec<bool> {
+        sends.queue.lock().waiting.drain(..).filter_map(|out| {
+            let Out::Send(_, out) = out else { return None };
+            let Some(Body::Command { op, .. }) = out.body else { return None };
+            let Op::LibraryMarks { marks } = *op else { return None };
+            Some(marks[0].on)
+        }).collect()
+    }
+
+    const REFUSED: &str = r#"{"subsonic-response":{"status":"failed","error":{"code":70,"message":"no"}}}"#;
+
+    fn check_repeated_unstar(mirrored: bool, refusal: Option<&str>) {
+        use crate::client::{tests::{block, OK}, Starrable::Song};
+        use futures_util::FutureExt;
+        let (dir, group, wire, _) = crate::sources::tests::saved_group();
+        let (remote, sends) = with_nearby_phone(&group, &dir);
+        let source = group.core.source("a").unwrap();
+        source.core.stars.lock().insert(Song, "1".into(), true);
+        let unstar = || group.clone().star_in(Some("a".into()), Song, "1".into(), false, Arc::new(Quiet));
+        let state = |starred| DeviceState {
+            entries: vec![wire::Entry { id: "1".into(), source: Some("a".into()), starred, ..Default::default() }],
+            ..Default::default()
+        };
+        *wire.held.lock() = true;
+        {
+            let mut first = std::pin::pin!(unstar());
+            assert!(first.as_mut().now_or_never().is_none());
+            let mut second = std::pin::pin!(unstar());
+            assert!(second.as_mut().now_or_never().is_none());
+            wire.answer(OK);
+            wire.release();
+            block(first).unwrap();
+            assert!(announced_favorites(&sends).is_empty());
+            let marks = liked_since(&state(!mirrored), &state(mirrored));
+            assert_eq!(marks.len(), 1);
+            remote.marked(marks, MarkOrigin::Mirror);
+            if let Some(reply) = refusal {
+                wire.answer(reply);
+                assert!(block(second).is_err());
+            }
+        }
+        assert!(!source.core.starred(Song, "1", true));
+        assert_eq!(announced_favorites(&sends), [false]);
+        remote.stop();
+    }
+
+    #[test]
+    fn refusing_a_repeated_unstar_ignores_a_stale_mirror() {
+        check_repeated_unstar(true, Some(REFUSED));
+    }
+
+    #[test]
+    fn canceling_a_repeated_unstar_still_announces_the_first() {
+        check_repeated_unstar(false, None);
+    }
+
+    #[test]
+    fn canceling_a_favorite_keeps_a_peer_change_after_an_accepted_unstar() {
+        use crate::client::{tests::{block, OK}, Starrable::Song};
+        use futures_util::FutureExt;
+        let (dir, group, wire, _) = crate::sources::tests::saved_group();
+        let (remote, sends) = with_nearby_phone(&group, &dir);
+        let source = group.core.source("a").unwrap();
+        let press = |on| group.clone().star_in(Some("a".into()), Song, "1".into(), on, Arc::new(Quiet));
+        let mark = |origin| remote.marked(vec![wire::LibraryMark { kind: Song, id: "1".into(), source: Some("a".into()), on: true }], origin);
+        for (after_reply, mirrored) in [(false, false), (true, false), (true, true)] {
+            source.core.stars.lock().insert(Song, "1".into(), true);
+            *wire.held.lock() = true;
+            {
+                let mut remove = std::pin::pin!(press(false));
+                assert!(remove.as_mut().now_or_never().is_none());
+                let mut add = std::pin::pin!(press(true));
+                assert!(add.as_mut().now_or_never().is_none());
+                if !after_reply { mark(MarkOrigin::Peer); }
+                wire.answer(OK);
+                wire.release();
+                block(remove).unwrap();
+                if after_reply { mark(MarkOrigin::Peer); }
+                if mirrored { mark(MarkOrigin::Mirror); }
+            }
+            assert_eq!(source.core.starred(Song, "1", false), after_reply);
+            assert_eq!(announced_favorites(&sends), if after_reply { vec![] } else { vec![false] });
+        }
+        remote.stop();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn overlapping_favorites_on_a_group_and_its_member_announce_once() {
+        use crate::client::{tests::{block, OK}, Starrable::Song};
+        use futures_util::FutureExt;
+        let (dir, group, wire, _) = crate::sources::tests::saved_group();
+        let (remote, sends) = with_nearby_phone(&group, &dir);
+        let source = group.core.source("a").unwrap();
+        for member_first in [false, true] {
+            source.core.stars.lock().insert(Song, "1".into(), true);
+            *wire.held.lock() = true;
+            let mut local = std::pin::pin!(group.clone().star_in(Some("a".into()), Song, "1".into(), false, Arc::new(Quiet)));
+            // A paired device writes directly to the member that owns the files.
+            let mut paired = std::pin::pin!(crate::providers::hosted::answer_write(&source, wire::HostWrite::Star { kind: Song, id: "1".into(), on: false }));
+            if member_first {
+                assert!(paired.as_mut().now_or_never().is_none());
+                assert!(local.as_mut().now_or_never().is_none());
+            } else {
+                assert!(local.as_mut().now_or_never().is_none());
+                assert!(paired.as_mut().now_or_never().is_none());
+            }
+            wire.release();
+            wire.answer(if member_first { REFUSED } else { OK });
+            assert_eq!(block(local).is_err(), member_first);
+            assert!(announced_favorites(&sends).is_empty());
+            wire.answer(OK);
+            block(paired).unwrap();
+            assert_eq!(announced_favorites(&sends), [false]);
+        }
+        remote.stop();
+    }
+
+    #[test]
+    fn overlapping_favorites_only_announce_a_confirmed_mark() {
+        use crate::client::{tests::{block, OK}, Starrable::Song};
+        use futures_util::FutureExt;
+        let (dir, group, wire, _) = crate::sources::tests::saved_group();
+        let (remote, sends) = with_nearby_phone(&group, &dir);
+        let announced = || announced_favorites(&sends);
+        let source = group.core.source("a").unwrap();
+        let press = |on| group.clone().star_in(Some("a".into()), Song, "1".into(), on, Arc::new(Quiet));
+        let shown = || source.core.starred(Song, "1", false);
+        let favorites = crate::cache_policy::Read::StarredItems;
+        wire.answer(r#"{"subsonic-response":{"status":"ok","starred2":{}}}"#);
+        block(source.read_each(favorites.clone(), |_| {})).unwrap();
+        for latest_first in [false, true] {
+            for (peer, removed, added, expected) in [
+                (Some(true), false, false, true),
+                (Some(false), false, false, false),
+                (None, false, false, true),
+                (Some(true), true, false, false),
+                (Some(true), false, true, true),
+                (Some(true), true, true, true),
+            ] {
+                source.core.stars.lock().insert(Song, "1".into(), true);
+                *wire.held.lock() = true;
+                let mut remove = std::pin::pin!(press(false));
+                assert!(remove.as_mut().now_or_never().is_none());
+                if let Some(on) = peer {
+                    remote.marked(vec![wire::LibraryMark { kind: Song, id: "1".into(), source: Some("a".into()), on }], MarkOrigin::Peer);
+                }
+                assert!(!shown());
+                let mut add = std::pin::pin!(press(true));
+                assert!(add.as_mut().now_or_never().is_none());
+                assert!(shown(), "the latest press shows immediately");
+                wire.release();
+                let mut answers = [(remove, removed), (add, added)];
+                if latest_first { answers.reverse(); }
+                for (i, (write, ok)) in answers.into_iter().enumerate() {
+                    wire.answer(if ok { OK } else { REFUSED });
+                    assert_eq!(block(write).is_ok(), ok);
+                    if i == 0 {
+                        // The mirror can still show the old heart after the server accepted the removal.
+                        if !latest_first && removed {
+                            remote.marked(vec![wire::LibraryMark { kind: Song, id: "1".into(), source: Some("a".into()), on: true }], MarkOrigin::Peer);
+                        }
+                        assert_eq!(shown(), !latest_first || added, "the other press is still pending");
+                        assert!(source.star_on_its_way(&favorites).unwrap(), "keep cached reads until both writes finish");
+                    }
+                }
+                assert_eq!(announced(), [expected], "peer {peer:?}, latest first {latest_first}, removed {removed}, added {added}");
+                assert_eq!(shown(), expected);
+                assert!(!source.star_on_its_way(&favorites).unwrap());
+            }
+        }
+        // A poll taken before an accepted unstar can arrive during a later, refused star.
+        wire.answer(OK);
+        block(press(false)).unwrap();
+        assert_eq!(announced(), [false]);
+        *wire.held.lock() = true;
+        let mut add = std::pin::pin!(press(true));
+        assert!(add.as_mut().now_or_never().is_none());
+        remote.marked(vec![wire::LibraryMark { kind: Song, id: "1".into(), source: Some("a".into()), on: true }], MarkOrigin::Mirror);
+        wire.answer(REFUSED);
+        wire.release();
+        assert!(block(add).is_err());
+        assert_eq!(announced(), [false]);
+        assert!(!shown());
+        // The latest snapshot can differ from both the earlier mark and the pending press.
+        for (id, refused, previous, first) in [
+            ("2", true, None, MarkOrigin::Mirror),
+            ("3", false, None, MarkOrigin::Mirror),
+            ("4", false, Some(false), MarkOrigin::Mirror),
+            ("5", true, Some(true), MarkOrigin::Mirror),
+            ("6", true, Some(true), MarkOrigin::Peer),
+            ("7", false, None, MarkOrigin::Peer),
+        ] {
+            if let Some(on) = previous {
+                remote.marked(vec![wire::LibraryMark { kind: Song, id: id.into(), source: Some("a".into()), on }], MarkOrigin::Mirror);
+            }
+            *wire.held.lock() = true;
+            {
+                let mut add = std::pin::pin!(group.clone().star_in(Some("a".into()), Song, id.into(), true, Arc::new(Quiet)));
+                assert!(add.as_mut().now_or_never().is_none());
+                for (on, origin) in [(true, first), (false, MarkOrigin::Mirror)] {
+                    remote.marked(vec![wire::LibraryMark { kind: Song, id: id.into(), source: Some("a".into()), on }], origin);
+                    assert!(source.core.starred(Song, id, false));
+                }
+                if refused {
+                    wire.answer(REFUSED);
+                    wire.release();
+                    assert!(block(add).is_err());
+                }
+            }
+            assert!(!source.core.starred(Song, id, true));
+            assert_eq!(announced(), if refused { vec![false] } else { vec![] });
+        }
+        remote.stop();
+    }
+
+    #[test]
+    fn a_deferred_favorite_reaches_observers_and_the_queue_on_cancellation_or_success() {
+        use crate::client::Starrable::Song;
+        use futures_util::FutureExt;
+        struct Seen(Arc<crate::Core>, Mutex<Vec<bool>>);
+        impl RemoteShown for Seen {
+            fn changed(&self) {}
+            fn marks_changed(&self) {
+                assert!(self.0.starring.try_lock().is_some());
+                self.1.lock().push(self.0.starred(Song, "1", false));
+            }
+            fn jam_ended(&self, _: Option<String>) {}
+            fn jam_called(&self, _: JamCall) {}
+        }
+        let (client, wire) = crate::client::tests::client(crate::client::NetProfile { url: "http://test".into(), ..Default::default() });
+        client.core.session.register(vec![crate::Song::only_id("1".into())]);
+        client.core.session.set(vec![ItemKey::own("1")], Some(0), false, None);
+        let seen = Arc::new(Seen(client.core.clone(), Mutex::default()));
+        let remote = Remote::new(client.clone(), RemoteMe { name: "Test".into(), kind: DeviceKind::Desktop }, Arc::new(Quiet), seen.clone(), None, None);
+        let published = || remote.inner.lock().published.as_ref().unwrap().0.entries[0].starred;
+        {
+            *wire.held.lock() = true;
+            let mut press = std::pin::pin!(client.star(Song, "1".into(), false, Arc::new(Quiet)));
+            assert!(press.as_mut().now_or_never().is_none());
+            remote.marked(vec![wire::LibraryMark { kind: Song, id: "1".into(), source: None, on: true }], MarkOrigin::Peer);
+            remote.publish();
+            assert!(!published());
+        }
+        assert!(client.core.starred(Song, "1", false));
+        assert_eq!(*seen.1.lock(), [true], "notify only when the deferred value is visible");
+        assert!(published());
+
+        // A plugin uses a silent StarsShown. The remote observer still needs to see
+        // another device's matching unstar when the local write succeeds.
+        let mut press = std::pin::pin!(client.star(Song, "1".into(), false, Arc::new(Quiet)));
+        assert!(press.as_mut().now_or_never().is_none());
+        remote.marked(vec![wire::LibraryMark { kind: Song, id: "1".into(), source: None, on: false }], MarkOrigin::Peer);
+        wire.answer(crate::client::tests::OK);
+        wire.release();
+        crate::client::tests::block(press).unwrap();
+        assert_eq!(*seen.1.lock(), [true, false]);
+        assert!(!published());
+        remote.stop();
+
+        // A paired write reaches the member directly. A peer mark can arrive via
+        // the group even if nobody on this device pressed its heart.
+        let (_dir, group, wire, _) = crate::sources::tests::saved_group();
+        let member = group.core.source("a").unwrap();
+        let key = ItemKey { id: "1".into(), source: Some("a".into()) };
+        group.core.session.register(vec![crate::Song { source: key.source.clone(), ..crate::Song::only_id(key.id.clone()) }]);
+        group.core.session.set(vec![key.clone()], Some(0), false, None);
+        let seen = Arc::new(Seen(member.core.clone(), Mutex::default()));
+        let remote = Remote::new(group.clone(), RemoteMe { name: "Test".into(), kind: DeviceKind::Desktop }, Arc::new(Quiet), seen.clone(), None, None);
+        *wire.held.lock() = true;
+        let mut press = std::pin::pin!(member.star(Song, key.id.clone(), false, Arc::new(Quiet)));
+        assert!(press.as_mut().now_or_never().is_none());
+        remote.marked(vec![wire::LibraryMark { kind: Song, id: key.id, source: key.source, on: true }], MarkOrigin::Peer);
+        remote.publish();
+        assert!(seen.1.lock().is_empty());
+        wire.answer(REFUSED);
+        wire.release();
+        assert!(crate::client::tests::block(press).is_err());
+        assert_eq!(*seen.1.lock(), [true]);
+        assert!(remote.inner.lock().published.as_ref().unwrap().0.entries[0].starred);
+        remote.stop();
+    }
+
     /// A like made on a group's computer reaches the account's nearby devices named as they name the song:
     /// the speaking member's song as their own.
     #[test]
     fn a_groups_likes_reach_the_accounts_devices_as_theirs() {
         let (dir, g, _a, _b) = crate::sources::tests::saved_group();
-        let mut prefs = g.core.session.settings.open(&dir.join("app.db").to_string_lossy()).unwrap();
-        prefs.remote_control = true;
-        g.core.session.settings.put(prefs);
-        let laptop = Remote::new(g.clone(), RemoteMe { name: "T".into(), kind: DeviceKind::Desktop }, Arc::new(Quiet), Arc::new(Quiet), None, None);
-        let sends = Arc::new(Sends::default());
-        *laptop.out.lock() = Some(Outbox(sends.clone()));
-        let member = Member { id: "phone".into(), name: "phone".into(), kind: DeviceKind::Phone, state: None };
-        laptop.inner.lock().peers.push(Peer { tag: String::new(), clock: ClockSync::default(), library_marks: true, service: "phone".into(), bases: vec!["http://phone.test".into()], failed: 0, member, received: 0, since: None, poller: None, lost: false });
+        let (laptop, sends) = with_nearby_phone(&g, &dir);
         laptop.publish();
         // The relay clock changed since the last state. Liking a song outside
         // the queue must not send the whole window just to update that clock.
@@ -8051,10 +8379,10 @@ mod tests {
             i.seq
         };
         g.core.source("a").unwrap().core.stars.lock().insert(crate::client::Starrable::Song, "1".into(), true);
-        laptop.sync_mark(crate::client::Starrable::Song, ItemKey { source: Some("a".into()), id: "1".into() });
+        laptop.sync_mark(crate::client::Starrable::Song, ItemKey { source: Some("a".into()), id: "1".into() }, Some(true));
         // The account can't save a playlist seal. It belongs to this device alone.
         g.core.source("a").unwrap().core.stars.lock().insert(crate::client::Starrable::Playlist, "p".into(), true);
-        laptop.sync_mark(crate::client::Starrable::Playlist, ItemKey { source: Some("a".into()), id: "p".into() });
+        laptop.sync_mark(crate::client::Starrable::Playlist, ItemKey { source: Some("a".into()), id: "p".into() }, Some(true));
         let told: Vec<Op> = sends.queue.lock().waiting.drain(..).filter_map(|o| match o {
             Out::Send(_, out) => match out.body {
                 Some(Body::Command { op, .. }) => Some(*op),
@@ -8065,7 +8393,7 @@ mod tests {
         assert_eq!(laptop.inner.lock().seq, seq);
         let [Op::LibraryMarks { marks }] = &told[..] else { panic!("one like told: {told:?}") };
         assert_eq!((marks[0].id.as_str(), marks[0].on, marks[0].source.as_deref()), ("1", true, None));
-        laptop.marked(vec![wire::LibraryMark { kind: crate::client::Starrable::Playlist, id: "p".into(), on: false, source: Some("a".into()) }]);
+        laptop.marked(vec![wire::LibraryMark { kind: crate::client::Starrable::Playlist, id: "p".into(), on: false, source: Some("a".into()) }], MarkOrigin::Peer);
         assert_eq!(g.core.source("a").unwrap().core.stars.lock().get(crate::client::Starrable::Playlist, "p"), Some(true));
     }
 

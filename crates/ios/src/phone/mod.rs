@@ -211,6 +211,7 @@ enum Ask {
     /// The next `n` songs to play, as rows.
     UpNext { n: usize },
     DownloadsStopAll,
+    DownloadsRetry { list: u64, index: usize },
     DownloadsRetryFailed,
     /// The whole problem report under `header`, written to a file: its path.
     Report { header: String },
@@ -410,6 +411,13 @@ fn answered(dir: &Path, ask: Ask) -> Answer {
         Ask::UpNext { n } => open(|s| player::up_next(s, n))?,
         Ask::DownloadsStopAll => {
             open(|s| s.downloads_stop_all())?;
+            Value::Null
+        }
+        Ask::DownloadsRetry { list, index } => {
+            use nori_core::Keyed;
+            if let Some(song) = crate::pages::list_song(list, index) {
+                open(|s| s.downloads_retry(&song.key()))?;
+            }
             Value::Null
         }
         Ask::DownloadsRetryFailed => {
