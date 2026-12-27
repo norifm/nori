@@ -347,9 +347,17 @@ impl Client {
     }
 
     /// The queue the server holds, as it answers now; the one kept when it says nothing new.
+    /// Asked again when this device handed it another queue meanwhile: the answer may be from before.
     async fn queue_pulled(&self) -> NetResult<Option<Page>> {
-        let stored = self.read_stored(Read::PullQueue)?;
-        Ok(self.read_refresh(Read::PullQueue, stored.digest).await?.or(stored.page))
+        loop {
+            let pushed = self.queue_place(QUEUE_PUSHED);
+            let stored = self.read_stored(Read::PullQueue)?;
+            let page = self.read_refresh(Read::PullQueue, stored.digest).await?.or(stored.page);
+            if self.queue_place(QUEUE_PUSHED) == pushed {
+                return Ok(page);
+            }
+            self.queue_replaced()?;
+        }
     }
 
     /// Playlist `id`'s songs as its source answers now, never as kept for the offline index: what keeping
@@ -1332,6 +1340,52 @@ pub(crate) mod tests {
         let asked = fake.asked().len();
         assert_eq!(block(c.queue_offer(false, None)).unwrap(), None);
         assert_eq!(fake.asked().len(), asked);
+    }
+
+    /// A start offers the kept answer before the server is asked: not one from before this device's last push.
+    #[test]
+    fn a_queue_kept_from_before_a_push_is_not_offered() {
+        let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+        let holds = |by: &str, current: &str| {
+            fake.answer(&format!(r#"{{"subsonic-response":{{"status":"ok","playQueue":{{"current":"{current}","position":3000,"changedBy":"{by}","entry":[{{"id":"a","isDir":false}},{{"id":"b","isDir":false}},{{"id":"c","isDir":false}}]}}}}}}"#));
+        };
+        let push = |id: &str| {
+            c.core.session.set(vec![ItemKey::own("a"), ItemKey::own("b"), ItemKey::own("c")], Some(2), false, None);
+            fake.answer(crate::client::tests::OK);
+            block(c.playlist_push(Some(ItemKey::own(id)), 3000)).unwrap();
+        };
+        push("a");
+        holds("nori", "a");
+        assert_eq!(block(c.queue_offer(false, None)).unwrap(), None, "pushed from here");
+        push("b");
+        assert_eq!(c.queue_offer_kept(false, None).unwrap(), None, "its own, from before");
+
+        holds("NavidromeUI", "a");
+        assert!(block(c.queue_offer(false, None)).unwrap().is_some());
+        assert!(c.queue_offer_kept(false, None).unwrap().is_some(), "still the server's");
+        push("b");
+        assert_eq!(c.queue_offer_kept(false, None).unwrap(), None, "the server holds this device's now");
+
+        // A push the server refused leaves its queue as it was.
+        holds("NavidromeUI", "a");
+        assert!(block(c.queue_offer(false, None)).unwrap().is_some());
+        fake.answer(r#"{"subsonic-response":{"status":"failed","error":{"code":70,"message":"no"}}}"#);
+        assert!(block(c.playlist_push(Some(ItemKey::own("c")), 3000)).is_err());
+        assert!(c.queue_offer_kept(false, None).unwrap().is_some());
+
+        // Pushed while the server was being asked: its answer from before is neither offered nor kept.
+        *fake.held_route.lock() = Some("getPlayQueue".into());
+        let asks = c.queue_offer(false, None);
+        let pushes = async {
+            c.core.session.set(vec![ItemKey::own("a"), ItemKey::own("b"), ItemKey::own("c")], Some(2), false, None);
+            fake.answer(crate::client::tests::OK);
+            c.playlist_push(Some(ItemKey::own("c")), 3000).await.unwrap();
+            holds("NavidromeUI", "b");
+            holds("nori", "c");
+            fake.release();
+        };
+        assert_eq!(block(futures_util::future::join(asks, pushes)).0.unwrap(), None);
+        assert_eq!(c.queue_offer_kept(false, None).unwrap(), None);
     }
 
     #[test]
