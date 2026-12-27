@@ -8,7 +8,7 @@ use std::sync::OnceLock;
 use nori_model::{ReleaseDate, ReplayGain};
 use nori_player::decode::Codec;
 use serde::{Deserialize, Serialize};
-use symphonia::core::codecs::audio::well_known::{CODEC_ID_PCM_F32LE, CODEC_ID_PCM_S16LE, CODEC_ID_PCM_S24LE, CODEC_ID_PCM_S32LE, CODEC_ID_PCM_U8};
+use symphonia::core::codecs::audio::well_known::{CODEC_ID_OPUS, CODEC_ID_PCM_F32LE, CODEC_ID_PCM_S16LE, CODEC_ID_PCM_S24LE, CODEC_ID_PCM_S32LE, CODEC_ID_PCM_U8};
 use symphonia::core::formats::probe::{Hint, Probe};
 use symphonia::core::formats::{Attachment, FormatOptions, FormatReader, TrackType};
 use symphonia::core::io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions};
@@ -128,12 +128,13 @@ pub fn read(source: Box<dyn MediaSource>, extension: &str) -> Result<Read, Left>
         _ => None,
     };
     let base = track.time_base;
+    let opus = params.codec == CODEC_ID_OPUS;
     let mut tags = Tags { sample_rate, channels, bit_depth, ..Tags::default() };
     while let Some(revision) = reader.metadata().pop() {
-        take(&mut tags, &revision);
+        take(&mut tags, &revision, opus);
     }
     if let Some(revision) = reader.metadata().current() {
-        take(&mut tags, revision);
+        take(&mut tags, revision, opus);
     }
     tags.year = tags.display_year();
     tags.picture |= reader.attachments().iter().any(|a| image_of(a).is_some());
@@ -183,12 +184,17 @@ fn image_of(a: &Attachment) -> Option<&[u8]> {
 }
 
 /// `tags` with what `revision` says; a later revision's tag stands over an earlier one's.
-fn take(tags: &mut Tags, revision: &MetadataRevision) {
+fn take(tags: &mut Tags, revision: &MetadataRevision, opus: bool) {
     let text = |s: &str| Some(s.trim().to_string()).filter(|s| !s.is_empty());
     let mut artists = Vec::new();
+    let (mut r128_track, mut r128_album) = (None, None);
     for tag in &revision.media.tags {
         let Some(std) = &tag.std else {
-            if let Some(id) = ufid_recording(&tag.raw) {
+            if opus && tag.raw.key.eq_ignore_ascii_case("R128_TRACK_GAIN") {
+                r128_track = r128_db(&tag.raw.value);
+            } else if opus && tag.raw.key.eq_ignore_ascii_case("R128_ALBUM_GAIN") {
+                r128_album = r128_db(&tag.raw.value);
+            } else if let Some(id) = ufid_recording(&tag.raw) {
                 tags.recording = Some(id);
             }
             continue;
@@ -262,6 +268,13 @@ fn take(tags: &mut Tags, revision: &MetadataRevision) {
             _ => {}
         }
     }
+    // Explicit ReplayGain wins for each field, in either comment order.
+    if let Some(db) = r128_track {
+        gain(tags).track_gain.get_or_insert(db);
+    }
+    if let Some(db) = r128_album {
+        gain(tags).album_gain.get_or_insert(db);
+    }
     if !artists.is_empty() {
         artists.dedup();
         tags.artists = artists;
@@ -281,6 +294,16 @@ fn ufid_recording(raw: &RawTag) -> Option<String> {
 
 fn gain(tags: &mut Tags) -> &mut ReplayGain {
     tags.gain.get_or_insert_with(ReplayGain::default)
+}
+
+/// RFC 7845 §5.2.1: signed Q7.8 dB at -23 LUFS, shifted to ReplayGain's -18 LUFS.
+/// The decoder already applies the separate OpusHead output gain.
+fn r128_db(value: &RawValue) -> Option<f32> {
+    let RawValue::String(s) = value else { return None };
+    if s.len() > 6 {
+        return None;
+    }
+    Some(f32::from(s.parse::<i16>().ok()?) / 256.0 + 5.0)
 }
 
 /// A ReplayGain value as tagged ("-6.20 dB", "0.988"); None for one that is no number.
@@ -330,6 +353,55 @@ mod tests {
 
     fn read_flac(bytes: Vec<u8>) -> Result<Read, Left> {
         read(Box::new(Cursor::new(bytes)), "flac")
+    }
+
+    /// One silent Opus packet, with a +2 dB output gain in OpusHead.
+    fn opus_gain(comments: &[&str]) -> Option<ReplayGain> {
+        use symphonia::core::{checksum::Crc32, io::Monitor};
+
+        let mut file = Vec::new();
+        let mut page = |sequence: u32, flags: u8, granule: u64, packet: &[u8]| {
+            assert!(packet.len() < 255);
+            let mut bytes = b"OggS\0".to_vec();
+            bytes.push(flags);
+            bytes.extend(granule.to_le_bytes());
+            bytes.extend(1u32.to_le_bytes());
+            bytes.extend(sequence.to_le_bytes());
+            bytes.extend([0, 0, 0, 0, 1, packet.len() as u8]);
+            bytes.extend(packet);
+            let mut crc = Crc32::new(0);
+            crc.process_buf_bytes(&bytes);
+            bytes[22..26].copy_from_slice(&crc.crc().to_le_bytes());
+            file.extend(bytes);
+        };
+        let mut tags = b"OpusTags\0\0\0\0".to_vec();
+        tags.extend((comments.len() as u32).to_le_bytes());
+        for comment in comments {
+            tags.extend((comment.len() as u32).to_le_bytes());
+            tags.extend(comment.as_bytes());
+        }
+        page(0, 2, 0, b"OpusHead\x01\x01\0\0\x80\xbb\0\0\0\x02\0");
+        page(1, 0, 0, &tags);
+        page(2, 4, 960, b"\xf8\xff\xfe");
+        read(Box::new(Cursor::new(file)), "ogg").unwrap().tags.gain
+    }
+
+    #[test]
+    fn opus_r128_fills_missing_replay_gain_per_field() {
+        let track = "R128_TRACK_GAIN=-2432";
+        let album = "r128_album_gain=-1792";
+        assert_eq!(opus_gain(&[track, album]), Some(ReplayGain { track_gain: Some(-4.5), album_gain: Some(-2.0), ..Default::default() }));
+        assert_eq!(opus_gain(&["R128_TRACK_GAIN=+00128"]), Some(ReplayGain { track_gain: Some(5.5), ..Default::default() }));
+        assert_eq!(opus_gain(&[album]), Some(ReplayGain { album_gain: Some(-2.0), ..Default::default() }));
+        assert_eq!(
+            opus_gain(&["REPLAYGAIN_TRACK_GAIN=-7.25 dB", track, album, "REPLAYGAIN_TRACK_PEAK=0.875"]),
+            Some(ReplayGain { track_gain: Some(-7.25), album_gain: Some(-2.0), track_peak: Some(0.875), ..Default::default() })
+        );
+        assert_eq!(opus_gain(&[album, "REPLAYGAIN_ALBUM_GAIN=-3.25 dB"]), Some(ReplayGain { album_gain: Some(-3.25), ..Default::default() }));
+        assert_eq!(opus_gain(&[track, "REPLAYGAIN_TRACK_GAIN=bad"]), Some(ReplayGain { track_gain: Some(-4.5), ..Default::default() }));
+        assert_eq!(opus_gain(&["R128_TRACK_GAIN=32768", "R128_ALBUM_GAIN=-1 dB"]), None);
+        assert_eq!(opus_gain(&["R128_TRACK_GAIN=0000001", "R128_ALBUM_GAIN= 0"]), None);
+        assert_eq!(read_flac(flac(440.0, &[track, album], None)).unwrap().tags.gain, None);
     }
 
     #[test]
