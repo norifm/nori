@@ -68,7 +68,7 @@ pub const REPORT_JAM_JOINED: i32 = 20;
 pub const REPORT_JAM_LEFT: i32 = 21;
 /// The AutoEQ curve of the output music moved to was offered (`flag` 1) or applied without asking (`flag`
 /// 0). [`Report::text`] is the curve, [`Report::id`] the output; `nori_ios_curve_answer` applies or
-/// undoes it.
+/// undoes it for the connection identified by [`Report::jumps`].
 pub const REPORT_CURVE: i32 = 22;
 /// The hearts changed (`nori_ios_starred` reads them again).
 pub const REPORT_STARRED: i32 = 23;
@@ -302,9 +302,10 @@ fn pack(said: Said) -> Packed {
             }
             p.flag |= i32::from(mobile) << 1;
         }
-        Said::Curve(n) => {
+        Said::Curve { arrival, notice } => {
             p.kind = REPORT_CURVE;
-            let (output, curve, offer) = match &n {
+            p.jumps = arrival;
+            let (output, curve, offer) = match &notice {
                 CurveNotice::Offer { output, entry } => (output, &entry.name, true),
                 CurveNotice::Applied { output, curve, .. } => (output, curve, false),
             };
@@ -2169,6 +2170,73 @@ mod tests {
         let v = serde_json::from_str(&copy_c(p)).unwrap();
         unsafe { crate::nori_ios_free(p) };
         v
+    }
+
+    #[test]
+    fn the_autoeq_picker_keeps_the_session_and_output_that_requested_the_curve() {
+        use crate::sound::pick_curve;
+        const BUDS: &str = "Bluetooth: Buds";
+        const PRESET: &str = "Preamp: -6.2 dB\nFilter 1: ON PK Fc 105 Hz Gain -3.5 dB Q 0.70\n";
+        let _one = one_session();
+        let dir = saved_profile("ios-picker");
+        let _close = Close;
+        let turns = super::Turns::new();
+        let open = || super::reopen(dir.path(), &turns, on_file(dir.path())).unwrap();
+        let speaker = nori_core::outputs::outputs_speaker();
+        let arrive = |output: &str| {
+            let s = super::held().unwrap();
+            s.device_effect(output, s.core.device_arrive(output.into()));
+        };
+        let eq = || super::held().unwrap().core.session.settings.prefs(|p| p.eq_enabled);
+        let profiles = || super::held().unwrap().core.profiles().unwrap();
+        open();
+        arrive(BUDS);
+        let before = profiles();
+        let route = std::cell::Cell::new(BUDS);
+        let pick = |during: &dyn Fn()| {
+            pick_curve(BUDS.into(), "Buds EQ".into(), || route.get().into(), |_| {
+                during();
+                Ok(Some(PRESET.into()))
+            })
+        };
+
+        // The audio session can know the new route before the engine sees it.
+        assert!(pick(&|| route.set(&speaker)).is_null());
+        route.set(BUDS);
+        assert!(pick(&|| {
+            route.set(&speaker);
+            arrive(&speaker);
+        }).is_null());
+        assert!(!eq());
+        assert_eq!(profiles(), before);
+        route.set(BUDS);
+        arrive(BUDS);
+        assert!(pick(&|| {
+            arrive(&speaker);
+            arrive(BUDS);
+        }).is_null());
+        assert!(pick(&|| {
+            open();
+            arrive(BUDS);
+        }).is_null());
+        assert_eq!(profiles(), before);
+        assert!(!eq());
+
+        // Choosing an inactive device still saves its binding without loading it.
+        route.set(&speaker);
+        arrive(&speaker);
+        assert!(pick(&open).is_null());
+        assert_eq!(profiles(), before);
+        arrive(&speaker);
+        assert_eq!(answer(pick(&|| {}))["value"], true);
+        assert!(profiles().iter().any(|p| p.name == "Buds EQ" && p.outputs == [BUDS]));
+        assert!(!eq());
+        super::held().unwrap().core.device_forget(BUDS.into());
+        route.set(BUDS);
+        arrive(BUDS);
+        assert!(!eq());
+        assert_eq!(answer(pick(&|| {}))["value"], true);
+        assert!(eq());
     }
 
     /// A profile switch that fails says why as the launch's open does: the kind the app words, and what

@@ -1389,7 +1389,7 @@ fn told(s: &Said) -> Option<Value> {
         Said::JamEnded { host } => json!({ "kind": "jamEnded", "host": host }),
         Said::JamCalled(call) => json!({ "kind": "jamCalled", "call": jam_call(call) }),
         Said::Volume(v) => json!({ "kind": "volume", "volume": v }),
-        Said::Curve(_) => return None,
+        Said::Curve { .. } => return None,
         Said::Starred => json!({ "kind": "starred" }),
         // The page keeps no downloads and no account pictures, the server it comes from updates it, `drain`
         // tells the rules, and the pages' worker syncs imported playlists and the library.

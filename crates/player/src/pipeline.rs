@@ -107,6 +107,11 @@ pub trait App: Host {
     /// How work the app does on threads of its own wakes the player's thread (through its clock, which a
     /// test moves); given before the first call.
     fn wakes_with(&mut self, _wake: Arc<dyn Fn() + Send + Sync>) {}
+    /// Distinct device changes reported by the output but not yet handled by `output_changed`.
+    /// An app fetching a sound for the current connection must know when it has already ended.
+    fn pending_outputs(&self) -> Option<Arc<std::sync::atomic::AtomicUsize>> {
+        None
+    }
     /// Output moved to a device: its key and its bound sound, if any. `None` when the app does not
     /// track devices.
     fn output_changed(&mut self, _kind: crate::outputs::OutputKind, _name: &str) -> Option<(String, Option<Sound>)> {

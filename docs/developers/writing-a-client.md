@@ -452,7 +452,7 @@ Use the host API where available. Android invokes the corresponding core APIs fr
 | The sleep timer | `queue::Session::sleep_pick`, `sleep_due`, `sleep_stopped` | `Handle::sleep_pick` |
 | Where the music plays | `destination` gives one `Destination` | `Handle::destination` |
 | The songs to fetch ahead | `Client::precache_targets` | The engine |
-| A new output | `Core::device_arrive`, then `Client::device_curve` for AutoEQ | `Session::curve_answer` |
+| A new output | `Core::device_arrive`, then `Client::device_curve` for AutoEQ | Pass the arrival from `Said::Curve` to `Session::curve_answer` |
 | Equalizer visibility changes | `tuning::SoundTuning` gives the buffer depth | `Session::sound_page` |
 | The queue to save | `rules::queue_keep(QueueMoment)` | The session |
 | Network failure during playback | `Core::bridge_take` gives a `BridgeTake` | The session |

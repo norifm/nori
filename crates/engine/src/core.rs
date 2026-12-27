@@ -164,6 +164,10 @@ impl App for CoreApp {
         self.wake = wake;
     }
 
+    fn pending_outputs(&self) -> Option<Arc<std::sync::atomic::AtomicUsize>> {
+        self.devices.as_ref().map(|core| core.pending_outputs.clone())
+    }
+
     /// The core names the device and applies its sound (`Core::device_arrive`), stored in the settings;
     /// its AutoEQ curve is the client's to ask for on `Event::Output` (`Client::device_curve`).
     fn output_changed(&mut self, kind: nori_player::outputs::OutputKind, name: &str) -> Option<(String, Option<Sound>)> {
@@ -176,15 +180,18 @@ impl App for CoreApp {
             return None;
         }
         self.output = Some(seen.current.clone());
-        let sound = match core.device_arrive(seen.current.clone()).apply {
-            Some(s) => {
-                let prefs = self.session.settings.current()?.with_sound(s);
-                self.session.settings.put(prefs.clone());
-                Some(settings(&prefs, self.session.settings.layer()).sound)
-            }
-            None => None,
-        };
-        Some((seen.current, sound))
+        core.device_arrive_with(seen.current.clone(), |_, effect| {
+            let sound = match effect.apply {
+                Some(s) => {
+                    let store = &self.session.settings;
+                    store.change(|p| p.clone().with_sound(s));
+                    let layer = store.layer();
+                    Some(store.with_prefs(|p| settings(p, layer).sound)?)
+                }
+                None => None,
+            };
+            Some((seen.current, sound))
+        })?
     }
 
     fn measured(&mut self) -> bool {

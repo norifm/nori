@@ -2510,8 +2510,8 @@ fn stop(app: &RefCell<App>) {
 
 /// What the note's button answers.
 enum Asked {
-    /// The session's last AutoEQ notice.
-    Curve,
+    /// The connection whose AutoEQ notice is shown.
+    Curve(u64),
     /// Opens this page: a newer release's.
     Page(String),
     /// Opens Pair a device.
@@ -3511,7 +3511,7 @@ impl App {
     /// The note's button: the session's last AutoEQ notice answered, or a release's page opened.
     fn note_act(&mut self) {
         match self.note_asks.take() {
-            Some(Asked::Curve) => self.on_session(|s| s.curve_answer()),
+            Some(Asked::Curve(arrival)) => self.on_session(|s| s.curve_answer(arrival)),
             Some(Asked::Page(url)) => nori_host::desktop::open_in_browser(&url),
             Some(Asked::Pair) => self.pair_open(),
             Some(Asked::UseOther(id)) => self.sync.use_other(id),
@@ -9236,6 +9236,10 @@ impl App {
                     Event::Position { .. } => self.lyrics_step(true),
                     // The output playing: the equalizer page suggests its headphones' AutoEQ curves.
                     Event::Output { name } => {
+                        match self.note_asks.take() {
+                            Some(Asked::Curve(_)) => self.note_done(),
+                            asked => self.note_asks.set(asked),
+                        }
                         self.output = name.clone();
                         self.output_shown();
                         if self.ui().get_view() == View::Equalizer {
@@ -9354,7 +9358,7 @@ impl App {
                 let (title, note) = words::download_ask(&ask);
                 self.ask_sheet(&title, &note, &format!("{}{id}", words::DOWNLOAD_ASK), words::download(), None, false);
             }
-            Msg::Ask { text, action } => self.ask(&text, &action, Asked::Curve),
+            Msg::Ask { text, action, arrival } => self.ask(&text, &action, Asked::Curve(arrival)),
             Msg::Update { version, page } => self.ask(&crate::i18n_gen::tr("nori {version} is out").replace("{version}", &version), crate::i18n_gen::tr("Get it"), Asked::Page(page)),
             Msg::AnalysisOffer(offer) => {
                 let (title, why, time) = words::analysis_offer(&offer);
@@ -9494,19 +9498,17 @@ impl App {
             }
             Msg::Volume(v) if self.there().is_none() => self.ui().set_volume(v),
             Msg::Volume(_) => {}
-            Msg::AutoEqCurve(name, curve) => {
+            Msg::AutoEqCurve(arrival, name, curve) => {
                 let ui = self.ui();
                 ui.set_eq_autoeq_busy(false);
                 let note = match curve {
-                    Ok(Some(text)) => match self.root.app.settings.sound_tool(nori_core::settings_store::SoundTool::Import { text }) {
-                        Ok(change) => {
-                            if let Some(change) = change {
-                                self.on_session(|s| s.applied(change.effect));
-                            }
+                    Ok(Some(text)) => match self.session.as_ref().and_then(|s| s.import_curve_for(&arrival, text)) {
+                        Some(Ok(())) => {
                             ui.set_eq_chosen(-1);
                             words::autoeq_applied(&name)
                         }
-                        Err(e) => words::sound_error(&e).into(),
+                        Some(Err(e)) => words::sound_error(&e).into(),
+                        None => String::new(),
                     },
                     Ok(None) => words::autoeq_no_curve().into(),
                     Err(e) => e,
@@ -11334,13 +11336,14 @@ impl App {
         if ui.get_eq_autoeq_busy() {
             return;
         }
+        let Some(arrival) = s.core.output_arrival() else { return };
         ui.set_eq_autoeq_busy(true);
         ui.set_eq_autoeq_note("".into());
         let (client, tx) = (s.client.clone(), self.tx.clone());
         nori_host::spawn("nori-autoeq", move || {
             let name = entry.name.clone();
             let curve = nori_core::transport::block_on(client.autoeq_curve(entry)).map_err(|e| words::net_error(&e));
-            tx.send(Msg::AutoEqCurve(name, curve));
+            tx.send(Msg::AutoEqCurve(arrival, name, curve));
         });
     }
 

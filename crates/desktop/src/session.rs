@@ -117,7 +117,7 @@ pub enum Msg {
     /// A playlist write that failed or was refused: the page shown may already show it, so it is read again.
     PlaylistUnchanged(PlaylistChange),
     /// A note with a button, answered with [`nori_host::session::Handle::curve_answer`].
-    Ask { text: String, action: String },
+    Ask { text: String, action: String, arrival: u64 },
     /// A newer nori is out: a note whose button opens its release `page`.
     Update { version: String, page: String },
     /// Downloaded songs to offer an analysis: asked in a dialog, answered with
@@ -151,7 +151,7 @@ pub enum Msg {
     /// Provider plugin `plugin` asks for its sign-in page at `url`, for its account of profile `profile`.
     PluginSignIn { plugin: String, profile: String, url: String },
     /// A headphone's AutoEQ curve as preset text (None: AutoEQ has none for it), by the headphone's name.
-    AutoEqCurve(String, Result<Option<String>, String>),
+    AutoEqCurve(nori_core::profiles::OutputArrival, String, Result<Option<String>, String>),
     /// The AutoEQ list was fetched again, or could not be.
     AutoEqList(Result<(), String>),
     Reachable(Result<(), String>),
@@ -659,9 +659,9 @@ fn worded(s: Said) -> Msg {
         Said::DownloadAsk(id, a) => Msg::DownloadAsk(id, a),
         // No computer says its network is metered: what comes instead only draws the downloads again.
         Said::DownloadMobile(..) => Msg::Working,
-        Said::Curve(n) => {
-            let (text, action) = crate::words::curve_notice(&n);
-            Msg::Ask { text, action: action.into() }
+        Said::Curve { arrival, notice } => {
+            let (text, action) = crate::words::curve_notice(&notice);
+            Msg::Ask { text, action: action.into(), arrival }
         }
         Said::Note(n) => match n {
             Note::Queued { next, songs: n } => note(crate::words::queued(next, n as u64), false),

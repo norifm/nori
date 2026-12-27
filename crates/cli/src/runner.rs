@@ -1924,7 +1924,7 @@ impl Runner {
                 sound_edited(s, app, effect);
             }
             Cmd::Action(c) => s.action_later(c, || {}),
-            Cmd::Curve => s.curve_answer(),
+            Cmd::Curve(arrival) => s.curve_answer(arrival),
             Cmd::SoundProfiles { open } => app.sound_profiles_read(s.client.core().profiles().unwrap_or_default(), open),
             Cmd::SaveSoundProfile(name) => {
                 let saved = self.root.app.settings.current().is_some_and(|p| s.client.core().profile_save_sound(name.clone(), p.sound()).is_ok());
