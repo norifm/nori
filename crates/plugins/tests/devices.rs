@@ -316,14 +316,31 @@ fn an_audio_device_connecting_is_an_output_where_bluetooth_tells_of_them() {
         plugins.install(&fixture("")).unwrap();
         plugins.turn(nori_plugins::testing::FIXTURE.into(), true);
         assert_eq!(*fake.watching.lock().unwrap(), if outputs { vec![true] } else { Vec::new() }, "watched only where it tells of outputs");
+        let settle = || assert_eq!(nori_tasks::block_on(plugins.worker(nori_plugins::testing::FIXTURE).unwrap().call(|_, _| Ok(1))), Some(1));
+        settle();
+        assert_eq!(session.notice("heard"), None, "the initial snapshot is silent");
+        plugins.bluetooth_disconnected("OLD".into());
+        settle();
+        assert_eq!(session.notice("heard"), outputs.then(|| vec!["Event::DeviceDisconnected(\"Kitchen\")".to_string()]));
+        assert_eq!(session.said.lock().unwrap().iter().filter(|s| *s == "heard").count(), usize::from(outputs));
         plugins.bluetooth_connected(BtDevice { services: vec![SPP.into()], ..device("BUDS", "Not audio") });
         plugins.bluetooth_connected(speaker("CAR", "Car"));
-        let settle = || assert_eq!(nori_tasks::block_on(plugins.worker(nori_plugins::testing::FIXTURE).unwrap().call(|_, _| Ok(1))), Some(1));
         settle();
         assert_eq!(session.notice("heard"), outputs.then(|| vec!["device Car".to_string()]), "only an audio device that came, not one already there");
         plugins.bluetooth_disconnected("CAR".into());
         settle();
         assert_eq!(session.notice("heard"), outputs.then(|| vec!["Event::DeviceDisconnected(\"Car\")".to_string()]));
+
+        // The hook kept the watch active before the client started listening.
+        plugins.hear_outputs_connect(Some(Arc::new(|| panic!("the buds were already connected"))));
+        plugins.bluetooth_connected(speaker("BUDS", "Buds"));
+        plugins.bluetooth_connected(speaker("BUDS", "Renamed"));
+        settle();
+        assert_eq!(session.notice("heard"), outputs.then(|| vec!["device Buds".to_string()]));
+        plugins.bluetooth_connected(BtDevice { services: Vec::new(), ..device("BUDS", "Renamed") });
+        plugins.bluetooth_disconnected("BUDS".into());
+        settle();
+        assert_eq!(session.notice("heard"), outputs.then(|| vec!["Event::DeviceDisconnected(\"Buds\")".to_string()]));
     }
 }
 
@@ -344,6 +361,33 @@ fn the_client_hears_audio_devices_connect_only_while_it_listens() {
     assert_eq!(*fake.watching.lock().unwrap(), vec![true, false]);
     plugins.bluetooth_connected(speaker("TV", "TV"));
     assert_eq!(*heard.lock().unwrap(), 1);
+}
+
+#[test]
+fn late_audio_services_announce_only_a_new_connection_once() {
+    let car = device("CAR", "Car");
+    let speaker = BtDevice { services: vec!["0000110b-0000-1000-8000-00805f9b34fb".into()], ..car.clone() };
+    let (_dir, _session, _fake, plugins) = open_hearing("plugins-devices-late-audio", vec![car.clone()], true);
+    let heard = Arc::new(Mutex::new(0));
+    let count = heard.clone();
+    plugins.hear_outputs_connect(Some(Arc::new(move || *count.lock().unwrap() += 1)));
+    plugins.bluetooth_connected(speaker.clone());
+    assert_eq!(*heard.lock().unwrap(), 0, "already connected when the watch began");
+
+    plugins.bluetooth_disconnected(car.id.clone());
+    plugins.bluetooth_connected(car.clone());
+    assert_eq!(*heard.lock().unwrap(), 0, "no audio service yet");
+    plugins.bluetooth_connected(speaker.clone());
+    assert_eq!(*heard.lock().unwrap(), 1, "BlueZ reported Connected before the audio UUID");
+    plugins.bluetooth_connected(BtDevice { name: "Stereo".into(), ..speaker.clone() });
+    plugins.bluetooth_connected(car.clone());
+    plugins.bluetooth_connected(speaker.clone());
+    assert_eq!(*heard.lock().unwrap(), 1, "a rename or refreshed service list is the same connection");
+
+    plugins.bluetooth_disconnected(car.id.clone());
+    plugins.bluetooth_connected(car);
+    plugins.bluetooth_connected(speaker);
+    assert_eq!(*heard.lock().unwrap(), 2, "reconnected");
 }
 
 #[test]
@@ -373,11 +417,79 @@ fn a_plugin_reaching_an_audio_device_it_hears_connect_is_told_once() {
     plugins.turn(ID.into(), true);
     plugins.bluetooth_connected(BtDevice { services: vec![A2DP.into()], ..device("AA", "Test Buds Pro") });
     plugins.bluetooth_disconnected("AA".into());
+    plugins.bluetooth_connected(BtDevice { services: Vec::new(), ..device("AA", "Test Buds Pro") });
     plugins.bluetooth_connected(BtDevice { services: vec![A2DP.into()], ..device("AA", "Test Buds Pro") });
     assert_eq!(nori_tasks::block_on(plugins.worker(ID).unwrap().call(|_, _| Ok(1))), Some(1));
     let said = session.said.lock().unwrap().clone();
     let count = |w: &str| said.iter().filter(|s| *s == w).count();
     assert_eq!((count("connected"), count("disconnected")), (2, 1), "by its id, not again as an output: {said:?}");
+}
+
+#[test]
+fn a_rename_during_audio_discovery_keeps_each_plugins_pair_of_hooks() {
+    let mut pairs = Vec::new();
+    for (first, audio) in [("Test Buds Pro", "Stereo"), ("Stereo", "Test Buds Pro")] {
+        let (_dir, session, _fake, plugins) = open_hearing("plugins-devices-rename", Vec::new(), true);
+        let _clock = clocked(&plugins);
+        plugins.install(&fixture("headphones")).unwrap();
+        plugins.turn(ID.into(), true);
+        plugins.bluetooth_connected(BtDevice { services: Vec::new(), ..device("AA", first) });
+        plugins.bluetooth_connected(BtDevice { services: vec!["0000110b-0000-1000-8000-00805f9b34fb".into()], ..device("AA", audio) });
+        plugins.bluetooth_disconnected("AA".into());
+        assert_eq!(nori_tasks::block_on(plugins.worker(ID).unwrap().call(|_, _| Ok(1))), Some(1));
+        let said = session.said.lock().unwrap();
+        let count = |w: &str| said.iter().filter(|s| *s == w).count();
+        pairs.push((count("connected"), session.notice("connected"), count("disconnected"), session.notice("disconnected")));
+    }
+    let pair = |name: &str| (1, Some(vec![name.to_string()]), 1, Some(vec![name.to_string()]));
+    assert_eq!(pairs, [pair("AA"), pair("Test Buds Pro")]);
+}
+
+#[test]
+fn a_plugin_that_starts_controlling_a_device_later_hears_it_disconnect_by_id() {
+    let mut heard = Vec::new();
+    for late_plugin in [false, true] {
+        let (_dir, session, fake, plugins) = open_hearing("plugins-devices-late-match", Vec::new(), late_plugin);
+        let mut buds = device("AA", "Test Buds Pro");
+        if late_plugin {
+            plugins.hear_outputs_connect(Some(Arc::new(|| {})));
+            buds.services.push("0000110b-0000-1000-8000-00805f9b34fb".into());
+            plugins.bluetooth_connected(buds.clone());
+        }
+        fake.later.lock().unwrap().push(buds.clone());
+        plugins.install(&fixture("headphones")).unwrap();
+        if !late_plugin {
+            // Android can learn the name after the connection.
+            plugins.bluetooth_connected(device("AA", ""));
+            plugins.bluetooth_connected(buds);
+        }
+        session.until("the plugin controls the buds", || !plugins.controlled("en".into()).is_empty());
+        plugins.bluetooth_disconnected("AA".into());
+        session.until("gone follows the disconnect hook", || session.notice("gone").is_some());
+        heard.push(session.notice("disconnected"));
+    }
+    assert_eq!(heard, [Some(vec!["AA".into()]), Some(vec!["AA".into()])]);
+}
+
+#[test]
+fn a_restarted_plugin_hears_the_disconnect_for_the_device_it_now_controls() {
+    let (_dir, session, fake, plugins) = open_hearing("plugins-devices-restart", Vec::new(), true);
+    plugins.hear_outputs_connect(Some(Arc::new(|| {})));
+    plugins.install(&fixture("headphones")).unwrap();
+    let mut buds = device("AA", "Stereo");
+    buds.services.push("0000110b-0000-1000-8000-00805f9b34fb".into());
+    plugins.bluetooth_connected(buds.clone());
+    session.until("the first instance hears the output", || session.notice("connected") == Some(vec!["Stereo".into()]));
+
+    plugins.turn(ID.into(), false);
+    buds.name = "Test Buds Pro".into();
+    fake.later.lock().unwrap().push(buds.clone());
+    plugins.bluetooth_connected(buds);
+    plugins.turn(ID.into(), true);
+    session.until("the new instance controls the buds", || !plugins.controlled("en".into()).is_empty());
+    plugins.bluetooth_disconnected("AA".into());
+    session.until("gone follows the disconnect hook", || session.notice("gone").is_some());
+    assert_eq!(session.notice("disconnected"), Some(vec!["AA".into()]));
 }
 
 #[test]

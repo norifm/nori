@@ -679,6 +679,7 @@ impl Plugins {
         let mut workers = held(&self.workers);
         let changed = change();
         workers.remove(id);
+        self.radio.forget_plugin(id);
         let at = self.pipes.stop(id);
         drop(workers);
         self.lan.forget(id);
