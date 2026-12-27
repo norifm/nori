@@ -507,6 +507,52 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_late_autoeq_curve_cannot_take_over_the_next_output() {
+        use crate::client::tests::{block, client};
+        const BUDS: &str = "Bluetooth: WH-1000XM6";
+        let index = "- [Sony WH-1000XM6](./Super%20Review/over-ear/Sony%20WH-1000XM6) by Super Review\n";
+        for (automatic, reconnect) in [(true, false), (true, true), (false, false)] {
+            let (client, fake) = client(crate::client::NetProfile { url: "h".into(), ..Default::default() });
+            let c = &client.core;
+            let settings = client.settings();
+            let prefs = settings.open("").unwrap();
+            settings.put(StoredPrefs { profile_per_output: true, auto_eq_auto: automatic, ..prefs });
+            autoeq::store(&mut c.db.lock(), index, crate::db::now_ms()).unwrap();
+            let speakers = SoundSettings { mono: true, ..sound() };
+            c.profile_save(SoundProfile { name: "Room".into(), json: sound_json(&speakers), outputs: vec![SPEAKER.into()] }).unwrap();
+            let original = arrive(c, BUDS);
+            *fake.held.lock() = true;
+            let mut request = std::pin::pin!(async {
+                let d = client.device_curve(BUDS.into(), false).await;
+                match d.notice {
+                    Some(CurveNotice::Offer { output, entry }) => client.device_accept(output, entry).await.unwrap(),
+                    _ => d,
+                }
+            });
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            assert!(std::future::Future::poll(request.as_mut(), &mut cx).is_pending());
+            assert_eq!(fake.asked().len(), 1);
+            assert_eq!(arrive(c, SPEAKER), speakers);
+            if reconnect {
+                assert_eq!(arrive(c, BUDS), original);
+            }
+            let kept = || (c.profiles().unwrap(), c.kv(PLAYING), c.loose(), c.device_quiet());
+            let before = kept();
+            fake.answer(PRESET);
+            fake.release();
+            assert_eq!(block(request), DeviceCurve::none(), "automatic {automatic}, reconnect {reconnect}");
+            assert_eq!(kept(), before);
+
+            if !reconnect {
+                settings.put(StoredPrefs { balance: 0.5, ..settings.current().unwrap() });
+                let edited = settings.prefs(StoredPrefs::sound);
+                assert_eq!(arrive(c, BUDS), original);
+                assert_eq!(arrive(c, SPEAKER), edited);
+            }
+        }
+    }
+
+    #[test]
     fn edits_on_a_device_go_into_its_profile() {
         for per_output in [true, false] {
             let c = core();
