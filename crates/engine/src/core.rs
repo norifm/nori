@@ -1089,7 +1089,7 @@ impl Downloader {
             if let Err((reason, detail)) = &result {
                 nori_core::alog::info(&format!("download {id}: {detail}"));
                 // A handoff can hold one song while another from the same server uses mobile data.
-                let held = cancelled || !w.allowed(&id);
+                let held = matches!(reason, transfers::DownloadFailure::Network | transfers::DownloadFailure::Timeout) && (cancelled || !w.allowed(&id));
                 if held || self.waits(&w, &id, *reason) {
                     if !held && !w.returning.contains_key(&id.source) {
                         w.away.insert(id.source.clone());

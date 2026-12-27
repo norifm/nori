@@ -725,6 +725,28 @@ fn downloads_begun_on_wifi_stop_at_mobile_data() {
     }
 }
 
+/// A server's refusal still counts if the network changes while the request is open.
+#[test]
+fn a_missing_download_stays_failed_through_a_handoff() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let r = Roamer::new("sources-handoff-missing", &[], &["missing-a", "b"]);
+    let (api, d) = (r.api.clone(), r.d.clone());
+    *r.net.meanwhile.lock() = Some(Box::new(move || {
+        api.metered.store(true, SeqCst);
+        assert!(!d.network_back());
+    }));
+    r.d.start(1);
+    r.d.wait();
+    let missing = ItemKey { source: Some("away".into()), id: "missing-a".into() };
+    assert_eq!(r.core.download_failures(vec![missing]), [Some(nori_core::transfers::DownloadFailure::NotFound)]);
+    assert_eq!(r.counts(), (1, 1));
+    r.api.metered.store(false, SeqCst);
+    assert!(r.d.network_back());
+    r.d.wait();
+    assert_eq!(*r.net.served.lock(), [("missing-a".to_string(), 0), ("b".to_string(), 0)]);
+    assert_eq!(r.counts(), (0, 1));
+}
+
 /// Retry and Retry all on mobile data leave the rest of the same server's queue waiting for Wi-Fi.
 #[test]
 fn mobile_retries_only_start_the_approved_songs() {
