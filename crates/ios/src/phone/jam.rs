@@ -23,12 +23,14 @@ fn refused(e: JamError) -> Failed {
     }
 }
 
-/// Who waits for an answer: `{name, member}` for one who knocks, `{name, title, request}` for a song asked
-/// for, `request` null where only the queue may accept it (a provider's, which it downloads).
+/// Who or what waits for an answer: `{name, member}` for one who knocks, `{name, title, request, cover, provider}`
+/// for a song asked for.
 pub(crate) fn called(c: &JamCall) -> Value {
     match c {
         JamCall::Knock { member, name } => json!({ "name": name, "member": member }),
-        JamCall::Song { name, title, request } => json!({ "name": name, "title": title, "request": request }),
+        JamCall::Song { request, name, title, cover, provider } => {
+            json!({ "name": name, "title": title, "request": request, "cover": cover.as_deref().unwrap_or(""), "provider": provider })
+        }
     }
 }
 
@@ -54,6 +56,7 @@ pub(super) fn hosted() -> Answer {
         json!({
             "device": v.device, "link": v.link, "along": v.along, "askFirst": v.ask_first, "autoAccept": v.auto_accept, "nearby": v.nearby,
             "remoteSongs": v.remote_songs, "remoteSongsOffered": v.remote_songs_offered, "note": note, "call": call,
+            "calls": v.asked.iter().map(called).collect::<Vec<_>>(),
             "members": v.members.iter().map(|m| json!({ "id": m.id, "name": m.name, "role": role(m.role), "you": m.id == v.you })).collect::<Vec<_>>(),
             "knocking": v.knocking.iter().map(|m| json!({ "id": m.id, "name": m.name })).collect::<Vec<_>>(),
             "asks": v.asks().map(|p| json!({ "request": p.request, "from": p.from_name, "t": p.song.title, "s": p.song.artist, "c": p.song.cover_art.as_deref().unwrap_or(""), "provider": p.provider })).collect::<Vec<_>>(),
@@ -102,6 +105,20 @@ pub(super) fn set(what: &str, on: bool) -> Answer {
         "remoteSongs" => r.jam_remote_songs(on),
         _ => return Err(Failed::Refused("unknown".into(), Some(what.into()))),
     }
+    Ok(Value::Null)
+}
+
+/// Everyone who waits is listed on screen: they are not asked about over the app.
+pub(super) fn seen() -> Answer {
+    remote()?.jam_seen();
+    Ok(Value::Null)
+}
+
+pub(super) fn answer(member: Option<String>, request: u64, accept: bool) -> Answer {
+    remote()?.jam_answer(match member {
+        Some(member) => Op::Admit { member, accept },
+        None => Op::Decide { request, accept },
+    });
     Ok(Value::Null)
 }
 

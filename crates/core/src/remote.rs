@@ -43,7 +43,7 @@ mod kept_jam;
 mod providers;
 mod room;
 mod shelves;
-pub use jam_note::{jam_admits, jam_call, jam_lists_people, jam_note, jam_waits, JamCall, JamNote};
+pub use jam_note::{jam_admits, jam_call, jam_lists_people, jam_note, JamCall, JamNote};
 use room::RoomJam;
 pub use room::JamGuests;
 use parking_lot::Mutex;
@@ -114,6 +114,10 @@ const BURST_GAP_MS: u64 = 90;
 /// How long a device asked to open this profile has to say it is here before the pick waiting for it is
 /// let go, µs.
 const SWITCH_WAIT_US: i64 = 20_000_000;
+
+/// How long who or what is asked about over the screen takes no answer after coming up, µs: longer than a
+/// second tap on the one before, shorter than reading a name takes.
+const CALL_NEW_US: i64 = 400_000;
 
 /// How long a command sent to the mirrored device shows as foreseen while the device does not say it
 /// carried it out: an older device never says, and one that could not hear it falls back to its state.
@@ -597,6 +601,9 @@ pub struct JamView {
     /// The name of my other device that hosts the jam (`hosting`): it is shown here, and this one acts as
     /// the host through it. None for a jam hosted here, and a guest's.
     pub device: Option<String>,
+    /// Who and what waits for this device to decide ([`JamView::calls`]) that was not listed on its screen yet
+    /// ([`Remote::jam_seen`]): asked about over whatever it shows, the first of them first.
+    pub asked: Vec<JamCall>,
 }
 
 impl JamView {
@@ -2149,6 +2156,10 @@ struct Inner {
     jam_host: Option<String>,
     /// Who waits for this guest to decide while it is an admin, as last told.
     heard: jam_note::Heard,
+    /// Of who and what waits for this device to decide, those its screen listed ([`Remote::jam_seen`]).
+    listed: Vec<JamCall>,
+    /// The first of [`JamView::asked`] and since when: it keeps its place until it is answered or gone.
+    asking: Option<(JamCall, i64)>,
     /// A device asked to open this profile, and what waits for it to be here.
     switching: Option<Switching>,
 }
@@ -3807,52 +3818,44 @@ impl Remote {
 
     /// The jam this device hosts or is a guest in.
     pub fn jam_view(&self) -> Option<JamView> {
-        let i = self.inner.lock();
-        if let Some(h) = i.hosted() {
-            let st = h.jam.state();
-            let queue = i.published.as_ref().map(|(s, _)| DeviceState { jam: None, ..s.clone() });
-            let age_ms = i.published.as_ref().map_or(0, |(_, at)| (self.now() - at) / 1000);
-            let guests = self.guests(Some(h));
-            return Some(JamView { hosting: true, remote_songs_offered: matches!(i.providers, providers::Providers::Known(true)), auto_accept: h.jam.auto_accept, remote_songs: st.remote_songs, link: Some(h.link.clone()), you: self.id.clone(), members: st.members, pending: st.pending, queue, age_ms, refused: None, along: h.along, nearby: h.nearby, listening: Listening::Watching, ask_first: st.ask_first, knocking: st.knocking, guests, waiting: false, host_gone: false, unplayable: Vec::new(), needs_plugin: None, device: None });
+        let mut i = self.inner.lock();
+        let mut view = self.jam_now(&i);
+        let calls = view.as_ref().map(JamView::calls).unwrap_or_default();
+        // Answered, or of a jam that is over: whoever comes again is asked about again.
+        i.listed.retain(|c| calls.contains(c));
+        let mut asked: Vec<JamCall> = calls.into_iter().filter(|c| !i.listed.contains(c)).collect();
+        // Whoever knocks meanwhile must not come under the finger that accepts a song.
+        match i.asking.as_ref().and_then(|(call, _)| asked.iter().position(|c| c == call)) {
+            Some(at) => asked[..=at].rotate_right(1),
+            None => i.asking = asked.first().map(|c| (c.clone(), self.now())),
         }
-        if let Some(view) = self.jam_view_there(&i) {
-            return Some(view);
+        if let Some(v) = &mut view {
+            v.asked = asked;
         }
-        let in_room = i.room_jam.is_some();
-        if i.joined().is_none() && !in_room {
-            return None;
+        view
+    }
+
+    /// Answers the first of [`JamView::asked`] where it is asked about over the screen, with the [`Op::Admit`] or
+    /// [`Op::Decide`] for it. One that came up a moment ago is left: the press was for what was there before.
+    pub fn jam_answer(self: Arc<Self>, op: Op) {
+        let new = self.inner.lock().asking.as_ref().is_some_and(|(call, since)| call.answered_by(&op) && self.now() - since < CALL_NEW_US);
+        if !new {
+            self.jam_act(op);
         }
-        let host = i.joined().and_then(|(_, h)| h);
-        let state = host.and_then(|h| h.state.clone());
-        let jam = state.as_ref().and_then(|s| s.jam.clone()).unwrap_or_default();
-        let now = self.now();
-        Some(JamView {
-            device: None,
-            along: jam.along.is_some(),
-            remote_songs_offered: false,
-            remote_songs: jam.remote_songs,
-            auto_accept: false,
-            listening: i.listening(),
-            hosting: false,
-            link: None,
-            you: i.you.clone(),
-            age_ms: host.map_or(0, |h| {
-                let (at, rate) = i.jam_timing(h, now);
-                (now.saturating_sub(at).max(0) as f64 * rate / 1000.0) as i64
-            }),
-            refused: host.and_then(|h| i.refused.get(&h.id).copied()),
-            ask_first: jam.ask_first,
-            nearby: false,
-            guests: JamGuests::Listen,
-            waiting: i.outside(),
-            host_gone: i.room_jam.as_ref().is_some_and(|r| r.host_gone(now)),
-            unplayable: i.unplayable.iter().cloned().collect(),
-            needs_plugin: jam.music.as_ref().and_then(|m| m.plugin.as_ref()).filter(|p| p.streams != wire::GuestStreams::SameNetwork && !self.plugin_runs(&p.id)).map(|p| if p.name.is_empty() { p.id.clone() } else { p.name.clone() }),
-            knocking: jam.knocking,
-            members: jam.members,
-            pending: jam.pending,
-            queue: state.map(|s| DeviceState { jam: None, playing: i.jam_plays(now), ..s }),
-        })
+    }
+
+    /// Everyone and everything that waits in the jam is listed on this device's screen: it is no longer
+    /// asked about over it ([`JamView::asked`]).
+    pub fn jam_seen(&self) {
+        {
+            let mut i = self.inner.lock();
+            let calls = self.jam_now(&i).map(|v| v.calls()).unwrap_or_default();
+            if calls.iter().all(|c| i.listed.contains(c)) {
+                return;
+            }
+            i.listed = calls;
+        }
+        self.shown.changed();
     }
 
     /// Where starting a jam here stands, as every screen that offers it shows it.
@@ -4032,6 +4035,58 @@ impl Remote {
             self.out(Out::Get(self.host_url("noriRemote.leave", &[])));
         }
         self.leave_room(true);
+    }
+}
+
+impl Remote {
+    /// The jam as it is now, but for who was not listed on screen yet.
+    fn jam_now(&self, i: &Inner) -> Option<JamView> {
+        if let Some(h) = i.hosted() {
+            let st = h.jam.state();
+            let queue = i.published.as_ref().map(|(s, _)| DeviceState { jam: None, ..s.clone() });
+            let age_ms = i.published.as_ref().map_or(0, |(_, at)| (self.now() - at) / 1000);
+            let guests = self.guests(Some(h));
+            return Some(JamView { hosting: true, remote_songs_offered: matches!(i.providers, providers::Providers::Known(true)), auto_accept: h.jam.auto_accept, remote_songs: st.remote_songs, link: Some(h.link.clone()), you: self.id.clone(), members: st.members, pending: st.pending, queue, age_ms, refused: None, along: h.along, nearby: h.nearby, listening: Listening::Watching, ask_first: st.ask_first, knocking: st.knocking, guests, waiting: false, host_gone: false, unplayable: Vec::new(), needs_plugin: None, device: None, asked: Vec::new() });
+        }
+        if let Some(view) = self.jam_view_there(i) {
+            return Some(view);
+        }
+        let in_room = i.room_jam.is_some();
+        if i.joined().is_none() && !in_room {
+            return None;
+        }
+        let host = i.joined().and_then(|(_, h)| h);
+        let state = host.and_then(|h| h.state.clone());
+        let jam = state.as_ref().and_then(|s| s.jam.clone()).unwrap_or_default();
+        let now = self.now();
+        Some(JamView {
+            device: None,
+            asked: Vec::new(),
+            along: jam.along.is_some(),
+            remote_songs_offered: false,
+            remote_songs: jam.remote_songs,
+            auto_accept: false,
+            listening: i.listening(),
+            hosting: false,
+            link: None,
+            you: i.you.clone(),
+            age_ms: host.map_or(0, |h| {
+                let (at, rate) = i.jam_timing(h, now);
+                (now.saturating_sub(at).max(0) as f64 * rate / 1000.0) as i64
+            }),
+            refused: host.and_then(|h| i.refused.get(&h.id).copied()),
+            ask_first: jam.ask_first,
+            nearby: false,
+            guests: JamGuests::Listen,
+            waiting: i.outside(),
+            host_gone: i.room_jam.as_ref().is_some_and(|r| r.host_gone(now)),
+            unplayable: i.unplayable.iter().cloned().collect(),
+            needs_plugin: jam.music.as_ref().and_then(|m| m.plugin.as_ref()).filter(|p| p.streams != wire::GuestStreams::SameNetwork && !self.plugin_runs(&p.id)).map(|p| if p.name.is_empty() { p.id.clone() } else { p.name.clone() }),
+            knocking: jam.knocking,
+            members: jam.members,
+            pending: jam.pending,
+            queue: state.map(|s| DeviceState { jam: None, playing: i.jam_plays(now), ..s }),
+        })
     }
 }
 
@@ -4626,6 +4681,7 @@ impl Remote {
         };
         Some(JamView {
             hosting: true,
+            asked: Vec::new(),
             device: i.who(id).map(|(name, _)| name),
             remote_songs_offered: desk.remote_songs_offered,
             remote_songs: jam.remote_songs,

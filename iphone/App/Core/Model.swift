@@ -265,6 +265,8 @@ struct Jam {
     let unplayable: Set<String>
     /// Who knocks under Ask me first, for this iPhone to let in while it is an admin.
     let knocking: [(id: String, name: String)]
+    /// Those of them not listed on screen yet.
+    let calls: [JamCall]
     /// Everyone in it, its host first by role: 0 the host, 1 an admin, 2 a guest.
     let people: [(id: String, name: String, role: Int, you: Bool)]
     /// Why the host turned the last request down (`Say.refused`), 0 for none.
@@ -297,6 +299,7 @@ struct Jam {
         plugin = d["plugin"] as? String ?? ""
         unplayable = Set(d["unplayable"] as? [String] ?? [])
         knocking = (d["knocking"] as? [[String: Any]] ?? []).map { (id: $0["id"] as? String ?? "", name: $0["name"] as? String ?? "") }
+        calls = (d["calls"] as? [[String: Any]] ?? []).map(JamCall.init)
         people = (d["people"] as? [[String: Any]] ?? []).map { (id: $0["id"] as? String ?? "", name: $0["name"] as? String ?? "", role: $0["role"] as? Int ?? 2, you: $0["you"] as? Bool ?? false) }
         refused = d["refused"] as? Int ?? 0
         asksOnly = d["asksOnly"] as? Bool ?? true
@@ -310,6 +313,31 @@ struct Jam {
         if !listsPeople { return Say.jamOutside(waits: note == 1) }
         return listening == 0 ? "Jam · \(host) · \(Say.jamNotPlayingHere)" : Say.jamStrip(host, listeners.count)
     }
+}
+
+/// Who waits for an answer in a jam (`phone::called`): one who knocks (`member`), or a song asked for.
+struct JamCall: Equatable {
+    let name: String
+    let member: String?
+    let title: String
+    let request: UInt64
+    let cover: String
+    /// Accepting it downloads it to the server.
+    let provider: Bool
+
+    init(_ d: [String: Any]) {
+        name = d["name"] as? String ?? ""
+        member = d["member"] as? String
+        title = d["title"] as? String ?? ""
+        request = (d["request"] as? NSNumber)?.uint64Value ?? 0
+        cover = d["cover"] as? String ?? ""
+        provider = d["provider"] as? Bool ?? false
+    }
+
+    @MainActor func answer(_ yes: Bool) { HostedJam.shared.does(.jamAnswer(self, yes)) }
+
+    /// Those not listed on screen yet, of the jam hosted here or the one this iPhone is an admin of.
+    @MainActor static var waiting: [JamCall] { Nori.shared.now.jam ? Nori.shared.jam?.calls ?? [] : HostedJam.shared.calls }
 }
 
 func json(_ text: UnsafePointer<CChar>) -> [String: Any] {

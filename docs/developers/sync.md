@@ -1117,15 +1117,20 @@ unless every guest let in listens through its door;
 `JamStart::Unsupported` says when no guest could get anything. A song that fails for one guest is
 skipped for that guest alone (`JamView::unplayable`). The core gives enums; every client words them.
 
-Each client draws a jam from `JamView` the same way. `JamView::note` is the one line under the jam's header,
+Each client draws a jam from `JamView` the same way: one row in the devices, which opens it, and nothing in
+the queue. `JamView::note` is the one line under that row,
 the one that matters most (`JamNote`: waiting to be let in, the host gone, paused by the host, the host's
 plugin needed away from its network, or for the host why guests can't listen). `JamView::admits` says whether this device lets in who knocks under Ask
 me first (`knocking`): the host and its admins. `JamView::lists_people` says whether to show who joined: a
 guest waiting outside does not know. `JamView::call` is who waits for this device to decide (`JamCall`:
-someone knocking, or a song asked for); the devices list says it in place of how many joined. Someone new
-also reaches `RemoteShown::jam_called`, once: a client says so wherever the app is, with a button that lets
-them in or accepts the song. A song asked for while others wait is no news. Android posts a notification
-while the app is out of sight. Kotlin reaches the view's words through `jam_note`, `jam_admits`,
+someone knocking, or a song asked for); the devices list says it in place of how many joined. `JamView::asked`
+is everyone who waits and was not listed on this device's screen yet: the first floats over whatever is on
+it, with a yes and a no, and a tap on it opens the jam. The card answers with `Remote::jam_answer`, which
+drops an answer to a call that only just took the place of another under the finger. While a client lists
+everyone who waits, as the jam's own page does, it calls `Remote::jam_seen`, and those are not floated again.
+Someone new also reaches `RemoteShown::jam_called`, once, for the notification Android and the iPhone post
+while the app is out of sight; a song asked for while others wait is no news there. Kotlin reaches the view's
+words through `jam_note`, `jam_admits`,
 `jam_lists_people` and `jam_call`. `Core::library_waits` says why a page of the library can't be read yet: its files are
 on another device, or the host has yet to let this guest in. Show that instead of the page, and read the
 page once it is over.

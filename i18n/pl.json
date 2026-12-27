@@ -1410,6 +1410,7 @@
     "It’s {value}.": "To {value}.",
     "Jam": "Jam",
     "Jam not found. Ask for a new link.": "Nie znaleziono Jamu. Poproś o nowy link.",
+    "Jam request: accept, decline": "Prośba w sesji Jam: akceptuj, odrzuć",
     "Jam settings": "Ustawienia sesji Jam",
     "Jam · %1$s": "Jam · %1$s",
     "Jam · %1$s · %2$s": "Jam · %1$s · %2$s",

@@ -391,11 +391,7 @@ struct DevicesSheet: View {
                                 if output.local && output.active { speakers(output) } else { place(output) }
                             }
                             .padding(.horizontal, Space.gutter - Space.groupInset)
-                            if now.jam {
-                                if let jam = nori.jam, let note = Say.jamAlong(jam.listening) {
-                                    Text(note).type(15).foregroundStyle(look.soft).padding(Space.gutter)
-                                }
-                            } else {
+                            if !now.jam {
                                 PluginDevices()
                                 if !hosted.on, showJam,
                                    let nearby = sync.jams.first, let link = nearby["link"] as? String {
@@ -506,7 +502,11 @@ private extension DevicesSheet {
 
     @ViewBuilder func jamRows(_ hosted: HostedJam, guest: Bool) -> some View {
         if guest || hosted.on {
-            JamRow(guest: guest) { next = $0 }.padding(.horizontal, Space.groupInset)
+            VStack(alignment: .leading, spacing: 0) {
+                JamRow(guest: guest) { next = $0 }
+                JamNotes(guest: guest)
+            }
+            .padding(.horizontal, Space.groupInset)
         } else {
             HStack {
                 PlaceRow(title: Say.startJam, glyph: Iconoir.community) { next = .start }

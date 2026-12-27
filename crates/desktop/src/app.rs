@@ -2518,8 +2518,6 @@ enum Asked {
     Pair,
     /// The side of this synced profile a conflict or a removal set aside.
     UseOther(String),
-    /// Lets in who knocks at the jam, or accepts the song asked for; gone once answered elsewhere.
-    Jam(nori_core::remote::JamCall),
     /// Opens a new bug report about this crash of the run before ([`nori_core::report::crash_issue_link`]).
     Crash(String),
 }
@@ -2855,10 +2853,7 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
         a.ui().global::<crate::Jam>().set_starting(true);
     });
     use nori_core::remote::wire::Op;
-    on!(ui.on_jam_was_seen, h, |a| match a.note_asks.take() {
-        Some(Asked::Jam(_)) => a.note_done(),
-        asked => a.note_asks.set(asked),
-    });
+    on!(ui.on_jam_was_seen, h, |a| a.jam_seen());
     let jam = ui.global::<crate::Jam>();
     on!(jam.on_start, h, |a| {
         let ui = a.ui();
@@ -3009,6 +3004,12 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(jam.on_decide, h, |a, request, accept| {
         if let Ok(request) = request.parse() {
             a.jam_act(Op::Decide { request, accept });
+        }
+    });
+    on!(jam.on_answer, h, |a, member, request, accept| {
+        let op = if member.is_empty() { request.parse().map(|request| Op::Decide { request, accept }).ok() } else { Some(Op::Admit { member: member.into(), accept }) };
+        if let (Some(op), Some(r)) = (op, a.session.as_ref().and_then(|s| s.remote())) {
+            r.jam_answer(op);
         }
     });
     on!(jam.on_promote, h, |a, member, admin| a.jam_act(Op::Promote { member: member.into(), admin }));
@@ -3515,7 +3516,6 @@ impl App {
             Some(Asked::Page(url)) => nori_host::desktop::open_in_browser(&url),
             Some(Asked::Pair) => self.pair_open(),
             Some(Asked::UseOther(id)) => self.sync.use_other(id),
-            Some(Asked::Jam(call)) => self.jam_answer(call),
             Some(Asked::Crash(crash)) => {
                 let source = self.session.as_ref().map(|s| s.account().client().core().source_report()).unwrap_or_default();
                 nori_host::desktop::open_in_browser(&nori_host::desktop::folder::Client::Desktop.crash_issue_link(source, crash));
@@ -9433,7 +9433,6 @@ impl App {
                 }
             }
             Msg::JamEnded(host) => self.left(&words::jam_ended(host.as_deref())),
-            Msg::JamCalled(call) => self.jam_called(&call),
             Msg::Working => self.follow_work(),
             Msg::OnboardEq(view) => crate::onboard::shown(&self.ui(), &view, self.root.app.settings.current().as_ref()),
             Msg::Overridden => {
@@ -11017,10 +11016,6 @@ impl App {
             _ => self.root.app.settings.in_effect(|p| p.active_server().map(|s| s.url.clone())),
         };
         g.set_reach(home.filter(|s| nori_core::remote::is_home_only(s)).map_or_else(String::new, |s| words::jam_home_only(&s)).into());
-        match self.note_asks.take() {
-            Some(Asked::Jam(call)) if !view.as_ref().is_some_and(|v| v.waits(&call)) => self.note_done(),
-            asked => self.note_asks.set(asked),
-        }
         let shown = view.as_ref().map(crate::jam::shown);
         if on {
             g.set_host(shown.as_ref().map_or_else(String::new, |s| s.host.clone()).into());
@@ -11050,6 +11045,13 @@ impl App {
             self.unplayable = unplayable;
             self.follow();
         }
+        g.set_calls(view.as_ref().map_or(0, |v| v.asked.len() as i32));
+        if let Some(call) = view.as_ref().and_then(|v| v.asked.first()) {
+            g.set_call(crate::jam::call(call));
+            if ui.get_jam_seen() {
+                self.jam_seen();
+            }
+        }
         let (people, asks, knocking) = shown.map_or_else(Default::default, |s| (s.people, s.asks, s.knocking));
         g.set_knocking(ModelRc::new(VecModel::from(knocking)));
         if on {
@@ -11066,25 +11068,10 @@ impl App {
         self.mirror();
     }
 
-    /// Someone new waits for this computer to decide in its jam: said wherever the app is, with the answer.
-    fn jam_called(&self, call: &nori_core::remote::JamCall) {
-        use nori_core::remote::JamCall;
-        let said = words::jam_call(call);
-        match call {
-            JamCall::Knock { .. } | JamCall::Song { request: Some(_), .. } if self.ui().get_jam_seen() => {}
-            JamCall::Knock { .. } => self.ask(&said, words::jam_let_in(), Asked::Jam(call.clone())),
-            JamCall::Song { request: Some(_), .. } => self.ask(&said, words::jam_accept(), Asked::Jam(call.clone())),
-            JamCall::Song { request: None, .. } => self.say(&said, false),
-        }
-    }
-
-    /// The note's button: lets them in, or accepts the song.
-    fn jam_answer(&self, call: nori_core::remote::JamCall) {
-        use nori_core::remote::{wire::Op, JamCall};
-        match call {
-            JamCall::Knock { member, .. } => self.jam_act(Op::Admit { member, accept: true }),
-            JamCall::Song { request: Some(request), .. } => self.jam_act(Op::Decide { request, accept: true }),
-            JamCall::Song { request: None, .. } => {}
+    /// Who and what waits in the jam is listed on screen: it is not asked about over it.
+    fn jam_seen(&self) {
+        if let Some(r) = self.session.as_ref().and_then(|s| s.remote()) {
+            r.jam_seen();
         }
     }
 

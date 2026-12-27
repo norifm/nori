@@ -192,7 +192,8 @@ class Remotes(private val context: Context, private val nori: Nori) {
         }
 
         override fun jamCalled(call: JamCall) {
-            work { if (appShown) _called.trySend(call) else notice.show(call) }
+            // On screen, the app asks by itself (JamView.asked).
+            work { if (!appShown) notice.show(call) }
         }
     }
 
@@ -201,10 +202,6 @@ class Remotes(private val context: Context, private val nori: Nori) {
     /** The jam this phone was a guest in ended, by its host's name if seen; the guest profile is gone by then. */
     val ended = _ended.receiveAsFlow()
 
-    private val _called = kotlinx.coroutines.channels.Channel<JamCall>(kotlinx.coroutines.channels.Channel.CONFLATED)
-
-    /** Someone new waits for this phone to decide in its jam, for the app on screen to say; [notice] while it is not. */
-    val called = _called.receiveAsFlow()
     private val notice = JamNotice(context) { nori.language.words }
 
     /** Reads the mirrored device again (on the worker) and shows it; [then] once it is shown. */
@@ -400,11 +397,8 @@ class Remotes(private val context: Context, private val nori: Nori) {
             val r = if (on) current() else remote
             r?.sight(sight())
             r?.discoverActive(on && nori.settings.effective.value.remoteControl && !isGuest())
-            if (on && notice.called) {
-                // The app asks in the notification's place, if someone still waits.
-                notice.cancel()
-                r?.jamView()?.let(::jamCall)?.let(_called::trySend)
-            }
+            // The app asks in the notification's place, if someone still waits.
+            if (on) notice.cancel()
         }
     }
 

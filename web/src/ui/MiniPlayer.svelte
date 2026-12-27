@@ -31,7 +31,7 @@
   {/if}
   {#if remote.adminSpeaker}<Volume speakerOnly />{/if}
   {#if remote.guestAudio || !remote.can("playPause")}
-    <button class="glyph" aria-label={W.queue} onclick={() => { ui.pane = "queue"; ui.full = true; }}><Icon name="community" /></button>
+    <button class="glyph" aria-label={W.jam} onclick={() => (ui.jam = "jam")}><Icon name="community" /></button>
   {/if}
   {#if remote.guestAudio}
     <Controls ends={false} />

@@ -36,8 +36,6 @@ struct Message: Identifiable {
     let words: String
     var action: String?
     var run: () -> Void = {}
-    /// It goes once this no longer holds: answered on another device, say.
-    var stands: (() -> Bool)?
 }
 
 /// What changed, for the pages that read it again: each count goes up as its part changes.
@@ -416,8 +414,8 @@ final class Nori {
     // MARK: saying
 
     /// Something said over the page for a moment, longer where there is something to do about it.
-    func say(_ text: String, action: String? = nil, long: Bool? = nil, stands: (() -> Bool)? = nil, run: @escaping () -> Void = {}) {
-        withAnimation(Theme.shared.motion) { toast = Message(words: text, action: action, run: run, stands: stands) }
+    func say(_ text: String, action: String? = nil, long: Bool? = nil, run: @escaping () -> Void = {}) {
+        withAnimation(Theme.shared.motion) { toast = Message(words: text, action: action, run: run) }
         UIAccessibility.post(notification: .announcement, argument: text)
         toastEnds?.cancel()
         toastEnds = Task {
@@ -427,37 +425,9 @@ final class Nori {
         }
     }
 
-    /// The queue can remain mounted underneath a sheet. Invitations show only join requests.
-    @ObservationIgnored private var requestPages = 0
-    @ObservationIgnored private var invitePages = 0
-    @ObservationIgnored private var jamToast: (id: UUID, join: Bool)?
-
-    func showingRequests(_ visible: Bool, joinsOnly: Bool) {
-        if joinsOnly { invitePages += visible ? 1 : -1 } else { requestPages += visible ? 1 : -1 }
-        if visible, let jamToast, toast?.id == jamToast.id, !joinsOnly || jamToast.join { hush() }
-    }
-
-    private func called(_ c: [String: Any]) {
-        calledAt = Date()
-        JamNotice.show(Say.jamCall(c))
-        let member = c["member"] as? String
-        guard requestPages == 0, invitePages == 0 || member == nil else { return }
-        if let member {
-            say(Say.jamCall(c), action: Say.jamLetIn, stands: { HostedJam.shared.knocking.contains { $0.id == member } || self.jam?.knocking.contains { $0.id == member } == true }) { HostedJam.shared.admit(member, true) }
-        } else {
-            let request = (c["request"] as? NSNumber)?.uint64Value
-            say(Say.jamCall(c), action: request.map { _ in L("Accept") }, long: true, stands: request.map { r in { HostedJam.shared.asks.contains { $0.request == r } } }) { if let request { HostedJam.shared.does(.jamDecide(request, true)) } }
-        }
-        // A provider request has no Accept action, but is still shown with the queue.
-        jamToast = toast.map { ($0.id, member != nil) }
-    }
-    @ObservationIgnored private var calledAt = Date.distantPast
-
-    /// The message is put away once what it asked is answered; not before the jam has had time to say so itself.
+    /// The notification is put away once nobody waits.
     private func withdraw() {
         if HostedJam.shared.knocking.isEmpty, HostedJam.shared.asks.isEmpty, jam?.knocking.isEmpty != false { JamNotice.cancel() }
-        guard let stands = toast?.stands, calledAt.timeIntervalSinceNow < -1, !stands() else { return }
-        hush()
     }
 
     /// The player on the jam's queue.
@@ -614,7 +584,7 @@ final class Nori {
         case NORI_REPORT_JAM_JOINED where flag == NORI_JAM_ENDED: notJoined(Say.jamInviteEnded)
         case NORI_REPORT_JAM_JOINED where flag == NORI_JAM_JOINED: reopen { self.openQueue() }
         case NORI_REPORT_JAM_JOINED: notJoined(Say.jamJoinFailed(flag, code: count, detail: text))
-        case NORI_REPORT_JAM_CALLED: called(json(text))
+        case NORI_REPORT_JAM_CALLED: JamNotice.show(Say.jamCall(JamCall(json(text))))
         case NORI_REPORT_JAM_LEFT: reopen(saying: count == 0 ? Say.jamLeft : Say.jamEnded(text))
         case NORI_REPORT_SYNC: synced(flag, count: count, text: text)
         case NORI_REPORT_SUPPORT: support = (flag, text, Int(count), support.count + 1)

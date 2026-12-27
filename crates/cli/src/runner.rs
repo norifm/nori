@@ -1251,6 +1251,10 @@ impl Runner {
         if let Some(r) = s.remote().filter(|_| !s.guest) {
             r.watch(devices_open);
         }
+        // The panel lists who waits: they are not asked about over the page too.
+        if let Some(r) = s.remote().filter(|_| devices_open && app.devices.jam.as_ref().is_some_and(|j| !j.asked.is_empty())) {
+            r.jam_seen();
+        }
         let now = s.now();
         let on = crate::app::MusicClock::read();
         app.follow_now(Now { state: now.state, position_ms: now.position_ms, at: on.instant(now.at), fading_until: now.fading_until.map(|u| on.instant(u)), speed: now.pace, mixing: now.mixing, mix_out: now.mix_out, buffering: now.buffering });
@@ -1897,6 +1901,9 @@ impl Runner {
             }
             Cmd::JamAdmit(member, accept) => {
                 if let Some(r) = s.remote() { r.jam_act(Op::Admit { member, accept }); }
+            }
+            Cmd::JamAnswer(op) => {
+                if let Some(r) = s.remote() { r.jam_answer(*op); }
             }
             Cmd::JamRemoteSongs(on) => {
                 if let Some(r) = s.remote() { r.jam_remote_songs(on); }

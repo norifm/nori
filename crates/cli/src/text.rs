@@ -2583,9 +2583,6 @@ pub fn joining() -> &'static str {
 pub fn not_an_invite() -> &'static str {
     tr("Not a Jam invite")
 }
-pub fn jam_leave() -> &'static str {
-    tr("Leave the Jam")
-}
 pub fn jam_left() -> &'static str {
     tr("You left the Jam")
 }

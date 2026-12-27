@@ -291,7 +291,7 @@ class Ui {
   }
 
   /** Joining a second Jam can start with the previous queue still open behind Devices. */
-  showJamQueue() {
+  showQueue() {
     if (this.wide && !this.full) this.side = "queue";
     else {
       this.full = true;

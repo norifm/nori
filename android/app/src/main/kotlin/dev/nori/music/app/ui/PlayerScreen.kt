@@ -3224,7 +3224,7 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
     }
     var listWidth by remember { mutableFloatStateOf(0f) }
 
-    // The jam this phone hosts heads the queue; its guests' songs carry who asked for them.
+    // The songs a jam's guests asked for carry who did.
     val remote: dev.nori.music.app.vm.RemoteViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
     val jam by remote.jam.collectAsStateWithLifecycle()
     val added by vm.jamAdded.collectAsStateWithLifecycle()
@@ -3234,7 +3234,6 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
     // Shuffle and repeat live here, pinned above the list - not in the transport, and never scrolled
     // away (the list opens at the playing row, which would hide them).
     Column(Modifier.fillMaxSize()) {
-        JamHeader(jam, state.jamGuest) { vm.cover(it, CoverSize.ROW) }
         // A jam guest's queue is the host's to change: it only shows it.
         val edits = !state.jamGuest
         // The queue's songs in play order, while a playlist is picked for them.

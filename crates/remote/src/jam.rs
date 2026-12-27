@@ -111,6 +111,9 @@ impl Jam {
                 knocking.push(member);
             }
         }
+        // Whoever knocked first stays first: the room lists by id, and the one asked about must not change
+        // under the finger that lets them in.
+        knocking.sort_by_key(|m| self.knocking.iter().position(|k| k.id == m.id).unwrap_or(usize::MAX));
         let changed = members != self.members || knocking != self.knocking;
         (self.members, self.knocking) = (members, knocking);
         changed
@@ -498,6 +501,19 @@ mod tests {
         j.ask_first(false);
         j.present(&[member("ann"), member("bob"), member("joe")]);
         assert_eq!((ids(&j.state().members), ids(&j.state().knocking)), (vec!["host".to_string(), "ann".into(), "joe".into()], vec![]), "anyone with the link, but not one sent out");
+    }
+
+    #[test]
+    fn whoever_knocked_first_stays_first() {
+        let mut j = jam();
+        j.ask_first(true);
+        j.present(&[member("joe")]);
+        j.present(&[member("dan"), member("eve"), member("joe")]);
+        let waits = |j: &Jam| j.knocking().iter().map(|m| m.id.clone()).collect::<Vec<_>>();
+        assert_eq!(waits(&j), ["joe", "dan", "eve"]);
+        assert!(!j.present(&[member("eve"), member("dan"), member("joe")]), "the room's order changes nothing");
+        j.present(&[member("dan"), member("eve")]);
+        assert_eq!(waits(&j), ["dan", "eve"], "one who left gives up the place");
     }
 
     #[test]

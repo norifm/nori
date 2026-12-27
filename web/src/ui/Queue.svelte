@@ -16,7 +16,6 @@
   import Cover from "./Cover.svelte";
   import Icon from "./Icon.svelte";
   import PlayingBars from "./PlayingBars.svelte";
-  import JamQueue from "./JamQueue.svelte";
   import { Near } from "./near.svelte";
   import { sortable } from "./sortable";
   import { flip } from "svelte/animate";
@@ -174,7 +173,6 @@
   const move = (from: number, to: number) => player.control("move_song", from, to);
 </script>
 
-<JamQueue />
 <div class="box">
 {#if offers.length > 0 || n?.from || n?.nextSongs}
   <div class="top">

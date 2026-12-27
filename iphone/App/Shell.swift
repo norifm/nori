@@ -45,7 +45,7 @@ struct Root: View {
         .environment(\.locale, Locale(identifier: nori.language))
         .id(nori.language)
         .overlay { ThanksOverlay() }
-        .overlay(alignment: .top) { Toast() }
+        .overlay(alignment: .top) { VStack(spacing: 0) { Toast(); JamCalls() } }
         .fullScreenCover(isPresented: $nori.asksSetup) { SetupPages() }
         .sheet(isPresented: $nori.asksToPair) { SyncUpgrade { nori.wanted = .pair("") } }
         .sheet(item: $nori.signIn) { SignInPage(ask: $0) }

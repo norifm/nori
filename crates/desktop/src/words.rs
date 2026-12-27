@@ -1848,12 +1848,6 @@ pub fn jam_call(call: &nori_core::remote::JamCall) -> String {
         JamCall::Song { name, title, .. } => message(tr("{name} asked for “{title}”"), &[("name", name.clone()), ("title", title.clone())]),
     }
 }
-pub fn jam_let_in() -> &'static str {
-    tr("Let in")
-}
-pub fn jam_accept() -> &'static str {
-    tr("Accept")
-}
 
 /// Beside a song of the host's queue this guest can't get: it is skipped here.
 pub fn skipped_here() -> &'static str {

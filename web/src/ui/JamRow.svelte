@@ -1,14 +1,12 @@
 <script lang="ts">
   import { keyAt } from "../state/keys";
-  // The jam as one row, over the queue and in the devices pane: who joined (or the jam's glyph), whose it is, a
+  // The jam as one row in the devices pane: who joined (or the jam's glyph), whose it is, a
   // quiet line, and at its end Invite and ⋯ for its host, Leave for a guest. A press opens the jam (JamSheet).
   import { remote } from "../state/remote.svelte";
   import { ui } from "../state/ui.svelte";
   import { W } from "../words";
   import Icon from "./Icon.svelte";
 
-  /** `calls`: the line says who waits for an answer; off over the queue, where they stand right under the row. */
-  let { calls = false }: { calls?: boolean } = $props();
   const j = $derived(remote.jam!);
   /** Who joined; for a guest everyone, its host first. */
   const faces = $derived([...j.members.filter((m) => !j.hosting && m.role === "Host"), ...j.members.filter((m) => m.role !== "Host")]);
@@ -24,7 +22,7 @@
     {/if}
     <span class="words">
       <span class="title clip">{j.hosting ? W.jamYours : j.host ? W.jamOf(j.host) : W.jam}</span>
-      {#if known}<span class="sub clip">{j.device ? W.jamOn(j.device) : calls && j.call ? W.jamCall(j.call) : j.hosting ? W.jamListening(faces.length) : W.jamCount(faces.length)}</span>{/if}
+      {#if known}<span class="sub clip">{j.device ? W.jamOn(j.device) : j.hosting ? W.jamListening(faces.length) : W.jamCount(faces.length)}</span>{/if}
     </span>
   </button>
   {#if j.hosting}
