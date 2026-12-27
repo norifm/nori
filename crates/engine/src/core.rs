@@ -908,7 +908,12 @@ impl Downloader {
     pub fn start_queued(self: &Arc<Self>, slots: usize, queued: &transfers::DownloadQueued, mobile: MobileData) {
         let mut w = self.work.lock();
         w.metered = self.client.metered();
-        // A stopped failure can be fresh again.
+        // A playlist refresh can add a removed song back. Consent belongs to the old row.
+        if mobile == MobileData::Unapproved {
+            for id in &queued.fresh {
+                w.mobile.remove(id);
+            }
+        }
         for id in queued.again.iter().chain(&queued.fresh) {
             w.failed.remove(id);
             if mobile == MobileData::Approved {

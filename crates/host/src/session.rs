@@ -1597,26 +1597,26 @@ impl Handle {
             let held = self.core.transfers().held();
             ids.iter().filter(|id| held.state(id) != nori_core::transfers::HeldState::Done).cloned().collect()
         };
-        let ids = &ids[..];
-        for id in ids {
+        for id in &ids {
             let _ = self.core.download_remove(id.clone());
         }
-        self.core.transfers().with(|t| ids.iter().for_each(|id| _ = t.removed(id)));
-        if let Some(d) = &self.downloader {
-            d.stop(ids);
-        }
+        self.downloads_stopped(&ids);
         (self.out)(Said::Working);
     }
 
     /// Stops every download not finished yet.
     pub fn downloads_stop_all(&self) {
         let ids = self.core.download_cancel_all().unwrap_or_default();
-        // Out of the batch too, or the progress would go on for songs nobody waits for.
+        self.downloads_stopped(&ids);
+        (self.out)(Said::Working);
+    }
+
+    /// Rows that left the queue also leave the progress batch and lose their mobile data approval.
+    fn downloads_stopped(&self, ids: &[ItemKey]) {
         self.core.transfers().with(|t| ids.iter().for_each(|id| _ = t.removed(id)));
         if let Some(d) = &self.downloader {
-            d.stop(&ids);
+            d.stop(ids);
         }
-        (self.out)(Said::Working);
     }
 
     /// Retries one failed row, with the same mobile data confirmation as a song download.
@@ -1844,8 +1844,9 @@ impl Handle {
                 return;
             }
         }
-        if let Err(e) = self.core.download_settle(ids.to_vec(), vec![false; ids.len()]) {
-            nori_core::alog::info(&format!("removing downloads: {e}"));
+        match self.core.download_settle(ids.to_vec(), vec![false; ids.len()]) {
+            Ok(()) => self.downloads_stopped(ids),
+            Err(e) => nori_core::alog::info(&format!("removing downloads: {e}")),
         }
         self.keep_download_covers();
     }
@@ -3395,6 +3396,46 @@ mod tests {
         assert!(d.network_back());
         d.wait();
         assert_eq!(server.of(stream), 5, "Wi-Fi resumes all three songs");
+        s.close();
+    }
+
+    #[test]
+    fn a_song_returning_to_a_kept_playlist_needs_new_mobile_consent() {
+        let dir = nori_testdir::TempDir::new("host-kept-mobile");
+        let (queue, group) = saved_group(dir.path());
+        let server = Arc::new(Asked::default());
+        server.metered.store(true, Ordering::Relaxed);
+        let tasks = Arc::new(nori_tasks::Native::new("host-test").unwrap());
+        let s = Session::open(Open { http: server.clone(), tasks: tasks.clone(), ..test_open(queue, dir.path(), group, Box::new(test_card::Card::new())) }).unwrap();
+        tasks.settle();
+        let d = s.downloader.as_ref().unwrap();
+        let songs: Vec<_> = (0..=DOWNLOADS_AT_ONCE).map(|i| Song { source: Some("nd1".into()), id: i.to_string(), duration: 1, ..Default::default() }).collect();
+        let playlist = |songs: &[Song]| s.core.download_playlist("p".into(), songs.to_vec()).unwrap();
+        let first = &songs[..DOWNLOADS_AT_ONCE];
+        let last = songs.last().unwrap().key();
+        let change = playlist(&songs);
+        // Keep every worker on an earlier song while the last one leaves and rejoins.
+        let store = s.store.as_ref().unwrap();
+        let writers: Vec<_> = first.iter().map(|song| store.download_writing(&s.core.download_name(&song.key())).unwrap()).collect();
+        s.kept_changed(change, MobileData::Approved);
+        let removed = playlist(first);
+        assert_eq!(removed.gone, std::slice::from_ref(&last));
+        s.kept_changed(removed, MobileData::Unapproved);
+        let added = playlist(&songs);
+        assert_eq!(added.queued.fresh, std::slice::from_ref(&last));
+        // Workers can reread the new row before the host announces the refresh.
+        drop(writers);
+        d.wait();
+        let stream = "http://own/rest/stream";
+        assert_eq!(server.of(stream), DOWNLOADS_AT_ONCE);
+        s.kept_changed(added, MobileData::Unapproved);
+        d.wait();
+        assert_eq!(server.of(stream), DOWNLOADS_AT_ONCE);
+        assert!(d.waiting());
+        server.metered.store(false, Ordering::Relaxed);
+        assert!(d.network_back());
+        d.wait();
+        assert_eq!(s.core.download_failures(vec![last]), [Some(nori_core::transfers::DownloadFailure::NotFound)], "Wi-Fi reaches the server");
         s.close();
     }
 
