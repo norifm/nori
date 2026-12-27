@@ -358,20 +358,17 @@ impl PendingCall {
     }
 }
 
-/// Only an account switch needs to know about a direct delete. A marker left by an interrupted
+/// Only an account switch needs to know about an in-flight delete. A marker left by an interrupted
 /// process neither hides the import on restart nor asks the server to delete it again.
-struct DirectDelete<'a> {
+struct PlaylistDelete<'a> {
     core: &'a Core,
-    account: Option<String>,
-    marker: Option<String>,
+    marker: String,
 }
 
-impl Drop for DirectDelete<'_> {
+impl Drop for PlaylistDelete<'_> {
     fn drop(&mut self) {
-        if let Some(key) = &self.marker {
-            if let Err(e) = crate::db::kv_delete(&self.core.db.lock(), key) {
-                crate::alog::info(&format!("clearing a playlist deletion: {e}"));
-            }
+        if let Err(e) = crate::db::kv_delete(&self.core.db.lock(), &self.marker) {
+            crate::alog::info(&format!("clearing a playlist deletion: {e}"));
         }
     }
 }
@@ -393,6 +390,10 @@ impl Core {
         Ok(crate::db::kv_get(&self.db.lock(), "server")?)
     }
 
+    fn delete_account_changed(&self, endpoint: &str, account: Option<&str>) -> Result<bool> {
+        Ok(endpoint == DELETE_PLAYLIST && self.server_account()?.as_deref() != account)
+    }
+
     /// The profile can change accounts while the server is answering. Row numbers can be reused too.
     fn apply_reply<T>(&self, account: Option<&str>, apply: impl FnOnce(&rusqlite::Connection) -> Result<T>) -> Result<Option<T>> {
         let mut c = self.db.lock();
@@ -405,20 +406,25 @@ impl Core {
         Ok(Some(result))
     }
 
-    /// Another connection can switch accounts during the request. Give each overlapping delete
-    /// its own marker so finishing one cannot clear another's.
-    fn begin_playlist_delete(&self, id: &str) -> Result<DirectDelete<'_>> {
-        let mut c = self.db.lock();
-        let tx = c.transaction()?;
-        let account = crate::db::kv_get(&tx, "server")?;
-        let marker = tx.query_row(
+    /// Mark each request separately. Another client can finish replaying the same delete and
+    /// remove the pending row before this request gets its answer.
+    fn playlist_delete_marker(c: &rusqlite::Connection, id: &str) -> Result<Option<String>> {
+        Ok(c.query_row(
             "INSERT INTO kv(server, key, value)
              SELECT server, 'import.deleting.' || hex(randomblob(16)), id FROM imported_playlists
              WHERE server=sid() AND mixed=0 AND id=?1 RETURNING key",
             [id], |r| r.get(0),
-        ).optional()?;
+        ).optional()?)
+    }
+
+    fn begin_playlist_delete(&self, id: Option<&str>) -> Result<(Option<String>, Option<PlaylistDelete<'_>>)> {
+        let Some(id) = id else { return Ok((None, None)) };
+        let mut c = self.db.lock();
+        let tx = c.transaction()?;
+        let account = crate::db::kv_get(&tx, "server")?;
+        let marker = Self::playlist_delete_marker(&tx, id)?;
         tx.commit()?;
-        Ok(DirectDelete { core: self, account, marker })
+        Ok((account, marker.map(|marker| PlaylistDelete { core: self, marker })))
     }
 }
 
@@ -729,14 +735,18 @@ impl Client {
     /// `timeout_ms` as in [`Transport::get`]. What the answer says of the login is kept ([`Client::login_heard`]),
     /// and a server that refuses it is asked only now and then ([`LOGIN_REST`]). Refused only while the account
     /// is locked, the request waits for its end; one limited in time doesn't.
-    async fn get(&self, endpoint: &str, params: &[(String, String)], timeout_ms: u32) -> NetResult<Vec<u8>> {
+    async fn get(&self, endpoint: &str, params: &[(String, String)], timeout_ms: u32, delete_account: Option<&str>) -> NetResult<Vec<u8>> {
         if !PUBLIC.contains(&endpoint) && self.login_rests() {
             return Ok(LOGIN_REFUSED.to_vec());
         }
         for _ in 0..RELOCKED {
             let sent = Instant::now();
-            let answer = self.answered(endpoint, params, timeout_ms).await;
+            let answer = self.answered(endpoint, params, timeout_ms, delete_account).await;
             let Ok(body) = &answer else { return answer };
+            // The old account's answer says nothing about the new login.
+            if self.core.delete_account_changed(endpoint, delete_account)? {
+                return answer;
+            }
             match self.login_heard(endpoint, body, sent, timeout_ms == 0).await {
                 // Refused by a lock that has ended. Another server's endpoint refuses for reasons of its own.
                 Some(Login::Taken) if wire::from_navidrome(body) => {}
@@ -956,15 +966,20 @@ impl Client {
         signed_for(self.core.others().into_iter().map(|(_, c)| c), url)
     }
 
-    async fn answered(&self, endpoint: &str, params: &[(String, String)], timeout_ms: u32) -> NetResult<Vec<u8>> {
+    async fn answered(&self, endpoint: &str, params: &[(String, String)], timeout_ms: u32, delete_account: Option<&str>) -> NetResult<Vec<u8>> {
         if !self.core.provider().subsonic_api() {
             return Err(crate::providers::nowhere(endpoint));
         }
         let url = self.core.server.read().url(endpoint, params);
-        if url.len() <= LONGEST_URL {
+        let post = url.len() > LONGEST_URL;
+        let url = if post { self.core.server.read().url(endpoint, &[]) } else { url };
+        // Check the signed request on every attempt, including retries after a login check.
+        if self.core.delete_account_changed(endpoint, delete_account)? {
+            return Err(NetError::Transport { kind: FailureKind::Interrupted, detail: None });
+        }
+        if !post {
             return transport::get(&*self.transport, url, timeout_ms).await;
         }
-        let url = self.core.server.read().url(endpoint, &[]);
         transport::post_form(&*self.transport, url, api::form(params), timeout_ms).await
     }
 
@@ -984,18 +999,14 @@ impl Client {
 
     async fn send_for(&self, endpoint: &str, params: Vec<(String, String)>, repeatable: bool, timeout_ms: u32, delete_account: Option<&str>) -> NetResult<Vec<u8>> {
         let p = self.scoped(endpoint, params);
-        let changed = || -> Result<bool> { Ok(endpoint == DELETE_PLAYLIST && self.core.server_account()?.as_deref() != delete_account) };
         self.address_chosen().await;
-        if changed()? {
-            return Err(NetError::Transport { kind: FailureKind::Interrupted, detail: None });
-        }
-        match self.get(endpoint, &p, timeout_ms).await {
+        match self.get(endpoint, &p, timeout_ms, delete_account).await {
             Err(e) if e.outcome() != Outcome::Refused && (repeatable || e.nothing_sent()) && !matches!(e, NetError::Transport { kind: FailureKind::Metered, .. }) => {
                 // Never retry the old account's delete through the new account's address.
-                if changed()? || !self.choose_address().await || changed()? {
+                if self.core.delete_account_changed(endpoint, delete_account)? || !self.choose_address().await {
                     return Err(e);
                 }
-                self.get(endpoint, &p, timeout_ms).await
+                self.get(endpoint, &p, timeout_ms, delete_account).await
             }
             r => r,
         }
@@ -1011,14 +1022,14 @@ impl Client {
             return self.queue_behind(endpoint, &params).await;
         }
         let deleted = deleted_playlist_id(endpoint, &params);
-        let deletion = deleted.map(|id| self.core.begin_playlist_delete(id)).transpose()?;
-        let account = deletion.as_ref().and_then(|d| d.account.as_deref());
+        let (account, _deletion) = self.core.begin_playlist_delete(deleted)?;
+        let account = account.as_deref();
         let sent = self.send_for(endpoint, params.clone(), repeatable, 0, account).await;
         if let Err(e) = self.write_status(endpoint, &params, sent) {
             if !e.nothing_sent() && !(repeatable && self.outcome_of(&e).await != Outcome::Refused) {
                 return Err(e);
             }
-            if deletion.is_some() {
+            if deleted.is_some() {
                 self.core.apply_reply(account, |c| Core::pending_insert(c, endpoint, &params))?;
             } else {
                 self.core.pending_add(endpoint, &params)?;
@@ -1036,7 +1047,7 @@ impl Client {
             // Too long whoever says so.
             (Outcome::Refused, NetError::Http { status: 413 | 414 }) => Outcome::Refused,
             (Outcome::Refused, NetError::Http { .. } | NetError::Transport { .. }) => {
-                match self.get("ping", &[], 0).await.and_then(|body| Ok(self.core.parse_status(body)?)) {
+                match self.get("ping", &[], 0, None).await.and_then(|body| Ok(self.core.parse_status(body)?)) {
                     Ok(_) | Err(NetError::Api { .. }) => Outcome::Refused,
                     Err(_) => Outcome::Offline,
                 }
@@ -1064,7 +1075,7 @@ impl Client {
         if twice && self.core.kv_get(UNSURE) == Some(p.row_id.to_string()) && self.already_taken(&p.endpoint, params).await? {
             return Ok(());
         }
-        let sent = self.write_status(&p.endpoint, params, self.get(&p.endpoint, params, 0).await);
+        let sent = self.write_status(&p.endpoint, params, self.get(&p.endpoint, params, 0, account).await);
         if matches!(&sent, Err(e) if twice && !e.nothing_sent() && e.outcome() != Outcome::Refused) {
             if let Err(e) = self.core.apply_reply(account, |c| {
                 if p.still_pending(c)? {
@@ -1200,6 +1211,15 @@ impl Client {
                 }
                 let caller = asked.take_if(|row| *row == p.row_id).is_some();
                 let params = p.params();
+                let delete_id = deleted_playlist_id(&p.endpoint, &params);
+                let _deletion = if let Some(id) = delete_id {
+                    let Some(marker) = self.core.apply_reply(account.as_deref(), |c| Core::playlist_delete_marker(c, id))? else {
+                        return Ok(refused);
+                    };
+                    marker.map(|marker| PlaylistDelete { core: &self.core, marker })
+                } else {
+                    None
+                };
                 let sent = self.send_queued(&p, &params, account.as_deref()).await;
                 let refusal = match sent {
                     Ok(()) => None,
@@ -1218,7 +1238,7 @@ impl Client {
                         Outcome::Refused => Some(e),
                     },
                 };
-                let deleted = if refusal.is_none() { deleted_playlist_id(&p.endpoint, &params) } else { None };
+                let deleted = delete_id.filter(|_| refusal.is_none());
                 let applied = self.core.apply_reply(account.as_deref(), |c| Core::pending_done(c, &p, deleted))?;
                 // A profile switch invalidates the database change, but the caller still needs its error.
                 if let Some(e) = refusal {

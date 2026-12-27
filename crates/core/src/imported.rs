@@ -423,24 +423,72 @@ mod tests {
 
     #[test]
     fn a_confirmed_delete_stands_when_a_second_replay_already_dropped_the_write() {
-        let (c, fake) = client(NetProfile { url: "http://s".into(), ..Default::default() });
-        let p = crate::Playlist { id: "p1".into(), ..Default::default() };
-        c.core.import_keep(false, &p.id, LINK, &[], 0).unwrap();
-        fake.fail(crate::transport::FailureKind::Connect);
-        block(c.clone().playlist_change(p.clone(), PlaylistChange::Delete)).unwrap();
+        for switch in [false, true] {
+            let (c, fake) = client(NetProfile { url: "http://s".into(), ..Default::default() });
+            let p = crate::Playlist { id: "p1".into(), ..Default::default() };
+            c.core.import_keep(false, &p.id, LINK, &[], 0).unwrap();
+            fake.fail(crate::transport::FailureKind::Connect);
+            block(c.clone().playlist_change(p.clone(), PlaylistChange::Delete)).unwrap();
 
-        *fake.held_route.lock() = Some("deletePlaylist".into());
-        let mut replay = std::pin::pin!(c.flush_pending());
-        assert!(std::future::Future::poll(replay.as_mut(), &mut std::task::Context::from_waker(std::task::Waker::noop())).is_pending());
-        let other = Arc::new(crate::client::tests::Fake::default());
-        let reopened = Client::new(c.core.clone(), other.clone(), Default::default());
-        other.answer(r#"{"subsonic-response":{"status":"failed","error":{"code":70,"message":"Not found"}}}"#);
-        block(reopened.flush_pending()).unwrap();
-        assert_eq!(reopened.unsent().unwrap().dropped, 1);
-        fake.answer(OK);
-        fake.release();
-        block(replay).unwrap();
-        assert!(!c.clone().playlist_imported(p));
+            *fake.held_route.lock() = Some("deletePlaylist".into());
+            let mut replay = std::pin::pin!(c.flush_pending());
+            assert!(std::future::Future::poll(replay.as_mut(), &mut std::task::Context::from_waker(std::task::Waker::noop())).is_pending());
+            let other = Arc::new(crate::client::tests::Fake::default());
+            let reopened = Client::new(c.core.clone(), other.clone(), Default::default());
+            other.answer(r#"{"subsonic-response":{"status":"failed","error":{"code":70,"message":"Not found"}}}"#);
+            block(reopened.flush_pending()).unwrap();
+            assert_eq!(reopened.unsent().unwrap().dropped, 1);
+            assert_eq!(c.unsent().unwrap().waiting, 0);
+            if switch {
+                c.core.serves("http://s|another").unwrap();
+                assert!(!c.clone().playlist_imported(p.clone()), "the first replay still belongs to the old account");
+                c.core.import_keep(false, &p.id, LINK, &[], 0).unwrap();
+            }
+            fake.answer(OK);
+            fake.release();
+            block(replay).unwrap();
+            assert_eq!(c.clone().playlist_imported(p), switch, "only the replacement account's import survives");
+        }
+    }
+
+    #[test]
+    fn a_login_retry_only_deletes_on_the_original_account() {
+        const LOCKED: &str = r#"{"subsonic-response":{"status":"failed","type":"navidrome","error":{"code":40,"message":"Wrong username or password"}}}"#;
+        for replay in [false, true] {
+            for switch_at in [None, Some("deletePlaylist"), Some("getMusicFolders")] {
+                let (c, fake) = client(NetProfile { url: "http://s".into(), ..Default::default() });
+                let p = crate::Playlist { id: "p1".into(), ..Default::default() };
+                c.core.import_keep(false, &p.id, LINK, &[], 0).unwrap();
+                if replay {
+                    fake.fail(crate::transport::FailureKind::Connect);
+                    block(c.clone().playlist_change(p.clone(), PlaylistChange::Delete)).unwrap();
+                }
+                let before = fake.asked().len();
+                fake.answer(LOCKED);
+                fake.route("getMusicFolders", OK);
+                fake.answer(OK);
+                let mut request = std::pin::pin!(async {
+                    if replay {
+                        c.flush_pending().await
+                    } else {
+                        c.clone().playlist_change(p.clone(), PlaylistChange::Delete).await.map(drop)
+                    }
+                });
+                if let Some(endpoint) = switch_at {
+                    *fake.held_route.lock() = Some(endpoint.into());
+                    assert!(std::future::Future::poll(request.as_mut(), &mut std::task::Context::from_waker(std::task::Waker::noop())).is_pending());
+                    c.core.configure(crate::ServerConfig { url: "http://s".into(), user: "another".into(), password: "p".into(), ..Default::default() }).unwrap();
+                    c.core.import_keep(false, &p.id, LINK, &[], 0).unwrap();
+                    fake.release();
+                }
+                block(request).unwrap();
+                let deletes: Vec<_> = fake.asked().into_iter().skip(before).filter(|url| url.contains("/rest/deletePlaylist?")).collect();
+                assert_eq!(deletes.len(), if switch_at.is_some() { 1 } else { 2 }, "replay={replay}, switched at {switch_at:?}");
+                assert!(deletes.iter().all(|url| url.contains("?u=u&")));
+                assert_eq!(c.clone().playlist_imported(p.clone()), switch_at.is_some());
+                assert_eq!(c.unsent().unwrap().waiting, 0);
+            }
+        }
     }
 
     #[test]
