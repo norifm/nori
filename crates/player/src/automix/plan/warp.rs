@@ -568,7 +568,7 @@ fn follow(p: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, pairs: &[Pai
 
 /// A plan whose outgoing song glides alone to meet the other: the incoming one follows that song's beats at the tempo
 /// they are played at from there on, each as heard, for a band drifts at any tempo. Err where they part even so.
-pub(super) fn follow_met(p: &mut TransitionPlan, b: &TrackAnalysis, beats: &Kept, swap: f64) -> Result<(), String> {
+pub(super) fn follow_met(p: &mut TransitionPlan, b: &TrackAnalysis, beats: &Kept, swap: f64, max_change: f64) -> Result<(), String> {
     if p.in_loop.is_some() {
         return Err(DRIFT.into());
     }
@@ -591,7 +591,7 @@ pub(super) fn follow_met(p: &mut TransitionPlan, b: &TrackAnalysis, beats: &Kept
         met.in_start_ms = start.max(0.0).round() as i64;
         let shift = (met.in_start_ms - p.in_start_ms) as f64;
         let on_clock: Vec<Pair> = pairs.iter().map(|x| Pair { at: heard(x), song: x.song - shift, ..*x }).collect();
-        met.in_rates = rates(&on_clock, p.tempo_ratio, 60_000.0 / b.bpm.max(1.0), NEXT_LIMIT + SHARED_STRAIN, SPEED_STEP);
+        met.in_rates = rates(&on_clock, p.tempo_ratio, 60_000.0 / b.bpm.max(1.0), max_change, SPEED_STEP);
         (met.tempo_ramp_beats, met.tempo_ramp_ms) = (0, 0);
         let strays = met.in_rates.iter().filter(|r| r.at_ms <= p.duration_ms as f64).any(|r| (r.speed / p.tempo_ratio - 1.0).abs() > SHARED_STRAIN);
         let all: Vec<Pair> = all.iter().map(|x| Pair { song: x.song - shift, ..*x }).collect();
@@ -606,7 +606,7 @@ pub(super) fn follow_met(p: &mut TransitionPlan, b: &TrackAnalysis, beats: &Kept
 /// leave every one the same 15 ms from its partner, or drift by as much over the bars, and two kicks that far apart are
 /// heard as one sloppy kick. So the incoming song is moved until its beats fall on the outgoing one's, then follows them
 /// ([`follow_drift`]).
-pub(super) fn settle(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) {
+pub(super) fn settle(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, max_change: f64) {
     if p.out_loop.is_some() {
         return;
     }
@@ -626,7 +626,7 @@ pub(super) fn settle(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysi
     p.in_start_ms = start.max(0.0).round() as i64;
     p.in_delay_ms += (-start.min(0.0) / p.tempo_ratio).round() as i64;
     for _ in 0..FOLLOW_ROUNDS {
-        let Some(followed) = follow_drift(p, a, b) else { break };
+        let Some(followed) = follow_drift(p, a, b, max_change) else { break };
         *p = followed;
     }
 }
@@ -710,7 +710,7 @@ const SOFT_WEIGHT: f64 = 0.25;
 
 /// `p` with the incoming song sped up and slowed down by the hair that keeps its beats on the outgoing ones through the
 /// mix, and at its own speeds after them. None where they stay together as it is, or are not brought nearer.
-fn follow_drift(p: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> Option<TransitionPlan> {
+fn follow_drift(p: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, max_change: f64) -> Option<TransitionPlan> {
     let mean = |x: &[Pair]| x.iter().map(|x| x.song.abs()).sum::<f64>() / x.len().max(1) as f64;
     let late = drift(&lateness(p, a, b));
     if p.in_loop.is_some() || late.len() < 2 * MIN_PAIRS || mean(&late) < SETTLED_MS.0 && late.iter().all(|x| x.song.abs() < SETTLED_MS.1) {
@@ -742,7 +742,7 @@ fn follow_drift(p: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> Opt
     let back = last + EASED_BEATS * beat;
     let mut kept = None;
     for tube in &CALM_MS[1..] {
-        let mut knots = rates(&calm(&wanted, *tube), p.tempo_ratio, beat, NEXT_LIMIT + SHARED_STRAIN, FOLLOW_STEP);
+        let mut knots = rates(&calm(&wanted, *tube), p.tempo_ratio, beat, max_change, FOLLOW_STEP);
         knots.retain(|k| k.at_ms <= last);
         knots.push(Rate { at_ms: back, speed: p.in_ratio_at(back) });
         knots.extend(own.iter().copied().filter(|k| k.at_ms > back));

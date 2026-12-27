@@ -1871,7 +1871,7 @@ pub(super) fn after_refrain(m: &TransitionPlan, a: &TrackAnalysis, room: Room) -
 
 /// A riser should arrive before the first word. If the verse itself
 /// starts the build, thin the old band on the way in instead.
-pub(super) fn clear_riser(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, out_duration: i64) {
+pub(super) fn clear_riser(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, out_duration: i64, max_change: f64) {
     use crate::types::{BandMove, Tail};
     let (Some(noise), Some(swap), Some(ride)) = (m.noise, m.bass_swap, m.fader_ride) else { return };
     if m.held_back.is_some() || m.out_unsung_from_ms.is_some() || m.out_tail.is_some() || m.in_eq.is_some()
@@ -1889,7 +1889,7 @@ pub(super) fn clear_riser(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAn
         let band = |db| Some(BandMove { window, db });
         Some(DeckEq { low: None, mid: band(mid), high: band(high) })
     };
-    if let Some(mut pickup) = verse::line_at_drop(m, a, b, out_duration) {
+    if let Some(mut pickup) = verse::line_at_drop(m, a, b, out_duration, max_change) {
         pickup.takeover_ms = takeover(&pickup, a, b);
         *m = pickup;
         return;
@@ -2114,7 +2114,7 @@ pub(super) fn open_verse(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAna
 /// Moving the first line back can leave two bands at full volume until
 /// the last three beats. Give the incoming groove the last two bars,
 /// leaving the old singer in front until the handoff.
-pub(super) fn trade_last_line(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, bounds: Room) {
+pub(super) fn trade_last_line(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, bounds: Room, max_change: f64) {
     use crate::types::{Band, BandMove, Echo, Tail};
     let (Some(swap), Some(head)) = (m.bass_swap, &b.head) else { return };
     let end = m.out_heard_until_ms() as i64;
@@ -2132,7 +2132,7 @@ pub(super) fn trade_last_line(m: &mut TransitionPlan, a: &TrackAnalysis, b: &Tra
     let before = b.vocal_start_ms - 4_000;
     let level = |data: &[u8]| Levels { start: 0, data }.db(before, 4_000 / STEP);
     let (Some(intro), Some(drums)) = (level(&head.levels), level(head.part(super::ear::DRUMS))) else { return };
-    if let Some(q) = quiet_figure(m, a, b, intro, drums) {
+    if let Some(q) = quiet_figure(m, a, b, intro, drums, max_change) {
         *m = q;
         return;
     }
@@ -2289,7 +2289,7 @@ fn quiet_lift(m: &TransitionPlan, b: &TrackAnalysis, intro: f32, end: i64) -> Op
 /// When a quiet picked figure follows a loud ending, keep the old
 /// bass underneath it. Leave a bar of the figure on its own if the
 /// last note is still fading where the first word would land.
-fn quiet_figure(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, intro: f32, drums: f32) -> Option<TransitionPlan> {
+fn quiet_figure(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, intro: f32, drums: f32, max_change: f64) -> Option<TransitionPlan> {
     use crate::types::{BandMove, Tail};
     let swap = m.bass_swap?;
     let first = b.vocal_start_ms - m.in_start_ms;
@@ -2315,7 +2315,7 @@ fn quiet_figure(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, intro:
         let delay = m.wall_of_in_song(bars * bar).round() as i64;
         if delay + fade > swap.at_ms { return None; }
         let mut q = m.clone();
-        if !verse::place_pickup(&mut q, a, b, swap.at_ms, delay, fade) { return None; }
+        if !verse::place_pickup(&mut q, a, b, swap.at_ms, delay, fade, max_change) { return None; }
         let at = q.wall_of_in_song((b.vocal_start_ms - q.in_start_ms) as f64).round() as i64;
         q.fader_ride = Some(quiet_lift(&q, b, intro, at + 4 * beat)?);
         q.reason.push_str(", two bars under a quiet first line");
@@ -3386,6 +3386,7 @@ fn deep_pause(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::DJ_DRIFT_LIMIT;
     use crate::types::BarProfile;
 
     #[test]
@@ -3435,22 +3436,22 @@ mod tests {
         m.out_tail = Some(crate::types::Tail { db: -7.0, end_ms: 16_000 });
         let mut next = m.clone();
         let room = Room::new(Some(&a), Some(&b), 0, 0, &AutoMixSettings { max_transition_s: 20.0, ..Default::default() });
-        trade_last_line(&mut next, &a, &b, room);
+        trade_last_line(&mut next, &a, &b, room, DJ_DRIFT_LIMIT);
         assert_eq!(next.out_heard_until_ms(), m.out_heard_until_ms());
         assert_eq!(next.wall_of_in_song(14_000.0) - next.out_heard_until_ms(), 2_000.0);
         assert_eq!(next.in_song_ms(next.duration_ms as f64), m.in_song_ms(m.duration_ms as f64));
         assert_eq!(next.bass_swap.unwrap().at_ms, 6_000);
         assert_eq!(next.echo.unwrap().delay_ms, 750);
         let mut capped = m.clone();
-        trade_last_line(&mut capped, &a, &b, Room { max_len: 18_000, ..room });
+        trade_last_line(&mut capped, &a, &b, Room { max_len: 18_000, ..room }, DJ_DRIFT_LIMIT);
         assert!(capped.sounds_same(&m), "the extra bar would exceed the mix length");
         b.intro_beats.clear();
         let mut unmeasured = m.clone();
-        trade_last_line(&mut unmeasured, &a, &b, room);
+        trade_last_line(&mut unmeasured, &a, &b, room, DJ_DRIFT_LIMIT);
         assert!(unmeasured.sounds_same(&m));
         b.head.as_mut().unwrap().parts.fill(140);
         let mut bass = m.clone();
-        trade_last_line(&mut bass, &a, &b, room);
+        trade_last_line(&mut bass, &a, &b, room, DJ_DRIFT_LIMIT);
         assert_eq!(bass.in_delay_ms, m.in_delay_ms);
         assert!(bass.out_fade_start_ms < m.out_fade_start_ms && bass.in_eq.is_none() && bass.echo.is_none());
         let tail = bass.out_tail.unwrap();
@@ -3474,7 +3475,7 @@ mod tests {
         let room = Room::new(Some(&a), Some(&b), 0, 0, &AutoMixSettings { max_transition_s: 20.0, ..Default::default() });
         let play = |m: &TransitionPlan, b: &TrackAnalysis| {
             let mut q = m.clone();
-            trade_last_line(&mut q, &a, b, room);
+            trade_last_line(&mut q, &a, b, room, DJ_DRIFT_LIMIT);
             q
         };
         let q = play(&m, &b);
@@ -3506,7 +3507,7 @@ mod tests {
         let room = Room::new(Some(&a), Some(&b), 0, 0, &AutoMixSettings { max_transition_s: 20.0, ..Default::default() });
         let play = |b: &TrackAnalysis| {
             let mut q = m.clone();
-            trade_last_line(&mut q, &a, b, room);
+            trade_last_line(&mut q, &a, b, room, DJ_DRIFT_LIMIT);
             q
         };
         let q = play(&b);
@@ -3540,7 +3541,7 @@ mod tests {
         m.fader_ride = Some(FaderRide { outgoing: false, approach: None, window: Window { start_ms: 4_500, end_ms: 16_000 }, db: 4.0 });
         let mut quiet = m.clone();
         let room = Room::new(Some(&a), None, 0, 60_000, &AutoMixSettings { max_transition_s: 20.0, ..Default::default() });
-        trade_last_line(&mut quiet, &a, &b, Room { out_dur: 56_000, ..room });
+        trade_last_line(&mut quiet, &a, &b, Room { out_dur: 56_000, ..room }, DJ_DRIFT_LIMIT);
         assert!(quiet.bass_swap.unwrap().at_ms > m.bass_swap.unwrap().at_ms);
         assert_eq!(quiet.fader_ride.unwrap().window.start_ms, m.duration_ms);
         assert_eq!(quiet.out_heard_until_ms(), m.out_heard_until_ms());
@@ -3548,7 +3549,7 @@ mod tests {
         // answer the release. Move the entire tempo curve with it.
         m.bend = Some(crate::types::Bend { start_ms: 2_000, end_ms: 14_000 });
         let mut reply = m.clone();
-        trade_last_line(&mut reply, &a, &b, room);
+        trade_last_line(&mut reply, &a, &b, room, DJ_DRIFT_LIMIT);
         assert_eq!(reply.in_delay_ms, 4_000);
         assert_eq!(reply.bend.unwrap().start_ms, reply.in_delay_ms);
         assert_eq!(reply.out_heard_until_ms(), 17_000.0);
@@ -3557,18 +3558,18 @@ mod tests {
         let mut chorus = a.clone();
         chorus.tail = Some(Edge { levels: vec![16; Edge::LEVELS], ..Edge::default() });
         let mut soft = m.clone();
-        trade_last_line(&mut soft, &chorus, &b, room);
+        trade_last_line(&mut soft, &chorus, &b, room, DJ_DRIFT_LIMIT);
         assert_eq!(soft.bend, m.bend);
         assert_eq!(soft.in_delay_ms, m.in_delay_ms, "no extra bar at a much lower level");
         assert_eq!(soft.wall_of_in_song(14_000.0), soft.out_fade_end_ms as f64);
         assert!(soft.out_fade_start_ms <= 10_000 && soft.out_heard_until_ms() <= soft.duration_ms as f64);
         chorus.vocal_end_ms = 56_000;
         let mut sustained = m.clone();
-        trade_last_line(&mut sustained, &chorus, &b, room);
+        trade_last_line(&mut sustained, &chorus, &b, room, DJ_DRIFT_LIMIT);
         assert_eq!(sustained.in_delay_ms, reply.in_delay_ms, "keep the last word clear");
         b.head.as_mut().unwrap().levels[91] = 18;
         let mut loud = m.clone();
-        trade_last_line(&mut loud, &a, &b, room);
+        trade_last_line(&mut loud, &a, &b, room, DJ_DRIFT_LIMIT);
         assert!(loud.sounds_same(&m));
     }
 
@@ -4527,7 +4528,7 @@ mod tests {
         m.noise = Some(NoiseSweep { window, from_hz: 500.0, to_hz: 9_000.0, db: -18.0 });
         let play = |a: &TrackAnalysis, b: &TrackAnalysis| {
             let mut q = m.clone();
-            clear_riser(&mut q, a, b, a.duration_ms);
+            clear_riser(&mut q, a, b, a.duration_ms, DJ_DRIFT_LIMIT);
             q
         };
         let q = play(&a, &b);
@@ -4560,7 +4561,7 @@ mod tests {
         a.tail.as_mut().unwrap().parts = sung_parts(195..226);
         b.head.as_mut().unwrap().parts = sung_parts(10..110);
         (b.vocal_start_ms, b.vocal_end_ms) = (2_000, 30_000);
-        let play = |a: &TrackAnalysis, b: &TrackAnalysis| opening_line(&m, a, b, &ear::Ear::of(a, b).unwrap());
+        let play = |a: &TrackAnalysis, b: &TrackAnalysis| opening_line(&m, a, b, &ear::Ear::of(a, b).unwrap(), DJ_DRIFT_LIMIT);
         let q = play(&a, &b).unwrap();
         assert_eq!((q.in_start_ms, q.in_delay_ms), (0, 6_000));
         assert_eq!(q.wall_of_in_song(b.vocal_start_ms as f64), 8_000.0);
@@ -4591,7 +4592,7 @@ mod tests {
         a.tail.as_mut().unwrap().parts = sung_parts(165..205);
         b.head.as_mut().unwrap().parts = sung_parts(8..100);
         (b.silence_start_ms, b.vocal_start_ms, b.vocal_end_ms) = (100, 1_580, 58_000);
-        let play = |a: &TrackAnalysis| opening_line(&m, a, &b, &ear::Ear::of(a, &b).unwrap());
+        let play = |a: &TrackAnalysis| opening_line(&m, a, &b, &ear::Ear::of(a, &b).unwrap(), DJ_DRIFT_LIMIT);
         let q = play(&a).unwrap();
         assert_eq!((q.in_start_ms, q.in_delay_ms, q.held_back), (100, 2_900, None));
         assert!(q.in_fade_end_ms as f64 <= q.wall_of_in_song((b.vocal_start_ms - q.in_start_ms) as f64));
@@ -4614,7 +4615,7 @@ mod tests {
         m.in_fade_end_ms = 6_000;
         m.out_unsung_from_ms = Some(44_000);
         let play = |m: &TransitionPlan, b: &TrackAnalysis| {
-            opening_line(m, &a, b, &super::super::ear::Ear::of(&a, b).unwrap())
+            opening_line(m, &a, b, &super::super::ear::Ear::of(&a, b).unwrap(), DJ_DRIFT_LIMIT)
         };
         let q = play(&m, &b).unwrap();
         assert!(q.in_fade_end_ms < b.vocal_start_ms);
@@ -4650,7 +4651,7 @@ mod tests {
         a.vocal_end_ms = 60_000;
         b.head.as_mut().unwrap().parts = sung_parts(10..120);
         (b.vocal_start_ms, b.vocal_end_ms) = (2_000, 30_000);
-        let play = |m: &TransitionPlan| opening_line(m, &a, &b, &ear::Ear::of(&a, &b).unwrap());
+        let play = |m: &TransitionPlan| opening_line(m, &a, &b, &ear::Ear::of(&a, &b).unwrap(), DJ_DRIFT_LIMIT);
         assert!(play(&m).is_none());
         m.out_unsung_from_ms = Some(42_000);
         let q = play(&m).unwrap();
@@ -4670,7 +4671,7 @@ mod tests {
         m.noise = Some(NoiseSweep { window, from_hz: 500.0, to_hz: 9_000.0, db: -18.0 });
         m.low_pass = Some(Sweep { start_ms: 10_000, end_ms: 16_000, from_hz: 18_000.0, to_hz: 900.0 });
         m.high_pass = Some(Sweep { start_ms: 8_000, end_ms: 12_000, from_hz: 40.0, to_hz: 300.0 });
-        let play = |m: &TransitionPlan| opening_line(m, &a, &b, &ear::Ear::of(&a, &b).unwrap());
+        let play = |m: &TransitionPlan| opening_line(m, &a, &b, &ear::Ear::of(&a, &b).unwrap(), DJ_DRIFT_LIMIT);
         assert!(play(&m).is_none());
         m.out_tail = Some(Tail { db: -9.0, end_ms: 20_000 });
         let q = play(&m).unwrap();
@@ -4707,7 +4708,7 @@ mod tests {
         b.head.as_mut().unwrap().parts = sung_parts(10..120);
         b.head.as_mut().unwrap().parts[..50].fill(160);
         (b.vocal_start_ms, b.vocal_end_ms, b.drop_ms) = (2_000, 30_000, 10_000);
-        let play = |a: &TrackAnalysis| opening_line(&m, a, &b, &ear::Ear::of(a, &b).unwrap());
+        let play = |a: &TrackAnalysis| opening_line(&m, a, &b, &ear::Ear::of(a, &b).unwrap(), DJ_DRIFT_LIMIT);
         let q = play(&a).unwrap();
         assert_eq!((q.in_start_ms, q.in_delay_ms, q.out_glide, q.bass_swap), (m.in_start_ms, m.in_delay_ms, m.out_glide, m.bass_swap));
         assert!(q.in_fade_end_ms < q.wall_of_in_song(b.vocal_start_ms as f64) as i64);
@@ -4735,7 +4736,7 @@ mod tests {
         m.low_pass = Some(Sweep { start_ms: 12_000, end_ms: 20_000, from_hz: 18_000.0, to_hz: 800.0 });
         m.held_back = Some(HeldBack { part: Part::Voice, from_ms: 11_500, at_ms: 12_900, db: -60.0 });
         m.bass_swap.as_mut().unwrap().at_ms = 11_500;
-        let play = |a: &TrackAnalysis, b: &TrackAnalysis| opening_line(&m, a, b, &ear::Ear::of(a, b).unwrap());
+        let play = |a: &TrackAnalysis, b: &TrackAnalysis| opening_line(&m, a, b, &ear::Ear::of(a, b).unwrap(), DJ_DRIFT_LIMIT);
         let q = play(&a, &b).unwrap();
         assert_eq!((q.in_start_ms, q.in_delay_ms), (2_000, 8_000));
         assert!(q.held_back.is_none() && q.out_fade_end_ms == 16_000);
@@ -4789,7 +4790,7 @@ mod tests {
         m.in_fade_end_ms = 8_000;
         m.held_back = Some(HeldBack { part: Part::Voice, from_ms: 11_200, at_ms: 12_800, db: -60.0 });
         m.bass_swap.as_mut().unwrap().at_ms = 11_500;
-        let play = |a: &TrackAnalysis| opening_line(&m, a, &b, &ear::Ear::of(a, &b).unwrap());
+        let play = |a: &TrackAnalysis| opening_line(&m, a, &b, &ear::Ear::of(a, &b).unwrap(), DJ_DRIFT_LIMIT);
         let q = play(&a).unwrap();
         assert_eq!((q.in_start_ms, q.in_delay_ms, q.bass_swap), (m.in_start_ms, m.in_delay_ms, m.bass_swap));
         assert!(q.held_back.is_none() && q.out_eq.is_some());
@@ -4809,7 +4810,7 @@ mod tests {
         (m.in_fade_start_ms, m.in_fade_end_ms) = (8_500, 11_500);
         m.vocal_duck = Some(VocalDuck { until_ms: 12_500, release_ms: 1_000, db: -12.0, hz: 1_000.0 });
         m.bass_swap.as_mut().unwrap().at_ms = 11_500;
-        let play = |a: &TrackAnalysis, b: &TrackAnalysis| opening_line(&m, a, b, &ear::Ear::of(a, b).unwrap());
+        let play = |a: &TrackAnalysis, b: &TrackAnalysis| opening_line(&m, a, b, &ear::Ear::of(a, b).unwrap(), DJ_DRIFT_LIMIT);
         let q = play(&a, &b).unwrap();
         assert_eq!((q.in_start_ms, q.in_delay_ms, q.bass_swap), (0, 6_000, m.bass_swap));
         assert!(q.vocal_duck.is_none() && q.in_fade_end_ms < 12_000);
@@ -4834,7 +4835,7 @@ mod tests {
         m.noise = Some(NoiseSweep { window, from_hz: 500.0, to_hz: 9_000.0, db: -18.0 });
         m.low_pass = Some(Sweep { start_ms: 14_000, end_ms: 18_000, from_hz: 18_000.0, to_hz: 900.0 });
         m.high_pass = Some(Sweep { start_ms: 10_000, end_ms: 14_000, from_hz: 40.0, to_hz: 300.0 });
-        assert!(opening_line(&m, &a, &b, &ear::Ear::of(&a, &b).unwrap()).is_none());
+        assert!(opening_line(&m, &a, &b, &ear::Ear::of(&a, &b).unwrap(), DJ_DRIFT_LIMIT).is_none());
         open_verse(&mut m, &a, &b, a.duration_ms);
         assert_eq!((m.in_delay_ms, m.in_fade_end_ms), (0, 6_000));
     }
@@ -4851,7 +4852,7 @@ mod tests {
         m.out_unsung_from_ms = Some(51_000);
         m.held_back = Some(HeldBack { part: Part::Voice, from_ms: 3_800, at_ms: 12_000, db: -60.0 });
         m.bass_swap.as_mut().unwrap().at_ms = 11_500;
-        let play = |m: &TransitionPlan| opening_line(m, &a, &b, &ear::Ear::of(&a, &b).unwrap());
+        let play = |m: &TransitionPlan| opening_line(m, &a, &b, &ear::Ear::of(&a, &b).unwrap(), DJ_DRIFT_LIMIT);
         let q = play(&m).unwrap();
         assert_eq!((q.in_start_ms, q.in_delay_ms, q.held_back), (0, 8_000, None));
         assert_eq!(q.out_unsung_from_ms, m.out_unsung_from_ms);
@@ -4878,7 +4879,7 @@ mod tests {
         b.head.as_mut().unwrap().parts = sung_parts(12..110);
         b.head.as_mut().unwrap().parts[..Edge::LEVELS].fill(180);
         (b.vocal_start_ms, b.vocal_end_ms, b.drop_ms) = (2_400, 40_000, 21_600);
-        let play = |a: &TrackAnalysis, b: &TrackAnalysis| opening_line(&m, a, b, &ear::Ear::of(a, b).unwrap());
+        let play = |a: &TrackAnalysis, b: &TrackAnalysis| opening_line(&m, a, b, &ear::Ear::of(a, b).unwrap(), DJ_DRIFT_LIMIT);
         let q = play(&a, &b).unwrap();
         assert_eq!(q.in_delay_ms % 2_400, 0);
         assert!(q.in_delay_ms > 0 && q.in_fade_end_ms <= q.in_delay_ms + b.vocal_start_ms);
@@ -4938,7 +4939,7 @@ mod tests {
         a.tail.as_mut().unwrap().parts = sung_parts(220..252);
         b.head.as_mut().unwrap().parts = sung_parts(10..100);
         (b.vocal_start_ms, b.vocal_end_ms) = (2_000, 30_000);
-        let play = |b: &TrackAnalysis| opening_line(&m, &a, b, &ear::Ear::of(&a, b).unwrap());
+        let play = |b: &TrackAnalysis| opening_line(&m, &a, b, &ear::Ear::of(&a, b).unwrap(), DJ_DRIFT_LIMIT);
         assert_eq!(m.in_song_ms(m.in_heard_ms() as f64), 8_000.0);
         let q = play(&b).unwrap();
         let first = q.wall_of_in_song(b.vocal_start_ms as f64);
@@ -4988,7 +4989,7 @@ mod tests {
         b.head.as_mut().unwrap().parts = sung_parts(40..75);
         b.head.as_mut().unwrap().parts[..Edge::LEVELS].fill(180);
         (b.vocal_start_ms, b.vocal_end_ms) = (8_000, 30_000);
-        let play = |b: &TrackAnalysis| opening_line(&m, &a, b, &ear::Ear::of(&a, b).unwrap());
+        let play = |b: &TrackAnalysis| opening_line(&m, &a, b, &ear::Ear::of(&a, b).unwrap(), DJ_DRIFT_LIMIT);
         let q = play(&b).unwrap();
         assert_eq!(q.in_rates, m.in_rates);
         assert_eq!(q.out_rates, m.out_rates);
@@ -5017,7 +5018,7 @@ mod tests {
         b.head.as_mut().unwrap().parts = sung_parts(35..95);
         b.head.as_mut().unwrap().parts[3 * Edge::LEVELS..][..3].fill(28);
         (b.vocal_start_ms, b.vocal_end_ms) = (7_000, 30_000);
-        let play = |m: &TransitionPlan| opening_line(m, &a, &b, &ear::Ear::of(&a, &b).unwrap());
+        let play = |m: &TransitionPlan| opening_line(m, &a, &b, &ear::Ear::of(&a, &b).unwrap(), DJ_DRIFT_LIMIT);
         let q = play(&m).unwrap();
         assert_eq!(q.in_start_ms, m.in_start_ms);
         assert!(q.vocal_duck.is_none() && q.in_delay_ms > m.in_delay_ms);
@@ -5041,7 +5042,7 @@ mod tests {
         let window = Window { start_ms: 8_500, end_ms: 11_500 };
         m.fader_ride = Some(FaderRide { window, db: -9.0, outgoing: false, approach: None });
         m.noise = Some(NoiseSweep { window, from_hz: 500.0, to_hz: 9_000.0, db: -18.0 });
-        let play = |b: &TrackAnalysis| opening_line(&m, &a, b, &ear::Ear::of(&a, b).unwrap());
+        let play = |b: &TrackAnalysis| opening_line(&m, &a, b, &ear::Ear::of(&a, b).unwrap(), DJ_DRIFT_LIMIT);
         let q = play(&b).unwrap();
         assert_eq!(q.in_start_ms, 0);
         assert_eq!(q.wall_of_in_song(6_000.), 12_000.);
@@ -5068,7 +5069,7 @@ mod tests {
         a.tail.as_mut().unwrap().parts = sung_parts(220..238);
         b.head.as_mut().unwrap().parts = sung_parts(2..100);
         (b.silence_start_ms, b.vocal_start_ms, b.vocal_end_ms) = (250, 10, 30_000);
-        let play = |m: &TransitionPlan, b: &TrackAnalysis| opening_line(m, &a, b, &ear::Ear::of(&a, b).unwrap());
+        let play = |m: &TransitionPlan, b: &TrackAnalysis| opening_line(m, &a, b, &ear::Ear::of(&a, b).unwrap(), DJ_DRIFT_LIMIT);
         let q = play(&m, &b).unwrap();
         assert_eq!(q.wall_of_in_song((250 - q.in_start_ms) as f64), 10_000.0);
         assert!(q.in_fade_end_ms <= 10_000 && q.out_eq.is_some());
@@ -5099,7 +5100,7 @@ mod tests {
         a.tail.as_mut().unwrap().parts = sung_parts(210..260);
         b.head.as_mut().unwrap().parts = sung_parts(5..100);
         (b.vocal_start_ms, b.vocal_end_ms) = (1_000, 30_000);
-        let play = |b: &TrackAnalysis| opening_line(&m, &a, b, &ear::Ear::of(&a, b).unwrap());
+        let play = |b: &TrackAnalysis| opening_line(&m, &a, b, &ear::Ear::of(&a, b).unwrap(), DJ_DRIFT_LIMIT);
         let q = play(&b).unwrap();
         assert_eq!(q.out_glide, m.out_glide);
         assert_eq!(q.out_unsung_from_ms, m.out_unsung_from_ms);
@@ -5128,7 +5129,7 @@ mod tests {
         a.tail.as_mut().unwrap().parts = sung_parts(0..0);
         b.head.as_mut().unwrap().parts = sung_parts(2..100);
         (b.silence_start_ms, b.vocal_start_ms, b.vocal_end_ms) = (250, 10, 30_000);
-        let play = |a: &TrackAnalysis| opening_line(&m, a, &b, &ear::Ear::of(a, &b).unwrap());
+        let play = |a: &TrackAnalysis| opening_line(&m, a, &b, &ear::Ear::of(a, &b).unwrap(), DJ_DRIFT_LIMIT);
         let q = play(&a).unwrap();
         assert_eq!(q.out_glide, m.out_glide);
         let apart = |i: usize, j: usize| (q.wall_of_in_song((b.intro_beats[j].at_ms - q.in_start_ms) as f64)
@@ -5155,7 +5156,7 @@ mod tests {
         a.tail.as_mut().unwrap().parts = sung_parts(220..259);
         b.head.as_mut().unwrap().parts = sung_parts(0..100);
         (b.silence_start_ms, b.vocal_start_ms, b.vocal_end_ms) = (250, 0, 30_000);
-        let play = |a: &TrackAnalysis| opening_line(&m, a, &b, &ear::Ear::of(a, &b).unwrap());
+        let play = |a: &TrackAnalysis| opening_line(&m, a, &b, &ear::Ear::of(a, &b).unwrap(), DJ_DRIFT_LIMIT);
         let q = play(&a).unwrap();
         assert_eq!((q.in_start_ms, q.in_delay_ms), (0, 12_000));
         assert!(q.held_back.is_none());
@@ -5189,7 +5190,7 @@ mod tests {
         m.out_tail = Some(Tail { db: -12., end_ms: 13_000 });
         m.bass_swap = Some(BassSwap { at_ms: 2_000, len_ms: 2_000, cut_hz: 180. });
         m.held_back = Some(HeldBack { part: Part::Voice, from_ms: 0, at_ms: 6_400, db: -60. });
-        let play = |a: &TrackAnalysis| opening_line(&m, a, &b, &ear::Ear::of(a, &b).unwrap());
+        let play = |a: &TrackAnalysis| opening_line(&m, a, &b, &ear::Ear::of(a, &b).unwrap(), DJ_DRIFT_LIMIT);
         let q = play(&a).expect("the last kick anchors a two-bar count");
         assert_eq!(q.in_start_ms, 0);
         assert!(q.in_delay_ms.abs_diff(7_000) <= 20);
@@ -5199,7 +5200,7 @@ mod tests {
         assert!(q.in_eq.is_some() && q.fader_ride.unwrap().db < 0.0);
         let mut soft = b.clone();
         soft.head.as_mut().unwrap().levels[..7].fill(64);
-        let soft = opening_line(&m, &a, &soft, &ear::Ear::of(&a, &soft).unwrap()).unwrap();
+        let soft = opening_line(&m, &a, &soft, &ear::Ear::of(&a, &soft).unwrap(), DJ_DRIFT_LIMIT).unwrap();
         assert!(soft.in_eq.is_none() && soft.fader_ride.is_none());
 
         let mut once = a.clone();
@@ -5226,7 +5227,7 @@ mod tests {
         (m.in_fade_end_ms, m.out_fade_start_ms) = (5_000, 12_000);
         m.bass_swap.as_mut().unwrap().at_ms = 7_500;
         m.held_back = Some(HeldBack { part: Part::Voice, from_ms: 3_800, at_ms: 12_000, db: -60.0 });
-        let play = |a: &TrackAnalysis| opening_line(&m, a, &b, &ear::Ear::of(a, &b).unwrap()).unwrap();
+        let play = |a: &TrackAnalysis| opening_line(&m, a, &b, &ear::Ear::of(a, &b).unwrap(), DJ_DRIFT_LIMIT).unwrap();
         let band = 2 * Edge::LEVELS..3 * Edge::LEVELS;
         a.tail.as_mut().unwrap().parts[band.clone()].fill(24);
         let q = play(&a);
@@ -5256,7 +5257,7 @@ mod tests {
         (m.in_fade_end_ms, m.out_fade_start_ms) = (5_000, 12_000);
         m.bass_swap.as_mut().unwrap().at_ms = 7_500;
         m.held_back = Some(HeldBack { part: Part::Voice, from_ms: 3_800, at_ms: 12_000, db: -60.0 });
-        let play = |m: &TransitionPlan, b: &TrackAnalysis| opening_line(m, &a, b, &ear::Ear::of(&a, b).unwrap());
+        let play = |m: &TransitionPlan, b: &TrackAnalysis| opening_line(m, &a, b, &ear::Ear::of(&a, b).unwrap(), DJ_DRIFT_LIMIT);
         let q = play(&m, &b).unwrap();
         assert_eq!(q.in_start_ms, m.in_start_ms);
         assert_eq!(q.in_delay_ms, 8_000);
@@ -5268,7 +5269,7 @@ mod tests {
         let mut long = a.clone();
         long.tail.as_mut().unwrap().parts = sung_parts(200..267);
         let ear = ear::Ear::of(&long, &b).unwrap();
-        let reply = opening_line(&m, &long, &b, &ear).unwrap();
+        let reply = opening_line(&m, &long, &b, &ear, DJ_DRIFT_LIMIT).unwrap();
         assert_eq!(reply.in_delay_ms, 10_000, "one more bar for the held note");
         assert_eq!(ear.hear(&reply).voices_s, 0.0);
 

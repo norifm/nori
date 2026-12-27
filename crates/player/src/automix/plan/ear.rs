@@ -259,7 +259,7 @@ impl Ear {
 
     /// Keep the old band in front through the new breakdown. The bass
     /// can change hands on schedule while the two riffs take turns.
-    pub(super) fn end_break(&self, m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, whole: (&TrackAnalysis, &TrackAnalysis), in_dur: i64) -> bool {
+    pub(super) fn end_break(&self, m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, whole: (&TrackAnalysis, &TrackAnalysis), in_dur: i64, max_change: f64) -> bool {
         use super::warp;
         use crate::types::{BandMove, DeckEq, MixStyle, TransitionKind, Window};
         let Some((swap, beat)) = self.lead_timing(m, a) else { return false };
@@ -303,7 +303,7 @@ impl Ear {
             // Commit the uncorrected cue so it is only applied once.
             next.in_start_ms = m.in_start_ms + (n * bar).round() as i64;
             let mut placed = next.clone();
-            warp::settle(&mut placed, &left, &right);
+            warp::settle(&mut placed, &left, &right, max_change);
             let start = placed.in_start_ms as f64;
             let heard = start + placed.in_song_ms(placed.in_heard_ms() as f64);
             let stop = start + placed.in_song_ms(placed.out_fade_end_ms as f64);
@@ -793,7 +793,7 @@ mod tests {
         }).collect();
         let run = |a: &TrackAnalysis, b: &TrackAnalysis, mut m: TransitionPlan| {
             let ear = Ear::of(a, b).unwrap();
-            ear.end_break(&mut m, a, b, (a, b), b.duration_ms).then_some(m)
+            ear.end_break(&mut m, a, b, (a, b), b.duration_ms, super::super::DJ_DRIFT_LIMIT).then_some(m)
         };
         let play = |b: &TrackAnalysis, m: TransitionPlan| run(&a, b, m);
         assert!(play(&b, mix()).is_none(), "the beat is already there");

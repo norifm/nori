@@ -5,7 +5,7 @@ use super::{LATER_LEAST_MS, STEP};
 use crate::automix::plan::{self, ear, moves, warp};
 use crate::types::{BandMove, BassSwap, DeckEq, FaderRide, Part, TrackAnalysis, TransitionKind, TransitionPlan, Window};
 
-pub(in crate::automix::plan) fn opening_line(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ear: &ear::Ear) -> Option<TransitionPlan> {
+pub(in crate::automix::plan) fn opening_line(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ear: &ear::Ear, max_change: f64) -> Option<TransitionPlan> {
     let swap = m.bass_swap?;
     if m.kind != TransitionKind::BeatMatched || plan::bar_beats(a) != 4 || plan::bar_beats(b) != 4
         || b.vocal_end_ms <= b.vocal_start_ms || m.in_loop.is_some() || m.out_loop.is_some()
@@ -16,14 +16,14 @@ pub(in crate::automix::plan) fn opening_line(m: &TransitionPlan, a: &TrackAnalys
     }
     after_intro(m, a, b, ear, swap)
         .or_else(|| pickup_on_one(m, a, b, ear, swap))
-        .or_else(|| over_riff(m, a, b, ear, swap))
-        .or_else(|| over_groove(m, a, b, ear, swap))
-        .or_else(|| after_accent(m, a, b, ear, swap))
-        .or_else(|| repeat_pickup(m, a, b, ear, swap))
-        .or_else(|| after_echo(m, a, b, ear, swap))
+        .or_else(|| over_riff(m, a, b, ear, swap, max_change))
+        .or_else(|| over_groove(m, a, b, ear, swap, max_change))
+        .or_else(|| after_accent(m, a, b, ear, swap, max_change))
+        .or_else(|| repeat_pickup(m, a, b, ear, swap, max_change))
+        .or_else(|| after_echo(m, a, b, ear, swap, max_change))
         .or_else(|| uncover_line(m, a, b, ear, swap))
         .or_else(|| over_backing(m, a, b, swap))
-        .or_else(|| wait_for_word(m, a, b, ear, swap))
+        .or_else(|| wait_for_word(m, a, b, ear, swap, max_change))
 }
 
 /// Removing the old singer can leave a loud breakbeat over the
@@ -111,7 +111,7 @@ fn opens_on_time(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> bo
 /// If the new deck is running under a closed fader, its first line
 /// can be over before the duck lets go. Move it by whole bars and
 /// finish fading in the instrumental before the voice arrives.
-fn wait_for_word(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ear: &ear::Ear, swap: BassSwap) -> Option<TransitionPlan> {
+fn wait_for_word(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ear: &ear::Ear, swap: BassSwap, max_change: f64) -> Option<TransitionPlan> {
     let first = b.vocal_start_ms;
     if m.vocal_duck.is_none() || m.out_unsung_from_ms.is_some() || m.held_back.is_some()
         || m.out_eq.is_some_and(|eq| eq.low.is_some()) || !(60.0..=240.0).contains(&b.intro_bpm)
@@ -136,7 +136,7 @@ fn wait_for_word(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ear: 
         let delay = m.wall_of_in_song(n * bar).round() as i64;
         if delay + fade >= m.out_fade_end_ms { continue; }
         let mut q = m.clone();
-        if !place_pickup(&mut q, a, b, free, delay, fade) { continue; }
+        if !place_pickup(&mut q, a, b, free, delay, fade, max_change) { continue; }
         let line = q.wall_of_in_song(intro as f64).round() as i64;
         let out = q.out_start_ms + q.out_heard_ms(line as f64).round() as i64;
         if line <= q.in_fade_end_ms || line + STEP > q.out_fade_end_ms || out < a.vocal_end_ms + STEP { continue; }
@@ -158,7 +158,7 @@ fn wait_for_word(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ear: 
 /// When an isolated vocal effect rings after the last drum, keep
 /// the band leading into the first sung downbeat. Let the effect
 /// fade under the pickup so the new voice can come in on time.
-fn after_echo(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ear: &ear::Ear, swap: BassSwap) -> Option<TransitionPlan> {
+fn after_echo(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ear: &ear::Ear, swap: BassSwap, max_change: f64) -> Option<TransitionPlan> {
     let hold = m.held_back.filter(|h| h.part == Part::Voice)?;
     let voice = b.vocal_start_ms;
     if m.out_glide?.window.end_ms > m.in_delay_ms || m.out_unsung_from_ms.is_some() || m.noise.is_some()
@@ -190,7 +190,7 @@ fn after_echo(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ear: &ea
             return None;
         }
         q.in_start_ms = cue;
-        if !place_pickup(&mut q, a, b, free, m.in_delay_ms, 4 * beat) || !(beat..=5 * beat).contains(&(free - q.in_fade_end_ms)) {
+        if !place_pickup(&mut q, a, b, free, m.in_delay_ms, 4 * beat, max_change) || !(beat..=5 * beat).contains(&(free - q.in_fade_end_ms)) {
             return None;
         }
         q.bass_swap = Some(BassSwap { at_ms: q.in_fade_end_ms, len_ms: free - q.in_fade_end_ms, ..swap });
@@ -362,7 +362,7 @@ pub(super) fn pickup_anchor(q: &TransitionPlan, beats: &warp::Kept, at: i64, del
         .min_by_key(|&t| (t.round() as i64).abs_diff(at))
 }
 
-pub(super) fn place_pickup(q: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, at: i64, delay: i64, fade: i64) -> bool {
+pub(super) fn place_pickup(q: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, at: i64, delay: i64, fade: i64, max_change: f64) -> bool {
     let beats = warp::Kept::of(a, b);
     let anchor = pickup_anchor(q, &beats, at, delay);
     let floor = q.in_delay_ms;
@@ -394,8 +394,8 @@ pub(super) fn place_pickup(q: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackA
     // recorded hits again at the tempo the old deck actually reaches.
     if delay < floor || delay + fade > q.duration_ms { return false; }
     place(q, delay);
-    if q.out_glide.is_none() || warp::follow_met(q, b, &beats, anchor).is_err() {
-        warp::settle(q, a, b);
+    if q.out_glide.is_none() || warp::follow_met(q, b, &beats, anchor, max_change).is_err() {
+        warp::settle(q, a, b, max_change);
     }
     let start = q.in_delay_ms;
     if start < floor || start > at || start + fade > q.duration_ms
@@ -409,7 +409,7 @@ pub(super) fn place_pickup(q: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackA
 /// Sometimes the incoming drop comes several bars before the bass
 /// exchange. Holding its deck down through that gap buries the first
 /// line. Move the whole intro so that the drop lands on the exchange.
-pub(super) fn line_at_drop(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, out_duration: i64) -> Option<TransitionPlan> {
+pub(super) fn line_at_drop(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, out_duration: i64, max_change: f64) -> Option<TransitionPlan> {
     let ride = m.fader_ride?;
     let hit = m.noise?.window.end_ms;
     let swap = m.bass_swap?;
@@ -434,7 +434,7 @@ pub(super) fn line_at_drop(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnaly
     q.in_start_ms = b.silence_start_ms.max(m.in_start_ms - shift.round() as i64);
     let delay = m.wall_of_in_song(shift + (q.in_start_ms - m.in_start_ms) as f64).round() as i64;
     let fade = (span * 5 / 2).min(m.in_fade_end_ms - m.in_delay_ms);
-    if !place_pickup(&mut q, a, b, free, delay, fade) {
+    if !place_pickup(&mut q, a, b, free, delay, fade, max_change) {
         // A live outro can slow down after the two clocks part. Only
         // fade it sooner if a full phrase still holds after the drop.
         let end = free + 4 * span;
@@ -449,7 +449,7 @@ pub(super) fn line_at_drop(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnaly
         q.out_fade_end_ms = end;
         q.low_pass.as_mut()?.end_ms = m.low_pass?.end_ms.min(end);
         q.in_delay_ms = m.in_delay_ms;
-        if !place_pickup(&mut q, a, b, free, delay, fade) { return None; }
+        if !place_pickup(&mut q, a, b, free, delay, fade, max_change) { return None; }
     }
     let voice = when(&q, b.vocal_start_ms);
     if when(&q, b.drop_ms).abs_diff(free) > (span / 8) as u64 || voice < q.in_fade_end_ms + span { return None; }
@@ -501,7 +501,7 @@ fn before_kick(m: &TransitionPlan, a: &TrackAnalysis, first: i64, span: i64) -> 
 /// The new deck may start its verse under several bars
 /// of fade and a deep gain cut. Move the pickup, keeping the old kit
 /// in charge until the original bass exchange.
-fn over_groove(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ear: &ear::Ear, swap: BassSwap) -> Option<TransitionPlan> {
+fn over_groove(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ear: &ear::Ear, swap: BassSwap, max_change: f64) -> Option<TransitionPlan> {
     let ride = m.fader_ride?;
     let free = swap.at_ms + swap.len_ms;
     let bar = if (60.0..=240.0).contains(&b.intro_bpm) { 240_000.0 / b.intro_bpm } else { plan::bar_ms(b) };
@@ -588,7 +588,7 @@ fn over_groove(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ear: &e
         let offset = shift + (q.in_start_ms - m.in_start_ms) as f64;
         let delay = (m.wall_of_in_song(offset).round() as i64).max(m.in_delay_ms);
         let fade = (((first - q.in_start_ms) as f64 / q.tempo_ratio).round() as i64 - STEP).clamp(STEP, 2 * span);
-        if delay > free || !place_pickup(&mut q, a, b, free, delay, fade) || q.in_start_ms > first { continue; }
+        if delay > free || !place_pickup(&mut q, a, b, free, delay, fade, max_change) || q.in_start_ms > first { continue; }
         let line = (q.wall_of_in_song((first - q.in_start_ms) as f64).round() as i64).max(q.in_delay_ms);
         let up = q.out_start_ms as f64 + q.out_heard_ms(q.in_fade_end_ms as f64);
         // Without a later drop to anchor the two tempos, prefer
@@ -639,7 +639,7 @@ fn above_backing(a: &TrackAnalysis, b: &TrackAnalysis, out: f64, first: i64) -> 
 /// Over a short exchange, a duck or a stem hold can remove the
 /// entire pickup. Start it on the last accent with the fader open
 /// for the first word. Count the record's own bars, even at half time.
-fn after_accent(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ear: &ear::Ear, swap: BassSwap) -> Option<TransitionPlan> {
+fn after_accent(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ear: &ear::Ear, swap: BassSwap, max_change: f64) -> Option<TransitionPlan> {
     let free = swap.at_ms + swap.len_ms;
     let first = b.vocal_start_ms;
     let gap = first - m.in_start_ms;
@@ -682,7 +682,7 @@ fn after_accent(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ear: &
     if line > m.out_fade_end_ms - STEP || delay > free + span { return None; }
     let mut q = m.clone();
     q.in_start_ms = cue;
-    if !place_pickup(&mut q, a, b, free.max(delay), delay, fade) {
+    if !place_pickup(&mut q, a, b, free.max(delay), delay, fade, max_change) {
         let beats = warp::Kept::of(a, b);
         // A trailing hit dropped by the steady-tempo fit can still
         // clash with the pickup. Require the actual final attack.
@@ -723,7 +723,7 @@ fn after_accent(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ear: &
 /// If a vocal hold would silence the opening, play the pickup later
 /// instead. Count whole bars on the incoming record, then check the
 /// actual beats where the two decks will meet.
-fn repeat_pickup(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ear: &ear::Ear, swap: BassSwap) -> Option<TransitionPlan> {
+fn repeat_pickup(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ear: &ear::Ear, swap: BassSwap, max_change: f64) -> Option<TransitionPlan> {
     let hold = m.held_back.filter(|h| h.part == Part::Voice)?;
     let first = b.vocal_start_ms - m.in_start_ms;
     if first < 2 * STEP || !(60.0..=240.0).contains(&b.intro_bpm)
@@ -760,7 +760,7 @@ fn repeat_pickup(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ear: 
         let fade = (m.in_fade_end_ms - m.in_fade_start_ms).min(line - delay - STEP).min(m.duration_ms - delay);
         if fade < STEP || delay + STEP >= m.out_fade_end_ms { continue; }
         let mut q = m.clone();
-        if !place_pickup(&mut q, a, b, free.max(delay + STEP), delay, fade) { continue; }
+        if !place_pickup(&mut q, a, b, free.max(delay + STEP), delay, fade, max_change) { continue; }
         let at = q.wall_of_in_song((b.vocal_start_ms - q.in_start_ms) as f64).round() as i64;
         // A prepared backing leaves room for a reply only after
         // the old vocal has actually dropped out on its own clock.
@@ -981,7 +981,7 @@ fn clear_line(m: &mut TransitionPlan, window: Window, mid: f32, high: f32) {
 
 /// Keep a quiet pickup and the verse before the first kick. Aim for
 /// the first word a bar or two before the bass change.
-fn over_riff(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ear: &ear::Ear, swap: BassSwap) -> Option<TransitionPlan> {
+fn over_riff(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ear: &ear::Ear, swap: BassSwap, max_change: f64) -> Option<TransitionPlan> {
     let ride = m.fader_ride?;
     let first = b.vocal_start_ms;
     if m.out_glide.is_some() || m.out_unsung_from_ms.is_some() || m.held_back.is_some()
@@ -1007,7 +1007,7 @@ fn over_riff(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ear: &ear
     let free = swap.at_ms + swap.len_ms;
     let line = (first - q.in_start_ms) as f64;
     let fade = ((line - STEP as f64).min(bar * 0.8) / q.tempo_ratio).round() as i64;
-    if fade < 1_000 || !place_pickup(&mut q, a, b, free, delay, fade) { return None; }
+    if fade < 1_000 || !place_pickup(&mut q, a, b, free, delay, fade, max_change) { return None; }
     let enters = q.wall_of_in_song(line).round() as i64;
     if enters < q.in_fade_end_ms || enters > free || enters + STEP > q.out_fade_end_ms { return None; }
     let window = Window { start_ms: q.in_fade_end_ms - 700, end_ms: (enters + 2 * old_bar as i64).min(q.out_fade_end_ms) };

@@ -267,7 +267,7 @@ impl MixStyle {
         }
     }
 
-    /// The most a song's tempo is changed to match the other's, percent.
+    /// The preset's starting tempo limit, percent.
     pub fn tempo_pct(self) -> f32 {
         match self {
             MixStyle::Smooth => 6.0,
@@ -282,7 +282,8 @@ pub struct AutoMixSettings {
     /// Longest overlap in seconds. A solo tempo glide can start before it.
     pub max_transition_s: f32,
     pub beat_match: bool,
-    /// Largest tempo change applied to the incoming track, percent.
+    /// Tempo limit in percent. At the DJ preset with pitch preserved,
+    /// the decks can meet between tempos and follow local beat drift.
     pub max_tempo_change_pct: f32,
     pub bass_swap: bool,
     pub filter_effects: bool,
