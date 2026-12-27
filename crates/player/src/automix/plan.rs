@@ -3724,6 +3724,27 @@ fn buried_bars(p: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> f64 
     buried
 }
 
+/// Swapping the bass at a sudden instrumental drop can bury the old
+/// singer for several bars. When there is a measured exit after the
+/// refrain, favor landing the drop there. A last sung bar can overlap.
+fn bars_under_drop(p: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> f64 {
+    let Some(swap) = p.bass_swap else { return 0.0 };
+    if b.drop_ms <= p.in_start_ms || b.vocal_end_ms > 0 || p.out_unsung_from_ms.is_some()
+        || a.vocal_end_ms <= p.out_start_ms || a.exit_ms < a.vocal_end_ms {
+        return 0.0;
+    }
+    let at = (swap.at_ms + swap.len_ms) as f64;
+    let left = (a.vocal_end_ms as f64 - p.out_start_ms as f64 - p.out_heard_ms(at)) / bar_ms(a);
+    let offset = p.in_start_ms as f64 + p.in_song_ms(at) - b.drop_ms as f64;
+    if left <= 1.0 || offset.abs() > 0.25 * bar_ms(b) { return 0.0; }
+    let jump = b.intro_bars.windows(2).any(|w| {
+        let hit = w[1];
+        hit.start_ms.abs_diff(b.drop_ms) <= 500 && hit.level_db >= -1.0 && hit.low_db >= -3.0
+            && hit.level_db - w[0].level_db > 7.5
+    });
+    if jump { (left - 1.0).min(5.0) } else { 0.0 }
+}
+
 /// What the old song still sings and plays past a mix on the beat laid out: its last line and its ending under the next song.
 fn end_lines(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSettings) {
     finish_line(p, a, b, room);
@@ -3758,7 +3779,9 @@ fn heard_cost(a: &TrackAnalysis, b: &TrackAnalysis, p: &TransitionPlan, k: &Lock
         ((at - b.drop_ms as f64) / bar_ms(b) - 1.0).clamp(0.0, 2.0)
     });
     let band = if s.filter_effects { bridge::late_band(&p, a, b) } else { 0.0 };
-    let buried = if s.filter_effects { 2.25 * buried_bars(&p, a, b) } else { 0.0 };
+    let buried = if s.filter_effects {
+        2.25 * buried_bars(&p, a, b) + 4.0 * bars_under_drop(&p, a, b)
+    } else { 0.0 };
     sound + DROP_SKIP_COST * late + apart + rises + unheard_cost(unheard) + LEAVES_WORTH * (1.0 - leaves + band) + separation + buried
 }
 
@@ -6066,6 +6089,27 @@ mod tests {
         let filtered = plan(Some(&a), Some(&b), 240_000, 240_000, &AutoMixSettings { filter_effects: true, ..s });
         let until = filtered.in_delay_ms + b.vocal_start_ms - filtered.in_start_ms;
         assert!(filtered.vocal_duck.is_none_or(|d| d.until_ms <= until), "first word still filtered: {filtered:?}");
+    }
+
+    #[test]
+    fn save_a_sudden_instrumental_drop_for_after_the_last_refrain() {
+        let a = TrackAnalysis { vocal_end_ms: 228_000, exit_ms: 232_000, ..track(120.0) };
+        let mut b = TrackAnalysis {
+            drop_ms: 16_000,
+            intro_bars: bars(0.0, 2_000.0, 12, |i| if i < 8 { held_back(i) } else { band(i) }),
+            ..track(120.0)
+        };
+        let mut m = blank(TransitionKind::BeatMatched, 204_000, 0, 36_000, String::new());
+        m.bass_swap = Some(BassSwap { at_ms: 15_500, len_ms: 500, cut_hz: BASS_CUT_HZ });
+        assert_eq!(bars_under_drop(&m, &a, &b), 3.0);
+        m.out_start_ms = 216_000;
+        assert_eq!(bars_under_drop(&m, &a, &b), 0.0);
+        m.out_start_ms = 204_000;
+        m.out_unsung_from_ms = Some(218_000);
+        assert_eq!(bars_under_drop(&m, &a, &b), 0.0);
+        m.out_unsung_from_ms = None;
+        b.intro_bars[7].level_db = -2.0;
+        assert_eq!(bars_under_drop(&m, &a, &b), 0.0, "a steady groove can keep going");
     }
 
     #[test]
