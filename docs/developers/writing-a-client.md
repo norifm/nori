@@ -151,8 +151,11 @@ list when the server takes a login again.
 - Playback stops on the song it cannot load with `PlaybackError::SignIn` instead of skipping on.
 
 Leave retries to the core. It lets one request through every ten seconds and answers the rest
-itself, the covers `CoverNet` loads included (a browser loads its own). Navidrome locks an account for
-20 seconds after a few refused logins, and then refuses the new password too.
+itself, the covers `CoverNet` loads included. A client that loads its own covers, as a browser does,
+reports the failed ones with `Client::cover_refused` while a profile is listed.
+
+Navidrome locks an account for 20 seconds after a few refused logins and then refuses the right
+password too. Signing in waits that out, so it can take 20 seconds: keep showing that it is connecting.
 
 ### The profile's connection options
 

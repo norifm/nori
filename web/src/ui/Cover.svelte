@@ -6,7 +6,7 @@
   // centered on the corner's arc so its edge follows the corner; on a round cover, inside its edge. `mosaic`:
   // covers drawn as a mix's in its place, for an item with no picture of its own (the core's).
   import type { Profile } from "../state/types";
-  import { covers } from "../state/covers.svelte";
+  import { coverMissed, covers } from "../state/covers.svelte";
   import { held, heldCover } from "../state/heldCover";
   import Icon from "./Icon.svelte";
   import Mosaic from "./Mosaic.svelte";
@@ -26,7 +26,7 @@
     <Icon name={fallback} />
     {#key src}<img use:heldCover={src} hidden alt="" decoding="async" />{/key}
   {:else if src && !gone}
-    <img {src} alt="" loading="lazy" decoding="async" onerror={(e) => (failed = { src: (e.currentTarget as HTMLImageElement).getAttribute("src") ?? "", at: covers.tries })} />
+    <img {src} alt="" loading="lazy" decoding="async" onerror={(e) => (failed = { src: coverMissed(e), at: covers.tries })} />
   {:else}
     <Icon name={fallback} />
   {/if}

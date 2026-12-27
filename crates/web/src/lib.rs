@@ -428,6 +428,13 @@ impl Nori {
         nori_core::settings::new_server_id()
     }
 
+    /// A cover's address the browser could not load (`Client::cover_refused`).
+    pub fn cover_refused(&self, url: String) {
+        if let Some(c) = self.client() {
+            c.cover_refused(&url);
+        }
+    }
+
     /// The profiles page's rows, top to bottom (`profile_rows`): each group a folder, its members under it,
     /// as `{ picks, icons, list: [{ id, kind, label, user, host, icon, letter, picture, own, on, unavailable,
     /// syncOff, moves, members, group, called, under, noUser }], saved }`. `moves` when it has a place to move to

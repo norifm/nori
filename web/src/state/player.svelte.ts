@@ -358,12 +358,13 @@ class Player {
     if (a.pace !== was.pace || a.until !== was.until || a.length !== was.length || Math.abs(this.position(t) - a.ms) > 40) this.anchor = a;
     if (key === this.key) return;
     this.key = key;
-    const [before, shown] = [this.now?.id, this.now?.system];
+    const [before, shown, cover] = [this.now?.id, this.now?.system, this.now?.song?.cover];
     this.now = n;
     if (this.sounding) this.wake();
     this.restLater();
     this.heldNow();
-    if (n?.id !== before || n?.system !== shown) this.songChanged();
+    // Its cover's address changes with the account's password.
+    if (n?.id !== before || n?.system !== shown || n?.song?.cover !== cover) this.songChanged();
     // Music handed over from another device plays here: the sound card is made for it.
     if (n?.state === "Playing" && !n.device && !n.jam && !this.sound) void this.soundCard(false);
   }
@@ -480,7 +481,7 @@ class Player {
       } else if (s.kind === "waiting") {
         ui.say(W.waitingForServer);
         void this.refresh().catch(unlessElsewhere);
-      } else if (s.kind === "engine" || s.kind === "remote" || s.kind === "starred") void this.refresh().catch(unlessElsewhere);
+      } else if (s.kind === "engine" || s.kind === "remote" || s.kind === "starred" || s.kind === "profile") void this.refresh().catch(unlessElsewhere);
       else if (s.kind === "lyrics") {
         const now = s as unknown as LyricsNow;
         if (now.song !== this.shown?.song) this.line = -1;

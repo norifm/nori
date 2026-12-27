@@ -440,6 +440,7 @@ impl Nori {
         if o.host.profile_saved(id) {
             // A source's covers and favorites now come from the saved account.
             o.queue.replace(None);
+            self.live.tell.say(&json!({ "kind": "profile" }));
         }
         true
     }
