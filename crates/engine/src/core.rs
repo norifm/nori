@@ -217,6 +217,10 @@ impl App for CoreApp {
         self.session.listened_along()
     }
 
+    fn runs_on(&mut self, ms: i64) -> Option<i64> {
+        self.session.runs_on(ms)
+    }
+
     fn loudness(&mut self, id: &ItemKey) -> Option<f32> {
         self.session.loudness(id)
     }

@@ -123,6 +123,11 @@ pub trait App: Host {
     fn listened_along(&self) -> bool {
         false
     }
+    /// A start at `ms` is of music that others go on hearing meanwhile (a jam's, handed to this device): how
+    /// long ago it was there, µs. It starts where they are by then. Told once.
+    fn runs_on(&mut self, _ms: i64) -> Option<i64> {
+        None
+    }
     /// What to do about a failed song when the app tracks the failure run itself; `None` uses the
     /// player's [`ErrorRun`].
     fn on_error(&mut self, _kind: PlaybackError, _has_next: bool) -> Option<OnError> {

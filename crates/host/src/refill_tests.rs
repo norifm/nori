@@ -505,6 +505,18 @@ fn picking_the_playing_song_as_track_one_replaces_the_queue_without_restarting()
     assert!(heard < 7.5, "track one restarted, heard {heard:.1} seconds through track two");
 }
 
+/// The device a queue came from has given it away: this one keeps it even if it dies right after.
+#[test]
+fn a_queue_handed_here_is_saved_at_once() {
+    let dir = nori_testdir::TempDir::new("host-handed");
+    let (s, songs) = session_of_songs(&dir, "http://127.0.0.1:1", &Card::new(), Virtual::default());
+    s.replace(songs[..3].to_vec(), 1, 9_000, false, None, false, 0, None);
+    caught_up(&s);
+    let kept = s.core.load_queue().unwrap();
+    assert_eq!((kept.songs.len(), kept.index, kept.position_ms), (3, 1, 9_000));
+    s.close();
+}
+
 #[test]
 fn picking_a_paused_song_keeps_its_place() {
     let dir = nori_testdir::TempDir::new("host-paused");

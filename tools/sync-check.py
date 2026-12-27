@@ -18,16 +18,18 @@ while a guest listens. With --android SERIAL it pairs
 the app on that device (its debug build, driven by tools/app.sh) into a group, syncs a profile with it,
 and controls it from a terminal and back. With --web URL it runs web/check/sync.mjs against the web client
 served there (web/serve.py beside the fixture Navidrome), which pairs a browser with terminals both ways
-round, and web/check/jam.mjs, where two browsers play on each other and jam; --shots DIR keeps sync.mjs's
+round, web/check/jam.mjs, where two browsers play on each other and jam, and web/check/jam-sync.mjs, which
+measures what a jam's guest hears beside its host; --shots DIR keeps sync.mjs's
 screenshots. It stops everything it started.
 """
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 import json
 import os
 import queue
 import re
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -559,7 +561,7 @@ def check_files(cli, server_binary, work, devices):
 
 def check_web(cli, server_binary, work, url, shots):
     """The browser at `url` pairs with terminals both ways round (web/check/sync.mjs); two browsers there
-    play on each other and jam (web/check/jam.mjs)."""
+    play on each other and jam (web/check/jam.mjs), and a jam's guest hears it in step (web/check/jam-sync.mjs)."""
     server = Server(server_binary, free_port(), work / "server-web", members=10)
     server.start()
     private = Server(server_binary, free_port(), work / "server-web-auth", members=10)
@@ -576,6 +578,16 @@ def check_web(cli, server_binary, work, url, shots):
         check("the browser pairs and syncs with terminals (web/check/sync.mjs)", ran.returncode == 0)
         ran = subprocess.run(["node", str(HERE.parent / "web/check/jam.mjs"), url, f"http://127.0.0.1:{server.port}"], timeout=900)
         check("two browsers play on each other and jam (web/check/jam.mjs)", ran.returncode == 0)
+        # The same page and music on the sync server's own address, where an invite opens in a new browser.
+        port = free_port()
+        page = subprocess.Popen([sys.executable, str(HERE.parent / "web/serve.py"), "--port", str(port), "--server", url, "--sync", f"http://127.0.0.1:{server.port}"], stdout=subprocess.DEVNULL)
+        try:
+            for scene, what in (("mix", "through a mix, a seek and a skip"), ("move", "while it moves between the host's devices")):
+                ran = subprocess.run(["node", str(HERE.parent / "web/check/jam-sync.mjs"), scene, f"http://localhost:{port}/"], timeout=300)
+                check(f"a jam's guest hears it in step {what} (web/check/jam-sync.mjs)", ran.returncode == 0)
+        finally:
+            page.terminate()
+            page.wait()
     finally:
         server.stop()
         private.stop()
@@ -724,6 +736,19 @@ def check_jam(cli, address, work, devices, remote):
     reopened.quit()
 
 
+def saved_song(data):
+    """The id of the song in the queue saved under `data` that plays next time, or None."""
+    with closing(sqlite3.connect(f"file:{data / 'nori.db'}?mode=ro", uri=True)) as db:
+        # The songs stand by row, in the order they came; the place is kept apart from them.
+        place = db.execute("SELECT server, value FROM kv WHERE key='queue_place'").fetchall()
+        for server, value in place:
+            songs = db.execute("SELECT song FROM queue_songs WHERE server=? ORDER BY id", (server,)).fetchall()
+            at = json.loads(value)["index"]
+            if songs and at < len(songs):
+                return json.loads(songs[at][0])["id"]
+    return None
+
+
 def check_jam_moves(cli, address, work, devices):
     """A jam goes with the playback to its host's other paired device and back, the guest staying in and
     listening, and the device that showed the host acts as the host meanwhile."""
@@ -762,6 +787,7 @@ def check_jam_moves(cli, address, work, devices):
     check("the desk sees a request as the host does", desk.until("the request", 20, "jam view", r"pending=Far Song Two from Gil "))
     desk.ask("jam accept")
     check("and accepts it", guest.until("accepted", 20, "jam view", r"Far Song Two by Gil"))
+    check("it keeps the queue it plays", wait_until("the queue on disk", 10, lambda: saved_song(work / "moves-laptop") == second["id"]))
     laptop.proc.kill()
     laptop.proc.wait(10)
     laptop = Device(cli, work / "moves-laptop", "Moves Laptop")

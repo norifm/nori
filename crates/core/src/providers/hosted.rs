@@ -538,8 +538,8 @@ impl ResolveStream for HostedResolver {
         if self.client.core.lan_jam.read().is_none() {
             let remote = self.client.core.remote.lock().upgrade()?;
             let source = remote.jam_stream(&id, kbps);
-            self.keep_parts(address, source.as_ref().and_then(|s| s.parts));
-            return Some(source.map(|s| s.url).ok_or_else(|| nowhere("way to the jam's song")));
+            self.keep_parts(address, source.as_ref().ok().and_then(|s| s.parts));
+            return Some(source.map(|s| s.url));
         }
         let mut params = vec![("id".to_string(), id), ("kbps".to_string(), kbps.to_string())];
         if self.refusals.lock().ask(address) {
