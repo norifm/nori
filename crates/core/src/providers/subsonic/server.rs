@@ -43,7 +43,7 @@ const UNSURE: &str = "pending.unsure";
 
 /// Replaces the play queue the server keeps for the account.
 const SAVE_QUEUE: &str = "savePlayQueue";
-const DELETE_PLAYLIST: &str = "deletePlaylist";
+pub(crate) const DELETE_PLAYLIST: &str = "deletePlaylist";
 
 /// Longer requests are POSTed as a form (OpenSubsonic's `formPost`, which Navidrome takes): proxies
 /// refuse long URLs with 414, some from 4 KB.
@@ -278,18 +278,45 @@ pub(crate) struct PendingCall {
     pub params: Vec<(String, String)>,
 }
 
-fn deleted_playlist<'a>(endpoint: &str, params: &'a [(String, String)]) -> Option<&'a str> {
-    match params {
-        [(key, id)] if endpoint == DELETE_PLAYLIST && key == "id" => Some(id),
-        _ => None,
-    }
+/// The exact pair stored by pending_add for this playlist.
+pub(crate) fn delete_playlist_params(id: &str) -> String {
+    serde_json::to_string(&[("id", id)]).expect("a string pair")
 }
 
-/// Match the single id pair as pending_add stores it, even beyond the first batch of writes.
-pub(crate) fn playlist_delete_pending(c: &rusqlite::Connection, id: &str) -> Result<bool> {
-    let json = serde_json::to_string(&[("id", id)]).expect("a string pair");
-    Ok(c.prepare_cached("SELECT EXISTS(SELECT 1 FROM pending WHERE server=sid() AND endpoint=?1 AND params=?2)")?
-        .query_row(params![DELETE_PLAYLIST, json], |r| r.get(0))?)
+struct PlaylistDeletion<'a> {
+    id: &'a str,
+    account: Option<String>,
+}
+
+impl Core {
+    fn playlist_deletion<'a>(&self, endpoint: &str, params: &'a [(String, String)]) -> Result<Option<PlaylistDeletion<'a>>> {
+        match params {
+            [(key, id)] if endpoint == DELETE_PLAYLIST && key == "id" => {
+                Ok(Some(PlaylistDeletion { id, account: crate::db::kv_get(&self.db.lock(), "server")? }))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// The profile can change accounts while the server is answering. Row numbers can be reused too.
+    fn playlist_deleted(&self, delete: PlaylistDeletion<'_>, queued: Option<i64>) -> Result<()> {
+        let mut c = self.db.lock();
+        let tx = c.transaction()?;
+        if crate::db::kv_get(&tx, "server")? != delete.account {
+            return Ok(());
+        }
+        if let Some(row) = queued {
+            let removed = tx.execute(
+                "DELETE FROM pending WHERE server=sid() AND rowid=?1 AND endpoint=?2 AND params=?3",
+                params![row, DELETE_PLAYLIST, delete_playlist_params(delete.id)],
+            )?;
+            if removed == 0 { return Ok(()) }
+            crate::db::kv_delete(&tx, UNSURE)?;
+        }
+        crate::imported::forget(&tx, false, delete.id)?;
+        tx.commit()?;
+        Ok(())
+    }
 }
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
@@ -394,18 +421,9 @@ impl Core {
             .collect())
     }
 
-    fn pending_done(&self, row_id: i64, deleted: Option<&str>) -> Result<()> {
-        let mut c = self.db.lock();
-        let remove = "DELETE FROM pending WHERE server=sid() AND rowid=?1";
-        if let Some(id) = deleted {
-            // Removing the pending row makes the import visible again unless both go together.
-            let tx = c.transaction()?;
-            tx.execute(remove, [row_id])?;
-            crate::imported::forget(&tx, false, id)?;
-            tx.commit()?;
-        } else {
-            c.execute(remove, [row_id])?;
-        }
+    fn pending_done(&self, row_id: i64) -> Result<()> {
+        let c = self.db.lock();
+        c.execute("DELETE FROM pending WHERE server=sid() AND rowid=?1", [row_id])?;
         // The number is used again.
         crate::db::kv_delete(&c, UNSURE)?;
         Ok(())
@@ -736,13 +754,14 @@ impl Client {
         if self.core.pending_any()? {
             return self.queue_behind(endpoint, &params).await;
         }
+        let deletion = self.core.playlist_deletion(endpoint, &params)?;
         if let Err(e) = self.write_status(endpoint, &params, self.send(endpoint, params.clone(), repeatable, 0).await) {
             if !e.nothing_sent() && !(repeatable && self.outcome_of(&e).await != Outcome::Refused) {
                 return Err(e);
             }
             self.core.pending_add(endpoint, &params)?;
-        } else if let Some(id) = deleted_playlist(endpoint, &params) {
-            crate::imported::forget(&self.core.db.lock(), false, id)?;
+        } else if let Some(delete) = deletion {
+            self.core.playlist_deleted(delete, None)?;
         }
         Ok(())
     }
@@ -905,7 +924,8 @@ impl Client {
                 queued
             };
             for p in queued {
-                let deleted = if let Err(e) = self.send_queued(&p).await {
+                let deletion = self.core.playlist_deletion(&p.endpoint, &p.params)?;
+                if let Err(e) = self.send_queued(&p).await {
                     match self.outcome_of(&e).await {
                         Outcome::Offline => return Ok(refused),
                         Outcome::Later => {
@@ -922,11 +942,11 @@ impl Client {
                             self.dropped.fetch_add(1, Ordering::Relaxed);
                         }
                     }
-                    None
-                } else {
-                    deleted_playlist(&p.endpoint, &p.params)
-                };
-                self.core.pending_done(p.row_id, deleted)?;
+                } else if let Some(delete) = deletion {
+                    self.core.playlist_deleted(delete, Some(p.row_id))?;
+                    continue;
+                }
+                self.core.pending_done(p.row_id)?;
             }
         }
     }

@@ -43,15 +43,15 @@ struct Kept {
 
 impl Core {
     fn import_kept(&self, mixed: bool, id: &str) -> crate::Result<Option<Kept>> {
-        let c = self.db.lock();
-        let row = c
-            .prepare_cached("SELECT link, songs FROM imported_playlists WHERE server=sid() AND mixed=?1 AND id=?2")?
-            .query_row(params![mixed, id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        use crate::providers::subsonic::server::{delete_playlist_params, DELETE_PLAYLIST};
+        let pending = (!mixed && self.provider().subsonic_api()).then(|| delete_playlist_params(id));
+        // Read both tables in one snapshot, even if another connection finishes replay.
+        let row = self.db.lock()
+            .prepare_cached("SELECT link, songs FROM imported_playlists WHERE server=sid() AND mixed=?1 AND id=?2
+                AND (?3 IS NULL OR NOT EXISTS (SELECT 1 FROM pending WHERE server=sid() AND endpoint=?4 AND params=?3))")?
+            .query_row(params![mixed, id, pending, DELETE_PLAYLIST], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
             .optional()?;
         let Some((link, songs)) = row else { return Ok(None) };
-        if !mixed && self.provider().subsonic_api() && crate::providers::subsonic::server::playlist_delete_pending(&c, id)? {
-            return Ok(None);
-        }
         Ok(Some(Kept { link, songs: serde_json::from_str(&songs).unwrap_or_default() }))
     }
 
@@ -419,6 +419,25 @@ mod tests {
         assert!(a.import_kept(false, id).unwrap().is_none());
         assert!(a.import_kept(true, id).unwrap().is_some());
         assert!(b.import_kept(false, id).unwrap().is_some());
+    }
+
+    #[test]
+    fn an_old_delete_reply_leaves_the_new_accounts_import_alone() {
+        let (c, fake) = client(NetProfile { url: "http://s".into(), ..Default::default() });
+        let p = crate::Playlist { id: "p1".into(), ..Default::default() };
+        c.core.import_keep(false, &p.id, LINK, &[], 0).unwrap();
+        fake.fail(crate::transport::FailureKind::Connect);
+        block(c.clone().playlist_change(p.clone(), PlaylistChange::Delete)).unwrap();
+
+        *fake.held_route.lock() = Some("deletePlaylist".into());
+        let mut replay = std::pin::pin!(c.flush_pending());
+        assert!(std::future::Future::poll(replay.as_mut(), &mut std::task::Context::from_waker(std::task::Waker::noop())).is_pending());
+        c.core.serves("http://s|another").unwrap();
+        c.core.import_keep(false, &p.id, "another link", &[], 0).unwrap();
+        fake.answer(OK);
+        fake.release();
+        block(replay).unwrap();
+        assert_eq!(c.core.import_kept(false, &p.id).unwrap().unwrap().link, "another link");
     }
 
     #[test]
