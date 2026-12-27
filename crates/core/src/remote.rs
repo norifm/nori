@@ -7953,6 +7953,68 @@ mod tests {
         (remote, sends)
     }
 
+    fn announced_favorites(sends: &Sends) -> Vec<bool> {
+        sends.queue.lock().waiting.drain(..).filter_map(|out| {
+            let Out::Send(_, out) = out else { return None };
+            let Some(Body::Command { op, .. }) = out.body else { return None };
+            let Op::LibraryMarks { marks } = *op else { return None };
+            Some(marks[0].on)
+        }).collect()
+    }
+
+    #[test]
+    fn canceling_a_favorite_keeps_a_peer_change_after_an_accepted_unstar() {
+        use crate::client::{tests::{block, OK}, Starrable::Song};
+        use futures_util::FutureExt;
+        let (dir, group, wire, _) = crate::sources::tests::saved_group();
+        let (remote, sends) = with_nearby_phone(&group, &dir);
+        let source = group.core.source("a").unwrap();
+        let press = |on| group.clone().star_in(Some("a".into()), Song, "1".into(), on, Arc::new(Quiet));
+        let peer = || remote.marked(vec![wire::LibraryMark { kind: Song, id: "1".into(), source: Some("a".into()), on: true }], MarkOrigin::Peer);
+        for after_reply in [false, true] {
+            source.core.stars.lock().insert(Song, "1".into(), true);
+            *wire.held.lock() = true;
+            {
+                let mut remove = std::pin::pin!(press(false));
+                assert!(remove.as_mut().now_or_never().is_none());
+                let mut add = std::pin::pin!(press(true));
+                assert!(add.as_mut().now_or_never().is_none());
+                if !after_reply { peer(); }
+                wire.answer(OK);
+                wire.release();
+                block(remove).unwrap();
+                if after_reply { peer(); }
+            }
+            assert_eq!(source.core.starred(Song, "1", false), after_reply);
+            assert_eq!(announced_favorites(&sends), if after_reply { vec![] } else { vec![false] });
+        }
+        remote.stop();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn overlapping_favorites_on_a_group_and_its_member_announce_once() {
+        use crate::client::{tests::{block, OK}, Starrable::Song};
+        use futures_util::FutureExt;
+        let (dir, group, wire, _) = crate::sources::tests::saved_group();
+        let (remote, sends) = with_nearby_phone(&group, &dir);
+        let source = group.core.source("a").unwrap();
+        *wire.held.lock() = true;
+        let mut local = std::pin::pin!(group.clone().star_in(Some("a".into()), Song, "1".into(), false, Arc::new(Quiet)));
+        assert!(local.as_mut().now_or_never().is_none());
+        // A paired device writes directly to the member that owns the files.
+        let mut paired = std::pin::pin!(crate::providers::hosted::answer_write(&source, wire::HostWrite::Star { kind: Song, id: "1".into(), on: false }));
+        assert!(paired.as_mut().now_or_never().is_none());
+        wire.release();
+        wire.answer(OK);
+        block(local).unwrap();
+        assert!(announced_favorites(&sends).is_empty());
+        wire.answer(OK);
+        block(paired).unwrap();
+        assert_eq!(announced_favorites(&sends), [false]);
+        remote.stop();
+    }
+
     #[test]
     fn overlapping_favorites_only_announce_a_confirmed_mark() {
         use crate::client::{tests::{block, OK}, Starrable::Song};
@@ -7960,12 +8022,7 @@ mod tests {
         const REFUSED: &str = r#"{"subsonic-response":{"status":"failed","error":{"code":70,"message":"no"}}}"#;
         let (dir, group, wire, _) = crate::sources::tests::saved_group();
         let (remote, sends) = with_nearby_phone(&group, &dir);
-        let announced = || sends.queue.lock().waiting.drain(..).filter_map(|out| {
-            let Out::Send(_, out) = out else { return None };
-            let Some(Body::Command { op, .. }) = out.body else { return None };
-            let Op::LibraryMarks { marks } = *op else { return None };
-            Some(marks[0].on)
-        }).collect::<Vec<_>>();
+        let announced = || announced_favorites(&sends);
         let source = group.core.source("a").unwrap();
         let press = |on| group.clone().star_in(Some("a".into()), Song, "1".into(), on, Arc::new(Quiet));
         let shown = || source.core.starred(Song, "1", false);
@@ -8026,7 +8083,14 @@ mod tests {
         assert_eq!(announced(), [false]);
         assert!(!shown());
         // The latest snapshot can differ from both the earlier mark and the pending press.
-        for (id, refused, previous) in [("2", true, None), ("3", false, None), ("4", false, Some(false)), ("5", true, Some(true))] {
+        for (id, refused, previous, first) in [
+            ("2", true, None, MarkOrigin::Mirror),
+            ("3", false, None, MarkOrigin::Mirror),
+            ("4", false, Some(false), MarkOrigin::Mirror),
+            ("5", true, Some(true), MarkOrigin::Mirror),
+            ("6", true, Some(true), MarkOrigin::Peer),
+            ("7", false, None, MarkOrigin::Peer),
+        ] {
             if let Some(on) = previous {
                 remote.marked(vec![wire::LibraryMark { kind: Song, id: id.into(), source: Some("a".into()), on }], MarkOrigin::Mirror);
             }
@@ -8034,8 +8098,8 @@ mod tests {
             {
                 let mut add = std::pin::pin!(group.clone().star_in(Some("a".into()), Song, id.into(), true, Arc::new(Quiet)));
                 assert!(add.as_mut().now_or_never().is_none());
-                for on in [true, false] {
-                    remote.marked(vec![wire::LibraryMark { kind: Song, id: id.into(), source: Some("a".into()), on }], MarkOrigin::Mirror);
+                for (on, origin) in [(true, first), (false, MarkOrigin::Mirror)] {
+                    remote.marked(vec![wire::LibraryMark { kind: Song, id: id.into(), source: Some("a".into()), on }], origin);
                     assert!(source.core.starred(Song, id, false));
                 }
                 if refused {

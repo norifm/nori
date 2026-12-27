@@ -454,24 +454,36 @@ impl Client {
 /// cached favorites in use until the request finishes.
 pub(crate) struct PendingStar {
     kind: Starrable,
-    id: String,
+    key: crate::ItemKey,
+    profile: std::sync::Weak<crate::Core>,
     ticket: Arc<()>,
     on: bool,
     fallback: Fallback,
+    deferred: Option<(bool, MarkOrigin)>,
 }
 
 #[derive(Clone, Copy)]
 enum Fallback {
     Before(Option<bool>),
-    Mirror { before: Option<bool>, latest: bool },
-    Peer(bool),
     Accepted(bool),
     Superseded,
 }
 
 impl PendingStar {
     fn active(&self, kind: Starrable, id: &str) -> bool {
-        self.kind == kind && self.id == id && !matches!(self.fallback, Fallback::Superseded)
+        self.kind == kind && self.key.id == id && !matches!(self.fallback, Fallback::Superseded)
+    }
+
+    fn reveal_on_rollback(&self, reply: StarReply) -> Option<bool> {
+        let (latest, origin) = self.deferred?;
+        // Cancellation has no reply. On refusal, keep a different mark as Marks::restore does.
+        if reply == StarReply::Canceled || latest != self.on { return Some(latest) }
+        // Only an explicit peer change can confirm the refused press, and even that
+        // can predate an accepted write in the same run of presses.
+        match (origin, self.fallback) {
+            (MarkOrigin::Peer, Fallback::Before(_)) => Some(latest),
+            _ => None,
+        }
     }
 }
 
@@ -491,25 +503,13 @@ impl crate::Core {
         let mut pending = self.starring.lock();
         let mut deferred = false;
         for press in pending.iter_mut().filter(|p| p.active(kind, &id)) {
-            press.fallback = match origin {
-                MarkOrigin::LocalPress => Fallback::Superseded,
-                MarkOrigin::Mirror => {
+            match origin {
+                MarkOrigin::LocalPress => press.fallback = Fallback::Superseded,
+                MarkOrigin::Mirror | MarkOrigin::Peer => {
+                    press.deferred = Some((on, origin));
                     deferred = true;
-                    // Preserve the original value as well as the latest snapshot for Marks::restore.
-                    match press.fallback {
-                        Fallback::Before(before) | Fallback::Mirror { before, .. } => Fallback::Mirror { before, latest: on },
-                        known => known,
-                    }
                 }
-                MarkOrigin::Peer => {
-                    deferred = true;
-                    // The peer can still be showing the value from before our accepted write.
-                    match press.fallback {
-                        Fallback::Accepted(value) => Fallback::Accepted(value),
-                        _ => Fallback::Peer(on),
-                    }
-                }
-            };
+            }
         }
         if !deferred { self.stars.lock().insert(kind, id, on); }
         !deferred
@@ -521,71 +521,77 @@ enum StarReply { Accepted, Refused, Canceled }
 
 struct OnItsWay<'a> {
     core: &'a crate::Core,
-    profile: &'a Client,
-    key: &'a crate::ItemKey,
     ticket: Option<Arc<()>>,
     marked: &'a dyn StarsShown,
 }
 
 impl<'a> OnItsWay<'a> {
-    fn new(core: &'a crate::Core, profile: &'a Client, kind: Starrable, key: &'a crate::ItemKey, on: bool, marked: &'a dyn StarsShown) -> Self {
+    fn new(core: &'a crate::Core, profile: &Client, kind: Starrable, key: &crate::ItemKey, on: bool, marked: &'a dyn StarsShown) -> Self {
         let mut pending = core.starring.lock();
         let previous = core.stars.lock().insert(kind, key.id.clone(), on);
         // A second press sees the first one's optimistic value. Both need the same
         // fallback in case neither is accepted.
-        let fallback = pending.iter().find(|p| p.active(kind, &key.id)).map_or(Fallback::Before(previous), |p| p.fallback);
+        let active = pending.iter().rev().find(|p| p.active(kind, &key.id));
+        let fallback = active.map_or(Fallback::Before(previous), |p| p.fallback);
+        let deferred = active.and_then(|p| p.deferred);
+        // A paired write goes straight to a member. Only the group can announce its mark.
+        let (profile, key) = match active {
+            Some(p) if key.source.is_none() && p.key.source.is_some() => (p.profile.clone(), p.key.clone()),
+            _ => (Arc::downgrade(&profile.core), key.clone()),
+        };
         let ticket = Arc::new(());
-        pending.push(PendingStar { kind, id: key.id.clone(), ticket: ticket.clone(), on, fallback });
-        Self { core, profile, key, ticket: Some(ticket), marked }
+        pending.push(PendingStar { kind, key, profile, ticket: ticket.clone(), on, fallback, deferred });
+        Self { core, ticket: Some(ticket), marked }
     }
 
     fn finish(&mut self, reply: StarReply) {
         let Some(ticket) = self.ticket.take() else { return };
         let mut pending = self.core.starring.lock();
         let Some(at) = pending.iter().position(|p| Arc::ptr_eq(&p.ticket, &ticket)) else { return };
-        let PendingStar { kind, id, on, fallback, .. } = pending.remove(at);
+        let press = pending.remove(at);
+        let PendingStar { kind, on, fallback, .. } = press;
+        let id = &press.key.id;
         if matches!(fallback, Fallback::Superseded) { return }
 
-        // A success settles all earlier presses. It becomes the fallback for later
-        // presses without taking their place on screen.
+        // A success settles all earlier presses and marks received before the reply.
+        // Later presses stay visible until they in turn settle.
         let (earlier, later) = pending.split_at_mut(at);
         if reply == StarReply::Accepted {
-            for p in earlier.iter_mut().filter(|p| p.active(kind, &id)) { p.fallback = Fallback::Superseded; }
-            for p in later.iter_mut().filter(|p| p.active(kind, &id)) { p.fallback = Fallback::Accepted(on); }
+            for p in earlier.iter_mut().filter(|p| p.active(kind, id)) { p.fallback = Fallback::Superseded; }
+            for p in later.iter_mut().filter(|p| p.active(kind, id)) {
+                p.fallback = Fallback::Accepted(on);
+                p.deferred = None;
+            }
         }
-        if later.iter().any(|p| p.active(kind, &id)) { return }
+        if later.iter().any(|p| p.active(kind, id)) { return }
 
         let mut announce = Some(on);
         let mut revealed = false;
         if reply != StarReply::Accepted {
-            let restore = if let Some(waiting) = earlier.iter().rev().find(|p| p.active(kind, &id)) {
+            let restore = if let Some(waiting) = earlier.iter().rev().find(|p| p.active(kind, id)) {
                 // Show the earlier press again, but don't announce it before its reply.
                 announce = None;
                 Some(waiting.on)
+            } else if let Some(value) = press.reveal_on_rollback(reply) {
+                revealed = true;
+                announce = (reply == StarReply::Refused).then_some(value);
+                Some(value)
             } else {
-                let value = match fallback {
-                    // Without another mark, canceling a request leaves its outcome unknown.
+                announce = match fallback {
+                    // Without another mark, canceling leaves the outcome unknown.
                     Fallback::Before(_) if reply == StarReply::Canceled => return,
                     Fallback::Before(value) => value,
                     Fallback::Accepted(value) => Some(value),
-                    // As before, undo a refused press if the mirror still shows that press.
-                    // Cancellation has no reply, so the latest snapshot stands.
-                    Fallback::Mirror { before, latest } if reply == StarReply::Refused && latest == on => before,
-                    Fallback::Mirror { latest: value, .. } | Fallback::Peer(value) => {
-                        revealed = true;
-                        Some(value)
-                    }
                     Fallback::Superseded => return,
                 };
-                announce = value.filter(|_| !revealed || reply != StarReply::Canceled);
-                value
+                announce
             };
-            self.core.stars.lock().restore(kind, id, on, restore);
+            self.core.stars.lock().restore(kind, id.clone(), on, restore);
         }
         drop(pending);
-        let remote = self.profile.core.remote.lock().upgrade();
+        let remote = press.profile.upgrade().and_then(|core| core.remote.lock().upgrade());
         if let Some(remote) = remote {
-            remote.sync_mark(kind, self.key.clone(), announce);
+            remote.sync_mark(kind, press.key, announce);
             if revealed { remote.peer_mark_shown(); }
         }
         if reply == StarReply::Canceled { self.marked.moved(); }
