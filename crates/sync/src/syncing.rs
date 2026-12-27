@@ -2014,13 +2014,16 @@ impl Syncing {
         }
     }
 
-    /// The pictures picked in this browser that other devices have yet to get, by name, all of them while
-    /// it is paired with none: [`Syncing::hand_picture`] takes each.
+    /// The pictures the browser should hand back at startup, all of them while unpaired.
     pub fn pictures_unsent(&self) -> Vec<String> {
-        match self.inner().running.as_ref().and_then(|r| r.paired.as_ref()) {
+        let mut names = match self.inner().running.as_ref().and_then(|r| r.paired.as_ref()) {
             Some(p) => p.session.pictures_unsent(),
-            None => self.servers().into_iter().filter_map(|s| s.own_picture).collect(),
-        }
+            None => return self.servers().into_iter().filter_map(|s| s.own_picture).collect(),
+        };
+        // A profile switched off can have a newer picture than the book knows. Keep its file
+        // locally as when picked. Book::notice takes it only once the profile syncs again.
+        self.settings.prefs(|p| names.extend(p.servers.iter().filter(|s| s.sync_off).filter_map(|s| s.own_picture.clone())));
+        names
     }
 
     /// Picture `name`, picked in this browser, goes along with the profile that shows it.
