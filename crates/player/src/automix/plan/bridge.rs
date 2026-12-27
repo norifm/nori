@@ -1992,7 +1992,8 @@ fn before_hum(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, voic
 /// and move the outgoing band behind it. Neither playback clock moves.
 pub(super) fn open_verse(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, out_duration: i64) {
     use crate::types::BandMove;
-    let (Some(swap), Some(noise)) = (m.bass_swap, m.noise) else { return };
+    let Some(swap) = m.bass_swap else { return };
+    let Some(noise) = m.noise else { return verse::release_stop(m, a, b) };
     if b.vocal_end_ms <= b.vocal_start_ms
         || b.head.as_ref().is_none_or(|head| head.part(super::ear::VOICE).is_empty())
         || m.in_loop.is_some() || m.out_loop.is_some() || m.held_back.is_some() || m.out_unsung_from_ms.is_some()
@@ -4744,6 +4745,37 @@ mod tests {
         b.intro_end_ms -= 300;
         a.tail.as_mut().unwrap().parts[..Edge::LEVELS].fill(24);
         assert!(play(&a, &b).is_none(), "the old kit keeps playing");
+    }
+
+    #[test]
+    fn ease_the_band_off_a_stop_under_the_first_line_but_keep_the_last_word() {
+        let mut a = TrackAnalysis {
+            duration_ms: 60_000, bpm: 120.0, stop_ms: 56_200, mixramp_end_ms: 59_000,
+            vocal_end_ms: 54_100, ..Default::default()
+        };
+        let mut b = TrackAnalysis { vocal_start_ms: 3_100, vocal_end_ms: 45_000, ..Default::default() };
+        let mut m = super::super::blank(TransitionKind::BeatMatched, 52_000, 0, 8_000, String::new());
+        m.in_delay_ms = 2_000;
+        (m.in_fade_start_ms, m.in_fade_end_ms) = (2_000, 4_000);
+        (m.out_fade_start_ms, m.out_fade_end_ms) = (4_050, 4_200);
+        m.bass_swap = Some(BassSwap { at_ms: 4_000, len_ms: 200, cut_hz: 180.0 });
+        let mut next = m.clone();
+        open_verse(&mut next, &a, &b, a.duration_ms);
+        assert_eq!(next.out_fade_start_ms, 3_450);
+        assert_eq!(next.reverb.unwrap().send, Window { start_ms: 2_200, end_ms: 4_200 });
+        assert_eq!(next.out_held_ms(), m.out_held_ms());
+        assert_eq!(next.in_song_ms(8_000.0), m.in_song_ms(8_000.0));
+        assert_eq!(next.bass_swap, m.bass_swap);
+
+        // A later first line leaves the stop in the clear.
+        b.vocal_start_ms = 5_000;
+        let mut dry = m.clone();
+        open_verse(&mut dry, &a, &b, a.duration_ms);
+        assert_eq!(dry, m);
+        b.vocal_start_ms = 3_100;
+        a.vocal_end_ms = 56_100;
+        open_verse(&mut dry, &a, &b, a.duration_ms);
+        assert_eq!(dry, m);
     }
 
     #[test]

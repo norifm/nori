@@ -925,6 +925,36 @@ fn last_refrain(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, beat: 
     Some(q)
 }
 
+/// A stop can close the fader in a fraction of a beat. If the band
+/// rings on under the first line, let the chord recede into the room
+/// instead. Keep a clean stop when a word lands on it.
+pub(super) fn release_stop(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) {
+    let end = m.out_fade_end_ms;
+    if a.stop_ms <= 0 || m.kind != TransitionKind::BeatMatched || end - m.out_fade_start_ms >= plan::MIN_FADE_MS
+        || m.in_fade_end_ms > end || b.vocal_start_ms <= m.in_start_ms || b.vocal_end_ms <= b.vocal_start_ms
+        || m.reverb.is_some() || m.echo.is_some() || m.brake.is_some() || m.roll.is_some() || m.out_tail.is_some()
+        || m.in_loop.is_some() || m.out_loop.is_some() || m.out_unsung_from_ms.is_some() || m.opening.is_some()
+        || !(60.0..=240.0).contains(&a.bpm) {
+        return;
+    }
+    let out = |t: i64| m.out_start_ms + m.out_heard_ms(t as f64).round() as i64;
+    let beat = (60_000.0 / a.bpm / m.out_ratio_at(end as f64)).round() as i64;
+    let bar = beat * plan::bar_beats(a);
+    let fade = end - 3 * beat / 2;
+    let line = m.wall_of_in_song((b.vocal_start_ms - m.in_start_ms) as f64);
+    const DECAY_MS: i64 = 3_800;
+    if end < bar || fade < m.in_heard_ms() || out(end).abs_diff(a.stop_ms) > STEP as u64
+        || a.mixramp_end_ms < out(end + 2 * beat) || a.vocal_end_ms > out(fade)
+        || (line - end as f64).abs() > bar as f64 || m.duration_ms - end < beat + DECAY_MS / 2 {
+        return;
+    }
+    let send = Window { start_ms: end - bar, end_ms: end };
+    m.out_fade_start_ms = fade;
+    m.reverb = Some(reflections(send, beat, -5.0, DECAY_MS as f32 / 1000.0));
+    m.takeover_ms = super::takeover(m, a, b);
+    m.reason += ", let the last chord ring under the first line";
+}
+
 /// Close the send before the new attack. Sustain only the
 /// reflections for a beat, with the old bass filtered out.
 fn reflections(send: Window, beat: i64, wet_db: f32, decay_s: f32) -> crate::types::Reverb {
