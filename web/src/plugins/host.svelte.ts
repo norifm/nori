@@ -167,6 +167,8 @@ class Plugins {
   /** The workers of the plugins on, starting or started; one that could not start has none. A page open as one
    * starts shows what it says. */
   private running = new SvelteMap<string, Running>();
+  /** While saving an update, the list still shows the old manifest but the code may already be new. */
+  private replacing = new Set<string>();
   /** Stages added to the worklet, as `id` at `version`: a worklet can't take a module away. */
   private added = new Set<string>();
   private loaded?: Promise<void>;
@@ -245,9 +247,8 @@ class Plugins {
     try {
       const servers = i.plugin.net.includes("server") ? ask<string[]>("plugin_server_urls") : Promise.resolve([]);
       const [code, data, urls] = await Promise.all([db.code(id), db.data(id), servers]);
-      // Started meanwhile, or turned off or removed.
-      const still = this.find(id);
-      if (this.runningOf(id) || !still || !this.runs(still)) return;
+      // Moving a plugin keeps its installation. Replacing it invalidates a pending start.
+      if (this.runningOf(id) || this.replacing.has(id) || this.find(id) !== i || !this.runs(i)) return;
       worker = new Running(i, code, data, urls, this.proxied ? PROXY : null, () => this.lay(), (r) => this.timedOut(id, r));
       this.running.set(id, worker);
       await worker.started;
@@ -414,8 +415,13 @@ class Plugins {
     const s = JSON.parse(await ask<string>("plugin_installed_over", standing ?? "", next)) as { on: boolean; held: boolean; place: number };
     this.stop(id);
     const i: Installed = { plugin, on: s.on, values: had ? $state.snapshot(had.values) : {}, icon, readme, held: s.held, fromFile, key: had?.key ?? key, at: s.place, anyHost };
-    await db.saveCode(id, code);
-    await db.save(i);
+    this.replacing.add(id);
+    try {
+      await db.saveCode(id, code);
+      await db.save(i);
+    } finally {
+      this.replacing.delete(id);
+    }
     this.installed = had ? this.installed.map((x) => (x.plugin.id === id ? i : x)) : [...this.installed, i];
     localStorage.setItem(MARK, "1");
     await this.apply(this.find(id)!);

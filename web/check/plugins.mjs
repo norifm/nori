@@ -203,10 +203,11 @@ if (installs("fm.nori.playback")) {
   check("switching all plugins off restores normal speed", await paceIs(1));
   // Hold the next worker in startup until we see the first one's override.
   const slow = "test.slow";
-  await page.evaluate((pack) => window.plugins.install(pack), {
+  const stalled = {
     plugin: { ...plugin, id: slow, overrides: [], rows: [] },
     code: { cores: {}, js: "export function instantiate() { return new Promise(() => {}); }" },
-  });
+  };
+  await page.evaluate((pack) => window.plugins.install(pack), stalled);
   const starting = page.evaluate(() => window.plugins.setAllOff(false));
   await page.waitForFunction((id) => !!window.plugins.runningOf(id), {}, slow);
   check("switching all plugins on restores speed while another plugin is starting", await paceIs(1.5));
@@ -216,6 +217,23 @@ if (installs("fm.nori.playback")) {
   check("an update that drops the speed override restores normal speed", await paceIs(1));
   await page.evaluate((pack) => window.plugins.install(pack), { plugin: { ...plugin, version: "3" }, code });
   check("an update that declares speed again restores its saved value", await paceIs(1.5));
+
+  // This time the switch is waiting on the first plugin while the second becomes a worklet-only stage.
+  await page.evaluate(() => window.plugins.setAllOff(true));
+  await page.evaluate((pack) => window.plugins.install(pack), stalled);
+  await page.evaluate((id) => window.plugins.move(id, -1), slow);
+  const resuming = page.evaluate(() => window.plugins.setAllOff(false));
+  await page.waitForFunction((id) => !!window.plugins.runningOf(id), {}, slow);
+  await page.evaluate((pack) => window.plugins.install(pack), {
+    plugin: { ...plugin, version: "4", stage: true, points: ["sound-stage", "lifecycle"], overrides: [], rows: [] },
+    code: { cores: {}, js: `export function instantiate() {
+      return { lifecycle: { start() {} }, soundStage: { configure() {}, process(samples) { return samples; } } };
+    }` },
+  });
+  await page.evaluate((id) => window.plugins.remove(id), slow);
+  await resuming;
+  const running = await page.evaluate((id) => !!window.plugins.runningOf(id), id);
+  check("resuming startup leaves the replaced worker and its speed override off", !running && await paceIs(1));
   await page.evaluate((id) => window.plugins.remove(id), id);
 }
 
