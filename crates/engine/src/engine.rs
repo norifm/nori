@@ -1203,6 +1203,12 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Driven<L, A, Q, E,
         &self.0.p.sink.settings().sound
     }
 
+    /// The offload preference, even on a test output without a decoder.
+    #[cfg(feature = "testing")]
+    pub fn offload_enabled(&self) -> bool {
+        self.0.settings.offload
+    }
+
     /// Song `id` to read again, while all of it is kept in memory to play.
     pub fn held(&self, id: &ItemKey) -> Option<Box<dyn symphonia::core::io::MediaSource>> {
         self.0.p.tracks.held(id)

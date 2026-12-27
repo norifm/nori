@@ -2986,6 +2986,15 @@ mod tests {
 
     #[test]
     fn autoeq_notices_and_undo_belong_to_one_output_arrival() {
+        delayed_autoeq(false);
+    }
+
+    #[test]
+    fn autoeq_cannot_change_a_reopened_session() {
+        delayed_autoeq(true);
+    }
+
+    fn delayed_autoeq(reopen: bool) {
         use nori_engine::{Device, OutputKind};
         #[derive(Default)]
         struct Presets {
@@ -3031,8 +3040,6 @@ mod tests {
         room.mono = true;
         let queue = Arc::new(nori_core::queue::Session::new(prefs.clone()));
         let profile = SavedServer { id: "t".into(), user: "Ann".into(), ..Default::default() };
-        let (send, watch) = mpsc::channel::<nori_engine::DeviceWatch>();
-        let output = Box::new(Watching(move |changed| send.send(changed).unwrap()));
         let (told, notices) = mpsc::channel();
         let out: Out = Arc::new(move |said| {
             if let Said::Curve { arrival, notice } = said {
@@ -3041,11 +3048,16 @@ mod tests {
         });
         let http = Arc::new(Presets::default());
         let tasks = Arc::new(nori_tasks::Native::new("host-autoeq").unwrap());
-        let open = Open { http: http.clone(), tasks: tasks.clone(), out, ..test_open(queue, dir.path(), profile, output) };
-        let (s, mut engine) = Session::open_driven(open, || {}).unwrap();
+        let open = || {
+            let (send, watch) = mpsc::channel::<nori_engine::DeviceWatch>();
+            let output = Box::new(Watching(move |changed| send.send(changed).unwrap()));
+            let o = Open { http: http.clone(), tasks: tasks.clone(), out: out.clone(), ..test_open(queue.clone(), dir.path(), profile.clone(), output) };
+            let (s, engine) = Session::open_driven(o, || {}).unwrap();
+            (s, engine, watch.recv_timeout(nori_testdir::STUCK).unwrap())
+        };
+        let (s, mut engine, changed) = open();
         let original_dsp = engine.engine.applied_sound().clone();
-        let changed = watch.recv_timeout(nori_testdir::STUCK).unwrap();
-        let mut route = |kind| {
+        let route = |engine: &mut Driven, kind| {
             changed(Device { kind, name: "WH-1000XM6".into() });
             engine.turn().unwrap();
             tasks.settle();
@@ -3054,27 +3066,55 @@ mod tests {
         let bound = || s.core.profiles().unwrap().iter().any(|p| p.outputs.iter().any(|o| o == buds));
         let speaker = nori_core::outputs::outputs_speaker();
         s.core.profile_save(nori_core::SoundProfile { name: "Room".into(), json: nori_core::settings::sound_json(&room), outputs: vec![speaker] }).unwrap();
-        route(OutputKind::Bluetooth);
+        route(&mut engine, OutputKind::Bluetooth);
         assert_eq!(http.requests.load(Ordering::Relaxed), 1);
-        route(OutputKind::Speaker);
+        if reopen {
+            s.close_for(Some(&profile));
+            let (next, mut player, report) = open();
+            report(Device { kind: OutputKind::Speaker, name: String::new() });
+            player.turn().unwrap();
+            tasks.settle();
+            assert_eq!(sound(), room);
+            let saved = next.core.profiles().unwrap();
+            http.release.notify();
+            tasks.settle();
+            assert_eq!(sound(), room);
+            assert_eq!(next.core.profiles().unwrap(), saved);
+            assert!(notices.try_recv().is_err());
+            next.close();
+            return;
+        }
+        route(&mut engine, OutputKind::Speaker);
         assert_eq!(sound(), room);
+        let speaker_dsp = engine.engine.applied_sound().clone();
+        assert!(speaker_dsp.mono);
         http.release.notify();
         tasks.settle();
         assert_eq!(sound(), room);
         assert!(notices.try_recv().is_err());
         assert!(!bound());
 
-        route(OutputKind::Bluetooth);
+        route(&mut engine, OutputKind::Bluetooth);
         let (first, notice) = notices.try_recv().unwrap();
         assert!(matches!(notice, CurveNotice::Applied { .. }));
         assert!(sound().eq_enabled);
-        route(OutputKind::Speaker);
+        // An unrelated setting still carries a full copy of the headphones' sound.
+        engine.turn().unwrap();
+        assert_ne!(engine.engine.applied_sound(), &speaker_dsp);
+        assert!(engine.engine.offload_enabled());
+        changed(Device { kind: OutputKind::Speaker, name: String::new() });
+        s.setting("offload", "false").unwrap();
+        engine.turn().unwrap();
+        tasks.settle();
+        assert_eq!(engine.engine.applied_sound(), &speaker_dsp);
+        assert!(!engine.engine.offload_enabled());
+        assert!(!prefs.prefs(|p| p.offload));
         s.curve_answer(first);
         assert_eq!(sound(), room);
         assert!(bound());
 
         s.core.device_forget(buds.into());
-        route(OutputKind::Bluetooth);
+        route(&mut engine, OutputKind::Bluetooth);
         let (second, notice) = notices.try_recv().unwrap();
         assert!(matches!(notice, CurveNotice::Applied { .. }));
         assert_ne!(first, second);
