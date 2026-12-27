@@ -3006,15 +3006,27 @@ mod tests {
 
     #[test]
     fn autoeq_notices_and_undo_belong_to_one_output_arrival() {
-        delayed_autoeq(false);
+        delayed_autoeq(DuringFetch::Switch);
     }
 
     #[test]
     fn autoeq_cannot_change_a_reopened_session() {
-        delayed_autoeq(true);
+        delayed_autoeq(DuringFetch::Reopen);
     }
 
-    fn delayed_autoeq(reopen: bool) {
+    #[test]
+    fn autoeq_rejects_a_reconnect_before_the_engine_turns() {
+        delayed_autoeq(DuringFetch::Reconnect);
+    }
+
+    #[test]
+    fn autoeq_ignores_duplicate_device_reports() {
+        delayed_autoeq(DuringFetch::Duplicate);
+    }
+
+    enum DuringFetch { Switch, Reopen, Reconnect, Duplicate }
+
+    fn delayed_autoeq(during: DuringFetch) {
         use nori_engine::{Device, OutputKind};
         #[derive(Default)]
         struct Presets {
@@ -3088,7 +3100,40 @@ mod tests {
         s.core.profile_save(nori_core::SoundProfile { name: "Room".into(), json: nori_core::settings::sound_json(&room), outputs: vec![speaker] }).unwrap();
         route(&mut engine, OutputKind::Bluetooth);
         assert_eq!(http.requests.load(Ordering::Relaxed), 1);
-        if reopen {
+        if matches!(during, DuringFetch::Duplicate | DuringFetch::Reconnect) {
+            let arrival = s.core.output_arrival().unwrap();
+            let reconnect = matches!(during, DuringFetch::Reconnect);
+            if reconnect {
+                changed(Device { kind: OutputKind::Speaker, name: String::new() });
+            }
+            // Same device key even if a driver pads the name. Release before either
+            // queued report reaches the engine. The iPhone route also reads A again.
+            changed(Device { kind: OutputKind::Bluetooth, name: " WH-1000XM6 ".into() });
+            http.release.notify();
+            tasks.settle();
+            if reconnect {
+                assert_eq!(sound(), original);
+                assert!(!bound());
+                assert!(notices.try_recv().is_err());
+                let preset = "Filter 1: ON PK Fc 105 Hz Gain -3.5 dB Q 0.70\n";
+                assert!(s.adopt_curve(buds.into(), "Picked".into(), preset.into(), Some(&arrival)).is_none());
+                assert!(!bound());
+            }
+            engine.turn().unwrap();
+            tasks.settle();
+            let (id, notice) = notices.try_recv().unwrap();
+            assert!(matches!(notice, CurveNotice::Applied { .. }));
+            assert_eq!(id != arrival.id, reconnect);
+            assert_eq!(http.requests.load(Ordering::Relaxed), if reconnect { 2 } else { 1 });
+            assert!(notices.try_recv().is_err());
+            assert!(bound() && sound().eq_enabled);
+            s.curve_answer(id);
+            assert_eq!(sound(), original);
+            assert!(!bound());
+            s.close();
+            return;
+        }
+        if matches!(during, DuringFetch::Reopen) {
             s.close_for(Some(&profile));
             let (next, mut player, report) = open();
             report(Device { kind: OutputKind::Speaker, name: String::new() });
