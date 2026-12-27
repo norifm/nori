@@ -2,6 +2,7 @@
 //! bursts, and outputs through [`Sink`] (media3's AudioSink with nori's processors) into a [`Track`].
 //! `sim` and `nori-engine` both run this with their own [`Songs`], [`Track`], [`App`] and clock.
 
+use crate::apart::{Passage, Spans};
 use crate::burst::{Burst, Fed, BUFFER_US};
 use crate::engine::{Heard, Host, StreamFormat, StreamId, TransitionEngine};
 use crate::heard::{HeardTracker, PlayerNow, Seen, StreamAt};
@@ -11,7 +12,8 @@ use crate::playlist::Playlist;
 use crate::queue::{measure_ahead, ErrorRun, OnError, PlaybackError};
 use crate::stage::{no_facts, Preparing, SongFacts, SongStages, StageSpec, Tap};
 use std::sync::Arc;
-use crate::transitions::WindowSong;
+use crate::transitions::{Parting, WindowSong};
+use crate::types::TransitionPlan;
 use nori_time::Moment;
 
 pub use crate::sink::{blended, ChainSettings, Remake, Sink, Sound, Track, BLEND_US};
@@ -20,6 +22,14 @@ pub use crate::sink::{blended, ChainSettings, Remake, Sink, Sound, Track, BLEND_
 pub(crate) const BASE_OFFSET_US: i64 = 1_000_000_000_000;
 /// The next song is read once the current one's end is this close.
 pub(crate) const READ_AHEAD_US: i64 = 10_000_000;
+/// Singers are taken out of what a mix needs without them once it is this close: time enough for a slow phone, and nothing
+/// done for songs skipped before.
+const APART_AHEAD_US: i64 = 120_000_000;
+/// Whether the old song's ending is had without its singer is settled this long before the mix, which leaves the next song's
+/// opening time.
+const SETTLED_AHEAD_US: i64 = 30_000_000;
+/// How often a passage is asked for while the song's bytes are still coming.
+const APART_AGAIN_MS: i64 = 1_000;
 /// Most buffers offered per turn.
 const BUFFERS_PER_TURN: usize = 256;
 
@@ -44,6 +54,11 @@ pub trait Reading {
     fn buffer(&self) -> &[u8];
     /// Song time of the buffer's start, µs.
     fn at_us(&self) -> i64;
+    /// Its samples are, frame for frame, those of a reading from the song's start: not of one entered where an estimate or
+    /// the server put the place.
+    fn in_step(&self) -> bool {
+        true
+    }
     /// Bits per sample stored in the file (0 unknown).
     fn bits(&self) -> u32 {
         0
@@ -88,6 +103,11 @@ pub trait Songs {
     /// prepared reader to output, never while rendering the current song.
     fn source_key(&self, _id: &ItemKey) -> Option<String> {
         None
+    }
+    /// Works `passage` out of song `id` ([`crate::apart::Work`]) from its own sample-accurate reading,
+    /// away from the player's thread or between its turns. False while the bytes it needs are not here: asked again later.
+    fn apart(&mut self, _id: &ItemKey, _passage: &Arc<Passage>) -> bool {
+        false
     }
     /// `id` plays next; a platform may prefetch it.
     fn upcoming(&mut self, _id: &ItemKey) {}
@@ -288,6 +308,8 @@ struct Opening<R> {
     from_ms: i64,
     offset_us: i64,
     r: R,
+    /// Read again to end alone: it is not held for a mix once more ([`Player::sing_again`]).
+    alone: bool,
 }
 
 impl<R: Reading> Reader<R> {
@@ -436,6 +458,47 @@ impl<R> Head<R> {
     }
 }
 
+/// A passage asked for without its singer ([`Songs::apart`]).
+struct Aside {
+    id: ItemKey,
+    /// Of the bytes it is worked out from ([`Songs::source_key`]).
+    key: Option<String>,
+    passage: Arc<Passage>,
+    asked_ms: i64,
+    /// It is being worked out.
+    taken: bool,
+}
+
+/// The passage of a mix from `start_us` on the player's clock, in `slot`, asked for once that is near. `busy`: another is
+/// being worked out. One no mix needs any more is given up.
+fn work_out<S: Songs>(slot: &mut Option<Aside>, wanted: Option<(&ItemKey, Spans, i64)>, busy: bool, (now, at_us): (i64, i64), tracks: &mut S) {
+    slot.take_if(|a| wanted.as_ref().is_none_or(|(id, spans, _)| a.id != **id || !a.passage.holds(spans)));
+    let Some((id, spans, start_us)) = wanted else { return };
+    if slot.as_ref().is_some_and(|a| a.at_work() || now < a.asked_ms + APART_AGAIN_MS) {
+        return;
+    }
+    if let Some(a) = slot.as_mut().filter(|a| a.taken) {
+        a.asked_ms = now;
+        // Worked out, or its bytes ran out: again only from another copy of the song, a download that came in between.
+        if a.key == tracks.source_key(&a.id) {
+            return;
+        }
+        *slot = None;
+    }
+    if busy || start_us - at_us > APART_AHEAD_US {
+        return;
+    }
+    let a = slot.get_or_insert_with(|| Aside { id: id.clone(), key: None, passage: Passage::new(spans.passage()), asked_ms: now, taken: false });
+    (a.key, a.asked_ms) = (tracks.source_key(&a.id), now);
+    a.taken = tracks.apart(&a.id, &a.passage);
+}
+
+impl Aside {
+    fn at_work(&self) -> bool {
+        self.taken && self.passage.done().is_none()
+    }
+}
+
 /// The player: a queue, one song read at a time, and the transition engine in front of the output.
 /// Every engine call goes through [`Fed`] with the player's clock.
 pub struct Player<S: Songs, T: Track, A: App, Q: Queue> {
@@ -458,6 +521,9 @@ pub struct Player<S: Songs, T: Track, A: App, Q: Queue> {
     /// have its bytes first ([`Player::fetch_when_free`]).
     upcoming: Option<ItemKey>,
     fetch_after: Option<u64>,
+    /// The next song's opening, and the ending of the one read.
+    apart: Option<Aside>,
+    ending: Option<Aside>,
     /// Where the song being read started; cleared once the clock passes it (audio is audible).
     heard_from: Option<Mark>,
     /// Where playing went on from a pause; cleared once the clock passes it, behind the output's latency.
@@ -515,6 +581,8 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
             head: Head::Idle,
             upcoming: None,
             fetch_after: None,
+            apart: None,
+            ending: None,
             heard_from: None,
             resumed_at: None,
             periods: Vec::new(),
@@ -559,7 +627,10 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
     /// reports it. Cleared by `false` or the next jump.
     pub fn pause_at_end(&mut self, on: bool) {
         let Some(c) = self.current.filter(|_| on) else {
-            self.stop_after = None;
+            if let Some(i) = self.stop_after.take().filter(|_| !self.engine.holding()) {
+                self.may_part_again(i);
+                self.replan();
+            }
             return;
         };
         // Already reading the next song: re-read the rest of this one so nothing follows it.
@@ -568,6 +639,12 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
             self.jump(c, at);
         }
         self.stop_after = Some(c);
+        // Nothing comes in to sing over its ending.
+        if self.ending_at_hand(c) {
+            let id = self.id_at(c);
+            self.app.parting(&id, self.seqs[c], Parting::Refused);
+            self.replan_ending();
+        }
     }
 
     /// The song [`Player::pause_at_end`] stops after.
@@ -634,9 +711,10 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
                 return;
             }
         } else {
-            self.head = Head::Opening(Opening { index: i, from_ms, offset_us, r });
+            self.head = Head::Opening(Opening { index: i, from_ms, offset_us, r, alone: false });
         }
         self.set_current(i);
+        self.may_part_again(i);
         // The queue window and stored analyses are ready even if the decoder has no audio yet.
         if matches!(self.head, Head::Opening(_)) {
             let stream = StreamId { song: self.id_at(i), seq: self.seq_at(i), serial };
@@ -679,7 +757,12 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         let astray = self.read_astray(cur);
         self.app.clock(self.now_ms);
         let seq = self.seq_at(cur);
+        // Made as it still is to be: its passage may be gone by now, the next song's ending being next.
         let plan = self.engine.plans.plan_for(&mut self.app, &id, seq);
+        if !astray && self.ending_made(cur, plan.as_ref().map(|p| p.out_start_us())) == Some(plan) {
+            return;
+        }
+        let plan = self.engine.plan_out_of(&mut self.app, &id, seq);
         let made = match self.ending_made(cur, plan.as_ref().map(|p| p.out_start_us())) {
             Some(made) => made,
             None if astray => None,
@@ -693,16 +776,16 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         let said = |p: &Option<crate::engine::Plan>| p.as_ref().map_or("gapless".to_string(), |p| format!("a mix from {} ms", p.out_start_us() / 1000));
         let why = if astray { "another song follows it now".to_string() } else { format!("{} now, {} as it was made", said(&plan), said(&made)) };
         self.app.log(&format!("the ending of {id} is made again from {} ms: {why}", part_us / 1000));
-        self.remake_from(cur, part_us / 1000);
+        self.remake_from(cur, part_us / 1000, false);
     }
 
     /// Opens song `i` again at `ms`, to read on from there once it is open ([`Player::remade`]).
-    fn remake_from(&mut self, i: usize, ms: i64) {
+    fn remake_from(&mut self, i: usize, ms: i64, alone: bool) {
         let Some(offset_us) = self.periods.iter().rev().find(|p| p.index == i).map(|p| p.offset_us) else { return };
         let id = self.id_at(i);
         let Some(read) = self.head.read_mut() else { return };
         match self.tracks.open(&id, ms, Patience::Full) {
-            Ok(r) => read.remaking = Some(Opening { index: i, from_ms: ms, offset_us, r }),
+            Ok(r) => read.remaking = Some(Opening { index: i, from_ms: ms, offset_us, r, alone }),
             Err((_, why)) => self.app.log(&format!("{id} would not open again ({why}): its ending plays as it was made")),
         }
         self.remade();
@@ -730,12 +813,22 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         self.sink.track.source_bits(o.r.bits());
         let song = self.facts_for(period.serial);
         let stages = SongStages::new(&self.song_stages, self.sink.settings().around, &song, format);
+        let in_step = o.r.in_step();
         // Read again: its tap heard it the first time.
         self.head = Head::Reading(Read { reader: Reader::new(o.index, self.seq_at(o.index), o.offset_us, o.r, stages, None), after: After::Unopened, remaking: None });
         self.configure(o.index, period.serial, format);
         self.engine.set_output_stream_offset_us(o.offset_us);
         self.engine.set_gain(period.gain);
         self.engine.set_song(song);
+        if !in_step {
+            self.drop_ending();
+        }
+        if o.alone {
+            self.engine.let_go();
+        } else {
+            // Known before the first buffer, which may be without its singer already.
+            self.replan();
+        }
     }
 
     /// Starts reading ready song `i`; false when it reports an error.
@@ -744,7 +837,7 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
             self.fail(i, kind, why);
             return false;
         }
-        let (format, duration_us, file_quality) = (r.format(), r.duration_us(), r.file_quality());
+        let (format, duration_us, file_quality, in_step) = (r.format(), r.duration_us(), r.file_quality(), r.in_step());
         self.sink.track.source_bits(r.bits());
         let gain = self.song_gain(i);
         let serial = self.serial_for(i);
@@ -763,6 +856,9 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         self.engine.set_output_stream_offset_us(offset_us);
         self.engine.set_gain(gain);
         self.engine.set_song(song);
+        if !in_step {
+            self.drop_ending();
+        }
         true
     }
 
@@ -815,6 +911,9 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         let around = self.sink.settings().around;
         if let Some(s) = self.head.reader_mut().and_then(|r| r.stages.as_mut()) {
             s.apply(&self.song_stages, around);
+        }
+        if !self.song_stages.is_empty() {
+            self.drop_ending();
         }
     }
 
@@ -1035,6 +1134,7 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         // The reader can be a whole mix ahead of the paused output.
         let at = self.ear();
         self.call(|e, _, a| e.reset(a));
+        (self.apart, self.ending) = (None, None);
         self.burst.restart();
         self.sink.reset();
         if !matches!(self.head, Head::Stopped { .. }) {
@@ -1587,13 +1687,100 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
             self.follow_clock();
         }
         self.fetch_when_free();
+        self.settle_ending();
         self.render();
+        self.sing_again();
+        self.ask_apart();
         // A pending failure is raised once everything before it has played.
         if self.head.failed() && self.ended() {
             let read = self.head.read_mut().expect("checked");
             let After::Failed((n, kind, why)) = std::mem::replace(&mut read.after, After::Unopened) else { unreachable!("checked") };
             self.fail(n, kind, why);
         }
+    }
+
+    /// Has the singers taken out of the passages the mix ahead needs without them while it is ahead, one passage after the
+    /// other: the ending of the song read, which decides on the mix, before the next one's opening.
+    fn ask_apart(&mut self) {
+        let Player { engine, head, tracks, ending, apart, song_stages, position_us, now_ms, .. } = self;
+        let Some(mix) = engine.mix_ahead() else { return };
+        let (Some(r), Some(at_us)) = (head.reader(), *position_us) else { return };
+        // Plugins' stages may have changed the samples it would be mixed with.
+        let mix = mix.filter(|_| song_stages.is_empty());
+        let start = |m: &TransitionPlan| r.offset_us + m.out_start_ms * 1000;
+        let song = engine.planned_out_of().filter(|s| s.seq == r.seq && r.r.in_step());
+        let of_ending = mix.zip(song).and_then(|(p, s)| {
+            let m = p.parted.as_deref().unwrap_or(&p.mixer);
+            Some((&s.song, Spans::ending(m)?, start(m)))
+        });
+        let of_opening = mix.filter(|p| p.parted.is_none()).and_then(|p| Some((&p.incoming_id, Spans::of(&p.mixer)?, start(&p.mixer))));
+        let clock = (*now_ms, at_us);
+        work_out(ending, of_ending, apart.as_ref().is_some_and(Aside::at_work), clock, tracks);
+        work_out(apart, of_opening, ending.as_ref().is_some_and(Aside::at_work), clock, tracks);
+        let there = ending.as_ref().filter(|a| a.passage.done() == Some(true)).map(|a| a.passage.clone());
+        engine.set_ending(there);
+    }
+
+    /// Tells the planner whether the song read can end without its singer, where that makes another mix: once, before
+    /// either begins. In time for the next song's opening, which depends on it, and not for the seek bar to change later.
+    fn settle_ending(&mut self) {
+        let (Some((song, plan)), Some(r)) = (self.engine.plan_open(), self.head.reader()) else { return };
+        let Some(parted) = plan.parted.as_deref().filter(|_| song.seq == r.seq) else { return };
+        let start_us = parted.out_start_ms * 1000;
+        let read_us = r.r.at_us() + r.r.format().us(r.r.buffer().len());
+        let heard_us = self.position_us.map_or(0, |at| at - r.offset_us);
+        let ending = Spans::ending(parted).zip(self.ending.as_ref()).filter(|(s, a)| a.id == song.song && a.passage.holds(s)).map(|(_, a)| &a.passage);
+        let never = !self.song_stages.is_empty() || !r.r.in_step() || read_us >= start_us || self.stop_after == Some(r.index);
+        let late = heard_us >= start_us.min(plan.out_start_us()) - SETTLED_AHEAD_US;
+        let parting = match ending.and_then(|e| e.done()) {
+            Some(true) if !never => Parting::Ready,
+            None if !never && !late => return,
+            _ => Parting::Refused,
+        };
+        let ending = ending.filter(|_| parting == Parting::Ready).cloned();
+        let song = song.clone();
+        if ending.is_some() {
+            self.engine.set_ending(ending);
+        }
+        self.app.parting(&song.song, song.seq, parting);
+        self.replan();
+    }
+
+    fn ending_at_hand(&self, i: usize) -> bool {
+        self.ending.as_ref().is_some_and(|a| a.id == self.id_at(i) && a.passage.done() == Some(true))
+    }
+
+    /// Song `i` is read anew, from a seek or once more: its ending may be had this time.
+    fn may_part_again(&mut self, i: usize) {
+        if !self.ending_at_hand(i) {
+            let id = self.id_at(i);
+            self.app.parting(&id, self.seqs[i], Parting::Open);
+        }
+    }
+
+    /// The ending is not of the samples read from here on: a mix that counts on it is planned again.
+    fn drop_ending(&mut self) {
+        if self.ending.take().is_some() {
+            self.engine.set_ending(None);
+            self.replan();
+        }
+    }
+
+    /// An ending held without its singer goes out alone after all, the next song failed, late or not wanted: read again,
+    /// with them.
+    fn sing_again(&mut self) {
+        let Some((serial, ms)) = self.engine.sing_again() else { return };
+        let Some(i) = self.periods.iter().rev().find(|p| p.serial == serial).map(|p| p.index) else { return };
+        let id = self.id_at(i);
+        self.app.log(&format!("{id} ends alone: read again from {ms} ms, with its singer"));
+        self.app.parting(&id, self.seqs[i], Parting::Refused);
+        self.drop_ending();
+        self.remake_from(i, ms, true);
+    }
+
+    /// The song `id` begins, its bytes those of `key`: its opening without its singer, if a mix is to have it and it is ready.
+    fn take_apart(&mut self, id: &ItemKey, key: Option<&str>) -> Option<Arc<Passage>> {
+        self.apart.take().filter(|a| a.id == *id && a.key.as_deref() == key && a.passage.unsung().is_some()).map(|a| a.passage)
     }
 
     /// Updates the position and current song from the output's clock.
@@ -1631,7 +1818,6 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         if !self.sink.fill() {
             return;
         }
-        self.engine.begin_turn();
         for k in 0..BUFFERS_PER_TURN {
             if !self.ensure_buffer() {
                 break;
@@ -1644,8 +1830,8 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
             let pts = r.offset_us + r.r.at_us();
             let (taken, used) = engine.handle_buffer(&mut fed, app, &r.buffer()[r.pos..], pts);
             r.pos += used;
-            if !taken || engine.spent() {
-                self.hungry = engine.spent();
+            if !taken {
+                self.hungry = false;
                 return;
             }
         }
@@ -1722,7 +1908,7 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
             if !in_range {
                 return false;
             }
-            let After::Opened { r: next, .. } = std::mem::replace(&mut read.after, After::Unopened) else { unreachable!("matched above") };
+            let After::Opened { r: next, key, .. } = std::mem::replace(&mut read.after, After::Unopened) else { unreachable!("matched above") };
             let (format, duration_us, file_quality) = (next.format(), next.duration_us(), next.file_quality());
             self.sink.track.source_bits(next.bits());
             let gain = self.song_gain(n);
@@ -1730,6 +1916,9 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
             let song = self.tell(n, serial, gain, 0);
             let reader = self.reader(n, end, next, &song, 0);
             self.configure(n, serial, format);
+            let unsung = self.take_apart(&self.id_at(n), key.as_deref());
+            self.may_part_again(n);
+            self.engine.set_unsung(unsung);
             self.call(|e, d, a| e.handle_discontinuity(d, a));
             self.engine.set_output_stream_offset_us(end);
             self.engine.set_gain(gain);

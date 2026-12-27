@@ -22,7 +22,7 @@ fn analysis_stored_or_missing() {
     let curve = nori_player::automix::vocal::VocalCurve { fps: 10.0, t0: 0.0, level: vec![1, 2, 3], loudness: vec![4, 5, 6] };
     nori_automix::store::put_voice(&core.db.lock(), "a", &curve).unwrap();
     assert_eq!(core.analysis_missing(vec![ItemKey::own("a"), ItemKey::own("b")]).unwrap(), keys(&["b"]));
-    core.analysis_store(TrackAnalysis { song_id: "b".into(), analysis_version: ANALYSIS_VERSION - 1, ..t.clone() }).unwrap();
+    core.analysis_store(TrackAnalysis { song_id: "b".into(), analysis_version: 38, ..t.clone() }).unwrap();
     assert_eq!(core.analysis_missing(vec![ItemKey::own("a"), ItemKey::own("b")]).unwrap(), keys(&["b"]), "old version");
     core.analysis_store(TrackAnalysis { bpm: 99.5, ..t.clone() }).unwrap();
     assert_eq!(core.analysis_get(ItemKey::own("a")).unwrap().unwrap().bpm, 99.5, "store replaces");
@@ -81,7 +81,7 @@ fn what_the_model_read_stays() {
     // Measured again as it plays, the song is still what the model made of it.
     assert_eq!(measured(&id).track, read);
     // Another file under the same id, or an analysis from before an update, starts again.
-    for other in [TrackAnalysis { duration_ms: 90_000, ..read.clone() }, TrackAnalysis { analysis_version: ANALYSIS_VERSION - 1, ..read.clone() }] {
+    for other in [TrackAnalysis { duration_ms: 90_000, ..read.clone() }, TrackAnalysis { analysis_version: 38, ..read.clone() }] {
         core.analysis_store(other).unwrap();
         assert_eq!(measured(&id).track.intro_grid_source, 0);
     }

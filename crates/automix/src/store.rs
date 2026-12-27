@@ -67,7 +67,7 @@ pub fn get(c: &Connection, song_id: &str) -> rusqlite::Result<Option<TrackAnalys
             (a.intro_bars, a.outro_bars) = (blob(0), blob(1));
             let beats = |i: usize| r.get::<_, Vec<u8>>(COLUMNS.len() + i).map(|b| decode_beats(&b)).unwrap_or_default();
             (a.intro_beats, a.outro_beats) = (beats(2), beats(3));
-            (a.head, a.tail) = r.get::<_, Vec<u8>>(COLUMNS.len() + 4).map(|b| decode_edges(&b)).unwrap_or_default();
+            (a.head, a.tail) = r.get_ref(COLUMNS.len() + 4)?.as_blob().map(decode_edges).unwrap_or_default();
             Ok(a)
         })
         .optional()
@@ -169,55 +169,90 @@ fn encode_edges(a: &TrackAnalysis) -> Vec<u8> {
 const HARMONY_BYTES: usize = 2 * 12 * 4;
 const TUNING_BYTES: usize = 2 * 4;
 
-fn decode_edges(b: &[u8]) -> (Option<Edge>, Option<Edge>) {
-    let Some((fingerprints, curves)) = b.split_at_checked(2 * EDGE_FLOATS * 4) else { return (None, None) };
-    let mut head = &[][..];
-    let mut tail = &[][..];
-    let (mut head_bass, mut tail_bass) = (&[][..], &[][..]);
-    let mut harmony = Vec::new();
-    let mut tuning = [0.0; 2];
-    let mut tones = [&[][..]; 4];
-    let mut parts = [&[][..]; 2];
-    if let &[lo, hi, ref data @ ..] = curves {
-        let n = u16::from_le_bytes([lo, hi]) as usize;
-        if (1..=Edge::LEVELS).contains(&n) && data.len() >= 2 * n {
-            (head, tail) = data[..2 * n].split_at(n);
-            // Whole bass curves only: older rows have none, or the opening's.
-            let mut bass = data[2 * n..data.len().min(4 * n)].chunks_exact(n);
-            (head_bass, tail_bass) = (bass.next().unwrap_or_default(), bass.next().unwrap_or_default());
-            if data.len() >= 4 * n + HARMONY_BYTES {
-                let (notes, more) = data[4 * n..].split_at((HARMONY_BYTES + TUNING_BYTES).min(data.len() - 4 * n));
-                harmony = notes.as_chunks::<4>().0.iter().map(|x| f32::from_le_bytes(*x)).collect();
-                tuning = <[f32; 2]>::try_from(harmony.split_off(24)).unwrap_or_default();
-                if let Some((curves, more)) = more.split_at_checked(4 * n) {
-                    tones = std::array::from_fn(|i| &curves[i * n..(i + 1) * n]);
-                    let mut rest = more;
-                    for part in &mut parts {
-                        let Some((&there, after)) = rest.split_first() else { break };
-                        let Some((curves, after)) = after.split_at_checked(if there == 1 { 4 * n } else { 0 }) else { break };
-                        (*part, rest) = (curves, after);
-                    }
-                }
-            }
-        }
-    }
-    let v: Vec<f32> = fingerprints.as_chunks::<4>().0.iter().map(|x| f32::from_le_bytes(*x)).collect();
-    let edge = |e: &[f32], levels: &[u8], bass: &[u8], harmony: &[f32], end: usize| Some(Edge {
-        mids: tones[end].to_vec(),
-        highs: tones[2 + end].to_vec(),
-        parts: parts[end].to_vec(),
-        harmony: harmony.to_vec(),
-        tuning: if tuning[end].is_finite() { tuning[end] } else { 0.0 },
-        db: e[0], bands: e[1..9].to_vec(), chroma: e[9..].to_vec(), levels: levels.to_vec(), bass_percent: bass.to_vec(),
-    });
-    let (first, last) = harmony.split_at(harmony.len() / 2);
-    (edge(&v[..EDGE_FLOATS], head, head_bass, first, 0), edge(&v[EDGE_FLOATS..], tail, tail_bass, last, 1))
+/// Borrow the stored curves so checking a cached ending does not allocate
+/// either Edge. Each older format ends at one of the boundaries below.
+#[derive(Default)]
+struct Curves<'a> {
+    levels: [&'a [u8]; 2],
+    bass: [&'a [u8]; 2],
+    harmony: [&'a [u8]; 2],
+    tuning: [f32; 2],
+    tones: [&'a [u8]; 4],
+    parts: [&'a [u8]; 2],
 }
 
-/// Stores a fresh measurement and returns the row as stored: the one that was there, when the rhythm model has read the
-/// ends of the same file (lengths within a second) under this analysis version.
+impl<'a> Curves<'a> {
+    fn read(b: &'a [u8]) -> Self {
+        let mut c = Self::default();
+        let Some(&[lo, hi, ref data @ ..]) = b.get(2 * EDGE_FLOATS * 4..) else { return c };
+        let n = u16::from_le_bytes([lo, hi]) as usize;
+        if !(1..=Edge::LEVELS).contains(&n) || data.len() < 2 * n { return c; }
+        c.levels = [&data[..n], &data[n..2 * n]];
+        let mut rest = &data[2 * n..];
+        for bass in &mut c.bass {
+            let Some((curve, after)) = rest.split_at_checked(n) else { return c };
+            (*bass, rest) = (curve, after);
+        }
+        let Some((notes, rest)) = rest.split_at_checked(HARMONY_BYTES) else { return c };
+        (c.harmony[0], c.harmony[1]) = notes.split_at(HARMONY_BYTES / 2);
+        let Some((tuning, rest)) = rest.split_at_checked(TUNING_BYTES) else { return c };
+        c.tuning = std::array::from_fn(|i| f32::from_le_bytes(tuning.as_chunks::<4>().0[i]));
+        let Some((tones, mut rest)) = rest.split_at_checked(4 * n) else { return c };
+        c.tones = std::array::from_fn(|i| &tones[i * n..(i + 1) * n]);
+        for part in &mut c.parts {
+            let Some((&there, after)) = rest.split_first() else { break };
+            let Some((curves, after)) = after.split_at_checked(if there == 1 { 4 * n } else { 0 }) else { break };
+            (*part, rest) = (curves, after);
+        }
+        c
+    }
+}
+
+fn decode_edges(b: &[u8]) -> (Option<Edge>, Option<Edge>) {
+    let Some(fingerprints) = b.get(..2 * EDGE_FLOATS * 4) else { return (None, None) };
+    let c = Curves::read(b);
+    let values = fingerprints.as_chunks::<4>().0;
+    let edge = |end: usize| {
+        let e = &values[end * EDGE_FLOATS..][..EDGE_FLOATS];
+        Some(Edge {
+            db: f32::from_le_bytes(e[0]),
+            bands: e[1..9].iter().copied().map(f32::from_le_bytes).collect(),
+            chroma: e[9..].iter().copied().map(f32::from_le_bytes).collect(),
+            levels: c.levels[end].to_vec(), bass_percent: c.bass[end].to_vec(),
+            mids: c.tones[end].to_vec(), highs: c.tones[2 + end].to_vec(),
+            parts: c.parts[end].to_vec(),
+            harmony: c.harmony[end].as_chunks::<4>().0.iter().copied().map(f32::from_le_bytes).collect(),
+            tuning: if c.tuning[end].is_finite() { c.tuning[end] } else { 0.0 },
+        })
+    };
+    (edge(0), edge(1))
+}
+
+/// Version 39 has the same measurements, except where the model stopped at a
+/// breakdown and filled the rest from its last second. In that case all four
+/// parts stay exactly the same distance below the mix even as it fades.
+pub(crate) const COMPATIBLE_FROM: i32 = 39;
+
+fn repeated_ending(levels: &[u8], parts: &[u8], duration: i64, stop: i64) -> bool {
+    let n = levels.len();
+    if parts.len() != 4 * n || stop <= 0 { return false; }
+    let silence = duration.saturating_sub(stop).max(0) as u64;
+    let end = n.saturating_sub(silence.div_ceil(Edge::LEVEL_MS as u64) as usize);
+    // Four consecutive readings cover the shortest coda the new model hears.
+    let Some(start) = end.checked_sub(4) else { return false };
+    parts.chunks_exact(n).all(|part| {
+        let below = |i: usize| i16::from(part[i]) - i16::from(levels[i]);
+        (start + 1..end).all(|i| below(i) == below(start))
+    })
+}
+
+/// Keep what the model heard of the same file (lengths within a second)
+/// unless an update can fill in a part of the song it missed.
 pub fn put_measured(c: &Connection, a: TrackAnalysis) -> rusqlite::Result<TrackAnalysis> {
-    let read = |old: &TrackAnalysis| old.analysis_version >= ANALYSIS_VERSION && !super::beats::needs_model(old.intro_grid_source, old.outro_grid_source);
+    let read = |old: &TrackAnalysis| old.analysis_version >= COMPATIBLE_FROM
+        && !super::beats::needs_model(old.intro_grid_source, old.outro_grid_source)
+        && (old.analysis_version >= ANALYSIS_VERSION || !old.tail.as_ref().is_some_and(|t|
+            repeated_ending(&t.levels, &t.parts, old.duration_ms, old.silence_end_ms)));
     if let Some(old) = get(c, &a.song_id)?.filter(|old| read(old) && (old.duration_ms - a.duration_ms).abs() <= 1000) {
         return Ok(old);
     }
@@ -308,26 +343,30 @@ pub fn neural_missing(c: &Connection, ids: &[&str]) -> rusqlite::Result<Vec<bool
     )?;
     let to_read = |r: &rusqlite::Row| {
         let version: i32 = r.get(0)?;
-        Ok(version >= ANALYSIS_VERSION && super::beats::needs_model(r.get(1).unwrap_or(0), r.get(2).unwrap_or(0)))
+        Ok(version >= COMPATIBLE_FROM && super::beats::needs_model(r.get(1).unwrap_or(0), r.get(2).unwrap_or(0)))
     };
     ids.iter().map(|id| Ok(st.query_row([id], to_read).optional()?.unwrap_or(false))).collect()
 }
 
-/// Each stored row's analysis version and vocal curve.
-const ROWS_AND_CURVES: &str = "SELECT t.analysis_version, v.curve FROM track_analysis t \
+/// Only ask for the extra curves on rows that may have an unread ending.
+const ROWS_AND_CURVES: &str = "SELECT t.analysis_version, v.curve, t.duration_ms, t.silence_end_ms, \
+    CASE WHEN t.analysis_version < ?2 THEN t.edges END FROM track_analysis t \
     LEFT JOIN vocal_curve v ON v.server=t.server AND v.song_id=t.song_id WHERE t.server=sid()";
 
-/// A row this version plans from: measured by this analysis version, with a vocal curve it reads.
+/// A row this version plans from, with a vocal curve it reads.
 fn current(r: &rusqlite::Row) -> rusqlite::Result<bool> {
     let version: i32 = r.get(0)?;
-    Ok(version >= ANALYSIS_VERSION && r.get_ref(1)?.as_blob().is_ok_and(VocalCurve::reads))
+    if version < COMPATIBLE_FROM || !r.get_ref(1)?.as_blob().is_ok_and(VocalCurve::reads) { return Ok(false); }
+    if version >= ANALYSIS_VERSION { return Ok(true); }
+    let curves = Curves::read(r.get_ref(4)?.as_blob().unwrap_or_default());
+    Ok(!repeated_ending(curves.levels[1], curves.parts[1], r.get(2)?, r.get(3)?))
 }
 
 /// Which of `ids`, in order, have no row, a row from an older analysis version, or no vocal curve this
 /// version reads.
 pub fn missing(c: &Connection, ids: &[&str]) -> rusqlite::Result<Vec<bool>> {
     let mut st = c.prepare_cached(&format!("{ROWS_AND_CURVES} AND t.song_id=?1"))?;
-    ids.iter().map(|id| Ok(!st.query_row([id], current).optional()?.unwrap_or(false))).collect()
+    ids.iter().map(|id| Ok(!st.query_row(params![id, ANALYSIS_VERSION], current).optional()?.unwrap_or(false))).collect()
 }
 
 /// A song measured as it is decoded, fed buffer by buffer.
@@ -500,10 +539,38 @@ mod tests {
     }
 
     #[test]
+    fn only_a_copied_ending_needs_another_read_after_the_update() {
+        let c = nori_db::open("", "s").unwrap();
+        let curve = VocalCurve { fps: 10.0, t0: 0.0, level: vec![1, 2, 3], loudness: vec![4, 5, 6] };
+        let edge = Edge {
+            bands: vec![0.0; 8], chroma: vec![0.0; 12], harmony: vec![0.0; 12],
+            levels: vec![31, 32, 35, 40, 45, 50, 255, 255], bass_percent: vec![20; 8],
+            mids: vec![35; 8], highs: vec![50; 8], ..Default::default()
+        };
+        let parts = [2, 7, 5, 15].into_iter().flat_map(|d| edge.levels.iter().map(move |x| x.saturating_add(d))).collect();
+        let mut old = TrackAnalysis {
+            song_id: "s".into(), analysis_version: 39, duration_ms: 90_000, silence_end_ms: 89_600,
+            intro_grid_source: crate::beats::GRID_NEURAL, outro_grid_source: crate::beats::GRID_CHECKED,
+            head: Some(edge.clone()), tail: Some(Edge { parts, ..edge }), ..Default::default()
+        };
+        put(&c, &old).unwrap();
+        put_voice(&c, "s", &curve).unwrap();
+        let fresh = TrackAnalysis { song_id: "s".into(), analysis_version: ANALYSIS_VERSION, duration_ms: old.duration_ms, ..Default::default() };
+        assert_eq!(missing(&c, &["s"]).unwrap(), [true]);
+        assert_eq!(put_measured(&c, fresh.clone()).unwrap(), fresh);
+        assert_eq!(missing(&c, &["s"]).unwrap(), [false]);
+        assert_eq!(neural_missing(&c, &["s"]).unwrap(), [true]);
+        old.tail.as_mut().unwrap().parts[3 * 8 + 4] -= 1;
+        put(&c, &old).unwrap();
+        assert_eq!(missing(&c, &["s"]).unwrap(), [false]);
+        assert_eq!(put_measured(&c, fresh).unwrap(), old);
+    }
+
+    #[test]
     fn outdated_and_mute_rows_are_missing() {
         let c = nori_db::open("", "s").unwrap();
         let curve = VocalCurve { fps: 10.0, t0: 0.0, level: vec![1, 2, 3], loudness: vec![4, 5, 6] };
-        for (id, version, voiced) in [("now", ANALYSIS_VERSION, true), ("old", ANALYSIS_VERSION - 1, true), ("mute", ANALYSIS_VERSION, false)] {
+        for (id, version, voiced) in [("now", ANALYSIS_VERSION, true), ("old", COMPATIBLE_FROM - 1, true), ("mute", ANALYSIS_VERSION, false)] {
             put(&c, &TrackAnalysis { song_id: id.into(), analysis_version: version, ..Default::default() }).unwrap();
             if voiced {
                 put_voice(&c, id, &curve).unwrap();

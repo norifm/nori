@@ -22,9 +22,7 @@ const AROUND: f64 = 0.7;
 const LAST: f64 = 15.;
 /// What singing that is not in the text costs before a line, for each frame. Text often leaves a verse out.
 const OTHER: f32 = 0.2;
-/// How much better the words fit the song than with the halves of the text swapped, for the square root of their letters:
-/// chance grows like that. Of 395 texts put to other songs one came over it and 99 in 100 stayed under 2.4. The words of 79
-/// songs in four languages came to 20 at the median and all but two over 8.
+/// How much better the words must fit the song in their own order, per square root of the letter count.
 const FITS: f32 = 5.;
 /// Line times are the song's when the words fit it near them nearly as well as anywhere, for each letter. Else they are
 /// those of another version, and the words are placed without them.
@@ -108,13 +106,26 @@ impl Chain {
         (known >= FEWEST && known as f64 >= KNOWN * all as f64).then_some(chain)
     }
 
-    /// The same lines, but the second half of them first: words that people sing, in the wrong places.
-    fn swapped(&self) -> Self {
-        let half = self.words.iter().map(|w| w.at).filter(|&at| self.lines[at]).min_by_key(|at| at.abs_diff(self.codes.len() / 2)).unwrap_or(0);
-        let (mut codes, mut lines) = (self.codes.clone(), self.lines.clone());
-        let end = codes.len();
-        codes.rotate_left(half);
-        lines[..end].rotate_left(half);
+    /// Compare with the lines in reverse order. Swapping halves leaves two copies of a chorus in place.
+    fn reversed(&self) -> Self {
+        let mut end = self.codes.len();
+        let mut codes = Vec::with_capacity(end);
+        let mut lines = Vec::with_capacity(end + 1);
+        for start in (0..end).rev().filter(|&i| self.lines[i]) {
+            codes.extend_from_slice(&self.codes[start..end]);
+            lines.extend_from_slice(&self.lines[start..end]);
+            end = start;
+        }
+        lines.push(true);
+        // A single line, a repeated line or a palindrome needs a different order within each line.
+        if codes == self.codes && lines == self.lines {
+            for line in self.words.chunk_by(|a, b| a.line == b.line) {
+                for [first, second] in line.as_chunks::<2>().0 {
+                    let end = second.at + second.len;
+                    codes[first.at..end].rotate_left(first.len);
+                }
+            }
+        }
         Self { words: Vec::new(), codes, lines, windows: None }
     }
 
@@ -203,10 +214,6 @@ impl<'a> Search<'a> {
         Self { chain, costs, sung, starts }
     }
 
-    fn window(&self, k: usize) -> (usize, usize) {
-        self.chain.windows.as_ref().map_or((0, usize::MAX), |w| (w[k].0 as usize, w[k].1 as usize))
-    }
-
     /// Two of them, for one frame to be worked out from the other.
     fn begin(&self) -> [Scores; 2] {
         let nowhere = vec![f32::NEG_INFINITY; self.chain.codes.len() + 1];
@@ -217,45 +224,49 @@ impl<'a> Search<'a> {
     }
 
     /// The frame `t` on from the first scores, which are the new ones then. Tells `back` how each letter was reached.
-    fn step(&self, t: usize, scores: &mut [Scores; 2], back: Option<&mut [u8]>) {
+    fn step(&self, t: usize, scores: &mut [Scores; 2], end: usize, left: usize, back: Option<&mut [u8]>) {
         let codes = &self.chain.codes;
         let mut row = [0.; 32];
         row[..KINDS].copy_from_slice(&self.sung.letters[t]);
         let (blank, help) = (row[BLANK], self.starts[t]);
         let passed = blank.max(-OTHER) - blank;
         let [s, new] = scores;
-        let (mut low, mut high) = (s.low, s.high);
-        while high < codes.len() && self.window(high).0 <= t {
-            high += 1;
-        }
-        while low < high && self.window(low).1 <= t {
-            low += 1;
+        // Each frame can advance by at most one letter. Keep only the scores that
+        // can still reach the known end of this stretch in the frames left.
+        let offset = end.saturating_sub(left);
+        let limit = end.min(t + 1);
+        let (mut low, mut high) = (offset, limit);
+        if let Some(windows) = &self.chain.windows {
+            high = s.high.min(limit);
+            while high < limit && windows[high].0 as usize <= t {
+                high += 1;
+            }
+            low = low.min(high).max(s.low);
+            while low < high && windows[low].1 as usize <= t {
+                low += 1;
+            }
         }
         let n = high - low;
-        let (wait, last, on) = (&s.wait[low..=high], &s.on[low..=high], &s.on[low + 1..=high]);
-        let (starts, again, passes) = (&self.costs.starts[low..high], &self.costs.again[low..high], &self.costs.passes[low..=high]);
-        for (to, ((wait, last), passes)) in new.wait[low..=high].iter_mut().zip(wait.iter().zip(last).zip(passes)) {
-            *to = most(*wait, *last) + blank + passes * passed;
-        }
-        let made = &mut new.on[low + 1..=high];
-        for (to, code) in made.iter_mut().zip(&codes[low..high]) {
-            *to = row[usize::from(*code) % 32];
-        }
+        new.wait[high] = most(s.wait[high], s.on[high]) + blank + self.costs.passes[high] * passed;
         // Slices of one length, which spares looking for the shortest at every letter.
-        let (made, wait, last, on, starts, again) = (&mut made[..n], &wait[..n], &last[..n], &on[..n], &starts[..n], &again[..n]);
+        let codes = &codes[low..high];
+        let (wait, last, on) = (&s.wait[low..high], &s.on[low..high], &s.on[low + 1..][..n]);
+        let (starts, again, passes) = (&self.costs.starts[low..high], &self.costs.again[low..high], &self.costs.passes[low..high]);
+        let (silent, made) = (&mut new.wait[low..high], &mut new.on[low + 1..][..n]);
         for k in 0..n {
+            silent[k] = most(wait[k], last[k]) + blank + passes[k] * passed;
             // A syllable only starts once.
-            made[k] += most(on[k], most(wait[k], last[k] + again[k]) + starts[k] * help);
+            made[k] = row[usize::from(codes[k]) % 32] + most(on[k], most(wait[k], last[k] + again[k]) + starts[k] * help);
         }
         if let Some(back) = back {
-            let to = &mut back[low..low + n];
+            let to = &mut back[low - offset..high - offset];
             for k in 0..n {
                 let follows = last[k] + again[k];
                 let enters = most(wait[k], follows) + starts[k] * help > on[k];
                 let how = if wait[k] >= follows { WAITED } else { FOLLOWED };
                 to[k] = if enters { how } else { 0 } | if last[k] > wait[k] { FELL } else { 0 };
             }
-            back[high] = if s.on[high] > s.wait[high] { FELL } else { 0 };
+            back[high - offset] = if s.on[high] > s.wait[high] { FELL } else { 0 };
         }
         // Behind their time, also from the frame before this one.
         new.wait[new.low..low].fill(f32::NEG_INFINITY);
@@ -266,23 +277,34 @@ impl<'a> Search<'a> {
 
     /// How well the chain fits the song at best; not finite when it does not fit in.
     fn total(&self) -> f32 {
+        let (letters, frames) = (self.chain.codes.len(), self.sung.letters.len());
+        if letters > frames {
+            return f32::NEG_INFINITY;
+        }
         let mut s = self.begin();
-        (0..self.sung.letters.len()).for_each(|t| self.step(t, &mut s, None));
+        (0..frames).for_each(|t| self.step(t, &mut s, letters, frames - t, None));
         s[0].end()
     }
 
     /// How well it fits, with the first frame of every letter and the one behind its last.
     fn run(&self) -> Option<(f32, Vec<(u32, u32)>)> {
         let (letters, frames) = (self.chain.codes.len(), self.sung.letters.len());
-        // As much memory for the scores kept as for one stretch's steps back.
-        let stretch = ((8 * frames) as f64).sqrt() as usize + 1;
+        if letters > frames {
+            return None;
+        }
+        // A stretch needs at most one letter per frame on the way back. Balance
+        // its triangle of steps against eight bytes per letter per saved score.
+        let saved = 8. * frames as f64;
+        let stretch = (saved * letters as f64).cbrt().max(saved.sqrt()) as usize + 1;
         let mut s = self.begin();
         let mut kept = Vec::with_capacity(frames / stretch + 1);
         for t in 0..frames {
             if t % stretch == 0 {
-                kept.push(s[0].clone());
+                // A line's time window can rule out most of the text.
+                let (low, high) = (s[0].low, s[0].high);
+                kept.push((low, s[0].wait[low..=high].to_vec(), s[0].on[low..=high].to_vec()));
             }
-            self.step(t, &mut s, None);
+            self.step(t, &mut s, letters, frames - t, None);
         }
         let total = s[0].end();
         if !total.is_finite() {
@@ -291,17 +313,33 @@ impl<'a> Search<'a> {
         let mut waits = s[0].wait[letters] >= s[0].on[letters];
         let mut k = if waits { letters } else { letters - 1 };
         let mut found = vec![(0, frames as u32); letters];
-        let mut back = vec![0u8; stretch * (letters + 1)];
-        for (part, first) in kept.into_iter().enumerate().rev() {
+        // Rows get narrower toward the end. Store them in reverse frame order.
+        let mut rows = vec![0; stretch + 1];
+        for left in 1..=stretch {
+            rows[left] = rows[left - 1] + left.min(letters) + 1;
+        }
+        let mut back = vec![0u8; rows[stretch]];
+        for (part, (low, wait, on)) in kept.into_iter().enumerate().rev() {
             let from = part * stretch;
             let to = (from + stretch).min(frames);
-            let mut s = self.begin();
-            s[0] = first;
-            for (t, row) in (from..to).zip(back.chunks_exact_mut(letters + 1)) {
-                self.step(t, &mut s, Some(row));
+            for row in &mut s {
+                row.wait.fill(f32::NEG_INFINITY);
+                row.on.fill(f32::NEG_INFINITY);
+                (row.low, row.high) = (0, 0);
+            }
+            let high = low + wait.len() - 1;
+            (s[0].low, s[0].high) = (low, high);
+            s[0].wait[low..=high].copy_from_slice(&wait);
+            s[0].on[low..=high].copy_from_slice(&on);
+            // k is the next letter while waiting and the current one while singing.
+            let end = if waits { k } else { k + 1 };
+            for t in from..to {
+                let left = to - t;
+                self.step(t, &mut s, end, left, Some(&mut back[rows[left - 1]..rows[left]]));
             }
             for t in (from..to).rev() {
-                let how = back[(t - from) * (letters + 1) + k];
+                let left = to - t;
+                let how = back[rows[left - 1] + k - end.saturating_sub(left)];
                 if waits {
                     if how & FELL != 0 {
                         k -= 1;
@@ -385,7 +423,7 @@ pub fn placed(lyrics: &Lyrics, sung: &Sung) -> Option<Lyrics> {
     // Without times the words are sought anywhere, and with them only when they do not fit there.
     let mut found = if lyrics.synced { None } else { Some(anywhere.run()?) };
     let free = found.as_ref().map_or_else(|| anywhere.total(), |f| f.0);
-    let other = Search::new(&chain.swapped(), sung, &starts).total();
+    let other = Search::new(&chain.reversed(), sung, &starts).total();
     // Neither is finite when there is no room for so many letters.
     if !free.is_finite() || free - other < FITS * letters.sqrt() {
         return None;
@@ -489,6 +527,23 @@ mod tests {
     }
 
     #[test]
+    fn a_letter_in_every_frame_crosses_checkpoints_without_a_blank() {
+        let codes: Vec<_> = (0..257).map(|i| 2 + (i % 2) as u8).collect();
+        let chain = Chain { lines: vec![false; codes.len() + 1], codes, ..Chain::default() };
+        let mut sung = Sung { letters: vec![[-2.; KINDS]; chain.codes.len()], events: vec![] };
+        let help = starts(&sung);
+        let search = Search::new(&chain, &sung, &help);
+        let (score, path) = search.run().unwrap();
+        assert_eq!(score, search.total());
+        assert!(path.iter().enumerate().all(|(i, &span)| span == (i as u32, i as u32 + 1)));
+
+        sung.letters.pop();
+        let short = Search::new(&chain, &sung, &help);
+        assert_eq!(short.total(), f32::NEG_INFINITY);
+        assert!(short.run().is_none());
+    }
+
+    #[test]
     fn plain_text_is_timed() {
         let mut text: Vec<&str> = VERSES.iter().map(|l| l.1).collect();
         text.insert(3, "");
@@ -523,6 +578,19 @@ mod tests {
         assert!(off(&placed(&timed(&VERSES, 8.), &song).unwrap(), &VERSES) <= 12);
         let lyrics = Lyrics { timing: LyricsTiming::DoesNotFit, ..timed(&VERSES, 3.) };
         assert!(off(&placed(&lyrics, &song).unwrap(), &VERSES) <= 12);
+    }
+
+    #[test]
+    fn both_copies_of_a_chorus_are_timed() {
+        let mut lines = VERSES;
+        for i in 0..3 {
+            lines[i + 3].1 = lines[i].1;
+        }
+        for repeated in [lines, VERSES.map(|(at, _)| (at, VERSES[0].1))] {
+            let lyrics = plain(&repeated.map(|l| l.1));
+            let found = placed(&lyrics, &heard(50., &repeated)).unwrap();
+            assert!(off(&found, &repeated) <= 12);
+        }
     }
 
     #[test]

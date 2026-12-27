@@ -15,8 +15,8 @@ use crate::key::ItemKey;
 use crate::pcm::{Encoding, Format};
 use crate::pipeline::{self, Reading as _, Remake, Sink, Songs};
 use crate::playlist::Playlist;
-use crate::transitions::{engine_plan, pick, whole_song, Skip, TransitionPrefs, WindowSong};
-use crate::types::{AutoMixSettings, TrackAnalysis, TransitionKind};
+use crate::transitions::{engine_plan, pick, whole_song, Parting, Skip, TransitionPrefs, WindowSong};
+use crate::types::{AutoMixSettings, HeldBack, TrackAnalysis, TransitionKind, TransitionPlan};
 
 pub use crate::pipeline::Sound;
 
@@ -267,6 +267,8 @@ pub struct Reading {
     at_us: i64,
     /// Not ready when first asked (still opening).
     opening: bool,
+    never: bool,
+    coarse: bool,
     /// Set once its bytes have all come ([`Tracks::arriving`]).
     arrived: Option<Arc<AtomicBool>>,
 }
@@ -274,7 +276,7 @@ pub struct Reading {
 impl Reading {
     /// Reads from `from_frame`; compressed audio starts at the packet a seek would land on.
     fn new(audio: &Audio, from_frame: i64) -> Reading {
-        let mut r = Reading { audio: audio.clone(), frame: from_frame, skip_to: from_frame, next_packet: 0, decoder: None, buf: Vec::new(), at_us: 0, opening: false, arrived: None };
+        let mut r = Reading { audio: audio.clone(), frame: from_frame, skip_to: from_frame, next_packet: 0, decoder: None, buf: Vec::new(), at_us: 0, opening: false, never: false, coarse: false, arrived: None };
         if let Audio::Coded { codec, rate, channels, setup, starts, .. } = audio {
             let mut d = Decoder::new(*codec, *rate, *channels, setup.as_deref().map(|s| s.as_slice()), false).expect("the codec opens");
             // Frames the decoder drops after a reset (MP3 delay, Opus 80 ms pre-roll).
@@ -306,7 +308,7 @@ impl pipeline::Reading for Reading {
     }
 
     fn ready(&mut self) -> bool {
-        !std::mem::take(&mut self.opening)
+        !self.never && !std::mem::take(&mut self.opening)
     }
 
     fn fetched(&mut self) -> bool {
@@ -359,6 +361,10 @@ impl pipeline::Reading for Reading {
     fn at_us(&self) -> i64 {
         self.at_us
     }
+
+    fn in_step(&self) -> bool {
+        !self.coarse
+    }
 }
 
 /// The songs the simulated player can open.
@@ -367,10 +373,21 @@ pub struct Tracks {
     pub list: Vec<Track>,
     /// Ids that fail to open.
     pub broken: Vec<String>,
+    /// Readings entered within a song are not in step with it ([`pipeline::Reading::in_step`]).
+    pub coarse: bool,
     /// Ids whose readings are ready a turn after they are opened.
     pub slow: Vec<String>,
+    /// Ids whose readings never get ready.
+    pub never: Vec<String>,
     /// Ids whose bytes keep coming in until the flag is set.
     pub arriving: Vec<(String, Arc<AtomicBool>)>,
+    /// Whether a song's singer is taken out of its opening when asked for: at once, or never done with.
+    pub apart: Option<bool>,
+    /// Ids whose opening was asked for without its singer, and the passages never done with.
+    pub asked_apart: Vec<String>,
+    pub kept_apart: Vec<std::sync::Weak<crate::apart::Passage>>,
+    /// Which copies of the songs are here ([`Songs::source_key`]).
+    pub copy: Option<String>,
     /// Ids the player asked to prefetch, in order.
     pub ahead: Vec<String>,
 }
@@ -404,6 +421,8 @@ impl Songs for Tracks {
         }
         let audio = &self.get(id).audio;
         let mut r = Reading::new(audio, from_ms * audio.format().rate as i64 / 1000);
+        r.coarse = self.coarse && from_ms > 0;
+        r.never = self.never.iter().any(|s| s == id);
         r.opening = self.slow.iter().any(|s| s == id);
         r.arrived = self.arriving.iter().find(|(a, _)| a == id).map(|(_, f)| f.clone());
         Ok(r)
@@ -411,6 +430,23 @@ impl Songs for Tracks {
 
     fn about(&self, id: &ItemKey) -> WindowSong {
         self.get(&id.id).window_song()
+    }
+
+    fn source_key(&self, _: &ItemKey) -> Option<String> {
+        self.copy.clone()
+    }
+
+    fn apart(&mut self, id: &ItemKey, passage: &Arc<crate::apart::Passage>) -> bool {
+        let Some(done) = self.apart else { return false };
+        self.asked_apart.push(id.id.clone());
+        if done {
+            if let Some(mut work) = crate::apart::Work::new(passage.clone(), || self.open(id, 0, crate::pipeline::Patience::Full).ok()) {
+                while work.step() != crate::apart::Step::Done {}
+            }
+        } else {
+            self.kept_apart.push(Arc::downgrade(passage));
+        }
+        true
     }
 
     fn upcoming(&mut self, id: &ItemKey) {
@@ -693,6 +729,12 @@ pub struct App {
     pub now_ms: i64,
     /// The last "no transition" answer, by queue entry, logged once.
     none: Option<(u64, Option<Skip>)>,
+    /// The next song's singer waits in every mix.
+    pub held_back: Option<HeldBack>,
+    /// A mix that begins at the first ms of the song and has it without its singer from the second on is the better one.
+    pub parts: Option<(i64, i64)>,
+    /// What the player said of the endings, in order.
+    pub partings: Vec<(u64, Parting)>,
     /// Analyse the playing song (slow in debug builds).
     pub measure_playing: bool,
     /// Analyse the songs ahead whole, on the player's thread (where the app's measurer would).
@@ -735,6 +777,9 @@ impl App {
             splices: Vec::new(),
             now_ms: 0,
             none: None,
+            held_back: None,
+            parts: None,
+            partings: Vec::new(),
             measure_playing: false,
             measure_ahead: true,
             gains: Default::default(),
@@ -769,6 +814,10 @@ impl Default for App {
 }
 
 impl Host for App {
+    fn parting(&mut self, _: &ItemKey, seq: u64, parting: Parting) {
+        self.partings.push((seq, parting));
+    }
+
     fn plan_for(&mut self, outgoing: &ItemKey, seq: u64) -> Option<Plan> {
         let chosen = match pick(&self.prefs, self.transitions_off, &self.window, &self.seqs, seq, self.shuffling) {
             Err(skip) => {
@@ -785,9 +834,19 @@ impl Host for App {
         let (a, b) = if self.prefs.auto_mix { (self.analyses.get(&o.id.id), self.analyses.get(&n.id.id)) } else { (None, None) };
         let gapless = chosen.gapless(a, b, o.duration_ms, n.duration_ms);
         let settings = AutoMixSettings { gapless, previous: self.kinds_into.get(&seq).copied(), ..chosen.settings };
-        let t = plan::plan(a, b, o.duration_ms, n.duration_ms, &settings);
+        let mut t = plan::plan(a, b, o.duration_ms, n.duration_ms, &settings);
+        t.held_back = self.held_back.or(t.held_back);
         self.kinds_into.insert(self.seqs[chosen.next], t.kind);
-        let p = engine_plan(&t, &n.id);
+        let mut p = engine_plan(&t, &n.id);
+        let parting = self.partings.iter().rev().find(|(s, _)| *s == seq).map_or(Parting::Open, |(_, parting)| *parting);
+        if let (Some(p), Some((out_start_ms, from))) = (p.as_mut(), self.parts.filter(|_| parting != Parting::Refused)) {
+            let parted = TransitionPlan { out_start_ms, out_unsung_from_ms: Some(from), ..t.clone() };
+            if parting == Parting::Ready {
+                p.mixer = parted;
+            } else {
+                p.parted = Some(Box::new(parted));
+            }
+        }
         let line = match &p {
             None => format!("planFor: gapless ({})", t.reason),
             Some(_) => format!("transition {} -> {}: {:?} {} ms at {}, tempo x{:.3}, heard from {} ms ({})", o.title, n.title, t.kind, t.duration_ms, t.out_start_ms, t.tempo_ratio, t.in_heard_ms(), t.reason),

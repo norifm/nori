@@ -629,7 +629,8 @@ impl Engine {
         let pressed = Arc::new(AtomicU32::new(0));
         let fetching = Arc::new(fetching_on(&clock));
         let timer = clock.clone();
-        let w = worker(library, app, queue, output, None, config, clock, rx, tx.clone(), Box::new(wake.clone()), events, (status.clone(), pressed.clone()), fetching.clone());
+        let mut w = worker(library, app, queue, output, None, config, clock, rx, tx.clone(), Box::new(wake.clone()), events, (status.clone(), pressed.clone()), fetching.clone());
+        w.p.tracks.turns = Some(Default::default());
         let engine = Engine { tx, join: Mutex::new(None), status, pressed, jumps: AtomicU64::new(0), plays: AtomicU64::new(0), wake: Box::new(wake), fetching, now_us: Box::new(move || timer.now_us()) };
         (engine, Driven(w))
     }
@@ -1226,7 +1227,9 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Driven<L, A, Q, E,
     /// Takes the commands sent and plays on: ms until the next turn is due (`None`: when woken), or
     /// `None` once the engine stopped.
     pub fn turn(&mut self) -> Option<Option<i64>> {
-        self.0.step()
+        let next = self.0.step()?;
+        let apart = self.0.p.tracks.turns.as_mut().and_then(crate::apart::Turns::turn);
+        Some([next, apart].into_iter().flatten().min())
     }
 
     /// The sound installed in the sample processor after the last turn.

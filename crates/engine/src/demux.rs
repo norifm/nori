@@ -248,6 +248,8 @@ enum Mode {
 struct Spec<'a> {
     hint: Option<&'a str>,
     from_ms: i64,
+    /// A passage may skip to here only if the samples match decoding from the start.
+    passage_ms: i64,
     /// The tagged length, for a container that does not say.
     duration_ms: Option<i64>,
     encoding: Encoding,
@@ -271,7 +273,7 @@ struct Spec<'a> {
 
 impl<'a> Spec<'a> {
     fn new(hint: Option<&'a str>, from_ms: i64, duration_ms: Option<i64>, encoding: Encoding, mode: Mode) -> Self {
-        Spec { hint, from_ms, duration_ms, encoding, mode, whole: true, sized: true, skip_tag: false, platform: Platform::default(), offset_ms: 0, target_kbps: None, enter: None }
+        Spec { hint, from_ms, passage_ms: 0, duration_ms, encoding, mode, whole: true, sized: true, skip_tag: false, platform: Platform::default(), offset_ms: 0, target_kbps: None, enter: None }
     }
 
     /// Song `from_ms` (of `duration_ms`) in a source that starts at song time `offset_ms` when `started`
@@ -541,6 +543,10 @@ struct Stream {
     stamps: (i64, i64),
     /// Its cues say where to enter it ([`crate::webm::cues_open_clusters`]).
     cued: bool,
+    /// It was asked for bytes that are not at hand ([`Loader::held_reader`]).
+    missed: Arc<AtomicBool>,
+    /// See [`Reading::in_step`].
+    in_step: bool,
 }
 
 /// Converts float audio from one rate and channel count to another.
@@ -578,7 +584,7 @@ impl Stream {
     }
 
     fn open_unguarded(source: Box<dyn MediaSource>, spec: Spec) -> Result<Stream, String> {
-        let Spec { hint, from_ms, duration_ms, encoding, mode, whole, sized, skip_tag, platform, offset_ms, target_kbps, enter } = spec;
+        let Spec { hint, from_ms, passage_ms, duration_ms, encoding, mode, whole, sized, skip_tag, platform, offset_ms, target_kbps, enter } = spec;
         // Entered at the fragment of its time, and the ticks its stamps are then short by.
         let (mut source, behind) = match enter.filter(|_| sized && from_ms > 0) {
             Some(enter) => crate::fragment::entered(source, &|| enter(from_ms), from_ms).map_err(|e| e.to_string())?,
@@ -600,9 +606,11 @@ impl Stream {
         // A FLAC song's stream info, which an output decoding its packets reads first.
         let flac_info = if packets { crate::flac::head(&mut *source).ok().flatten().map(|h| h.info) } else { None };
         source.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
-        // A FLAC song opened at a time starts at that time's frame.
-        let (source, landed) = match byte_len.filter(|_| sized && from_ms > 0) {
-            Some(len) => crate::flac::landed(source, len, from_ms).map_err(|e| e.to_string())?,
+        // A passage can start at a numbered FLAC frame or a WAV sample. Other codecs may need
+        // the decoder's history. If the FLAC frame isn't found, read from the start as well.
+        let lossless_ms = if passage_ms > 0 && whole && source.is_seekable() { passage_ms } else { from_ms };
+        let (source, landed) = match byte_len.filter(|_| sized && lossless_ms > 0) {
+            Some(len) => crate::flac::landed(source, len, lossless_ms).map_err(|e| e.to_string())?,
             None => (source, None),
         };
         // A fragmented MP4 with an index starts at that time's fragment.
@@ -758,11 +766,14 @@ impl Stream {
             ticks,
             stamps: (1, 1),
             cued,
+            missed: Arc::default(),
+            in_step: offset_ms == 0 && (from_ms <= 0 || seek_mode == SeekMode::Accurate),
         };
         match landed {
             Some(ts) => (d.skip_to, d.frame) = (ts as i64, None),
             None if codec == Some(Codec::Opus) && mp4.is_none() => d.start_opus(from_ms.max(0))?,
             None if from_ms > 0 => d.seek(from_ms, seek_mode)?,
+            None if lossless_ms > 0 && matches!(d.reader, Packets::Wav(_)) => d.seek(lossless_ms, SeekMode::Accurate)?,
             None => {}
         }
         if d.ended {
@@ -1619,6 +1630,24 @@ impl Demuxed {
         Ok(Demuxed { state: State::Open(Box::new(s)), loader: None })
     }
 
+    /// The file's samples starting no later than the passage's warm-up.
+    pub(crate) fn for_passage(source: Box<dyn MediaSource>, hint: Option<&str>, passage_ms: i64, duration_ms: Option<i64>, encoding: Encoding, platform: Platform) -> Option<Demuxed> {
+        let s = Stream::open(source, Spec { passage_ms, platform, ..Spec::new(hint, 0, duration_ms, encoding, Mode::Play) }).ok()?;
+        Some(Demuxed { state: State::Open(Box::new(s)), loader: None })
+    }
+
+    /// Reads the same samples as [`Demuxed::load`] without moving what the loader fetches.
+    /// Returns None if opening the song requires bytes the loader doesn't have.
+    pub(crate) fn again(loader: &Arc<Loader>, hint: Option<&str>, passage_ms: i64, duration_ms: Option<i64>, estimated: bool, encoding: Encoding, platform: Platform) -> Option<Demuxed> {
+        let whole = loader.complete();
+        let (held, missed) = loader.held_reader();
+        let mut s = Stream::open(Box::new(held), Spec { passage_ms, whole, sized: !estimated || whole, platform, ..Spec::new(hint, 0, duration_ms, encoding, Mode::Play) }).ok()?;
+        // A reader that got by without them may have missed what is cut from the song's start.
+        let there = !missed.load(Ordering::Acquire) && !s.cut_short;
+        s.missed = missed;
+        there.then(|| Demuxed { state: State::Open(Box::new(s)), loader: None })
+    }
+
     /// [`Demuxed::open`] as undecoded packets ([`Demuxed::packet`]).
     pub fn open_packets(source: Box<dyn MediaSource>, hint: Option<&str>, from_ms: i64, duration_ms: Option<i64>) -> Result<Demuxed, String> {
         let s = Stream::open(source, Spec::new(hint, from_ms, duration_ms, Encoding::Pcm16, Mode::Packets))?;
@@ -1882,6 +1911,7 @@ impl Reading for Demuxed {
             // Ended early because the bytes stopped, or read through without a frame.
             State::Open(s) if s.ended => self.loader_failure().or_else(|| {
                 s.decode_failure
+                    .or_else(|| s.missed.load(Ordering::Acquire).then_some("Its bytes are not at hand"))
                     .or_else(|| (s.frame == Some(0)).then_some("The audio track contains no decodable frames"))
                     .map(|why| (PlaybackError::Audio, why.into()))
             }),
@@ -1907,6 +1937,10 @@ impl Reading for Demuxed {
 
     fn at_us(&self) -> i64 {
         self.stream().map_or(0, Stream::at_us)
+    }
+
+    fn in_step(&self) -> bool {
+        self.stream().is_some_and(|s| s.in_step)
     }
 
     fn bits(&self) -> u32 {
@@ -1975,6 +2009,59 @@ mod tests {
             out.extend_from_slice(d.buffer());
         }
         out
+    }
+
+    #[test]
+    fn a_late_passage_skips_the_prefix_without_changing_samples() {
+        use crate::testing::{flac, sine, wav};
+        use std::sync::atomic::AtomicUsize;
+
+        struct Counted(io::Cursor<Vec<u8>>, Arc<AtomicUsize>);
+
+        impl Read for Counted {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let n = self.0.read(buf)?;
+                self.1.fetch_add(n, Ordering::Relaxed);
+                Ok(n)
+            }
+        }
+
+        impl Seek for Counted {
+            fn seek(&mut self, at: SeekFrom) -> io::Result<u64> {
+                self.0.seek(at)
+            }
+        }
+
+        impl MediaSource for Counted {
+            fn is_seekable(&self) -> bool {
+                true
+            }
+            fn byte_len(&self) -> Option<u64> {
+                self.0.byte_len()
+            }
+        }
+
+        let rate = 44_100;
+        let samples = sine(rate, 431.23, 12.0, 12_000.0);
+        // Between two frames. The first is kept so the passage can round to the nearest.
+        let ms = 10_237;
+        let frame = ms * i64::from(rate) / 1000;
+        for bytes in [wav(rate, &samples), flac(rate, &samples, Some(2)), flac(rate, &samples, None)] {
+            let read = Arc::new(AtomicUsize::new(0));
+            let source = || Box::new(Counted(io::Cursor::new(bytes.clone()), read.clone()));
+            let whole = decoded(Demuxed::open(source(), None, 0, None, Encoding::Pcm16, Platform::default()).unwrap());
+            let full = read.swap(0, Ordering::Relaxed);
+            let passage = Demuxed::for_passage(source(), None, ms, None, Encoding::Pcm16, Platform::default()).unwrap();
+            let (codec, at) = (passage.compression().unwrap(), passage.at_us());
+            let tail = decoded(passage);
+            let part = read.load(Ordering::Relaxed);
+            assert_eq!(at, frame * 1_000_000 / i64::from(rate), "{codec}");
+            assert!(tail == whole[frame as usize * 4..], "{codec}: different samples");
+            assert!(part < full / 4, "{codec}: read {part} of {full} bytes");
+
+            let sequential = Demuxed::for_passage(Box::new(Unsized(source())), None, ms, None, Encoding::Pcm16, Platform::default()).unwrap();
+            assert!(decoded(sequential) == whole, "{codec}: unseekable source must start at zero");
+        }
     }
 
     #[test]

@@ -7389,8 +7389,11 @@ fn lyrics_pick(l: &SongLyrics) -> Option<LyricsPick> {
     Some(LyricsPick { lyrics: nori_model::Lyrics { timing: l.timing, ..l.lyrics.clone() }, origin })
 }
 
-/// The transition planned out of list index `from`, as a jam's guests get it.
+/// The transition planned out of list index `from`, as a jam's guests get it: once it is settled which one it is.
 fn mix_of(from: u32, plan: &Plan) -> Option<Mix> {
+    if plan.parted.is_some() {
+        return None;
+    }
     Some(Mix { from, into: plan.incoming_id.id.clone(), plan: serde_json::to_string(&plan.mixer).ok()? ,
         position_ms: None,
         rate: None})
@@ -9803,6 +9806,12 @@ mod tests {
         let entries = [Entry { index: 4, id: "s1".into(), ..Default::default() }, Entry { index: 5, id: "s2".into(), ..Default::default() }];
         let mix = mix_of(4, &plan).unwrap();
         let wire: Mix = serde_json::from_str(&serde_json::to_string(&mix).unwrap()).unwrap();
+        // A plan from a device that knows of no old singer to take out has no such field, and one that does keeps it.
+        assert!(!wire.plan.contains("unsung"));
+        let open = Plan { parted: Some(Box::new(TransitionPlan { out_unsung_from_ms: Some(190_000), ..t })), ..plan.clone() };
+        assert_eq!(mix_of(4, &open), None, "not settled yet");
+        let swap = Plan { mixer: *open.parted.unwrap(), parted: None, ..open };
+        assert_eq!(plan_of(&mix_of(4, &swap).unwrap(), &entries).unwrap().1, swap);
         assert_eq!(plan_of(&wire, &entries), Some((ItemKey::own("s1"), plan)));
         assert_eq!(plan_of(&Mix { from: 9, ..wire }, &entries), None, "not in the queue window");
     }

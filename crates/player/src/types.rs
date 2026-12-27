@@ -267,7 +267,7 @@ impl MixStyle {
         }
     }
 
-    /// The most a song's tempo is changed to match the other's, percent.
+    /// The preset's starting tempo limit, percent.
     pub fn tempo_pct(self) -> f32 {
         match self {
             MixStyle::Smooth => 6.0,
@@ -282,7 +282,8 @@ pub struct AutoMixSettings {
     /// Longest overlap in seconds. A solo tempo glide can start before it.
     pub max_transition_s: f32,
     pub beat_match: bool,
-    /// Largest tempo change applied to the incoming track, percent.
+    /// Tempo limit in percent. At the DJ preset with pitch preserved,
+    /// the decks can meet between tempos and follow local beat drift.
     pub max_tempo_change_pct: f32,
     pub bass_swap: bool,
     pub filter_effects: bool,
@@ -300,6 +301,9 @@ pub struct AutoMixSettings {
     pub style: MixStyle,
     /// The kind of the transition before this one: a marked move is not heard twice in a row.
     pub previous: Option<TransitionKind>,
+    /// The old song may play on without its singer ([`TransitionPlan::out_unsung_from_ms`]): asked for by
+    /// [`crate::transitions::plans`], which has another plan for when it cannot.
+    pub part_singers: bool,
 }
 
 impl Default for AutoMixSettings {
@@ -317,6 +321,7 @@ impl Default for AutoMixSettings {
             in_tag_bpm: 0.0,
             style: MixStyle::Smooth,
             previous: None,
+            part_singers: false,
         }
     }
 }
@@ -540,6 +545,9 @@ pub struct Reverb {
     pub decay_s: f32,
     pub wet_db: f32,
     pub low_cut_hz: f32,
+    /// Once the send closes, sustain just its reflections for this long.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub freeze_ms: i64,
     /// Feed the room from both decks and cover a pause in their combined level.
     /// A reverb wash keeps its planned accent over the send window.
     #[cfg_attr(feature = "serde", serde(default))]
@@ -860,6 +868,9 @@ pub struct TransitionPlan {
     /// plans and unmeasured tracks use the crossing of the two faders.
     #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
     pub takeover_ms: Option<i64>,
+    /// The outgoing song plays on without its singer from here, ms of the song, between two lines: the incoming one sings.
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+    pub out_unsung_from_ms: Option<i64>,
     /// Why this plan, for logs.
     pub reason: String,
 }
@@ -869,6 +880,12 @@ impl TransitionPlan {
     pub fn in_heard_ms(&self) -> i64 {
         let start = if self.in_fade_start_ms < 0 || self.in_fade_end_ms < self.in_fade_start_ms { 0 } else { self.in_fade_start_ms };
         start.max(self.in_delay_ms).clamp(0, self.duration_ms.max(0))
+    }
+
+    /// Whether the outgoing song has its singer `t_ms` into the transition.
+    #[cfg(feature = "std")]
+    pub(crate) fn out_sung(&self, t_ms: f64) -> bool {
+        self.out_unsung_from_ms.is_none_or(|from| self.out_start_ms as f64 + self.out_heard_ms(t_ms) < from as f64)
     }
 
     /// The same transition over `duration_ms`: every relative time scaled to it. An incoming loop is
@@ -888,6 +905,9 @@ impl TransitionPlan {
         }
         if let Some(tail) = self.out_tail.as_mut() {
             at(&mut tail.end_ms);
+        }
+        if let Some(r) = self.reverb.as_mut() {
+            at(&mut r.freeze_ms);
         }
         if let Some(s) = self.bass_swap.as_mut() {
             at(&mut s.at_ms);
@@ -1010,6 +1030,7 @@ impl TransitionPlan {
             in_key,
             in_rates,
             out_rates,
+            out_unsung_from_ms,
         } = self;
         (*out_start_ms, *in_start_ms, *duration_ms, *tempo_ramp_ms, *out_fade_start_ms, *out_fade_end_ms, *in_fade_start_ms, *in_fade_end_ms, *out_loop)
             == (o.out_start_ms, o.in_start_ms, o.duration_ms, o.tempo_ramp_ms, o.out_fade_start_ms, o.out_fade_end_ms, o.in_fade_start_ms, o.in_fade_end_ms, o.out_loop)
@@ -1021,7 +1042,7 @@ impl TransitionPlan {
             && (*in_low_pass, *in_high_pass, *mid_dip, *reverb) == (o.in_low_pass, o.in_high_pass, o.mid_dip, o.reverb)
             && (*out_eq, *in_eq, *noise) == (o.out_eq, o.in_eq, o.noise)
             && (*in_delay_ms, *out_glide, *brake, *roll, *in_key) == (o.in_delay_ms, o.out_glide, o.brake, o.roll, o.in_key)
-            && (in_rates, out_rates, out_tail) == (&o.in_rates, &o.out_rates, &o.out_tail)
+            && (in_rates, out_rates, out_tail, out_unsung_from_ms) == (&o.in_rates, &o.out_rates, &o.out_tail, &o.out_unsung_from_ms)
     }
 
     /// Where the tempo changes: from `tempo_ratio` to 1 over (start, length) ms of the transition, the bend or
@@ -1052,19 +1073,22 @@ impl TransitionPlan {
     /// Incoming song time the deck plays in the first `t_ms` of the transition, the loop's repeats counted
     /// as played; none before `in_delay_ms`.
     pub fn in_played_ms(&self, t_ms: f64) -> f64 {
-        let (r, (from, len)) = (self.tempo_ratio, self.glide());
-        let played = |t: f64| {
-            if !self.in_rates.is_empty() {
-                return self.rates_played(t);
-            }
-            if t <= from {
-                return t * r;
-            }
-            let ramp = (t - from).min(len);
-            from * r + ramp * (r + self.in_ratio_at(from + ramp)) / 2.0 + (t - from - ramp)
-        };
         let delay = self.in_delay_ms.max(0) as f64;
-        (played(t_ms.max(delay)) - played(delay)).max(0.0)
+        (self.tempo_played_ms(t_ms.max(delay)) - self.tempo_played_ms(delay)).max(0.0)
+    }
+
+    /// Integrate the tempo from the start of the mix. Under a bend the
+    /// outgoing deck follows it even while the incoming deck waits.
+    fn tempo_played_ms(&self, t: f64) -> f64 {
+        if !self.in_rates.is_empty() {
+            return self.rates_played(t);
+        }
+        let (r, (from, len)) = (self.tempo_ratio, self.glide());
+        if t <= from {
+            return t * r;
+        }
+        let ramp = (t - from).min(len);
+        from * r + ramp * (r + self.in_ratio_at(from + ramp)) / 2.0 + (t - from - ramp)
     }
 
     /// The speed `in_rates` give `t_ms` into the transition; None without them.
@@ -1096,18 +1120,18 @@ impl TransitionPlan {
     /// loop, the first time ([`TransitionPlan::in_song_ms`] inverted).
     pub fn wall_of_in_song(&self, song_ms: f64) -> f64 {
         let looped = self.in_loop.filter(|l| song_ms >= l.ms as f64 * self.tempo_ratio).map_or(0.0, |_| self.repeats_ms() as f64 * self.tempo_ratio);
-        self.wall_of_in_played(song_ms + looped)
+        self.wall_of_tempo(song_ms + looped, self.in_delay_ms.max(0) as f64)
     }
 
-    /// [`TransitionPlan::in_played_ms`] inverted.
-    fn wall_of_in_played(&self, played_ms: f64) -> f64 {
+    /// When the tempo curve has played `played_ms` since this deck started.
+    fn wall_of_tempo(&self, played_ms: f64, delay_ms: f64) -> f64 {
         if played_ms <= 0.0 {
             return 0.0;
         }
         let (from, len) = self.glide();
         let glide = [Rate { at_ms: from, speed: self.tempo_ratio }, Rate { at_ms: from + len, speed: 1.0 }];
         let rates = if self.in_rates.is_empty() { &glide[..] } else { &self.in_rates[..] };
-        time_played(rates, played_ms + played(rates, self.in_delay_ms.max(0) as f64))
+        time_played(rates, played_ms + played(rates, delay_ms))
     }
 
     /// The transition time at which the outgoing song's `song_ms` past `out_start_ms` is heard
@@ -1121,7 +1145,7 @@ impl TransitionPlan {
             return time_played(&self.out_rates, song_ms);
         }
         match (self.bend, self.out_glide) {
-            (Some(_), _) if self.tempo_ratio > 0.0 => self.wall_of_in_played(song_ms * self.tempo_ratio),
+            (Some(_), _) if self.tempo_ratio > 0.0 => self.wall_of_tempo(song_ms * self.tempo_ratio, 0.0),
             (None, Some(g)) => {
                 let (a, b) = (g.window.start_ms as f64, g.window.end_ms.max(g.window.start_ms) as f64);
                 time_played(&[Rate { at_ms: a, speed: 1.0 }, Rate { at_ms: b, speed: g.to }], song_ms)
@@ -1168,7 +1192,7 @@ impl TransitionPlan {
             return played(&self.out_rates, t);
         }
         match (self.bend, self.out_glide) {
-            (Some(_), _) if self.tempo_ratio > 0.0 => self.in_played_ms(t_ms) / self.tempo_ratio,
+            (Some(_), _) if self.tempo_ratio > 0.0 => self.tempo_played_ms(t) / self.tempo_ratio,
             (None, Some(g)) => {
                 let (a, b) = (g.window.start_ms as f64, g.window.end_ms.max(g.window.start_ms) as f64);
                 let ramp = (t.clamp(a, b) - a).max(0.0);

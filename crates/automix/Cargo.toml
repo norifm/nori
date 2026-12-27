@@ -18,4 +18,4 @@ nori-tasks = { path = "../tasks" }
 [dev-dependencies]
 nori-testdir = { path = "../testdir" }
 # Test songs to measure.
-nori-player = { path = "../player", features = ["synth"] }
+nori-player = { path = "../player", features = ["synth", "neural-beats"] }

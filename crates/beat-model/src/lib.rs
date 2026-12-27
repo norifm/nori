@@ -5,8 +5,8 @@
 #![no_std]
 
 /// The beats, bars, parts and singing at a song's ends.
-pub static ENDS: [u8; 9_593_264] = *include_bytes!("../tracker.weights");
+pub static ENDS: [u8; 7_596_618] = *include_bytes!("../tracker.weights");
 /// The singer told from the band.
-pub static SOLO: [u8; 5_268_608] = *include_bytes!("../solo.weights");
+pub static SOLO: &[u8] = include_bytes!("../solo.weights");
 /// The letters sung in a song, for its lyrics.
-pub static LETTERS: [u8; 3_217_536] = *include_bytes!("../letters.weights");
+pub static LETTERS: [u8; 2_468_071] = *include_bytes!("../letters.weights");

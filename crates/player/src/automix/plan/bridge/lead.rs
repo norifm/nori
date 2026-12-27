@@ -106,6 +106,37 @@ pub(super) fn count_in(head: &Levels, start: i64, last: f32, sung: bool) -> Opti
     (lift >= 3.0).then_some((lift, p.length))
 }
 
+/// An exposed first line in a DJ transition is already the new lead.
+/// Ease from its opening level to its peak and drop the lift before the band.
+pub(in super::super) fn lift_first_line(m: &mut TransitionPlan, b: &TrackAnalysis) -> bool {
+    if m.opening.is_some() || m.in_start_ms > b.vocal_start_ms + plan::MIN_FADE_MS
+        || m.in_fade_start_ms != m.in_delay_ms || m.in_fade_end_ms <= m.in_fade_start_ms {
+        return false;
+    }
+    let Some(head) = &b.head else { return false };
+    let levels = Levels { start: 0, data: &head.levels };
+    let Some(p) = Pickup::measure(&levels, m.in_start_ms) else { return false };
+    let start_ms = m.in_fade_start_ms;
+    // A word followed by a breath can be much louder than its first
+    // second. Set the gain from the word and let its attack through.
+    let word = levels.db(m.in_start_ms, 1).filter(|&db| db >= p.first + 3.0 && p.low <= p.first - 20.0 && p.length >= 2_000);
+    let (length, target, from_db, fade) = if let Some(db) = word {
+        let length = (p.length - 2 * STEP).min(m.duration_ms - start_ms);
+        if length < 1_500 { return false; }
+        (length, b.lufs, (b.lufs - db).clamp(0.0, 6.0), plan::DECLICK_MS as i64)
+    } else {
+        let target = b.lufs - 4.0;
+        let lift = (target - p.first).min(18.0);
+        if lift < 3.0 || start_ms + p.length > m.duration_ms { return false; }
+        (p.length, target, lift, plan::MIN_FADE_MS)
+    };
+    let window = Window { start_ms, end_ms: start_ms + length };
+    let to_db = (target - p.peak).clamp(0.0, from_db);
+    m.opening = Some(Opening::Lead { window, from_db, to_db });
+    m.in_fade_end_ms = m.in_fade_end_ms.min(start_ms + fade);
+    true
+}
+
 /// The first few words can be too soft to identify. When a vocal
 /// starts inside the quiet phrase, keep that phrase together.
 pub(super) fn protect(b: &mut TrackAnalysis) {

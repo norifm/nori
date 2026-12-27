@@ -378,6 +378,82 @@ impl Kept {
     }
 }
 
+/// Moving a whole intro later needs positive evidence after the fader
+/// opens. The cue itself sits at song position zero throughout the delay.
+pub(super) fn entrance_holds(p: &TransitionPlan, beats: &Kept, swap: f64) -> bool {
+    let inc = &beats.inc[beats.inc.partition_point(|x| x.at_ms <= p.in_start_ms)..];
+    !beats.out.is_empty() && !inc.is_empty()
+        && matches!(paired(p, &beats.out, inc, swap), Ok(Some(pairs)) if locked(p, &pairs))
+}
+
+/// The last hit or two are too few to fit a tempo curve. A pickup
+/// can still take them on the existing clock if the preceding beats
+/// have the same spacing and every shared hit meets its partner.
+pub(super) fn last_hits(p: &TransitionPlan, beats: &Kept) -> bool {
+    let at = |x: &Beat| p.wall_of_out_song((x.at_ms - p.out_start_ms) as f64);
+    let first = beats.out.partition_point(|x| at(x) < p.in_delay_ms as f64);
+    let left = &beats.out[first..];
+    if first < 2 || !(1..MIN_CHECK_PAIRS).contains(&left.len()) || !left.iter().any(|x| x.sure)
+        || at(&left[left.len() - 1]) > p.out_heard_until_ms() {
+        return false;
+    }
+    let right = &beats.inc[beats.inc.partition_point(|x| x.at_ms <= p.in_start_ms)..];
+    if right.len() < left.len() + 2 || !right.iter().take(5).any(|x| x.sure) { return false; }
+    let time = |x: &Beat| p.wall_of_in_song((x.at_ms - p.in_start_ms) as f64);
+    let step = time(&right[1]) - time(&right[0]);
+    if beats.out[first - 2..].windows(2).any(|s| (at(&s[1]) - at(&s[0]) - step).abs() > LOCK_SOFT_MS) {
+        return false;
+    }
+    let mut apart = [(0.0, false); MIN_CHECK_PAIRS - 1];
+    for ((gap, x), y) in apart.iter_mut().zip(left).zip(right) {
+        *gap = (time(y) - at(x), x.sure && y.sure);
+    }
+    together(&apart[..left.len()])
+}
+
+/// Fit the last two live hits to a double-time pickup. A slowing
+/// final beat can lie outside the steady run used to set the tempo.
+/// Intersect the two allowed start windows on the original clock.
+pub(super) fn last_pair(p: &TransitionPlan, old: &TrackAnalysis, new: &TrackAnalysis, cue: i64, delay: i64) -> Option<i64> {
+    let [.., previous, first, last] = old.outro_beats.as_slice() else { return None };
+    let [down, _, next, ..] = new.intro_beats.as_slice() else { return None };
+    let out = |t| p.wall_of_out_song((t - p.out_start_ms) as f64);
+    if !first.downbeat || !last.sure || !down.downbeat || !down.sure || down.at_ms < cue
+        || out(last.at_ms) > p.out_heard_until_ms() || out(previous.at_ms) >= delay as f64 {
+        return None;
+    }
+    let window = |a: &Beat, b: &Beat| {
+        let room = if a.sure { LOCK_SURE_MS } else { LOCK_SOFT_MS };
+        let start = |d| p.wall_of_in_song(p.in_song_ms(out(a.at_ms) + d) - (b.at_ms - cue) as f64);
+        (start(-room).ceil() as i64, start(room).floor() as i64)
+    };
+    let (a, b) = window(first, down);
+    let (x, y) = window(last, next);
+    let lo = a.max(x).max(delay - 2 * LOCK_SOFT_MS as i64);
+    let hi = b.min(y).min(delay + 2 * LOCK_SOFT_MS as i64);
+    (lo <= hi && out(previous.at_ms) < lo as f64).then(|| delay.clamp(lo, hi))
+}
+
+/// A pickup on the last downbeat may leave just one shared beat,
+/// too few for a lock. Check the two attacks leading to it and the
+/// first two beats of the double-time answer on the playback clock.
+pub(super) fn last_downbeat(p: &TransitionPlan, beats: &Kept, at: i64, beat: f64) -> bool {
+    let [first, second, ..] = beats.inc.as_slice() else { return false };
+    let near = |x: f64, y: f64| (x - y).abs() <= LOCK_SURE_MS;
+    let at = at as f64;
+    let end = p.out_heard_until_ms() - at;
+    if !(0.5 * beat..=1.5 * beat).contains(&end) || !first.downbeat || !first.sure || !second.sure
+        || !near(first.at_ms as f64 / p.tempo_ratio, 0.5 * beat)
+        || !near(second.at_ms as f64 / p.tempo_ratio, beat) {
+        return false;
+    }
+    (-2..=1).all(|n| {
+        let t = at + f64::from(n) * beat;
+        beats.out.iter().any(|b| (n >= 0 || b.sure) && (n != 0 || b.downbeat)
+            && near(p.wall_of_out_song((b.at_ms - p.out_start_ms) as f64), t))
+    })
+}
+
 /// A plan laid out after its lock (the outgoing song gliding alone to meet the other, or a bend): its beats heard
 /// together still within the lock; Err where they drift apart. False where there are none to check it by.
 pub(super) fn check(p: &TransitionPlan, beats: &Kept, swap: f64) -> Result<bool, String> {
@@ -492,7 +568,7 @@ fn follow(p: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, pairs: &[Pai
 
 /// A plan whose outgoing song glides alone to meet the other: the incoming one follows that song's beats at the tempo
 /// they are played at from there on, each as heard, for a band drifts at any tempo. Err where they part even so.
-pub(super) fn follow_met(p: &mut TransitionPlan, b: &TrackAnalysis, beats: &Kept, swap: f64) -> Result<(), String> {
+pub(super) fn follow_met(p: &mut TransitionPlan, b: &TrackAnalysis, beats: &Kept, swap: f64, max_change: f64) -> Result<(), String> {
     if p.in_loop.is_some() {
         return Err(DRIFT.into());
     }
@@ -515,7 +591,7 @@ pub(super) fn follow_met(p: &mut TransitionPlan, b: &TrackAnalysis, beats: &Kept
         met.in_start_ms = start.max(0.0).round() as i64;
         let shift = (met.in_start_ms - p.in_start_ms) as f64;
         let on_clock: Vec<Pair> = pairs.iter().map(|x| Pair { at: heard(x), song: x.song - shift, ..*x }).collect();
-        met.in_rates = rates(&on_clock, p.tempo_ratio, 60_000.0 / b.bpm.max(1.0), FAR_SLOW_LIMIT + SHARED_STRAIN, SPEED_STEP);
+        met.in_rates = rates(&on_clock, p.tempo_ratio, 60_000.0 / b.bpm.max(1.0), max_change, SPEED_STEP);
         (met.tempo_ramp_beats, met.tempo_ramp_ms) = (0, 0);
         let strays = met.in_rates.iter().filter(|r| r.at_ms <= p.duration_ms as f64).any(|r| (r.speed / p.tempo_ratio - 1.0).abs() > SHARED_STRAIN);
         let all: Vec<Pair> = all.iter().map(|x| Pair { song: x.song - shift, ..*x }).collect();
@@ -530,29 +606,27 @@ pub(super) fn follow_met(p: &mut TransitionPlan, b: &TrackAnalysis, beats: &Kept
 /// leave every one the same 15 ms from its partner, or drift by as much over the bars, and two kicks that far apart are
 /// heard as one sloppy kick. So the incoming song is moved until its beats fall on the outgoing one's, then follows them
 /// ([`follow_drift`]).
-pub(super) fn settle(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) {
+pub(super) fn settle(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, max_change: f64) {
     if p.out_loop.is_some() {
         return;
     }
     // While both are up.
     let half = ((p.out_fade_start_ms + p.out_fade_end_ms) / 2) as f64;
     let mut late = lateness(p, a, b);
-    late.retain(|x| x.at < half);
-    late.retain(|x| x.sure);
-    let mut late: Vec<f64> = late.iter().map(|x| x.song).collect();
+    late.retain(|x| x.at < half && x.sure);
     if late.len() < MIN_PAIRS {
         return;
     }
-    late.sort_by(f64::total_cmp);
     // Late, it starts that much further in; early, sooner, or later in the mix where there is nothing before it.
-    let by = late[late.len() / 2];
+    let middle = late.len() / 2;
+    let by = late.select_nth_unstable_by(middle, |x, y| x.song.total_cmp(&y.song)).1.song;
     // A grid through many beats knows better than their middle where the two are near.
     let by = if by.abs() < SETTLED_MS.0 { 0.0 } else { by };
     let start = p.in_start_ms as f64 + by * p.tempo_ratio;
     p.in_start_ms = start.max(0.0).round() as i64;
     p.in_delay_ms += (-start.min(0.0) / p.tempo_ratio).round() as i64;
     for _ in 0..FOLLOW_ROUNDS {
-        let Some(followed) = follow_drift(p, a, b) else { break };
+        let Some(followed) = follow_drift(p, a, b, max_change) else { break };
         *p = followed;
     }
 }
@@ -560,36 +634,45 @@ pub(super) fn settle(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysi
 /// Each round brings the beats about half as far apart.
 const FOLLOW_ROUNDS: usize = 3;
 
+/// A swelling chord without drums can be marked late. Only trust an attack on a beat.
+fn hit(x: &Beat, bars: &[crate::types::BarProfile]) -> bool {
+    x.sure && moves::bar_at(bars, x.at_ms as f64).is_none_or(|bar| !moves::beatless(bar))
+}
+
 /// How late (`song`, ms) each incoming beat sounds after the outgoing one nearest to it, by when it sounds (`at`), while
 /// both songs are heard. Nothing where most have none near: the two are on other beats there, and the nearest says
 /// nothing.
 fn lateness(p: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> Vec<Pair> {
-    // On an attack, and one of a beat: where nothing drums, a swelling chord is marked late.
-    let hit = |x: &Beat, bars: &[crate::types::BarProfile]| x.sure && moves::bar_at(bars, x.at_ms as f64).is_none_or(|bar| !moves::beatless(bar));
-    let olds: Vec<(f64, bool)> = a.outro_beats.iter().map(|x| (p.wall_of_out_song((x.at_ms - p.out_start_ms) as f64), hit(x, &a.outro_bars))).collect();
-    let heard = loop_end(p).max(p.in_heard_ms() as f64)..p.out_fade_end_ms as f64;
-    let news: Vec<(f64, bool)> = b.intro_beats.iter().filter(|x| x.at_ms >= p.in_start_ms)
-        .map(|x| (p.wall_of_in_song((x.at_ms - p.in_start_ms) as f64), hit(x, &b.intro_bars)))
-        .filter(|x| heard.contains(&x.0))
-        .collect();
     let Some(beat) = beat_between(&b.intro_beats).map(|ms| ms / p.tempo_ratio) else { return Vec::new() };
-    let near: Vec<Pair> = news.iter()
-        .filter_map(|&(at, sure)| {
-            // In order, so the nearest is one of the two around it.
-            let next = olds.partition_point(|x| x.0 < at);
-            let old = olds[next.saturating_sub(1)..(next + 1).min(olds.len())].iter().min_by(|x, y| (at - x.0).abs().total_cmp(&(at - y.0).abs()))?;
-            Some(Pair { at, song: at - old.0, sure: sure && old.1 })
-        })
-        .filter(|x| x.song.abs() <= FOLLOWED_BEATS * beat)
-        .collect();
-    if near.len() * 3 >= news.len() { near } else { Vec::new() }
+    let olds: Vec<_> = a.outro_beats.iter().map(|x| (p.wall_of_out_song((x.at_ms - p.out_start_ms) as f64), x)).collect();
+    let heard = loop_end(p).max(p.in_heard_ms() as f64)..p.out_fade_end_ms as f64;
+    let mut count = 0;
+    let mut near = Vec::with_capacity(b.intro_beats.len());
+    for new in b.intro_beats.iter().filter(|x| x.at_ms >= p.in_start_ms) {
+        let at = p.wall_of_in_song((new.at_ms - p.in_start_ms) as f64);
+        if !heard.contains(&at) {
+            continue;
+        }
+        count += 1;
+        // In order, so the nearest is one of the two around it.
+        let next = olds.partition_point(|x| x.0 < at);
+        let pair = &olds[next.saturating_sub(1)..(next + 1).min(olds.len())];
+        if let Some(old) = pair.iter().min_by(|x, y| (at - x.0).abs().total_cmp(&(at - y.0).abs())) {
+            let song = at - old.0;
+            if song.abs() <= FOLLOWED_BEATS * beat {
+                near.push(Pair { at, song, sure: hit(new, &b.intro_bars) && hit(old.1, &a.outro_bars) });
+            }
+        }
+    }
+    if near.len() * 3 >= count { near } else { Vec::new() }
 }
 
 /// The usual time from one of `beats` to the next, ms.
 fn beat_between(beats: &[Beat]) -> Option<f64> {
-    let mut gaps: Vec<i64> = beats.windows(2).map(|w| w[1].at_ms - w[0].at_ms).filter(|&ms| ms > 0).collect();
-    gaps.sort_unstable();
-    gaps.get(gaps.len() / 2).map(|&ms| ms as f64)
+    let mut gaps = Vec::with_capacity(beats.len());
+    gaps.extend(beats.windows(2).map(|w| w[1].at_ms - w[0].at_ms).filter(|&ms| ms > 0));
+    let middle = gaps.len() / 2;
+    (!gaps.is_empty()).then(|| *gaps.select_nth_unstable(middle).1 as f64)
 }
 
 /// How far from its partner a beat is still taken for it.
@@ -602,9 +685,12 @@ const SETTLED_MS: (f64, f64) = (5.0, 15.0);
 /// place, only the curve's guess, little.
 fn drift(late: &[Pair]) -> Vec<Pair> {
     let kept: Vec<Pair> = (0..late.len()).map(|i| {
-        let mut by: Vec<f64> = late[i.saturating_sub(3)..(i + 4).min(late.len())].iter().map(|x| x.song).collect();
-        by.sort_by(f64::total_cmp);
-        let middle = by[by.len() / 2];
+        let near = &late[i.saturating_sub(3)..(i + 4).min(late.len())];
+        let mut by = [0.; 7];
+        for (v, x) in by.iter_mut().zip(near) {
+            *v = x.song;
+        }
+        let middle = *by[..near.len()].select_nth_unstable_by(near.len() / 2, f64::total_cmp).1;
         Pair { song: late[i].song.clamp(middle - LOOSE_HIT_MS, middle + LOOSE_HIT_MS), ..late[i] }
     }).collect();
     let weight = |x: &Pair| if x.sure { 1.0 } else { SOFT_WEIGHT };
@@ -624,7 +710,7 @@ const SOFT_WEIGHT: f64 = 0.25;
 
 /// `p` with the incoming song sped up and slowed down by the hair that keeps its beats on the outgoing ones through the
 /// mix, and at its own speeds after them. None where they stay together as it is, or are not brought nearer.
-fn follow_drift(p: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> Option<TransitionPlan> {
+fn follow_drift(p: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, max_change: f64) -> Option<TransitionPlan> {
     let mean = |x: &[Pair]| x.iter().map(|x| x.song.abs()).sum::<f64>() / x.len().max(1) as f64;
     let late = drift(&lateness(p, a, b));
     if p.in_loop.is_some() || late.len() < 2 * MIN_PAIRS || mean(&late) < SETTLED_MS.0 && late.iter().all(|x| x.song.abs() < SETTLED_MS.1) {
@@ -656,7 +742,7 @@ fn follow_drift(p: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> Opt
     let back = last + EASED_BEATS * beat;
     let mut kept = None;
     for tube in &CALM_MS[1..] {
-        let mut knots = rates(&calm(&wanted, *tube), p.tempo_ratio, beat, FAR_SLOW_LIMIT + SHARED_STRAIN, FOLLOW_STEP);
+        let mut knots = rates(&calm(&wanted, *tube), p.tempo_ratio, beat, max_change, FOLLOW_STEP);
         knots.retain(|k| k.at_ms <= last);
         knots.push(Rate { at_ms: back, speed: p.in_ratio_at(back) });
         knots.extend(own.iter().copied().filter(|k| k.at_ms > back));
@@ -693,27 +779,48 @@ pub(super) fn strain_pct(p: &TransitionPlan) -> f64 {
 /// song is up to where the old one is on its way out. A lock knows only the beats it was made of.
 pub(super) fn apart_s(p: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> f64 {
     let heard = (loop_end(p).max(p.in_heard_ms() as f64) + APART_FROM_MS)..(p.out_fade_start_ms as f64 + 0.7 * (p.out_fade_end_ms - p.out_fade_start_ms) as f64);
-    let row = |beats: &[Beat], bars: &[crate::types::BarProfile], wall: &dyn Fn(i64) -> f64| -> Vec<(f64, bool)> {
-        beats.iter().map(|x| (wall(x.at_ms), x.sure && moves::bar_at(bars, x.at_ms as f64).is_none_or(|bar| !moves::beatless(bar)))).collect()
-    };
-    let olds = row(&a.outro_beats, &a.outro_bars, &|t| p.wall_of_out_song((t - p.out_start_ms) as f64));
-    let news = row(&b.intro_beats, &b.intro_bars, &|t| p.wall_of_in_song((t - p.in_start_ms) as f64));
-    let gap = |x: &[(f64, bool)]| {
-        let mut gaps: Vec<f64> = x.windows(2).filter(|w| heard.contains(&w[0].0)).map(|w| w[1].0 - w[0].0).filter(|g| *g > 0.0).collect();
-        gaps.sort_by(f64::total_cmp);
-        gaps.get(gaps.len() / 2).copied()
+    if heard.is_empty() || a.outro_beats.len() < 2 || b.intro_beats.len() < 2 {
+        return 0.0;
+    }
+    let olds: Vec<_> = a.outro_beats.iter().map(|x| (p.wall_of_out_song((x.at_ms - p.out_start_ms) as f64), x)).collect();
+    let news: Vec<_> = b.intro_beats.iter().map(|x| (p.wall_of_in_song((x.at_ms - p.in_start_ms) as f64), x)).collect();
+    let mut gaps = Vec::with_capacity(olds.len().max(news.len()));
+    let mut gap = |x: &[(f64, &Beat)]| {
+        gaps.clear();
+        gaps.extend(x.windows(2).filter(|w| heard.contains(&w[0].0)).map(|w| w[1].0 - w[0].0).filter(|g| *g > 0.0));
+        let mid = gaps.len() / 2;
+        (!gaps.is_empty()).then(|| *gaps.select_nth_unstable_by(mid, f64::total_cmp).1)
     };
     let (Some(old), Some(new)) = (gap(&olds), gap(&news)) else { return 0.0 };
     // Against the one that beats twice as often, if either does.
-    let (few, many, every) = if old >= new { (&olds, &news, old) } else { (&news, &olds, new) };
-    let late: Vec<f64> = few.iter().filter(|x| x.1 && heard.contains(&x.0)).filter_map(|x| {
-        let near = many.iter().min_by(|y, z| (y.0 - x.0).abs().total_cmp(&(z.0 - x.0).abs()))?;
-        near.1.then_some(near.0 - x.0)
-    }).collect();
+    let (few, few_bars, many, many_bars, every) = if old >= new {
+        (&olds, &a.outro_bars, &news, &b.intro_bars, old)
+    } else {
+        (&news, &b.intro_bars, &olds, &a.outro_bars, new)
+    };
+    let ordered = many.is_sorted_by(|x, y| x.0 <= y.0);
+    let mut i = 0;
+    let mut late = gaps; // Reuse the buffer now that both medians are known.
+    late.clear();
+    late.extend(few.iter().filter(|&&(at, beat)| heard.contains(&at) && hit(beat, few_bars)).filter_map(|&(at, _)| {
+        let near = if ordered {
+            // Walk up to the beat, then back to the first closest mark, even at repeated times.
+            while i + 1 < many.len() && many[i].0 < at {
+                i += 1;
+            }
+            while i > 0 && (many[i - 1].0 - at).abs() <= (many[i].0 - at).abs() {
+                i -= 1;
+            }
+            &many[i]
+        } else {
+            many.iter().min_by(|y, z| (y.0 - at).abs().total_cmp(&(z.0 - at).abs()))?
+        };
+        hit(near.1, many_bars).then_some(near.0 - at)
+    }));
+    // The median is past the threshold if a majority is past it on the same side.
     let off = late.windows(APART_BEATS).filter(|w| {
-        let mut w = w.to_vec();
-        w.sort_by(f64::total_cmp);
-        w[APART_BEATS / 2].abs() > APART_MS
+        w.iter().filter(|&&ms| ms > APART_MS).count() > APART_BEATS / 2
+            || w.iter().filter(|&&ms| ms < -APART_MS).count() > APART_BEATS / 2
     });
     off.count() as f64 * every / 1000.0
 }

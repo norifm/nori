@@ -11,6 +11,8 @@ mod math;
 mod prelude;
 
 #[cfg(feature = "std")]
+pub mod apart;
+#[cfg(feature = "std")]
 pub mod automix;
 #[cfg(feature = "std")]
 pub mod burst;

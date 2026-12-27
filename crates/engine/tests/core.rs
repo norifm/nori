@@ -702,9 +702,15 @@ fn downloads_read_back(core: &Arc<Core>, db: &std::path::Path, net: &NoApi, stor
     }
     // Already analysed: nothing to read back.
     assert!(!core.download_unanalysed().unwrap().iter().any(|id| ids.contains(&id.id.as_str())));
-    // Measured by an older analysis version: read back again.
-    nori_core::db::open(&db.to_string_lossy(), "").unwrap().execute("UPDATE track_analysis SET analysis_version = analysis_version - 1", []).unwrap();
-    let again: Vec<ItemKey> = core.download_unanalysed().unwrap().into_iter().filter(|id| ids.contains(&id.id.as_str())).collect();
+    // Version 39 measured these songs through the end. Version 38
+    // predates the whole-song analysis and needs a fresh read.
+    let saved_as = |version: i32| {
+        nori_core::db::open(&db.to_string_lossy(), "").unwrap()
+            .execute("UPDATE track_analysis SET analysis_version = ?1", [version]).unwrap();
+        core.download_unanalysed().unwrap().into_iter().filter(|id| ids.contains(&id.id.as_str())).collect::<Vec<_>>()
+    };
+    assert!(saved_as(39).is_empty());
+    let again = saved_as(38);
     assert_eq!(again.len(), 2);
     assert_eq!(analyses.analyse(again), 2);
     analyses.wait();

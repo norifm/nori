@@ -203,7 +203,7 @@ fn mix(at_ms: i64, secs: f64, tempo: f32, ramp_s: f64) -> Plan {
     t.tempo_ramp_ms = (ramp_s * 1000.0) as i64;
     // Varispeed: a stretch keeping the pitch smears the sawtooth.
     t.keep_pitch = false;
-    Plan { incoming_id: ItemKey::own("b"), mixer: t, awaits_analysis: false }
+    Plan { incoming_id: ItemKey::own("b"), mixer: t, awaits_analysis: false, parted: None }
 }
 
 /// The simulated app, planning a fixed mix out of `a` (or none), keeping the engine's log lines, whether a

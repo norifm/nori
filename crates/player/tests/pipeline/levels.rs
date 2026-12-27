@@ -107,7 +107,6 @@ fn kinds(lufs_a: f32, lufs_b: f32) -> Vec<Kind> {
         let bars: Vec<BarProfile> = (0..30).map(|i| BarProfile { start_ms: 250 + i * bar, level_db: 0.0, low_db: 0.0, pulse: 1.0, voice: 0.0, change: 0.0, repeat1: Some(0.9), repeat4: Some(0.9), repeat8: Some(0.9) }).collect();
         TrackAnalysis { intro_bars: bars.clone(), outro_bars: bars, ..t.clone() }
     };
-    let attacks = |ms: i64| (0_i64..120).map(|i| nori_player::types::Beat { at_ms: 250 + i * ms, downbeat: i % 4 == 0, sure: true }).collect();
     let short_outro = kicking(&TrackAnalysis {
         silence_start_ms: music_from - 1_500,
         silence_end_ms: (SONG_S * 1000.0) as i64 - 1_500,
@@ -120,10 +119,17 @@ fn kinds(lufs_a: f32, lufs_b: f32) -> Vec<Kind> {
     let sung_to = (SONG_S * 1000.0) as i64 - 2_000;
     let outro_bars = (10..30).map(|i| BarProfile { start_ms: 250 + i * bar, level_db: 0.0, low_db: 0.0, pulse: 1.0, voice: if 250 + i * bar < sung_to { 1.0 } else { 0.0 }, change: 0.0, ..BarProfile::default() }).collect();
     let sung = TrackAnalysis { vocal_start_ms: 300, vocal_end_ms: sung_to, outro_bars, ..a.clone() };
-    // Singing from its start, its first bar a hit, after a song sung to seven seconds before its end: no ride keeps
-    // the two voices apart, the place for a quick handover.
+    // Singing from its start, its first bar a hit.
     let sings_soon = kicking(&TrackAnalysis { vocal_start_ms: 300, vocal_end_ms: 20_000, ..b.clone() });
     let lined = TrackAnalysis { vocal_start_ms: 300, vocal_end_ms: (SONG_S * 1000.0) as i64 - 7_000, ..a.clone() };
+    // Eight bars without drums before it hits, at a tempo far from the first song's.
+    let mut builds_up = kicking(&TrackAnalysis { drop_ms: 250 + 8 * 1_500, intro_end_ms: 250 + 8 * 1_500, ..measured("b", 160.0, lufs_b) });
+    for (i, x) in builds_up.intro_bars.iter_mut().enumerate() {
+        x.start_ms = 250 + i as i64 * 1_500;
+        if i < 8 {
+            (x.level_db, x.low_db, x.pulse) = (-7.0, -18.0, 0.0);
+        }
+    }
     // Stopping cold three seconds before its end.
     let stops = TrackAnalysis { exit_ms: (SONG_S * 1000.0) as i64 - 3_000, ..a.clone() };
     vec![
@@ -209,67 +215,27 @@ fn kinds(lufs_a: f32, lufs_b: f32) -> Vec<Kind> {
         },
         Kind {
             name: "echo-out (DJ)",
-            prefs: TransitionPrefs { style: MixStyle::Dj, beat_match: false, ..automix_prefs() },
+            prefs: TransitionPrefs { style: MixStyle::Dj, beat_match: false, filter_effects: false, ..automix_prefs() },
             a: lined,
             b: sings_soon.clone(),
             logged: &["EchoOut"],
             after: None,
         },
         Kind {
-            name: "filter ride (DJ)",
+            name: "switch onto the hit of a build-up (DJ)",
             prefs: TransitionPrefs { style: MixStyle::Dj, ..automix_prefs() },
-            a: a.clone(),
-            b: measured("b", 160.0, lufs_b),
-            logged: &["FilterRide", "filter ride"],
+            a: kicking(&a),
+            b: builds_up,
+            logged: &["ReverbWash", "switch on its hit", "of its opening under the old song"],
             after: None,
-        },
-        Kind {
-            name: "echo bridge (DJ)",
-            prefs: TransitionPrefs { style: MixStyle::Dj, ..automix_prefs() },
-            a: kicking(&TrackAnalysis { outro_beats: attacks(500), ..a.clone() }),
-            b: kicking(&TrackAnalysis { intro_beats: attacks(375), ..measured("b", 160.0, lufs_b) }),
-            logged: &["EchoOut", "echo bridge"],
-            after: None,
-        },
-        Kind {
-            name: "bass hand-off, drums held, stretched into a matched key (DJ)",
-            prefs: TransitionPrefs { style: MixStyle::Dj, ..automix_prefs() },
-            a: kicking(&keyed(&a, 1)),
-            b: kicking(&keyed(&measured("b", 160.0, lufs_b), 7)),
-            logged: &["FilterRide", "hand-off", "drums held", "in key"],
-            after: None,
-        },
-        Kind {
-            name: "bass hand-off, drums held (DJ)",
-            prefs: TransitionPrefs { style: MixStyle::Dj, ..automix_prefs() },
-            a: kicking(&keyed(&a, 1)),
-            b: kicking(&keyed(&measured("b", 160.0, lufs_b), 2)),
-            logged: &["FilterRide", "hand-off", "drums held"],
-            after: None,
-        },
-        Kind {
-            name: "filter-out off the last word (DJ)",
-            prefs: TransitionPrefs { style: MixStyle::Dj, beat_match: false, ..automix_prefs() },
-            a: sung.clone(),
-            b: sings_soon.clone(),
-            logged: &["FilterOut"],
-            after: Some(TransitionKind::ReverbWash),
         },
         Kind {
             name: "switch off the last word (DJ)",
             prefs: TransitionPrefs { style: MixStyle::Dj, beat_match: false, ..automix_prefs() },
             a: sung,
             b: sings_soon,
-            logged: &["ReverbWash", "switch into the next song"],
+            logged: &["ReverbWash", "switch from its start"],
             after: None,
-        },
-        Kind {
-            name: "brake (DJ)",
-            prefs: TransitionPrefs { style: MixStyle::Dj, ..automix_prefs() },
-            a: kicking(&a),
-            b: kicking(&measured("b", 160.0, lufs_b)),
-            logged: &["Brake"],
-            after: Some(TransitionKind::FilterRide),
         },
         Kind {
             name: "glowing stop",
@@ -538,7 +504,7 @@ fn tiny_stretch_keeps_level() {
 
 /// Two different songs at one loudness: every kind of mix holds that level while both play (from where the incoming
 /// song is first heard, past the attack of one coming in on a beat: an effect on the outgoing one alone before it, a
-/// thinning or a brake, is that effect), never louder or quieter than the songs themselves, as heard: over 400 ms,
+/// thinning, is that effect), never louder or quieter than the songs themselves, as heard: over 400 ms,
 /// the window momentary loudness is measured over.
 #[test]
 fn level_holds_through_each_mix() {
@@ -554,9 +520,9 @@ fn level_holds_through_each_mix() {
         assert!(!l.is_empty(), "{}: nothing measured ({})", kind.name, got.line);
         let (lo, hi) = l.iter().fold((f64::MAX, f64::MIN), |(lo, hi), v| (lo.min(v - own), hi.max(v - own)));
         println!("{}: {lo:+.2}..{hi:+.2} dB through the mix ({})", kind.name, got.line);
-        (lo, hi, format!("{}: {lo:+.2}..{hi:+.2} dB through the mix ({})", kind.name, got.line))
+        (lo + 1.0, hi, format!("{}: {lo:+.2}..{hi:+.2} dB through the mix ({})", kind.name, got.line))
     });
-    let bad: Vec<&String> = held.iter().filter(|(lo, hi, _)| *lo < -1.0 || *hi > 1.0).map(|(_, _, what)| what).collect();
+    let bad: Vec<&String> = held.iter().filter(|(spare, hi, _)| *spare < 0.0 || *hi > 1.0).map(|(_, _, what)| what).collect();
     assert!(bad.is_empty(), "{bad:#?}");
 }
 

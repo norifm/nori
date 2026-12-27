@@ -17,7 +17,7 @@ use nori_player::engine::{Host, Plan};
 use nori_player::pipeline::{App, Queue, Sound};
 use nori_player::playlist::Playlist;
 use nori_player::queue::{OnError, PlaybackError};
-use nori_player::transitions::WindowSong;
+use nori_player::transitions::{Parting, WindowSong};
 use nori_player::types::TrackAnalysis;
 use nori_core::automix::store::AnalysisStream;
 use nori_core::automix::Measured;
@@ -120,6 +120,10 @@ impl CoreApp {
 impl Host for CoreApp {
     fn plan_for(&mut self, outgoing_id: &ItemKey, outgoing_seq: u64) -> Option<Plan> {
         self.session.planner.plan_for(outgoing_id, outgoing_seq)
+    }
+
+    fn parting(&mut self, _: &ItemKey, outgoing_seq: u64, parting: Parting) {
+        self.session.planner.parting(outgoing_seq, parting);
     }
 
     /// Not a song being measured as it arrives: that measure ends sooner, with the song's bytes.

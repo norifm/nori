@@ -1526,18 +1526,21 @@ fn analysis_landmarks_and_transitions_hold_their_scores() {
     assert!(t.dead_air_s <= 38.0 && t.clash_s <= 1.0 && t.both_sung_s <= 1.0 && t.bump_max_lu <= 1.0, "{t:?}");
     assert!(t.sung_lost_s <= 18.0 && t.cuts == 0, "{t:?}");
     // DJ can use longer instrumental run-ups. Both styles keep the two cold vocal openings intact.
-    let dj = mix_totals(&run_mixes(crate::types::MixStyle::Dj));
+    let mixes = run_mixes(crate::types::MixStyle::Dj);
+    // A song too far off in tempo is switched to, and an intro as loud as its drop may play then.
+    let dips: f64 = mixes.iter().filter(|m| m.kind.beat_matched()).map(|m| m.dip_s).sum();
+    let dj = mix_totals(&mixes);
     assert!(dj.duration_s >= 1.5 * t.duration_s && dj.drop_hit >= 10 && dj.drop_skipped == 0 && dj.double_drops >= 1, "{dj:?}");
     // A long run-up over a looped opening leaves no two bars after the loop to bend the tempo in: those ease back
     // after the mix instead.
-    assert!(dj.cuts == 0 && dj.beat_matched >= 15 && dj.skip_in_s <= 40.0 && dj.dip_s <= (0.6 * t.dip_s).max(6.0) && dj.loops >= 1 && dj.bends >= 4, "{dj:?}");
+    assert!(dj.cuts == 0 && dj.beat_matched >= 15 && dj.skip_in_s <= 40.0 && dips <= (0.6 * t.dip_s).max(6.0) && dj.loops >= 1 && dj.bends >= 4, "{dj:?}");
     assert!(dj.swaps >= 10 && dj.swap_on_bar == dj.swaps && dj.swap_on_phrase + 4 >= dj.swaps, "{dj:?}");
     assert!(dj.cap_broken == 0 && dj.coda_s == 0.0 && dj.dead_runup_s <= 4.0, "{dj:?}");
     // It mixes the pairs that sing to the end or from the start over a line of both rather than not at all. Two songs up
     // at once are a little louder than one.
     assert!(dj.dead_air_s <= 38.0 && dj.clash_s <= 14.0 && dj.both_sung_s <= 14.0 && dj.bump_max_lu <= 3.0, "{dj:?}");
-    // One of them sings to its end with no place for a mix there: left between two lines, its last ones go under the next song.
-    assert!(dj.sung_lost_s <= 30.0, "{dj:?}");
+    // Two of them have no place for a mix at their end: they are left between two lines, some phrases sooner.
+    assert!(dj.sung_lost_s <= 60.0, "{dj:?}");
     // The last lines are sung over a looped, unsung opening, for as long as makes a mix of it.
     assert!(dj.sung_under_s <= 135.0, "{dj:?}");
 

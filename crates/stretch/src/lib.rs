@@ -345,8 +345,10 @@ impl Stretch {
         self.stft.output.take(&mut self.ready);
 
         let new_spectrum = input_interval > 0;
-        // The previous analysis must be one interval back, give or take a frame.
-        let reanalyze_prev = new_spectrum && (input_interval - interval as i32).abs() > 1;
+        // Phase prediction needs the spectrum exactly one synthesis hop back. The
+        // original accepts a one-frame mismatch here. At near-unity speeds that
+        // shifts the highs out of phase on consecutive hops and costs up to 2.6 dB.
+        let reanalyze_prev = new_spectrum && input_interval != interval as i32;
         let mut steps = 0;
         if new_spectrum {
             if reanalyze_prev {

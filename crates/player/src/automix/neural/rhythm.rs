@@ -2,7 +2,7 @@
 //! share the work so every frame is scored with music on both sides of it.
 
 use super::{counting::beats_and_bars, network::SHARE_DB, RhythmModel, Tracked, BORDER, FPS, MELS, WINDOW};
-use crate::automix::beats::MixEnd;
+use crate::automix::beats::{EndRead, MixEnd};
 
 /// Where each window starts and which of its frames to keep. Neighbors overlap by two borders.
 fn windows(n: usize) -> Vec<(usize, std::ops::Range<usize>)> {
@@ -20,6 +20,11 @@ fn windows(n: usize) -> Vec<(usize, std::ops::Range<usize>)> {
 
 fn probability(logit: f32) -> f32 {
     1. / (1. + (-logit).exp())
+}
+
+fn band(row: &[f32; 8]) -> [u8; 4] {
+    let down = |logit: f32| (2. * SHARE_DB * (1. - probability(logit))).round() as u8;
+    [down(row[5]), down(row[6]), down(row[7]), down(row[4])]
 }
 
 impl RhythmModel {
@@ -46,10 +51,7 @@ impl RhythmModel {
         let parts = logits.iter().enumerate().map(|(i, row)| if cut(i, PART_EDGE) { None } else { Some(probability(row[2] + PART_LIMIT)) }).collect();
         let voice = logits.iter().enumerate().map(|(i, row)| if cut(i, EDGE) { None } else { Some(probability(row[3])) }).collect();
         // Every other frame has the same.
-        let shares = logits.iter().step_by(2).map(|row| {
-            let down = |logit: f32| (2. * SHARE_DB * (1. - probability(logit))).round() as u8;
-            [down(row[5]), down(row[6]), down(row[7]), down(row[4])]
-        }).collect();
+        let shares = logits.iter().step_by(2).map(band).collect();
         let scores: Vec<[f32; 2]> = logits.iter().enumerate().map(|(i, &[beat, bar, ..])| if cut(i, EDGE) { [0.; 2] } else { [beat, bar].map(probability) }).collect();
         if let Some((beats, downbeats)) = beats_and_bars(&scores, FPS) {
             Tracked { beats, downbeats, parts, voice, shares }
@@ -58,6 +60,19 @@ impl RhythmModel {
             let (beat, bar): (Vec<_>, Vec<_>) = scores.into_iter().map(|[a, b]| (a - 0.5, b - 0.5)).unzip();
             Tracked { parts, voice, shares, ..Tracked::from_peaks(&beat, &bar) }
         }
+    }
+
+    /// Only the levels and singing continue here. Counting beats through a
+    /// drumless ending can change the tempo of the bars we actually mix.
+    pub(in crate::automix) fn hear_coda(&self, x: &[f32], rate: u32, lead: usize, heard: &mut EndRead) {
+        let mel = super::spectrum(x, rate);
+        if mel.len() <= lead { return; }
+        let scores = self.0.run(&mel[..mel.len().min(WINDOW)]);
+        let tail = &scores[lead..];
+        // A final unpaired frame already has its own 40 ms reading.
+        let skip = heard.voice.sure.len() % 2;
+        heard.voice.sure.extend(tail.iter().map(|row| Some(probability(row[3]))));
+        heard.shares.extend(tail.iter().skip(skip).step_by(2).map(band));
     }
 }
 

@@ -160,9 +160,35 @@ fn short_song(model: &RhythmModel, secs: usize) {
     assert!(outro.grid.unwrap().anchor_ms > middle);
 }
 
-// Put several complete windows through the compact model. The sparse
-// click test alone may skip it because it has little high-frequency energy.
-fn compact_model_heap() {
+// Even when the last steady bars fit in the cached intro, listen to
+// the music after them. The worker gets a separate cut of the same end.
+fn coda(model: &RhythmModel) {
+    let mut ends = Ends::new(44_100);
+    pieces(66, |x| ends.feed(x, 2));
+    let row = nori_player::types::TrackAnalysis { silence_end_ms: 66_000, exit_ms: 58_000, ..Default::default() };
+    let mut read = ends.reader(model, &row);
+    let intro = read(MixEnd::Intro);
+    let before = mark();
+    let outro = read(MixEnd::Outro);
+    assert!(peak() - before < 8 << 20, "repeated a full window for the coda");
+    drop(read);
+    assert_eq!(intro.beats, outro.beats);
+    assert_eq!(outro.voice.sure.len(), 66 * 50);
+    assert_eq!(outro.shares.len(), 66 * 25);
+    assert_eq!(intro.shares, outro.shares[..58 * 25]);
+    let cut = ends.cuts(&row).pop().unwrap();
+    assert_eq!(cut.coda, 8 * cut.rate as usize);
+    let worker = beats::read_with_coda(model, &cut.x, cut.rate, cut.end, cut.from_ms, cut.coda);
+    assert_eq!(outro.grid, worker.grid);
+    assert_eq!(outro.beats, worker.beats);
+    assert_eq!(outro.shares, worker.shares);
+    assert_eq!(outro.voice, worker.voice);
+    let broken = beats::read_with_coda(model, &cut.x, cut.rate, cut.end, cut.from_ms, usize::MAX);
+    assert!(broken.beats.is_empty() && broken.shares.is_empty());
+}
+
+// Measure collecting the analyzer's features separately from the rhythm network below.
+fn feature_heap() {
     let base = mark();
     let mut analyzer = Analyzer::new(44_100, 120_000);
     let mut state = 152_u32;
@@ -177,8 +203,8 @@ fn compact_model_heap() {
     let before = mark();
     let features = analyzer.take_features();
     let extra = peak() - before;
-    eprintln!("compact inference: {:.2} MiB over the streaming analyzer", mb(extra));
-    assert!(extra < 3 << 20, "compact inference retained more than two windows of scratch");
+    eprintln!("collecting features: {:.2} MiB over the streaming analyzer", mb(extra));
+    assert!(extra < 3 << 20, "collecting features allocated {:.1} MiB", mb(extra));
     drop(features);
     drop(analyzer);
     assert!(LIVE.load(Ordering::Relaxed) - base < 1 << 20, "analysis retained song data");
@@ -186,7 +212,7 @@ fn compact_model_heap() {
 
 #[test]
 fn beat_model_heap_is_bounded() {
-    compact_model_heap();
+    feature_heap();
     if let Some(resident) = rss_mb() {
         eprintln!("resident {resident:.1} MiB before the model");
     }
@@ -216,6 +242,7 @@ fn beat_model_heap_is_bounded() {
     }
     short_song(&model, 40);
     short_song(&model, 58);
+    coda(&model);
     drop(model);
     let after = LIVE.load(Ordering::Relaxed) - base;
     eprintln!("after the model is dropped: {:.1} MiB", mb(after));

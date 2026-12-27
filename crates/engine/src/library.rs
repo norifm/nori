@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 use std::thread::Thread;
 
+use nori_player::apart::Passage;
 use nori_player::decode::Platform;
 use nori_player::key::ItemKey;
 use nori_player::pcm::Encoding;
@@ -14,6 +15,7 @@ use nori_player::pipeline::{Patience, Songs};
 use nori_player::queue::PlaybackError;
 use nori_player::transitions::WindowSong;
 
+use crate::apart::{Open, Turns};
 use crate::arriving::Listening;
 use crate::demux::Demuxed;
 use crate::pieces::Pieces;
@@ -111,6 +113,18 @@ pub trait Library: Send + 'static {
     }
 }
 
+impl Source {
+    /// Which copy of a song it is: its file, its cache key, else its address.
+    fn copy(&self) -> String {
+        match self {
+            Source::File(paths) => paths.first().map_or_else(String::new, |p| p.to_string_lossy().into_owned()),
+            Source::Opened(_) => String::new(),
+            Source::Cached { key, .. } => key.clone(),
+            Source::Url { url, .. } | Source::CachedFiles { url, .. } | Source::Live { url, .. } => url.clone(),
+        }
+    }
+}
+
 /// Songs whose bytes are kept: the current and the next. The previous one is on disk by then, and
 /// keeping it cost a whole song of memory for a rarely pressed button.
 const KEPT: usize = 2;
@@ -167,13 +181,18 @@ pub struct Sources<L: Library> {
     engine: Thread,
     loaders: Vec<(Held, Kept)>,
     fetching: Arc<Fetching>,
+    /// The song last opened and its [`Source::copy`]; and the passages asked for, with those of their songs.
+    opened: Option<(ItemKey, String)>,
+    apart: Vec<(ItemKey, String, Weak<Passage>)>,
+    /// What there is no thread for, on the caller's turns ([`crate::Driven`]).
+    pub(crate) turns: Option<Turns>,
 }
 
 impl<L: Library> Sources<L> {
     /// `load` from `nori_player::transport::load_control`; `engine` is woken when awaited bytes arrive;
     /// the loaders' requests are `fetching`'s.
     pub fn new(library: L, load: [i64; 5], platform: Platform, waits: Waits, engine: Thread, fetching: Arc<Fetching>) -> Sources<L> {
-        Sources { library, encoding: Encoding::Pcm16, platform, load, waits, engine, loaders: Vec::new(), fetching }
+        Sources { library, encoding: Encoding::Pcm16, platform, load, waits, engine, loaders: Vec::new(), fetching, opened: None, apart: Vec::new(), turns: None }
     }
 
     /// Reuse only the same stream of a song. A failure gets another try when the network returns.
@@ -257,6 +276,16 @@ impl<L: Library> Sources<L> {
     }
 
     fn open_located(&mut self, id: &ItemKey, at: &Located, from_ms: i64, packets: Option<bool>, patience: Patience) -> OpenResult {
+        if packets.is_none() {
+            let copy = at.source.copy();
+            // Another copy than its passage was worked out from (a download came in between) is not in step with it.
+            for (.., passage) in self.apart.iter().filter(|(song, other, _)| song == id && *other != copy) {
+                if let Some(passage) = passage.upgrade() {
+                    passage.drop_it();
+                }
+            }
+            self.opened = Some((id.clone(), copy));
+        }
         let (encoding, platform, engine) = (self.encoding, self.platform, self.engine.clone());
         let opened = |source: Box<dyn MediaSource>, hint: Option<String>| {
             match packets {
@@ -343,6 +372,44 @@ impl<L: Library> Sources<L> {
         }
     }
 
+    /// Song `id` to be read once more for its passage, elsewhere and while the player reads it, without asking for a byte;
+    /// None while more of it is coming in.
+    fn again(&mut self, id: &ItemKey, passage: &Arc<Passage>) -> Option<Open> {
+        let Located { source, hint, duration_ms, estimated, .. } = self.library.locate(id).ok()?;
+        let copy = source.copy();
+        if self.opened.as_ref().is_some_and(|(song, other)| song == id && *other != copy) {
+            return None;
+        }
+        self.apart.retain(|(.., other)| other.strong_count() > 0 && !std::ptr::eq(other.as_ptr(), Arc::as_ptr(passage)));
+        self.apart.push((id.clone(), copy.clone(), Arc::downgrade(passage)));
+        let passage_ms = passage.decode_from_ms();
+        let (encoding, platform) = (self.encoding, self.platform);
+        let files = move |paths: Vec<PathBuf>, hint: Option<String>| -> Open {
+            Box::new(move || {
+                let hint = hint.or_else(|| paths.first()?.extension().map(|e| e.to_string_lossy().into_owned()));
+                let file = Pieces::open(&paths).ok()?;
+                Demuxed::for_passage(Box::new(file), hint.as_deref(), passage_ms, duration_ms, encoding, platform).filter(|d| !d.cut_short())
+            })
+        };
+        match source {
+            Source::File(paths) => return Some(files(paths, hint)),
+            Source::Opened(open) => return Some(Box::new(move || Demuxed::for_passage(open().ok()?, hint.as_deref(), passage_ms, duration_ms, encoding, platform))),
+            Source::CachedFiles { files: paths, .. } if self.whole(id).is_none() => return Some(files(paths, hint)),
+            Source::Cached { store, key, .. } => {
+                if let Some(path) = self.whole(id).is_none().then(|| store.cached(&key)).flatten() {
+                    return Some(files(vec![path], hint));
+                }
+            }
+            Source::CachedFiles { .. } | Source::Url { .. } => {}
+            Source::Live { .. } => return None,
+        }
+        let (_, Kept::Song(loader)) = self.loaders.iter().find(|(held, _)| held.is(id) && held.stream == copy)? else { return None };
+        let loader = loader.clone();
+        // More comes in as a song that is played is read on: its ending waits for all of it.
+        let late = duration_ms.is_some_and(|d| passage.from_ms() > d / 2);
+        (if late { loader.complete() } else { loader.at_rest() }).then(|| Box::new(move || Demuxed::again(&loader, hint.as_deref(), passage_ms, duration_ms, estimated, encoding, platform)) as Open)
+    }
+
     /// Drops every song's bytes (a long pause).
     pub fn let_go(&mut self) {
         self.loaders.clear();
@@ -405,6 +472,17 @@ impl<L: Library> Songs for Sources<L> {
 
     fn source_key(&self, id: &ItemKey) -> Option<String> {
         self.library.source_key(id)
+    }
+
+    fn apart(&mut self, id: &ItemKey, passage: &Arc<Passage>) -> bool {
+        let Some(open) = self.again(id, passage) else { return false };
+        match &mut self.turns {
+            Some(turns) => {
+                turns.take(passage.clone(), open);
+                true
+            }
+            None => crate::apart::on_thread(passage.clone(), open),
+        }
     }
 
     fn upcoming(&mut self, id: &ItemKey) {

@@ -5,6 +5,7 @@ mod counting;
 mod letters;
 mod network;
 mod rhythm;
+mod weights;
 
 pub use letters::{LetterListener, LetterModel};
 
@@ -50,6 +51,11 @@ impl LogMel {
 
     /// Frames of mono `x`, centred as torch.stft(center=True): frame `k` at sample `k * hop`, ends mirrored.
     pub fn frames(&self, x: &[f32]) -> Vec<[f32; MELS]> {
+        self.grouped(x.as_chunks::<1>().0)
+    }
+
+    fn grouped<const N: usize>(&self, x: &[[f32; N]]) -> Vec<[f32; MELS]> {
+        let sample = |c: &[f32; N]| if N == 1 { c[0] } else { c.iter().sum::<f32>() / N as f32 };
         let pad = self.n_fft / 2;
         if x.len() <= pad + 1 {
             return Vec::new();
@@ -57,7 +63,7 @@ impl LogMel {
         let at = |i: isize| -> f32 {
             let n = x.len() as isize;
             let j = if i < 0 { -i } else if i >= n { 2 * (n - 1) - i } else { i };
-            x[j.clamp(0, n - 1) as usize]
+            sample(&x[j.clamp(0, n - 1) as usize])
         };
         let count = x.len() / self.hop + 1;
         let mut buf = vec![Complex32::default(); self.n_fft];
@@ -66,8 +72,16 @@ impl LogMel {
         let mut out = Vec::with_capacity(count);
         for k in 0..count {
             let start = (k * self.hop) as isize - pad as isize;
-            for (i, (b, w)) in buf.iter_mut().zip(&self.window).enumerate() {
-                *b = Complex32::new(at(start + i as isize) * w, 0.0);
+            // Only edge frames need reflection. The common path is one contiguous window.
+            if start >= 0 && start as usize + self.n_fft <= x.len() {
+                let frame = &x[start as usize..][..self.n_fft];
+                for ((b, w), v) in buf.iter_mut().zip(&self.window).zip(frame) {
+                    *b = Complex32::new(sample(v) * w, 0.);
+                }
+            } else {
+                for (i, (b, w)) in buf.iter_mut().zip(&self.window).enumerate() {
+                    *b = Complex32::new(at(start + i as isize) * w, 0.0);
+                }
             }
             self.fft.process_with_scratch(&mut buf, &mut scratch);
             for (m, b) in mag.iter_mut().zip(&buf) {
@@ -89,10 +103,25 @@ impl LogMel {
     }
 }
 
-/// Mono samples decimated by averaging to about 22 kHz; returns the samples and their rate.
-pub(crate) fn decimate(x: &[f32], rate: u32) -> (Vec<f32>, f64) {
+/// The streaming reader already averages samples down to about 22 kHz.
+/// Use its buffer directly and release any temporary one before inference.
+fn spectrum(x: &[f32], rate: u32) -> Vec<[f32; MELS]> {
     let k = ((rate as f64 / MODEL_RATE).round() as usize).max(1);
-    (x.chunks_exact(k).map(|c| c.iter().sum::<f32>() / k as f32).collect(), rate as f64 / k as f64)
+    let mel = LogMel::new(rate as f64 / k as f64);
+    if k == 1 {
+        return mel.tracking_frames(x);
+    }
+    // Average each group as it enters the window to avoid a mono copy of the cut.
+    let mut frames = match k {
+        2 => mel.grouped(x.as_chunks::<2>().0),
+        4 => mel.grouped(x.as_chunks::<4>().0),
+        _ => {
+            let mono: Vec<f32> = x.chunks_exact(k).map(|c| c.iter().sum::<f32>() / k as f32).collect();
+            mel.frames(&mono)
+        }
+    };
+    frames.truncate((x.len() / k).div_ceil(mel.hop));
+    frames
 }
 
 /// The rhythm model. Its weights stay packed in the executable.
@@ -164,8 +193,7 @@ impl RhythmModel {
         if rate < FPS as u32 || x.is_empty() {
             return (Tracked::default(), false);
         }
-        let (y, sr) = decimate(x, rate);
-        let mel = LogMel::new(sr).tracking_frames(&y);
+        let mel = spectrum(x, rate);
         let n = mel.len();
         let from = if end == MixEnd::Intro { 0 } else { n.saturating_sub(READ_FRAMES) };
         let whole = n <= READ_FRAMES;
@@ -297,6 +325,18 @@ mod tests {
         for frame in (100..mel.len() - 25).step_by(25) {
             assert!(near(&t.beats, frame), "no beat at frame {frame}: {:?}", t.beats);
             assert_eq!(near(&bars, frame), frame % 100 == 0, "bar start at frame {frame}");
+        }
+    }
+
+    #[test]
+    fn grouped_samples_keep_the_same_centers_and_reflected_ends() {
+        for rate in [44_100, 48_000, 66_150, 88_200, 96_000] {
+            let k = (rate as f64 / MODEL_RATE).round() as usize;
+            let x: Vec<f32> = (0..rate / 10 + k as u32 - 1).map(|i| (i as f32 * 0.07).cos()).collect();
+            let mono: Vec<f32> = x.chunks_exact(k).map(|c| c.iter().sum::<f32>() / k as f32).collect();
+            let mut expected = LogMel::new(rate as f64 / k as f64).frames(&mono);
+            expected.truncate(5);
+            assert_eq!(spectrum(&x, rate), expected);
         }
     }
 

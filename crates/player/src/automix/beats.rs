@@ -21,6 +21,10 @@ pub(crate) const READ_MS: i64 = 58_000;
 pub(crate) const GRID_MS: i64 = 30_000;
 /// Less music than this at an end is not worth a run.
 const MIN_WINDOW_MS: i64 = 8_000;
+/// Give the model two seconds of the preceding music when listening past
+/// a breakdown. The coda and that overlap must fit in one 30-second pass.
+const LEAD_IN_MS: i64 = 2_000;
+const CODA_MS: core::ops::RangeInclusive<i64> = 800..=30_000 - LEAD_IN_MS;
 /// How much of each end [`Ends`] keeps: the read plus room for a closing breakdown after it and trailing silence.
 pub(crate) const ENDS_MS: i64 = 90_000;
 
@@ -131,9 +135,14 @@ impl Parts {
 
     /// The share of `[from, to)` ms the thing holds; None where less than most of it was read.
     fn share(&self, from: i64, to: i64) -> Option<f32> {
+        if from < self.from_ms || to <= from { return None; }
         let at = |ms: i64| ((ms - self.from_ms).max(0) / Self::STEP_MS) as usize;
-        let read: Vec<bool> = self.sure.get(at(from)..at(to).min(self.sure.len()))?.iter().filter_map(|x| x.map(|x| x > 0.5)).collect();
-        (from >= self.from_ms && read.len() as i64 * Self::STEP_MS * 10 >= (to - from) * 8).then(|| read.iter().filter(|x| **x).count() as f32 / read.len() as f32)
+        let frames = self.sure.get(at(from)..at(to).min(self.sure.len()))?;
+        let (yes, read) = frames.iter().flatten().fold((0, 0), |(yes, read), &x| (yes + i64::from(x > 0.5), read + 1));
+        if read * Self::STEP_MS * 10 < (to - from) * 8 {
+            return None;
+        }
+        Some(yes as f32 / read as f32)
     }
 
     /// The surest reading around `ms`; None where nothing was read.
@@ -149,21 +158,38 @@ impl EndRead {
 
     /// The level of each part at an end of a song whose own is `levels` every [`Edge::LEVEL_MS`] from `from_ms`.
     fn levels(&self, levels: &[u8], from_ms: i64) -> Vec<u8> {
-        let Some(last) = self.shares.len().checked_sub(1) else { return Vec::new() };
-        let row = |ms: i64| ((ms - self.voice.from_ms).max(0) / Self::SHARE_MS) as usize;
-        (0..4).flat_map(|k| levels.iter().enumerate().map(move |(i, &level)| {
-            let at = from_ms + i as i64 * Edge::LEVEL_MS;
-            // A moment nobody has listened to is like the nearest second that was.
-            let (from, to) = (row(at), row(at + Edge::LEVEL_MS));
-            let near = match at + Edge::LEVEL_MS <= self.voice.from_ms {
-                true => 0..Self::SECOND.min(last + 1),
-                false if from > last => (last + 1).saturating_sub(Self::SECOND)..last + 1,
-                false => from..to.clamp(from + 1, last + 1),
-            };
-            let near = &self.shares[near];
-            let share = near.iter().map(|x| 10f32.powf(-0.05 * f32::from(x[k]))).sum::<f32>() / near.len() as f32;
-            (f32::from(level) - 20.0 * share.log10()).round().min(255.0) as u8
-        })).collect()
+        let n = self.shares.len();
+        if n == 0 { return Vec::new(); }
+        // Each prediction already spans 200 ms, centered between two
+        // 20 ms frames. Weight it toward the center of the level block
+        // so an attack in the next block doesn't spill into this one.
+        let first = self.voice.from_ms + Parts::STEP_MS / 2;
+        let after = |t: i64| (t.div_euclid(Self::SHARE_MS) + 1).clamp(0, n as i64) as usize;
+        let mut parts = vec![0; 4 * levels.len()];
+        for (i, &level) in levels.iter().enumerate() {
+            let start = from_ms + i as i64 * Edge::LEVEL_MS - first;
+            let end = start + Edge::LEVEL_MS;
+            let mut rows = after(start)..after(end - 1);
+            // Outside the read, use the nearest second with equal weights.
+            let outside = rows.is_empty();
+            if outside {
+                rows = if end <= 0 { 0..n.min(Self::SECOND) } else { n.saturating_sub(Self::SECOND)..n };
+            }
+            let mut power = [0.0; 4];
+            let mut total = 0.0;
+            for k in rows {
+                let t = k as i64 * Self::SHARE_MS;
+                let weight = if outside { 1.0 } else { (t - start).min(end - t) as f64 };
+                for (p, l) in power.iter_mut().zip(self.shares[k]) {
+                    *p += weight * super::loudness::edge_power(l);
+                }
+                total += weight;
+            }
+            for (p, out) in power.into_iter().zip(parts[i..].iter_mut().step_by(levels.len())) {
+                *out = (f64::from(level) - 20.0 * (p / total).log10()).round() as u8;
+            }
+        }
+        parts
     }
 
     /// The bar near `ms` where a part most surely begins; None without one.
@@ -417,6 +443,8 @@ pub struct Cut {
     pub end: MixEnd,
     pub from_ms: i64,
     pub rate: u32,
+    /// Samples at the end for the voices and instruments only.
+    pub coda: usize,
     pub x: Vec<f32>,
 }
 
@@ -429,10 +457,11 @@ pub struct Ends {
     /// Samples averaged into one.
     k: usize,
     rate: u32,
-    head: Vec<f32>,
-    ring: Vec<f32>,
+    /// The two ends overlap until we have twice `end_len` samples. Then the second half becomes a ring.
+    samples: Vec<f32>,
+    end_len: usize,
     at: usize,
-    /// Samples kept so far.
+    /// Decimated samples so far, including those overwritten.
     total: u64,
     sum: f32,
     summed: usize,
@@ -443,7 +472,7 @@ impl Ends {
         let k = ((rate as f64 / MODEL_RATE).round() as usize).max(1);
         let rate = (rate as usize / k) as u32;
         let len = (ENDS_MS as u64 * rate as u64 / 1000) as usize;
-        Ends { k, rate, head: Vec::with_capacity(len), ring: vec![0.0; len], at: 0, total: 0, sum: 0.0, summed: 0 }
+        Ends { k, rate, samples: Vec::with_capacity(2 * len), end_len: len, at: 0, total: 0, sum: 0.0, summed: 0 }
     }
 
     /// The rate the samples are kept at.
@@ -452,55 +481,104 @@ impl Ends {
     }
 
     /// Interleaved samples of `channels` channels.
-    pub fn feed(&mut self, x: &[f32], channels: usize) {
+    pub fn feed(&mut self, mut x: &[f32], channels: usize) {
         let ch = channels.max(1);
-        let scale = 1.0 / (ch * self.k) as f32;
-        for frame in x.chunks_exact(ch) {
+        let stride = ch * self.k;
+        let scale = 1.0 / stride as f32;
+
+        // Finish a group split across buffers before averaging whole groups in batches.
+        let missing = (self.k - self.summed) * ch;
+        if self.summed != 0 && x.len() >= missing {
+            for frame in x[..missing].chunks_exact(ch) {
+                self.sum += frame.iter().sum::<f32>();
+            }
+            self.store(std::iter::once(self.sum * scale));
+            (self.sum, self.summed) = (0.0, 0);
+            x = &x[missing..];
+        }
+
+        // Sum channels within each frame first, then frames from +0.0, just like a split group.
+        let (whole, rest) = x.split_at(x.len() / stride * stride);
+        match ch {
+            1 => self.average(whole.as_chunks::<1>().0, scale),
+            2 => self.average(whole.as_chunks::<2>().0, scale),
+            _ if self.k == 2 => self.store(whole.chunks_exact(stride).map(|g| {
+                let (a, b) = g.split_at(ch);
+                (0.0 + a.iter().sum::<f32>() + b.iter().sum::<f32>()) * scale
+            })),
+            _ => self.store(whole.chunks_exact(stride).map(|g| {
+                g.chunks_exact(ch).fold(0.0, |v, frame| v + frame.iter().sum::<f32>()) * scale
+            })),
+        }
+        for frame in rest.chunks_exact(ch) {
             self.sum += frame.iter().sum::<f32>();
             self.summed += 1;
-            if self.summed < self.k {
-                continue;
+        }
+    }
+
+    // Fixed frame sizes let the compiler vectorize the common mono and stereo cases.
+    fn average<const C: usize>(&mut self, frames: &[[f32; C]], scale: f32) {
+        let mean = |g: &[[f32; C]]| g.iter().fold(0.0, |v, frame| v + frame.iter().sum::<f32>()) * scale;
+        match self.k {
+            1 => self.store(frames.as_chunks::<1>().0.iter().map(|g| mean(g))),
+            2 => self.store(frames.as_chunks::<2>().0.iter().map(|g| mean(g))),
+            4 => self.store(frames.as_chunks::<4>().0.iter().map(|g| mean(g))),
+            k => self.store(frames.chunks_exact(k).map(mean)),
+        }
+    }
+
+    fn store(&mut self, mut values: impl ExactSizeIterator<Item = f32>) {
+        self.total += values.len() as u64;
+        let free = 2 * self.end_len - self.samples.len();
+        self.samples.extend(values.by_ref().take(free));
+        while self.end_len != 0 && values.len() != 0 {
+            let n = values.len().min(self.end_len - self.at);
+            for (slot, v) in self.samples[self.end_len + self.at..].iter_mut().zip(values.by_ref().take(n)) {
+                *slot = v;
             }
-            let v = self.sum * scale;
-            (self.sum, self.summed) = (0.0, 0);
-            if self.head.len() < self.head.capacity() {
-                self.head.push(v);
-            }
-            if !self.ring.is_empty() {
-                self.ring[self.at] = v;
-                self.at = (self.at + 1) % self.ring.len();
-            }
-            self.total += 1;
+            self.at = (self.at + n) % self.end_len;
         }
     }
 
     /// The song's first samples; they start at 0 ms.
     pub fn head(&self) -> &[f32] {
-        &self.head
+        &self.samples[..self.samples.len().min(self.end_len)]
     }
 
     /// The song's last samples, oldest first, and their start in ms. Reorders the ring: call when the song is done.
     pub fn tail(&mut self) -> (&[f32], i64) {
-        let kept = (self.total as usize).min(self.ring.len());
-        if self.total as usize >= self.ring.len() {
-            self.ring.rotate_left(self.at);
-            self.at = 0;
-        }
+        let kept = self.samples.len().min(self.end_len);
+        let first = self.samples.len() - kept;
+        let tail = &mut self.samples[first..];
+        tail.rotate_left(self.at);
+        self.at = 0;
         let start_ms = ((self.total - kept as u64) * 1000 / self.rate.max(1) as u64) as i64;
-        (&self.ring[..kept], start_ms)
+        (tail, start_ms)
     }
 
-    /// The ends of `row`'s song the model has yet to look at, cut out for a reader that runs elsewhere ([`read`]).
+    /// Leave the grid on the last steady bars. A singer can come back
+    /// after the drums stop, where repeating the last bar's levels would
+    /// invent a band under the line or miss it altogether.
+    fn cut(&mut self, row: &TrackAnalysis, end: MixEnd) -> Option<(i64, usize, &[f32])> {
+        let rate = i64::from(self.rate.max(1));
+        let (x, start) = match end {
+            MixEnd::Intro => (self.head(), 0),
+            MixEnd::Outro => self.tail(),
+        };
+        let limit = start + x.len() as i64 * 1000 / rate;
+        let (from, to) = window(row, end, (start, limit))?;
+        let at = |ms: i64| ((ms - start) * rate / 1000).clamp(0, x.len() as i64) as usize;
+        let stop = row.silence_end_ms.min(limit);
+        let until = if end == MixEnd::Outro && CODA_MS.contains(&(stop - to)) { stop } else { to };
+        Some((from, at(until) - at(to), &x[at(from)..at(until)]))
+    }
+
+    /// The ends of `row`'s song the model has yet to look at, cut out for a reader that runs elsewhere.
     pub fn cuts(&mut self, row: &TrackAnalysis) -> Vec<Cut> {
         let rate = self.rate.max(1);
         [MixEnd::Intro, MixEnd::Outro].into_iter().filter(|&end| needs_end(row, end)).filter_map(|end| {
-            let (x, start) = match end {
-                MixEnd::Intro => (self.head(), 0),
-                MixEnd::Outro => self.tail(),
-            };
-            let (from, to) = window(row, end, (start, start + x.len() as i64 * 1000 / rate as i64))?;
-            let at = |ms: i64| ((ms - start) * rate as i64 / 1000).clamp(0, x.len() as i64) as usize;
-            Some(Cut { end, from_ms: from, rate, x: x[at(from)..at(to)].to_vec() })
+            let (from_ms, coda, x) = self.cut(row, end)?;
+            Some(Cut { end, from_ms, rate, coda, x: x.to_vec() })
         }).collect()
     }
 
@@ -509,23 +587,20 @@ impl Ends {
     #[cfg(feature = "neural-beats")]
     pub fn reader<'a>(&'a mut self, model: &'a super::neural::RhythmModel, row: &'a TrackAnalysis) -> impl FnMut(MixEnd) -> EndRead + 'a {
         let rate = self.rate.max(1);
-        let whole = self.total <= self.ring.len() as u64;
+        let same = self.total <= self.end_len as u64 && needs_end(row, MixEnd::Outro) && {
+            let have = (0, self.total as i64 * 1000 / i64::from(rate));
+            window(row, MixEnd::Intro, have) == window(row, MixEnd::Outro, have)
+        };
         let mut outro = None;
         move |end| {
-            if let (MixEnd::Outro, Some(read)) = (end, outro.take()) {
+            let Some((from, coda, x)) = self.cut(row, end) else { return EndRead::default() };
+            if same && end == MixEnd::Intro {
+                let (read, other) = read_window(model, x, rate, end, from, true);
+                outro = other;
                 return read;
             }
-            let (x, start) = match end {
-                MixEnd::Intro => (self.head(), 0),
-                MixEnd::Outro => self.tail(),
-            };
-            let have = (start, start + x.len() as i64 * 1000 / rate as i64);
-            let Some((from, to)) = window(row, end, have) else { return EndRead::default() };
-            let both = whole && end == MixEnd::Intro && needs_end(row, MixEnd::Outro) && window(row, MixEnd::Outro, have) == Some((from, to));
-            let at = |ms: i64| ((ms - start) * rate as i64 / 1000).clamp(0, x.len() as i64) as usize;
-            let (read, other) = read_window(model, &x[at(from)..at(to)], rate, end, from, both);
-            outro = other;
-            read
+            let saved = if end == MixEnd::Outro { outro.take() } else { None };
+            read_cut(model, x, rate, end, from, coda, saved)
         }
     }
 }
@@ -535,6 +610,26 @@ impl Ends {
 #[cfg(feature = "neural-beats")]
 pub fn read(model: &super::neural::RhythmModel, x: &[f32], rate: u32, end: MixEnd, from_ms: i64) -> EndRead {
     read_window(model, x, rate, end, from_ms, false).0
+}
+
+#[cfg(feature = "neural-beats")]
+fn read_cut(model: &super::neural::RhythmModel, x: &[f32], rate: u32, end: MixEnd, from_ms: i64, coda: usize, saved: Option<EndRead>) -> EndRead {
+    if coda >= x.len() || rate < super::neural::FPS as u32 { return EndRead::default(); }
+    let split = x.len() - coda;
+    let mut heard = saved.unwrap_or_else(|| read(model, &x[..split], rate, end, from_ms));
+    if end == MixEnd::Outro && coda > 0 && !heard.shares.is_empty() {
+        let lead = (LEAD_IN_MS * i64::from(rate) / 1000) as usize;
+        if let Some(start) = split.checked_sub(lead) {
+            model.hear_coda(&x[start..], rate, (LEAD_IN_MS / Parts::STEP_MS) as usize, &mut heard);
+        }
+    }
+    heard
+}
+
+/// Read a [`Cut`] sent to another worker, including its optional coda.
+#[cfg(feature = "neural-beats")]
+pub fn read_with_coda(model: &super::neural::RhythmModel, x: &[f32], rate: u32, end: MixEnd, from_ms: i64, coda: usize) -> EndRead {
+    read_cut(model, x, rate, end, from_ms, coda, None)
 }
 
 /// On a syncopated stretch the model may slip onto the off-beats: half a beat too soon, and after some bars half a beat
@@ -756,6 +851,24 @@ mod tests {
         assert!(*cuts[1].x.last().unwrap() as i64 <= 88 * rate as i64 + 100);
         let half = TrackAnalysis { intro_grid_source: GRID_CHECKED, ..row };
         assert_eq!(ends.cuts(&half).len(), 1, "one end left to look at");
+    }
+
+    #[test]
+    fn a_breakdown_gets_one_bounded_read_after_the_grid() {
+        let rate = 24_000;
+        let mut ends = Ends::new(rate);
+        ends.feed(&vec![0.0; 90 * rate as usize], 1);
+        let cut = |ends: &mut Ends, left: i64| {
+            let row = TrackAnalysis { silence_end_ms: 88_000, exit_ms: 88_000 - left, ..TrackAnalysis::default() };
+            let (start, coda, samples) = ends.cut(&row, MixEnd::Outro).unwrap();
+            assert_eq!(start, 30_000 - left);
+            assert_eq!(samples.len() - coda, 58 * rate as usize);
+            coda
+        };
+        assert_eq!(cut(&mut ends, 500), 0);
+        assert_eq!(cut(&mut ends, 8_000), 8 * rate as usize);
+        assert_eq!(cut(&mut ends, 28_000), 28 * rate as usize);
+        assert_eq!(cut(&mut ends, 29_000), 0);
     }
 
     fn grid_only(grid: Option<EndGrid>) -> EndRead {
@@ -1050,6 +1163,21 @@ mod tests {
     }
 
     #[test]
+    fn the_tail_can_wrap_and_keep_growing_after_a_read() {
+        let len = (ENDS_MS / 1000) as usize;
+        let x: Vec<_> = (0..5 * len).map(|i| i as f32).collect();
+        let mut ends = Ends::new(1);
+        let mut at = 0;
+        for stop in [len + 1, 4 * len + 7, 4 * len + 7, x.len()] {
+            ends.feed(&x[at..stop], 1);
+            let start = stop - len;
+            assert_eq!(ends.tail(), (&x[start..stop], start as i64 * 1000));
+            assert_eq!(ends.head(), &x[..len]);
+            at = stop;
+        }
+    }
+
+    #[test]
     fn the_parts_of_an_end_are_laid_on_its_own_levels() {
         // Read from 400 ms on: the drums 6 dB under the whole, the singers silent for the first 200 ms and 3 dB under it after.
         let shares = (0..20).map(|i| [12, 40, 40, if i < 5 { 255 } else { 6 }]).collect();
@@ -1059,5 +1187,19 @@ mod tests {
         assert_eq!(levels[..5], [32, 32, 32, 42, 42]);
         assert_eq!(levels[15..], [28, 28, 255, 36, 36], "before it was listened to, as in its first second; and never past the quietest there is");
         assert!(EndRead::default().levels(&[20, 20], 0).is_empty());
+    }
+
+    #[test]
+    fn a_pickup_is_measured_on_the_clock_of_the_audio_block() {
+        let mut read = EndRead { voice: Parts { from_ms: 23, ..Parts::default() }, shares: vec![[255; 4]; 10], ..EndRead::default() };
+        read.shares[2][0] = 0; // 90 ms into the read
+        read.shares[5][3] = 0; // 210 ms into the read
+        // The five readings in each block have weights 10, 50, 90, 70, 30.
+        let levels = read.levels(&[20, 20], 23);
+        assert_eq!(&levels[..2], &[29, 255]);
+        assert_eq!(&levels[6..], &[255, 48]);
+        // The tail can start between predictions or right on one.
+        assert_eq!(read.levels(&[20], 33), [30, 255, 255, 255]);
+        assert_eq!(read.levels(&[20], 63), [34, 255, 255, 38]);
     }
 }

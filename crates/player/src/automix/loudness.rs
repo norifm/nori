@@ -5,6 +5,8 @@
 pub(crate) const BLOCK_MS: i64 = 100;
 /// Keep only the first and last minute of unweighted stereo level.
 const END_BLOCKS: usize = crate::types::Edge::LEVELS * (crate::types::Edge::LEVEL_MS / BLOCK_MS) as usize;
+/// The intro starts on a block boundary. The last minute can start anywhere in one.
+const SLICES: usize = 10;
 /// Silence trim threshold, dBFS RMS.
 pub(crate) const SILENCE_DB: f64 = -55.0;
 /// MixRamp threshold relative to integrated loudness, dB.
@@ -78,13 +80,15 @@ impl KWeighting {
 /// blocks.
 pub struct Meter {
     k: KWeighting,
-    /// Samples per block (100 ms).
-    block: usize,
+    rate: usize,
     n: usize,
     acc_k: f64,
     acc_raw: f64,
     acc_side: f64,
     stereo: Vec<f32>,
+    /// Energy already stored from this block, and a ring of the last minute in 10 ms slices.
+    stored: f64,
+    tail: Vec<f32>,
     /// Mean square per block, K-weighted.
     pub blocks_k: Vec<f32>,
     /// Mean square per block, unweighted.
@@ -96,12 +100,14 @@ impl Meter {
         let rate = (rate.round() as u32).clamp(16, 2_822_400);
         Meter {
             k: KWeighting::new(rate as f64),
-            block: (rate as usize + 5) / 10,
+            rate: rate as usize,
             n: 0,
             acc_k: 0.0,
             acc_raw: 0.0,
             acc_side: 0.0,
             stereo: Vec::with_capacity(2 * END_BLOCKS),
+            stored: 0.0,
+            tail: Vec::with_capacity(END_BLOCKS * SLICES),
             blocks_k: Vec::with_capacity(expected_blocks),
             blocks_raw: Vec::with_capacity(expected_blocks),
         }
@@ -112,9 +118,20 @@ impl Meter {
         self.feed_stereo(x, &[]);
     }
 
+    /// Round block boundaries, not lengths. At 11,025 Hz the blocks alternate
+    /// between 1,103 and 1,102 samples and still add up to a second.
+    fn block(&self) -> usize {
+        let start = (self.blocks_raw.len() % 10) * self.rate + 5;
+        (start + self.rate) / 10 - start / 10
+    }
+
     pub(super) fn feed_stereo(&mut self, mut x: &[f32], mut side: &[f32]) {
+        let slices = SLICES.min(self.rate / 10);
         while !x.is_empty() {
-            let (part, rest) = x.split_at((self.block - self.n).min(x.len()));
+            let block = self.block();
+            let slice = self.n * slices / block;
+            let until = ((slice + 1) * block).div_ceil(slices);
+            let (part, rest) = x.split_at((until - self.n).min(x.len()));
             if !side.is_empty() {
                 let (s, tail) = side.split_at(part.len());
                 let energy = sum_of_squares(s);
@@ -137,8 +154,18 @@ impl Meter {
                     self.add(clean, sum_of_squares(clean));
                 }
             }
-            if self.n == self.block {
-                self.flush_block();
+            if self.n == until {
+                let energy = self.acc_raw + self.acc_side;
+                let part = (energy - self.stored) as f32;
+                if self.tail.len() < END_BLOCKS * slices {
+                    self.tail.push(part);
+                } else {
+                    self.tail[(self.blocks_raw.len() % END_BLOCKS) * slices + slice] = part;
+                }
+                self.stored = energy;
+                if self.n == block {
+                    self.flush_block();
+                }
             }
             x = rest;
         }
@@ -157,29 +184,48 @@ impl Meter {
         self.blocks_k.push((self.acc_k / self.n as f64) as f32);
         // Mean power of the two channels is mid power plus side power.
         // Leave the mono measurements used for song cues and LUFS alone.
-        let power = ((self.acc_raw + self.acc_side) / self.n as f64) as f32;
-        if self.stereo.len() < 2 * END_BLOCKS {
-            self.stereo.push(power);
-        } else {
-            self.stereo[END_BLOCKS + self.blocks_raw.len() % END_BLOCKS] = power;
+        if self.stereo.len() < END_BLOCKS {
+            self.stereo.push(((self.acc_raw + self.acc_side) / self.n as f64) as f32);
         }
         self.blocks_raw.push((self.acc_raw / self.n as f64) as f32);
+        self.stored = 0.0;
         (self.acc_k, self.acc_raw, self.acc_side, self.n) = (0.0, 0.0, 0.0, 0);
+    }
+
+    /// The planner counts back from the end of the audio, even when the
+    /// loudness meter drops or rounds up its last block. Split just the slice
+    /// straddling each boundary. The final partial slice is known exactly.
+    fn finish_tail(&mut self) {
+        let slices = SLICES.min(self.rate / 10);
+        if self.tail.len() < END_BLOCKS * slices {
+            return;
+        }
+        let block = self.block();
+        let offset = self.n * slices;
+        self.tail.rotate_left((self.blocks_raw.len() % END_BLOCKS) * slices + offset / block);
+        let fraction = (offset % block) as f32 / block as f32;
+        let last = (self.acc_raw + self.acc_side - self.stored) as f32;
+        let mut before = self.tail[0] * fraction;
+        for (i, chunk) in self.tail.chunks_exact(slices).enumerate() {
+            let after = self.tail.get((i + 1) * slices).map_or(last, |v| v * fraction);
+            let energy = chunk.iter().sum::<f32>() - before + after;
+            self.stereo.push(energy * 10.0 / self.rate as f32);
+            before = after;
+        }
     }
 
     /// Closes a partial last block when at least a quarter full (a shorter one would read as a fade).
     pub fn finish(&mut self) {
-        if self.n * 4 >= self.block {
+        self.finish_tail();
+        self.tail.clear();
+        if self.n * 4 >= self.block() {
             self.flush_block();
         }
+        self.stored = 0.0;
         (self.acc_k, self.acc_raw, self.acc_side, self.n) = (0.0, 0.0, 0.0, 0);
     }
 
-    /// Unwrap the final minute once, before taking the mono blocks.
-    pub(super) fn stereo_ends(&mut self) -> (&[f32], &[f32]) {
-        if self.blocks_raw.len() > 2 * END_BLOCKS {
-            self.stereo[END_BLOCKS..].rotate_left(self.blocks_raw.len() % END_BLOCKS);
-        }
+    pub(super) fn stereo_ends(&self) -> (&[f32], &[f32]) {
         let n = self.stereo.len().min(END_BLOCKS);
         (&self.stereo[..n], &self.stereo[self.stereo.len() - n..])
     }
@@ -191,6 +237,8 @@ impl Meter {
         self.blocks_k.clear();
         self.blocks_raw.clear();
         self.stereo.clear();
+        self.stored = 0.0;
+        self.tail.clear();
     }
 }
 
@@ -216,6 +264,13 @@ fn lufs_of(mean_square: f64) -> f64 {
 
 pub fn db(mean_square: f64) -> f64 {
     10.0 * mean_square.max(1e-12).log10()
+}
+
+/// Power for a half-decibel step in an analyzed edge. Both the rhythm
+/// reader and the planner visit these levels thousands of times.
+pub(super) fn edge_power(level: u8) -> f64 {
+    static POWERS: std::sync::LazyLock<[f64; 256]> = std::sync::LazyLock::new(|| std::array::from_fn(|l| 10f64.powf(-0.05 * l as f64)));
+    POWERS[usize::from(level)]
 }
 
 /// Momentary (400 ms) mean squares, one per 100 ms step: window `j` covers blocks `j..j+4`.
@@ -354,6 +409,42 @@ mod tests {
             let step = if i < END_BLOCKS { i } else { i + 17 };
             assert!((v.sqrt() - step as f32 / 2000.0).abs() < 1e-6);
         }
+    }
+
+    #[test]
+    fn the_tail_ends_on_the_last_sample_even_when_loudness_drops_a_short_block() {
+        let mut m = Meter::new(1_000.0, 0);
+        for extra in [7, 37, 90] {
+            // The mid stays constant. The side changes at 1.1 s
+            // and again in the final partial block.
+            m.reset();
+            for (n, side) in [(1_100, 0.0), (59_900, 0.5), (extra, 0.75)] {
+                for chunk in vec![0.25; n].chunks(137) {
+                    m.feed_stereo(chunk, &[side; 137][..chunk.len()]);
+                }
+            }
+            m.finish();
+            assert_eq!(m.blocks_raw.len(), 610 + usize::from(extra >= 25));
+            let (head, tail) = m.stereo_ends();
+            let mid = 0.25f32.powi(2);
+            let fraction = extra as f32 / 100.0;
+            assert_eq!(head[10], mid);
+            assert!((tail[0] - (mid + 0.5f32.powi(2) * fraction)).abs() < 1e-6);
+            let last = mid + 0.5f32.powi(2) * (1.0 - fraction) + 0.75f32.powi(2) * fraction;
+            assert!((tail[END_BLOCKS - 1] - last).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn fractional_block_lengths_do_not_move_attacks_between_blocks() {
+        let mut m = Meter::new(11_025.0, 0);
+        for _ in 0..10 {
+            m.feed(&[0.0; 11_025]);
+        }
+        m.feed(&[1.0; 1_103]);
+        m.finish();
+        assert_eq!(m.blocks_raw.len(), 101);
+        assert_eq!(&m.blocks_raw[99..], &[0.0, 1.0]);
     }
 
     fn meter(x: &[f32], rate: f64) -> Meter {

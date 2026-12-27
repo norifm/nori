@@ -9,9 +9,11 @@ use std::sync::{Arc, OnceLock};
 use nori_model::{alog, ItemKey};
 use nori_player::automix::analysis::Analyzer;
 use nori_player::automix::beats::{needs_end, MixEnd};
-use nori_player::automix::{flow, ANALYSIS_VERSION};
+use nori_player::automix::flow;
+#[cfg(test)]
+use nori_player::automix::ANALYSIS_VERSION;
 use nori_player::engine::Plan;
-use nori_player::transitions::{engine_plan, pick, whole_song, Skip, TransitionPrefs, WindowSong};
+use nori_player::transitions::{engine_plan, pick, plans, whole_song, Parting, Skip, TransitionPrefs, WindowSong};
 pub use nori_player::types::TransitionKind;
 use nori_player::types::{AutoMixSettings, TrackAnalysis, TransitionPlan};
 use parking_lot::Mutex;
@@ -51,6 +53,9 @@ struct State {
     shuffling: bool,
     /// Bumped whenever anything a plan depends on changes: the window, the settings, a stored analysis.
     generation: u64,
+    /// What the player last said of the endings of two queue entries ([`Planner::parting`]), the newer first: the next song's
+    /// is settled while the mix out of the one heard is still to come.
+    partings: [(u64, Parting); 2],
     /// The last "no transition" answer: queue entry, generation, and why (`None`: the planner chose gapless).
     none: Option<(u64, u64, Option<Skip>)>,
     /// The last few plans made, newest last, each told and as made (None: gapless): a jam's guests still
@@ -61,7 +66,7 @@ struct State {
 
 impl State {
     const fn new() -> Self {
-        State { prefs: None, transitions_off: false, window: Vec::new(), seqs: Vec::new(), shuffling: false, generation: 0, none: None, made: Vec::new(), handed: None }
+        State { prefs: None, transitions_off: false, window: Vec::new(), seqs: Vec::new(), shuffling: false, generation: 0, partings: [(0, Parting::Open); 2], none: None, made: Vec::new(), handed: None }
     }
 
     fn take_prefs(&mut self, prefs: TransitionPrefs) {
@@ -264,6 +269,7 @@ impl Planner {
         };
         let (o, n) = (p.window[chosen.out].clone(), p.window[chosen.next].clone());
         let pair = Some((seq, p.seqs[chosen.next]));
+        let parting = p.partings.iter().find(|(s, _)| *s == seq).map_or(Parting::Open, |x| x.1);
         chosen.settings.previous = p.previous(chosen.out);
         drop(p);
         let mixing = self.mixing.lock().clone();
@@ -271,15 +277,15 @@ impl Planner {
         let (a, b) = if prefs.auto_mix { (self.analysis(&o.id), self.analysis(&n.id)) } else { (None, None) };
         let gapless = chosen.gapless(a.as_ref(), b.as_ref(), o.duration_ms, n.duration_ms);
         chosen.settings.gapless = mixing.as_ref().and_then(|m| m.mixes(&o.id, &n.id, !gapless)).map_or(gapless, |mixes| !mixes);
-        let mut t = nori_player::automix::plan::plan(a.as_ref(), b.as_ref(), o.duration_ms, n.duration_ms, &chosen.settings);
+        let (mut t, mut parted) = plans(a.as_ref(), b.as_ref(), o.duration_ms, n.duration_ms, &chosen.settings, parting);
         let theirs = mixing.as_ref().and_then(|m| m.plan(&o.id, &n.id, a.as_ref(), b.as_ref(), &t));
         if let Some(p) = theirs {
             match adopt(&t, p, o.duration_ms, n.duration_ms, prefs.max_tempo_change_pct) {
-                Some(adopted) => t = adopted,
+                Some(adopted) => (t, parted) = (adopted, None),
                 None => alog::info(&format!("planFor: a plugin's plan out of {} does not hold: nori's plays", o.title)),
             }
         }
-        let plan = engine_plan(&t, &n.id).map(|p| Plan { awaits_analysis: prefs.auto_mix && (self.unread(&a, &o.id, MixEnd::Outro) || self.unread(&b, &n.id, MixEnd::Intro)), ..p });
+        let plan = engine_plan(&t, &n.id).map(|p| Plan { awaits_analysis: prefs.auto_mix && (self.unread(&a, &o.id, MixEnd::Outro) || self.unread(&b, &n.id, MixEnd::Intro)), parted, ..p });
         let note = TransitionNote::of(&o.id, &n.id, &t, plan.is_some());
         let planned_before = {
             let mut p = self.state.lock();
@@ -309,10 +315,19 @@ impl Planner {
         plan
     }
 
+    /// The player's word on the ending of queue entry `seq`: plans out of it are made with it from now on.
+    pub fn parting(&self, seq: u64, parting: Parting) {
+        let p = &mut self.state.lock().partings;
+        if p[0].0 != seq {
+            p.swap(0, 1);
+        }
+        p[0] = (seq, parting);
+    }
+
     /// Whether `end` of song `id` (its analysis `song`) is still to be measured or read by the beat model.
     fn unread(&self, song: &Option<TrackAnalysis>, id: &ItemKey, end: MixEnd) -> bool {
         let beats = self.beats_read.load(Ordering::Relaxed) && self.measures() && nori_model::analysable(&id.id);
-        self.wants_analysis(id).is_some() || (beats && song.as_ref().is_some_and(|r| r.analysis_version >= ANALYSIS_VERSION && needs_end(r, end)))
+        self.wants_analysis(id).is_some() || (beats && song.as_ref().is_some_and(|r| r.analysis_version >= crate::store::COMPATIBLE_FROM && needs_end(r, end)))
     }
 
     /// Song `id`'s analysis with its lyrics' timings, from its source's rows.
@@ -811,6 +826,50 @@ mod tests {
         assert!(awaits(), "the next song's intro is still to be read");
         check("b", |r| r.intro_grid_source = GRID_CHECKED);
         assert!(!awaits(), "the ends mixed are read; the others don't count");
+    }
+
+    /// What the player says of an ending holds for its queue entry alone, until it says otherwise.
+    #[test]
+    fn an_ending_without_its_singer_is_planned_by_the_players_word() {
+        use nori_player::types::{Edge, MixStyle};
+        let db = Arc::new(Mutex::new(nori_db::open("", "t").unwrap()));
+        let profile = Arc::new(nori_db::Profile::default());
+        profile.set(&db);
+        let prefs = TransitionPrefs { auto_mix: true, beat_match: true, filter_effects: true, bass_swap: true, auto_mix_max_s: MixStyle::Dj.longest_s(), max_tempo_change_pct: MixStyle::Dj.tempo_pct(), style: MixStyle::Dj, ..nori_player::sim::prefs_off() };
+        let planner = Planner::new(profile, Box::new(move || Some(prefs)));
+        // Two songs of four minutes on one beat, sung through but for two seconds of the old one.
+        let sung = |id: &str, rest: std::ops::Range<usize>| {
+            let parts: Vec<u8> = (0..4 * Edge::LEVELS).map(|i| if i >= 3 * Edge::LEVELS && rest.contains(&(i - 3 * Edge::LEVELS)) { 200 } else { 30 }).collect();
+            let level = || vec![22; Edge::LEVELS];
+            let edge = || Some(Edge { db: -11.0, bands: vec![-14.0; 8], chroma: vec![0.29; 12], levels: level(), bass_percent: vec![30; Edge::LEVELS], harmony: vec![0.29; 12], tuning: 0.0, mids: level(), highs: level(), parts: parts.clone() });
+            let row = nori_model::TrackAnalysis {
+                song_id: id.into(), analysis_version: ANALYSIS_VERSION, duration_ms: 240_000, lufs: -9.0, silence_start_ms: 100, silence_end_ms: 238_500,
+                mixramp_start_ms: 400, mixramp_end_ms: 236_000, intro_end_ms: 15_120, outro_start_ms: 206_120,
+                bpm: 128.0, bpm_confidence: 0.9, beat_offset_ms: 120.0, stability: 0.9, downbeat_confidence: 0.8, beats_per_bar: 4,
+                intro_bpm: 128.0, intro_bpm_confidence: 0.9, intro_beat_offset_ms: 120.0, intro_stability: 0.9,
+                outro_bpm: 128.0, outro_bpm_confidence: 0.9, outro_beat_offset_ms: 120.0, outro_stability: 0.9,
+                head: edge(), tail: edge(), ..Default::default()
+            };
+            super::super::store::put(&db.lock(), &row).unwrap();
+        };
+        sung("b", 0..0);
+        planner.transition_window(vec![song("a", 240_000), song("b", 240_000)], vec![1, 2], false);
+        let plan = || planner.plan_for(&k("a"), 1).expect("a mix");
+        let open = (60..280).step_by(10).find_map(|rest| {
+            sung("a", rest..rest + 10);
+            Some(plan()).filter(|p| p.parted.is_some())
+        }).expect("a rest where the singers change places");
+        assert_eq!(open.mixer.out_unsung_from_ms, None);
+        // Two plans that sound the same are equal, whatever is offered beside them.
+        let says = |seq: u64, parting: Parting| {
+            planner.parting(seq, parting);
+            let p = plan();
+            (p.mixer.out_unsung_from_ms.is_some(), p.parted.is_some())
+        };
+        assert_eq!(says(1, Parting::Ready), (true, false));
+        assert_eq!(says(1, Parting::Refused), (false, false));
+        assert_eq!(says(2, Parting::Ready), (false, false), "the next song's is another's");
+        assert_eq!(says(1, Parting::Open), (false, true));
     }
 
     #[test]

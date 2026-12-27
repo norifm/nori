@@ -1,6 +1,7 @@
 //! Steady-state playback must not allocate on the audio thread. The test binary counts allocations
 //! per thread; each per-buffer path runs past a warm-up and must then make none.
 
+use crate::apart::Spans;
 use crate::automix::analysis::Analyzer;
 use crate::automix::plan;
 use crate::dsp::{Band, Equalizer};
@@ -121,16 +122,24 @@ fn short_plan() -> TransitionPlan {
     t
 }
 
+/// "b" without its singer, where `t` has one wait.
+fn unsung(t: &TransitionPlan, f: Format) -> Option<std::sync::Arc<crate::apart::Passage>> {
+    t.held_back.filter(|h| h.part == crate::types::Part::Voice).map(|_| crate::apart::Passage::silent(Spans::of(t), f.rate, f.channels))
+}
+
 /// Song "a" held at gain `a` up to `t`, then "b" mixed in at gain `b`: the allocations while holding (after 16
 /// buffers) and switching to "b", and the mixing buffers after the first `warm` that allocated.
 fn hold_and_mix(t: &TransitionPlan, a: f32, b: f32, warm: usize) -> (u64, u64, Vec<(usize, u64)>) {
-    let p = Plan { incoming_id: crate::key::ItemKey::own("b"), mixer: t.clone(), awaits_analysis: false };
+    let p = Plan { incoming_id: crate::key::ItemKey::own("b"), mixer: t.clone(), awaits_analysis: false, parted: None };
     let (mut e, mut d, mut h) = (TransitionEngine::new(), Sink { bytes: 0 }, App { plan: Some(p), analyse: false });
     e.configure(&mut d, &mut h, stream("a", FMT));
     e.set_gain(a);
+    e.set_ending(Spans::ending(t).map(|s| crate::apart::Passage::silent(Some(s), RATE, 2)));
     feed(&mut e, &mut d, &mut h, &tone(4.0, 440.0), 0, 0);
     let held = feed(&mut e, &mut d, &mut h, &tone(6.0, 440.0), 4_000_000, 16);
+    let passage = unsung(t, FMT);
     let switch = allocations(|| {
+        e.set_unsung(passage);
         e.configure(&mut d, &mut h, stream("b", FMT));
         e.handle_discontinuity(&mut d, &mut h);
     });
@@ -145,7 +154,7 @@ fn transition_effects_are_prepared_with_the_plan() {
     use crate::types::{Echo, Reverb, Window};
     let plain = short_plan();
     let echo = Some(Echo { delay_ms: 500, feedback: 0.5, wet_db: -6.0, send: None, band: None, duck: None });
-    let reverb = Some(Reverb { send: Window { start_ms: 0, end_ms: 3_000 }, decay_s: 2.0, wet_db: -6.0, phrase_db: Some(-18.0), landing_db: Some(-16.0), fill_break: true, low_cut_hz: 200.0 });
+    let reverb = Some(Reverb { send: Window { start_ms: 0, end_ms: 3_000 }, decay_s: 2.0, wet_db: -6.0, phrase_db: Some(-18.0), landing_db: Some(-16.0), freeze_ms: 0, fill_break: true, low_cut_hz: 200.0 });
     let effects = |part| TransitionPlan { echo, reverb, held_back: Some(crate::types::HeldBack { part, from_ms: 0, at_ms: 4_000, db: -24.0 }), ..plain.clone() };
     let at_start = |t: &TransitionPlan| {
         let (_, switch, mixed) = hold_and_mix(t, 1.0, 1.0, 0);
@@ -158,8 +167,8 @@ fn transition_effects_are_prepared_with_the_plan() {
 
 #[test]
 fn releasing_a_high_rate_hold_uses_prepared_buffers() {
-    // Input blocks until each has read far enough ahead.
-    for (part, reads) in [(crate::types::Part::Drums, 16), (crate::types::Part::Voice, 1000)] {
+    // Input blocks until the drums have been read far enough ahead; the singer is out of the song before it comes.
+    for (part, reads) in [(crate::types::Part::Drums, 16), (crate::types::Part::Voice, 0)] {
         release_a_high_rate_hold(part, reads);
     }
 }
@@ -171,7 +180,7 @@ fn release_a_high_rate_hold(part: crate::types::Part, reads: usize) {
         held_back: Some(crate::types::HeldBack { part, from_ms: 0, at_ms: 350, db: -24.0 }),
         ..short_plan()
     };
-    let p = Plan { incoming_id: crate::key::ItemKey::own("b"), mixer, awaits_analysis: false };
+    let p = Plan { incoming_id: crate::key::ItemKey::own("b"), mixer, awaits_analysis: false, parted: None };
     let (mut e, mut d, mut h) = (TransitionEngine::new(), Sink { bytes: 0 }, App { plan: Some(p), analyse: false });
     e.configure(&mut d, &mut h, stream("a", f));
     let block = [0; CHUNK];
@@ -181,6 +190,7 @@ fn release_a_high_rate_hold(part: crate::types::Part, reads: usize) {
     assert!(e.holding(), "{}", e.words());
     let before = d.bytes;
     e.configure(&mut d, &mut h, stream("b", f));
+    e.set_unsung(unsung(&h.plan.as_ref().unwrap().mixer, f));
     e.handle_discontinuity(&mut d, &mut h);
     e.set_gain(0.75);
     for i in 0..f.bytes(4_000_000).div_ceil(CHUNK) {
@@ -207,7 +217,7 @@ fn holding_and_mixing() {
     });
     late.reverb = Some(crate::types::Reverb {
         send: crate::types::Window { start_ms: 0, end_ms: 4500 }, decay_s: 6.0, wet_db: 0.0, low_cut_hz: 180.0,
-        fill_break: true, phrase_db: Some(-20.0), landing_db: Some(-20.0),
+        freeze_ms: 0, fill_break: true, phrase_db: Some(-20.0), landing_db: Some(-20.0),
     });
     late.room_tail_ms = 1800;
     late.kind = crate::types::TransitionKind::MixRampFade;
@@ -217,14 +227,13 @@ fn holding_and_mixing() {
         ..short_plan()
     };
     let (drums, singer) = (held(crate::types::Part::Drums), held(crate::types::Part::Voice));
-    for (t, a, b) in [(short_plan(), 1.0, 1.0), (short_plan(), 0.5, 0.8), (late, 0.5, 0.8), (drums, 0.5, 0.8), (singer, 0.5, 0.8)] {
+    let parted = TransitionPlan { out_unsung_from_ms: Some(5_000), ..singer.clone() };
+    for (t, a, b) in [(parted.clone(), 1.0, 1.0), (parted, 0.5, 0.8), (short_plan(), 1.0, 1.0), (short_plan(), 0.5, 0.8), (late, 0.5, 0.8), (drums, 0.5, 0.8), (singer, 0.5, 0.8)] {
         let (held, _, mixed) = hold_and_mix(&t, a, b, 16);
         assert_eq!(held, 0, "holding");
         // The buffer the mix ends in may allocate a few times, once per transition.
         let end = (t.duration_ms as usize * RATE as usize / 1000 * FMT.frame_bytes()) / CHUNK;
-        // What was read ahead for the singer is caught up with over the buffers behind the hold.
-        let behind = if t.held_back.is_some_and(|h| h.part == crate::types::Part::Voice) { 60 } else { 1 };
-        assert!(mixed.iter().all(|&(i, a)| (end - 1..=end + behind).contains(&i) && a <= 8), "allocating buffers {mixed:?}, the mix ends in {end}");
+        assert!(mixed.iter().all(|&(i, a)| i.abs_diff(end) <= 1 && a <= 8), "allocating buffers {mixed:?}, the mix ends in {end}");
     }
 }
 
@@ -249,7 +258,7 @@ fn transition_effects() {
     t.noise = Some(crate::types::NoiseSweep { window: w(2_000, 6_000), from_hz: 300.0, to_hz: 9_000.0, db: -14.0 });
     let duck = Some(Duck { at_ms: 6_000, len_ms: 500, db: -12.0 });
     t.echo = Some(Echo { delay_ms: 500, feedback: 0.5, wet_db: -6.0, send: Some(w(2_000, 5_000)), band: Some(Band { low_hz: 250.0, high_hz: 3_500.0 }), duck });
-    t.reverb = Some(Reverb { send: w(3_000, 6_000), decay_s: 2.0, wet_db: -6.0, phrase_db: Some(-18.0), landing_db: Some(-18.0), fill_break: true, low_cut_hz: 250.0 });
+    t.reverb = Some(Reverb { send: w(3_000, 6_000), decay_s: 2.0, wet_db: -6.0, phrase_db: Some(-18.0), landing_db: Some(-18.0), freeze_ms: 0, fill_break: true, low_cut_hz: 250.0 });
     t.room_tail_ms = 1000;
     t.brake = Some(crate::types::Brake { start_ms: 6_000, len_ms: 1_500 });
     t.roll = Some(crate::types::Roll { start_ms: 1_000, end_ms: 5_000, beat_ms: 500.0, incoming: false });
@@ -264,6 +273,13 @@ fn transition_effects() {
         }
         let mut release = m.release(FMT).unwrap();
         assert!(!release.apply(&mut out, FMT, Some(&mut m)));
+        let room = t.reverb.as_mut().unwrap();
+        room.fill_break = false;
+        room.freeze_ms = 1_000;
+        m.configure(&t);
+        for (i, o) in out.chunks_mut(CHUNK).enumerate() {
+            m.process_bytes(o, &inc[i * CHUNK..], Encoding::Pcm16);
+        }
     });
     assert!(m.done());
     assert_eq!(n, 0);
