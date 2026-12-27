@@ -1037,7 +1037,7 @@ impl Client {
         }
         let others = self.others_for(read);
         let sources = || (!self.core.is_group()).then_some(self).into_iter().chain(others.iter().map(|(_, c)| &**c));
-        if sources().all(|c| c.core.starring.load(std::sync::atomic::Ordering::Relaxed) == 0) {
+        if sources().all(|c| c.core.starring.lock().is_empty()) {
             return Ok(false);
         }
         for c in sources() {
