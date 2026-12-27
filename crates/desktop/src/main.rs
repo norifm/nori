@@ -34,6 +34,7 @@ mod setup;
 mod song_rows;
 mod support;
 mod sung;
+mod update;
 mod words;
 
 use nori_core::alog::{self, CrashEvent};

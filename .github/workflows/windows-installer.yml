@@ -4,6 +4,7 @@ on:
     paths:
       - .github/workflows/windows-installer.yml
       - .github/workflows/host-release.yml
+      - crates/desktop/src/update.rs
       - tools/host-release/windows.iss
       - tools/host-release/package.py
       - tools/host-release/pe.py
@@ -31,11 +32,26 @@ jobs:
             if ($process.ExitCode) { throw "$program exited with $($process.ExitCode)" }
           }
           foreach ($version in '1.2.3-beta.1','1.2.3') {
-            $binary = if ($version -eq '1.2.3') { 'hostname.exe' } else { 'where.exe' }
-            Copy-Item "$env:SystemRoot\System32\$binary" nori-desktop.exe -Force
+            if ($version -eq '1.2.3') {
+              'fn main() { std::fs::write("relaunched.txt", "1.2.3").unwrap(); }' | Set-Content probe.rs
+            } else {
+              'fn main() { std::thread::sleep(std::time::Duration::from_secs(5)); }' | Set-Content probe.rs
+            }
+            rustc probe.rs -o nori-desktop.exe
+            if ($LASTEXITCODE) { throw 'Probe compilation failed' }
             python tools/host-release/package.py --binaries . --output packages --version $version
             if ($LASTEXITCODE) { throw 'Packaging failed' }
-            Run-Setup ".\packages\nori-desktop-$version-windows-x86_64-setup.exe"
+            $setup = ".\packages\nori-desktop-$version-windows-x86_64-setup.exe"
+            if ($version -eq '1.2.3') {
+              # A separate process holds the old executable open until it exits.
+              $watcher = Start-Process "$app\nori-desktop.exe" -PassThru
+              $process = Start-Process $setup -ArgumentList '/SILENT','/NORESTART','/NOCLOSEAPPLICATIONS',"/NORIUPDATE=$($watcher.Id)" -Wait -PassThru
+              if ($process.ExitCode -or !$watcher.HasExited) { throw 'Upgrade failed to wait for the watcher' }
+              if ((Get-Content "$app\relaunched.txt") -ne '1.2.3') { throw 'Updated desktop did not restart' }
+            } else {
+              Run-Setup $setup
+              if (!(Test-Path "$app\nori-install.ini")) { throw 'Missing installation marker' }
+            }
             if (!(Test-Path $shortcut) -or $shell.CreateShortcut($shortcut).TargetPath -ne "$app\nori-desktop.exe") {
               throw 'Invalid Start menu shortcut'
             }
@@ -45,6 +61,6 @@ jobs:
           }
           Set-Content "$app\unrelated.txt" 'keep'
           Run-Setup "$app\unins000.exe"
-          if ((Test-Path $shortcut) -or (Test-Path "$app\nori-desktop.exe") -or !(Test-Path "$app\unrelated.txt")) {
+          if ((Test-Path $shortcut) -or (Test-Path "$app\nori-desktop.exe") -or (Test-Path "$app\nori-install.ini") -or !(Test-Path "$app\unrelated.txt")) {
             throw 'Unexpected files after uninstall'
           }

@@ -98,7 +98,9 @@ pub enum Said {
 /// check was asked for.
 #[derive(Debug, Clone)]
 pub enum UpdateFound {
-    /// A newer release, installed from its `page` (a desktop build does not update itself).
+    /// A signed installer is available for the installed desktop client.
+    Installer(nori_core::update::AppUpdate),
+    /// A newer release, installed from its page.
     Newer { version: String, page: String },
     /// This build is the newest, `latest`.
     Latest(String),
@@ -107,15 +109,17 @@ pub enum UpdateFound {
 
 impl UpdateFound {
     /// What to say of `check`'s outcome; None for nothing (not due, or nothing newer when not `asked`).
-    fn of(check: Result<UpdateCheck, NetError>, asked: bool) -> Option<UpdateFound> {
+    fn of(check: Result<UpdateCheck, NetError>, asked: bool, windows: bool) -> Option<UpdateFound> {
         let found = match check {
             Ok(UpdateCheck::NotDue) => return None,
             Ok(UpdateCheck::NoApk { version, page }) => UpdateFound::Newer { version, page },
+            Ok(UpdateCheck::Available { skipped: true, .. }) if windows && !asked => return None,
+            Ok(UpdateCheck::Available { update, .. }) if windows => UpdateFound::Installer(update),
             Ok(UpdateCheck::Available { update, .. }) => UpdateFound::Newer { version: update.version, page: update.page },
             Ok(UpdateCheck::UpToDate { latest }) => UpdateFound::Latest(latest),
             Err(e) => UpdateFound::Failed(e),
         };
-        (asked || matches!(found, UpdateFound::Newer { .. })).then_some(found)
+        (asked || matches!(found, UpdateFound::Newer { .. } | UpdateFound::Installer(_))).then_some(found)
     }
 }
 
@@ -1004,13 +1008,19 @@ impl Handle {
     /// is on (a client that shows updates asks as a session opens). [`UpdateFound::of`] says what is
     /// said.
     pub fn update_check(&self, asked: bool) {
+        self.desktop_update_check(asked, false);
+    }
+
+    /// Only a Windows installation that can verify an installer opts into downloads.
+    pub fn desktop_update_check(&self, asked: bool, windows: bool) {
         if crate::store_build() {
             return;
         }
         let me = self.clone();
         self.run(async move {
-            let check = me.client.update_check(asked, env!("CARGO_PKG_VERSION").into(), Vec::new()).await;
-            if let Some(found) = UpdateFound::of(check, asked) {
+            let targets = if windows { vec![nori_core::update::WINDOWS.into()] } else { Vec::new() };
+            let check = me.client.update_check(asked, env!("CARGO_PKG_VERSION").into(), targets).await;
+            if let Some(found) = UpdateFound::of(check, asked, windows) {
                 (me.out)(Said::Update(found));
             }
         });
@@ -3078,7 +3088,18 @@ mod tests {
         let newer = || Ok(UpdateCheck::NoApk { version: "1.0.0".into(), page: "p".into() });
         let latest = || Ok(UpdateCheck::UpToDate { latest: "0.9.0".into() });
         let failed = || Err(NetError::Http { status: 500 });
-        let said = |check, asked| UpdateFound::of(check, asked);
+        let installer = |skipped| Ok(UpdateCheck::Available {
+            update: nori_core::update::AppUpdate {
+                version: "1.0.0".into(), page: "p".into(), notes: String::new(),
+                apk_name: "setup.exe".into(), apk_url: "u".into(), apk_bytes: 10,
+            },
+            skipped,
+        });
+        assert!(UpdateFound::of(installer(true), false, true).is_none());
+        assert!(matches!(UpdateFound::of(installer(true), true, true), Some(UpdateFound::Installer(_))));
+        assert!(matches!(UpdateFound::of(installer(false), false, true), Some(UpdateFound::Installer(_))));
+        assert!(matches!(UpdateFound::of(installer(false), false, false), Some(UpdateFound::Newer { .. })));
+        let said = |check, asked| UpdateFound::of(check, asked, false);
         assert!(matches!(said(newer(), false), Some(UpdateFound::Newer { version, page }) if version == "1.0.0" && page == "p"));
         assert!([said(latest(), false), said(failed(), false), said(Ok(UpdateCheck::NotDue), false)].iter().all(Option::is_none), "a check of its own says nothing else");
         assert!(matches!(said(latest(), true), Some(UpdateFound::Latest(v)) if v == "0.9.0"));

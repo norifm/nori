@@ -13287,6 +13287,12 @@ export component AppWindow inherits Window {
     // A profile held let go on another row (`onto`), or out of its group (`onto` empty).
     callback profile-dropped(/* id */ string, /* onto */ string);
     in-out property <bool> key-open;
+    in property <string> update-title;
+    in property <string> update-notes;
+    in property <string> update-progress;
+    in property <bool> update-installed;
+    callback update-answer(bool);
+    in-out property <bool> update-open;
     // A line asked for (a plugin's text, a file or a repo's address), or a warning to confirm: what is
     // typed goes to `setting-typed(ask-name, …)`. While `ask-stays`, the sheet stays once sent, for
     // `ask-status` to say what came of it (`ask-failed`: in the danger ink) until Rust closes it.
@@ -13412,13 +13418,14 @@ export component AppWindow inherits Window {
     in property <[Detail]> details;
     // A dialog is over the page: the lyrics' focus blur is not drawn over it, and the page's keys wait. Every
     // `Dialog` below is named here.
-    out property <bool> dialog-open: root.sound-picker-open || root.eq-paste-open || root.eq-reset-open || root.ask-open || root.analysis-open || root.download-location-open || root.download-location-moving || root.key-open || root.lyrics-sheet-open || root.details-open || root.picker-open || root.rename-open || root.import-naming || root.profile-renaming != "" || root.scrobbler-step > 0 || root.share-open || root.licence-open || (root.support-monthly-open && root.support-monthly-value != "") || root.move-open || root.delete-open || root.station-open || root.import-open || root.link-import-open || root.import-lists.length > 0 || root.stand-in-open || root.join-open || root.jam-invite-open || root.jam-open || root.jam-start-open || root.signin-open || PairSheet.open || YourDevices.upgrade-open || root.device-open || root.login-proxy-open || root.login-cert-open || root.login-folders-open || root.meta-filter-open || root.shortcuts-open;
+    out property <bool> dialog-open: root.sound-picker-open || root.eq-paste-open || root.eq-reset-open || root.update-open || root.ask-open || root.analysis-open || root.download-location-open || root.download-location-moving || root.key-open || root.lyrics-sheet-open || root.details-open || root.picker-open || root.rename-open || root.import-naming || root.profile-renaming != "" || root.scrobbler-step > 0 || root.share-open || root.licence-open || (root.support-monthly-open && root.support-monthly-value != "") || root.move-open || root.delete-open || root.station-open || root.import-open || root.link-import-open || root.import-lists.length > 0 || root.stand-in-open || root.join-open || root.jam-invite-open || root.jam-open || root.jam-start-open || root.signin-open || PairSheet.open || YourDevices.upgrade-open || root.device-open || root.login-proxy-open || root.login-cert-open || root.login-folders-open || root.meta-filter-open || root.shortcuts-open;
     // Closes every dialog but the two app.rs keeps state for (a device's, the sign-in), which it closes itself.
     public function close-dialogs() {
         root.eq-picker = EqPanel.bands;
         root.eq-profile-note = "";
         root.eq-paste-open = false;
         root.eq-reset-open = false;
+        root.update-open = false;
         root.ask-open = false;
         root.analysis-open = false;
         root.download-location-open = false;
@@ -19886,6 +19893,46 @@ export component AppWindow inherits Window {
                 Capsule {
                     text: L10n.t("Done");
                     clicked => { root.setting-action("device-close"); }
+                }
+            }
+        }
+
+        if root.update-open && !PairSheet.open && !YourDevices.upgrade-open && !root.analysis-open: Dialog {
+            title: root.update-title;
+            sheet-width: 440px;
+            dismissed => { root.update-open = false; root.update-answer(false); }
+            if root.update-notes != "": Flickable {
+                content-width: self.width;
+                height: min(notes.preferred-height, 280px);
+                content-height: notes.preferred-height;
+                notes := Text {
+                    width: parent.width;
+                    text: root.update-notes;
+                    color: Theme.dim;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+            }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                if root.update-progress != "": Text {
+                    text: root.update-progress;
+                    color: Theme.dim;
+                    vertical-alignment: center;
+                    font-size: 13px;
+                }
+                if !root.update-installed: SmallButton {
+                    y: (parent.height - self.height) / 2;
+                    text: root.update-progress == "" ? L10n.t("Later") : L10n.t("Cancel");
+                    clicked => { root.update-open = false; root.update-answer(false); }
+                }
+                if root.update-progress == "": Capsule {
+                    text: root.update-installed ? L10n.t("Done") : L10n.t("Update and restart");
+                    clicked => {
+                        if root.update-installed { root.update-open = false; }
+                        else { root.update-answer(true); }
+                    }
                 }
             }
         }

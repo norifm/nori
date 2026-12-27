@@ -343,8 +343,8 @@ impl Cancel {
         }
     }
 
-    /// The song was let go: cancels this and every later request.
-    pub(crate) fn close(&self) {
+    /// Cancels this and every later request sharing the handle.
+    pub fn close(&self) {
         self.0.lock().closed = true;
         self.call_off(false);
     }

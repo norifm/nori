@@ -1,4 +1,4 @@
-//! App update check: GitHub's latest release compared by semver, the APK picked for the device ABIs, and
+//! App update check: GitHub releases compared by semver, the package picked for the device, and
 //! a daily throttle. Downloading and installing is the platform's.
 
 use serde::Deserialize;
@@ -172,6 +172,20 @@ struct Release {
 /// Android ABIs; an APK suffixed with one targets only it.
 const ABIS: [&str; 4] = ["arm64-v8a", "armeabi-v7a", "x86_64", "x86"];
 
+/// The installed Windows desktop client requests the signed installer for this release.
+pub const WINDOWS: &str = "windows-x86_64";
+
+fn windows_setup<'a>(release: &'a Release, version: &str) -> Option<&'a Asset> {
+    if release.tag_name != format!("v{version}") || !version.bytes().all(|c| c.is_ascii_alphanumeric() || b".-+".contains(&c)) {
+        return None;
+    }
+    let name = format!("nori-desktop-{version}-{WINDOWS}-setup.exe");
+    let url = format!("https://github.com/norifm/nori/releases/download/v{version}/{name}");
+    let find = |name: &str, url: &str| release.assets.iter().find(|a| a.name == name && a.browser_download_url == url && a.size > 0);
+    find(&format!("{name}.sig"), &format!("{url}.sig")).filter(|a| a.size == 64)?;
+    find(&name, &url).filter(|a| a.size <= 512 * 1024 * 1024)
+}
+
 /// In place of ABIs, the iPhone app's: its release file is an .ipa, which AltStore installs.
 pub const IPHONE: &str = "iphone";
 
@@ -192,7 +206,7 @@ fn pick_apk<'a>(assets: &'a [Asset], abis: &[String]) -> Option<&'a Asset> {
         .copied()
 }
 
-/// A newer release and its APK.
+/// A newer release and its package. The APK field names are part of the mobile bindings.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct AppUpdate {
@@ -203,7 +217,7 @@ pub struct AppUpdate {
     pub page: String,
     pub apk_name: String,
     pub apk_url: String,
-    /// Expected APK size in bytes.
+    /// Expected package size in bytes.
     pub apk_bytes: u64,
 }
 
@@ -215,10 +229,9 @@ pub enum UpdateCheck {
     NotDue,
     /// This build is at least the latest release.
     UpToDate { latest: String },
-    /// A newer release with a matching APK; `skipped` when the user postponed this version.
+    /// A newer release with a matching package; `skipped` when the user postponed this version.
     Available { update: AppUpdate, skipped: bool },
-    /// A newer release without an APK for this device; every newer release for a desktop build, which
-    /// asks with no ABIs and is installed from the release's page.
+    /// A newer release without an installable package for this client. Open its release page.
     NoApk { version: String, page: String },
 }
 
@@ -241,7 +254,8 @@ fn decide(release: &Release, current: &str, abis: &[String], skipped: Option<&st
     if !newer {
         return Ok(UpdateCheck::UpToDate { latest: shown });
     }
-    let Some(apk) = pick_apk(&release.assets, abis) else {
+    let package = if abis == [WINDOWS] { windows_setup(release, &shown) } else { pick_apk(&release.assets, abis) };
+    let Some(apk) = package else {
         return Ok(UpdateCheck::NoApk { version: shown, page: release.html_url.clone() });
     };
     let skipped = skipped.and_then(Version::parse).is_some_and(|s| s == latest);
@@ -460,6 +474,20 @@ mod tests {
         let empty = Asset { size: 0, ..asset("nori-music-0.5.0.apk") };
         assert_eq!(pick_apk(&[empty], &abis(&["arm64-v8a"])), None, "an empty file");
         assert_eq!(pick_apk(&[asset("SHA256SUMS")], &abis(&["arm64-v8a"])), None);
+    }
+
+    #[test]
+    fn windows_requires_the_matching_installer_and_signature() {
+        let name = "nori-desktop-0.5.0-windows-x86_64-setup.exe";
+        let mut release = latest();
+        let package = |name: &str, size| Asset { name: name.into(), size, browser_download_url: format!("https://github.com/norifm/nori/releases/download/v0.5.0/{name}") };
+        release.assets.push(package(name, 1000));
+        let check = |r: &Release| decide(r, "0.4.0", &abis(&[WINDOWS]), None).unwrap();
+        assert!(matches!(check(&release), UpdateCheck::NoApk { .. }));
+        release.assets.push(package(&format!("{name}.sig"), 64));
+        assert!(matches!(check(&release), UpdateCheck::Available { update, .. } if update.apk_name == name));
+        release.assets.last_mut().unwrap().browser_download_url.push_str(".other");
+        assert!(matches!(check(&release), UpdateCheck::NoApk { .. }));
     }
 
     fn asset(name: &str) -> Asset {

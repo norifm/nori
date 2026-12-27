@@ -296,6 +296,12 @@ jobs:
         env:
           NORI_RELEASE_WORKSPACE: ${{ github.workspace }}/source
         run: ../release-tooling/tools/release.sh --build --from build/workflow-release
+      - name: Sign the Windows installer for in-app updates
+        if: inputs.publish && github.ref == 'refs/heads/master' && vars.NORI_WINDOWS_UPDATE_PUBLIC_KEY != ''
+        env:
+          NORI_WINDOWS_UPDATE_PUBLIC_KEY: ${{ vars.NORI_WINDOWS_UPDATE_PUBLIC_KEY }}
+          NORI_WINDOWS_UPDATE_PRIVATE_KEY: ${{ secrets.NORI_WINDOWS_UPDATE_PRIVATE_KEY }}
+        run: ../release-tooling/tools/host-release/sign-update.sh build/workflow-release
       - uses: actions/upload-artifact@v7
         with:
           name: release

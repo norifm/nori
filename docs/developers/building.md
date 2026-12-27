@@ -767,7 +767,7 @@ you lose the key, every user must remove the app before the next release install
   architecture is cross-compiled and checked under emulation.
 - Windows (x86-64): a portable ZIP per client and a per-user desktop installer built with Inno Setup 6.
   The installer adds a Start menu shortcut and keeps the app separate from its data so uninstalling
-  leaves the library and settings in place. The installer itself is unsigned. A published release's
+  leaves the library and settings in place. The installer has no Authenticode signature. A published release's
   executables are signed through SignPath once it is set up (below). Nightlies stay unsigned. Both
   formats include the Visual C++ runtime DLLs the executable imports. The package check rejects
   ZIPs missing any of them (`tools/host-release/pe.py`).
@@ -775,6 +775,28 @@ you lose the key, every user must remove the app before the next release install
 On Linux, install Docker's binfmt handlers once:
 `docker run --privileged --rm tonistiigi/binfmt --install arm64,amd64`. A Linux host builds the Mac
 packages in Docker but cannot run them, so it checks only their signatures and the DMG's contents.
+
+### Enable Windows desktop updates
+
+Generate an Ed25519 key once on a trusted machine with OpenSSL 3 or newer. Keep the private key
+outside the checkout. Back it up so installed clients can verify future releases.
+
+```sh
+umask 077
+openssl genpkey -algorithm ED25519 -out windows-update.pem
+openssl pkey -in windows-update.pem -pubout -outform DER | tail -c 32 | xxd -p -c 64
+```
+
+Set the repository variable `NORI_WINDOWS_UPDATE_PUBLIC_KEY` to the 64 hex digits and the Actions
+secret `NORI_WINDOWS_UPDATE_PRIVATE_KEY` to the entire PEM file. Publish through Full release on
+`master`. The Windows build embeds the public key. The release job signs the installer's SHA-256
+checksum line, including its versioned filename, and publishes the detached `.exe.sig` beside it.
+A missing or mismatched private key stops signing when the variable is set.
+
+Install the first enabled release manually. On the next signed release, choose **Update and restart**.
+The app checks the signature before it launches setup. Portable copies, sessions with `--data`,
+builds without the public key and releases without a signature keep the GitHub download link.
+This key is independent of SignPath.
 
 ### Sign the Windows executables
 

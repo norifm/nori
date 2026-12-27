@@ -1404,6 +1404,7 @@ pub struct App {
     taken: Option<Taken>,
     undo_timer: Timer,
     note: Timer,
+    updates: crate::update::Updates,
     /// What the note's button answers, while it shows one.
     note_asks: std::cell::Cell<Option<Asked>>,
     /// Follows what the downloads are doing, each second while they do something.
@@ -2183,6 +2184,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             taken: None,
             undo_timer: Timer::default(),
             note: Timer::default(),
+            updates: Default::default(),
             note_asks: Default::default(),
             work: Timer::default(),
             library_timer: Timer::default(),
@@ -2621,6 +2623,12 @@ fn playing_clock(ui: &AppWindow) {
 }
 
 fn wire(ui: &AppWindow, h: &AppHandle) {
+    on!(ui.on_update_answer, h, |a, yes| {
+        let ui = a.ui();
+        if let Some(s) = &a.session {
+            a.updates.answer(&ui, yes, s.account().client(), &a.root, &a.tx);
+        }
+    });
     on!(ui.on_messages_arrived, h, |a| a.drain_inbox());
     on!(ui.on_go, h, |a, v| a.go(v));
     on!(ui.on_shelf_song, h, |a, shelf, id| {
@@ -3618,7 +3626,6 @@ impl App {
                 // What the last profile's player waited for went with it.
                 ui.set_buffering(false);
                 s.check();
-                s.update_check(false);
                 s.analysis_offer();
                 if !std::mem::replace(&mut self.moved_asked, true) {
                     s.moved_notice();
@@ -3707,6 +3714,10 @@ impl App {
                 }
                 if let Some(view) = then.view {
                     self.go(view);
+                }
+                if let Some(s) = &self.session {
+                    self.updates.opened(&ui, s.account().client());
+                    s.desktop_update_check(false, self.updates.enabled());
                 }
             }
             Err(said) => {
@@ -4400,6 +4411,7 @@ impl App {
             self.download_location_change = None;
         }
         self.autoeq_query.clear();
+        self.updates.cancel();
         self.ui().invoke_close_dialogs();
         self.compositor.close_menus();
         if self.plugged.dialog.is_some() {
@@ -9374,6 +9386,15 @@ impl App {
                 self.ask_sheet(&title, &note, &format!("{}{id}", words::DOWNLOAD_ASK), words::download(), None, false);
             }
             Msg::Ask { text, action, arrival } => self.ask(&text, &action, Asked::Curve(arrival)),
+            Msg::Installer(update) => self.updates.offer(&self.ui(), update),
+            Msg::UpdateProgress(job, progress) => {
+                let ui = self.ui();
+                if let Some(s) = &self.session {
+                    if let Some(error) = self.updates.progress(&ui, job, progress, s.account().client()) {
+                        self.say(error, true);
+                    }
+                }
+            }
             Msg::Update { version, page } => self.ask(&crate::i18n_gen::tr("nori {version} is out").replace("{version}", &version), crate::i18n_gen::tr("Get it"), Asked::Page(page)),
             Msg::AnalysisOffer(offer) => {
                 let (title, why, time) = words::analysis_offer(&offer);
@@ -11707,7 +11728,7 @@ impl App {
             Some(Act::Backup { restore }) => self.ask_field(words::backup_path(restore), name, false),
             Some(Act::BackupPassword { .. }) => {}
             Some(Act::CheckUpdate) => {
-                self.on_session(|s| s.update_check(true));
+                self.on_session(|s| s.desktop_update_check(true, self.updates.enabled()));
                 self.say(crate::i18n_gen::tr("Checking…"), false);
             }
             Some(Act::YourDevices) => self.devices_page(true),
@@ -19721,6 +19742,52 @@ pub(crate) mod tests {
         sheet.set_own(true);
         pair.fill(&ui, &nori_core::sync::PairingView::Join { name: "MacBook".into(), words: ["acorn", "bison", "cedar"].map(String::from).to_vec() }, true);
         assert!(shown(&ui, "Join MacBook’s devices?"));
+    }
+
+    #[test]
+    fn windows_update_dialog() {
+        testing_platform();
+        let ui = window();
+        ui.window().set_size(slint::LogicalSize::new(900.0, 620.0));
+        ui.global::<crate::Chrome>().set_top_x(84.0);
+        ui.global::<crate::Chrome>().set_top_w(732.0);
+        let facts = crate::settings::Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() };
+        let tabs = crate::settings::tabs(&facts.rules.settings);
+        let tab = tabs.iter().position(|t| *t == crate::settings::Tab::Page(nori_core::settings_pages::SettingsPage::About)).unwrap() as i32;
+        ui.set_view(View::Settings);
+        ui.set_settings_tabs(strings(&tabs.iter().map(|t| crate::settings::tab_name(*t)).collect::<Vec<_>>()));
+        ui.set_settings_tab(tab);
+        ui.set_settings(crate::settings::rows(&Default::default(), &facts, &nori_core::providers::Kinds::builtin(), &Default::default(), tab, crate::look::Today::now()));
+        ui.show().unwrap();
+        draw_frames(&ui);
+        let mut updates = crate::update::Updates::default();
+        let answers = Rc::new(RefCell::new(Vec::new()));
+        let heard = answers.clone();
+        ui.on_update_answer(move |yes| heard.borrow_mut().push(yes));
+        let update = nori_core::update::AppUpdate {
+            version: "1.5.0".into(), notes: "Playback\n\n• Keep your queue when switching devices\n• Resume a playlist where you left off".into(),
+            apk_name: String::new(), apk_url: String::new(), apk_bytes: 100, page: String::new(),
+        };
+        ui.set_note("nori 1.5.0 is out".into());
+        ui.set_note_action("Get it".into());
+        keep_shot(&ui.window().take_snapshot().unwrap(), "before");
+        ui.set_note("".into());
+        ui.set_note_action("".into());
+        draw_frames(&ui);
+        updates.offer(&ui, update.clone());
+        assert!(ui.get_dialog_open());
+        keep_shot(&ui.window().take_snapshot().unwrap(), "after");
+        click(&ui, "Later");
+        assert!(!ui.get_dialog_open());
+        updates.offer(&ui, update);
+        click(&ui, "Update and restart");
+        for percent in [0, 25, 50, 75, 100] {
+            ui.set_update_progress(format!("Downloading, {percent}%").into());
+            keep_shot(&ui.window().take_snapshot().unwrap(), &format!("progress-{percent}"));
+        }
+        click(&ui, "Cancel");
+        assert!(!ui.get_dialog_open());
+        assert_eq!(*answers.borrow(), [false, true, false]);
     }
 
     /// Sync this profile off on a profile the other devices have: the ask sheet's second answer keeps it

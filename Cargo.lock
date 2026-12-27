@@ -5127,6 +5127,7 @@ dependencies = [
  "png",
  "pollster",
  "rfd",
+ "ring",
  "serde",
  "serde_json",
  "skia-safe",
