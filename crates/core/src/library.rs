@@ -463,7 +463,7 @@ pub(crate) struct PendingStar {
 #[derive(Clone, Copy)]
 enum Fallback {
     Before(Option<bool>),
-    Mirror(bool),
+    Mirror { before: Option<bool>, latest: bool },
     Peer(bool),
     Accepted(bool),
     Superseded,
@@ -495,9 +495,9 @@ impl crate::Core {
                 MarkOrigin::LocalPress => Fallback::Superseded,
                 MarkOrigin::Mirror => {
                     deferred = true;
-                    // A snapshot can fill a gap, but cannot supersede a known mark.
+                    // Preserve the original value as well as the latest snapshot for Marks::restore.
                     match press.fallback {
-                        Fallback::Before(None) | Fallback::Mirror(_) => Fallback::Mirror(on),
+                        Fallback::Before(before) | Fallback::Mirror { before, .. } => Fallback::Mirror { before, latest: on },
                         known => known,
                     }
                 }
@@ -568,7 +568,10 @@ impl<'a> OnItsWay<'a> {
                     Fallback::Before(_) if reply == StarReply::Canceled => return,
                     Fallback::Before(value) => value,
                     Fallback::Accepted(value) => Some(value),
-                    Fallback::Mirror(value) | Fallback::Peer(value) => {
+                    // As before, undo a refused press if the mirror still shows that press.
+                    // Cancellation has no reply, so the latest snapshot stands.
+                    Fallback::Mirror { before, latest } if reply == StarReply::Refused && latest == on => before,
+                    Fallback::Mirror { latest: value, .. } | Fallback::Peer(value) => {
                         revealed = true;
                         Some(value)
                     }
