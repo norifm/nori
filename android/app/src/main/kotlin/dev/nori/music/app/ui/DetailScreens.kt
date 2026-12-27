@@ -97,14 +97,15 @@ internal fun SongListPage(
 
 /**
  * The glyphs of a page's list head: what the core's `page_actions` offers [kind], in its order. Download and
- * Add to queue are done here ([artistId]: the artist's own songs; [playlistId]: the playlist, downloaded whole
- * and kept so); Share opens [share]'s sheet, offered where the profile shares pages; [own] answers the ones
+ * Add to queue are done here. An [artist] queues all their songs. A playlist queues [queueSongs] as shown
+ * and keeps [playlistId] downloaded with [songs] in the playlist's own order.
+ * Share opens [share]'s sheet, offered where the profile shares pages; [own] answers the ones
  * only the page can do (Refresh, Edit) and a page without an answer shows no glyph for them.
  */
 @Composable
 internal fun PageActionGlyphs(
     kind: PageKind, songs: List<Song>, done: Set<dev.nori.music.ffi.model.ItemKey>, actions: ActionsViewModel, artist: Artist? = null,
-    playlistId: String? = null, share: dev.nori.music.app.vm.ShareItem? = null, own: (PageAction) -> (() -> Unit)? = { null },
+    playlistId: String? = null, queueSongs: List<Song> = songs, share: dev.nori.music.app.vm.ShareItem? = null, own: (PageAction) -> (() -> Unit)? = { null },
 ) {
     val rules = LocalRules.current
     val downloads = rules.downloads
@@ -149,7 +150,7 @@ internal fun PageActionGlyphs(
         }
         PageAction.DownloadEverything -> GlyphButton(Iconoir.Download, say.downloadEverything, quiet = true) { artist?.let { actions.downloadArtist(it) } }
         PageAction.AddToQueue -> GlyphButton(Iconoir.Playlist, say.addToQueue, quiet = true) {
-            if (artist != null) actions.queueArtist(artist) else actions.enqueue(songs)
+            if (artist != null) actions.queueArtist(artist) else actions.enqueue(queueSongs)
         }
         PageAction.InstantMix -> GlyphButton(Iconoir.Sparks, say.instantMix, quiet = true) { artist?.let { actions.startArtistRadio(it) } }
         PageAction.Refresh -> own(a)?.let { GlyphButton(Iconoir.Refresh, say.newMix, quiet = true, onClick = it) }
@@ -658,7 +659,7 @@ private fun PlaylistPage(
                 GlyphButton(Iconoir.Download, say.saveM3u, quiet = true) { save.launchPicker("playlist.m3u8") }
             }
             PageActionGlyphs(
-                PageKind.Playlist(imported = detail?.imported == true), detail?.songs.orEmpty(), list.downloaded, actions, playlistId = id.takeIf { !playlist.mixed },
+                PageKind.Playlist(imported = detail?.imported == true), own, list.downloaded, actions, playlistId = id.takeIf { !playlist.mixed }, queueSongs = inOrder,
                 // nori's own playlists live on this phone: no server makes them a link.
                 share = if (playlist.mixed) null else dev.nori.music.app.vm.ShareItem(
                     dev.nori.music.ffi.ShareKind.PLAYLIST, dev.nori.music.ffi.model.ItemKey(playlist.source, id), playlist.name, playlist.owner.orEmpty(), vm.cover(playlist.coverArt, CoverSize.ROW),

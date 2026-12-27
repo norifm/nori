@@ -2026,6 +2026,9 @@ fn a_playlists_seal_is_a_favorite() {
 /// place as they come.
 #[test]
 fn a_playlist_filling_in_grows_in_place() {
+    use nori_core::browse::PlaylistSongOrder;
+    use nori_core::menus::PageAction;
+    use nori_core::sources::PlaylistAt;
     let mut a = app();
     open_playlist(&mut a, "long");
     let page = |titles: &[&str], filling: bool| {
@@ -2038,6 +2041,13 @@ fn a_playlist_filling_in_grows_in_place() {
     a.handle(page(&["One"], true));
     let s = draw(&mut a, 170, 40);
     assert!(s.contains("50 songs · more on the way") && s.contains("One"), "{s}");
+    a.page_act(PageAction::AddToQueue);
+    assert!(matches!(a.cmds.last(), Some(Cmd::EnqueueFetch(crate::backend::Fetch::Playlist(id, _), false)) if id == "long"));
+    a.handle(page(&["One", "Two"], true));
+    key(&mut a, KeyCode::Char('V'));
+    a.page_act(PageAction::AddToQueue);
+    let order = PlaylistSongOrder { reversed: true, ..PlaylistSongOrder::OWN };
+    assert_eq!(a.cmds.last(), Some(&Cmd::EnqueuePlaylist("long".into(), PlaylistAt::Source { source: None }, order)));
     a.handle(page(&["One", "Two"], false));
     let s = draw(&mut a, 170, 40);
     assert!(s.contains("Two") && !s.contains("more on the way"), "{s}");
@@ -2086,6 +2096,9 @@ fn a_sorted_playlist_plays_as_shown_and_removes_its_own_row() {
     assert!(matches!(a.cmds.last(), Some(Cmd::Play { songs, start: 1, from: Some(_), .. }) if songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>() == shown), "{:?}", a.cmds);
     key(&mut a, KeyCode::Char('x'));
     assert!(matches!(a.cmds.last(), Some(Cmd::Play { songs, start: 0, .. }) if songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>() == shown), "{:?}", a.cmds);
+    let add = hit_rect(&a, Hit::Button(Button::Page(nori_core::menus::PageAction::AddToQueue)));
+    click(&mut a, add.x, add.y);
+    assert_eq!(a.cmds.last(), Some(&Cmd::Enqueue(vec![songs[1].clone(), songs[2].clone(), songs[0].clone()], false)));
     // V turns it around; reopened, the playlist shows the order kept for it.
     key(&mut a, KeyCode::Char('V'));
     assert!(draw(&mut a, 120, 30).contains("Sort by  Title ↓"));
@@ -6451,6 +6464,10 @@ fn a_long_playlist_filters_as_typed() {
     let s = draw(&mut a, 120, 36);
     dump("playlist-filter-kept", &s);
     assert!(s.contains("/ moon") && !s.contains("moon▏"), "kept, with the keys back on the list:\n{s}");
+    // Reversing the list and queuing it still includes the rows hidden by Find.
+    key(&mut a, KeyCode::Char('V'));
+    a.page_act(nori_core::menus::PageAction::AddToQueue);
+    assert!(matches!(a.cmds.last(), Some(Cmd::Enqueue(all, false)) if all.iter().map(|s| s.title.as_str()).eq(titles.into_iter().rev())));
     key(&mut a, KeyCode::Esc);
     let s = draw(&mut a, 120, 36);
     assert!(s.contains("Marrow") && !s.contains("/ moon"), "esc clears it first:\n{s}");

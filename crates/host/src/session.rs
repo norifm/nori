@@ -1183,6 +1183,14 @@ impl Handle {
         self.fetched(what, move |me, songs| me.add(songs, next));
     }
 
+    /// A sorted playlist page is still filling. Sort the complete answer before appending it.
+    pub fn enqueue_playlist_later(&self, id: String, at: crate::PlaylistAt, order: nori_core::browse::PlaylistSongOrder) {
+        self.fetched(Fetch::Playlist(id, at), move |me, mut songs| {
+            let places = nori_core::browse::playlist_songs_in_order(&songs, order).places;
+            me.add(places.into_iter().map(|i| std::mem::take(&mut songs[i as usize])).collect(), false);
+        });
+    }
+
     /// The account's active device while it is another one, which the player shows and every control
     /// here acts on.
     pub fn elsewhere(&self) -> Option<crate::remote::Elsewhere> {

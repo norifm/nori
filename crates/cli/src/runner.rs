@@ -1690,6 +1690,7 @@ impl Runner {
             Cmd::PlayFetch(what, shuffle) => s.play_later(what, shuffle),
             Cmd::Enqueue(songs, next) => s.enqueue(songs, next),
             Cmd::EnqueueFetch(what, next) => s.enqueue_later(what, next),
+            Cmd::EnqueuePlaylist(id, at, order) => s.enqueue_playlist_later(id, at, order),
             Cmd::Toggle => s.toggle(),
             Cmd::Next => s.next(),
             Cmd::Previous => s.previous(),

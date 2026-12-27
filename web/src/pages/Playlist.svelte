@@ -74,11 +74,11 @@
       return { of, rows: of };
     }
   };
+  const ordering = $derived(data && orderOf(data.playlist, songs));
   $effect(() => {
-    const [playlist, all] = [data?.playlist, songs];
-    if (!playlist) return void (ordered = undefined);
+    if (!ordering) return void (ordered = undefined);
     let gone = false;
-    void orderOf(playlist, all).then((o) => !gone && (ordered = o));
+    void ordering.then((o) => !gone && (ordered = o));
     return () => {
       gone = true;
     };
@@ -102,6 +102,11 @@
   };
   /** The songs as shown; the playlist's own order while its row edits move them where they are seen. */
   const shownSongs = $derived(ordered?.rows ?? []);
+  // The full list can arrive while the first rows still show. Queue the current list once its order is ready.
+  async function enqueue() {
+    const all = ordered?.of === songs ? shownSongs : (await ordering)?.rows;
+    if (all?.length) void player.enqueue(all, false);
+  }
   const ownOrder = $derived(ordered?.order?.own ?? true);
   // The description comes only with the page: its line's room is held with a placeholder until then
   // (the core's `head_line_awaited`), and given back smoothly when there is none.
@@ -214,7 +219,7 @@
       {/snippet}
       {#snippet actions()}
         {#if remote.jam?.guest}{:else if seals}<Seal what="playlist" id={pl.id} source={at.source} on={playlistSeal(pl)} />{/if}
-        {#if data}<PageTools tools={data.tools} {songs} onsync={() => void sync()} share={{ kind: "Playlist", id: data.playlist.id, source: data.playlist.source ?? undefined, title: data.playlist.name, line: data.playlist.owner ?? "", cover: data.playlist.cover ?? "" }} />{/if}
+        {#if data}<PageTools tools={data.tools} onqueue={enqueue} onsync={() => void sync()} share={{ kind: "Playlist", id: data.playlist.id, source: data.playlist.source ?? undefined, title: data.playlist.name, line: data.playlist.owner ?? "", cover: data.playlist.cover ?? "" }} />{/if}
         {#if data && pl.editable}<button class="glyph" aria-label={W.more} title={W.more} onclick={more}><Icon name="more-horiz" /></button>{/if}
       {/snippet}
     </Hero>

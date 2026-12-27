@@ -144,6 +144,7 @@ pub enum Cmd {
     PlayFetch(Fetch, bool),
     Enqueue(Vec<Song>, bool),
     EnqueueFetch(Fetch, bool),
+    EnqueuePlaylist(String, PlaylistAt, PlaylistSongOrder),
     Toggle,
     Next,
     Previous,
@@ -824,7 +825,7 @@ impl Page {
         Page::Playlist { id: p.id.clone(), at: nori_core::sources::playlist_at(&p), known: Some(Box::new(p)), detail: Load::Loading, editable: false, sel, filter: Filter::default(), order, places: Vec::new() }
     }
 
-    /// A playlist page's songs as shown: in its order, for Play and Shuffle and a tapped row to play.
+    /// All the playlist's songs in the order shown, even while a filter hides some rows.
     pub fn playlist_shown(&self) -> Option<Vec<Song>> {
         let Page::Playlist { detail: Load::Ready(d), places, .. } = self else { return None };
         Some(places.iter().map(|&i| d.songs[i as usize].clone()).collect())
@@ -7777,6 +7778,17 @@ impl App {
     /// Does one of the page's actions.
     pub(crate) fn page_act(&mut self, a: PageAction) {
         let Some(page) = self.page() else { return };
+        if let (PageAction::AddToQueue, Page::Playlist { id, at, order, detail, .. }) = (a, page) {
+            if !order.is_own() {
+                // A partial page still needs the whole playlist. Apply the order picked here once it arrives.
+                if detail.ready().is_some_and(|d| d.filling) {
+                    self.cmds.push(Cmd::EnqueuePlaylist(id.clone(), at.clone(), *order));
+                } else if let Some(songs) = page.playlist_shown() {
+                    self.cmds.push(Cmd::Enqueue(songs, false));
+                }
+                return;
+            }
+        }
         let songs = page.songs().map(<[Song]>::to_vec).unwrap_or_default();
         let fetch = match page {
             Page::Album { id, source, .. } => Some(Fetch::Album(id.clone(), source.clone())),
