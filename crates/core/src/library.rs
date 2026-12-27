@@ -223,7 +223,7 @@ impl Client {
     /// restores the previous mark and returns the error. The profile's remote knows the source by key.
     pub(crate) async fn star_marked(&self, profile: &Client, kind: Starrable, key: crate::ItemKey, on: bool, marked: Arc<dyn StarsShown>) -> NetResult<()> {
         let id = &key.id;
-        let mut on_its_way = OnItsWay::new(&self.core, profile, kind, &key, on, &*marked);
+        let mut on_its_way = OnItsWay::new(&self.core, profile, kind, &key, on, &marked);
         marked.moved();
         let provider = self.core.provider();
         let nowhere = || provider.favorites_here() && !provider.keeps_favorites(kind);
@@ -460,6 +460,8 @@ pub(crate) struct PendingStar {
     on: bool,
     fallback: Fallback,
     deferred: Option<(bool, MarkOrigin)>,
+    // A caller whose request finished while another still determined the visible mark.
+    observers: Vec<Arc<dyn StarsShown>>,
 }
 
 #[derive(Clone, Copy)]
@@ -526,11 +528,11 @@ enum StarReply { Accepted, Refused, Canceled }
 struct OnItsWay<'a> {
     core: &'a crate::Core,
     ticket: Option<Arc<()>>,
-    marked: &'a dyn StarsShown,
+    marked: &'a Arc<dyn StarsShown>,
 }
 
 impl<'a> OnItsWay<'a> {
-    fn new(core: &'a crate::Core, profile: &Client, kind: Starrable, key: &crate::ItemKey, on: bool, marked: &'a dyn StarsShown) -> Self {
+    fn new(core: &'a crate::Core, profile: &Client, kind: Starrable, key: &crate::ItemKey, on: bool, marked: &'a Arc<dyn StarsShown>) -> Self {
         let mut pending = core.starring.lock();
         let previous = core.stars.lock().insert(kind, key.id.clone(), on);
         // A second press sees the first one's optimistic value. Both need the same
@@ -544,7 +546,7 @@ impl<'a> OnItsWay<'a> {
             _ => (Arc::downgrade(&profile.core), key.clone()),
         };
         let ticket = Arc::new(());
-        pending.push(PendingStar { kind, key, profile, ticket: ticket.clone(), on, fallback, deferred });
+        pending.push(PendingStar { kind, key, profile, ticket: ticket.clone(), on, fallback, deferred, observers: Vec::new() });
         Self { core, ticket: Some(ticket), marked }
     }
 
@@ -552,7 +554,7 @@ impl<'a> OnItsWay<'a> {
         let Some(ticket) = self.ticket.take() else { return };
         let mut pending = self.core.starring.lock();
         let Some(at) = pending.iter().position(|p| Arc::ptr_eq(&p.ticket, &ticket)) else { return };
-        let press = pending.remove(at);
+        let mut press = pending.remove(at);
         let PendingStar { kind, on, fallback, .. } = press;
         let id = &press.key.id;
         if matches!(fallback, Fallback::Superseded) { return }
@@ -561,18 +563,27 @@ impl<'a> OnItsWay<'a> {
         // Later presses stay visible until they in turn settle.
         let (earlier, later) = pending.split_at_mut(at);
         if reply == StarReply::Accepted {
-            for p in earlier.iter_mut().filter(|p| p.active(kind, id)) { p.fallback = Fallback::Superseded; }
+            for p in earlier.iter_mut().filter(|p| p.active(kind, id)) {
+                p.fallback = Fallback::Superseded;
+                press.observers.append(&mut p.observers);
+            }
             for p in later.iter_mut().filter(|p| p.active(kind, id)) {
                 p.fallback = Fallback::Accepted(on);
                 p.deferred = None;
             }
         }
-        if later.iter().any(|p| p.active(kind, id)) { return }
+        if let Some(newer) = later.iter_mut().rev().find(|p| p.active(kind, id)) {
+            newer.observers.append(&mut press.observers);
+            newer.observers.push(self.marked.clone());
+            return;
+        }
 
         let mut announce = Some(on);
         if reply != StarReply::Accepted {
-            let restore = if let Some(waiting) = earlier.iter().rev().find(|p| p.active(kind, id)) {
+            let restore = if let Some(waiting) = earlier.iter_mut().rev().find(|p| p.active(kind, id)) {
                 // Show the earlier press again, but don't announce it before its reply.
+                waiting.observers.extend(press.observers.iter().cloned());
+                waiting.observers.push(self.marked.clone());
                 announce = None;
                 Some(waiting.on)
             } else if let Some(value) = press.reveal_on_rollback(reply) {
@@ -602,6 +613,7 @@ impl<'a> OnItsWay<'a> {
                 remote.peer_mark_shown();
             }
         }
+        for observer in press.observers { observer.moved(); }
         if reply == StarReply::Canceled { self.marked.moved(); }
     }
 }
@@ -1496,6 +1508,32 @@ pub(crate) mod tests {
         c.core.history_clear().unwrap();
         assert!(top().is_empty());
         assert_eq!(fake.asked().len(), 1);
+    }
+
+    #[test]
+    fn refusing_a_repeated_favorite_updates_the_first_presses_observer() {
+        use futures_util::FutureExt;
+        struct Silent;
+        impl StarsShown for Silent { fn moved(&self) {} }
+        let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+        let seen = Arc::new(Marks(Default::default(), c.core.clone()));
+        let refused = r#"{"subsonic-response":{"status":"failed","error":{"code":70,"message":"no"}}}"#;
+        for ui_first in [true, false] {
+            c.core.stars.lock().insert(Starrable::Song, "lib-refused".into(), true);
+            *fake.held.lock() = true;
+            let mut ui = std::pin::pin!(c.star(Starrable::Song, "lib-refused".into(), false, seen.clone()));
+            assert!(ui.as_mut().now_or_never().is_none());
+            let mut plugin = std::pin::pin!(c.star(Starrable::Song, "lib-refused".into(), false, Arc::new(Silent)));
+            assert!(plugin.as_mut().now_or_never().is_none());
+            fake.release();
+            let mut presses = [ui, plugin];
+            if !ui_first { presses.reverse(); }
+            for press in presses {
+                fake.answer(refused);
+                assert!(block(press).is_err());
+            }
+            assert_eq!(seen.0.lock().last(), Some(&Some(true)));
+        }
     }
 
     #[test]
