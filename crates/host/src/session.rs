@@ -3169,7 +3169,7 @@ mod tests {
         settings.put(prefs);
         let queue = Arc::new(nori_core::queue::Session::new(settings));
         let profile = SavedServer { id: "t".into(), user: "Ann".into(), ..Default::default() };
-        let (go, held) = mpsc::channel();
+        let (go, held) = mpsc::channel::<()>();
         let output = Watching(move |_| {
             let _ = held.recv();
         });
