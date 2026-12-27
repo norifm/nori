@@ -22,6 +22,24 @@ class TransportTest {
         assertEquals(Want.STOPPED, ended.held(1).held(0))
     }
 
+    @Test fun aJumpAfterAPauseCanReplayOnlyFromTheEnd() {
+        // Headphones pulled out before a fresh seek, with the timer's end already seen or still queued.
+        val paused = Want.PAUSED
+        val ended = paused.afterState(EngineState.PLAYING, EngineState.ENDED)
+        val jumped = paused.afterJump()
+        for (replay in listOf(ended.afterJump(), jumped.afterState(EngineState.PLAYING, EngineState.ENDED))) {
+            assertEquals(false, replay.playWhenReady)
+            assertEquals(Want.PLAYING, replay.afterState(EngineState.ENDED, EngineState.PLAYING))
+            val refused = replay.held(2, ended = true).held(0)
+            assertEquals(false, refused.playWhenReady)
+            assertEquals(Want.PLAYING, refused.afterJump().afterState(EngineState.ENDED, EngineState.PLAYING))
+        }
+        // A paused mid-song seek stays parked. A call still holds playback.
+        assertEquals(false, jumped.afterState(EngineState.PAUSED, EngineState.PLAYING).playWhenReady)
+        assertEquals(Want.HELD_BY_CALL, Want.HELD_BY_CALL.afterJump())
+        assertEquals(Want.PLAYING, Want.PLAYING.afterJump())
+    }
+
     @Test fun theEnginesFocusHoldMovesWhatIsWanted() {
         // was, the engine's hold -> now.
         val table = listOf(

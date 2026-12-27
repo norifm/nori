@@ -5,7 +5,7 @@ import androidx.media3.common.Player
 /** What the listener wants of [EnginePlayer]'s music: media3's playWhenReady with its suppression. */
 internal enum class Want {
     PAUSED,
-    /** The engine stopped by itself. A jump after the queue ended can start it again. */
+    /** Paused unless the engine confirms a replay from the end of the queue. */
     STOPPED,
     PLAYING,
     /** Wanted, held paused while another app has the focus for a while (a call). */
@@ -15,7 +15,12 @@ internal enum class Want {
     val suppression: Int get() =
         if (this == HELD_BY_CALL) Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS else Player.PLAYBACK_SUPPRESSION_REASON_NONE
 
-    /** The engine may have queued the stop before Android sent the jump. Wait for actual playback. */
+    /**
+     * The end may still be queued when a seek follows a pause (such as unplugging headphones).
+     * A later pause overrides the jump. A mid-song jump stays parked until play.
+     */
+    fun afterJump(): Want = if (this == PAUSED) STOPPED else this
+
     fun afterState(previous: EngineState, now: EngineState): Want =
         if (this == STOPPED && previous == EngineState.ENDED && now == EngineState.PLAYING) PLAYING else this
 

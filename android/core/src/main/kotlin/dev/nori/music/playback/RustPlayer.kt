@@ -579,7 +579,9 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
     /** The engine goes to [index] at [ms], playing or paused as it is: paused, it holds the place until play. */
     private fun goTo(index: Int, ms: Long, skip: Boolean = false) {
         current = index
-        arrivals.sent(RustPlayerJni.goTo(h, index, ms, skip))
+        val jump = RustPlayerJni.goTo(h, index, ms, skip)
+        arrivals.sent(jump)
+        if (jump > 0 && prepared && !following) want = want.afterJump()
     }
 
     override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
@@ -683,13 +685,13 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         // engine carries on with it, playing or paused, with no jump.
         if (items[at].isKept() && items[at].mediaId == was) { current = at; return done() }
         // Playing, the new list plays at once, as ExoPlayer's does; paused, the engine holds its start.
-        current = at
         val ms = if (startPositionMs == C.TIME_UNSET) 0 else startPositionMs
         if (audible()) {
-            arrivals.sent(RustPlayerJni.goTo(h, at, ms, false))
+            goTo(at, ms)
             start()
         } else {
             // A normal jump resumes an ended queue. A paused replacement must wait.
+            current = at
             arrivals.sent(RustPlayerJni.parkAt(h, at, ms))
         }
         return done()
@@ -727,7 +729,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
             RustPlayerJni.pause(h)
         } else if (gone) {
             // The song playing went: the one after it plays (or waits, paused), as media3 moves on.
-            arrivals.sent(RustPlayerJni.goTo(h, current, 0, false))
+            goTo(current, 0)
         }
         return done()
     }
@@ -753,7 +755,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         if (items.isEmpty()) {
             RustPlayerJni.pause(h)
         } else if (playingGone) {
-            arrivals.sent(RustPlayerJni.goTo(h, current, 0, false))
+            goTo(current, 0)
         }
         invalidateState()
     }
