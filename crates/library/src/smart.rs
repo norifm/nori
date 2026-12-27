@@ -489,6 +489,10 @@ impl Compiler {
             Node::Rule(r) => self.rule(r),
             Node::Group { all, rules } if rules.is_empty() => if *all { "1" } else { "0" }.to_string(),
             Node::Group { all, rules } => {
+                // Leave room for case folding and escaping under SQLite's 50,000-byte LIKE limit.
+                // For larger values keep the original short-circuit order across tags.
+                const MAX_SHARED_GENRE_BYTES: usize = 8 * 1024;
+                let share_genres = !*all && !rules.iter().any(|r| matches!(r, Node::Rule(Rule { field: Genre, value: Val::Text(v), .. }) if v.len() > MAX_SHARED_GENRE_BYTES));
                 let mut parts = Vec::with_capacity(rules.len());
                 let mut genres = Vec::new();
                 let mut first_genre = None;
@@ -497,7 +501,7 @@ impl Compiler {
                         // Bind in rule order, then share one scan among positive alternatives.
                         // Match all may need different tags, and negatives must rule out every tag.
                         Node::Rule(Rule { field: Genre, op, value: Val::Text(v) })
-                            if !*all && !v.is_empty() && matches!(op, Op::Is | Op::Contains | Op::StartsWith | Op::EndsWith) =>
+                            if share_genres && !v.is_empty() && matches!(op, Op::Is | Op::Contains | Op::StartsWith | Op::EndsWith) =>
                         {
                             first_genre.get_or_insert(parts.len());
                             genres.push(self.text("genre_each.value", *op, v));
@@ -506,11 +510,21 @@ impl Compiler {
                     }
                 }
                 if let Some(at) = first_genre {
-                    parts.insert(at, Self::genre_exists(&genres.join(" OR ")));
+                    parts.insert(at, Self::genre_exists(&Self::genre_alternatives(&genres)));
                 }
                 format!("({})", parts.join(if *all { " AND " } else { " OR " }))
             }
         }
+    }
+
+    // SQLite counts the depth of the EXISTS subquery against the outer query's expression limit.
+    // Balance long lists so hundreds of alternatives don't form a single left-deep OR chain.
+    fn genre_alternatives(terms: &[String]) -> String {
+        if terms.len() <= 16 {
+            return terms.join(" OR ");
+        }
+        let (left, right) = terms.split_at(terms.len() / 2);
+        format!("({}) OR ({})", Self::genre_alternatives(left), Self::genre_alternatives(right))
     }
 
     fn genre_exists(condition: &str) -> String {
@@ -744,6 +758,26 @@ mod tests {
         check(json!({"rules": [genre("is", "house"), genre("is", "électro")]}), 2, &["two"]);
         for negative in [genre("isNot", "house"), genre("notContains", "éle")] {
             check(json!({"all": false, "rules": [genre("is", "jazz"), negative, genre("is", "folk")]}), 2, &["one", "other", "bare"]);
+        }
+    }
+
+    #[test]
+    fn match_any_handles_large_genre_rules() {
+        let mut c = db::open("", "t").unwrap();
+        let mut tagged = song("two", "", "", "", "Jazz", 1999);
+        tagged.genres = vec!["Jazz".into(), "Rock".into()];
+        db::index(&mut c, &[], &[], &[tagged]).unwrap();
+
+        let rock = json!({"field": "genre", "op": "is", "value": "Rock"});
+        let mut many: Vec<_> = (1..500).map(|i| json!({"field": "genre", "op": "is", "value": format!("genre{i}")})).collect();
+        many.push(rock.clone());
+        // The second tag satisfies the first rule before SQLite needs to evaluate the oversized LIKE.
+        let long = vec![rock, json!({"field": "genre", "op": "contains", "value": "x".repeat(49_999)})];
+        for rules in [many, long] {
+            let def = parse(&json!({"match": {"all": false, "rules": rules}}).to_string()).unwrap();
+            let (page, _) = run(&c, &def, 0, 10, false, NOW).unwrap();
+            assert_eq!(page.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["two"]);
+            assert_eq!(run(&c, &def, 0, 0, true, NOW).unwrap().1, 1);
         }
     }
 
