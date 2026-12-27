@@ -488,12 +488,20 @@ impl Roaming {
 
 impl ByteSource for Roaming {
     fn open(&self, url: &str, from: u64) -> Result<Body, nori_engine::OpenError> {
+        self.open_cancellable(url, None, from, &nori_engine::Cancel::new())
+    }
+
+    fn open_cancellable(&self, url: &str, _: Option<&str>, from: u64, cancel: &nori_engine::Cancel) -> Result<Body, nori_engine::OpenError> {
         let id = url.split(['?', '&']).find_map(|p| p.strip_prefix("id=")).unwrap().to_string();
         let late = std::mem::replace(&mut *self.late.lock(), 0);
         *self.late.lock() = late.saturating_sub(1);
         if late > 0 || self.unreached.lock().iter().any(|h| url.contains(h)) {
             self.lost.lock().push(id);
             return Err("no route to host".into());
+        }
+        // The network may have come back after this request was called off.
+        if cancel.cancelled() {
+            return Err("called off".into());
         }
         self.served.lock().push((id.clone(), from));
         if let Some(meanwhile) = self.meanwhile.lock().take() {

@@ -1119,6 +1119,10 @@ impl Downloader {
         let request = Cancel::stalling_after(&self.fetching, DOWNLOAD_STALL_MS);
         let parts = {
             let mut w = self.work.lock();
+            // Stop may have found the worker busy before it had a request to cancel.
+            if w.stopped.contains(id) {
+                return Err((Failure::Other, "Stopped".into()));
+            }
             if w.away.contains(&id.source) {
                 return Err((Failure::Network, "Waiting for a network".into()));
             }
