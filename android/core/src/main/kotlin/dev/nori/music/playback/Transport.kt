@@ -5,20 +5,26 @@ import androidx.media3.common.Player
 /** What the listener wants of [EnginePlayer]'s music: media3's playWhenReady with its suppression. */
 internal enum class Want {
     PAUSED,
+    /** The engine stopped by itself. A jump after the queue ended can start it again. */
+    STOPPED,
     PLAYING,
     /** Wanted, held paused while another app has the focus for a while (a call). */
     HELD_BY_CALL;
 
-    val playWhenReady: Boolean get() = this != PAUSED
+    val playWhenReady: Boolean get() = this == PLAYING || this == HELD_BY_CALL
     val suppression: Int get() =
         if (this == HELD_BY_CALL) Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS else Player.PLAYBACK_SUPPRESSION_REASON_NONE
+
+    /** The engine may have queued the stop before Android sent the jump. Wait for actual playback. */
+    fun afterState(previous: EngineState, now: EngineState): Want =
+        if (this == STOPPED && previous == EngineState.ENDED && now == EngineState.PLAYING) PLAYING else this
 
     /**
      * What is wanted once the engine says where the audio focus holds the music (nori-engine's
      * `Event::Focus`; [hold] 0 nothing, 1 a call for a while, 2 for good, a refused play too).
      */
     fun held(hold: Int): Want = when {
-        hold == 1 && this != PAUSED -> HELD_BY_CALL
+        hold == 1 && playWhenReady -> HELD_BY_CALL
         hold == 2 -> PAUSED
         hold == 0 && this == HELD_BY_CALL -> PLAYING
         else -> this

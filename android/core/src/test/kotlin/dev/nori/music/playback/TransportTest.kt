@@ -5,6 +5,16 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class TransportTest {
+    @Test fun onlyConfirmedPlaybackAfterAnEndRestoresIntent() {
+        val ended = Want.STOPPED.afterState(EngineState.PLAYING, EngineState.ENDED)
+        assertEquals(false, ended.playWhenReady)
+        assertEquals(Want.PLAYING, ended.afterState(EngineState.ENDED, EngineState.PLAYING))
+        assertEquals(Want.PAUSED, Want.PAUSED.afterState(EngineState.ENDED, EngineState.PLAYING))
+        assertEquals(Want.PAUSED, ended.held(2).afterState(EngineState.ENDED, EngineState.PLAYING))
+        assertEquals(Want.HELD_BY_CALL, Want.HELD_BY_CALL.afterState(EngineState.ENDED, EngineState.PLAYING))
+        assertEquals(Want.STOPPED, ended.held(1).held(0))
+    }
+
     @Test fun theEnginesFocusHoldMovesWhatIsWanted() {
         // was, the engine's hold -> now.
         val table = listOf(

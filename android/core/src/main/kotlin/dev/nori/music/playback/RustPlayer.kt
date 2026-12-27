@@ -877,6 +877,13 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
     }
 
     private fun onState(state: EngineState) {
+        if (prepared && !following) {
+            val next = want.afterState(engineState, state)
+            if (next != want) {
+                want = next
+                whyPlayWhenReady = Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST
+            }
+        }
         engineState = state
         when (state) {
             // Played to the end of the queue: ExoPlayer keeps wanting to play, and says it ended.
@@ -958,7 +965,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         }
         if (!want.playWhenReady) return
         dev.nori.music.NoriLog.i("rust player: the engine stopped by itself: no longer wants to play")
-        want = Want.PAUSED
+        want = Want.STOPPED
         whyPlayWhenReady = Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM
     }
 
@@ -1011,7 +1018,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         val was = want
         want = was.held(code)
         dev.nori.music.NoriLog.i("rust player: audio focus hold $code, wanted $was, now $want")
-        if (was != Want.PAUSED && want == Want.PAUSED) whyPlayWhenReady = Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS
+        if (was.playWhenReady && !want.playWhenReady) whyPlayWhenReady = Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS
     }
 
     /**
@@ -1023,7 +1030,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         override fun onReceive(context: Context, intent: Intent) {
             dev.nori.music.NoriLog.i("rust player: the audio became noisy: paused at once")
             RustPlayerJni.pauseNow(h)
-            if (!want.playWhenReady) return
+            if (want == Want.PAUSED) return
             want = Want.PAUSED
             whyPlayWhenReady = Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY
             follow()
