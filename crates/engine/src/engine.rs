@@ -3469,7 +3469,12 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                 Parking::Chosen(id) => Some(self.other(i, Some(id)).then(|| id.clone())),
                 Parking::LetGo => None,
             };
-            self.unstall();
+            // Replacing the card during a jam handoff parks the song only until follow_lead
+            // primes the new output. The same start is still buffering.
+            let restarting_join = chosen.is_none() && self.going() && self.joins();
+            if !restarting_join {
+                self.unstall();
+            }
             let Some(another) = chosen else {
                 // Let go: the place last reported stands.
                 let mut s = self.status.lock();

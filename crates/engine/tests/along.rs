@@ -1596,6 +1596,12 @@ fn a_device_taking_a_jams_music_starts_where_the_guests_are() {
             eprintln!("{case}: {gaps}, {} ms until it was heard", said.map_or(0, |at| (at - from) / 1_000_000));
             assert!(gaps.within(300, 3.0, 6.0), "{case}: {gaps}");
             assert_eq!(host.card.0.lock().resumes, 1, "{case}: one start");
+            // A card change can end and restart buffering between two status readings.
+            let buffering: Vec<_> = host.events.lock().iter().filter_map(|(_, e)| match e {
+                Event::Buffering(on) => Some(*on),
+                _ => None,
+            }).collect();
+            assert_eq!(buffering, [true, false], "{case}: one wait until the music is heard");
             assert!(!host.events.lock().iter().any(|(_, e)| matches!(e, Event::Following(Some(_)))), "{case}: it follows no one");
             // Its own player: a seek is obeyed.
             host.engine.seek(5_000);
