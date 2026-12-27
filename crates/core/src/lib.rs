@@ -215,6 +215,8 @@ pub struct Core {
     server: RwLock<api::Server>,
     /// The downloads table in memory and the platform's download reports (transfers.rs).
     downloads: Arc<transfers::Downloads>,
+    /// One automatic sync at a time for the playlists kept in these rows.
+    kept_sync: Arc<futures_util::lock::Mutex<()>>,
     /// What the platform's stream cache holds whole (cached.rs).
     cached: cached::Cached,
     /// What the station playing announced last that the library has a cover for, and that cover (radio.rs).
@@ -398,11 +400,13 @@ impl Core {
             opened => opened,
         };
         let (db, board) = opened?;
+        let kept_sync = transfers::kept_sync_lock(&db, &server);
         #[cfg(feature = "neural-beats")]
         automix::remove_downloaded_weights(&db_path);
         let db = Arc::new(Mutex::new(db));
         let core = Arc::new(Core {
             downloads: Arc::new(transfers::Downloads::load(&db, &server)?),
+            kept_sync,
             cached: Default::default(),
             id: server,
             db,
