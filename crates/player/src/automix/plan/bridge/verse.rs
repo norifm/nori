@@ -20,6 +20,153 @@ pub(in crate::automix::plan) fn opening_line(m: &TransitionPlan, a: &TrackAnalys
         .or_else(|| over_groove(m, a, b, ear, swap))
         .or_else(|| after_accent(m, a, b, ear, swap))
         .or_else(|| repeat_pickup(m, a, b, ear, swap))
+        .or_else(|| after_echo(m, a, b, ear, swap))
+        .or_else(|| uncover_line(m, a, b, ear, swap))
+        .or_else(|| wait_for_word(m, a, b, ear, swap))
+}
+
+/// A hold chosen during the guitar pickup can silence the first sung
+/// words even after the old singer has stopped. Leave both clocks in place.
+fn uncover_line(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ear: &ear::Ear, swap: BassSwap) -> Option<TransitionPlan> {
+    let hold = m.held_back.filter(|h| h.part == Part::Voice)?;
+    let first = b.vocal_start_ms;
+    if m.out_unsung_from_ms.is_some() || m.noise.is_some() || m.out_eq.is_some_and(|eq| eq.low.is_some())
+        || first <= m.in_start_ms || !(60.0..=240.0).contains(&b.intro_bpm) {
+        return None;
+    }
+    let beat = (60_000.0 / b.intro_bpm / m.tempo_ratio).round() as i64;
+    let line = m.wall_of_in_song((first - m.in_start_ms) as f64).round() as i64;
+    if hold.from_ms < m.in_fade_end_ms || hold.from_ms > line + STEP || !(STEP..=4 * beat).contains(&(hold.at_ms - line))
+        || line.abs_diff(swap.at_ms + swap.len_ms) > (2 * beat) as u64
+        || line < m.in_fade_end_ms + 4 * beat || m.out_fade_end_ms < line + 2 * beat
+        || a.vocal_end_ms > m.out_start_ms + m.out_heard_ms((line - 2 * beat) as f64).round() as i64
+        || moves::lead_from(b, m.in_start_ms)?.abs_diff(first) > (2 * beat) as u64 {
+        return None;
+    }
+    let mut q = m.clone();
+    clear_line(&mut q, Window { start_ms: line - 4 * beat, end_ms: line + beat }, -5.0, -2.5);
+    let (old, heard) = (ear.hear(m), ear.hear(&q));
+    let recovered = old.holes_s - heard.holes_s;
+    if recovered < 0.0 || heard.voices_s > old.voices_s.max(0.6) + recovered.min(1.6)
+        || heard.cut_s > old.cut_s || heard.dip_db < (old.dip_db - 2.0).min(-10.0) {
+        return None;
+    }
+    q.reason = "beat-matched, the new lead after the last sung word".into();
+    Some(q)
+}
+
+/// If the new deck is running under a closed fader, its first line
+/// can be over before the duck lets go. Move it by whole bars and
+/// finish fading in the instrumental before the voice arrives.
+fn wait_for_word(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ear: &ear::Ear, swap: BassSwap) -> Option<TransitionPlan> {
+    let first = b.vocal_start_ms;
+    if m.vocal_duck.is_none() || m.out_unsung_from_ms.is_some() || m.held_back.is_some()
+        || m.out_eq.is_some_and(|eq| eq.low.is_some()) || !(60.0..=240.0).contains(&b.intro_bpm)
+        || m.out_glide.is_some_and(|g| g.window.end_ms > m.in_delay_ms) {
+        return None;
+    }
+    let bar = 240_000.0 / b.intro_bpm;
+    let intro = first - m.in_start_ms;
+    if (intro as f64) < 2.0 * bar || moves::lead_from(b, m.in_start_ms)?.abs_diff(first) > (3 * STEP) as u64
+        || m.wall_of_in_song(intro as f64) > (m.in_fade_start_ms - 4 * STEP) as f64 { return None; }
+    // A bare voice at the swap would leave the groove without a bass.
+    let bass = super::Levels { start: 0, data: b.head.as_ref()?.part(ear::BASS) };
+    if bass.db(first, (bar / STEP as f64).round() as i64)? < b.lufs - 18.0 { return None; }
+    let free = swap.at_ms + swap.len_ms;
+    let bars = ((m.in_song_ms(free as f64) - intro as f64) / bar).round();
+    let span = (bar / m.tempo_ratio).round() as i64;
+    let fade = ((intro as f64 / m.tempo_ratio).round() as i64 - STEP).min(4 * span);
+    if fade < STEP { return None; }
+    let old = ear.hear(m);
+    for n in [bars, bars - 1.0, bars - 2.0] {
+        if n < 1.0 { break; }
+        let delay = m.wall_of_in_song(n * bar).round() as i64;
+        if delay + fade >= m.out_fade_end_ms { continue; }
+        let mut q = m.clone();
+        if !place_pickup(&mut q, a, b, free, delay, fade) { continue; }
+        let line = q.wall_of_in_song(intro as f64).round() as i64;
+        let out = q.out_start_ms + q.out_heard_ms(line as f64).round() as i64;
+        if line <= q.in_fade_end_ms || line + STEP > q.out_fade_end_ms || out < a.vocal_end_ms + STEP { continue; }
+        if m.in_fade_start_ms > q.in_delay_ms && line - m.in_fade_start_ms >= 2 * span {
+            q.in_fade_start_ms = m.in_fade_start_ms;
+            q.in_fade_end_ms = line - STEP;
+        }
+        let window = Window { start_ms: line - span, end_ms: (line + span / 4).min(q.out_fade_end_ms) };
+        clear_line(&mut q, window, -4.0, -2.0);
+        let heard = ear.hear(&q);
+        if heard.voices_s > old.voices_s.max(0.6) || heard.cut_s > old.cut_s || heard.holes_s > old.holes_s
+            || heard.dip_db < (old.dip_db - 2.0).min(-10.0) { continue; }
+        q.reason = "beat-matched, the pickup leads the first word into the swap".into();
+        return Some(q);
+    }
+    None
+}
+
+/// When an isolated vocal effect rings after the last drum, keep
+/// the band leading into the first sung downbeat. Let the effect
+/// fade under the pickup so the new voice can come in on time.
+fn after_echo(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ear: &ear::Ear, swap: BassSwap) -> Option<TransitionPlan> {
+    let hold = m.held_back.filter(|h| h.part == Part::Voice)?;
+    let voice = b.vocal_start_ms;
+    if m.out_glide?.window.end_ms > m.in_delay_ms || m.out_unsung_from_ms.is_some() || m.noise.is_some()
+        || m.out_eq.is_some() || m.vocal_duck.is_some() || m.fader_ride.is_some() || m.highs_in.is_some()
+        || !a.vocals.is_empty() || a.exit_ms <= m.out_start_ms || a.stop_ms > 0 || a.gap_ms > 0
+        || b.drop_ms <= m.in_start_ms || voice < m.in_start_ms || m.out_tail.is_some()
+        || !(60.0..=240.0).contains(&b.intro_bpm) {
+        return None;
+    }
+    let bar = 240_000.0 / b.intro_bpm;
+    let beat = (bar / (4.0 * m.tempo_ratio)).round() as i64;
+    let last = a.outro_beats.iter().rev().find(|x| x.sure)?.at_ms;
+    let exit = m.wall_of_out_song((a.exit_ms - m.out_start_ms) as f64).round() as i64;
+    let from = m.wall_of_in_song((voice - m.in_start_ms) as f64).round() as i64;
+    if a.vocal_end_ms.abs_diff(a.exit_ms) > STEP as u64 || last.abs_diff(a.exit_ms) > (2 * beat) as u64
+        || voice.abs_diff(b.drop_ms) > (2 * beat) as u64 || !(hold.from_ms..hold.at_ms).contains(&from)
+        || moves::lead_from(b, m.in_start_ms)?.abs_diff(voice) > (2 * beat) as u64
+        || moves::sings_over(a, a.tail.as_ref(), true, (a.exit_ms + 8 * beat) as f64, moves::LEAD_UNDER_DB)?
+        || moves::drums_on(a, (a.exit_ms + 2 * beat) as f64, (a.exit_ms + 6 * beat) as f64) {
+        return None;
+    }
+    let mut q = m.clone();
+    let free = swap.at_ms + swap.len_ms;
+    if from < exit + 2 * beat {
+        let cue = b.intro_end_ms;
+        let shift = (m.in_start_ms - cue) as f64 / bar;
+        if cue < b.silence_start_ms || shift < 0.9 || (shift - shift.round()).abs() > 0.05
+            || moves::lead_from(b, cue)?.abs_diff(voice) > (2 * beat) as u64 {
+            return None;
+        }
+        q.in_start_ms = cue;
+        if !place_pickup(&mut q, a, b, free, m.in_delay_ms, 4 * beat) || !(beat..=5 * beat).contains(&(free - q.in_fade_end_ms)) {
+            return None;
+        }
+        q.bass_swap = Some(BassSwap { at_ms: q.in_fade_end_ms, len_ms: free - q.in_fade_end_ms, ..swap });
+    }
+    let line = q.wall_of_in_song((voice - q.in_start_ms) as f64).round() as i64;
+    if !(4 * beat..=9 * beat).contains(&(line - exit)) || line + 2 * beat > q.out_fade_end_ms
+        || exit - 4 * beat < q.in_fade_start_ms || exit < q.in_fade_end_ms {
+        return None;
+    }
+    let rewound = q.in_start_ms < m.in_start_ms;
+    q.out_fade_start_ms = if rewound { exit } else { line - 7 * beat };
+    q.out_fade_end_ms = if rewound { line } else { line + 2 * beat };
+    let window = if rewound {
+        let lp = q.low_pass.as_mut()?;
+        lp.start_ms = exit - beat;
+        lp.end_ms = line - 2 * beat;
+        lp.to_hz = 1_350.0;
+        Window { start_ms: exit - 4 * beat, end_ms: exit + 2 * beat }
+    } else {
+        Window { start_ms: line - 7 * beat, end_ms: line - beat / 2 }
+    };
+    clear_line(&mut q, window, -5.0, -3.0);
+    let (old, heard) = (ear.hear(m), ear.hear(&q));
+    if heard.voices_s > old.voices_s.max(old.holes_s.min(1.6)) || heard.holes_s > old.holes_s
+        || heard.cut_s > old.cut_s + (6 * beat) as f64 / 1000.0 || heard.dip_db < (old.dip_db - 2.0).min(-10.0) {
+        return None;
+    }
+    q.reason = "beat-matched, the new lead after the last drum".into();
+    Some(q)
 }
 
 /// During a long beat match the incoming deck can run for several bars

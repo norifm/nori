@@ -4608,6 +4608,81 @@ mod tests {
     }
 
     #[test]
+    fn let_the_riff_lead_into_a_sung_drop_after_the_last_drum() {
+        use super::super::{ear, warp};
+        use crate::types::{Glide, Sweep};
+        let (mut m, mut a, mut b) = steady_pair();
+        a.exit_ms = 52_000;
+        a.vocal_end_ms = a.exit_ms;
+        a.outro_beats.truncate(25);
+        let mut tail = sung_parts(195..260);
+        tail[260..Edge::LEVELS].fill(160);
+        a.tail.as_mut().unwrap().parts = tail;
+        (b.intro_end_ms, b.vocal_start_ms, b.drop_ms, b.vocal_end_ms) = (2_000, 10_000, 10_000, 38_000);
+        b.head.as_mut().unwrap().parts = sung_parts(50..120);
+        (m.in_start_ms, m.in_delay_ms) = (6_000, 8_000);
+        (m.in_fade_start_ms, m.in_fade_end_ms) = (10_000, 11_800);
+        m.out_glide = Some(Glide { window: Window { start_ms: 0, end_ms: 8_000 }, to: 1.0 });
+        m.low_pass = Some(Sweep { start_ms: 12_000, end_ms: 20_000, from_hz: 18_000.0, to_hz: 800.0 });
+        m.held_back = Some(HeldBack { part: Part::Voice, from_ms: 11_500, at_ms: 12_900, db: -60.0 });
+        m.bass_swap.as_mut().unwrap().at_ms = 11_500;
+        let play = |a: &TrackAnalysis, b: &TrackAnalysis| opening_line(&m, a, b, &ear::Ear::of(a, b).unwrap());
+        let q = play(&a, &b).unwrap();
+        assert_eq!((q.in_start_ms, q.in_delay_ms), (2_000, 8_000));
+        assert!(q.held_back.is_none() && q.out_fade_end_ms == 16_000);
+        assert!(warp::entrance_holds(&q, &warp::Kept::of(&a, &b), 12_000.0));
+        b.intro_end_ms += 300;
+        assert!(play(&a, &b).is_none(), "the pickup is off the shared beat");
+        b.intro_end_ms -= 300;
+        a.tail.as_mut().unwrap().parts[..Edge::LEVELS].fill(24);
+        assert!(play(&a, &b).is_none(), "the old kit keeps playing");
+    }
+
+    #[test]
+    fn let_the_first_line_through_at_a_bass_change_after_the_old_singer_stops() {
+        use super::super::ear;
+        let (mut m, mut a, mut b) = steady_pair();
+        a.tail.as_mut().unwrap().parts = sung_parts(195..220);
+        a.vocal_end_ms = 44_000;
+        b.head.as_mut().unwrap().parts = sung_parts(60..118);
+        (b.vocal_start_ms, b.vocal_end_ms) = (12_000, 32_000);
+        m.in_fade_end_ms = 8_000;
+        m.held_back = Some(HeldBack { part: Part::Voice, from_ms: 11_200, at_ms: 12_800, db: -60.0 });
+        m.bass_swap.as_mut().unwrap().at_ms = 11_500;
+        let play = |a: &TrackAnalysis| opening_line(&m, a, &b, &ear::Ear::of(a, &b).unwrap());
+        let q = play(&a).unwrap();
+        assert_eq!((q.in_start_ms, q.in_delay_ms, q.bass_swap), (m.in_start_ms, m.in_delay_ms, m.bass_swap));
+        assert!(q.held_back.is_none() && q.out_eq.is_some());
+        a.vocal_end_ms = 52_500;
+        a.tail.as_mut().unwrap().parts = sung_parts(200..263);
+        assert!(play(&a).is_none(), "keep the second singer back during a held note");
+    }
+
+    #[test]
+    fn put_a_muted_opening_on_the_last_free_bar_when_it_can_carry_the_bass() {
+        use super::super::{ear, warp};
+        let (mut m, mut a, mut b) = steady_pair();
+        a.tail.as_mut().unwrap().parts = sung_parts(196..252);
+        a.vocal_end_ms = 50_500;
+        b.head.as_mut().unwrap().parts = sung_parts(30..120);
+        (b.vocal_start_ms, b.vocal_end_ms) = (6_000, 32_000);
+        (m.in_fade_start_ms, m.in_fade_end_ms) = (8_500, 11_500);
+        m.vocal_duck = Some(VocalDuck { until_ms: 12_500, release_ms: 1_000, db: -12.0, hz: 1_000.0 });
+        m.bass_swap.as_mut().unwrap().at_ms = 11_500;
+        let play = |a: &TrackAnalysis, b: &TrackAnalysis| opening_line(&m, a, b, &ear::Ear::of(a, b).unwrap());
+        let q = play(&a, &b).unwrap();
+        assert_eq!((q.in_start_ms, q.in_delay_ms, q.bass_swap), (0, 6_000, m.bass_swap));
+        assert!(q.vocal_duck.is_none() && q.in_fade_end_ms < 12_000);
+        assert!(warp::entrance_holds(&q, &warp::Kept::of(&a, &b), 12_000.0));
+        let n = Edge::LEVELS;
+        b.head.as_mut().unwrap().parts[n..2 * n].fill(160);
+        assert!(play(&a, &b).is_none(), "no pulse under the exposed vocal");
+        b.head.as_mut().unwrap().parts[n..2 * n].fill(44);
+        a.vocal_end_ms = 56_000;
+        assert!(play(&a, &b).is_none(), "the old singer is still leading");
+    }
+
+    #[test]
     fn let_the_opening_line_answer_the_last_singer_over_the_prepared_band() {
         use super::super::{ear, warp};
         let (mut m, mut a, mut b) = steady_pair();
