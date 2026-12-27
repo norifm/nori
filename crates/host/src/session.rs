@@ -3062,6 +3062,7 @@ mod tests {
         let mut waiting = std::pin::pin!(remove.send());
         assert!(waiting.as_mut().now_or_never().is_none());
         assert!(s.profile_saved("p"));
+        assert!(!s.rules().stars_here, "an unchanged save keeps the resumed plugin session");
         assert!(!s.core.starred(Starrable::Song, "who", true), "unchanged credentials keep the mark");
         assert!(waiting.as_mut().now_or_never().is_none(), "the same account keeps its queue");
 

@@ -518,11 +518,13 @@ impl PendingStar {
 
     fn reveal_on_rollback(&self, reply: StarReply, started: bool) -> Option<bool> {
         let (latest, origin) = self.deferred?;
-        // A queue poll can predate an accepted write even if its reply arrives later.
-        if matches!((origin, self.fallback), (MarkOrigin::Mirror, Fallback::Accepted(on)) if latest != on) { return None }
-        // A matching poll cannot confirm a press that never left. An explicit peer
-        // change still stands, even if it arrived while waiting for an earlier write.
-        if latest != self.on || (reply == StarReply::Canceled && (started || matches!(origin, MarkOrigin::Peer))) { return Some(latest) }
+        if matches!(origin, MarkOrigin::Mirror) {
+            // A poll can predate an accepted change. When no write left, restore the
+            // original mark regardless of which reservation was canceled last.
+            if reply == StarReply::Canceled && !started { return None }
+            if matches!(self.fallback, Fallback::Accepted(on) if latest != on) { return None }
+        }
+        if reply == StarReply::Canceled || latest != self.on { return Some(latest) }
         // Only an explicit peer change can confirm the refused press, and even that
         // can predate an accepted write in the same run of presses.
         match (origin, self.fallback) {
@@ -543,14 +545,16 @@ pub(crate) enum MarkOrigin {
 }
 
 impl crate::Core {
-    /// Discard the old account's presses together with its marks. Dropping
-    /// the senders wakes waiting tasks, so do that outside both locks.
+    /// Discard the old account's presses together with its marks.
     pub(crate) fn clear_stars(&self) {
+        drop(self.take_stars());
+    }
+
+    /// Dropping the senders wakes waiting tasks. Release any provider locks first.
+    pub(crate) fn take_stars(&self) -> Vec<PendingStar> {
         let mut pending = self.starring.lock();
         *self.stars.lock() = Default::default();
-        let old = std::mem::take(&mut *pending);
-        drop(pending);
-        drop(old);
+        std::mem::take(&mut *pending)
     }
 
     /// A later press forwarded to the player replaces a queued write without

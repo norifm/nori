@@ -387,11 +387,25 @@ impl Provider for PluginProvider {
     fn configure(&self, core: &Core, profile: &SavedServer) -> nori_model::Result<()> {
         core.serves(&format!("plugin:{}", self.id))?;
         *core.server.write() = crate::api::Server::default();
-        *self.open.write() = profile.clone();
         let serves = self.serving(profile);
-        // Opened at once: what else the plugin does (its other extension points) is for the profile open.
-        serves.reopen();
-        *self.serves.write() = serves;
+        // Keep new calls behind the reopen, and retire the old tickets before
+        // the worker can take a queued write with the new credentials.
+        let retired = {
+            let mut worker = self.serves.write();
+            let (changed, reopen) = {
+                let old = self.open.read();
+                let changed = old.id != profile.id || old.url != profile.url || old.user != profile.user
+                    || old.password != profile.password || old.api_key != profile.api_key;
+                (changed, changed || old.kind != profile.kind || old.name != profile.name)
+            };
+            let retired = changed.then(|| core.take_stars());
+            *self.open.write() = profile.clone();
+            // The plugin reads the profile name too. An unchanged save keeps the live session.
+            if reopen { serves.reopen(); }
+            *worker = serves;
+            retired
+        };
+        drop(retired);
         let guest = nori_remote::is_guest_key(&profile.api_key);
         core.set_rules(self.ask_rules(profile, guest));
         *core.account.write() = None;
