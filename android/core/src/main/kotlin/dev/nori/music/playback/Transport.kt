@@ -23,10 +23,11 @@ internal enum class Want {
      * What is wanted once the engine says where the audio focus holds the music (nori-engine's
      * `Event::Focus`; [hold] 0 nothing, 1 a call for a while, 2 for good, a refused play too).
      */
-    fun held(hold: Int): Want = when {
+    fun held(hold: Int, ended: Boolean = false): Want = when {
         hold == 1 && playWhenReady -> HELD_BY_CALL
         // A refused replay is still stopped. Only a later successful jump can start it.
-        hold == 2 && this != STOPPED -> PAUSED
+        hold == 2 && ended && this != PAUSED -> STOPPED
+        hold == 2 -> PAUSED
         hold == 0 && this == HELD_BY_CALL -> PLAYING
         else -> this
     }

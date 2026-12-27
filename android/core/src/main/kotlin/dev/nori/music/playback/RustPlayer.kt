@@ -1016,7 +1016,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
     /** Where the engine's focus holds the music ([code]: 0 free, 1 held by a call, 2 paused for good), as media3 says it. */
     private fun onFocusHold(code: Int) {
         val was = want
-        want = was.held(code)
+        want = was.held(code, ended = engineState == EngineState.ENDED)
         dev.nori.music.NoriLog.i("rust player: audio focus hold $code, wanted $was, now $want")
         if (was.playWhenReady && !want.playWhenReady) whyPlayWhenReady = Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS
     }
