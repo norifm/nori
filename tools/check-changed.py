@@ -18,10 +18,10 @@ SESSION = ("AI_AGENT", "CARGO_MAKEFLAGS", "CLAUDE", "CODEX_", "GIT_EDITOR", "ITE
 # What a running test, a library in it or a tool it starts can read. Agents and terminals each set dozens of other
 # variables and their own PATH, which only matters for the tools in tested.Inputs.with_tools. What a build reads
 # shows in the program it makes.
-READ_BY_TESTS = ("ALL_PROXY", "ALSA_", "CARGO", "COLORFGBG", "COLORTERM", "COMPUTERNAME", "DBUS_", "DISPLAY", "DYLD_",
-                 "FLATPAK_ID", "FONTCONFIG_", "HOME", "HTTP", "LANG", "LC_", "LD_", "NEXTEST_", "NORI_", "NO_COLOR",
-                 "NO_PROXY", "PIPEWIRE_", "PULSE_", "RUST", "SLINT_", "SSL_", "TERM", "TMPDIR", "TZ", "WASMTIME_",
-                 "WAYLAND_", "WGPU_", "WINIT_", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
+READ_BY_TESTS = ("ALL_PROXY", "ALSA_", "APPDIR", "APPIMAGE", "CARGO", "COLORFGBG", "COLORTERM", "COMPUTERNAME",
+                 "DBUS_", "DISPLAY", "DYLD_", "FLATPAK_ID", "FONTCONFIG_", "HOME", "HTTP", "LANG", "LC_", "LD_", "NEXTEST_",
+                 "NORI_", "NO_COLOR", "NO_PROXY", "PIPEWIRE_", "PULSE_", "RUST", "SLINT_", "SSL_", "TERM", "TMPDIR", "TZ",
+                 "WASMTIME_", "WAYLAND_", "WGPU_", "WINIT_", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
                  "XDG_RUNTIME_DIR", "XDG_STATE_HOME", "all_proxy", "http", "no_proxy")
 
 
