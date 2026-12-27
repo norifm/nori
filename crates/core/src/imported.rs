@@ -445,22 +445,33 @@ mod tests {
 
     #[test]
     fn an_old_delete_reply_leaves_the_new_accounts_import_alone() {
-        let (c, fake) = client(NetProfile { url: "http://s".into(), ..Default::default() });
-        let p = crate::Playlist { id: "p1".into(), ..Default::default() };
-        c.core.import_keep(false, &p.id, LINK, &[], 0).unwrap();
-        fake.fail(crate::transport::FailureKind::Connect);
-        block(c.clone().playlist_change(p.clone(), PlaylistChange::Delete)).unwrap();
+        for reply in [OK, r#"{"subsonic-response":{"status":"failed","error":{"code":50,"message":"Forbidden"}}}"#] {
+            let (c, fake) = client(NetProfile { url: "http://s".into(), ..Default::default() });
+            let p = crate::Playlist { id: "p1".into(), ..Default::default() };
+            c.core.import_keep(false, &p.id, LINK, &[], 0).unwrap();
+            fake.fail(crate::transport::FailureKind::Connect);
+            block(c.clone().playlist_change(p.clone(), PlaylistChange::Delete)).unwrap();
+            c.core.pending_add("deletePlaylist", &[("id".into(), "p2".into())]).unwrap();
 
-        *fake.held_route.lock() = Some("deletePlaylist".into());
-        let mut replay = std::pin::pin!(c.flush_pending());
-        assert!(std::future::Future::poll(replay.as_mut(), &mut std::task::Context::from_waker(std::task::Waker::noop())).is_pending());
-        c.core.serves("http://s|another").unwrap();
-        assert!(!c.clone().playlist_imported(p.clone()), "the previous account's import stays hidden");
-        c.core.import_keep(false, &p.id, "another link", &[], 0).unwrap();
-        fake.answer(OK);
-        fake.release();
-        block(replay).unwrap();
-        assert_eq!(c.core.import_kept(false, &p.id).unwrap().unwrap().link, "another link");
+            *fake.held_route.lock() = Some("deletePlaylist".into());
+            let mut replay = std::pin::pin!(c.flush_pending());
+            assert!(std::future::Future::poll(replay.as_mut(), &mut std::task::Context::from_waker(std::task::Waker::noop())).is_pending());
+            let requests = fake.asked().len();
+            c.core.serves("http://s|another").unwrap();
+            assert!(!c.clone().playlist_imported(p.clone()), "the previous account's import stays hidden");
+            c.core.import_keep(false, &p.id, "another link", &[], 0).unwrap();
+            c.core.import_keep(false, "p2", "second link", &[], 0).unwrap();
+            // The new account can reuse the first delete's row number.
+            c.core.pending_add("star", &[("id".into(), "song".into())]).unwrap();
+            fake.answer(reply);
+            fake.answer(OK);
+            fake.release();
+            block(replay).unwrap();
+            assert_eq!(c.core.import_kept(false, &p.id).unwrap().unwrap().link, "another link");
+            assert_eq!(c.core.import_kept(false, "p2").unwrap().unwrap().link, "second link");
+            assert_eq!(fake.asked().len(), requests, "the old batch must stop before the second delete");
+            assert_eq!(c.unsent().unwrap(), crate::client::Unsent { waiting: 1, dropped: 0 });
+        }
     }
 
     #[test]
