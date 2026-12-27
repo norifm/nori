@@ -49,7 +49,7 @@ impl Client {
             Some(CarFolder::Downloads) => rules.downloads,
             _ => true,
         }).take(limit.max(1) as usize).collect();
-        page_of(&BrowsePage { folders, ..Default::default() }, page, page_size)
+        page_of(ROOT, &BrowsePage { folders, ..Default::default() }, page, page_size)
     }
 
     /// Page `page` of `page_size` rows of folder `parent`, a long one in runs (nori-library's `in_runs`):
@@ -61,7 +61,7 @@ impl Client {
             Some((n, whole)) => run_of(&self.whole(whole, true).await, n),
             None => in_runs(&parent, self.whole(&parent, page > 0 || parent.starts_with("search:")).await),
         };
-        page_of(&shown, page, page_size)
+        page_of(&parent, &shown, page, page_size)
     }
 
     /// What a picked row plays: a song of a folder plays the folder from it, Play and Shuffle the whole
@@ -72,9 +72,9 @@ impl Client {
         if let Some((n, whole)) = run_part(&row.parent) {
             let whole = whole.to_string();
             let all = self.whole(&whole, true).await;
-            let from = library_songs(all.songs[..songs_before_run(&all, n)].to_vec()).len();
+            let from = songs_before_run(&all, n);
             row.parent = whole;
-            return Some(queue_for(&row, library_songs(all.songs), from));
+            return Some(queue_for(&row, all.songs, from));
         }
         let (kind, arg) = row.parent.split_once(':').unwrap_or((row.parent.as_str(), ""));
         // Played whole, an artist is all their songs and a genre its songs, not the albums listed.
@@ -90,7 +90,7 @@ impl Client {
                 }
             }
         };
-        Some(queue_for(&row, library_songs(songs), 0))
+        Some(queue_for(&row, songs, 0))
     }
 
     /// The car's search: the artists, albums and songs the server finds for `query`, under their headings.
@@ -455,7 +455,7 @@ pub(crate) mod tests {
         assert_eq!(p.songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["s1", "s2"], "a provider's song is left out");
         assert_eq!(p.downloaded, [false, true], "only a finished download is marked");
         let asked = fake.asked().len();
-        let q = block(c.car_queue(car_song_row("album:a1".into(), "s2".into()))).unwrap();
+        let q = block(c.car_queue(p.song_rows[1].clone())).unwrap();
         assert_eq!((q.songs.len(), q.index, q.shuffle), (2, 1, false));
         assert_eq!(q.origin.unwrap().id, "a1");
         assert_eq!(fake.asked().len(), asked, "the list shown is played, not asked for again");
@@ -487,7 +487,7 @@ pub(crate) mod tests {
         let ids = |p: BrowsePage| p.songs.into_iter().map(|s| s.id).collect::<Vec<_>>();
         assert_eq!(ids(block(c.browse_children("random".into(), 0, 2))), ["x", "y"]);
         assert_eq!(ids(block(c.browse_children("random".into(), 1, 2))), ["z"]);
-        let q = block(c.car_queue(car_song_row("random".into(), "z".into()))).unwrap();
+        let q = block(c.car_queue("in|random|z".into())).unwrap();
         assert_eq!((q.songs.len(), q.index), (3, 2));
         assert_eq!(fake.asked().len(), 1, "later pages and the pick are of the same draw");
         let root = c.car_root(4, false, 1, 3);
@@ -534,7 +534,7 @@ pub(crate) mod tests {
                 rows.push(f.id);
             }
         }
-        rows.extend(page.songs.iter().map(|s| car_song_row(parent.into(), s.id.clone())));
+        rows.extend(page.song_rows);
     }
 
     /// [`walk`] over an A to Z list: each list goes by initial; `initials` are its initials' folders.
@@ -553,15 +553,32 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn playlist_plays_the_picked_occurrence() {
+        let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+        fake.answer(r#"{"subsonic-response":{"status":"ok","playlist":{"id":"p","name":"Repeats","entry":[
+            {"id":"a"},{"id":"b"},{"id":"a"},{"id":"c"}]}}}"#);
+        let mut rows = Vec::new();
+        walk(&c, "playlist:p", &mut rows, &mut |_, _| {});
+        let q = block(c.car_queue(rows[2].clone())).unwrap();
+        assert_eq!(q.index, 2, "{rows:?}");
+        assert_ne!(rows[0], rows[2]);
+        // With Play and Shuffle first, the third page of two starts on the second A.
+        let page = block(c.browse_children("playlist:p".into(), 2, 2));
+        assert_eq!(page.song_rows, rows[2..]);
+        assert_eq!(q.songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["a", "b", "a", "c"]);
+        assert_eq!(fake.asked().len(), 1);
+    }
+
+    #[test]
     fn a_long_folder_reaches_the_car_in_order() {
-        let songs = |n: usize| (0..n).map(|i| format!(r#"{{"id":"s{}","title":"Song {i}"}}"#, if i == 450 { 10 } else { i })).collect::<Vec<_>>().join(",");
+        let songs = |n: usize| (0..n).map(|i| format!(r#"{{"id":"s{}","title":"Song {i}"}}"#, if matches!(i, 450 | 460) { 10 } else { i })).collect::<Vec<_>>().join(",");
         let playlist = format!(r#"{{"subsonic-response":{{"status":"ok","playlist":{{"id":"p1","name":"Long","entry":[{}]}}}}}}"#, songs(520));
         let albums: Vec<String> = (0..12).map(|i| format!(r#"{{"id":"l{i}","name":"Album {i}"}}"#)).collect();
         let artists: Vec<String> = (0..3).map(|i| format!(r#"{{"id":"r{i}","name":"Artist {i}"}}"#)).collect();
         let starred = format!(r#"{{"subsonic-response":{{"status":"ok","starred2":{{"song":[{}],"album":[{}],"artist":[{}]}}}}}}"#, songs(450), albums.join(","), artists.join(","));
         let many: Vec<String> = (0..260).map(|i| format!(r#"{{"id":"l{i}","name":"Album {i}"}}"#)).collect();
         let artist = format!(r#"{{"subsonic-response":{{"status":"ok","artist":{{"id":"r1","name":"Prolific","album":[{}]}}}}}}"#, many.join(","));
-        let in_order = |parent: &str, n: usize| (0..n).map(|i| car_song_row(parent.into(), format!("s{}", if i == 450 { 10 } else { i }))).collect::<Vec<_>>();
+        let in_order = |parent: &str, n: usize| (0..n).map(|i| format!("{parent}|s{}", if matches!(i, 450 | 460) { 10 } else { i })).collect::<Vec<_>>();
         let folders = |prefix: &str, n: usize| (0..n).map(move |i| format!("{prefix}{i}")).collect::<Vec<_>>();
         let starred_rows: Vec<String> = folders("album:l", 12).into_iter().chain(folders("artist:r", 3)).chain(in_order("starred", 450)).collect();
         for (parent, answer, want) in [
@@ -575,7 +592,7 @@ pub(crate) mod tests {
             walk(&c, parent, &mut rows, &mut |_, _| {});
             // A song's row names the run it was picked in; the run is part of the folder it plays.
             let whole: Vec<String> = rows.iter().map(|r| match car_row(r.clone()) {
-                Some(CarRow { parent: p, song: Some(s), .. }) => car_song_row(run_part(&p).map_or(p.as_str(), |(_, w)| w).into(), s),
+                Some(CarRow { parent: p, song: Some(s), .. }) => format!("{}|{s}", run_part(&p).map_or(p.as_str(), |(_, w)| w)),
                 _ => r.clone(),
             }).collect();
             assert_eq!(whole, want, "{parent}: every row once, in order");
@@ -588,10 +605,16 @@ pub(crate) mod tests {
         let top = block(c.browse_children("playlist:p1".into(), 0, u32::MAX));
         assert_eq!(top.actions, [CarAction::Play, CarAction::Shuffle]);
         let run = &top.folders[2].id;
-        block(c.browse_children(run.clone(), 0, u32::MAX));
-        for (song, index) in [("s10", 450), ("s519", 519)] {
-            let q = block(c.car_queue(car_song_row(run.clone(), song.into()))).unwrap();
-            assert_eq!((q.songs.len(), q.index), (520, index), "{song}");
+        let page = block(c.browse_children(run.clone(), 0, u32::MAX));
+        let later = block(c.browse_children(run.clone(), 3, 20));
+        for (row, index) in [
+            (page.song_rows[50].clone(), 450),
+            (later.song_rows[0].clone(), 460),
+            (page.song_rows[119].clone(), 519),
+            (format!("in|{run}|s10"), 450),
+        ] {
+            let q = block(c.car_queue(row)).unwrap();
+            assert_eq!((q.songs.len(), q.index), (520, index));
             assert_eq!(q.origin, Some(nori_model::PageOrigin::new(nori_model::OriginKind::Playlist, "p1")));
         }
         let q = block(c.car_queue(car_action_row("playlist:p1".into(), CarAction::Play))).unwrap();

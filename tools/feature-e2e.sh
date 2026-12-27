@@ -1171,7 +1171,7 @@ if want download-albums; then section "downloaded albums on the phone and throug
   check "only downloaded tracks appear in the album" python3 - "$car_log" "$first_id" "$third_id" <<'CAR'
 import re,sys
 text=open(sys.argv[1]).read()
-ids=re.findall(r': in\|downloaded:[^|]+\|([^ ]+) \|',text)
+ids=re.findall(r': at\|\d+\|\d+\|downloaded:[^|]+\|([^ ]+) \|',text)
 assert ids == sys.argv[2:], ids
 CAR
   # A tap on the song already current resumes it as it was and opens the player (ActionsViewModel.tap);
@@ -1204,7 +1204,7 @@ CAR
   star_landed() { [ "$(starred_on_server "$first_id")" = True ]; }
   [ "$was_starred" = True ] || { "$app" do "star song:$first_id" >/dev/null; wait_until 20 star_landed; }
   check "the car's Favorites tab loads" car_read starred
-  check "the favorite crosses the native media browser" grep -Fq "in|starred|$first_id |" "$car_log"
+  check "the favorite crosses the native media browser" grep -Fq "|starred|$first_id |" "$car_log"
   [ "$was_starred" = True ] || "$app" do "star song:$first_id" >/dev/null
   # The downloaded album's page is still open: once none of its tracks are saved it shows the album itself.
   check "the downloaded album's page is still open" wait_for route "downloaded/{id}" 8
