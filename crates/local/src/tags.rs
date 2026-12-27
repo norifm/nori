@@ -53,6 +53,13 @@ pub struct Tags {
     pub picture: bool,
 }
 
+impl Tags {
+    /// Older scans could keep the original year in `year` even with a separate release date.
+    pub(crate) fn display_year(&self) -> Option<u32> {
+        self.release_date.map(|date| date.year).or(self.year)
+    }
+}
+
 /// What a scan read of a music file.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Read {
@@ -128,6 +135,7 @@ pub fn read(source: Box<dyn MediaSource>, extension: &str) -> Result<Read, Left>
     if let Some(revision) = reader.metadata().current() {
         take(&mut tags, revision);
     }
+    tags.year = tags.display_year();
     tags.picture |= reader.attachments().iter().any(|a| image_of(a).is_some());
     // The fingerprint's packets, and with no length stated, every packet's length added up.
     let (mut hashed, mut ticks) = (0, 0u64);
@@ -193,22 +201,19 @@ fn take(tags: &mut Tags, revision: &MetadataRevision) {
             StandardTag::TrackNumber(n) => tags.track = Some(*n as u32),
             StandardTag::DiscNumber(n) => tags.disc = Some(*n as u32),
             StandardTag::RecordingYear(y) | StandardTag::ReleaseYear(y) if *y > 0 => {
-                let y = *y as u32;
-                tags.year = tags.year.or(Some(y));
-                take_date(&mut tags.release_date, ReleaseDate { year: y, month: None, day: None });
+                take_date(&mut tags.release_date, ReleaseDate { year: *y as u32, month: None, day: None });
             }
             StandardTag::OriginalReleaseYear(y) if *y > 0 => {
                 let y = *y as u32;
-                tags.year = tags.year.or(Some(y));
+                // Only an explicit original year is a fallback when no release date is tagged.
+                tags.year.get_or_insert(y);
                 take_date(&mut tags.original_release_date, ReleaseDate { year: y, month: None, day: None });
             }
             StandardTag::RecordingDate(s) | StandardTag::ReleaseDate(s) => {
                 if let Some(d) = date_of(s) {
-                    tags.year = tags.year.or(Some(d.year));
                     take_date(&mut tags.release_date, d);
                 }
             }
-            // Not the year shown, which would follow the order of the tags in the file.
             StandardTag::OriginalReleaseDate(s) => {
                 if let Some(d) = date_of(s) {
                     take_date(&mut tags.original_release_date, d);
@@ -389,6 +394,10 @@ mod tests {
         let d = |year, month, day| Some(ReleaseDate { year, month, day });
         for (comments, year, release, original) in [
             (&["ORIGINALDATE=1982-11", "DATE=1997-05-21"][..], Some(1997), d(1997, Some(5), Some(21)), d(1982, Some(11), None)),
+            (&["ORIGINALDATE=1982-11"], None, None, d(1982, Some(11), None)),
+            (&["ORIGINALYEAR=1982"], Some(1982), None, d(1982, None, None)),
+            (&["DATE=1997-05-21", "ORIGINALYEAR=1982"], Some(1997), d(1997, Some(5), Some(21)), d(1982, None, None)),
+            (&["ORIGINALYEAR=1982", "DATE=1997-05-21"], Some(1997), d(1997, Some(5), Some(21)), d(1982, None, None)),
             (&["DATE=1997", "ORIGINALYEAR=1982", "ORIGINALDATE=1982-11-03"], Some(1997), d(1997, None, None), d(1982, Some(11), Some(3))),
             (&["DATE=1997-05-21", "YEAR=1997"], Some(1997), d(1997, Some(5), Some(21)), None),
             (&["YEAR=1973", "DATE=2011-03-04"], Some(1973), d(1973, None, None), None),
