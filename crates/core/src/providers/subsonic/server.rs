@@ -365,6 +365,15 @@ struct PlaylistDelete<'a> {
     marker: String,
 }
 
+impl PlaylistDelete<'_> {
+    fn confirmed(&self, c: &rusqlite::Connection) -> Result<()> {
+        if let Some(id) = crate::db::kv_get(c, &self.marker)? {
+            crate::imported::forget(c, false, &id)?;
+        }
+        Ok(())
+    }
+}
+
 impl Drop for PlaylistDelete<'_> {
     fn drop(&mut self) {
         if let Err(e) = crate::db::kv_delete(&self.core.db.lock(), &self.marker) {
@@ -540,10 +549,10 @@ impl Core {
         Ok(rows.filter_map(|r| r.ok()).collect())
     }
 
-    fn pending_done(c: &rusqlite::Connection, p: &PendingCall, deleted: Option<&str>) -> Result<bool> {
+    fn pending_done(c: &rusqlite::Connection, p: &PendingCall, deleted: Option<&PlaylistDelete<'_>>) -> Result<bool> {
         // A success still confirms deletion if another client already dropped the request as missing.
-        if let Some(id) = deleted {
-            crate::imported::forget(c, false, id)?;
+        if let Some(delete) = deleted {
+            delete.confirmed(c)?;
         }
         if !p.still_pending(c)? {
             return Ok(false);
@@ -1022,7 +1031,7 @@ impl Client {
             return self.queue_behind(endpoint, &params).await;
         }
         let deleted = deleted_playlist_id(endpoint, &params);
-        let (account, _deletion) = self.core.begin_playlist_delete(deleted)?;
+        let (account, deletion) = self.core.begin_playlist_delete(deleted)?;
         let account = account.as_deref();
         let sent = self.send_for(endpoint, params.clone(), repeatable, 0, account).await;
         if let Err(e) = self.write_status(endpoint, &params, sent) {
@@ -1034,8 +1043,8 @@ impl Client {
             } else {
                 self.core.pending_add(endpoint, &params)?;
             }
-        } else if let Some(id) = deleted {
-            self.core.apply_reply(account, |c| crate::imported::forget(c, false, id))?;
+        } else if let Some(delete) = deletion.as_ref() {
+            self.core.apply_reply(account, |c| delete.confirmed(c))?;
         }
         Ok(())
     }
@@ -1212,7 +1221,7 @@ impl Client {
                 let caller = asked.take_if(|row| *row == p.row_id).is_some();
                 let params = p.params();
                 let delete_id = deleted_playlist_id(&p.endpoint, &params);
-                let _deletion = if let Some(id) = delete_id {
+                let deletion = if let Some(id) = delete_id {
                     let Some(marker) = self.core.apply_reply(account.as_deref(), |c| Core::playlist_delete_marker(c, id))? else {
                         return Ok(refused);
                     };
@@ -1238,7 +1247,7 @@ impl Client {
                         Outcome::Refused => Some(e),
                     },
                 };
-                let deleted = delete_id.filter(|_| refusal.is_none());
+                let deleted = deletion.as_ref().filter(|_| refusal.is_none());
                 let applied = self.core.apply_reply(account.as_deref(), |c| Core::pending_done(c, &p, deleted))?;
                 // A profile switch invalidates the database change, but the caller still needs its error.
                 if let Some(e) = refusal {

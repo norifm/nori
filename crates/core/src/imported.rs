@@ -57,10 +57,18 @@ impl Core {
 
     fn import_keep(&self, mixed: bool, id: &str, link: &str, songs: &[Imported], checked_ms: i64) -> crate::Result<()> {
         let songs = serde_json::to_string(songs).unwrap_or_default();
-        self.db.lock().execute(
+        let mut c = self.db.lock();
+        let tx = c.transaction()?;
+        // A server can reuse a deleted playlist's ID. Invalidate replies still on
+        // their way for its predecessor, even if the new list has the same link.
+        if !mixed {
+            tx.execute("DELETE FROM kv WHERE server=sid() AND key GLOB 'import.deleting.*' AND value=?1", [id])?;
+        }
+        tx.execute(
             "INSERT OR REPLACE INTO imported_playlists(server, mixed, id, link, songs, checked_ms) VALUES(sid(), ?1, ?2, ?3, ?4, ?5)",
             params![mixed, id, link, songs, checked_ms],
         )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -423,7 +431,7 @@ mod tests {
 
     #[test]
     fn a_confirmed_delete_stands_when_a_second_replay_already_dropped_the_write() {
-        for switch in [false, true] {
+        for (switch, replace) in [(false, false), (true, true), (false, true)] {
             let (c, fake) = client(NetProfile { url: "http://s".into(), ..Default::default() });
             let p = crate::Playlist { id: "p1".into(), ..Default::default() };
             c.core.import_keep(false, &p.id, LINK, &[], 0).unwrap();
@@ -442,12 +450,14 @@ mod tests {
             if switch {
                 c.core.serves("http://s|another").unwrap();
                 assert!(!c.clone().playlist_imported(p.clone()), "the first replay still belongs to the old account");
-                c.core.import_keep(false, &p.id, LINK, &[], 0).unwrap();
+            }
+            if replace {
+                c.core.import_keep(false, &p.id, "replacement", &[], 0).unwrap();
             }
             fake.answer(OK);
             fake.release();
             block(replay).unwrap();
-            assert_eq!(c.clone().playlist_imported(p), switch, "only the replacement account's import survives");
+            assert_eq!(c.core.import_kept(false, &p.id).unwrap().map(|k| k.link).as_deref(), replace.then_some("replacement"));
         }
     }
 
