@@ -13154,12 +13154,12 @@ export component AppWindow inherits Window {
     property <length> shelf-side-to: Frame.side(self.width - self.dock-w - 2 * self.gutter-to, Frame.least);
     property <length> shelf-side-from: Frame.side(self.width - self.dock-w + self.slide-swing - 2 * self.gutter-from, Frame.least);
     out property <length> shelf-side: self.slide-flow < 1 ? self.shelf-side-from + (self.shelf-side-to - self.shelf-side-from) * self.slide-flow : self.shelf-side-to;
-    // Where the page shown starts: an album's narrow column, import, downloads, or the gutter.
-    property <length> page-x: (root.view == View.page && root.page-kind == PageLayout.album) || root.view == View.import || root.view == View.downloads ? Frame.column-x(self.page-w) : root.page-gutter;
+    // Make the release grids and the similar artists shelf follow the same column as the header.
+    property <length> column-to: Frame.column-w(self.width - self.dock-w);
+    property <length> column-lag: Frame.column-w(self.page-w) - self.column-to;
+    property <length> column-swing: Frame.column-w(self.width - self.dock-w + self.slide-swing) - self.column-to;
     // The views hosted inside the Library hub (sharing the pinned Library title, Places, Find and section chips).
     property <bool> in-library: root.view == View.all || root.view == View.albums || root.view == View.artists || root.view == View.songs || root.view == View.playlists || root.view == View.genres || root.view == View.decades || root.view == View.folders || root.view == View.radio;
-    // An artist's picture: at most 40 % of the window's height, so the releases under it show.
-    property <length> artist-hero: max(280px, root.height * 0.4);
     // The library list shown has nothing in it.
     property <bool> list-empty: (root.view == View.all && root.library-shelves.length == 0) || (root.view == View.albums && root.albums.length == 0) || (root.view == View.artists && root.artists.length == 0) || (root.view == View.playlists && root.playlists.length == 0 && root.shared-playlists.length == 0) || (root.view == View.songs && root.songs.length == 0) || (root.view == View.favorites && root.songs.length == 0 && root.favorite-albums.length == 0 && root.favorite-artists.length == 0 && root.favorite-playlists.length == 0) || (root.view == View.genres && root.genres.length == 0) || (root.view == View.decades && root.decade-list.length == 0) || (root.view == View.folders && root.folder-tree.length == 0) || (root.view == View.radio && root.stations.length == 0) || (root.view == View.history && root.songs.length == 0) || (root.view == View.downloads && root.songs.length == 0 && root.downloaded-albums.length == 0 && root.downloaded-artists.length == 0 && root.downloaded-playlists.length == 0 && root.download-lines.length == 0);
     property <string> list-name: root.view == View.shelf ? root.shelf-title : root.view == View.all ? L10n.t("All") : root.view == View.albums ? L10n.t("Albums") : root.view == View.artists ? L10n.t("Artists") : root.view == View.playlists ? L10n.t("Playlists") : root.view == View.songs ? L10n.t("Songs") : root.view == View.genres ? L10n.t("Genres") : root.view == View.decades ? L10n.t("Decades") : root.view == View.folders ? L10n.t("Folders") : root.view == View.radio ? L10n.t("Radio") : root.view == View.favorites ? L10n.t("Favorites") : root.view == View.page && root.page-kind == PageLayout.album ? L10n.t("Album") : root.view == View.page && root.page-kind == PageLayout.list ? (root.page-mix ? L10n.t("Mix") : L10n.t("Playlist")) : "";
@@ -17091,81 +17091,18 @@ export component AppWindow inherits Window {
                 if root.view == View.page: Fade {
                     push: true;
                     Rectangle {
-                        // An artist: the picture across the page's whole width, drifting up slower than the page
-                        // as it scrolls, and dissolving into the page's colour.
-                        if root.page-kind == PageLayout.artist: Rectangle {
-                            y: max(-self.height, page-flick.content-y * 0.45);
-                            width: parent.width;
-                            height: root.artist-hero;
-                            opacity: 1 + max(-0.8, page-flick.content-y / self.height);
-                            clip: true;
-                            Image {
-                                width: 100%;
-                                height: 100%;
-                                source: root.art(root.page-art, 2, root.covers-rev);
-                                image-fit: cover;
-                                opacity: self.source.width > 0 ? 1 : 0;
-                                animate opacity { duration: Motion.reduced ? 0ms : 400ms; enabled: !Motion.reduced; easing: ease-out; }
-                            }
-                            Rectangle {
-                                background: @linear-gradient(180deg, Theme.ground.with-alpha(0) 0%, Theme.ground.with-alpha(0) 45%, Theme.ground.with-alpha(0.7) 78%, Theme.ground 100%);
-                            }
-                        }
-
                         page-flick := Remembered {
                             mouse-drag-pan-enabled: !root.page-reorderable;
                             content-height: detail.preferred-height;
                             detail := VerticalLayout {
                                 width: parent.width;
-                                // An album's list holds a number, a title and a time: it keeps to the page's narrow
-                                // column, as its head does, where a wide window would set them a screen apart.
-                                padding-left: root.page-x;
-                                padding-right: self.width - root.page-x - (root.page-kind == PageLayout.album ? Frame.column-w(self.width) : self.width - 2 * root.page-gutter);
+                                padding-left: Frame.column-x(self.width);
+                                padding-right: self.width - self.padding-left - Frame.column-w(self.width);
                                 padding-top: Frame.title-y;
                                 padding-bottom: 100px;
                                 spacing: 26px;
-                                // An artist: the name and the play button over the bottom of the picture, at the
-                                // page's gutter.
-                                if root.page-kind == PageLayout.artist: VerticalLayout {
-                                    spacing: 12px;
-                                    // The picture behind, and the name: a right press opens the artist's menu.
-                                    Rectangle {
-                                        height: max(0px, root.artist-hero - Chrome.top-room - 8px - 140px);
-                                        RightPress {
-                                            menu(x, y) => { Go.card-menu(root.page-card, @image-url(""), x, y); }
-                                        }
-                                    }
-                                    artist-name := Text {
-                                        text: root.page-title;
-                                        color: Theme.text;
-                                        font-family: Type.title;
-                                        font-size: 44px;
-                                        font-weight: 800;
-                                        letter-spacing: -1px;
-                                        wrap: word-wrap;
-                                        RightPress {
-                                            menu(x, y) => { Go.card-menu(root.page-card, @image-url(""), x, y); }
-                                        }
-                                    }
-                                    HorizontalLayout {
-                                        alignment: start;
-                                        PageActions {
-                                            seal: root.page-can-star;
-                                            liked: root.page-starred;
-                                            shuffle-lit: root.page-shuffle-lit;
-                                            pausing: root.page-pausing;
-                                            can-save: root.page-can-save;
-                                            play(shuffle) => { root.play-page(shuffle); }
-                                            star => { root.page-star(); }
-                                            save => { root.page-save(); }
-                                        }
-                                    }
-                                }
-                                // An album, a playlist or a mix: the artwork with its title block
-                                // standing on the artwork's foot, as Android's head reads: the title, who, what the list
-                                // holds, then the buttons, the core's glyphs for its songs (`page_actions`) at the end.
-                                // A mix's four covers two by two.
-                                if root.page-kind == PageLayout.album || root.page-kind == PageLayout.list: VerticalLayout {
+                                // Every detail page aligns its title and actions with the foot of the cover.
+                                page-head := VerticalLayout {
                                     spacing: 24px;
                                     HorizontalLayout {
                                         spacing: 28px;
@@ -17186,7 +17123,7 @@ export component AppWindow inherits Window {
                                         VerticalLayout {
                                             alignment: end;
                                             spacing: 2px;
-                                            Text {
+                                            head-title := Text {
                                                 text: root.page-title;
                                                 color: Theme.text;
                                                 font-family: Type.title;
@@ -17242,8 +17179,9 @@ export component AppWindow inherits Window {
                                                     y: 0;
                                                     width: clamp(toolbar.width, self.min-width, self.preferred-width);
                                                     alignment: start;
-                                                    on: root.page-songs.length > 0;
-                                                    seal: root.page-can-star && (root.page-kind == PageLayout.album || root.page-seals);
+                                                    // Artists play all releases even without individual song rows.
+                                                    on: root.page-kind == PageLayout.artist || root.page-songs.length > 0;
+                                                    seal: root.page-can-star && (root.page-kind != PageLayout.list || root.page-seals);
                                                     liked: root.page-starred;
                                                     shuffle-lit: root.page-shuffle-lit;
                                                     pausing: root.page-pausing;
@@ -17307,42 +17245,6 @@ export component AppWindow inherits Window {
                                         background: Theme.hairline;
                                     }
                                 }
-                                // An artist's list head: what it holds ("4 releases · 16 songs") and the core's glyphs
-                                // for its songs (`page_actions`), a hairline under.
-                                if root.page-kind == PageLayout.artist: VerticalLayout {
-                                    HorizontalLayout {
-                                        height: 48px;
-                                        spacing: 2px;
-                                        Text {
-                                            horizontal-stretch: 1;
-                                            text: root.page-caption;
-                                            color: Theme.dim;
-                                            font-size: 13px;
-                                            vertical-alignment: center;
-                                            overflow: elide;
-                                        }
-                                        for a in root.page-acts: Rectangle {
-                                            width: 44px;
-                                            height: 44px;
-                                            y: (parent.height - self.height) / 2;
-                                            if a == 9: PageStopButton {
-                                                clicked => { root.page-act(a); }
-                                            }
-                                            if a != 9: IconButton {
-                                                accessible-label: PageLabels.action(a);
-                                                glyph: a == 2 ? Icons.check-circle : a == 4 ? Icons.playlist : a == 5 ? Icons.refresh : a == 6 ? Icons.sparks : a == 7 ? Icons.refresh-double : a == 8 ? Icons.share-ios : Icons.download;
-                                                quiet: true;
-                                                size: 44px;
-                                                icon: 24px;
-                                                clicked => { root.page-act(a); }
-                                            }
-                                        }
-                                    }
-                                    Rectangle {
-                                        height: 1px;
-                                        background: Theme.hairline;
-                                    }
-                                }
                                 // The biography, four lines until More, at a reading width, then where to read on.
                                 if root.page-kind == PageLayout.artist && (root.page-bio != "" || root.page-links.length > 0): about := VerticalLayout {
                                     property <bool> open;
@@ -17388,8 +17290,8 @@ export component AppWindow inherits Window {
                                 }
                                 if root.page-kind == PageLayout.artist: ReleaseShelves {
                                     flow: root.slide-flow;
-                                    lag: root.inner-lag;
-                                    swing: root.inner-swing;
+                                    lag: root.column-lag;
+                                    swing: root.column-swing;
                                     opacity: waiting.answer;
                                     shelves: root.page-shelves;
                                     titled: true;
@@ -17572,8 +17474,8 @@ export component AppWindow inherits Window {
                                 // The similar artists, a shelf that scrolls sideways as Home's do.
                                 if root.page-kind == PageLayout.artist && root.page-similar.length > 0: similar := ShelfView {
                                     flow: root.slide-flow;
-                                    lag: root.page-lag;
-                                    swing: root.slide-swing;
+                                    lag: root.column-lag;
+                                    swing: root.column-swing;
                                     pad: 0;
                                     least: Frame.least;
                                     title: L10n.t("Similar artists");

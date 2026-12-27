@@ -14227,7 +14227,7 @@ pub(crate) mod tests {
                 ui.set_page_kind(PageLayout::Artist);
                 ui.set_page_id("ar1".into());
                 ui.set_page_title("Artist".into());
-            }), |ui| ElementHandle::find_by_element_id(ui, "AppWindow::artist-name").collect(), (1, "ar1")),
+            }), |ui| ElementHandle::find_by_element_id(ui, "AppWindow::head-title").collect(), (1, "ar1")),
             ("the artists' list", Box::new(move |ui| {
                 ui.set_view(View::Artists);
                 ui.set_artists(cards([card(1, "ar2")].into_iter()));
