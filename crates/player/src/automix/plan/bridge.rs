@@ -4706,6 +4706,37 @@ mod tests {
     }
 
     #[test]
+    fn the_backing_after_a_tempo_change_can_carry_a_full_spoken_pickup() {
+        use super::super::{ear, warp};
+        use crate::types::{Beat, Glide};
+
+        let (mut m, mut a, mut b) = under(28, 28);
+        (a.bpm, b.bpm, b.intro_bpm, a.lufs, b.lufs) = (125.0, 90.0, 120.0, -14.0, -14.0);
+        m.out_glide = Some(Glide { window: Window { start_ms: 0, end_ms: 2_000 }, to: 0.96 });
+        m.out_unsung_from_ms = Some(47_000);
+        (m.in_delay_ms, m.in_fade_start_ms, m.in_fade_end_ms) = (2_000, 2_000, 8_000);
+        m.bass_swap.as_mut().unwrap().at_ms = 11_500;
+        let window = Window { start_ms: 8_500, end_ms: 11_500 };
+        m.fader_ride = Some(FaderRide { window, db: -9.0, outgoing: false, approach: None });
+        a.outro_beats = (4..=40).map(|i| Beat { at_ms: 40_040 + 480 * i, downbeat: i % 4 == 0, sure: true }).collect();
+        b.intro_beats = (0..40).map(|i| Beat { at_ms: 500 * i, downbeat: i % 4 == 0, sure: true }).collect();
+        a.tail.as_mut().unwrap().parts = sung_parts(210..260);
+        b.head.as_mut().unwrap().parts = sung_parts(5..100);
+        (b.vocal_start_ms, b.vocal_end_ms) = (1_000, 30_000);
+        let play = |b: &TrackAnalysis| opening_line(&m, &a, b, &ear::Ear::of(&a, b).unwrap());
+        let q = play(&b).unwrap();
+        assert_eq!(q.out_glide, m.out_glide);
+        assert_eq!(q.out_unsung_from_ms, m.out_unsung_from_ms);
+        assert_eq!(q.bass_swap, m.bass_swap);
+        assert_eq!((q.in_delay_ms - m.in_delay_ms) % 2_000, 0);
+        assert!(q.in_fade_end_ms < q.wall_of_in_song(1_000.0) as i64);
+        assert!(warp::entrance_holds(&q, &warp::Kept::of(&a, &b), 12_000.0));
+
+        b.head.as_mut().unwrap().parts = sung_parts(5..7);
+        assert!(play(&b).is_none(), "a pair of isolated hits");
+    }
+
+    #[test]
     fn the_last_pair_can_relax_without_moving_the_earlier_clock() {
         use super::super::ear;
         use crate::types::{Beat, Glide};

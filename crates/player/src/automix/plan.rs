@@ -3689,6 +3689,36 @@ fn tempo_cost(p: &TransitionPlan) -> f64 {
     SWAY_COST * (warp::sway_pct(p) - SWAY_FREE_PCT).max(0.0)
 }
 
+/// Count the bars the incoming singer would spend under a deep fader cut.
+/// Only score long instrumental pickups where a different phrase can
+/// bring in the voice. A late fade can skip a repeated call on purpose.
+fn buried_bars(p: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> f64 {
+    let (Some(ride), Some(swap)) = (p.fader_ride, p.bass_swap) else { return 0.0 };
+    if ride.outgoing || ride.approach.is_some() || ride.db > -6.0 || b.vocal_end_ms <= b.vocal_start_ms { return 0.0; }
+    let bar = bar_ms(b);
+    let bars = |t: i64| (p.in_song_ms(t as f64) + (p.in_start_ms - b.vocal_start_ms) as f64) / bar;
+    if ((b.vocal_start_ms - b.silence_start_ms) as f64) < 5.0 * bar || bars(p.in_fade_start_ms) > 2.0 { return 0.0; }
+
+    // A quick handoff can keep a moderate ride into the drop. When
+    // both decks continue, leave a long build on its settled tempo.
+    let tail = bars(p.out_fade_end_ms) - bars(swap.at_ms + swap.len_ms);
+    let long_build = (b.drop_ms - b.vocal_start_ms) as f64 > 12.0 * bar && p.out_glide.is_some() && p.vocal_duck.is_none();
+    // A pickup already delayed under a gradual tempo change can
+    // be moved as a unit unless the long overlap calls for a new cue.
+    if p.out_glide.is_some() && p.vocal_duck.is_some() && tail < 6.0
+        && p.in_fade_start_ms > p.in_delay_ms + bar as i64 { return 0.0; }
+    if tail < 2.0 && ride.db >= -6.0 || tail >= 2.0 && long_build { return 0.0; }
+    let buried = (bars(swap.at_ms.min(ride.window.end_ms)) - 4.0).max(0.0);
+    // A prepared riser may open the verse fully over the closing
+    // drums. Score the entrance that the final pass will actually use.
+    if buried > 0.0 && p.noise.is_some() && p.out_glide.is_some() {
+        let mut opening = p.clone();
+        bridge::open_verse(&mut opening, a, b, a.duration_ms);
+        if opening.in_fade_end_ms != p.in_fade_end_ms && opening.noise.is_none() { return 0.0; }
+    }
+    buried
+}
+
 /// What the old song still sings and plays past a mix on the beat laid out: its last line and its ending under the next song.
 fn end_lines(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSettings) {
     finish_line(p, a, b, room);
@@ -3723,7 +3753,8 @@ fn heard_cost(a: &TrackAnalysis, b: &TrackAnalysis, p: &TransitionPlan, k: &Lock
         ((at - b.drop_ms as f64) / bar_ms(b) - 1.0).clamp(0.0, 2.0)
     });
     let band = if s.filter_effects { bridge::late_band(&p, a, b) } else { 0.0 };
-    sound + DROP_SKIP_COST * late + apart + rises + unheard_cost(unheard) + LEAVES_WORTH * (1.0 - leaves + band) + separation
+    let buried = if s.filter_effects { 2.25 * buried_bars(&p, a, b) } else { 0.0 };
+    sound + DROP_SKIP_COST * late + apart + rises + unheard_cost(unheard) + LEAVES_WORTH * (1.0 - leaves + band) + separation + buried
 }
 
 /// What each second is worth in which both songs are heard side by side ([`bridge::together`]), up to this many: that is
@@ -10136,6 +10167,27 @@ mod tests {
         assert!(p.out_start_ms + p.out_fade_end_ms >= a.vocal_end_ms && p.in_start_ms < 5_000 && p.held_back.is_none(), "{p:?}");
         a.vocal_end_ms = a.silence_end_ms;
         assert!(switch(&a, 180).is_some(), "the timestamp runs into the instrumental tail");
+    }
+
+    #[test]
+    fn a_quick_bass_handoff_can_keep_a_moderate_ride_under_a_long_pickup() {
+        use crate::types::{FaderRide, Window};
+
+        let a = track(120.);
+        let b = TrackAnalysis { vocal_start_ms: 12_000, vocal_end_ms: 180_000, drop_ms: 24_000, ..track(120.) };
+        let mut p = blank(TransitionKind::BeatMatched, 210_000, 0, 27_000, String::new());
+        p.in_delay_ms = 2_000;
+        p.in_fade_start_ms = 14_000;
+        p.in_fade_end_ms = 18_000;
+        p.bass_swap = Some(BassSwap { at_ms: 26_000, len_ms: 200, cut_hz: 180.0 });
+        let window = Window { start_ms: 24_000, end_ms: 26_000 };
+        p.fader_ride = Some(FaderRide { outgoing: false, approach: None, window, db: -6.0 });
+        assert_eq!(buried_bars(&p, &a, &b), 0.0, "last beat before the drop");
+
+        p.fader_ride.as_mut().unwrap().db = -9.0;
+        assert_eq!(buried_bars(&p, &a, &b), 2.0, "two bars beyond the four-bar phrase");
+        p.fader_ride.as_mut().unwrap().window = Window { start_ms: 20_000, end_ms: 22_000 };
+        assert_eq!(buried_bars(&p, &a, &b), 0.0, "the singer is already back at full volume");
     }
 
     #[test]

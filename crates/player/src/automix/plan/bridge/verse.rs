@@ -262,23 +262,34 @@ fn keep_riser(m: &TransitionPlan, a: &TrackAnalysis, free: i64) -> bool {
 fn over_groove(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ear: &ear::Ear, swap: BassSwap) -> Option<TransitionPlan> {
     let ride = m.fader_ride?;
     let free = swap.at_ms + swap.len_ms;
-    if m.out_glide.is_some_and(|g| g.window.end_ms > m.in_delay_ms) || m.out_unsung_from_ms.is_some() && m.out_glide.is_some()
-        || m.held_back.is_some_and(|h| h.part != Part::Voice) || ride.db > -5.0 || ride.approach.is_some()
-        || m.in_start_ms > b.vocal_start_ms.max(b.silence_start_ms + 2 * STEP)
+    let bar = if (60.0..=240.0).contains(&b.intro_bpm) { 240_000.0 / b.intro_bpm } else { plan::bar_ms(b) };
+    let span = (bar / m.tempo_ratio).round() as i64;
+    // With a long instrumental and a full phrase after the swap,
+    // a midrange cut can mask the first line even on a shallower ride.
+    let long = (b.vocal_start_ms - b.silence_start_ms) as f64 >= 5.0 * bar
+        && (b.drop_ms - b.vocal_start_ms) as f64 <= 8.5 * bar && m.out_fade_end_ms - swap.at_ms >= 4 * span;
+    let limit = if long { -2.5 } else { -5.0 };
+    if m.out_glide.is_some_and(|g| g.window.end_ms > m.in_delay_ms)
+        || m.held_back.is_some_and(|h| h.part != Part::Voice) || ride.db > limit || ride.approach.is_some()
+        || m.in_start_ms > b.vocal_start_ms.max(b.silence_start_ms + 3 * STEP)
         || m.out_eq.is_some_and(|eq| eq.low.is_some())
-        || m.out_glide.is_none() && (m.held_back.is_some() || ride.db > -6.0) {
+        || m.out_glide.is_none() && (m.held_back.is_some() && b.vocal_start_ms < m.in_start_ms + 2_000
+            || !long && ride.db > -6.0 && m.in_fade_start_ms < m.in_delay_ms + 2_000) {
         return None;
     }
     let first = b.vocal_start_ms.max(m.in_start_ms).max(b.silence_start_ms);
-    let voice = moves::first_lead(b)?;
-    let bar = plan::bar_ms(b);
-    let span = (bar / m.tempo_ratio).round() as i64;
+    let voice = moves::lead_from(b, m.in_start_ms)?;
     let song = |t| m.in_start_ms as f64 + m.in_song_ms(t as f64);
     let bars = ((song(free) - first as f64) / bar).round();
-    if span < STEP || bars < 4.0 || song(m.in_fade_end_ms) < first.max(voice) as f64 + 1_500.0
-        || first.abs_diff(voice) > (5 * STEP) as u64 && !(m.held_back.is_some() && voice < m.in_start_ms + 2 * STEP) {
+    let lead_in = first - m.in_start_ms >= 2 * STEP;
+    let open = m.held_back.map_or(m.in_fade_end_ms, |h| h.at_ms.max(m.in_fade_end_ms));
+    let under_fader = song(open) >= first.max(voice) as f64 + 1_500.0;
+    if span < STEP || bars < 2.0 || bars < 3.0 && (!lead_in || m.in_fade_end_ms < m.in_delay_ms + 2 * span)
+        || !(under_fader || long && bars >= 4.0 && lead_in) {
         return None;
     }
+    // A light ride alone can leave a clean instrumental as it is.
+    if ride.db > -5.0 && !under_fader && m.out_glide.is_none() && m.noise.is_none() && b.drop_ms <= first { return None; }
     let from = if m.held_back.is_some() && voice + 5 * STEP < first { first } else { voice };
     let levels = b.head.as_ref()?.part(ear::VOICE).get((from / STEP) as usize..)?;
     let sung = levels.iter().take(16).filter(|&&v| -0.5 * f32::from(v) > b.lufs - moves::LEAD_UNDER_DB);
@@ -287,10 +298,16 @@ fn over_groove(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ear: &e
     // If opening the fader alone will uncover the whole line, keep
     // the original timing. The riser can also be over a tail or a
     // solo too loud to leave the singer there.
-    if m.noise.is_some() {
+    if let Some(noise) = m.noise {
         let mut opening = m.clone();
         super::open_verse(&mut opening, a, b, a.duration_ms);
-        if opening.in_fade_end_ms != m.in_fade_end_ms { return None; }
+        if opening.in_fade_end_ms != m.in_fade_end_ms
+            || m.out_glide.is_some() && ride.db > -5.0 && first - m.in_start_ms < 4 * bar as i64 && !under_fader { return None; }
+        // A riser that announces the first word on the drop can
+        // land both the voice and bass together on the next bar.
+        if m.out_glide.is_none() && b.drop_ms > b.vocal_start_ms
+            && b.drop_ms.abs_diff(b.vocal_start_ms) <= (span / 4) as u64
+            && (song(noise.window.end_ms) - b.drop_ms as f64).abs() < bar / 8.0 { return None; }
     }
 
     // An opening call which comes round again at full level can
@@ -300,15 +317,25 @@ fn over_groove(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ear: &e
         && (ride.db > -6.0 || m.in_fade_start_ms > m.in_delay_ms + span) {
         return None;
     }
+    // A prepared backing can lose the pulse altogether if the new
+    // kick moves off the swap and both recordings have gone quiet.
+    if m.out_unsung_from_ms.is_some() && m.out_glide.is_some() {
+        let start = m.out_start_ms as f64 + m.out_heard_ms(free as f64);
+        if first <= m.in_start_ms + STEP && voice > first + 2 * STEP
+            || (song(free) - b.drop_ms as f64).abs() < bar / 6.0 && moves::no_drums(b, first as f64, b.drop_ms as f64)
+                && !moves::drums_on(a, start, plan::faded_out(m).1) {
+            return None;
+        }
+    }
     let old = ear.hear(m);
-    // Two bars to introduce the singer, or land with the bass. If
-    // neither holds, try a full phrase, with or without the pickup.
+    // Prefer a two-bar introduction or the swap itself. A full
+    // phrase or one beat-matched bar either side can fit a live kit.
     let advance = m.out_unsung_from_ms.and_then(|off| {
         let rest = m.wall_of_out_heard((off - m.out_start_ms) as f64);
         let earlier = ((free as f64 - rest) / span as f64 - 1.0).floor().min(bars - 1.0);
         (earlier > 2.0).then_some((earlier, false))
     });
-    let choices = [(2.0, false), (0.0, false), (4.0, false), (4.0, true)];
+    let choices = [(2.0, false), (0.0, false), (4.0, false), (4.0, true), (1.0, false), (-1.0, false)];
     for (before, keep_cue) in advance.into_iter().chain(choices) {
         let shift = (bars - before) * bar;
         if shift < bar || keep_cue && (first - m.in_start_ms > 2 * STEP || m.in_start_ms < b.silence_start_ms + STEP) {
@@ -324,7 +351,10 @@ fn over_groove(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ear: &e
         if delay > free || !place_pickup(&mut q, a, b, free, delay, fade) || q.in_start_ms > first { continue; }
         let line = (q.wall_of_in_song((first - q.in_start_ms) as f64).round() as i64).max(q.in_delay_ms);
         let up = q.out_start_ms as f64 + q.out_heard_ms(q.in_fade_end_ms as f64);
-        if advance == Some((before, keep_cue)) && above_backing(a, b, up, first) != Some(true) { continue; }
+        // Without a later drop to anchor the two tempos, prefer
+        // a clear line at the swap to chasing a live fill underneath it.
+        let follows = before > 0.0 && b.drop_ms <= first && m.out_glide.is_none() && m.in_rates != q.in_rates;
+        if (advance == Some((before, keep_cue)) || follows) && above_backing(a, b, up, first) != Some(true) { continue; }
         if line + STEP > q.out_fade_end_ms || line + STEP < q.in_fade_end_ms
             || m.out_unsung_from_ms.is_none() && (0..10).filter(|i| moves::sings_over(a, a.tail.as_ref(), true, up + (*i * STEP) as f64, 5.0) == Some(true)).count() >= 7 {
             continue;
@@ -338,6 +368,11 @@ fn over_groove(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ear: &e
         }
         let heard = ear.hear(&q);
         if covered(&old, &heard) || heard.dip_db < old.dip_db.min(-12.0) - 2.0 { continue; }
+        // Don't replace a short riser and a clean downbeat with a
+        // scratch or sustained note that pushes the kick past the mix.
+        if before <= 0.0 && m.noise.is_some() && q.out_fade_end_ms <= free + 2 * span + STEP {
+            return None;
+        }
         q.reason = "beat-matched, the new verse over the last bars of the old groove".into();
         return Some(q);
     }
