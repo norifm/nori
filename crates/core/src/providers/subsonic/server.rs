@@ -346,8 +346,8 @@ pub(crate) struct PendingCall {
 }
 
 impl PendingCall {
-    fn clear_uncertainty(&self, c: &rusqlite::Connection) -> Result<()> {
-        c.execute("DELETE FROM kv WHERE server=sid() AND key=?1 AND value=?2", params![UNSURE, self.row_id.to_string()])?;
+    fn clear_uncertainty(c: &rusqlite::Connection, row_id: i64) -> Result<()> {
+        c.execute("DELETE FROM kv WHERE server=sid() AND key=?1 AND value=?2", params![UNSURE, row_id.to_string()])?;
         Ok(())
     }
 
@@ -363,7 +363,7 @@ impl PendingCall {
     }
 }
 
-/// Only an account switch needs to know about an in-flight delete. A marker left by an interrupted
+/// Identifies the import being deleted across account switches and ID reuse. A marker left by an interrupted
 /// process neither hides the import on restart nor asks the server to delete it again.
 struct PlaylistDelete<'a> {
     core: &'a Core,
@@ -515,7 +515,10 @@ impl Core {
     fn pending_insert(c: &rusqlite::Connection, endpoint: &str, params: &[(String, String)]) -> Result<i64> {
         let json = serde_json::to_string(params).unwrap_or_default();
         c.execute("INSERT INTO pending(server, endpoint, params, queued_ms) VALUES(sid(), ?1, ?2, ?3)", params![endpoint, json, crate::db::now_ms()])?;
-        Ok(c.last_insert_rowid())
+        let row_id = c.last_insert_rowid();
+        // An older version may have left a retry marker when this row number was last used.
+        PendingCall::clear_uncertainty(c, row_id)?;
+        Ok(row_id)
     }
 
     /// The server put off a queued write at `now`: counts a try (one an hour at most, so an outage behind
@@ -529,7 +532,7 @@ impl Core {
         c.execute("UPDATE pending SET tries=tries+1, tried_ms=?2 WHERE server=sid() AND rowid=?1 AND ?2-tried_ms>=?3", params![row_id, now, TRY_SPACING_MS])?;
         let dropped = c.execute("DELETE FROM pending WHERE server=sid() AND rowid=?1 AND (tries>=?2 OR ?3-queued_ms>=?4)", params![row_id, MOST_TRIES, now, OLDEST_MS])? > 0;
         if dropped {
-            p.clear_uncertainty(c)?;
+            PendingCall::clear_uncertainty(c, p.row_id)?;
         }
         Ok(dropped)
     }
@@ -567,7 +570,7 @@ impl Core {
             return Ok(false);
         }
         c.execute("DELETE FROM pending WHERE server=sid() AND rowid=?1", [p.row_id])?;
-        p.clear_uncertainty(c)?;
+        PendingCall::clear_uncertainty(c, p.row_id)?;
         Ok(true)
     }
 }
@@ -1907,6 +1910,20 @@ mod tests {
         block(c.flush_pending()).unwrap();
         assert_eq!(head(), None, "two weeks old");
         assert_eq!(c.unsent().unwrap(), Unsent { waiting: 0, dropped: 1 });
+    }
+
+    #[test]
+    fn a_new_write_cannot_inherit_an_older_versions_retry_marker() {
+        let (c, _) = client(NetProfile { url: "h".into(), ..Default::default() });
+        let first = c.core.pending_add("star", &[]).unwrap();
+        // An older version could expire the last row without clearing its marker.
+        let reused = first + 1;
+        crate::db::kv_put(&c.core.db.lock(), UNSURE, &reused.to_string()).unwrap();
+        assert_eq!(c.core.pending_add("createPlaylist", &[("name".into(), "Trip".into())]).unwrap(), reused);
+        assert_eq!(c.core.kv_get(UNSURE), None);
+        crate::db::kv_put(&c.core.db.lock(), UNSURE, &reused.to_string()).unwrap();
+        c.core.pending_add("star", &[]).unwrap();
+        assert_eq!(c.core.kv_get(UNSURE), Some(reused.to_string()), "another row's marker still applies");
     }
 
     #[test]
