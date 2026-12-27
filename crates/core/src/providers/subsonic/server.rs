@@ -763,7 +763,9 @@ impl Client {
     /// [`Client::fetch`] limited to `timeout_ms` ([`Transport::get`]); one not `repeatable` is retried
     /// only when nothing of it was sent.
     pub(super) async fn send(&self, endpoint: &str, params: Vec<(String, String)>, repeatable: bool, timeout_ms: u32) -> NetResult<Vec<u8>> {
-        self.send_for(endpoint, params, repeatable, timeout_ms, None).await
+        // Jam cleanup deletes its temporary playlist directly, outside subsonic_write.
+        let account = if endpoint == DELETE_PLAYLIST { self.core.server_account()? } else { None };
+        self.send_for(endpoint, params, repeatable, timeout_ms, account.as_deref()).await
     }
 
     async fn send_for(&self, endpoint: &str, params: Vec<(String, String)>, repeatable: bool, timeout_ms: u32, delete_account: Option<&str>) -> NetResult<Vec<u8>> {
