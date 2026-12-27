@@ -57,6 +57,8 @@ fn main() -> Result<(), String> {
     // build is ended by its process id, so it runs unwatched.
     #[cfg(all(not(feature = "test-control"), not(target_os = "macos")))]
     if let Some(code) = nori_host::desktop::watch::watched(&mut || {}) {
+        #[cfg(target_os = "linux")]
+        update::restart_image(code);
         std::process::exit(code);
     }
     #[cfg(all(not(feature = "test-control"), target_os = "macos"))]

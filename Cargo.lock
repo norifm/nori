@@ -5133,6 +5133,7 @@ dependencies = [
  "skia-safe",
  "slint",
  "smithay-clipboard",
+ "tempfile",
  "wayland-client",
  "wayland-protocols",
  "wgpu",

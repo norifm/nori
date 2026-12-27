@@ -33,6 +33,7 @@ on:
 permissions:
   contents: read
 env:
+  NORI_DESKTOP_UPDATE_PUBLIC_KEY: ${{ vars.NORI_DESKTOP_UPDATE_PUBLIC_KEY }}
   # The Support page's service, compiled into every client (docs/developers/support.md).
   NORI_SUPPORT_URL: ${{ vars.NORI_SUPPORT_URL }}
   NORI_STRIPE_KEY: ${{ vars.NORI_STRIPE_KEY }}
@@ -165,7 +166,6 @@ jobs:
       run:
         shell: bash
     env:
-      NORI_WINDOWS_UPDATE_PUBLIC_KEY: ${{ vars.NORI_WINDOWS_UPDATE_PUBLIC_KEY }}
       RUSTC_WRAPPER: ''
       CARGO_INCREMENTAL: '0'
     steps:

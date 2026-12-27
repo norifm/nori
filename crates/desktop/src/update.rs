@@ -1,10 +1,17 @@
-//! Only Inno installations with a release key can run an update. The portable ZIP has the same binary.
+//! Desktop release packages share the download, verification and confirmation flow.
+#[cfg(unix)]
+mod unix;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+#[cfg(target_os = "linux")]
+pub use unix::restart_image;
 
-use nori_core::{client::Client, update::AppUpdate};
+use nori_core::{
+    client::Client,
+    update::{AppUpdate, DesktopPackage},
+};
 use nori_engine::{ByteSource, Cancel};
 use ring::{digest, signature};
 
@@ -23,47 +30,86 @@ fn public_key(hex: &str) -> Option<[u8; 32]> {
     Some(key)
 }
 
+#[derive(Clone)]
 struct Installed {
-    dir: PathBuf,
+    path: PathBuf,
     key: [u8; 32],
+    package: DesktopPackage,
 }
 
 impl Installed {
     fn here() -> Option<Self> {
-        if !cfg!(all(windows, target_arch = "x86_64")) || std::env::args_os().any(|arg| arg == "--data") {
+        if nori_host::store_build() || std::env::args_os().any(|arg| arg == "--data") {
             return None;
         }
-        let key = public_key(option_env!("NORI_WINDOWS_UPDATE_PUBLIC_KEY")?)?;
-        let dir = std::env::current_exe().ok()?.parent()?.to_owned();
-        if !dir.join("nori-install.ini").is_file() {
-            return None;
+        let key = public_key(option_env!("NORI_DESKTOP_UPDATE_PUBLIC_KEY")?)?;
+        let exe = std::env::current_exe().ok()?;
+        #[cfg(windows)]
+        let (path, package) = {
+            let dir = exe.parent()?;
+            if !cfg!(target_arch = "x86_64") || !dir.join("nori-install.ini").is_file() {
+                return None;
+            }
+            // The portable ZIP has the same binary, without the installer's marker.
+            let _ = fs::remove_file(dir.join("nori-update/setup.exe"));
+            (dir.to_owned(), DesktopPackage::Windows)
+        };
+        #[cfg(unix)]
+        let (path, package) = unix::installed(&exe)?;
+        Some(Self { path, key, package })
+    }
+
+    fn prepare(&self, http: &dyn ByteSource, update: &AppUpdate, job: &Cancel, report: impl FnMut(u64)) -> io::Result<Prepared> {
+        #[cfg(windows)]
+        {
+            download(http, &self.path, &self.key, update, job, report)
         }
-        // Windows holds setup open until it has finished relaunching us.
-        let _ = fs::remove_file(dir.join("nori-update/setup.exe"));
-        Some(Self { dir, key })
+        #[cfg(unix)]
+        {
+            let stage = unix::stage(&self.path)?;
+            let setup = download(http, stage.path(), &self.key, update, job, report)?;
+            if job.cancelled() {
+                return Err(io::Error::other("cancelled"));
+            }
+            unix::prepare(stage, &setup.path)
+        }
     }
 }
+
+#[cfg(windows)]
+type Prepared = Setup;
+#[cfg(unix)]
+use unix::Prepared;
 
 #[derive(Default)]
 pub struct Updates {
     installed: Option<Installed>,
+    #[cfg(unix)]
+    restart: Option<PathBuf>,
     offer: Option<AppUpdate>,
     job: Option<Arc<Cancel>>,
 }
 
 pub enum Progress {
     Percent(u64),
-    Finished(io::Result<Setup>),
+    Finished(io::Result<Prepared>),
 }
 
 impl Updates {
-    pub fn enabled(&self) -> bool {
-        self.installed.is_some()
+    pub fn package(&self) -> Option<DesktopPackage> {
+        self.installed.as_ref().map(|i| i.package)
+    }
+
+    #[cfg(unix)]
+    pub fn restart(&mut self) {
+        if let Some(path) = self.restart.take() {
+            unix::restart(&path);
+        }
     }
 
     pub fn opened(&mut self, ui: &AppWindow, client: &Client) {
         self.installed = Installed::here();
-        if self.enabled() {
+        if self.installed.is_some() {
             let version = env!("CARGO_PKG_VERSION");
             if let Some(notes) = client.update_changelog(version.into()) {
                 ui.set_update_title(crate::words::android_form(tr("Updated to %1$s"), version).into());
@@ -110,10 +156,10 @@ impl Updates {
         let job = Arc::new(Cancel::new());
         self.job = Some(job.clone());
         ui.set_update_progress(tr("Downloading…").into());
-        let (root, tx, dir, key) = (root.clone(), tx.clone(), installed.dir.clone(), installed.key);
+        let (root, tx, installed) = (root.clone(), tx.clone(), installed.clone());
         nori_host::spawn("nori-update", move || {
             let send = |p| tx.send(Msg::UpdateProgress(job.clone(), p));
-            let result = download(&*root.http(), &dir, &key, &update, &job, |p| send(Progress::Percent(p)));
+            let result = installed.prepare(&*root.http(), &update, &job, |p| send(Progress::Percent(p)));
             if !job.cancelled() {
                 send(Progress::Finished(result));
             }
@@ -136,8 +182,12 @@ impl Updates {
         let update = self.offer.take()?;
         ui.set_update_open(false);
         match result {
-            Ok(setup) => match setup.launch(&self.installed.as_ref()?.dir) {
+            Ok(setup) => match setup.launch(&self.installed.as_ref()?.path) {
                 Ok(()) => {
+                    #[cfg(unix)]
+                    {
+                        self.restart = Some(self.installed.as_ref()?.path.clone());
+                    }
                     client.update_installing(update);
                     let _ = slint::quit_event_loop();
                     None
@@ -172,6 +222,7 @@ impl Drop for Setup {
     }
 }
 
+#[cfg(windows)]
 impl Setup {
     fn launch(self, dir: &Path) -> io::Result<()> {
         let watcher = std::env::var("NORI_WATCHER_PID").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or_else(std::process::id);

@@ -68,8 +68,9 @@ glow = "0.18"
 glutin = { version = "0.32", default-features = false, features = ["wgl"] }
 windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging"] }
 
-[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+[target.'cfg(unix)'.dependencies]
 libc = "0.2"
+tempfile = "3"
 
 # Menu bar (muda), unified toolbar and native swipe tracking.
 [target.'cfg(target_os = "macos")'.dependencies]

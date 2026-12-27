@@ -172,14 +172,38 @@ struct Release {
 /// Android ABIs; an APK suffixed with one targets only it.
 const ABIS: [&str; 4] = ["arm64-v8a", "armeabi-v7a", "x86_64", "x86"];
 
-/// The installed Windows desktop client requests the signed installer for this release.
-pub const WINDOWS: &str = "windows-x86_64";
+/// Only these release packages have an in-place installation path in the desktop app.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DesktopPackage {
+    Windows,
+    MacArm,
+    MacIntel,
+    LinuxArm,
+    LinuxX64,
+}
 
-fn windows_setup<'a>(release: &'a Release, version: &str) -> Option<&'a Asset> {
+impl DesktopPackage {
+    /// Passed through the same list of package targets as Android ABIs and the iPhone app.
+    pub fn target(self) -> String {
+        format!("desktop:{}", self.suffix())
+    }
+
+    fn suffix(self) -> &'static str {
+        match self {
+            Self::Windows => "windows-x86_64-setup.exe",
+            Self::MacArm => "macos-aarch64.dmg",
+            Self::MacIntel => "macos-x86_64.dmg",
+            Self::LinuxArm => "linux-aarch64.AppImage",
+            Self::LinuxX64 => "linux-x86_64.AppImage",
+        }
+    }
+}
+
+fn desktop_package<'a>(release: &'a Release, version: &str, suffix: &str) -> Option<&'a Asset> {
     if release.tag_name != format!("v{version}") || !version.bytes().all(|c| c.is_ascii_alphanumeric() || b".-+".contains(&c)) {
         return None;
     }
-    let name = format!("nori-desktop-{version}-{WINDOWS}-setup.exe");
+    let name = format!("nori-desktop-{version}-{suffix}");
     let url = format!("https://github.com/norifm/nori/releases/download/v{version}/{name}");
     let find = |name: &str, url: &str| release.assets.iter().find(|a| a.name == name && a.browser_download_url == url && a.size > 0);
     find(&format!("{name}.sig"), &format!("{url}.sig")).filter(|a| a.size == 64)?;
@@ -254,7 +278,10 @@ fn decide(release: &Release, current: &str, abis: &[String], skipped: Option<&st
     if !newer {
         return Ok(UpdateCheck::UpToDate { latest: shown });
     }
-    let package = if abis == [WINDOWS] { windows_setup(release, &shown) } else { pick_apk(&release.assets, abis) };
+    let package = match abis {
+        [target] if target.starts_with("desktop:") => desktop_package(release, &shown, target.trim_start_matches("desktop:")),
+        _ => pick_apk(&release.assets, abis),
+    };
     let Some(apk) = package else {
         return Ok(UpdateCheck::NoApk { version: shown, page: release.html_url.clone() });
     };
@@ -477,15 +504,24 @@ mod tests {
     }
 
     #[test]
-    fn windows_requires_the_matching_installer_and_signature() {
-        let name = "nori-desktop-0.5.0-windows-x86_64-setup.exe";
+    fn desktop_requires_the_matching_package_and_signature() {
+        use DesktopPackage::*;
+        for target in [Windows, MacArm, MacIntel, LinuxArm, LinuxX64] {
+            check_desktop_package(target);
+        }
+    }
+
+    fn check_desktop_package(target: DesktopPackage) {
+        let name = &format!("nori-desktop-0.5.0-{}", target.suffix());
         let mut release = latest();
         let package = |name: &str, size| Asset { name: name.into(), size, browser_download_url: format!("https://github.com/norifm/nori/releases/download/v0.5.0/{name}") };
         release.assets.push(package(name, 1000));
-        let check = |r: &Release| decide(r, "0.4.0", &abis(&[WINDOWS]), None).unwrap();
+        let check = |r: &Release| decide(r, "0.4.0", &[target.target()], None).unwrap();
         assert!(matches!(check(&release), UpdateCheck::NoApk { .. }));
         release.assets.push(package(&format!("{name}.sig"), 64));
-        assert!(matches!(check(&release), UpdateCheck::Available { update, .. } if update.apk_name == name));
+        assert!(matches!(check(&release), UpdateCheck::Available { update, .. } if update.apk_name == *name));
+        let other = if target == DesktopPackage::MacArm { DesktopPackage::MacIntel } else { DesktopPackage::MacArm };
+        assert!(matches!(decide(&release, "0.4.0", &[other.target()], None).unwrap(), UpdateCheck::NoApk { .. }));
         release.assets.last_mut().unwrap().browser_download_url.push_str(".other");
         assert!(matches!(check(&release), UpdateCheck::NoApk { .. }));
     }

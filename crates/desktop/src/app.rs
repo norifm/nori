@@ -2229,6 +2229,10 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             stop(&app);
         }
         root.closed();
+        #[cfg(unix)]
+        if let Some(app) = me.upgrade() {
+            app.borrow_mut().updates.restart();
+        }
     });
     ui.set_display_position_ms(ui.get_position_ms());
     h.with(|a| {
@@ -3717,7 +3721,7 @@ impl App {
                 }
                 if let Some(s) = &self.session {
                     self.updates.opened(&ui, s.account().client());
-                    s.desktop_update_check(false, self.updates.enabled());
+                    s.desktop_update_check(false, self.updates.package());
                 }
             }
             Err(said) => {
@@ -11728,7 +11732,7 @@ impl App {
             Some(Act::Backup { restore }) => self.ask_field(words::backup_path(restore), name, false),
             Some(Act::BackupPassword { .. }) => {}
             Some(Act::CheckUpdate) => {
-                self.on_session(|s| s.desktop_update_check(true, self.updates.enabled()));
+                self.on_session(|s| s.desktop_update_check(true, self.updates.package()));
                 self.say(crate::i18n_gen::tr("Checking…"), false);
             }
             Some(Act::YourDevices) => self.devices_page(true),
@@ -19745,7 +19749,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn windows_update_dialog() {
+    fn desktop_update_dialog() {
         testing_platform();
         let ui = window();
         ui.window().set_size(slint::LogicalSize::new(900.0, 620.0));

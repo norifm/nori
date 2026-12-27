@@ -109,12 +109,12 @@ pub enum UpdateFound {
 
 impl UpdateFound {
     /// What to say of `check`'s outcome; None for nothing (not due, or nothing newer when not `asked`).
-    fn of(check: Result<UpdateCheck, NetError>, asked: bool, windows: bool) -> Option<UpdateFound> {
+    fn of(check: Result<UpdateCheck, NetError>, asked: bool, installed: bool) -> Option<UpdateFound> {
         let found = match check {
             Ok(UpdateCheck::NotDue) => return None,
             Ok(UpdateCheck::NoApk { version, page }) => UpdateFound::Newer { version, page },
-            Ok(UpdateCheck::Available { skipped: true, .. }) if windows && !asked => return None,
-            Ok(UpdateCheck::Available { update, .. }) if windows => UpdateFound::Installer(update),
+            Ok(UpdateCheck::Available { skipped: true, .. }) if installed && !asked => return None,
+            Ok(UpdateCheck::Available { update, .. }) if installed => UpdateFound::Installer(update),
             Ok(UpdateCheck::Available { update, .. }) => UpdateFound::Newer { version: update.version, page: update.page },
             Ok(UpdateCheck::UpToDate { latest }) => UpdateFound::Latest(latest),
             Err(e) => UpdateFound::Failed(e),
@@ -1008,19 +1008,19 @@ impl Handle {
     /// is on (a client that shows updates asks as a session opens). [`UpdateFound::of`] says what is
     /// said.
     pub fn update_check(&self, asked: bool) {
-        self.desktop_update_check(asked, false);
+        self.desktop_update_check(asked, None);
     }
 
-    /// Only a Windows installation that can verify an installer opts into downloads.
-    pub fn desktop_update_check(&self, asked: bool, windows: bool) {
+    /// Only installations that can verify and replace their own package opt into downloads.
+    pub fn desktop_update_check(&self, asked: bool, package: Option<nori_core::update::DesktopPackage>) {
         if crate::store_build() {
             return;
         }
         let me = self.clone();
         self.run(async move {
-            let targets = if windows { vec![nori_core::update::WINDOWS.into()] } else { Vec::new() };
+            let targets = package.map(|p| vec![p.target()]).unwrap_or_default();
             let check = me.client.update_check(asked, env!("CARGO_PKG_VERSION").into(), targets).await;
-            if let Some(found) = UpdateFound::of(check, asked, windows) {
+            if let Some(found) = UpdateFound::of(check, asked, package.is_some()) {
                 (me.out)(Said::Update(found));
             }
         });
