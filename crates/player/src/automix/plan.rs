@@ -7448,6 +7448,17 @@ mod tests {
         assert!(lift.db > 0.0 && lift.window.end_ms < swap_at(&rise));
         let room = rise.reverb.unwrap();
         assert!(rise.out_start_ms + room.send.end_ms < 233_600, "don't echo the returning voice");
+
+        // The riff swells over the last three blocks of the reply.
+        let mut swell = soft.clone();
+        let reply_end = (b.intro_bars[8].start_ms - 500) as usize / Edge::LEVEL_MS as usize;
+        let end = 2 * n + reply_end;
+        swell.head.as_mut().unwrap().parts[end - 3..end].fill(16);
+        let ducked = play(&old, &a, &swell).unwrap();
+        let ride = ducked.fader_ride.unwrap();
+        assert!(ride.db < 0.0 && ride.approach.is_some());
+        assert!(ride.window.start_ms < swap_at(&ducked) && ride.window.end_ms > swap_at(&ducked));
+        assert_eq!(hits_at(&ducked, b.intro_bars[8].start_ms), hits_at(&rise, b.intro_bars[8].start_ms));
         soft.head.as_mut().unwrap().parts[3 * n..].fill(22);
         assert!(play(&old, &a, &soft).is_none_or(|m| m.reverb.is_none()), "the next singer would cover the reply");
         b.intro_bars.clear();

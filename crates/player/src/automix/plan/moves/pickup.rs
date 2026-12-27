@@ -111,7 +111,8 @@ pub(in crate::automix::plan) fn after_last_note(old: &TransitionPlan, a: &TrackA
     if !cut && !skipped { return None; }
 
     let hit = if b.intro_end_ms >= cue + 3 * beat { b.intro_end_ms } else { cue + 6 * beat };
-    let levels_in = &b.head.as_ref()?.levels;
+    let head = b.head.as_ref()?;
+    let levels_in = &head.levels;
     // A soft instrumental introduction can have a second, much
     // stronger downbeat. Carry the last phrase right up to the kick.
     let kick_in = b.intro_bars.iter().enumerate().find(|(_, bar)| kick(bar) && bar.level_db >= -LEAP_UNDER_DB)
@@ -165,22 +166,36 @@ pub(in crate::automix::plan) fn after_last_note(old: &TransitionPlan, a: &TrackA
     // the singer comes back. Check the actual parts under the fade,
     // and stop feeding the reverb before that quiet reply.
     let note = at - from;
-    let bare_riff = kick_in.is_some() && answer.is_some() && note >= 2 * beat && land - at >= 8 * beat
-        && b.head.as_ref().is_some_and(|head| {
-            let from = (cue + note) as f64;
-            let part = |k| levels(head.part(k), 0, from, from + (6 * beat) as f64);
-            part(ear::DRUMS).is_some_and(|x| active(x, b.lufs - NO_DRUMS_DB) <= NO_DRUMS_SHARE)
-                && part(ear::VOICE).is_some_and(|x| active(x, b.lufs - LEAD_UNDER_DB) == 0.0)
-                && part(ear::BAND).is_some_and(|x| (-14.0..=-4.0).contains(&(10.0 * power(x).log10() as f32 - b.lufs)))
-        });
-    if bare_riff {
+    let riff_start = (cue + note) as f64;
+    let part = |k| levels(head.part(k), 0, riff_start, riff_start + (6 * beat) as f64);
+    if kick_in.is_some() && answer.is_some() && note >= 2 * beat && land - at >= 8 * beat
+        && part(ear::DRUMS).is_some_and(|x| active(x, b.lufs - NO_DRUMS_DB) <= NO_DRUMS_SHARE)
+        && part(ear::VOICE).is_some_and(|x| active(x, b.lufs - LEAD_UNDER_DB) == 0.0)
+        && part(ear::BAND).is_some_and(|x| (-14.0..=-4.0).contains(&(10.0 * power(x).log10() as f32 - b.lufs)))
+    {
         let send = Window { start_ms: note - 2 * beat, end_ms: note + beat };
         m.reverb = Some(Reverb { wet_db: -3.5, decay_s: 5.0, freeze_ms: beat / 2, low_cut_hz: 370.0, ..short_room(send) });
         m.in_fade_end_ms = note + 6 * beat;
         if let Some(kit) = &mut m.held_back { kit.at_ms = note + 5 * beat; }
-        let end_ms = hand - 7 * beat / 4;
-        let window = Window { start_ms: end_ms - 3 * beat, end_ms };
-        m.fader_ride = Some(FaderRide { window, outgoing: false, approach: None, db: 3.0 });
+        // Compare the same 600 ms that confirmed the reply. A quiet riff
+        // can fill the pause, but one that swells over those words should
+        // dip just for the reply and recover on the downbeat.
+        let reply_power = |part: &[u8], from, hit: i64| {
+            let end = hit - beat;
+            levels(part, from, (end - 3 * STEP) as f64, end as f64).map(power)
+        };
+        let lead = reply_power(voice, start, land)?;
+        let riff = reply_power(head.part(ear::BAND), 0, entry)?;
+        let margin = 10.0 * (lead / riff).log10() as f32 - m.in_gain_db;
+        if margin < 0.0 {
+            let approach = Some(Window { start_ms: hand - 5 * beat, end_ms: hand - 2 * beat });
+            let window = Window { start_ms: hand - beat / 2, end_ms: hand + beat };
+            m.fader_ride = Some(FaderRide { window, outgoing: false, approach, db: (margin - 1.5).max(-5.0) });
+        } else {
+            let end_ms = hand - 7 * beat / 4;
+            let window = Window { start_ms: end_ms - 3 * beat, end_ms };
+            m.fader_ride = Some(FaderRide { window, outgoing: false, approach: None, db: 3.0 });
+        }
     } else if kick_in.is_some() || bare {
         let window = Window { start_ms: hand - beat / 2, end_ms: hand + 5 * beat };
         m.fader_ride = Some(FaderRide { window, outgoing: false, approach: None, db: -1.5 });
