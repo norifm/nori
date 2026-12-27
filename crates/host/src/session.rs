@@ -608,6 +608,14 @@ impl Session {
     /// Opens the profile without touching the network, so an unreachable server still opens with what
     /// is stored; [`Handle::check`] reports reachability.
     pub fn open(o: Open) -> Result<Session, OpenError> {
+        let session = Self::prepare(o)?;
+        session.begin_downloads();
+        Ok(session)
+    }
+
+    /// Like [`Session::open`] for clients that must install the session to receive network changes.
+    /// Call [`Session::begin_downloads`] once the session can receive them.
+    pub fn prepare(o: Open) -> Result<Session, OpenError> {
         Self::open_with(o, false, |library, app, queue, output, config, events| Engine::start(library, app, queue, output, None, config, events))
     }
 
@@ -621,6 +629,7 @@ impl Session {
             driven = Some((d, analyses));
             engine
         })?;
+        s.begin_downloads();
         let (engine, analyses) = driven.expect("the engine was made");
         let player = s.engine.clone();
         Ok((s, Driven { engine, player, analyses, measured: 0, words: None }))
@@ -629,6 +638,14 @@ impl Session {
     /// [`Session::open`] with the engine on `clock`: a test's, which moves only when the test moves it.
     #[cfg(any(test, feature = "testing"))]
     pub fn open_on<C: nori_engine::Clock + Sync>(o: Open, clock: C) -> Result<Session, OpenError> {
+        let session = Self::prepare_on(o, clock)?;
+        session.begin_downloads();
+        Ok(session)
+    }
+
+    /// [`Session::prepare`] with the engine on a test's clock.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn prepare_on<C: nori_engine::Clock + Sync>(o: Open, clock: C) -> Result<Session, OpenError> {
         Self::open_with(o, false, |library, app, queue, output, config, events| Engine::start_on(library, app, queue, output, None, config, clock, events))
     }
 
@@ -783,11 +800,15 @@ impl Session {
         #[cfg(feature = "fake-usb")]
         h.onboard_route("");
         h.account.keep_picture();
-        h.resume_downloads();
-        h.settle_rules();
-        h.sync_kept(nori_core::transfers::KeptCheck::Opened);
-        h.keep_download_covers();
         Ok(Session { h })
+    }
+
+    /// Resume the queue and check for newly allowed downloads and changes to kept playlists.
+    pub fn begin_downloads(&self) {
+        self.resume_downloads();
+        self.settle_rules();
+        self.sync_kept(nori_core::transfers::KeptCheck::Opened);
+        self.keep_download_covers();
     }
 
     /// Saves the queue and stops the engine, as the client quits: the remote's last sends go first, so
