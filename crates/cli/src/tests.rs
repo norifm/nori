@@ -5173,6 +5173,41 @@ fn find_reaches_the_pages_not_read() {
     assert!(a.cmds.is_empty(), "enough to fill the list: {:?}", a.cmds);
 }
 
+#[test]
+fn back_clears_a_kept_songs_find_for_rows_and_shuffle() {
+    use nori_core::browse::LibraryFilter;
+    for back in [KeyCode::Esc, KeyCode::Backspace, KeyCode::Char('h')] {
+        let mut a = app();
+        let filter = LibraryFilter { genre: Some("Jazz".into()), ..Default::default() };
+        a.library.lists.songs_filter = filter.clone();
+        a.library.lists.songs_favorites = true;
+        let asked = |find: &str| Req::Songs { sort: "TITLE".into(), starred: true, filter: LibraryFilter { find: find.into(), ..filter.clone() }, offset: 0 };
+        let favorite = |id, title| Song { starred: true, genre: Some("Jazz".into()), ..song(id, title, 100) };
+        let songs = vec![favorite("1", "Night"), favorite("2", "River")];
+        a.go(View::Songs);
+        a.handle(Msg::Data(asked(""), Ok(Data::Songs(songs.clone(), true))));
+        chars(&mut a, "/river");
+        key(&mut a, KeyCode::Enter);
+        assert_eq!(a.cmds.last(), Some(&Cmd::Load(asked("river"))));
+        a.handle(Msg::Data(asked("river"), Ok(Data::Songs(songs[1..].to_vec(), true))));
+        let shown = draw(&mut a, 96, 22);
+        assert!(shown.contains("River") && !shown.contains("Night"), "{shown}");
+
+        a.cmds.clear();
+        key(&mut a, back);
+        assert!(!a.library.find.shown());
+        assert_eq!(a.cmds, [Cmd::Load(asked(""))], "{back:?}");
+        // An earlier letter's reply must not take the first page of the cleared list.
+        a.handle(Msg::Data(asked("rive"), Ok(Data::Songs(vec![favorite("3", "Drive")], true))));
+        a.handle(Msg::Data(asked(""), Ok(Data::Songs(songs, true))));
+        let shown = draw(&mut a, 96, 22);
+        assert!(shown.contains("Night") && shown.contains("River") && !shown.contains("Drive"), "{shown}");
+        key(&mut a, KeyCode::Char('g'));
+        key(&mut a, KeyCode::Enter);
+        assert_eq!(a.cmds.last(), Some(&Cmd::ShuffleSongs { starred: true, filter }));
+    }
+}
+
 /// An API key takes the place of the user and password: their lines go while one is typed.
 #[test]
 fn an_api_key_stands_in_for_the_user_and_password() {

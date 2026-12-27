@@ -6558,6 +6558,9 @@ impl App {
         // A filter kept goes before the list does.
         if let Some(f) = self.filter_mut().filter(|f| f.shown()) {
             *f = Filter::default();
+            if self.pages.is_empty() {
+                self.look_for_found();
+            }
             return;
         }
         if self.view == View::Stats && self.pages.is_empty() {
