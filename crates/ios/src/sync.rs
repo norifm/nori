@@ -159,7 +159,8 @@ fn state(sync: &Syncing) -> String {
     v.to_string()
 }
 
-/// Starts sync over the database under `data_dir`: nothing runs unless the iPhone is paired with sync on.
+/// Starts sync over the database under `data_dir`, as the app starts: nothing runs unless the iPhone is
+/// paired with sync on. A visitor's profile left from the last run goes.
 /// `NULL` on success; otherwise an English error to free with `nori_ios_free`.
 ///
 /// # Safety
@@ -167,8 +168,16 @@ fn state(sync: &Syncing) -> String {
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_sync_open(data_dir: *const c_char) -> *mut c_char {
     nori_core::door::door(|| {
-        match open(Path::new(&c_text(data_dir))) {
-            Ok(()) => std::ptr::null_mut(),
+        let data = c_text(data_dir);
+        match open(Path::new(&data)) {
+            Ok(()) => {
+                if let Some(settings) = SETTINGS.get() {
+                    if let Some(visitor) = nori_core::share::visit_over(settings) {
+                        nori_host::forget_profile_later(Path::new(&data), visitor, settings.clone());
+                    }
+                }
+                std::ptr::null_mut()
+            }
             Err(e) => c(&e).into_raw(),
         }
     })

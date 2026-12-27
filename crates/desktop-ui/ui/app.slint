@@ -5960,18 +5960,20 @@ component EmptyNote inherits VerticalLayout {
 }
 
 // Instead of a library that can't be read yet: its files are on another device, or a Jam's host has yet to
-// let this guest in.
+// let this guest in, or a visitor, who plays what a shared link carries, has no profile.
 component LibraryWaitNote inherits EmptyNote {
     in property <bool> host;
-    callback devices;
-    icon: root.host ? Icons.community : Icons.computer;
-    title: root.host ? L10n.t("Waiting for the host to let you in") : L10n.t("On another device");
-    line: root.host ? "" : L10n.t("These files are on another device. Open nori there.");
+    in property <bool> profile;
+    // The setting its button opens.
+    callback opens(string);
+    icon: root.host ? Icons.community : root.profile ? Icons.music-note : Icons.computer;
+    title: root.host ? L10n.t("Waiting for the host to let you in") : root.profile ? L10n.t("Nothing here yet") : L10n.t("On another device");
+    line: root.host || root.profile ? "" : L10n.t("These files are on another device. Open nori there.");
     if !root.host: HorizontalLayout {
         alignment: center;
         TextButton {
-            text: L10n.t("Your devices");
-            clicked => { root.devices(); }
+            text: root.profile ? L10n.t("Add profile") : L10n.t("Your devices");
+            clicked => { root.opens(root.profile ? "add-server" : "your-devices"); }
         }
     }
 }
@@ -6247,6 +6249,8 @@ component PlayerControls inherits Rectangle {
     in property <float> mix-to;
     // A radio station or live stream plays: "Live" stands where the seek bar would.
     in property <bool> live;
+    // What plays takes no seal: a station, or a song of a public link.
+    in property <bool> now-unsealed;
     in property <bool> shuffle;
     in property <int> repeat;
     in property <float> volume: 1;
@@ -6563,7 +6567,7 @@ component PlayerControls inherits Rectangle {
             }
             // The device glyphs are drawn to the seal's height and line, and both at the size of the icons beside
             // them, so every line in the row is as thick.
-            if root.sealed && !root.live: Seal {
+            if root.sealed && !root.now-unsealed: Seal {
                 y: (parent.height - self.height) / 2;
                 size: 20px;
                 width: 34px;
@@ -12636,9 +12640,11 @@ export component AppWindow inherits Window {
     pure callback pick-art([string], int) -> image;
 
     in property <[Shelf]> shelves;
-    // The library can't be read yet; `waits-for-host` while a Jam's host has to let this guest in.
+    // The library can't be read yet; `waits-for-host` while a Jam's host has to let this guest in,
+    // `waits-for-profile` for a visitor, who has none.
     in property <bool> library-waits;
     in property <bool> waits-for-host;
+    in property <bool> waits-for-profile;
     out property <bool> waiting-home: root.library-waits && !root.offline-mode;
     property <bool> waiting-list: root.library-waits && root.list-empty
         && (root.view == View.all || root.view == View.albums || root.view == View.artists
@@ -12979,6 +12985,8 @@ export component AppWindow inherits Window {
     in property <float> mix-to;
     // A radio station or live stream plays: "Live" stands where the seek bar would.
     in property <bool> live;
+    // What plays takes no seal: a station, or a song of a public link.
+    in property <bool> now-unsealed;
     in property <bool> shuffle;
     in property <int> repeat;
     in property <float> volume: 1;
@@ -14464,8 +14472,9 @@ export component AppWindow inherits Window {
                                 alignment: center;
                                 LibraryWaitNote {
                                     host: root.waits-for-host;
+                                    profile: root.waits-for-profile;
                                     width: min(460px, parent.width - 2 * home.gutter);
-                                    devices => { root.setting-action("your-devices"); }
+                                    opens(name) => { root.setting-action(name); }
                                 }
                             }
                             if root.home-filters.length > 0: HorizontalLayout {
@@ -17924,9 +17933,10 @@ export component AppWindow inherits Window {
                 // A list that came back empty, or that the filter left nothing of.
                 if root.waiting-list: LibraryWaitNote {
                     host: root.waits-for-host;
+                    profile: root.waits-for-profile;
                     x: (parent.width - self.width) / 2;
                     width: min(460px, parent.width * 0.8);
-                    devices => { root.setting-action("your-devices"); }
+                    opens(name) => { root.setting-action(name); }
                 }
                 if !root.waiting-list && !root.loading && root.failed == "" && root.list-empty: EmptyNote {
                     opacity: waiting.answer;
@@ -19006,7 +19016,7 @@ export component AppWindow inherits Window {
                         volume: root.volume;
                         wheel(n) => { root.wheel-volume(n); }
                     }
-                    if !Jam.guest && !root.live: Seal {
+                    if !Jam.guest && !root.now-unsealed: Seal {
                         y: 0px;
                         liked: root.now-starred;
                         size: 28px;
@@ -22290,6 +22300,8 @@ export component PlayerBar inherits Window {
     in property <float> mix-to;
     // A radio station or live stream plays: "Live" stands where the seek bar would.
     in property <bool> live;
+    // What plays takes no seal: a station, or a song of a public link.
+    in property <bool> now-unsealed;
     in property <bool> shuffle;
     in property <int> repeat;
     in property <float> volume: 1;
@@ -22351,6 +22363,7 @@ export component PlayerBar inherits Window {
         mix-from: root.mix-from;
         mix-to: root.mix-to;
         live: root.live;
+        now-unsealed: root.now-unsealed;
         shuffle: root.shuffle;
         repeat: root.repeat;
         volume: root.volume;

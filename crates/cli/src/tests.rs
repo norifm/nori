@@ -7549,6 +7549,22 @@ fn the_library_opens_when_the_holder_returns() {
     assert_eq!(loads(&a), 2, "the owner could edit a page already shown while away");
 }
 
+/// A visitor, who plays what a shared link carries, has no library: Home and Library offer adding a profile.
+#[test]
+fn a_visitors_library_offers_adding_a_profile() {
+    for view in [View::Home, View::Albums] {
+        let mut a = app();
+        a.library_waits_changed(Some(LibraryWait::Profile));
+        a.go(view);
+        let s = draw(&mut a, 96, 25);
+        assert!(s.contains("Nothing here yet") && s.contains("Add profile"), "{s}");
+        assert!(a.hits.iter().any(|(_, h)| *h == Hit::Button(Button::AddProfile)));
+        a.focus = Focus::Main;
+        key(&mut a, KeyCode::Enter);
+        assert_eq!(a.view, View::Login, "from {view:?}");
+    }
+}
+
 #[test]
 fn a_guests_library_opens_when_the_host_lets_them_in() {
     let mut a = guest();

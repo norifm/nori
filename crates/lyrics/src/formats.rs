@@ -526,7 +526,7 @@ const NAMED: &[(&str, char)] = &[
 
 /// Decodes XML's entities, numeric references and [`NAMED`] in one pass (so `&amp;#39;` stays `&#39;`);
 /// a no-break space becomes a plain one. Anything else is left as written.
-pub(crate) fn decode_html(s: &str) -> String {
+pub fn decode_html(s: &str) -> String {
     if !s.contains('&') {
         return s.to_string();
     }

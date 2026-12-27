@@ -96,6 +96,9 @@ data class PlayerState(
     /** A live stream plays: it has no length, no lyrics and nothing to favorite. */
     val radio: Boolean get() = current?.isRadio == true
 
+    /** What plays can be marked a favorite. */
+    val starrable: Boolean get() = current?.starrable != false
+
     /** Whether the page offers [control] of a jam guest's [jam]: this phone's own player offers them all. */
     private fun offers(control: (dev.nori.music.ffi.remote.Controls) -> Reach): Boolean =
         !jamGuest || jam?.controls?.let(control).let { it != null && it != Reach.NOWHERE }

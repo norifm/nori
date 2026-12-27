@@ -357,6 +357,43 @@ pub fn unradio(id: &str) -> &str {
     id.strip_prefix(RADIO_PREFIX).unwrap_or(id)
 }
 
+/// Id prefix of what plays from a public link, whoever's server made it: its page by the link, a song by
+/// the link and its own id there.
+const SHARED_PREFIX: &str = "share:";
+
+/// Whether `id` is of something played from a public link, not of the profile's library: a page's, or a
+/// song's, which plays by its [`Song::path`].
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn is_shared(id: &str) -> bool {
+    id.starts_with(SHARED_PREFIX)
+}
+
+/// The id of the page of public link `link`, which has no fragment.
+pub fn shared_page(link: &str) -> String {
+    format!("{SHARED_PREFIX}{link}")
+}
+
+/// The id of song `song` of public link `link`.
+pub fn shared_song(link: &str, song: &str) -> String {
+    format!("{SHARED_PREFIX}{link}#{song}")
+}
+
+/// The public link page `id` is of; None for a song's id and any other.
+pub fn shared_link(id: &str) -> Option<&str> {
+    id.strip_prefix(SHARED_PREFIX).filter(|link| !link.contains('#'))
+}
+
+/// The API key of a visitor's profile, of no source: it plays a public link where no profile is in use, and
+/// gives way to any that is saved.
+pub const VISITOR_KEY: &str = "nori-share";
+
+/// Whether song `id` is a library's, to mark a favorite and put in a playlist: not a radio station's, nor one
+/// played from a public link.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn song_starrable(id: &str) -> bool {
+    !is_radio(id) && !is_shared(id)
+}
+
 /// Whether AutoMix can analyse `id`: not a radio stream. A provider's song is analyzed from the bytes
 /// played or downloaded, never fetched for it.
 pub fn analysable(id: &str) -> bool {

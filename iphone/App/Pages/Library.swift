@@ -42,7 +42,7 @@ struct HomePage: View {
                     nori_ios_queue_offer_done(take ? 1 : 0)
                 }
             }
-            if page.answered, page.arg.isEmpty, !page.sections.contains(where: { $0.key != "mixes" }) {
+            if page.answered, page.waits == 0, page.arg.isEmpty, !page.sections.contains(where: { $0.key != "mixes" }) {
                 if page.raw["refused"] as? Bool == true, !Nori.shared.rules.account {
                     note(L("The host’s server doesn’t share its library with guests yet. Search still works."))
                 } else if Nori.shared.rules.sections.isEmpty, !Setting.offline { note(L("Nothing is kept here: search for songs, albums and artists to play.")) }
@@ -271,7 +271,7 @@ struct LibraryPage: View {
         VStack(alignment: .leading, spacing: 0) {
             PageTitle(text: Say.library) { places }
             if waits != 0 {
-                Empty(title: waits == 2 ? Say.jamWaitingToJoin : Say.waitingForFiles, mark: waits == 2 ? Iconoir.community : Iconoir.computer, step: waits == 2 ? nil : Say.yourDevices) { push(.yourDevices) }
+                LibraryWaiting(waits: waits)
                 Spacer(minLength: 0)
             } else if kinds.isEmpty {
                 // A profile with no section here (a provider's, signed out) is found through search.
@@ -699,5 +699,19 @@ struct ShelfPage: View {
         .wearing(look)
         .toolbar(.hidden, for: .navigationBar)
         .sheet(item: $sheet) { SheetView(sheet: $0, push: push) }
+    }
+}
+
+/// In place of a library that can't be read yet, what it waits for (`nori_ios_library_waits`).
+struct LibraryWaiting: View {
+    let waits: Int32
+    @Environment(\.push) private var push
+
+    var body: some View {
+        switch waits {
+        case 2: Empty(title: Say.jamWaitingToJoin, mark: Iconoir.community)
+        case 3: Empty(title: Say.nothingHere, mark: Iconoir.musicNote, step: Say.addServer) { push(.providers) }
+        default: Empty(title: Say.waitingForFiles, mark: Iconoir.computer, step: Say.yourDevices) { push(.yourDevices) }
+        }
     }
 }

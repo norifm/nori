@@ -30,7 +30,7 @@
   /** What the whole queue takes (the core's `queue_actions`). */
   let offers = $state<string[]>([]);
   $effect(() => {
-    void ask<string>("queue_actions", rows.length, after, !!remote.jam?.guest).then((j) => (offers = JSON.parse(j) as string[]));
+    void ask<string>("queue_actions", rows.filter((s) => !s.unsealed).length, after, !!remote.jam?.guest).then((j) => (offers = JSON.parse(j) as string[]));
   });
   /** AutoMix and autofill as Settings has them (the core's `queue_settings`); none while the queue plays on
    * another device. Asked again after a setting changes (`ui.settingsRev`). */

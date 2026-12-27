@@ -179,7 +179,7 @@ struct Player: View {
             .id(song.station ? "\(song.key) \(song.title)" : song.key)
             .transition(.asymmetric(insertion: .opacity.animation(Theme.shared.fade), removal: .opacity.animation(Theme.shared.fadeOut)))
             HStack(spacing: 4) {
-                if Nori.shared.rules.stars, !song.station, !Nori.shared.now.jam { Seal(item: song, size: 28) }
+                if Nori.shared.rules.stars, !song.unsealed, !Nori.shared.now.jam { Seal(item: song, size: 28) }
                 GlyphButton(glyph: Iconoir.moreHoriz, label: Say.more, size: 28) { menu(song) }
             }
             .offset(x: 8)

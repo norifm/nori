@@ -31,6 +31,8 @@ struct Item {
     let explicit: Bool
     /// A radio station: it runs on without an end, and has no pages or seal.
     let station: Bool
+    /// It takes no seal: a station, or a song played from a public link.
+    let unsealed: Bool
     let disabled: Bool
     let starred: Bool
     let track: Int
@@ -77,6 +79,7 @@ struct Item {
         external = d["x"] as? Bool ?? false
         explicit = d["explicit"] as? Bool ?? false
         station = d["station"] as? Bool ?? false
+        unsealed = d["unsealed"] as? Bool ?? false
         disabled = d["disabled"] as? Bool ?? false
         starred = d["st"] as? Bool ?? false
         track = d["n"] as? Int ?? 0

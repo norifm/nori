@@ -603,6 +603,11 @@ fn page_view(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
             let body = heading(f, inner, title, "", t);
             return empty(f, body, t, tr("Waiting for the host to let you in"));
         }
+        if wait == LibraryWait::Profile {
+            let body = heading(f, inner, title, "", t);
+            empty(f, body, t, tr("Nothing here yet"));
+            return buttons(f, &mut app.hits, Rect { height: 1, ..below(body, 2) }, &[(Span::styled(format!(" {} ", tr("Add profile")), t.select(focused)), Button::AddProfile)]);
+        }
         let body = heading(f, inner, title, tr("On another device"), t);
         return empty(f, body, t, tr("These files are on another device. Open nori there."));
     }
@@ -2746,7 +2751,7 @@ fn song_column(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, art: Option<
     let w = area.width;
     let row = |y: u16| Rect { y, height: 1, ..area };
     // The title with the seal at the right end.
-    let sealed = app.rules.stars && !on_air(app);
+    let sealed = app.rules.stars && nori_core::song_starrable(&song.id);
     text(f, Rect { width: w.saturating_sub(if sealed { 4 } else { 0 }), ..row(y) }, &song.title, bold().fg(t.ink));
     if sealed {
         let liked = app.starred(Starrable::Song, &song.key(), song.starred);
@@ -2892,7 +2897,7 @@ fn now_playing(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
     if app.repeat() != nori_core::rules::REPEAT_OFF {
         marks.push((Span::styled(crate::text::repeat_word(app.repeat()), t.current()), Button::Repeat));
     }
-    if let Some(s) = song.as_ref().filter(|_| app.rules.stars && !on_air(app)) {
+    if let Some(s) = song.as_ref().filter(|s| app.rules.stars && nori_core::song_starrable(&s.id)) {
         let liked = app.starred(Starrable::Song, &s.key(), s.starred);
         marks.push((seal(liked, liked && app.flash.is_some_and(|(b, _)| b == Button::StarSong), t.dim(), t), Button::StarSong));
     }

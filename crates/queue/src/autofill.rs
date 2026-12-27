@@ -13,7 +13,7 @@ use rusqlite::{params, Connection};
 use nori_net::transport::NetError;
 use nori_player::queue::{refillable, shuffle};
 
-use crate::{queue, Session};
+use crate::Session;
 
 /// Songs per fill.
 pub const SONGS: usize = 15;
@@ -112,7 +112,7 @@ impl Session {
         let setting = self.refill_on() && self.queue.lock().follows.is_none();
         self.playlist(|p| {
             let cur = p.current_id();
-            (refillable(cur.is_some(), cur.is_some_and(|k| queue::is_radio(&k.id)), p.repeat(), setting), p.songs_after(), end_of(p).map(|i| p.seqs()[i]))
+            (refillable(cur.is_some(), cur.is_some_and(|k| !nori_model::song_starrable(&k.id)), p.repeat(), setting), p.songs_after(), end_of(p).map(|i| p.seqs()[i]))
         })
     }
 

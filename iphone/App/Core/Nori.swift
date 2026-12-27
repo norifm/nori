@@ -176,6 +176,7 @@ final class Nori {
             guard let active, !active.isEmpty else {
                 self.stage = .welcome
                 self.pluginsUp()
+                self.openWaiting()
                 return
             }
             self.open(named: active["label"] as? String ?? "")
@@ -249,10 +250,14 @@ final class Nori {
         pluginsUp()
         Updates.shared.check()
         Task { await Updates.shared.changelog() }
-        if let link = linkWaiting {
-            linkWaiting = nil
-            opened(link: link)
-        }
+        openWaiting()
+    }
+
+    /// The link that came before there was anything to open it in.
+    private func openWaiting() {
+        guard let link = linkWaiting else { return }
+        linkWaiting = nil
+        opened(link: link)
     }
 
     private var startedPlugins = false
@@ -490,6 +495,11 @@ final class Nori {
             off({ takenJSON(nori_ios_shared_at(link)) as? [String: Any] }) { found in
                 guard let found else { return }
                 let name = found["name"] as? String ?? ""
+                if found["at"] as? String == "visit" {
+                    self.linkWaiting = link
+                    return self.reopen()
+                }
+                if found["left"] as? Bool == true { self.reopen() }
                 if found["at"] as? String == "here" {
                     self.wanted = .page(PageRef(kind: Int32(found["page"] as? Int ?? 0), arg: found["arg"] as? String ?? "", title: found["title"] as? String ?? ""))
                 } else if let page = (found["public"] as? String).flatMap(URL.init(string:)) {

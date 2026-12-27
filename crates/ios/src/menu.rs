@@ -250,9 +250,13 @@ pub extern "C" fn nori_ios_share_in_nori() -> i32 {
     nori_core::door::door_or(1, || server().is_none_or(|(client, _)| client.share_in_nori()) as i32)
 }
 
-/// Where nori link `link` leads (`Client::shared_at`; nowhere here with no profile open), as JSON to
-/// free: `{at: "here", page, arg, title}`, the page of that kind to open on `arg`, or
-/// `{at: "elsewhere", name, public}`. NULL for a link that is none. Blocks.
+/// The link a visitor's profile was put in use for, until it is known where it leads.
+static VISITING: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Where nori link `link` leads (`Client::shared_at`), as JSON to free: `{at: "here", page, arg, title}`, the
+/// page of that kind to open on `arg`, or `{at: "elsewhere", name, public, left}`, `left` where the visitor's
+/// profile put in use for it is dropped. `{at: "visit"}` puts such a profile in use, none being: it is asked
+/// again once that is open ([`nori_core::share::visit`]). NULL for a link that is none. Blocks.
 ///
 /// # Safety
 /// `link` is NUL-terminated UTF-8, or NULL.
@@ -261,8 +265,15 @@ pub unsafe extern "C" fn nori_ios_shared_at(link: *const c_char) -> *mut c_char 
     nori_core::door::door(|| {
         use nori_core::share::SharedAt;
         let link = c_text(link);
+        let settings = crate::sync::settings();
+        let visiting = || VISITING.lock().unwrap_or_else(|p| p.into_inner());
+        let visits = visiting().take_if(|l| *l == link).is_some();
         let at = match server() {
             Some((client, _)) => nori_core::transport::block_on(client.shared_at(link)),
+            None if settings.as_ref().is_some_and(|s| nori_core::share::visit(s, &link).is_some()) => {
+                *visiting() = Some(link);
+                return CString::new(json!({ "at": "visit" }).to_string()).map_or(std::ptr::null_mut(), CString::into_raw)
+            }
             None => nori_core::share::shared_elsewhere(&link),
         };
         let said = match at {
@@ -270,7 +281,9 @@ pub unsafe extern "C" fn nori_ios_shared_at(link: *const c_char) -> *mut c_char 
                 let page = if kind == ShareKind::Playlist { crate::pages::PAGE_PLAYLIST } else { crate::pages::PAGE_ALBUM };
                 json!({ "at": "here", "page": page, "arg": ItemRef::sent(&id, &source, false), "title": name })
             }
-            Some(SharedAt::Elsewhere { name, public }) => json!({ "at": "elsewhere", "name": name, "public": public }),
+            Some(SharedAt::Elsewhere { name, public }) => {
+                json!({ "at": "elsewhere", "name": name, "public": public, "left": visits && settings.is_some_and(|s| nori_core::share::visit_over(&s).is_some()) })
+            }
             None => return std::ptr::null_mut(),
         };
         CString::new(said.to_string()).map_or(std::ptr::null_mut(), CString::into_raw)

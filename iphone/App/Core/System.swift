@@ -127,7 +127,7 @@ final class Services: NSObject, NetServiceBrowserDelegate, NetServiceDelegate {
         }
         // A jam's guest is offered what their role allows.
         let c = MPRemoteCommandCenter.shared(), jam = now.jam ? Nori.shared.jam : nil, skips = !now.jam || (jam?.skip ?? 0) != 0
-        c.likeCommand.isEnabled = Nori.shared.rules.stars && !song.external && !song.station && !now.jam
+        c.likeCommand.isEnabled = Nori.shared.rules.stars && !song.external && !song.unsealed && !now.jam
         c.likeCommand.isActive = Nori.shared.isFavorite(song)
         c.changePlaybackPositionCommand.isEnabled = !song.station && (!now.jam || (jam?.seek ?? 0) != 0)
         (c.nextTrackCommand.isEnabled, c.previousTrackCommand.isEnabled) = (skips, skips)

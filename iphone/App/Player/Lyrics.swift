@@ -86,7 +86,7 @@ struct LyricsPanel: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .held(tap: back)
             HStack(spacing: 0) {
-                if Nori.shared.rules.stars, !song.station, !Nori.shared.now.jam { Seal(item: song, size: 28) }
+                if Nori.shared.rules.stars, !song.unsealed, !Nori.shared.now.jam { Seal(item: song, size: 28) }
                 GlyphButton(glyph: Iconoir.moreHoriz, label: Say.more, size: 28, action: more)
             }
         }

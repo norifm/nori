@@ -54,7 +54,7 @@
     <Seek inline covered={ui.full} />
   </div>
   <div class="right" class:guest={!!remote.jam?.audio}>
-    {#if s && !s.station && !n?.asks}<Seal what="song" id={s.id} source={s.source} on={!!s.starred} />{/if}
+    {#if s && !s.unsealed && !n?.asks}<Seal what="song" id={s.id} source={s.source} on={!!s.starred} />{/if}
     <span class="output-slot" class:on={ui.output}><OutputButton named={!!n?.deviceKind} /></span>
     {#each panes as [pane, icon, label] (pane)}
       <button class="glyph quiet" class:on={showing === pane} title={label} aria-label={label} aria-pressed={showing === pane} data-pane={pane} onclick={() => ui.show(pane)}><Icon name={icon} /></button>

@@ -671,7 +671,7 @@ private fun MiniPlayer(vm: PlayerViewModel, actions: ActionsViewModel, onOpen: (
         // On a TV the remote goes along the bar: the song, its seal, play. They are inside the bar's own tap,
         // and a remote's search never goes from the bar into what it holds, so the seal and play were out of reach.
         val links = if (LocalTv.current) remember { MiniLinks() } else null
-        val sealShown = LocalRules.current.stars && !state.radio && !state.jamGuest
+        val sealShown = LocalRules.current.stars && state.starrable && !state.jamGuest
         val toSeal = if (sealShown) links?.seal else null
         val toPlay = if (state.offersPlayPause || state.guestAudio != null) links?.play else null
         // [end] (the first tab's left) on the last of them there is.
@@ -758,7 +758,7 @@ private fun MiniPlayer(vm: PlayerViewModel, actions: ActionsViewModel, onOpen: (
                 }
                 // Seals where songs carry favorites (a provider's only signed in): the bar's one color, the accent.
                 val tap = LocalSealTap.current
-                if (LocalRules.current.stars && !state.radio) song?.let { s ->
+                if (LocalRules.current.stars && state.starrable) song?.let { s ->
                     val starred = seal.of(s)
                     Box(standing.then(if (links != null) Modifier.focusRequester(links.seal).then(endOn(links.seal)).focusProperties { left = links.song; toPlay?.let { right = it } } else Modifier)) { FavoriteSeal(starred, tint = look.color(CoverLook.ACCENT), muted = quiet) { tap(s, !starred) } }
                 }

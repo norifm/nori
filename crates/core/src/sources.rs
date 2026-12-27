@@ -982,7 +982,8 @@ impl Client {
     /// list read naming no source is the whole profile's, every source asked.
     pub async fn read_each_in(self: Arc<Self>, source: Option<String>, read: Read, mut each: impl FnMut(Page)) -> NetResult<()> {
         match source {
-            None if lists(&read) => self.read_each(read, each).await,
+            // What a public link plays is of no source.
+            None if lists(&read) || matches!(&read, Read::PlaylistById { id } if nori_model::is_shared(id)) => self.read_each(read, each).await,
             None => self.in_source(&None)?.read_each(read, each).await,
             Some(id) => self.in_source(&Some(id.clone()))?.read_each_for(read, &self.core.session, Some(&id), |p| each(stamped(p, &id))).await,
         }
@@ -1331,8 +1332,10 @@ impl Client {
         }
     }
 
-    /// A new playlist named `name` of `songs`, kept where [`Client::new_playlist_in`] says.
-    pub async fn playlist_create(self: Arc<Self>, name: String, songs: Vec<crate::Song>) -> NetResult<()> {
+    /// A new playlist named `name` of `songs`, those of a library ([`nori_model::song_starrable`]), kept where
+    /// [`Client::new_playlist_in`] says.
+    pub async fn playlist_create(self: Arc<Self>, name: String, mut songs: Vec<crate::Song>) -> NetResult<()> {
+        songs.retain(|s| nori_model::song_starrable(&s.id));
         match self.new_playlist_in(songs.clone()) {
             Some(NewPlaylist::Mixed) => Ok(self.core.mixed_playlist_create(name, songs).map(drop)?),
             Some(NewPlaylist::InSource { source }) => self.in_source(&source)?.write(crate::client::Write::CreatePlaylist { name, song_ids: songs.into_iter().map(|s| s.id).collect() }).await,
@@ -1381,7 +1384,8 @@ impl Client {
                 return Ok(PlaylistChanged::Done { kept: Default::default() });
             }
         }
-        if let PlaylistChange::Add { songs } = &change {
+        if let PlaylistChange::Add { songs } = &mut change {
+            songs.retain(|s| nori_model::song_starrable(&s.id));
             if let Some(why) = crate::menus::playlist_refusal(&playlist, songs) {
                 return Ok(PlaylistChanged::Refused { why });
             }

@@ -1048,6 +1048,11 @@ fn what_sync_brings_keeps_the_profile_in_use_unless_it_went() {
     let (after, told) = synced(&prefs("a"), vec![], &[]);
     assert_eq!((after.active_server_id.as_str(), told.active), ("", ActiveProfile::Switched), "none left");
 
+    let visiting = StoredPrefs { servers: vec![SavedServer { id: "v".into(), api_key: nori_remote::VISITOR_KEY.into(), ..Default::default() }], active_server_id: "v".into(), ..StoredPrefs::default() };
+    assert_eq!(synced(&visiting, visiting.servers.clone(), &[]).1, ProfilesSynced { removed: vec![], active: ActiveProfile::Same });
+    let (after, told) = synced(&visiting, [visiting.servers.clone(), prefs("a").servers].concat(), &[]);
+    assert_eq!((after.servers.len(), after.active_server_id.as_str(), told), (2, "a", ProfilesSynced { removed: vec!["v".into()], active: ActiveProfile::Switched }), "a visitor's gives way to one that came");
+
     let mut group = prefs("g");
     group.servers.push(SavedServer { id: "g".into(), kind: nori_settings::settings::ServerKind::Group, members: vec!["a".into()], ..Default::default() });
     let mut servers = group.servers.clone();

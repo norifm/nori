@@ -33,6 +33,8 @@ export type Song = {
   isExternal?: boolean;
   /** An internet radio station: it runs on without an end, and has no page, seal or lyrics. */
   station?: boolean;
+  /** It takes no seal: a station, or a song played from a public link. */
+  unsealed?: boolean;
   /** Which merged source of the profile it comes from; omitted for the profile's own. Required here, so
    * nothing made of a song can leave it out. */
   source: string | null | undefined;
@@ -201,7 +203,7 @@ export type Jam = {
 export type Devices = {
   places?: { order: string[]; more: number; pair: boolean; rows: { key: string; kind: "Here" | "Device" | "Reached"; index: number; active: boolean; detail: string }[] };
   outputs?: { via: string; name: string; plugin: string; id: string; look: string }[];
-  on: boolean; /** Why the library can't be read yet (the core's `LibraryWait`). */ libraryWaits?: "Owner" | "Host" | null; me?: string; here: boolean; active: string | null; list: { id: string; name: string; kind: string; title?: string; playing: boolean; nearby: boolean; refused: string | null }[] };
+  on: boolean; /** Why the library can't be read yet (the core's `LibraryWait`). */ libraryWaits?: "Owner" | "Host" | "Profile" | null; me?: string; here: boolean; active: string | null; list: { id: string; name: string; kind: string; title?: string; playing: boolean; nearby: boolean; refused: string | null }[] };
 
 export type SettingRow = {
   item:
@@ -256,7 +258,7 @@ export type ProfileIcon = "Letter" | "Provider" | "Sing" | "Surprise" | "Talking
  * for it, or the address of its account's (`account`) in the letter's place, `own` the one picked for it,
  * shown or not, `on` the one open; `unavailable` a plugin's profile, synced here, which a browser cannot play;
  * `syncOff` when Sync this profile is off for it, `elsewhere` for files held by another device. */
-export type Profile = { id: string; kind: string; label: string; user: string; host: string; /** What its server is called where the server is meant. */ server: string; icon: ProfileIcon; letter: string; picture: string | null; own: string | null; account: string | null; on: boolean; unavailable: boolean; syncOff: boolean; elsewhere?: boolean; /** Of a jam joined here. */ guest?: boolean; /** A group's items show no member's mark (the core's `hides_sources`). */ hidesSources: boolean; /** The members a group's line names, each by what it is called among them (empty: by its kind); null when they are its name. */ members: { label: string; kind: string }[] | null };
+export type Profile = { id: string; kind: string; label: string; user: string; host: string; /** What its server is called where the server is meant. */ server: string; icon: ProfileIcon; letter: string; picture: string | null; own: string | null; account: string | null; on: boolean; unavailable: boolean; syncOff: boolean; elsewhere?: boolean; /** Of a jam joined here. */ guest?: boolean; /** Of a shared link, opened where no profile was in use. */ visitor?: boolean; /** A group's items show no member's mark (the core's `hides_sources`). */ hidesSources: boolean; /** The members a group's line names, each by what it is called among them (empty: by its kind); null when they are its name. */ members: { label: string; kind: string }[] | null };
 /** The groups and the profiles in no group in their order, the icons a circle can show in the picker's
  * order, whether they may be changed here (a jam guest's are its host's), and every saved profile, a
  * group's members too. */

@@ -325,6 +325,11 @@ impl Shared {
     }
 
     async fn add(self: Arc<Self>, entry: u64, song: Song) {
+        // From a public link: a guest plays it from there too.
+        if let (true, Some(address)) = (nori_model::is_shared(&song.id), &song.path) {
+            let cover = song.cover_art.as_deref().and_then(|c| crate::covers::own_address(c, 600));
+            return self.tell(entry, SharedSong::Ready { address: address.clone(), cover });
+        }
         let added = if song.is_provider() {
             self.tell(entry, SharedSong::Preparing);
             self.prepare(entry, &song.id).await

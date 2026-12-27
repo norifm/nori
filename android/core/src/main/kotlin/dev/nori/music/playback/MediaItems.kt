@@ -73,6 +73,12 @@ fun MediaItem.asStation(): MediaItem = buildUpon()
 val Song.isRadio get() = id.startsWith(RADIO_PREFIX)
 val MediaItem.isRadio get() = mediaId.startsWith(RADIO_PREFIX)
 
+/** What a song of a public link's id starts with (the core's `is_shared`). */
+private const val SHARED_PREFIX = "share:"
+
+/** Whether it can be marked a favorite (the core's `song_starrable`): no station, and no song of a public link. */
+val Song.starrable get() = !isRadio && !id.startsWith(SHARED_PREFIX)
+
 /**
  * Songs added by hand carry how they came across the controller: [Hand.NEXT] (Play next) or [Hand.LAST]
  * (Add to queue), and songs the queue added itself [Hand.AUTO]. Where that puts them is the core's

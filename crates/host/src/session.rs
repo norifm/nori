@@ -486,6 +486,8 @@ pub struct Parts {
     device: nori_core::remote::RemoteMe,
     /// The profile is a jam guest's: songs picked are asked of the jam's host, and nothing else plays.
     pub guest: bool,
+    /// The profile lasts only while it is open: a jam guest's, or a visitor's.
+    passing: bool,
     /// The saved profile open.
     profile_id: String,
     /// What opens its account or a member's again, as saved now ([`Handle::profile_saved`]).
@@ -544,9 +546,9 @@ struct Reopening {
     cover_net: Arc<CoverNet>,
 }
 
-/// Drops the jam guest profiles saved besides `open`, with their rows: a guest lasts only while it is open.
+/// Drops the guests' and visitors' profiles saved besides `open`, with their rows: they last only while open.
 fn forget_left_guests(settings: &nori_core::settings_store::Settings, open: &str, db: &str) {
-    let gone = |s: &nori_core::settings::SavedServer| s.id != open && nori_remote::is_guest_key(&s.api_key);
+    let gone = |s: &nori_core::settings::SavedServer| s.id != open && nori_remote::is_passing_key(&s.api_key);
     if !settings.prefs(|p| p.servers.iter().any(gone)) {
         return;
     }
@@ -556,13 +558,13 @@ fn forget_left_guests(settings: &nori_core::settings_store::Settings, open: &str
         left
     });
     for guest in left.unwrap_or_default() {
-        forget_guest_rows(db.to_owned(), &guest.id);
+        forget_passing_rows(db.to_owned(), &guest.id);
     }
 }
 
-fn forget_guest_rows(db: String, profile: &str) {
+fn forget_passing_rows(db: String, profile: &str) {
     if let Err(e) = nori_core::client::db_forget_server(db, nori_core::settings::server_db_id(profile)) {
-        nori_core::alog::info(&format!("forgetting a jam guest's rows: {e}"));
+        nori_core::alog::info(&format!("forgetting a passing profile's rows: {e}"));
     }
 }
 
@@ -704,6 +706,7 @@ impl Session {
         let downloader = store.as_ref().map(|store| Downloader::new(client.clone(), audio.clone(), store.clone(), analyses.clone()));
         // `bridging`: a song the network cannot bring raises `Event::Bridge` (see `Handle::bridge`).
         let guest = nori_remote::is_guest_key(&o.profile.api_key);
+        let passing = nori_remote::is_passing_key(&o.profile.api_key);
         let rules = core.rules();
         let app = CoreApp::new(core.session.clone(), analyses.clone()).per_device(core.clone()).bridging();
         // A guest plays its host's transitions.
@@ -784,6 +787,7 @@ impl Session {
             remotes,
             device,
             guest,
+            passing,
             profile_id: o.profile.id.clone(),
             reopening,
             rules_shown: parking_lot::Mutex::new(rules),
@@ -864,13 +868,13 @@ impl Session {
     /// Closes the session as `next` takes over (None: the sign-in), without waiting on the network. A
     /// jam guest's profile is left for good then: the jam is told, and its rows are forgotten.
     pub fn close_for(&self, next: Option<&SavedServer>) {
-        let left = self.guest && next.is_none_or(|p| p.id != self.profile_id);
-        if let Some(r) = self.remote().filter(|_| left) {
+        let left = self.passing && next.is_none_or(|p| p.id != self.profile_id);
+        if let Some(r) = self.remote().filter(|_| left && self.guest) {
             r.jam_leave();
         }
         self.end();
         if left {
-            forget_guest_rows(self.db.to_string_lossy().into_owned(), &self.profile_id);
+            forget_passing_rows(self.db.to_string_lossy().into_owned(), &self.profile_id);
         }
     }
 }
@@ -2382,9 +2386,9 @@ impl Handle {
     }
 
     /// Stars or unstars song `key` once: through `there` while the song is in its queue (that device
-    /// tells the server and shows it), else from here. A radio station is no song to star.
+    /// tells the server and shows it), else from here. A radio station is no song to star, nor is one of a public link.
     pub fn star_song(&self, key: ItemKey, on: bool, there: Option<&crate::remote::Elsewhere>) {
-        if nori_core::is_radio(&key.id) {
+        if !nori_core::song_starrable(&key.id) {
             return;
         }
         if !there.is_some_and(|e| e.star(&key, on)) {

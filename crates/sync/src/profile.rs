@@ -352,9 +352,9 @@ pub(crate) fn sign_in_check(synced: Option<&str>, synced_name: Option<&str>, sig
     }
 }
 
-/// Whether a profile is a jam guest's, which lasts only the jam and never syncs.
+/// Whether a profile is a jam guest's or a visitor's, which lasts only while it is open and never syncs.
 pub(crate) fn guest(server: &SavedServer) -> bool {
-    nori_remote::is_guest_key(&server.api_key) || nori_remote::lan::guest_secret(&server.api_key).is_some()
+    nori_remote::is_passing_key(&server.api_key) || nori_remote::lan::guest_secret(&server.api_key).is_some()
 }
 
 #[cfg(test)]

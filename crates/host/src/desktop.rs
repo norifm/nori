@@ -237,6 +237,11 @@ impl Root {
         })
     }
 
+    /// A visitor's profile left in use goes ([`nori_core::share::visit_over`]). Whether there was one.
+    pub fn visit_over(&self) -> bool {
+        nori_core::share::visit_over(&self.app.settings).inspect(|id| self.forget(id)).is_some()
+    }
+
     /// The groups a move removed (`settings::servers_profile_placed`), once `nori_host::profile_placed` wrote
     /// it: their rows forgotten.
     pub fn groups_removed(&self, groups: &[String]) {

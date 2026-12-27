@@ -43,9 +43,11 @@ impl Provider for Group {
         Ok(())
     }
 
-    /// A ping reaches no server of its own: whether a group's servers answer is its members' to say.
-    async fn read(&self, _: &Client, read: Read) -> NetResult<Option<Answer>> {
+    /// A ping reaches no server of its own: whether a group's servers answer is its members' to say. A
+    /// visitor has none that could fail to.
+    async fn read(&self, client: &Client, read: Read) -> NetResult<Option<Answer>> {
         match read {
+            Read::Ping if client.core.visitor.load(std::sync::atomic::Ordering::Acquire) => Ok(None),
             Read::Ping => Err(nowhere("server of its own to ask")),
             _ => Ok(None),
         }

@@ -14,14 +14,16 @@
   import { ask, Elsewhere, playerUp } from "../rpc";
   import { hostConfig } from "../state/hostConfig.svelte";
   import { library, shown } from "../state/library.svelte";
+  import { folder } from "../state/folder.svelte";
   import { player } from "../state/player.svelte";
-  import { keepPart, keptPart } from "../state/route.svelte";
+  import { keepPart, keptPart, startOver } from "../state/route.svelte";
   import { ui } from "../state/ui.svelte";
   import { remote } from "../state/remote.svelte";
   import type { Failure } from "../errors";
   import { W } from "../words";
   import { revealTab } from "./revealTab";
   import { underline } from "./underline";
+  import AddProfile from "./AddProfile.svelte";
   import FindField from "./FindField.svelte";
   import Icon from "./Icon.svelte";
   import Reads from "./Reads.svelte";
@@ -49,6 +51,15 @@
     addEventListener("online", back);
     return () => removeEventListener("online", back);
   });
+  /** A profile being added, by a visitor who has none; `added` opens its library here. */
+  let adding = $state(false);
+  function added() {
+    adding = false;
+    remote.switched();
+    ui.profilesRev++;
+    void folder.opened();
+    startOver();
+  }
   let connecting = $state(false);
   async function connect() {
     connecting = true;
@@ -157,13 +168,18 @@
 </div>
 {/if}
 
+{#if adding}<AddProfile close={() => (adding = false)} {added} />{/if}
+
 {#snippet body()}
   <Reads ready={!starting && (!!waiting || ready || !!error)} reading={sketch} />
   {#if waiting && !starting}
     <div class="empty library-wait" role="status">
-      <Icon name={waiting === "Host" ? "community" : "computer"} />
+      <Icon name={waiting === "Host" ? "community" : waiting === "Profile" ? "music-note" : "computer"} />
       {#if waiting === "Host"}
         {W.jamNote({ kind: "Waiting" })}
+      {:else if waiting === "Profile"}
+        {W.empty}
+        <button class="pill" id="wait-add-profile" onclick={() => (adding = true)}>{W.addProfile}</button>
       {:else if remote.needsPlayer}
         {W.loadPairedLibrary}
         <button class="pill" onclick={connect} disabled={connecting}>{connecting ? W.connecting : W.welcomeConnect}</button>

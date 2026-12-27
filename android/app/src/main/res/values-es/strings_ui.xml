@@ -1080,6 +1080,7 @@
     <string name="jam_ask_first">Preguntarme antes</string>
     <string name="jam_streams">Los invitados escuchan desde tu servidor</string>
     <string name="jam_let_in">Dejar entrar</string>
+    <string name="nothing_here">Aún no hay nada aquí</string>
     <string name="jam_note_waiting">Esperando a que el anfitrión te deje entrar</string>
     <string name="jam_note_host_gone">El anfitrión se fue. El Jam acaba en 5 minutos.</string>
     <string name="jam_note_paused">En pausa por %1$s</string>

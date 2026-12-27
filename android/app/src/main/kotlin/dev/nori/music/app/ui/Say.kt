@@ -721,6 +721,7 @@ class Say(private val r: Resources) {
     val addProfile: String get() = r.getString(R.string.settings_add_server)
     val guest: String get() = r.getString(R.string.jam_role_guest)
     val jamWaitingToJoin: String get() = r.getString(R.string.jam_note_waiting)
+    val nothingHere: String get() = r.getString(R.string.nothing_here)
     val waitingForFiles: String get() = r.getString(R.string.profile_waiting_for_files)
     val pairedDevices: String get() = r.getString(R.string.settings_your_devices)
     val libraryElsewhere: String get() = r.getString(R.string.profile_kind_local_elsewhere)

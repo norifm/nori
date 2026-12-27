@@ -240,7 +240,7 @@ impl QueueShown {
             Some(q) => q.songs.clone(),
             None => e.rows.iter().map(|r| Arc::new(r.song.clone())).collect(),
         };
-        let rows = QueueRows { order: view.order.clone(), reorderable: false, kept: view.order.clone(), now, from: None, next_songs: 0, next_seconds: 0 }.from_songs(|i| songs.get(i as usize).map(|s| &**s));
+        let rows = QueueRows { order: view.order.clone(), reorderable: false, kept: view.order.clone(), now, from: None, next_songs: 0, next_seconds: 0, listable: 0 }.from_songs(|i| songs.get(i as usize).map(|s| &**s));
         QueueShown { view, songs, rows, by, mirrored: true, jam, rows_rev: e.mirror.rows_rev }
     }
 }

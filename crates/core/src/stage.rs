@@ -243,6 +243,8 @@ pub struct QueueRows {
     pub next_songs: u32,
     /// How long they play, seconds; a song of unknown length adds none.
     pub next_seconds: u64,
+    /// How many of all the songs can go into a playlist ([`nori_model::song_starrable`]).
+    pub listable: u32,
 }
 
 impl QueueRows {
@@ -258,7 +260,8 @@ impl QueueRows {
         let next = self.upcoming();
         let from = shared_album(next.iter().map(|&i| song(i)));
         let next_seconds = next.iter().filter_map(|&i| song(i)).map(|s| u64::from(s.duration)).sum();
-        QueueRows { from, next_songs: next.len() as u32, next_seconds, ..self }
+        let listable = self.order.iter().filter(|&&i| song(i).is_none_or(|s| nori_model::song_starrable(&s.id))).count() as u32;
+        QueueRows { from, next_songs: next.len() as u32, next_seconds, listable, ..self }
     }
 }
 
@@ -302,7 +305,7 @@ fn rows(order: Option<Vec<u32>>, len: u32, shown: i32, current: Option<usize>) -
     let mut kept: Vec<u32> = u32::try_from(shown).ok().into_iter().chain(current.map(|c| c as u32)).filter(|&i| i < len).collect();
     kept.dedup();
     let now = u32::try_from(shown).ok().and_then(|s| order.iter().position(|&i| i == s)).map_or(-1, |p| p as i32);
-    QueueRows { order, reorderable: true, kept, now, from: None, next_songs: 0, next_seconds: 0 }
+    QueueRows { order, reorderable: true, kept, now, from: None, next_songs: 0, next_seconds: 0, listable: 0 }
 }
 
 #[cfg(test)]
@@ -341,8 +344,8 @@ mod tests {
 
     #[test]
     fn queue_rows() {
-        assert_eq!(rows(Some(vec![2, 0, 1]), 3, 2, Some(2)), QueueRows { order: vec![2, 0, 1], reorderable: true, kept: vec![2], now: 0, from: None, next_songs: 0, next_seconds: 0 });
-        assert_eq!(rows(None, 3, -1, None), QueueRows { order: vec![0, 1, 2], reorderable: true, kept: vec![], now: -1, from: None, next_songs: 0, next_seconds: 0 });
+        assert_eq!(rows(Some(vec![2, 0, 1]), 3, 2, Some(2)), QueueRows { order: vec![2, 0, 1], reorderable: true, kept: vec![2], now: 0, from: None, next_songs: 0, next_seconds: 0, listable: 0 });
+        assert_eq!(rows(None, 3, -1, None), QueueRows { order: vec![0, 1, 2], reorderable: true, kept: vec![], now: -1, from: None, next_songs: 0, next_seconds: 0, listable: 0 });
 
         // Now is position in play order.
         assert_eq!(rows(None, 5, 2, Some(2)).now, 2);
@@ -415,6 +418,9 @@ mod tests {
         core.session.set(vec![crate::ItemKey::own("1"), crate::ItemKey::own("2"), crate::ItemKey::own("3")], Some(0), false, None);
         assert_eq!(core.queue_rows(3, 0).from.as_deref(), Some("Blue"));
         assert_eq!(core.queue_rows(3, -1).from, None);
+        let shared = nori_model::shared_song("https://music.example/share/x", "s1");
+        core.session.register(vec![song(&shared, "Link")]);
+        core.session.set(vec![crate::ItemKey::own("1"), crate::ItemKey::own(&shared), crate::ItemKey::own("unknown")], Some(0), false, None);
+        assert_eq!(core.queue_rows(3, 0).listable, 2, "no playlist takes a public link's song");
     }
-
 }

@@ -1100,7 +1100,7 @@ pub async fn log_in(kinds: &Kinds, transport: Arc<dyn Transport>, settings: &cra
 }
 
 /// `prefs` with `profile` the active profile, in place of the saved one with its id or added
-/// ([`crate::settings::servers_activated`]). A jam's guest profile lasts only while it is the one open.
+/// ([`crate::settings::servers_activated`]). A jam guest's profile and a visitor's last only while they are the one open.
 pub fn profile_activated(mut prefs: crate::settings::StoredPrefs, profile: SavedServer) -> crate::settings::StoredPrefs {
     save_login(&mut prefs, profile, crate::settings::SignIn::Added);
     prefs
@@ -1108,7 +1108,7 @@ pub fn profile_activated(mut prefs: crate::settings::StoredPrefs, profile: Saved
 
 fn save_login(prefs: &mut crate::settings::StoredPrefs, profile: SavedServer, how: crate::settings::SignIn) {
     if how == crate::settings::SignIn::Added {
-        prefs.servers.retain(|s| s.id == profile.id || !nori_remote::is_guest_key(&s.api_key));
+        prefs.servers.retain(|s| s.id == profile.id || !nori_remote::is_passing_key(&s.api_key));
     }
     let list = ServerList { servers: std::mem::take(&mut prefs.servers), active_server_id: std::mem::take(&mut prefs.active_server_id) };
     let list = crate::settings::servers_signed_in(list, profile, how);
@@ -1331,6 +1331,8 @@ pub enum LibraryWait {
     Owner,
     /// The jam's host, or an admin, to let this guest in.
     Host,
+    /// A profile to be added: a visitor has none, and plays what a shared link carries.
+    Profile,
 }
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
@@ -1352,12 +1354,16 @@ impl Core {
             *self.lan_jam.write() = None;
             provider
         };
+        self.visitor.store(nori_remote::is_visitor_key(&profile.api_key), std::sync::atomic::Ordering::Release);
         provider.configure(self, &profile)?;
         self.load_favorites_here()
     }
 
     /// What the open profile's library waits for, if anything. Its pages say so and read nothing until then.
     pub fn library_waits(&self) -> Option<LibraryWait> {
+        if self.visitor.load(std::sync::atomic::Ordering::Acquire) {
+            return Some(LibraryWait::Profile);
+        }
         let remote = self.remote.lock().upgrade();
         if self.paired_files() {
             // The same announcements as a read goes by, without a network probe.

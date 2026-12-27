@@ -150,14 +150,14 @@ class MainActivity : ComponentActivity() {
     /**
      * A link opened from outside. A jam invite: this phone joins as a guest, and the app shows the host's
      * playback (App, LocalRules). A nori link to a song, album or playlist: its page where the open profile's
-     * library has it, else the public link it carries, in the browser.
+     * library has it, else what the public link it carries plays, else that link in the browser.
      */
     private fun linkOpened(intent: Intent?) {
         val link = intent?.takeIf { it.action == Intent.ACTION_VIEW }?.dataString ?: return
         if (dev.nori.music.ffi.isShareLink(link)) {
             lifecycleScope.launch(dev.nori.music.caught) {
                 val nori = Nori.get(this@MainActivity)
-                when (val at = nori.library.sharedAt(link, nori.settings.value.loggedIn)) {
+                when (val at = nori.sharedAt(link)) {
                     is dev.nori.music.ffi.SharedAt.Here -> launchRoute.value = LaunchRoute.Shared(at.kind == dev.nori.music.ffi.ShareKind.PLAYLIST, at.id, at.source)
                     is dev.nori.music.ffi.SharedAt.Elsewhere -> {
                         val shown = at.`public`?.let { runCatching { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(it)).addCategory(Intent.CATEGORY_BROWSABLE)) }.isSuccess } == true

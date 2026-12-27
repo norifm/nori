@@ -646,7 +646,7 @@ struct MiniPlayer: View {
                     .accessibilityAction { nori.playerOpen = true }
                 HStack(spacing: 0) {
                     JamButton(size: 24)
-                    if nori.rules.stars, !song.station, !now.jam { Seal(item: song, size: 22, side: 44, quiet: true) }
+                    if nori.rules.stars, !song.unsealed, !now.jam { Seal(item: song, size: 22, side: 44, quiet: true) }
                     // A jam's guest controls its host's music only as far as their role goes, and else its own listening.
                     if now.jam, let speaker = nori.jam?.adminSpeaker, speaker != 0 { JamAudioButton(audio: speaker, size: 24, side: 44, speaker: true) }
                     if now.jam, let audio = nori.jam?.guestAudio, audio != 0 { JamAudioButton(audio: audio, size: 26, side: 48) } else if !now.jam || (nori.jam?.play ?? 0) != 0 {

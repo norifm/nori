@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use nori_model::{is_provider_id, Song};
+use nori_model::{is_provider_id, is_shared, Song};
 use serde::{Deserialize, Serialize};
 
 use crate::wire::{DeviceState, Entry, GuestStreams, JamMember, JamState, Member, Op, Pending, Refusal, Role};
@@ -134,10 +134,11 @@ impl Jam {
         }
     }
 
-    /// Whether this member may choose `song`, including the host's provider permission.
+    /// Whether this member may choose `song`, including the host's provider permission. A song of a public link
+    /// plays by its address, and the host opens none a guest names.
     pub fn may_request(&self, by: By, song: &Song) -> Result<(), Refusal> {
         self.role(by).ok_or(Refusal::NotAllowed)?;
-        if matches!(by, By::Member(_)) && is_provider_id(&song.id) && !self.remote_songs {
+        if matches!(by, By::Member(_)) && (is_provider_id(&song.id) && !self.remote_songs || is_shared(&song.id)) {
             Err(Refusal::NotAllowed)
         } else {
             Ok(())
@@ -405,6 +406,7 @@ mod tests {
         assert_eq!(request(&mut j, guest, remote), Err(Refusal::NotAllowed));
         j.remote_songs(true);
         assert_eq!(request(&mut j, guest, remote), Ok(Some(song(remote))));
+        assert_eq!(request(&mut j, guest, &nori_model::shared_song("https://music.example/share/x", "s1")), Err(Refusal::NotAllowed), "the host opens no address a guest names");
         j.auto_accept = false;
         assert_eq!(request(&mut j, guest, "s3"), Ok(None));
         assert_eq!(j.state().pending.len(), 2);

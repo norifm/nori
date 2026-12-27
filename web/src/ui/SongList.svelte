@@ -55,7 +55,7 @@
     play: () => play(i),
     shuffle: one ? undefined : () => player.play(songs, 0, true, kind, id, source),
     queue: (next: boolean) => player.enqueue([s], next),
-    star: () => library.change({ kind: "star", what: "song", id: s.id, source: s.source ?? undefined, on: !seal(s) }).then(() => player.refresh()),
+    star: () => !s.unsealed && library.change({ kind: "star", what: "song", id: s.id, source: s.source ?? undefined, on: !seal(s) }).then(() => player.refresh()),
   });
 </script>
 

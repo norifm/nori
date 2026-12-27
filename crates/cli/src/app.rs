@@ -2972,6 +2972,8 @@ pub enum Button {
     SetupStart,
     LoginSignIn,
     LoginGuest,
+    /// A visitor's way to a profile, whose own has no library.
+    AddProfile,
     /// Plays the queue offered on Home, or turns it down.
     Resume,
     Dismiss,
@@ -3858,6 +3860,9 @@ impl App {
     /// else the public link it carries, in the browser.
     fn shared_opened(&mut self, at: nori_core::share::SharedAt) {
         use nori_core::share::{ShareKind, SharedAt};
+        if self.view == View::Login && matches!(at, SharedAt::Here { .. }) {
+            self.go(View::Home);
+        }
         match at {
             SharedAt::Here { source, kind: ShareKind::Playlist, id, name } => {
                 let known = nori_core::Playlist { id, source, name, ..Default::default() };
@@ -4848,6 +4853,8 @@ impl App {
             Focus::Panel if self.plugin_device_row().is_some() => &[Scope::Values, Scope::List, Scope::Global],
             Focus::Panel if self.panel == Panel::Devices => &[Scope::Edit, Scope::List, Scope::Global],
             Focus::Panel => &[Scope::List, Scope::Global],
+            // Enter adds the profile a visitor lacks; nothing else waits for a key.
+            Focus::Main if self.library_waits() == Some(LibraryWait::Profile) => &[Scope::List, Scope::Global],
             Focus::Main if self.library_waits().is_some() => &[Scope::Global],
             Focus::Main if self.page().is_some() => &[Scope::List, Scope::Global],
             Focus::Main => match self.view {
@@ -4926,6 +4933,9 @@ impl App {
             d.fields[d.focus].push_str(&text);
         } else if let Some(Overlay::Cert(d)) = &mut self.overlay {
             d.fields[d.focus].push_str(&text);
+        } else if nori_core::share::is_share_link(&text) && self.overlay.is_none() {
+            // On the first screen too: it plays with no profile.
+            self.cmds.push(Cmd::OpenShared(text.trim().to_string()));
         } else if self.view == View::Login {
             if let (false, LoginLine::Field(what)) = (self.login_choosing(), self.login.focus) {
                 if let Some(t) = self.login.text_mut(what) {
@@ -4933,11 +4943,8 @@ impl App {
                 }
             }
         } else if nori_core::remote::is_invite(&text) {
-            // An invite pasted anywhere offers to join its jam, a pairing code to pair; a nori link to a
-            // song, album or playlist opens it.
+            // An invite pasted anywhere offers to join its jam, a pairing code to pair.
             self.overlay = Some(Overlay::Join { text, at: 0, error: None, busy: false });
-        } else if nori_core::share::is_share_link(&text) && self.overlay.is_none() {
-            self.cmds.push(Cmd::OpenShared(text.trim().to_string()));
         } else if nori_core::sync::is_pairing_code(text.trim().to_string()) && self.overlay.is_none() {
             self.pair_open();
             self.pair_role(nori_core::sync::PairSide::Take);
@@ -5252,6 +5259,12 @@ impl App {
             }
             _ => self.dirty = false,
         }
+    }
+
+    /// Starts adding a profile, from the first screen.
+    fn add_profile(&mut self) {
+        self.login = Login::default();
+        self.choose_provider();
     }
 
     /// The first screen: what a new profile plays from, the repos asked what they offer.
@@ -6895,6 +6908,12 @@ impl App {
         if self.lyrics_focused() {
             return self.lyrics_action(a);
         }
+        if self.focus == Focus::Main && self.library_waits() == Some(LibraryWait::Profile) {
+            if a == Action::Open {
+                self.add_profile();
+            }
+            return;
+        }
         let Some((sel, len)) = self.list() else { return };
         let page = 10;
         match a {
@@ -7180,8 +7199,8 @@ impl App {
             // Seals are where songs carry them, downloads the account's.
             (Action::Star, _) if !self.rules.stars => self.dirty = false,
             (Action::Download, _) if !self.rules.downloads => self.dirty = false,
-            // A radio station is no song to keep.
-            (Action::Star | Action::Download, Item::Song(ref songs, i)) if nori_core::is_radio(&songs[i].id) => self.dirty = false,
+            // A radio station is no song to keep, nor is one of a public link.
+            (Action::Star | Action::Download, Item::Song(ref songs, i)) if !nori_core::song_starrable(&songs[i].id) => self.dirty = false,
             (Action::Download, item) => match item {
                 Item::Song(songs, i) => self.cmds.push(Cmd::Download(vec![songs[i].clone()])),
                 Item::Album(al) => self.cmds.push(Cmd::DownloadFetch(Fetch::Album(al.id, al.source))),
@@ -7761,7 +7780,7 @@ impl App {
     /// Flips an item's heart (`listed`: its record's flag): the core marks it at once and says so
     /// ([`Msg::Starred`]); a song in the queue of another device playing shows here at once.
     fn star(&mut self, kind: Starrable, key: nori_core::ItemKey, listed: bool) {
-        if nori_core::is_radio(&key.id) {
+        if !nori_core::song_starrable(&key.id) {
             return;
         }
         let on = !self.starred(kind, &key, listed);
@@ -7791,7 +7810,7 @@ impl App {
         let kind = match page {
             Page::Album { .. } | Page::DownloadedAlbum { .. } => PageKind::Album,
             Page::Artist { .. } | Page::DownloadedArtist { .. } => PageKind::Artist,
-            Page::Playlist { detail, editable, .. } => PageKind::Playlist { imported: *editable && detail.ready().is_some_and(|d| d.imported) },
+            Page::Playlist { id, detail, editable, .. } => nori_core::menus::playlist_page(id, *editable && detail.ready().is_some_and(|d| d.imported)),
             Page::DownloadedPlaylist { .. } | Page::Genre { .. } | Page::Decade { .. } => PageKind::Playlist { imported: false },
             Page::Folder { .. } => PageKind::Album,
             Page::Mix { detail, .. } => PageKind::Mix { refreshable: detail.ready().is_some_and(|m| m.refreshable) },
@@ -7928,7 +7947,7 @@ impl App {
 
     /// What the queue's head offers for the whole queue (the core's `queue_actions`).
     pub fn queue_offers(&self) -> Vec<nori_core::menus::QueueAction> {
-        nori_core::menus::queue_actions(self.queue.as_ref().map_or(0, |q| q.order.len() as u32), self.upcoming() as u32, self.rules.playlists, self.guest())
+        nori_core::menus::queue_actions(self.queue.as_ref().map_or(0, |q| q.songs.iter().filter(|s| nori_core::song_starrable(&s.id)).count() as u32), self.upcoming() as u32, self.rules.playlists, self.guest())
     }
 
     /// Clears the queue, its undo on u, where the queue offers it.
@@ -8210,10 +8229,7 @@ impl App {
             Some(Opened::Own(switch)) => self.own_toggle(switch),
             Some(Opened::Plugins(page)) => self.plugin_page(page),
             Some(Opened::Pair) => self.pair_open(),
-            Some(Opened::Login) => {
-                self.login = Login::default();
-                self.choose_provider();
-            }
+            Some(Opened::Login) => self.add_profile(),
             None => self.dirty = false,
         }
     }
@@ -8789,6 +8805,7 @@ impl App {
             Button::SetupSkip => self.setup_next(),
             Button::SetupContinue => self.setup_continue(),
             Button::SetupStart => self.setup_end(),
+            Button::AddProfile => self.add_profile(),
             Button::Resume => self.take_offer(true),
             Button::Dismiss => self.take_offer(false),
             Button::CloseNotice => self.close_notice(),

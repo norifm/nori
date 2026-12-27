@@ -38,7 +38,7 @@
     () => ({ kind: "playlist", id, source, mixed }),
     async (asked, shown: (part: Shown) => void): Promise<Shown> => {
       const marks = untrack(() => library.marks);
-      const tools = async (d: PlaylistRead) => JSON.parse(await ask<string>("page_actions", "Playlist", d.songs.length, null, d.imported && !!d.playlist.editable, !mixed && !d.playlist.remote)) as string[];
+      const tools = async (d: PlaylistRead) => JSON.parse(await ask<string>("page_actions", "Playlist", d.songs.length, asked.id, d.imported && !!d.playlist.editable, !mixed && !d.playlist.remote)) as string[];
       // A long playlist's first pages show while the rest comes (`filling`), their tools with them; none
       // once the whole has come.
       let whole = false;
@@ -49,6 +49,8 @@
     },
   );
   const data = $derived(page.data);
+  /** What a public link plays (the core's `is_shared`): it waits for no library. */
+  const shared = $derived(id.startsWith("share:"));
   // Until the playlist is read, what the card that opened it knew.
   const pl = $derived(data?.playlist ?? known("playlist", id, { source, mixed }));
   // Its seal, where it shows one: saved to the account's library, or sealed in this browser where the account
@@ -190,7 +192,7 @@
   };
 </script>
 
-<Page libraryPage back sketch="Playlist" ready={!!pl} error={page.error} again={page.again}>
+<Page libraryPage={!shared} back sketch="Playlist" ready={!!pl} error={page.error} again={page.again}>
   {#if pl}
     <Hero
       cover={pl.cover}
