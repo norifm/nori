@@ -3034,6 +3034,7 @@ mod tests {
         let tasks = Arc::new(nori_tasks::Native::new("host-autoeq").unwrap());
         let open = Open { http: http.clone(), tasks: tasks.clone(), out, ..test_open(queue, dir.path(), profile, output) };
         let (s, mut engine) = Session::open_driven(open, || {}).unwrap();
+        let original_dsp = engine.engine.applied_sound().clone();
         let changed = watch.recv_timeout(nori_testdir::STUCK).unwrap();
         let mut route = |kind| {
             changed(Device { kind, name: "WH-1000XM6".into() });
@@ -3070,8 +3071,19 @@ mod tests {
         assert_ne!(first, second);
         s.curve_answer(first);
         assert!(sound().eq_enabled);
+
+        // The headphone EQ has reached the processor. Queue a switch, then undo before the
+        // engine takes it. Undo clears the loose sound, so the unbound speaker supplies none.
+        engine.turn().unwrap();
+        let headphones = engine.engine.applied_sound();
+        assert!(!headphones.graphic.is_empty() || !headphones.bands.is_empty());
+        s.core.device_forget(nori_core::outputs::outputs_speaker());
+        changed(Device { kind: OutputKind::Speaker, name: String::new() });
         s.curve_answer(second);
         assert_eq!(sound(), original);
+        engine.turn().unwrap();
+        tasks.settle();
+        assert_eq!(engine.engine.applied_sound(), &original_dsp);
         assert_eq!(s.core.device_quiet(), [buds]);
         assert!(!bound());
         s.close();

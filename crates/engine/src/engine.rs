@@ -1198,6 +1198,12 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Driven<L, A, Q, E,
         self.0.step()
     }
 
+    /// The sound installed in the sample processor after the last turn.
+    #[cfg(feature = "testing")]
+    pub fn applied_sound(&self) -> &Sound {
+        &self.0.p.sink.settings().sound
+    }
+
     /// Song `id` to read again, while all of it is kept in memory to play.
     pub fn held(&self, id: &ItemKey) -> Option<Box<dyn symphonia::core::io::MediaSource>> {
         self.0.p.tracks.held(id)
