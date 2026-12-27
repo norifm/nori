@@ -508,7 +508,9 @@ impl crate::Core {
             match origin {
                 MarkOrigin::LocalPress => press.fallback = Fallback::Superseded,
                 MarkOrigin::Mirror | MarkOrigin::Peer => {
-                    press.deferred = Some((on, origin));
+                    // A matching queue snapshot does not make an explicit peer change stale.
+                    let confirms_peer = matches!((origin, press.deferred), (MarkOrigin::Mirror, Some((value, MarkOrigin::Peer))) if value == on);
+                    if !confirms_peer { press.deferred = Some((on, origin)); }
                     deferred = true;
                 }
             }

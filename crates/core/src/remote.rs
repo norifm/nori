@@ -8017,8 +8017,8 @@ mod tests {
         let (remote, sends) = with_nearby_phone(&group, &dir);
         let source = group.core.source("a").unwrap();
         let press = |on| group.clone().star_in(Some("a".into()), Song, "1".into(), on, Arc::new(Quiet));
-        let peer = || remote.marked(vec![wire::LibraryMark { kind: Song, id: "1".into(), source: Some("a".into()), on: true }], MarkOrigin::Peer);
-        for after_reply in [false, true] {
+        let mark = |origin| remote.marked(vec![wire::LibraryMark { kind: Song, id: "1".into(), source: Some("a".into()), on: true }], origin);
+        for (after_reply, mirrored) in [(false, false), (true, false), (true, true)] {
             source.core.stars.lock().insert(Song, "1".into(), true);
             *wire.held.lock() = true;
             {
@@ -8026,11 +8026,12 @@ mod tests {
                 assert!(remove.as_mut().now_or_never().is_none());
                 let mut add = std::pin::pin!(press(true));
                 assert!(add.as_mut().now_or_never().is_none());
-                if !after_reply { peer(); }
+                if !after_reply { mark(MarkOrigin::Peer); }
                 wire.answer(OK);
                 wire.release();
                 block(remove).unwrap();
-                if after_reply { peer(); }
+                if after_reply { mark(MarkOrigin::Peer); }
+                if mirrored { mark(MarkOrigin::Mirror); }
             }
             assert_eq!(source.core.starred(Song, "1", false), after_reply);
             assert_eq!(announced_favorites(&sends), if after_reply { vec![] } else { vec![false] });
