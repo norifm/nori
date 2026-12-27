@@ -332,6 +332,46 @@ pub(in crate::automix::plan) fn after_ring(a: &TrackAnalysis, b: &TrackAnalysis,
     Some(m)
 }
 
+/// The cue after a spoken tag misses the call and plays only the answer.
+/// Keep the instrumental intro when the old kit can carry it to the tag.
+pub(super) fn opening_tag(old: &TransitionPlan, p: &Pair, b: &TrackAnalysis, beat: i64) -> Option<TransitionPlan> {
+    let a = p.a;
+    let [tag, verse, ..] = &b.vocals[..] else { return None };
+    let swap = old.bass_swap?;
+    let cue = b.silence_start_ms;
+    let word = b.vocal_start_ms;
+    if !p.s.bass_swap || cue < 0 || cue >= word || word > p.room.in_dur || tag.start_ms != word
+        || tag.end_ms.abs_diff(old.in_start_ms) > STEP as u64 || tag.end_ms - word < 2 * beat {
+        return None;
+    }
+    let hand = word - cue;
+    let hit = old.out_start_ms + swap.at_ms + swap.len_ms;
+    let from = hit - hand;
+    let bar = bar_ms(b) as i64;
+    let length = hand + ROOM_MS as i64;
+    if !(bar..=4 * bar).contains(&hand) || hand < 5 * beat || cue + length > p.room.in_dur
+        || !(bar..=3 * bar).contains(&verse.start_ms.saturating_sub(tag.end_ms))
+        || a.stop_ms > 0 && a.stop_ms <= hit + beat || sings_after(a, from as f64)
+        || !drums_on(a, from as f64, hit as f64) || !drums_on(a, (hit - 2 * beat) as f64, hit as f64)
+        || first_lead(b)?.abs_diff(word) > (4 * STEP) as u64 || !no_drums(b, cue as f64, tag.end_ms as f64) {
+        return None;
+    }
+    let band = levels(b.head.as_ref()?.part(ear::BAND), 0, cue as f64, word as f64)?;
+    // A final drum fill on its own cannot support a long pickup.
+    let bass = a.tail.as_ref()?.part(ear::BASS);
+    let start = a.duration_ms - bass.len() as i64 * STEP;
+    let last = levels(bass, start, (hit - 2 * beat) as f64, hit as f64)?;
+    if active(band, b.lufs - 16.0) < 0.5 || active(last, a.lufs - 18.0) < 0.5 { return None; }
+    let mut m = blank(TransitionKind::ReverbWash, from, cue, length, "the opening tag on the last beat".into());
+    m.in_fade_end_ms = hand - STEP;
+    m.out_fade_start_ms = hand - 3 * beat;
+    m.out_fade_end_ms = hand + 3 * beat / 2;
+    m.bass_swap = Some(BassSwap { at_ms: hand - beat, len_ms: beat, cut_hz: BASS_CUT_HZ });
+    let send = Window { start_ms: hand - 5 * beat, end_ms: hand + beat / 3 };
+    m.reverb = Some(Reverb { wet_db: -4.0, decay_s: 3.8, low_cut_hz: 370.0, ..short_room(send) });
+    Some(m)
+}
+
 /// Two quiet sections can line up even with the faders wide open.
 /// If the kit and the voice have both fallen away, move the whole
 /// pickup so the new drums answer the last accent of the band.

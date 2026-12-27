@@ -7072,6 +7072,52 @@ mod tests {
     }
 
     #[test]
+    fn let_a_spoken_tag_land_before_the_verse() {
+        use crate::types::{Beat, VocalSpan};
+        let n = Edge::LEVELS;
+        let mut a = track(120.0);
+        a.tail = Some(Edge { parts: vec![24; 4 * n], ..Edge::default() });
+        let mut b = TrackAnalysis {
+            vocal_start_ms: 6_100, vocal_end_ms: 190_000,
+            vocals: vec![VocalSpan { start_ms: 6_100, end_ms: 8_100 }, VocalSpan { start_ms: 11_100, end_ms: 190_000 }],
+            intro_beats: vec![Beat { at_ms: 100, downbeat: true, sure: true }],
+            head: Some(Edge { parts: vec![180; 4 * n], ..Edge::default() }),
+            ..track(130.0)
+        };
+        b.head.as_mut().unwrap().parts[2 * n..3 * n].fill(32);
+        b.head.as_mut().unwrap().parts[3 * n + 30..][..9].fill(24);
+        let mut wash = blank(TransitionKind::ReverbWash, 228_000, 8_100, 8_000, String::new());
+        wash.in_fade_end_ms = 3_000;
+        wash.bass_swap = Some(BassSwap { at_ms: 3_000, len_ms: 500, cut_hz: BASS_CUT_HZ });
+        let play = |a: &TrackAnalysis, b: &TrackAnalysis| moves::answer_ending(&wash, &unmatched(a, b, &dj()), b);
+        let m = play(&a, &b).unwrap();
+        assert_eq!(hits_at(&m, b.vocal_start_ms), 231_500);
+        assert_eq!(m.in_start_ms, b.silence_start_ms);
+        assert!(m.in_fade_end_ms < b.vocal_start_ms - m.in_start_ms);
+        check_skip(&m, &a, &b, a.duration_ms);
+        b.head.as_mut().unwrap().parts[2 * n..3 * n].fill(180);
+        assert!(play(&a, &b).is_none(), "silence cannot carry the intro");
+        b.head.as_mut().unwrap().parts[2 * n..3 * n].fill(32);
+        // The last two beats of the outgoing song before the call.
+        let hit = n - ((a.duration_ms - hits_at(&m, b.vocal_start_ms)) / Edge::LEVEL_MS) as usize;
+        let last = hit - 6..hit;
+        a.tail.as_mut().unwrap().parts[last.clone()].fill(180);
+        assert!(play(&a, &b).is_none(), "the last guitar chord needs room");
+        a.tail.as_mut().unwrap().parts[last].fill(24);
+        a.tail.as_mut().unwrap().parts[n..2 * n].fill(180);
+        assert!(play(&a, &b).is_none(), "a drum fill without bass leaves the pickup exposed");
+        a.tail.as_mut().unwrap().parts[n..2 * n].fill(24);
+        a.stop_ms = 231_500;
+        assert!(play(&a, &b).is_none(), "a hard stop would strand the tag without its groove");
+        a.stop_ms = 0;
+        a.vocal_end_ms = 231_500;
+        assert!(play(&a, &b).is_none(), "the old singer still has the floor");
+        a.vocal_end_ms = 0;
+        b.head.as_mut().unwrap().parts[..n].fill(24);
+        assert!(play(&a, &b).is_none(), "do not run two kits at different speeds");
+    }
+
+    #[test]
     fn a_fading_hook_can_leave_two_beats_for_the_next_singer() {
         use crate::types::{Beat, VocalSpan};
         let n = Edge::LEVELS;

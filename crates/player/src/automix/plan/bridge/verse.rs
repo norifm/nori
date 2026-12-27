@@ -237,7 +237,9 @@ fn after_intro(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ear: &e
         return None;
     }
     let first = moves::lead_from(b, m.in_start_ms)?;
-    if b.vocal_start_ms.abs_diff(first) > (4 * STEP) as u64 { return None; }
+    let timed = b.vocals.first().filter(|v| v.start_ms == b.vocal_start_ms);
+    let tolerance = if timed.is_some() { 5 * STEP } else { 4 * STEP };
+    if b.vocal_start_ms.abs_diff(first) > tolerance as u64 { return None; }
     // A deep ride and a mid cut together can bury a whole verse even
     // while the fader rises. Count only the part under both cuts.
     let up = match (m.fader_ride, m.vocal_duck) {
@@ -257,17 +259,25 @@ fn after_intro(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ear: &e
     let through = first + (2.0 * plan::bar_ms(b)) as i64;
     let attacks = b.intro_beats.iter().filter(|x| (first - STEP..through).contains(&x.at_ms))
         .take(6).filter(|x| x.sure).count();
-    // A shared beat clock can also hold a sung phrase over a sparse
-    // riff. After a tempo glide require the new kit to carry it.
+    // After a tempo glide the new kit must carry the words. A gap
+    // in the measured voice can be a breath inside one timed line.
+    let breath = m.out_glide.is_some() && sung.windows(4).any(rest);
+    let joined = timed.is_some_and(|v| v.end_ms as f64 >= silent)
+        && !moves::no_drums(b, b.vocal_start_ms as f64, b.vocal_start_ms as f64 + 2_000.0);
     if sung.len() < 8 || sung[..8].windows(4).any(rest) || attacks < 3
-        || m.out_glide.is_some() && (attacks < 4 || sung.windows(4).any(rest)
-            || moves::no_drums(b, first as f64, through as f64)) {
+        || m.out_glide.is_some() && (attacks < 4 || !joined && (breath || moves::no_drums(b, first as f64, through as f64))) {
         return None;
     }
 
     // A half-time count still moves in whole bars on both grids.
     let bar = (plan::bar_ms(b) / m.tempo_ratio).max(plan::bar_ms(a) / speed);
     let free = swap.at_ms + swap.len_ms;
+    // Keep an immediate vocal drop intact. To move a verse with rests,
+    // give it a bar of intro and a bar of backing through the bass swap.
+    if breath && (((b.vocal_start_ms - m.in_start_ms) as f64) < plan::bar_ms(b)
+        || ((m.out_fade_end_ms - free) as f64) < bar) {
+        return None;
+    }
     // The filter ramp can end between beats. Pair from the nearest
     // attack, then check every beat that will sound together.
     let out = m.out_start_ms + m.out_song_ms(free as f64).round() as i64;
@@ -323,13 +333,19 @@ fn after_intro(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ear: &e
         q.fader_ride = ((!early && n < bars) || start_ms - q.in_delay_ms <= STEP).then_some(FaderRide {
             outgoing: false, approach: None, window: Window { start_ms, end_ms }, db: -2.5,
         });
+        // A break in the new vocal can expose the old riff again.
+        // Leave the drums up and ease out the riff on the sung downbeat.
+        if breath && locked && q.out_eq.is_none() && line >= bar as i64 && line < q.out_fade_end_ms {
+            let window = Window { start_ms: line - bar as i64, end_ms: (line + (bar / 4.0) as i64).min(q.out_fade_end_ms) };
+            clear_line(&mut q, window, -4.0, -2.0);
+        }
         let after = ear.hear(&q);
         if after.voices_s * 1000.0 > bar / 2.0 || after.cut_s > before.cut_s || after.holes_s > before.holes_s { continue; }
         let cost = after.cost();
         if best.as_ref().is_none_or(|(other, _)| cost < *other) {
             q.reason = "beat-matched, the full opening line over the bass change".into();
             best = Some((cost, q));
-            if late || early { break; }
+            if late || early || breath { break; }
         }
     }
     best.map(|(_, q)| q)

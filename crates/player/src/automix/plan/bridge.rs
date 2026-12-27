@@ -1992,13 +1992,13 @@ fn before_hum(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, voic
 /// and move the outgoing band behind it. Neither playback clock moves.
 pub(super) fn open_verse(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, out_duration: i64) {
     use crate::types::BandMove;
-    let (Some(swap), Some(ride), Some(noise)) = (m.bass_swap, m.fader_ride, m.noise) else { return };
-    if ride.outgoing || ride.approach.is_some() || ride.db > -6.0 || b.vocal_end_ms <= b.vocal_start_ms
+    let (Some(swap), Some(noise)) = (m.bass_swap, m.noise) else { return };
+    if b.vocal_end_ms <= b.vocal_start_ms
         || b.head.as_ref().is_none_or(|head| head.part(super::ear::VOICE).is_empty())
         || m.in_loop.is_some() || m.out_loop.is_some() || m.held_back.is_some() || m.out_unsung_from_ms.is_some()
         || m.in_eq.is_some() || m.in_high_pass.is_some() || m.in_low_pass.is_some() || m.out_tail.is_some()
         || m.reverb.is_some() || m.echo.is_some() || m.roll.is_some() || m.opening.is_some()
-        || m.high_pass.is_none() || m.low_pass.is_none() || m.in_fade_end_ms - m.in_fade_start_ms < 4_000 {
+        || m.high_pass.is_none() || m.low_pass.is_none() {
         return;
     }
     let Some(tail) = a.tail.as_ref() else { return };
@@ -2013,6 +2013,30 @@ pub(super) fn open_verse(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAna
     let at = line.max(entry + STEP / 2);
     let swap_end = swap.at_ms + swap.len_ms;
     let out = |t| m.out_start_ms + m.out_heard_ms(t as f64).round() as i64;
+    let Some(ride) = m.fader_ride else {
+        // The riser can cover a short call that precedes the beat.
+        // Let the instrumental build into the call over the old groove.
+        let bar = (super::bar_ms(b) / m.tempo_ratio).round() as i64;
+        if m.vocal_duck.is_some() || m.out_eq.is_some() || m.highs_in.is_some()
+            || first.abs_diff(b.vocal_start_ms) > (5 * STEP) as u64 || line < entry + 2 * bar
+            || m.in_fade_start_ms < line + bar / 2 || m.out_fade_start_ms <= line || swap.at_ms <= line + bar
+            || noise.window.start_ms >= line || noise.window.end_ms <= line || a.vocal_end_ms >= out(entry)
+            || !super::moves::no_drums(b, m.in_start_ms as f64, b.vocal_start_ms as f64) {
+            return;
+        }
+        m.in_fade_start_ms = entry;
+        m.in_fade_end_ms = line - bar / 4;
+        let window = Window { start_ms: line - bar, end_ms: line + bar / 2 };
+        let band = |db| Some(BandMove { window, db });
+        m.out_eq = Some(DeckEq { low: None, mid: band(-5.0), high: band(-2.5) });
+        m.noise = None;
+        m.reason = m.reason.replace("a riser into it", "opening call over the old groove");
+        m.takeover_ms = takeover(m, a, b);
+        return;
+    };
+    if ride.outgoing || ride.approach.is_some() || ride.db > -6.0 || m.in_fade_end_ms - m.in_fade_start_ms < 4_000 {
+        return;
+    }
     let onset = out(at);
     // Timed lyrics can miss a hummed ending or a pickup before the
     // first verse. Listen to both recordings where the faders open.
@@ -4841,6 +4865,33 @@ mod tests {
     }
 
     #[test]
+    fn let_the_first_word_replace_a_riser_over_a_drumless_intro() {
+        use crate::types::{NoiseSweep, Sweep};
+        let (mut m, mut a, mut b) = steady_pair();
+        a.vocal_end_ms = 40_000;
+        a.tail.as_mut().unwrap().parts = sung_parts(170..200);
+        b.head.as_mut().unwrap().parts = sung_parts(30..90);
+        b.head.as_mut().unwrap().parts[..30].fill(180);
+        (b.vocal_start_ms, b.vocal_end_ms) = (6_000, 30_000);
+        (m.in_delay_ms, m.in_fade_start_ms, m.in_fade_end_ms) = (2_000, 10_000, 11_500);
+        let window = Window { start_ms: 5_000, end_ms: 9_000 };
+        m.high_pass = Some(Sweep { start_ms: 5_000, end_ms: 9_000, from_hz: 40.0, to_hz: 300.0 });
+        m.low_pass = Some(Sweep { start_ms: 11_000, end_ms: 20_000, from_hz: 18_000.0, to_hz: 800.0 });
+        m.noise = Some(NoiseSweep { window, from_hz: 500.0, to_hz: 9_000.0, db: -18.0 });
+        let play = |b: &TrackAnalysis| {
+            let mut q = m.clone();
+            open_verse(&mut q, &a, b, a.duration_ms);
+            q
+        };
+        let q = play(&b);
+        assert!(q.in_fade_end_ms < 8_000 && q.noise.is_none());
+        assert_eq!(q.in_delay_ms, m.in_delay_ms);
+        assert_eq!(q.in_start_ms, m.in_start_ms);
+        b.head.as_mut().unwrap().parts[..30].fill(20);
+        assert!(play(&b).sounds_same(&m), "the intro has a groove of its own");
+    }
+
+    #[test]
     fn a_tempo_change_must_not_run_a_verse_behind_the_closed_fader() {
         use super::super::{ear, warp};
         use crate::types::{Beat, Glide};
@@ -4867,6 +4918,17 @@ mod tests {
 
         b.head.as_mut().unwrap().parts[3 * Edge::LEVELS + 20..][..6].fill(180);
         assert!(play(&b).is_none(), "a pause separates two phrases");
+        // The words and the drums confirm a breath inside one verse.
+        b.vocals.push(crate::types::VocalSpan { start_ms: 2_000, end_ms: 14_000 });
+        let verse = play(&b).unwrap();
+        assert!(verse.wall_of_in_song(2_000.0) >= verse.in_fade_end_ms as f64);
+        assert!(warp::entrance_holds(&verse, &warp::Kept::of(&a, &b), 12_000.0));
+        b.head.as_mut().unwrap().parts[10..20].fill(180);
+        assert!(play(&b).is_none(), "the pickup has no drums");
+        b.head.as_mut().unwrap().parts[10..20].fill(44);
+        b.vocals[0].end_ms = 3_800;
+        assert!(play(&b).is_none(), "the timed line stops before the gap");
+        b.vocals.clear();
         b.head.as_mut().unwrap().parts = sung_parts(10..100);
         b.head.as_mut().unwrap().parts[..Edge::LEVELS].fill(180);
         assert!(play(&b).is_none(), "the exposed voice has no beat");
