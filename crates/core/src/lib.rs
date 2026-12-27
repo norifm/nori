@@ -240,7 +240,7 @@ pub struct Core {
     /// Ratings set this session via Subsonic `setRating`, by item id (over `user_rating` on older records).
     ratings: Mutex<std::collections::HashMap<String, u8>>,
     remote: Mutex<std::sync::Weak<remote::Remote>>,
-    /// Star writes on their way to the source ([`Client::star_marked`]).
+    /// Favorite writes in press order at this source ([`Client::prepare_star`]).
     starring: Mutex<Vec<library::PendingStar>>,
     cache_revision: AtomicU64,
     /// Scopes paired-library validators to this open database.
@@ -352,10 +352,9 @@ impl Core {
     }
 
     /// Drops this session's star marks and the favourites listed: they were another account's.
+    #[cfg(any(feature = "plugins", test))]
     pub(crate) fn forget_marks(&self) {
-        self.starring.lock().clear();
-        *self.stars.lock() = Default::default();
-        *self.listed.lock() = Default::default();
+        self.clear_stars();
         self.ratings.lock().clear();
     }
 
@@ -714,8 +713,7 @@ impl Core {
         *self.home.lock() = None;
         self.shelves_answered.lock().clear();
         *self.board.lock() = Default::default();
-        self.starring.lock().clear();
-        *self.stars.lock() = Default::default();
+        self.clear_stars();
         Ok(())
     }
 

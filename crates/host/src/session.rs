@@ -535,6 +535,8 @@ struct AskedDownload {
 
 /// What a session opened its profile's account and members with, to open one again in place.
 struct Reopening {
+    /// The profiles we actually opened. An unchanged member keeps its pending writes.
+    members: parking_lot::Mutex<Vec<SavedServer>>,
     member_net: MemberNet,
     retake: Retake,
     /// The profile's own requests (offline: none go out).
@@ -663,15 +665,17 @@ impl Session {
         let cover_net = CoverNet::over(o.http.clone());
         // A source that can't open here (its plugin off) is left out until the profile opens again.
         let servers = o.queue.settings.prefs(|p| p.servers.clone());
+        let mut members = Vec::new();
         for source in nori_core::settings::group_members(servers, o.profile.clone()) {
             let own = (o.member_net)(&source.id).filter(|_| !o.offline).unwrap_or_else(|| transport.clone());
-            if let Err(e) = core.clone().open_source(db.clone(), source, own, cover_net.clone()) {
-                nori_core::alog::info(&format!("a source of the profile did not open: {e}"));
+            match core.clone().open_source(db.clone(), source.clone(), own, cover_net.clone()) {
+                Ok(_) => members.push(source),
+                Err(e) => nori_core::alog::info(&format!("a source of the profile did not open: {e}")),
             }
         }
         let client = Client::new(core.clone(), transport.clone(), cover_net.clone());
         client.set_profile(net(&o.profile));
-        let reopening = Reopening { member_net: o.member_net, retake: o.retake, transport, cover_net: cover_net.clone() };
+        let reopening = Reopening { members: parking_lot::Mutex::new(members), member_net: o.member_net, retake: o.retake, transport, cover_net: cover_net.clone() };
         // Plugins reach the open profile: its session, its songs' URLs for a cast.
         #[cfg(feature = "plugins")]
         o.kinds.open_client(client.clone());
@@ -2185,12 +2189,19 @@ impl Handle {
             return false;
         }
         let r = &self.reopening;
+        if id != self.profile_id && r.members.lock().contains(&saved) {
+            return true;
+        }
         (r.retake)(&open, &prefs.servers);
         let opened = if id == self.profile_id {
             self.core.configure_profile(saved.clone()).map(|()| self.client.set_profile(net(&saved)))
         } else {
             let door = (r.member_net)(id).filter(|_| !self.offline).unwrap_or_else(|| r.transport.clone());
-            self.core.clone().open_source(self.db.to_string_lossy().into_owned(), saved, door, r.cover_net.clone()).map(drop)
+            self.core.clone().open_source(self.db.to_string_lossy().into_owned(), saved.clone(), door, r.cover_net.clone()).map(|_| {
+                let mut members = r.members.lock();
+                members.retain(|p| p.id != id);
+                members.push(saved);
+            })
         };
         match opened {
             Ok(()) => {
@@ -2262,11 +2273,19 @@ impl Handle {
         if !self.rules().stars {
             return;
         }
-        let (client, out, hearts) = (self.client.clone(), self.out.clone(), self.hearts());
+        let out = self.out.clone();
+        self.write_star(ItemKey { source, id }, kind, on, move |e| out(Said::Note(Note::StarFailed(e))));
+    }
+
+    fn write_star(&self, key: ItemKey, kind: Starrable, on: bool, failed: impl FnOnce(NetError) + Send + 'static) {
+        // The executor may poll the next press first.
+        let press = self.client.clone().prepare_star(key.source, kind, key.id, on, self.hearts());
         self.run(async move {
-            if let Err(e) = client.star_in(source, kind, id, on, hearts).await {
-                out(Said::Note(Note::StarFailed(e)));
-            }
+            let result = match press {
+                Ok(press) => press.send().await,
+                Err(e) => Err(e),
+            };
+            if let Err(e) = result { failed(e); }
         });
     }
 
@@ -2572,12 +2591,7 @@ impl Handle {
         let Some(key) = self.remotes.get().and_then(|r| r.star_asked(id, source)) else {
             return nori_core::alog::info("remote: star not kept: songs of two sources in the queue have its id");
         };
-        let (client, hearts) = (self.client.clone(), self.hearts());
-        self.run(async move {
-            if let Err(e) = client.star_in(key.source, Starrable::Song, key.id, on, hearts).await {
-                nori_core::alog::info(&format!("remote: star not kept: {e}"));
-            }
-        });
+        self.write_star(key, Starrable::Song, on, |e| nori_core::alog::info(&format!("remote: star not kept: {e}")));
     }
 
     /// After a queue edit: tells the engine and schedules a save.
@@ -3075,6 +3089,53 @@ mod tests {
         assert!(s.rules().feed, "the plugin's own rules");
     }
 
+    #[cfg(feature = "plugins")]
+    #[test]
+    fn saving_new_plugin_credentials_retires_queued_favorites() {
+        use futures_util::FutureExt;
+        use nori_plugins::testing::{fixture, Quiet, FIXTURE};
+
+        let dir = nori_testdir::TempDir::new("host-favorite-profile");
+        let settings = nori_core::settings_store::Settings::new();
+        let mut prefs = settings.open(&db_path(dir.path())).unwrap();
+        let profile = SavedServer {
+            id: "p".into(), name: "ended".into(), user: "Ada".into(),
+            kind: nori_core::settings::ServerKind::Plugin { id: FIXTURE.into() }, ..Default::default()
+        };
+        (prefs.servers, prefs.active_server_id, prefs.remote_control) = (vec![profile.clone()], profile.id.clone(), false);
+        settings.put(prefs.clone());
+        let plugins = nori_plugins::open(dir.join("plugins"), settings.clone(), Arc::new(Quiet));
+        plugins.install(&fixture("")).unwrap();
+        plugins.turn(FIXTURE.into(), true);
+        let kinds = nori_core::providers::Kinds::with_plugins(plugins);
+        let queue = Arc::new(nori_core::queue::Session::new(settings.clone()));
+        let s = Session::open(Open { offline: true, kinds, ..test_open(queue, dir.path(), profile, Box::new(test_card::Card::new())) }).unwrap();
+        let resume = || {
+            // The fixture resumes the account on the first read.
+            block_on(s.client.rules_settled());
+            block_on(s.client.read_now(Read::SongById { id: "who".into() })).unwrap();
+            assert!(!s.rules().stars_here);
+        };
+        resume();
+        let press = |on| s.client.clone().prepare_star(None, Starrable::Song, "who".into(), on, s.hearts()).unwrap();
+        let (add, remove) = (press(true), press(false));
+        let mut waiting = std::pin::pin!(remove.send());
+        assert!(waiting.as_mut().now_or_never().is_none());
+        assert!(s.profile_saved("p"));
+        assert!(!s.rules().stars_here, "an unchanged save keeps the resumed plugin session");
+        assert!(!s.core.starred(Starrable::Song, "who", true), "unchanged credentials keep the mark");
+        assert!(waiting.as_mut().now_or_never().is_none(), "the same account keeps its queue");
+
+        prefs.servers[0].user = "Bea".into();
+        settings.put(prefs);
+        assert!(s.profile_saved("p"));
+        resume();
+        drop(add);
+        assert!(matches!(block_on(waiting), Err(NetError::Api { reason, .. }) if reason.contains("pending favorite")));
+        assert!(s.core.starred(Starrable::Song, "who", true), "the new account has no pending unstar");
+        s.close();
+    }
+
     /// A sync is said as it starts and as it ends, and runs in between: a client follows it by that.
     #[test]
     fn a_sync_is_said_as_it_starts_and_ends() {
@@ -3297,6 +3358,82 @@ mod tests {
             // A definite refusal, so network recovery does not repeat the request.
             Err(nori_engine::OpenError::Status(404))
         }
+    }
+
+    #[test]
+    fn saving_an_unchanged_member_keeps_its_favorite_queue() {
+        use futures_util::FutureExt;
+        let dir = nori_testdir::TempDir::new("host-member-favorites");
+        let (queue, group) = saved_group(dir.path());
+        let server = Arc::new(Asked::default());
+        let s = Session::open(Open { http: server.clone(), ..test_open(queue, dir.path(), group, Box::new(test_card::Card::new())) }).unwrap();
+        let press = |on| s.client.clone().prepare_star(Some("nd1".into()), Starrable::Song, "1".into(), on, s.hearts()).unwrap();
+        let (add, remove) = (press(true), press(false));
+        let mut waiting = std::pin::pin!(remove.send());
+        assert!(waiting.as_mut().now_or_never().is_none());
+        assert!(s.profile_saved("nd1"));
+        assert!(waiting.as_mut().now_or_never().is_none());
+        let last = press(true);
+        let mut last = std::pin::pin!(last.send());
+        assert!(last.as_mut().now_or_never().is_none(), "a new press joins the same queue");
+        block_on(add.send()).unwrap();
+        block_on(waiting).unwrap();
+        block_on(last).unwrap();
+        assert_eq!(server.of("http://own/rest/star?"), 2);
+        assert_eq!(server.of("http://own/rest/unstar?"), 1);
+        s.close();
+    }
+
+    #[test]
+    fn forwarded_favorites_keep_press_order_when_tasks_run_in_reverse() {
+        use futures_util::FutureExt;
+        use nori_core::remote::RemotePlayer;
+        use nori_tasks::{Sleep, Task};
+
+        // Capture just the tasks dispatched by the two commands on this thread.
+        struct Dispatch {
+            other: Arc<dyn Tasks>,
+            caller: std::thread::ThreadId,
+            held: parking_lot::Mutex<Option<Vec<Task>>>,
+        }
+        impl Tasks for Dispatch {
+            fn spawn(&self, task: Task) {
+                if std::thread::current().id() == self.caller {
+                    if let Some(held) = self.held.lock().as_mut() {
+                        held.push(task);
+                        return;
+                    }
+                }
+                self.other.spawn(task);
+            }
+            fn sleep(&self, after: nori_time::Duration) -> Sleep { self.other.sleep(after) }
+        }
+
+        let dir = nori_testdir::TempDir::new("host-forwarded-favorites");
+        let (queue, group) = saved_group(dir.path());
+        let mut prefs = queue.settings.current().unwrap();
+        prefs.remote_control = true;
+        queue.settings.put(prefs);
+        let server = Arc::new(Asked::default());
+        let tasks = Arc::new(Dispatch { other: crate::tasks(), caller: std::thread::current().id(), held: Default::default() });
+        let s = Session::open(Open { http: server.clone(), tasks: tasks.clone(), ..test_open(queue, dir.path(), group, Box::new(test_card::Card::new())) }).unwrap();
+        let player = crate::remote::HostPlayer(s.h.clone());
+        *tasks.held.lock() = Some(Vec::new());
+        for on in [true, false] {
+            player.apply(Op::Star { id: "1".into(), source: Some("nd1".into()), on });
+            assert_eq!(s.core.starred_in(Some("nd1".into()), Starrable::Song, "1", !on), on);
+        }
+        let mut writes = tasks.held.lock().take().unwrap();
+        assert_eq!(writes.len(), 2);
+        let mut remove = writes.pop().unwrap();
+        assert!(remove.as_mut().now_or_never().is_none());
+        assert_eq!(server.of("http://own/rest/unstar?"), 0);
+        writes.pop().unwrap().now_or_never().expect("the first write can run");
+        assert_eq!(server.of("http://own/rest/star?"), 1);
+        remove.now_or_never().expect("the second write can now run");
+        assert_eq!(server.of("http://own/rest/unstar?"), 1);
+        assert!(!s.core.starred_in(Some("nd1".into()), Starrable::Song, "1", true));
+        s.close();
     }
 
     #[test]

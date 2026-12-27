@@ -331,7 +331,7 @@ class Nori private constructor(private val context: Context) {
         if (lazySources.isInitialized()) sources.setStreamLimitMb(settings.effective.value.cacheMb)
     }
 
-    val library = Library(::core, ::client, { coreNow }, { clientNow }) { owner, change ->
+    val library = Library(::core, ::client, { coreNow }, { clientNow }, { remotes.favoriteCalls }) { owner, change ->
         opened?.takeIf { it.client === owner }?.let { downloads.kept(it.core, change) }
     }
     /** The playlist import under way, which goes on while the app is away. */

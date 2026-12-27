@@ -8189,11 +8189,18 @@ mod tests {
                 assert!(paired.as_mut().now_or_never().is_none());
             }
             wire.release();
-            wire.answer(if member_first { REFUSED } else { OK });
-            assert_eq!(block(local).is_err(), member_first);
-            assert!(announced_favorites(&sends).is_empty());
             wire.answer(OK);
-            block(paired).unwrap();
+            if member_first {
+                block(paired).unwrap();
+                assert!(announced_favorites(&sends).is_empty());
+                wire.answer(REFUSED);
+                assert!(block(local).is_err());
+            } else {
+                block(local).unwrap();
+                assert!(announced_favorites(&sends).is_empty());
+                wire.answer(OK);
+                block(paired).unwrap();
+            }
             assert_eq!(announced_favorites(&sends), [false]);
         }
         remote.stop();
@@ -8212,7 +8219,7 @@ mod tests {
         let favorites = crate::cache_policy::Read::StarredItems;
         wire.answer(r#"{"subsonic-response":{"status":"ok","starred2":{}}}"#);
         block(source.read_each(favorites.clone(), |_| {})).unwrap();
-        for latest_first in [false, true] {
+        for poll_latest_first in [false, true] {
             for (peer, removed, added, expected) in [
                 (Some(true), false, false, true),
                 (Some(false), false, false, false),
@@ -8233,21 +8240,23 @@ mod tests {
                 assert!(add.as_mut().now_or_never().is_none());
                 assert!(shown(), "the latest press shows immediately");
                 wire.release();
-                let mut answers = [(remove, removed), (add, added)];
-                if latest_first { answers.reverse(); }
-                for (i, (write, ok)) in answers.into_iter().enumerate() {
+                if poll_latest_first {
+                    assert!(add.as_mut().now_or_never().is_none(), "the second write still waits for the first");
+                    assert!(announced().is_empty());
+                }
+                for (i, (write, ok)) in [(remove, removed), (add, added)].into_iter().enumerate() {
                     wire.answer(if ok { OK } else { REFUSED });
                     assert_eq!(block(write).is_ok(), ok);
                     if i == 0 {
                         // The mirror can still show the old heart after the server accepted the removal.
-                        if !latest_first && removed {
+                        if !poll_latest_first && removed {
                             remote.marked(vec![wire::LibraryMark { kind: Song, id: "1".into(), source: Some("a".into()), on: true }], MarkOrigin::Peer);
                         }
-                        assert_eq!(shown(), !latest_first || added, "the other press is still pending");
+                        assert!(shown(), "the other press is still pending");
                         assert!(source.star_on_its_way(&favorites).unwrap(), "keep cached reads until both writes finish");
                     }
                 }
-                assert_eq!(announced(), [expected], "peer {peer:?}, latest first {latest_first}, removed {removed}, added {added}");
+                assert_eq!(announced(), [expected], "peer {peer:?}, polled latest first {poll_latest_first}, removed {removed}, added {added}");
                 assert_eq!(shown(), expected);
                 assert!(!source.star_on_its_way(&favorites).unwrap());
             }
@@ -8256,6 +8265,12 @@ mod tests {
         wire.answer(OK);
         block(press(false)).unwrap();
         assert_eq!(announced(), [false]);
+        let reserved = group.clone().prepare_star(Some("a".into()), Song, "1".into(), true, Arc::new(Quiet)).unwrap();
+        remote.marked(vec![wire::LibraryMark { kind: Song, id: "1".into(), source: Some("a".into()), on: true }], MarkOrigin::Mirror);
+        assert!(shown());
+        drop(reserved);
+        assert!(!shown(), "a stale mirror cannot confirm an undispatched press");
+        assert!(announced().is_empty());
         *wire.held.lock() = true;
         let mut add = std::pin::pin!(press(true));
         assert!(add.as_mut().now_or_never().is_none());
@@ -8265,6 +8280,24 @@ mod tests {
         assert!(block(add).is_err());
         assert_eq!(announced(), [false]);
         assert!(!shown());
+        // A second reservation inherits the first one's deferred mark. Neither write leaves.
+        let reserve = |on| group.clone().prepare_star(Some("a".into()), Song, "1".into(), on, Arc::new(Quiet)).unwrap();
+        for (origin, expected) in [(MarkOrigin::Mirror, false), (MarkOrigin::Peer, true)] {
+            for newest_first in [true, false] {
+                wire.answer(OK);
+                block(press(false)).unwrap();
+                assert_eq!(announced(), [false]);
+                let add = reserve(true);
+                remote.marked(vec![wire::LibraryMark { kind: Song, id: "1".into(), source: Some("a".into()), on: true }], origin);
+                let remove = reserve(false);
+                let (first, last) = if newest_first { (remove, add) } else { (add, remove) };
+                drop(first);
+                assert_eq!(shown(), newest_first, "the remaining press stays visible");
+                drop(last);
+                assert_eq!(shown(), expected, "only an explicit peer change survives both cancellations");
+                assert!(announced().is_empty());
+            }
+        }
         // The latest snapshot can differ from both the earlier mark and the pending press.
         for (id, refused, previous, first) in [
             ("2", true, None, MarkOrigin::Mirror),

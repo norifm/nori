@@ -497,7 +497,7 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     }
 
     fun star(song: Song, on: Boolean) = attempt(null) {
-        if (!nori.remotes.starWherePlaying(song.key, on)) nori.library.star(StarKind.SONG, song.id, on, song.source)
+        nori.remotes.starWherePlaying(on) { song.key }
     }
     fun starAlbum(album: Album, on: Boolean) = attempt(null) { nori.library.star(StarKind.ALBUM, album.id, on, album.source) }
     fun starArtist(artist: Artist, on: Boolean) = attempt(null) { nori.library.star(StarKind.ARTIST, artist.id, on, artist.source) }

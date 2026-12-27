@@ -135,6 +135,12 @@ pub trait Provider: Send + Sync {
     /// Sends one change.
     async fn write(&self, client: &Client, w: Write) -> NetResult<()>;
 
+    /// A reserved favorite. A provider with its own worker can check the ticket
+    /// again when the write reaches the account.
+    async fn write_star(&self, client: &Client, w: Write, _ticket: Arc<()>) -> NetResult<()> {
+        self.write(client, w).await
+    }
+
     /// Where song `id` streams from at quality `q`.
     fn stream(&self, client: &Client, id: String, q: StreamQuality) -> Stream;
 
@@ -1878,7 +1884,6 @@ impl Client {
     pub async fn choose_identity(&self, index: u32) -> NetResult<()> {
         self.core.provider().choose_identity(self, index).await?;
         self.core.evict_with_home("")?;
-        self.core.forget_marks();
         Ok(())
     }
 }

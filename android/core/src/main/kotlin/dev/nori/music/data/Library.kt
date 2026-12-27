@@ -79,6 +79,7 @@ class Library(
     /** The core and the client when the profile is open, else null, for the main thread ([dev.nori.music.Nori.coreNow]). */
     private val coreNow: () -> Core?,
     private val clientNow: () -> Client?,
+    private val favoriteCalls: () -> kotlinx.coroutines.CoroutineDispatcher,
     /** A write or sync can outlive its profile. Keep the client that produced the change with it. */
     private val keptChanged: (Client, dev.nori.music.ffi.transfers.KeptChange) -> Unit,
 ) {
@@ -399,19 +400,24 @@ class Library(
     /** Replays queued writes. Stops at the first network failure; a write the server rejects is dropped. */
     suspend fun flushPending() = withContext(Dispatchers.IO) { lifted { client.flushPending() } }
 
-    /** Stars or unstars an item of the profile's [source] (null: its own) in that source (the core's `star_in`). */
-    suspend fun star(kind: StarKind, id: String, on: Boolean, source: String?) {
-        // The core puts the mark up before it asks the server, so the heart fills under the finger, and
-        // puts the one from before back if the server refuses (offline is not refusing: the core keeps
-        // those and replays them), telling each time the marks move (`Client::star_in`).
-        val shown = object : StarsShown {
-            override fun moved() = marksMoved()
+    suspend fun star(kind: StarKind, id: String, on: Boolean, source: String?) =
+        star(kind, on) { ItemKey(source, id) }
+
+    /** Route and reserve in one turn on the remote worker. Only the write leaves for IO.
+     * [local] returns null when another device handles the press or the source is ambiguous. */
+    internal suspend fun star(kind: StarKind, on: Boolean, local: (Client) -> ItemKey?) {
+        val opened = clientNow()
+        withContext(favoriteCalls()) {
+            val owner = opened ?: client
+            if (owner !== clientNow()) return@withContext
+            val key = local(owner) ?: return@withContext
+            lifted { owner.prepareStar(key.source, kind.target, key.id, on, sealsMoved) }.use { press ->
+                withContext(Dispatchers.IO) { lifted { press.send() } }
+            }
+            // Now the server has it, so the lists that come from it can be asked again.
+            _starsVersion.update { it + 1 }
+            if (kind == StarKind.PLAYLIST) _playlistsVersion.update { it + 1 }
         }
-        withContext(Dispatchers.IO) { lifted { client.starIn(source, kind.target, id, on, shown) } }
-        // Now the server has it, so the lists that come from it can be asked again; a playlist's seal moves it
-        // in the lists of playlists too (the Favorite order, Home's favorite playlists).
-        _starsVersion.update { it + 1 }
-        if (kind == StarKind.PLAYLIST) _playlistsVersion.update { it + 1 }
     }
 
     /** Bumped when a playlist is made, added to or deleted, so the lists of playlists read again (the core has dropped the stale answer). */

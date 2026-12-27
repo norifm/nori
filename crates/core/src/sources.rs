@@ -75,13 +75,21 @@ impl Core {
         }
         self.session.db.source_opened(id.clone(), &client.core.session.db);
         client.core.watch_rules(Some(Arc::new(MemberRules(Arc::downgrade(self)))));
-        {
+        let replaced = {
             let mut sources = self.sources.write();
             match sources.iter_mut().find(|s| s.id == id) {
-                Some(open) => open.client = client,
-                None => sources.push(Source { id, client }),
+                Some(open) => {
+                    let old = std::mem::replace(&mut open.client, client);
+                    (!Arc::ptr_eq(&old.core, &open.client.core)).then_some(old)
+                }
+                None => {
+                    sources.push(Source { id, client });
+                    None
+                }
             }
-        }
+        };
+        // A queued press must not leave through a member's retired connection.
+        if let Some(old) = replaced { old.core.clear_stars(); }
         self.members_ruled();
         Ok(())
     }
@@ -1466,10 +1474,10 @@ impl Client {
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Client {
-    /// Stars or unstars an item of `source` in that source ([`Client::star_marked`]); `marked` is told
+    /// Stars or unstars an item of `source` in that source ([`Client::prepare_star`]); `marked` is told
     /// each time its marks move.
     pub async fn star_in(self: Arc<Self>, source: Option<String>, kind: Starrable, id: String, on: bool, marked: Arc<dyn crate::library::StarsShown>) -> NetResult<()> {
-        self.in_source(&source)?.star_marked(&self, kind, ItemKey { source, id }, on, marked).await
+        self.prepare_star(source, kind, id, on, marked)?.send().await
     }
 
     /// Whether the profile may change `playlist`: nori's own always; a source's as
@@ -2302,7 +2310,9 @@ pub(crate) mod tests {
         let wire = Arc::new(Fake::default());
         let again = Client::new(core, wire.clone(), Default::default());
         again.set_profile(NetProfile { url: "http://a".into(), ..Default::default() });
+        let press = g.clone().prepare_star(Some("a".into()), Starrable::Song, "1".into(), true, Arc::new(Unseen)).unwrap();
         g.core.source_added("a".into(), again.clone()).unwrap();
+        assert!(block(press.send()).is_err(), "a press from before the change stays off both connections");
         let open: Vec<String> = g.core.others().into_iter().map(|(id, _)| id).collect();
         assert_eq!(open, ["a", "b"]);
         assert!(g.core.source("a").is_some_and(|c| Arc::ptr_eq(&c, &again)), "the member as opened again");
@@ -3140,6 +3150,143 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn favorite_writes_wait_only_for_the_same_item_in_the_same_source() {
+        use crate::client::{tests::OK, Starrable::{Album, Song}};
+        use futures_util::FutureExt;
+        let (_dir, home, own, second, wire) = two_accounts();
+        let press = |kind, id: &str, on| home.clone().star_in(Some("acct2".into()), kind, id.into(), on, Arc::new(Unseen));
+        wire.route("/star?", OK);
+        wire.route("/unstar?", OK);
+        own.route("/unstar?", OK);
+        *wire.held_route.lock() = Some("/star?".into());
+        let mut add = std::pin::pin!(press(Song, "1", true));
+        assert!(add.as_mut().now_or_never().is_none());
+        let mut remove = std::pin::pin!(press(Song, "1", false));
+        assert!(remove.as_mut().now_or_never().is_none(), "unstar must not overtake the held star");
+        assert!(!second.core.starred(Song, "1", true), "the latest press shows immediately");
+        for (kind, id) in [(Album, "1"), (Song, "2")] {
+            press(kind, id, false).now_or_never().expect("another item can write").unwrap();
+        }
+        home.star(Song, "1".into(), false, Arc::new(Unseen)).now_or_never().expect("another source can write").unwrap();
+        assert!(own.asked().iter().any(|u| u.contains("/unstar?")));
+        let writes = || wire.asked().into_iter().filter(|u| u.contains("id=1") && u.contains("star?"))
+            .map(|u| u.contains("/star?")).collect::<Vec<_>>();
+        assert_eq!(writes(), [true]);
+        wire.release();
+        block(add).unwrap();
+        assert!(!second.core.starred(Song, "1", true));
+        remove.now_or_never().expect("the next write is ready").unwrap();
+        assert_eq!(writes(), [true, false]);
+    }
+
+    #[test]
+    fn canceling_a_favorite_releases_only_the_next_write() {
+        use crate::client::{tests::OK, Starrable::Song};
+        use futures_util::FutureExt;
+        let (c, wire) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
+        let press = |on| c.clone().prepare_star(None, Song, "1".into(), on, Arc::new(Unseen)).unwrap();
+        wire.route("/unstar?", OK);
+        *wire.held_route.lock() = Some("/star?".into());
+        let (first, middle, last) = (press(true), press(true), press(false));
+        let mut last = std::pin::pin!(last.send());
+        assert!(last.as_mut().now_or_never().is_none());
+        let mut first = Box::pin(first.send());
+        assert!(first.as_mut().now_or_never().is_none());
+        let mut middle = Box::pin(middle.send());
+        assert!(middle.as_mut().now_or_never().is_none());
+        drop(middle);
+        // Observe the wake itself. Polling by hand alone could mask a stranded task.
+        struct Woke(Arc<Core>, std::sync::atomic::AtomicBool);
+        impl std::task::Wake for Woke {
+            fn wake(self: Arc<Self>) {
+                assert!(self.0.starring.try_lock().is_some());
+                self.1.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        let woke = Arc::new(Woke(c.core.clone(), Default::default()));
+        let waker = std::task::Waker::from(woke.clone());
+        assert!(std::future::Future::poll(last.as_mut(), &mut std::task::Context::from_waker(&waker)).is_pending(), "canceling the middle cannot bypass the head");
+        drop(first);
+        assert!(woke.1.load(std::sync::atomic::Ordering::Relaxed));
+        last.now_or_never().expect("canceling the head releases the next press").unwrap();
+        assert_eq!(wire.asked().len(), 2);
+        assert!(!c.core.starred(Song, "1", true));
+        assert!(c.core.starring.lock().is_empty());
+    }
+
+    #[test]
+    fn queued_favorites_cannot_follow_a_new_api_key_without_a_username() {
+        use crate::client::{tests::OK, Starrable::Song};
+        use futures_util::FutureExt;
+        let (c, wire) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
+        let save = |key: &str| c.core.configure(crate::ServerConfig {
+            url: "http://nd".into(), api_key: Some(key.into()), ..Default::default()
+        }).unwrap();
+        save("A");
+        wire.route("/star?", OK);
+        wire.route("/unstar?", OK);
+        *wire.held_route.lock() = Some("/star?".into());
+        let mut add = std::pin::pin!(c.star(Song, "1".into(), true, Arc::new(Unseen)));
+        assert!(add.as_mut().now_or_never().is_none());
+        assert!(wire.asked().iter().any(|u| u.contains("/star?apiKey=A&")));
+        let mut remove = std::pin::pin!(c.star(Song, "1".into(), false, Arc::new(Unseen)));
+        assert!(remove.as_mut().now_or_never().is_none());
+        save("A");
+        assert!(remove.as_mut().now_or_never().is_none(), "saving the same key keeps the queue");
+        save("B");
+        wire.release();
+        block(add).unwrap();
+        assert!(block(remove).is_err());
+        assert!(!wire.asked().iter().any(|u| u.contains("/unstar?")));
+        block(c.star(Song, "1".into(), false, Arc::new(Unseen))).unwrap();
+        assert!(wire.asked().iter().any(|u| u.contains("/unstar?apiKey=B&")));
+    }
+
+    #[test]
+    fn queued_favorites_never_reach_a_new_account() {
+        use crate::client::{tests::OK, Starrable::Song};
+        use futures_util::FutureExt;
+        let (c, wire) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
+        let press = |on| c.clone().prepare_star(None, Song, "1".into(), on, Arc::new(Unseen)).unwrap();
+        wire.route("/unstar?", OK);
+        let (head, next) = (press(true), press(false));
+        let mut next = std::pin::pin!(next.send());
+        assert!(next.as_mut().now_or_never().is_none());
+        c.core.forget_marks();
+        assert!(next.now_or_never().expect("the old waiter is released").is_err());
+        assert!(block(head.send()).is_err(), "an undispatched press belongs to the old account");
+        assert!(wire.asked().is_empty());
+        assert_eq!(c.core.stars.lock().get(Song, "1"), None);
+        drop(press(true));
+        assert_eq!(c.core.stars.lock().get(Song, "1"), None, "a press dropped before dispatch never left");
+        block(press(false).send()).unwrap();
+        assert_eq!(wire.asked().len(), 1);
+    }
+
+    #[test]
+    fn a_forwarded_favorite_supersedes_a_waiting_local_write() {
+        use crate::client::{tests::OK, Starrable::Song};
+        use futures_util::FutureExt;
+        let (c, wire) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
+        wire.route("/star?", OK);
+        wire.route("/unstar?", OK);
+        *wire.held_route.lock() = Some("/star?".into());
+        let press = |on| c.star(Song, "1".into(), on, Arc::new(Unseen));
+        let mut first = std::pin::pin!(press(true));
+        let mut waiting = std::pin::pin!(press(false));
+        assert!(first.as_mut().now_or_never().is_none());
+        assert!(waiting.as_mut().now_or_never().is_none());
+        c.core.mark_from_device(&c, Song, crate::ItemKey::own("1"), true, crate::library::MarkOrigin::LocalPress);
+        wire.release();
+        block(first).unwrap();
+        block(waiting).unwrap();
+        assert!(!wire.asked().iter().any(|u| u.contains("/unstar?")));
+        assert!(c.core.starred(Song, "1", false));
+        block(press(false)).unwrap();
+        assert_eq!(wire.asked().iter().filter(|u| u.contains("/unstar?")).count(), 1);
+    }
+
+    #[test]
     fn only_the_pending_favorite_defers_a_peer_change() {
         use crate::library::MarkOrigin;
         use futures_util::FutureExt;
@@ -3170,13 +3317,16 @@ pub(crate) mod tests {
 
         let mut old = std::pin::pin!(remove());
         assert!(old.as_mut().now_or_never().is_none());
-        wire.answer(crate::client::tests::OK);
-        block(second.star(Starrable::Song, "1".into(), true, Arc::new(Unseen))).unwrap();
-        wire.answer(crate::client::tests::OK);
+        let mut latest = std::pin::pin!(second.star(Starrable::Song, "1".into(), true, Arc::new(Unseen)));
+        assert!(latest.as_mut().now_or_never().is_none());
         wire.release();
-        block(old).unwrap();
+        for write in [routed, old] {
+            wire.answer(crate::client::tests::OK);
+            block(write).unwrap();
+            assert!(second.core.starred(Starrable::Song, "1", false), "the newer press stays visible");
+        }
         wire.answer(crate::client::tests::OK);
-        block(routed).unwrap();
+        block(latest).unwrap();
         assert!(second.core.starred(Starrable::Song, "1", false), "the newer press stands");
     }
 

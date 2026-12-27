@@ -162,11 +162,18 @@ impl Provider for HostedProvider {
     }
 }
 
-/// A fresh answer from the device holding the files supersedes earlier presses on this one.
+/// A fresh answer from the device holding the files supersedes settled presses on this one.
 /// Cached pages and the reading device's own playlist seals never change a press.
 fn owner_marks(core: &Core, read: &Read, page: &mut Page) {
-    use crate::client::Starrable;
+    // A press can already be visible before its task has taken the likes lock.
+    let pending = core.starring.lock();
     let mut marks = core.stars.lock();
+    follow_owner(core, read, page, &mut marks);
+    for press in pending.iter() { press.keep_visible(&mut marks); }
+}
+
+fn follow_owner(core: &Core, read: &Read, page: &mut Page, marks: &mut crate::stars::Marks) {
+    use crate::client::Starrable;
     if let (Read::StarredItems, Page::StarredPage { v }) = (read, &*page) {
         marks.follow(v);
         return;

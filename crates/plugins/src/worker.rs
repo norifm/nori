@@ -192,19 +192,33 @@ impl Turns {
     }
 }
 
+#[derive(Default)]
+struct Openings {
+    /// A fresh instance resumes whichever profile the worker served last.
+    last: Option<Arc<Opening>>,
+    /// Each profile's last explicit opening, even across replacement cores.
+    profiles: BTreeMap<String, std::sync::Weak<Opening>>,
+}
+
 /// How a handle's calls run: as the profile it serves, their requests through its connections.
 #[derive(Clone)]
 struct Served {
     serves: Option<Arc<Opening>>,
     through: Option<Arc<dyn nori_net::transport::Transport>>,
-    opening: Arc<Mutex<Option<Arc<Opening>>>>,
+    opening: Arc<Mutex<Openings>>,
 }
 
 impl Served {
+    fn current(&self) -> bool {
+        self.serves.as_ref().is_some_and(|open| {
+            crate::held(&self.opening).profiles.get(&open.profile).is_some_and(|p| p.ptr_eq(&Arc::downgrade(open)))
+        })
+    }
+
     fn run<R>(&self, running: &mut Option<Running>, job: impl FnOnce(&mut Option<Running>) -> R) -> R {
         if let Some(serves) = &self.serves {
             serves.open(running);
-            *self.opening.lock().unwrap_or_else(PoisonError::into_inner) = Some(serves.clone());
+            crate::held(&self.opening).last = Some(serves.clone());
         }
         if let Some(r) = running.as_mut() {
             r.store.data_mut().through = self.through.clone();
@@ -271,8 +285,7 @@ impl<R: Send + 'static, F: Fn(&mut Store<Host>, &Exports) -> wasmtime::Result<R>
 pub struct Worker {
     jobs: mpsc::Sender<Queued>,
     home: Option<Arc<HomeChoices>>,
-    /// The profile the instance served last: a fresh one opens it before its calls.
-    opening: Arc<Mutex<Option<Arc<Opening>>>>,
+    opening: Arc<Mutex<Openings>>,
     /// The profile this handle's calls are made for ([`Worker::serving`]).
     serves: Option<Arc<Opening>>,
     /// The connections this handle's calls' requests go through ([`Worker::through`]).
@@ -306,7 +319,7 @@ impl Worker {
         let home = if provider { HomeChoices::load(&manifest, &dir) } else { None };
         let (jobs, came) = mpsc::channel::<Queued>();
         let name = format!("plugin {}", manifest.id);
-        let opening: Arc<Mutex<Option<Arc<Opening>>>> = Arc::default();
+        let opening: Arc<Mutex<Openings>> = Arc::default();
         let told = opening.clone();
         let waiting = Arc::new(AtomicUsize::new(0));
         let mut turns = Turns::new(came, waiting.clone());
@@ -341,7 +354,7 @@ impl Worker {
                         if running.is_none() && starts.due(Instant::now()) {
                             running = make().map_err(|e| nori_model::alog::info(&format!("plugin {}: can't start: {e}", manifest.id))).ok();
                             starts.tried(running.is_some(), Instant::now());
-                            let open = told.lock().unwrap_or_else(PoisonError::into_inner).clone();
+                            let open = crate::held(&told).last.clone();
                             if let Some(open) = open {
                                 open.open(&mut running);
                             }
@@ -406,6 +419,11 @@ impl Worker {
     pub fn reopen(&self) {
         let served = self.served();
         let job = Job::once(move |running| {
+            if let Some(open) = &served.serves {
+                let mut openings = crate::held(&served.opening);
+                openings.profiles.retain(|_, p| p.strong_count() > 0);
+                openings.profiles.insert(open.profile.clone(), Arc::downgrade(open));
+            }
             if let Some(r) = running.as_mut() {
                 r.store.data_mut().opened = None;
             }
@@ -467,25 +485,39 @@ impl Worker {
     /// budget spent). Dropped before its answer, the call is skipped, or, begun, its requests are dropped
     /// ([`crate::host::Caller`]).
     pub async fn call<R: Send + 'static>(&self, f: impl FnOnce(&mut Store<Host>, &Exports) -> wasmtime::Result<R> + Send + 'static) -> Option<R> {
+        self.call_checked(false, move |s, x| f(s, x).map(Some)).await.flatten()
+    }
+
+    /// Like [`Worker::call`], but a pending change can be withdrawn (Some(None)).
+    /// Check the explicit opening on the worker before a retired call can reopen
+    /// its old account. The caller checks its own reservation just before writing.
+    pub async fn call_checked<R: Send + 'static>(&self, require_current: bool, f: impl FnOnce(&mut Store<Host>, &Exports) -> wasmtime::Result<Option<R>> + Send + 'static) -> Option<Option<R>> {
         let (tx, rx) = futures_channel::oneshot::channel();
         let caller = Arc::new(Caller::default());
         let answering = caller.clone();
-        self.queue(self.job(move |running| {
-            // Its caller has gone: the thread goes on to what is still awaited.
-            if tx.is_canceled() {
+        let served = self.served();
+        self.queue(Job::once(move |running| {
+            if require_current && !served.current() {
+                let _ = tx.send(None);
                 return;
             }
-            let attach = |running: &mut Option<Running>, c: Option<Arc<Caller>>| {
-                if let Some(r) = running.as_mut() {
-                    r.store.data_mut().started.answering(c);
+            served.run(running, |running| {
+                // Its caller has gone: the thread goes on to what is still awaited.
+                if tx.is_canceled() {
+                    return;
                 }
-            };
-            attach(running, Some(answering));
-            let v = attempt(running, f);
-            attach(running, None);
-            if let Some(v) = v {
-                let _ = tx.send(v);
-            }
+                let attach = |running: &mut Option<Running>, c: Option<Arc<Caller>>| {
+                    if let Some(r) = running.as_mut() {
+                        r.store.data_mut().started.answering(c);
+                    }
+                };
+                attach(running, Some(answering));
+                let v = attempt(running, f);
+                attach(running, None);
+                if let Some(v) = v {
+                    let _ = tx.send(v);
+                }
+            });
         }))?;
         let _leaves = Leaves(caller);
         rx.await.ok()

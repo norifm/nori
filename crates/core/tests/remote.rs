@@ -1403,13 +1403,20 @@ fn a_paired_library_keeps_its_favorites_and_playlists_on_its_own_device() {
     let songs = found.songs;
     let id = |title: &str| songs.iter().find(|s| s.title == title).unwrap().id.clone();
     assert!(songs.iter().all(|s| !s.starred));
+    // The owner still has the old record while the phone's write is waiting for its task.
+    let press = phone.client.clone().prepare_star(None, Starrable::Song, id("One"), true, Arc::new(NoMarks)).unwrap();
+    for read in [PageRead::StarredItems, PageRead::Search { query: "test".into(), songs: 10, albums: 0, artists: 0 }] {
+        phone.sim.run("owner before dispatch", phone.client.read_now(read)).unwrap();
+        assert!(phone.core.starred(Starrable::Song, &id("One"), false));
+    }
     let sent = Arc::new(Mutex::new(Vec::new()));
     let seen = sent.clone();
     relay.sync.lose(move |payload| {
         seen.lock().push(payload.len());
         false
     });
-    phone.sim.run("a like", phone.client.star(Starrable::Song, id("One"), true, Arc::new(NoMarks))).unwrap();
+    phone.sim.run("a like", press.send()).unwrap();
+    assert!(phone.core.starred(Starrable::Song, &id("One"), false));
     let like = std::mem::take(&mut *sent.lock());
     let titles = |page: Page| match page {
         Page::StarredPage { v } => v.songs.iter().map(|s| (s.title.clone(), s.starred)).collect::<Vec<_>>(),
@@ -2436,8 +2443,12 @@ fn a_like_where_the_music_plays_shows_on_every_page() {
     phone.remote.clone().discover_active(true);
     phone.until("the desk followed", |r| r.active());
     let sealed = |d: &Device, id: &str| d.core.starred(Starrable::Song, id, false);
+    // A direct press was waiting for its task before the phone forwarded the next one.
+    let old = phone.client.clone().prepare_star(None, Starrable::Song, "a".into(), false, Arc::new(NoMarks)).unwrap();
     // Liked from the phone's player, starred on the desk: the phone's pages show it as well.
     assert!(phone.remote.clone().star_where_playing(nori_core::ItemKey::own("a"), true));
+    relay.sim.run("delayed local press", old.send()).unwrap();
+    assert_eq!(relay.asked_for("unstar"), 0, "the newer forwarded star wins");
     assert!(sealed(&phone, "a"));
     // Liked on the desk: the phone hears it in the desk's queue.
     relay.sim.run("a request", desk.client.star(Starrable::Song, "b".into(), true, Arc::new(NoMarks))).unwrap();

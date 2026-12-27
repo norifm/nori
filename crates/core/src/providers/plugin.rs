@@ -387,11 +387,26 @@ impl Provider for PluginProvider {
     fn configure(&self, core: &Core, profile: &SavedServer) -> nori_model::Result<()> {
         core.serves(&format!("plugin:{}", self.id))?;
         *core.server.write() = crate::api::Server::default();
-        *self.open.write() = profile.clone();
-        let serves = self.serving(profile);
-        // Opened at once: what else the plugin does (its other extension points) is for the profile open.
-        serves.reopen();
-        *self.serves.write() = serves;
+        // Keep new calls behind the reopen, and retire the old tickets before
+        // the worker can take a queued write with the new credentials.
+        let retired = {
+            let mut worker = self.serves.write();
+            let (changed, reopen) = {
+                let old = self.open.read();
+                let changed = old.id != profile.id || old.url != profile.url || old.user != profile.user
+                    || old.password != profile.password || old.api_key != profile.api_key;
+                (changed, changed || old.kind != profile.kind || old.name != profile.name)
+            };
+            let retired = changed.then(|| core.take_stars());
+            *self.open.write() = profile.clone();
+            // The plugin reads the profile name too. An unchanged save keeps the live session.
+            if reopen {
+                *worker = self.serving(profile);
+                worker.reopen();
+            }
+            retired
+        };
+        drop(retired);
         let guest = nori_remote::is_guest_key(&profile.api_key);
         core.set_rules(self.ask_rules(profile, guest));
         *core.account.write() = None;
@@ -456,19 +471,11 @@ impl Provider for PluginProvider {
     }
 
     async fn write(&self, client: &Client, c: Write) -> NetResult<()> {
-        let star = match &c {
-            Write::Star { kind, .. } => Some(*kind),
-            _ => None,
-        };
-        let Some(c) = change(c) else { return Err(super::nowhere("place for this change")) };
-        let said = self.calls(client).call(move |s, x| x.nori_plugin_provider().call_write(s, &c)).await.ok_or_else(stopped)?;
-        if let (Some(kind), Err(t::Error { kind: t::ErrorKind::Unsupported, .. })) = (star, &said) {
-            let mut unkept = self.unkept.write();
-            if !unkept.contains(&kind) {
-                unkept.push(kind);
-            }
-        }
-        self.heard(client, said).await
+        self.write_change(client, c, None).await
+    }
+
+    async fn write_star(&self, client: &Client, c: Write, ticket: Arc<()>) -> NetResult<()> {
+        self.write_change(client, c, Some(ticket)).await
     }
 
     /// The plugin resolves its songs where they open; the bytes are kept by song and bit rate.
@@ -499,7 +506,13 @@ impl Provider for PluginProvider {
     }
 
     async fn sign_in(&self, client: &Client, answer: String) -> SignInResult {
-        let said = self.calls(client).call(move |s, x| x.nori_plugin_provider().call_sign_in(s, &answer)).await.flatten();
+        let core = client.core.clone();
+        let said = self.calls(client).call(move |s, x| {
+            let said = x.nori_plugin_provider().call_sign_in(s, &answer)?;
+            // Retire the old account on the worker, before its next queued write.
+            if matches!(said, Some(w::SignInResult::SignedIn(_))) { core.forget_marks(); }
+            Ok(said)
+        }).await.flatten();
         self.signed_in(client, said).await
     }
 
@@ -511,7 +524,13 @@ impl Provider for PluginProvider {
 
     async fn check_code(&self, client: &Client, code: &StartedCode) -> CodeCheck {
         let c = w::SignInCode { code: code.shown.code.clone(), url: code.shown.url.clone(), every: code.every.as_secs() as u32, lasts: code.lasts.map(|l| l.as_secs() as u32), state: code.state.clone() };
-        match self.calls(client).call(move |s, x| x.nori_plugin_provider().call_check_code(s, &c)).await.flatten() {
+        let core = client.core.clone();
+        let checked = self.calls(client).call(move |s, x| {
+            let checked = x.nori_plugin_provider().call_check_code(s, &c)?;
+            if matches!(checked, Some(w::CodeCheck::Done(w::SignInResult::SignedIn(_)))) { core.forget_marks(); }
+            Ok(checked)
+        }).await.flatten();
+        match checked {
             Some(w::CodeCheck::Waiting) => CodeCheck::Waiting,
             Some(w::CodeCheck::Expired) => CodeCheck::Expired,
             Some(w::CodeCheck::Done(said)) => CodeCheck::Done(self.signed_in(client, Some(said)).await),
@@ -520,7 +539,12 @@ impl Provider for PluginProvider {
     }
 
     fn sign_out(&self, client: &Client) {
-        block_on(self.calls(client).call(|s, x| x.nori_plugin_provider().call_sign_out(s)));
+        let core = client.core.clone();
+        block_on(self.calls(client).call(move |s, x| {
+            x.nori_plugin_provider().call_sign_out(s)?;
+            core.forget_marks();
+            Ok(())
+        }));
         let profile = self.open.read().clone();
         client.core.set_rules(block_on(self.asked_rules(&profile, false)));
     }
@@ -557,7 +581,14 @@ impl Provider for PluginProvider {
     }
 
     async fn choose_identity(&self, client: &Client, index: u32) -> NetResult<()> {
-        let said = self.calls(client).call(move |s, x| x.nori_plugin_provider().call_choose_identity(s, index)).await.ok_or_else(stopped)?;
+        let core = client.core.clone();
+        let said = self.calls(client).call(move |s, x| {
+            let said = x.nori_plugin_provider().call_choose_identity(s, index)?;
+            // Retire the old identity before the worker takes its next call,
+            // even if the caller is still waiting for the refreshed rules.
+            if said.is_ok() { core.forget_marks(); }
+            Ok(said)
+        }).await.ok_or_else(stopped)?;
         self.heard(client, said).await?;
         self.rules_again(client).await;
         Ok(())
@@ -565,6 +596,28 @@ impl Provider for PluginProvider {
 }
 
 impl PluginProvider {
+    async fn write_change(&self, client: &Client, c: Write, ticket: Option<Arc<()>>) -> NetResult<()> {
+        let star = match &c {
+            Write::Star { kind, .. } => Some(*kind),
+            _ => None,
+        };
+        let Some(c) = change(c) else { return Err(super::nowhere("place for this change")) };
+        let core = client.core.clone();
+        // A replacement core can reopen this profile on the shared worker.
+        // An identity change on this core retires its own tickets instead.
+        let said = self.calls(client).call_checked(ticket.is_some(), move |s, x| {
+            if ticket.is_some_and(|t| !matches!(core.star_ticket_current(&t), Ok(true))) { return Ok(None) }
+            x.nori_plugin_provider().call_write(s, &c).map(Some)
+        }).await.ok_or_else(stopped)?.ok_or_else(|| super::nowhere("pending favorite change"))?;
+        if let (Some(kind), Err(t::Error { kind: t::ErrorKind::Unsupported, .. })) = (star, &said) {
+            let mut unkept = self.unkept.write();
+            if !unkept.contains(&kind) {
+                unkept.push(kind);
+            }
+        }
+        self.heard(client, said).await
+    }
+
     /// What the plugin answers to `read`, the parts it shows before the whole sent to `parts`.
     async fn answer(&self, client: &Client, read: Read, parts: Option<Parts>) -> NetResult<Option<Answer>> {
         if matches!(read, Read::StarredItems) && self.rules.read().as_ref().is_some_and(|(r, _)| r.stars_here) {
@@ -818,6 +871,117 @@ mod tests {
         assert_eq!(client.account(), AccountState::SignedIn);
         open("ended").unwrap();
         assert_eq!(client.account(), AccountState::Ended);
+    }
+
+    fn favorite_profile(user: &str) -> SavedServer {
+        SavedServer {
+            id: "paired".into(), name: "ended".into(), user: user.into(),
+            kind: ServerKind::Plugin { id: nori_plugins::testing::FIXTURE.into() }, ..Default::default()
+        }
+    }
+
+    fn favorite_account(dir: &std::path::Path) -> (Arc<Client>, Worker) {
+        use nori_plugins::testing::{fixture, Quiet, FIXTURE};
+        let plugins = nori_plugins::open(dir.join("plugins"), crate::settings_store::Settings::new(), Arc::new(Quiet));
+        plugins.install(&fixture("home")).unwrap();
+        let (client, _) = crate::client::tests::client(Default::default());
+        client.core.use_kinds(crate::providers::Kinds::with_plugins(plugins.clone()));
+        client.core.configure_profile(favorite_profile("")).unwrap();
+        block_on(client.rules_settled());
+        // The fixture resumes the account on the first read.
+        block_on(client.read_now(Read::SongById { id: "who".into() })).unwrap();
+        assert!(!client.core.rules().stars_here);
+        (client, plugins.worker(FIXTURE).unwrap())
+    }
+
+    #[test]
+    fn a_replacement_core_cannot_receive_an_old_plugin_favorite() {
+        use crate::providers::harness::Marked;
+        use futures_util::FutureExt;
+        let dir = nori_testdir::TempDir::new("favorite-replacement");
+        let (old, _) = favorite_account(dir.path());
+        let press = |on| old.clone().prepare_star(None, Starrable::Song, "who".into(), on, Arc::new(Marked)).unwrap();
+        let (add, remove) = (press(true), press(false));
+        let mut waiting = std::pin::pin!(remove.send());
+        assert!(waiting.as_mut().now_or_never().is_none());
+
+        // Android opens a fresh core over the same plugins when a saved profile changes.
+        let (new, _) = crate::client::tests::client(Default::default());
+        new.core.use_kinds(old.core.kinds.read().clone());
+        new.core.configure_profile(favorite_profile("another")).unwrap();
+        block_on(new.read_now(Read::SongById { id: "who".into() })).unwrap();
+        assert!(!new.core.rules().stars_here);
+        drop(add);
+        assert!(matches!(block_on(waiting), Err(NetError::Api { reason, .. }) if reason.contains("pending favorite")));
+        block_on(new.star(Starrable::Song, "who".into(), false, Arc::new(Marked))).unwrap();
+    }
+
+    #[test]
+    fn changing_plugin_credentials_forgets_listed_favorites_with_the_marks() {
+        use crate::providers::harness::Marked;
+        let dir = nori_testdir::TempDir::new("favorite-membership");
+        let (client, _) = favorite_account(dir.path());
+        let starred = || client.core.starred(Starrable::Song, "who", false);
+        client.core.listed.lock().set(Starrable::Song, "who", true);
+        assert!(starred());
+        block_on(client.star(Starrable::Song, "who".into(), false, Arc::new(Marked))).unwrap();
+        assert!(!starred());
+        client.core.configure_profile(favorite_profile("another")).unwrap();
+        assert!(!starred(), "clearing the mark must not reveal the former account's list");
+    }
+
+    #[test]
+    fn queued_favorites_belong_to_the_account_that_reserved_them() {
+        use crate::providers::harness::Marked;
+        let dir = nori_testdir::TempDir::new("favorite-sign-in");
+        let (client, _) = favorite_account(dir.path());
+        let unstar = || client.clone().prepare_star(None, Starrable::Song, "who".into(), false, Arc::new(Marked)).unwrap();
+        let old = unstar();
+        assert_eq!(block_on(client.sign_in("invalid".into())), SignInResult::Refused);
+        assert!(!client.core.starred(Starrable::Song, "who", true), "a failed sign-in kept the press");
+        assert!(matches!(block_on(client.sign_in("another account".into())), SignInResult::SignedIn { .. }));
+        assert!(block_on(old.send()).is_err());
+
+        let old = unstar();
+        let provider = client.core.provider();
+        let code = block_on(provider.start_code(&client)).unwrap();
+        assert!(!client.core.starred(Starrable::Song, "who", true), "asking for a code keeps the press");
+        assert!(matches!(block_on(provider.check_code(&client, &code)), CodeCheck::Done(SignInResult::SignedIn { .. })));
+        assert!(block_on(old.send()).is_err());
+
+        let old = unstar();
+        client.sign_out();
+        assert!(block_on(old.send()).is_err());
+    }
+
+    #[test]
+    fn favorites_queued_before_an_identity_change_cannot_reach_the_new_channel() {
+        use crate::providers::harness::Marked;
+        use futures_util::FutureExt;
+        let dir = nori_testdir::TempDir::new("favorite-identity");
+        let (client, worker) = favorite_account(dir.path());
+        let press = |on| client.clone().prepare_star(None, Starrable::Song, "who".into(), on, Arc::new(Marked)).unwrap();
+        let (first, next) = (press(true), press(false));
+        let mut next = std::pin::pin!(next.send());
+        assert!(next.as_mut().now_or_never().is_none());
+
+        // Dispatch the first press behind the switch, while both still see the old account.
+        let (release, held) = std::sync::mpsc::channel();
+        worker.post(move |_, _| { let _ = held.recv_timeout(nori_testdir::STUCK); Ok(()) });
+        let mut choose = std::pin::pin!(client.choose_identity(1));
+        assert!(choose.as_mut().now_or_never().is_none());
+        let mut first = std::pin::pin!(first.send());
+        assert!(first.as_mut().now_or_never().is_none());
+        release.send(()).unwrap();
+        block_on(worker.call(|_, _| Ok(()))).unwrap();
+
+        // The worker has switched. The caller has yet to ask for the new channel's rules.
+        assert!(matches!(first.now_or_never(), Some(Err(NetError::Api { reason, .. })) if reason.contains("pending favorite")));
+        assert!(next.now_or_never().unwrap().is_err());
+        assert!(client.core.starring.lock().is_empty());
+        let _new = press(true);
+        block_on(choose).unwrap();
+        assert!(client.core.starred(Starrable::Song, "who", false));
     }
 
     /// Where the account can't keep favorites (signed out, or none at all), seals are kept here and

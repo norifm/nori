@@ -450,7 +450,16 @@ impl Core {
         let s = config.server();
         self.serves(&format!("{}|{}", s.base, config.user))?;
         let base = s.base.clone();
-        *self.server.write() = s;
+        // Without tokenInfo, two API keys can have the same empty username.
+        // Compare them in memory only. Password changes keep the same user.
+        let retired = {
+            let mut server = self.server.write();
+            let changed = server.login().strip_prefix("apiKey=") != s.login().strip_prefix("apiKey=");
+            let retired = changed.then(|| self.take_stars());
+            *server = s;
+            retired
+        };
+        drop(retired);
         self.install_kind(settings::ServerKind::Subsonic)?;
         *self.server_said.lock() = ServerInfo::default();
         let key = config.api_key.unwrap_or_default();
