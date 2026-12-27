@@ -231,7 +231,7 @@ impl Client {
     /// Remove a local favorite from the account too only when the account lists it.
     /// A refusal restores the previous mark and returns the error.
     async fn star_marked(&self, kind: Starrable, id: &str, on: bool, mut press: OnItsWay) -> NetResult<()> {
-        press.turn().await?;
+        if !press.turn().await? { return Ok(()) }
         let write = || self.write_change(Write::Star { kind, id: id.to_owned(), on }, press.ticket.clone());
         let provider = self.core.provider();
         let nowhere = || provider.favorites_here() && !provider.keeps_favorites(kind);
@@ -247,8 +247,12 @@ impl Client {
             }
         } else {
             match write().await {
-                // The account said only now that it has nowhere for one of this kind.
-                Err(_) if nowhere() && press.current() => self.star_here(kind, id, on).await,
+                Err(e) => match press.current() {
+                    Ok(false) => return Ok(()),
+                    // The account said only now that it has nowhere for one of this kind.
+                    Ok(true) if nowhere() => self.star_here(kind, id, on).await,
+                    _ => Err(e),
+                },
                 sent => sent,
             }
         };
@@ -512,12 +516,13 @@ impl PendingStar {
         }
     }
 
-    fn reveal_on_rollback(&self, reply: StarReply) -> Option<bool> {
+    fn reveal_on_rollback(&self, reply: StarReply, started: bool) -> Option<bool> {
         let (latest, origin) = self.deferred?;
         // A queue poll can predate an accepted write even if its reply arrives later.
         if matches!((origin, self.fallback), (MarkOrigin::Mirror, Fallback::Accepted(on)) if latest != on) { return None }
-        // Cancellation has no reply. On refusal, keep a different mark as Marks::restore does.
-        if reply == StarReply::Canceled || latest != self.on { return Some(latest) }
+        // A matching poll cannot confirm a press that never left. An explicit peer
+        // change still stands, even if it arrived while waiting for an earlier write.
+        if latest != self.on || (reply == StarReply::Canceled && (started || matches!(origin, MarkOrigin::Peer))) { return Some(latest) }
         // Only an explicit peer change can confirm the refused press, and even that
         // can predate an accepted write in the same run of presses.
         match (origin, self.fallback) {
@@ -548,8 +553,12 @@ impl crate::Core {
         drop(old);
     }
 
-    pub(crate) fn has_star_ticket(&self, ticket: &Arc<()>) -> bool {
-        self.starring.lock().iter().any(|p| Arc::ptr_eq(&p.ticket, ticket))
+    /// A later press forwarded to the player replaces a queued write without
+    /// failing it. A retired account no longer owns the ticket at all.
+    pub(crate) fn star_ticket_current(&self, ticket: &Arc<()>) -> NetResult<bool> {
+        self.starring.lock().iter().find(|p| Arc::ptr_eq(&p.ticket, ticket))
+            .map(|p| !matches!(p.fallback, Fallback::Superseded))
+            .ok_or_else(|| crate::providers::nowhere("pending favorite change"))
     }
 
     /// True if the mark can be shown now. A deferred mark is reported when it is revealed.
@@ -629,21 +638,18 @@ impl OnItsWay {
         press
     }
 
-    fn current(&self) -> bool {
-        self.ticket.as_ref().is_some_and(|ticket| self.core.has_star_ticket(ticket))
+    fn current(&self) -> NetResult<bool> {
+        self.core.star_ticket_current(self.ticket.as_ref().expect("unsettled press"))
     }
 
-    async fn turn(&mut self) -> NetResult<()> {
+    async fn turn(&mut self) -> NetResult<bool> {
         if let Some(ready) = self.ready.take() {
             let _ = ready.await;
         }
-        // Switching accounts clears the list, including a write already
-        // released by its predecessor but not yet polled on the worker.
-        if !self.current() {
-            return Err(crate::providers::nowhere("pending favorite change"));
-        }
-        self.started = true;
-        Ok(())
+        // Check even after the predecessor released us. The account or the
+        // device handling this favorite could have changed before this poll.
+        self.started = self.current()?;
+        Ok(self.started)
     }
 
     fn finish(&mut self, reply: StarReply) {
@@ -688,7 +694,7 @@ impl OnItsWay {
                 waiting.observers.push(self.marked.clone());
                 announce = None;
                 Some(waiting.on)
-            } else if let Some(value) = press.reveal_on_rollback(reply) {
+            } else if let Some(value) = press.reveal_on_rollback(reply, self.started) {
                 // Other nearby devices still need to hear about a matching accepted write.
                 let confirmed = matches!(fallback, Fallback::Accepted(accepted) if accepted == value);
                 announce = (reply == StarReply::Refused || confirmed).then_some(value);

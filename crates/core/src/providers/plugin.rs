@@ -573,7 +573,7 @@ impl PluginProvider {
         let core = client.core.clone();
         let said = self.calls(client).call(move |s, x| {
             // The worker can switch identities after this write was queued.
-            if ticket.is_some_and(|t| !core.has_star_ticket(&t)) { return Ok(None) }
+            if ticket.is_some_and(|t| !matches!(core.star_ticket_current(&t), Ok(true))) { return Ok(None) }
             x.nori_plugin_provider().call_write(s, &c).map(Some)
         }).await.ok_or_else(stopped)?.ok_or_else(|| super::nowhere("pending favorite change"))?;
         if let (Some(kind), Err(t::Error { kind: t::ErrorKind::Unsupported, .. })) = (star, &said) {

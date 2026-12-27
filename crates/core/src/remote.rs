@@ -8265,6 +8265,12 @@ mod tests {
         wire.answer(OK);
         block(press(false)).unwrap();
         assert_eq!(announced(), [false]);
+        let reserved = group.clone().prepare_star(Some("a".into()), Song, "1".into(), true, Arc::new(Quiet)).unwrap();
+        remote.marked(vec![wire::LibraryMark { kind: Song, id: "1".into(), source: Some("a".into()), on: true }], MarkOrigin::Mirror);
+        assert!(shown());
+        drop(reserved);
+        assert!(!shown(), "a stale mirror cannot confirm an undispatched press");
+        assert!(announced().is_empty());
         *wire.held.lock() = true;
         let mut add = std::pin::pin!(press(true));
         assert!(add.as_mut().now_or_never().is_none());

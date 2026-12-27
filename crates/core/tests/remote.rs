@@ -2443,8 +2443,12 @@ fn a_like_where_the_music_plays_shows_on_every_page() {
     phone.remote.clone().discover_active(true);
     phone.until("the desk followed", |r| r.active());
     let sealed = |d: &Device, id: &str| d.core.starred(Starrable::Song, id, false);
+    // A direct press was waiting for its task before the phone forwarded the next one.
+    let old = phone.client.clone().prepare_star(None, Starrable::Song, "a".into(), false, Arc::new(NoMarks)).unwrap();
     // Liked from the phone's player, starred on the desk: the phone's pages show it as well.
     assert!(phone.remote.clone().star_where_playing(nori_core::ItemKey::own("a"), true));
+    relay.sim.run("delayed local press", old.send()).unwrap();
+    assert_eq!(relay.asked_for("unstar"), 0, "the newer forwarded star wins");
     assert!(sealed(&phone, "a"));
     // Liked on the desk: the phone hears it in the desk's queue.
     relay.sim.run("a request", desk.client.star(Starrable::Song, "b".into(), true, Arc::new(NoMarks))).unwrap();

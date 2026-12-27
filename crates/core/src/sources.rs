@@ -3236,6 +3236,29 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_forwarded_favorite_supersedes_a_waiting_local_write() {
+        use crate::client::{tests::OK, Starrable::Song};
+        use futures_util::FutureExt;
+        let (c, wire) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
+        wire.route("/star?", OK);
+        wire.route("/unstar?", OK);
+        *wire.held_route.lock() = Some("/star?".into());
+        let press = |on| c.star(Song, "1".into(), on, Arc::new(Unseen));
+        let mut first = std::pin::pin!(press(true));
+        let mut waiting = std::pin::pin!(press(false));
+        assert!(first.as_mut().now_or_never().is_none());
+        assert!(waiting.as_mut().now_or_never().is_none());
+        c.core.mark_from_device(&c, Song, crate::ItemKey::own("1"), true, crate::library::MarkOrigin::LocalPress);
+        wire.release();
+        block(first).unwrap();
+        block(waiting).unwrap();
+        assert!(!wire.asked().iter().any(|u| u.contains("/unstar?")));
+        assert!(c.core.starred(Song, "1", false));
+        block(press(false)).unwrap();
+        assert_eq!(wire.asked().iter().filter(|u| u.contains("/unstar?")).count(), 1);
+    }
+
+    #[test]
     fn only_the_pending_favorite_defers_a_peer_change() {
         use crate::library::MarkOrigin;
         use futures_util::FutureExt;
