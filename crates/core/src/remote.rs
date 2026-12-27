@@ -8280,6 +8280,24 @@ mod tests {
         assert!(block(add).is_err());
         assert_eq!(announced(), [false]);
         assert!(!shown());
+        // A second reservation inherits the first one's deferred mark. Neither write leaves.
+        let reserve = |on| group.clone().prepare_star(Some("a".into()), Song, "1".into(), on, Arc::new(Quiet)).unwrap();
+        for (origin, expected) in [(MarkOrigin::Mirror, false), (MarkOrigin::Peer, true)] {
+            for newest_first in [true, false] {
+                wire.answer(OK);
+                block(press(false)).unwrap();
+                assert_eq!(announced(), [false]);
+                let add = reserve(true);
+                remote.marked(vec![wire::LibraryMark { kind: Song, id: "1".into(), source: Some("a".into()), on: true }], origin);
+                let remove = reserve(false);
+                let (first, last) = if newest_first { (remove, add) } else { (add, remove) };
+                drop(first);
+                assert_eq!(shown(), newest_first, "the remaining press stays visible");
+                drop(last);
+                assert_eq!(shown(), expected, "only an explicit peer change survives both cancellations");
+                assert!(announced().is_empty());
+            }
+        }
         // The latest snapshot can differ from both the earlier mark and the pending press.
         for (id, refused, previous, first) in [
             ("2", true, None, MarkOrigin::Mirror),

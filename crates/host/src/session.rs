@@ -3029,6 +3029,52 @@ mod tests {
         assert!(s.rules().feed, "the plugin's own rules");
     }
 
+    #[cfg(feature = "plugins")]
+    #[test]
+    fn saving_new_plugin_credentials_retires_queued_favorites() {
+        use futures_util::FutureExt;
+        use nori_plugins::testing::{fixture, Quiet, FIXTURE};
+
+        let dir = nori_testdir::TempDir::new("host-favorite-profile");
+        let settings = nori_core::settings_store::Settings::new();
+        let mut prefs = settings.open(&db_path(dir.path())).unwrap();
+        let profile = SavedServer {
+            id: "p".into(), name: "ended".into(), user: "Ada".into(),
+            kind: nori_core::settings::ServerKind::Plugin { id: FIXTURE.into() }, ..Default::default()
+        };
+        (prefs.servers, prefs.active_server_id, prefs.remote_control) = (vec![profile.clone()], profile.id.clone(), false);
+        settings.put(prefs.clone());
+        let plugins = nori_plugins::open(dir.join("plugins"), settings.clone(), Arc::new(Quiet));
+        plugins.install(&fixture("")).unwrap();
+        plugins.turn(FIXTURE.into(), true);
+        let kinds = nori_core::providers::Kinds::with_plugins(plugins);
+        let queue = Arc::new(nori_core::queue::Session::new(settings.clone()));
+        let s = Session::open(Open { offline: true, kinds, ..test_open(queue, dir.path(), profile, Box::new(test_card::Card::new())) }).unwrap();
+        let resume = || {
+            // The fixture resumes the account on the first read.
+            block_on(s.client.rules_settled());
+            block_on(s.client.read_now(Read::SongById { id: "who".into() })).unwrap();
+            assert!(!s.rules().stars_here);
+        };
+        resume();
+        let press = |on| s.client.clone().prepare_star(None, Starrable::Song, "who".into(), on, s.hearts()).unwrap();
+        let (add, remove) = (press(true), press(false));
+        let mut waiting = std::pin::pin!(remove.send());
+        assert!(waiting.as_mut().now_or_never().is_none());
+        assert!(s.profile_saved("p"));
+        assert!(!s.core.starred(Starrable::Song, "who", true), "unchanged credentials keep the mark");
+        assert!(waiting.as_mut().now_or_never().is_none(), "the same account keeps its queue");
+
+        prefs.servers[0].user = "Bea".into();
+        settings.put(prefs);
+        assert!(s.profile_saved("p"));
+        resume();
+        drop(add);
+        assert!(matches!(block_on(waiting), Err(NetError::Api { reason, .. }) if reason.contains("pending favorite")));
+        assert!(s.core.starred(Starrable::Song, "who", true), "the new account has no pending unstar");
+        s.close();
+    }
+
     /// A sync is said as it starts and as it ends, and runs in between: a client follows it by that.
     #[test]
     fn a_sync_is_said_as_it_starts_and_ends() {
