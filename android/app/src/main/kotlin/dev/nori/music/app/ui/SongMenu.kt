@@ -119,7 +119,7 @@ fun SongMenu(
             }
             val rules = LocalRules.current
             val nav = LocalNav.current
-            val lyrics = player?.let { p -> val l by p.lyrics.collectAsState(); l.shownFor(song.key) != null } == true
+            val lyrics = player?.let { p -> val l by p.lyrics.collectAsState(); l.now.shownFor(song.key) != null } == true
             var excluded by remember(song.id) { mutableStateOf(false) }
             LaunchedEffect(song.id) { excluded = runCatching { actions.excludedFromMixes(song) }.getOrDefault(false) }
             val items = remember(song, starred, excluded, download, player != null, lyrics, rules, page) { dev.nori.music.ffi.library.songMenu(song, starred, excluded, download, player != null, lyrics, rules.stars, rules.account, rules.shares, rules.playlists, rules.downloads, rules.radio, rules.asks, page) }
@@ -468,9 +468,8 @@ private fun LyricsNow.shownFor(key: ItemKey): LyricsNow.Shown? =
  */
 @Composable
 private fun LyricsSheet(player: dev.nori.music.app.vm.PlayerViewModel, id: ItemKey) {
-    val l by player.lyrics.collectAsState()
-    val shown = l.shownFor(id) ?: return
-    val nudge = player.lyricsNudge(shown)
+    val display = player.lyrics.collectAsState().value
+    val shown = display.now.shownFor(id) ?: return
     val lyrics = shown.pick.lyrics
     val source = shown.pick.origin
     val pluginNames by player.pluginNames.collectAsState()
@@ -484,17 +483,17 @@ private fun LyricsSheet(player: dev.nori.music.app.vm.PlayerViewModel, id: ItemK
             )
             // The value in a slot of its own width, so − and + stay put as it changes.
             if (lyrics.synced) GroupRow(say.lyricsOffset, minHeight = SHEET_ROW, divider = false, trailing = {
-                SheetGlyph(Iconoir.Minus, say.later) { nudge(-1) }
+                SheetGlyph(Iconoir.Minus, say.later) { display.nudge(-1) }
                 Text(
                     say.lyricsShift(dev.nori.music.ffi.lyrics.lyricsOffsetMs(lyrics.timing)),
                     Modifier.widthIn(min = 76.dp), style = MaterialTheme.typography.titleMedium,
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 )
-                SheetGlyph(Iconoir.Plus, say.lyricsEarlier) { nudge(1) }
+                SheetGlyph(Iconoir.Plus, say.lyricsEarlier) { display.nudge(1) }
             })
         }
         if (lyrics.synced && lyrics.timing is dev.nori.music.ffi.model.LyricsTiming.Yours) SheetGroup {
-            Item(say.reset, Iconoir.Refresh, divider = false) { nudge(0) }
+            Item(say.reset, Iconoir.Refresh, divider = false) { display.nudge(0) }
         }
     }
 }

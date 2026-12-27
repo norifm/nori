@@ -8,6 +8,7 @@ import dev.nori.music.ffi.model.Lyrics
 import dev.nori.music.ffi.model.LyricsTiming
 import dev.nori.music.ffi.settings.LyricsOrigin
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.joinAll
@@ -24,6 +25,21 @@ class LyricsUpdatesTest {
     private val shown = LyricsNow.Shown(song, LyricsPick(words, LyricsOrigin.Server))
     private var current = shown
     private val updates = LyricsUpdates { current }
+
+    @Test fun reopeningWithIdenticalWordsRebindsTheSheetToTheNewCore() {
+        class OpenCore {
+            val edits = mutableListOf<Pair<LyricsNow.Shown, Int>>()
+            fun edit(words: LyricsNow.Shown, dir: Int) { edits.add(words to dir) }
+        }
+        val old = OpenCore()
+        val reopened = OpenCore()
+        val sheet = MutableStateFlow(LyricsDisplay(shown, old::edit))
+        // A cached answer can arrive before the sheet observes a loading state.
+        sheet.value = LyricsDisplay(shown, reopened::edit)
+        sheet.value.nudge(1)
+        assertEquals(emptyList<Pair<LyricsNow.Shown, Int>>(), old.edits)
+        assertEquals(listOf(shown to 1), reopened.edits)
+    }
 
     @Test fun delayedEditNotificationReadsTheAnswerThatArrivedSince() = runBlocking {
         updates.nudge(shown) { pick ->

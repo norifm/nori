@@ -110,7 +110,7 @@ private fun glow(w: LyricWord, ms: Long): Float {
 @Composable
 fun LyricsView(vm: PlayerViewModel, actions: ActionsViewModel, playing: Boolean, close: () -> Unit) {
     androidx.lifecycle.compose.LifecycleStartEffect(vm) { vm.lyricsView(true); onStopOrDispose { vm.lyricsView(false) } }
-    val loaded by vm.lyrics.collectAsStateWithLifecycle()
+    val loaded = vm.lyrics.collectAsStateWithLifecycle().value.now
     val playerState by vm.state.collectAsStateWithLifecycle()
     // Only the words of the song on the page: an answer for any other song (the one before, handed over
     // as the panel opens, or still on its way out as the song changes) is the loader until the right

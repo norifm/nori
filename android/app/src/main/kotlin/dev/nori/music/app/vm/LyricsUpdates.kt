@@ -14,6 +14,13 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
+/** The bound edit action changes when a profile reopens, even if StateFlow would conflate the same words. */
+internal data class LyricsDisplay(val now: LyricsNow, private val edit: (LyricsNow.Shown, Int) -> Unit) {
+    fun nudge(dir: Int) {
+        if (now is LyricsNow.Shown) edit(now, dir)
+    }
+}
+
 /** Lookup and edit notifications can arrive in either order. Only this collector publishes the follower's answer. */
 internal class LyricsUpdates(private val now: () -> LyricsNow?) {
     // A lookup cannot change the follower between reading it and saving a synchronous edit.

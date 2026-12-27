@@ -126,14 +126,28 @@ class PlayerViewModel(app: Application) : NoriViewModel(app) {
     val advancing: StateFlow<Boolean> = state.map { it.advancing }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
 
     /** Kept answers and edits belong to one open profile, even when two profiles share song IDs. */
-    private class ProfileLyrics(core: Core) {
+    private inner class ProfileLyrics(core: Core) {
         // The last display can outlive a closed profile while nobody collects lyrics.
         val owner = java.lang.ref.WeakReference(core)
         val heard by lazy { LyricsHeard() }
         val updates = LyricsUpdates { logged("lyrics") { heard.now() } }
+
+        fun edit(shown: LyricsNow.Shown, dir: Int) {
+            val song = shown.song
+            viewModelScope.launch {
+                logged("lyrics nudge") {
+                    updates.nudge(shown) { pick ->
+                        val core = nori.coreNow ?: return@nudge false
+                        if (owner.get() !== core || state.value.current?.key != song) return@nudge false
+                        val retimed = core.lyricsNudge(song, pick, dir)
+                        heard.retimed(song, retimed)
+                    }
+                }
+            }
+        }
     }
 
-    private var displayedLyrics: ProfileLyrics? = null
+    private var followedLyrics: ProfileLyrics? = null
 
     /**
      * Lyrics of whatever is heard (the page's song, [PlayerState.current]); fetched only while a lyrics
@@ -146,31 +160,10 @@ class PlayerViewModel(app: Application) : NoriViewModel(app) {
      * old song's words.
      */
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    val lyrics: StateFlow<LyricsNow> = nori.opens.flatMapLatest { (_, core) ->
-        val profile = displayedLyrics?.takeIf { it.owner.get() === core } ?: ProfileLyrics(core)
-        profile.updates.follow(lyricsFound(profile)).map { profile to it }
-    }.map { (profile, now) ->
-        displayedLyrics = profile
-        now
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), LyricsNow.NoSong)
-
-    /** Bind the sheet's earlier (+1), later (-1) and reset (0) actions to the words and profile it drew. */
-    fun lyricsNudge(shown: LyricsNow.Shown): (Int) -> Unit {
-        val profile = displayedLyrics ?: return {}
-        val song = shown.song
-        return { dir ->
-            viewModelScope.launch {
-                logged("lyrics nudge") {
-                    profile.updates.nudge(shown) { pick ->
-                        val core = nori.coreNow ?: return@nudge false
-                        if (profile.owner.get() !== core || state.value.current?.key != song) return@nudge false
-                        val retimed = core.lyricsNudge(song, pick, dir)
-                        profile.heard.retimed(song, retimed)
-                    }
-                }
-            }
-        }
-    }
+    internal val lyrics: StateFlow<LyricsDisplay> = nori.opens.flatMapLatest { (_, core) ->
+        val profile = followedLyrics?.takeIf { it.owner.get() === core } ?: ProfileLyrics(core).also { followedLyrics = it }
+        profile.updates.follow(lyricsFound(profile)).map { LyricsDisplay(it, profile::edit) }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), LyricsDisplay(LyricsNow.NoSong) { _, _ -> })
 
     /** The profile the lyrics view opened in, which hears of its end even if another is in use by then. */
     private var lyricsIn: dev.nori.music.ffi.Client? = null
