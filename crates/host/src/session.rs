@@ -3296,6 +3296,30 @@ mod tests {
     }
 
     #[test]
+    fn saving_an_unchanged_member_keeps_its_favorite_queue() {
+        use futures_util::FutureExt;
+        let dir = nori_testdir::TempDir::new("host-member-favorites");
+        let (queue, group) = saved_group(dir.path());
+        let server = Arc::new(Asked::default());
+        let s = Session::open(Open { http: server.clone(), ..test_open(queue, dir.path(), group, Box::new(test_card::Card::new())) }).unwrap();
+        let press = |on| s.client.clone().prepare_star(Some("nd1".into()), Starrable::Song, "1".into(), on, s.hearts()).unwrap();
+        let (add, remove) = (press(true), press(false));
+        let mut waiting = std::pin::pin!(remove.send());
+        assert!(waiting.as_mut().now_or_never().is_none());
+        assert!(s.profile_saved("nd1"));
+        assert!(waiting.as_mut().now_or_never().is_none());
+        let last = press(true);
+        let mut last = std::pin::pin!(last.send());
+        assert!(last.as_mut().now_or_never().is_none(), "a new press joins the same queue");
+        block_on(add.send()).unwrap();
+        block_on(waiting).unwrap();
+        block_on(last).unwrap();
+        assert_eq!(server.of("http://own/rest/star?"), 2);
+        assert_eq!(server.of("http://own/rest/unstar?"), 1);
+        s.close();
+    }
+
+    #[test]
     fn forwarded_favorites_keep_press_order_when_tasks_run_in_reverse() {
         use futures_util::FutureExt;
         use nori_core::remote::RemotePlayer;

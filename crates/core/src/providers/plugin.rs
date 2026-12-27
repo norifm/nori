@@ -871,20 +871,61 @@ mod tests {
         assert_eq!(client.account(), AccountState::Ended);
     }
 
+    fn favorite_profile(user: &str) -> SavedServer {
+        SavedServer {
+            id: "paired".into(), name: "ended".into(), user: user.into(),
+            kind: ServerKind::Plugin { id: nori_plugins::testing::FIXTURE.into() }, ..Default::default()
+        }
+    }
+
     fn favorite_account(dir: &std::path::Path) -> (Arc<Client>, Worker) {
         use nori_plugins::testing::{fixture, Quiet, FIXTURE};
         let plugins = nori_plugins::open(dir.join("plugins"), crate::settings_store::Settings::new(), Arc::new(Quiet));
         plugins.install(&fixture("home")).unwrap();
         let (client, _) = crate::client::tests::client(Default::default());
         client.core.use_kinds(crate::providers::Kinds::with_plugins(plugins.clone()));
-        client.core.configure_profile(SavedServer {
-            id: "paired".into(), name: "ended".into(), kind: ServerKind::Plugin { id: FIXTURE.into() }, ..Default::default()
-        }).unwrap();
+        client.core.configure_profile(favorite_profile("")).unwrap();
         block_on(client.rules_settled());
         // The fixture resumes the account on the first read.
         block_on(client.read_now(Read::SongById { id: "who".into() })).unwrap();
         assert!(!client.core.rules().stars_here);
         (client, plugins.worker(FIXTURE).unwrap())
+    }
+
+    #[test]
+    fn a_replacement_core_cannot_receive_an_old_plugin_favorite() {
+        use crate::providers::harness::Marked;
+        use futures_util::FutureExt;
+        let dir = nori_testdir::TempDir::new("favorite-replacement");
+        let (old, _) = favorite_account(dir.path());
+        let press = |on| old.clone().prepare_star(None, Starrable::Song, "who".into(), on, Arc::new(Marked)).unwrap();
+        let (add, remove) = (press(true), press(false));
+        let mut waiting = std::pin::pin!(remove.send());
+        assert!(waiting.as_mut().now_or_never().is_none());
+
+        // Android opens a fresh core over the same plugins when a saved profile changes.
+        let (new, _) = crate::client::tests::client(Default::default());
+        new.core.use_kinds(old.core.kinds.read().clone());
+        new.core.configure_profile(favorite_profile("another")).unwrap();
+        block_on(new.read_now(Read::SongById { id: "who".into() })).unwrap();
+        assert!(!new.core.rules().stars_here);
+        drop(add);
+        assert!(matches!(block_on(waiting), Err(NetError::Api { reason, .. }) if reason.contains("pending favorite")));
+        block_on(new.star(Starrable::Song, "who".into(), false, Arc::new(Marked))).unwrap();
+    }
+
+    #[test]
+    fn changing_plugin_credentials_forgets_listed_favorites_with_the_marks() {
+        use crate::providers::harness::Marked;
+        let dir = nori_testdir::TempDir::new("favorite-membership");
+        let (client, _) = favorite_account(dir.path());
+        let starred = || client.core.starred(Starrable::Song, "who", false);
+        client.core.listed.lock().set(Starrable::Song, "who", true);
+        assert!(starred());
+        block_on(client.star(Starrable::Song, "who".into(), false, Arc::new(Marked))).unwrap();
+        assert!(!starred());
+        client.core.configure_profile(favorite_profile("another")).unwrap();
+        assert!(!starred(), "clearing the mark must not reveal the former account's list");
     }
 
     #[test]

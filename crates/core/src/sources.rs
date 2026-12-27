@@ -3215,6 +3215,34 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn queued_favorites_cannot_follow_a_new_api_key_without_a_username() {
+        use crate::client::{tests::OK, Starrable::Song};
+        use futures_util::FutureExt;
+        let (c, wire) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
+        let save = |key: &str| c.core.configure(crate::ServerConfig {
+            url: "http://nd".into(), api_key: Some(key.into()), ..Default::default()
+        }).unwrap();
+        save("A");
+        wire.route("/star?", OK);
+        wire.route("/unstar?", OK);
+        *wire.held_route.lock() = Some("/star?".into());
+        let mut add = std::pin::pin!(c.star(Song, "1".into(), true, Arc::new(Unseen)));
+        assert!(add.as_mut().now_or_never().is_none());
+        assert!(wire.asked().iter().any(|u| u.contains("/star?apiKey=A&")));
+        let mut remove = std::pin::pin!(c.star(Song, "1".into(), false, Arc::new(Unseen)));
+        assert!(remove.as_mut().now_or_never().is_none());
+        save("A");
+        assert!(remove.as_mut().now_or_never().is_none(), "saving the same key keeps the queue");
+        save("B");
+        wire.release();
+        block(add).unwrap();
+        assert!(block(remove).is_err());
+        assert!(!wire.asked().iter().any(|u| u.contains("/unstar?")));
+        block(c.star(Song, "1".into(), false, Arc::new(Unseen))).unwrap();
+        assert!(wire.asked().iter().any(|u| u.contains("/unstar?apiKey=B&")));
+    }
+
+    #[test]
     fn queued_favorites_never_reach_a_new_account() {
         use crate::client::{tests::OK, Starrable::Song};
         use futures_util::FutureExt;
