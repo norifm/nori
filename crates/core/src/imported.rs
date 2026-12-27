@@ -444,6 +444,57 @@ mod tests {
     }
 
     #[test]
+    fn a_direct_delete_cannot_follow_a_profile_to_another_account() {
+        for connected in [true, false] {
+            for (imported, new_link) in [(true, None), (true, Some("another link")), (true, Some(LINK)), (false, Some(LINK))] {
+                let (c, fake) = client(crate::client::tests::two_addresses());
+                let p = crate::Playlist { id: "p1".into(), ..Default::default() };
+                if imported {
+                    c.core.import_keep(false, &p.id, LINK, &[], 0).unwrap();
+                }
+                c.core.import_keep(true, &p.id, LINK, &[], 0).unwrap();
+                c.core.import_keep(false, "unrelated", LINK, &[], 0).unwrap();
+
+                *fake.held_route.lock() = Some("deletePlaylist".into());
+                let mut delete = std::pin::pin!(c.clone().playlist_change(p.clone(), PlaylistChange::Delete));
+                assert!(std::future::Future::poll(delete.as_mut(), &mut std::task::Context::from_waker(std::task::Waker::noop())).is_pending());
+                assert_eq!(fake.asked().len(), 1);
+                c.core.serves("http://elsewhere|another").unwrap();
+                assert!(!c.clone().playlist_imported(p.clone()), "the old link must not sync during the switch");
+                if let Some(link) = new_link {
+                    c.core.import_keep(false, &p.id, link, &[], 0).unwrap();
+                }
+                if connected {
+                    fake.answer(OK);
+                } else {
+                    fake.fail(crate::transport::FailureKind::Connect);
+                }
+                fake.release();
+                block(delete).unwrap();
+                assert_eq!(fake.asked().len(), 1, "no retry through another account");
+                assert_eq!(c.unsent().unwrap().waiting, 0);
+                assert_eq!(c.core.import_kept(false, &p.id).unwrap().map(|kept| kept.link).as_deref(), new_link);
+                assert!(c.core.import_kept(true, &p.id).unwrap().is_some());
+                assert!(c.core.import_kept(false, "unrelated").unwrap().is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn a_direct_import_delete_still_tries_the_other_address() {
+        let (c, fake) = client(crate::client::tests::two_addresses());
+        let p = crate::Playlist { id: "p1".into(), ..Default::default() };
+        c.core.import_keep(false, &p.id, LINK, &[], 0).unwrap();
+        fake.fail(crate::transport::FailureKind::Connect);
+        fake.fail(crate::transport::FailureKind::Timeout);
+        fake.answer(OK);
+        block(c.clone().playlist_change(p.clone(), PlaylistChange::Delete)).unwrap();
+        assert!(fake.asked().last().unwrap().starts_with("https://wan.example/rest/deletePlaylist"));
+        assert_eq!(c.unsent().unwrap().waiting, 0);
+        assert!(!c.playlist_imported(p));
+    }
+
+    #[test]
     fn an_old_delete_reply_leaves_the_new_accounts_import_alone() {
         for reply in [OK, r#"{"subsonic-response":{"status":"failed","error":{"code":50,"message":"Forbidden"}}}"#] {
             let (c, fake) = client(NetProfile { url: "http://s".into(), ..Default::default() });
