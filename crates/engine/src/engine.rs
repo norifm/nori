@@ -115,7 +115,8 @@ enum Playback {
     Paused,
     /// Only a queue that ran out of songs can resume on a late refill.
     Exhausted,
-    EndedByTimer,
+    /// A timer, pause or refused play at the end leaves the queue stopped.
+    StoppedAtEnd,
 }
 
 impl Playback {
@@ -124,7 +125,7 @@ impl Playback {
             Playback::Idle => State::Idle,
             Playback::Playing | Playback::Waiting { .. } => State::Playing,
             Playback::Pausing { .. } | Playback::Paused => State::Paused,
-            Playback::Exhausted | Playback::EndedByTimer => State::Ended,
+            Playback::Exhausted | Playback::StoppedAtEnd => State::Ended,
         }
     }
 }
@@ -1970,7 +1971,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         if let Some(f) = self.following.as_mut() {
             let hold = match c {
                 Command::PlayAt(..) | Command::ParkAt(..) | Command::GoTo(..) | Command::Next | Command::Previous => return self.jumps += 1,
-                Command::Seek(_) => return,
+                Command::Seek(_) | Command::Refilled(_) => return,
                 Command::Play => false,
                 Command::Toggle => self.playback.state() == State::Playing && !f.held,
                 Command::Pause(_) | Command::Release => true,
@@ -2097,7 +2098,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                         && q.repeat() == nori_player::playlist::REPEAT_OFF && q.next().is_some()
                 });
                 if continues {
-                    self.jumps += 1;
+                    // Like a gapless transition, this has no client jump number.
                     self.hold(Switched::Next);
                     self.play_with_focus();
                 }
@@ -3226,7 +3227,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         if next.is_some() {
             self.set_state(State::Paused);
         } else {
-            self.set(Playback::EndedByTimer);
+            self.set(Playback::StoppedAtEnd);
         }
     }
 

@@ -1140,23 +1140,13 @@ class PlaybackService : MediaLibraryService() {
         if (holder !== asked) return@launch
         dev.nori.music.logged("autofill arrived") {
             // Player work stays on this scope's main dispatcher.
-            // The queue played out while these were on the way: the music goes on with them.
-            val ended = player.playbackState == Player.STATE_ENDED && player.repeatMode == Player.REPEAT_MODE_OFF
             val added = nori.library.autofillArrived(fresh)
             if (added.isNotEmpty()) controls.addMediaItems(held(added).map { it.queued(Hand.AUTO) })
             // A next pressed at the end while these were on the way is taken now, if the user is still there
             // and pressed it moments ago; a press the user has long since settled after is not.
             if (nori.session.autofillLanded()) player.seekToNextMediaItem()
-            else if (added.isNotEmpty() && ended && nori.remotes.mirror.value == null) resumeAfterRefill()
+            else if (added.isNotEmpty() && nori.remotes.mirror.value == null) player.resumeAfterRefill(fresh.after)
         }
-    }
-
-    /** A natural end keeps playWhenReady set. The sleep timer clears it even on the last song. */
-    private fun resumeAfterRefill() {
-        if (!player.playWhenReady) return
-        player.seekToNextMediaItem()
-        player.prepare()
-        player.play()
     }
 
     /**
@@ -1169,9 +1159,8 @@ class PlaybackService : MediaLibraryService() {
         dev.nori.music.logged("queue follow") {
             val followed = nori.library.queueFollow() ?: return@launch
             if (holder !== asked) return@launch
-            val ended = player.playbackState == Player.STATE_ENDED
             applyEdit(followed.edit)
-            if (ended) resumeAfterRefill()
+            player.resumeAfterRefill(followed.after)
         }
     }
 
@@ -1191,7 +1180,7 @@ class PlaybackService : MediaLibraryService() {
             val at = nori.session.appendAfterEnd(end, songs.map { it.key }) ?: return@launch
             claim()
             player.addMediaItems(at.toInt(), held(songs).map { it.queued(Hand.AUTO) })
-            resumeAfterRefill()
+            player.resumeAfterRefill(end.after)
         }
     }
 

@@ -4,7 +4,7 @@
 use nori_player::focus::{Focus, FocusState, Hold, Step};
 use nori_player::pipeline::{App, Queue};
 
-use super::{Clock, Command, Event, Library, Worker};
+use super::{Clock, Command, Event, Library, Playback, Worker};
 
 /// The platform's audio focus (Android's): asked for before the music sounds, given back when the
 /// listener pauses. Called on the engine's thread.
@@ -35,6 +35,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         if granted {
             self.say_hold();
         } else {
+            self.cancel_continuation();
             self.focus.said = self.focus.state.hold;
             (self.events)(Event::Focus { hold: self.focus.said, plays: self.plays });
         }
@@ -44,6 +45,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     /// The listener paused, or the music went elsewhere: the focus is given back. Not while following
     /// another device, whose play is heard here again on play; what a loss held is over all the same.
     pub(super) fn focus_paused(&mut self) {
+        self.cancel_continuation();
         if self.following.is_some() {
             self.focus.state.paused_keeping_focus();
             return self.say_hold();
@@ -55,6 +57,13 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             }
         });
         self.say_hold();
+    }
+
+    /// A late refill must not undo a pause or retry a play the platform refused.
+    fn cancel_continuation(&mut self) {
+        if self.playback == Playback::Exhausted {
+            self.set(Playback::StoppedAtEnd);
+        }
     }
 
     /// The focus changed: what the music does is the focus state's, with a plugin's word.

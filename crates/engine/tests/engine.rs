@@ -2796,6 +2796,72 @@ fn id3_tag_is_skipped() {
 }
 
 #[test]
+fn a_refill_respects_a_pause_or_refused_replay_at_the_end() {
+    let a = music(1.0, 23);
+    for action in ["pause", "play", "seek"] {
+        let rig = Rig::new(&[("a", &a)], prefs_off(), Settings::default());
+        rig.engine.play_at(0, 0);
+        assert!(rig.wait_for(5, Rig::ended));
+        let before = rig.heard.lock().len();
+        if action == "pause" {
+            rig.engine.pause();
+        } else {
+            let door = FocusDoor::default();
+            rig.engine.ask_focus_of(Box::new(door.clone()));
+            if action == "play" {
+                rig.engine.play();
+            } else {
+                rig.engine.go_to(0, 0);
+            }
+            assert!(rig.wait_for(5, |_| door.0.lock().1 == 1));
+            door.0.lock().0 = true;
+        }
+        let end = rig.queue.lock().seqs()[0];
+        rig.queue.lock().insert(1, vec![ItemKey::own("a")], nori_player::playlist::Hand::Auto);
+        rig.engine.queue_changed();
+        rig.engine.resume_after_refill(end);
+        rig.run(2_000);
+        assert_eq!(rig.heard.lock().len(), before, "{action}");
+        assert_eq!(rig.engine.status().state, State::Ended);
+    }
+}
+
+#[test]
+fn a_refill_does_not_skip_or_strand_a_replay_after_the_timer() {
+    let (a, b) = (music(2.0, 23), music(1.0, 24));
+    for during_replay in [true, false] {
+        let rig = Rig::new(&[("a", &a), ("b", &b)], prefs_off(), Settings::default());
+        rig.queue.lock().remove(1, 2);
+        rig.engine.queue_changed();
+        let end = rig.queue.lock().seqs()[0];
+        rig.engine.play_at(0, 0);
+        rig.engine.pause_at_end(true);
+        assert!(rig.wait_for(5, Rig::ended));
+        let before = rig.heard.lock().len();
+
+        // Android can still see Ended after sending the jump, or take the timer's
+        // Stopped after sending it and still show paused at the replay's natural end.
+        let replay = if during_replay {
+            rig.events.lock().clear();
+            rig.engine.go_to(0, 0)
+        } else {
+            let jump = rig.engine.skip_to(0, 0);
+            assert!(rig.events.lock().contains(&Event::Stopped { plays: 0 }));
+            assert!(rig.wait_for(5, |r| r.heard.lock().len() >= before + a.len() && r.engine.status().state == State::Ended));
+            jump
+        };
+        rig.queue.lock().insert(1, vec![ItemKey::own("b")], nori_player::playlist::Hand::Auto);
+        rig.engine.queue_changed();
+        rig.engine.resume_after_refill(end);
+        assert!(rig.wait_for(5, |r| { let s = r.engine.status(); s.index == Some(1) && s.state == State::Ended }));
+        let heard = rig.heard.lock();
+        assert!(heard[before..] == [&a[..], &b[..]].concat(), "heard {} samples after replay", heard.len() - before);
+        assert!(rig.events.lock().iter().any(|e| matches!(e, Event::Song { index: 1, jumps, .. } if *jumps == replay)),
+            "an automatic continuation must not consume the next Android jump number");
+    }
+}
+
+#[test]
 fn sleep_timer_survives_a_paused_seek() {
     resume_with_sleep_timer(|rig| rig.engine.seek(5_000), 1);
 }

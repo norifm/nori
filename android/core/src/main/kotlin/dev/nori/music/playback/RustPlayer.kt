@@ -69,6 +69,7 @@ internal object RustPlayerJni {
     @JvmStatic @CriticalNative external fun releaseNow(h: Long)
     /** The core's queue was edited (or reordered): the engine follows it. */
     @JvmStatic @CriticalNative external fun queueChanged(h: Long)
+    @JvmStatic @CriticalNative external fun resumeAfterRefill(h: Long, entry: Long)
     @JvmStatic @CriticalNative external fun setRepeat(h: Long, mode: Int)
     @JvmStatic @CriticalNative external fun replan(h: Long)
     @JvmStatic @CriticalNative external fun gainChanged(h: Long)
@@ -801,12 +802,6 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
             Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> true
             else -> false
         }
-        // This includes a pending Next that the service takes when its songs arrive.
-        val after = want.afterSeek(playbackState(), following)
-        if (after != want) {
-            want = after
-            whyPlayWhenReady = Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST
-        }
         goTo(target, if (positionMs == C.TIME_UNSET) 0 else positionMs.coerceAtLeast(0), skip)
         return done()
     }
@@ -820,6 +815,14 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
     private fun edited() {
         edits++
         RustPlayerJni.queueChanged(h)
+    }
+
+    /**
+     * Only the engine knows whether [entry] played out naturally. A replay may already
+     * be ahead of this command while media3 still shows the timer's stop.
+     */
+    fun resumeAfterRefill(entry: ULong?) {
+        if (entry != null && prepared && error == null) RustPlayerJni.resumeAfterRefill(h, entry.toLong())
     }
 
     // ---- the engine's events ----
