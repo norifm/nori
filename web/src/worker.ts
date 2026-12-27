@@ -45,8 +45,7 @@ let deaf = false;
 /** How long it is kept with nothing to read, ms: the next song's ends come minutes later. */
 const REST = 30_000;
 
-/** The network that takes a singer out of a song in a mix, fetched once with the first mix that would go by it: five
- * megabytes nobody else waits for. */
+/** Fetch the singer removal network only when a mix first needs it. */
 let singers = false;
 async function tellSingers() {
   singers = true;

@@ -51,10 +51,11 @@ incoming one sings. Its mix is another one then, so the player tells the planner
 the one planned without it. Until then neither is shown on the seek bar or sent to a jam's guests. How far the network
 is relied on, in planning and in playing, is set in [one place](../player/src/automix/trust.rs).
 
-`solo.weights` holds 4.42 MB of signed weights, scales and biases. The network learned to separate drums too.
-Only the last layer has separate outputs for each part. Keeping just the voice rows gives exactly the voice
-the player used before. The web fetches this file at the first mix that needs it and checks the shape before
-using it. The [runner](../player/src/automix/solo.rs) reads the `SOLO` header and eight little-endian 32-bit counts
+`solo.weights` holds 4.06 MB of signed weights, scales and biases. The network learned to separate drums too.
+The player keeps only the voice output. Each band now uses 64 of the original 96 mask features. The last
+projection was fitted to the original voice estimates after rounding the retained features to signed bytes.
+The web fetches the file at the first mix that needs it. During updates it can still use the wider voice model.
+The [runner](../player/src/automix/solo.rs) reads the `SOLO` header and eight little-endian 32-bit counts
 for width, hidden values, inner values, layers, mask values, sources, steps per block and steps of lookahead.
 
 To check a new file, put the exporter's `solo.input.f32` and `solo.output.f32` in a folder. The test compares

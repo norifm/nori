@@ -112,10 +112,12 @@ struct Shape {
 }
 
 impl Shape {
-    /// An older web worker may have cached the two-source file.
+    /// During an update the web can still serve the wider voice model.
+    /// Both use the same timing. The old two-source file is too large.
     #[cfg(any(test, all(target_arch = "wasm32", target_os = "unknown")))]
     fn current(bytes: &[u8]) -> bool {
-        Self::of(bytes).is_some_and(|(shape, _)| shape == Shape { sources: 1, ..FIRST })
+        let wide = Shape { sources: 1, ..FIRST };
+        Self::of(bytes).is_some_and(|(s, _)| s == Shape { masks: 64, ..wide } || s == wide)
     }
 
     /// That of a file, and the rest of the file; None where it is none that runs here.
@@ -773,6 +775,7 @@ mod tests {
     fn a_file_says_its_shape() {
         let (shape, rest) = Shape::of(WEIGHTS).unwrap();
         assert_eq!(rest.len(), shape.size());
+        assert_eq!(shape, Shape { masks: 64, sources: 1, ..FIRST });
         assert!(Shape::current(WEIGHTS));
         let mut named = WEIGHTS.to_vec();
         let first = vec![0; FIRST.size()];
@@ -787,6 +790,20 @@ mod tests {
         named.pop();
         assert!(Network::read(&named, false).is_none());
         assert!(Network::read(b"SOLO", false).is_none() && Network::read(&[], false).is_none());
+    }
+
+    #[test]
+    fn web_accepts_both_voice_exports_but_not_an_arbitrary_width() {
+        for masks in [48, 64, 96] {
+            let shape = Shape { masks, sources: 1, ..FIRST };
+            let mut file = WEIGHTS[..36].to_vec();
+            file[20..24].copy_from_slice(&(masks as u32).to_le_bytes());
+            file.resize(36 + shape.size(), 0);
+            assert!(Shape::of(&file).is_some());
+            assert_eq!(Shape::current(&file), masks != 48);
+            file.pop();
+            assert!(!Shape::current(&file));
+        }
     }
 
     /// The exporter's four and a half seconds of made-up music.
