@@ -8161,7 +8161,7 @@ mod tests {
     }
 
     #[test]
-    fn canceling_a_favorite_reveals_the_peer_mark_to_observers_and_the_queue() {
+    fn a_deferred_favorite_reaches_observers_and_the_queue_on_cancellation_or_success() {
         use crate::client::Starrable::Song;
         use futures_util::FutureExt;
         struct Seen(Arc<crate::Core>, Mutex<Vec<bool>>);
@@ -8191,6 +8191,17 @@ mod tests {
         assert!(client.core.starred(Song, "1", false));
         assert_eq!(*seen.1.lock(), [true], "notify only when the deferred value is visible");
         assert!(published());
+
+        // A plugin uses a silent StarsShown. The remote observer still needs to see
+        // another device's matching unstar when the local write succeeds.
+        let mut press = std::pin::pin!(client.star(Song, "1".into(), false, Arc::new(Quiet)));
+        assert!(press.as_mut().now_or_never().is_none());
+        remote.marked(vec![wire::LibraryMark { kind: Song, id: "1".into(), source: None, on: false }], MarkOrigin::Peer);
+        wire.answer(crate::client::tests::OK);
+        wire.release();
+        crate::client::tests::block(press).unwrap();
+        assert_eq!(*seen.1.lock(), [true, false]);
+        assert!(!published());
         remote.stop();
     }
 

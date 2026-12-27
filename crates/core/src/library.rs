@@ -568,14 +568,12 @@ impl<'a> OnItsWay<'a> {
         if later.iter().any(|p| p.active(kind, id)) { return }
 
         let mut announce = Some(on);
-        let mut revealed = false;
         if reply != StarReply::Accepted {
             let restore = if let Some(waiting) = earlier.iter().rev().find(|p| p.active(kind, id)) {
                 // Show the earlier press again, but don't announce it before its reply.
                 announce = None;
                 Some(waiting.on)
             } else if let Some(value) = press.reveal_on_rollback(reply) {
-                revealed = true;
                 // Other nearby devices still need to hear about a matching accepted write.
                 let confirmed = matches!(fallback, Fallback::Accepted(accepted) if accepted == value);
                 announce = (reply == StarReply::Refused || confirmed).then_some(value);
@@ -596,7 +594,11 @@ impl<'a> OnItsWay<'a> {
         let remote = press.profile.upgrade().and_then(|core| core.remote.lock().upgrade());
         if let Some(remote) = remote {
             remote.sync_mark(kind, press.key, announce);
-            if revealed { remote.peer_mark_shown(); }
+            // A plugin can write without a UI callback. Deliver the deferred notification
+            // even if this write or an earlier accepted press settled the same mark.
+            if press.deferred.is_some() || matches!(fallback, Fallback::Accepted(_)) {
+                remote.peer_mark_shown();
+            }
         }
         if reply == StarReply::Canceled { self.marked.moved(); }
     }
