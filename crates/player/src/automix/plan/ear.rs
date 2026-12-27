@@ -384,6 +384,26 @@ impl Ear {
             .take_while(|&t| super::sings_after(a, t)).any(|t| self.old.power(t)[VOICE] >= 0.2 * level) {
             return false;
         }
+        // A recorded fade may bring the singer back for one more
+        // phrase after the riff. Keep the mids up for the response,
+        // then fade over two bars before the next repetition starts.
+        if let Some(tail) = m.out_tail.filter(|_| sung && a.vocals.is_empty() && a.exit_ms > 0) {
+            let end = tail.end_ms - 4 * beat;
+            let next = m.in_start_ms as f64 + m.in_song_ms(end as f64);
+            if end >= phrase_end + 8 * beat && end <= m.out_fade_end_ms && m.low_pass.is_none() && m.high_pass.is_none()
+                && (song(tail.end_ms) - a.exit_ms as f64).abs() <= STEP as f64
+                && !super::sings_before(b, next) && super::moves::first_lead(b).is_none_or(|t| t as f64 >= next)
+                && super::Ending::of(a, out_dur).skipped(song(end)) <= super::MAX_SKIP_MS as f64
+                && (phrase_end..end).step_by(STEP as usize).map(song)
+                    .filter(|&t| self.old.power(t)[VOICE] >= 0.05 * level).count() as i64 * STEP >= 4 * beat {
+                m.out_fade_start_ms = end - 8 * beat;
+                m.out_fade_end_ms = end;
+                m.out_tail = None;
+                m.reason += ", one last response over the new drums";
+                return true;
+            }
+        }
+
         if old[DRUMS] < 0.1 * old[BAND] && !sung && m.out_tail.is_none()
             && super::Ending::of(a, out_dur).skipped(song(end_ms)) <= super::MAX_SKIP_MS as f64 {
             (m.out_fade_start_ms, m.out_fade_end_ms) = (start_ms, end_ms);
@@ -925,6 +945,27 @@ mod tests {
         b.head.as_mut().unwrap().parts = end(FULL, 0..0).unwrap().parts;
         b.head.as_mut().unwrap().mids[..70].fill(90);
         assert!(!waits(&b), "one loud accent");
+    }
+
+    #[test]
+    fn let_the_last_response_finish_before_a_recorded_fade_repeats() {
+        let (mut a, mut b) = songs(end(FULL, 250..275), end([30, 30, 48, 80], 0..0));
+        a.vocal_end_ms = 57_000;
+        a.exit_ms = 60_000;
+        let play = |b: &TrackAnalysis| {
+            let mut m = TransitionPlan {
+                out_start_ms: 30_000, duration_ms: 30_000, out_fade_start_ms: 21_000, out_fade_end_ms: 29_700,
+                out_tail: Some(crate::types::Tail { db: -7.0, end_ms: 30_000 }), ..mix()
+            };
+            assert!(Ear::of(&a, b).unwrap().clear_lead(&mut m, &a, b, a.duration_ms));
+            m
+        };
+        let m = play(&b);
+        assert!(m.out_eq.is_none() && m.out_tail.is_none());
+        assert_eq!((m.out_fade_start_ms, m.out_fade_end_ms), (24_000, 28_000));
+        b.vocal_start_ms = 22_000;
+        b.vocal_end_ms = 40_000;
+        assert!(play(&b).out_tail.is_some(), "leave space for a new singer");
     }
 
     #[test]

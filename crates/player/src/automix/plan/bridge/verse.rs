@@ -22,7 +22,51 @@ pub(in crate::automix::plan) fn opening_line(m: &TransitionPlan, a: &TrackAnalys
         .or_else(|| repeat_pickup(m, a, b, ear, swap))
         .or_else(|| after_echo(m, a, b, ear, swap))
         .or_else(|| uncover_line(m, a, b, ear, swap))
+        .or_else(|| over_backing(m, a, b, swap))
         .or_else(|| wait_for_word(m, a, b, ear, swap))
+}
+
+/// Removing the old singer can leave a loud breakbeat over the
+/// next line. Let the kit carry a drumless verse, but open the
+/// voice before the first word and soften the returning snare.
+fn over_backing(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, swap: BassSwap) -> Option<TransitionPlan> {
+    let off = m.out_unsung_from_ms?;
+    let first = b.vocal_start_ms;
+    if first <= m.in_start_ms || m.held_back.is_some() || m.noise.is_some() || m.vocal_duck.is_some()
+        || m.out_eq.is_some_and(|eq| eq.low.is_some()) || !(60.0..=240.0).contains(&b.intro_bpm) {
+        return None;
+    }
+    let beat = (60_000.0 / b.intro_bpm / m.tempo_ratio).round() as i64;
+    let line = m.wall_of_in_song((first - m.in_start_ms) as f64).round() as i64;
+    let at = m.out_start_ms + m.out_heard_ms(line as f64).round() as i64;
+    if off > at || line < m.in_delay_ms + 4 * beat || m.in_fade_end_ms < line || swap.at_ms < line + 12 * beat
+        || moves::lead_from(b, m.in_start_ms)?.abs_diff(first) > (2 * beat) as u64
+        || !moves::no_drums(b, first as f64, first as f64 + 2.0 * plan::bar_ms(b)) { return None; }
+    let tail = a.tail.as_ref()?;
+    let backing = |part| {
+        let data = tail.part(part);
+        super::Levels { start: (a.duration_ms - data.len() as i64 * STEP).max(0), data }.db(at + 2_000, 3_000 / STEP)
+    };
+    let voice = super::Levels { start: 0, data: b.head.as_ref()?.part(ear::VOICE) };
+    let voice_db = voice.db(first, 3_000 / STEP)? - b.lufs;
+    if voice_db < -12.0 || backing(ear::DRUMS)? - a.lufs < voice_db + 2.0 { return None; }
+    let mut q = m.clone();
+    q.in_fade_end_ms = line - beat;
+    clear_line(&mut q, Window { start_ms: (line - 8 * beat).max(m.in_delay_ms), end_ms: line + 2 * beat }, -7.0, -4.0);
+    // A long verse over a returning bass drop needs the space for
+    // more than one line. Keep the pulse right up to the swap.
+    let end = m.in_start_ms as f64 + m.in_song_ms(swap.at_ms as f64);
+    let (window, db) = if swap.at_ms >= line + 32 * beat && moves::no_drums(b, first as f64, end)
+        && backing(ear::BASS)? >= a.lufs - 2.0 {
+        let window = Window { start_ms: line - beat, end_ms: line + 6 * beat };
+        q.out_eq.as_mut()?.low = Some(BandMove { window, db: -6.0 });
+        (Window { start_ms: swap.at_ms - 14 * beat, end_ms: swap.at_ms }, 3.0)
+    } else {
+        (Window { start_ms: line + 2 * beat, end_ms: line + 10 * beat }, 2.0)
+    };
+    q.fader_ride = Some(FaderRide { outgoing: false, approach: None, window, db });
+    q.reason += ", lifting the first word over the backing";
+    Some(q)
 }
 
 /// A hold chosen during the guitar pickup can silence the first sung

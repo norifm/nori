@@ -1913,6 +1913,9 @@ fn made(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, room: Room, s:
         p = blend;
     }
     if s.style == MixStyle::Dj && s.filter_effects && p.kind == TransitionKind::MixRampFade {
+        if let Some((a, b)) = out.zip(b) {
+            bridge::quiet_intro(&mut p, a, b, room);
+        }
         if let Some(b) = b.filter(|b| moves::starts_solo(b)) {
             bridge::lift_first_line(&mut p, b);
             // The mix grid shortens the vocal span at the start of
@@ -3724,19 +3727,30 @@ fn buried_bars(p: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> f64 
     buried
 }
 
-/// Swapping the bass at a sudden instrumental drop can bury the old
-/// singer for several bars. When there is a measured exit after the
-/// refrain, favor landing the drop there. A last sung bar can overlap.
+/// A full-strength bass line can bury a closing refrain. Favor the
+/// measured exit when a drop can land there, or when several bars
+/// of instrumental intro give the old singer room to finish.
 fn bars_under_drop(p: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> f64 {
     let Some(swap) = p.bass_swap else { return 0.0 };
-    if b.drop_ms <= p.in_start_ms || b.vocal_end_ms > 0 || p.out_unsung_from_ms.is_some()
-        || a.vocal_end_ms <= p.out_start_ms || a.exit_ms < a.vocal_end_ms {
+    if p.out_unsung_from_ms.is_some() || a.vocal_end_ms <= p.out_start_ms || a.exit_ms < a.vocal_end_ms {
         return 0.0;
     }
     let at = (swap.at_ms + swap.len_ms) as f64;
     let left = (a.vocal_end_ms as f64 - p.out_start_ms as f64 - p.out_heard_ms(at)) / bar_ms(a);
-    let offset = p.in_start_ms as f64 + p.in_song_ms(at) - b.drop_ms as f64;
-    if left <= 1.0 || offset.abs() > 0.25 * bar_ms(b) { return 0.0; }
+    if left <= 1.0 { return 0.0; }
+    let hit = p.in_start_ms as f64 + p.in_song_ms(at);
+    if b.vocal_end_ms > 0 {
+        // A steady groove can sit under a few sung bars. Only defer
+        // it if two full bars still fit and the last word is timed.
+        // On a recorded fade the grid can end mid-phrase.
+        if a.vocals.is_empty() || left <= 3.0 || b.intro_end_ms as f64 - hit < 2.0 * bar_ms(b)
+            || sings_before(b, p.in_start_ms as f64 + p.in_song_ms(p.duration_ms as f64)) {
+            return 0.0;
+        }
+        let full = |t| moves::bar_at(&b.intro_bars, t).is_some_and(|x| x.level_db >= -1.0 && x.low_db >= -3.0);
+        return if full(hit) && full(hit + bar_ms(b)) { (left - 3.0).min(5.0) } else { 0.0 };
+    }
+    if b.drop_ms <= p.in_start_ms || (hit - b.drop_ms as f64).abs() > 0.25 * bar_ms(b) { return 0.0; }
     let jump = b.intro_bars.windows(2).any(|w| {
         let hit = w[1];
         hit.start_ms.abs_diff(b.drop_ms) <= 500 && hit.level_db >= -1.0 && hit.low_db >= -3.0
@@ -3772,9 +3786,12 @@ fn heard_cost(a: &TrackAnalysis, b: &TrackAnalysis, p: &TransitionPlan, k: &Lock
             k.together_worth() * apart.max(0.0) + CLASH_COST * (bridge::voices_clash(&p, a, b) - CLASH_FREE_S).max(0.0)
         }
     };
-    // A loop may make room for a long verse, but holding the old bass for
-    // bars after the new drop takes the impact out of that drop.
-    let late = p.bass_swap.filter(|_| b.drop_ms > p.in_start_ms && p.out_loop.is_some()).map_or(0.0, |swap| {
+    // A loop or a long fade under the outgoing singer can leave the
+    // incoming bass cut for bars past its drop.
+    let late = p.bass_swap.filter(|_| b.drop_ms > p.in_start_ms).map_or(0.0, |swap| {
+        let masked = p.vocal_duck.is_some() && p.out_glide.is_some() && sings_before(b, b.drop_ms as f64)
+            && p.in_start_ms as f64 + p.in_song_ms(p.in_fade_end_ms as f64) > b.drop_ms as f64;
+        if p.out_loop.is_none() && !masked { return 0.0; }
         let at = p.in_start_ms as f64 + p.in_song_ms((swap.at_ms + swap.len_ms) as f64);
         ((at - b.drop_ms as f64) / bar_ms(b) - 1.0).clamp(0.0, 2.0)
     });
@@ -6113,6 +6130,54 @@ mod tests {
     }
 
     #[test]
+    fn let_a_quiet_guitar_take_over_during_the_ring_out() {
+        let a = TrackAnalysis { vocal_end_ms: 228_000, ..track(120.0) };
+        let mut b = TrackAnalysis {
+            mixramp_start_ms: 4_800, intro_end_ms: 4_760, vocal_start_ms: 40_000, vocal_end_ms: 180_000,
+            vocals: vec![crate::types::VocalSpan { start_ms: 40_000, end_ms: 46_000 }],
+            head: Some(Edge { parts: vec![150; 4 * Edge::LEVELS], ..Edge::default() }),
+            ..track(110.0)
+        };
+        let play = |b: &TrackAnalysis, until_ms| {
+            let mut m = blank(TransitionKind::MixRampFade, 210_000, 100, 25_000, String::new());
+            m.out_fade_start_ms = until_ms;
+            m.vocal_duck = Some(VocalDuck { until_ms, release_ms: 1_200, db: -18.0, hz: 1_000.0 });
+            bridge::quiet_intro(&mut m, &a, b, FOUR_MINUTES);
+            m
+        };
+        let m = play(&b, 22_000);
+        assert_eq!(m.in_start_ms, b.intro_end_ms);
+        assert!(m.vocal_duck.is_none() && m.fader_ride.unwrap().window.end_ms == m.duration_ms);
+        assert!(play(&b, 18_000).vocal_duck.is_some(), "the singer is still there");
+        b.head.as_mut().unwrap().parts[..Edge::LEVELS].fill(20);
+        assert!(play(&b, 22_000).vocal_duck.is_some(), "keep the two kits apart");
+        b.head.as_mut().unwrap().parts[..Edge::LEVELS].fill(150);
+        b.vocal_start_ms = 25_000;
+        assert_eq!(play(&b, 22_000).in_start_ms, 100, "do not pull the voice into the overlap");
+    }
+
+    #[test]
+    fn let_a_long_instrumental_intro_wait_for_the_closing_refrain() {
+        let mut a = TrackAnalysis {
+            vocal_end_ms: 228_000, exit_ms: 232_000, ..track(120.0)
+        };
+        let mut b = TrackAnalysis {
+            intro_end_ms: 24_000, vocal_start_ms: 42_000, vocal_end_ms: 185_000,
+            intro_bars: bars(0.0, 2_000.0, 12, band), ..track(120.0)
+        };
+        let mut m = blank(TransitionKind::BeatMatched, 204_000, 0, 36_000, String::new());
+        m.bass_swap = Some(BassSwap { at_ms: 7_500, len_ms: 500, cut_hz: BASS_CUT_HZ });
+        assert_eq!(bars_under_drop(&m, &a, &b), 0.0, "a grid can end mid-phrase on a recorded fade");
+        a.vocals.push(crate::types::VocalSpan { start_ms: 210_000, end_ms: 228_000 });
+        assert!(bars_under_drop(&m, &a, &b) > 0.0);
+        b.intro_bars[5].low_db = -12.0;
+        assert_eq!(bars_under_drop(&m, &a, &b), 0.0, "a single hit");
+        b.intro_bars[5].low_db = 0.0;
+        b.vocal_start_ms = 25_000;
+        assert_eq!(bars_under_drop(&m, &a, &b), 0.0, "a verse needs the room");
+    }
+
+    #[test]
     fn a_drum_intro_carries_the_last_line_to_the_drop() {
         let a = TrackAnalysis {
             exit_ms: 230_120, silence_end_ms: 238_120, vocal_start_ms: 15_000, vocal_end_ms: 238_050,
@@ -7430,6 +7495,33 @@ mod tests {
         assert_eq!(fill.in_start_ms, b.silence_start_ms);
         assert_eq!(fill.reverb.unwrap().freeze_ms, 0);
         check_skip(&fill, &a, &b, a.duration_ms);
+        // Four real bars of the new kit can arrive on the final
+        // downbeat. The old song slows down during the pickup.
+        let mut drums = TrackAnalysis { intro_bpm: 125.0, bpm: 125.0, ..b.clone() };
+        drums.head.as_mut().unwrap().parts[20..60].fill(22);
+        drums.intro_beats.push(hit(11_760));
+        let ride = play(&a, &drums).unwrap();
+        let at = swap_at(&ride) as f64;
+        assert!(ride.in_delay_ms > 0 && ride.out_glide.is_some());
+        assert!((ride.out_start_ms as f64 + ride.out_heard_ms(at) - 236_012.0).abs() <= 1.0);
+        assert!((ride.in_start_ms as f64 + ride.in_song_ms(at) - 11_760.0).abs() <= 1.0);
+        assert!(ride.tempo_ramp_ms > 0 && ride.held_back.unwrap().at_ms > ride.in_delay_ms);
+        check_skip(&ride, &a, &drums, a.duration_ms);
+        for settings in [
+            AutoMixSettings { keep_pitch: false, ..dj() },
+            AutoMixSettings { bass_swap: false, ..dj() },
+            AutoMixSettings { max_tempo_change_pct: 4.0, ..dj() },
+        ] {
+            let plain = moves::answer_ending(&m, &unmatched(&a, &drums, &settings), &drums).unwrap();
+            assert!(plain.out_glide.is_none());
+            assert_eq!(hits_at(&plain, 4_080), 236_012);
+        }
+        drums.intro_grid_to_ms = 9_000;
+        assert!(play(&a, &drums).unwrap().out_glide.is_none(), "the recording drifts before the fourth bar");
+        drums.intro_grid_to_ms = 0;
+        drums.intro_beats[1].sure = false;
+        assert!(play(&a, &drums).unwrap().out_glide.is_none());
+
         a.outro_beats[1].sure = false;
         assert!(play(&a, &b).is_none());
         a.outro_beats[1].sure = true;

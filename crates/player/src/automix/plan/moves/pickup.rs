@@ -495,7 +495,8 @@ fn carried_pickup(from: i64, at: i64, fill: i64, beat: i64, swap: i64) -> Transi
 
 /// A slower groove can start on the final crash. Play the quiet
 /// introduction over the fill and let the next snare answer it.
-pub(super) fn last_crash(old: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, beat: i64, kick: i64) -> Option<TransitionPlan> {
+pub(super) fn last_crash(old: &TransitionPlan, p: &Pair, b: &TrackAnalysis, beat: i64, kick: i64) -> Option<TransitionPlan> {
+    let a = p.a;
     let hit = a.outro_beats.iter().rev().find(|x| x.sure && x.downbeat)?.at_ms;
     let cue = b.silence_start_ms;
     let lead = kick - cue;
@@ -513,6 +514,7 @@ pub(super) fn last_crash(old: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnaly
         || active(intro(head.part(ear::VOICE))?, b.lufs - LEAD_UNDER_DB) > 0.0 {
         return None;
     }
+    if let Some(m) = ride_fill(p, b, hit, kick, beat) { return Some(m); }
     let mut m = handover(TransitionKind::ReverbWash, start as f64, 0.0, cue as f64, lead as f64 + ROOM_MS);
     m.in_fade_end_ms = lead - beat;
     m.out_fade_start_ms = lead - beat / 2;
@@ -523,6 +525,51 @@ pub(super) fn last_crash(old: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnaly
     let send = Window { start_ms: lead - 3 * beat, end_ms: lead + beat / 5 };
     m.reverb = Some(Reverb { wet_db: -4.5, low_cut_hz: 370.0, ..short_room(send) });
     m.reason = "the slower beat on the final crash".into();
+    Some(m)
+}
+
+/// When the outro is all drums, move the two tempos closer through
+/// the fill. Bring in four bars of melody with the new kit held down,
+/// then release the snare into the crash. The two grids never lock.
+fn ride_fill(p: &Pair, b: &TrackAnalysis, hit: i64, kick: i64, beat: i64) -> Option<TransitionPlan> {
+    let a = p.a;
+    let limit = tempo_limit(p.s);
+    if !p.s.bass_swap || !p.s.keep_pitch || p.room.slows.is_some() || limit <= 0.0
+        || kick > b.silence_start_ms + MAX_SKIP_MS { return None; }
+    let to = 1.0 - OLD_SLOWER.min(limit);
+    let speed = 1.0 + limit;
+    let beat_gap = a.bpm * to / (b.bpm * speed);
+    if !(1.0..=1.04).contains(&beat_gap) { return None; }
+    let bar = bar_ms(b);
+    let land = b.intro_beats.iter().find(|x| x.sure && x.downbeat
+        && (x.at_ms as f64 - kick as f64 - 4.0 * bar).abs() <= 35.0)?.at_ms;
+    // Move at most one percent per bar, then let the fill resolve.
+    let hand = 9 * 4 * beat;
+    let start = hit - (hand as f64 * (1.0 + to) / 2.0).round() as i64;
+    let delay = hand - ((land - kick) as f64 / speed).round() as i64;
+    let len = hand + ROOM_MS as i64;
+    let first = first_lead(b).map_or(b.vocal_start_ms, |t| t.min(b.vocal_start_ms));
+    if delay < 0 || start < a.silence_start_ms + MIN_FADE_MS || sings_after(a, start as f64)
+        || !in_grid((a.outro_grid_from_ms, a.outro_grid_to_ms), start as f64, hit as f64, beat as f64)
+        || !in_grid((b.intro_grid_from_ms, b.intro_grid_to_ms), kick as f64, land as f64, bar / 4.0)
+        || ((first - land) as f64) < bar || !drums_on(a, start as f64, hit as f64)
+        || no_drums(b, kick as f64, land as f64) || len > p.room.max_len
+        || kick + ((len - delay) as f64 * speed).ceil() as i64 > p.room.in_dur { return None; }
+    let mut m = handover(TransitionKind::ReverbWash, start as f64, delay as f64, kick as f64, len as f64);
+    m.out_glide = Some(Glide { window: Window { start_ms: 0, end_ms: hand }, to });
+    m.tempo_ratio = speed;
+    return_to_tempo(&mut m, b, easing_bars(speed).round());
+    m.in_fade_end_ms = hand - 3 * beat;
+    m.out_fade_start_ms = hand - beat / 2;
+    m.out_fade_end_ms = hand + 3 * beat / 2;
+    m.held_back = Some(HeldBack { part: Part::Drums, from_ms: 0, at_ms: hand - 3 * beat / 2, db: -22.0 });
+    m.bass_swap = Some(BassSwap { at_ms: hand - beat, len_ms: beat, cut_hz: BASS_CUT_HZ });
+    let window = Window { start_ms: hand - 5 * beat, end_ms: hand + beat / 3 };
+    let band = |db| Some(BandMove { window, db });
+    m.out_eq = Some(DeckEq { low: None, mid: band(-4.0), high: band(-6.0) });
+    let send = Window { start_ms: window.start_ms, end_ms: hand + beat / 5 };
+    m.reverb = Some(Reverb { wet_db: -5.0, decay_s: 3.8, low_cut_hz: 370.0, ..short_room(send) });
+    m.reason = "four bars under the fill, the slower kit on the crash".into();
     Some(m)
 }
 

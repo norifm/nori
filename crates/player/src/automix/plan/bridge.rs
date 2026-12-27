@@ -18,6 +18,28 @@ pub(super) fn protect_pickup(b: &mut TrackAnalysis) {
 
 const STEP: i64 = Edge::LEVEL_MS;
 
+/// Under a long ring-out, a quiet drumless pickup can disappear
+/// entirely behind the vocal cut. Cue its first measured phrase
+/// if all the words still come after the fade.
+pub(super) fn quiet_intro(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, room: Room) {
+    let Some(duck) = m.vocal_duck else { return };
+    let cue = b.intro_end_ms;
+    let end = cue + m.duration_ms;
+    let bar = super::bar_ms(b) as i64;
+    if m.in_delay_ms != 0 || m.fader_ride.is_some() || m.opening.is_some() || a.vocal_end_ms <= m.out_start_ms
+        || m.out_start_ms + duck.until_ms <= a.vocal_end_ms + duck.release_ms
+        || m.out_fade_start_ms <= bar || cue < m.in_start_ms + bar || cue > b.silence_start_ms + super::MAX_SKIP_MS
+        || cue.abs_diff(b.mixramp_start_ms) > STEP as u64 || end > room.in_dur
+        || b.vocals.is_empty() || b.vocal_start_ms < end || !super::moves::no_drums(b, 0.0, end as f64) {
+        return;
+    }
+    m.in_start_ms = cue;
+    m.vocal_duck = None;
+    let window = Window { start_ms: m.out_fade_start_ms - bar, end_ms: m.duration_ms };
+    m.fader_ride = Some(FaderRide { outgoing: false, approach: None, window, db: 2.0 });
+    m.reason += ", the opening phrase under the release";
+}
+
 /// A bass pulse alone can read as loud as the whole song. Cue only
 /// far enough in to reach its first voice, and only through measured
 /// sub-bass. An audible riff, hat or earlier vocal keeps the intro.
@@ -4551,6 +4573,40 @@ mod tests {
         assert!(q.bass_swap.unwrap().at_ms >= q.in_delay_ms);
         a.outro_beats.last_mut().unwrap().at_ms += 150;
         assert!(play(&a).is_none(), "a slowing drummer would flam against the new pickup");
+    }
+
+    #[test]
+    fn let_a_drumless_line_clear_the_returning_kit() {
+        let (mut m, mut a, mut b) = under(28, 34);
+        (a.bpm, b.bpm, b.intro_bpm) = (120.0, 120.0, 120.0);
+        (a.lufs, b.lufs) = (-14.0, -14.0);
+        a.tail.as_mut().unwrap().parts = sung_parts(200..220);
+        a.tail.as_mut().unwrap().parts[235..260].fill(26);
+        a.tail.as_mut().unwrap().parts[Edge::LEVELS + 235..Edge::LEVELS + 260].fill(28);
+        (b.vocal_start_ms, b.vocal_end_ms) = (5_000, 30_000);
+        b.head.as_mut().unwrap().parts = sung_parts(25..120);
+        b.head.as_mut().unwrap().parts[..Edge::LEVELS].fill(120);
+        m.in_fade_end_ms = 6_000;
+        m.out_unsung_from_ms = Some(44_000);
+        let play = |m: &TransitionPlan, b: &TrackAnalysis| {
+            opening_line(m, &a, b, &super::super::ear::Ear::of(&a, b).unwrap())
+        };
+        let q = play(&m, &b).unwrap();
+        assert!(q.in_fade_end_ms < b.vocal_start_ms);
+        assert!(q.fader_ride.unwrap().db > 0.0 && q.out_eq.unwrap().mid.unwrap().db < 0.0);
+        assert_eq!((q.in_start_ms, q.in_delay_ms, q.bass_swap), (m.in_start_ms, m.in_delay_ms, m.bass_swap));
+        assert!(q.out_eq.unwrap().low.is_none());
+        let mut long = m.clone();
+        long.bass_swap.as_mut().unwrap().at_ms = 22_000;
+        (long.out_fade_start_ms, long.out_fade_end_ms, long.duration_ms) = (22_500, 25_000, 25_000);
+        let q = play(&long, &b).unwrap();
+        assert!(q.out_eq.unwrap().low.unwrap().db < 0.0);
+        assert_eq!(q.fader_ride.unwrap().window.end_ms, q.bass_swap.unwrap().at_ms);
+        m.out_unsung_from_ms = Some(46_000);
+        assert!(play(&m, &b).is_none(), "the previous singer still needs the space");
+        m.out_unsung_from_ms = Some(44_000);
+        b.head.as_mut().unwrap().parts[..Edge::LEVELS].fill(25);
+        assert!(play(&m, &b).is_none(), "the new band is already loud");
     }
 
     #[test]
