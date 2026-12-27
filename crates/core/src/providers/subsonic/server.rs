@@ -275,7 +275,21 @@ pub(crate) fn own_cover_url(profile: &crate::settings::SavedServer, id: &str, si
 pub(crate) struct PendingCall {
     pub row_id: i64,
     pub endpoint: String,
-    pub params: Vec<(String, String)>,
+    json: String,
+    queued_ms: i64,
+}
+
+impl PendingCall {
+    fn params(&self) -> Vec<(String, String)> {
+        serde_json::from_str(&self.json).unwrap_or_default()
+    }
+
+    /// Another client may have finished this write and reused its row number while we waited.
+    /// Compare the original stored parameters in the transaction applying the reply.
+    fn still_pending(&self, c: &rusqlite::Connection) -> Result<bool> {
+        Ok(c.prepare_cached("SELECT 1 FROM pending WHERE server=sid() AND rowid=?1 AND endpoint=?2 AND params=?3 AND queued_ms=?4")?
+            .exists(params![self.row_id, self.endpoint, self.json, self.queued_ms])?)
+    }
 }
 
 enum Replay {
@@ -323,19 +337,6 @@ impl Core {
         let queued = imported.then(|| Self::pending_insert(&tx, DELETE_PLAYLIST, params)).transpose()?;
         tx.commit()?;
         Ok((account, queued))
-    }
-
-    fn playlist_deleted(c: &rusqlite::Connection, id: &str, queued: Option<i64>) -> Result<()> {
-        if let Some(row) = queued {
-            let removed = c.execute(
-                "DELETE FROM pending WHERE server=sid() AND rowid=?1 AND endpoint=?2 AND params=?3",
-                params![row, DELETE_PLAYLIST, delete_playlist_params(id)],
-            )?;
-            // Another client replaying the same call may already have dropped it after a
-            // not-found response. Our success still confirms deletion on this account.
-            if removed != 0 { crate::db::kv_delete(c, UNSURE)?; }
-        }
-        crate::imported::forget(c, false, id)
     }
 }
 
@@ -418,7 +419,11 @@ impl Core {
     /// The server put off a queued write at `now`: counts a try (one an hour at most, so an outage behind
     /// a proxy that answers every request with 502 costs one) and drops the write once it is spent. Whether
     /// it was dropped.
-    fn pending_put_off(c: &rusqlite::Connection, row_id: i64, now: i64) -> Result<bool> {
+    fn pending_put_off(c: &rusqlite::Connection, p: &PendingCall, now: i64) -> Result<bool> {
+        if !p.still_pending(c)? {
+            return Ok(false);
+        }
+        let row_id = p.row_id;
         c.execute("UPDATE pending SET tries=tries+1, tried_ms=?2 WHERE server=sid() AND rowid=?1 AND ?2-tried_ms>=?3", params![row_id, now, TRY_SPACING_MS])?;
         Ok(c.execute("DELETE FROM pending WHERE server=sid() AND rowid=?1 AND (tries>=?2 OR ?3-queued_ms>=?4)", params![row_id, MOST_TRIES, now, OLDEST_MS])? > 0)
     }
@@ -440,24 +445,24 @@ impl Core {
     fn pending_for(&self, account: Option<&str>) -> Result<Vec<PendingCall>> {
         let c = self.db.lock();
         let mut st = c.prepare_cached(
-            "SELECT rowid, endpoint, params FROM pending WHERE server=sid()
+            "SELECT rowid, endpoint, params, queued_ms FROM pending WHERE server=sid()
              AND (SELECT value FROM kv WHERE server=sid() AND key='server') IS ?1 ORDER BY rowid LIMIT 200",
         )?;
-        let rows = st.query_map([account], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?;
-        Ok(rows
-            .filter_map(|r| r.ok())
-            .map(|(row_id, endpoint, json)| {
-                let pairs: Vec<(String, String)> = serde_json::from_str(&json).unwrap_or_default();
-                PendingCall { row_id, endpoint, params: pairs }
-            })
-            .collect())
+        let rows = st.query_map([account], |r| Ok(PendingCall { row_id: r.get(0)?, endpoint: r.get(1)?, json: r.get(2)?, queued_ms: r.get(3)? }))?;
+        Ok(rows.filter_map(|r| r.ok()).collect())
     }
 
-    fn pending_done(c: &rusqlite::Connection, row_id: i64) -> Result<()> {
-        c.execute("DELETE FROM pending WHERE server=sid() AND rowid=?1", [row_id])?;
-        // The number is used again.
-        crate::db::kv_delete(c, UNSURE)?;
-        Ok(())
+    fn pending_done(c: &rusqlite::Connection, p: &PendingCall, deleted: Option<&str>) -> Result<bool> {
+        // A success still confirms deletion if another client already dropped the request as missing.
+        if let Some(id) = deleted {
+            crate::imported::forget(c, false, id)?;
+        }
+        if !p.still_pending(c)? {
+            return Ok(false);
+        }
+        c.execute("DELETE FROM pending WHERE server=sid() AND rowid=?1", [p.row_id])?;
+        c.execute("DELETE FROM kv WHERE server=sid() AND key=?1 AND value=?2", params![UNSURE, p.row_id.to_string()])?;
+        Ok(true)
     }
 }
 
@@ -820,7 +825,7 @@ impl Client {
                 self.core.pending_add(endpoint, &params)?;
             }
         } else if let Some((id, account)) = deletion {
-            self.core.apply_reply(account.as_deref(), |c| Core::playlist_deleted(c, id, None))?;
+            self.core.apply_reply(account.as_deref(), |c| crate::imported::forget(c, false, id))?;
         }
         Ok(())
     }
@@ -852,17 +857,24 @@ impl Client {
 
     /// Sends queued change `p`. One the server would make twice is first looked for there when an earlier
     /// try got no answer.
-    async fn send_queued(&self, p: &PendingCall) -> NetResult<()> {
+    async fn send_queued(&self, p: &PendingCall, params: &[(String, String)], account: Option<&str>) -> NetResult<()> {
         if p.endpoint == rows::ROW {
-            return self.row_sent(&p.params).await;
+            return self.row_sent(params).await;
         }
-        let twice = rows::made_twice(&p.endpoint, &p.params);
-        if twice && self.core.kv_get(UNSURE) == Some(p.row_id.to_string()) && self.already_taken(&p.endpoint, &p.params).await? {
+        let twice = rows::made_twice(&p.endpoint, params);
+        if twice && self.core.kv_get(UNSURE) == Some(p.row_id.to_string()) && self.already_taken(&p.endpoint, params).await? {
             return Ok(());
         }
-        let sent = self.write_status(&p.endpoint, &p.params, self.get(&p.endpoint, &p.params, 0).await);
+        let sent = self.write_status(&p.endpoint, params, self.get(&p.endpoint, params, 0).await);
         if matches!(&sent, Err(e) if twice && !e.nothing_sent() && e.outcome() != Outcome::Refused) {
-            self.core.kv_put(UNSURE, &p.row_id.to_string());
+            if let Err(e) = self.core.apply_reply(account, |c| {
+                if p.still_pending(c)? {
+                    crate::db::kv_put(c, UNSURE, &p.row_id.to_string())?;
+                }
+                Ok(())
+            }) {
+                crate::alog::info(&format!("{UNSURE} could not be kept: {e}"));
+            }
         }
         sent
     }
@@ -972,7 +984,7 @@ impl Client {
         }
         let mut done = Done(&self.replaying, true);
         let direct_delete = matches!(&request, Replay::ImportedDelete { .. });
-        let (asked, account) = match request {
+        let (mut asked, account) = match request {
             Replay::Flush => (None, self.core.server_account()?),
             Replay::Behind(row) => (Some(row), self.core.server_account()?),
             Replay::ImportedDelete { row, account } => (Some(row), account),
@@ -994,12 +1006,14 @@ impl Client {
                 }
                 // The first attempt still chooses and retries the server address as a direct
                 // write does. Only subsequent replays count against the retry limit.
-                let first = direct_delete && asked == Some(p.row_id) && p.endpoint == DELETE_PLAYLIST;
+                let caller = asked.take_if(|row| *row == p.row_id).is_some();
+                let first = direct_delete && caller && p.endpoint == DELETE_PLAYLIST;
+                let params = p.params();
                 let sent = if first {
-                    let sent = self.send_for(&p.endpoint, p.params.clone(), true, 0, account.as_deref()).await;
-                    self.write_status(&p.endpoint, &p.params, sent)
+                    let sent = self.send_for(&p.endpoint, params.clone(), true, 0, account.as_deref()).await;
+                    self.write_status(&p.endpoint, &params, sent)
                 } else {
-                    self.send_queued(&p).await
+                    self.send_queued(&p, &params, account.as_deref()).await
                 };
                 let refusal = match sent {
                     Ok(()) => None,
@@ -1007,7 +1021,7 @@ impl Client {
                         Outcome::Offline => return Ok(refused),
                         Outcome::Later if first => return Ok(refused),
                         Outcome::Later => {
-                            let Some(dropped) = self.core.apply_reply(account.as_deref(), |c| Core::pending_put_off(c, p.row_id, crate::db::now_ms()))? else {
+                            let Some(dropped) = self.core.apply_reply(account.as_deref(), |c| Core::pending_put_off(c, &p, crate::db::now_ms()))? else {
                                 return Ok(refused);
                             };
                             crate::alog::info(&format!("pending: {} put off ({e}){}", p.endpoint, if dropped { ", dropped" } else { "" }));
@@ -1019,20 +1033,19 @@ impl Client {
                         Outcome::Refused => Some(e),
                     },
                 };
-                let applied = self.core.apply_reply(account.as_deref(), |c| match (&refusal, deleted_playlist_id(&p.endpoint, &p.params)) {
-                    (None, Some(id)) => Core::playlist_deleted(c, id, Some(p.row_id)),
-                    _ => Core::pending_done(c, p.row_id),
-                })?;
-                if applied.is_none() {
-                    return Ok(refused);
-                }
+                let deleted = if refusal.is_none() { deleted_playlist_id(&p.endpoint, &params) } else { None };
+                let applied = self.core.apply_reply(account.as_deref(), |c| Core::pending_done(c, &p, deleted))?;
+                // A profile switch invalidates the database change, but the caller still needs its error.
                 if let Some(e) = refusal {
-                    if asked == Some(p.row_id) {
+                    if caller {
                         refused = Some(e);
-                    } else {
+                    } else if applied == Some(true) {
                         crate::alog::info(&format!("pending: {} refused ({e}), dropped", p.endpoint));
                         self.dropped.fetch_add(1, Ordering::Relaxed);
                     }
+                }
+                if applied.is_none() {
+                    return Ok(refused);
                 }
             }
         }
@@ -1424,18 +1437,17 @@ mod tests {
             block(c.flush_pending()).unwrap();
         }
         assert_eq!(head().as_deref(), Some("savePlayQueue"), "an outage within the hour is one try");
-        let row = c.core.pending_list().unwrap()[0].row_id;
+        let row = c.core.pending_list().unwrap().remove(0);
         let now = crate::db::now_ms();
         for hour in 1..9 {
-            Core::pending_put_off(&c.core.db.lock(), row, now + hour * TRY_SPACING_MS).unwrap();
+            Core::pending_put_off(&c.core.db.lock(), &row, now + hour * TRY_SPACING_MS).unwrap();
         }
         assert_eq!(head().as_deref(), Some("savePlayQueue"), "nine tries");
-        Core::pending_put_off(&c.core.db.lock(), row, now + 9 * TRY_SPACING_MS).unwrap();
+        Core::pending_put_off(&c.core.db.lock(), &row, now + 9 * TRY_SPACING_MS).unwrap();
         assert_eq!(head().as_deref(), Some("scrobble"), "the tenth drops it");
 
-        let row = c.core.pending_list().unwrap()[0].row_id;
-        let queued: i64 = c.core.db.lock().query_row("SELECT queued_ms FROM pending WHERE rowid=?1", [row], |r| r.get(0)).unwrap();
-        Core::pending_put_off(&c.core.db.lock(), row, queued + OLDEST_MS - 1).unwrap();
+        let row = c.core.pending_list().unwrap().remove(0);
+        Core::pending_put_off(&c.core.db.lock(), &row, row.queued_ms + OLDEST_MS - 1).unwrap();
         assert_eq!(head().as_deref(), Some("scrobble"), "a moment short of two weeks old");
         assert_eq!(c.unsent().unwrap(), Unsent { waiting: 1, dropped: 0 });
         c.core.db.lock().execute("UPDATE pending SET queued_ms=queued_ms-?1, tried_ms=0", [OLDEST_MS]).unwrap();
@@ -1451,7 +1463,10 @@ mod tests {
     fn a_saved_queue_replaces_the_one_waiting() {
         let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
         let save = |at: &str| c.core.pending_add(SAVE_QUEUE, &pairs(&[("id", "a".into()), ("position", at.into())]));
-        let waiting = || c.core.pending_list().unwrap().into_iter().map(|p| (p.endpoint, p.params.last().map(|(_, v)| v.clone()).unwrap_or_default())).collect::<Vec<_>>();
+        let waiting = || c.core.pending_list().unwrap().into_iter().map(|p| {
+            let last = p.params().pop().map(|(_, v)| v).unwrap_or_default();
+            (p.endpoint, last)
+        }).collect::<Vec<_>>();
         let row = |endpoint: &str, last: &str| (endpoint.to_string(), last.to_string());
         let sql = |sql: &str| c.core.db.lock().execute_batch(sql).unwrap();
         // Two left by an older version, and another profile's.

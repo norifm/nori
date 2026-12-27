@@ -444,6 +444,73 @@ mod tests {
     }
 
     #[test]
+    fn a_late_delete_reply_cannot_remove_or_age_a_star_that_reused_its_row() {
+        use crate::client::{Starrable, Write};
+        use crate::transport::{FailureKind, NetError};
+
+        for direct in [true, false] {
+            let (c, fake) = client(NetProfile { url: "http://s".into(), ..Default::default() });
+            let p = crate::Playlist { id: "p1".into(), ..Default::default() };
+            c.core.import_keep(false, &p.id, LINK, &[], 0).unwrap();
+            if !direct {
+                fake.fail(FailureKind::Connect);
+                block(c.clone().playlist_change(p.clone(), PlaylistChange::Delete)).unwrap();
+            }
+            *fake.held_route.lock() = Some("deletePlaylist".into());
+            let mut request = std::pin::pin!(async {
+                if direct {
+                    c.clone().playlist_change(p.clone(), PlaylistChange::Delete).await.map(drop)
+                } else {
+                    c.flush_pending().await
+                }
+            });
+            assert!(std::future::Future::poll(request.as_mut(), &mut std::task::Context::from_waker(std::task::Waker::noop())).is_pending());
+            let row = c.core.pending_list().unwrap()[0].row_id;
+
+            let other = Arc::new(crate::client::tests::Fake::default());
+            let reopened = Client::new(c.core.clone(), other.clone(), Default::default());
+            other.answer(OK);
+            block(reopened.flush_pending()).unwrap();
+            other.fail(FailureKind::Connect);
+            block(reopened.write(Write::Star { kind: Starrable::Song, id: "song".into(), on: true })).unwrap();
+            assert_eq!(c.core.pending_list().unwrap()[0].row_id, row);
+
+            fake.release();
+            if direct {
+                fake.answer(r#"{"subsonic-response":{"status":"failed","error":{"code":70,"message":"Not found"}}}"#);
+                assert!(matches!(block(request), Err(NetError::Api { code: 70, .. })));
+            } else {
+                fake.answers.lock().push_back(Ok((502, vec![])));
+                block(request).unwrap();
+            }
+            assert_eq!(c.unsent().unwrap().waiting, 1);
+            let tries: i64 = c.core.db.lock().query_row("SELECT tries FROM pending WHERE rowid=?1 AND endpoint='star'", [row], |r| r.get(0)).unwrap();
+            assert_eq!(tries, 0);
+            other.answer(OK);
+            block(reopened.flush_pending()).unwrap();
+            assert!(other.asked().last().unwrap().contains("/rest/star?"));
+            assert_eq!(c.unsent().unwrap().waiting, 0);
+        }
+    }
+
+    #[test]
+    fn a_refused_import_delete_still_reports_the_refusal_after_an_account_switch() {
+        let (c, fake) = client(NetProfile { url: "http://s".into(), ..Default::default() });
+        let p = crate::Playlist { id: "p1".into(), ..Default::default() };
+        c.core.import_keep(false, &p.id, LINK, &[], 0).unwrap();
+        *fake.held_route.lock() = Some("deletePlaylist".into());
+        let mut delete = std::pin::pin!(c.clone().playlist_change(p.clone(), PlaylistChange::Delete));
+        assert!(std::future::Future::poll(delete.as_mut(), &mut std::task::Context::from_waker(std::task::Waker::noop())).is_pending());
+        c.core.serves("http://s|another").unwrap();
+        c.core.download_playlist(p.id.clone(), vec![song("a", "A", "Band", "", "", 0)]).unwrap();
+        fake.answer(r#"{"subsonic-response":{"status":"failed","error":{"code":50,"message":"Forbidden"}}}"#);
+        fake.release();
+        assert!(matches!(block(delete), Err(crate::transport::NetError::PlaylistReadOnly)));
+        assert_eq!(nori_transfers::kept::kept(&mut c.core.db.lock()).unwrap(), [p.id]);
+        assert_eq!(c.unsent().unwrap().dropped, 0);
+    }
+
+    #[test]
     fn a_direct_delete_cannot_follow_a_profile_to_another_account() {
         for connected in [true, false] {
             for (imported, new_link) in [(true, None), (true, Some("another link")), (true, Some(LINK)), (false, Some(LINK))] {
