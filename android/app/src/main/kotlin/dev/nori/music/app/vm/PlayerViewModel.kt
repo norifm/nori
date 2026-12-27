@@ -2,7 +2,7 @@ package dev.nori.music.app.vm
 
 import dev.nori.music.data.key
 import android.app.Application
-import dev.nori.music.data.wordsOf
+import dev.nori.music.ffi.Core
 import dev.nori.music.ffi.lyrics.LyricsEnd
 import dev.nori.music.ffi.lyrics.LyricsHeard
 import dev.nori.music.ffi.lyrics.LyricsNow
@@ -125,11 +125,15 @@ class PlayerViewModel(app: Application) : NoriViewModel(app) {
     /** Just the play/pause flag, for the same reason: the marked row's bars move only while it sounds. */
     val advancing: StateFlow<Boolean> = state.map { it.advancing }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
 
-    /** The lyrics of the song heard, as the core follows them (`LyricsHeard`); made on first use, off the main thread. */
-    private val lyricsHeard by lazy { LyricsHeard() }
+    /** Kept answers and edits belong to one open profile, even when two profiles share song IDs. */
+    private class ProfileLyrics(core: Core) {
+        // The last display can outlive a closed profile while nobody collects lyrics.
+        val owner = java.lang.ref.WeakReference(core)
+        val heard by lazy { LyricsHeard() }
+        val updates = LyricsUpdates { logged("lyrics") { heard.now() } }
+    }
 
-    /** The words shown, retimed by the listener ([nudgeLyrics]). */
-    private val lyricsRetimed = kotlinx.coroutines.flow.MutableSharedFlow<LyricsNow>(extraBufferCapacity = 1)
+    private var displayedLyrics: ProfileLyrics? = null
 
     /**
      * Lyrics of whatever is heard (the page's song, [PlayerState.current]); fetched only while a lyrics
@@ -141,20 +145,29 @@ class PlayerViewModel(app: Application) : NoriViewModel(app) {
      * outlives the collecting, and a panel opened again after the song changed must not be handed the
      * old song's words.
      */
-    val lyrics: StateFlow<LyricsNow> = kotlinx.coroutines.flow.merge(lyricsFound(), lyricsRetimed)
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), LyricsNow.NoSong)
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val lyrics: StateFlow<LyricsNow> = nori.opens.flatMapLatest { (_, core) ->
+        val profile = displayedLyrics?.takeIf { it.owner.get() === core } ?: ProfileLyrics(core)
+        profile.updates.follow(lyricsFound(profile)).map { profile to it }
+    }.map { (profile, now) ->
+        displayedLyrics = profile
+        now
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), LyricsNow.NoSong)
 
-    /**
-     * The lyrics shown for [song] a step sooner ([dir] > 0) or later (< 0), or back to the core's
-     * timing (0); the core keeps it for those words.
-     */
-    fun nudgeLyrics(song: dev.nori.music.ffi.model.ItemKey, dir: Int) {
-        val found = lyrics.value.wordsOf(song) ?: return
-        viewModelScope.launch {
-            logged("lyrics nudge") {
-                val retimed = nori.library.lyricsNudge(song, found, dir)
-                val pick = LyricsPick(retimed.lyrics, retimed.source)
-                if (kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { lyricsHeard.retimed(song, pick) }) lyricsRetimed.tryEmit(LyricsNow.Shown(song, pick))
+    /** Bind the sheet's earlier (+1), later (-1) and reset (0) actions to the words and profile it drew. */
+    fun lyricsNudge(shown: LyricsNow.Shown): (Int) -> Unit {
+        val profile = displayedLyrics ?: return {}
+        val song = shown.song
+        return { dir ->
+            viewModelScope.launch {
+                logged("lyrics nudge") {
+                    profile.updates.nudge(shown) { pick ->
+                        val core = nori.coreNow ?: return@nudge false
+                        if (profile.owner.get() !== core || state.value.current?.key != song) return@nudge false
+                        val retimed = core.lyricsNudge(song, pick, dir)
+                        profile.heard.retimed(song, retimed)
+                    }
+                }
             }
         }
     }
@@ -173,10 +186,13 @@ class PlayerViewModel(app: Application) : NoriViewModel(app) {
         if (open) viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) { runCatching { nori.client.lyricsPrefetch() } }
     }
 
-    private fun lyricsFound() = state.map { it.current }.distinctUntilChanged { a, b -> a?.key == b?.key }
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private fun lyricsFound(profile: ProfileLyrics) = state.map { it.current }.distinctUntilChanged { a, b -> a?.key == b?.key }
         .flatMapLatest { song ->
             kotlinx.coroutines.flow.flow {
-                emit(lyricsHeard.hear(song?.key))
+                val lyricsHeard = profile.heard
+                lyricsHeard.hear(song?.key)
+                emit(Unit)
                 if (song == null) return@flow
                 val id = lyricsHeard.fetch() ?: return@flow
                 var failed = false
@@ -185,16 +201,16 @@ class PlayerViewModel(app: Application) : NoriViewModel(app) {
                         .catch { failed = true }
                         .collect { f ->
                             val pick = LyricsPick(f.lyrics, f.source)
-                            if (lyricsHeard.answer(id, pick)) emit(LyricsNow.Shown(id, pick))
+                            if (lyricsHeard.answer(id, pick)) emit(Unit)
                         }
                     if (failed) LyricsEnd.FAILED else LyricsEnd.DONE
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     lyricsHeard.ended(id, LyricsEnd.STOPPED)
                     throw e
                 }
-                lyricsHeard.ended(id, end)?.let { emit(it) }
+                if (lyricsHeard.ended(id, end) != null) emit(Unit)
             }.catch { dev.nori.music.NoriLog.w("lyrics", it) }
-        }.flowOn(kotlinx.coroutines.Dispatchers.IO)
+        }
 
     /** A plugin's sleeve paired with the song it belongs to, so a replayed value is never shown on another song. */
     data class SongArtwork(val song: dev.nori.music.ffi.model.ItemKey, val artwork: dev.nori.music.ffi.plugins.Artwork)
