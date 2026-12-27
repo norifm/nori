@@ -176,15 +176,17 @@ impl App for CoreApp {
             return None;
         }
         self.output = Some(seen.current.clone());
-        let sound = match core.device_arrive(seen.current.clone()).apply {
-            Some(s) => {
-                let prefs = self.session.settings.current()?.with_sound(s);
-                self.session.settings.put(prefs.clone());
-                Some(settings(&prefs, self.session.settings.layer()).sound)
-            }
-            None => None,
-        };
-        Some((seen.current, sound))
+        core.device_arrive_with(seen.current.clone(), |_, effect| {
+            let sound = match effect.apply {
+                Some(s) => {
+                    let prefs = self.session.settings.current()?.with_sound(s);
+                    self.session.settings.put(prefs.clone());
+                    Some(settings(&prefs, self.session.settings.layer()).sound)
+                }
+                None => None,
+            };
+            Some((seen.current, sound))
+        })
     }
 
     fn measured(&mut self) -> bool {

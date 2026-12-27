@@ -68,7 +68,7 @@ pub const REPORT_JAM_JOINED: i32 = 20;
 pub const REPORT_JAM_LEFT: i32 = 21;
 /// The AutoEQ curve of the output music moved to was offered (`flag` 1) or applied without asking (`flag`
 /// 0). [`Report::text`] is the curve, [`Report::id`] the output; `nori_ios_curve_answer` applies or
-/// undoes it.
+/// undoes it for the connection identified by [`Report::jumps`].
 pub const REPORT_CURVE: i32 = 22;
 /// The hearts changed (`nori_ios_starred` reads them again).
 pub const REPORT_STARRED: i32 = 23;
@@ -301,9 +301,10 @@ fn pack(said: Said) -> Packed {
             }
             p.flag |= i32::from(mobile) << 1;
         }
-        Said::Curve(n) => {
+        Said::Curve { arrival, notice } => {
             p.kind = REPORT_CURVE;
-            let (output, curve, offer) = match &n {
+            p.jumps = arrival;
+            let (output, curve, offer) = match &notice {
                 CurveNotice::Offer { output, entry } => (output, &entry.name, true),
                 CurveNotice::Applied { output, curve, .. } => (output, curve, false),
             };

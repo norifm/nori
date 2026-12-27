@@ -253,12 +253,11 @@ pub unsafe extern "C" fn nori_ios_device_forget(output: *const c_char) {
     })
 }
 
-/// The answer to the last [`crate::session::REPORT_CURVE`]: the curve offered applied, or the one applied
-/// undone. Fetching runs on a thread of its own.
+/// Answer the [`crate::session::REPORT_CURVE`] for this arrival. The session fetches offers asynchronously.
 #[no_mangle]
-pub extern "C" fn nori_ios_curve_answer() {
+pub extern "C" fn nori_ios_curve_answer(arrival: u64) {
     nori_core::door::door(|| {
-        with_session(|s| s.curve_answer());
+        with_session(|s| s.curve_answer(arrival));
     })
 }
 

@@ -2510,8 +2510,8 @@ fn stop(app: &RefCell<App>) {
 
 /// What the note's button answers.
 enum Asked {
-    /// The session's last AutoEQ notice.
-    Curve,
+    /// The connection whose AutoEQ notice is shown.
+    Curve(u64),
     /// Opens this page: a newer release's.
     Page(String),
     /// Opens Pair a device.
@@ -3505,7 +3505,7 @@ impl App {
     /// The note's button: the session's last AutoEQ notice answered, or a release's page opened.
     fn note_act(&mut self) {
         match self.note_asks.take() {
-            Some(Asked::Curve) => self.on_session(|s| s.curve_answer()),
+            Some(Asked::Curve(arrival)) => self.on_session(|s| s.curve_answer(arrival)),
             Some(Asked::Page(url)) => nori_host::desktop::open_in_browser(&url),
             Some(Asked::Pair) => self.pair_open(),
             Some(Asked::UseOther(id)) => self.sync.use_other(id),
@@ -9232,6 +9232,10 @@ impl App {
                     Event::Position { .. } => self.lyrics_step(true),
                     // The output playing: the equalizer page suggests its headphones' AutoEQ curves.
                     Event::Output { name } => {
+                        match self.note_asks.take() {
+                            Some(Asked::Curve(_)) => self.note_done(),
+                            asked => self.note_asks.set(asked),
+                        }
                         self.output = name.clone();
                         self.output_shown();
                         if self.ui().get_view() == View::Equalizer {
@@ -9350,7 +9354,7 @@ impl App {
                 let (title, note) = words::download_ask(&ask);
                 self.ask_sheet(&title, &note, words::DOWNLOAD_ASK, words::download(), None, false);
             }
-            Msg::Ask { text, action } => self.ask(&text, &action, Asked::Curve),
+            Msg::Ask { text, action, arrival } => self.ask(&text, &action, Asked::Curve(arrival)),
             Msg::Update { version, page } => self.ask(&crate::i18n_gen::tr("nori {version} is out").replace("{version}", &version), crate::i18n_gen::tr("Get it"), Asked::Page(page)),
             Msg::AnalysisOffer(offer) => {
                 let (title, why, time) = words::analysis_offer(&offer);

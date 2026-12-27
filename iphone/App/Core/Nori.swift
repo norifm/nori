@@ -131,6 +131,7 @@ final class Nori {
 
     private var linkWaiting: String?
     private var toastEnds: Task<Void, Never>?
+    private var curveToast: UUID?
     private var pages: [UInt64: (PageAnswer) -> Void] = [:]
     private var nextToken: UInt64 = 1
     private var volume: SystemVolume?
@@ -144,8 +145,8 @@ final class Nori {
             guard let r = report?.pointee else { return }
             let text = r.text.map { String(cString: $0) } ?? ""
             let id = r.id.map { String(cString: $0) } ?? ""
-            let (kind, flag, count, ms) = (r.kind, r.flag, r.index, r.ms)
-            DispatchQueue.main.async { Nori.shared.reported(kind, id: id, text: text, flag: flag, count: count, ms: ms) }
+            let (kind, flag, count, ms, jumps) = (r.kind, r.flag, r.index, r.ms, r.jumps)
+            DispatchQueue.main.async { Nori.shared.reported(kind, id: id, text: text, flag: flag, count: count, ms: ms, jumps: jumps) }
         }
         nori_ios_on_page { token, text in
             guard let text else { return }
@@ -587,14 +588,17 @@ final class Nori {
 
     // MARK: reports
 
-    private func reported(_ kind: Int32, id: String, text: String, flag: Int32, count: Int32, ms: Int64) {
+    private func reported(_ kind: Int32, id: String, text: String, flag: Int32, count: Int32, ms: Int64, jumps: UInt64) {
         switch kind {
         case NORI_REPORT_SONG:
             problem = nil
             refresh()
         case NORI_REPORT_BRIDGE: refresh()
         case NORI_REPORT_STATE, NORI_REPORT_LOOPED, NORI_REPORT_POSITION, NORI_REPORT_BUFFERING,
-             NORI_REPORT_MIXING, NORI_REPORT_MIX_OUT, NORI_REPORT_STOPPED, NORI_REPORT_TITLE, NORI_REPORT_OUTPUT:
+             NORI_REPORT_MIXING, NORI_REPORT_MIX_OUT, NORI_REPORT_STOPPED, NORI_REPORT_TITLE:
+            refresh()
+        case NORI_REPORT_OUTPUT:
+            if let curveToast, toast?.id == curveToast { hush() }
             refresh()
         case NORI_REPORT_PLACED:
             refresh()
@@ -633,7 +637,8 @@ final class Nori {
         case NORI_REPORT_CURVE:
             // An offer waits for an answer; a curve already applied only offers to undo it.
             let offered = flag != 0
-            say(offered ? LF("%1$@ connected. Use its AutoEQ curve?", text) : LF("Using AutoEQ for %1$@", text), action: offered ? Say.curveApply : Say.curveUndo, long: offered) { nori_ios_curve_answer() }
+            say(offered ? LF("%1$@ connected. Use its AutoEQ curve?", text) : LF("Using AutoEQ for %1$@", text), action: offered ? Say.curveApply : Say.curveUndo, long: offered) { nori_ios_curve_answer(jumps) }
+            curveToast = toast?.id
         case NORI_REPORT_ANALYSIS_OFFER:
             question = Question(title: Say.analysisOfferTitle(Int(count)), text: Say.analysisOfferText(minutes: Int(ms), changed: flag & 1 != 0, heavy: flag & 2 != 0),
                                 yes: Say.analysisOfferYes, no: Say.analysisOfferNo) { nori_ios_analyse_downloads() }

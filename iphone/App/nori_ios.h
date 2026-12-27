@@ -606,8 +606,8 @@ int32_t nori_ios_device_assign(const char *output, int32_t choice, const char *p
 char *nori_ios_device_adopt(const char *output, const char *name, const char *source,
                             const char *form, const char *target, const char *path);
 void nori_ios_device_forget(const char *output);
-/// The answer to the last AutoEQ report (NORI_REPORT_CURVE): the curve offered applied, or the one applied undone.
-void nori_ios_curve_answer(void);
+/// Apply or undo the AutoEQ curve for the connection in NORI_REPORT_CURVE.jumps.
+void nori_ios_curve_answer(uint64_t arrival);
 /// The yes to the last NORI_REPORT_ANALYSIS_OFFER: the downloads are read back.
 void nori_ios_analyse_downloads(void);
 /// The answer to the last NORI_REPORT_DOWNLOAD_ASK: 1 downloads what it asked about.

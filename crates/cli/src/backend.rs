@@ -63,6 +63,7 @@ pub enum Msg {
     Search(SearchView),
     /// A status bar message.
     Note { text: String, error: bool },
+    Curve { text: String, arrival: u64 },
     /// What a link named, read for import `.0`.
     ImportRead(u32, Result<nori_core::m3u::LinkRead, String>),
     /// The songs found for the page of import `.0` from `.1` on.
@@ -201,6 +202,7 @@ impl Msg {
             Msg::Cover { art, image, colours } => format!("cover {art} {}x{}{}", image.width, image.height, if colours.is_some() { " with colours" } else { "" }),
             Msg::Lyrics(now) => format!("lyrics for {:?}", now.song()),
             Msg::Search(v) => format!("search results for {:?}", v.query),
+            Msg::Curve { text, .. } => format!("curve {text:?}"),
             Msg::Note { text, error } => format!("note {text:?} error={error}"),
             Msg::ImportRead(serial, r) => format!("import {serial} read: {}", r.is_ok()),
             Msg::ImportMatched(serial, from, r) => format!("import {serial} matched from {from}: {}", r.is_ok()),
@@ -674,7 +676,7 @@ fn worded(s: Said) -> Option<Msg> {
         Said::NetworkBack => Msg::NetworkBack,
         Said::Volume(v) => Msg::Volume(v),
         Said::OnboardEq(view) => Msg::OnboardEq(view),
-        Said::Curve(n) => note(crate::text::curve_notice(&n), false),
+        Said::Curve { arrival, notice } => Msg::Curve { text: crate::text::curve_notice(&notice), arrival },
         Said::AnalysisOffer(o) => Msg::AnalysisOffer(o),
         Said::DownloadAsk(a) => Msg::DownloadAsk(a),
         // No computer says its network is metered.

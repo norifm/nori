@@ -443,6 +443,7 @@ enum Command {
     Previous,
     Seek(i64),
     Settings(Box<Settings>),
+    DeviceSettings(Box<dyn FnOnce() -> Option<Settings> + Send>),
     Output(OutputFacts),
     SelectOutput(Option<String>),
     Volume(f32),
@@ -807,6 +808,12 @@ impl Engine {
 
     pub fn set_settings(&self, settings: Settings) {
         self.send(Command::Settings(Box::new(settings)));
+    }
+
+    /// A device change may already be ahead of these settings in the command queue. Check that
+    /// they still belong to the playing output when the worker takes them.
+    pub fn set_device_settings(&self, settings: Settings, current: impl FnOnce() -> bool + Send + 'static) {
+        self.send(Command::DeviceSettings(Box::new(move || current().then_some(settings))));
     }
 
     pub fn set_output(&self, facts: OutputFacts) {
@@ -2087,6 +2094,11 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             Command::Toggle => self.play(),
             Command::Seek(ms) => self.go(Switched::Seek(ms), Switch::Seek, now),
             Command::Settings(s) => self.apply(*s),
+            Command::DeviceSettings(get) => {
+                if let Some(s) = get() {
+                    self.apply(s);
+                }
+            }
             Command::Output(facts) => {
                 self.facts = facts;
                 self.apply(self.settings.clone());

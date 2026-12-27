@@ -219,6 +219,8 @@ pub struct Core {
     cached: cached::Cached,
     /// What the station playing announced last that the library has a cover for, and that cover (radio.rs).
     aired: Mutex<Option<(String, String)>>,
+    /// Serializes an output change with the local part of applying or undoing its AutoEQ curve.
+    output: Mutex<profiles::OutputArrival>,
     /// The "For you" row (mixes/board.rs).
     board: Mutex<mixes::board::Board>,
     /// Held through a mix's draw, so that none is drawn twice: Discover gives up `db` between its reads.
@@ -407,6 +409,7 @@ impl Core {
             db,
             server: RwLock::new(api::Server::default()),
             aired: Mutex::default(),
+            output: Mutex::default(),
             board: Mutex::new(board),
             drawing: Mutex::new(()),
             stars: Mutex::new(stars::Marks::default()),

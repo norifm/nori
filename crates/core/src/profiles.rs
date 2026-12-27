@@ -10,7 +10,7 @@ use crate::{alog, autoeq, Arrival, AutoEqEntry, Core, CoreError, CurveStep, Soun
 
 pub use nori_devices::profiles::*;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::client::{Client, NetResult};
 
@@ -68,17 +68,48 @@ impl Client {
     /// fetched first when it has no match and is due (`metered`: the network costs); an entry AutoEQ has
     /// no curve for gives way to the next best; a failed request offers the curve instead.
     pub async fn device_curve(&self, output: String, metered: bool) -> DeviceCurve {
-        let step = self.core.curve_step(&output, &Now::read(self.settings()));
-        self.curve_as(&output, step, metered).await
+        let arrival = self.core.output_arrival();
+        self.device_curve_for(&arrival, &output, metered, |_| {}).await
     }
 
     /// Yes to an offer: `entry`'s curve becomes `output`'s sound, loaded now. When AutoEQ has no curve for
     /// it, the next best is offered. Errors when the request fails.
     pub async fn device_accept(&self, output: String, entry: AutoEqEntry) -> NetResult<DeviceCurve> {
-        Ok(match self.adopt(&output, entry, Adoption::Explicit { live: true }).await? {
-            Some(curve) => curve,
-            None => self.next_curve(&output).map_or_else(DeviceCurve::none, |e| DeviceCurve::offer(&output, e)),
-        })
+        let arrival = self.core.output_arrival();
+        self.device_accept_for(&arrival, &output, entry, |_| {}).await
+    }
+}
+
+/// A connection, distinct even when playback moves away and back to the same headphones.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct OutputArrival {
+    name: Option<std::sync::Arc<str>>,
+    pub id: u64,
+}
+
+impl Core {
+    /// Change the playing profile and load its sound before another arrival can save its edits.
+    pub fn device_arrive_with<T>(&self, output: String, load: impl FnOnce(&OutputArrival, DeviceEffect) -> T) -> T {
+        // A button can outlive its session, so even a new core must use a fresh number.
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let mut current = self.output.lock();
+        *current = OutputArrival { name: Some(output.as_str().into()), id: NEXT.fetch_add(1, Ordering::Relaxed) };
+        load(&current, self.arrive_as(output, &Now::read(&self.session.settings)))
+    }
+
+    pub fn output_arrival(&self) -> OutputArrival {
+        self.output.lock().clone()
+    }
+
+    pub fn output_current(&self, arrival: &OutputArrival) -> bool {
+        *self.output.lock() == *arrival
+    }
+
+    /// Keep a profile change and the corresponding settings change together. Never wait for the
+    /// network here. The next arrival reads those settings to save edits to the outgoing profile.
+    pub fn with_output<T>(&self, arrival: &OutputArrival, f: impl FnOnce() -> T) -> Option<T> {
+        let current = self.output.lock();
+        (*current == *arrival).then(f)
     }
 }
 
@@ -92,16 +123,22 @@ enum Adoption {
 }
 
 impl Client {
-    async fn curve_as(&self, output: &str, step: CurveStep, metered: bool) -> DeviceCurve {
+    /// Hosts capture the arrival before scheduling the lookup. Load the sound while the profile
+    /// still owns it, then report any notice only if the arrival is still current.
+    pub async fn device_curve_for(&self, arrival: &OutputArrival, output: &str, metered: bool, load: impl Fn(&DeviceEffect)) -> DeviceCurve {
+        if !self.current_output(arrival, output) {
+            return DeviceCurve::none();
+        }
+        let step = self.core.curve_step(output, &Now::read(self.settings()));
         if step == CurveStep::None {
             return DeviceCurve::none();
         }
         let Some(mut entry) = self.best_curve(output, metered).await else { return DeviceCurve::none() };
         if step == CurveStep::Offer {
-            return DeviceCurve::offer(output, entry);
+            return if self.core.output_current(arrival) { DeviceCurve::offer(output, entry) } else { DeviceCurve::none() };
         }
         for _ in 0..CURVE_TRIES {
-            match self.adopt(output, entry.clone(), Adoption::Automatic).await {
+            match self.adopt(arrival, output, entry.clone(), Adoption::Automatic, &load).await {
                 Ok(Some(curve)) => return curve,
                 Ok(None) => match self.next_curve(output) {
                     Some(next) => entry = next,
@@ -115,6 +152,13 @@ impl Client {
             }
         }
         DeviceCurve::none()
+    }
+
+    pub async fn device_accept_for(&self, arrival: &OutputArrival, output: &str, entry: AutoEqEntry, load: impl Fn(&DeviceEffect)) -> NetResult<DeviceCurve> {
+        Ok(match self.adopt(arrival, output, entry, Adoption::Explicit { live: true }, &load).await? {
+            Some(curve) => curve,
+            None => self.next_curve(output).map_or_else(DeviceCurve::none, |e| DeviceCurve::offer(output, e)),
+        })
     }
 
     /// The curve `output`'s name points at; the AutoEQ list is fetched first when it has none and is due.
@@ -133,13 +177,28 @@ impl Client {
         self.core.autoeq_for_output(output.to_string(), 1).into_iter().next()
     }
 
-    /// Fetches `entry`'s curve and has it saved as `output`'s sound and loaded. None when AutoEQ has no
-    /// usable curve for it.
-    async fn adopt(&self, output: &str, entry: AutoEqEntry, how: Adoption) -> NetResult<Option<DeviceCurve>> {
+    fn current_output(&self, arrival: &OutputArrival, output: &str) -> bool {
+        arrival.name.as_deref().is_none_or(|name| name == output) && self.core.output_current(arrival)
+    }
+
+    /// None means try the next entry. A superseded arrival ends the search without any effect.
+    async fn adopt(&self, arrival: &OutputArrival, output: &str, entry: AutoEqEntry, how: Adoption, load: &impl Fn(&DeviceEffect)) -> NetResult<Option<DeviceCurve>> {
+        if !self.current_output(arrival, output) {
+            return Ok(Some(DeviceCurve::none()));
+        }
         let name = entry.name.clone();
-        let Some(text) = self.autoeq_curve(entry).await? else { return Ok(None) };
-        let curve = self.core.adopt_as(output, &name, &text, how, Now::read(self.settings()));
-        Ok(curve.inspect_err(|e| alog::info(&format!("autoeq for {output}: {e:?}"))).ok())
+        let response = self.autoeq_curve(entry).await;
+        let current = self.core.output.lock();
+        if *current != *arrival {
+            return Ok(Some(DeviceCurve::none()));
+        }
+        let Some(text) = response? else { return Ok(None) };
+        let now = Now::read(self.settings());
+        if matches!(how, Adoption::Automatic) && self.core.curve_step(output, &now) != CurveStep::Apply {
+            return Ok(Some(DeviceCurve::none()));
+        }
+        let curve = self.core.adopt_as(output, &name, &text, how, now);
+        Ok(curve.inspect(|c| load(&c.effect)).inspect_err(|e| alog::info(&format!("autoeq for {output}: {e:?}"))).ok())
     }
 }
 
@@ -148,7 +207,7 @@ impl Core {
     /// Music now plays to `output`: its own sound, or the one from before a device took over. Its AutoEQ
     /// curve is [`Client::device_curve`]'s, after this.
     pub fn device_arrive(&self, output: String) -> DeviceEffect {
-        self.arrive_as(output, &Now::read(&self.session.settings))
+        self.device_arrive_with(output, |_, effect| effect)
     }
 
     /// Applies AutoEQ curve `name` (`preset` text) over the current sound, saves it as profile `name`
@@ -798,6 +857,8 @@ pub(crate) mod tests {
         let fresh = |listed: bool| {
             let (c, fake) = client(crate::client::NetProfile { url: "h".into(), ..Default::default() });
             if listed {
+                let prefs = c.settings().open("").unwrap();
+                c.settings().put(StoredPrefs { auto_eq_auto: true, ..prefs });
                 autoeq::store(&mut c.core.db.lock(), index, crate::db::now_ms()).unwrap();
             }
             (c, fake)
@@ -810,25 +871,25 @@ pub(crate) mod tests {
         // Not listed yet: the list is fetched, and its best match offered.
         let (c, fake) = fresh(false);
         fake.answer(index);
-        let d = block(c.curve_as(BUDS, CurveStep::Offer, false));
+        let d = block(c.device_curve(BUDS.into(), false));
         assert_eq!(offered(&d).as_deref(), Some("Sony WH-1000XM6"));
         assert_eq!(fake.asked(), [autoeq::INDEX_URL]);
         // A failed list is not asked for again within the hour.
         let (c, fake) = fresh(false);
         for _ in 0..5 {
-            assert_eq!(block(c.curve_as(BUDS, CurveStep::Offer, false)), DeviceCurve::none());
+            assert_eq!(block(c.device_curve(BUDS.into(), false)), DeviceCurve::none());
         }
         assert_eq!(fake.asked(), [autoeq::INDEX_URL]);
         // On a metered network the list waits: nothing to offer.
         let (c, fake) = fresh(false);
-        assert_eq!(block(c.curve_as(BUDS, CurveStep::Offer, true)), DeviceCurve::none());
+        assert_eq!(block(c.device_curve(BUDS.into(), true)), DeviceCurve::none());
         assert!(fake.asked().is_empty());
 
         // Applied: the best has no curve, the next has.
         let (c, fake) = fresh(true);
         missing(&fake);
         fake.answer(PRESET);
-        let d = block(c.curve_as(BUDS, CurveStep::Apply, false));
+        let d = block(c.device_curve(BUDS.into(), false));
         assert!(d.effect.apply.as_ref().is_some_and(|s| s.eq_enabled), "{d:?}");
         assert!(matches!(&d.notice, Some(CurveNotice::Applied { output, curve, created: true, .. }) if output == BUDS && curve.contains("analog")), "{d:?}");
         assert_eq!(c.core.profile_for_output(BUDS.into()).unwrap().unwrap().name, "Sony WH-1000XM6 (analog cable)");
@@ -836,11 +897,11 @@ pub(crate) mod tests {
         let (c, fake) = fresh(true);
         missing(&fake);
         missing(&fake);
-        assert_eq!(block(c.curve_as(BUDS, CurveStep::Apply, false)), DeviceCurve::none());
+        assert_eq!(block(c.device_curve(BUDS.into(), false)), DeviceCurve::none());
         // The network fails: offered instead.
         let (c, fake) = fresh(true);
         fake.fail(FailureKind::Timeout);
-        let d = block(c.curve_as(BUDS, CurveStep::Apply, false));
+        let d = block(c.device_curve(BUDS.into(), false));
         assert_eq!((offered(&d).as_deref(), d.effect), (Some("Sony WH-1000XM6"), DeviceEffect::none()));
         // Nothing to do: nothing asked.
         let (c, fake) = fresh(true);

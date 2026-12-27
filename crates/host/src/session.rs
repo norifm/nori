@@ -12,7 +12,7 @@ use nori_core::cache_policy::{Page, Read};
 use nori_core::client::{Client, Starrable};
 use nori_core::covers::CoverNet;
 use nori_core::library::StarsShown;
-use nori_core::profiles::{CurveNotice, DeviceCurve, DeviceEffect};
+use nori_core::profiles::{CurveNotice, DeviceCurve, DeviceEffect, OutputArrival};
 use nori_core::playlist::{Hand, QueueEdit};
 use nori_core::lyrics_follow::LyricsNow;
 use nori_core::rules::{queue_keep, BridgeStep, QueueMoment};
@@ -61,7 +61,7 @@ pub enum Said {
     Volume(f32),
     /// The AutoEQ curve of the device music moved to was offered or applied; the client says so, and
     /// answers through [`Handle::curve_answer`].
-    Curve(CurveNotice),
+    Curve { arrival: u64, notice: CurveNotice },
     /// A heart changed (pressed here, or by another device): hearts are read again ([`Handle::starred`]).
     Starred,
     /// Downloads or the work on saved songs started: the client follows [`Handle::progress`] until it is None.
@@ -500,7 +500,7 @@ pub struct Parts {
     discovery: Option<Arc<dyn nori_core::remote::Discovery>>,
     sync: Option<Arc<nori_core::sync::Syncing>>,
     /// The AutoEQ notice said last, waiting for an answer.
-    curve: parking_lot::Mutex<Option<CurveNotice>>,
+    curve: parking_lot::Mutex<Option<(OutputArrival, CurveNotice)>>,
     /// Goes up with every queue started or song picked: a Play whose songs come after a later pick plays
     /// nothing ([`Handle::play_later`]).
     plays: std::sync::atomic::AtomicU64,
@@ -683,13 +683,27 @@ impl Session {
         };
         let library = CoreLibrary { client: client.clone(), bytes: audio, store: store.clone(), analyses: analyses.clone() };
         let config = Config { memory_mb: o.memory_mb, settings: settings(&prefs, core.session.settings.layer()), platform: o.decoders, ..Config::default() };
-        // Each event is the session's first (among its tasks, off the engine's thread), then the client's.
+        // The session hears events among its tasks, off the engine's thread.
         let heard: Arc<std::sync::OnceLock<std::sync::Weak<Parts>>> = Arc::default();
         let (to, out, tasks) = (heard.clone(), o.out.clone(), o.tasks.clone());
         let events: Events = Box::new(move |e| {
             if let Some(parts) = to.get().and_then(std::sync::Weak::upgrade) {
+                let h = Handle(parts);
+                // Even the event task can run after a disconnect and reconnect with the same name.
+                // Capture the connection here and report the output before its notice.
+                if let Event::Output { name } = &e {
+                    let arrival = h.core.output_arrival();
+                    h.curve.lock().take();
+                    let output = name.clone();
+                    out(Said::Engine(e.clone()));
+                    tasks.spawn(Box::pin(async move {
+                        h.heard(&e);
+                        h.device_curve(arrival, output).await;
+                    }));
+                    return;
+                }
                 let e = e.clone();
-                tasks.spawn(Box::pin(async move { Handle(parts).heard(&e) }));
+                tasks.spawn(Box::pin(async move { h.heard(&e) }));
             }
             out(Said::Engine(e));
         });
@@ -1893,11 +1907,21 @@ impl Handle {
     /// Applies a settings change's `effect` bits to the engine; a change to what is heard made while a
     /// sound page is in sight makes the next ones heard at once ([`Parts::sound_page`]).
     pub fn apply(&self, effect: u32, prefs: &StoredPrefs) {
+        self.apply_for(effect, prefs, None);
+    }
+
+    fn apply_for(&self, effect: u32, prefs: &StoredPrefs, arrival: Option<&OutputArrival>) {
         if effect & (APPLY_AUDIO | APPLY_GAIN | SOUND) != 0 {
             self.sound_edited();
         }
         if effect & (APPLY_AUDIO | SOUND | PLAYER) != 0 {
-            self.engine.set_settings(settings(prefs, self.core.session.settings.layer()));
+            let settings = settings(prefs, self.core.session.settings.layer());
+            if let Some(arrival) = arrival {
+                let (core, arrival) = (self.core.clone(), arrival.clone());
+                self.engine.set_device_settings(settings, move || core.output_current(&arrival));
+            } else {
+                self.engine.set_settings(settings);
+            }
         }
         if effect & APPLY_GAIN != 0 {
             self.engine.gain_changed();
@@ -1915,47 +1939,56 @@ impl Handle {
             self.apply(change.effect, &change.prefs);
         }
         if effect.arrive {
-            self.device_effect(output, self.core.device_arrive(output.to_string()));
-            self.device_curve(output.to_string());
+            let arrival = self.core.device_arrive_with(output.to_string(), |arrival, effect| {
+                self.curve.lock().take();
+                self.curve_sound(arrival, &effect);
+                arrival.clone()
+            });
+            let (me, output) = (self.clone(), output.to_string());
+            self.run(async move { me.device_curve(arrival, output).await });
         }
     }
 
-    /// The AutoEQ step of `output`'s arrival (`Client::device_curve`), among the session's tasks.
-    fn device_curve(&self, output: String) {
-        let me = self.clone();
-        // Unmetered: the AutoEQ list waits for no network these clients can tell apart.
-        self.run(async move {
-            let c = me.client.device_curve(output.clone(), false).await;
-            me.device_curve_done(&output, c);
+    /// Called under the same output guard as the profile writes.
+    fn curve_sound(&self, arrival: &OutputArrival, effect: &DeviceEffect) {
+        let settings = &self.core.session.settings;
+        if let Some(change) = effect.apply.as_ref().and_then(|s| settings.change(|p| p.clone().with_sound(s.clone()))) {
+            self.apply_for(change.effect, &change.prefs, Some(arrival));
+        }
+    }
+
+    async fn device_curve(&self, arrival: OutputArrival, output: String) {
+        let c = self.client.device_curve_for(&arrival, &output, false, |e| self.curve_sound(&arrival, e)).await;
+        self.device_curve_done(&arrival, Ok(c));
+    }
+
+    fn device_curve_done(&self, arrival: &OutputArrival, result: Result<DeviceCurve, NetError>) {
+        self.core.with_output(arrival, || match result {
+            Ok(DeviceCurve { notice: Some(notice), .. }) => {
+                *self.curve.lock() = Some((arrival.clone(), notice.clone()));
+                (self.out)(Said::Curve { arrival: arrival.id, notice });
+            }
+            Ok(_) => {}
+            Err(e) => self.note(Note::CurveFailed(e)),
         });
     }
 
-    /// Performs an AutoEQ step's effect and says its notice, kept for [`Handle::curve_answer`].
-    fn device_curve_done(&self, output: &str, c: DeviceCurve) {
-        self.device_effect(output, c.effect);
-        *self.curve.lock() = c.notice.clone();
-        if let Some(n) = c.notice {
-            (self.out)(Said::Curve(n));
-        }
-    }
-
-    /// The answer to the last [`Said::Curve`]: an offered curve applied, or one applied without asking
-    /// undone.
-    pub fn curve_answer(&self) {
-        let Some(notice) = self.curve.lock().take() else { return };
+    /// Answer only the connection the client showed, even if a newer notice is waiting.
+    pub fn curve_answer(&self, id: u64) {
+        let Some((arrival, notice)) = self.curve.lock().take_if(|(a, _)| a.id == id) else { return };
         match notice {
             CurveNotice::Offer { output, entry } => {
                 let me = self.clone();
                 self.run(async move {
-                    match me.client.device_accept(output.clone(), entry).await {
-                        Ok(c) => me.device_curve_done(&output, c),
-                        Err(e) => me.note(Note::CurveFailed(e)),
-                    }
+                    let result = me.client.device_accept_for(&arrival, &output, entry, |e| me.curve_sound(&arrival, e)).await;
+                    me.device_curve_done(&arrival, result);
                 });
             }
             CurveNotice::Applied { output, curve, before, created } => {
-                let effect = self.core.device_undo(output.clone(), curve, created, before);
-                self.device_effect(&output, effect);
+                self.core.with_output(&arrival, || {
+                    let effect = self.core.device_undo(output, curve, created, before);
+                    self.curve_sound(&arrival, &effect);
+                });
             }
         }
     }
@@ -2293,11 +2326,8 @@ impl Handle {
             Event::State(State::Ended) => self.ended(),
             Event::State(State::Paused) => self.keep(QueueMoment::Paused),
             Event::Bridge { .. } => self.bridge(),
-            Event::Output { name } => {
-                #[cfg(feature = "plugins")]
-                self.onboard_route(name);
-                self.device_curve(name.clone());
-            }
+            #[cfg(feature = "plugins")]
+            Event::Output { name } => self.onboard_route(name),
             Event::Error { .. } => self.sync_when_due(),
             _ => {}
         }
@@ -2924,12 +2954,12 @@ mod tests {
         assert!(matches!(said, Note::Downloading(2)), "the finished song is not downloaded again; a provider's is");
     }
 
-    /// An output held up in the system's audio, as a device that hangs, until `go` is sent or dropped.
-    struct Hangs(mpsc::Receiver<()>);
+    /// The test controls what the output reports when the engine starts watching it.
+    struct Watching<F>(F);
 
-    impl AudioOutput for Hangs {
-        fn watch(&mut self, _: nori_engine::DeviceWatch) {
-            let _ = self.0.recv();
+    impl<F: FnMut(nori_engine::DeviceWatch) + Send> AudioOutput for Watching<F> {
+        fn watch(&mut self, changed: nori_engine::DeviceWatch) {
+            (self.0)(changed);
         }
         fn open(&mut self, want: nori_engine::OutputFormat) -> Result<nori_engine::OutputFormat, String> {
             Ok(want)
@@ -2945,6 +2975,108 @@ mod tests {
         }
     }
 
+    #[test]
+    fn autoeq_notices_and_undo_belong_to_one_output_arrival() {
+        use nori_engine::{Device, OutputKind};
+        #[derive(Default)]
+        struct Presets {
+            requests: AtomicU64,
+            release: nori_tasks::Notify,
+        }
+        #[async_trait::async_trait]
+        impl Transport for Presets {
+            async fn get(&self, url: String, _: u32) -> Result<TransportResponse, TransportError> {
+                let text = if url == nori_core::autoeq::INDEX_URL {
+                    "- [Sony WH-1000XM6](./Super%20Review/over-ear/Sony%20WH-1000XM6) by Super Review\n"
+                } else if url.contains("WH-1000XM6") {
+                    if self.requests.fetch_add(1, Ordering::Relaxed) == 0 {
+                        self.release.notified().await;
+                    }
+                    "Preamp: -6.2 dB\nFilter 1: ON PK Fc 105 Hz Gain -3.5 dB Q 0.70\n"
+                } else {
+                    return Err(offline());
+                };
+                Ok(TransportResponse { status: 200, body: text.as_bytes().to_vec(), headers: Vec::new() })
+            }
+            async fn send(&self, e: Exchange) -> Result<TransportResponse, TransportError> {
+                self.get(e.url, e.timeout_ms).await
+            }
+            fn address_changed(&self) {}
+            fn network(&self) -> nori_core::transport::Network {
+                nori_core::transport::Network::Unmetered
+            }
+        }
+        impl ByteSource for Presets {
+            fn open(&self, _: &str, _: u64) -> Result<Body, nori_engine::OpenError> {
+                Err("not asked".into())
+            }
+        }
+
+        let dir = nori_testdir::TempDir::new("host-autoeq");
+        let prefs = nori_core::settings_store::Settings::new();
+        let initial = prefs.open(&db_path(dir.path())).unwrap();
+        prefs.put(StoredPrefs { remote_control: false, auto_eq_auto: true, profile_per_output: true, ..initial });
+        let sound = || prefs.prefs(StoredPrefs::sound);
+        let original = sound();
+        let mut room = original.clone();
+        room.mono = true;
+        let queue = Arc::new(nori_core::queue::Session::new(prefs.clone()));
+        let profile = SavedServer { id: "t".into(), user: "Ann".into(), ..Default::default() };
+        let (send, watch) = mpsc::channel::<nori_engine::DeviceWatch>();
+        let output = Box::new(Watching(move |changed| send.send(changed).unwrap()));
+        let (told, notices) = mpsc::channel();
+        let out: Out = Arc::new(move |said| {
+            if let Said::Curve { arrival, notice } = said {
+                told.send((arrival, notice)).unwrap();
+            }
+        });
+        let http = Arc::new(Presets::default());
+        let tasks = Arc::new(nori_tasks::Native::new("host-autoeq").unwrap());
+        let open = Open { http: http.clone(), tasks: tasks.clone(), out, ..test_open(queue, dir.path(), profile, output) };
+        let (s, mut engine) = Session::open_driven(open, || {}).unwrap();
+        let changed = watch.recv_timeout(nori_testdir::STUCK).unwrap();
+        let mut route = |kind| {
+            changed(Device { kind, name: "WH-1000XM6".into() });
+            engine.turn().unwrap();
+            tasks.settle();
+        };
+        let buds = "Bluetooth: WH-1000XM6";
+        let bound = || s.core.profiles().unwrap().iter().any(|p| p.outputs.iter().any(|o| o == buds));
+        let speaker = nori_core::outputs::outputs_speaker();
+        s.core.profile_save(nori_core::SoundProfile { name: "Room".into(), json: nori_core::settings::sound_json(&room), outputs: vec![speaker] }).unwrap();
+        route(OutputKind::Bluetooth);
+        assert_eq!(http.requests.load(Ordering::Relaxed), 1);
+        route(OutputKind::Speaker);
+        assert_eq!(sound(), room);
+        http.release.notify();
+        tasks.settle();
+        assert_eq!(sound(), room);
+        assert!(notices.try_recv().is_err());
+        assert!(!bound());
+
+        route(OutputKind::Bluetooth);
+        let (first, notice) = notices.try_recv().unwrap();
+        assert!(matches!(notice, CurveNotice::Applied { .. }));
+        assert!(sound().eq_enabled);
+        route(OutputKind::Speaker);
+        s.curve_answer(first);
+        assert_eq!(sound(), room);
+        assert!(bound());
+
+        s.core.device_forget(buds.into());
+        route(OutputKind::Bluetooth);
+        let (second, notice) = notices.try_recv().unwrap();
+        assert!(matches!(notice, CurveNotice::Applied { .. }));
+        assert_ne!(first, second);
+        s.curve_answer(first);
+        assert!(sound().eq_enabled);
+        s.curve_answer(second);
+        assert_eq!(sound(), original);
+        assert_eq!(s.core.device_quiet(), [buds]);
+        assert!(!bound());
+        s.close();
+    }
+
     /// Switching profiles waits only so long for an engine the system's audio holds up; its thread ends
     /// once the audio lets go.
     #[test]
@@ -2957,7 +3089,10 @@ mod tests {
         let queue = Arc::new(nori_core::queue::Session::new(settings));
         let profile = SavedServer { id: "t".into(), user: "Ann".into(), ..Default::default() };
         let (go, held) = mpsc::channel();
-        let s = Session::open(Open { offline: true, ..test_open(queue, dir.path(), profile, Box::new(Hangs(held))) }).unwrap();
+        let output = Watching(move |_| {
+            let _ = held.recv();
+        });
+        let s = Session::open(Open { offline: true, ..test_open(queue, dir.path(), profile, Box::new(output)) }).unwrap();
         let (closed, closing) = mpsc::channel();
         std::thread::spawn(move || {
             s.close_for(None);

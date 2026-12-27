@@ -217,7 +217,7 @@ pub enum Cmd {
     Sound(SoundToolCmd),
     Action(Chore),
     /// The answer to the last AutoEQ note (`Session::curve_answer`).
-    Curve,
+    Curve(u64),
     /// Reads the saved sound profiles again (`App::sound_profiles_read`); `open`, shows them.
     SoundProfiles { open: bool },
     /// Saves the sound in use as profile `0`, keeping the devices one by that name was used on.
@@ -471,7 +471,7 @@ impl Cmd {
             Cmd::CycleRepeat => "repeat".into(),
             Cmd::Setting(k, v) => format!("setting {k}={v}"),
             Cmd::Action(a) => format!("action {a:?}"),
-            Cmd::Curve => "curve".into(),
+            Cmd::Curve(_) => "curve".into(),
             Cmd::ReportCrash(_) => "report crash".into(),
             Cmd::CheckUpdate => "check update".into(),
             Cmd::SupportGive(c) => format!("support give {:?} {}", c.amount, c.currency.code),
@@ -3109,6 +3109,7 @@ pub struct App {
     pub offline: bool,
     pub unreachable: Option<String>,
     pub note: Option<(String, bool, Instant)>,
+    curve_arrival: Option<u64>,
     /// The synced profile whose set-aside side the last sync note offers: `O` takes it.
     pub sync_other: Option<String>,
     /// The crash of the run before offered for a report, until `B` opens it.
@@ -4055,6 +4056,10 @@ impl App {
                 }
             }
             Msg::Note { text, error } => self.say(text, error),
+            Msg::Curve { text, arrival } => {
+                self.curve_arrival = Some(arrival);
+                self.say(text, false);
+            }
             Msg::Indexed(text) => {
                 self.say(text, false);
                 self.library_changed();
@@ -4333,6 +4338,7 @@ impl App {
             }
             Event::Buffering(on) => self.now.buffering = on,
             Event::Output { name } => {
+                self.curve_arrival = None;
                 self.say(tr("Playing on {name}").replace("{name}", &name), false);
                 self.update_devices(|d| {
                     d.output.clone_from(&name);
@@ -6263,7 +6269,7 @@ impl App {
             Action::Stats | Action::ClearHistory => self.dirty = false,
             Action::Import if self.view == View::Playlists && self.pages.is_empty() => self.overlay = Some(import_from()),
             Action::Import => self.dirty = false,
-            Action::Curve => self.cmds.push(Cmd::Curve),
+            Action::Curve => self.cmds.extend(self.curve_arrival.take().map(Cmd::Curve)),
             Action::UseOther => {
                 if let Some(id) = self.sync_other.take() {
                     self.cmds.push(Cmd::Sync(SyncCmd::UseOther(id)));
