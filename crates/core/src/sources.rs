@@ -1425,7 +1425,10 @@ impl Client {
         };
         if !applied { c.write(write.clone()).await?; }
         if let Write::DeletePlaylist { id } = &write {
-            crate::imported::forget(&c.core.db.lock(), false, id)?;
+            // Subsonic can still be waiting to send the delete. It forgets the import on confirmation.
+            if !c.core.provider().subsonic_api() {
+                crate::imported::forget(&c.core.db.lock(), false, id)?;
+            }
         }
         // The write stands; a kept playlist not brought up to date now is at the next look.
         let kept = self.kept_written_in(playlist.source.as_deref().map(|m| (m, &*c)), write).await.unwrap_or_default();
