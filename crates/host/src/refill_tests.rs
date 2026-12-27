@@ -393,8 +393,14 @@ fn an_audio_device_connecting_plays_while_the_switch_is_on() {
     s.setting("playOnBluetooth", "true").expect("a setting");
     assert_eq!(*radio.0.lock().unwrap(), [true]);
     let speaker = nori_plugins::BtDevice { id: "CAR".into(), name: "Car".into(), services: vec!["0000110b-0000-1000-8000-00805f9b34fb".into()], vendor: None, product: None };
-    plugins.bluetooth_connected(speaker);
+    plugins.bluetooth_connected(speaker.clone());
     assert!(time.until(Duration::from_secs(2), || s.engine.status().state == State::Playing), "the queue plays");
+    plugins.bluetooth_disconnected(speaker.id.clone());
+    s.engine.pause();
+    assert!(time.until(Duration::from_secs(2), || s.engine.status().state == State::Paused));
+    plugins.bluetooth_connected(nori_plugins::BtDevice { services: Vec::new(), ..speaker.clone() });
+    plugins.bluetooth_connected(speaker);
+    assert!(time.until(Duration::from_secs(2), || s.engine.status().state == State::Playing), "the queue plays with late audio services");
     s.setting("playOnBluetooth", "false").expect("a setting");
     assert_eq!(*radio.0.lock().unwrap(), [true, false]);
     s.close();
