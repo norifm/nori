@@ -46,7 +46,7 @@ class Running {
   shown = $state<Record<string, { shown: boolean; enabled: boolean }>>({});
   /** What the plugin says is true now, by row: a device's settings, a meter's level. */
   now = $state<Record<string, number>>({});
-  overrides: [string, string][];
+  overrides?: [string, string][];
 
   constructor(
     i: Installed,
@@ -58,7 +58,6 @@ class Running {
     private timedOut: (worker: Running) => void,
   ) {
     const id = i.plugin.id;
-    this.overrides = overridesIn(data);
     this.started = new Promise((started, failed) => {
       this.startFailed = failed;
       this.worker.onmessage = (e: MessageEvent) => {
@@ -179,6 +178,8 @@ class Plugins {
   private begun: Promise<unknown> = Promise.resolve();
   /** What the core was last told they fill, and which worker's core. */
   private filled = "";
+  /** The layer may already have reached this core during lifecycle.start. */
+  private lastLayer = "";
   /** Startup can finish while a song's artwork is on the way. Reuse even empty answers. */
   private sleeveRequest?: { song: string; answers: WeakMap<Running, Promise<Sleeve | undefined>> };
 
@@ -252,6 +253,8 @@ class Plugins {
       await worker.started;
       worker.songState = "due";
       if (i.plugin.points.includes("lifecycle")) await worker.call("lifecycle", "start");
+      // A plugin may override only on a row change. Keep any changes or clears it sent during start.
+      worker.overrides ??= overridesIn(data);
     } catch (e) {
       // Stopped while it started (perhaps for another one): nothing failed.
       if (this.runningOf(id) !== worker) return;
@@ -262,8 +265,11 @@ class Plugins {
 
   /** Tells the core what the plugins running override, in their order: the last says. The page then wears the look in effect. */
   private lay() {
-    const overrides = this.installed.flatMap((i) => this.runningOf(i.plugin.id)?.overrides ?? []);
-    void ask("plugin_overrides", JSON.stringify(overrides)).then(refreshTheme).catch(unlessElsewhere);
+    const overrides = JSON.stringify(this.installed.flatMap((i) => this.runningOf(i.plugin.id)?.overrides ?? []));
+    const layer = `${workers} ${overrides}`;
+    if (layer === this.lastLayer) return;
+    this.lastLayer = layer;
+    void ask("plugin_overrides", overrides).then(refreshTheme).catch(unlessElsewhere);
   }
 
   /** Tells the core what the plugins on fill of Home and Search, where that is not what it holds or a row of one
@@ -435,6 +441,7 @@ class Plugins {
   }
 
   private async settled(starting = false) {
+    if (starting) this.lay();
     this.fill();
     await this.stages();
     await this.asked(player.song, starting);

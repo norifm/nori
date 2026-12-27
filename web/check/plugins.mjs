@@ -182,6 +182,30 @@ if (installs("fm.nori.playback")) {
   await wait(1500);
   const plain = await paced();
   check("off, nori's own speed is back", Math.abs(plain.pace - 1) < 0.01 && Math.abs(plain.passed - 1) < 0.2, plain);
+
+  // Only a row change writes this override. A plugin that sets it again in start would hide a lost layer.
+  const id = "test.saved-speed";
+  const row = { id: "speed", kind: "Level", numeric: true, default: 1 };
+  const plugin = { id, name: "Saved speed", version: "1", points: ["lifecycle"], net: [], rows: [row], overrides: ["playback.speed"] };
+  const code = { cores: {}, js: `export function instantiate(_, imports) {
+    return { lifecycle: { start() {}, changed(row, value) { imports["nori:plugin/settings"].override([["playback.speed", value]]); } } };
+  }` };
+  const paceIs = (pace) => page.waitForFunction(async (v) => Math.abs(JSON.parse(await window.ask("now")).pace - v) < 0.01,
+    { timeout: 5000, polling: 100 }, pace).then(() => true, () => false);
+  await page.evaluate((pack) => window.plugins.install(pack), { plugin, code });
+  await page.evaluate((id, row) => window.plugins.setRow(id, row, 1.5), id, row);
+  check("changing the row overrides speed", await paceIs(1.5));
+  await page.evaluate((id) => window.plugins.setOn(id, false), id);
+  check("switching off restores normal speed", await paceIs(1));
+  await page.evaluate((id) => window.plugins.setOn(id, true), id);
+  check("switching back on restores speed without a reload", await paceIs(1.5));
+  await page.evaluate(() => window.plugins.setAllOff(true));
+  check("switching all plugins off restores normal speed", await paceIs(1));
+  await page.evaluate(() => window.plugins.setAllOff(false));
+  check("switching all plugins on restores the saved speed", await paceIs(1.5));
+  await page.evaluate((pack) => window.plugins.install(pack), { plugin: { ...plugin, version: "2" }, code });
+  check("updating an enabled plugin keeps its saved speed", await paceIs(1.5));
+  await page.evaluate((id) => window.plugins.remove(id), id);
 }
 
 const movingCovers = "fm.nori.moving-covers";
