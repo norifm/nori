@@ -135,14 +135,18 @@ class Remotes(private val context: Context, private val nori: Nori) {
     // Applying a queue and reading the mirror come from different threads. A mirror read
     // before the handoff must never make the service release the new stream afterward.
     private val replacements = AtomicLong()
-    private val player = object : RemotePlayer {
+    private fun playerFor(owner: Client) = object : RemotePlayer {
         override fun stopCast() {
             main.post { service?.stopCast() }
         }
 
         override fun apply(op: Op) {
             if (op is Op.Replace) replacements.incrementAndGet()
-            main.post { service?.apply(op) ?: nori.player.connected { service?.apply(op) } }
+            // The profile can change while a forwarded press waits for the service.
+            fun deliver(player: RemotePlayer) {
+                if (op !is Op.Star || nori.clientNow === owner) player.apply(op)
+            }
+            main.post { service?.let(::deliver) ?: nori.player.connected { service?.let(::deliver) } }
         }
     }
 
@@ -288,7 +292,7 @@ class Remotes(private val context: Context, private val nori: Nori) {
             drop()
             val p = nori.settings.effective.value
             val kind = if (isGuest()) DeviceKind.GUEST else deviceKind(context)
-            remote = Remote(c, RemoteMe(deviceName(context), kind), player, shown, discovery, nori.sync.syncing)
+            remote = Remote(c, RemoteMe(deviceName(context), kind), playerFor(c), shown, discovery, nori.sync.syncing)
             client = c
             if (isGuest()) remote?.let { r -> engine?.follow(r) }
             if (serving) remote?.serve(p.remoteControl)

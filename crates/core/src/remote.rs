@@ -8189,11 +8189,18 @@ mod tests {
                 assert!(paired.as_mut().now_or_never().is_none());
             }
             wire.release();
-            wire.answer(if member_first { REFUSED } else { OK });
-            assert_eq!(block(local).is_err(), member_first);
-            assert!(announced_favorites(&sends).is_empty());
             wire.answer(OK);
-            block(paired).unwrap();
+            if member_first {
+                block(paired).unwrap();
+                assert!(announced_favorites(&sends).is_empty());
+                wire.answer(REFUSED);
+                assert!(block(local).is_err());
+            } else {
+                block(local).unwrap();
+                assert!(announced_favorites(&sends).is_empty());
+                wire.answer(OK);
+                block(paired).unwrap();
+            }
             assert_eq!(announced_favorites(&sends), [false]);
         }
         remote.stop();
@@ -8212,7 +8219,7 @@ mod tests {
         let favorites = crate::cache_policy::Read::StarredItems;
         wire.answer(r#"{"subsonic-response":{"status":"ok","starred2":{}}}"#);
         block(source.read_each(favorites.clone(), |_| {})).unwrap();
-        for latest_first in [false, true] {
+        for poll_latest_first in [false, true] {
             for (peer, removed, added, expected) in [
                 (Some(true), false, false, true),
                 (Some(false), false, false, false),
@@ -8233,21 +8240,23 @@ mod tests {
                 assert!(add.as_mut().now_or_never().is_none());
                 assert!(shown(), "the latest press shows immediately");
                 wire.release();
-                let mut answers = [(remove, removed), (add, added)];
-                if latest_first { answers.reverse(); }
-                for (i, (write, ok)) in answers.into_iter().enumerate() {
+                if poll_latest_first {
+                    assert!(add.as_mut().now_or_never().is_none(), "the second write still waits for the first");
+                    assert!(announced().is_empty());
+                }
+                for (i, (write, ok)) in [(remove, removed), (add, added)].into_iter().enumerate() {
                     wire.answer(if ok { OK } else { REFUSED });
                     assert_eq!(block(write).is_ok(), ok);
                     if i == 0 {
                         // The mirror can still show the old heart after the server accepted the removal.
-                        if !latest_first && removed {
+                        if !poll_latest_first && removed {
                             remote.marked(vec![wire::LibraryMark { kind: Song, id: "1".into(), source: Some("a".into()), on: true }], MarkOrigin::Peer);
                         }
-                        assert_eq!(shown(), !latest_first || added, "the other press is still pending");
+                        assert!(shown(), "the other press is still pending");
                         assert!(source.star_on_its_way(&favorites).unwrap(), "keep cached reads until both writes finish");
                     }
                 }
-                assert_eq!(announced(), [expected], "peer {peer:?}, latest first {latest_first}, removed {removed}, added {added}");
+                assert_eq!(announced(), [expected], "peer {peer:?}, polled latest first {poll_latest_first}, removed {removed}, added {added}");
                 assert_eq!(shown(), expected);
                 assert!(!source.star_on_its_way(&favorites).unwrap());
             }

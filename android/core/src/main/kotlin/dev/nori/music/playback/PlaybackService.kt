@@ -45,6 +45,7 @@ import dev.nori.music.ffi.plugins.Glyph
 import dev.nori.music.ffi.plugins.NotificationButton
 import dev.nori.music.ffi.settings.StoredPrefs
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
@@ -873,7 +874,7 @@ class PlaybackService : MediaLibraryService() {
                 }
                 is dev.nori.music.ffi.remote.Op.Shuffle -> controls.shuffleModeEnabled = op.on
                 is dev.nori.music.ffi.remote.Op.Repeat -> controls.repeatMode = op.mode.toInt()
-                is dev.nori.music.ffi.remote.Op.Star -> scope.launch {
+                is dev.nori.music.ffi.remote.Op.Star -> scope.launch(start = CoroutineStart.UNDISPATCHED) {
                     // The song in the source it names (an older device names none: the queue's song of that id).
                     val key = nori.remotes.starAsked(op.id, op.source) ?: return@launch dev.nori.music.NoriLog.w("star from another device: songs of two sources in the queue have its id")
                     runCatching { nori.library.star(StarKind.SONG, key.id, op.on, key.source) }.onFailure { dev.nori.music.NoriLog.w("star from another device failed: $it") }

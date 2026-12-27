@@ -405,15 +405,12 @@ class Library(
     /** Replays queued writes. Stops at the first network failure; a write the server rejects is dropped. */
     suspend fun flushPending() = withContext(Dispatchers.IO) { lifted { client.flushPending() } }
 
-    /** Stars or unstars an item of the profile's [source] (null: its own) in that source (the core's `star_in`). */
+    /** Show the press and reserve its turn before the IO dispatcher can reorder two writes. */
     suspend fun star(kind: StarKind, id: String, on: Boolean, source: String?) {
-        // The core puts the mark up before it asks the server, so the heart fills under the finger, and
-        // puts the one from before back if the server refuses (offline is not refusing: the core keeps
-        // those and replays them), telling each time the marks move (`Client::star_in`).
-        val shown = object : StarsShown {
-            override fun moved() = marksMoved()
+        val owner = clientNow() ?: withContext(Dispatchers.IO) { client }
+        lifted { owner.prepareStar(source, kind.target, id, on, sealsMoved) }.use { press ->
+            withContext(Dispatchers.IO) { lifted { press.send() } }
         }
-        withContext(Dispatchers.IO) { lifted { client.starIn(source, kind.target, id, on, shown) } }
         // Now the server has it, so the lists that come from it can be asked again; a playlist's seal moves it
         // in the lists of playlists too (the Favorite order, Home's favorite playlists).
         _starsVersion.update { it + 1 }

@@ -5,6 +5,7 @@ use crate::cache_policy::{Page, Read};
 use crate::client::{Client, NetResult, Starrable, Write};
 use crate::mixes::board::{MixDraw, MixLookup, FAVOURITES_MIX};
 use crate::Song;
+use futures_channel::oneshot;
 use futures_util::future::Either;
 use futures_util::StreamExt;
 use nori_queue::follow::Listed;
@@ -27,7 +28,7 @@ const PICKER_WAIT: nori_time::Duration = nori_time::Duration::from_millis(1_500)
 impl Client {
     /// A screen read: shows the cached page, then (unless fresh) the server's if it differs. Failure is an
     /// error only when nothing was cached. While a star is on its way, the kept favourites stand: a client
-    /// that reads through here reads them again once [`Client::star_in`] is done, as Android does. The
+    /// that reads through here reads them again once [`StarWrite::send`] is done, as Android does. The
     /// clients on [`Client::read_each`] read only as the marks move, so theirs asks the server then.
     pub async fn read_cached(&self, read: Read, shown: Arc<dyn PageShown>) -> NetResult<()> {
         if self.star_on_its_way(&read)? {
@@ -39,12 +40,21 @@ impl Client {
         self.read_each(read, |p| shown.show(p)).await
     }
 
-    /// [`Client::star_marked`] of an item of this client's own source; `marked` is told each time its
-    /// marks move.
+    /// Change a favorite in this client's own source. Notify `marked` whenever its marks move.
     pub async fn star(&self, kind: Starrable, id: String, on: bool, marked: Arc<dyn StarsShown>) -> NetResult<()> {
-        self.star_marked(self, kind, crate::ItemKey::own(id), on, marked).await
+        let key = crate::ItemKey::own(id);
+        let press = OnItsWay::new(&self.core, self, kind, &key, on, marked);
+        self.star_marked(kind, &key.id, on, press).await
     }
 
+    /// Show a press and reserve its place at its source before dispatching work to
+    /// another thread. Call [`StarWrite::send`] once, or drop it to cancel the press.
+    pub fn prepare_star(self: Arc<Self>, source: Option<String>, kind: Starrable, id: String, on: bool, marked: Arc<dyn StarsShown>) -> NetResult<Arc<StarWrite>> {
+        let client = self.in_source(&source)?;
+        let key = crate::ItemKey { source, id };
+        let press = OnItsWay::new(&client.core, &self, kind, &key, on, marked);
+        Ok(Arc::new(StarWrite { client, kind, id: key.id, on, press: parking_lot::Mutex::new(Some(press)) }))
+    }
 
     /// Asks each of the profile's sources for its favourites and corrects each queued song they have
     /// otherwise than its record ([`Core::correct_queued`]): a queue restored at start holds its songs as
@@ -216,15 +226,12 @@ impl Client {
         Ok(FavouritesHanded { handed, digest: stored.digest, fresh: stored.fresh })
     }
 
-    /// Stars or unstars an item of this client's source: the mark is shown at once (`marked` is called
-    /// once the marks moved), then the write is sent (queued offline), or, where the account can't keep
-    /// favorites or has nowhere for one of this kind, the item is kept on this device (favorites.rs). An
-    /// item kept here from before is unstarred here, and on the account only when it lists it. A refusal
-    /// restores the previous mark and returns the error. The profile's remote knows the source by key.
-    pub(crate) async fn star_marked(&self, profile: &Client, kind: Starrable, key: crate::ItemKey, on: bool, marked: Arc<dyn StarsShown>) -> NetResult<()> {
-        let id = &key.id;
-        let mut on_its_way = OnItsWay::new(&self.core, profile, kind, &key, on, &marked);
-        marked.moved();
+    /// Send the press once earlier writes of this item finish. The client queues server writes
+    /// offline and keeps favorites the account can't store on this device (favorites.rs).
+    /// Remove a local favorite from the account too only when the account lists it.
+    /// A refusal restores the previous mark and returns the error.
+    async fn star_marked(&self, kind: Starrable, id: &str, on: bool, mut press: OnItsWay) -> NetResult<()> {
+        press.turn().await?;
         let provider = self.core.provider();
         let nowhere = || provider.favorites_here() && !provider.keeps_favorites(kind);
         // A playlist the account can save to its library is the account's; its own, and nori's, are sealed here.
@@ -234,27 +241,28 @@ impl Client {
         } else if !on && self.core.here.lock().has(kind, id) {
             let listed = self.core.listed.lock().has(kind, id);
             match self.star_here(kind, id, false).await {
-                Ok(()) if listed => self.write(Write::Star { kind, id: id.clone(), on }).await,
+                Ok(()) if listed => self.write(Write::Star { kind, id: id.to_owned(), on }).await,
                 done => done,
             }
         } else {
-            match self.write(Write::Star { kind, id: id.clone(), on }).await {
+            match self.write(Write::Star { kind, id: id.to_owned(), on }).await {
                 // The account said only now that it has nowhere for one of this kind.
                 Err(_) if nowhere() => self.star_here(kind, id, on).await,
                 sent => sent,
             }
         };
-        // What `marked` is told from here on is to be read from the source.
-        on_its_way.finish(if sent.is_ok() { StarReply::Accepted } else { StarReply::Refused });
+        // What the observer is told from here on is to be read from the source.
+        press.finish(if sent.is_ok() { StarReply::Accepted } else { StarReply::Refused });
         if sent.is_err() {
-            marked.moved();
+            press.marked.moved();
         } else if on && self.learn_starred(kind, id).await {
             // The lists read again, with the record now known.
-            marked.moved();
+            press.marked.moved();
         }
         #[cfg(feature = "plugins")]
-        if let (Ok(()), Some(p)) = (&sent, self.core.kinds.read().plugins()) {
-            p.favorite_changed(id.clone(), on);
+        if sent.is_ok() {
+            let plugins = self.core.kinds.read().plugins().cloned();
+            if let Some(p) = plugins { p.favorite_changed(id.to_owned(), on); }
         }
         sent
     }
@@ -465,6 +473,9 @@ pub(crate) struct PendingStar {
     key: crate::ItemKey,
     profile: std::sync::Weak<crate::Core>,
     ticket: Arc<()>,
+    // Only the first write for an item can run. Canceling a waiter leaves
+    // the others in the list, still behind the same running write.
+    waiting: Option<oneshot::Sender<()>>,
     on: bool,
     fallback: Fallback,
     deferred: Option<(bool, MarkOrigin)>,
@@ -519,6 +530,16 @@ pub(crate) enum MarkOrigin {
 }
 
 impl crate::Core {
+    /// Discard the old account's presses together with its marks. Dropping
+    /// the senders wakes waiting tasks, so do that outside both locks.
+    pub(crate) fn clear_stars(&self) {
+        let mut pending = self.starring.lock();
+        *self.stars.lock() = Default::default();
+        let old = std::mem::take(&mut *pending);
+        drop(pending);
+        drop(old);
+    }
+
     /// True if the mark can be shown now. A deferred mark is reported when it is revealed.
     pub(crate) fn mark_from_device(&self, profile: &Client, kind: Starrable, key: crate::ItemKey, on: bool, origin: MarkOrigin) -> bool {
         let mut pending = self.starring.lock();
@@ -543,14 +564,35 @@ impl crate::Core {
 #[derive(Clone, Copy, PartialEq)]
 enum StarReply { Accepted, Refused, Canceled }
 
-struct OnItsWay<'a> {
-    core: &'a crate::Core,
-    ticket: Option<Arc<()>>,
-    marked: &'a Arc<dyn StarsShown>,
+/// A press admitted by [`Client::prepare_star`]. The task takes ownership on
+/// first poll so canceling it releases the next write even if the caller keeps the handle.
+#[cfg_attr(feature = "ffi", derive(uniffi::Object))]
+pub struct StarWrite {
+    client: Arc<Client>,
+    kind: Starrable,
+    id: String,
+    on: bool,
+    press: parking_lot::Mutex<Option<OnItsWay>>,
 }
 
-impl<'a> OnItsWay<'a> {
-    fn new(core: &'a crate::Core, profile: &Client, kind: Starrable, key: &crate::ItemKey, on: bool, marked: &'a Arc<dyn StarsShown>) -> Self {
+#[cfg_attr(feature = "ffi", uniffi::export)]
+impl StarWrite {
+    pub async fn send(&self) -> NetResult<()> {
+        let press = self.press.lock().take().ok_or_else(|| crate::providers::nowhere("pending favorite change"))?;
+        self.client.star_marked(self.kind, &self.id, self.on, press).await
+    }
+}
+
+struct OnItsWay {
+    core: Arc<crate::Core>,
+    ticket: Option<Arc<()>>,
+    ready: Option<oneshot::Receiver<()>>,
+    started: bool,
+    marked: Arc<dyn StarsShown>,
+}
+
+impl OnItsWay {
+    fn new(core: &Arc<crate::Core>, profile: &Client, kind: Starrable, key: &crate::ItemKey, on: bool, marked: Arc<dyn StarsShown>) -> Self {
         let mut pending = core.starring.lock();
         let previous = core.stars.lock().insert(kind, key.id.clone(), on);
         // A second press sees the first one's optimistic value. Both need the same
@@ -566,27 +608,51 @@ impl<'a> OnItsWay<'a> {
         }
         let (profile, key) = route.unwrap_or_else(|| (Arc::downgrade(&profile.core), key.clone()));
         let ticket = Arc::new(());
-        pending.push(PendingStar { kind, key, profile, ticket: ticket.clone(), on, fallback, deferred, observers: Vec::new() });
-        Self { core, ticket: Some(ticket), marked }
+        // Even a write superseded on screen can still reach the server.
+        let (waiting, ready) = pending.iter().any(|p| p.kind == kind && p.key.id == key.id).then(oneshot::channel).unzip();
+        pending.push(PendingStar { kind, key, profile, ticket: ticket.clone(), waiting, on, fallback, deferred, observers: Vec::new() });
+        drop(pending);
+        let press = Self { core: core.clone(), ticket: Some(ticket), ready, started: false, marked };
+        press.marked.moved();
+        press
+    }
+
+    async fn turn(&mut self) -> NetResult<()> {
+        if let Some(ready) = self.ready.take() {
+            let _ = ready.await;
+        }
+        // Switching accounts clears the list, including a write already
+        // released by its predecessor but not yet polled on the worker.
+        if !self.ticket.as_ref().is_some_and(|ticket| self.core.starring.lock().iter().any(|p| Arc::ptr_eq(&p.ticket, ticket))) {
+            return Err(crate::providers::nowhere("pending favorite change"));
+        }
+        self.started = true;
+        Ok(())
     }
 
     fn finish(&mut self, reply: StarReply) {
         let Some(ticket) = self.ticket.take() else { return };
         let mut pending = self.core.starring.lock();
         let Some(at) = pending.iter().position(|p| Arc::ptr_eq(&p.ticket, &ticket)) else { return };
-        let mut press = pending.remove(at);
+        let press = pending.remove(at);
+        let next = if press.waiting.is_none() {
+            pending[at..].iter_mut().find(|p| p.kind == press.kind && p.key.id == press.key.id).and_then(|p| p.waiting.take())
+        } else {
+            None
+        };
+        self.settle(press, reply, at, pending);
+        if let Some(next) = next { let _ = next.send(()); }
+    }
+
+    fn settle(&self, mut press: PendingStar, reply: StarReply, at: usize, mut pending: parking_lot::MutexGuard<'_, Vec<PendingStar>>) {
         let PendingStar { kind, on, fallback, .. } = press;
         let id = &press.key.id;
         if matches!(fallback, Fallback::Superseded) { return }
 
-        // A success settles all earlier presses and marks received before the reply.
-        // Later presses stay visible until they in turn settle.
+        // Only cancellation can leave an earlier press outstanding. A success
+        // becomes the fallback for later presses without changing their visible mark.
         let (earlier, later) = pending.split_at_mut(at);
         if reply == StarReply::Accepted {
-            for p in earlier.iter_mut().filter(|p| p.active(kind, id)) {
-                p.fallback = Fallback::Superseded;
-                press.observers.append(&mut p.observers);
-            }
             for p in later.iter_mut().filter(|p| p.active(kind, id)) {
                 p.fallback = Fallback::Accepted(on);
                 p.deferred = None;
@@ -612,14 +678,15 @@ impl<'a> OnItsWay<'a> {
                 announce = (reply == StarReply::Refused || confirmed).then_some(value);
                 Some(value)
             } else {
-                announce = match fallback {
-                    // Without another mark, canceling leaves the outcome unknown.
-                    Fallback::Before(_) if reply == StarReply::Canceled => return,
+                let restore = match fallback {
+                    // Only a write that started can have an unknown outcome.
+                    Fallback::Before(_) if reply == StarReply::Canceled && self.started => return,
                     Fallback::Before(value) => value,
                     Fallback::Accepted(value) => Some(value),
                     Fallback::Superseded => return,
                 };
-                announce
+                announce = if reply == StarReply::Canceled && matches!(fallback, Fallback::Before(_)) { None } else { restore };
+                restore
             };
             self.core.stars.lock().restore(kind, id.clone(), on, restore);
         }
@@ -638,7 +705,7 @@ impl<'a> OnItsWay<'a> {
     }
 }
 
-impl Drop for OnItsWay<'_> {
+impl Drop for OnItsWay {
     fn drop(&mut self) {
         self.finish(StarReply::Canceled);
     }
@@ -1423,7 +1490,7 @@ pub(crate) mod tests {
 
     impl StarsShown for Marks {
         fn moved(&self) {
-            let free = self.1.stars.try_lock().is_some();
+            let free = self.1.starring.try_lock().is_some() && self.1.stars.try_lock().is_some();
             self.0.lock().push(free.then(|| self.1.starred(Starrable::Song, "lib-refused", false)));
         }
     }
@@ -1588,12 +1655,13 @@ pub(crate) mod tests {
             c.core.stars.lock().insert(Starrable::Song, "lib-refused".into(), true);
             *fake.held.lock() = true;
             let mut ui = std::pin::pin!(c.star(Starrable::Song, "lib-refused".into(), false, seen.clone()));
-            assert!(ui.as_mut().now_or_never().is_none());
             let mut plugin = std::pin::pin!(c.star(Starrable::Song, "lib-refused".into(), false, Arc::new(Silent)));
-            assert!(plugin.as_mut().now_or_never().is_none());
-            fake.release();
-            let mut presses = [ui, plugin];
+            let mut presses = [ui.as_mut(), plugin.as_mut()];
             if !ui_first { presses.reverse(); }
+            for press in &mut presses {
+                assert!(press.as_mut().now_or_never().is_none());
+            }
+            fake.release();
             for press in presses {
                 fake.answer(refused);
                 assert!(block(press).is_err());

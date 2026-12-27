@@ -2213,11 +2213,19 @@ impl Handle {
         if !self.rules().stars {
             return;
         }
-        let (client, out, hearts) = (self.client.clone(), self.out.clone(), self.hearts());
+        let out = self.out.clone();
+        self.write_star(ItemKey { source, id }, kind, on, move |e| out(Said::Note(Note::StarFailed(e))));
+    }
+
+    fn write_star(&self, key: ItemKey, kind: Starrable, on: bool, failed: impl FnOnce(NetError) + Send + 'static) {
+        // The executor may poll the next press first.
+        let press = self.client.clone().prepare_star(key.source, kind, key.id, on, self.hearts());
         self.run(async move {
-            if let Err(e) = client.star_in(source, kind, id, on, hearts).await {
-                out(Said::Note(Note::StarFailed(e)));
-            }
+            let result = match press {
+                Ok(press) => press.send().await,
+                Err(e) => Err(e),
+            };
+            if let Err(e) = result { failed(e); }
         });
     }
 
@@ -2523,12 +2531,7 @@ impl Handle {
         let Some(key) = self.remotes.get().and_then(|r| r.star_asked(id, source)) else {
             return nori_core::alog::info("remote: star not kept: songs of two sources in the queue have its id");
         };
-        let (client, hearts) = (self.client.clone(), self.hearts());
-        self.run(async move {
-            if let Err(e) = client.star_in(key.source, Starrable::Song, key.id, on, hearts).await {
-                nori_core::alog::info(&format!("remote: star not kept: {e}"));
-            }
-        });
+        self.write_star(key, Starrable::Song, on, |e| nori_core::alog::info(&format!("remote: star not kept: {e}")));
     }
 
     /// After a queue edit: tells the engine and schedules a save.
@@ -3243,6 +3246,58 @@ mod tests {
             self.0.lock().push(url.into());
             Err("refused".into())
         }
+    }
+
+    #[test]
+    fn forwarded_favorites_keep_press_order_when_tasks_run_in_reverse() {
+        use futures_util::FutureExt;
+        use nori_core::remote::RemotePlayer;
+        use nori_tasks::{Sleep, Task};
+
+        // Capture just the tasks dispatched by the two commands on this thread.
+        struct Dispatch {
+            other: Arc<dyn Tasks>,
+            caller: std::thread::ThreadId,
+            held: parking_lot::Mutex<Option<Vec<Task>>>,
+        }
+        impl Tasks for Dispatch {
+            fn spawn(&self, task: Task) {
+                if std::thread::current().id() == self.caller {
+                    if let Some(held) = self.held.lock().as_mut() {
+                        held.push(task);
+                        return;
+                    }
+                }
+                self.other.spawn(task);
+            }
+            fn sleep(&self, after: nori_time::Duration) -> Sleep { self.other.sleep(after) }
+        }
+
+        let dir = nori_testdir::TempDir::new("host-forwarded-favorites");
+        let (queue, group) = saved_group(dir.path());
+        let mut prefs = queue.settings.current().unwrap();
+        prefs.remote_control = true;
+        queue.settings.put(prefs);
+        let server = Arc::new(Asked::default());
+        let tasks = Arc::new(Dispatch { other: crate::tasks(), caller: std::thread::current().id(), held: Default::default() });
+        let s = Session::open(Open { http: server.clone(), tasks: tasks.clone(), ..test_open(queue, dir.path(), group, Box::new(test_card::Card::new())) }).unwrap();
+        let player = crate::remote::HostPlayer(s.h.clone());
+        *tasks.held.lock() = Some(Vec::new());
+        for on in [true, false] {
+            player.apply(Op::Star { id: "1".into(), source: Some("nd1".into()), on });
+            assert_eq!(s.core.starred_in(Some("nd1".into()), Starrable::Song, "1", !on), on);
+        }
+        let mut writes = tasks.held.lock().take().unwrap();
+        assert_eq!(writes.len(), 2);
+        let mut remove = writes.pop().unwrap();
+        assert!(remove.as_mut().now_or_never().is_none());
+        assert_eq!(server.of("http://own/rest/unstar?"), 0);
+        writes.pop().unwrap().now_or_never().expect("the first write can run");
+        assert_eq!(server.of("http://own/rest/star?"), 1);
+        remove.now_or_never().expect("the second write can now run");
+        assert_eq!(server.of("http://own/rest/unstar?"), 1);
+        assert!(!s.core.starred_in(Some("nd1".into()), Starrable::Song, "1", true));
+        s.close();
     }
 
     #[test]
