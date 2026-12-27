@@ -810,10 +810,9 @@ impl Engine {
         self.send(Command::Settings(Box::new(settings)));
     }
 
-    /// A device change may already be ahead of these settings in the command queue. Check that
-    /// they still belong to the playing output when the worker takes them.
-    pub fn set_device_settings(&self, settings: Settings, current: impl FnOnce() -> bool + Send + 'static) {
-        self.send(Command::DeviceSettings(Box::new(move || current().then_some(settings))));
+    /// Resolve the settings after any device changes ahead of them in the command queue.
+    pub fn set_device_settings(&self, get: impl FnOnce() -> Option<Settings> + Send + 'static) {
+        self.send(Command::DeviceSettings(Box::new(get)));
     }
 
     pub fn set_output(&self, facts: OutputFacts) {

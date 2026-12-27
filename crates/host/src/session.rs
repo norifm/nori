@@ -1915,12 +1915,21 @@ impl Handle {
             self.sound_edited();
         }
         if effect & (APPLY_AUDIO | SOUND | PLAYER) != 0 {
-            let settings = settings(prefs, self.core.session.settings.layer());
+            let next = settings(prefs, self.core.session.settings.layer());
             if let Some(arrival) = arrival {
                 let (core, arrival) = (self.core.clone(), arrival.clone());
-                self.engine.set_device_settings(settings, move || core.output_current(&arrival));
+                self.engine.set_device_settings(move || {
+                    if core.output_current(&arrival) {
+                        return Some(next);
+                    }
+                    // Undo may have cleared the loose sound before an unbound output arrived.
+                    // That arrival leaves the old EQ in the engine until we load the current sound.
+                    let store = &core.session.settings;
+                    let layer = store.layer();
+                    store.with_prefs(|p| settings(p, layer))
+                });
             } else {
-                self.engine.set_settings(settings);
+                self.engine.set_settings(next);
             }
         }
         if effect & APPLY_GAIN != 0 {
