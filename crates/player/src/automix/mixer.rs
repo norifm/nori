@@ -64,7 +64,7 @@ pub(crate) fn crossover_ms(p: &TransitionPlan) -> i64 {
 }
 
 /// Faders and loudness glide before filters and shared headroom.
-pub(super) fn deck_gains(p: &TransitionPlan) -> impl Fn(f64) -> (f64, f64) + '_ {
+pub(crate) fn deck_gains(p: &TransitionPlan) -> impl Fn(f64) -> (f64, f64) + '_ {
     fader_gains(p, p.out_gain_db, p.in_gain_db)
 }
 

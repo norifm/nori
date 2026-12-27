@@ -1566,15 +1566,19 @@ impl TransitionEngine {
                 self.flight.mix_source_id = self.current_id.clone().filter(|id| self.flight.held_id.as_ref() != Some(id));
                 self.playing_id = self.current_id.clone();
                 let mut late = h.late_us.clamp(0, p.duration_us());
-                let squeezed = p.mixer.out_loop.is_none() && h.len < h.limit;
-                if squeezed {
-                    // The song ended before the mix stops hearing it: the mix is scaled to stop hearing it there, its fades
-                    // with it.
+                let mut squeezed = false;
+                if p.mixer.out_loop.is_none() && h.len < h.limit {
                     let m = &p.mixer;
                     let (ended, heard) = (m.wall_of_out_song(m.out_song_ms(late as f64 / 1000.0) + out.us(h.len) as f64 / 1000.0), m.out_heard_until_ms());
-                    host.log(&format!("mixing: {} ended {ended:.0} ms into the {heard:.0} ms its mix hears of it: the mix is made to fit", song(&self.flight.held_id)));
                     let to = (ended * m.duration_ms as f64 / heard).ceil() as i64;
-                    p.mixer.squeeze(to);
+                    // Squeezing drops the bend, beat grid and loops. Keep them if the
+                    // length still rounds to the plan or the old deck is below -60 dB.
+                    // Both the plain and stretched paths pad the missing frames with silence.
+                    if to < m.duration_ms && crate::automix::mixer::deck_gains(m)(ended).0 > 0.001 {
+                        host.log(&format!("mixing: {} ended {ended:.0} ms into the {heard:.0} ms its mix hears of it: the mix is made to fit", song(&self.flight.held_id)));
+                        p.mixer.squeeze(to);
+                        squeezed = true;
+                    }
                 }
                 // A bend, glide or rates need the outgoing stretcher made for them; without one both decks keep one speed
                 // (rates on one clock come in pairs).
@@ -4265,6 +4269,24 @@ mod tests {
         assert!(matches!(e.flight.phase, Phase::Hold(h) if h.len == FMT.bytes(2_025_000)));
     }
 
+    /// With silence on the first deck, measure when a click from the second reaches the output.
+    fn heard_click(p: Plan, outgoing: &[u8], hit: i64) -> f64 {
+        let (mut e, mut d, mut h) = (TransitionEngine::new(), Down::default(), Host_::default());
+        h.plans.insert("a".into(), p);
+        e.configure(&mut d, &mut h, stream("a", FMT));
+        feed(&mut e, &mut d, &mut h, outgoing, 0);
+        let passed = d.samples().len() / 2;
+        e.configure(&mut d, &mut h, stream("b", FMT));
+        e.handle_discontinuity(&mut d, &mut h);
+        let mut b = tone(0, 3.0);
+        let at = FMT.bytes(hit * 1_000);
+        let click = tone(12_000, 0.005);
+        b[at..at + click.len()].copy_from_slice(&click);
+        feed(&mut e, &mut d, &mut h, &b, 0);
+        let heard = d.samples().iter().step_by(2).skip(passed).position(|v| v.unsigned_abs() > 2_000).unwrap();
+        heard as f64 * 1_000.0 / RATE as f64
+    }
+
     #[test]
     fn a_delayed_pickup_joins_the_tempo_bend_in_progress() {
         for (delay, first, last, hit, ratio, keep_pitch) in [
@@ -4273,28 +4295,43 @@ mod tests {
             (1_000, 0, 2_000, 1_350, 1.08, true),
             (1_500, 0, 1_000, 260, 1.08, true),
         ] {
-            let (mut e, mut d, mut h) = (TransitionEngine::new(), Down::default(), Host_::default());
             let mut p = fade("b", 1_000_000);
             p.mixer.keep_pitch = keep_pitch;
             p.mixer.tempo_ratio = ratio;
             p.mixer.bend = Some(crate::types::Bend { start_ms: first, end_ms: last });
             p.mixer.in_delay_ms = delay;
             let expected = p.mixer.wall_of_in_song(hit as f64);
-            h.plans.insert("a".into(), p);
-            e.configure(&mut d, &mut h, stream("a", FMT));
-            feed(&mut e, &mut d, &mut h, &tone(0, 3.2), 0);
-            let passed = d.samples().len() / 2;
-            e.configure(&mut d, &mut h, stream("b", FMT));
-            e.handle_discontinuity(&mut d, &mut h);
-            let mut b = tone(0, 3.0);
-            let at = FMT.bytes(hit * 1_000);
-            let click = tone(12_000, 0.005);
-            b[at..at + click.len()].copy_from_slice(&click);
-            feed(&mut e, &mut d, &mut h, &b, 0);
-            let heard = d.samples().iter().step_by(2).skip(passed).position(|v| v.unsigned_abs() > 2_000).unwrap();
-            let ms = heard as f64 * 1_000.0 / RATE as f64;
+            let ms = heard_click(p, &tone(0, 3.2), hit);
             assert!((ms - expected).abs() < 1.0, "delayed {delay} ms, heard the hit at {ms} ms, expected {expected} ms");
         }
+    }
+
+    #[test]
+    fn rounding_the_last_frame_does_not_cancel_a_tempo_bend() {
+        let mut p = fade("b", 1_000_000);
+        p.mixer.tempo_ratio = 1.08;
+        p.mixer.bend = Some(crate::types::Bend { start_ms: 400, end_ms: 1_600 });
+        let hit = 1_500;
+        let expected = p.mixer.wall_of_in_song(hit as f64);
+        let audio = tone(0, 3.0);
+        let end = FMT.bytes(1_000_000) + FMT.bytes(p.hold_us());
+        // The measured duration of the song was rounded to milliseconds.
+        let rounded = &audio[..end - FMT.frame_bytes()];
+        let ms = heard_click(p.clone(), rounded, hit);
+        assert!((ms - expected).abs() < 1.0, "heard the hit at {ms} ms, expected {expected} ms");
+
+        // Six missing milliseconds at the very bottom of a smooth fade
+        // should not move the beat of the other deck either.
+        p.mixer.fade_curve = crate::types::FadeCurve::SineSquared;
+        let faded = &audio[..end - FMT.bytes(6_000)];
+        let ms = heard_click(p.clone(), faded, hit);
+        assert!((ms - expected).abs() < 1.0, "faded out at {ms} ms, expected {expected} ms");
+
+        // A genuinely short file still needs the two decks at constant speed.
+        let short = &audio[..end - FMT.bytes(250_000)];
+        let straight = hit as f64 / p.mixer.tempo_ratio;
+        let ms = heard_click(p, short, hit);
+        assert!((ms - straight).abs() < 1.0, "heard the hit at {ms} ms, expected {straight} ms");
     }
 
     #[test]
