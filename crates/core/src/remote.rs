@@ -1257,6 +1257,7 @@ impl Change {
                 // to fit the wire can move the handed entry to a different index.
                 state.playing == handed.playing && (state.len < handed.len || state.index == handed.index) && song_key_at(state) == song_key_at(handed)
             }
+            Change::Mode { auto_mix, ref value } => state.modes.as_ref().is_none_or(|m| value == if auto_mix { &m.auto_mix } else { &m.auto_fill }),
             _ => true,
         }
     }
@@ -4842,10 +4843,15 @@ impl Remote {
         remote.tasks.spawn(Box::pin(send_all(sends, to)));
         *remote.client.core.remote.lock() = Arc::downgrade(&remote);
         let me = Arc::downgrade(&remote);
+        // Settings are written on a client's UI thread, which is not to wait for the state to be made and sent.
         remote.client.core.session.settings.watch_queue_modes(Arc::new(move || {
-            if let Some(remote) = me.upgrade() {
-                remote.modes_changed();
-            }
+            let Some(tasks) = me.upgrade().map(|r| r.tasks.clone()) else { return };
+            let me = me.clone();
+            tasks.spawn(Box::pin(async move {
+                if let Some(remote) = me.upgrade() {
+                    remote.modes_changed();
+                }
+            }));
         }));
         let mut files = remote.client.core.paired_files();
         for (_, member) in remote.client.core.others().into_iter().filter(|(_, c)| c.core.paired_files()) {
@@ -5793,8 +5799,10 @@ impl Remote {
             let before = i.browsing();
             let mirror = to.map(|id| {
                 let mut m = Mirrored { handed_at, ..i.mirror_of(id, self.now()) };
-                if let Becomes::HandedAs { id, state, at, by } = how {
+                if let Becomes::HandedAs { id, mut state, at, by } = how {
                     let dest = i.state_of(&m.id).map(|(s, _)| s);
+                    // The queue goes there; how it plays on is that device's own setting.
+                    state.modes = dest.and_then(|s| s.modes.clone());
                     let (by, wait) = match by {
                         HandedBy::Here { rev, index, whole } => {
                             // A shortened queue cannot be checked against the original list.

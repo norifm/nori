@@ -3390,6 +3390,10 @@ fn a_device_sets_how_the_queue_it_controls_plays_on() {
     desk.remote.clone().send(phone_id.clone(), mode("autoFill", "OFF"));
     assert_eq!(desk.remote.active().unwrap().modes, modes("DJ", "OFF"), "shown at once");
     assert_eq!(phone.told(), mode("autoFill", "OFF"));
+    // The phone's next state says it was done, before its player has set it.
+    phone.remote.clone().volume_changed(Some(41));
+    let said = desk.until("the phone's answer", |r| r.active().filter(|m| m.volume == Some(41)));
+    assert_eq!(said.modes, modes("DJ", "OFF"), "the pick stays until the phone shows it");
     set(&phone, "autoFill", "OFF");
     phone.remote.clone().played(Playing { playing: true, position_ms: 6_000, index: None, volume: Some(40), ..Default::default() });
     assert_eq!(desk.core.session.settings.prefs(nori_core::settings_model::queue_modes), modes("OFF", "SONGS").unwrap(), "the desk's own stay");
@@ -3493,9 +3497,13 @@ fn a_handed_device_shows_the_handed_song_until_its_player_has_it() {
     phone.until("the desk", |r| r.devices().into_iter().find(|d| d.id == desk_id && d.state.is_some()));
     phone.remote.clone().watch(false);
     let song = |r: &Remote| r.active().and_then(|m| m.at.and_then(|a| m.rows.get(a as usize)).map(|row| row.song.id.clone()));
+    let own = |d: &Device| d.core.session.settings.prefs(nori_core::settings_model::queue_modes);
+    assert!(phone.core.session.settings.edit_by_name("autoMix", "DJ").is_some());
+    assert_ne!(own(&phone), own(&desk));
 
     phone.remote.clone().hand_over(desk_id.clone());
     assert_eq!(song(&phone.remote).as_deref(), Some("p2"));
+    assert_eq!(phone.remote.active().unwrap().modes, Some(own(&desk)), "its queue plays on as the desk is set, not as the phone was");
     assert!(matches!(desk.told(), Op::Replace { .. }));
     // Its next state answers the command, its player still on the song from before.
     desk.remote.clone().volume_changed(Some(33));
