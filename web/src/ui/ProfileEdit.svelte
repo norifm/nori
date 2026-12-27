@@ -55,6 +55,7 @@
         own = answer !== "yes";
       }
       await ask("profile_edit", id, url, form.user.trim(), form.password, own);
+      ui.signedOut = ui.signedOut.filter((p) => p !== id);
       remote.switched();
       history.back();
     } catch (err) {

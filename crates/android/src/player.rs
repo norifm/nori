@@ -47,6 +47,7 @@ pub(crate) static CLASS: Class = Class {
         native!(c"pauseNow", c"(J)V", pause_now),
         native!(c"releaseNow", c"(J)V", release_now),
         native!(c"queueChanged", c"(J)V", queue_changed),
+        native!(c"resumeAfterRefill", c"(JJ)V", resume_after_refill),
         native!(c"setRepeat", c"(JI)V", set_repeat),
         native!(c"replan", c"(J)V", replan),
         native!(c"gainChanged", c"(J)V", gain_changed),
@@ -1281,21 +1282,13 @@ struct AndroidLibrary {
     ahead: Arc<Ahead>,
 }
 
-impl Library for AndroidLibrary {
-    fn locate(&mut self, id: &ItemKey) -> Result<Located, String> {
-        if is_radio(&id.id) {
-            let bytes: Arc<dyn ByteSource> = Arc::new(JavaBytes { bridge: self.bridge.clone(), key: String::new(), ahead: self.ahead.clone() });
-            let client = self.current.get().ok_or("a station with no address")?;
-                    let target = client.resolve_now(id).ok_or("a live stream of a source the profile does not have")?;
-            log(&format!("{id} is a live stream"));
-            return Ok(Located { source: Source::Live { url: target.url, bytes: resolving(&client, bytes) }, hint: None, duration_ms: None, estimated: false, from_second: None });
-        }
+impl AndroidLibrary {
+    fn locate_song(&self, id: &ItemKey, client: Arc<nori_core::client::Client>, try_file: bool) -> Result<Located, String> {
         let song = self.queue.song(id);
         let duration_ms = song.as_ref().map(|s| s.duration as i64 * 1000).filter(|&d| d > 0);
         // Format hint from a transcoded stream's key; a download (`dl:<name>`) may be transcoded too, so its
         // file is sniffed instead.
-        let client = self.current.get().ok_or("no server to play from")?;
-        if let Some(file) = client.file_of(id) {
+        if let Some(file) = try_file.then(|| client.file_of(id)).flatten() {
             log(&format!("{id} opens from its file"));
             return Ok(Located { hint: Some(file.extension()), source: Source::Opened(Arc::new(move || file.open())), duration_ms, estimated: false, from_second: None });
         }
@@ -1327,6 +1320,25 @@ impl Library for AndroidLibrary {
             Source::Url { url: target.url, bytes }
         };
         Ok(Located { source, hint, duration_ms, estimated: false, from_second: None })
+    }
+}
+
+impl Library for AndroidLibrary {
+    fn locate(&mut self, id: &ItemKey) -> Result<Located, String> {
+        if is_radio(&id.id) {
+            let bytes: Arc<dyn ByteSource> = Arc::new(JavaBytes { bridge: self.bridge.clone(), key: String::new(), ahead: self.ahead.clone() });
+            let client = self.current.get().ok_or("a station with no address")?;
+            let target = client.resolve_now(id).ok_or("a live stream of a source the profile does not have")?;
+            log(&format!("{id} is a live stream"));
+            return Ok(Located { source: Source::Live { url: target.url, bytes: resolving(&client, bytes) }, hint: None, duration_ms: None, estimated: false, from_second: None });
+        }
+        self.locate_song(id, self.current.get().ok_or("no server to play from")?, true)
+    }
+
+    fn after_file_error(&mut self, id: &ItemKey) -> Option<Located> {
+        let client = self.current.get()?;
+        if !client.can_stream_copy(id) { return None; }
+        self.locate_song(id, client, false).ok()
     }
 
     fn about(&self, id: &ItemKey) -> WindowSong {
@@ -1728,6 +1740,14 @@ extern "system" fn queue_changed(h: jlong) {
     nori_core::door::door(|| {
         if let Some(p) = player(h) {
             p.engine.queue_changed();
+        }
+    })
+}
+
+extern "system" fn resume_after_refill(h: jlong, entry: jlong) {
+    nori_core::door::door(|| {
+        if let Some(p) = player(h) {
+            p.engine.resume_after_refill(entry as u64);
         }
     })
 }

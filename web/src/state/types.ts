@@ -250,10 +250,11 @@ export type Equalizer = {
  * the picture picked for it. */
 export type ProfileIcon = "Letter" | "Provider" | "Sing" | "Surprise" | "Talking" | "LookUp" | "Satisfied" | "Think" | "Picture";
 /** A saved profile (the worker's `profiles`): `label` its name or its address's host, `letter` the one
- * `Letter` shows, `picture` the picture's name its circle shows (null: none), `own` the one picked for it,
+ * `Letter` shows, `picture` the picture its circle shows (null: none): the name of the one picked
+ * for it, or the address of its account's (`account`) in the letter's place, `own` the one picked for it,
  * shown or not, `on` the one open; `unavailable` a plugin's profile, synced here, which a browser cannot play;
  * `syncOff` when Sync this profile is off for it, `elsewhere` for files held by another device. */
-export type Profile = { id: string; kind: string; label: string; user: string; host: string; icon: ProfileIcon; letter: string; picture: string | null; own: string | null; on: boolean; unavailable: boolean; syncOff: boolean; elsewhere?: boolean; /** Of a jam joined here. */ guest?: boolean; /** A group's items show no member's mark (the core's `hides_sources`). */ hidesSources: boolean; /** The members a group's line names, each by what it is called among them (empty: by its kind); null when they are its name. */ members: { label: string; kind: string }[] | null };
+export type Profile = { id: string; kind: string; label: string; user: string; host: string; /** What its server is called where the server is meant. */ server: string; icon: ProfileIcon; letter: string; picture: string | null; own: string | null; account: string | null; on: boolean; unavailable: boolean; syncOff: boolean; elsewhere?: boolean; /** Of a jam joined here. */ guest?: boolean; /** A group's items show no member's mark (the core's `hides_sources`). */ hidesSources: boolean; /** The members a group's line names, each by what it is called among them (empty: by its kind); null when they are its name. */ members: { label: string; kind: string }[] | null };
 /** The groups and the profiles in no group in their order, the icons a circle can show in the picker's
  * order, whether they may be changed here (a jam guest's are its host's), and every saved profile, a
  * group's members too. */

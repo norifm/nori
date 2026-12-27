@@ -48,14 +48,14 @@ fn join_failure(error: JamError) -> (i32, i32, Option<String>) {
 }
 
 /// `r` for the app: `{"asks", "account", "sections": [LibrarySection as numbers, in order], "settings":
-/// [SettingsPart as numbers]}`.
+/// [SettingsPart as numbers], "signedOut": [the profiles whose servers refuse their login, by id]}`.
 fn rules_json(r: &ProfileRules) -> Value {
     let mut sections: Vec<u8> = r.sections.iter().map(|s| *s as u8).collect();
     if library_sections_shown(r.sections.clone()).contains(&LibrarySection::All) {
         sections.insert(0, LibrarySection::All as u8);
     }
     let settings: Vec<u8> = r.settings.iter().map(|s| *s as u8).collect();
-    json!({ "asks": r.asks, "account": r.account, "playlists": r.playlists, "downloads": r.downloads, "stars": r.stars, "feed": r.feed, "indexed": r.indexed, "sections": sections, "settings": settings })
+    json!({ "asks": r.asks, "account": r.account, "playlists": r.playlists, "downloads": r.downloads, "stars": r.stars, "feed": r.feed, "indexed": r.indexed, "sections": sections, "settings": settings, "signedOut": r.signed_out })
 }
 
 /// What the open profile offers (a jam guest's: the host's library, its picks asked of the host), as JSON
@@ -252,7 +252,7 @@ mod tests {
     #[test]
     fn a_guest_has_the_hosts_library_and_no_account() {
         let guest = rules_json(&nori_core::browse::profile_rules(true));
-        assert_eq!(guest, json!({ "asks": true, "account": false, "playlists": false, "downloads": false, "stars": false, "feed": false, "indexed": false, "sections": [0, 2, 3, 7], "settings": [0, 2, 3, 4, 5, 7, 9, 10] }));
+        assert_eq!(guest, json!({ "asks": true, "account": false, "playlists": false, "downloads": false, "stars": false, "feed": false, "indexed": false, "sections": [0, 2, 3, 7], "settings": [0, 2, 3, 4, 5, 7, 9, 10], "signedOut": [] }));
         let mut rules = nori_core::browse::profile_rules(false);
         let account = rules_json(&rules);
         assert_eq!(account["asks"], false);

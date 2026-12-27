@@ -53,6 +53,8 @@ subtle = { version = "2.6", default-features = false }
 # What a jam's host says is signed with its key, which its invite pins: Ed25519.
 ed25519-dalek = { version = "3", default-features = false, features = ["alloc"] }
 base64 = "0.23"
+# A picked picture too large to travel, at half its size.
+png = "0.18"
 url = "2"
 
 [dev-dependencies]

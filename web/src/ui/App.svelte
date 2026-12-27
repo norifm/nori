@@ -9,12 +9,14 @@
   // Pairing from the welcome brings another device's profiles: the one in use opens once sync brings it.
   // A nori link to a song, album or playlist (`/share`) opens on its page where the open profile's library
   // has it; else on a page that offers the installed app and the public link it carries.
+  import { untrack } from "svelte";
   import { ask, playerUp, boot, endWhenLeft, facts, lastCrash, onMovedAway, onPlayerUp, onRestart, onUnopened, takeOver } from "../rpc";
   import { folder, pick } from "../state/folder.svelte";
   import { hostConfig, matchesRelay, publicApp, publicRelay } from "../state/hostConfig.svelte";
   import { handOver } from "../state/handover";
   import { refreshLanguage } from "../state/i18n.svelte";
   import { readMotion } from "./motion";
+  import { covers } from "../state/covers.svelte";
   import { drawn, library, syncImports } from "../state/library.svelte";
   import { importClose } from "../state/imports.svelte";
   import { player } from "../state/player.svelte";
@@ -145,6 +147,9 @@
   onRestart(() => void sync.read().catch(() => {}));
   $effect(() => {
     if (library.opened > 0 && !document.hidden) void syncImports();
+  });
+  $effect(() => {
+    if (covers.tries) untrack(() => player.coversAgain());
   });
   // An import's matches are the last profile's songs: it ends.
   $effect(() => {

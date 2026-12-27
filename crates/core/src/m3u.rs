@@ -1,6 +1,7 @@
 //! Playlist imports: M3U entries matched against the index, and a public Spotify playlist or album
 //! matched in the profile. Parsing and the matching rules are nori-library's.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use futures_util::{StreamExt, TryStreamExt};
@@ -12,6 +13,28 @@ use crate::transport::{Exchange, NetError};
 use crate::model::*;
 
 pub use nori_library::m3u::*;
+
+/// A file picked by filesystem path. Only the local lookup uses its folder, never the
+/// playlist name or the artist and title sent to search.
+pub fn playlist_file_at(path: &Path, bytes: Vec<u8>) -> Vec<ImportList> {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+    let mut lists = playlist_file_read(name, bytes);
+    let Ok(path) = std::path::absolute(path) else { return lists };
+    let Some(dir) = path.parent() else { return lists };
+    for entry in lists.iter_mut().flat_map(|list| &mut list.songs) {
+        let first = entry.path.split(['/', '\\']).next().unwrap_or_default();
+        // Skip empty paths, leading separators and Windows drives on every platform.
+        if first.is_empty() || matches!(first.as_bytes(), [letter, b':', ..] if letter.is_ascii_alphabetic()) {
+            continue;
+        }
+        // URL parsing alone accepts spaces in opaque paths, including "Bach: Cello Suites".
+        if first.contains(':') && !first.contains(char::is_whitespace) && url::Url::parse(&entry.path).is_ok() {
+            continue;
+        }
+        entry.path = nori_local::playlist::song_path(dir, &entry.path);
+    }
+    lists
+}
 
 /// Searches a link import runs at once.
 pub(crate) const SEARCHES_AT_ONCE: usize = 4;
@@ -213,6 +236,19 @@ pub(crate) mod tests {
 
     fn entry(duration_s: Option<u32>, artist: &str, title: &str) -> M3uEntry {
         M3uEntry { duration_s, artist: artist.into(), title: title.into(), path: String::new() }
+    }
+
+    #[test]
+    fn only_relative_song_paths_use_the_picked_folder() {
+        let path = Path::new("private/lists/mix.m3u8");
+        let bytes = b"..\\Hits\\02.flac\n./One.flac\n..\\Hits\\02.flac\n/music/03.flac\nC:\\Music\\04.flac\nD:/My Music/05.flac\nhttps://radio.example/live\nfile:/music/06.flac\nspotify:track:example\n";
+        let mut expected = playlist_file_read(Some("mix.m3u8".into()), bytes.to_vec());
+        let root = std::env::current_dir().unwrap().join("private");
+        let hits = root.join("Hits").join("02.flac");
+        expected[0].songs[0].path = hits.to_string_lossy().into_owned();
+        expected[0].songs[1].path = root.join("lists").join("One.flac").to_string_lossy().into_owned();
+        expected[0].songs[2].path = hits.to_string_lossy().into_owned();
+        assert_eq!(playlist_file_at(path, bytes.to_vec()), expected);
     }
 
     #[test]

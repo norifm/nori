@@ -69,6 +69,7 @@ internal object RustPlayerJni {
     @JvmStatic @CriticalNative external fun releaseNow(h: Long)
     /** The core's queue was edited (or reordered): the engine follows it. */
     @JvmStatic @CriticalNative external fun queueChanged(h: Long)
+    @JvmStatic @CriticalNative external fun resumeAfterRefill(h: Long, entry: Long)
     @JvmStatic @CriticalNative external fun setRepeat(h: Long, mode: Int)
     @JvmStatic @CriticalNative external fun replan(h: Long)
     @JvmStatic @CriticalNative external fun gainChanged(h: Long)
@@ -276,7 +277,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
     private var current = 0
     private val arrivals = Arrivals()
     private var prepared = false
-    private var want = Want.PAUSED
+    private var want: Want = Want.PAUSED
     private var whyPlayWhenReady = Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST
     private var engineState = EngineState.IDLE
     private var repeat = Player.REPEAT_MODE_OFF
@@ -583,7 +584,9 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
     private fun goTo(index: Int, ms: Long, skip: Boolean = false) {
         if (index != current) outputPlaying = false
         current = index
-        arrivals.sent(RustPlayerJni.goTo(h, index, ms, skip))
+        val jump = RustPlayerJni.goTo(h, index, ms, skip)
+        arrivals.sent(jump)
+        if (jump > 0 && prepared && !following) want = want.afterJump(jump)
     }
 
     override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
@@ -644,9 +647,14 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         invalidateState()
     }
 
+    private fun parkPlayback() {
+        want = want.withoutReplay()
+        RustPlayerJni.pause(h)
+    }
+
     /** Stopped: the engine pauses and keeps its place, to start from after the next prepare. */
     override fun handleStop(): ListenableFuture<*> {
-        RustPlayerJni.pause(h)
+        parkPlayback()
         prepared = false
         follow()
         return done()
@@ -682,19 +690,20 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         replaceItems(mediaItems)
         edited()
         val at = if (startIndex == C.INDEX_UNSET || items.isEmpty()) timeline().getFirstWindowIndex(shuffle).coerceAtLeast(0) else startIndex.coerceIn(0, items.size - 1)
-        if (items.isEmpty()) { current = 0; outputPlaying = false; RustPlayerJni.pause(h); return done() }
+        if (items.isEmpty()) { current = 0; outputPlaying = false; parkPlayback(); return done() }
         // The song playing, kept in a queue made around it: its entry stays (`Playlist::set`), so the
         // engine carries on with it, playing or paused, with no jump.
         if (items[at].isKept() && items[at].mediaId == was) { current = at; return done() }
         // Playing, the new list plays at once, as ExoPlayer's does; paused, the engine holds its start.
         outputPlaying = false
-        current = at
         val ms = if (startPositionMs == C.TIME_UNSET) 0 else startPositionMs
         if (audible()) {
-            arrivals.sent(RustPlayerJni.goTo(h, at, ms, false))
+            goTo(at, ms)
             start()
         } else {
             // A normal jump resumes an ended queue. A paused replacement must wait.
+            current = at
+            want = want.withoutReplay()
             arrivals.sent(RustPlayerJni.parkAt(h, at, ms))
         }
         return done()
@@ -730,11 +739,11 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         edited()
         if (items.isEmpty()) {
             outputPlaying = false
-            RustPlayerJni.pause(h)
+            parkPlayback()
         } else if (gone) {
             // The song playing went: the one after it plays (or waits, paused), as media3 moves on.
             outputPlaying = false
-            arrivals.sent(RustPlayerJni.goTo(h, current, 0, false))
+            goTo(current, 0)
         }
         return done()
     }
@@ -759,10 +768,10 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         edited()
         if (items.isEmpty()) {
             outputPlaying = false
-            RustPlayerJni.pause(h)
+            parkPlayback()
         } else if (playingGone) {
             outputPlaying = false
-            arrivals.sent(RustPlayerJni.goTo(h, current, 0, false))
+            goTo(current, 0)
         }
         invalidateState()
     }
@@ -826,6 +835,14 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         RustPlayerJni.queueChanged(h)
     }
 
+    /**
+     * Only the engine knows whether [entry] played out naturally. A replay may already
+     * be ahead of this command while media3 still shows the timer's stop.
+     */
+    fun resumeAfterRefill(entry: ULong?) {
+        if (entry != null && prepared && error == null) RustPlayerJni.resumeAfterRefill(h, entry.toLong())
+    }
+
     // ---- the engine's events ----
 
     /** Called on one of the engine's threads: its events are taken on the main thread. */
@@ -868,7 +885,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
                     EVENT_LONG_PAUSE -> { longPause = true; outputHeld = false }
                     EVENT_FOCUS -> onFocusHold(arg)
                     // The engine is where a jump or seek asked: the session says that place, not its own guess.
-                    EVENT_LANDED -> { arrivals.landed(RustPlayerJni.eventJumps(h)); discontinuity = discontinuity.and(Discontinuity.PLACED); remoteChanged = true; PlaybackService.onLanded?.invoke() }
+                    EVENT_LANDED -> { onLanded(RustPlayerJni.eventJumps(h)); discontinuity = discontinuity.and(Discontinuity.PLACED); remoteChanged = true; PlaybackService.onLanded?.invoke() }
                     // Handed on after the batch: the bridge edits and seeks this player itself.
                     EVENT_BRIDGE -> main.post { if (onBridge?.invoke() != true) { stoppedByItself(); follow(); invalidateState() } }
                     // The output device's own sound is DeviceSound's, from Outputs: its name is not asked for,
@@ -888,7 +905,19 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         if (following != wasFollowing) onFollowingChanged?.invoke()
     }
 
+    private fun onLanded(jumps: Long) {
+        arrivals.landed(jumps)
+        updateReplay(want.afterLanding(jumps))
+    }
+
+    private fun updateReplay(next: Want) {
+        if (!prepared || following || next == want) return
+        if (next == Want.PLAYING) whyPlayWhenReady = Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST
+        want = next
+    }
+
     private fun onState(state: EngineState) {
+        updateReplay(want.afterState(engineState, state))
         engineState = state
         when (state) {
             // Played to the end of the queue: ExoPlayer keeps wanting to play, and says it ended.
@@ -963,6 +992,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
                 dev.nori.music.ffi.model.PlaybackError.SOURCE -> PlaybackException.ERROR_CODE_IO_NO_PERMISSION
                 dev.nori.music.ffi.model.PlaybackError.MISSING_FILE -> PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND
                 dev.nori.music.ffi.model.PlaybackError.AUDIO -> PlaybackException.ERROR_CODE_DECODING_FAILED
+                dev.nori.music.ffi.model.PlaybackError.SIGN_IN -> PlaybackException.ERROR_CODE_AUTHENTICATION_EXPIRED
                 dev.nori.music.ffi.model.PlaybackError.OTHER -> PlaybackException.ERROR_CODE_UNSPECIFIED
             }
             error = PlaybackException(lastError ?: "a song would not play", null, code)
@@ -970,7 +1000,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         }
         if (!want.playWhenReady) return
         dev.nori.music.NoriLog.i("rust player: the engine stopped by itself: no longer wants to play")
-        want = Want.PAUSED
+        want = Want.STOPPED
         whyPlayWhenReady = Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM
     }
 
@@ -1021,9 +1051,9 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
     /** Where the engine's focus holds the music ([code]: 0 free, 1 held by a call, 2 paused for good), as media3 says it. */
     private fun onFocusHold(code: Int) {
         val was = want
-        want = was.held(code)
+        want = was.held(code, ended = engineState == EngineState.ENDED)
         dev.nori.music.NoriLog.i("rust player: audio focus hold $code, wanted $was, now $want")
-        if (was != Want.PAUSED && want == Want.PAUSED) whyPlayWhenReady = Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS
+        if (was.playWhenReady && !want.playWhenReady) whyPlayWhenReady = Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS
     }
 
     /**
@@ -1035,7 +1065,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         override fun onReceive(context: Context, intent: Intent) {
             dev.nori.music.NoriLog.i("rust player: the audio became noisy: paused at once")
             RustPlayerJni.pauseNow(h)
-            if (!want.playWhenReady) return
+            if (want == Want.PAUSED) return
             want = Want.PAUSED
             whyPlayWhenReady = Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY
             follow()
@@ -1116,14 +1146,15 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
     internal fun openTrack(rate: Int, channels: Int, encoding: Int, frames: Int): AudioTrack? = runCatching {
         val width = when (encoding) { AudioFormat.ENCODING_PCM_FLOAT -> 4; AudioFormat.ENCODING_PCM_24BIT_PACKED -> 3; else -> 2 }
         // The DAC's mixer attributes are read by the framework when the track is built: set for this format first.
-        nori.dac.onFormat(rate, encoding)
+        val channelMask = mask(channels)
+        nori.dac.onFormat(rate, encoding, channelMask)
         val bitPerfect = nori.dac.state.value.bitPerfect
         // Always opened deep, in power saving mode: a sound page's shallow buffer is the same
         // track made smaller in place (setBufferSizeInFrames, crates/android/src/track.rs), not another one.
         val mode = if (bitPerfect) AudioTrack.PERFORMANCE_MODE_NONE else AudioTrack.PERFORMANCE_MODE_POWER_SAVING
         val track = AudioTrack.Builder()
             .setAudioAttributes(PLATFORM_ATTRIBUTES)
-            .setAudioFormat(AudioFormat.Builder().setSampleRate(rate).setEncoding(encoding).setChannelMask(mask(channels)).build())
+            .setAudioFormat(AudioFormat.Builder().setSampleRate(rate).setEncoding(encoding).setChannelMask(channelMask).build())
             .setTransferMode(AudioTrack.MODE_STREAM)
             .setBufferSizeInBytes(frames * channels * width)
             .setPerformanceMode(mode)

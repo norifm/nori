@@ -79,8 +79,8 @@ class Library(
     /** The core and the client when the profile is open, else null, for the main thread ([dev.nori.music.Nori.coreNow]). */
     private val coreNow: () -> Core?,
     private val clientNow: () -> Client?,
-    /** What a playlist write changed in the playlists kept downloaded, for the downloads to do. */
-    private val keptChanged: (dev.nori.music.ffi.transfers.KeptChange) -> Unit,
+    /** A write or sync can outlive its profile. Keep the client that produced the change with it. */
+    private val keptChanged: (Client, dev.nori.music.ffi.transfers.KeptChange) -> Unit,
 ) {
     // Resolved on every use, which is always on an IO thread: the core belongs to the active server profile
     // and building it costs ~100 ms the UI thread should not pay.
@@ -273,14 +273,6 @@ class Library(
         lifted { client.lyricsFor(ItemKey(song.source, song.id), shown) }
     }.buffer(Channel.UNLIMITED).flowOn(Dispatchers.IO)
 
-    /**
-     * [found], [song]'s lyrics, a step sooner ([dir] > 0) or later (< 0), or back to the timing the core
-     * checked them to (0); kept by the core for these words (`Core::lyrics_nudge`).
-     */
-    suspend fun lyricsNudge(song: ItemKey, found: FoundLyrics, dir: Int): FoundLyrics = withContext(Dispatchers.IO) {
-        core.lyricsNudge(song, LyricsPick(found.lyrics, found.source), dir).let { FoundLyrics(it.lyrics, it.origin) }
-    }
-
     // ---- local only: history, mixes, smart playlists (all computed in the Rust core from the index) ----
 
     suspend fun clearHistory() = withContext(Dispatchers.IO) { core.historyClear() }
@@ -301,7 +293,9 @@ class Library(
     /** What an artist, album or playlist plays, from the profile's source it comes from (null: its own; the core's `*_songs_in`). */
     suspend fun artistSongs(artistId: String, source: String?): List<Song> = withContext(Dispatchers.IO) { lifted { client.artistSongsIn(source, artistId) } }
     suspend fun albumSongs(albumId: String, source: String?): List<Song> = withContext(Dispatchers.IO) { lifted { client.albumSongsIn(source, albumId) } }
-    suspend fun playlistSongs(playlist: Playlist): List<Song> = withContext(Dispatchers.IO) { lifted { client.playlistSongsAt(playlist.id, dev.nori.music.ffi.playlistAt(playlist)) } }
+    suspend fun playlistSongs(playlist: Playlist, owner: Client? = null): List<Song> = withContext(Dispatchers.IO) {
+        lifted { (owner ?: client).playlistSongsAt(playlist.id, dev.nori.music.ffi.playlistAt(playlist)) }
+    }
 
     suspend fun shuffleAll(): List<Song> = withContext(Dispatchers.IO) { lifted { client.shuffleAll() } }
     /** The songs list's Shuffle: random songs of those [starredOnly] and [filter] keep, and what they play from (the core's `shuffle_listed`). */
@@ -358,7 +352,7 @@ class Library(
     suspend fun queueFollow(): dev.nori.music.ffi.queue.Followed? = withContext(Dispatchers.IO) { client.queueFollow() }
 
     /** What a plugin plays when the queue ended; empty while none decides. */
-    suspend fun queueEnded(): dev.nori.music.ffi.Refill = withContext(Dispatchers.IO) { client.queueEnded() }
+    suspend fun queueEnded(last: ItemKey?): List<Song> = withContext(Dispatchers.IO) { client.queueEnded(last) }
 
     /** The songs of [fresh] to append (empty: none); the core records what it picked. */
     suspend fun autofillArrived(fresh: dev.nori.music.ffi.Refill): List<Song> = withContext(Dispatchers.IO) { client.autofillArrived(fresh) }
@@ -457,7 +451,7 @@ class Library(
     /** Imported playlists changed: their pages read again, and kept ones' downloads follow. */
     private suspend fun importsChanged() {
         _playlistsVersion.update { it + 1 }
-        keptChanged(syncKept(dev.nori.music.ffi.transfers.KeptCheck.OPENED))
+        syncKept(dev.nori.music.ffi.transfers.KeptCheck.OPENED)
     }
 
     /**
@@ -465,10 +459,13 @@ class Library(
      * (`Client::playlist_change`); what it changed of a playlist kept downloaded follows.
      */
     suspend fun playlistChange(playlist: Playlist, change: dev.nori.music.ffi.PlaylistChange): dev.nori.music.ffi.PlaylistChanged {
-        val changed = withContext(Dispatchers.IO) { lifted { client.playlistChange(playlist, change) } }
+        val (owner, changed) = withContext(Dispatchers.IO) {
+            val c = client
+            c to lifted { c.playlistChange(playlist, change) }
+        }
         if (changed is dev.nori.music.ffi.PlaylistChanged.Done) {
             _playlistsVersion.update { it + 1 }
-            keptChanged(changed.kept)
+            keptChanged(owner, changed.kept)
         }
         return changed
     }
@@ -557,8 +554,10 @@ class Library(
     val indexVersion: StateFlow<Int> = _indexVersion.asStateFlow()
 
     /** Brings the playlists kept downloaded up to date with the server when [check] is due (the core's `kept_playlists_sync`). */
-    suspend fun syncKept(check: dev.nori.music.ffi.transfers.KeptCheck): dev.nori.music.ffi.transfers.KeptChange =
-        withContext(Dispatchers.IO) { lifted { client.keptPlaylistsSync(check) } }
+    suspend fun syncKept(check: dev.nori.music.ffi.transfers.KeptCheck) = withContext(Dispatchers.IO) {
+        val owner = client
+        keptChanged(owner, lifted { owner.keptPlaylistsSync(check) })
+    }
 
     suspend fun indexSize(): IngestStats = withContext(Dispatchers.IO) { core.indexSize() }
 

@@ -111,7 +111,7 @@ fun TestDriver(controller: NavHostController, nav: Nav, sheet: PlayerSheet, sett
                 """"lyricsAnswerSong":"${TestActions.lastLyrics?.first.orEmpty()}","lyricsAnswerLines":${TestActions.lastLyrics?.second?.lyrics?.lines?.size ?: 0},""" +
                 """"lyricsAnswerTiming":"${TestActions.lastLyrics?.second?.lyrics?.timing?.let(::timingWords).orEmpty()}",""" +
                 // The timing of the words the player shows, whoever set it (`LyricsTiming`).
-                """"lyricsShownTiming":"${shownLyrics(player2.lyrics.value, st.current?.key)?.lyrics?.timing?.let(::timingWords).orEmpty()}",""" +
+                """"lyricsShownTiming":"${shownLyrics(player2.lyrics.value.now, st.current?.key)?.lyrics?.timing?.let(::timingWords).orEmpty()}",""" +
                 // The player answers from its own engine and output.
                 dev.nori.music.playback.PlaybackService.rustPlayer.let { r ->
                     """"engine":"rust","mixing":${r?.mixing ?: false},"offloaded":${r?.offloaded ?: false},"""
@@ -136,7 +136,7 @@ fun TestDriver(controller: NavHostController, nav: Nav, sheet: PlayerSheet, sett
                     """"dac":"${d.device.orEmpty()}","bitPerfect":${d.bitPerfect},"dacModes":${d.modes.size},""" +
                         """"dacBlocked":"${d.blockedBy?.let { dev.nori.music.app.vm.dacBlockWords(context.resources, it) }.orEmpty()}","dacTrack":"${d.track?.let { dev.nori.music.app.vm.dacTrackWords(context.resources, it) }.orEmpty()}","""
                 } +
-                (TestActions.lastLyrics?.takeIf { it.first == st.current?.id }?.second ?: shownLyrics(player2.lyrics.value, st.current?.key))?.let { f ->
+                (TestActions.lastLyrics?.takeIf { it.first == st.current?.id }?.second ?: shownLyrics(player2.lyrics.value.now, st.current?.key))?.let { f ->
                     """"lyricsSong":"${st.current?.id.orEmpty()}","lyricLines":${f.lyrics.lines.size},"lyricsSynced":${f.lyrics.synced},""" +
                         """"lyricsWordTimed":${f.lyrics.wordTimed},"lyricsWordLines":${f.lyrics.lines.count { it.words.isNotEmpty() }},"lyricsSource":"${sourceName(f.source)}","""
                 }.orEmpty() +

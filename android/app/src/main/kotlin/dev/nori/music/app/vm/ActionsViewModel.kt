@@ -1,5 +1,6 @@
 package dev.nori.music.app.vm
 
+import dev.nori.music.ffi.Client
 import dev.nori.music.ffi.LibraryWait
 import dev.nori.music.ffi.Picked
 import android.app.Application
@@ -142,7 +143,7 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
      * every half hour (the core's `kept_playlists_sync`); with none kept nothing is asked.
      */
     fun shown() {
-        viewModelScope.launch { runCatching { nori.library.syncKept(KeptCheck.SHOWN) }.onSuccess(nori.downloads::kept) }
+        viewModelScope.launch { runCatching { nori.library.syncKept(KeptCheck.SHOWN) } }
         // Imported playlists not synced for a day follow their links, only while the app is on screen.
         viewModelScope.launch { logged("imports sync") { nori.library.syncImportsDue() } }
     }
@@ -347,6 +348,19 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     fun queueArtist(artist: Artist) = attempt(null) { enqueue(nori.library.artistSongs(artist.id, artist.source)) }
     fun downloadArtist(artist: Artist) = attempt(null) { download(nori.library.artistSongs(artist.id, artist.source)) }
 
+    /** A manual append cannot follow a partial page. Keep the playlist and order from the tap. */
+    fun queuePlaylist(shown: PlaylistShown) {
+        val owner = nori.clientNow ?: return
+        if (!shown.detail.filling) return add(shown.songs, next = false, say.addedToQueue, owner)
+        attempt(null) {
+            val songs = nori.library.playlistSongs(shown.detail.playlist, owner)
+            val ordered = if (shown.own) songs else withContext(Dispatchers.Default) {
+                dev.nori.music.ffi.library.playlistSongsOrdered(songs, shown.order).places.map { songs[it.toInt()] }
+            }
+            add(ordered, next = false, say.addedToQueue, owner)
+        }
+    }
+
     /** An album, playlist, artist, mix or folder [CardMenu] opened on, played, shuffled, queued or downloaded whole. */
     fun play(c: CardItem) = starts { start(songsOf(c), from = originOf(c)) }
     fun shuffle(c: CardItem) = starts {
@@ -450,10 +464,13 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     fun playNext(songs: List<Song>) = add(songs, next = true, say.playingNext)
     fun enqueue(songs: List<Song>) = add(songs, next = false, say.addedToQueue)
     /** A jam guest's goes to the jam (`Remote::jam_add`). */
-    private fun add(songs: List<Song>, next: Boolean, done: String) {
+    private fun add(songs: List<Song>, next: Boolean, done: String, owner: Client? = null) {
+        if (owner != null && nori.clientNow !== owner) return
         if (songs.isEmpty()) { _messages.trySend(say.nothingToPlay); return }
-        if (guest) return nori.remotes.ask({ it.jamAdd(songs, next) }) { picked(it, done) }
-        if (next) nori.player.playNext(songs) else nori.player.enqueue(songs)
+        if (guest) return nori.remotes.ask({
+            if (owner == null || nori.clientNow === owner) it.jamAdd(songs, next) else Picked.Nowhere
+        }) { picked(it, done) }
+        if (next) nori.player.playNext(songs) else nori.player.enqueue(songs, owner)
         _messages.trySend(done)
     }
 

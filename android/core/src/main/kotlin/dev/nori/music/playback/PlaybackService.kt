@@ -7,6 +7,7 @@ import dev.nori.music.ffi.queue.FillNext
 import dev.nori.music.ffi.model.ButtonAct
 import dev.nori.music.ffi.model.Press
 import dev.nori.music.ffi.queue.Hand
+import dev.nori.music.ffi.queue.SleepAlarm
 import android.app.AlarmManager
 import android.app.PendingIntent
 import android.media.AudioTrack
@@ -213,10 +214,18 @@ class PlaybackService : MediaLibraryService() {
     /** Where the queue's saves and the reads of saved queues run, one after another: a profile's queue is read after its last save landed. */
     private val saves = Dispatchers.IO.limitedParallelism(1)
     private val sleepAlarm = AlarmManager.OnAlarmListener {
-        if (!nori.session.sleepDue(SystemClock.elapsedRealtime())) return@OnAlarmListener
+        // An alarm already posted to the main thread can outlive its service.
+        if (rustPlayer !== player || !nori.session.sleepDue(SystemClock.elapsedRealtime())) return@OnAlarmListener
+        nori.player.sleepEnded()
         // Whatever plays: the device this one controls, wherever the music went since the timer was set.
         if (nori.remotes.mirror.value != null && !nori.remotes.isGuest()) nori.remotes.command(dev.nori.music.ffi.remote.Op.Pause) else player.pause()
     }
+
+    // Offloaded playback can let the CPU sleep, when a Handler's uptime stops counting.
+    private fun armSleep(alarm: SleepAlarm) {
+        getSystemService(AlarmManager::class.java).setWindow(AlarmManager.ELAPSED_REALTIME_WAKEUP, alarm.atMs, alarm.windowMs, "nori.sleep", sleepAlarm, main)
+    }
+
     /**
      * The network turning unmetered, for the AutoEQ list, and coming back, for a jam's relay poll and a
      * refill that failed meanwhile. The service follows the process's watch for its life; a change that
@@ -263,6 +272,9 @@ class PlaybackService : MediaLibraryService() {
         meteredNow(nori.http.metered)
         nori.http.watch.follow(network)
         player = EnginePlayer(this, nori).also { rustPlayer = it; it.onRemoteStateChanged = ::remoteState; nori.sync.engine(it) }
+        // The session lives for the process. The alarm listener and the engine live for this service.
+        val alarm = nori.session.sleepResume(SystemClock.elapsedRealtime())
+        if (alarm != null) armSleep(alarm) else nori.player.sleepEnded()
         observer?.service(true)
         // A song that has become whole on the device is measured then, whoever fetched it (see AutoMixPrefetch).
         analyser = AutoMixPrefetch(nori.sources, nori.analyses) { player.replan() }
@@ -1019,6 +1031,8 @@ class PlaybackService : MediaLibraryService() {
             if (!op.play) playWhenReady = false
             super.setMediaItems(made, c.at?.toInt() ?: 0, from)
             onQueueSet?.invoke()
+            // Saved at once: the device it came from has given it away.
+            persistQueue(false)
             prepare()
             playWhenReady = op.play
         }
@@ -1141,18 +1155,14 @@ class PlaybackService : MediaLibraryService() {
         if (holder !== asked) return@launch
         dev.nori.music.logged("autofill arrived") {
             // Player work stays on this scope's main dispatcher.
-            // The queue played out while these were on the way: the music goes on with them.
-            val ended = player.playbackState == Player.STATE_ENDED && player.playWhenReady && player.repeatMode == Player.REPEAT_MODE_OFF
             val added = nori.library.autofillArrived(fresh)
-            if (added.isNotEmpty()) controls.addMediaItems(held(added).map { it.queued(Hand.AUTO) })
+            // Calling autofillLanded for a stale reply would clear the new queue's fetch and pending Next.
+            if (added.isEmpty()) return@launch
+            controls.addMediaItems(held(added).map { it.queued(Hand.AUTO) })
             // A next pressed at the end while these were on the way is taken now, if the user is still there
             // and pressed it moments ago; a press the user has long since settled after is not.
             if (nori.session.autofillLanded()) player.seekToNextMediaItem()
-            else if (added.isNotEmpty() && ended && nori.remotes.mirror.value == null) {
-                player.seekToNextMediaItem()
-                player.prepare()
-                player.play()
-            }
+            else if (nori.remotes.mirror.value == null) player.resumeAfterRefill(fresh.after)
         }
     }
 
@@ -1166,9 +1176,8 @@ class PlaybackService : MediaLibraryService() {
         dev.nori.music.logged("queue follow") {
             val followed = nori.library.queueFollow() ?: return@launch
             if (holder !== asked) return@launch
-            val ended = player.playbackState == Player.STATE_ENDED
             applyEdit(followed.edit)
-            if (ended) { player.seekToNextMediaItem(); player.prepare(); player.play() }
+            player.resumeAfterRefill(followed.after)
         }
     }
 
@@ -1180,15 +1189,15 @@ class PlaybackService : MediaLibraryService() {
     /** The queue played out: a plugin may say what plays now (the core's `Client::queue_ended`). */
     private fun queueEnded() = scope.launch {
         val asked = holder
+        val end = nori.session.queueEnd()
         dev.nori.music.logged("queue ended") {
-            val fresh = nori.library.queueEnded()
-            if (holder !== asked) return@launch
-            // Something else started meanwhile: that plays.
-            if (fresh.songs.isEmpty() || player.playbackState != Player.STATE_ENDED) return@launch
-            controls.addMediaItems(held(fresh.songs).map { it.queued(Hand.AUTO) })
-            player.seekToNextMediaItem()
-            player.prepare()
-            player.play()
+            val songs = nori.library.queueEnded(end.last)
+            if (holder !== asked || songs.isEmpty() || player.playbackState != Player.STATE_ENDED) return@launch
+            letGo()
+            val at = nori.session.appendAfterEnd(end, songs.map { it.key }) ?: return@launch
+            claim()
+            player.addMediaItems(at.toInt(), held(songs).map { it.queued(Hand.AUTO) })
+            player.resumeAfterRefill(end.after)
         }
     }
 
@@ -1519,13 +1528,11 @@ class PlaybackService : MediaLibraryService() {
         override fun onCustomCommand(session: MediaSession, controller: MediaSession.ControllerInfo, command: SessionCommand, args: Bundle): ListenableFuture<SessionResult> {
             dev.nori.music.logged("session command ${command.customAction}") {
                 if (command.customAction == CMD_SLEEP) {
-                    val alarms = getSystemService(AlarmManager::class.java)
-                    alarms.cancel(sleepAlarm)
+                    getSystemService(AlarmManager::class.java).cancel(sleepAlarm)
                     val choice = dev.nori.music.ffi.library.SleepChoice(args.getInt(ARG_MINUTES).coerceAtLeast(0).toUInt(), args.getBoolean(ARG_END_OF_TRACK), args.getInt(ARG_SONGS).coerceAtLeast(0).toUInt())
                     val plan = nori.session.sleepPick(choice, SystemClock.elapsedRealtime())
                     player.pauseAtEnd(plan.pauseAtEnd)
-                    // An alarm, not a Handler: with offloaded playback the CPU sleeps and uptime stops counting.
-                    plan.alarm?.let { alarms.setWindow(AlarmManager.ELAPSED_REALTIME_WAKEUP, it.atMs, it.windowMs, "nori.sleep", sleepAlarm, main) }
+                    plan.alarm?.let(::armSleep)
                 }
                 if (command.customAction == CMD_FAVOURITE || command.customAction == CMD_UNFAVOURITE) {
                     // Only while the heart shows (a song of the library is playing; the core's call).

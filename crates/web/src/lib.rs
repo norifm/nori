@@ -139,6 +139,8 @@ pub struct Nori {
     companions: companions::PagePlugins,
     #[cfg(not(feature = "engine"))]
     client: std::cell::RefCell<Option<Arc<Client>>>,
+    #[cfg(not(feature = "engine"))]
+    ruled: Arc<Ruled>,
     #[cfg(feature = "engine")]
     live: play::Live,
     /// The first run's welcome: where the music is picked and signed in.
@@ -154,6 +156,22 @@ pub(crate) fn device_name() -> String {
     let get = |of: &JsValue, key: &str| js_sys::Reflect::get(of, &key.into()).ok();
     let user_agent = get(&js_sys::global(), "navigator").and_then(|n| get(&n, "userAgent")).and_then(|a| a.as_string());
     nori_core::remote::browser_name(&user_agent.unwrap_or_default())
+}
+
+/// Whose servers refuse their login ([`nori_core::browse::ProfileRules::signed_out`]), as the page is told it.
+pub(crate) fn signed_out(rules: &nori_core::browse::ProfileRules) -> Value {
+    json!({ "kind": "signedOut", "profiles": rules.signed_out })
+}
+
+/// Tells the page that the open profile's rules changed.
+#[cfg(not(feature = "engine"))]
+struct Ruled(nori_tasks::OneThread<js_sys::Function>);
+
+#[cfg(not(feature = "engine"))]
+impl nori_core::browse::RulesShown for Ruled {
+    fn rules(&self, rules: ProfileRules) {
+        let _ = self.0.0.call1(&JsValue::NULL, &JsValue::from_str(&signed_out(&rules).to_string()));
+    }
 }
 
 /// Album grids whose pages are kept.
@@ -190,7 +208,7 @@ impl Nori {
         let companions = companions::PagePlugins::new(tell.clone());
         let app = Arc::new(nori_core::queue::Session::new(settings));
         #[cfg(not(feature = "engine"))]
-        let _ = (tell, wake, hear, spell);
+        let _ = (wake, hear, spell);
         Ok(Nori {
             sync,
             #[cfg(feature = "engine")]
@@ -202,6 +220,8 @@ impl Nori {
             companions,
             #[cfg(not(feature = "engine"))]
             client: Default::default(),
+            #[cfg(not(feature = "engine"))]
+            ruled: Arc::new(Ruled(nori_tasks::OneThread(tell))),
             welcome: Default::default(),
             offered: Default::default(),
             grids: Default::default(),
@@ -408,6 +428,14 @@ impl Nori {
         nori_core::settings::new_server_id()
     }
 
+    /// A cover's address the browser could not load: whether to load it again (`Client::cover_failed`).
+    pub async fn cover_failed(&self, url: String) -> bool {
+        match self.client() {
+            Some(c) => c.cover_failed(&url).await,
+            None => false,
+        }
+    }
+
     /// The profiles page's rows, top to bottom (`profile_rows`): each group a folder, its members under it,
     /// as `{ picks, icons, list: [{ id, kind, label, user, host, icon, letter, picture, own, on, unavailable,
     /// syncOff, moves, members, group, called, under, noUser }], saved }`. `moves` when it has a place to move to
@@ -417,7 +445,7 @@ impl Nori {
     /// that, `noUser` when that line is its provider's words for no account (`member_under`). `saved`:
     /// every saved profile's row, for the marks and the one in use.
     pub fn profiles(&self) -> String {
-        use nori_core::settings::{group_line, member_label, profile_icons};
+        use nori_core::settings::{group_line, member_label, plugin_called, profile_icons};
         let prefs = self.app.settings.current().unwrap_or_default();
         let find = |id: &str| prefs.servers.iter().find(|s| s.id == id);
         let kinds = self.kinds();
@@ -442,7 +470,7 @@ impl Nori {
                 let mut row = row_of(p);
                 row["moves"] = Value::Bool(!nori_core::providers::profile_places(prefs.servers.clone(), p.id.clone()).is_empty());
                 row["members"] = group_line(prefs.servers.clone(), p.clone())
-                    .map(|line| line.iter().map(|m| json!({ "label": member_label(line.clone(), m.clone()), "kind": m.kind.id() })).collect::<Vec<_>>())
+                    .map(|line| line.iter().map(|m| json!({ "label": Some(member_label(line.clone(), m.clone())).filter(|l| !l.is_empty()).or_else(|| plugin_called(m.clone())).unwrap_or_default(), "kind": m.kind.id() })).collect::<Vec<_>>())
                     .into();
                 if let Some(group) = r.group.as_deref().and_then(find) {
                     let members = nori_core::settings::group_members(prefs.servers.clone(), group.clone());
@@ -515,6 +543,7 @@ impl Nori {
         self.may_change()?;
         let png = nori_covers::square_picture(&bytes).map_err(|e| error_value(json!({ "kind": "picture", "failureKind": format!("{e:?}") })))?;
         let name = nori_core::pictures::picture_name(&id);
+        self.sync.hand_picture(name.clone(), png.clone());
         Ok(js_sys::Array::of2(&JsValue::from_str(&name), &js_sys::Uint8Array::from(png.as_slice())))
     }
 
@@ -541,6 +570,21 @@ impl Nori {
     /// Saved profile `id` shows picture `name` on its circle, kept by the page (`picture_made`).
     pub fn profile_picture(&self, id: String, name: String) -> Result<(), JsValue> {
         self.profile_changed(&id, |p| nori_core::settings::profile_with_picture(p, name))
+    }
+
+    /// Picture `name`'s PNG as it came with a synced profile, which the page has no file of; else undefined.
+    pub fn synced_picture(&self, name: String) -> Option<Vec<u8>> {
+        self.sync.synced_picture(name)
+    }
+
+    /// The pictures the page is to hand (`hand_picture`): kept in the origin's private files, and not with the
+    /// other devices yet.
+    pub fn pictures_unsent(&self) -> Vec<String> {
+        self.sync.pictures_unsent()
+    }
+
+    pub fn hand_picture(&self, name: String, png: Vec<u8>) {
+        self.sync.hand_picture(name, png);
     }
 
     /// Which of the pictures `names`, kept in the origin's private files, no saved profile shows: the page
@@ -2123,8 +2167,9 @@ impl Nori {
         let cover_net = nori_core::covers::CoverNet::new();
         let servers = self.app.settings.prefs(|p| p.servers.clone());
         for source in nori_core::settings::group_members(servers, profile.clone()) {
-            let _ = core.open_source(db(), source, transport.clone(), cover_net.clone());
+            let _ = core.clone().open_source(db(), source, transport.clone(), cover_net.clone());
         }
+        core.watch_rules(Some(self.ruled.clone()));
         let client = Client::new(core, transport, cover_net);
         client.set_profile(nori_core::net_profile(&profile));
         *self.client.borrow_mut() = Some(client);
@@ -2180,13 +2225,23 @@ impl Nori {
 }
 
 /// A saved profile's row as the profile lists show it: `{ id, kind, label, user, host, icon, letter,
-/// picture, own, on }`, `picture` the name of the picture its circle shows (null: none), `own` the
-/// name of the one picked for it, shown or not, and `on` when it is `active`.
+/// picture, own, account, on }`, `picture` the picture its circle shows (null: none): the name of the one
+/// picked for it, or the address of its account's (`account`) in the letter's place. `own` is the name of the
+/// one picked for it, shown or not, and `on` when it is `active`.
 fn profile_row(p: &SavedServer, active: &str) -> Value {
-    let named = nori_core::settings::label(&p.name, &p.url);
+    /// A circle at 3x: the size an account's picture is asked at.
+    const MARK_PX: u32 = 144;
+    // A browser runs no plugins, so a plugin's own name comes with the profile. nori's own kinds the page names.
+    let named = Some(nori_core::settings::label(&p.name, &p.url)).filter(|l| !l.is_empty()).or_else(|| nori_core::settings::plugin_called(p.clone())).unwrap_or_default();
     let letter = nori_core::settings::profile_letter(p.clone(), named.clone());
-    let picture = p.own_picture.as_ref().filter(|_| p.icon == nori_core::settings::ProfileIcon::Picture);
-    json!({ "id": p.id, "kind": p.kind.id(), "label": named, "user": p.user, "host": nori_core::settings::label("", &p.url), "icon": format!("{:?}", p.icon), "letter": letter, "picture": picture, "own": p.own_picture, "on": p.id == active, "hidesSources": p.hides_sources })
+    use nori_core::settings::ProfileIcon;
+    let account = nori_core::covers::profile_picture(String::new(), SavedServer { icon: ProfileIcon::Letter, ..p.clone() }, MARK_PX);
+    let picture = match p.icon {
+        ProfileIcon::Picture => p.own_picture.clone(),
+        ProfileIcon::Letter => account.clone(),
+        _ => None,
+    };
+    json!({ "id": p.id, "kind": p.kind.id(), "label": named, "user": p.user, "host": nori_core::settings::label("", &p.url), "server": nori_core::settings::server_called(p.clone()), "icon": format!("{:?}", p.icon), "letter": letter, "picture": picture, "own": p.own_picture, "account": account, "on": p.id == active, "hidesSources": p.hides_sources })
 }
 
 /// A place a profile is put at, as the page has it: `{ group, before }`, `group` null among the listed.

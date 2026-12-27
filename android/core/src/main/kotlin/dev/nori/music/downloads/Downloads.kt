@@ -266,8 +266,7 @@ class Downloads(
     }
 
     /** Counts [ids] into the batch, as media3 will say each queued: those that wait are part of it. Off the main thread. */
-    private fun counted(ids: List<ItemKey>) {
-        val h = DownloadsJni.h
+    private fun counted(ids: List<ItemKey>, h: Long = DownloadsJni.h) {
         var flags = 0
         for (id in ids) flags = flags or DownloadsJni.followed(h, id.source, id.id, Download.STATE_QUEUED, SystemClock.elapsedRealtime())
         if (flags == 0) return
@@ -278,8 +277,7 @@ class Downloads(
     }
 
     /** Takes [ids], which media3 was never handed, out of the batch: it says nothing of them. */
-    private fun uncounted(ids: List<ItemKey>) {
-        val h = DownloadsJni.h
+    private fun uncounted(ids: List<ItemKey>, h: Long = DownloadsJni.h) {
         var flags = 0
         for (id in ids) flags = flags or DownloadsJni.removed(h, id.source, id.id)
         main.post {
@@ -534,7 +532,7 @@ class Downloads(
 
     private fun writeSettled() {
         val c = runCatching { core }.getOrNull()
-        val h = DownloadsJni.h
+        val h = DownloadsJni.opening?.takeIf { it.core === c }?.handle
         // One keyed in the profile before a switch is written by that profile's own [reconcile] as it opens again.
         val (ids, done) = synchronized(settledIds) {
             val mine = settledIn.indices.filter { settledIn[it] == h }
@@ -840,18 +838,21 @@ class Downloads(
      * (`download_queue`); one asked again that media3 is still working on is left to it.
      */
     suspend fun download(songs: List<Song>, playlist: String? = null): DownloadSubmission = submit {
-        if (playlist == null) queued(core.downloadQueue(songs)) else applyKept(core.downloadPlaylist(playlist, songs))
+        val owner = core
+        if (playlist == null) queued(owner.downloadQueue(songs)) else applyKept(owner, owner.downloadPlaylist(playlist, songs))
     }
 
     /** Applies automatic changes to kept playlists. */
-    fun kept(change: KeptChange) {
+    fun kept(owner: Core, change: KeptChange) {
         // [submit] catches what queueing throws.
-        watcher.launch { submit { applyKept(change) } }
+        watcher.launch { submit { applyKept(owner, change) } }
     }
 
-    private suspend fun applyKept(change: KeptChange): DownloadSubmission {
-        val result = queued(change.queued)
-        if (change.gone.isNotEmpty()) main.post { remove(change.gone) }
+    private suspend fun applyKept(owner: Core, change: KeptChange): DownloadSubmission {
+        val opening = DownloadsJni.opening
+        if (opening?.core !== owner || coreNow() !== owner) return DownloadSubmission(0)
+        val result = queued(change.queued, opening.handle)
+        if (change.gone.isNotEmpty()) main.post(opening.removal(coreNow) { h -> remove(change.gone, h) })
         return result
     }
 
@@ -872,24 +873,26 @@ class Downloads(
             result
         }
 
-    private suspend fun queued(q: DownloadQueued): DownloadSubmission {
+    private suspend fun queued(q: DownloadQueued, h: Long = DownloadsJni.h): DownloadSubmission {
         if (q.fresh.isNotEmpty()) publish()
         val asked = (q.fresh + q.again).distinct()
         // The songs of a source the profile no longer has get no request.
         val gone = asked.distinctBy { it.source }.filter { requests(listOf(it)).isEmpty() }.mapTo(HashSet()) { it.source }
         val again = q.again.associateWith(::name)
         val (taken, next) = withContext(Dispatchers.Main.immediate) {
+            if (h != DownloadsJni.h) return@withContext null
             // Asked for again, one that media3 still works on or that waits its turn is left as it is.
             val working = if (again.isEmpty()) emptySet() else manager.currentDownloads.mapTo(HashSet()) { it.request.id }
             val taken = asked.filter { it.source !in gone && it !in waiting && (it !in again || again[it] !in working) }
             waiting.add(taken)
             taken to due()
-        }
+        } ?: return DownloadSubmission(0)
         // Its requests first: the service stops by itself while nothing is asked of it.
         val made = runCatching { requests(next) }
-        counted(taken)
+        counted(taken, h)
         return withContext(Dispatchers.Main.immediate) {
             making -= next.size
+            if (h != DownloadsJni.h) return@withContext DownloadSubmission(0)
             try {
                 if (next.isNotEmpty()) {
                     val service = Intent(context, DownloadWorker::class.java)
@@ -900,7 +903,7 @@ class Downloads(
             } catch (e: Exception) {
                 // Still in the table: found again as nori comes on screen, or at the next start ([resume]).
                 waiting.drop(taken)
-                io.execute { uncounted(taken) }
+                io.execute { uncounted(taken, h) }
                 resumed = false
                 DownloadSubmission(0, e)
             }
@@ -928,11 +931,14 @@ class Downloads(
      * has no download for (left pending by an earlier session, or finished just before a power cut rolled
      * media3's own record back) gets no callback, and would otherwise stay for ever.
      */
-    fun remove(ids: List<ItemKey>) {
+    fun remove(ids: List<ItemKey>) = remove(ids, DownloadsJni.h)
+
+    private fun remove(ids: List<ItemKey>, h: Long) {
         if (ids.isEmpty()) return
-        val h = DownloadsJni.h
         val names = ids.mapNotNull { DownloadsJni.name(h, it.source, it.id) }
-        main.post { waiting.drop(ids).takeIf { it.isNotEmpty() }?.let(::uncounted) }
+        main.post {
+            if (h == DownloadsJni.h) waiting.drop(ids).takeIf { it.isNotEmpty() }?.let { uncounted(it, h) }
+        }
         io.execute {
             if (!forget(names)) return@execute
             for (id in ids) settle(h, id, false)
@@ -1278,7 +1284,8 @@ internal object DownloadsJni {
      * The downloads of the core in use, as the doors below take them; 0 before a core is open, which every
      * door answers as "nothing downloaded". Set by [use].
      */
-    @Volatile var h = 0L
+    val h get() = opening?.handle ?: 0L
+    @Volatile var opening: DownloadOpening<Core>? = null
         private set
 
     /**
@@ -1288,7 +1295,7 @@ internal object DownloadsJni {
      */
     fun use(core: Core) = synchronized(this) {
         val old = h
-        h = attach(core.uniffiCloneHandle())
+        opening = DownloadOpening(core, attach(core.uniffiCloneHandle()))
         release(old)
     }
 

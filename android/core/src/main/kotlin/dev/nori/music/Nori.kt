@@ -63,6 +63,8 @@ class Nori private constructor(private val context: Context) {
     // time anything needs the core it is normally there; the UI thread itself only ever needs [settings] and
     // the cheap shells ([library], [downloads], [player]) to draw its first frame.
     private val lock = Any()
+    // The next client must not restore its queue while the previous client is registering songs.
+    private val queueRegistration = Any()
     /**
      * The active profile's core and the client over it, opened together. [key] is the active server id as
      * the settings hold it, [id] whose rows those are (the core's `server_db`: "default" before any).
@@ -186,7 +188,13 @@ class Nori private constructor(private val context: Context) {
             opened?.takeIf { it.key == key }?.let { return it }
             if (!retry) _unopened.value?.takeIf { it.key == key }?.let { throw it.error }
             try {
-                open(now).also { opened = it; _unopened.value = null; downloads.opened(); _openedCore.value = key to it.core; followCached(it.core) }
+                open(now).also {
+                    synchronized(queueRegistration) { opened = it }
+                    _unopened.value = null
+                    downloads.opened()
+                    _openedCore.value = key to it.core
+                    followCached(it.core)
+                }
             } catch (e: Exception) {
                 NoriLog.w("profile $key not opened", e)
                 _unopened.value = Unopened(key, e)
@@ -291,6 +299,13 @@ class Nori private constructor(private val context: Context) {
     /** [client] as [coreNow]. */
     val clientNow: Client? get() = opened?.takeIf { it.key == settings.value.activeServerId }?.client
 
+    /** Off the main thread. The queue's records are shared across profile changes, even for the same key. */
+    internal fun registerQueued(owner: Client, songs: List<dev.nori.music.ffi.model.Song>): Boolean = synchronized(queueRegistration) {
+        if (clientNow !== owner) return false
+        session.queueRegister(songs)
+        true
+    }
+
     /**
      * Opens the profile in use again after it did not open, off the main thread: asked for by the user, and
      * as the app comes to the front. [unopened] clears when it opens.
@@ -316,7 +331,9 @@ class Nori private constructor(private val context: Context) {
         if (lazySources.isInitialized()) sources.setStreamLimitMb(settings.effective.value.cacheMb)
     }
 
-    val library = Library(::core, ::client, { coreNow }, { clientNow }) { downloads.kept(it) }
+    val library = Library(::core, ::client, { coreNow }, { clientNow }) { owner, change ->
+        opened?.takeIf { it.client === owner }?.let { downloads.kept(it.core, change) }
+    }
     /** The playlist import under way, which goes on while the app is away. */
     val imports = dev.nori.music.data.Imports(context, language, ::client)
     val downloads = Downloads(context, language, ::core, ::client, { coreNow }, { analyses }, lazySources, settings) { http.watch }
@@ -653,6 +670,10 @@ class Nori private constructor(private val context: Context) {
         }, "nori-forget").start()
     }
 
+    private val _syncs = MutableStateFlow(0)
+    /** How often sync changed the saved profiles: a picture alone leaves each as it was. */
+    val syncs: StateFlow<Int> = _syncs
+
     /**
      * Sync changed the saved profiles, which the core already keeps (the core's `ProfilesSynced`): the
      * settings here follow, a removed profile's rows go, and the profile in use opens again when it
@@ -662,6 +683,7 @@ class Nori private constructor(private val context: Context) {
         // The pairing screen may already have reloaded settings. Compare with the profile actually opened.
         val previous = opened?.profile
         settings.reload()
+        _syncs.value++
         synced.removed.forEach(::forgetServer)
         when (synced.active) {
             dev.nori.music.ffi.sync.ActiveProfile.SAME -> {}
@@ -786,7 +808,7 @@ class Nori private constructor(private val context: Context) {
                 }
                 accountChanged(target)
             }
-            if (other == null) logged("account picture") { keepAccountPicture(target) }
+            if (other == null) logged("account picture") { keepAccountPicture(target, new = true) }
         }
     }
 
@@ -822,12 +844,18 @@ class Nori private constructor(private val context: Context) {
         accountChanged(target)
     }
 
-    /** Keeps the picture of the account looked at as it acts now on its profile, for its circle (the core's `Client::account_picture`). */
-    suspend fun keepAccountPicture() = keepAccountPicture(accountTarget())
+    /**
+     * Keeps the picture of the account looked at as it acts now on its profile, for its circle (the core's
+     * `Client::account_picture`). With none to be had (signed out here, or away from the network) the one
+     * kept stays: it may be another device's, and it syncs.
+     */
+    suspend fun keepAccountPicture() = keepAccountPicture(accountTarget(), new = false)
 
-    private suspend fun keepAccountPicture(target: Pair<String, Client>) {
+    /** Of a [new] account, one without a picture leaves none. */
+    private suspend fun keepAccountPicture(target: Pair<String, Client>, new: Boolean) {
         val (id, client) = target
         val picture = withContext(Dispatchers.IO) { client.accountPicture() }
+        if (picture == null && !new) return
         withContext(Dispatchers.Main) {
             editProfile(id) { it.copy(picture = picture) }
         }
@@ -843,7 +871,7 @@ class Nori private constructor(private val context: Context) {
         val target = accountTarget()
         withContext(Dispatchers.IO) { lifted { target.second.chooseIdentity(index.toUInt()) } }
         accountChanged(target)
-        keepAccountPicture(target)
+        keepAccountPicture(target, new = true)
     }
 
     /**

@@ -286,6 +286,8 @@ pub enum Cmd {
     Scrobbler { profile: String, change: ScrobblerChange },
     /// Makes a group of this name.
     NewGroup(String),
+    /// Opens saved profile `0`'s form: its server refuses the login it has.
+    EditProfile(String),
     /// Removes saved profile or group `0`.
     RemoveProfile(String),
     /// Saved profile or group `0`'s mark shows icon `1`.
@@ -507,6 +509,7 @@ impl Cmd {
             Cmd::Sync(SyncCmd::AuthKey { .. }) => "sync auth key".into(),
             Cmd::Sync(c) => format!("sync {c:?}"),
             Cmd::RemoveProfile(_) => "remove a profile".into(),
+            Cmd::EditProfile(_) => "edit a profile".into(),
             Cmd::Plugin(PluginCmd::Set(id, row, _)) => format!("plugin {id} row {row}"),
             Cmd::Plugin(c) => format!("plugin {c:?}"),
             _ => "an edit".into(),
@@ -821,7 +824,7 @@ impl Page {
         Page::Playlist { id: p.id.clone(), at: nori_core::sources::playlist_at(&p), known: Some(Box::new(p)), detail: Load::Loading, editable: false, sel, filter: Filter::default(), order, places: Vec::new() }
     }
 
-    /// A playlist page's songs as shown: in its order, for Play and Shuffle and a tapped row to play.
+    /// All the playlist's songs in the order shown, even while a filter hides some rows.
     pub fn playlist_shown(&self) -> Option<Vec<Song>> {
         let Page::Playlist { detail: Load::Ready(d), places, .. } = self else { return None };
         Some(places.iter().map(|&i| d.songs[i as usize].clone()).collect())
@@ -5226,6 +5229,31 @@ impl App {
         Some(Overlay::Confirm { other: None, scroll: 0, link: None, title, lines, yes: tr("Remove").into(), cmd: Box::new(Cmd::PlaceProfile { id, to, emptied }) })
     }
 
+    /// The profile's rules as they are now. A server that came to refuse its login asks to sign in again;
+    /// one that takes it again closes the question.
+    pub(crate) fn rules_changed(&mut self, rules: nori_core::browse::ProfileRules) {
+        let before = std::mem::replace(&mut self.rules, rules);
+        self.dirty = true;
+        self.settings.facts.rules.signed_out.clone_from(&self.rules.signed_out);
+        if let Some(Overlay::Confirm { cmd, .. }) = &self.overlay {
+            if matches!(&**cmd, Cmd::EditProfile(id) if !self.rules.signed_out.contains(id)) {
+                self.overlay = None;
+            }
+        }
+        let refused = self.rules.signed_out.iter().find(|id| !before.signed_out.contains(id));
+        let Some(profile) = refused.and_then(|id| self.prefs.servers.iter().find(|s| &s.id == id)) else { return };
+        let name = crate::text::server_called(profile, &self.settings.own.kinds);
+        self.overlay = Some(Overlay::Confirm {
+            title: crate::text::provider_sign_in(&name),
+            lines: vec![crate::text::signed_out_again(&name)],
+            yes: tr("Sign in").into(),
+            cmd: Box::new(Cmd::EditProfile(profile.id.clone())),
+            other: None,
+            scroll: 0,
+            link: None,
+        });
+    }
+
     /// Saved profile `id`'s form, as Android's Edit opens it: the fields its provider asks, saved over it
     /// without changing which profile is in use.
     pub(crate) fn edit_profile(&mut self, id: &str) {
@@ -6558,6 +6586,9 @@ impl App {
         // A filter kept goes before the list does.
         if let Some(f) = self.filter_mut().filter(|f| f.shown()) {
             *f = Filter::default();
+            if self.pages.is_empty() {
+                self.look_for_found();
+            }
             return;
         }
         if self.view == View::Stats && self.pages.is_empty() {
@@ -7746,6 +7777,14 @@ impl App {
     /// Does one of the page's actions.
     pub(crate) fn page_act(&mut self, a: PageAction) {
         let Some(page) = self.page() else { return };
+        if let (PageAction::AddToQueue, Page::Playlist { order, detail: Load::Ready(d), .. }) = (a, page) {
+            if d.filling {
+                self.cmds.push(Cmd::EnqueueFetch(Fetch::filling_playlist(&d.playlist, *order), false));
+            } else if let Some(songs) = page.playlist_shown() {
+                self.cmds.push(Cmd::Enqueue(songs, false));
+            }
+            return;
+        }
         let songs = page.songs().map(<[Song]>::to_vec).unwrap_or_default();
         let fetch = match page {
             Page::Album { id, source, .. } => Some(Fetch::Album(id.clone(), source.clone())),

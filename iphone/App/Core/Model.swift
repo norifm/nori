@@ -200,7 +200,7 @@ struct Now {
 
 /// What the open profile offers (`nori_ios_rules`): a jam guest's asks the host for what it plays, and has
 /// nothing of the account's (hearts, playlists, downloads, its settings).
-struct Rules {
+struct Rules: Equatable {
     var asks = false
     var account = true
     var playlists = true
@@ -215,6 +215,8 @@ struct Rules {
     var sections: Set<Int> = Set(0...12)
     /// The parts of the settings it opens, as the core's SettingsPart numbers (1: the server's own options).
     var settings: Set<Int> = Set(0...10)
+    /// The profiles whose servers refuse their login, by id.
+    var signedOut: [String] = []
 
     init() {}
 
@@ -228,6 +230,7 @@ struct Rules {
         indexed = d["indexed"] as? Bool ?? true
         sections = Set(d["sections"] as? [Int] ?? [])
         settings = Set(d["settings"] as? [Int] ?? [])
+        signedOut = d["signedOut"] as? [String] ?? []
     }
 }
 

@@ -699,7 +699,8 @@ internal class SelfTest(private val app: Application, private val recorder: Reco
             val seen = java.util.concurrent.CopyOnWriteArrayList<LyricsSeen>()
             val vm = ViewModelProvider(store, ViewModelProvider.AndroidViewModelFactory.getInstance(app))[PlayerViewModel::class.java]
             val watching = scope!!.launch {
-                vm.lyrics.collect { now ->
+                vm.lyrics.collect { display ->
+                    val now = display.now
                     val shown = now as? dev.nori.music.ffi.lyrics.LyricsNow.Shown
                     val lines = shown?.pick?.lyrics?.lines.orEmpty()
                     seen += LyricsSeen(

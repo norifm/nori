@@ -5169,6 +5169,7 @@ name = "nori-engine"
 version = "1.4.0-beta.2"
 dependencies = [
  "async-trait",
+ "hashlink",
  "libc",
  "nori-core",
  "nori-engine",
@@ -5381,7 +5382,9 @@ dependencies = [
 name = "nori-output-cpal"
 version = "1.4.0-beta.2"
 dependencies = [
+ "alsa-sys",
  "cpal",
+ "libc",
  "nori-engine",
  "objc2-core-audio",
  "objc2-core-foundation",
@@ -5596,6 +5599,7 @@ dependencies = [
  "nori-tasks",
  "nori-testdir",
  "nori-time",
+ "png",
  "rand_core 0.10.1",
  "rand_core 0.6.4",
  "rmp-serde",

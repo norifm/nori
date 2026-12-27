@@ -222,6 +222,11 @@ mod bus {
         }
     }
 
+    // NoTrack can hide another device's playback. Seeking from zero would move that device.
+    fn can_seek(n: &Now) -> bool {
+        n.index.is_some()
+    }
+
     fn track_path(n: &Now) -> OwnedObjectPath {
         let path = match n.index {
             Some(i) => format!("/org/nori/track/{}_{i}", n.queue),
@@ -346,12 +351,14 @@ mod bus {
             self.0.previous();
         }
         fn seek(&self, offset: i64) {
-            let at = self.0.now().position_ms + offset / 1000;
-            self.0.seek(at.max(0));
+            let now = self.0.now();
+            if can_seek(&now) {
+                self.0.seek((now.position_ms + offset / 1000).max(0));
+            }
         }
         fn set_position(&self, track_id: ObjectPath<'_>, position: i64) {
-            // Ignored for a stale track id.
-            if track_id == *track_path(&self.0.now()) {
+            let now = self.0.now();
+            if can_seek(&now) && track_id == *track_path(&now) {
                 self.0.seek(position / 1000);
             }
         }
@@ -401,7 +408,7 @@ mod bus {
         }
         #[zbus(property)]
         fn can_seek(&self) -> bool {
-            true
+            can_seek(&self.0.now())
         }
         #[zbus(property)]
         fn can_control(&self) -> bool {
@@ -531,7 +538,11 @@ mod bus {
 
         pub fn changed(&self) {
             let n = self.controls.now();
-            let changed = HashMap::from([("PlaybackStatus", Value::from(status(&n))), ("Metadata", Value::from(metadata(&n)))]);
+            let changed = HashMap::from([
+                ("PlaybackStatus", Value::from(status(&n))),
+                ("Metadata", Value::from(metadata(&n))),
+                ("CanSeek", Value::from(can_seek(&n))),
+            ]);
             let body = (PLAYER, changed, Vec::<&str>::new());
             let _ = block_on(self.conn.emit_signal(None::<BusName>, OBJECT, "org.freedesktop.DBus.Properties", "PropertiesChanged", &body));
         }
@@ -666,6 +677,26 @@ mod bus {
         }
 
         #[test]
+        fn no_track_ignores_both_kinds_of_seek() {
+            let asked = Arc::new(Asked { now: Mutex::new(song()), ..Asked::default() });
+            let (served, client) = served(asked.clone());
+            assert!(bool::try_from(get(&client, PLAYER, "CanSeek")).unwrap());
+
+            let mut stream = MessageStream::from(&client);
+            *asked.now.lock().unwrap_or_else(|e| e.into_inner()) = Now::default();
+            served.changed();
+            let (_, changed, _): (String, HashMap<String, OwnedValue>, Vec<String>) = next_signal(&mut stream).body().deserialize().unwrap();
+            assert!(!bool::try_from(changed["CanSeek"].clone()).unwrap());
+            assert!(!bool::try_from(get(&client, PLAYER, "CanSeek")).unwrap());
+
+            let track = metadata_of(changed["Metadata"].clone()).remove("mpris:trackid").unwrap();
+            call(&client, PLAYER, "Seek", &10_000_000i64).unwrap();
+            call(&client, PLAYER, "SetPosition", &(OwnedObjectPath::try_from(track).unwrap(), 25_000_000i64)).unwrap();
+            let calls = asked.asked.lock().unwrap_or_else(|e| e.into_inner());
+            assert!(calls.is_empty(), "{calls:?}");
+        }
+
+        #[test]
         fn raise_and_quit_reach_a_windowed_apps_window() {
             for windowed in [false, true] {
                 let asked = Arc::new(Asked::default());
@@ -732,7 +763,8 @@ mod bus {
             assert_eq!(String::try_from(changed["PlaybackStatus"].clone()).unwrap(), "Paused");
             let m = metadata_of(changed["Metadata"].clone());
             assert_eq!(String::try_from(m["xesam:title"].clone()).unwrap(), "T");
-            assert_eq!(changed.len(), 2);
+            assert!(bool::try_from(changed["CanSeek"].clone()).unwrap());
+            assert_eq!(changed.len(), 3);
         }
 
         fn next_signal(stream: &mut MessageStream) -> Message {
@@ -1209,7 +1241,7 @@ impl Mpris {
         self.changed();
     }
 
-    /// The song or the playback changed: emits PropertiesChanged for status and metadata (Linux), tells
+    /// The song or the playback changed: emits PropertiesChanged for status, metadata and CanSeek (Linux), tells
     /// Now Playing (macOS), or updates SMTC and the taskbar Play/Pause button (Windows).
     pub fn changed(&self) {
         #[cfg(target_os = "linux")]

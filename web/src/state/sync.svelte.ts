@@ -5,6 +5,7 @@
 import * as rpc from "../rpc";
 import { ask, facts } from "../rpc";
 import { type SyncEventSaid, W } from "../words";
+import { picturesCame } from "./pictures.svelte";
 import { ui } from "./ui.svelte";
 
 /** Where sync stands, as the worker's `sync_state` says. */
@@ -152,6 +153,7 @@ class Sync {
       } else if (said && event?.kind !== "Unpaired") ui.say(said);
       if (typeof s.profiles === "string") {
         this.profiles++;
+        picturesCame();
         profilesChanged(s.profiles !== "Same");
       }
       void this.read().catch(rpc.unlessElsewhere);

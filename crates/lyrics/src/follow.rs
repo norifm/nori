@@ -5,6 +5,7 @@ use nori_model::ItemKey;
 use parking_lot::Mutex;
 
 use crate::race::{lyrics_replaces, LyricsPick};
+use crate::timing::WidgetTiming;
 
 /// Songs whose lyrics are kept besides the one heard.
 pub const KEPT_SONGS: usize = 4;
@@ -187,18 +188,27 @@ impl LyricsHeard {
         Some(s.now.clone())
     }
 
-    /// `song`'s lyrics retimed by the listener (`Core::lyrics_nudge`): true when they are shown now.
-    pub fn retimed(&self, song: ItemKey, pick: LyricsPick) -> bool {
+    /// Apply the listener's timing only if the same lyrics are still shown for `song`.
+    pub fn retimed(&self, song: ItemKey, mut pick: LyricsPick) -> bool {
         let mut s = self.0.lock();
-        let LyricsNow::Shown { song: shown, .. } = &s.now else { return false };
-        if *shown != song {
+        let LyricsNow::Shown { song: shown, pick: current } = &mut s.now else { return false };
+        // A better answer can arrive while the edit is saved. Only the offset may differ.
+        let timing = pick.lyrics.timing;
+        pick.lyrics.timing = current.lyrics.timing;
+        if *shown != song || *current != pick {
             return false;
         }
+        current.lyrics.timing = timing;
         if let Some(k) = s.kept.iter_mut().find(|k| k.song == song) {
-            k.pick = pick.clone();
+            k.pick.lyrics.timing = timing;
         }
-        s.now = LyricsNow::Shown { song, pick };
         true
+    }
+
+    /// Prepare the widget from the accepted answer without sending its lyrics back across JNI.
+    pub fn widget_timing(&self, song: ItemKey) -> Option<std::sync::Arc<WidgetTiming>> {
+        let state = self.0.lock();
+        WidgetTiming::new(&state.now.words_of(&song)?.lyrics).map(std::sync::Arc::new)
     }
 
     pub fn now(&self) -> LyricsNow {
@@ -262,6 +272,40 @@ mod tests {
         assert!(h.answer(k("a"), pick("line", LyricsOrigin::Lrclib)), "another source's");
         assert_eq!(h.ended(k("a"), LyricsEnd::Done), None);
         assert_eq!(shown(&h).as_deref(), Some("line"));
+    }
+
+    #[test]
+    fn widget_follows_replacements_seeks_and_kept_answers() {
+        use crate::timing::WidgetLines;
+        use nori_model::LyricsTiming;
+
+        let h = LyricsHeard::new();
+        h.hear(Some(k("a")));
+        assert!(h.widget_timing(k("a")).is_none());
+        let mut pick = words("one/ /three");
+        pick.lyrics.synced = true;
+        for (i, line) in pick.lyrics.lines.iter_mut().enumerate() {
+            line.start_ms = (i as i64 + 1) * 1000;
+        }
+        assert!(h.answer(k("a"), pick.clone()));
+        let first = h.widget_timing(k("a")).unwrap();
+        assert_eq!(first.at(3100, 1.0), WidgetLines { line: Some(2), next: None, wait_ms: None });
+        assert_eq!(first.at(1200, 2.0), WidgetLines { line: Some(0), next: Some(2), wait_ms: Some(400) });
+        assert!(!h.answer(k("a"), pick.clone()));
+
+        pick.lyrics.timing = LyricsTiming::Yours { ms: -500, automatic: None };
+        assert!(h.answer(k("a"), pick));
+        let replacement = h.widget_timing(k("a")).unwrap();
+        let gap = WidgetLines { line: None, next: Some(2), wait_ms: Some(400) };
+        assert_eq!(replacement.at(3100, 1.0), gap);
+        assert_eq!(first.at(3100, 1.0).line, Some(2), "the previous display keeps its own timing");
+
+        h.hear(Some(k("b")));
+        assert!(h.answer(k("b"), words("other")));
+        assert!(h.widget_timing(k("a")).is_none());
+        assert_eq!(h.widget_timing(k("b")).unwrap().at(3100, 1.0), WidgetLines { line: Some(0), next: None, wait_ms: None });
+        h.hear(Some(k("a")));
+        assert_eq!(h.widget_timing(k("a")).unwrap().at(3100, 1.0), gap);
     }
 
     #[test]
@@ -351,9 +395,41 @@ mod tests {
         later.lyrics.timing = nori_model::LyricsTiming::Yours { ms: 200, automatic: None };
         assert!(!h.retimed(k("b"), later.clone()), "not the song shown");
         assert!(h.retimed(k("a"), later.clone()));
+        assert_eq!(h.now(), LyricsNow::Shown { song: k("a"), pick: later.clone() });
         h.hear(Some(k("b")));
         h.hear(Some(k("a")));
         assert_eq!(h.now(), LyricsNow::Shown { song: k("a"), pick: later });
+    }
+
+    #[test]
+    fn a_late_nudge_cannot_restore_replaced_lyrics() {
+        let synced = |text, origin, start| {
+            let mut p = pick(text, origin);
+            p.lyrics.synced = true;
+            p.lyrics.lines[0].start_ms = start;
+            p
+        };
+        for replacement in [
+            synced("line", LyricsOrigin::Lrclib, 1000),
+            synced("corrected", LyricsOrigin::Server, 1000),
+            synced("line", LyricsOrigin::Server, 1200),
+        ] {
+            let h = LyricsHeard::new();
+            h.hear(Some(k("a")));
+            h.fetch();
+            assert!(h.answer(k("a"), synced("line", LyricsOrigin::Server, 1000)));
+            let mut edit = h.now().words_of(&k("a")).unwrap().clone();
+            edit.lyrics.timing = crate::timing::nudged(edit.lyrics.timing, 1);
+            assert!(h.answer(k("a"), replacement.clone()));
+            h.ended(k("a"), LyricsEnd::Done);
+
+            assert!(!h.retimed(k("a"), edit));
+            let expected = LyricsNow::Shown { song: k("a"), pick: replacement };
+            assert_eq!(h.now(), expected);
+            h.hear(Some(k("b")));
+            assert_eq!(h.hear(Some(k("a"))), expected);
+            assert_eq!(h.fetch(), None);
+        }
     }
 
     #[test]

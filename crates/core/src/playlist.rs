@@ -37,6 +37,7 @@ impl Client {
             Some(w) => {
                 self.write(w).await?;
                 self.remember_queue_place(crate::library::QUEUE_PUSHED, place);
+                self.queue_replaced()?;
                 Ok(())
             }
             None => Ok(()),

@@ -9770,6 +9770,9 @@ component DevicesView inherits Rectangle {
                     Icon { glyph: Icons.nav-arrow-down; colour: Theme.accent; width: 18px; height: 18px; }
                 }
                 property <bool> menu-open: menu.is-open;
+                // The outputs are read again as the menu opens, and a popup keeps the height it opened with.
+                property <int> outputs: root.options.length;
+                changed outputs => { if menu.is-open { menu.close(); menu.show(); } }
                 menu := ChoiceMenu {
                     opened: local.menu-open;
                     y: parent.height + 2px;

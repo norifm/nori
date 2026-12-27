@@ -63,7 +63,7 @@ fn one_id_in_two_sources_plays_twice_each_from_its_source() {
         let dir = nori_testdir::TempDir::new("sources-engine");
         let (core, client) = common::own_core(&dir, |p| (p.auto_mix, p.crossfade_sec, p.replay_gain) = (nori_core::settings::AutoMixMode::Off, 0, nori_core::settings::GainMode::Off));
         let second = SavedServer { id: "acct2".into(), url: "http://music.test".into(), user: "v".into(), password: "q".into(), ..Default::default() };
-        core.open_source(dir.join("nori.db").to_string_lossy().into_owned(), second, Arc::new(NoApi::default()), nori_core::covers::CoverNet::new()).unwrap();
+        core.clone().open_source(dir.join("nori.db").to_string_lossy().into_owned(), second, Arc::new(NoApi::default()), nori_core::covers::CoverNet::new()).unwrap();
         let own = Song { id: "1".into(), title: "Mine".into(), duration: SECS as u32, suffix: "wav".into(), ..Default::default() };
         let theirs = Song { title: "Theirs".into(), source: Some("acct2".into()), ..own.clone() };
         core.session.register(vec![own.clone(), theirs.clone()]);
@@ -111,6 +111,48 @@ fn account(id: &str) -> SavedServer {
     SavedServer { id: id.into(), url: "http://music.test".into(), user: "u".into(), password: "p".into(), ..Default::default() }
 }
 
+#[test]
+fn an_unreadable_copy_plays_the_original_server_song() {
+    let dir = nori_testdir::TempDir::new("copy-fallback");
+    let db = dir.join("nori.db").to_string_lossy().into_owned();
+    let music = dir.join("music");
+    std::fs::create_dir(&music).unwrap();
+    let path = music.join("tone.wav");
+    let bytes = tone(440.0);
+    std::fs::write(&path, &bytes).unwrap();
+    let (core, client) = common::own_core(&dir, |_| {});
+    let kinds = nori_core::providers::Kinds::builtin();
+    kinds.set_files(Arc::new(nori_local::Disk::folders()));
+    core.use_kinds(kinds);
+    core.configure_profile(SavedServer { id: "test".into(), kind: ServerKind::Group, members: vec!["nd".into(), "local".into()], ..Default::default() }).unwrap();
+    let local = SavedServer { id: "local".into(), kind: ServerKind::Local, folders: vec![music.to_string_lossy().into_owned()], ..Default::default() };
+    for member in [account("nd"), local] {
+        core.clone().open_source(db.clone(), member, Arc::new(NoApi::default()), Default::default()).unwrap();
+    }
+    let song = Song { id: "1".into(), title: "Tone".into(), duration: SECS as u32, suffix: "wav".into(), path: Some("tone.wav".into()), size: bytes.len() as u64, ..Default::default() };
+    nori_core::db::index(&mut nori_core::db::open(&db, "nd").unwrap(), &[], &[], &[song]).unwrap();
+    nori_core::transport::block_on(client.sync_automatic(true)).unwrap();
+    let song = core.songs_page("title".into(), false, false, 0, 0, 0).unwrap().songs.remove(0);
+    assert_eq!(song.source.as_deref(), Some("nd"));
+    std::fs::write(&path, b"damaged since the scan").unwrap();
+    assert!(client.file_of(&song.key()).is_some(), "the file is still present");
+    core.session.register(vec![song.clone()]);
+    core.session.set(vec![song.key()], Some(0), false, None);
+    let server = Arc::new(Server { songs: vec![("u", Arc::new(bytes))], asked: Mutex::default() });
+    let analyses = Analyses::of(client.clone());
+    let library = CoreLibrary { client, bytes: server.clone(), store: None, analyses: analyses.clone() };
+    let card = Card::new();
+    let clock = Virtual::default();
+    let engine = common::Running(Engine::start_on(library, CoreApp::new(core.session.clone(), analyses), CoreQueue(core.session.clone()), Box::new(card.clone()), None, Config::default(), clock.clone(), |_| {}));
+    let time = Stepper::new(clock, card.pull.clone());
+    engine.play_at(0, 0);
+    assert!(time.until(Duration::from_secs(20), || engine.status().state == State::Ended), "{:?}", engine.status());
+    let asked = server.asked.lock();
+    assert_eq!(asked.len(), 1);
+    assert!(asked[0].contains("/rest/stream?") && asked[0].contains("&id=1"));
+    assert!((card.last_second_hz() - 440.0).abs() < 5.0);
+}
+
 /// Profile `id`'s own view of the database at `db`, opened as a client opens it: its core and client.
 fn profile(db: &str, id: &str) -> (Arc<Core>, Arc<Client>) {
     let core = Core::new(db.into(), id.into(), Default::default()).unwrap();
@@ -126,7 +168,7 @@ fn group(db: &str, id: &str, members: &[&str]) -> (Arc<Core>, Arc<Client>) {
     let core = Core::new(db.into(), id.into(), Default::default()).unwrap();
     core.configure_profile(SavedServer { id: id.into(), kind: ServerKind::Group, members: members.iter().map(|m| m.to_string()).collect(), ..Default::default() }).unwrap();
     for member in members {
-        core.open_source(db.into(), account(member), Arc::new(NoApi::default()), nori_core::covers::CoverNet::new()).unwrap();
+        core.clone().open_source(db.into(), account(member), Arc::new(NoApi::default()), nori_core::covers::CoverNet::new()).unwrap();
     }
     let client = Client::new(core.clone(), Arc::new(NoApi::default()), Default::default());
     (core, client)
@@ -446,12 +488,20 @@ impl Roaming {
 
 impl ByteSource for Roaming {
     fn open(&self, url: &str, from: u64) -> Result<Body, nori_engine::OpenError> {
+        self.open_cancellable(url, None, from, &nori_engine::Cancel::new())
+    }
+
+    fn open_cancellable(&self, url: &str, _: Option<&str>, from: u64, cancel: &nori_engine::Cancel) -> Result<Body, nori_engine::OpenError> {
         let id = url.split(['?', '&']).find_map(|p| p.strip_prefix("id=")).unwrap().to_string();
         let late = std::mem::replace(&mut *self.late.lock(), 0);
         *self.late.lock() = late.saturating_sub(1);
         if late > 0 || self.unreached.lock().iter().any(|h| url.contains(h)) {
             self.lost.lock().push(id);
             return Err("no route to host".into());
+        }
+        // The network may have come back after this request was called off.
+        if cancel.cancelled() {
+            return Err("called off".into());
         }
         self.served.lock().push((id.clone(), from));
         if let Some(meanwhile) = self.meanwhile.lock().take() {
@@ -492,7 +542,7 @@ impl Roamer {
         let core = Core::new(db.clone(), "g".into(), Default::default()).unwrap();
         core.configure_profile(SavedServer { id: "g".into(), kind: ServerKind::Group, members: vec!["home".into(), "away".into()], ..Default::default() }).unwrap();
         for member in ["home", "away"] {
-            core.open_source(db.clone(), SavedServer { url: format!("http://{member}.test"), ..account(member) }, Arc::new(NoApi::default()), nori_core::covers::CoverNet::new()).unwrap();
+            core.clone().open_source(db.clone(), SavedServer { url: format!("http://{member}.test"), ..account(member) }, Arc::new(NoApi::default()), nori_core::covers::CoverNet::new()).unwrap();
         }
         let api = Arc::new(NoApi::default());
         let client = Client::new(core.clone(), api.clone(), Default::default());
@@ -651,6 +701,37 @@ fn waiting_downloads_bear_with_the_meantime() {
     assert!(!r.d.network_back(), "none left to go on");
     r.d.wait();
     assert!(r.net.served.lock().is_empty(), "nor is asked for");
+}
+
+/// A stopped song tells us nothing about whether the server is reachable again.
+#[test]
+fn stopping_the_first_download_after_reconnect_leaves_the_next_one_its_retries() {
+    let r = Roamer::new("sources-stop-on-return", &[], &["ext-stop", "ext-keep"]);
+    r.net.lose("away.test");
+    r.d.start(1);
+    r.d.wait();
+    assert!(r.held());
+
+    // Hold the first worker before it has a request that Stop can cancel.
+    let id = ItemKey { source: Some("away".into()), id: "ext-stop".into() };
+    let writing = r.store.download_writing(&r.core.download_name(&id)).unwrap();
+    r.net.regain();
+    *r.net.late.lock() = 1;
+    assert!(r.d.network_back());
+    let deadline = std::time::Instant::now() + nori_testdir::STUCK;
+    while r.core.transfers().with(|t| t.phase(&id)) != Some(nori_core::DownloadPhase::Downloading) {
+        assert!(std::time::Instant::now() < deadline, "the first worker takes the song");
+        std::thread::yield_now();
+    }
+    r.core.download_remove(id.clone()).unwrap();
+    r.core.transfers().with(|t| _ = t.removed(&id));
+    r.d.stop(&[id]);
+    drop(writing);
+    r.d.wait();
+
+    assert_eq!(r.counts(), (0, 0));
+    assert!(r.whole("away", "ext-keep"));
+    assert_eq!(*r.net.served.lock(), [("ext-keep".into(), 0)]);
 }
 
 /// From Wi-Fi straight to mobile data, with no moment without a network between: what was begun on Wi-Fi waits

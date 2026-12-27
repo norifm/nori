@@ -19,7 +19,7 @@ import dev.nori.music.ffi.model.ItemKey
 import dev.nori.music.app.ui.say
 import dev.nori.music.ffi.lyrics.LyricsNow
 import dev.nori.music.ffi.lyrics.LyricsPick
-import dev.nori.music.ffi.lyrics.widgetLines
+import dev.nori.music.ffi.lyrics.WidgetTiming
 import dev.nori.music.look.CoverLook
 import dev.nori.music.playback.PlaybackService
 import kotlinx.coroutines.CancellationException
@@ -67,9 +67,18 @@ internal object LyricsLine {
     /** The lyrics of the song heard, as the core follows them; made on first use, off the main thread. */
     private val heard by lazy { LyricsHeard() }
 
-    /** The song drawn, what its lyrics are, and the lookup running for it. */
+    // A canceled lookup may still be returning from JNI. Keep hear/answer and its timing together.
+    private val updates = Dispatchers.IO.limitedParallelism(1)
+
+    /** The indices returned by [timing] always address the words in [now]. */
+    private class Display(val now: LyricsNow, val timing: WidgetTiming? = null)
+
     private var song: ItemKey? = null
-    private var now: LyricsNow = LyricsNow.NoSong
+    private var display = Display(LyricsNow.NoSong)
+        set(value) {
+            field.timing?.close()
+            field = value
+        }
     private var looking: Job? = null
 
     /** The screen's turning on and off, watched while a lyrics widget is placed. */
@@ -105,30 +114,36 @@ internal object LyricsLine {
         val id = Widgets.now(context).song
         if (id != song) {
             song = id
-            now = if (id == null) LyricsNow.NoSong else LyricsNow.Looking(id)
+            display = Display(if (id == null) LyricsNow.NoSong else LyricsNow.Looking(id))
             looking?.cancel()
             looking = null
         }
-        if (id != null && now is LyricsNow.Looking && looking == null && on(context)) looking = Widgets.scope.launch {
+        if (id != null && display.now is LyricsNow.Looking && looking == null && on(context)) looking = Widgets.scope.launch {
             // Failed: looked for again at the next draw.
             dev.nori.music.logged("lyrics widget") { look(context, id) } ?: run { if (song == id) looking = null }
         }
         return true
     }
 
+    /** Prepare on the lookup thread and publish the indices together with the words they address. */
+    private fun prepare(now: LyricsNow) = Display(now, if (now is LyricsNow.Shown) heard.widgetTiming(now.song) else null)
+
     /** What the core says song [id]'s lyrics are; each change drawn while it is the song drawn. */
-    private fun show(context: Context, id: ItemKey, shown: LyricsNow) {
-        if (song != id) return
-        now = shown
+    private fun show(context: Context, id: ItemKey, shown: Display) {
+        if (song != id) {
+            shown.timing?.close()
+            return
+        }
+        display = shown
         line(context)
     }
 
     private suspend fun look(context: Context, id: ItemKey) {
         val nori = Nori.get(context)
-        val first = withContext(Dispatchers.IO) { heard.hear(id) }
+        val first = withContext(updates) { prepare(heard.hear(id)) }
         // Kept words come at once; a song whose lookup had ended is not looked up again.
-        if (first !is LyricsNow.Looking) show(context, id, first)
-        val fetch = withContext(Dispatchers.IO) { heard.fetch() }
+        if (first.now !is LyricsNow.Looking) show(context, id, first)
+        val fetch = withContext(updates) { heard.fetch() }
         if (fetch != null) {
             var failed = false
             try {
@@ -138,14 +153,18 @@ internal object LyricsLine {
                 if (s != null) withTimeoutOrNull(30_000) {
                     nori.library.lyricsFor(s).catch { failed = true }.collect { f ->
                         val pick = LyricsPick(f.lyrics, f.source)
-                        if (withContext(Dispatchers.IO) { heard.answer(id, pick) }) show(context, id, LyricsNow.Shown(id, pick))
+                        withContext(updates) {
+                            if (heard.answer(id, pick)) prepare(LyricsNow.Shown(id, pick)) else null
+                        }?.let { show(context, id, it) }
                     }
                 }
             } catch (e: CancellationException) {
-                withContext(NonCancellable + Dispatchers.IO) { heard.ended(id, LyricsEnd.STOPPED) }
+                withContext(NonCancellable + updates) { heard.ended(id, LyricsEnd.STOPPED) }
                 throw e
             }
-            withContext(Dispatchers.IO) { heard.ended(id, if (failed) LyricsEnd.FAILED else LyricsEnd.DONE) }?.let { show(context, id, it) }
+            withContext(updates) {
+                heard.ended(id, if (failed) LyricsEnd.FAILED else LyricsEnd.DONE)?.let(::prepare)
+            }?.let { show(context, id, it) }
         }
         if (song == id) looking = null
     }
@@ -154,6 +173,10 @@ internal object LyricsLine {
         main.removeCallbacks(next)
         looking?.cancel()
         looking = null
+        if (song != null) {
+            song = null
+            display = Display(LyricsNow.NoSong)
+        }
         if (watching) { watching = false; runCatching { context.unregisterReceiver(screen) } }
     }
 
@@ -162,10 +185,11 @@ internal object LyricsLine {
 
     private fun words(context: Context): Words {
         val p = Widgets.now(context)
+        val now = display.now
         val l = (now as? LyricsNow.Shown)?.pick?.lyrics
         val looked = now !is LyricsNow.Looking
         if (p.song == null) return Words(dev.nori.music.Nori.get(context).language.words.getString(R.string.nothing_playing), "", true, null)
-        val shown = l?.let { widgetLines(it, p.positionNow(), p.speed) }
+        val shown = display.timing?.at(p.positionNow(), p.speed)
         if (l == null || shown == null) return Words(if (looked) say.lyricsMissing(now is LyricsNow.Failed) else NOTE, "", looked, null)
         val said = { i: UInt? -> i?.let { l.lines[it.toInt()].text }.orEmpty() }
         return Words(said(shown.line).ifEmpty { NOTE }, said(shown.next), false, shown.waitMs?.toLong())

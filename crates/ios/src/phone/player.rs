@@ -24,6 +24,7 @@ pub extern "C" fn nori_ios_stage() -> *mut c_char {
         crate::pages::owned(&json!({
             "moveMs": s.move_ms, "moveEase": s.move_ease, "fadeMs": s.fade_ms, "fadeOutMs": s.fade_out_ms,
             "settle": s.settle_stiffness, "pageMs": s.page_ms, "pageEase": s.page_ease, "pageShift": s.page_shift,
+            "zoom": { "stiffness": s.zoom.stiffness, "shrink": s.zoom.shrink, "under": s.zoom.under, "corner": s.zoom.corner, "meltFrom": s.zoom.melt_from, "meltTo": s.zoom.melt_to },
             "holdMs": s.sleeve_hold_ms, "colorWaitMs": s.colour_wait_ms, "colorFadeMs": s.colour_fade_ms, "sheenMs": s.sheen_ms,
             "fadeMelt": s.fade_melt, "keep": keep, "soft": stops(&s.soft), "softFrom": s.soft_from, "softTo": s.soft_to,
             "acrossMelt": s.across_melt, "acrossRubOut": stops(&s.across_rub_out), "acrossSoft": stops(&s.across_soft),

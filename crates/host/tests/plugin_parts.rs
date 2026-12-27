@@ -126,6 +126,38 @@ fn a_long_playlist_fills_in_and_its_queue_takes_the_rest() {
     assert_eq!(pages.try_iter().collect::<Vec<_>>(), [(titles(&["first", "second", "third"]), false)], "kept whole: no part shows over it");
 }
 
+/// A manual append cannot follow the page. It waits for the full list and reverses that list.
+#[test]
+fn a_playlist_queued_while_filling_reverses_the_whole_list() {
+    use nori_core::browse::PlaylistSongOrder;
+    use nori_host::{Fetch, PlaylistAt};
+    use std::future::Future;
+    use std::task::{Context, Waker};
+    let dir = nori_testdir::TempDir::new("plugin-queue-playlist");
+    let (client, requests, go) = open(&dir, "");
+    let (shown, pages) = channel();
+    let reading = {
+        let client = client.clone();
+        std::thread::spawn(move || block_on(client.read_cached(Read::PlaylistById { id: "test-long".into() }, Arc::new(Shown(Mutex::new(shown))))))
+    };
+    go.send(()).unwrap();
+    assert_eq!(pages.recv_timeout(WAIT).unwrap(), (titles(&["first"]), true));
+    assert_eq!(pages.recv_timeout(WAIT).unwrap(), (titles(&["first", "second"]), true));
+    assert_eq!(requests.recv_timeout(WAIT).unwrap(), "https://allowed.example/second");
+    assert_eq!(requests.recv_timeout(WAIT).unwrap(), "https://allowed.example/third");
+
+    let order = PlaylistSongOrder { reversed: true, ..PlaylistSongOrder::OWN };
+    let fetch = Fetch::SortedPlaylist("test-long".into(), PlaylistAt::Source { source: None }, order);
+    let mut songs = std::pin::pin!(fetch.songs(&client));
+    assert!(songs.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
+    // Release the last page and the two requests for the manual append.
+    for _ in 0..3 {
+        go.send(()).unwrap();
+    }
+    reading.join().unwrap().unwrap();
+    assert_eq!(block_on(songs).unwrap().into_iter().map(|s| s.title).collect::<Vec<_>>(), ["third", "second", "first"]);
+}
+
 /// After a restart the playlist's saved copy shows before anything is asked; the same answer shows
 /// nothing more.
 #[test]

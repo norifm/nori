@@ -43,7 +43,10 @@ async fn run(mut fill: Filling, wake: impl Fn()) {
                         body = Some(open);
                         fill.opened(from, Ok((start, len)))
                     }
-                    Err(e) => fill.opened(from, Err(e)),
+                    Err(e) => {
+                        let e = fill.meant(e).await;
+                        fill.opened(from, Err(e))
+                    }
                 },
                 Err(e) => fill.opened(from, Err(e)),
             },
@@ -78,7 +81,12 @@ async fn run_live(mut tuning: Tuning, wake: impl Fn()) {
         let rest = match poll_fn(|cx| tuning.poll_next(cx)).await {
             Next::Open(_) => {
                 let answer = match tuning.at() {
-                    Ok(url) => tune(&url).await,
+                    Ok(url) => match with_icy(&url).await {
+                        // The listener may have left while we waited for the station.
+                        _ if tuning.stopped() => return,
+                        Some((open, every)) => Ok((open, Some(every))),
+                        None => request(&url, None).await.map(|(open, _)| (open, None)),
+                    },
                     Err(e) => Err(e),
                 };
                 tuning.opened(answer.map_err(|e| e.to_string()).map(|(open, every)| {
@@ -105,17 +113,12 @@ async fn run_live(mut tuning: Tuning, wake: impl Fn()) {
     }
 }
 
-/// Connects to the station at `url`: its body and its `icy-metaint`. Announcements are asked for with a
-/// header of their own, which a browser lets through only to a station that allows it, and are of use only
-/// where it may read how often they come; any other station is asked as a plain page's player would, and
-/// plays without them.
-async fn tune(url: &str) -> Result<(Open, Option<usize>), OpenError> {
-    if let Ok((open, headers)) = request(url, Some(("Icy-MetaData", "1"))).await {
-        if let Some(every) = headers.get("icy-metaint").ok().flatten().and_then(|v| v.trim().parse().ok()) {
-            return Ok((open, Some(every)));
-        }
-    }
-    request(url, None).await.map(|(open, _)| (open, None))
+/// Announcements need a station that lets the browser send the ICY header and read how often
+/// they come. Otherwise the player needs a plain request.
+async fn with_icy(url: &str) -> Option<(Open, usize)> {
+    let (open, headers) = request(url, Some(("Icy-MetaData", "1"))).await.ok()?;
+    let every = headers.get("icy-metaint").ok()??.trim().parse().ok()?;
+    Some((open, every))
 }
 
 /// A station's answer to one request, with `header` if any.

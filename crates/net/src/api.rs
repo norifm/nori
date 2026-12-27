@@ -65,6 +65,11 @@ pub fn normalize(base: &str) -> String {
 }
 
 impl Server {
+    /// What every request signs in with: who first (`u=` or `apiKey=`), then the password's token.
+    pub fn login(&self) -> &str {
+        &self.auth
+    }
+
     #[cfg(test)]
     pub fn new(base: &str, user: &str, password: &str) -> Self {
         Self::with(base, Auth::Token { user, password })

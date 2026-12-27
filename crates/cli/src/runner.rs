@@ -325,7 +325,7 @@ fn run_with(o: Options, root: &Arc<Root>) -> Result<(), String> {
     app.protocol = picker.as_ref().map_or("off", |p| protocol_name(p.protocol_type()));
     app.settings.own.data = o.data.display().to_string();
     app.settings.own.kinds = root.plugins().kinds.clone();
-    app.settings.own.device = own::text(&root.app.settings, own::DEVICE).unwrap_or_default();
+    app.settings.own.device = own::output(&root.app.settings, own::DEVICE).unwrap_or_default();
     let art = picker.clone().map(Art::new);
     let mpris = o.mpris.then(|| nori_mpris::Mpris::start("").ok().map(Arc::new)).flatten();
     let told = Arc::new(crate::pairing::Told { root: root.clone(), tx: tx.clone() });
@@ -401,7 +401,7 @@ impl Runner {
         let o = Open {
             root: self.root.clone(),
             profile,
-            output: self.o.output.clone().unwrap_or_else(|| Output::Card(own::text(&self.root.app.settings, own::DEVICE))),
+            output: self.o.output.clone().unwrap_or_else(|| Output::Card(own::output(&self.root.app.settings, own::DEVICE))),
             images: app.images,
             offline: self.o.offline,
             mpris: self.mpris.clone(),
@@ -454,7 +454,7 @@ impl Runner {
                 *app = App::new(app.shared.clone());
                 (app.mouse, app.images, app.volume, app.protocol, app.offline, app.settings.own, app.colors, app.paint, app.reduced_motion, app.welcome, app.repair, app.unpaired, app.import_serial) = keep;
                 prefs_changed(app);
-                app.rules = self.session.as_ref().map(|s| s.rules()).unwrap_or_default();
+                app.rules_changed(self.session.as_ref().map(|s| s.rules()).unwrap_or_default());
                 app.client = self.session.as_ref().map(|s| std::sync::Arc::downgrade(&s.client)).unwrap_or_default();
                 app.seals = crate::app::Seals(self.session.as_ref().map(|s| s.core.clone()));
                 app.devices.silent = self.o.output == Some(Output::Silent);
@@ -568,7 +568,7 @@ impl Runner {
     fn account_changed(&mut self, app: &mut App) {
         let Some(s) = &self.session else { return };
         let Some(state) = s.account_changed() else { return };
-        app.rules = s.rules();
+        app.rules_changed(s.rules());
         app.excluded = s.core.mix_excluded_songs().unwrap_or_default().into_iter().collect();
         app.dirty = true;
         if let Some(offer) = s.client.sign_in_due(None).filter(|_| state == nori_core::providers::AccountState::Ended) {
@@ -1540,6 +1540,7 @@ impl Runner {
                 self.root.app.settings.update(|p| p.list_prefs.insert(pref.key, pref.value));
                 return prefs_changed(app);
             }
+            Cmd::EditProfile(id) => return app.edit_profile(&id),
             Cmd::RenameProfile(id, name) => {
                 nori_host::profile_renamed(&self.root.app.settings, &id, &name);
                 return prefs_changed(app);
@@ -1773,8 +1774,7 @@ impl Runner {
                 let tx = self.tx.clone();
                 nori_host::spawn("nori-import-file", move || {
                     let path = std::path::PathBuf::from(path);
-                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
-                    let _ = tx.send(Msg::ImportFile(nori_host::read_picked(&path).map(|bytes| nori_core::m3u::playlist_file_read(name, bytes)).map_err(|e| e.to_string())));
+                    let _ = tx.send(Msg::ImportFile(nori_host::read_picked(&path).map(|bytes| nori_core::m3u::playlist_file_at(&path, bytes)).map_err(|e| e.to_string())));
                 });
             }
             Cmd::PlaylistDetails { playlist, name, picture } => self.playlist_change(s, app, playlist, nori_host::session::PlaylistChange::Details { name, cover: None }, crate::i18n_gen::tr("Playlist saved").into(), picture),
@@ -2029,7 +2029,7 @@ impl Runner {
                     }
                 }
             }
-            Cmd::Quit | Cmd::AskAnyHost(_) | Cmd::Keep(_) | Cmd::Mouse(_) | Cmd::Images(_) | Cmd::Paint(_) | Cmd::Device(_) | Cmd::Login(_) | Cmd::SaveProfile { .. } | Cmd::ImportCert { .. } | Cmd::SwitchServer(_) | Cmd::RenameProfile(..) | Cmd::Scrobbler { .. } | Cmd::NewGroup(_) | Cmd::Grouped { .. } | Cmd::ProfileIcon(..) | Cmd::SourcesShown(..) | Cmd::ProfilePicture(..) | Cmd::PlaceProfile { .. } | Cmd::RemoveProfile(_) | Cmd::ReportCrash(_) | Cmd::ChooseIdentity(_) | Cmd::Setting(..) | Cmd::CheckDownloadLocation(_) | Cmd::SetDownloadLocation { .. } | Cmd::JoinJam(_) | Cmd::OfferSignIn | Cmd::SignInWindow | Cmd::SignIn(_) | Cmd::SignInCode | Cmd::SignOut | Cmd::StopReminding | Cmd::RepairSaid | Cmd::Plugin(_) | Cmd::Backup { .. } | Cmd::Sync(_) => {}
+            Cmd::Quit | Cmd::AskAnyHost(_) | Cmd::Keep(_) | Cmd::Mouse(_) | Cmd::Images(_) | Cmd::Paint(_) | Cmd::Device(_) | Cmd::Login(_) | Cmd::SaveProfile { .. } | Cmd::ImportCert { .. } | Cmd::SwitchServer(_) | Cmd::RenameProfile(..) | Cmd::Scrobbler { .. } | Cmd::NewGroup(_) | Cmd::Grouped { .. } | Cmd::ProfileIcon(..) | Cmd::SourcesShown(..) | Cmd::ProfilePicture(..) | Cmd::PlaceProfile { .. } | Cmd::RemoveProfile(_) | Cmd::EditProfile(_) | Cmd::ReportCrash(_) | Cmd::ChooseIdentity(_) | Cmd::Setting(..) | Cmd::CheckDownloadLocation(_) | Cmd::SetDownloadLocation { .. } | Cmd::JoinJam(_) | Cmd::OfferSignIn | Cmd::SignInWindow | Cmd::SignIn(_) | Cmd::SignInCode | Cmd::SignOut | Cmd::StopReminding | Cmd::RepairSaid | Cmd::Plugin(_) | Cmd::Backup { .. } | Cmd::Sync(_) => {}
         }
     }
 }

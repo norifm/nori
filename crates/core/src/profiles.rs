@@ -5,7 +5,7 @@ use nori_player::device::{self, BYPASS, FLAT};
 use nori_player::outputs::SPEAKER;
 use rusqlite::OptionalExtension;
 
-use crate::settings::{self, sound_from, sound_json, SoundError, SoundSettings, StoredPrefs};
+use crate::settings::{self, sound_from, sound_json, SoundError, SoundSettings};
 use crate::{alog, autoeq, Arrival, AutoEqEntry, Core, CoreError, CurveStep, SoundProfile};
 
 pub use nori_devices::profiles::*;
@@ -75,8 +75,8 @@ impl Client {
     /// Yes to an offer: `entry`'s curve becomes `output`'s sound, loaded now. When AutoEQ has no curve for
     /// it, the next best is offered. Errors when the request fails.
     pub async fn device_accept(&self, output: String, entry: AutoEqEntry) -> NetResult<DeviceCurve> {
-        Ok(match self.adopt(&output, entry).await? {
-            Some(effect) => DeviceCurve { effect, notice: None },
+        Ok(match self.adopt(&output, entry, Adoption::Explicit { live: true }).await? {
+            Some(curve) => curve,
             None => self.next_curve(&output).map_or_else(DeviceCurve::none, |e| DeviceCurve::offer(&output, e)),
         })
     }
@@ -84,6 +84,12 @@ impl Client {
 
 /// Entries an arrival tries before giving up on AutoEQ having a curve for the device.
 const CURVE_TRIES: usize = 3;
+
+#[derive(Clone, Copy)]
+enum Adoption {
+    Automatic,
+    Explicit { live: bool },
+}
 
 impl Client {
     async fn curve_as(&self, output: &str, step: CurveStep, metered: bool) -> DeviceCurve {
@@ -95,12 +101,8 @@ impl Client {
             return DeviceCurve::offer(output, entry);
         }
         for _ in 0..CURVE_TRIES {
-            let before = self.settings().prefs(StoredPrefs::sound);
-            match self.adopt(output, entry.clone()).await {
-                Ok(Some(effect)) => {
-                    let notice = CurveNotice::Applied { output: output.to_string(), curve: entry.name, before, created: effect.created };
-                    return DeviceCurve { effect, notice: Some(notice) };
-                }
+            match self.adopt(output, entry.clone(), Adoption::Automatic).await {
+                Ok(Some(curve)) => return curve,
                 Ok(None) => match self.next_curve(output) {
                     Some(next) => entry = next,
                     None => break,
@@ -133,10 +135,11 @@ impl Client {
 
     /// Fetches `entry`'s curve and has it saved as `output`'s sound and loaded. None when AutoEQ has no
     /// usable curve for it.
-    async fn adopt(&self, output: &str, entry: AutoEqEntry) -> NetResult<Option<DeviceEffect>> {
+    async fn adopt(&self, output: &str, entry: AutoEqEntry, how: Adoption) -> NetResult<Option<DeviceCurve>> {
         let name = entry.name.clone();
         let Some(text) = self.autoeq_curve(entry).await? else { return Ok(None) };
-        Ok(self.core.device_adopt(output.to_string(), name, text, true).inspect_err(|e| alog::info(&format!("autoeq for {output}: {e:?}"))).ok())
+        let curve = self.core.adopt_as(output, &name, &text, how, Now::read(self.settings()));
+        Ok(curve.inspect_err(|e| alog::info(&format!("autoeq for {output}: {e:?}"))).ok())
     }
 }
 
@@ -151,8 +154,7 @@ impl Core {
     /// Applies AutoEQ curve `name` (`preset` text) over the current sound, saves it as profile `name`
     /// bound to `output` and, if `live`, loads it. Errors when the preset has no filters.
     pub fn device_adopt(&self, output: String, name: String, preset: String, live: bool) -> Result<DeviceEffect, SoundError> {
-        let step = self.adopt_as(&output, &name, &preset, live, &Now::read(&self.session.settings))?;
-        Ok(self.settle(&output, step))
+        Ok(self.adopt_as(&output, &name, &preset, Adoption::Explicit { live }, Now::read(&self.session.settings))?.effect)
     }
 
     /// Undoes an auto-applied curve: unbinds, deletes the profile if `created` and unused, restores
@@ -268,18 +270,28 @@ impl Core {
         self.settle(&output, step)
     }
 
-    fn adopt_as(&self, output: &str, name: &str, preset: &str, live: bool, now: &Now) -> Result<Step, SoundError> {
+    fn adopt_as(&self, output: &str, name: &str, preset: &str, how: Adoption, now: Now) -> Result<DeviceCurve, SoundError> {
         let sound = settings::import(now.sound.clone(), preset)?;
+        let live = match how {
+            Adoption::Automatic => true,
+            Adoption::Explicit { live } => live,
+        };
         if live {
-            self.keep_edits(now);
+            self.keep_edits(&now);
         }
-        let created = self.save_bound(name, &sound, output)?;
+        let (name, created) = self.save_curve(name, &sound, how)?;
+        self.profile_bind(output.to_string(), Some(name.clone()))?;
         let (apply, loose) = if live { loaded(sound, &now.sound, now.per_output, self.loose().is_some()) } else { (None, LooseChange::Keep) };
         if live {
-            self.set_playing(Some(name));
+            self.set_playing(Some(&name));
             alog::info(&format!("device sound: applied AutoEQ {name} to {output}"));
         }
-        Ok(Step { quiet: Some(false), loose, effect: DeviceEffect { refresh: true, apply, arrive: false, created } })
+        let effect = DeviceEffect { refresh: true, apply, arrive: false, created };
+        let notice = match how {
+            Adoption::Automatic => Some(CurveNotice::Applied { output: output.to_string(), curve: name, before: now.sound, created }),
+            Adoption::Explicit { .. } => None,
+        };
+        Ok(DeviceCurve { effect: self.settle(output, Step { quiet: Some(false), loose, effect }), notice })
     }
 
     fn assign_as(&self, output: &str, choice: ChoiceKind, profile: String, live: bool, now: &Now) -> Result<Step, SoundError> {
@@ -382,19 +394,35 @@ impl Core {
         self.set_kv(QUIET, Some(&serde_json::to_string(&list).unwrap_or_default()));
     }
 
-    /// Saves profile `name` (keeping its devices) and binds `output` to it; true if new.
-    fn save_bound(&self, name: &str, sound: &SoundSettings, output: &str) -> Result<bool, CoreError> {
-        let old = self.profiles()?.into_iter().find(|p| p.name == name);
-        let created = old.is_none();
-        self.profile_save(SoundProfile { name: name.to_string(), json: sound_json(sound), outputs: old.map(|p| p.outputs).unwrap_or_default() })?;
-        self.profile_bind(output.to_string(), Some(name.to_string()))?;
-        Ok(created)
+    /// Returns the saved name and whether Undo may remove it. Only an explicit choice
+    /// can replace a different sound. An automatic match can reuse an identical one.
+    fn save_curve(&self, model: &str, sound: &SoundSettings, how: Adoption) -> Result<(String, bool), CoreError> {
+        let json = sound_json(sound);
+        let c = self.db.lock();
+        let mut name = model.to_string();
+        let mut suffix = 2;
+        loop {
+            let created = c.execute("INSERT INTO profiles(name, json) VALUES(?1, ?2) ON CONFLICT(name) DO NOTHING", [&name, &json])?;
+            if created == 1 {
+                return Ok((name, true));
+            }
+            if let Adoption::Explicit { .. } = how {
+                c.execute("UPDATE profiles SET json=?2 WHERE name=?1", [&name, &json])?;
+                return Ok((name, false));
+            }
+            if c.query_row("SELECT json=?2 FROM profiles WHERE name=?1", [&name, &json], |r| r.get(0))? {
+                return Ok((name, false));
+            }
+            name = format!("{model} ({suffix})");
+            suffix += 1;
+        }
     }
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::settings::StoredPrefs;
 
     fn sound() -> SoundSettings {
         sound_from("{}").unwrap()
@@ -470,9 +498,16 @@ pub(crate) mod tests {
         }
     }
 
+    fn arrive(c: &Core, output: &str) -> SoundSettings {
+        let settings = &c.session.settings;
+        if let Some(sound) = c.device_arrive(output.into()).apply {
+            settings.put(settings.current().unwrap().with_sound(sound));
+        }
+        settings.prefs(StoredPrefs::sound)
+    }
+
     #[test]
     fn edits_on_a_device_go_into_its_profile() {
-        use crate::settings::StoredPrefs;
         for per_output in [true, false] {
             let c = core();
             let settings = &c.session.settings;
@@ -480,25 +515,54 @@ pub(crate) mod tests {
             settings.put(StoredPrefs { profile_per_output: per_output, ..settings.current().unwrap() });
             let warm = SoundSettings { mono: true, ..sound() };
             c.profile_save(SoundProfile { name: "Warm".into(), json: sound_json(&warm), outputs: vec!["USB: K3".into()] }).unwrap();
-            let arrive = |output: &str| {
-                if let Some(sound) = c.device_arrive(output.into()).apply {
-                    settings.put(settings.current().unwrap().with_sound(sound));
-                }
-                settings.current().unwrap().sound()
-            };
-            arrive("USB: K3");
+            arrive(&c, "USB: K3");
             settings.put(StoredPrefs { balance: 0.5, ..settings.current().unwrap() });
             let edited = settings.current().unwrap().sound();
             // The app starting again on the same device, then music moving away and back.
             for output in ["USB: K3", SPEAKER] {
-                arrive(output);
+                arrive(&c, output);
             }
             let kept = sound_from(&c.profile_for_output("USB: K3".into()).unwrap().unwrap().json).unwrap();
             assert_eq!(kept == edited, per_output, "per output {per_output}");
             if per_output {
-                assert_eq!(arrive("USB: K3"), edited);
+                assert_eq!(arrive(&c, "USB: K3"), edited);
             }
         }
+    }
+
+    #[cfg(feature = "plugins")]
+    #[test]
+    fn restoring_a_backup_does_not_edit_the_playing_profile() {
+        const HEADPHONES: &str = "Bluetooth: Buds";
+        let dir = nori_testdir::TempDir::new("profile-restore");
+        let path = dir.join("nori.db").display().to_string();
+        let open = || {
+            let c = Core::new(path.clone(), "t".into(), Default::default()).unwrap();
+            c.session.settings.open(&path).unwrap();
+            c
+        };
+        let c = open();
+        let settings = &c.session.settings;
+        let plugins = nori_plugins::open(dir.join("plugins"), settings.clone(), std::sync::Arc::new(nori_plugins::testing::Quiet));
+        settings.put(StoredPrefs { profile_per_output: true, ..settings.current().unwrap() });
+        let neutral = arrive(&c, SPEAKER);
+        let warm = SoundSettings { eq_enabled: true, eq_preamp_db: Some(-4.0), ..neutral.clone() };
+        c.profile_save(SoundProfile { name: "Warm".into(), json: sound_json(&warm), outputs: vec![HEADPHONES.into()] }).unwrap();
+        let file = crate::backup::make(settings, &plugins, "pw").unwrap();
+
+        // The speaker sound saved when the headphones take over differs from the backup's.
+        settings.put(StoredPrefs { balance: 0.5, ..settings.current().unwrap() });
+        assert_eq!(arrive(&c, HEADPHONES), warm);
+        nori_tasks::block_on(crate::backup::restore(settings, &plugins, &file, "pw")).unwrap();
+        assert_eq!(settings.prefs(StoredPrefs::sound), neutral);
+        settings.writer.flush();
+        drop((plugins, c));
+
+        let c = open();
+        assert_eq!(arrive(&c, HEADPHONES), warm);
+        c.session.settings.edit_level(settings::EqLevel::Preamp, -2.0).unwrap();
+        assert_eq!(arrive(&c, SPEAKER), neutral);
+        assert_eq!(arrive(&c, HEADPHONES), SoundSettings { eq_preamp_db: Some(-2.0), ..warm });
     }
 
     #[test]
@@ -522,8 +586,7 @@ pub(crate) mod tests {
         let c = core();
         c.set_quiet("Bluetooth: X", true);
         let playing = SoundSettings { balance: 0.5, ..sound() };
-        let step = c.adopt_as("Bluetooth: X", "Sony", PRESET, true, &now(playing.clone())).unwrap();
-        let e = c.settle("Bluetooth: X", step);
+        let e = c.adopt_as("Bluetooth: X", "Sony", PRESET, Adoption::Explicit { live: true }, now(playing.clone())).unwrap().effect;
         assert!(e.created);
         assert!(e.refresh);
         assert!(c.device_quiet().is_empty());
@@ -534,29 +597,75 @@ pub(crate) mod tests {
         assert_eq!(c.loose(), Some(sound_json(&playing)));
         assert_eq!(c.profile_for_output("Bluetooth: X".into()).unwrap().unwrap().name, "Sony");
         // The same curve for another device reuses the profile.
-        let again = c.adopt_as("USB: Y", "Sony", PRESET, false, &now(playing)).unwrap();
-        assert!(!again.effect.created);
-        assert_eq!(again.effect.apply, None);
+        let again = c.device_adopt("USB: Y".into(), "Sony".into(), PRESET.into(), false).unwrap();
+        assert!(!again.created);
+        assert_eq!(again.apply, None);
         let p = c.profiles().unwrap().into_iter().find(|p| p.name == "Sony").unwrap();
         assert_eq!(p.outputs, ["Bluetooth: X", "USB: Y"]);
-        let err = c.adopt_as("x", "Empty", "nothing", true, &now(sound())).unwrap_err();
+        let err = c.device_adopt("x".into(), "Empty".into(), "nothing".into(), true).unwrap_err();
         assert!(matches!(err, SoundError::NoFilters));
 
         // Undo restores everything.
         let c = core();
-        let step = c.adopt_as("Bluetooth: X", "Sony", PRESET, true, &now(sound())).unwrap();
-        c.settle("Bluetooth: X", step);
         let before = SoundSettings { mono: true, ..sound() };
-        let e = c.device_undo("Bluetooth: X".into(), "Sony".into(), true, before.clone());
+        let d = c.adopt_as("Bluetooth: X", "Sony", PRESET, Adoption::Automatic, now(before.clone())).unwrap();
+        let e = c.device_undo("Bluetooth: X".into(), "Sony".into(), d.effect.created, before.clone());
         assert_eq!(e, DeviceEffect { refresh: true, apply: Some(before), arrive: false, created: false });
         assert!(c.profiles().unwrap().is_empty());
         assert_eq!(c.device_quiet(), ["Bluetooth: X"]);
         assert_eq!(c.loose(), None);
-        // A pre-existing profile stays.
-        let step = c.adopt_as("Bluetooth: X", "Sony", PRESET, true, &now(sound())).unwrap();
-        c.settle("Bluetooth: X", step);
-        c.device_undo("Bluetooth: X".into(), "Sony".into(), false, sound());
+
+        // An identical profile can be reused. Undo must leave it saved even with no other devices.
+        c.profile_save_sound("Sony".into(), settings::import(sound(), PRESET).unwrap()).unwrap();
+        let d = c.adopt_as("Bluetooth: X", "Sony", PRESET, Adoption::Automatic, now(sound())).unwrap();
+        assert!(!d.effect.created);
+        c.device_undo("Bluetooth: X".into(), "Sony".into(), d.effect.created, sound());
         assert_eq!(c.profiles().unwrap().len(), 1);
+
+        // Forget leaves the customized profile and its other devices behind. Reconnecting
+        // with automatic AutoEQ must leave them intact, even before Undo.
+        use crate::client::tests::{block, client};
+        const BUDS: &str = "Bluetooth: WH-1000XM6";
+        const MODEL: &str = "Sony WH-1000XM6";
+        let (client, fake) = client(crate::client::NetProfile { url: "h".into(), ..Default::default() });
+        let c = &client.core;
+        let settings = client.settings();
+        settings.open("").unwrap();
+        settings.put(StoredPrefs { profile_per_output: true, auto_eq_auto: true, ..settings.current().unwrap() });
+        let index = "- [Sony WH-1000XM6](./Super%20Review/over-ear/Sony%20WH-1000XM6) by Super Review\n";
+        autoeq::store(&mut c.db.lock(), index, crate::db::now_ms()).unwrap();
+        let custom = SoundSettings { mono: true, ..sound() };
+        c.profile_save(SoundProfile { name: MODEL.into(), json: sound_json(&custom), outputs: vec![BUDS.into(), "USB: Y".into()] }).unwrap();
+        c.profile_save_sound(format!("{MODEL} (2)"), sound()).unwrap();
+        c.device_forget(BUDS.into());
+        let kept = c.profiles().unwrap();
+        let playing = settings.current().unwrap().sound();
+        assert!(c.device_arrive(BUDS.into()).apply.is_none());
+        fake.answer(PRESET);
+        let d = block(client.device_curve(BUDS.into(), false));
+        let Some(CurveNotice::Applied { output, curve, before, created }) = d.notice else { panic!("expected automatic AutoEQ") };
+        let bound = c.profile_for_output(BUDS.into()).unwrap().unwrap();
+        assert_eq!(c.profile_for_output("USB: Y".into()).unwrap().unwrap(), kept[0]);
+        assert!(created && d.effect.created);
+        assert_eq!(curve, format!("{MODEL} (3)"));
+        assert_eq!(bound.name, curve);
+        assert_eq!(c.kv(PLAYING).as_ref(), Some(&curve));
+        assert_eq!(bound.outputs, [BUDS]);
+        assert_eq!(sound_from(&bound.json), d.effect.apply);
+        let undo = c.device_undo(output, curve, created, before);
+        assert_eq!(c.profiles().unwrap(), kept);
+        assert_eq!(undo.apply, Some(playing));
+        assert_eq!(c.device_quiet(), [BUDS]);
+
+        // Explicitly accepting the curve still replaces the named profile.
+        fake.answer(PRESET);
+        let d = block(client.device_accept(BUDS.into(), client.next_curve(BUDS).unwrap())).unwrap();
+        assert!(!d.effect.created);
+        let replaced = c.profile_for_output(BUDS.into()).unwrap().unwrap();
+        assert_eq!(replaced.name, MODEL);
+        assert_eq!(replaced.outputs, ["USB: Y", BUDS]);
+        assert_eq!(sound_from(&replaced.json), d.effect.apply);
+        assert_ne!(replaced.json, kept[0].json);
     }
 
     #[test]

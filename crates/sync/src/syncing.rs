@@ -2004,6 +2004,35 @@ impl Syncing {
         crate::group::Kept::load(&self.settings).map(|k| k.book.libraries_elsewhere()).unwrap_or_default()
     }
 
+    /// Picture `name` of a profile's circle as it came from another device, for a client that keeps no
+    /// files in the data directory (a browser).
+    pub fn synced_picture(&self, name: String) -> Option<Vec<u8>> {
+        let inner = self.inner();
+        match inner.running.as_ref().and_then(|r| r.paired.as_ref()) {
+            Some(p) => p.session.picture(&name),
+            None => crate::group::Kept::load(&self.settings)?.book.picture(&name),
+        }
+    }
+
+    /// The pictures the browser should hand back at startup, all of them while unpaired.
+    pub fn pictures_unsent(&self) -> Vec<String> {
+        let mut names = match self.inner().running.as_ref().and_then(|r| r.paired.as_ref()) {
+            Some(p) => p.session.pictures_unsent(),
+            None => return self.servers().into_iter().filter_map(|s| s.own_picture).collect(),
+        };
+        // A profile switched off can have a newer picture than the book knows. Keep its file
+        // locally as when picked. Book::notice takes it only once the profile syncs again.
+        self.settings.prefs(|p| names.extend(p.servers.iter().filter(|s| s.sync_off).filter_map(|s| s.own_picture.clone())));
+        names
+    }
+
+    /// Picture `name`, picked in this browser, goes along with the profile that shows it.
+    pub fn hand_picture(&self, name: String, png: Vec<u8>) {
+        self.settings.pictures().hand(name, png);
+        self.profiles_changed.store(true, Ordering::Relaxed);
+        self.wake.notify();
+    }
+
     /// Whether saved profile `local` syncs: removing it removes it from every paired device.
     pub fn synced(&self, local: String) -> bool {
         self.inner().running.as_ref().and_then(|r| r.paired.as_ref()).is_some_and(|p| p.session.synced(&local))

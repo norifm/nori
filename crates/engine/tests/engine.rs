@@ -2796,6 +2796,158 @@ fn id3_tag_is_skipped() {
 }
 
 #[test]
+fn a_refill_keeps_a_pause_that_faded_into_the_end() {
+    let a = music(1.0, 23);
+    let rig = Rig::new(&[("a", &a)], prefs_off(), Settings { fade_ms: 150, ..Settings::default() });
+    rig.engine.play_at(0, 0);
+    assert!(rig.wait_for(5, |r| r.heard.lock().len() >= a.len() * 95 / 100));
+    rig.engine.pause();
+    rig.run(500);
+    let before = rig.heard.lock().len();
+    let end = rig.queue.lock().seqs()[0];
+    rig.queue.lock().insert(1, vec![ItemKey::own("a")], nori_player::playlist::Hand::Auto);
+    rig.engine.queue_changed();
+    rig.engine.resume_after_refill(end);
+    rig.run(2_000);
+    assert_eq!(rig.heard.lock().len(), before, "the pause still stands after the fade");
+    rig.engine.next();
+    assert!(rig.wait_for(5, |r| r.heard.lock().len() >= before + a.len()));
+}
+
+#[test]
+fn a_refill_respects_a_pause_or_refused_replay_at_the_end() {
+    let a = music(1.0, 23);
+    for action in ["pause", "play", "seek"] {
+        let rig = Rig::new(&[("a", &a)], prefs_off(), Settings::default());
+        rig.engine.play_at(0, 0);
+        assert!(rig.wait_for(5, Rig::ended));
+        let before = rig.heard.lock().len();
+        if action == "pause" {
+            rig.engine.pause();
+        } else {
+            let door = FocusDoor::default();
+            rig.engine.ask_focus_of(Box::new(door.clone()));
+            if action == "play" {
+                rig.engine.play();
+            } else {
+                rig.engine.go_to(0, 0);
+            }
+            assert!(rig.wait_for(5, |_| door.0.lock().1 == 1));
+            door.0.lock().0 = true;
+        }
+        let end = rig.queue.lock().seqs()[0];
+        rig.queue.lock().insert(1, vec![ItemKey::own("a")], nori_player::playlist::Hand::Auto);
+        rig.engine.queue_changed();
+        rig.engine.resume_after_refill(end);
+        rig.run(2_000);
+        assert_eq!(rig.heard.lock().len(), before, "{action}");
+        assert_eq!(rig.engine.status().state, State::Ended);
+    }
+}
+
+#[test]
+fn a_refill_does_not_skip_or_strand_a_replay_after_the_timer() {
+    let (a, b) = (music(2.0, 23), music(1.0, 24));
+    for during_replay in [true, false] {
+        let rig = Rig::new(&[("a", &a), ("b", &b)], prefs_off(), Settings::default());
+        rig.queue.lock().remove(1, 2);
+        rig.engine.queue_changed();
+        let end = rig.queue.lock().seqs()[0];
+        rig.engine.play_at(0, 0);
+        rig.engine.pause_at_end(true);
+        assert!(rig.wait_for(5, Rig::ended));
+        let before = rig.heard.lock().len();
+
+        // Android can still see Ended after sending the jump, or take the timer's
+        // Stopped after sending it and still show paused at the replay's natural end.
+        let replay = if during_replay {
+            rig.events.lock().clear();
+            rig.engine.go_to(0, 0)
+        } else {
+            let jump = rig.engine.skip_to(0, 0);
+            assert!(rig.events.lock().contains(&Event::Stopped { plays: 0 }));
+            assert!(rig.wait_for(5, |r| r.heard.lock().len() >= before + a.len() && r.engine.status().state == State::Ended));
+            jump
+        };
+        rig.queue.lock().insert(1, vec![ItemKey::own("b")], nori_player::playlist::Hand::Auto);
+        rig.engine.queue_changed();
+        rig.engine.resume_after_refill(end);
+        assert!(rig.wait_for(5, |r| { let s = r.engine.status(); s.index == Some(1) && s.state == State::Ended }));
+        let heard = rig.heard.lock();
+        assert!(heard[before..] == [&a[..], &b[..]].concat(), "heard {} samples after replay", heard.len() - before);
+        assert!(rig.events.lock().iter().any(|e| matches!(e, Event::Song { index: 1, jumps, .. } if *jumps == replay)),
+            "an automatic continuation must not consume the next Android jump number");
+    }
+}
+
+#[test]
+fn sleep_timer_survives_a_paused_seek() {
+    resume_with_sleep_timer(|rig| rig.engine.seek(5_000), 1);
+}
+
+#[test]
+fn sleep_timer_follows_a_parked_entry_past_another_copy() {
+    resume_with_sleep_timer(|rig| {
+        // Android sends even a seek within the current song as a queue index and position.
+        rig.engine.go_to(0, 5_000);
+        rig.queue.lock().insert(0, vec![ItemKey::own("a")], nori_player::playlist::Hand::No);
+        rig.engine.queue_changed();
+    }, 2);
+}
+
+#[test]
+fn sleep_timer_survives_idle_release() {
+    resume_with_sleep_timer(|rig| assert!(rig.wait_for(5, |r| r.engine.status().releases == 1)), 1);
+}
+
+fn resume_with_sleep_timer(while_paused: impl FnOnce(&Rig), next: usize) {
+    let (a, b) = (music(8.0, 23), music(2.0, 24));
+    let extra = Extra { idle_release_ms: Some(300), ..Extra::default() };
+    let rig = Rig::build(files(&[("a", &a), ("b", &b)]), sim::App::new(), Settings::default(), extra);
+    rig.engine.play_at(0, 0);
+    assert!(rig.wait_for(5, |r| r.heard.lock().len() >= RATE as usize * 2));
+    rig.engine.pause_at_end(true);
+    rig.engine.pause();
+    assert!(rig.wait_for(5, |r| r.events.lock().contains(&Event::State(State::Paused))));
+    let paused = rig.heard.lock().len();
+    while_paused(&rig);
+    let from = rig.engine.status().position_ms as usize * RATE as usize / 1000 * 2;
+    let plays = rig.engine.play();
+    assert!(rig.wait_for(10, |r| r.ended() || r.events.lock().contains(&Event::Stopped { plays })));
+    let heard = rig.heard.lock().clone();
+    assert!(a.ends_with(&heard[paused..]), "only the rest of a, heard {} samples after Play", heard.len() - paused);
+    assert!((heard.len() - paused).abs_diff(a.len() - from) <= RATE as usize * 2 / 1000, "resumed within a millisecond of the parked place");
+    assert!(rig.events.lock().contains(&Event::Stopped { plays }));
+    let s = rig.engine.status();
+    assert_eq!((s.state, s.index, s.position_ms), (State::Paused, Some(next), 0));
+    rig.engine.play();
+    assert!(rig.wait_for(5, Rig::ended));
+    assert!(rig.heard.lock()[heard.len()..] == b[..], "b starts on the next Play");
+}
+
+#[test]
+fn sleep_timer_can_be_canceled_or_skipped_past_another_copy() {
+    let (a, b) = (music(4.0, 23), music(2.0, 24));
+    for skip in [true, false] {
+        let rig = Rig::new(&[("a", &a), ("a", &a), ("b", &b)], prefs_off(), Settings::default());
+        rig.engine.play_at(0, 0);
+        assert!(rig.wait_for(5, |r| !r.heard.lock().is_empty()));
+        rig.engine.pause_at_end(true);
+        rig.engine.pause();
+        rig.engine.seek(2_000);
+        if skip {
+            rig.engine.next();
+        } else {
+            rig.engine.pause_at_end(false);
+            rig.engine.play();
+        }
+        assert!(rig.wait_for(10, Rig::ended), "skip {skip}: {:?}", rig.events.lock());
+        assert!(rig.heard.lock().ends_with(&[&a[..], &b[..]].concat()), "the second copy plays straight through to b");
+        assert!(!rig.events.lock().iter().any(|e| matches!(e, Event::Stopped { .. })));
+    }
+}
+
+#[test]
 fn sleep_timer_parks_without_place_checks() {
     let a = music(2.0, 23);
     let songs: [(&str, &[i16]); 2] = [("a", &a), ("b", &a)];

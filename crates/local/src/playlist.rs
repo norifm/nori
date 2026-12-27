@@ -25,16 +25,16 @@ pub fn parse(path: &str, text: &str) -> M3u {
         if let Some(n) = line.strip_prefix("#PLAYLIST:") {
             name = n.trim().to_string();
         } else if !line.starts_with('#') && !line.contains("://") {
-            paths.push(normal(&dir.join(line.replace('\\', "/"))));
+            paths.push(song_path(dir, line));
         }
     }
     M3u { name, paths }
 }
 
-/// `path` with its `.` and `..` resolved.
-fn normal(path: &Path) -> String {
+/// A song's path from the playlist's folder, resolved without opening the song.
+pub fn song_path(dir: &Path, line: &str) -> String {
     let mut out = PathBuf::new();
-    for c in path.components() {
+    for c in dir.join(line.replace('\\', "/")).components() {
         match c {
             Component::ParentDir => {
                 out.pop();

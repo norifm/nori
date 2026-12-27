@@ -1835,6 +1835,33 @@ fn a_signed_out_provider_seals_on_this_device() {
     assert!(!a.cmds.iter().any(|c| matches!(c, Cmd::OfferSignIn)));
 }
 
+/// A server that refuses the profile's login asks once to sign in again, over its form as it is saved, and
+/// says so among the profiles; the question closes once the server takes the login.
+#[test]
+fn a_refused_login_asks_to_sign_in_again() {
+    let mut a = app();
+    a.prefs.servers = vec![nori_core::settings::SavedServer { id: "home".into(), name: "Home".into(), url: "http://music.test".into(), user: "ann".into(), ..Default::default() }];
+    a.prefs.active_server_id = "home".into();
+    let taken = nori_core::browse::profile_rules(false);
+    let refused = nori_core::browse::ProfileRules { signed_out: vec!["home".into()], ..taken.clone() };
+    a.rules_changed(refused.clone());
+    let s = draw(&mut a, 100, 30);
+    assert!(s.contains("Sign in to Home") && s.contains("Home signed you out"), "{s}");
+    a.rules_changed(taken.clone());
+    assert!(a.overlay.is_none(), "taken again");
+
+    a.rules_changed(refused.clone());
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds.pop(), Some(Cmd::EditProfile("home".into())));
+    a.rules_changed(refused);
+    assert!(a.overlay.is_none(), "asked once");
+    a.go(View::Settings);
+    let s = draw(&mut a, 140, 40);
+    assert!(s.contains("ann · signed out · in use"), "{s}");
+    a.edit_profile("home");
+    assert!(a.view == View::Login && a.login.typed.url == "http://music.test" && a.login.typed.user == "ann");
+}
+
 fn account(user: &str, ended: bool) -> Overlay {
     let mut flow = nori_core::providers::flow::SignInFlow::default();
     flow.on(nori_core::providers::flow::SignInEvent::Offer { ended });
@@ -1999,6 +2026,9 @@ fn a_playlists_seal_is_a_favorite() {
 /// place as they come.
 #[test]
 fn a_playlist_filling_in_grows_in_place() {
+    use nori_core::browse::PlaylistSongOrder;
+    use nori_core::menus::PageAction;
+    use nori_core::sources::PlaylistAt;
     let mut a = app();
     open_playlist(&mut a, "long");
     let page = |titles: &[&str], filling: bool| {
@@ -2011,6 +2041,13 @@ fn a_playlist_filling_in_grows_in_place() {
     a.handle(page(&["One"], true));
     let s = draw(&mut a, 170, 40);
     assert!(s.contains("50 songs · more on the way") && s.contains("One"), "{s}");
+    a.page_act(PageAction::AddToQueue);
+    assert!(matches!(a.cmds.last(), Some(Cmd::EnqueueFetch(crate::backend::Fetch::Playlist(id, _), false)) if id == "long"));
+    a.handle(page(&["One", "Two"], true));
+    key(&mut a, KeyCode::Char('V'));
+    a.page_act(PageAction::AddToQueue);
+    let order = PlaylistSongOrder { reversed: true, ..PlaylistSongOrder::OWN };
+    assert_eq!(a.cmds.last(), Some(&Cmd::EnqueueFetch(crate::backend::Fetch::SortedPlaylist("long".into(), PlaylistAt::Source { source: None }, order), false)));
     a.handle(page(&["One", "Two"], false));
     let s = draw(&mut a, 170, 40);
     assert!(s.contains("Two") && !s.contains("more on the way"), "{s}");
@@ -2031,6 +2068,8 @@ fn a_sorted_playlist_plays_as_shown_and_removes_its_own_row() {
     a.handle(Msg::Data(Req::Playlist("own-1".into(), nori_core::sources::PlaylistAt::Source { source: None }), Ok(Data::Playlist(Box::new(detail), true))));
     let s = draw(&mut a, 120, 30);
     assert!(s.contains("Sort by  Custom order ↑") && s.find("Cherry") < s.find("Apple"), "untouched, its own order: {s}");
+    a.page_act(nori_core::menus::PageAction::AddToQueue);
+    assert_eq!(a.cmds.last(), Some(&Cmd::Enqueue(songs.clone(), false)), "a complete playlist needs no fetch");
     // Cherry stays selected while the order changes under it.
     key(&mut a, KeyCode::Char('S'));
     let title = PlaylistSongOrder { sort: PlaylistSongSort::Title, reversed: false };
@@ -2059,6 +2098,9 @@ fn a_sorted_playlist_plays_as_shown_and_removes_its_own_row() {
     assert!(matches!(a.cmds.last(), Some(Cmd::Play { songs, start: 1, from: Some(_), .. }) if songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>() == shown), "{:?}", a.cmds);
     key(&mut a, KeyCode::Char('x'));
     assert!(matches!(a.cmds.last(), Some(Cmd::Play { songs, start: 0, .. }) if songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>() == shown), "{:?}", a.cmds);
+    let add = hit_rect(&a, Hit::Button(Button::Page(nori_core::menus::PageAction::AddToQueue)));
+    click(&mut a, add.x, add.y);
+    assert_eq!(a.cmds.last(), Some(&Cmd::Enqueue(vec![songs[1].clone(), songs[2].clone(), songs[0].clone()], false)));
     // V turns it around; reopened, the playlist shows the order kept for it.
     key(&mut a, KeyCode::Char('V'));
     assert!(draw(&mut a, 120, 30).contains("Sort by  Title ↓"));
@@ -5173,6 +5215,41 @@ fn find_reaches_the_pages_not_read() {
     assert!(a.cmds.is_empty(), "enough to fill the list: {:?}", a.cmds);
 }
 
+#[test]
+fn back_clears_a_kept_songs_find_for_rows_and_shuffle() {
+    use nori_core::browse::LibraryFilter;
+    for back in [KeyCode::Esc, KeyCode::Backspace, KeyCode::Char('h')] {
+        let mut a = app();
+        let filter = LibraryFilter { genre: Some("Jazz".into()), ..Default::default() };
+        a.library.lists.songs_filter = filter.clone();
+        a.library.lists.songs_favorites = true;
+        let asked = |find: &str| Req::Songs { sort: "TITLE".into(), starred: true, filter: LibraryFilter { find: find.into(), ..filter.clone() }, offset: 0 };
+        let favorite = |id, title| Song { starred: true, genre: Some("Jazz".into()), ..song(id, title, 100) };
+        let songs = vec![favorite("1", "Night"), favorite("2", "River")];
+        a.go(View::Songs);
+        a.handle(Msg::Data(asked(""), Ok(Data::Songs(songs.clone(), true))));
+        chars(&mut a, "/river");
+        key(&mut a, KeyCode::Enter);
+        assert_eq!(a.cmds.last(), Some(&Cmd::Load(asked("river"))));
+        a.handle(Msg::Data(asked("river"), Ok(Data::Songs(songs[1..].to_vec(), true))));
+        let shown = draw(&mut a, 96, 22);
+        assert!(shown.contains("River") && !shown.contains("Night"), "{shown}");
+
+        a.cmds.clear();
+        key(&mut a, back);
+        assert!(!a.library.find.shown());
+        assert_eq!(a.cmds, [Cmd::Load(asked(""))], "{back:?}");
+        // An earlier letter's reply must not take the first page of the cleared list.
+        a.handle(Msg::Data(asked("rive"), Ok(Data::Songs(vec![favorite("3", "Drive")], true))));
+        a.handle(Msg::Data(asked(""), Ok(Data::Songs(songs, true))));
+        let shown = draw(&mut a, 96, 22);
+        assert!(shown.contains("Night") && shown.contains("River") && !shown.contains("Drive"), "{shown}");
+        key(&mut a, KeyCode::Char('g'));
+        key(&mut a, KeyCode::Enter);
+        assert_eq!(a.cmds.last(), Some(&Cmd::ShuffleSongs { starred: true, filter }));
+    }
+}
+
 /// An API key takes the place of the user and password: their lines go while one is typed.
 #[test]
 fn an_api_key_stands_in_for_the_user_and_password() {
@@ -6389,6 +6466,10 @@ fn a_long_playlist_filters_as_typed() {
     let s = draw(&mut a, 120, 36);
     dump("playlist-filter-kept", &s);
     assert!(s.contains("/ moon") && !s.contains("moon▏"), "kept, with the keys back on the list:\n{s}");
+    // Reversing the list and queuing it still includes the rows hidden by Find.
+    key(&mut a, KeyCode::Char('V'));
+    a.page_act(nori_core::menus::PageAction::AddToQueue);
+    assert!(matches!(a.cmds.last(), Some(Cmd::Enqueue(all, false)) if all.iter().map(|s| s.title.as_str()).eq(titles.into_iter().rev())));
     key(&mut a, KeyCode::Esc);
     let s = draw(&mut a, 120, 36);
     assert!(s.contains("Marrow") && !s.contains("/ moon"), "esc clears it first:\n{s}");
@@ -6620,7 +6701,7 @@ fn a_failed_playlist_load_closes_its_picker() {
 fn playback_errors_keep_their_cause_when_playback_stops() {
     use nori_core::model::PlaybackError as E;
     let mut a = app();
-    for (kind, cause) in [(E::Output, "audio output"), (E::Network, "music server"), (E::MissingFile, "file is missing"), (E::Audio, "unsupported or damaged")] {
+    for (kind, cause) in [(E::Output, "audio output"), (E::Network, "music server"), (E::MissingFile, "file is missing"), (E::SignIn, "Sign in again"), (E::Audio, "unsupported or damaged")] {
         a.handle(Msg::Engine(nori_engine::Event::Error { id: None, kind, message: "decoder diagnostic".into() }));
         a.handle(Msg::Engine(nori_engine::Event::Stopped { plays: 1 }));
         assert!(a.note.as_ref().is_some_and(|n| n.1 && n.0.contains(cause) && !n.0.contains("diagnostic")), "{kind:?}: {:?}", a.note);

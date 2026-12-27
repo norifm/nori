@@ -51,6 +51,8 @@ pub struct Stage {
     pub page_ease: Vec<f32>,
     /// How far each page shifts in a change of page, dp.
     pub page_shift: f32,
+    /// A page opened from a cover grows out of it, and goes back into it.
+    pub zoom: PageZoom,
     /// How long the previous cover stays while the new one loads, before the placeholder.
     pub sleeve_hold_ms: i64,
     /// How long the previous page colours stay while the new ones are computed.
@@ -80,6 +82,24 @@ pub struct Stage {
     pub burn_in_reach_dp: f32,
 }
 
+/// How a page grows out of the cover that opened it and shrinks back into it: a card that a finger holds by
+/// the point it took, and that a spring carries on at the finger's speed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct PageZoom {
+    /// Stiffness of the spring that takes the card to the cover, or back to the whole screen (damping ratio 1).
+    pub stiffness: f32,
+    /// How much of its size the card has lost once the finger has crossed the whole width.
+    pub shrink: f32,
+    /// The size of the page under a card that fills the screen; whole again once the card is in its cover.
+    pub under: f32,
+    /// The card's corners while it is a page, dp.
+    pub corner: f32,
+    /// Between which shares of the way into the cover the cover's own picture comes in over the page.
+    pub melt_from: f32,
+    pub melt_to: f32,
+}
+
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn stage() -> Stage {
     Stage {
@@ -106,6 +126,7 @@ pub fn stage() -> Stage {
         page_ms: 200,
         page_ease: vec![0.4, 0.0, 0.2, 1.0],
         page_shift: 48.0,
+        zoom: PageZoom { stiffness: 320.0, shrink: 0.55, under: 0.94, corner: 36.0, melt_from: 0.25, melt_to: 0.7 },
         sleeve_hold_ms: 180,
         colour_wait_ms: 180,
         colour_fade_ms: 420,

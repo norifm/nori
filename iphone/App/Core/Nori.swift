@@ -235,6 +235,7 @@ final class Nori {
         }
         Covers.profileOpened()
         readLanguage()
+        rules.signedOut = []
         readRules()
         Theme.shared.read()
         stage = .open
@@ -310,7 +311,29 @@ final class Nori {
         }
     }
 
-    private func readRules() { rules = (takenJSON(nori_ios_rules()) as? [String: Any]).map(Rules.init) ?? Rules() }
+    private func readRules() {
+        let before = rules.signedOut
+        rules = (takenJSON(nori_ios_rules()) as? [String: Any]).map(Rules.init) ?? Rules()
+        askSignIn(before)
+    }
+
+    /// A server that came to refuse its login, not among those `before`, asks to sign in again; one that takes it again
+    /// closes the question.
+    private func askSignIn(_ before: [String]) {
+        if let asked = signInAgain, !rules.signedOut.contains(asked.profile) {
+            if question?.id == asked.question { question = nil }
+            signInAgain = nil
+        }
+        guard let id = rules.signedOut.first(where: { !before.contains($0) }), let p = Profile.all().first(where: { $0.id == id }) else { return }
+        let q = Question(title: LF("Sign in to %1$@?", p.server), text: LF("%1$@ signed you out. Sign in again to see your library and likes.", p.server), yes: L("Sign in"), no: L("Not Now")) { [weak self] in
+            self?.wanted = .editProfile(p.id, p.kind)
+        }
+        signInAgain = (q.id, id)
+        question = q
+    }
+
+    /// The question open about a server that refuses its login, and the profile it is about.
+    @ObservationIgnored private var signInAgain: (question: UUID, profile: String)?
 
     private func readJam() {
         jam = (takenJSON(nori_ios_jam()) as? [String: Any]).map(Jam.init)
@@ -637,8 +660,12 @@ final class Nori {
             changes.casts += 1
         case NORI_REPORT_SETTINGS: settingsChanged()
         case NORI_REPORT_RULES:
+            let before = rules
             readRules()
-            changes.opened += 1
+            // A refused login alone changes no page.
+            var offered = rules
+            offered.signedOut = before.signedOut
+            if rules.signedOut == before.signedOut || offered != before { changes.opened += 1 }
             // The account's session ended, or took up again.
             signInDue()
         case NORI_REPORT_PICTURED: changes.devices += 1

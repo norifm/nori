@@ -157,6 +157,9 @@ surfaces form the season's “paper”. Derive grays from ink.
   insert and remove items when a new result arrives.
 - Use the same motion for repeated actions. For example, a cover shrinks, slides and grows
   when the listener changes songs.
+- On phones, open a page out of the cover that was tapped and close it back into that cover. A page
+  with no cover in sight to return to cross-fades. Mark a new cover with `opensFrom` on Android
+  or `opens` on iPhone.
 - Show the result before closing a menu. When someone adds a favorite, let the button fill
   in before dismissing the menu.
 - Use nori's Motion setting to decide when to skip animations.

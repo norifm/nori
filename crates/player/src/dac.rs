@@ -81,12 +81,9 @@ pub struct DacDecision {
     pub blocked_by: Option<DacBlock>,
 }
 
-/// Decides the DAC's mode. `platform_ok`: the platform can do bit-perfect (Android 14+). `applied`: the
-/// modes of the port a preferred mode is held for, if it is this port. Every step but `Keep` clears the
-/// preferred mode first: a stale mode routes the output somewhere silent.
-pub fn decide(
-    enabled: bool, platform_ok: bool, name: &str, modes: &[DacMode], playing: DacMode, applied: Option<&[DacMode]>, was_bit_perfect: bool,
-) -> DacDecision {
+/// `applied` is the single mode the platform accepted on this port, if any.
+/// Every step but `Keep` clears the preference first to avoid routing audio to a stale format.
+pub fn decide(enabled: bool, platform_ok: bool, name: &str, modes: &[DacMode], playing: DacMode, applied: Option<DacMode>) -> DacDecision {
     let device = Some(name.trim()).filter(|n| !n.is_empty()).map(str::to_string);
     let shown = (playing.rate != 0).then_some(playing);
     let base = DacDecision { step: DacStep::Release, device, supported: false, modes: Vec::new(), playing: shown, bits: playing.bits, blocked_by: None };
@@ -97,7 +94,7 @@ pub fn decide(
         Ok(i) => i,
         Err(blocked_by) => return DacDecision { supported: !modes.is_empty(), modes: modes.to_vec(), blocked_by, ..base },
     };
-    let step = if was_bit_perfect && applied.is_some_and(|a| a.contains(&modes[index])) { DacStep::Keep } else { DacStep::Prefer { index: index as u32 } };
+    let step = if applied == Some(modes[index]) { DacStep::Keep } else { DacStep::Prefer { index: index as u32 } };
     DacDecision { step, supported: true, modes: modes.to_vec(), ..base }
 }
 
@@ -107,7 +104,7 @@ mod tests {
 
     #[test]
     fn decision_and_applied_mode() {
-        let d = decide(true, true, " K3 ", &MODES, m(48_000, 24), None, false);
+        let d = decide(true, true, " K3 ", &MODES, m(48_000, 24), None);
         assert_eq!(d.step, DacStep::Prefer { index: 1 });
         assert_eq!(d.device.as_deref(), Some("K3"));
         assert!(d.supported);
@@ -115,13 +112,12 @@ mod tests {
         assert_eq!(d.playing, Some(m(48_000, 24)));
         assert_eq!(d.bits, 24);
         assert_eq!(d.blocked_by, None);
-        assert_eq!(decide(true, true, "  ", &MODES, m(0, 16), None, false).device, None, "a nameless DAC is the client's to name");
-        assert_eq!(decide(true, true, "K3", &MODES, m(0, 16), None, false).playing, None);
+        assert_eq!(decide(true, true, "  ", &MODES, m(0, 16), None).device, None, "a nameless DAC is the client's to name");
+        assert_eq!(decide(true, true, "K3", &MODES, m(0, 16), None).playing, None);
 
         // Applied mode is kept.
-        assert_eq!(decide(true, true, "K3", &MODES, m(48_000, 24), Some(&MODES), true).step, DacStep::Keep);
-        assert_eq!(decide(true, true, "K3", &MODES, m(48_000, 24), Some(&MODES), false).step, DacStep::Prefer { index: 1 }, "not bit-perfect yet");
-        assert_eq!(decide(true, true, "K3", &MODES, m(48_000, 24), Some(&MODES[..1]), true).step, DacStep::Prefer { index: 1 }, "another mode applied");
+        assert_eq!(decide(true, true, "K3", &MODES, m(48_000, 24), Some(MODES[1])).step, DacStep::Keep);
+        assert_eq!(decide(true, true, "K3", &MODES, m(48_000, 24), Some(MODES[0])).step, DacStep::Prefer { index: 1 }, "another mode applied");
     }
 
     const fn m(rate: u32, bits: u32) -> DacMode {
@@ -149,17 +145,18 @@ mod tests {
         assert_eq!(choose(true, &MODES, m(0, 16)), Err(None));
 
         // Unusable releases with reason.
-        let d = decide(true, true, "K3", &MODES, m(88_200, 16), None, false);
+        let d = decide(true, true, "K3", &MODES, m(88_200, 16), None);
         assert_eq!(d.step, DacStep::Release);
         assert!(d.supported);
         assert_eq!(d.modes.len(), 3);
         assert_eq!(d.blocked_by, Some(DacBlock::NoModeAtRate { rate: 88_200 }));
-        let old = decide(true, false, "K3", &MODES, m(44_100, 16), None, false);
+        let old = decide(true, false, "K3", &MODES, m(44_100, 16), None);
         assert_eq!(old.step, DacStep::Release);
         assert!(!old.supported && old.modes.is_empty());
         assert_eq!(old.blocked_by, Some(DacBlock::PlatformTooOld));
         assert_eq!(old.playing, Some(m(44_100, 16)));
-        let none = decide(true, true, "K3", &[], m(44_100, 16), None, false);
+        let none = decide(true, true, "K3", &[], m(44_100, 16), Some(MODES[0]));
+        assert_eq!(none.step, DacStep::Release);
         assert!(!none.supported && none.blocked_by.is_none());
     }
 

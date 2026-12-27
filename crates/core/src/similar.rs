@@ -38,6 +38,13 @@ pub(crate) enum Seed {
     Artist(String),
 }
 
+/// Discover learns artists. Radio and autofill also draw from similar songs.
+#[derive(Clone, Copy)]
+enum Similarity {
+    ArtistsOnly,
+    ArtistsAndSongs,
+}
+
 /// What the sources said is like one seed.
 #[derive(Default)]
 struct Said {
@@ -78,7 +85,7 @@ impl Client {
     /// only when nothing could be drawn.
     pub(crate) async fn near(&self, seeds: &[Seed], count: usize, left_out: &HashSet<ItemKey>, tail: &[Song], allowed: impl Fn(&Song) -> bool) -> NetResult<Vec<Song>> {
         let listenbrainz = self.settings().in_effect(|p| p.similar_listenbrainz && p.third_party_lookups);
-        let said = join_all(seeds.iter().map(|s| self.like(s, listenbrainz))).await;
+        let said = join_all(seeds.iter().map(|s| self.like(s, Similarity::ArtistsAndSongs, listenbrainz))).await;
         let mut n = Neighborhood::default();
         for seed in seeds {
             match seed {
@@ -124,7 +131,7 @@ impl Client {
         let mut failed = None;
         for s in favorites {
             // One after another: nobody waits for this.
-            let said = self.like(&Seed::Queued(Box::new(s.clone())), listenbrainz).await;
+            let said = self.like(&Seed::Queued(Box::new(s.clone())), Similarity::ArtistsOnly, listenbrainz).await;
             let library = match said.heard_artists.is_empty() {
                 true => None,
                 false => Some(LibraryArtists::read(&self.core.db.lock())?),
@@ -148,7 +155,7 @@ impl Client {
     }
 
     /// What the seed's source, and with `listenbrainz` ListenBrainz, say is like it.
-    async fn like(&self, seed: &Seed, listenbrainz: bool) -> Said {
+    async fn like(&self, seed: &Seed, scope: Similarity, listenbrainz: bool) -> Said {
         let heard = async {
             if !listenbrainz {
                 return Said::default();
@@ -158,22 +165,22 @@ impl Client {
                 Seed::Artist(id) => self.core.most_played_of_artist(id),
             };
             match song {
-                Some(s) => self.heard_like(&s).await.unwrap_or_else(|e| {
+                Some(s) => self.heard_like(&s, scope).await.unwrap_or_else(|e| {
                     crate::alog::info(&format!("listenbrainz: {e}"));
                     Said::default()
                 }),
                 None => Said::default(),
             }
         };
-        let (said, heard) = join(self.source_like(seed), heard).await;
+        let (said, heard) = join(self.source_like(seed, scope), heard).await;
         Said { heard_artists: heard.heard_artists, heard_songs: heard.heard_songs, ..said }
     }
 
     /// What the seed's source says is like it.
-    async fn source_like(&self, seed: &Seed) -> Said {
-        let (key, artist, songs) = match seed {
-            Seed::Song(s) | Seed::Queued(s) => (s.key(), s.artist_id.clone().filter(|a| !a.is_empty()), Read::SimilarSongs { id: s.id.clone(), count: ASKED }),
-            Seed::Artist(id) => (ItemKey::own(id), Some(id.clone()), Read::SimilarToArtist { id: id.clone(), count: ASKED }),
+    async fn source_like(&self, seed: &Seed, scope: Similarity) -> Said {
+        let (key, artist) = match seed {
+            Seed::Song(s) | Seed::Queued(s) => (s.key(), s.artist_id.clone().filter(|a| !a.is_empty())),
+            Seed::Artist(id) => (ItemKey::own(id), Some(id.clone())),
         };
         let source = self.other_source(&key).ok().flatten();
         let client: &Client = source.as_deref().unwrap_or(self);
@@ -183,7 +190,17 @@ impl Client {
                 None => Ok(None),
             }
         };
-        let (artists, songs) = join(artists, self.first_in_source(&key, songs)).await;
+        let songs = async {
+            if matches!(scope, Similarity::ArtistsOnly) {
+                return Ok(Vec::new());
+            }
+            let read = match seed {
+                Seed::Song(s) | Seed::Queued(s) => Read::SimilarSongs { id: s.id.clone(), count: ASKED },
+                Seed::Artist(id) => Read::SimilarToArtist { id: id.clone(), count: ASKED },
+            };
+            self.first_in_source(&key, read).await.map(Page::songs)
+        };
+        let (artists, songs) = join(artists, songs).await;
         let mut failed = None;
         let artists = match artists {
             Ok(Some(Page::About { v })) => {
@@ -199,7 +216,7 @@ impl Client {
             }
         };
         let songs = match songs {
-            Ok(p) => p.songs(),
+            Ok(songs) => songs,
             Err(e) => {
                 crate::alog::info(&format!("similar songs: {e}"));
                 failed = failed.or(Some(e));
@@ -210,11 +227,10 @@ impl Client {
     }
 
     /// What ListenBrainz says is like `seed`, found by its artist and title (and its own MusicBrainz id
-    /// where it has one): the artists like its artist, and the recordings like it.
-    async fn heard_like(&self, seed: &Song) -> NetResult<Said> {
+    /// where it has one): the artists like its artist and, when requested, the recordings like it.
+    async fn heard_like(&self, seed: &Song, scope: Similarity) -> NetResult<Said> {
         let found: Vec<Found> = self.labs("acr-lookup", &[("artist_credit_name", &seed.artist), ("recording_name", &seed.title)]).await?;
         let Some(found) = found.into_iter().next() else { return Ok(Said::default()) };
-        let recording = seed.music_brainz_id.clone().filter(|m| !m.is_empty()).or(found.recording_mbid);
         let artists = async {
             match found.artist_mbids.first() {
                 Some(m) => self.labs::<Vec<HeardArtist>>("similar-artists", &[("artist_mbids", m), ("algorithm", ALGORITHM)]).await,
@@ -222,7 +238,10 @@ impl Client {
             }
         };
         let recordings = async {
-            match &recording {
+            if matches!(scope, Similarity::ArtistsOnly) {
+                return Ok(Vec::new());
+            }
+            match seed.music_brainz_id.as_deref().filter(|m| !m.is_empty()).or(found.recording_mbid.as_deref()) {
                 Some(m) => self.labs::<Vec<HeardRecording>>("similar-recordings", &[("recording_mbids", m), ("algorithm", ALGORITHM)]).await,
                 None => Ok(Vec::new()),
             }
@@ -336,6 +355,7 @@ mod tests {
             let dir = nori_testdir::TempDir::new("similar-off");
             set(&c, &dir, switch, "false");
             autofill(&c);
+            block(c.near_artists(&[c.core.indexed_song("roygbiv").unwrap()])).unwrap();
             assert!(labs_asked(&fake).is_empty(), "{switch} off");
         }
     }

@@ -1,7 +1,9 @@
-//! Queries the default PulseAudio / PipeWire-Pulse sink directly through `libpulse.so.0`, so output
+//! Queries the sinks of PulseAudio / PipeWire-Pulse directly through `libpulse.so.0`, so output
 //! detection (Bluetooth headphones, USB DACs) works inside Flatpak sandboxes that do not ship `pactl`.
 
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
+
+use crate::outputs::Sink;
 
 const RTLD_LAZY: c_int = 1;
 const RTLD_LOCAL: c_int = 0;
@@ -62,6 +64,7 @@ struct Api {
     context_unref: unsafe extern "C" fn(*mut PaContext),
     context_get_server_info: unsafe extern "C" fn(*mut PaContext, ServerInfoCb, *mut c_void) -> *mut PaOperation,
     context_get_sink_info_by_name: unsafe extern "C" fn(*mut PaContext, *const c_char, SinkInfoCb, *mut c_void) -> *mut PaOperation,
+    context_get_sink_info_list: unsafe extern "C" fn(*mut PaContext, SinkInfoCb, *mut c_void) -> *mut PaOperation,
     operation_get_state: unsafe extern "C" fn(*const PaOperation) -> c_int,
     operation_unref: unsafe extern "C" fn(*mut PaOperation),
 }
@@ -104,6 +107,7 @@ impl Api {
                     context_unref: sym(handle, c"pa_context_unref")?,
                     context_get_server_info: sym(handle, c"pa_context_get_server_info")?,
                     context_get_sink_info_by_name: sym(handle, c"pa_context_get_sink_info_by_name")?,
+                    context_get_sink_info_list: sym(handle, c"pa_context_get_sink_info_list")?,
                     operation_get_state: sym(handle, c"pa_operation_get_state")?,
                     operation_unref: sym(handle, c"pa_operation_unref")?,
                 })
@@ -129,36 +133,81 @@ impl Api {
     }
 }
 
+/// The string at `text`; None for null and for what is not UTF-8.
+unsafe fn string(text: *const c_char) -> Option<String> {
+    if text.is_null() {
+        return None;
+    }
+    // SAFETY: the server's strings are NUL-terminated and live through the callback.
+    unsafe { CStr::from_ptr(text) }.to_str().ok().map(str::to_string)
+}
+
+#[derive(Default)]
+struct Server {
+    name: Option<String>,
+    default_sink: Option<String>,
+}
+
 unsafe extern "C" fn on_server_info(_ctx: *mut PaContext, info: *const PaServerInfo, userdata: *mut c_void) {
     if info.is_null() {
         return;
     }
-    let name_ptr = unsafe { (*info).default_sink_name };
-    if name_ptr.is_null() {
-        return;
-    }
-    if let Ok(name) = unsafe { CStr::from_ptr(name_ptr) }.to_str() {
-        let out = unsafe { &mut *(userdata as *mut Option<String>) };
-        *out = Some(name.to_string());
-    }
+    let out = unsafe { &mut *(userdata as *mut Server) };
+    *out = unsafe { Server { name: string((*info).server_name), default_sink: string((*info).default_sink_name) } };
 }
 
 unsafe extern "C" fn on_sink_info(_ctx: *mut PaContext, info: *const PaSinkInfo, eol: c_int, userdata: *mut c_void) {
     if eol != 0 || info.is_null() {
         return;
     }
-    let desc_ptr = unsafe { (*info).description };
-    if desc_ptr.is_null() {
-        return;
-    }
-    if let Ok(desc) = unsafe { CStr::from_ptr(desc_ptr) }.to_str() {
-        let out = unsafe { &mut *(userdata as *mut Option<String>) };
-        *out = Some(desc.to_string());
+    if let (Some(name), Some(description)) = unsafe { (string((*info).name), string((*info).description)) } {
+        let out = unsafe { &mut *(userdata as *mut Vec<Sink>) };
+        out.push(Sink { name, description });
     }
 }
 
-/// Returns `(sink_name, description)` for the sound server's default sink, or `None` if unavailable.
-pub(crate) fn default_sink() -> Option<(String, String)> {
+/// What the sound server plays on.
+pub(crate) struct Sinks {
+    /// PipeWire's own PulseAudio stand-in, not PulseAudio.
+    pub pipewire: bool,
+    pub sinks: Vec<Sink>,
+}
+
+/// The sound server's default sink, or `None` if unavailable.
+pub(crate) fn default_sink() -> Option<Sink> {
+    ask(|api, ml, ctx| {
+        // SAFETY: the callbacks write to locals that outlive each wait.
+        unsafe {
+            let name = CString::new(server(api, ml, ctx).default_sink.filter(|s| !s.is_empty())?).ok()?;
+            let mut sinks: Vec<Sink> = Vec::new();
+            api.wait(ml, (api.context_get_sink_info_by_name)(ctx, name.as_ptr(), on_sink_info, (&mut sinks as *mut Vec<Sink>).cast()));
+            sinks.pop()
+        }
+    })
+}
+
+/// Every sink of the sound server, or `None` without one.
+pub(crate) fn sinks() -> Option<Sinks> {
+    ask(|api, ml, ctx| {
+        // SAFETY: the callbacks write to locals that outlive each wait.
+        unsafe {
+            let pipewire = server(api, ml, ctx).name.is_some_and(|n| n.contains("PipeWire"));
+            let mut sinks: Vec<Sink> = Vec::new();
+            api.wait(ml, (api.context_get_sink_info_list)(ctx, on_sink_info, (&mut sinks as *mut Vec<Sink>).cast()));
+            Some(Sinks { pipewire, sinks })
+        }
+    })
+}
+
+unsafe fn server(api: &Api, ml: *mut PaMainloop, ctx: *mut PaContext) -> Server {
+    let mut server = Server::default();
+    // SAFETY: the callback writes to `server`, which outlives the wait.
+    unsafe { api.wait(ml, (api.context_get_server_info)(ctx, on_server_info, (&mut server as *mut Server).cast())) };
+    server
+}
+
+/// Asks `question` of a sound server connected for it alone; `None` if there is none.
+fn ask<T>(question: impl FnOnce(&Api, *mut PaMainloop, *mut PaContext) -> Option<T>) -> Option<T> {
     let api = Api::load()?;
     // SAFETY: all pointers are checked for null and freed in reverse creation order before `api` drops.
     unsafe {
@@ -188,15 +237,7 @@ pub(crate) fn default_sink() -> Option<(String, String)> {
                     return None;
                 }
             }
-            let mut default_name: Option<String> = None;
-            let op = (api.context_get_server_info)(ctx, on_server_info, (&mut default_name as *mut Option<String>).cast());
-            api.wait(ml, op);
-            let sink_name = default_name.filter(|s| !s.is_empty())?;
-            let c_name = CString::new(sink_name.as_str()).ok()?;
-            let mut description: Option<String> = None;
-            let op = (api.context_get_sink_info_by_name)(ctx, c_name.as_ptr(), on_sink_info, (&mut description as *mut Option<String>).cast());
-            api.wait(ml, op);
-            Some((sink_name, description?))
+            question(&api, ml, ctx)
         })();
         (api.context_disconnect)(ctx);
         (api.context_unref)(ctx);

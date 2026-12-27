@@ -166,7 +166,7 @@ private fun MixCardView(card: MixCard, modifier: Modifier, onClick: () -> Unit) 
     val press = remember { MutableInteractionSource() }
     val down by press.collectIsPressedAsState()
     Box(
-        modifier.size(width, width + 30.dp).remoteRing(TileShape).clip(TileShape).background(page)
+        modifier.size(width, width + 30.dp).opensFrom("mix/${card.id}", Radius.tile).remoteRing(TileShape).clip(TileShape).background(page)
             .secondaryClick(menu).combinedClickable(interactionSource = press, indication = null, onClick = onClick, onLongClick = menu),
     ) {
         // Fade the artwork itself. Painting over it leaves hairlines when the shelf stretches.

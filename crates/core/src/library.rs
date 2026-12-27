@@ -42,9 +42,7 @@ impl Client {
     /// [`Client::star_marked`] of an item of this client's own source; `marked` is told each time its
     /// marks move.
     pub async fn star(&self, kind: Starrable, id: String, on: bool, marked: Arc<dyn StarsShown>) -> NetResult<()> {
-        let sent = self.star_marked(kind, id.clone(), on, || marked.moved()).await;
-        self.mark_synced(kind, crate::ItemKey::own(id));
-        sent
+        self.star_marked(self, kind, crate::ItemKey::own(id), on, marked).await
     }
 
 
@@ -218,50 +216,41 @@ impl Client {
         Ok(FavouritesHanded { handed, digest: stored.digest, fresh: stored.fresh })
     }
 
-    /// A like made here of `key`, told to the devices nearby ([`crate::remote::Remote::sync_mark`]).
-    pub(crate) fn mark_synced(&self, kind: Starrable, key: crate::ItemKey) {
-        let remote = self.core.remote.lock().upgrade();
-        if let Some(remote) = remote {
-            remote.sync_mark(kind, key);
-        }
-    }
-
     /// Stars or unstars an item of this client's source: the mark is shown at once (`marked` is called
     /// once the marks moved), then the write is sent (queued offline), or, where the account can't keep
     /// favorites or has nowhere for one of this kind, the item is kept on this device (favorites.rs). An
     /// item kept here from before is unstarred here, and on the account only when it lists it. A refusal
-    /// restores the previous mark and returns the error.
-    pub(crate) async fn star_marked(&self, kind: Starrable, id: String, on: bool, marked: impl Fn()) -> NetResult<()> {
-        let previous = self.core.stars.lock().insert(kind, id.clone(), on);
-        let on_its_way = OnItsWay::new(&self.core.starring);
-        marked();
+    /// restores the previous mark and returns the error. The profile's remote knows the source by key.
+    pub(crate) async fn star_marked(&self, profile: &Client, kind: Starrable, key: crate::ItemKey, on: bool, marked: Arc<dyn StarsShown>) -> NetResult<()> {
+        let id = &key.id;
+        let mut on_its_way = OnItsWay::new(&self.core, profile, kind, &key, on, &marked);
+        marked.moved();
         let provider = self.core.provider();
         let nowhere = || provider.favorites_here() && !provider.keeps_favorites(kind);
         // A playlist the account can save to its library is the account's; its own, and nori's, are sealed here.
-        let here = if kind == Starrable::Playlist { self.seals_playlist_here(&id) } else { self.core.rules().stars_here || nowhere() };
+        let here = if kind == Starrable::Playlist { self.seals_playlist_here(id) } else { self.core.rules().stars_here || nowhere() };
         let sent = if here {
-            self.star_here(kind, &id, on).await
-        } else if !on && self.core.here.lock().has(kind, &id) {
-            let listed = self.core.listed.lock().has(kind, &id);
-            match self.star_here(kind, &id, false).await {
+            self.star_here(kind, id, on).await
+        } else if !on && self.core.here.lock().has(kind, id) {
+            let listed = self.core.listed.lock().has(kind, id);
+            match self.star_here(kind, id, false).await {
                 Ok(()) if listed => self.write(Write::Star { kind, id: id.clone(), on }).await,
                 done => done,
             }
         } else {
             match self.write(Write::Star { kind, id: id.clone(), on }).await {
                 // The account said only now that it has nowhere for one of this kind.
-                Err(_) if nowhere() => self.star_here(kind, &id, on).await,
+                Err(_) if nowhere() => self.star_here(kind, id, on).await,
                 sent => sent,
             }
         };
         // What `marked` is told from here on is to be read from the source.
-        drop(on_its_way);
+        on_its_way.finish(if sent.is_ok() { StarReply::Accepted } else { StarReply::Refused });
         if sent.is_err() {
-            self.core.stars.lock().restore(kind, id.clone(), on, previous);
-            marked();
-        } else if on && self.learn_starred(kind, &id).await {
+            marked.moved();
+        } else if on && self.learn_starred(kind, id).await {
             // The lists read again, with the record now known.
-            marked();
+            marked.moved();
         }
         #[cfg(feature = "plugins")]
         if let (Ok(()), Some(p)) = (&sent, self.core.kinds.read().plugins()) {
@@ -347,9 +336,17 @@ impl Client {
     }
 
     /// The queue the server holds, as it answers now; the one kept when it says nothing new.
+    /// Asked again when this device handed it another queue meanwhile: the answer may be from before.
     async fn queue_pulled(&self) -> NetResult<Option<Page>> {
-        let stored = self.read_stored(Read::PullQueue)?;
-        Ok(self.read_refresh(Read::PullQueue, stored.digest).await?.or(stored.page))
+        loop {
+            let pushed = self.queue_place(QUEUE_PUSHED);
+            let stored = self.read_stored(Read::PullQueue)?;
+            let page = self.read_refresh(Read::PullQueue, stored.digest).await?.or(stored.page);
+            if self.queue_place(QUEUE_PUSHED) == pushed {
+                return Ok(page);
+            }
+            self.queue_replaced()?;
+        }
     }
 
     /// Playlist `id`'s songs as its source answers now, never as kept for the offline index: what keeping
@@ -461,19 +458,189 @@ impl Client {
     }
 }
 
-/// Counts a star write until it ends, also one given up halfway.
-struct OnItsWay<'a>(&'a std::sync::atomic::AtomicU32);
+/// One entry per write, in press order. Even a superseded request keeps the source's
+/// cached favorites in use until the request finishes.
+pub(crate) struct PendingStar {
+    kind: Starrable,
+    key: crate::ItemKey,
+    profile: std::sync::Weak<crate::Core>,
+    ticket: Arc<()>,
+    on: bool,
+    fallback: Fallback,
+    deferred: Option<(bool, MarkOrigin)>,
+    // A caller whose request finished while another still determined the visible mark.
+    observers: Vec<Arc<dyn StarsShown>>,
+}
+
+#[derive(Clone, Copy)]
+enum Fallback {
+    Before(Option<bool>),
+    Accepted(bool),
+    Superseded,
+}
+
+impl PendingStar {
+    fn active(&self, kind: Starrable, id: &str) -> bool {
+        self.kind == kind && self.key.id == id && !matches!(self.fallback, Fallback::Superseded)
+    }
+
+    // A paired write goes straight to the member. A group press or a deferred
+    // peer mark tells us where to publish the member's final value.
+    fn remember_group(&mut self, profile: &Client, key: &crate::ItemKey) {
+        if self.key.source.is_none() && key.source.is_some() {
+            self.profile = Arc::downgrade(&profile.core);
+            self.key = key.clone();
+        }
+    }
+
+    fn reveal_on_rollback(&self, reply: StarReply) -> Option<bool> {
+        let (latest, origin) = self.deferred?;
+        // A queue poll can predate an accepted write even if its reply arrives later.
+        if matches!((origin, self.fallback), (MarkOrigin::Mirror, Fallback::Accepted(on)) if latest != on) { return None }
+        // Cancellation has no reply. On refusal, keep a different mark as Marks::restore does.
+        if reply == StarReply::Canceled || latest != self.on { return Some(latest) }
+        // Only an explicit peer change can confirm the refused press, and even that
+        // can predate an accepted write in the same run of presses.
+        match (origin, self.fallback) {
+            (MarkOrigin::Peer, Fallback::Before(_)) => Some(latest),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum MarkOrigin {
+    /// A snapshot of the playing device's queue can predate our last successful write.
+    Mirror,
+    /// An explicit library change sent by a nearby device.
+    Peer,
+    /// A press here sent to the device playing supersedes an earlier write here.
+    LocalPress,
+}
+
+impl crate::Core {
+    /// True if the mark can be shown now. A deferred mark is reported when it is revealed.
+    pub(crate) fn mark_from_device(&self, profile: &Client, kind: Starrable, key: crate::ItemKey, on: bool, origin: MarkOrigin) -> bool {
+        let mut pending = self.starring.lock();
+        let mut deferred = false;
+        for press in pending.iter_mut().filter(|p| p.active(kind, &key.id)) {
+            match origin {
+                MarkOrigin::LocalPress => press.fallback = Fallback::Superseded,
+                MarkOrigin::Mirror | MarkOrigin::Peer => {
+                    press.remember_group(profile, &key);
+                    // A matching queue snapshot does not make an explicit peer change stale.
+                    let confirms_peer = matches!((origin, press.deferred), (MarkOrigin::Mirror, Some((value, MarkOrigin::Peer))) if value == on);
+                    if !confirms_peer { press.deferred = Some((on, origin)); }
+                    deferred = true;
+                }
+            }
+        }
+        if !deferred { self.stars.lock().insert(kind, key.id, on); }
+        !deferred
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum StarReply { Accepted, Refused, Canceled }
+
+struct OnItsWay<'a> {
+    core: &'a crate::Core,
+    ticket: Option<Arc<()>>,
+    marked: &'a Arc<dyn StarsShown>,
+}
 
 impl<'a> OnItsWay<'a> {
-    fn new(count: &'a std::sync::atomic::AtomicU32) -> Self {
-        count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Self(count)
+    fn new(core: &'a crate::Core, profile: &Client, kind: Starrable, key: &crate::ItemKey, on: bool, marked: &'a Arc<dyn StarsShown>) -> Self {
+        let mut pending = core.starring.lock();
+        let previous = core.stars.lock().insert(kind, key.id.clone(), on);
+        // A second press sees the first one's optimistic value. Both need the same
+        // fallback in case neither is accepted.
+        let active = pending.iter().rev().find(|p| p.active(kind, &key.id));
+        let fallback = active.map_or(Fallback::Before(previous), |p| p.fallback);
+        let deferred = active.and_then(|p| p.deferred);
+        let route = active.filter(|p| key.source.is_none() && p.key.source.is_some()).map(|p| (p.profile.clone(), p.key.clone()));
+        if key.source.is_some() {
+            for p in pending.iter_mut().filter(|p| p.active(kind, &key.id)) {
+                p.remember_group(profile, key);
+            }
+        }
+        let (profile, key) = route.unwrap_or_else(|| (Arc::downgrade(&profile.core), key.clone()));
+        let ticket = Arc::new(());
+        pending.push(PendingStar { kind, key, profile, ticket: ticket.clone(), on, fallback, deferred, observers: Vec::new() });
+        Self { core, ticket: Some(ticket), marked }
+    }
+
+    fn finish(&mut self, reply: StarReply) {
+        let Some(ticket) = self.ticket.take() else { return };
+        let mut pending = self.core.starring.lock();
+        let Some(at) = pending.iter().position(|p| Arc::ptr_eq(&p.ticket, &ticket)) else { return };
+        let mut press = pending.remove(at);
+        let PendingStar { kind, on, fallback, .. } = press;
+        let id = &press.key.id;
+        if matches!(fallback, Fallback::Superseded) { return }
+
+        // A success settles all earlier presses and marks received before the reply.
+        // Later presses stay visible until they in turn settle.
+        let (earlier, later) = pending.split_at_mut(at);
+        if reply == StarReply::Accepted {
+            for p in earlier.iter_mut().filter(|p| p.active(kind, id)) {
+                p.fallback = Fallback::Superseded;
+                press.observers.append(&mut p.observers);
+            }
+            for p in later.iter_mut().filter(|p| p.active(kind, id)) {
+                p.fallback = Fallback::Accepted(on);
+                p.deferred = None;
+            }
+        }
+        if let Some(newer) = later.iter_mut().rev().find(|p| p.active(kind, id)) {
+            newer.observers.append(&mut press.observers);
+            newer.observers.push(self.marked.clone());
+            return;
+        }
+
+        let mut announce = Some(on);
+        if reply != StarReply::Accepted {
+            let restore = if let Some(waiting) = earlier.iter_mut().rev().find(|p| p.active(kind, id)) {
+                // Show the earlier press again, but don't announce it before its reply.
+                waiting.observers.extend(press.observers.iter().cloned());
+                waiting.observers.push(self.marked.clone());
+                announce = None;
+                Some(waiting.on)
+            } else if let Some(value) = press.reveal_on_rollback(reply) {
+                // Other nearby devices still need to hear about a matching accepted write.
+                let confirmed = matches!(fallback, Fallback::Accepted(accepted) if accepted == value);
+                announce = (reply == StarReply::Refused || confirmed).then_some(value);
+                Some(value)
+            } else {
+                announce = match fallback {
+                    // Without another mark, canceling leaves the outcome unknown.
+                    Fallback::Before(_) if reply == StarReply::Canceled => return,
+                    Fallback::Before(value) => value,
+                    Fallback::Accepted(value) => Some(value),
+                    Fallback::Superseded => return,
+                };
+                announce
+            };
+            self.core.stars.lock().restore(kind, id.clone(), on, restore);
+        }
+        drop(pending);
+        let remote = press.profile.upgrade().and_then(|core| core.remote.lock().upgrade());
+        if let Some(remote) = remote {
+            remote.sync_mark(kind, press.key, announce);
+            // A plugin can write without a UI callback. Deliver the deferred notification
+            // even if this write or an earlier accepted press settled the same mark.
+            if press.deferred.is_some() || matches!(fallback, Fallback::Accepted(_)) {
+                remote.peer_mark_shown();
+            }
+        }
+        for observer in press.observers { observer.moved(); }
+        if reply == StarReply::Canceled { self.marked.moved(); }
     }
 }
 
 impl Drop for OnItsWay<'_> {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        self.finish(StarReply::Canceled);
     }
 }
 
@@ -1174,6 +1341,182 @@ pub(crate) mod tests {
         assert_eq!(nori_transfers::kept::kept(&mut c.core.db.lock()).unwrap(), ["p1"]);
     }
 
+    const KEPT_PAIR: &str = r#"{"subsonic-response":{"status":"ok","playlists":{"playlist":[{"id":"p","name":"p"},{"id":"q","name":"q"}]}}}"#;
+
+    fn playlist_holds(wire: &crate::client::tests::Fake, id: &str, songs: &[&str]) {
+        let entry: Vec<_> = songs.iter().map(|song| serde_json::json!({"id": song, "title": song})).collect();
+        let reply = serde_json::json!({"subsonic-response": {"status": "ok", "playlist": {"id": id, "name": id, "entry": entry}}});
+        let route = format!("id={id}");
+        wire.unroute(&route);
+        wire.route(&route, &reply.to_string());
+    }
+
+    fn kept_pair() -> (Arc<Client>, Arc<crate::client::tests::Fake>) {
+        let (c, wire) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
+        wire.route("getPlaylists", KEPT_PAIR);
+        for id in ["p", "q"] {
+            c.core.download_playlist(id.into(), vec![Song::only_id(id.into())]).unwrap();
+            playlist_holds(&wire, id, &[id]);
+        }
+        c.core.download_settle(vec![ItemKey::own("p"), ItemKey::own("q")], vec![true; 2]).unwrap();
+        (c, wire)
+    }
+
+    #[test]
+    fn a_kept_playlist_edit_survives_sync_waiting_for_another_playlist() {
+        use crate::sources::{PlaylistChange, PlaylistChanged};
+        use futures_util::FutureExt;
+        let (c, wire) = kept_pair();
+        *wire.held_route.lock() = Some("id=q".into());
+        let mut sync = std::pin::pin!(c.kept_playlists_sync(crate::transfers::KeptCheck::Opened));
+        assert!(sync.as_mut().now_or_never().is_none());
+        assert!(wire.asked().last().unwrap().contains("id=q"));
+
+        wire.route("updatePlaylist", crate::client::tests::OK);
+        playlist_holds(&wire, "p", &["p", "new"]);
+        let playlist = crate::Playlist { id: "p".into(), name: "p".into(), owner: Some("u".into()), ..Default::default() };
+        let add = PlaylistChange::Add { songs: vec![Song::only_id("new".into())] };
+        let PlaylistChanged::Done { kept } = block(c.clone().playlist_change(playlist, add)).unwrap() else { panic!("refused") };
+        assert_eq!(kept.queued.fresh, [ItemKey::own("new")]);
+        c.core.download_settle(kept.queued.fresh, vec![true]).unwrap();
+        wire.release();
+        assert_eq!(block(sync).unwrap(), Default::default());
+        let offline = c.core.downloaded_playlist("p".into(), None, false).unwrap().unwrap();
+        assert_eq!(offline.songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["p", "new"]);
+    }
+
+    /// The server has dropped x from p. Stop a sync before q answers or fails to save.
+    fn pair_losing_x() -> (Arc<Client>, Arc<crate::client::tests::Fake>) {
+        let (c, wire) = kept_pair();
+        c.core.download_playlist("p".into(), vec![Song::only_id("p".into()), Song::only_id("x".into())]).unwrap();
+        c.core.download_settle(vec![ItemKey::own("x")], vec![true]).unwrap();
+        (c, wire)
+    }
+
+    fn canceled_kept_sync() -> (Arc<Client>, Arc<crate::client::tests::Fake>) {
+        use futures_util::FutureExt;
+        let (c, wire) = pair_losing_x();
+        *wire.held_route.lock() = Some("id=q".into());
+        assert!(c.kept_playlists_sync(crate::transfers::KeptCheck::Opened).now_or_never().is_none());
+        assert!(wire.asked().last().unwrap().contains("id=q"));
+        wire.release();
+        (c, wire)
+    }
+
+    #[test]
+    fn a_failed_kept_playlist_retry_waits_for_the_destination_before_removing_downloads() {
+        for destination in [Some(&["q", "x"][..]), Some(&["q"][..]), None] {
+            let (c, wire) = canceled_kept_sync();
+            let sync = || block(c.kept_playlists_sync(crate::transfers::KeptCheck::Opened)).unwrap();
+            wire.unroute("id=q");
+            wire.fail(crate::transport::FailureKind::Connect);
+            assert_eq!(sync(), Default::default());
+
+            if let Some(songs) = destination {
+                playlist_holds(&wire, "q", songs);
+                if songs.contains(&"x") {
+                    assert_eq!(sync(), Default::default(), "x moved to q");
+                    let offline = c.core.downloaded_playlist("q".into(), None, false).unwrap().unwrap();
+                    assert_eq!(offline.songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["q", "x"]);
+                    playlist_holds(&wire, "q", &["q"]);
+                }
+                assert_eq!(sync().gone, [ItemKey::own("x")]);
+            } else {
+                wire.unroute("getPlaylists");
+                wire.route("getPlaylists", r#"{"subsonic-response":{"status":"ok","playlists":{"playlist":[{"id":"p","name":"p"}]}}}"#);
+                assert_eq!(sync().gone, [ItemKey::own("q"), ItemKey::own("x")]);
+            }
+            assert_eq!(sync(), Default::default());
+        }
+    }
+
+    #[test]
+    fn another_sources_list_cannot_finish_an_interrupted_kept_playlist_sync() {
+        let (c, wire) = canceled_kept_sync();
+        c.core.source_added("yt".into(), crate::providers::fake::source(String::new(), "yt")).unwrap();
+        wire.unroute("getPlaylists");
+        wire.fail(crate::transport::FailureKind::Connect);
+        let retry = block(c.kept_playlists_sync(crate::transfers::KeptCheck::Opened));
+        assert!(retry.is_err(), "{retry:?}");
+        assert_eq!(nori_transfers::kept::kept(&mut c.core.db.lock()).unwrap(), ["p", "q"]);
+    }
+
+    #[test]
+    fn an_unreadable_kept_playlist_delays_only_its_members_removals() {
+        let (_dir, group, a, b) = crate::sources::tests::saved_group();
+        for (id, wire) in [("a", &a), ("b", &b)] {
+            let member = group.core.source(id).unwrap();
+            member.core.download_playlist("p".into(), vec![]).unwrap();
+            member.core.download_playlist("q".into(), vec![Song::only_id("x".into())]).unwrap();
+            wire.route("getPlaylists", KEPT_PAIR);
+        }
+        a.fail(crate::transport::FailureKind::Connect);
+        playlist_holds(&a, "q", &["new"]);
+        playlist_holds(&b, "p", &[]);
+        playlist_holds(&b, "q", &[]);
+        let change = block(group.kept_playlists_sync(crate::transfers::KeptCheck::Opened)).unwrap();
+        assert_eq!(change.queued.fresh, [ItemKey { source: Some("a".into()), id: "new".into() }]);
+        assert_eq!(change.gone, [ItemKey { source: Some("b".into()), id: "x".into() }]);
+    }
+
+    #[test]
+    fn an_older_kept_playlist_sync_cannot_finish_a_newer_move() {
+        use crate::transfers::KeptCheck::Opened;
+        use futures_util::FutureExt;
+        let (dir, group, wire, _) = crate::sources::tests::saved_group();
+        let first = group.core.source("a").unwrap();
+        first.core.download_playlist("p".into(), vec![Song::only_id("x".into())]).unwrap();
+        first.core.download_settle(vec![ItemKey::own("x")], vec![true]).unwrap();
+        first.core.download_playlist("q".into(), vec![]).unwrap();
+        wire.route("getPlaylists", KEPT_PAIR);
+        playlist_holds(&wire, "p", &["x"]);
+        playlist_holds(&wire, "q", &[]);
+        *wire.held_route.lock() = Some("id=q".into());
+        let mut old = std::pin::pin!(first.kept_playlists_sync(Opened));
+        assert!(old.as_mut().now_or_never().is_none());
+        assert!(wire.asked().last().unwrap().contains("id=q"));
+
+        // The same profile can open again on a different connection to the same rows.
+        let saved = crate::settings::SavedServer { id: "a".into(), url: "http://a".into(), user: "u".into(), password: "p".into(), ..Default::default() };
+        let second = group.core.clone().open_source(dir.join("nori.db").display().to_string(), saved, wire.clone(), crate::covers::CoverNet::new()).unwrap();
+        playlist_holds(&wire, "p", &[]);
+        let mut new = std::pin::pin!(second.kept_playlists_sync(Opened));
+        assert!(new.as_mut().now_or_never().is_none());
+        wire.release();
+        assert_eq!(block(old).unwrap(), Default::default());
+        playlist_holds(&wire, "q", &["x"]);
+        assert_eq!(block(new).unwrap(), Default::default());
+        playlist_holds(&wire, "q", &[]);
+        assert_eq!(block(second.kept_playlists_sync(Opened)).unwrap().gone, [ItemKey::own("x")]);
+    }
+
+    #[test]
+    fn a_canceled_kept_playlist_sync_cannot_claim_a_new_standalone_download() {
+        let (c, _wire) = canceled_kept_sync();
+        let x = ItemKey::own("x");
+        c.core.download_settle(vec![x.clone()], vec![false]).unwrap();
+        let queued = c.core.download_queue(vec![Song::only_id("x".into())]).unwrap();
+        assert_eq!(queued.fresh, std::slice::from_ref(&x));
+        c.core.download_settle(queued.fresh, vec![true]).unwrap();
+        c.core.download_playlist("q".into(), vec![Song::only_id("q".into()), Song::only_id("x".into())]).unwrap();
+        assert_eq!(block(c.kept_playlists_sync(crate::transfers::KeptCheck::Opened)).unwrap(), Default::default());
+        assert!(c.core.download_finished(&x).unwrap());
+    }
+
+    #[test]
+    fn a_kept_playlist_sync_retries_removal_after_a_database_error() {
+        let (c, _wire) = pair_losing_x();
+        let sync = || block(c.kept_playlists_sync(crate::transfers::KeptCheck::Opened));
+        c.core.db.lock().execute_batch(
+            "CREATE TEMP TRIGGER fail_q BEFORE UPDATE ON kept_songs WHEN new.playlist='q'
+             BEGIN SELECT RAISE(ABORT, 'q failed'); END;",
+        ).unwrap();
+        assert!(sync().is_err());
+        c.core.db.lock().execute_batch("DROP TRIGGER fail_q").unwrap();
+        assert_eq!(sync().unwrap().gone, [ItemKey::own("x")]);
+        assert_eq!(sync().unwrap(), Default::default());
+    }
+
     /// Keeping up a playlist edited here reads it once: its open page and the "Add to playlist" picker
     /// show that answer. One that fails, or holds no playlist, lets no download go.
     #[test]
@@ -1334,6 +1677,52 @@ pub(crate) mod tests {
         assert_eq!(fake.asked().len(), asked);
     }
 
+    /// A start offers the kept answer before the server is asked: not one from before this device's last push.
+    #[test]
+    fn a_queue_kept_from_before_a_push_is_not_offered() {
+        let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+        let holds = |by: &str, current: &str| {
+            fake.answer(&format!(r#"{{"subsonic-response":{{"status":"ok","playQueue":{{"current":"{current}","position":3000,"changedBy":"{by}","entry":[{{"id":"a","isDir":false}},{{"id":"b","isDir":false}},{{"id":"c","isDir":false}}]}}}}}}"#));
+        };
+        let push = |id: &str| {
+            c.core.session.set(vec![ItemKey::own("a"), ItemKey::own("b"), ItemKey::own("c")], Some(2), false, None);
+            fake.answer(crate::client::tests::OK);
+            block(c.playlist_push(Some(ItemKey::own(id)), 3000)).unwrap();
+        };
+        push("a");
+        holds("nori", "a");
+        assert_eq!(block(c.queue_offer(false, None)).unwrap(), None, "pushed from here");
+        push("b");
+        assert_eq!(c.queue_offer_kept(false, None).unwrap(), None, "its own, from before");
+
+        holds("NavidromeUI", "a");
+        assert!(block(c.queue_offer(false, None)).unwrap().is_some());
+        assert!(c.queue_offer_kept(false, None).unwrap().is_some(), "still the server's");
+        push("b");
+        assert_eq!(c.queue_offer_kept(false, None).unwrap(), None, "the server holds this device's now");
+
+        // A push the server refused leaves its queue as it was.
+        holds("NavidromeUI", "a");
+        assert!(block(c.queue_offer(false, None)).unwrap().is_some());
+        fake.answer(r#"{"subsonic-response":{"status":"failed","error":{"code":70,"message":"no"}}}"#);
+        assert!(block(c.playlist_push(Some(ItemKey::own("c")), 3000)).is_err());
+        assert!(c.queue_offer_kept(false, None).unwrap().is_some());
+
+        // Pushed while the server was being asked: its answer from before is neither offered nor kept.
+        *fake.held_route.lock() = Some("getPlayQueue".into());
+        let asks = c.queue_offer(false, None);
+        let pushes = async {
+            c.core.session.set(vec![ItemKey::own("a"), ItemKey::own("b"), ItemKey::own("c")], Some(2), false, None);
+            fake.answer(crate::client::tests::OK);
+            c.playlist_push(Some(ItemKey::own("c")), 3000).await.unwrap();
+            holds("NavidromeUI", "b");
+            holds("nori", "c");
+            fake.release();
+        };
+        assert_eq!(block(futures_util::future::join(asks, pushes)).0.unwrap(), None);
+        assert_eq!(c.queue_offer_kept(false, None).unwrap(), None);
+    }
+
     #[test]
     fn a_mix_unread_offline_is_drawn_again() {
         let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
@@ -1361,6 +1750,32 @@ pub(crate) mod tests {
         c.core.history_clear().unwrap();
         assert!(top().is_empty());
         assert_eq!(fake.asked().len(), 1);
+    }
+
+    #[test]
+    fn refusing_a_repeated_favorite_updates_the_first_presses_observer() {
+        use futures_util::FutureExt;
+        struct Silent;
+        impl StarsShown for Silent { fn moved(&self) {} }
+        let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+        let seen = Arc::new(Marks(Default::default(), c.core.clone()));
+        let refused = r#"{"subsonic-response":{"status":"failed","error":{"code":70,"message":"no"}}}"#;
+        for ui_first in [true, false] {
+            c.core.stars.lock().insert(Starrable::Song, "lib-refused".into(), true);
+            *fake.held.lock() = true;
+            let mut ui = std::pin::pin!(c.star(Starrable::Song, "lib-refused".into(), false, seen.clone()));
+            assert!(ui.as_mut().now_or_never().is_none());
+            let mut plugin = std::pin::pin!(c.star(Starrable::Song, "lib-refused".into(), false, Arc::new(Silent)));
+            assert!(plugin.as_mut().now_or_never().is_none());
+            fake.release();
+            let mut presses = [ui, plugin];
+            if !ui_first { presses.reverse(); }
+            for press in presses {
+                fake.answer(refused);
+                assert!(block(press).is_err());
+            }
+            assert_eq!(seen.0.lock().last(), Some(&Some(true)));
+        }
     }
 
     #[test]

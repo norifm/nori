@@ -142,7 +142,9 @@ data class DeviceRow(
 }
 
 /** A line for the snackbar about the device that just connected, with the one thing it offers to do. */
-data class EqNotice(val message: String, val action: String, val source: dev.nori.music.ffi.devices.CurveNotice)
+data class EqNotice(val message: String, val action: String, val notice: DeviceSound.Notice) {
+    val source get() = notice.source
+}
 
 data class SyncUi(val running: Boolean = false, val indexed: IngestStats = IngestStats(0u, 0u, 0u, 0u), val error: String? = null)
 
@@ -590,6 +592,9 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     /** Opens the profile in use again after it did not open. */
     fun retryOpen() = nori.retryOpen()
 
+    /** Counts what sync brought ([dev.nori.music.Nori.syncs]). */
+    val syncs: StateFlow<Int> = nori.syncs
+
     /** What each saved profile that doesn't open here waits for, by its id: a list shows those unavailable. */
     val profileWaits: StateFlow<Map<String, dev.nori.music.ffi.ProfileWait>> =
         combine(prefs.map { it.servers to it.pluginsOff }.distinctUntilChanged(), nori.plugins.cards, nori.plugins.providers) { (servers, _), _, _ -> servers }
@@ -668,12 +673,28 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
         }
     }
 
+    private val _refusedLogin = MutableStateFlow<SavedServer?>(null)
+
+    /** The profile whose server came to refuse its login, until the question to sign in again is answered. */
+    val refusedLogin: StateFlow<SavedServer?> = _refusedLogin
+
+    fun refusedLoginAnswered() {
+        _refusedLogin.value = null
+    }
+
     // Each time the open profile's rules change (it opened, or its account changed under it), a session the
     // provider ended offers to sign in again, until told not to, and closes once it is back (the core's `sign_in_due`);
     // the profile keeps the account's picture as it is now.
     init {
         viewModelScope.launch {
+            var before: Pair<String, dev.nori.music.ffi.library.ProfileRules>? = null
             nori.reportedRules.collect { reported ->
+                val known = before?.takeIf { it.first == reported?.first }?.second?.signedOut.orEmpty()
+                before = reported
+                val signedOut = reported?.second?.signedOut.orEmpty()
+                val refused = signedOut.firstOrNull { it !in known }
+                if (refused != null) _refusedLogin.value = prefs.value.servers.firstOrNull { it.id == refused }
+                else _refusedLogin.update { asked -> asked?.takeIf { it.id in signedOut } }
                 if (reported != null) {
                     logged("sign-in due") { nori.signInDue(null)?.let(::signInOn) }
                     logged("account picture") { nori.keepAccountPicture() }
@@ -1185,31 +1206,31 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     }
 
     /** What to say about the device that just connected; only while it is still the one playing. */
-    val eqNotice: StateFlow<EqNotice?> = combine(devices.notice, currentOutput) { n, current ->
+    val eqNotice: StateFlow<EqNotice?> = combine(devices.notice, currentOutput) { notice, current ->
         // Only about the device still playing; the words are Say's.
-        val (output, text) = when (n) {
+        val (output, text) = when (val n = notice?.source) {
             is dev.nori.music.ffi.devices.CurveNotice.Offer -> n.output to dev.nori.music.app.ui.say.deviceNotice(true, n.entry.name)
             is dev.nori.music.ffi.devices.CurveNotice.Applied -> n.output to dev.nori.music.app.ui.say.deviceNotice(false, n.curve)
             null -> null to null
         }
-        if (n == null || text == null || output != current) null else EqNotice(text.first, text.second, n)
+        if (notice == null || text == null || output != current) null else EqNotice(text.first, text.second, notice)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     /** The notice is on screen now, so it is not shown again. */
-    fun eqNoticeShown(n: EqNotice) = devices.consume(n.source)
+    fun eqNoticeShown(n: EqNotice) = devices.consume(n.notice)
 
     /** "Apply" on an offer, "Undo" on a curve applied without asking. */
     fun eqNoticeAction(n: EqNotice) = viewModelScope.launch {
-        when (val src = n.source) {
+        when (n.source) {
             is dev.nori.music.ffi.devices.CurveNotice.Offer -> try {
-                devices.accept(src)
+                devices.answer(n.notice)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
                 dev.nori.music.NoriLog.w("AutoEQ offer", e)
                 _autoEq.update { it.copy(task = AutoEqTask.Failed(describeConnectionError(e))) }
             }
-            is dev.nori.music.ffi.devices.CurveNotice.Applied -> logged("AutoEQ undo") { devices.undo(src) }
+            is dev.nori.music.ffi.devices.CurveNotice.Applied -> logged("AutoEQ undo") { devices.answer(n.notice) }
         }
     }
 
@@ -1337,7 +1358,7 @@ fun sourceName(prefs: StoredPrefs, p: SavedServer, pluginNames: Map<String, Stri
 /** What [member] is called among [members], its group's (the core's `member_label`), else its provider's name ([pluginNames] for a plugin's). */
 fun memberName(members: List<SavedServer>, member: SavedServer, pluginNames: Map<String, String>): String =
     dev.nori.music.ffi.settings.memberLabel(members, member).ifBlank {
-        dev.nori.music.app.ui.say.provider(member.kind, (member.kind as? dev.nori.music.ffi.settings.ServerKind.Plugin)?.id?.let(pluginNames::get)).name
+        dev.nori.music.app.ui.say.provider(member.kind, (member.kind as? dev.nori.music.ffi.settings.ServerKind.Plugin)?.let { pluginNames[it.id] ?: dev.nori.music.ffi.settings.pluginCalled(member) }).name
     }
 
 /** The most read of a file picked to be restored or imported: a video picked by mistake is no backup, cut short or whole. */

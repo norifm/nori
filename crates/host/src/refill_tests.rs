@@ -42,7 +42,7 @@ fn caught_up(s: &Session) {
 
 #[test]
 fn late_autofill_respects_playback_and_new_queues() {
-    for action in ["ended", "paused", "replaced", "stale_resume"] {
+    for action in ["ended", "paused", "repeat", "replaced", "stale_resume", "canceled", "sleep", "replay"] {
         let dir = nori_testdir::TempDir::new("host-refill");
         let prefs = nori_core::settings_store::Settings::new();
         let mut p = prefs.open(&dir.join("app.db").to_string_lossy()).unwrap();
@@ -75,14 +75,32 @@ fn late_autofill_respects_playback_and_new_queues() {
         // The session's own request, which this test answers itself (`filled`) once the queue has moved on.
         assert!(asked.recv_timeout(nori_testdir::STUCK).is_ok(), "the album begins its autofill request");
         let previous_end = s.core.session.playlist(|p| p.seqs()[1]);
-        if action == "paused" {
+        if action == "repeat" {
+            s.repeat(nori_core::rules::REPEAT_ALL);
+        } else if action == "paused" {
             time.run(Duration::from_millis(1_200));
             s.engine.pause();
             assert!(time.until(Duration::from_secs(2), || s.engine.status().state == State::Paused));
             // The pause fades out before the sound stops.
             time.run(Duration::from_millis(500));
         } else {
+            if matches!(action, "sleep" | "canceled" | "replay") {
+                assert!(time.until(Duration::from_secs(3), || card.secs() >= 1.3));
+                let timer = nori_core::menus::SleepChoice { minutes: 0, end_of_track: true, songs: 0 };
+                s.sleep_pick(timer);
+                if action == "canceled" {
+                    s.sleep_pick(nori_core::menus::SleepChoice { end_of_track: false, ..timer });
+                }
+            }
             assert!(time.until(Duration::from_secs(5), || s.engine.status().state == State::Ended));
+        }
+        if action == "replay" {
+            // Seeking back after the timer replays the last song. Its next end is natural.
+            let before = card.heard.lock().len();
+            s.engine.go_to(1, 0);
+            assert!(time.until(Duration::from_secs(3), || card.heard.lock().len() >= before + 88_200));
+            assert!((card.last_second_hz() - 440.0).abs() <= 1.0);
+            assert!(time.until(Duration::from_secs(2), || s.engine.status().state == State::Ended));
         }
         if action == "replaced" {
             let before = card.heard.lock().len();
@@ -109,14 +127,22 @@ fn late_autofill_respects_playback_and_new_queues() {
         time.run(Duration::from_secs(2));
         let heard = card.heard.lock().len() - before;
         let ids = s.core.session.playlist(|p| p.ids().to_vec());
-        s.close();
         match action {
-            "ended" => assert!(heard >= 88_200, "late autoplay must produce the next song: heard {heard} samples"),
+            "ended" | "canceled" | "replay" => assert!(heard >= 88_200, "late autoplay must produce the next song: heard {heard} samples"),
+            "sleep" => {
+                assert_eq!(s.sleep(), nori_core::sleep::Sleep::Off);
+                assert_eq!(heard, 0, "a late refill must not undo the sleep timer");
+                s.next();
+                assert!(time.until(Duration::from_secs(2), || card.heard.lock().len() >= before + 88_200));
+                assert!((card.last_second_hz() - 660.0).abs() <= 1.0, "Next plays the appended song");
+            }
             "paused" => assert_eq!(heard, 0, "autoplay preserves an explicit pause"),
+            "repeat" => assert_eq!(ids, [ItemKey::own("a"), ItemKey::own("b")], "repeat all keeps the original album"),
             "replaced" => assert_eq!(ids, [nori_core::ItemKey::own("d")], "the old album's refill leaves the new queue alone"),
             "stale_resume" => assert_eq!(heard, 0, "the same song in a new queue has a different entry"),
             _ => unreachable!(),
         }
+        s.close();
     }
 }
 
@@ -154,6 +180,86 @@ fn session_opening(dir: &nori_testdir::TempDir, url: &str, card: &Card, clock: V
     keep_downloads(&s, &songs);
     s.core.session.register(songs.clone());
     (s, songs)
+}
+
+/// Hold the plugin worker until the session has handled the end event and run the task it spawned
+/// (one `caught_up` for each). The next worker call completes only after the plugin's answer.
+#[test]
+fn a_late_plugin_pick_plays_only_after_the_queue_that_ended() {
+    use nori_core::rules::{REPEAT_ALL, REPEAT_OFF, REPEAT_ONE};
+    enum Action {
+        Unchanged,
+        Replace(usize),
+        Repeat(u8),
+        OffAgain,
+    }
+    use Action::*;
+
+    for action in [Unchanged, Replace(0), Replace(1), Repeat(REPEAT_ALL), Repeat(REPEAT_ONE), OffAgain] {
+        let dir = nori_testdir::TempDir::new("host-plugin-end");
+        let (card, clock) = (Card::new(), Virtual::default());
+        let time = Stepper::new(clock.clone(), card.pull.clone());
+        let plugins = nori_plugins::open(dir.join("plugins"), nori_core::settings_store::Settings::new(), Arc::new(nori_plugins::testing::Quiet));
+        plugins.install(&nori_plugins::testing::fixture("")).unwrap();
+        plugins.turn(nori_plugins::testing::FIXTURE.into(), true);
+        let worker = plugins.worker(nori_plugins::testing::FIXTURE).unwrap();
+        let (s, songs) = session_opening(&dir, "http://127.0.0.1:1", &card, clock, nori_core::providers::Kinds::with_plugins(plugins));
+        let pick = Song { id: "fx-end".into(), ..songs[2].clone() };
+        keep_downloads(&s, &[songs[0].clone(), songs[1].clone(), pick.clone()]);
+        s.core.session.register(vec![pick]);
+        let album = vec![songs[0].clone(), Song { title: "fixture end".into(), ..songs[1].clone() }];
+        s.play(album, 0, false, Some(PageOrigin::new(nori_core::OriginKind::Album, "album")));
+        assert!(time.until(Duration::from_secs(3), || card.secs() >= 1.3));
+
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        worker.post(move |_, _| {
+            let _ = held.recv_timeout(nori_testdir::STUCK);
+            Ok(())
+        });
+        assert!(time.until(Duration::from_secs(3), || s.engine.status().state == State::Ended));
+        caught_up(&s);
+        caught_up(&s);
+        card.heard.lock().clear();
+        match action {
+            Unchanged => {}
+            Replace(index) => s.play(vec![songs[index].clone()], 0, false, None),
+            Repeat(mode) => s.repeat(mode),
+            OffAgain => {
+                s.repeat(REPEAT_ALL);
+                s.repeat(REPEAT_OFF);
+            }
+        }
+        release.send(()).unwrap();
+        assert_eq!(nori_tasks::block_on(worker.call(|_, _| Ok(1))), Some(1));
+        caught_up(&s);
+        time.clock.woke_engine();
+        time.run(Duration::from_secs(2));
+        let ids = s.core.session.playlist(|p| p.ids().to_vec());
+        if let Repeat(mode) = action {
+            assert_eq!(card.secs(), 0.0, "changing repeat leaves the ended queue stopped");
+            s.resume();
+            let next = if mode == REPEAT_ALL { 220.0 } else { 440.0 };
+            for (i, expected) in [440.0, next, 440.0, next].into_iter().enumerate() {
+                assert!(time.until(Duration::from_secs(2), || card.secs() >= (i + 1) as f64));
+                // A pull can cross into the next tone by part of a block.
+                let heard = card.last_second_hz();
+                assert!((heard - expected).abs() <= 4.0, "expected {expected} Hz, heard {heard} Hz");
+            }
+            s.close();
+            assert_eq!(ids, [songs[0].key(), songs[1].key()], "repeat keeps the original album");
+            continue;
+        }
+        let heard = card.last_second_hz();
+        s.close();
+        let expected = if let Replace(index) = action {
+            assert_eq!(ids, [songs[index].key()]);
+            220.0 * (index + 1) as f64
+        } else {
+            assert_eq!(ids, [songs[0].key(), songs[1].key(), ItemKey::own("fx-end")]);
+            660.0
+        };
+        assert!((heard - expected).abs() <= 1.0, "expected {expected} Hz, heard {heard} Hz");
+    }
 }
 
 /// The media keys are the session's controls: play on a queue restored but never started starts it
@@ -310,8 +416,14 @@ fn an_audio_device_connecting_plays_while_the_switch_is_on() {
     s.setting("playOnBluetooth", "true").expect("a setting");
     assert_eq!(*radio.0.lock().unwrap(), [true]);
     let speaker = nori_plugins::BtDevice { id: "CAR".into(), name: "Car".into(), services: vec!["0000110b-0000-1000-8000-00805f9b34fb".into()], vendor: None, product: None };
-    plugins.bluetooth_connected(speaker);
+    plugins.bluetooth_connected(speaker.clone());
     assert!(time.until(Duration::from_secs(2), || s.engine.status().state == State::Playing), "the queue plays");
+    plugins.bluetooth_disconnected(speaker.id.clone());
+    s.engine.pause();
+    assert!(time.until(Duration::from_secs(2), || s.engine.status().state == State::Paused));
+    plugins.bluetooth_connected(nori_plugins::BtDevice { services: Vec::new(), ..speaker.clone() });
+    plugins.bluetooth_connected(speaker);
+    assert!(time.until(Duration::from_secs(2), || s.engine.status().state == State::Playing), "the queue plays with late audio services");
     s.setting("playOnBluetooth", "false").expect("a setting");
     assert_eq!(*radio.0.lock().unwrap(), [true, false]);
     s.close();
@@ -353,6 +465,72 @@ fn playlist_server(entries: &'static [&'static str]) -> String {
         }
     });
     url
+}
+
+#[test]
+fn a_playlist_queued_while_filling_appends_every_row_in_the_picked_order() {
+    use nori_core::browse::{PlaylistSongOrder, PlaylistSongSort};
+    let dir = nori_testdir::TempDir::new("host-queue-playlist");
+    let url = playlist_server(&["c", "a", "b", "a"]);
+    let (card, clock) = (Card::new(), Virtual::default());
+    let (s, songs) = session_of_songs(&dir, &url, &card, clock.clone());
+    s.play(vec![songs[3].clone()], 0, false, None);
+    let order = PlaylistSongOrder { sort: PlaylistSongSort::Title, reversed: false };
+    s.enqueue_later(Fetch::SortedPlaylist("p".into(), crate::PlaylistAt::Source { source: None }, order), false);
+    let core = s.core.clone();
+    assert!(!clock.hang_while(move || core.session.playlist(|p| p.len()) != 5, nori_testdir::STUCK).held());
+    assert_eq!(s.core.session.snapshot().1, ["d", "a", "a", "b", "c"].map(ItemKey::own));
+    s.close();
+}
+
+/// The queue is shared across openings, even when the previous profile is immediately opened again.
+#[test]
+fn a_delayed_playlist_append_stays_with_its_opening() {
+    use nori_core::browse::PlaylistSongOrder;
+    use std::io::Write as _;
+    for back in [false, true] {
+        let dir = nori_testdir::TempDir::new("host-queue-switch");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (asked, held) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for mut c in listener.incoming().flatten() {
+                let mut buf = [0; 4096];
+                let n = c.read(&mut buf).unwrap_or(0);
+                if String::from_utf8_lossy(&buf[..n]).contains("/getPlaylist?") {
+                    let _ = asked.send(c);
+                    break;
+                }
+                let _ = c.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            }
+        });
+        let (a, songs) = session_of_songs(&dir, &url, &Card::new(), Virtual::default());
+        let order = PlaylistSongOrder { reversed: true, ..PlaylistSongOrder::OWN };
+        a.enqueue_later(Fetch::SortedPlaylist("p".into(), crate::PlaylistAt::Source { source: None }, order), false);
+        let mut reply = held.recv_timeout(nori_testdir::STUCK).unwrap();
+        let queue = a.core.session.clone();
+        let old = a.weak();
+        let profile = |id: &str| SavedServer { id: id.into(), url: url.clone(), user: "ann".into(), password: "pw".into(), ..Default::default() };
+        let open = |p, clock| Session::open_on(test_open(queue.clone(), dir.path(), p, Box::new(Card::new())), clock).unwrap();
+        a.close_for(Some(&profile("other")));
+        let clock = Virtual::default();
+        if back {
+            let b = open(profile("other"), Virtual::default());
+            b.close_for(Some(&profile("test")));
+        }
+        let current = open(profile(if back { "test" } else { "other" }), clock.clone());
+        current.enqueue(vec![songs[3].clone()], false);
+        // A whole list may also finish copying while the session it belongs to closes.
+        a.enqueue(vec![Song { title: "stale".into(), ..songs[3].clone() }], false);
+        drop(a);
+        let body = r#"{"subsonic-response":{"status":"ok","version":"1.16.1","playlist":{"id":"p","name":"P","entry":[{"id":"x","title":"X"},{"id":"y","title":"Y"}]}}}"#;
+        write!(reply, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        drop(reply);
+        assert!(!clock.hang_while(move || old.strong_count() != 0, nori_testdir::STUCK).held());
+        assert_eq!(queue.songs(vec![ItemKey::own("d")])[0].title, songs[3].title);
+        assert_eq!(queue.snapshot().1, [ItemKey::own("d")]);
+        current.close();
+    }
 }
 
 #[test]
@@ -420,6 +598,18 @@ fn picking_the_playing_song_as_track_one_replaces_the_queue_without_restarting()
     let heard = card.secs();
     s.close();
     assert!(heard < 7.5, "track one restarted, heard {heard:.1} seconds through track two");
+}
+
+/// The device a queue came from has given it away: this one keeps it even if it dies right after.
+#[test]
+fn a_queue_handed_here_is_saved_at_once() {
+    let dir = nori_testdir::TempDir::new("host-handed");
+    let (s, songs) = session_of_songs(&dir, "http://127.0.0.1:1", &Card::new(), Virtual::default());
+    s.replace(songs[..3].to_vec(), 1, 9_000, false, None, false, 0, None);
+    caught_up(&s);
+    let kept = s.core.load_queue().unwrap();
+    assert_eq!((kept.songs.len(), kept.index, kept.position_ms), (3, 1, 9_000));
+    s.close();
 }
 
 #[test]

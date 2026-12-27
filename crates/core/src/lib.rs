@@ -52,7 +52,7 @@ pub mod report;
 pub mod share;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use parking_lot::{Mutex, RwLock};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -215,6 +215,8 @@ pub struct Core {
     server: RwLock<api::Server>,
     /// The downloads table in memory and the platform's download reports (transfers.rs).
     downloads: Arc<transfers::Downloads>,
+    /// One automatic sync at a time for the playlists kept in these rows.
+    kept_sync: Arc<futures_util::lock::Mutex<()>>,
     /// What the platform's stream cache holds whole (cached.rs).
     cached: cached::Cached,
     /// What the station playing announced last that the library has a cover for, and that cover (radio.rs).
@@ -239,7 +241,7 @@ pub struct Core {
     ratings: Mutex<std::collections::HashMap<String, u8>>,
     remote: Mutex<std::sync::Weak<remote::Remote>>,
     /// Star writes on their way to the source ([`Client::star_marked`]).
-    starring: AtomicU32,
+    starring: Mutex<Vec<library::PendingStar>>,
     cache_revision: AtomicU64,
     /// Scopes paired-library validators to this open database.
     #[cfg(not(target_arch = "wasm32"))]
@@ -351,6 +353,7 @@ impl Core {
 
     /// Drops this session's star marks and the favourites listed: they were another account's.
     pub(crate) fn forget_marks(&self) {
+        self.starring.lock().clear();
         *self.stars.lock() = Default::default();
         *self.listed.lock() = Default::default();
         self.ratings.lock().clear();
@@ -397,11 +400,13 @@ impl Core {
             opened => opened,
         };
         let (db, board) = opened?;
+        let kept_sync = transfers::kept_sync_lock(&db, &server);
         #[cfg(feature = "neural-beats")]
         automix::remove_downloaded_weights(&db_path);
         let db = Arc::new(Mutex::new(db));
         let core = Arc::new(Core {
             downloads: Arc::new(transfers::Downloads::load(&db, &server)?),
+            kept_sync,
             cached: Default::default(),
             id: server,
             db,
@@ -416,7 +421,7 @@ impl Core {
             playlists_here: Mutex::default(),
             ratings: Mutex::default(),
             remote: Mutex::default(),
-            starring: AtomicU32::new(0),
+            starring: Mutex::default(),
             cache_revision: AtomicU64::new(0),
             #[cfg(not(target_arch = "wasm32"))]
             favorites_version: Default::default(),
@@ -466,8 +471,7 @@ impl Core {
             return Ok(found);
         }
         let mut found = db::search(&self.db.lock(), &query, limit)?;
-        found.playlists = search::matching_playlists(self.cached_playlists_own(), &query);
-        found.playlists.truncate(limit as usize);
+        found.playlists = self.local_playlists(&query, limit);
         Ok(found)
     }
 
@@ -612,6 +616,12 @@ impl Core {
 }
 
 impl Core {
+    fn local_playlists(&self, query: &str, limit: u32) -> Vec<Playlist> {
+        let mut found = search::matching_playlists(self.cached_playlists_own(), query);
+        found.truncate(limit as usize);
+        found
+    }
+
     /// Playlists known locally without network I/O: nori's own mixed playlists plus cached server or
     /// local playlists across every source of the profile.
     pub(crate) fn cached_playlists(&self) -> Vec<Playlist> {
@@ -704,6 +714,7 @@ impl Core {
         *self.home.lock() = None;
         self.shelves_answered.lock().clear();
         *self.board.lock() = Default::default();
+        self.starring.lock().clear();
         *self.stars.lock() = Default::default();
         Ok(())
     }

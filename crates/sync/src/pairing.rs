@@ -547,6 +547,7 @@ impl Welcomed {
             None => (Kept::previous_book(&store), true),
         };
         let mut out = Outcome::default();
+        book.keep_pictures(&self.profiles.profiles);
         let book = servers.edit(&mut out, |current| {
             let mut list = current.to_vec();
             let mut book = if rejoining { book.rejoining(&mut list) } else { book };
@@ -784,14 +785,14 @@ impl Admitting {
         let me = Seen { device: group.device.clone(), name: group.name.clone(), kind, last_ms: now_ms, online: false };
         let seen = group.seen.iter().cloned().chain([me]).collect();
         let device = new_device_id();
-        let mut welcome = Welcome { pins: group.roster(), v: VERSION, device: device.clone(), key: group.key.text(), server: group.server.clone(), keep: group.keep.clone(), seen, profiles: own_profiles, auth: self.auth.as_ref().map(AuthKey::text) };
+        let mut welcome = Welcome { pins: group.roster(), v: VERSION, device: device.clone(), key: group.key.text(), server: group.server.clone(), keep: group.keep.clone(), seen, profiles: own_profiles.with_pictures(0), auth: self.auth.as_ref().map(AuthKey::text) };
         let seal = |welcome: &Welcome| {
             let plain = serde_json::to_vec(welcome).expect("a welcome serializes");
             let sealed = shake.lock.seal(&plain, &shake.info("welcome"), Some(&self.lock)).expect("the lock sealed the reveal");
             Meet::Welcome { sealed: b64(&sealed) }.bytes()
         };
         let mut said = seal(&welcome);
-        // Profiles too many for one frame come through sync instead.
+        // Profiles too large for one frame come through sync instead, as every picture does.
         if said.len() > WELCOME_BYTES {
             welcome.profiles = Changes::default();
             said = seal(&welcome);

@@ -242,6 +242,31 @@ fn a_kept_playlist_follows_the_server() {
     assert_eq!(block(client.kept_playlists_sync(nori_core::transfers::KeptCheck::Opened)).unwrap(), Default::default(), "let go");
 }
 
+#[test]
+fn moving_a_song_between_kept_playlists_preserves_its_download() {
+    use nori_core::transfers::KeptCheck;
+    for (from, to) in [("q", "p"), ("p", "q")] {
+        let server = Server::new();
+        *server.playlists.lock() = vec![(from, vec!["s1", "s2"]), (to, vec!["s3"])];
+        let (core, client) = logged_in(&server);
+        for id in [from, to] {
+            let songs = block(client.playlist_songs_of(id.into())).unwrap();
+            core.download_playlist(id.into(), songs).unwrap();
+        }
+        core.download_settle(["s1", "s2", "s3"].map(ItemKey::own).to_vec(), vec![true; 3]).unwrap();
+        let sync = || block(client.kept_playlists_sync(KeptCheck::Opened)).unwrap();
+
+        *server.playlists.lock() = vec![(from, vec!["s2"]), (to, vec!["s3", "s1"])];
+        assert_eq!(sync(), Default::default(), "{from} to {to} needs no removal or download");
+        let offline = core.downloaded_playlist(to.into(), None, false).unwrap().unwrap();
+        assert_eq!(offline.songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["s3", "s1"]);
+
+        server.playlists.lock()[1].1.pop();
+        assert_eq!(sync().gone, [ItemKey::own("s1")], "the last kept playlist let it go");
+        assert_eq!(sync(), Default::default());
+    }
+}
+
 /// A kept playlist this device edits follows at once; coming back in sight looks at the server again
 /// only after half an hour.
 #[test]

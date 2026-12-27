@@ -291,16 +291,16 @@ impl Allowed {
 impl Client {
     /// What a plugin plays when the queue ended (it played out, nothing refilled it): songs to append
     /// and play, which may be provider songs only as autofill's may. Empty while no plugin decides.
-    pub async fn queue_ended(&self) -> Refill {
-        let Some(d) = self.core.session.deciders() else { return Refill::default() };
-        let last = self.core.session.autofill_seed().and_then(|id| self.core.session.song(&id));
-        let Some(named) = d.queue_ended(last.as_ref()).await else { return Refill::default() };
+    pub async fn queue_ended(&self, last: Option<ItemKey>) -> Vec<Song> {
+        let Some(d) = self.core.session.deciders() else { return Vec::new() };
+        let last = last.and_then(|id| self.core.session.song(&id));
+        let Some(named) = d.queue_ended(last.as_ref()).await else { return Vec::new() };
         let (remote, live) = self.settings().in_effect(|p| (p.auto_fill_remote, p.auto_fill_live));
         let allowed = Allowed { remote, live };
         let left_out = self.live_left_out(allowed).into_iter().collect();
         let songs = self.resolved(named, &[], &left_out, allowed).await;
         self.core.session.register(songs.clone());
-        Refill { songs, after: self.core.session.end_entry(), ..Refill::default() }
+        songs
     }
 
     /// What to append after the queue's end, per the autofill settings. Empty on failure or an unknown seed.
@@ -536,8 +536,8 @@ pub(crate) mod tests {
         let got = block(c.autofill_as(Some(AutoFillKind::Songs), AutoFillBasis::Similar, false));
         assert_eq!(ids(&got.songs), ["pf-lib"], "no provider song, nothing queued twice");
         assert_eq!(got.picked, None, "not the rotation's");
-        let got = block(c.queue_ended());
-        assert_eq!(ids(&got.songs), ["pf-seed", "pf-lib"]);
+        let got = block(c.queue_ended(c.core.session.queue_end().last));
+        assert_eq!(ids(&got), ["pf-seed", "pf-lib"]);
 
         // Only provider songs: nori's own fill stands.
         c.core.session.use_deciders(Some(std::sync::Arc::new(Naming(names(&["ext-pf"])))));
@@ -666,7 +666,7 @@ pub(crate) mod tests {
         live_off(&c);
         c.core.session.use_deciders(Some(std::sync::Arc::new(Naming(vec!["lv-1".into(), "st-1".into()]))));
         assert_eq!(ids(&block(c.autofill_as(Some(AutoFillKind::Songs), AutoFillBasis::Similar, false)).songs), ["st-1"]);
-        assert_eq!(ids(&block(c.queue_ended()).songs), ["st-1"]);
+        assert_eq!(ids(&block(c.queue_ended(c.core.session.queue_end().last))), ["st-1"]);
 
         // A shuffle of the library goes on as it began.
         let (c, fake) = library();

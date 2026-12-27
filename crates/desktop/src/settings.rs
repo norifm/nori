@@ -198,6 +198,8 @@ const NEW_GROUP: &str = "new-group";
 pub const GROUP_NAME: &str = "group-name";
 /// The name field asking what to call the group two profiles dropped on each other make.
 pub const GROUPING_NAME: &str = "grouping-name";
+/// The ask sheet opening the form of the profile whose id follows: its server refuses its login.
+pub const SIGN_IN_AGAIN: &str = "sign-in-again:";
 /// The ask sheet removing the group whose last member is moving out.
 pub const EMPTYING_GROUP: &str = "emptying-group";
 /// A place in the Move to group dialog: its place among those offered (`profile_places`) after it.
@@ -824,6 +826,9 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
             let unavailable = kinds.waits(sv.clone()) == Some(nori_core::providers::ProfileWait::NoPlugins);
             if unavailable {
                 detail = words::unavailable().to_string();
+            } else if f.rules.signed_out.contains(&sv.id) {
+                let who = std::mem::take(&mut detail);
+                detail = [who.as_str(), tr("Signed out")].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" · ");
             }
             // A jam guest switches between the profiles; changing them is not its to do.
             let edits = f.rules.settings.contains(&nori_core::settings_pages::SettingsPart::ServerOptions);
@@ -2049,7 +2054,7 @@ pub fn profile_mark(p: &Plugged, sv: &SavedServer, label: &str) -> Mark {
 
 /// The profiles menu's lines: the groups and the profiles in no group, in their saved order, a group's
 /// line its members, the one in use marked where it stands.
-pub fn profile_items(p: &Plugged, prefs: &StoredPrefs, kinds: &Kinds, libraries_elsewhere: &[String]) -> Vec<crate::ProfileItem> {
+pub fn profile_items(p: &Plugged, prefs: &StoredPrefs, kinds: &Kinds, libraries_elsewhere: &[String], signed_out: &[String]) -> Vec<crate::ProfileItem> {
     nori_core::settings::profiles_listed(prefs.servers.clone())
         .iter()
         .map(|sv| {
@@ -2062,6 +2067,7 @@ pub fn profile_items(p: &Plugged, prefs: &StoredPrefs, kinds: &Kinds, libraries_
                     Some(line) => words::members_line(&line, kinds),
                     None => String::new(),
                 },
+                false if signed_out.contains(&sv.id) => tr("Signed out").to_string(),
                 false if libraries_elsewhere.contains(&sv.id) => tr("On another device").to_string(),
                 false if who == title => where_,
                 false => who,
@@ -3474,9 +3480,10 @@ mod tests {
     fn the_profiles_menu_keeps_the_saved_order() {
         let sv = |id: &str| SavedServer { id: id.into(), name: id.to_uppercase(), url: format!("http://{id}"), ..Default::default() };
         let prefs = StoredPrefs { servers: vec![sv("a"), sv("b"), sv("c")], active_server_id: "b".into(), ..Default::default() };
-        let items = profile_items(&Plugged::default(), &prefs, &Kinds::builtin(), &[]);
+        let items = profile_items(&Plugged::default(), &prefs, &Kinds::builtin(), &[], &["b".into()]);
         let lines: Vec<(String, bool)> = items.iter().map(|i| (i.title.to_string(), i.on)).collect();
         assert_eq!(lines, [("A".into(), false), ("B".into(), true), ("C".into(), false)]);
+        assert_eq!(items.iter().map(|i| i.detail == "Signed out").collect::<Vec<_>>(), [false, true, false], "the server that refuses its login says so");
     }
 
     /// The picker offers every icon in its order, each as the circle would show it, the provider's named for it,

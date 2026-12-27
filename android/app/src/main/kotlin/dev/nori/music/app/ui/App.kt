@@ -556,7 +556,10 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
             }
         }
 
-        if (!guest) SignInFlow(settings, kind)
+        if (!guest) {
+            SignInFlow(settings, kind)
+            RefusedLogin(settings)
+        }
 
         // The debug build's test bridge drives the app through this (src/debug TestDriver.kt); every
         // other build has an empty one (src/noTest), so a release carries none of it.

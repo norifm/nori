@@ -105,7 +105,8 @@ async function join(link) {
     return;
   }
   await pane(guest, "devices");
-  await guest.click("#jam-join-open");
+  // The pane slides in: a locator waits until the button stands still.
+  await guest.locator("#jam-join-open").click();
   await guest.waitForSelector("#jam-link");
   await guest.type("#jam-link", link);
   await guest.keyboard.press("Enter");

@@ -30,6 +30,11 @@ pub struct Client {
     pub(crate) guests_songs: parking_lot::Mutex<Vec<crate::providers::hosted::GuestsSong>>,
     /// Held while an address is chosen: the requests of an opening page wait for one choice.
     pub(crate) choosing: futures_util::lock::Mutex<()>,
+    /// Held while the server is asked what it makes of the login ([`Client::login_since`]).
+    pub(crate) login_asking: futures_util::lock::Mutex<()>,
+    /// When a server that refuses the login was last asked anything (`LOGIN_REST`).
+    pub(crate) login_tried: parking_lot::Mutex<Option<nori_time::Instant>>,
+    pub(crate) login_known: parking_lot::Mutex<Option<crate::providers::subsonic::lockout::Known>>,
     /// This device's networks ([`crate::remote::own_nets`]).
     pub(crate) nets: parking_lot::Mutex<fn() -> Vec<nori_remote::lan::Net>>,
     /// State shared between lyrics lookups (failing services, YouTube matches).
@@ -144,7 +149,9 @@ impl Client {
 impl Client {
     #[cfg_attr(feature = "ffi", uniffi::constructor)]
     pub fn new(core: Arc<Core>, transport: Arc<dyn Transport>, covers: Arc<crate::covers::CoverNet>) -> Arc<Self> {
-        Arc::new_cyclic(|me| Client { me: me.clone(), core, transport, covers, profile: RwLock::new(NetProfile::default()), second: AtomicBool::new(false), chosen_on: Default::default(), choosing: Default::default(), #[cfg(not(target_arch = "wasm32"))] guests_songs: Default::default(), nets: parking_lot::Mutex::new(crate::remote::own_nets), lyrics: Default::default(), prefetch: Default::default(), replaying: Default::default(), row_edits: Default::default(), dropped: Default::default(), car: Default::default(), autoeq_fetching: AtomicBool::new(false), autoeq_failed_ms: Default::default(), labs_failed_ms: Default::default(), kept_checked_ms: Default::default(), favourites_missed: Default::default(), syncing: AtomicBool::new(false), sync_wanted: AtomicBool::new(false), sync_asked: AtomicBool::new(false), sync_whole: AtomicBool::new(false), scrobbling: AtomicBool::new(false) })
+        let client = Arc::new_cyclic(|me| Client { me: me.clone(), core, transport, covers, profile: RwLock::new(NetProfile::default()), second: AtomicBool::new(false), chosen_on: Default::default(), choosing: Default::default(), login_asking: Default::default(), login_tried: Default::default(), login_known: Default::default(), #[cfg(not(target_arch = "wasm32"))] guests_songs: Default::default(), nets: parking_lot::Mutex::new(crate::remote::own_nets), lyrics: Default::default(), prefetch: Default::default(), replaying: Default::default(), row_edits: Default::default(), dropped: Default::default(), car: Default::default(), autoeq_fetching: AtomicBool::new(false), autoeq_failed_ms: Default::default(), labs_failed_ms: Default::default(), kept_checked_ms: Default::default(), favourites_missed: Default::default(), syncing: AtomicBool::new(false), sync_wanted: AtomicBool::new(false), sync_asked: AtomicBool::new(false), sync_whole: AtomicBool::new(false), scrobbling: AtomicBool::new(false) });
+        client.covers.serves(&client);
+        client
     }
 
     /// Sets the profile's addresses, folder and bitrate cap.

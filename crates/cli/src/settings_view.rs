@@ -1956,6 +1956,9 @@ fn row_of(r: settings_pages::SettingsRow, p: &StoredPrefs, s: &SettingsState, f:
             let who = who.map(|w| if w.is_empty() { no_user.to_string() } else { w });
             let mut parts: Vec<String> = Vec::new();
             parts.extend(who.filter(|w| !w.is_empty()));
+            if f.rules.signed_out.contains(&sv.id) {
+                parts.push(tr("signed out").to_string());
+            }
             parts.push(if active { tr("in use") } else { tr("not in use") }.to_string());
             if sv.wifi_only {
                 parts.push(tr("Wi-Fi only").to_string());
