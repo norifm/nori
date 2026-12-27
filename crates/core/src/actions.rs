@@ -113,11 +113,24 @@ impl Client {
 impl Core {
     /// The finished download `id`, as stored.
     pub fn download_song(&self, id: &ItemKey) -> Option<Song> {
+        self.download_row(id, true).ok().flatten()
+    }
+
+    /// The song to retry, if its download is still failed.
+    pub fn download_failed_song(&self, id: &ItemKey) -> crate::Result<Option<Song>> {
+        if self.downloads.with(|t| t.phase(id)) != Some(crate::DownloadPhase::Failed) {
+            return Ok(None);
+        }
+        self.download_row(id, false)
+    }
+
+    fn download_row(&self, id: &ItemKey, done: bool) -> crate::Result<Option<Song>> {
         use rusqlite::OptionalExtension;
         let c = self.db.lock();
-        let sql = format!(concat!("SELECT {} FROM downloads i WHERE ", crate::db::of_key!(), " AND done=1"), crate::db::items::SONG);
-        let song = c.prepare_cached(&sql).ok()?.query_row(crate::db::key_params(id), |r| crate::db::items::song(r, 0)).optional().ok()?;
-        song
+        let sql = format!(concat!("SELECT {} FROM downloads i WHERE ", crate::db::of_key!(), " AND done=?3"), crate::db::items::SONG);
+        let (source, song) = crate::db::key_params(id);
+        let mut st = c.prepare_cached(&sql)?;
+        Ok(st.query_row((source, song, done), |r| crate::db::items::song(r, 0)).optional()?)
     }
 
     /// Song `id` as the local index keeps it.

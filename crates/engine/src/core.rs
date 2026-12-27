@@ -829,20 +829,35 @@ impl Downloader {
         self.client.core()
     }
 
-    /// Fetches the queue, `slots` songs at a time; a call while running only fills free slots.
+    /// Starts the whole queue, including earlier failures, `slots` songs at a time.
     pub fn start(self: &Arc<Self>, slots: usize) {
         let mut w = self.work.lock();
         w.failed.clear();
+        self.start_pending(&mut w, slots);
+    }
+
+    /// Starts pending work, retrying only songs the caller queued. A stopped failure can be fresh again.
+    pub fn start_queued(self: &Arc<Self>, slots: usize, queued: &transfers::DownloadQueued) {
+        let mut w = self.work.lock();
+        for id in queued.again.iter().chain(&queued.fresh) {
+            w.failed.remove(id);
+        }
+        self.start_pending(&mut w, slots);
+    }
+
+    fn start_pending(self: &Arc<Self>, w: &mut Work, slots: usize) {
         w.away.clear();
         w.returning.clear();
         w.slots = slots.max(1);
         w.metered = self.client.metered();
-        let pending = self.pending();
+        let mut pending = self.pending();
+        // Failed rows are unfinished too. Marking them queued would erase their failure reasons.
+        pending.retain(|id| !w.failed.contains(id));
         let now = nori_core::db::now_ms();
         for id in pending.iter().filter(|id| !w.busy.contains(*id)) {
             self.core().transfers().with(|t| t.followed(id, transfers::QUEUED, now));
         }
-        self.go(&mut w, pending);
+        self.go(w, pending);
     }
 
     /// Puts workers on `pending`, up to the slots.
@@ -1038,7 +1053,7 @@ impl Downloader {
     /// Fetches `id` whole into the store at the download quality, as its one writer: the writer's lock
     /// ([`Store::download_writing`]) is returned, for the caller to hold until the row is settled. A broken
     /// connection is taken up at once where it broke, until [`DOWNLOAD_TRIES`] in a row bring nothing; a
-    /// refused one fails the download until the next [`Downloader::start`], or leaves it waiting where there is
+    /// refused one fails the download until it is requested again, or leaves it waiting where there is
     /// no network ([`Downloader::network_back`]).
     fn fetch(&self, id: &ItemKey) -> Result<std::fs::File, (transfers::DownloadFailure, String)> {
         use transfers::DownloadFailure as Failure;
