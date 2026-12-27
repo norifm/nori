@@ -19,6 +19,7 @@ pub(in crate::automix::plan) fn opening_line(m: &TransitionPlan, a: &TrackAnalys
         .or_else(|| over_riff(m, a, b, ear, swap))
         .or_else(|| over_groove(m, a, b, ear, swap))
         .or_else(|| after_accent(m, a, b, ear, swap))
+        .or_else(|| repeat_pickup(m, a, b, ear, swap))
 }
 
 /// During a long beat match the incoming deck can run for several bars
@@ -134,14 +135,20 @@ fn after_intro(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ear: &e
     best.map(|(_, q)| q)
 }
 
+pub(super) const NUDGES_MS: [i64; 9] = [0, -5, 5, -10, 10, -15, 15, -20, 20];
+
 /// Anchor on an actual hit. A filter may finish between two eighth
 /// notes, where rounding either side independently can pair the wrong beats.
-fn place_pickup(q: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, at: i64, delay: i64, fade: i64) -> bool {
-    let beats = warp::Kept::of(a, b);
-    let anchor = beats.out.iter()
+pub(super) fn pickup_anchor(q: &TransitionPlan, beats: &warp::Kept, at: i64, delay: i64) -> Option<f64> {
+    beats.out.iter()
         .map(|x| q.wall_of_out_song((x.at_ms - q.out_start_ms) as f64))
         .filter(|&t| t >= delay as f64 && t <= q.out_fade_end_ms as f64)
-        .min_by_key(|&t| (t.round() as i64).abs_diff(at));
+        .min_by_key(|&t| (t.round() as i64).abs_diff(at))
+}
+
+fn place_pickup(q: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, at: i64, delay: i64, fade: i64) -> bool {
+    let beats = warp::Kept::of(a, b);
+    let anchor = pickup_anchor(q, &beats, at, delay);
     let floor = q.in_delay_ms;
     let place = |m: &mut TransitionPlan, start| {
         m.in_delay_ms = start;
@@ -160,7 +167,7 @@ fn place_pickup(q: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, at
             && moves::no_drums(b, q.in_start_ms as f64, to);
     };
     if beats.inc.is_empty() { return false; }
-    for offset in [0, -5, 5, -10, 10, -15, 15, -20, 20] {
+    for offset in NUDGES_MS {
         let start = delay + offset;
         if start < floor || start + fade > q.duration_ms { continue; }
         place(q, start);
@@ -169,9 +176,9 @@ fn place_pickup(q: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, at
 
     // Moving a live pickup can change which beats drift. Follow the
     // recorded hits again at the tempo the old deck actually reaches.
-    if q.out_glide.is_none() || delay < floor || delay + fade > q.duration_ms { return false; }
+    if delay < floor || delay + fade > q.duration_ms { return false; }
     place(q, delay);
-    if warp::follow_met(q, b, &beats, anchor).is_err() {
+    if q.out_glide.is_none() || warp::follow_met(q, b, &beats, anchor).is_err() {
         warp::settle(q, a, b);
     }
     let start = q.in_delay_ms;
@@ -431,6 +438,87 @@ fn after_accent(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ear: &
     if new.holes_s > old.holes_s || new.voices_s > old.voices_s.max(0.6) && !answers { return None; }
     q.reason = "beat-matched, the new singer answers the last accent".into();
     Some(q)
+}
+
+/// If a vocal hold would silence the opening, play the pickup later
+/// instead. Count whole bars on the incoming record, then check the
+/// actual beats where the two decks will meet.
+fn repeat_pickup(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ear: &ear::Ear, swap: BassSwap) -> Option<TransitionPlan> {
+    let hold = m.held_back.filter(|h| h.part == Part::Voice)?;
+    let first = b.vocal_start_ms - m.in_start_ms;
+    if first < 2 * STEP || m.out_unsung_from_ms.is_some() || !(60.0..=240.0).contains(&b.intro_bpm)
+        || m.in_song_ms(hold.from_ms as f64) > (first + STEP) as f64 {
+        return None;
+    }
+    let bar = 240_000.0 / b.intro_bpm;
+    let bars = ((m.in_song_ms(hold.at_ms as f64) - first as f64) / bar).round() as i64;
+    if !(1..=12).contains(&bars) { return None; }
+    let free = swap.at_ms + swap.len_ms;
+    // Keep a full eight-bar run-up into the drop. When only
+    // a fraction of a bar is held after the bass has changed hands,
+    // a faint backing part isn't a reason to move the whole song.
+    if (first as f64 / bar).round() >= 8.0 && hold.from_ms <= m.in_delay_ms + STEP && b.drop_ms > m.in_start_ms
+        && b.drop_ms.abs_diff(b.vocal_start_ms) <= (2 * STEP) as u64
+        && (m.in_song_ms(free as f64) - (b.drop_ms - m.in_start_ms) as f64).abs() <= bar / 4.0 {
+        return None;
+    }
+    if hold.from_ms >= free && m.in_song_ms(hold.at_ms as f64) - m.in_song_ms(hold.from_ms as f64) < bar
+        && !(hold.from_ms..hold.at_ms).step_by(STEP as usize).any(|t| {
+            let at = m.in_start_ms as f64 + m.in_song_ms(t as f64);
+            moves::sings_over(b, b.head.as_ref(), false, at, 9.0) == Some(true)
+        }) {
+        return None;
+    }
+    let old = ear.hear(m);
+    // Prefer the bar nearest the release. A final word can run long,
+    // or the last clean drum hit can fall a bar earlier.
+    for count in [bars, bars + 1, bars - 1] {
+        if count == 0 { continue; }
+        let shift = count as f64 * bar;
+        let delay = m.wall_of_in_song(shift).round() as i64;
+        let line = m.wall_of_in_song(shift + first as f64).round() as i64;
+        let fade = (m.in_fade_end_ms - m.in_fade_start_ms).min(line - delay - STEP).min(m.duration_ms - delay);
+        if fade < STEP || delay + STEP >= m.out_fade_end_ms { continue; }
+        let mut q = m.clone();
+        if !place_pickup(&mut q, a, b, free.max(delay + STEP), delay, fade) { continue; }
+        let at = q.wall_of_in_song((b.vocal_start_ms - q.in_start_ms) as f64).round() as i64;
+        if at < q.in_fade_end_ms || q.in_delay_ms + STEP >= q.out_fade_end_ms || at > q.out_fade_end_ms + bar.round() as i64 {
+            continue;
+        }
+        if q.in_delay_ms + STEP > swap.at_ms {
+            let at_ms = q.in_fade_end_ms.min(q.out_fade_end_ms - STEP);
+            q.bass_swap = Some(BassSwap { at_ms, len_ms: (free - at_ms).max(STEP), ..swap });
+        }
+        q.held_back = None;
+        q.highs_in = None;
+        q.noise = None;
+        q.fader_ride = q.fader_ride.filter(|r| r.db > 0.0 && r.window.end_ms > q.in_delay_ms);
+        let beat = (bar / (4.0 * m.tempo_ratio)).round() as i64;
+        if count < bars && b.intro_end_ms.abs_diff(b.vocal_start_ms) <= 1_000 && q.in_delay_ms > free {
+            // The first downbeat now arrives after the original swap.
+            // Land the bass there and give the last snare two beats to ring.
+            let hit = q.wall_of_in_song((b.intro_end_ms - q.in_start_ms) as f64).round() as i64;
+            if hit + 2 * beat > q.out_fade_end_ms || hit - 3 * beat <= q.in_delay_ms { continue; }
+            q.out_fade_start_ms = hit - 3 * beat;
+            q.out_fade_end_ms = hit + 2 * beat;
+            q.bass_swap = Some(BassSwap { at_ms: hit - beat / 2, len_ms: beat / 2, ..swap });
+            if let Some(lp) = &mut q.low_pass {
+                lp.start_ms = q.out_fade_start_ms;
+                lp.end_ms = hit;
+            }
+        }
+        if count > bars && at >= q.out_fade_end_ms {
+            q.out_fade_start_ms = q.out_fade_start_ms.max(q.out_fade_end_ms - 8 * beat);
+        }
+        let new = ear.hear(&q);
+        if new.voices_s > old.voices_s.max(0.8) || new.cut_s > old.cut_s.max(0.8) || new.holes_s > old.holes_s
+            || new.dip_db < (old.dip_db - 2.0).min(-10.0) || new.no_bass_s > old.no_bass_s + 5.0 {
+            continue;
+        }
+        q.reason = "beat-matched, a full pickup into the first line".into();
+        return Some(q);
+    }
+    None
 }
 
 fn covered(old: &ear::Heard, heard: &ear::Heard) -> bool {
