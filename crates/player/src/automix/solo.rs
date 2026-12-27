@@ -301,12 +301,23 @@ impl Norm {
 
     fn run(&self, x: &[f32], out: &mut [f32]) {
         let width = self.gain.len();
+        if width == FIRST.width {
+            self.normalize(x, out, FIRST.width);
+        } else {
+            self.normalize(x, out, width);
+        }
+    }
+
+    // Give the compiler the trained width so it can unroll the reductions without changing their order.
+    #[inline(always)]
+    fn normalize(&self, x: &[f32], out: &mut [f32], width: usize) {
+        let (gain, bias) = (&self.gain[..width], &self.bias[..width]);
         for (x, out) in x.chunks_exact(width).zip(out.chunks_exact_mut(width)) {
             let eights = || x.as_chunks::<8>().0.iter().map(|x| f32x8::from_array(*x));
             let mean = eights().fold(f32x8::ZERO, |a, x| a + x).reduce_add() / width as f32;
             let spread = eights().fold(f32x8::ZERO, |a, x| a + (x - mean) * (x - mean)).reduce_add() / width as f32;
             let scale = 1.0 / (spread + 1e-5).sqrt();
-            for (((y, x), gain), bias) in out.iter_mut().zip(x).zip(&self.gain).zip(&self.bias) {
+            for (((y, x), gain), bias) in out.iter_mut().zip(x).zip(gain).zip(bias) {
                 *y = (x - mean) * scale * gain + bias;
             }
         }
@@ -339,13 +350,23 @@ impl Follow {
         self.input.run(x, a, rounded);
         self.kept.run(state, b, rounded);
         let hidden = self.kept.inputs;
+        if hidden == FIRST.hidden {
+            self.update(a, b, state, FIRST.hidden);
+        } else {
+            self.update(a, b, state, hidden);
+        }
+    }
+
+    #[inline(always)]
+    fn update(&self, a: &[f32], b: &[f32], state: &mut [f32], hidden: usize) {
+        let (input_bias, kept_bias) = (&self.input_bias[..3 * hidden], &self.kept_bias[..3 * hidden]);
         for ((a, b), state) in a.chunks_exact(3 * hidden).zip(b.chunks_exact(3 * hidden)).zip(state.chunks_exact_mut(hidden)) {
             for (i, state) in state.as_chunks_mut::<8>().0.iter_mut().enumerate() {
                 // Add each bias as we read its gate, saving two passes over the sums.
                 let gate = |g: usize| {
                     let at = g * (hidden / 8) + i;
                     let read = |x: &[f32]| f32x8::from_array(x.as_chunks::<8>().0[at]);
-                    (read(a) + read(&self.input_bias), read(b) + read(&self.kept_bias))
+                    (read(a) + read(input_bias), read(b) + read(kept_bias))
                 };
                 let (x, h) = gate(0);
                 let reset = sigmoid(x + h);
@@ -636,6 +657,8 @@ impl Solo {
         let Shape { width, masks, .. } = network.shape;
         let (block, steps) = (self.block, self.steps);
         let step = |t: usize, size: usize| t * BANDS * size..(t + 1) * BANDS * size;
+        // The last layer reads future steps for its reverse direction, but no later layer uses their outputs.
+        let outputs = |l: usize| if l + 1 == network.layers.len() { block } else { steps };
         match job {
             Job::Hear(b) => {
                 self.hear(b);
@@ -653,6 +676,9 @@ impl Solo {
                     self.state.copy_from_slice(&self.kept[l]);
                 }
                 layer.norm.run(&self.values[step(t, width)], &mut self.even[step(t, width)]);
+                if t >= outputs(l) {
+                    return;
+                }
                 layer.follow[0].step(&self.even[step(t, width)], &mut self.state, &mut self.sums, &mut self.rounded);
                 if t == block - 1 {
                     self.kept[l].copy_from_slice(&self.state);
@@ -667,6 +693,9 @@ impl Solo {
                     self.state.fill(0.0);
                 }
                 layer.follow[1].step(&self.even[step(t, width)], &mut self.state, &mut self.sums, &mut self.rounded);
+                if t >= outputs(l) {
+                    return;
+                }
                 let (values, change) = (&mut self.values[step(t, width)], &mut self.sums[0][..BANDS * width]);
                 layer.out[1].run_on(&layer.out_bias, &self.state, change, &mut self.rounded);
                 values.iter_mut().zip(change).for_each(|(x, d)| *x += *d);
@@ -675,14 +704,40 @@ impl Solo {
             }
             Job::Tell(l, c) => {
                 let layer = &network.layers[l];
+                let steps = outputs(l);
                 let (gather, tell) = (&layer.gather[c], &layer.tell[c]);
                 let [x, y] = &mut self.sums;
-                let (x, y) = (&mut x[..steps * BANDS], &mut y[..steps * gather.outputs]);
-                x.iter_mut().zip(self.even.iter().skip(c).step_by(width)).for_each(|(to, v)| *to = *v);
-                gather.run_on(&layer.gather_bias[c * gather.outputs..(c + 1) * gather.outputs], x, y, &mut self.rounded);
-                y.iter_mut().for_each(|v| *v = v.max(0.0));
-                tell.run(y, x, &mut self.rounded);
-                self.values.iter_mut().skip(c).step_by(width).zip(x).for_each(|(to, d)| *to += *d);
+                let (first, rest) = x.split_at_mut(steps * BANDS);
+                let y = &mut y[..steps * gather.outputs];
+                let mut run = |x: &mut [f32]| {
+                    gather.run_on(&layer.gather_bias[c * gather.outputs..(c + 1) * gather.outputs], x, y, &mut self.rounded);
+                    y.iter_mut().for_each(|v| *v = v.max(0.0));
+                    tell.run(y, x, &mut self.rounded);
+                };
+                // Adjacent channels touch the same cache lines. When two fit in the gate scratch,
+                // read both on the first job and add both residuals on the second.
+                match rest.get_mut(..first.len()) {
+                    Some(second) if c.is_multiple_of(2) => {
+                        let pairs = self.even.as_chunks::<2>().0.iter().skip(c / 2).step_by(width / 2);
+                        for ((a, b), pair) in first.iter_mut().zip(second).zip(pairs) {
+                            [*a, *b] = *pair;
+                        }
+                        run(first);
+                    }
+                    Some(second) => {
+                        run(second);
+                        let pairs = self.values.as_chunks_mut::<2>().0.iter_mut().skip(c / 2).step_by(width / 2);
+                        for ((a, b), pair) in first.iter().zip(second.iter()).zip(pairs) {
+                            pair[0] += a;
+                            pair[1] += b;
+                        }
+                    }
+                    None => {
+                        first.iter_mut().zip(self.even.iter().skip(c).step_by(width)).for_each(|(to, v)| *to = *v);
+                        run(first);
+                        self.values.iter_mut().skip(c).step_by(width).zip(first).for_each(|(to, d)| *to += *d);
+                    }
+                }
             }
             Job::Mask(b) => {
                 let (x, y) = (&mut self.even, &mut self.sums[1]);
@@ -816,6 +871,46 @@ mod tests {
             file.pop();
             assert!(!Shape::current(&file));
         }
+    }
+
+    /// Backward context must still reach a short block. Compare with all steps and one band channel at a time.
+    #[test]
+    fn the_last_layer_keeps_the_same_values_and_carry_as_a_full_pass() {
+        let network = Arc::new(Network::read(WEIGHTS, false).unwrap());
+        let last = network.layers.len() - 1;
+        let width = network.shape.width;
+        let block = 7;
+        let mut short = Solo::with(44_100.0, 2, network.clone(), block);
+        let mut full = Solo::with(44_100.0, 2, network.clone(), block);
+        full.block = full.steps;
+        for (i, v) in short.values.iter_mut().enumerate() {
+            *v = (i % 157) as f32 / 78.0 - 1.0;
+        }
+        full.values.copy_from_slice(&short.values);
+        for t in 0..block {
+            full.work_on(Job::Ahead(last, t));
+        }
+        let carry = full.state.clone();
+        for t in block..full.steps {
+            full.work_on(Job::Ahead(last, t));
+        }
+        for t in (0..full.steps).rev() {
+            full.work_on(Job::Back(last, t));
+        }
+        full.sums[0].truncate(full.steps * BANDS);
+        for c in 0..width {
+            full.work_on(Job::Tell(last, c));
+        }
+        for job in network.jobs(short.steps) {
+            match job {
+                Job::Ahead(l, _) | Job::Back(l, _) | Job::Tell(l, _) if l == last => short.work_on(job),
+                _ => {}
+            }
+        }
+        let same = |a: &[f32], b: &[f32]| a.iter().map(|x| x.to_bits()).eq(b.iter().map(|x| x.to_bits()));
+        let n = block * BANDS * width;
+        assert!(same(&short.kept[last], &carry));
+        assert!(same(&short.values[..n], &full.values[..n]));
     }
 
     /// The exporter's four and a half seconds of made-up music.
