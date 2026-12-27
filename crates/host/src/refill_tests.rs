@@ -513,7 +513,6 @@ fn a_delayed_playlist_append_stays_with_its_opening() {
         let profile = |id: &str| SavedServer { id: id.into(), url: url.clone(), user: "ann".into(), password: "pw".into(), ..Default::default() };
         let open = |p, clock| Session::open_on(test_open(queue.clone(), dir.path(), p, Box::new(Card::new())), clock).unwrap();
         a.close_for(Some(&profile("other")));
-        drop(a);
         let clock = Virtual::default();
         if back {
             let b = open(profile("other"), Virtual::default());
@@ -521,10 +520,14 @@ fn a_delayed_playlist_append_stays_with_its_opening() {
         }
         let current = open(profile(if back { "test" } else { "other" }), clock.clone());
         current.enqueue(vec![songs[3].clone()], false);
+        // A whole list may also finish copying while the session it belongs to closes.
+        a.enqueue(vec![Song { title: "stale".into(), ..songs[3].clone() }], false);
+        drop(a);
         let body = r#"{"subsonic-response":{"status":"ok","version":"1.16.1","playlist":{"id":"p","name":"P","entry":[{"id":"x","title":"X"},{"id":"y","title":"Y"}]}}}"#;
         write!(reply, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
         drop(reply);
         assert!(!clock.hang_while(move || old.strong_count() != 0, nori_testdir::STUCK).held());
+        assert_eq!(queue.songs(vec![ItemKey::own("d")])[0].title, songs[3].title);
         assert_eq!(queue.snapshot().1, [ItemKey::own("d")]);
         current.close();
     }
