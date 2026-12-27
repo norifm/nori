@@ -1753,7 +1753,11 @@ impl TransitionEngine {
             // The stretcher's first frame is where the incoming song starts: after its delay, or late.
             let from_us = (m.in_delay_ms * 1000).max(late);
             if m.in_rates.is_empty() {
-                s.configure(p.tempo_ratio() as f64, frames(glide_us - from_us - repeats_us), frames(ramp_us));
+                // The old deck has already played this part of the bend.
+                // Join its current tempo and finish on the same beat.
+                let ramped_us = (from_us - glide_us).max(0);
+                let ratio = if ramped_us > 0 { m.in_ratio_at(from_us as f64 / 1000.0) } else { p.tempo_ratio() as f64 };
+                s.configure(ratio, frames(glide_us - from_us - repeats_us), frames(ramp_us - ramped_us));
             } else {
                 // The plan's knots in the stretcher's output frames, which a loop's repeats are none of.
                 let from_ms = from_us as f64 / 1000.0;
@@ -4259,6 +4263,38 @@ mod tests {
         e.configure(&mut d, &mut h, stream("a", FMT));
         feed(&mut e, &mut d, &mut h, &tone(4000, 3.025), 0);
         assert!(matches!(e.flight.phase, Phase::Hold(h) if h.len == FMT.bytes(2_025_000)));
+    }
+
+    #[test]
+    fn a_delayed_pickup_joins_the_tempo_bend_in_progress() {
+        for (delay, first, last, hit, ratio, keep_pitch) in [
+            (200, 400, 1_600, 950, 0.92, false),
+            (1_000, 0, 2_000, 600, 0.92, false),
+            (1_000, 0, 2_000, 1_350, 1.08, true),
+            (1_500, 0, 1_000, 260, 1.08, true),
+        ] {
+            let (mut e, mut d, mut h) = (TransitionEngine::new(), Down::default(), Host_::default());
+            let mut p = fade("b", 1_000_000);
+            p.mixer.keep_pitch = keep_pitch;
+            p.mixer.tempo_ratio = ratio;
+            p.mixer.bend = Some(crate::types::Bend { start_ms: first, end_ms: last });
+            p.mixer.in_delay_ms = delay;
+            let expected = p.mixer.wall_of_in_song(hit as f64);
+            h.plans.insert("a".into(), p);
+            e.configure(&mut d, &mut h, stream("a", FMT));
+            feed(&mut e, &mut d, &mut h, &tone(0, 3.2), 0);
+            let passed = d.samples().len() / 2;
+            e.configure(&mut d, &mut h, stream("b", FMT));
+            e.handle_discontinuity(&mut d, &mut h);
+            let mut b = tone(0, 3.0);
+            let at = FMT.bytes(hit * 1_000);
+            let click = tone(12_000, 0.005);
+            b[at..at + click.len()].copy_from_slice(&click);
+            feed(&mut e, &mut d, &mut h, &b, 0);
+            let heard = d.samples().iter().step_by(2).skip(passed).position(|v| v.unsigned_abs() > 2_000).unwrap();
+            let ms = heard as f64 * 1_000.0 / RATE as f64;
+            assert!((ms - expected).abs() < 1.0, "delayed {delay} ms, heard the hit at {ms} ms, expected {expected} ms");
+        }
     }
 
     #[test]
