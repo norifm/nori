@@ -1792,6 +1792,10 @@ fn made(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, room: Room, s:
                 *matched = None;
                 return other;
             }
+            if let Some(answer) = moves::after_last_note(&mix, a, b, room, s) {
+                *matched = None;
+                return answer;
+            }
             if s.filter_effects {
                 bridge::finish_response(&mut mix, a, b, room);
             }
@@ -1895,6 +1899,7 @@ fn made(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, room: Room, s:
     }
     if let Some((a, b)) = a.zip(b).filter(|_| is_hit && p.kind == TransitionKind::ReverbWash) {
         let pair = Pair { a, b: Some(b), room, s, why_not: "" };
+        if let Some(answer) = moves::after_last_note(&p, a, b, room, s) { return answer; }
         if let Some(answer) = moves::answer_ending(&p, &pair, b) { return answer; }
     }
     // Both constant grids are sound but a common beat is out of
@@ -7112,6 +7117,55 @@ mod tests {
         (m, a, b)
     }
 
+    #[test]
+    fn answer_the_sustained_last_note_instead_of_losing_the_refrain() {
+        let (_, mut a, mut b) = last_kit();
+        let n = Edge::LEVELS;
+        a.outro_beats[0].at_ms = 230_000;
+        a.exit_ms = 230_010;
+        a.vocal_end_ms = 234_500;
+        let tail = a.tail.as_mut().unwrap();
+        tail.parts[250..n].fill(160);
+        tail.parts[3 * n + 220..3 * n + 253].fill(20);
+        tail.levels[255..].fill(50);
+        b.intro_end_ms = 6_000;
+        let mut old = blank(TransitionKind::BeatMatched, 216_000, 0, 20_000, String::new());
+        old.out_unsung_from_ms = Some(218_000);
+        let play = |m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis| moves::after_last_note(m, a, b, FOUR_MINUTES, &dj());
+        let reply = play(&old, &a, &b).unwrap();
+        let land = hits_at(&reply, b.intro_end_ms);
+        assert!(reply.out_unsung_from_ms.is_none() && land > a.exit_ms);
+        assert!(reply.out_start_ms + reply.out_fade_start_ms > a.exit_ms);
+        assert_eq!(land, reply.out_start_ms + swap_at(&reply));
+        check_skip(&reply, &a, &b, a.duration_ms);
+
+        a.tail.as_mut().unwrap().parts[3 * n + 268..3 * n + 272].fill(28);
+        let later = play(&old, &a, &b).unwrap();
+        assert!(hits_at(&later, b.intro_end_ms) >= 235_100, "leave the quiet answer clear of the incoming band");
+        let entry = swap_at(&later);
+        let mid = later.in_eq.unwrap().mid.unwrap();
+        assert!(mid.db < 0.0 && mid.window.start_ms < entry && mid.window.end_ms > entry);
+
+        b.intro_bars = bars(100.0, 1_400.0, 9, |i| if i < 8 { held_back(i) } else { band(i) });
+        let drop = play(&old, &a, &b).unwrap();
+        assert_eq!(drop.in_start_ms, b.intro_bars[2].start_ms);
+        assert_eq!(drop.in_start_ms + swap_at(&drop), b.intro_bars[8].start_ms);
+        assert!(drop.fader_ride.unwrap().db < 0.0);
+        b.intro_bars.clear();
+        let short = Room { max_len: 3_000, ..FOUR_MINUTES };
+        assert!(moves::after_last_note(&old, &a, &b, short, &dj()).is_none());
+        old.out_unsung_from_ms = None;
+        assert!(play(&old, &a, &b).is_none(), "the original handoff keeps the refrain");
+        b.vocal_start_ms = 3_500;
+        b.head.as_mut().unwrap().parts[3 * n + 17..].fill(18);
+        old.in_start_ms = 8_000;
+        let lifted = play(&old, &a, &b).unwrap();
+        assert!(lifted.in_start_ms + lifted.in_fade_end_ms < b.vocal_start_ms);
+        assert!(hits_at(&lifted, b.vocal_start_ms) >= 235_100);
+        a.tail.as_mut().unwrap().parts[258..265].fill(18);
+        assert!(play(&old, &a, &b).is_none(), "the old kit keeps playing");
+    }
+
     fn ringing_chord() -> (TrackAnalysis, TrackAnalysis) {
         let n = Edge::LEVELS;
         let (_, mut a, mut b) = last_kit();
@@ -7159,6 +7213,28 @@ mod tests {
         }
         a.outro_beats[0].at_ms = 230_000;
         assert!(ring(&a).is_none(), "the song still has a beat");
+    }
+
+    #[test]
+    fn a_ringing_chord_should_not_hand_off_to_a_rest_before_the_drop() {
+        let (a, mut b) = ringing_chord();
+        b.drop_ms = 12_000;
+        let head = b.head.as_mut().unwrap();
+        head.levels.fill(22);
+        head.parts[..Edge::LEVELS].fill(22);
+        let ring = |b: &TrackAnalysis| moves::after_ring(&a, b, unmatched(&a, b, &dj()).room, &dj());
+        assert_eq!(ring(&b).unwrap().in_start_ms, b.silence_start_ms);
+        // The first bar sounds full, but the next bars drop out.
+        b.head.as_mut().unwrap().levels[21..56].fill(84);
+        let q = ring(&b).unwrap();
+        assert_eq!(q.in_start_ms, 10_000);
+        assert_eq!(hits_at(&q, b.drop_ms), a.vocal_end_ms);
+        b.vocal_start_ms = 9_000;
+        assert_eq!(ring(&b).unwrap().in_start_ms, b.silence_start_ms, "keep a sung pickup before the drop");
+        b.vocal_start_ms = 0;
+        b.head.as_mut().unwrap().parts[3 * Edge::LEVELS..].fill(160);
+        b.drop_ms = 24_000;
+        assert_eq!(ring(&b).unwrap().in_start_ms, b.silence_start_ms, "keep the original cue for a distant drop");
     }
 
     #[test]

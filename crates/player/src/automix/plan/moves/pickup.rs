@@ -77,6 +77,106 @@ pub(super) fn after_note(m: &mut TransitionPlan, p: &Pair, b: &TrackAnalysis, be
     Some(())
 }
 
+/// A live performance can end on one sustained downbeat, well before
+/// the audience fades out. Keep that note when a mix would take out
+/// the singer early or enter partway through the next verse.
+pub(in crate::automix::plan) fn after_last_note(old: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSettings) -> Option<TransitionPlan> {
+    let last = a.outro_beats.last()?;
+    let at = last.at_ms;
+    if s.style != MixStyle::Dj || !s.beat_match || !s.filter_effects || !s.bass_swap
+        || a.gap_ms > 0 || a.stop_ms > 0 || a.lufs <= -60.0 || b.lufs <= -60.0
+        || !last.sure || !last.downbeat || a.exit_ms <= 0 || a.exit_ms.abs_diff(at) > STEP as u64 {
+        return None;
+    }
+    let beat = (beat_of(a)?.0.round() as i64).clamp(400, 1_000);
+    let voice = a.tail.as_ref()?.part(ear::VOICE);
+    let start = (a.duration_ms - voice.len() as i64 * STEP).max(0);
+    let sung = |lo: i64, hi: i64| levels(voice, start, (at + lo * beat) as f64, (at + hi * beat) as f64);
+    if active(sung(0, 1)?, a.lufs - 7.0) < 0.6 || active(sung(2, 5)?, a.lufs - 12.0) > 0.1
+        || drums_on(a, (at + 2 * beat) as f64, (at + 5 * beat) as f64) {
+        return None;
+    }
+
+    let mut cue = music_start(Some(b), room.in_dur);
+    if b.vocal_start_ms > cue && b.vocal_start_ms < cue + 2 * beat {
+        cue = b.silence_start_ms.max(0);
+    }
+    let lead = lead_from(b, cue);
+    let timed = (b.vocal_start_ms >= cue && b.vocal_end_ms > 0).then_some(b.vocal_start_ms);
+    let first = lead.into_iter().chain(timed).min();
+    let cut = old.out_unsung_from_ms.is_some_and(|t| t < at - 2 * beat)
+        || old.out_start_ms as f64 + old.out_held_ms() < at as f64;
+    let skipped = b.vocal_start_ms > cue && b.vocal_start_ms + 2 * beat < old.in_start_ms
+        && lead.is_some_and(|t| t.abs_diff(b.vocal_start_ms) <= (2 * beat) as u64);
+    if !cut && !skipped { return None; }
+
+    let hit = if b.intro_end_ms >= cue + 3 * beat { b.intro_end_ms } else { cue + 6 * beat };
+    let levels_in = &b.head.as_ref()?.levels;
+    // A soft instrumental introduction can have a second, much
+    // stronger downbeat. Carry the last phrase right up to the kick.
+    let kick_in = b.intro_bars.iter().enumerate().find(|(_, bar)| kick(bar) && bar.level_db >= -LEAP_UNDER_DB)
+        .filter(|(i, bar)| *i >= 6 && bar.low_db > -LEAP_UNDER_DB && bar.start_ms > hit + 4 * beat
+            && first.is_none_or(|t| t >= bar.start_ms));
+    let line = first.filter(|&t| t <= hit + STEP);
+    let entry = if let Some((i, bar)) = kick_in {
+        cue = b.intro_bars[i - 6].start_ms.max(cue);
+        bar.start_ms
+    } else { line.unwrap_or(hit) };
+
+    // A short answer can follow the pause. It needs a quiet lead-in,
+    // with enough space before the first full beat or the next voice.
+    let answer = sung(5, 11).and_then(|tail| tail.windows(3).rposition(|w| active(w, a.lufs - 12.0) == 1.0));
+    let pickup = power(levels(levels_in, 0, (entry - 2 * beat) as f64, (entry - beat) as f64)?);
+    let pickup_db = 10.0 * pickup.log10() as f32 - b.lufs;
+    let bare = pickup_db < -18.0 && line.is_some();
+    if bare { cue = cue.max(entry - 4 * beat); }
+    let hand = entry - cue;
+    if !(2 * beat..=18 * beat).contains(&hand) { return None; }
+    // A loud pickup can carry the extra pause, but its attack needs
+    // to clear the last word. Leave room both in time and in the mids.
+    let loud = kick_in.is_none() && pickup_db > -LEAP_UNDER_DB;
+    let answer = answer.filter(|_| line.is_none() || hand < 6 * beat || loud && hand < 8 * beat);
+    let land = if let Some(i) = answer {
+        at + 6 * beat + (i as i64 + 3) * STEP + if loud { 4 * beat / 5 } else { 0 }
+    } else if line.is_some() && hand < 5 * beat { at + 4 * beat } else { at + 2 * beat };
+    let from = land - hand;
+    let end = hand + if line.is_some() { 3 * beat } else { 4 * beat };
+    let length = end + 3 * beat;
+    if from < a.silence_start_ms.max(0) || length > room.max_len || from + length > room.out_dur
+        || cue < b.silence_start_ms || cue - b.silence_start_ms > MAX_SKIP_MS || cue + length > room.in_dur
+        || Ending::of(a, room.out_dur).skipped((from + end) as f64) > MAX_SKIP_MS as f64 {
+        return None;
+    }
+    let level = power(levels(levels_in, 0, (entry - beat) as f64, (entry + beat) as f64)?);
+    let db = 10.0 * level.log10() as f32 - b.lufs;
+    if db < -11.0 { return None; }
+    let mut m = handover(TransitionKind::FilterRide, from as f64, 0.0, cue as f64, length as f64);
+    m.fade_curve = FadeCurve::SineSquared;
+    m.in_gain_db = loudness_trim(Some(a), Some(b), s);
+    m.in_fade_end_ms = hand - if kick_in.is_some() { 2 * beat / 5 } else { 3 * beat / 4 };
+    m.out_fade_start_ms = hand - beat * 3 / 4;
+    m.out_fade_end_ms = end;
+    m.bass_swap = Some(BassSwap { at_ms: hand - beat, len_ms: beat, cut_hz: BASS_CUT_HZ });
+    m.low_pass = Some(low_pass(hand - beat, hand + 2 * beat, 1_200.0));
+    if kick_in.is_some() || hand > 4 * beat && !no_drums(b, cue as f64, (entry - beat) as f64) {
+        m.held_back = Some(HeldBack { part: Part::Drums, from_ms: 0, at_ms: hand - 3 * beat / 2, db: -24.0 });
+    }
+    if kick_in.is_some() || bare {
+        let window = Window { start_ms: hand - beat / 2, end_ms: hand + 5 * beat };
+        m.fader_ride = Some(FaderRide { window, outgoing: false, approach: None, db: -1.5 });
+    } else if answer.is_some() && loud {
+        let window = Window { start_ms: hand - 3 * beat / 2, end_ms: hand + beat / 3 };
+        let band = |db| Some(BandMove { window, db });
+        m.in_eq = Some(DeckEq { low: None, mid: band(-9.0), high: band(-6.0) });
+    } else if db < -3.0 {
+        let window = Window { start_ms: hand - beat, end_ms: hand + beat };
+        m.fader_ride = Some(FaderRide { window, outgoing: false, approach: None, db: (-3.0 - db).min(2.5) });
+    }
+    m.reason = "the new pickup answers the last sustained note".into();
+    m.takeover_ms = bridge::takeover(&m, a, b);
+    Some(m)
+}
+
 /// A second pass through the same vocal sample can lead straight into
 /// the drop. The accompaniment alone can repeat under different words.
 /// Check both the voice and the midrange through the last bar, where
@@ -177,7 +277,18 @@ pub(in crate::automix::plan) fn after_ring(a: &TrackAnalysis, b: &TrackAnalysis,
     let voice = first_lead(b).into_iter().chain((b.vocal_start_ms > 0).then_some(b.vocal_start_ms)).min();
     let long = voice.filter(|&t| t - music >= 8_000 && no_drums(b, music as f64, t as f64));
     let call = voice.filter(|&t| t < music + 2 * beat);
-    let (cue, lead, fade, fall) = if let Some(t) = long {
+    let head = &b.head.as_ref()?.levels;
+    // A loud first bar can stop again. If the band drops out before
+    // the downbeat, put the rest under the chord and land on the hit.
+    let alone = music + 8 * beat;
+    let rest = b.drop_ms > alone + 2 * beat && b.drop_ms - 4 * beat <= b.silence_start_ms + MAX_SKIP_MS
+        && voice.is_none_or(|t| t >= b.drop_ms)
+        && levels(head, 0, alone as f64, b.drop_ms as f64).is_some_and(|bars| {
+            bars.windows((2 * beat / STEP).max(1) as usize).any(|w| 10.0 * power(w).log10() < f64::from(b.lufs - 14.0))
+        });
+    let (cue, lead, fade, fall) = if rest {
+        (b.drop_ms - 4 * beat, 4 * beat, 3 * beat, 5 * beat)
+    } else if let Some(t) = long {
         let lead = (24 * beat).min(9_000);
         let cue = music.max(t - lead - (4 * beat).min(1_500));
         (cue, lead, lead * 3 / 4, (5 * beat).min(2_500))
@@ -193,7 +304,6 @@ pub(in crate::automix::plan) fn after_ring(a: &TrackAnalysis, b: &TrackAnalysis,
         || voice.is_some_and(|t| cue > t + STEP) {
         return None;
     }
-    let head = &b.head.as_ref()?.levels;
     let entry = power(levels(head, 0, (cue + lead - beat) as f64, (cue + lead + 2 * beat) as f64)?);
     let level = 10.0 * entry.log10() as f32 - b.lufs;
     if level < -11.0 { return None; }
@@ -206,8 +316,8 @@ pub(in crate::automix::plan) fn after_ring(a: &TrackAnalysis, b: &TrackAnalysis,
     m.out_fade_start_ms = hand - beat;
     m.out_fade_end_ms = hand + fall;
     m.bass_swap = Some(BassSwap { at_ms: hand - beat, len_ms: beat, cut_hz: BASS_CUT_HZ });
-    if long.is_some() || call.is_some() {
-        let db = if long.is_some() { (-3.0 - level).clamp(0.0, 3.0) } else { (-3.0 - level).clamp(-2.0, 1.5) };
+    if rest || long.is_some() || call.is_some() {
+        let db = if rest { (-level).clamp(-2.5, 0.0) } else if long.is_some() { (-3.0 - level).clamp(0.0, 3.0) } else { (-3.0 - level).clamp(-2.0, 1.5) };
         let window = Window { start_ms: m.in_fade_end_ms, end_ms: m.in_fade_end_ms + 6 * beat };
         m.fader_ride = (db != 0.0).then_some(FaderRide { window, outgoing: false, approach: None, db });
         m.low_pass = Some(low_pass(hand - 6 * beat, hand + beat, 800.0));

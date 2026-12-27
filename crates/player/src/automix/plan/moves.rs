@@ -4,7 +4,7 @@
 //! docs/research/automix-dj.md and automix-software.md (B6 to B14).
 
 mod pickup;
-pub(super) use pickup::{across_tempos, after_ring};
+pub(super) use pickup::{across_tempos, after_last_note, after_ring};
 mod response;
 pub(super) use response::{answer_ending, answer_on_kick, over_fade, trade_bar};
 
