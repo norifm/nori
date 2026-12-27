@@ -79,8 +79,8 @@ class Library(
     /** The core and the client when the profile is open, else null, for the main thread ([dev.nori.music.Nori.coreNow]). */
     private val coreNow: () -> Core?,
     private val clientNow: () -> Client?,
-    /** What a playlist write changed in the playlists kept downloaded, for the downloads to do. */
-    private val keptChanged: (dev.nori.music.ffi.transfers.KeptChange) -> Unit,
+    /** A write or sync can outlive its profile. Keep the client that produced the change with it. */
+    private val keptChanged: (Client, dev.nori.music.ffi.transfers.KeptChange) -> Unit,
 ) {
     // Resolved on every use, which is always on an IO thread: the core belongs to the active server profile
     // and building it costs ~100 ms the UI thread should not pay.
@@ -457,7 +457,7 @@ class Library(
     /** Imported playlists changed: their pages read again, and kept ones' downloads follow. */
     private suspend fun importsChanged() {
         _playlistsVersion.update { it + 1 }
-        keptChanged(syncKept(dev.nori.music.ffi.transfers.KeptCheck.OPENED))
+        syncKept(dev.nori.music.ffi.transfers.KeptCheck.OPENED)
     }
 
     /**
@@ -465,10 +465,13 @@ class Library(
      * (`Client::playlist_change`); what it changed of a playlist kept downloaded follows.
      */
     suspend fun playlistChange(playlist: Playlist, change: dev.nori.music.ffi.PlaylistChange): dev.nori.music.ffi.PlaylistChanged {
-        val changed = withContext(Dispatchers.IO) { lifted { client.playlistChange(playlist, change) } }
+        val (owner, changed) = withContext(Dispatchers.IO) {
+            val c = client
+            c to lifted { c.playlistChange(playlist, change) }
+        }
         if (changed is dev.nori.music.ffi.PlaylistChanged.Done) {
             _playlistsVersion.update { it + 1 }
-            keptChanged(changed.kept)
+            keptChanged(owner, changed.kept)
         }
         return changed
     }
@@ -557,8 +560,10 @@ class Library(
     val indexVersion: StateFlow<Int> = _indexVersion.asStateFlow()
 
     /** Brings the playlists kept downloaded up to date with the server when [check] is due (the core's `kept_playlists_sync`). */
-    suspend fun syncKept(check: dev.nori.music.ffi.transfers.KeptCheck): dev.nori.music.ffi.transfers.KeptChange =
-        withContext(Dispatchers.IO) { lifted { client.keptPlaylistsSync(check) } }
+    suspend fun syncKept(check: dev.nori.music.ffi.transfers.KeptCheck) = withContext(Dispatchers.IO) {
+        val owner = client
+        keptChanged(owner, lifted { owner.keptPlaylistsSync(check) })
+    }
 
     suspend fun indexSize(): IngestStats = withContext(Dispatchers.IO) { core.indexSize() }
 

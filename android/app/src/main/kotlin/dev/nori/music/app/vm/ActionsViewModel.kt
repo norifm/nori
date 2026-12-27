@@ -142,7 +142,7 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
      * every half hour (the core's `kept_playlists_sync`); with none kept nothing is asked.
      */
     fun shown() {
-        viewModelScope.launch { runCatching { nori.library.syncKept(KeptCheck.SHOWN) }.onSuccess(nori.downloads::kept) }
+        viewModelScope.launch { runCatching { nori.library.syncKept(KeptCheck.SHOWN) } }
         // Imported playlists not synced for a day follow their links, only while the app is on screen.
         viewModelScope.launch { logged("imports sync") { nori.library.syncImportsDue() } }
     }
