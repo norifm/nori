@@ -253,8 +253,11 @@ class Plugins {
       await worker.started;
       worker.songState = "due";
       if (i.plugin.points.includes("lifecycle")) await worker.call("lifecycle", "start");
-      // A plugin may override only on a row change. Keep any changes or clears it sent during start.
-      worker.overrides ??= overridesIn(data);
+      // Unless start set or cleared overrides, restore them without waiting for other plugins.
+      if (!worker.overrides) {
+        worker.overrides = overridesIn(data, i.plugin.overrides);
+        if (worker.overrides.length) this.lay();
+      }
     } catch (e) {
       // Stopped while it started (perhaps for another one): nothing failed.
       if (this.runningOf(id) !== worker) return;
@@ -441,7 +444,6 @@ class Plugins {
   }
 
   private async settled(starting = false) {
-    if (starting) this.lay();
     this.fill();
     await this.stages();
     await this.asked(player.song, starting);

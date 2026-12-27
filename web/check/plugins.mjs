@@ -201,10 +201,21 @@ if (installs("fm.nori.playback")) {
   check("switching back on restores speed without a reload", await paceIs(1.5));
   await page.evaluate(() => window.plugins.setAllOff(true));
   check("switching all plugins off restores normal speed", await paceIs(1));
-  await page.evaluate(() => window.plugins.setAllOff(false));
-  check("switching all plugins on restores the saved speed", await paceIs(1.5));
-  await page.evaluate((pack) => window.plugins.install(pack), { plugin: { ...plugin, version: "2" }, code });
-  check("updating an enabled plugin keeps its saved speed", await paceIs(1.5));
+  // Hold the next worker in startup until we see the first one's override.
+  const slow = "test.slow";
+  await page.evaluate((pack) => window.plugins.install(pack), {
+    plugin: { ...plugin, id: slow, overrides: [], rows: [] },
+    code: { cores: {}, js: "export function instantiate() { return new Promise(() => {}); }" },
+  });
+  const starting = page.evaluate(() => window.plugins.setAllOff(false));
+  await page.waitForFunction((id) => !!window.plugins.runningOf(id), {}, slow);
+  check("switching all plugins on restores speed while another plugin is starting", await paceIs(1.5));
+  await page.evaluate((id) => window.plugins.remove(id), slow);
+  await starting;
+  await page.evaluate((pack) => window.plugins.install(pack), { plugin: { ...plugin, version: "2", overrides: [] }, code });
+  check("an update that drops the speed override restores normal speed", await paceIs(1));
+  await page.evaluate((pack) => window.plugins.install(pack), { plugin: { ...plugin, version: "3" }, code });
+  check("an update that declares speed again restores its saved value", await paceIs(1.5));
   await page.evaluate((id) => window.plugins.remove(id), id);
 }
 
