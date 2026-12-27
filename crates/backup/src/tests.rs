@@ -137,7 +137,7 @@ fn set_up() -> Device {
     a.plugins.place(SECOND.into(), 0);
     let server = SavedServer { id: "s1".into(), url: "https://music.example".into(), user: "me".into(), password: "hunter2".into(), ..SavedServer::default() };
     a.settings.put(StoredPrefs { servers: vec![server], active_server_id: "s1".into(), crossfade_sec: 4, ..StoredPrefs::default() });
-    a.settings.keep_sound_profiles(&[SoundProfile { name: "Desk".into(), json: "{}".into(), outputs: vec!["usb:dac".into()] }]).unwrap();
+    a.settings.restore_sound_profiles(&[SoundProfile { name: "Desk".into(), json: "{}".into(), outputs: vec!["usb:dac".into()] }]).unwrap();
     a
 }
 
