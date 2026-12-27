@@ -1018,6 +1018,8 @@ class PlaybackService : MediaLibraryService() {
             if (!op.play) playWhenReady = false
             super.setMediaItems(made, c.at?.toInt() ?: 0, from)
             onQueueSet?.invoke()
+            // Saved at once: the device it came from has given it away.
+            persistQueue(false)
             prepare()
             playWhenReady = op.play
         }
@@ -1141,11 +1143,13 @@ class PlaybackService : MediaLibraryService() {
         dev.nori.music.logged("autofill arrived") {
             // Player work stays on this scope's main dispatcher.
             val added = nori.library.autofillArrived(fresh)
-            if (added.isNotEmpty()) controls.addMediaItems(held(added).map { it.queued(Hand.AUTO) })
+            // Calling autofillLanded for a stale reply would clear the new queue's fetch and pending Next.
+            if (added.isEmpty()) return@launch
+            controls.addMediaItems(held(added).map { it.queued(Hand.AUTO) })
             // A next pressed at the end while these were on the way is taken now, if the user is still there
             // and pressed it moments ago; a press the user has long since settled after is not.
             if (nori.session.autofillLanded()) player.seekToNextMediaItem()
-            else if (added.isNotEmpty() && nori.remotes.mirror.value == null) player.resumeAfterRefill(fresh.after)
+            else if (nori.remotes.mirror.value == null) player.resumeAfterRefill(fresh.after)
         }
     }
 

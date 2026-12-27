@@ -170,6 +170,7 @@ fn rules() -> ProfileRules {
         mixes: true,
         shares: false,
         share_pages: false,
+        signed_out: Vec::new(),
     }
 }
 
@@ -376,6 +377,12 @@ mod tests {
         songs.iter().map(|s| s.title.as_str()).collect()
     }
 
+    fn check_picked_playlist(c: &Arc<Client>, path: &Path, scanned: Vec<crate::Song>) {
+        let list = crate::m3u::playlist_file_at(path, std::fs::read(path).unwrap()).remove(0);
+        let matched = block(c.clone().playlist_link_match(list.songs, 0)).unwrap();
+        assert_eq!(matched.found, scanned.into_iter().map(Some).collect::<Vec<_>>(), "picking the file finds the same songs as scanning it");
+    }
+
     fn song(c: &Client, title: &str) -> crate::Song {
         let Page::Found { v } = read(c, Read::Search { query: title.into(), songs: 5, albums: 0, artists: 0 }) else { panic!() };
         v.songs.into_iter().find(|s| s.title == title).unwrap_or_else(|| panic!("{title} is found"))
@@ -520,6 +527,7 @@ mod tests {
         assert_eq!(c.core.local_search("mix".into(), 5).unwrap().playlists.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["mix"]);
         let Page::PlaylistPage { v } = read(&c, Read::PlaylistById { id: v[0].id.clone() }) else { panic!() };
         assert_eq!(titles(&v.songs), ["Down", "Opening"]);
+        check_picked_playlist(&c, &dir.join("lists/mix.m3u"), v.songs);
 
         let Page::Artists { v: roots } = read(&c, Read::FolderIndex) else { panic!() };
         assert_eq!(roots.iter().map(crate::Artist::holds_folders).collect::<Vec<_>>(), [Some(true)], "a root says it holds folders");
@@ -528,6 +536,20 @@ mod tests {
         assert_eq!(top.folders[1].holds_folders(), Some(false), "a folder of songs only says so before it is read");
         let Page::DirectoryPage { v: hits } = read(&c, Read::FolderById { id: top.folders[1].id.clone() }) else { panic!() };
         assert_eq!(titles(&hits.songs), ["Up", "Down"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_picked_playlist_matches_a_folder_with_a_colon() {
+        let dir = TempDir::new("local-colon");
+        put(&dir, "Bach: Cello Suites/01.flac", &flac(440.0, &["TITLE=Prelude", "ARTIST=Bach"], None));
+        put(&dir, "mix.m3u", b"Bach: Cello Suites/01.flac\n");
+        let c = opened(&dir, Arc::new(nori_local::Disk::folders()));
+        block(c.sync_library()).unwrap();
+        let Page::Playlists { v } = read(&c, Read::PlaylistList) else { panic!() };
+        let Page::PlaylistPage { v } = read(&c, Read::PlaylistById { id: v[0].id.clone() }) else { panic!() };
+        assert_eq!(titles(&v.songs), ["Prelude"]);
+        check_picked_playlist(&c, &dir.join("mix.m3u"), v.songs);
     }
 
     /// A file moved to another folder, renamed and tagged anew is the same song: its plays and seal stay.
@@ -817,6 +839,53 @@ mod tests {
         assert_eq!(ids(&c), before);
         assert_eq!(sealed(&c), ("Up".to_string(), "Hits".to_string()));
         assert_eq!(files.1.load(Ordering::Relaxed), read, "no file is read again");
+    }
+
+    #[test]
+    fn a_disc_cover_yields_to_the_album_cover_until_it_is_removed() {
+        let dir = TempDir::new("local-disc-cover");
+        put(&dir, "Album/CD 1/01.flac", &flac(440.0, &["TITLE=Opening", "ARTIST=Ann"], None));
+        put(&dir, "Album/CD 2/01.flac", &flac(550.0, &["TITLE=Closing", "ARTIST=Ann"], None));
+        let disc = "Album/CD 1/cover.jpg";
+        let parent = "Album/folder.jpg";
+        put(&dir, disc, b"disc");
+        let files = Arc::new(Counted(nori_local::Disk::folders(), AtomicUsize::new(0)));
+        let c = opened(&dir, files.clone());
+        let check = |picture: &str| {
+            let stats = block(c.sync_library()).unwrap();
+            assert_eq!((stats.albums, stats.songs), (1, 2));
+            let path = dir.join(picture).to_string_lossy().into_owned();
+            assert_eq!(album_covers(&c), [Some(path.clone())]);
+            for title in ["Opening", "Closing"] {
+                assert_eq!(song(&c, title).cover_art.as_deref(), Some(path.as_str()));
+            }
+        };
+        check(disc);
+        put(&dir, parent, b"album");
+        check(parent);
+        std::fs::remove_file(dir.join(parent)).unwrap();
+        check(disc);
+        assert_eq!(files.1.load(Ordering::Relaxed), 2, "changing covers never reopens music");
+    }
+
+    #[test]
+    fn an_unchanged_import_missing_its_disc_cover_is_regrouped_once() {
+        let dir = TempDir::new("local-disc-upgrade");
+        put(&dir, "Album/CD 1/01.flac", &flac(440.0, &["TITLE=Opening"], None));
+        let files = Arc::new(Counted(nori_local::Disk::folders(), AtomicUsize::new(0)));
+        let c = opened(&dir, files.clone());
+        block(c.sync_library()).unwrap();
+        assert_eq!(album_covers(&c), [None]);
+
+        // The old scanner recorded this picture in the listing but indexed no cover.
+        put(&dir, "Album/CD 1/cover.jpg", b"disc");
+        let folders = [dir.to_string_lossy().into_owned()];
+        let picture = files.list(&folders).unwrap().into_iter().find(|f| f.path.ends_with("cover.jpg")).unwrap();
+        c.core.kv_put("local_others", &format!("{}\u{1f}{}\u{1f}{}", picture.path, picture.size, picture.modified_ms));
+        block(c.sync_library()).unwrap();
+        assert_eq!(album_covers(&c), [Some(picture.path)]);
+        block(scan::scan(&c.core, &*files, &folders, |_| panic!("already indexed"))).unwrap();
+        assert_eq!(files.1.load(Ordering::Relaxed), 1);
     }
 
     /// A sync with nothing changed reads no file; a file changed in place is the only one read again.

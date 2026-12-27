@@ -2,8 +2,9 @@
 //! optionally via the stream cache) or a live stream. The engine opens it, keeps its bytes while it
 //! plays, and fetches the next song in the same network wake.
 
+use std::borrow::Cow;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::thread::Thread;
 
 use nori_player::decode::Platform;
@@ -134,6 +135,22 @@ impl std::fmt::Display for Held {
     }
 }
 
+/// A song can be reused. A station stays connected only while its reader holds it, including
+/// during a pause. The engine still needs to find it for ICY titles and buffering.
+enum Kept {
+    Song(Arc<Loader>),
+    Live(Weak<Loader>),
+}
+
+impl Kept {
+    fn loader(&self) -> Option<Cow<'_, Arc<Loader>>> {
+        match self {
+            Self::Song(loader) => Some(Cow::Borrowed(loader)),
+            Self::Live(loader) => loader.upgrade().map(Cow::Owned),
+        }
+    }
+}
+
 /// The engine's [`Songs`]: the library's songs, their loaders kept while needed.
 pub struct Sources<L: Library> {
     pub library: L,
@@ -143,7 +160,7 @@ pub struct Sources<L: Library> {
     load: [i64; 5],
     waits: Waits,
     engine: Thread,
-    loaders: Vec<(Held, Arc<Loader>)>,
+    loaders: Vec<(Held, Kept)>,
     fetching: Arc<Fetching>,
 }
 
@@ -154,18 +171,24 @@ impl<L: Library> Sources<L> {
         Sources { library, encoding: Encoding::Pcm16, platform, load, waits, engine, loaders: Vec::new(), fetching }
     }
 
+    /// Reuse only the same stream of a song. A failure gets another try when the network returns.
+    fn reuse(&mut self, id: &ItemKey, stream: &str) -> Option<Arc<Loader>> {
+        let k = self.loaders.iter().position(|(i, _)| i.is(id))?;
+        let (held, Kept::Song(loader)) = self.loaders.remove(k) else { return None };
+        if held.stream != stream || loader.error().is_some() {
+            return None;
+        }
+        self.keep(held, Kept::Song(loader.clone()));
+        Some(loader)
+    }
+
     /// The loader of `id`, started if needed (writing `keep`'s cache entry, fed to `taker`), holding at
     /// most `budget` bytes (None: its window's cap), its server waited for as `patience` says (None: as a
     /// kept loader was, a new one in full).
     #[allow(clippy::too_many_arguments)]
     fn loader(&mut self, id: &ItemKey, url: &str, bytes: &Arc<dyn ByteSource>, duration_ms: Option<i64>, keep: Option<(&Arc<Store>, &str)>, budget: Option<u64>, patience: Option<Patience>, fail_fast: bool, taker: impl FnOnce() -> Option<Listening>) -> Arc<Loader> {
         let stream = keep.map_or(url, |(_, key)| key);
-        // A failed loader is replaced (the network may be back), as is one of another stream of the song.
-        self.loaders.retain(|(i, l)| !i.is(id) || (l.error().is_none() && i.stream == stream));
-        if let Some(k) = self.loaders.iter().position(|(i, _)| i.is(id)) {
-            let l = self.loaders.remove(k);
-            let loader = l.1.clone();
-            self.loaders.push(l);
+        if let Some(loader) = self.reuse(id, stream) {
             loader.limit(budget);
             if let Some(p) = patience {
                 loader.wait_for_server(p);
@@ -182,23 +205,24 @@ impl<L: Library> Sources<L> {
         });
         let stream = stream.to_string();
         let loader = Loader::start_with(&self.fetching, bytes.clone(), url.to_string(), self.load, duration_ms, keep, budget, taker(), self.waits, patience.unwrap_or_default(), self.library.is_provider(id), fail_fast);
-        self.keep(Held { song: id.clone(), from_second: None, stream }, loader)
+        self.keep(Held { song: id.clone(), from_second: None, stream }, Kept::Song(loader.clone()));
+        loader
     }
 
     /// A live stream's loader, new on each open: what an earlier connection held is past.
     fn live(&mut self, id: &ItemKey, url: &str, bytes: &Arc<dyn ByteSource>) -> Arc<Loader> {
         self.loaders.retain(|(i, _)| !i.is(id));
         let loader = Loader::live(&self.fetching, bytes.clone(), url.to_string(), self.waits);
-        self.keep(Held { song: id.clone(), from_second: None, stream: url.to_string() }, loader)
+        self.keep(Held { song: id.clone(), from_second: None, stream: url.to_string() }, Kept::Live(Arc::downgrade(&loader)));
+        loader
     }
 
     /// Keeps `loader` as the most recent, dropping the oldest past [`KEPT`].
-    fn keep(&mut self, held: Held, loader: Arc<Loader>) -> Arc<Loader> {
-        self.loaders.push((held, loader.clone()));
+    fn keep(&mut self, held: Held, loader: Kept) {
+        self.loaders.push((held, loader));
         if self.loaders.len() > KEPT {
             self.loaders.remove(0);
         }
-        loader
     }
 
     /// Song `id` from `from_ms` as undecoded packets; not for a live stream. `ahead`: only probed while
@@ -258,7 +282,7 @@ impl<L: Library> Sources<L> {
                 let duration_ms = at.duration_ms.map(|d| d - secs * 1000);
                 let url = format!("{}&timeOffset={secs}", f.url);
                 let loader = Loader::start_with(&self.fetching, f.bytes.clone(), url.clone(), self.load, duration_ms, None, None, None, self.waits, patience, self.library.is_provider(id), fallback.is_some());
-                let loader = self.keep(Held { song: id.clone(), from_second: Some(secs), stream: url }, loader);
+                self.keep(Held { song: id.clone(), from_second: Some(secs), stream: url }, Kept::Song(loader.clone()));
                 return Ok(Demuxed::load_from_with_kbps(loader, engine, at.hint.as_deref(), from_ms, secs * 1000, at.duration_ms, at.estimated, encoding, platform, target_kbps, fallback));
             }
         }
@@ -316,15 +340,13 @@ impl<L: Library> Sources<L> {
 
     /// Every loader's state in words ([`Loader::words`]), for a stall report.
     pub fn words(&self) -> String {
-        if self.loaders.is_empty() {
-            return "no loaders".into();
-        }
-        self.loaders.iter().map(|(id, l)| format!("{id}: {}", l.words())).collect::<Vec<_>>().join("; ")
+        let words: Vec<_> = self.loaders.iter().filter_map(|(id, l)| Some(format!("{id}: {}", l.loader()?.words()))).collect();
+        if words.is_empty() { "no loaders".into() } else { words.join("; ") }
     }
 
     /// The loader `id` was last opened on, if kept: of the whole song, or of a transcode from part way in.
-    pub fn loading(&self, id: &ItemKey) -> Option<&Arc<Loader>> {
-        self.loaders.iter().rev().find(|(i, _)| i.song == *id).map(|(_, l)| l)
+    pub fn loading(&self, id: &ItemKey) -> Option<Cow<'_, Arc<Loader>>> {
+        self.loaders.iter().rev().find(|(i, _)| i.song == *id)?.1.loader()
     }
 
     /// The bytes of `id` to read beside the player, while all of them are kept.
@@ -334,7 +356,10 @@ impl<L: Library> Sources<L> {
 
     /// The loader of `id`'s bytes from its start, if kept.
     fn whole(&self, id: &ItemKey) -> Option<&Arc<Loader>> {
-        self.loaders.iter().find(|(i, _)| i.is(id)).map(|(_, l)| l)
+        self.loaders.iter().find_map(|(i, l)| match l {
+            Kept::Song(loader) if i.is(id) => Some(loader),
+            _ => None,
+        })
     }
 
     /// The library's taker for `id`, asked only when a new loader starts.
@@ -346,7 +371,7 @@ impl<L: Library> Sources<L> {
     /// it, so a mix into `id` has its start at hand.
     fn left_for(&self, id: &ItemKey) -> u64 {
         let cap = self.load[4].max(1) as u64;
-        let others: u64 = self.loaders.iter().filter(|(i, _)| !i.is(id)).map(|(_, l)| l.holding()).sum();
+        let others: u64 = self.loaders.iter().filter(|(i, _)| !i.is(id)).filter_map(|(_, l)| l.loader()).map(|l| l.holding()).sum();
         cap.saturating_sub(others).max(cap / 6)
     }
 }

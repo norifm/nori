@@ -311,12 +311,13 @@ pub fn for_guest(state: &mut DeviceState) {
     state.sources.clear();
     state.library.clear();
     state.library_sources.clear();
-    state.handed_to = None;
+    let moves = state.handed_to.take().is_some();
     state.received_queue = None;
     state.page = None;
     state.takes_jam = false;
     if let Some(jam) = &mut state.jam {
         jam.desk = None;
+        jam.moves = moves;
     }
     let pending = state.jam.iter_mut().flat_map(|j| j.pending.iter_mut().map(|p| &mut p.song));
     for entry in state.entries.iter_mut().chain(pending) {
@@ -451,12 +452,12 @@ mod tests {
     #[test]
     fn guest_playback_keeps_the_queue_without_the_hosts_personal_details() {
         let row = Entry { starred: true, cover_art: Some("file:///private/folder/art.jpg".into()), title: "Now".into(), ..Default::default() };
-        let host = DeviceState { entries: vec![row], handed_to: Some("phone".into()), received_queue: Some(crate::wire::Obeyed { from: "desk".into(), id: 8 }), ..Default::default() };
+        let host = DeviceState { entries: vec![row], handed_to: Some("phone".into()), received_queue: Some(crate::wire::Obeyed { from: "desk".into(), id: 8 }), jam: Some(JamState::default()), ..Default::default() };
         let mut guest = host.clone();
         for_guest(&mut guest);
         assert!(host.entries[0].starred);
         assert_eq!(guest.entries[0], Entry { title: "Now".into(), ..Default::default() });
-        assert!(guest.handed_to.is_none());
+        assert!(guest.handed_to.is_none() && guest.jam.unwrap().moves, "told that it moves, not where to");
         assert!(guest.received_queue.is_none());
     }
 

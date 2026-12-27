@@ -288,6 +288,8 @@ pub struct CoverNet {
     transport_set: std::sync::Condvar,
     /// (alt host, primary host) pairs.
     alike: std::sync::RwLock<Vec<(String, String)>>,
+    /// The profiles whose servers came to refuse their login, by their addresses; checked against the profile itself.
+    refused: std::sync::RwLock<Vec<(std::sync::Weak<Core>, Vec<String>)>>,
 }
 
 /// How long a cover fetch waits for [`CoverNet::set_transport`] at startup.
@@ -313,6 +315,18 @@ impl CoverNet {
         let net = CoverNet::new();
         net.set_transport(transport);
         net
+    }
+
+    /// Asks the server at `addresses` for no covers while it refuses the login of `core`'s profile: each would count as a failed sign-in.
+    pub(crate) fn refused(&self, core: &std::sync::Arc<Core>, addresses: Vec<String>) {
+        let mut refused = self.refused.write().unwrap_or_else(|e| e.into_inner());
+        refused.retain(|(c, _)| c.upgrade().is_some_and(|c| c.id != core.id));
+        refused.push((std::sync::Arc::downgrade(core), addresses));
+    }
+
+    fn refuses(&self, url: &str) -> bool {
+        let refused = self.refused.read().unwrap_or_else(|e| e.into_inner());
+        refused.iter().any(|(core, addresses)| addresses.iter().any(|a| url.strip_prefix(a.as_str()).is_some_and(|rest| rest.starts_with('/'))) && core.upgrade().is_some_and(|c| c.signed_out()))
     }
 
     /// Registers `alt` as another address of `primary` for [`CoverNet::key_parts`].
@@ -371,6 +385,9 @@ impl crate::transport::Transport for CoverNet {
                 None => None,
             };
             return Ok(crate::transport::TransportResponse { status: if body.is_some() { 200 } else { 404 }, body: body.unwrap_or_default(), headers: Vec::new() });
+        }
+        if self.refuses(&url) {
+            return Ok(crate::transport::TransportResponse { status: 200, body: crate::providers::subsonic::server::LOGIN_REFUSED.to_vec(), headers: Vec::new() });
         }
         self.transport()?.get(url, timeout_ms).await
     }

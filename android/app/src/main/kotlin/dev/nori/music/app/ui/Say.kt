@@ -503,6 +503,10 @@ class Say(private val r: Resources) {
     fun identities(kind: dev.nori.music.ffi.IdentityKind): String = when (kind) {
         dev.nori.music.ffi.IdentityKind.CHANNEL -> r.getString(R.string.identity_channel)
     }
+    /** A profile whose server refuses its login. */
+    val signedOut: String get() = r.getString(R.string.signed_out)
+    fun signInTo(name: String): String = r.getString(R.string.provider_offer_title, name)
+    fun signedYouOut(name: String): String = r.getString(R.string.provider_signed_out_again, name)
     val signInAction: String get() = r.getString(R.string.sign_in_action)
     val signingIn: String get() = r.getString(R.string.signing_in)
     val tryAgain: String get() = r.getString(R.string.try_again)
@@ -1093,6 +1097,7 @@ class Say(private val r: Resources) {
             PlaybackError.SOURCE -> R.string.playback_error_source
             PlaybackError.AUDIO -> R.string.playback_error_audio
             PlaybackError.MISSING_FILE -> R.string.playback_error_missing_file
+            PlaybackError.SIGN_IN -> R.string.playback_error_sign_in
             PlaybackError.OTHER -> R.string.playback_error_other
         },
     )

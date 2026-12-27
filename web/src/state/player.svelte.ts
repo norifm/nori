@@ -9,9 +9,26 @@ import workletUrl from "../worklet.ts?worker&url";
 import { bound, library } from "./library.svelte";
 import { held, heldPicture } from "./heldCover";
 import { oneAtATime, PlaybackReads } from "./playback";
+import { href } from "./route.svelte";
 import { ui } from "./ui.svelte";
 import { W } from "../words";
-import type { Kept, LibraryFilter, LyricsNow, Now, Song, Whole } from "./types";
+import type { CardClock } from "../worker";
+import type { Kept, LibraryFilter, LyricsNow, Now, Profile, Song, Whole } from "./types";
+
+/** What a sound card adds to a browser's own latency, s, until the browser can tell: about what computers have. */
+const CARD_LATENCY = 0.045;
+
+/** `ctx`'s clock as the player worker takes it; it runs since its time `since`, s. The browser's own reading of
+ * what is heard is exact to a fraction of a ms once it has run a while, where its latencies are a guess. */
+function cardClock(ctx: AudioContext, since: number): CardClock {
+  const now = performance.now();
+  const ear = (ctx.baseLatency + (ctx.outputLatency || CARD_LATENCY)) * 1000;
+  const heard = ctx.getOutputTimestamp?.();
+  // Nothing before the first sound, and an old one after the card slept.
+  if (heard?.contextTime && heard.performanceTime && now - heard.performanceTime < 1000) return { context: heard.contextTime * 1000, at: performance.timeOrigin + heard.performanceTime, ear, steady: heard.contextTime - since > 0.3 };
+  // A browser without that reading, or whose card sleeps, has no better one to come.
+  return { context: ctx.currentTime * 1000 - ear, at: performance.timeOrigin + now, ear, steady: !ctx.getOutputTimestamp || ctx.state !== "running" || ctx.currentTime - since > 2 };
+}
 
 /** Where the song was at a moment of the page's clock, and how fast it runs on from there (0: it holds). */
 /** The place `ms` at `at` runs on at `pace` until `until` (page clock, ms). */
@@ -65,6 +82,8 @@ class Player {
 
   /** The sound card, from the first Play: its context, and its worklet once added (when `made` settles). */
   private sound?: { ctx: AudioContext; made: Promise<void>; node?: AudioWorkletNode };
+  /** Its time when it last began to run, s. */
+  private runsSince = 0;
   /** The page put the sound card to sleep itself, or is waking it: the browser does not hold it. */
   private resting = false;
   private restAt?: ReturnType<typeof setTimeout>;
@@ -152,7 +171,10 @@ class Player {
     try {
       if (!this.sound) {
         const ctx = new AudioContext({ latencyHint: "playback" });
-        ctx.onstatechange = () => this.heldNow();
+        ctx.onstatechange = () => {
+          if (ctx.state === "running") this.runsSince = ctx.currentTime;
+          this.heldNow();
+        };
         const made = this.attach(ctx).then((node) => {
           this.sound!.node = node;
           this.onCard();
@@ -197,7 +219,7 @@ class Player {
     await rpc.soundTo(() => {
       const line = new MessageChannel();
       node.port.postMessage(line.port1, [line.port1]);
-      return { port: line.port2, rate: ctx.sampleRate, ear: ctx.baseLatency + (ctx.outputLatency || 0) };
+      return { port: line.port2, rate: ctx.sampleRate, clock: () => cardClock(ctx, this.runsSince) };
     });
     if (ui.toast === W.loadingPlayer) ui.say("");
     return node;
@@ -357,12 +379,13 @@ class Player {
     if (a.pace !== was.pace || a.until !== was.until || a.length !== was.length || Math.abs(this.position(t) - a.ms) > 40) this.anchor = a;
     if (key === this.key) return;
     this.key = key;
-    const [before, shown] = [this.now?.id, this.now?.system];
+    const [before, shown, cover] = [this.now?.id, this.now?.system, this.now?.song?.cover];
     this.now = n;
     if (this.sounding) this.wake();
     this.restLater();
     this.heldNow();
-    if (n?.id !== before || n?.system !== shown) this.songChanged();
+    // Its cover's address changes with the account's password.
+    if (n?.id !== before || n?.system !== shown || n?.song?.cover !== cover) this.songChanged();
     // Music handed over from another device plays here: the sound card is made for it.
     if (n?.state === "Playing" && !n.device && !n.jam && !this.sound) void this.soundCard(false);
   }
@@ -376,9 +399,10 @@ class Player {
       this.artwork = undefined;
       if (!s?.cover || !held(s.cover)) show(s?.cover && /^(https?:|blob:|data:)/i.test(s.cover) ? s.cover : undefined);
       else {
-        show();
+        // Returning to this song can reuse the same pending picture. Only update this visit's metadata.
+        const pending = show();
         void heldPicture(s.cover).then((blob) => {
-          if (!blob || this.now?.id !== s.id || !this.now?.system) return;
+          if (!blob || navigator.mediaSession.metadata !== pending) return;
           this.artwork = URL.createObjectURL(blob);
           show(this.artwork);
         });
@@ -478,7 +502,7 @@ class Player {
       } else if (s.kind === "waiting") {
         ui.say(W.waitingForServer);
         void this.refresh().catch(unlessElsewhere);
-      } else if (s.kind === "engine" || s.kind === "remote" || s.kind === "starred") void this.refresh().catch(unlessElsewhere);
+      } else if (s.kind === "engine" || s.kind === "remote" || s.kind === "starred" || s.kind === "profile") void this.refresh().catch(unlessElsewhere);
       else if (s.kind === "lyrics") {
         const now = s as unknown as LyricsNow;
         if (now.song !== this.shown?.song) this.line = -1;
@@ -491,6 +515,10 @@ class Player {
         else if (n.what === "starFailed") ui.say(W.starFailed(n.error));
         else if (n.what === "indexStopped") ui.say(W.indexStopped(n.error));
       } else if (s.kind === "reachable" && !s.ok) ui.say(W.offline);
+      else if (s.kind === "signedOut") {
+        const named = async (id: string) => (JSON.parse(await ask<string>("profile", id)) as Profile).server || W.subsonic;
+        void ui.loginsRefused(s.profiles as string[], named).then((id) => id && (location.hash = `${href("settings", "Servers")}/${encodeURIComponent(id)}`)).catch(unlessElsewhere);
+      }
     });
     // What the sound card heard, asked for when read (the headless check's), so nothing is sent while playing.
     facts.heard = async () => {

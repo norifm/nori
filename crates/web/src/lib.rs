@@ -139,6 +139,8 @@ pub struct Nori {
     companions: companions::PagePlugins,
     #[cfg(not(feature = "engine"))]
     client: std::cell::RefCell<Option<Arc<Client>>>,
+    #[cfg(not(feature = "engine"))]
+    ruled: Arc<Ruled>,
     #[cfg(feature = "engine")]
     live: play::Live,
     /// The first run's welcome: where the music is picked and signed in.
@@ -154,6 +156,22 @@ pub(crate) fn device_name() -> String {
     let get = |of: &JsValue, key: &str| js_sys::Reflect::get(of, &key.into()).ok();
     let user_agent = get(&js_sys::global(), "navigator").and_then(|n| get(&n, "userAgent")).and_then(|a| a.as_string());
     nori_core::remote::browser_name(&user_agent.unwrap_or_default())
+}
+
+/// Whose servers refuse their login ([`nori_core::browse::ProfileRules::signed_out`]), as the page is told it.
+pub(crate) fn signed_out(rules: &nori_core::browse::ProfileRules) -> Value {
+    json!({ "kind": "signedOut", "profiles": rules.signed_out })
+}
+
+/// Tells the page that the open profile's rules changed.
+#[cfg(not(feature = "engine"))]
+struct Ruled(nori_tasks::OneThread<js_sys::Function>);
+
+#[cfg(not(feature = "engine"))]
+impl nori_core::browse::RulesShown for Ruled {
+    fn rules(&self, rules: ProfileRules) {
+        let _ = self.0.0.call1(&JsValue::NULL, &JsValue::from_str(&signed_out(&rules).to_string()));
+    }
 }
 
 /// Album grids whose pages are kept.
@@ -190,7 +208,7 @@ impl Nori {
         let companions = companions::PagePlugins::new(tell.clone());
         let app = Arc::new(nori_core::queue::Session::new(settings));
         #[cfg(not(feature = "engine"))]
-        let _ = (tell, wake, hear, spell);
+        let _ = (wake, hear, spell);
         Ok(Nori {
             sync,
             #[cfg(feature = "engine")]
@@ -202,6 +220,8 @@ impl Nori {
             companions,
             #[cfg(not(feature = "engine"))]
             client: Default::default(),
+            #[cfg(not(feature = "engine"))]
+            ruled: Arc::new(Ruled(nori_tasks::OneThread(tell))),
             welcome: Default::default(),
             offered: Default::default(),
             grids: Default::default(),
@@ -406,6 +426,13 @@ impl Nori {
     /// A new profile's id.
     pub fn new_profile_id(&self) -> String {
         nori_core::settings::new_server_id()
+    }
+
+    /// A cover's address the browser could not load (`Client::cover_refused`).
+    pub fn cover_refused(&self, url: String) {
+        if let Some(c) = self.client() {
+            c.cover_refused(&url);
+        }
     }
 
     /// The profiles page's rows, top to bottom (`profile_rows`): each group a folder, its members under it,
@@ -2139,8 +2166,9 @@ impl Nori {
         let cover_net = nori_core::covers::CoverNet::new();
         let servers = self.app.settings.prefs(|p| p.servers.clone());
         for source in nori_core::settings::group_members(servers, profile.clone()) {
-            let _ = core.open_source(db(), source, transport.clone(), cover_net.clone());
+            let _ = core.clone().open_source(db(), source, transport.clone(), cover_net.clone());
         }
+        core.watch_rules(Some(self.ruled.clone()));
         let client = Client::new(core, transport, cover_net);
         client.set_profile(nori_core::net_profile(&profile));
         *self.client.borrow_mut() = Some(client);
@@ -2212,7 +2240,7 @@ fn profile_row(p: &SavedServer, active: &str) -> Value {
         ProfileIcon::Letter => account.clone(),
         _ => None,
     };
-    json!({ "id": p.id, "kind": p.kind.id(), "label": named, "user": p.user, "host": nori_core::settings::label("", &p.url), "icon": format!("{:?}", p.icon), "letter": letter, "picture": picture, "own": p.own_picture, "account": account, "on": p.id == active, "hidesSources": p.hides_sources })
+    json!({ "id": p.id, "kind": p.kind.id(), "label": named, "user": p.user, "host": nori_core::settings::label("", &p.url), "server": nori_core::settings::server_called(p.clone()), "icon": format!("{:?}", p.icon), "letter": letter, "picture": picture, "own": p.own_picture, "account": account, "on": p.id == active, "hidesSources": p.hides_sources })
 }
 
 /// A place a profile is put at, as the page has it: `{ group, before }`, `group` null among the listed.

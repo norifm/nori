@@ -9,7 +9,7 @@ use crate::common;
 use std::io::Read;
 use std::process::Command;
 use std::f64::consts::PI;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -135,6 +135,7 @@ struct Unmarked {
     bytes: Arc<Vec<u8>>,
     clock: Virtual,
     rate: usize,
+    sent: Arc<AtomicUsize>,
 }
 
 struct Paced {
@@ -143,6 +144,7 @@ struct Paced {
     clock: Virtual,
     t0: i64,
     rate: usize,
+    sent: Arc<AtomicUsize>,
 }
 
 impl Read for Paced {
@@ -152,6 +154,7 @@ impl Read for Paced {
         self.clock.wait_until(self.t0 + (due as u128 * 1_000_000_000 / self.rate as u128) as i64);
         buf[..n].copy_from_slice(&self.bytes[self.at..self.at + n]);
         self.at += n;
+        self.sent.fetch_add(n, Ordering::Relaxed);
         Ok(n)
     }
 }
@@ -162,24 +165,25 @@ impl ByteSource for Unmarked {
     }
 
     fn open_live(&self, _: &str, _: &Cancel) -> Result<(Body, Option<usize>), String> {
-        let reader = Paced { bytes: self.bytes.clone(), at: 0, clock: self.clock.clone(), t0: self.clock.now_ns(), rate: self.rate };
+        let reader = Paced { bytes: self.bytes.clone(), at: 0, clock: self.clock.clone(), t0: self.clock.now_ns(), rate: self.rate, sent: self.sent.clone() };
         Ok((Body { start: 0, len: None, reader: Box::new(reader) }, None))
     }
 }
 
-struct Radio(Vec<(String, Arc<dyn ByteSource>)>);
+struct Radio(Vec<(String, Source)>);
 
 impl Library for Radio {
     fn locate(&mut self, id_key: &ItemKey) -> Result<Located, String> {
         let id = id_key.id.as_str();
-        let bytes = self.0.iter().find(|(i, _)| i == id).map(|(_, b)| b.clone()).ok_or("no such station")?;
+        let source = self.0.iter().find(|(i, _)| i == id).map(|(_, b)| b.clone()).ok_or("no such station")?;
         // No hint for a station, as on Android.
-        Ok(Located { source: Source::Live { url: id.into(), bytes }, hint: None, duration_ms: None, estimated: false, from_second: None })
+        Ok(Located { source, hint: None, duration_ms: None, estimated: false, from_second: None })
     }
 
     fn about(&self, id_key: &ItemKey) -> WindowSong {
         let id = id_key.id.as_str();
-        WindowSong { id: ItemKey::own(id), title: id.into(), radio: true, ..Default::default() }
+        let radio = self.0.iter().any(|(i, s)| i == id && matches!(s, Source::Live { .. }));
+        WindowSong { id: ItemKey::own(id), title: id.into(), radio, ..Default::default() }
     }
 }
 
@@ -204,10 +208,15 @@ impl Rig {
 
     /// [`Rig::new`] with each station's own source, on `clock`, the engine set up as `config` says.
     fn on(clock: Virtual, stations: Vec<(&str, Arc<dyn ByteSource>)>, config: Config) -> Rig {
+        let sources = stations.into_iter().map(|(id, bytes)| (id, Source::Live { url: id.into(), bytes })).collect();
+        Self::with_sources(clock, sources, config)
+    }
+
+    fn with_sources(clock: Virtual, sources: Vec<(&str, Source)>, config: Config) -> Rig {
         let queue = SharedQueue::default();
-        queue.0.lock().set(stations.iter().map(|s| s.0.to_string()).map(ItemKey::own).collect(), Some(0), false, 0);
+        queue.0.lock().set(sources.iter().map(|s| s.0.to_string()).map(ItemKey::own).collect(), Some(0), false, 0);
         let card = Card::new();
-        let radio = Radio(stations.into_iter().map(|(id, b)| (id.to_string(), b)).collect());
+        let radio = Radio(sources.into_iter().map(|(id, b)| (id.to_string(), b)).collect());
         let engine = common::Running(Engine::start_on(radio, app(), queue, Box::new(card.clone()), None, config, clock.clone(), |_| {}));
         engine.queue_changed();
         engine.play_at(0, 0);
@@ -385,11 +394,55 @@ fn station_without_icy_blocks_starts_soon() {
     }
     // 96 kbps for a minute, sent in real time.
     let clock = Virtual::default();
-    let station = Unmarked { bytes: Arc::new(mp3(1000, 60.0, 44_100, 2)), clock: clock.clone(), rate: 12_000 };
+    let station = Unmarked { bytes: Arc::new(mp3(1000, 60.0, 44_100, 2)), clock: clock.clone(), rate: 12_000, sent: Arc::default() };
     let rig = Rig::on(clock.clone(), vec![("radio:1", Arc::new(station))], Config::default());
     rig.hear(20.0);
     let late_s = clock.now_ns() as f64 / 1e9 - 20.0;
     assert!(late_s < 5.0, "20 s of music took {late_s:.1} s longer");
+}
+
+#[test]
+fn leaving_a_station_stops_its_fetch() {
+    if !ffmpeg() {
+        return;
+    }
+    let first = Arc::new(mp3(1000, 60.0, 44_100, 2));
+    let second = mp3(500, 20.0, 44_100, 2);
+    let dir = dir();
+    let file = dir.join("song.mp3");
+    std::fs::write(&file, &second).unwrap();
+    let station = Source::Live { url: "radio:2".into(), bytes: Arc::new(Station(Arc::new(second))) };
+    let mut extra = Vec::new();
+    for (id, next) in [("radio:2", station), ("song", Source::File(vec![file]))] {
+        let clock = Virtual::default();
+        let sent = Arc::new(AtomicUsize::new(0));
+        let bytes = Unmarked { bytes: first.clone(), clock: clock.clone(), rate: 12_000, sent: sent.clone() };
+        let live = Source::Live { url: "radio:1".into(), bytes: Arc::new(bytes) };
+        let rig = Rig::with_sources(clock, vec![("radio:1", live), (id, next)], Config::default());
+        let (f, heard) = rig.hear(2.0);
+        assert_pitch("first station", &heard, f, 1000.0);
+        rig.engine.pause_now();
+        rig.time.run(Duration::from_secs(2));
+        let paused = sent.load(Ordering::Relaxed);
+        rig.time.run(Duration::from_secs(4));
+        assert!(sent.load(Ordering::Relaxed) > paused, "the current station buffers during a pause");
+        rig.engine.play();
+        rig.hear(4.0);
+        rig.engine.play_at(1, 0);
+        rig.card.heard.lock().clear();
+        let (f, heard) = rig.hear(3.0);
+        assert_pitch(id, &heard, f, 500.0);
+        // Even a read already waiting on the clock has had time to return.
+        let left = sent.load(Ordering::Relaxed);
+        rig.time.run(Duration::from_secs(10));
+        let sent_after = sent.load(Ordering::Relaxed) - left;
+        eprintln!("old station bytes over ten seconds after switching to {id}: {sent_after}");
+        extra.push(sent_after);
+        if id == "radio:2" {
+            assert_eq!(rig.engine.status().announced.unwrap().title, "Artist - Song");
+        }
+    }
+    assert_eq!(extra, [0, 0], "the old station kept sending bytes");
 }
 
 #[test]

@@ -122,6 +122,8 @@ pub struct BrowsePage {
     /// Play and Shuffle, above the songs, for a folder that plays whole.
     pub actions: Vec<CarAction>,
     pub songs: Vec<Song>,
+    /// Media ids for the songs on a page returned by `browse_children`, in the same order.
+    pub song_rows: Vec<String>,
     /// Which of `songs` are downloaded, place by place.
     pub downloaded: Vec<bool>,
     /// The heading over the songs, where the folder has other things too.
@@ -368,7 +370,7 @@ pub fn run_part(id: &str) -> Option<(usize, &str)> {
 pub fn run_of(all: &BrowsePage, n: usize) -> BrowsePage {
     let rows = run(n, all.folders.len() + all.songs.len());
     let skip = all.actions.len();
-    rows_of(all, skip + rows.start..skip + rows.end)
+    rows_of(all, skip + rows.start..skip + rows.end, None)
 }
 
 /// How many of folder page `all`'s songs come before its run `n`.
@@ -473,14 +475,15 @@ pub struct CarRow {
     pub parent: String,
     /// The song's key as text ([`ItemKey::text`]).
     pub song: Option<String>,
+    /// Song position within the folder or run, before paging. Older rows carry only the key.
+    pub index: Option<u32>,
     pub action: Option<CarAction>,
 }
 
-/// The id of song `song` (its key's text, [`ItemKey::text`]) listed in folder `parent`: picked, it plays
-/// the folder from there, not the song alone.
-#[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn car_song_row(parent: String, song: String) -> String {
-    format!("in|{parent}|{song}")
+/// Keep the key for long presses and for a folder that changed since it was listed.
+/// The byte length separates the parent from the key even when either contains bars.
+fn car_song_row(parent: &str, index: usize, song: &Song) -> String {
+    format!("at|{index}|{}|{parent}|{}", parent.len(), song.key().text())
 }
 
 /// The id of the row that does `action` on folder `parent`.
@@ -497,30 +500,43 @@ pub fn car_action_row(parent: String, action: CarAction) -> String {
 pub fn car_row(id: String) -> Option<CarRow> {
     let (kind, rest) = id.split_once('|')?;
     match kind {
-        // The song's id is the part after the last bar; the folder's (a search's query) may hold bars.
-        "in" => rest.rsplit_once('|').map(|(parent, song)| CarRow { parent: parent.into(), song: Some(song.into()), action: None }),
-        "play" => Some(CarRow { parent: rest.into(), song: None, action: Some(CarAction::Play) }),
-        "shuffle" => Some(CarRow { parent: rest.into(), song: None, action: Some(CarAction::Shuffle) }),
+        "at" => {
+            let (index, rest) = rest.split_once('|')?;
+            let (len, rest) = rest.split_once('|')?;
+            let (parent, song) = rest.split_at_checked(len.parse().ok()?)?;
+            Some(CarRow { parent: parent.into(), song: Some(song.strip_prefix('|')?.into()), index: Some(index.parse().ok()?), action: None })
+        }
+        // A saved row from an older app may have bars in the parent (a search query).
+        "in" => rest.rsplit_once('|').map(|(parent, song)| CarRow { parent: parent.into(), song: Some(song.into()), index: None, action: None }),
+        "play" => Some(CarRow { parent: rest.into(), song: None, index: None, action: Some(CarAction::Play) }),
+        "shuffle" => Some(CarRow { parent: rest.into(), song: None, index: None, action: Some(CarAction::Shuffle) }),
         _ => None,
     }
 }
 
-/// The queue a picked `row` plays out of `songs`, the folder's: from the song picked, the first of its
-/// key from song `from` on, or from the start, shuffled for Shuffle.
+/// Play the picked occurrence in the whole folder. If the list changed or the row predates
+/// positions, look up the key from the start of the run as before.
 pub fn queue_for(row: &CarRow, songs: Vec<Song>, from: usize) -> CarQueue {
     let picked = row.song.as_deref().map(ItemKey::from_text);
-    let index = picked.and_then(|key| songs.iter().skip(from).position(|s| s.is(&key))).map_or(0, |i| from + i) as u32;
-    CarQueue { songs, index, origin: origin_of(&row.parent), shuffle: row.action == Some(CarAction::Shuffle) }
+    let at = picked.and_then(|key| {
+        let matches = |s: &Song| !s.is_external && s.is(&key);
+        row.index.and_then(|i| from.checked_add(i as usize))
+            .filter(|&i| songs.get(i).is_some_and(matches))
+            .or_else(|| songs.iter().skip(from).position(matches).map(|i| from + i))
+    });
+    let index = at.map_or(0, |i| songs[..i].iter().filter(|s| !s.is_external).count()) as u32;
+    CarQueue { songs: library_songs(songs), index, origin: origin_of(&row.parent), shuffle: row.action == Some(CarAction::Shuffle) }
 }
 
 /// Page `page` of `size` rows of `all`, in the order a car lists them: Play and Shuffle, folders, songs.
-pub fn page_of(all: &BrowsePage, page: u32, size: u32) -> BrowsePage {
+pub fn page_of(parent: &str, all: &BrowsePage, page: u32, size: u32) -> BrowsePage {
     let start = (page as usize).saturating_mul(size as usize);
-    rows_of(all, start..start.saturating_add(size as usize))
+    rows_of(all, start..start.saturating_add(size as usize), Some(parent))
 }
 
 /// Rows `rows` of `all`, counted as a car lists them: Play and Shuffle, folders, songs.
-fn rows_of(all: &BrowsePage, rows: Range<usize>) -> BrowsePage {
+/// Only the page sent to the car needs ids. A run is itself paged before it is sent.
+fn rows_of(all: &BrowsePage, rows: Range<usize>, parent: Option<&str>) -> BrowsePage {
     let Range { start, end } = rows;
     // The rows of a list of `len` that starts `skip` rows in.
     let part = |len: usize, skip: usize| start.saturating_sub(skip).min(len)..end.saturating_sub(skip).min(len);
@@ -530,6 +546,7 @@ fn rows_of(all: &BrowsePage, rows: Range<usize>) -> BrowsePage {
         actions: all.actions[part(actions, 0)].to_vec(),
         folders: all.folders[part(folders, actions)].to_vec(),
         downloaded: all.downloaded[songs.clone()].to_vec(),
+        song_rows: parent.map(|p| songs.clone().map(|i| car_song_row(p, i, &all.songs[i])).collect()).unwrap_or_default(),
         songs: all.songs[songs].to_vec(),
         songs_group: all.songs_group,
         failed: all.failed,
@@ -683,12 +700,16 @@ mod tests {
             (3, 2, (0, 0, vec![], vec![])),
             (0, 10, (2, 1, vec!["a".to_string(), "b".to_string()], vec![false, true])),
         ] {
-            assert_eq!(rows(page_of(&all, page, size)), want, "page {page} of {size}");
+            assert_eq!(rows(page_of("starred", &all, page, size)), want, "page {page} of {size}");
         }
 
-        // A rows id says its folder and song even when the folder holds bars.
-        let row = car_row(car_song_row("search:a|b".into(), "s1".into())).unwrap();
-        assert_eq!(row, CarRow { parent: "search:a|b".into(), song: Some("s1".into()), action: None });
+        let page = page_of("starred", &all, 2, 2);
+        assert_eq!(car_row(page.song_rows[0].clone()).unwrap().index, Some(1), "actions and folders do not count as songs");
+
+        let row = car_row(car_song_row("search:é|b", 1, &song("s|1", ""))).unwrap();
+        assert_eq!(row, CarRow { parent: "search:é|b".into(), song: Some("s|1".into()), index: Some(1), action: None });
+        assert_eq!(car_row("in|search:a|b|s1".into()).unwrap().parent, "search:a|b");
+        assert_eq!(car_row("at|0|1|é|s1".into()), None);
         assert_eq!(car_row(car_action_row("album:x".into(), CarAction::Shuffle)).unwrap().action, Some(CarAction::Shuffle));
         assert_eq!(car_row("s1".into()), None, "a bare song id is not one of the tree's rows");
         assert_eq!(car_row("album:x".into()), None);
@@ -717,7 +738,9 @@ mod tests {
         // One id in two sources is two songs: the row picked plays its own.
         let theirs = Song { source: Some("acct2".into()), ..song("a", "Theirs") };
         let both = vec![song("a", "Mine"), theirs.clone()];
-        let row = car_row(car_song_row("search:a".into(), theirs.key().text().into_owned())).unwrap();
+        // A stale position names the other source's copy. The key still selects the right song.
+        let row = car_row(car_song_row("search:a", 0, &theirs)).unwrap();
+        assert_eq!(row.song.as_deref(), Some("a\u{1f}acct2"));
         assert_eq!(queue_for(&row, both, 0).index, 1);
         assert_eq!(album_folder(&Album { id: "al".into(), source: Some("acct2".into()), ..Default::default() }, None).id, "album:al\u{1f}acct2");
         assert_eq!(origin_of("album:al\u{1f}acct2"), Some(PageOrigin::of(OriginKind::Album, "al", Some("acct2".into()))), "the page's origin names the album and its source");
@@ -741,7 +764,9 @@ mod tests {
 
         // A providers songs and albums are left out.
         let ext = Song { is_external: true, ..song("e", "E") };
-        assert_eq!(library_songs(vec![song("a", "A"), ext]).len(), 1);
+        let row = car_row(car_song_row("home", 2, &song("a", "A"))).unwrap();
+        let q = queue_for(&row, vec![song("a", "A"), ext, song("a", "A")], 0);
+        assert_eq!((q.songs.len(), q.index), (2, 1), "the picked entry moves up when a provider song is skipped");
         let albums = [Album { id: "1".into(), ..Default::default() }, Album { id: "2".into(), is_external: true, ..Default::default() }];
         assert_eq!(album_folders(&albums, None, 10).len(), 1);
     }

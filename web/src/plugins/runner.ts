@@ -8,9 +8,17 @@ import { wasi } from "./wasi";
 /** Where a plugin's overrides are kept in its store, as native hosts keep them; each value as text. */
 const OVERRIDE = "nori/override/";
 
-/** What the store `data` overrides: key and value. */
-export const overridesIn = (data: Map<string, Uint8Array>): [string, string][] =>
-  [...data].filter(([k]) => k.startsWith(OVERRIDE)).map(([k, v]) => [k.slice(OVERRIDE.length), new TextDecoder().decode(v)]);
+/** A previous version may have saved keys the installed package no longer declares. */
+export function overridesIn(data: Map<string, Uint8Array>, declared: string[]): [string, string][] {
+  const overrides: [string, string][] = [];
+  if (!declared.length) return overrides;
+  for (const [name, value] of data) {
+    if (!name.startsWith(OVERRIDE)) continue;
+    const key = name.slice(OVERRIDE.length);
+    if (declared.includes(key)) overrides.push([key, new TextDecoder().decode(value)]);
+  }
+  return overrides;
+}
 
 /** The first message: the plugin to run. `proxy`: the address that carries its requests, if the page's
  * server has one. */
@@ -138,11 +146,11 @@ function imports(start: Start) {
         const refused = changes.find(([k]) => !overrides.includes(k));
         if (refused) throw decline("refused", `${refused[0]} is not among its overrides`);
         for (const [k, v] of changes) set(OVERRIDE + k, new TextEncoder().encode(String(v.val)));
-        told({ overrides: overridesIn(data) });
+        told({ overrides: overridesIn(data, overrides) });
       },
       clear: (keys: string[]) => {
         for (const k of keys.length > 0 ? keys : overrides) unset(OVERRIDE + k);
-        told({ overrides: overridesIn(data) });
+        told({ overrides: overridesIn(data, overrides) });
       },
     },
     "nori:plugin/timers": {

@@ -237,6 +237,20 @@ pub enum Node {
 }
 
 impl Node {
+    // Sharing a scan changes expression depth and when LIKE runs, even across nested groups.
+    // Leave room under SQLite's limits for the surrounding SQL and escaped patterns.
+    fn can_share_genres(&self, remaining_nodes: &mut usize) -> bool {
+        if *remaining_nodes == 0 {
+            return false;
+        }
+        *remaining_nodes -= 1;
+        match self {
+            Node::Group { rules, .. } => rules.iter().all(|n| n.can_share_genres(remaining_nodes)),
+            Node::Rule(Rule { value: Val::Text(v), .. }) => v.len() <= 8 * 1024,
+            Node::Rule(_) => true,
+        }
+    }
+
     /// Whether a rule anywhere in here asks about `field`.
     pub fn asks(&self, field: Field) -> bool {
         match self {
@@ -485,14 +499,43 @@ impl Compiler {
     }
 
     pub fn node(&mut self, n: &Node) -> String {
+        let mut remaining_nodes = 128;
+        self.compile(n, n.can_share_genres(&mut remaining_nodes))
+    }
+
+    fn compile(&mut self, n: &Node, share_genres: bool) -> String {
         match n {
             Node::Rule(r) => self.rule(r),
             Node::Group { all, rules } if rules.is_empty() => if *all { "1" } else { "0" }.to_string(),
             Node::Group { all, rules } => {
-                let parts: Vec<String> = rules.iter().map(|r| self.node(r)).collect();
+                let mut parts = Vec::with_capacity(rules.len());
+                let mut genres = Vec::new();
+                let mut first_genre = None;
+                for child in rules {
+                    match child {
+                        // Bind in rule order, then share one scan among positive alternatives.
+                        // Match all may need different tags, and negatives must rule out every tag.
+                        Node::Rule(Rule { field: Genre, op, value: Val::Text(v) })
+                            if share_genres && !*all && !v.is_empty() && matches!(op, Op::Is | Op::Contains | Op::StartsWith | Op::EndsWith) =>
+                        {
+                            first_genre.get_or_insert(parts.len());
+                            // A shared scan can reach lower_text on a numeric tag before a later tag matches.
+                            let value = if v.is_ascii() { "genre_each.value" } else { "CAST(genre_each.value AS TEXT)" };
+                            genres.push(self.text(value, *op, v));
+                        }
+                        _ => parts.push(self.compile(child, share_genres)),
+                    }
+                }
+                if let Some(at) = first_genre {
+                    parts.insert(at, Self::genre_exists(&genres.join(" OR ")));
+                }
                 format!("({})", parts.join(if *all { " AND " } else { " OR " }))
             }
         }
+    }
+
+    fn genre_exists(condition: &str) -> String {
+        format!("EXISTS(SELECT 1 FROM {} WHERE {condition})", db::items::EACH_GENRE)
     }
 
     /// Text expression `x` compared with `v` by `op`, ignoring case.
@@ -526,13 +569,13 @@ impl Compiler {
         match (&r.value, kind) {
             // A song is of each of its genres: a match is any of them, a "not" none of them.
             (Val::Text(v), _) if r.field == Genre && !v.is_empty() => {
-                let (op, not) = match r.op {
-                    Op::IsNot => (Op::Is, "NOT "),
-                    Op::NotContains => (Op::Contains, "NOT "),
-                    op => (op, ""),
+                let (op, negative) = match r.op {
+                    Op::IsNot => (Op::Is, true),
+                    Op::NotContains => (Op::Contains, true),
+                    op => (op, false),
                 };
-                let each = self.text("genre_each.value", op, v);
-                format!("{not}EXISTS(SELECT 1 FROM {} WHERE {each})", nori_db::items::EACH_GENRE)
+                let exists = Self::genre_exists(&self.text("genre_each.value", op, v));
+                if negative { format!("NOT {exists}") } else { exists }
             }
             (Val::Text(v), _) => self.text(x, r.op, v),
             (Val::Num(days), Kind::DateMs | Kind::DateIso) => {
@@ -694,7 +737,63 @@ pub struct SmartPage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::history::tests::{DAY, NOW};
+    use crate::history::tests::{song, DAY, NOW};
+
+    #[test]
+    fn match_any_walks_genres_once() {
+        let mut c = db::open("", "t").unwrap();
+        let mut tagged = song("two", "", "", "", "House", 1999);
+        tagged.genres = vec!["House".into(), "Électro".into()];
+        let songs = [tagged, song("one", "", "", "", "Rock", 1980), song("other", "", "", "", "100X", 1990), song("bare", "", "", "", "", 2000)];
+        db::index(&mut c, &[], &[], &songs).unwrap();
+        let genre = |op: &str, value: &str| json!({"field": "genre", "op": op, "value": value});
+        let check = |group: Value, scans: usize, expected: &[&str]| {
+            let def = parse(&json!({"match": group}).to_string()).unwrap();
+            let mut cp = Compiler { args: Vec::new(), now_ms: NOW };
+            let sql = cp.node(&def.root);
+            assert_eq!(sql.matches(db::items::EACH_GENRE).count(), scans, "{sql}");
+            let (page, _) = run(&c, &def, 0, 10, false, NOW).unwrap();
+            assert_eq!(page.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), expected);
+            assert_eq!(run(&c, &def, 0, 0, true, NOW).unwrap().1, expected.len());
+        };
+        check(json!({"all": false, "rules": [
+            genre("is", "rock"), {"field": "year", "op": "is", "value": 2000}, genre("startsWith", "éL"),
+            genre("contains", "100%"), genre("endsWith", "zz")
+        ]}), 1, &["two", "one", "bare"]);
+        check(json!({"all": false, "rules": [genre("is", "jazz"), genre("is", ""), genre("is", "folk")]}), 1, &["bare"]);
+        // Different tags can satisfy each requirement. A negative rule excludes the whole song.
+        check(json!({"rules": [genre("is", "house"), genre("is", "électro")]}), 2, &["two"]);
+        for negative in [genre("isNot", "house"), genre("notContains", "éle")] {
+            check(json!({"all": false, "rules": [genre("is", "jazz"), negative, genre("is", "folk")]}), 2, &["one", "other", "bare"]);
+        }
+        // A non-text tag must not abort the Unicode comparison before the next tag matches.
+        c.execute(r#"UPDATE items SET genres='[1,"Rock"]' WHERE id='one'"#, []).unwrap();
+        check(json!({"all": false, "rules": [genre("is", "Rock"), genre("is", "Électro")]}), 1, &["two", "one"]);
+    }
+
+    #[test]
+    fn match_any_handles_large_genre_rules() {
+        let mut c = db::open("", "t").unwrap();
+        let mut tagged = song("two", "", "", "", "Jazz", 1999);
+        tagged.genres = vec!["Jazz".into(), "Rock".into()];
+        db::index(&mut c, &[], &[], &[tagged]).unwrap();
+
+        let rock = json!({"field": "genre", "op": "is", "value": "Rock"});
+        let mut many: Vec<_> = (1..500).map(|i| json!({"field": "genre", "op": "is", "value": format!("genre{i}")})).collect();
+        many.push(rock.clone());
+        let any = |rules: Vec<Value>| json!({"all": false, "rules": rules});
+        // The surrounding rules count toward SQLite's depth limit even for a small inner group.
+        let mut nested = vec![any(vec![rock.clone(); 16])];
+        nested.extend(vec![json!({"field": "year", "op": "is", "value": 1999}); 970]);
+        // The second tag satisfies the first rule before SQLite needs to evaluate the oversized LIKE.
+        let long = vec![rock, json!({"field": "genre", "op": "contains", "value": "x".repeat(49_999)})];
+        for group in [any(many), any(long), json!({"rules": nested})] {
+            let def = parse(&json!({"match": group}).to_string()).unwrap();
+            let (page, _) = run(&c, &def, 0, 10, false, NOW).unwrap();
+            assert_eq!(page.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["two"]);
+            assert_eq!(run(&c, &def, 0, 0, true, NOW).unwrap().1, 1);
+        }
+    }
 
     #[test]
     fn dates_convert_both_ways() {

@@ -72,7 +72,7 @@ internal class CarTree(private val context: Context, private val language: dev.n
     /** Folder [parent]'s page as the car's rows; [made] is its songs as the player carries them. */
     fun items(parent: String, page: BrowsePage, made: List<MediaItem>): List<MediaItem> =
         page.actions.map { action(parent, it) } + page.folders.map(::folder) +
-            page.songs.mapIndexed { i, s -> song(parent, s, made[i], page.downloaded.getOrElse(i) { false }, page.songsGroup) }
+            page.songs.mapIndexed { i, s -> song(page.songRows[i], s, made[i], page.downloaded.getOrElse(i) { false }, page.songsGroup) }
 
     /** A folder of the tree, named from the resources, or by its own name. */
     fun folder(f: BrowseFolder): MediaItem {
@@ -118,14 +118,14 @@ internal class CarTree(private val context: Context, private val language: dev.n
                 .setIsBrowsable(false).setIsPlayable(true).setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC).build(),
         ).build()
 
-    /** Song [s] as a row of folder [parent]: picked, it plays the folder from it. */
-    private fun song(parent: String, s: Song, made: MediaItem, downloaded: Boolean, group: CarGroup?): MediaItem {
+    /** Song [s] as the car's [row], which identifies this occurrence in its folder. */
+    private fun song(row: String, s: Song, made: MediaItem, downloaded: Boolean, group: CarGroup?): MediaItem {
         val extras = Bundle().apply {
             putLong(MediaConstants.EXTRAS_KEY_DOWNLOAD_STATUS, if (downloaded) MediaConstants.EXTRAS_VALUE_STATUS_DOWNLOADED else MediaConstants.EXTRAS_VALUE_STATUS_NOT_DOWNLOADED)
             if (s.explicitStatus == ExplicitStatus.EXPLICIT) putLong(MediaConstants.EXTRAS_KEY_IS_EXPLICIT, 1L)
             group?.let { putString(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_GROUP_TITLE, language.words.getString(groupName(it))) }
         }
-        return made.buildUpon().setMediaId(dev.nori.music.ffi.library.carSongRow(parent, made.mediaId)).setMediaMetadata(
+        return made.buildUpon().setMediaId(row).setMediaMetadata(
             made.mediaMetadata.buildUpon().setArtworkUri(s.coverArt?.let { CarArt.cover(context, it) })
                 .setExtras(extras).setSupportedCommands(SONG_COMMANDS).build(),
         ).build()

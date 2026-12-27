@@ -21,8 +21,8 @@ pub fn shelf_albums_read(sort: AlbumSort, size: u32, follows_stars: bool, offset
     }
 }
 
-/// Receives a profile's rules whenever they change: its source ended the account's session, or took it
-/// up again.
+/// Receives a profile's rules whenever they change: its source ended the account's session or refuses its
+/// login, or took it up again.
 #[cfg_attr(feature = "ffi", uniffi::export(with_foreign))]
 pub trait RulesShown: Send + Sync {
     fn rules(&self, rules: ProfileRules);
@@ -167,6 +167,18 @@ impl Core {
             shown.rules(rules);
         }
     }
+
+    /// Whether the server refuses the profile's login, as last heard ([`ProfileRules::signed_out`]).
+    pub(crate) fn signed_out(&self) -> bool {
+        self.rules.read().signed_out.contains(&self.id)
+    }
+
+    pub(crate) fn set_signed_out(&self, refused: bool) {
+        if self.signed_out() != refused {
+            crate::alog::info(if refused { "the server refuses the profile's login" } else { "the server takes the profile's login again" });
+            self.set_rules(ProfileRules { signed_out: refused.then(|| self.id.clone()).into_iter().collect(), ..self.rules() });
+        }
+    }
 }
 
 impl Core {
@@ -302,7 +314,7 @@ impl Core {
         let (rows, scoped) = if scope.is_empty() {
             (own_rows, None)
         } else if albums {
-            // An album's grouping and moods are those of any of its songs (`albums_filtered_sql`), even one
+            // An album takes genres, grouping and moods from any of its songs (`albums_filtered_sql`), even one
             // outside the page's genre or years: the albums in scope, and every song on one of them.
             let albums_in = format!("SELECT i.rowid FROM items i WHERE {own_rows} AND kind={album} AND {}", scope_rows(&scope, true));
             // In this order: left to choose, SQLite went through every song and, for each, every item of its server.
@@ -314,7 +326,6 @@ impl Core {
             let songs_in = format!("SELECT i.rowid FROM items i WHERE {own_rows} AND kind={song} AND {}", scope_rows(&scope, false));
             (IN_SCOPE.to_string(), Some(ScopeItems::fill(&c, &[songs_in])?))
         };
-        // An album's lists take the groupings and moods of the songs too, the rest from the albums alone.
         let (kind, kinds) = if albums { (album, format!("{album}, {song}")) } else { (song, song.to_string()) };
         let rows = format!("{rows} AND kind IN ({kinds})");
         // A page's items are few, and found by their rowids.
@@ -322,7 +333,15 @@ impl Core {
         let from = if as_read { "items i" } else { db::items::read_through(&c, &rows)? };
         let (mut genres, mut groupings, mut moods, mut release_types) = (Values::default(), Values::default(), Values::default(), Values::default());
         let (mut years, mut has_compilations) = (std::collections::BTreeSet::new(), false);
-        let mut st = c.prepare(&format!("SELECT server, kind, id, year, genre, genres, grouping, moods, release_types, is_compilation FROM {from} WHERE {rows}"))?;
+        // A scoped album list already has only its own songs. For the whole library, check the index
+        // of (server, kind, id) so a song without an album cannot offer a genre that finds nothing.
+        let check_album = albums && scoped.is_none();
+        let on_album = if check_album {
+            format!(", CASE WHEN i.kind={album} OR (i.server, {album}, i.album_id) IN (SELECT server, kind, id FROM items) THEN 1 ELSE 0 END")
+        } else {
+            String::new()
+        };
+        let mut st = c.prepare(&format!("SELECT server, kind, id, year, genre, genres, grouping, moods, release_types, is_compilation{on_album} FROM {from} WHERE {rows}"))?;
         let read = st.query_map([], |r| {
             // A value that doesn't read is left out alone.
             let text = |at: usize| r.get_ref(at).ok()?.as_str().ok().filter(|t| !t.is_empty());
@@ -333,14 +352,14 @@ impl Core {
                     values.add(at, [Some(t), None]);
                 }
             }
+            if scope.genre.is_none() && (!check_album || r.get::<_, bool>(10)?) {
+                genres.add(at, [text(4), text(5)]);
+            }
             if place.1 != kind {
                 return Ok(());
             }
             if let Some(year) = r.get::<_, u32>(3).ok().filter(|y| *y > 0) {
                 years.insert(year);
-            }
-            if scope.genre.is_none() {
-                genres.add(at, [text(4), text(5)]);
             }
             if albums {
                 if let Some(t) = text(8) {
@@ -352,8 +371,18 @@ impl Core {
         })?;
         db::decoded(read, "facets")?;
 
-        // A song's every genre; an album's one.
-        let genres = unique_names(genres.in_order().flat_map(|[genre, all]| each_genre(genre.as_deref(), all.as_deref())));
+        let genres = unique_names(genres.in_order().flat_map(|[genre, all]| {
+            if !albums {
+                return each_genre(genre.as_deref(), all.as_deref());
+            }
+            // Match album_has_genre: the primary tag always counts, and the list only when it has multiple tags.
+            let mut tags = each_genre(None, all.as_deref());
+            if tags.len() < 2 {
+                tags.clear();
+            }
+            tags.extend(genre);
+            tags
+        }));
         let years = years.into_iter().rev().collect();
         let groupings = unique_names(groupings.texts());
         let mut moods = split_unique_tokens(&moods.texts());
@@ -729,7 +758,12 @@ const ALBUM_LAST_PLAYED: &str = "coalesce((SELECT max(max(coalesce((SELECT st.la
 /// full records only for the requested page. The rowid breaks ties in either direction.
 pub(crate) fn songs_sql(members: Option<&[String]>, sort: &str, descending: bool, starred_only: bool, years: bool) -> String {
     let recent = sort == "played";
-    let key_expr = if recent {
+    let oldest_first = recent && !descending;
+    // Turn "never played" into NULL in the projected key. Sorting by its alias avoids a second
+    // history lookup and works directly on a group's UNION ALL.
+    let key_expr = if oldest_first {
+        format!("nullif({SONG_LAST_PLAYED}, 0)")
+    } else if recent {
         SONG_LAST_PLAYED.to_string()
     } else {
         let col = match sort {
@@ -747,8 +781,8 @@ pub(crate) fn songs_sql(members: Option<&[String]>, sort: &str, descending: bool
     let items = if starred_only { "items i INDEXED BY items_starred" } else { "items i" };
     let way = if descending { "DESC" } else { "ASC" };
     let order = |key_ref: &str, row_ref: &str| {
-        if recent && !descending {
-            format!("({key_ref} = 0) ASC, {key_ref} ASC, {row_ref} ASC")
+        if oldest_first {
+            format!("{key_ref} ASC NULLS LAST, {row_ref} ASC")
         } else {
             format!("{key_ref} {way}, {row_ref} {way}")
         }
@@ -773,8 +807,6 @@ pub(crate) fn songs_sql(members: Option<&[String]>, sort: &str, descending: bool
         return format!("{full} ORDER BY {ord} {page}");
     }
     let union = lanes.iter().map(|rows| read(rows, &keys)).collect::<Vec<_>>().join(" UNION ALL ");
-    // SQLite requires a compound ORDER BY expression to be one of its result columns.
-    let union = if lanes.len() > 1 && recent && !descending { format!("SELECT * FROM ({union})") } else { union };
     let ord = order("shown_key", "shown_row");
     format!("SELECT {} FROM ({union} ORDER BY {ord} {page}) p CROSS JOIN items i ON i.rowid=p.shown_row ORDER BY {ord}", db::items::SONG)
 }
@@ -797,7 +829,7 @@ fn albums_order_sql(sort: AlbumSort, reversed: bool) -> String {
         AlbumSort::Newest => format!("created {down}, {name}"),
         AlbumSort::Recent => {
             if reversed {
-                format!("(({ALBUM_LAST_PLAYED}) = 0) ASC, ({ALBUM_LAST_PLAYED}) ASC, {name}")
+                format!("nullif({ALBUM_LAST_PLAYED}, 0) ASC NULLS LAST, {name}")
             } else {
                 format!("({ALBUM_LAST_PLAYED}) DESC, {name}")
             }
@@ -893,7 +925,7 @@ fn songs_order(sort: &str, descending: bool) -> String {
         _ => "i.rowid".to_string(),
     };
     if sort == "played" && !descending {
-        return format!("({key} = 0) ASC, ({key}) ASC, i.rowid ASC");
+        return format!("nullif({key}, 0) ASC NULLS LAST, i.rowid ASC");
     }
     let way = if descending { "DESC" } else { "ASC" };
     format!("({key}) {way}, i.rowid {way}")
@@ -1515,6 +1547,9 @@ pub(crate) mod tests {
                         let pages: Vec<Song> = [0, SONG_PAGE, 2 * SONG_PAGE].into_iter().flat_map(|at| core.songs_filtered(sort.into(), reversed, false, scope.clone(), at).unwrap().songs).collect();
                         assert_eq!(whole.len(), 450);
                         assert!(whole == pages, "{whose}: {sort}, reversed {reversed}, {scope:?}");
+                        if sort == "RECENT" && reversed {
+                            assert!(pages.iter().is_sorted_by_key(|s| s.played.as_deref().map_or(i64::MAX, db::iso_ms)), "{whose}: oldest first, unplayed last, {scope:?}");
+                        }
                     }
                 }
             }
@@ -1613,6 +1648,58 @@ pub(crate) mod tests {
         let unindexed = Core::new(String::new(), "u".into(), Default::default()).unwrap();
         unindexed.set_rules(ProfileRules { indexed: false, ..core.rules() });
         assert_eq!(unindexed.scope_summary(genre_scope("Jazz".into())).unwrap(), None, "without an index: the songs alone");
+    }
+
+    #[test]
+    fn album_genre_choices_include_the_songs_of_the_listed_albums() {
+        let dir = nori_testdir::TempDir::new("album-genres");
+        let path = dir.join("nori.db").display().to_string();
+        let core = Core::new(path.clone(), "t".into(), Default::default()).unwrap();
+        let albums = [
+            crate::Album { id: "al-one".into(), name: "One".into(), genre: Some("Pop".into()), year: 2001, ..Default::default() },
+            crate::Album { id: "al-two".into(), name: "Two".into(), year: 1998, ..Default::default() },
+        ];
+        let songs = [
+            Song { genres: vec!["Electronic".into(), "Techno".into()], ..song("a", "A", "Band", "One", "Electronic", 1999) },
+            song("b", "B", "Band", "Two", "Jazz", 2001),
+            song("c", "C", "Band", "Missing", "Rock", 2001),
+            song("d", "D", "Band", "", "Folk", 2001),
+        ];
+        db::index(&mut core.db.lock(), &[], &albums, &songs).unwrap();
+        let other = crate::Album { id: "al-missing".into(), name: "Missing".into(), year: 2001, ..Default::default() };
+        db::index(&mut db::open(&path, "other").unwrap(), &[], &[other], &[]).unwrap();
+        let decade = decade_scope(2000);
+        let techno = genre_scope("Techno".into());
+        for scope in [LibraryFilter::default(), decade.clone()] {
+            let found = core.albums_filtered(AlbumSort::ByName, false, false, scoped(scope, techno.clone()), 0, 50).unwrap();
+            assert_eq!(found.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["al-one"]);
+        }
+        assert!(core.library_facets_in(true, techno).unwrap().genres.is_empty());
+        assert_eq!(core.library_facets(false).unwrap().genres, ["Electronic", "Folk", "Jazz", "Rock", "Techno"]);
+        let library = core.library_facets(true).unwrap();
+        let page = core.library_facets_in(true, decade).unwrap();
+        assert_eq!(page.years, [2001]);
+        assert_eq!([library.genres, page.genres], [vec!["Electronic", "Jazz", "Pop", "Techno"], vec!["Electronic", "Pop", "Techno"]]);
+    }
+
+    #[test]
+    fn album_genre_choices_match_the_filter_when_a_songs_tags_disagree() {
+        let core = Core::new(String::new(), "t".into(), Default::default()).unwrap();
+        let album = crate::Album { id: "al-one".into(), name: "One".into(), year: 2001, ..Default::default() };
+        let songs = [
+            Song { genres: vec!["Metal".into(), "Punk".into()], ..song("a", "A", "Band", "One", "Rock", 2001) },
+            Song { genres: vec!["Folk".into()], ..song("b", "B", "Band", "One", "", 2001) },
+        ];
+        db::index(&mut core.db.lock(), &[], &[album], &songs).unwrap();
+        let choices = [LibraryFilter::default(), decade_scope(2000)].map(|scope| {
+            for (genre, count) in [("Rock", 1), ("Metal", 1), ("Punk", 1), ("Folk", 0)] {
+                let filter = scoped(scope.clone(), genre_scope(genre.into()));
+                assert_eq!(core.albums_filtered(AlbumSort::ByName, false, false, filter, 0, 50).unwrap().len(), count, "{genre}");
+            }
+            assert_eq!(core.library_facets_in(false, scope.clone()).unwrap().genres, ["Folk", "Metal", "Punk"]);
+            core.library_facets_in(true, scope).unwrap().genres
+        });
+        assert_eq!(choices, [["Metal", "Punk", "Rock"]; 2]);
     }
 
     /// Steps of SQLite's virtual machine (in 64s) the Filter of a decade's Albums takes, with `albums` albums of

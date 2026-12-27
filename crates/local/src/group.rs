@@ -88,7 +88,7 @@ impl<'a> DirCover<'a> {
     }
 }
 
-/// Pre-indexed folder covers, built in one pass over `pictures` so per-album lookup is O(1).
+/// Pre-indexed folder covers, built in one pass over `pictures` so each directory lookup is O(1).
 struct FolderCovers<'a> {
     by_dir: HashMap<&'a Path, DirCover<'a>>,
 }
@@ -109,6 +109,31 @@ impl<'a> FolderCovers<'a> {
     fn get(&self, dir: &Path) -> Option<&'a String> {
         self.by_dir.get(dir).and_then(|state| state.resolve())
     }
+
+    fn for_album(&self, songs: &[&Entry]) -> Option<&'a String> {
+        if self.by_dir.is_empty() {
+            return None;
+        }
+        // Keep the first disc picture in song order, but a tagged album can span
+        // several folders and any album folder takes precedence over a disc.
+        let mut disc_cover = None;
+        let mut last_dir = None;
+        for song in songs {
+            let Some(dir) = Path::new(&song.path).parent() else { continue };
+            if last_dir == Some(dir) {
+                continue;
+            }
+            last_dir = Some(dir);
+            let album = album_dir(&song.path);
+            if let Some(cover) = self.get(album) {
+                return Some(cover);
+            }
+            if dir != album && disc_cover.is_none() {
+                disc_cover = self.get(dir);
+            }
+        }
+        disc_cover
+    }
 }
 
 /// The cover among `pictures` for the music in `dir`: one named as covers are, else the folder's only
@@ -124,8 +149,14 @@ pub fn folder_cover<'a>(dir: &Path, pictures: &'a [String]) -> Option<&'a String
 }
 
 /// Whether a folder's name says it holds one disc of an album ("CD 2", "Disc1", "disk-3").
-fn is_disc_folder(name: &str) -> bool {
-    let name = name.trim().to_lowercase();
+pub fn is_disc_folder(dir: &Path) -> bool {
+    let Some(name) = dir.file_name().and_then(|n| n.to_str()) else { return false };
+    // Even unchanged scans check picture folders. Skip allocating for names without a disc number.
+    let name = name.trim();
+    if !name.ends_with(|c: char| c.is_ascii_digit()) {
+        return false;
+    }
+    let name = name.to_lowercase();
     let rest = ["disc", "disk", "cd"].iter().find_map(|p| name.strip_prefix(p)).unwrap_or("");
     let digits = rest.trim_start_matches([' ', '-', '_']);
     !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit())
@@ -134,10 +165,7 @@ fn is_disc_folder(name: &str) -> bool {
 /// The folder an album's file is in: the album's own, above a disc's.
 fn album_dir(path: &str) -> &Path {
     let dir = Path::new(path).parent().unwrap_or(Path::new(""));
-    match dir.file_name().and_then(|n| n.to_str()) {
-        Some(n) if is_disc_folder(n) => dir.parent().unwrap_or(dir),
-        _ => dir,
-    }
+    if is_disc_folder(dir) { dir.parent().unwrap_or(dir) } else { dir }
 }
 
 /// The album name of `e`: its tag, else its folder's name.
@@ -185,22 +213,7 @@ pub fn group(entries: &[Entry], pictures: &[String], root: &str, found: &dyn Fn(
         let first = songs[0];
         let id = album_id(&key);
         let name = album_name(first).into_owned();
-        let folder_cover = if covers.by_dir.is_empty() {
-            None
-        } else {
-            let mut last_dir: Option<&Path> = None;
-            songs
-                .iter()
-                .find_map(|e| {
-                    let dir = album_dir(&e.path);
-                    if last_dir == Some(dir) {
-                        return None;
-                    }
-                    last_dir = Some(dir);
-                    covers.get(dir)
-                })
-                .cloned()
-        };
+        let folder_cover = covers.for_album(&songs).cloned();
         let cover = folder_cover.clone().or_else(|| songs.iter().find(|e| e.tags.picture).map(|e| e.path.clone())).or_else(|| found(&first.path));
         let (by, by_id, compilation) = match &first.tags.album_artist {
             Some(by) => (by.clone(), Some(credit(&mut artists, by).id), songs.iter().any(|e| e.tags.compilation)),
@@ -245,7 +258,7 @@ pub fn group(entries: &[Entry], pictures: &[String], root: &str, found: &dyn Fn(
         }
         let genre = genres.into_iter().max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(a.0))).map(|(g, _)| g.to_string());
         let grouping = groupings.into_iter().max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(a.0))).map(|(g, _)| g.to_string());
-        let year = songs.iter().filter_map(|e| e.tags.year).min().unwrap_or(0);
+        let year = songs.iter().filter_map(|e| e.tags.display_year()).min().unwrap_or(0);
         let earliest = |pick: fn(&Entry) -> Option<ReleaseDate>| {
             songs.iter().copied().filter_map(pick).min_by_key(|d| (d.year, d.month.is_none(), d.day.is_none(), d.month, d.day))
         };
@@ -329,7 +342,7 @@ fn song(e: &Entry, album_id: &str, album: &str, artists: Vec<ArtistRef>, cover: 
         duration,
         track: t.track.unwrap_or(0),
         disc_number: t.disc.unwrap_or(0),
-        year: t.year.unwrap_or(0),
+        year: t.display_year().unwrap_or(0),
         genre: t.genre.clone(),
         genres: t.genres.clone(),
         content_type: content_type(&suffix).to_string(),
@@ -427,6 +440,17 @@ mod tests {
     }
 
     #[test]
+    fn regrouping_cached_tags_prefers_the_release_year() {
+        let mut song = entry(1, "/m/one.flac", "One", &["Ann"], Some("First"), None, 1);
+        song.tags.year = Some(1982);
+        song.tags.original_release_date = Some(ReleaseDate { year: 1982, month: None, day: None });
+        song.tags.release_date = Some(ReleaseDate { year: 1997, month: Some(5), day: Some(21) });
+        let lib = group(&[song], &[], "", &|_| None);
+        assert_eq!((lib.songs[0].year, lib.albums[0].year), (1997, 1997));
+        assert_eq!(lib.albums[0].released_day(), 19820000);
+    }
+
+    #[test]
     fn songs_are_their_rows_and_carry_their_album() {
         let lib = group(&[entry(7, "/m/a/x.flac", "X", &["Ann", "Bo"], Some("A"), None, 4)], &[], "", &|_| None);
         let s = &lib.songs[0];
@@ -459,7 +483,7 @@ mod tests {
     #[test]
     fn disc_folders_are_their_albums() {
         for (name, disc) in [("CD 2", true), ("disc1", true), ("Disk-3", true), ("cd", false), ("CDs", false), ("Discovery", false)] {
-            assert_eq!(is_disc_folder(name), disc, "{name}");
+            assert_eq!(is_disc_folder(Path::new(name)), disc, "{name}");
         }
     }
 
@@ -492,18 +516,37 @@ mod tests {
             assert_eq!(index.get(Path::new(dir)).map(String::as_str), *expected, "FolderCovers({dir}, {pics:?})");
         }
 
-        // Album spanning two folders where only the second song's folder has a cover.
+        // A later album folder beats even a named cover beside the first disc.
         let lib = group(
             &[
-                entry(1, "/m/dir1/01.flac", "One", &["Ann"], Some("Split"), Some("Ann"), 1),
+                entry(1, "/m/dir1/CD 1/01.flac", "One", &["Ann"], Some("Split"), Some("Ann"), 1),
                 entry(2, "/m/dir2/CD 2/02.flac", "Two", &["Ann"], Some("Split"), Some("Ann"), 2),
             ],
-            &["/m/dir1/a.jpg".into(), "/m/dir1/b.jpg".into(), "/m/dir2/folder.jpg".into()],
+            &["/m/dir1/a.jpg".into(), "/m/dir1/b.jpg".into(), "/m/dir1/CD 1/cover.jpg".into(), "/m/dir2/folder.jpg".into()],
             "",
             &|_| None,
         );
         assert_eq!(lib.albums[0].cover_art.as_deref(), Some("/m/dir2/folder.jpg"));
         assert!(lib.songs.iter().all(|s| s.cover_art.as_deref() == Some("/m/dir2/folder.jpg")));
+    }
+
+    #[test]
+    fn disc_covers_follow_song_order_and_skip_ambiguous_folders() {
+        let mut first = entry(1, "/m/a/Disc1/01.flac", "One", &["Ann"], None, None, 1);
+        first.tags.picture = true;
+        let mut second = entry(2, "/m/a/CD 2/01.flac", "Two", &["Ann"], None, None, 1);
+        second.tags.disc = Some(2);
+        let songs = [second, first];
+        let cover = |pics: &[&str]| {
+            let pictures: Vec<_> = pics.iter().map(|p| p.to_string()).collect();
+            let lib = group(&songs, &pictures, "", &|_| None);
+            assert_eq!(lib.albums.len(), 1);
+            assert_eq!(lib.artists[0].cover_art, lib.albums[0].cover_art);
+            lib.albums[0].cover_art.clone().unwrap()
+        };
+        assert_eq!(cover(&["/m/a/CD 2/cover.jpg", "/m/a/Disc1/front.jpg"]), "/m/a/Disc1/front.jpg");
+        assert_eq!(cover(&["/m/a/Disc1/x.jpg", "/m/a/Disc1/y.jpg", "/m/a/CD 2/scan.png"]), "/m/a/CD 2/scan.png");
+        assert_eq!(cover(&["/m/a/Disc1/x.jpg", "/m/a/Disc1/y.jpg", "/m/a/CD 3/cover.jpg"]), "/m/a/Disc1/01.flac");
     }
 
     #[test]

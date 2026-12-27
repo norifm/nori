@@ -3255,6 +3255,7 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
         _ if name == crate::settings::GROUP_NAME => a.group_made(&text),
         _ if name == crate::settings::GROUPING_NAME => a.profiles_grouped(&text),
         _ if name == crate::settings::EMPTYING_GROUP => a.group_emptied(),
+        _ if name.starts_with(crate::settings::SIGN_IN_AGAIN) => a.edit_profile(name[crate::settings::SIGN_IN_AGAIN.len()..].to_string()),
         _ if name.starts_with(crate::settings::REMOVE_PROFILE) => a.remove_profile(&name[crate::settings::REMOVE_PROFILE.len()..]),
         _ if name.starts_with("sync-unpair:") => {
             if !a.sync.remove_device(name["sync-unpair:".len()..].to_string()) {
@@ -3647,6 +3648,7 @@ impl App {
                 (self.review, self.import_link) = (None, None);
                 ui.set_import_progress(-1.0);
                 library_waits_shown(&ui, s.core.library_waits());
+                self.facts.rules.signed_out.clear();
                 self.session = Some(s);
                 self.narrowed();
                 // What the last profile's library had for the words typed is not this one's.
@@ -7210,7 +7212,7 @@ impl App {
         let tx = self.tx.clone();
         nori_host::spawn("nori-import-file", move || {
             let Some(file) = pollster::block_on(rfd::AsyncFileDialog::new().pick_file()) else { return };
-            let lists = nori_host::read_picked(file.path()).map(|bytes| nori_core::m3u::playlist_file_read(Some(file.file_name()), bytes)).unwrap_or_default();
+            let lists = nori_host::read_picked(file.path()).map(|bytes| nori_core::m3u::playlist_file_at(file.path(), bytes)).unwrap_or_default();
             tx.send(Msg::ImportFile(lists));
         });
     }
@@ -8027,6 +8029,7 @@ impl App {
         ui.set_library_tabs(library_tabs(&rules));
         ui.set_can_shuffle(rules.account);
         self.mirror();
+        self.logins_shown(rules.signed_out);
         match offer {
             Some(SignInEvent::Close) => {
                 self.sign_in_on(SignInEvent::Close);
@@ -8034,6 +8037,26 @@ impl App {
             Some(offer) if state == nori_core::providers::AccountState::Ended => self.offer_sign_in(offer),
             _ => {}
         }
+    }
+
+    /// The profiles whose servers refuse their login say so. One that came to refuse it asks to sign in
+    /// again; one that takes it again closes the question.
+    fn logins_shown(&mut self, signed_out: Vec<String>) {
+        if signed_out == self.facts.rules.signed_out {
+            return;
+        }
+        let before = std::mem::replace(&mut self.facts.rules.signed_out, signed_out);
+        let ui = self.ui();
+        if ui.get_ask_name().strip_prefix(crate::settings::SIGN_IN_AGAIN).is_some_and(|id| !self.facts.rules.signed_out.iter().any(|s| s == id)) {
+            ui.set_ask_open(false);
+        }
+        self.profiles_shown();
+        self.settings_shown();
+        let Some(id) = self.facts.rules.signed_out.iter().find(|id| !before.contains(id)) else { return };
+        let prefs = self.root.app.settings.current().unwrap_or_default();
+        let Some(profile) = prefs.servers.iter().find(|s| &s.id == id) else { return };
+        let name = words::server_called(profile, self.kinds());
+        self.ask_sheet(&words::provider_sign_in(&name), &words::signed_you_out(&name), &format!("{}{id}", crate::settings::SIGN_IN_AGAIN), words::sign_in(), None, false);
     }
 
     /// The first screen: what a new profile plays from.
@@ -9248,6 +9271,7 @@ impl App {
             }
             Msg::Lyrics(now) => self.lyrics_now(now),
             Msg::Facts(f) => {
+                self.logins_shown(f.rules.signed_out.clone());
                 // The folders shut, and the sync, are followed here.
                 let folders = if f.asked { f.folders } else { std::mem::take(&mut self.facts.folders) };
                 // A folder read can finish after the listener picked another output.
@@ -10375,7 +10399,7 @@ impl App {
         let wanted = prefs.servers.iter().filter_map(|s| self.plugged.picture_of(s)).collect();
         self.want_pictures(wanted);
         let ui = self.ui();
-        let profiles = crate::settings::profile_items(&self.plugged, &prefs, self.kinds(), &self.sync.libraries_elsewhere());
+        let profiles = crate::settings::profile_items(&self.plugged, &prefs, self.kinds(), &self.sync.libraries_elsewhere(), &self.facts.rules.signed_out);
         // A group's member in use is listed in its group: its mark shows on the pill all the same.
         if let (Some(t), Some(on)) = (&self.top, prefs.active_server()) {
             t.set_profile_mark(crate::settings::profile_mark(&self.plugged, on, &words::profile_label(on, self.kinds())));

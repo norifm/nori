@@ -5169,6 +5169,7 @@ name = "nori-engine"
 version = "1.4.0-beta.2"
 dependencies = [
  "async-trait",
+ "hashlink",
  "libc",
  "nori-core",
  "nori-engine",

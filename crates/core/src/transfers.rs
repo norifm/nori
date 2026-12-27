@@ -896,7 +896,7 @@ mod tests {
         let group = Core::new(path.into(), "g".into(), Default::default()).unwrap();
         group.configure_profile(SavedServer { id: "g".into(), kind: ServerKind::Group, members: vec!["nd".into()], ..Default::default() }).unwrap();
         let member = SavedServer { id: "nd".into(), url: "http://nd".into(), user: "u".into(), password: "p".into(), ..Default::default() };
-        group.open_source(path.into(), member, wire, crate::covers::CoverNet::new()).unwrap();
+        group.clone().open_source(path.into(), member, wire, crate::covers::CoverNet::new()).unwrap();
         group
     }
 

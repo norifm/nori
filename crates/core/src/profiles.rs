@@ -470,9 +470,16 @@ pub(crate) mod tests {
         }
     }
 
+    fn arrive(c: &Core, output: &str) -> SoundSettings {
+        let settings = &c.session.settings;
+        if let Some(sound) = c.device_arrive(output.into()).apply {
+            settings.put(settings.current().unwrap().with_sound(sound));
+        }
+        settings.prefs(StoredPrefs::sound)
+    }
+
     #[test]
     fn edits_on_a_device_go_into_its_profile() {
-        use crate::settings::StoredPrefs;
         for per_output in [true, false] {
             let c = core();
             let settings = &c.session.settings;
@@ -480,25 +487,54 @@ pub(crate) mod tests {
             settings.put(StoredPrefs { profile_per_output: per_output, ..settings.current().unwrap() });
             let warm = SoundSettings { mono: true, ..sound() };
             c.profile_save(SoundProfile { name: "Warm".into(), json: sound_json(&warm), outputs: vec!["USB: K3".into()] }).unwrap();
-            let arrive = |output: &str| {
-                if let Some(sound) = c.device_arrive(output.into()).apply {
-                    settings.put(settings.current().unwrap().with_sound(sound));
-                }
-                settings.current().unwrap().sound()
-            };
-            arrive("USB: K3");
+            arrive(&c, "USB: K3");
             settings.put(StoredPrefs { balance: 0.5, ..settings.current().unwrap() });
             let edited = settings.current().unwrap().sound();
             // The app starting again on the same device, then music moving away and back.
             for output in ["USB: K3", SPEAKER] {
-                arrive(output);
+                arrive(&c, output);
             }
             let kept = sound_from(&c.profile_for_output("USB: K3".into()).unwrap().unwrap().json).unwrap();
             assert_eq!(kept == edited, per_output, "per output {per_output}");
             if per_output {
-                assert_eq!(arrive("USB: K3"), edited);
+                assert_eq!(arrive(&c, "USB: K3"), edited);
             }
         }
+    }
+
+    #[cfg(feature = "plugins")]
+    #[test]
+    fn restoring_a_backup_does_not_edit_the_playing_profile() {
+        const HEADPHONES: &str = "Bluetooth: Buds";
+        let dir = nori_testdir::TempDir::new("profile-restore");
+        let path = dir.join("nori.db").display().to_string();
+        let open = || {
+            let c = Core::new(path.clone(), "t".into(), Default::default()).unwrap();
+            c.session.settings.open(&path).unwrap();
+            c
+        };
+        let c = open();
+        let settings = &c.session.settings;
+        let plugins = nori_plugins::open(dir.join("plugins"), settings.clone(), std::sync::Arc::new(nori_plugins::testing::Quiet));
+        settings.put(StoredPrefs { profile_per_output: true, ..settings.current().unwrap() });
+        let neutral = arrive(&c, SPEAKER);
+        let warm = SoundSettings { eq_enabled: true, eq_preamp_db: Some(-4.0), ..neutral.clone() };
+        c.profile_save(SoundProfile { name: "Warm".into(), json: sound_json(&warm), outputs: vec![HEADPHONES.into()] }).unwrap();
+        let file = crate::backup::make(settings, &plugins, "pw").unwrap();
+
+        // The speaker sound saved when the headphones take over differs from the backup's.
+        settings.put(StoredPrefs { balance: 0.5, ..settings.current().unwrap() });
+        assert_eq!(arrive(&c, HEADPHONES), warm);
+        nori_tasks::block_on(crate::backup::restore(settings, &plugins, &file, "pw")).unwrap();
+        assert_eq!(settings.prefs(StoredPrefs::sound), neutral);
+        settings.writer.flush();
+        drop((plugins, c));
+
+        let c = open();
+        assert_eq!(arrive(&c, HEADPHONES), warm);
+        c.session.settings.edit_level(settings::EqLevel::Preamp, -2.0).unwrap();
+        assert_eq!(arrive(&c, SPEAKER), neutral);
+        assert_eq!(arrive(&c, HEADPHONES), SoundSettings { eq_preamp_db: Some(-2.0), ..warm });
     }
 
     #[test]

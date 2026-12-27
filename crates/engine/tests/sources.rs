@@ -63,7 +63,7 @@ fn one_id_in_two_sources_plays_twice_each_from_its_source() {
         let dir = nori_testdir::TempDir::new("sources-engine");
         let (core, client) = common::own_core(&dir, |p| (p.auto_mix, p.crossfade_sec, p.replay_gain) = (nori_core::settings::AutoMixMode::Off, 0, nori_core::settings::GainMode::Off));
         let second = SavedServer { id: "acct2".into(), url: "http://music.test".into(), user: "v".into(), password: "q".into(), ..Default::default() };
-        core.open_source(dir.join("nori.db").to_string_lossy().into_owned(), second, Arc::new(NoApi::default()), nori_core::covers::CoverNet::new()).unwrap();
+        core.clone().open_source(dir.join("nori.db").to_string_lossy().into_owned(), second, Arc::new(NoApi::default()), nori_core::covers::CoverNet::new()).unwrap();
         let own = Song { id: "1".into(), title: "Mine".into(), duration: SECS as u32, suffix: "wav".into(), ..Default::default() };
         let theirs = Song { title: "Theirs".into(), source: Some("acct2".into()), ..own.clone() };
         core.session.register(vec![own.clone(), theirs.clone()]);
@@ -126,7 +126,7 @@ fn group(db: &str, id: &str, members: &[&str]) -> (Arc<Core>, Arc<Client>) {
     let core = Core::new(db.into(), id.into(), Default::default()).unwrap();
     core.configure_profile(SavedServer { id: id.into(), kind: ServerKind::Group, members: members.iter().map(|m| m.to_string()).collect(), ..Default::default() }).unwrap();
     for member in members {
-        core.open_source(db.into(), account(member), Arc::new(NoApi::default()), nori_core::covers::CoverNet::new()).unwrap();
+        core.clone().open_source(db.into(), account(member), Arc::new(NoApi::default()), nori_core::covers::CoverNet::new()).unwrap();
     }
     let client = Client::new(core.clone(), Arc::new(NoApi::default()), Default::default());
     (core, client)
@@ -492,7 +492,7 @@ impl Roamer {
         let core = Core::new(db.clone(), "g".into(), Default::default()).unwrap();
         core.configure_profile(SavedServer { id: "g".into(), kind: ServerKind::Group, members: vec!["home".into(), "away".into()], ..Default::default() }).unwrap();
         for member in ["home", "away"] {
-            core.open_source(db.clone(), SavedServer { url: format!("http://{member}.test"), ..account(member) }, Arc::new(NoApi::default()), nori_core::covers::CoverNet::new()).unwrap();
+            core.clone().open_source(db.clone(), SavedServer { url: format!("http://{member}.test"), ..account(member) }, Arc::new(NoApi::default()), nori_core::covers::CoverNet::new()).unwrap();
         }
         let api = Arc::new(NoApi::default());
         let client = Client::new(core.clone(), api.clone(), Default::default());

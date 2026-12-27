@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering;
 use nori_time::{Duration, Instant};
 use rusqlite::params;
 
-use super::{rows, wire};
+use super::{lockout, rows, wire};
 use crate::db::items::{compared, Kept};
 use crate::client::{blank, pairs, Client, NetResult, Starrable, Unsent, Write};
 use crate::transport::{self, FailureKind, NetError, Outcome, Transport};
@@ -126,15 +126,53 @@ async fn ping(transport: &dyn Transport, server: &api::Server, timeout_ms: u32) 
     ask(transport, server, "ping", timeout_ms).await
 }
 
+/// Signs in to `server`. Refused while the account is locked for older logins, it waits the lock out
+/// ([`lockout`]) and asks once more: until then the server's answer says nothing of this one.
+async fn sign_in(transport: &dyn Transport, server: &api::Server) -> NetResult<()> {
+    let mut answer = takes_login(transport, server).await;
+    if let (Err(NetError::Api { code: 40, .. }), Some(left)) = (&answer, lockout::left(server)) {
+        crate::alog::info("the account may be locked for older logins; signing in once that ends");
+        crate::sources::after(left).await;
+        answer = takes_login(transport, server).await;
+    }
+    if answer.as_ref().is_err_and(refuses_login) {
+        lockout::refused(server);
+    }
+    answer
+}
+
 /// Whether `server` answers and takes the login. Subtidal answers `ping` whatever the password, so an
 /// endpoint that needs the login is asked too; only its refusal of the login counts, as a server may
 /// lack the endpoint.
-async fn sign_in(transport: &dyn Transport, server: &api::Server) -> NetResult<()> {
+async fn takes_login(transport: &dyn Transport, server: &api::Server) -> NetResult<()> {
     ping(transport, server, 0).await?;
-    match ask(transport, server, "getMusicFolders", 0).await {
-        Err(e @ NetError::Api { code: 40..=44, .. }) => Err(e),
+    match ask(transport, server, LOGIN_ASKED, 0).await {
+        Err(e) if refuses_login(&e) => Err(e),
         _ => Ok(()),
     }
+}
+
+/// The endpoint that says whether the server takes the login: small, and never public.
+const LOGIN_ASKED: &str = "getMusicFolders";
+
+/// Endpoints a server may answer whatever the login.
+const PUBLIC: [&str; 2] = ["ping", "getOpenSubsonicExtensions"];
+
+/// The longest answer looked into for a refused login: an error is a line, a page is far longer.
+const LONGEST_REFUSAL: usize = 4096;
+
+/// How long a server that refuses the login is left alone before one request tries it again. Navidrome refuses
+/// even the right password for 20 s after five wrong ones ([`lockout`]), so signing in again would wait or fail
+/// while pages, covers and songs went on asking.
+const LOGIN_REST: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// A refused login, as a server says it: what a request gets that is not sent ([`LOGIN_REST`]).
+pub(crate) const LOGIN_REFUSED: &[u8] = br#"{"subsonic-response":{"status":"failed","error":{"code":40,"message":"signed out"}}}"#;
+
+/// Whether `e` is the server refusing the login: a wrong user, password or key, or a way of signing in it
+/// doesn't take (Subsonic's errors 40 to 44).
+fn refuses_login(e: &NetError) -> bool {
+    matches!(e, NetError::Api { code: 40..=44, .. })
 }
 
 /// Whether the `first` address answers. Both are asked: away from home a dead first one is not waited for
@@ -528,8 +566,110 @@ impl Client {
         params
     }
 
-    /// `timeout_ms` as in [`Transport::get`].
+    /// `timeout_ms` as in [`Transport::get`]. What the answer says of the login is kept ([`Client::login_heard`]),
+    /// and a server that refuses it is asked only now and then ([`LOGIN_REST`]).
     async fn get(&self, endpoint: &str, params: &[(String, String)], timeout_ms: u32) -> NetResult<Vec<u8>> {
+        if !PUBLIC.contains(&endpoint) && self.login_rests() {
+            return Ok(LOGIN_REFUSED.to_vec());
+        }
+        let answer = self.answered(endpoint, params, timeout_ms).await;
+        if let Ok(body) = &answer {
+            self.login_heard(endpoint, body).await;
+        }
+        answer
+    }
+
+    /// An answer that goes against what is known of the login (refused, or accepted again) has the server
+    /// asked about the login itself: one endpoint's own refusal signs nobody out. Asked once however many
+    /// requests of a page say so together.
+    async fn login_heard(&self, endpoint: &str, body: &[u8]) {
+        if PUBLIC.contains(&endpoint) {
+            return;
+        }
+        let refused = body.len() <= LONGEST_REFUSAL && wire::parse(body).is_err_and(|e| refuses_login(&e.into()));
+        if refused == self.core.signed_out() {
+            if refused {
+                lockout::refused(&self.core.server.read());
+            }
+            return;
+        }
+        let _one = self.login_asking.lock().await;
+        if refused != self.core.signed_out() {
+            self.login_refused().await;
+        }
+    }
+
+    /// Whether the server refuses the login and was asked too lately to ask again; false lets one request by.
+    fn login_rests(&self) -> bool {
+        if !self.core.signed_out() {
+            return false;
+        }
+        let mut tried = self.login_tried.lock();
+        let rests = tried.is_some_and(|t| t.elapsed() < LOGIN_REST);
+        if !rests {
+            *tried = Some(nori_time::Instant::now());
+        }
+        rests
+    }
+
+    /// Whether the server refuses the profile's login, asked of it now; as last known while it can't be
+    /// reached. A jam guest has no login of its own.
+    async fn login_refused(&self) -> bool {
+        if !self.core.provider().subsonic_api() || !self.core.rules().account {
+            return false;
+        }
+        let server = self.core.server.read().clone();
+        let refused = match ask(&*self.transport, &server, LOGIN_ASKED, 0).await {
+            Ok(()) => false,
+            Err(e) if refuses_login(&e) => true,
+            Err(_) => return self.core.signed_out(),
+        };
+        *self.login_tried.lock() = refused.then(nori_time::Instant::now);
+        if refused {
+            match self.core.signed_out() {
+                true => lockout::refused(&server),
+                false => lockout::refused_all(&server),
+            }
+            let p = self.profile.read();
+            self.covers.refused(&self.core, [&p.url, &p.alt_url].into_iter().filter(|a| !blank(a)).map(|a| api::normalize(a)).collect());
+        }
+        self.core.set_signed_out(refused);
+        refused
+    }
+
+    /// Whether the server that serves `url` refuses the login of its profile (this one, or a group's
+    /// member): why it would not serve a song. Asked of it now, unless it was lately ([`LOGIN_REST`]).
+    pub async fn login_refused_at(&self, url: &str) -> bool {
+        let Some(c) = self.serving(url) else { return false };
+        let refused = c.login_rests() || c.login_refused().await;
+        if refused {
+            lockout::refused(&c.core.server.read());
+        }
+        refused
+    }
+
+    /// The server that serves `url` would not serve a cover: while it refuses the login, one more it
+    /// refused ([`lockout`]). For a client whose covers don't come through [`crate::covers::CoverNet`].
+    pub fn cover_refused(&self, url: &str) {
+        if let Some(c) = self.serving(url).filter(|c| c.core.signed_out()) {
+            lockout::refused(&c.core.server.read());
+        }
+    }
+
+    /// This profile's client, or its group's member's, whose server `url` is at.
+    fn serving(&self, url: &str) -> Option<std::sync::Arc<Client>> {
+        let serves = |c: &Client| {
+            let p = c.profile.read();
+            let mut addresses = [&p.url, &p.alt_url].into_iter().filter(|a| !blank(a)).map(|a| api::normalize(a));
+            addresses.any(|a| url.strip_prefix(&a).is_some_and(|rest| rest.starts_with('/')))
+        };
+        if serves(self) {
+            return self.me.upgrade();
+        }
+        self.core.others().into_iter().map(|(_, c)| c).find(|c| serves(c))
+    }
+
+    async fn answered(&self, endpoint: &str, params: &[(String, String)], timeout_ms: u32) -> NetResult<Vec<u8>> {
         if !self.core.provider().subsonic_api() {
             return Err(crate::providers::nowhere(endpoint));
         }
@@ -834,6 +974,142 @@ mod tests {
         // A proxy's HTML error page reports its status, not a parse error.
         fake.answers.lock().push_back(Ok((522, b"<html><body>error code: 522</body></html>".to_vec())));
         assert!(matches!(block(c.fetch("ping", vec![])), Err(NetError::Http { status: 522 })));
+    }
+
+    const REFUSED: &str = r#"{"subsonic-response":{"status":"failed","error":{"code":40,"message":"Wrong username or password"}}}"#;
+    const TAKEN: &str = r#"{"subsonic-response":{"status":"ok","musicFolders":{"musicFolder":[]}}}"#;
+
+    fn saved(id: &str, url: &str) -> crate::settings::SavedServer {
+        crate::settings::SavedServer { id: id.into(), url: url.into(), user: "ann".into(), password: "old".into(), ..Default::default() }
+    }
+
+    /// A login the server stops taking, and takes again, shows in the rules, which is all a client watches. One
+    /// endpoint's refusal, or a ping answered whatever the login, says nothing of it.
+    #[test]
+    fn a_refused_login_signs_the_profile_out_until_the_server_takes_it() {
+        #[derive(Default)]
+        struct Told(parking_lot::Mutex<Vec<Vec<String>>>);
+        impl crate::browse::RulesShown for Told {
+            fn rules(&self, rules: crate::browse::ProfileRules) {
+                self.0.lock().push(rules.signed_out);
+            }
+        }
+        let (c, fake) = client(NetProfile { url: "http://h".into(), ..Default::default() });
+        c.core.configure_profile(saved(&c.core.id, "http://h")).unwrap();
+        let told = Arc::new(Told::default());
+        c.core.watch_rules(Some(told.clone()));
+        fake.route("getMusicFolders", TAKEN);
+        fake.answer(REFUSED);
+        block(c.fetch("getShares", vec![])).unwrap();
+        assert!(c.core.rules().signed_out.is_empty(), "the server takes the login, this endpoint is closed to it");
+
+        fake.unroute("getMusicFolders");
+        fake.route("getMusicFolders", REFUSED);
+        fake.route("getAlbumList2", REFUSED);
+        block(c.fetch("getAlbumList2", vec![])).unwrap();
+        assert_eq!(c.core.rules().signed_out, std::slice::from_ref(&c.core.id));
+        let asked = fake.asked().len();
+        let cover = |url: &str| block(crate::transport::Transport::get(&*c.covers, url.into(), 0));
+        c.covers.set_transport(fake.clone());
+        for _ in 0..3 {
+            assert!(block(c.fetch("getAlbumList2", vec![])).is_ok_and(|b| wire::parse(&b).is_err_and(|e| refuses_login(&e.into()))));
+            assert_eq!(cover("http://h/rest/getCoverArt?id=a").unwrap().body, LOGIN_REFUSED);
+            assert!(block(c.login_refused_at("http://h/rest/stream?id=a")));
+        }
+        assert_eq!(fake.asked().len(), asked, "a server that refuses the login is left alone");
+        let _ = cover("http://h2/rest/getCoverArt?id=a");
+        assert_eq!(fake.asked().len(), asked + 1, "another server's covers are not");
+        let rested = || *c.login_tried.lock() = None;
+        rested();
+        block(c.fetch("getAlbumList2", vec![])).unwrap();
+        block(c.fetch("getAlbumList2", vec![])).unwrap();
+        assert_eq!(fake.asked().len(), asked + 2, "then one request tries it, and the login is not asked about again");
+        fake.route("ping", r#"{"subsonic-response":{"status":"ok"}}"#);
+        block(c.fetch("ping", vec![])).unwrap();
+        assert!(c.core.signed_out(), "a ping is answered whatever the login");
+        rested();
+        fake.fail(FailureKind::Connect);
+        assert!(block(c.fetch("getGenres", vec![])).is_err());
+        assert!(c.core.signed_out(), "a server out of reach says nothing of it");
+
+        fake.unroute("getMusicFolders");
+        fake.route("getMusicFolders", TAKEN);
+        rested();
+        fake.answer(r#"{"subsonic-response":{"status":"ok","genres":{}}}"#);
+        block(c.fetch("getGenres", vec![])).unwrap();
+        assert!(c.core.rules().signed_out.is_empty());
+        assert_eq!(*told.0.lock(), [vec![c.core.id.clone()], vec![]], "told once each way");
+    }
+
+    /// Navidrome refuses the new password too while the old one's requests have the account locked: signing in
+    /// waits that out. The password it refused already, and one nobody's requests locked out, are answered at once.
+    #[test]
+    fn signing_in_waits_out_the_accounts_lock() {
+        let (c, fake) = client(NetProfile { url: "http://locked".into(), ..Default::default() });
+        let login = |user: &str, password: &str| ServerConfig { url: "http://locked/".into(), user: user.into(), password: password.into(), ..Default::default() };
+        let sign_in = |config| {
+            let asked = fake.asked().len();
+            let answer = block(login_check(fake.clone(), config, String::new()));
+            (answer.map_err(|e| refuses_login(&e)), fake.asked().len() - asked)
+        };
+        c.core.configure_profile(saved(&c.core.id, "http://locked")).unwrap();
+        fake.route("/rest/", REFUSED);
+        assert_eq!(sign_in(login("ann", "typo")), (Err(true), 1), "nothing locked it");
+        block(c.fetch("getAlbumList2", vec![])).unwrap();
+        assert!(c.core.signed_out());
+        assert_eq!(sign_in(login("ann", "old")), (Err(true), 1), "refused already");
+        assert_eq!(sign_in(login("bob", "new")), (Err(true), 1), "another account");
+        assert_eq!(sign_in(login("Ann", "wrong")), (Err(true), 2), "asked again once the lock ended");
+        assert_eq!(sign_in(login("ann", "new")), (Err(true), 1), "and it ended");
+
+        for _ in 0..5 {
+            c.cover_refused("http://locked/rest/getCoverArt?id=a");
+        }
+        fake.unroute("/rest/");
+        for answer in [REFUSED, TAKEN, TAKEN] {
+            fake.answer(answer);
+        }
+        assert_eq!(sign_in(login("ann", "newer")), (Ok(false), 3), "covers lock it too, and the new password is taken");
+    }
+
+    /// A like made while the login is refused waits, and goes once the profile is signed in again.
+    #[test]
+    fn a_like_waits_for_the_login() {
+        let (c, fake) = client(NetProfile { url: "http://h".into(), ..Default::default() });
+        c.core.configure_profile(saved(&c.core.id, "http://h")).unwrap();
+        fake.route("/rest/", REFUSED);
+        block(c.write(Write::Star { kind: Starrable::Song, id: "s".into(), on: true })).unwrap();
+        assert!(c.core.signed_out());
+        assert_eq!(c.unsent().unwrap(), Unsent { waiting: 1, dropped: 0 });
+        c.core.configure_profile(crate::settings::SavedServer { password: "new".into(), ..saved(&c.core.id, "http://h") }).unwrap();
+        assert!(!c.core.signed_out(), "signed in again");
+        fake.unroute("/rest/");
+        fake.route("/rest/", TAKEN);
+        block(c.flush_pending()).unwrap();
+        assert_eq!(c.unsent().unwrap(), Unsent { waiting: 0, dropped: 0 });
+    }
+
+    /// A song the server would not serve asks about the login of the server it is at: a group's own, by its address.
+    #[test]
+    fn a_refused_song_asks_its_own_server() {
+        let (g, _) = client(NetProfile::default());
+        g.core.configure_profile(crate::settings::SavedServer { id: g.core.id.clone(), kind: crate::settings::ServerKind::Group, ..Default::default() }).unwrap();
+        let member = |id: &str, url: &str, login: &str| {
+            let fake = Arc::new(Fake::default());
+            let core = crate::Core::new(String::new(), id.into(), Default::default()).unwrap();
+            core.configure_profile(saved(id, url)).unwrap();
+            let c = Client::new(core, fake.clone(), Default::default());
+            c.set_profile(NetProfile { url: url.into(), ..Default::default() });
+            fake.route("getMusicFolders", login);
+            g.core.source_added(id.into(), c).unwrap();
+        };
+        member("a", "http://music", TAKEN);
+        member("b", "http://music2/", REFUSED);
+        assert!(!block(g.login_refused_at("http://music/rest/stream?id=1")));
+        assert!(!block(g.login_refused_at("https://elsewhere/song.mp3")));
+        assert!(g.core.rules().signed_out.is_empty());
+        assert!(block(g.login_refused_at("http://music2/rest/stream?id=1")));
+        assert_eq!(g.core.rules().signed_out, ["b"], "the group says which of its servers to sign in to");
     }
 
     #[test]
@@ -1518,11 +1794,12 @@ mod tests {
             assert_eq!(walk(1, &[kind]), (None, 1), "{kind:?}");
         }
 
-        for answer in [(503, ""), (401, ""), (200, r#"{"subsonic-response":{"status":"failed","error":{"code":40,"message":"no"}}}"#)] {
+        // A refused login is asked about once more, by itself; the page is not.
+        for (answer, asked) in [((503, ""), 1), ((401, ""), 1), ((200, REFUSED), 2)] {
             let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
             fake.answers.lock().push_back(Ok((answer.0, answer.1.into())));
             assert!(block(c.subsonic_sync(None, &|_| ())).is_err());
-            assert_eq!(fake.asked().len(), 1, "{answer:?}");
+            assert_eq!(fake.asked().len(), asked, "{answer:?}");
         }
 
         let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
@@ -1943,7 +2220,7 @@ mod tests {
             let servers = ["a", "b"].map(|id| {
                 let server = synced(&[], NOTHING).1;
                 let saved = SavedServer { id: id.into(), url: format!("http://{id}"), user: "u".into(), password: "p".into(), ..Default::default() };
-                core.open_source(db.clone(), saved, server.clone(), crate::covers::CoverNet::new()).unwrap();
+                core.clone().open_source(db.clone(), saved, server.clone(), crate::covers::CoverNet::new()).unwrap();
                 server
             });
             let g = Client::new(core, servers[0].clone(), Default::default());

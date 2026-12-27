@@ -182,10 +182,91 @@ if (installs("fm.nori.playback")) {
   await wait(1500);
   const plain = await paced();
   check("off, nori's own speed is back", Math.abs(plain.pace - 1) < 0.01 && Math.abs(plain.passed - 1) < 0.2, plain);
+
+  // Only a row change writes this override. A plugin that sets it again in start would hide a lost layer.
+  const id = "test.saved-speed";
+  const row = { id: "speed", kind: "Level", numeric: true, default: 1 };
+  const plugin = { id, name: "Saved speed", version: "1", points: ["lifecycle"], net: [], rows: [row], overrides: ["playback.speed"] };
+  const code = { cores: {}, js: `export function instantiate(_, imports) {
+    return { lifecycle: { start() {}, changed(row, value) { imports["nori:plugin/settings"].override([["playback.speed", value]]); } } };
+  }` };
+  const paceIs = (pace) => page.waitForFunction(async (v) => Math.abs(JSON.parse(await window.ask("now")).pace - v) < 0.01,
+    { timeout: 5000, polling: 100 }, pace).then(() => true, () => false);
+  await page.evaluate((pack) => window.plugins.install(pack), { plugin, code });
+  await page.evaluate((id, row) => window.plugins.setRow(id, row, 1.5), id, row);
+  check("changing the row overrides speed", await paceIs(1.5));
+  await page.evaluate((id) => window.plugins.setOn(id, false), id);
+  check("switching off restores normal speed", await paceIs(1));
+  await page.evaluate((id) => window.plugins.setOn(id, true), id);
+  check("switching back on restores speed without a reload", await paceIs(1.5));
+  await page.evaluate(() => window.plugins.setAllOff(true));
+  check("switching all plugins off restores normal speed", await paceIs(1));
+  // Hold the next worker in startup until we see the first one's override.
+  const slow = "test.slow";
+  const stalled = {
+    plugin: { ...plugin, id: slow, overrides: [], rows: [] },
+    code: { cores: {}, js: "export function instantiate() { return new Promise(() => {}); }" },
+  };
+  await page.evaluate((pack) => window.plugins.install(pack), stalled);
+  const starting = page.evaluate(() => window.plugins.setAllOff(false));
+  await page.waitForFunction((id) => !!window.plugins.runningOf(id), {}, slow);
+  check("switching all plugins on restores speed while another plugin is starting", await paceIs(1.5));
+  await page.evaluate((id) => window.plugins.remove(id), slow);
+  await starting;
+  await page.evaluate((pack) => window.plugins.install(pack), { plugin: { ...plugin, version: "2", overrides: [] }, code });
+  check("an update that drops the speed override restores normal speed", await paceIs(1));
+  await page.evaluate((pack) => window.plugins.install(pack), { plugin: { ...plugin, version: "3" }, code });
+  check("an update that declares speed again restores its saved value", await paceIs(1.5));
+
+  // This time the switch is waiting on the first plugin while the second becomes a worklet-only stage.
+  await page.evaluate(() => window.plugins.setAllOff(true));
+  await page.evaluate((pack) => window.plugins.install(pack), stalled);
+  await page.evaluate((id) => window.plugins.move(id, -1), slow);
+  const resuming = page.evaluate(() => window.plugins.setAllOff(false));
+  await page.waitForFunction((id) => !!window.plugins.runningOf(id), {}, slow);
+  await page.evaluate((pack) => window.plugins.install(pack), {
+    plugin: { ...plugin, version: "4", stage: true, points: ["sound-stage", "lifecycle"], overrides: [], rows: [] },
+    code: { cores: {}, js: `export function instantiate() {
+      return { lifecycle: { start() {} }, soundStage: { configure() {}, process(samples) { return samples; } } };
+    }` },
+  });
+  await page.evaluate((id) => window.plugins.remove(id), slow);
+  await resuming;
+  const running = await page.evaluate((id) => !!window.plugins.runningOf(id), id);
+  check("resuming startup leaves the replaced worker and its speed override off", !running && await paceIs(1));
+
+  // The old switch was off. The pending loop must not stop an enabled replacement either.
+  await page.evaluate((id) => window.plugins.setOn(id, false), id);
+  await page.evaluate(() => window.plugins.setAllOff(true));
+  await page.evaluate((pack) => window.plugins.install(pack), stalled);
+  await page.evaluate((id) => window.plugins.move(id, -1), slow);
+  const enabling = page.evaluate(() => window.plugins.setAllOff(false));
+  await page.waitForFunction((id) => !!window.plugins.runningOf(id), {}, slow);
+  await page.evaluate((pack) => window.plugins.install(pack), { plugin: { ...plugin, version: "5" }, code });
+  await page.evaluate((id) => window.plugins.setOn(id, true), id);
+  await page.evaluate((id) => window.plugins.remove(id), slow);
+  await enabling;
+  const enabled = await page.evaluate((id) => !!window.plugins.runningOf(id), id);
+  check("resuming startup leaves the enabled replacement running", enabled && await paceIs(1.5));
+  await page.evaluate((id) => window.plugins.remove(id), id);
 }
 
-if (installs("fm.nori.moving-covers")) {
-  await install("fm.nori.moving-covers");
+const movingCovers = "fm.nori.moving-covers";
+let coverSong;
+async function reopenPlayer(what, moving) {
+  await page.click("#bar .art");
+  await page.waitForSelector("#full .art .cover");
+  const shown = moving
+    ? await page.waitForFunction(() => document.querySelector("video[data-sleeve]")?.currentTime > 0, { timeout: 30000 }).catch(() => null)
+    : !(await page.$("[data-sleeve]"));
+  const same = await page.evaluate((key) => window.player.song?.key === key, coverSong);
+  check(what, same && !!shown);
+  await page.click("#full .close");
+  await page.waitForSelector("#full", { hidden: true });
+}
+
+if (installs(movingCovers)) {
+  await install(movingCovers);
   await wait(1500);
   await play("Midnights (Deluxe)", "Taylor Swift");
   await page.click("#bar .art");
@@ -198,7 +279,37 @@ if (installs("fm.nori.moving-covers")) {
   await wait(5000);
   const on2 = await loop();
   check("the session's refreshes leave the loop playing", on2?.src === v?.src && on2?.t > v?.t, [v?.t, on2?.t]);
+  coverSong = await page.evaluate(() => window.player.song.key);
   await page.keyboard.press("Escape");
+  await page.waitForSelector("#full", { hidden: true });
+
+  await page.evaluate((id) => window.plugins.setOn(id, false), movingCovers);
+  await reopenPlayer("turning Moving Covers off restores the song's cover", false);
+  await page.evaluate((id) => window.plugins.setOn(id, true), movingCovers);
+  await reopenPlayer("turning Moving Covers back on restarts the loop", true);
+  await page.evaluate(() => window.plugins.setAllOff(true));
+  await reopenPlayer("turning all plugins off restores the song's cover", false);
+  await page.evaluate(() => window.plugins.setAllOff(false));
+  await reopenPlayer("turning plugins back on restarts the loop", true);
+
+  const timedOut = await page.evaluate(async (id) => {
+    // Expire the next artwork call before the worker can answer, even on a cache hit.
+    const timer = window.setTimeout;
+    let request;
+    try {
+      window.setTimeout = (fn, ms, ...args) => ms === 60_000 ? queueMicrotask(fn) : timer(fn, ms, ...args);
+      request = window.plugins.sleeve(window.player.song);
+    } finally {
+      window.setTimeout = timer;
+    }
+    await request;
+    return !window.plugins.runningOf(id) && window.plugins.find(id).on;
+  }, movingCovers);
+  check("a timeout removes the worker and leaves the plugin on", timedOut);
+  await reopenPlayer("a timeout restores the song's cover", false);
+  await page.evaluate((id) => window.plugins.setOn(id, false), movingCovers);
+  await page.evaluate((id) => window.plugins.setOn(id, true), movingCovers);
+  await reopenPlayer("switching off and on after a timeout restarts the loop", true);
 }
 
 if (installed.length > 1) {
@@ -227,6 +338,7 @@ for (const id of installed.reverse()) {
   await page.waitForFunction((x) => !window.plugins.find(x), {}, id);
   await listed();
   await page.waitForFunction((x) => !document.querySelector(`[data-installed="${x}"]`), {}, id);
+  if (id === movingCovers) await reopenPlayer("removing Moving Covers restores the song's cover", false);
 }
 if (installed.length) {
   fetched.length = 0;

@@ -792,8 +792,8 @@ mod tests {
         core.use_kinds(nori_core::providers::Kinds::with_plugins(plugins));
         core.configure_profile(group).unwrap();
         let client = Client::new(core, Arc::new(Lists), Default::default());
-        client.core().open_source(path.clone(), feed, Arc::new(Lists), Default::default()).unwrap();
-        client.core().open_source(path, library, Arc::new(Lists), Default::default()).unwrap();
+        client.core().clone().open_source(path.clone(), feed, Arc::new(Lists), Default::default()).unwrap();
+        client.core().clone().open_source(path, library, Arc::new(Lists), Default::default()).unwrap();
         assert_eq!(client.home_feeds().len(), 1, "the plugin's member has a Home of its own");
         assert!(client.home_filters().unwrap().is_empty());
         let parts = std::sync::Mutex::new(Vec::new());

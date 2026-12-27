@@ -12,10 +12,7 @@ use nori_settings::settings::{sound_json, SoundSettings, StoredPrefs};
 use nori_model::AutoEqEntry;
 use nori_model::SoundProfile;
 
-/// `app_kv` key: the sound from before a bound device took over.
-pub const LOOSE: &str = "looseSound";
-/// `app_kv` key: the profile the sound playing was loaded from, which edits to it are saved into.
-pub const PLAYING: &str = "playingProfile";
+pub use nori_settings::settings_store::{LOOSE_SOUND as LOOSE, PLAYING_PROFILE as PLAYING};
 /// `app_kv` key: outputs never to be offered a curve, as a JSON list.
 pub const QUIET: &str = "quietOutputs";
 
