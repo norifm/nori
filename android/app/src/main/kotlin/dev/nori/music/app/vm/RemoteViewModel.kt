@@ -32,7 +32,7 @@ internal fun kindWords() = dev.nori.music.app.ui.say.resources.let { r ->
 }
 
 /**
- * The devices sheet and the jam (its header in the queue, the invite, the people, a guest's requests) over the
+ * The devices sheet and the jam (the invite, the people, who and what waits) over the
  * core's remote control (Remotes). Everything is the core's: the jam is read again whenever the core says
  * something changed, and the devices only while a sheet is watching.
  */
@@ -58,9 +58,6 @@ class RemoteViewModel(app: Application) : NoriViewModel(app) {
 
     /** The jam this phone was a guest in ended, by its host's name if seen; the phone's own profile is open again. */
     val ended = remotes.ended
-
-    /** Someone new waits for this phone to decide in its jam. */
-    val called = remotes.called
 
     /** The device playing while it is not this phone (Remotes.mirror). */
     val mirror: StateFlow<dev.nori.music.ffi.Mirror?> = remotes.mirror
@@ -183,11 +180,17 @@ class RemoteViewModel(app: Application) : NoriViewModel(app) {
     /** Lets [member], who knocks under Ask me first, into the jam, or turns them away. */
     fun admit(member: String, yes: Boolean) = jamAct(Op.Admit(member, yes))
 
-    /** Yes to [call], from the message that said it: lets them in, or accepts the song. */
-    fun answer(call: dev.nori.music.ffi.JamCall) = when (call) {
-        is dev.nori.music.ffi.JamCall.Knock -> admit(call.member, true)
-        is dev.nori.music.ffi.JamCall.Song -> call.request?.let { accept(it, true) }
+    /** The answer to [call]: lets them in or accepts the song, or not. */
+    fun answer(call: dev.nori.music.ffi.JamCall, yes: Boolean) {
+        val op = when (call) {
+            is dev.nori.music.ffi.JamCall.Knock -> Op.Admit(call.member, yes)
+            is dev.nori.music.ffi.JamCall.Song -> Op.Decide(call.request, yes)
+        }
+        remotes.ask({ it.jamAnswer(op) })
     }
+
+    /** Everyone who waits was listed on screen: not asked about again. */
+    fun jamSeen() = remotes.ask({ it.jamSeen() })
 
     fun jamAutoAccept(on: Boolean) = remotes.jamAutoAccept(on)
 

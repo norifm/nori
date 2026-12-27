@@ -1,10 +1,12 @@
-//! How a running jam looks and behaves: its row over the queue and in the devices, the invite and the jam's
-//! dialog. `pictures` keeps each under `NORI_DESKTOP_SHOTS`.
+//! How a running jam looks and behaves: its row in the devices, who waits over the window, the invite and the
+//! jam's dialog. `pictures` keeps each under `NORI_DESKTOP_SHOTS`.
 
 use std::time::Duration;
 
 use i_slint_backend_testing::ElementHandle;
 use slint::{ComponentHandle, ModelRc, VecModel};
+
+use nori_core::remote::JamCall;
 
 use super::search_tests::{rig, Rig};
 use crate::{AppWindow, Jam, JamAsk, JamPage, JamPerson, Panel, SongRow, View};
@@ -17,7 +19,7 @@ fn person(name: &str, admin: bool) -> JamPerson {
     JamPerson { id: name.into(), name: name.into(), initial: name[..1].into(), role: if admin { "Admin" } else { "Guest" }.into(), admin }
 }
 
-/// A window with a queue in its panel, as wide as asked.
+/// A window with the devices in its panel, as wide as asked.
 fn jam_rig(width: f32, height: f32, night: bool) -> Rig {
     let r = rig(width, height, night);
     let ui = &r.ui;
@@ -37,7 +39,8 @@ fn jam_rig(width: f32, height: f32, night: bool) -> Rig {
     jam.set_qr(crate::jam::qr(link));
     jam.set_along(true);
     jam.set_remote_songs_offered(true);
-    ui.set_inspector(Panel::Queue);
+    ui.set_devices(model(vec![crate::DeviceRow { name: "This computer".into(), active: true, ..Default::default() }]));
+    ui.set_inspector(Panel::Devices);
     // The test backend draws the top pill in a second window. Keep it beside the sidebar.
     let page = width - ui.get_dock_w();
     let w = (page - 32.).clamp(200., 1040.);
@@ -66,6 +69,21 @@ fn knock(ui: &AppWindow) {
     ui.global::<Jam>().set_knocking(model(vec![who]));
 }
 
+fn magda() -> JamCall {
+    JamCall::Knock { member: "magda".into(), name: "Magda".into() }
+}
+
+fn wish(provider: bool) -> JamCall {
+    JamCall::Song { request: 7, name: "Ana".into(), title: "Wish".into(), cover: Some("al-1".into()), provider }
+}
+
+/// `calls` wait, `first` before the others.
+fn call(ui: &AppWindow, first: &JamCall, calls: i32) {
+    let jam = ui.global::<Jam>();
+    jam.set_call(crate::jam::call(first));
+    jam.set_calls(calls);
+}
+
 fn click(r: &Rig, label: &str) {
     let e = ElementHandle::find_by_accessible_label(&r.ui, label).find(|e| e.size().width > 0.0 && e.size().height > 0.0).unwrap_or_else(|| panic!("no {label}"));
     let (at, size) = (e.absolute_position(), e.size());
@@ -89,22 +107,24 @@ fn step(r: &Rig, ms: u64) {
 }
 
 #[test]
-fn the_queue_stays_under_the_jams_row() {
+fn the_jam_is_in_the_devices_and_not_in_the_queue() {
     let r = jam_rig(700.0, 760.0, false);
     let jam = r.ui.global::<Jam>();
+    r.ui.set_inspector(Panel::Queue);
     r.settle();
-    assert!(!shown(&r, "Your Jam"));
     let alone = place(&r, "Song number 1").1;
     jam.set_hosting(true);
     r.settle();
-    let hosted = place(&r, "Song number 1").1;
-    assert!((40.0..=64.0).contains(&(hosted - alone)), "one row over the queue, not {}", hosted - alone);
-    // Its invite and its settings open over the window: the queue keeps its place.
+    assert!(!shown(&r, "Your Jam"));
+    assert_eq!(place(&r, "Song number 1").1, alone);
+    r.ui.set_inspector(Panel::Devices);
+    r.settle();
+    assert!(shown(&r, "Your Jam"));
+    // Its invite and its settings open over the window.
     for open in ["Invite", "More"] {
         click(&r, open);
         r.settle();
         assert!(jam.get_page() != JamPage::None && r.ui.get_dialog_open());
-        assert_eq!(place(&r, "Song number 1").1, hosted);
         r.ui.invoke_close_dialogs();
         r.settle();
         assert!(jam.get_page() == JamPage::None && !r.ui.get_dialog_open());
@@ -178,21 +198,42 @@ fn the_dialogs_fade_in_and_out() {
 }
 
 #[test]
-fn a_note_repeats_nothing_the_queue_or_the_devices_show() {
-    use std::{cell::Cell, rc::Rc};
+fn who_waits_is_answered_over_the_window() {
+    use std::{cell::{Cell, RefCell}, rc::Rc};
     let r = jam_rig(700.0, 760.0, false);
     let ui = &r.ui;
+    let jam = ui.global::<Jam>();
+    jam.set_hosting(true);
     let seen = Rc::new(Cell::new(0));
     let n = seen.clone();
     ui.on_jam_was_seen(move || n.set(n.get() + 1));
-    assert!(ui.get_jam_seen(), "over the queue");
-    ui.set_inspector(Panel::Lyrics);
+    let said = Rc::new(RefCell::new(Vec::<String>::new()));
+    let answers = said.clone();
+    jam.on_answer(move |who, which, yes| answers.borrow_mut().push(format!("{who}{which} {yes}")));
+    ui.set_inspector(Panel::Queue);
+    call(ui, &magda(), 2);
+    r.settle();
+    assert!(shown(&r, "Magda wants to join"));
+    click(&r, "Decline");
+    click(&r, "Let in");
+    call(ui, &wish(true), 1);
+    r.settle();
+    click(&r, "Decline");
+    click(&r, "Accept");
+    assert_eq!(*said.borrow(), ["magda false", "magda true", "7 false", "7 true"]);
+    // A press beside the buttons opens the jam, which lists it: the card goes.
+    assert!(!ui.get_jam_seen());
+    let (x, y, _, h) = place(&r, "Wish");
+    super::tests::press(ui.window(), x + 90.0, y + h / 2.0, slint::platform::PointerEventButton::Left);
+    r.settle();
+    assert!(jam.get_page() == JamPage::Jam && ui.get_jam_seen() && !shown(&r, "Accept"));
+    ui.invoke_close_dialogs();
     r.settle();
     assert!(!ui.get_jam_seen());
     ui.set_inspector(Panel::Devices);
     r.settle();
-    assert!(ui.get_jam_seen());
-    assert_eq!(seen.get(), 1, "a note already up goes as the devices open");
+    assert!(!ui.get_jam_seen(), "the devices name only the first who waits");
+    assert_eq!(seen.get(), 1);
 }
 
 #[test]
@@ -236,7 +277,7 @@ fn pictures() {
             ui.invoke_close_dialogs();
             jam.set_hosting(true);
             join(ui, 0);
-            r.shot(&name("queue-host-0"));
+            r.shot(&name("devices-host-0"));
             let open = |label: &str, what: &str| {
                 click(&r, label);
                 r.shot(&name(what));
@@ -245,7 +286,7 @@ fn pictures() {
             };
             open("More", "jam-0");
             join(ui, 3);
-            r.shot(&name("queue-host-3"));
+            r.shot(&name("devices-host-3"));
             open("Invite", "invite");
             open("More", "jam");
             if size == "wide" && !night {
@@ -264,12 +305,16 @@ fn pictures() {
             knock(ui);
             jam.set_calling("Magda wants to join".into());
             jam.set_said("Turn on sharing in Navidrome so guests can listen".into());
-            r.shot(&name("queue-host-requests"));
+            r.shot(&name("devices-host-requests"));
             open("More", "jam-requests");
             open("Invite", "invite-knock");
-            ui.set_inspector(Panel::Devices);
-            r.shot(&name("devices-host"));
             ui.set_inspector(Panel::Queue);
+            call(ui, &magda(), 2);
+            r.shot(&name("knock"));
+            call(ui, &wish(true), 1);
+            r.shot(&name("song"));
+            jam.set_calls(0);
+            ui.set_inspector(Panel::Devices);
             jam.set_hosting(false);
             jam.set_guest(true);
             jam.set_theirs(true);
@@ -281,7 +326,7 @@ fn pictures() {
             jam.set_knocking(model(vec![]));
             jam.set_said("".into());
             jam.set_asks(model(vec![JamAsk { title: "Wish".into(), line: "Waiting for Filip".into(), ..Default::default() }]));
-            r.shot(&name("queue-guest"));
+            r.shot(&name("devices-guest"));
             open("Filip’s Jam", "jam-guest");
         }
     }

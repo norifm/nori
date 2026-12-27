@@ -1,6 +1,6 @@
 <script lang="ts">
-  // Who knocks at the jam under Ask me first, for the host and its admins to let in or turn away: over the
-  // queue, and with the people in the devices pane.
+  // Who knocks at the jam under Ask me first, for the host and its admins to let in or turn away: in the
+  // devices pane and the jam's sheet.
   import { ask } from "../rpc";
   import { remote } from "../state/remote.svelte";
   import { W } from "../words";

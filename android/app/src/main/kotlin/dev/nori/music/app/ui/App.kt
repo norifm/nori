@@ -5,12 +5,9 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.focusGroup
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.dropWhile
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onStart
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.runtime.collectAsState
@@ -43,7 +40,9 @@ import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.widthIn
 import dev.nori.music.look.CoverLook
@@ -305,8 +304,8 @@ val LocalPlayerMenu = staticCompositionLocalOf<(Song) -> Unit> { {} }
 /** Opens the devices sheet (RemoteScreens.DevicesHost): where the music plays. */
 val LocalDevices = staticCompositionLocalOf<() -> Unit> { {} }
 
-/** Opens the devices sheet on the jam: who is in it and its settings, or its invite. */
-val LocalJam = staticCompositionLocalOf<(JamPage) -> Unit> { {} }
+/** Opens the devices sheet on the jam: who waits, who is in it and its settings. */
+val LocalJam = staticCompositionLocalOf<() -> Unit> { {} }
 
 /** A song's seal tapped: the favorite flipped, on the account or, where it can't keep one, on this phone. */
 val LocalSealTap = staticCompositionLocalOf<(dev.nori.music.ffi.model.Song, Boolean) -> Unit> { { _, _ -> } }
@@ -482,7 +481,7 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
         var menuPage by remember { mutableStateOf<dev.nori.music.ffi.model.PageOrigin?>(null) }
         var menuEdits by remember { mutableStateOf<dev.nori.music.app.vm.RowEdits?>(null) }
         var devicesOpen by remember { mutableStateOf(false) }
-        var devicesAt by remember { mutableStateOf<JamPage?>(null) }
+        var devicesOnJam by remember { mutableStateOf(false) }
         // Said on the profile the phone went back to: the guest's page is fading out by then. Taken only
         // while this activity is started: an invite opened from another app's task left a second one
         // stopped behind it, and that one would take the note and show it unseen.
@@ -500,20 +499,6 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
             actions.messages.collectLatest { msg ->
                 snackbar.currentSnackbarData?.dismiss()
                 snackbar.showSnackbar(msg, withDismissAction = true, duration = androidx.compose.material3.SnackbarDuration.Short)
-            }
-        }
-        // Someone wants into the jam, or asked for a song: said wherever the app is, with the answer beside it.
-        LaunchedEffect(Unit) {
-            // The queue and the devices sheet show who and what waits themselves.
-            val shows = { devicesOpen || sheet.isOpen && sheet.jamShown }
-            remote.called.collectLatest { call ->
-                val waits = call !is dev.nori.music.ffi.JamCall.Song || call.request != null
-                if (waits && shows()) return@collectLatest
-                val seen = androidx.compose.runtime.snapshotFlow { waits && shows() }.filter { it }.map { null }
-                // It goes once answered elsewhere: on the queue's row, or by another admin.
-                val answered = remote.jam.map { j -> j != null && dev.nori.music.ffi.jamWaits(j, call) }.dropWhile { !it }.filter { !it }.map { null }
-                val asked = flow { emit(snackbar.showSnackbar(say.jamCall(call), actionLabel = say.jamCallAnswer(call), withDismissAction = true, duration = androidx.compose.material3.SnackbarDuration.Long)) }
-                if (merge(asked, answered, seen).first() == androidx.compose.material3.SnackbarResult.ActionPerformed) remote.answer(call)
             }
         }
         // Sync kept one side of a profile: the snackbar's button takes the other.
@@ -563,7 +548,7 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
 
         // The debug build's test bridge drives the app through this (src/debug TestDriver.kt); every
         // other build has an empty one (src/noTest), so a release carries none of it.
-        dev.nori.music.app.TestDriver(controller, nav, sheet, settings, actions, player) { devicesAt = null; devicesOpen = true }
+        dev.nori.music.app.TestDriver(controller, nav, sheet, settings, actions, player) { devicesOnJam = false; devicesOpen = true }
 
         // The perf build's recorder starts a new stretch when the player goes up or away. See PerfHooks.
         dev.nori.music.app.PerfHooks.recorder?.let { r ->
@@ -611,8 +596,8 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
             LocalSongRowMenu provides { s, edits -> menuSong = s; menuFromPlayer = false; menuPage = pageOf(controller.currentBackStackEntry); menuEdits = edits },
             LocalCardMenu provides { menuCard = it },
             LocalPlayerMenu provides { menuSong = it; menuFromPlayer = true; menuEdits = null },
-            LocalDevices provides { devicesAt = null; devicesOpen = true },
-            LocalJam provides { devicesAt = it; devicesOpen = true },
+            LocalDevices provides { devicesOnJam = false; devicesOpen = true },
+            LocalJam provides { devicesOnJam = true; devicesOpen = true },
             LocalSealTap provides { s, on -> actions.star(s, on) },
             LocalMessages provides actions::tell,
             LocalRules provides rules,
@@ -869,11 +854,14 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
               }
               PlayerLayer(sheet) { CompositionLocalProvider(LocalDrifting provides protecting) { PlayerScreen(player, actions) } }
               }
-              // Top: less in the way of the now-playing bar; swipe or the X dismisses.
-              SnackbarHost(
-                  snackbar,
+              // Top: less in the way of the now-playing bar.
+              Column(
                   Modifier.align(Alignment.TopCenter).windowInsetsPadding(pageRoom).padding(top = 8.dp, start = 12.dp, end = 12.dp).coversPage(),
-              ) { data ->
+                  verticalArrangement = Arrangement.spacedBy(8.dp), horizontalAlignment = Alignment.CenterHorizontally,
+              ) {
+              JamCalls(chromeLook)
+              // Swipe or the X dismisses.
+              SnackbarHost(snackbar) { data ->
                   val dismiss = androidx.compose.material3.rememberSwipeToDismissBoxState(
                       confirmValueChange = {
                           if (it != androidx.compose.material3.SwipeToDismissBoxValue.Settled) {
@@ -898,6 +886,7 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
                       }
                   }
               }
+              }
             }
             EdgeBack(pages, sheet)
             if (tv) {
@@ -913,7 +902,7 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
             }
             SongMenu(menuSong, actions, onDismiss = { menuSong = null }, player = player.takeIf { menuFromPlayer }, page = menuPage.takeUnless { menuFromPlayer }, edits = menuEdits.takeUnless { menuFromPlayer })
             CardMenu(menuCard, actions, onDismiss = { menuCard = null })
-            DevicesHost(devicesOpen, devicesAt) { devicesOpen = false }
+            DevicesHost(devicesOpen, devicesOnJam) { devicesOpen = false }
             SyncUpgradeHost(settings, pairNotice, waits = actions.analysisOffer.collectAsStateWithLifecycle().value != null) { nav.go("pair-device") }
             // A jam that would not start says so, whichever menu started it.
             if (prefs.remoteControl && rules.remote) JamFailures(actions)

@@ -1147,6 +1147,7 @@ impl Nori {
                 "askFirst": view.as_ref().is_some_and(|v| v.ask_first),
                 "knocking": view.as_ref().filter(|v| v.admits()).map_or(Vec::new(), |v| v.knocking.iter().map(|m| json!({ "id": m.id, "name": m.name })).collect()),
                 "call": view.as_ref().and_then(|v| v.call()).map(|c| jam_call(&c)),
+                "asked": view.as_ref().map_or(Vec::new(), |v| v.asked.iter().map(jam_call).collect()),
                 "waiting": view.as_ref().is_some_and(|v| v.waiting),
                 "listsPeople": view.as_ref().is_some_and(|v| v.lists_people()),
                 "note": view.as_ref().and_then(|v| v.note()).map(jam_note),
@@ -1189,6 +1190,24 @@ impl Nori {
     pub fn jam_admit(&self, member: String, accept: bool) {
         if let Some(r) = self.with(|h| h.remote()).flatten() {
             r.jam_act(nori_core::remote::wire::Op::Admit { member, accept });
+        }
+    }
+
+    /// Answers who (`member`) or what (`request`) is asked about over the page.
+    pub fn jam_answer(&self, member: Option<String>, request: f64, accept: bool) {
+        use nori_core::remote::wire::Op;
+        if let Some(r) = self.with(|h| h.remote()).flatten() {
+            r.jam_answer(match member {
+                Some(member) => Op::Admit { member, accept },
+                None => Op::Decide { request: request as u64, accept },
+            });
+        }
+    }
+
+    /// The page lists everyone and everything that waits in the jam: none of it is asked about again.
+    pub fn jam_seen(&self) {
+        if let Some(r) = self.with(|h| h.remote()).flatten() {
+            r.jam_seen();
         }
     }
 
@@ -1281,7 +1300,8 @@ fn jam_call(call: &nori_core::remote::JamCall) -> serde_json::Value {
     use nori_core::remote::JamCall;
     match call {
         JamCall::Knock { member, name } => json!({ "kind": "Knock", "member": member, "name": name }),
-        JamCall::Song { name, title, request } => json!({ "kind": "Song", "name": name, "title": title, "request": request }),
+        // Its cover and the rest are with the songs that wait.
+        JamCall::Song { request, name, title, .. } => json!({ "kind": "Song", "request": request, "name": name, "title": title }),
     }
 }
 
@@ -1387,7 +1407,8 @@ fn told(s: &Said) -> Option<Value> {
         Said::Reachable(r) => json!({ "kind": "reachable", "ok": matches!(r, Ok(()) | Err(nori_core::transport::NetError::Api { .. })) }),
         Said::Remote => json!({ "kind": "remote" }),
         Said::JamEnded { host } => json!({ "kind": "jamEnded", "host": host }),
-        Said::JamCalled(call) => json!({ "kind": "jamCalled", "call": jam_call(call) }),
+        // The page asks about everyone who waits in the jam it reads.
+        Said::JamCalled(_) => return None,
         Said::Volume(v) => json!({ "kind": "volume", "volume": v }),
         Said::Curve { .. } => return None,
         Said::Starred => json!({ "kind": "starred" }),

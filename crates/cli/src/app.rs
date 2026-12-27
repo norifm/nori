@@ -336,6 +336,8 @@ pub enum Cmd {
     JamNearby(bool),
     /// Lets the member waiting by this id into the jam (true), or refuses it.
     JamAdmit(String, bool),
+    /// The answer to who or what is asked about over the page.
+    JamAnswer(Box<nori_core::remote::wire::Op>),
     JamAutoAccept(bool),
     Plugin(PluginCmd),
     /// Pairing and profile sync.
@@ -502,6 +504,7 @@ impl Cmd {
             Cmd::JamAskFirst(on) => format!("room ask first {on}"),
             Cmd::JamNearby(on) => format!("room nearby {on}"),
             Cmd::JamAdmit(m, yes) => format!("jam admit {m} accepted={yes}"),
+            Cmd::JamAnswer(op) => format!("jam answer {op:?}"),
             Cmd::JamAutoAccept(on) => format!("room auto accept {on}"),
             Cmd::Listen(on) => format!("listen along {on}"),
             Cmd::Quit => "quit".into(),
@@ -2099,6 +2102,8 @@ impl MusicClock {
 #[derive(Default)]
 pub struct Devices {
     pub linked: bool,
+    /// The panel's columns as last drawn, which the jam's notes wrap to.
+    pub width: u16,
     /// A --silent-output session never opens a sound card.
     pub silent: bool,
     order: Vec<String>,
@@ -2212,8 +2217,26 @@ pub enum DeviceRow {
     Device(usize),
     Detail(usize, nori_core::places::PlaceDetail),
     JamDevice,
-    /// Starts a jam, or shows the one hosted.
+    /// Starts a jam, shows the one hosted, or leaves someone else's.
     Jam,
+    /// Who is in the jam.
+    Listeners,
+    /// A line of [`Devices::jam_note`].
+    JamNote(usize),
+    /// Who waits to be let in, by index into [`JamView::knocking`], for the host and its admins.
+    Knock(usize),
+    /// A guest's switch for listening along.
+    Listen,
+    /// A line of why a guest who asked to listen along does not.
+    AlongNote(usize),
+    /// A guest's heading over its requests.
+    Asking,
+    /// A request, by index into [`Devices::asks`].
+    Ask(usize),
+    /// A line of the note under a provider's song asked for: request, line.
+    Downloads(usize, usize),
+    /// Ends the jam.
+    JamEnd,
     More(usize),
     /// Index into [`Devices::jams`]: joins that one.
     Hosted(usize),
@@ -2245,9 +2268,11 @@ impl Devices {
             Reached(i) => (&self.reached[i].output.plugin, &self.reached[i].output.id),
             Controlled(i) => (&self.controlled[i].card.id, &self.controlled[i].id),
             Hosted(i) => ("", &self.jams[i].link),
+            Knock(k) => ("", &self.jam.as_ref().expect("who knocks has a jam").knocking[k].id),
+            Ask(k) | Downloads(k, _) => self.asks().get(k).map_or(("", ""), |p| (p.from.as_str(), p.song.id.as_str())),
             Plugin(i, j) | PluginHint(i, j) => (&self.plugins[i].id, &self.plugins[i].rows[j].id),
             PluginStopped(i) => (&self.plugins[i].id, ""),
-            Here | Cast | Pair | Manage | Divider | Jam | JamDevice | More(_) | Offline => ("", ""),
+            Here | Cast | Pair | Manage | Divider | Jam | JamDevice | Listeners | JamNote(_) | Listen | AlongNote(_) | Asking | JamEnd | More(_) | Offline => ("", ""),
         };
         (std::mem::discriminant(&row), source, id)
     }
@@ -2279,7 +2304,9 @@ impl Devices {
     pub fn rows_for(&self, places: &nori_core::places::Places) -> Vec<DeviceRow> {
         use nori_core::places::{PlaceDetail, PlaceKind};
         if self.jam.as_ref().is_some_and(|j| !j.hosting) {
-            return if self.silent { vec![DeviceRow::Jam] } else { vec![DeviceRow::Here, DeviceRow::Jam] };
+            let mut rows = if self.silent { vec![DeviceRow::Jam] } else { vec![DeviceRow::Here, DeviceRow::Jam] };
+            rows.extend(self.jam_rows());
+            return rows;
         }
         let mut rows = Vec::new();
         for row in &places.rows {
@@ -2316,9 +2343,78 @@ impl Devices {
             rows.push(DeviceRow::Divider);
             if self.jam.is_none() && !self.jams.is_empty() { rows.push(DeviceRow::Hosted(0)); }
             if self.jam.is_some() || !matches!(self.jam_start, Some(JamStart::Unavailable)) { rows.push(DeviceRow::Jam); }
-            if self.jam.as_ref().is_some_and(|j| j.device.is_some()) { rows.push(DeviceRow::JamDevice); }
+            rows.extend(self.jam_rows());
         }
         rows
+    }
+
+    /// The jam under its row: who is in, what there is to know, who and what waits for an answer.
+    fn jam_rows(&self) -> Vec<DeviceRow> {
+        let Some(j) = &self.jam else { return Vec::new() };
+        let mut rows = Vec::new();
+        if j.device.is_some() {
+            rows.push(DeviceRow::JamDevice);
+        }
+        if j.lists_people() && !self.listeners().is_empty() {
+            rows.push(DeviceRow::Listeners);
+        }
+        rows.extend((0..self.jam_note().len()).map(DeviceRow::JamNote));
+        if self.admits() {
+            rows.extend((0..j.knocking.len()).map(DeviceRow::Knock));
+        }
+        let asks = self.asks();
+        if !j.hosting {
+            rows.push(DeviceRow::Listen);
+            rows.extend((0..self.along_note().len()).map(DeviceRow::AlongNote));
+            if !asks.is_empty() {
+                rows.push(DeviceRow::Asking);
+            }
+        }
+        for (k, p) in asks.iter().enumerate() {
+            rows.push(DeviceRow::Ask(k));
+            // The host decides, and its server downloads the song.
+            if p.provider && j.hosting {
+                rows.extend((0..self.downloads_note().len()).map(|n| DeviceRow::Downloads(k, n)));
+            }
+        }
+        if j.hosting {
+            rows.push(DeviceRow::JamEnd);
+        }
+        rows
+    }
+
+    /// `note` in the lines the panel has room for.
+    fn wrapped(&self, note: &str) -> Vec<String> {
+        if note.is_empty() {
+            return Vec::new();
+        }
+        crate::ui::wrap(note, (self.width as usize).saturating_sub(JAM_NOTE_INDENT + 1).max(12))
+    }
+
+    /// The note under a provider's song asked for.
+    pub fn downloads_note(&self) -> Vec<String> {
+        self.wrapped(crate::text::jam_downloads())
+    }
+
+    /// The jam's note ([`crate::text::jam_note`]).
+    pub fn jam_note(&self) -> Vec<String> {
+        self.jam.as_ref().and_then(|j| j.note()).map_or_else(Vec::new, |n| self.wrapped(&crate::text::jam_note(&n)))
+    }
+
+    /// Why this guest, having asked to listen along, does not.
+    pub fn along_note(&self) -> Vec<String> {
+        self.wrapped(crate::text::jam_along(self.listening()))
+    }
+
+    /// Who or what the row waits for an answer about, and the command that gives it.
+    fn answer(&self, row: DeviceRow, yes: bool) -> Option<Cmd> {
+        let j = self.jam.as_ref()?;
+        match row {
+            DeviceRow::Knock(k) if self.admits() => j.knocking.get(k).map(|m| Cmd::JamAdmit(m.id.clone(), yes)),
+            // Only the host decides.
+            DeviceRow::Ask(k) if j.hosting => self.asks().get(k).map(|p| Cmd::JamDecide(p.request, yes)),
+            _ => None,
+        }
     }
 
     /// Moves the selection off a line that only says something (what a device plays, a plugin's name
@@ -2326,7 +2422,8 @@ impl Devices {
     fn settle(&mut self, down: bool) {
         let rows = self.rows();
         let picks = |at: &usize| !matches!(rows[*at],
-            DeviceRow::Detail(..) | DeviceRow::JamDevice | DeviceRow::Divider | DeviceRow::PluginHint(..) | DeviceRow::PluginStopped(..)
+            DeviceRow::Detail(..) | DeviceRow::Divider | DeviceRow::PluginHint(..) | DeviceRow::PluginStopped(..)
+                | DeviceRow::JamDevice | DeviceRow::Listeners | DeviceRow::JamNote(_) | DeviceRow::AlongNote(_) | DeviceRow::Asking | DeviceRow::Downloads(..)
         );
         if self.sel.at >= rows.len() || picks(&self.sel.at) {
             return;
@@ -2370,15 +2467,13 @@ impl Devices {
         self.jam.as_ref().map_or("", JamView::host)
     }
 
-    /// The jam as the player bar and the devices say it: who waits for this device to decide, while someone
-    /// does; else [`Self::jam_strip`].
-    pub fn jam_news(&self) -> Option<String> {
-        self.jam.as_ref().and_then(JamView::call).map(|c| crate::text::jam_called(&c)).or_else(|| self.jam_strip())
-    }
-
-    /// The jam as the queue's head says it: "Jam · 2 joined", a guest's with its host.
+    /// The jam as the player bar says it: who waits for this device to decide, while someone does and no card
+    /// asks about it over the page; else "Jam · 2 joined", a guest's with its host.
     pub fn jam_strip(&self) -> Option<String> {
         let j = self.jam.as_ref()?;
+        if let Some(call) = j.call().filter(|_| j.asked.is_empty()) {
+            return Some(crate::text::jam_called(&call));
+        }
         let n = self.listeners().len();
         if self.controls.is_some_and(|c| c.paused_here) {
             return Some(crate::text::jam_paused_here().to_string());
@@ -2393,7 +2488,7 @@ impl Devices {
         })
     }
 
-    /// The requests the queue lists ([`JamView::asks`]).
+    /// The requests listed ([`JamView::asks`]).
     pub fn asks(&self) -> Vec<&Pending> {
         self.jam.as_ref().map_or_else(Vec::new, |j| j.asks().collect())
     }
@@ -2412,41 +2507,6 @@ impl Devices {
     /// How this guest listens along; Watching while hosting or in no jam.
     pub fn listening(&self) -> Listening {
         self.jam.as_ref().filter(|j| !j.hosting).map_or(Listening::Watching, |j| j.listening)
-    }
-}
-
-/// A row of the queue panel: the hosted jam's header and requests, then the songs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum QueueRow {
-    /// How many listen; opens the invite, as the line of their names under it does.
-    Jam,
-    Listeners,
-    /// A guest's switch for listening along.
-    Listen,
-    /// A line of why a guest who asked to listen along does not.
-    AlongNote(usize),
-    /// A line of the jam's note ([`crate::text::jam_note`]).
-    JamNote(usize),
-    /// Who waits to be let in, by index into [`JamView::knocking`], for the host and its admins.
-    Knock(usize),
-    /// A guest's heading over its requests.
-    Asking,
-    /// A request, by index into [`Devices::asks`].
-    Ask(usize),
-    /// A line of the note under a provider's song asked for: request, line.
-    Downloads(usize, usize),
-    End,
-    /// A song by list index.
-    Song(usize),
-}
-
-impl QueueRow {
-    /// The request a row is about.
-    pub fn ask(self) -> Option<usize> {
-        match self {
-            QueueRow::Ask(k) | QueueRow::Downloads(k, _) => Some(k),
-            _ => None,
-        }
     }
 }
 
@@ -2885,6 +2945,8 @@ pub enum Button {
     Page(PageAction),
     /// The mix shown, kept as a playlist.
     SaveMix,
+    /// Yes or no to who or what waits in the jam.
+    JamAnswer(bool),
     /// The import reviewed, made a playlist.
     CreateImport,
     /// The artist's biography whole, or four lines again.
@@ -2925,12 +2987,9 @@ pub enum Button {
     SongsView(SongsView),
 }
 
-/// Layout facts from the last frame: the full player's panel width, whether a clock shows, and the
-/// playhead it shows.
+/// Layout facts from the last frame: whether a clock shows, and the playhead it shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Shown {
-    /// The panel's width inside its margins.
-    pub panel_w: u16,
     /// A seek clock is on screen, so playback needs a redraw each second.
     pub clock: bool,
     /// Where: the time played, the bar and the length.
@@ -2951,7 +3010,7 @@ impl Default for Shown {
     fn default() -> Self {
         let stage = nori_core::stage::stage();
         Shown {
-            panel_w: 37, clock: true, clock_at: None, sketch: None, sketch_due: false, position_ms: 0, reveal: None,
+            clock: true, clock_at: None, sketch: None, sketch_due: false, position_ms: 0, reveal: None,
             sheen: Duration::from_millis(stage.sheen_ms as u64), fade: Duration::from_millis(stage.fade_ms as u64),
         }
     }
@@ -2960,8 +3019,8 @@ impl Default for Shown {
 /// A read answering this soon shows no placeholders (the core's `stage().quick_load_ms`).
 pub const QUICK_LOAD: Duration = Duration::from_millis(nori_core::stage::QUICK_LOAD_MS as u64);
 
-/// Columns before the note under a provider's song asked for, in the queue panel.
-pub const QUEUE_NOTE_INDENT: usize = 4;
+/// Columns before a note of the jam's, in the devices panel.
+pub const JAM_NOTE_INDENT: usize = 4;
 
 /// A mouse drag in progress.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -3876,6 +3935,7 @@ impl App {
             let (kind, source, id) = d.identity(row);
             (kind, source.to_owned(), id.to_owned())
         });
+        let waited = matches!(d.rows().get(d.sel.at), Some(DeviceRow::Knock(_) | DeviceRow::Ask(_)));
         d.order = d.places().order;
         update(d);
         if !d.local_audio() && matches!(self.overlay, Some(Overlay::Picker { target: Target::Device, .. })) {
@@ -3888,7 +3948,12 @@ impl App {
                 d.sel.across = (at, d.sel.across());
                 d.sel.at = at;
             } else {
-                d.sel = Sel::on(rows.iter().position(|&r| r == DeviceRow::Here).unwrap_or(0));
+                // The next who waits, once one is answered. Never the row of the jam a guest would leave.
+                let waits = |r: &DeviceRow| matches!(r, DeviceRow::Knock(_) | DeviceRow::Ask(_));
+                let from = d.sel.at.min(rows.len());
+                let next = rows[from..].iter().position(waits).map(|k| from + k).or_else(|| rows[..from].iter().rposition(waits)).filter(|_| waited);
+                let rest = || rows.iter().position(|r| *r == DeviceRow::Here).or_else(|| rows.iter().position(|r| *r == DeviceRow::Listen));
+                d.sel = Sel::on(next.or_else(rest).unwrap_or(0));
                 d.settle(true);
             }
         }
@@ -3909,7 +3974,7 @@ impl App {
             // Select the playing song.
             Panel::Queue => {
                 let current = self.queue.as_ref().map_or(-1, |q| q.index);
-                if let Some(row) = self.queue_rows().iter().position(|r| *r == QueueRow::Song(current as usize)) {
+                if let Some(row) = self.queue_order().iter().position(|&i| i == current as usize) {
                     self.queue_sel.at = row;
                 }
             }
@@ -4781,6 +4846,7 @@ impl App {
             Focus::Panel if self.panel == Panel::Queue => &[Scope::Edit, Scope::List, Scope::Global],
             // A plugin's row changes its value as a setting does.
             Focus::Panel if self.plugin_device_row().is_some() => &[Scope::Values, Scope::List, Scope::Global],
+            Focus::Panel if self.panel == Panel::Devices => &[Scope::Edit, Scope::List, Scope::Global],
             Focus::Panel => &[Scope::List, Scope::Global],
             Focus::Main if self.library_waits().is_some() => &[Scope::Global],
             Focus::Main if self.page().is_some() => &[Scope::List, Scope::Global],
@@ -6276,6 +6342,7 @@ impl App {
                 }
             }
             Action::ReportCrash => self.cmds.extend(self.crash.take().map(Cmd::ReportCrash)),
+            Action::JamAnswer(yes) => self.jam_answer(yes),
             Action::Mouse => {
                 self.mouse = !self.mouse;
                 self.cmds.push(Cmd::Mouse(self.mouse));
@@ -6446,20 +6513,13 @@ impl App {
                     _ => self.dirty = false,
                 }
             }
-            Action::Remove if self.queue_in_focus() => match self.queue_rows().get(self.queue_sel.at).copied() {
+            Action::Remove if self.queue_in_focus() => match self.queue_selected_index() {
                 // The song playing stays: the rows a remove leaves are the core's (`stage::QueueRows::kept`).
-                Some(QueueRow::Song(i)) if self.queue.as_ref().is_some_and(|q| q.index == i as i32) => {
-                    self.dirty = false
-                }
-                Some(QueueRow::Song(i)) => self.cmds.push(Cmd::Remove(i)),
-                Some(QueueRow::Knock(k)) => match self.knocking(k) {
-                    Some(m) => self.cmds.push(Cmd::JamAdmit(m, false)),
-                    None => self.dirty = false,
-                },
-                Some(row) => match row.ask().and_then(|k| self.ask_request(k)) {
-                    Some(request) => self.cmds.push(Cmd::JamDecide(request, false)),
-                    None => self.dirty = false,
-                },
+                Some(i) if self.queue.as_ref().is_none_or(|q| q.index != i as i32) => self.cmds.push(Cmd::Remove(i)),
+                _ => self.dirty = false,
+            },
+            Action::Remove if self.devices_in_focus() => match self.devices.rows().get(self.devices.sel.at).and_then(|&r| self.devices.answer(r, false)) {
+                Some(no) => self.cmds.push(no),
                 None => self.dirty = false,
             },
             Action::Remove if self.home_line() == Some(HomeLine::Offer) => self.take_offer(false),
@@ -6487,7 +6547,7 @@ impl App {
             Action::Keep if self.queue_in_focus() => self.keep_queue(),
             Action::QueueSetting(i) if self.queue_in_focus() => self.queue_setting(i),
             Action::Clear | Action::Keep | Action::QueueSetting(_) => self.dirty = false,
-            Action::MoveUp | Action::MoveDown if self.view == View::Settings && !self.queue_in_focus() => match self.settings.profile_step(&self.prefs, a == Action::MoveUp) {
+            Action::MoveUp | Action::MoveDown if self.on_settings() => match self.settings.profile_step(&self.prefs, a == Action::MoveUp) {
                 Some((id, to)) => self.overlay = self.profile_placing(id, to).or(self.overlay.take()),
                 None => match self.settings.move_here(a == Action::MoveUp) {
                     Some(c) => self.cmds.push(c),
@@ -6768,7 +6828,7 @@ impl App {
         if self.focus == Focus::Panel {
             return match self.panel {
                 Panel::Queue => {
-                    let len = self.queue_rows().len();
+                    let len = self.queue_order().len();
                     Some((&mut self.queue_sel, len))
                 }
                 Panel::Devices => {
@@ -7012,27 +7072,7 @@ impl App {
         match self.focus {
             Focus::Panel if a == Action::Open => {
                 let i = match self.panel {
-                    Panel::Queue => match self.queue_rows().get(self.queue_sel.at).copied() {
-                        Some(QueueRow::Song(_)) if self.guest() => None,
-                        Some(QueueRow::Song(i)) => Some(i),
-                        Some(QueueRow::Jam | QueueRow::Listeners) => return self.invite(),
-                        Some(QueueRow::Listen | QueueRow::AlongNote(_)) => return self.cmds.push(Cmd::Listen(self.devices.listening() == Listening::Watching)),
-                        Some(QueueRow::Knock(k)) => {
-                            if let Some(m) = self.knocking(k) {
-                                self.cmds.push(Cmd::JamAdmit(m, true));
-                            }
-                            return;
-                        }
-                        Some(QueueRow::End) if self.guest() => return self.cmds.push(Cmd::LeaveJam),
-                        Some(QueueRow::End) => return self.cmds.push(Cmd::JamEnd),
-                        Some(row) => {
-                            if let Some(request) = row.ask().and_then(|k| self.ask_request(k)) {
-                                self.cmds.push(Cmd::JamDecide(request, true));
-                            }
-                            return;
-                        }
-                        None => None,
-                    },
+                    Panel::Queue => self.queue_selected_index().filter(|_| !self.guest()),
                     Panel::Devices => return self.device_open(),
                     _ => None,
                 };
@@ -7927,84 +7967,21 @@ impl App {
         self.focus == Focus::Panel && self.panel == Panel::Queue
     }
 
+    fn devices_in_focus(&self) -> bool {
+        self.focus == Focus::Panel && self.panel == Panel::Devices
+    }
+
     fn queue_selected_index(&self) -> Option<usize> {
         if !self.queue_in_focus() {
             return None;
         }
-        match self.queue_rows().get(self.queue_sel.at)? {
-            QueueRow::Song(i) => Some(*i),
-            _ => None,
-        }
-    }
-
-    /// The queue panel's rows: the hosted jam's header, requests and end, then the songs in play order.
-    pub fn queue_rows(&self) -> Vec<QueueRow> {
-        let mut rows = Vec::new();
-        if let Some(j) = &self.devices.jam {
-            rows.push(QueueRow::Jam);
-            if j.lists_people() && !self.devices.listeners().is_empty() {
-                rows.push(QueueRow::Listeners);
-            }
-            rows.extend((0..self.jam_note().len()).map(QueueRow::JamNote));
-            if self.devices.admits() {
-                rows.extend((0..j.knocking.len()).map(QueueRow::Knock));
-            }
-            let asks = self.devices.asks();
-            if !j.hosting {
-                rows.push(QueueRow::Listen);
-                rows.extend((0..self.along_note().len()).map(QueueRow::AlongNote));
-                if !asks.is_empty() {
-                    rows.push(QueueRow::Asking);
-                }
-            }
-            for (k, p) in asks.iter().enumerate() {
-                rows.push(QueueRow::Ask(k));
-                // The host decides, and its server downloads the song.
-                if p.provider && j.hosting {
-                    rows.extend((0..self.downloads_note().len()).map(|n| QueueRow::Downloads(k, n)));
-                }
-            }
-            rows.push(QueueRow::End);
-        }
-        rows.extend(self.queue_order().into_iter().map(QueueRow::Song));
-        rows
-    }
-
-    /// The note under a provider's song asked for, in the lines the queue panel has room for.
-    pub fn downloads_note(&self) -> Vec<String> {
-        crate::ui::wrap(crate::text::jam_downloads(), (self.shown.panel_w as usize).saturating_sub(QUEUE_NOTE_INDENT + 1).max(12))
-    }
-
-    /// The jam's note, in the lines the queue panel has room for.
-    pub fn jam_note(&self) -> Vec<String> {
-        let Some(note) = self.devices.jam.as_ref().and_then(|j| j.note()) else { return Vec::new() };
-        crate::ui::wrap(&crate::text::jam_note(&note), (self.shown.panel_w as usize).saturating_sub(QUEUE_NOTE_INDENT + 1).max(12))
-    }
-
-    /// The member waiting to be let in on queue row `k`.
-    fn knocking(&self, k: usize) -> Option<String> {
-        self.devices.jam.as_ref().filter(|_| self.devices.admits())?.knocking.get(k).map(|m| m.id.clone())
-    }
-
-    /// Why this guest, having asked to listen along, does not, in the lines the queue panel has room for.
-    pub fn along_note(&self) -> Vec<String> {
-        let note = crate::text::jam_along(self.devices.listening());
-        if note.is_empty() {
-            return Vec::new();
-        }
-        crate::ui::wrap(note, (self.shown.panel_w as usize).saturating_sub(QUEUE_NOTE_INDENT + 1).max(12))
-    }
-
-    /// The request id of the jam's request `k` ([`Devices::asks`]) while hosting: only the host decides.
-    fn ask_request(&self, k: usize) -> Option<u64> {
-        self.devices.jam.as_ref().filter(|j| j.hosting)?;
-        self.devices.asks().get(k).map(|p| p.request)
+        self.queue_order().get(self.queue_sel.at).copied()
     }
 
     fn queue_move(&mut self, down: bool) {
         let Some(from) = self.queue_selected_index() else { return };
         let Some(at) = self.queue_sel.at.checked_add_signed(if down { 1 } else { -1 }) else { return };
-        let Some(&QueueRow::Song(to)) = self.queue_rows().get(at) else { return };
+        let Some(&to) = self.queue_order().get(at) else { return };
         self.cmds.push(Cmd::Move(from, to));
         self.queue_sel.at = at;
     }
@@ -8024,6 +8001,12 @@ impl App {
     fn device_open(&mut self) {
         let d = &self.devices;
         match d.rows().get(d.sel.at).copied() {
+            Some(row @ (DeviceRow::Knock(_) | DeviceRow::Ask(_))) => match d.answer(row, true) {
+                Some(yes) => self.cmds.push(yes),
+                None => self.dirty = false,
+            },
+            Some(DeviceRow::Listen) => self.cmds.push(Cmd::Listen(d.listening() == Listening::Watching)),
+            Some(DeviceRow::JamEnd) => self.cmds.push(Cmd::JamEnd),
             Some(DeviceRow::Offline) => self.cmds.push(Cmd::Setting("offlineMode".into(), (!self.effective.offline_mode).to_string())),
             Some(DeviceRow::Here) if d.picks_output() => {
                 self.overlay = Some(Overlay::Picker { title: tr("Audio output").into(), options: Vec::new(), sel: Sel::default(), target: Target::Device });
@@ -8076,7 +8059,11 @@ impl App {
                 let id = c.id.clone();
                 self.open_over_player(crate::settings_view::PluginPage::Device(id));
             }
-            Some(DeviceRow::JamDevice | DeviceRow::Divider | DeviceRow::PluginHint(..) | DeviceRow::PluginStopped(..)) | None => self.dirty = false,
+            Some(
+                DeviceRow::JamDevice | DeviceRow::Listeners | DeviceRow::JamNote(_) | DeviceRow::AlongNote(_) | DeviceRow::Asking | DeviceRow::Downloads(..)
+                | DeviceRow::Divider | DeviceRow::PluginHint(..) | DeviceRow::PluginStopped(..),
+            )
+            | None => self.dirty = false,
         }
     }
 
@@ -8102,6 +8089,16 @@ impl App {
     /// A code is asked for or checked on the account sheet: the runner's code sign-in runs only while so.
     pub fn checks_code(&self) -> bool {
         matches!(&self.overlay, Some(Overlay::Account { flow, .. }) if flow.checks_code())
+    }
+
+    /// Yes or no to who or what waits first in the jam, shown over the page.
+    fn jam_answer(&mut self, yes: bool) {
+        use nori_core::remote::{wire::Op, JamCall};
+        match self.devices.jam.as_ref().and_then(|j| j.asked.first()) {
+            Some(JamCall::Knock { member, .. }) => self.cmds.push(Cmd::JamAnswer(Box::new(Op::Admit { member: member.clone(), accept: yes }))),
+            Some(&JamCall::Song { request, .. }) => self.cmds.push(Cmd::JamAnswer(Box::new(Op::Decide { request, accept: yes }))),
+            None => self.dirty = false,
+        }
     }
 
     /// Shows the hosted jam's invite.
@@ -8746,6 +8743,7 @@ impl App {
             Button::Shuffle => self.do_action(Action::Shuffle),
             Button::Repeat => self.do_action(Action::Repeat),
             Button::Clear => self.clear_queue(),
+            Button::JamAnswer(yes) => self.jam_answer(yes),
             Button::Keep => self.keep_queue(),
             Button::QueueSetting(i) => self.queue_setting(i),
             Button::Panel(p) => self.set_panel(p),

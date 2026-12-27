@@ -78,6 +78,8 @@ struct Ask {
     static let jamEnd = Ask(name: "jamEnd")
     static func jamSet(_ what: String, _ on: Bool) -> Ask { Ask(name: "jamSet", fields: ["what": what, "on": on]) }
     static func jamDecide(_ request: UInt64, _ accept: Bool) -> Ask { Ask(name: "jamDecide", fields: ["request": request, "accept": accept]) }
+    static func jamAnswer(_ call: JamCall, _ accept: Bool) -> Ask { Ask(name: "jamAnswer", fields: ["member": call.member as Any? ?? NSNull(), "request": call.request, "accept": accept]) }
+    static let jamSeen = Ask(name: "jamSeen")
     static func jamPromote(_ member: String, _ admin: Bool) -> Ask { Ask(name: "jamPromote", fields: ["member": member, "admin": admin]) }
     static func jamKick(_ member: String) -> Ask { Ask(name: "jamKick", fields: ["member": member]) }
 

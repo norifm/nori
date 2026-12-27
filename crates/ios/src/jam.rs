@@ -124,6 +124,7 @@ fn jam_json(v: &JamView, controls: Option<JamControls>) -> Value {
         "playing": controls.is_some_and(|c| c.playing), "pausedHere": controls.is_some_and(|c| c.paused_here),
         "musicWaits": controls.is_some_and(|c| c.waiting),
         "note": v.note().map_or(0, |n| note_code(&n)), "plugin": v.needs_plugin, "unplayable": v.unplayable, "knocking": knocking,
+        "calls": v.asked.iter().map(crate::phone::called).collect::<Vec<_>>(),
         "people": v.members.iter().map(|m| json!({ "id": m.id, "name": m.name, "role": m.role as u8, "you": m.id == v.you })).collect::<Vec<_>>(),
         "refused": crate::remote::refusal_code(v.refused), "asksOnly": controls.is_none_or(|c| c.asks),
         "audio": audio_code(controls.and_then(|c| c.audio)), "reorder": c.as_ref().is_some_and(|c| c.reorder != Reach::Nowhere),
@@ -291,6 +292,7 @@ mod tests {
             host_gone: false,
             unplayable: Vec::new(),
             needs_plugin: None,
+            asked: Vec::new(),
         };
         // Paused here, a plain guest's play and pause are its own; it skips and seeks nothing.
         let controls = JamControls { controls: Controls::of(Role::Guest, true), audio: Some(nori_core::remote::JamAudio::Paused),
@@ -301,7 +303,7 @@ mod tests {
             json!({
                 "host": "Desk", "listeners": ["iPhone", "Dee"], "listsPeople": true, "asked": ["x"], "asks": [{ "t": "X", "s": "Band", "c": "al-x" }], "listening": 2,
                 "play": 1, "skip": 0, "seek": 0, "playing": false, "pausedHere": true, "musicWaits": false,
-                "note": 0, "plugin": null, "unplayable": [], "people": [{ "id": "desk", "name": "Desk", "role": 0, "you": false }, { "id": "pod", "name": "iPhone", "role": 2, "you": true }, { "id": "dee", "name": "Dee", "role": 1, "you": false }], "refused": 0, "asksOnly": true, "audio": 3, "reorder": false, "knocking": [],
+                "note": 0, "plugin": null, "unplayable": [], "people": [{ "id": "desk", "name": "Desk", "role": 0, "you": false }, { "id": "pod", "name": "iPhone", "role": 2, "you": true }, { "id": "dee", "name": "Dee", "role": 1, "you": false }], "refused": 0, "asksOnly": true, "audio": 3, "reorder": false, "knocking": [], "calls": [],
             })
         );
         let away = jam_json(&JamView { needs_plugin: Some("Tunes".into()), ..v.clone() }, None);

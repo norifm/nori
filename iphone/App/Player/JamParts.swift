@@ -26,8 +26,8 @@ import SwiftUI
     }
 }
 
-/// The jam's button while one is on, hosted here or joined: lit while someone listens or waits for an answer. The host's
-/// opens the devices, a guest’s the queue with the jam over it.
+/// The jam's button while one is on, hosted here or joined: lit while someone listens or waits for an answer. It opens
+/// the devices, the jam among them.
 struct JamButton: View {
     let size: CGFloat
     @State private var devices = false
@@ -38,7 +38,7 @@ struct JamButton: View {
         let nori = Nori.shared, hosted = HostedJam.shared
         if nori.now.jam || hosted.on {
             let lit = nori.now.jam ? nori.jam?.listeners.isEmpty == false || nori.jam?.knocking.isEmpty == false : hosted.joined > 0 || hosted.call != nil
-            Button { if nori.now.jam { PanelAsked.shared.panel = .queue; nori.playerOpen = true } else { devices = true } } label: {
+            Button { devices = true } label: {
                 Glyph(Iconoir.community, size).foregroundStyle(lit ? look.lit : look.soft).frame(width: 48, height: 48).contentShape(Rectangle())
             }
             .buttonStyle(Pressed())
@@ -84,16 +84,10 @@ struct AddedBy: View {
     }
 }
 
-/// Both the queue and Playing on open the same pages. A guest can leave even before the host answers.
+/// The jam as one row in the devices: whose it is, who joined or who waits. A guest can leave even before the host answers.
 struct JamRow: View {
     let guest: Bool
-    var open: ((JamSheet.Way) -> Void)?
-    @State private var next: JamSheet.Way?
-
-    private func show(_ way: JamSheet.Way) {
-        if let open { open(way) } else { next = way }
-    }
-
+    let open: (JamSheet.Way) -> Void
     @Environment(\.look) private var look
 
     var body: some View {
@@ -101,7 +95,7 @@ struct JamRow: View {
         let known = !guest || jam?.listsPeople == true
         let names = guest ? jam?.people.sorted { $0.role == 0 && $1.role != 0 }.map(\.name) ?? [] : hosted.people.filter { $0.role != "host" }.map(\.name)
         HStack(spacing: 0) {
-            Button { show(guest ? .guest : .people) } label: {
+            Button { open(guest ? .guest : .people) } label: {
                 HStack(spacing: 10) {
                     if known && !names.isEmpty {
                         HStack(spacing: -9) {
@@ -115,7 +109,9 @@ struct JamRow: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(guest ? Say.jamOf(jam?.host ?? "") : Say.yourJam).type(16, .semibold, most: 24)
                         if known {
-                            Text(guest ? LP("jam_people", names.count, "%1$d person", "%1$d people") : hosted.device.map { LF("On %@", $0) } ?? Say.listening(names.count)).type(13).foregroundStyle(look.soft)
+                            let waits = guest ? jam?.knocking.first.map { Say.jamKnocking($0.name) } : hosted.call
+                            let people = guest ? LP("jam_people", names.count, "%1$d person", "%1$d people") : Say.listening(names.count)
+                            Text((guest ? nil : hosted.device.map { LF("On %@", $0) }) ?? waits ?? people).type(13).foregroundStyle(look.soft)
                         }
                     }
                     .lineLimit(1).foregroundStyle(look.text).frame(maxWidth: .infinity, alignment: .leading)
@@ -127,55 +123,94 @@ struct JamRow: View {
             if guest {
                 Pill(title: Say.leaveJam, filled: false, height: 36) { nori_ios_jam_leave() }
             } else {
-                Pill(title: L("Invite"), height: 36) { show(.invite) }.disabled(hosted.inviteURL == nil)
+                Pill(title: L("Invite"), height: 36) { open(.invite) }.disabled(hosted.inviteURL == nil)
             }
         }
-        .sheet(item: $next) { JamSheet(way: $0) }
     }
 }
 
-/// Keep long lists of requests on the Jam page on a phone.
-struct JamWaiting: View {
-    let title: String
-    let count: Int
-    let page: JamSheet.Way
-    @State private var showing = false
-    @Environment(\.look) private var look
-
-    var body: some View {
-        Button { showing = true } label: {
-            HStack {
-                Text("\(title) · \(count)").type(16)
-                Spacer()
-                Glyph(Iconoir.navArrowRight, 19).foregroundStyle(look.soft)
-            }
-            .frame(minHeight: 44).contentShape(Rectangle())
-        }
-        .buttonStyle(Pressed()).sheet(isPresented: $showing) { JamSheet(way: page) }
-    }
-}
-
-struct GuestJamHeader: View {
-    let jam: Jam?
+/// What there is to know of the jam, under its row in the devices and heading its page: why nothing sounds here, or what
+/// its guests can't do.
+struct JamNotes: View {
+    let guest: Bool
     @Environment(\.look) private var look
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            JamRow(guest: true)
-            if let jam {
+            if guest, let jam = Nori.shared.jam {
                 if let note = Say.jamAlong(jam.listening) { line(note) }
                 if let note = Say.jamNote(jam.note, host: jam.host, plugin: jam.plugin) { line(note) }
-                JamKnocks(jam.knocking, side: 32)
-                if let why = Say.refused(jam.refused) { Text(why).type(15).foregroundStyle(Color.wrong).padding(.top, 8) }
-                if !jam.asks.isEmpty {
-                    JamWaiting(title: Say.youAskedFor, count: jam.asks.count, page: .guest)
-                }
+                if let why = Say.refused(jam.refused) { Text(why).type(15).foregroundStyle(Color.wrong).padding(.vertical, 4) }
             }
+            if !guest, let note = HostedJam.shared.note { line(note) }
         }
-        .padding(.bottom, 6)
     }
 
-    private func line(_ words: String) -> some View { Text(words).type(15).foregroundStyle(look.soft).fixedSize(horizontal: false, vertical: true).padding(.top, 8) }
+    private func line(_ words: String) -> some View { Text(words).type(15).foregroundStyle(look.soft).fixedSize(horizontal: false, vertical: true).padding(.vertical, 4) }
+}
+
+/// Who knocks at the jam and the songs asked for, one at a time over whatever is on the screen, for its host (and its
+/// admins) to answer. A tap opens the jam, which lists them all.
+struct JamCalls: View {
+    @State private var opens: JamSheet.Way?
+
+    var body: some View {
+        let calls = JamCall.waiting
+        ZStack {
+            if let call = calls.first {
+                JamCallCard(call: call, more: calls.count - 1) { opens = Nori.shared.now.jam ? .guest : .people }
+                    .wearing(PlayerSheet.shared.stands ? SleeveDeck.shared.look ?? Theme.shared.look : Theme.shared.look)
+                    .padding(.horizontal, 12).padding(.top, 8)
+                    .transition(.opacity)
+            }
+        }
+        .animation(Theme.shared.motion, value: calls)
+        .onChange(of: calls.first) { _, call in if let call { UIAccessibility.post(notification: .announcement, argument: Say.jamCall(call)) } }
+        .sheet(item: $opens) { JamSheet(way: $0).environment(\.look, Theme.shared.look) }
+        // It opens in the jam it is of, and goes with it.
+        .onChange(of: Nori.shared.now.jam || HostedJam.shared.on) { _, on in if !on { opens = nil } }
+    }
+}
+
+private struct JamCallCard: View {
+    let call: JamCall
+    let more: Int
+    let open: () -> Void
+    @Environment(\.look) private var look
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
+        HStack(spacing: 4) {
+            Button(action: open) {
+                HStack(spacing: 12) {
+                    if call.member == nil { Cover(id: call.cover, side: 44) } else { Avatar(name: call.name, side: 44) }
+                    VStack(alignment: .leading, spacing: 0) {
+                        if call.member != nil {
+                            Text(Say.jamKnocking(call.name)).type(16, .semibold, most: 22).lineLimit(2)
+                        } else {
+                            Text(call.title).type(16, .semibold, most: 22).lineLimit(1)
+                            Text(LF("Asked by %@", call.name)).type(13, most: 18).foregroundStyle(look.soft).lineLimit(1)
+                            if call.provider { Text(L("Downloaded to your server if accepted")).type(13, most: 18).foregroundStyle(look.soft).lineLimit(2) }
+                        }
+                    }
+                    .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
+                    if more > 0 { Text("+\(more)").type(13, .semibold, .digits, most: 18).foregroundStyle(look.soft) }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(Pressed())
+            GlyphButton(glyph: Iconoir.xmark, label: Say.jamRefuse, size: 22, side: 44) { call.answer(false) }
+            Button { Haptics.tap(); call.answer(true) } label: {
+                Glyph(Iconoir.check, 22).foregroundStyle(look.paper).frame(width: 44, height: 44).background(look.text, in: Circle())
+            }
+            .buttonStyle(Pressed()).accessibilityLabel(call.member == nil ? L("Accept") : Say.jamLetIn)
+        }
+        .foregroundStyle(look.text)
+        .padding(6)
+        .background(look.raised, in: shape)
+        .overlay(shape.strokeBorder(look.line, lineWidth: 0.5))
+        .frame(maxWidth: 480)
+    }
 }
 
 struct GuestPeople: View {
@@ -184,6 +219,7 @@ struct GuestPeople: View {
     var body: some View {
         let jam = Nori.shared.jam
         VStack(spacing: 0) {
+            JamNotes(guest: true).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, Space.gutter)
             VStack(spacing: 0) {
                 JamKnocks(jam?.knocking ?? [])
                 ForEach(Array((jam?.asks ?? []).enumerated()), id: \.offset) { _, a in
@@ -203,13 +239,13 @@ struct GuestPeople: View {
             .padding(.leading, Space.gutter).padding(.trailing, 8)
             Pill(title: Say.leaveJam, filled: false) { nori_ios_jam_leave() }.frame(maxWidth: .infinity).padding(.top, 8)
         }
-        .showingJamRequests()
+        .listsJamCalls()
     }
 }
 
 extension View {
-    func showingJamRequests(joinsOnly: Bool = false) -> some View {
-        onAppear { Nori.shared.showingRequests(true, joinsOnly: joinsOnly) }
-            .onDisappear { Nori.shared.showingRequests(false, joinsOnly: joinsOnly) }
+    /// Lists who waits in the jam: they are not asked about over the app while it is on the screen.
+    func listsJamCalls() -> some View {
+        onChange(of: JamCall.waiting, initial: true) { _, calls in if !calls.isEmpty { Ask.jamSeen.go() } }
     }
 }

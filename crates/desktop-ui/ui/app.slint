@@ -251,6 +251,19 @@ export struct JamAsk {
     art: string,
 }
 
+// Who knocks at the jam (`member`), or the song asked for (`request`), with the other of the two empty.
+export struct JamCall {
+    member: string,
+    request: string,
+    // Who knocks, for the avatar.
+    initial: string,
+    title: string,
+    line: string,
+    // As `JamAsk`'s.
+    note: string,
+    art: string,
+}
+
 // A name on an artist line and the artist page it opens; empty for the words between names.
 export struct ArtistLink {
     text: string,
@@ -902,8 +915,8 @@ export global Theme {
     }
 }
 
-// The jam this computer hosts, or is a guest in (app.rs fills it). Its row stands in the devices panel and over
-// the queue while it is on; its invite and its settings open over the window from either.
+// The jam this computer hosts, or is a guest in (app.rs fills it). Its row stands in the devices panel
+// while it is on; its invite and its settings open over the window from there.
 export enum GuestAudio { hidden, muted, listening, paused, host-paused }
 
 // What of the jam stands over the window: its invite, or who is in it and its settings.
@@ -934,6 +947,10 @@ export global Jam {
     // Who waits for this computer to decide ("Ana wants to join"), or empty.
     in property <string> calling;
     in property <[JamAsk]> asks;
+    // How many wait that were not listed on screen yet, and the first of them. It stays as it was while its card
+    // leaves the screen.
+    in property <int> calls;
+    in property <JamCall> call;
     // The jam's guests may listen along.
     in property <bool> along;
     callback set-along(bool);
@@ -950,7 +967,7 @@ export global Jam {
     // Who knocks under Ask me first, for the host and its admins; let in (true) or turned away.
     in property <[JamPerson]> knocking;
     callback admit(string, bool);
-    // The line under the jam's header: waiting to be let in, the host gone or paused, guests that can't listen.
+    // The line under the jam's row: waiting to be let in, the host gone or paused, guests that can't listen.
     in property <string> said;
     // The start dialog is open, and what it sets before the jam starts.
     in-out property <bool> starting;
@@ -977,6 +994,8 @@ export global Jam {
     callback end();
     callback copy-link();
     callback decide(string, bool);
+    // The answer to `call`: who it is, or which request.
+    callback answer(string, string, bool);
     callback promote(string, bool);
     callback send-out(string);
     callback leave();
@@ -6975,12 +6994,8 @@ component Avatar inherits Rectangle {
 // Someone who knocks at the jam under Ask me first: let in or turned away.
 component KnockRow inherits Rectangle {
     in property <JamPerson> who;
-    // Nothing beside it in a dialog, which has its own padding.
-    in property <bool> flush;
     height: 44px;
     HorizontalLayout {
-        padding-left: root.flush ? 0 : 6px;
-        padding-right: root.flush ? 0 : 4px;
         spacing: 8px;
         Avatar {
             y: (parent.height - self.height) / 2;
@@ -7014,13 +7029,11 @@ component KnockRow inherits Rectangle {
 }
 
 // The jam as one row, as Spotify's Jam has it: who joined (or the jam's glyph), whose it is, a quiet line, and at
-// its end Invite and ⋯ for its host, Leave for a guest. The same row over the queue and in the devices panel;
-// pressed, or with ⋯, it opens who is in and the jam's settings (`JamSheet`).
+// its end Invite and ⋯ for its host, Leave for a guest. The line says who waits for an answer. Pressed, or with ⋯,
+// it opens who is in and the jam's settings (`JamSheet`).
 component JamRow inherits Rectangle {
-    // The line says who waits for an answer; off over the queue, where they stand right under the row.
-    in property <bool> calls;
     property <string> title: !Jam.theirs ? L10n.t("Your Jam") : Jam.host != "" ? L10n.f("%1$s’s Jam", Jam.host) : L10n.t("Jam");
-    property <string> line: root.calls && Jam.calling != "" ? Jam.calling : Jam.listening;
+    property <string> line: Jam.calling != "" ? Jam.calling : Jam.listening;
     property <int> faces: min(Jam.people.length, root.width < 400px ? 3 : 5);
     height: 52px;
     border-radius: 10px;
@@ -7108,8 +7121,6 @@ component JamRow inherits Rectangle {
 // aside as they come and go.
 component JamWaiting inherits Rectangle {
     in property <int> covers-rev;
-    // As `KnockRow`'s.
-    in property <bool> flush;
     in property <length> most: 225px;
     pure callback art(string, int, int) -> image;
     height: min(all.preferred-height, root.most);
@@ -7124,25 +7135,20 @@ component JamWaiting inherits Rectangle {
         all := VerticalLayout {
             width: parent.width;
             alignment: start;
-            for k in Jam.knocking: KnockRow { who: k; flush: root.flush; }
-            if Jam.asks.length > 0: HorizontalLayout {
-                padding-left: root.flush ? 0 : 6px;
-                Text {
-                    text: Jam.theirs ? L10n.t("You asked for") : L10n.t("Requests");
-                    color: Theme.dim;
-                    font-size: 12px;
-                    font-weight: 600;
-                    height: 26px;
-                    vertical-alignment: center;
-                }
+            for k in Jam.knocking: KnockRow { who: k; }
+            if Jam.asks.length > 0: Text {
+                text: Jam.theirs ? L10n.t("You asked for") : L10n.t("Requests");
+                color: Theme.dim;
+                font-size: 12px;
+                font-weight: 600;
+                height: 26px;
+                vertical-alignment: center;
             }
             for a[i] in Jam.asks: Rectangle {
                 height: a.note != "" ? 62px : 50px;
                 // The row cut at the foot goes soft, as the queue's does.
                 opacity: clamp((min(all.preferred-height, root.most) - flick.content-y - self.y) / self.height, 0, 1);
                 HorizontalLayout {
-                    padding-left: root.flush ? 0 : 6px;
-                    padding-right: root.flush ? 0 : 4px;
                     spacing: 8px;
                     Art {
                         y: (parent.height - self.height) / 2;
@@ -7194,38 +7200,105 @@ component JamWaiting inherits Rectangle {
     }
 }
 
-// The jam over the queue: its row, a note when there is something to know, and who and what waits for an answer.
-// The queue starts right under it, and moves down and up as the jam comes and goes.
-component JamHeader inherits Rectangle {
+// Who knocks at the jam, or the song asked for, over whatever the window shows: one at a time, for its host (and
+// its admins) to answer. A press opens the jam, which lists them all.
+component JamCallCard inherits Glass {
     in property <int> covers-rev;
+    in property <bool> on;
     pure callback art(string, int, int) -> image;
-    property <bool> on: Jam.hosting || Jam.guest;
-    property <string> note: Jam.said != "" ? Jam.said : Jam.along-note;
-    height: root.on ? column.preferred-height : 0;
+    property <bool> knock: Jam.call.member != "";
+    function answer(yes: bool) { Jam.answer(Jam.call.member, Jam.call.request, yes); }
+    height: max(56px, words.preferred-height + 20px);
+    radius: 16px;
     opacity: root.on ? 1 : 0;
-    animate height, opacity { duration: Motion.reduced ? 0ms : 180ms; enabled: !Motion.reduced; easing: Curves.move; }
-    clip: true;
-    column := VerticalLayout {
-        y: 0;
-        width: parent.width;
-        height: self.preferred-height;
-        padding-bottom: 6px;
-        JamRow {}
-        if root.note != "": HorizontalLayout {
-            padding-left: 6px;
-            padding-right: 6px;
-            padding-bottom: 6px;
-            Wrapped {
-                text: root.note;
+    visible: self.opacity > 0;
+    animate opacity { duration: Motion.reduced ? 0ms : 180ms; enabled: !Motion.reduced; easing: ease-out; }
+    accessible-role: button;
+    accessible-label: Jam.call.title;
+    accessible-description: Jam.call.line;
+    accessible-action-default => { Jam.page = JamPage.jam; }
+    TouchArea {
+        enabled: root.on;
+        mouse-cursor: pointer;
+        clicked => { Jam.page = JamPage.jam; }
+    }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 12px;
+        spacing: 10px;
+        if root.knock: Avatar {
+            y: (parent.height - self.height) / 2;
+            side: 36px;
+            initial: Jam.call.initial;
+        }
+        if !root.knock: Art {
+            y: (parent.height - self.height) / 2;
+            width: 36px;
+            height: 36px;
+            border-radius: 5px;
+            source: root.art(Jam.call.art, 0, root.covers-rev);
+        }
+        words := VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            min-width: 0;
+            spacing: 1px;
+            Text {
+                text: Jam.call.title;
+                color: Theme.text;
+                font-size: 13px;
+                font-weight: 600;
+                // A device's long name takes a second line, so what it wants is read too.
+                wrap: root.knock ? word-wrap : no-wrap;
+                overflow: elide;
+            }
+            if Jam.call.line != "": Text {
+                text: Jam.call.line;
                 color: Theme.dim;
-                font-size: 12px;
+                font-size: 11px;
+                overflow: elide;
+            }
+            if Jam.call.note != "": Text {
+                text: Jam.call.note;
+                color: Theme.dim;
+                font-size: 11px;
+                overflow: elide;
             }
         }
-        waiting := JamWaiting {
-            covers-rev: root.covers-rev;
-            art(a, s, r) => { return root.art(a, s, r); }
+        if Jam.calls > 1: Text {
+            text: "+" + (Jam.calls - 1);
+            color: Theme.dim;
+            font-size: 12px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+        RoundButton {
+            y: (parent.height - self.height) / 2;
+            width: 32px;
+            height: 32px;
+            border-radius: 16px;
+            glyph: Icons.xmark;
+            accessible-label: L10n.t("Decline");
+            clicked => { root.answer(false); }
+        }
+        RoundButton {
+            y: (parent.height - self.height) / 2;
+            width: 32px;
+            height: 32px;
+            border-radius: 16px;
+            glyph: Icons.check;
+            lit: true;
+            accessible-label: root.knock ? L10n.t("Let in") : L10n.t("Accept");
+            clicked => { root.answer(true); }
         }
     }
+}
+
+// What there is to know of the jam, under its row in the devices panel and heading its dialog.
+component JamSaid inherits Wrapped {
+    text: Jam.said != "" ? Jam.said : Jam.along-note;
+    color: Theme.dim;
+    font-size: 12px;
 }
 
 // A switch of the jam's in its dialog's group: its name, what it means, and the switch.
@@ -7345,7 +7418,7 @@ component JamInvite inherits Dialog {
         content-height: Jam.knocking.length * 44px;
         VerticalLayout {
             alignment: start;
-            for k in Jam.knocking: KnockRow { who: k; flush: true; }
+            for k in Jam.knocking: KnockRow { who: k; }
         }
     }
 }
@@ -7372,9 +7445,9 @@ component JamSheet inherits Dialog {
             width: root.inner;
             alignment: start;
             spacing: 12px;
+            if Jam.said != "" || Jam.along-note != "": JamSaid {}
             if Jam.knocking.length > 0 || Jam.asks.length > 0: JamWaiting {
                 covers-rev: root.covers-rev;
-                flush: true;
                 art(a, s, r) => { return root.art(a, s, r); }
             }
             if Jam.knocking.length > 0 || Jam.asks.length > 0: Text {
@@ -7976,11 +8049,6 @@ component QueueView inherits Rectangle {
         padding-left: 12px;
         padding-right: 12px;
         spacing: 0;
-        JamHeader {
-            vertical-stretch: 0;
-            covers-rev: root.covers-rev;
-            art(a, s, r) => { return root.art(a, s, r); }
-        }
         if root.from != "" || root.next != "" || root.clearable || root.keepable: HorizontalLayout {
             vertical-stretch: 0;
             padding-left: root.artwork-inset;
@@ -9824,7 +9892,8 @@ component DevicesView inherits Rectangle {
                 clicked => { root.control-action("sync-pair"); }
             }
             if !Jam.guest && (Jam.on || Jam.hosting || Jam.note != ""): PanelRule {}
-            if Jam.hosting || Jam.guest: JamRow { calls: true; }
+            if Jam.hosting || Jam.guest: JamRow {}
+            if (Jam.hosting || Jam.guest) && (Jam.said != "" || Jam.along-note != ""): JamSaid {}
             if !Jam.hosting && !Jam.guest && root.jams.length > 0: PanelRow {
                 icon: Icons.community;
                 title: root.jams[0];
@@ -12549,9 +12618,8 @@ export component AppWindow inherits Window {
     // A button on the note ("Apply", "Undo"), and its press.
     in property <string> note-action;
     callback note-act();
-    // The queue, the devices or the jam's dialog shows who and what waits in the jam, so no note says it too.
-    out property <bool> jam-seen: Jam.page == JamPage.jam
-        || root.output-open || (root.full-player ? root.full-panel == Panel.queue : root.inspector == Panel.queue);
+    // The jam's dialog lists who and what waits in it: it is not asked about over the window too.
+    out property <bool> jam-seen: Jam.page == JamPage.jam;
     callback jam-was-seen();
     changed jam-seen => {
         if root.jam-seen {
@@ -18511,6 +18579,17 @@ export component AppWindow inherits Window {
                     }
                 }
             }
+        }
+
+        // Who waits in the jam, under the notes and, in the full player, its head.
+        JamCallCard {
+            on: Jam.calls > 0 && !root.jam-seen;
+            x: (parent.width - self.width) / 2;
+            y: Chrome.top-room + (root.standing-note != "" ? standing.height + 8px : 0px) + (root.note != "" ? 40px : 0px);
+            animate y { duration: Motion.reduced ? 0ms : 260ms; enabled: !Motion.reduced; easing: ease-out; }
+            width: min(parent.width - 40px, 380px);
+            covers-rev: root.covers-rev;
+            art(a, s, r) => { return root.art(a, s, r); }
         }
 
         // The song playing's menu, a song row's and a card's, where they were asked for; and the sleep

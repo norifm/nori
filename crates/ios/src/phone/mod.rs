@@ -178,6 +178,9 @@ enum Ask {
     /// Changes the hosted jam: `along`, `askFirst`, `autoAccept`, `nearby` or `remoteSongs`.
     JamSet { what: String, on: bool },
     JamDecide { request: u64, accept: bool },
+    /// Answers who (`member`) or what (`request`) is asked about over the app.
+    JamAnswer { member: Option<String>, request: u64, accept: bool },
+    JamSeen,
     JamPromote { member: String, admin: bool },
     JamKick { member: String },
 
@@ -371,7 +374,9 @@ fn answered(dir: &Path, ask: Ask) -> Answer {
         Ask::JamStart { choice } => jam::start(choice)?,
         Ask::JamEnd => jam::end()?,
         Ask::JamSet { what, on } => jam::set(&what, on)?,
+        Ask::JamSeen => jam::seen()?,
         Ask::JamDecide { request, accept } => jam::act(nori_core::remote::wire::Op::Decide { request, accept })?,
+        Ask::JamAnswer { member, request, accept } => jam::answer(member, request, accept)?,
         Ask::JamPromote { member, admin } => jam::act(nori_core::remote::wire::Op::Promote { member, admin })?,
         Ask::JamKick { member } => jam::act(nori_core::remote::wire::Op::Kick { member })?,
         Ask::GlanceMixes => shelves::mixes()?,

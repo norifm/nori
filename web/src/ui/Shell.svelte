@@ -26,6 +26,7 @@
   import Popover from "./Popover.svelte";
   import Prompt from "./Prompt.svelte";
   import Confirm from "./Confirm.svelte";
+  import JamCalls from "./JamCalls.svelte";
   import JoinJam from "./JoinJam.svelte";
   import PlaylistEditor from "./PlaylistEditor.svelte";
   import PlaylistPicker from "./PlaylistPicker.svelte";
@@ -167,11 +168,12 @@
 {#if ui.open}{#if ui.open.head && !ui.wide}<Sheet />{:else}<Popover />{/if}{/if}
 {#if ui.prompt}<Prompt />{/if}
 {#if ui.confirming}<Confirm />{/if}
-{#if ui.joining}<JoinJam close={() => (ui.joining = false)} joined={() => ui.showJamQueue()} />{/if}
+{#if ui.joining}<JoinJam close={() => (ui.joining = false)} joined={() => ui.showQueue()} />{/if}
 {#if shortcuts.open}{#await keysSheet() then m}<m.default />{/await}{/if}
 {#if ui.editingPlaylist}<PlaylistEditor edit={ui.editingPlaylist} />{/if}
 {#if ui.picking}<PlaylistPicker />{/if}
-{#if ui.toast}<div class="toast" role="status">
+<JamCalls />
+{#if ui.toast}<div class="toast" class:lifted={remote.asked.length > 0 && !ui.full} role="status">
     {ui.toast}{#if ui.toastAction}<button onclick={ui.toastAction.run}>{ui.toastAction.label}</button>{/if}
   </div>{/if}
 
@@ -308,6 +310,10 @@
     gap: 12px;
     /* A status line only: taps pass through to whatever it covers, and only its own button takes them. */
     pointer-events: none;
+  }
+  /* Over who asks to join, or for a song (JamCalls). */
+  .toast.lifted {
+    bottom: calc(var(--bar-h) + 88px);
   }
   .toast button {
     font-weight: 600;

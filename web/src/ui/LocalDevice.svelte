@@ -64,7 +64,7 @@
 </script>
 
 {#snippet chevron()}<Icon name="nav-arrow-down" />{/snippet}
-<PanelRow icon="computer" title={W.thisBrowser} sub={active ? player.output?.label : ""} lit={active} data-device=""
+<PanelRow icon="globe" title={W.thisBrowser} sub={active ? player.output?.label : ""} lit={active} data-device=""
   aria-haspopup={active && canChoose ? "menu" : undefined} aria-expanded={active && canChoose ? expanded : undefined}
   aria-description={active ? (canChoose ? W.audioOutput : W.outputSettings) : undefined}
   onclick={click} end={active && canChoose ? chevron : undefined} />

@@ -1,6 +1,6 @@
 <script lang="ts">
-  // The jam in the devices pane, as Android's devices sheet has it: the one on as the row over the queue has it
-  // (JamRow), or starting one and joining someone's. The rules are the core's; this draws them.
+  // The jam in the devices pane, as Android's devices sheet has it: the one on (JamRow), with who and what waits
+  // for an answer, or starting one and joining someone's. The rules are the core's; this draws them.
   import { ask, playerUp } from "../rpc";
   import { player } from "../state/player.svelte";
   import { remote } from "../state/remote.svelte";
@@ -8,8 +8,11 @@
   import { ui } from "../state/ui.svelte";
   import { W } from "../words";
   import { come, go } from "./motion";
+  import JamNotes from "./JamNotes.svelte";
   import JamRow from "./JamRow.svelte";
   import JamSettings from "./JamSettings.svelte";
+  import JamWaiting from "./JamWaiting.svelte";
+  import Knocks from "./Knocks.svelte";
   import PanelRow from "./PanelRow.svelte";
 
   const j = $derived(remote.jam);
@@ -38,7 +41,7 @@
     said = "";
     try {
       const r = await remote.join(link, "");
-      if (r === "joined") ui.showJamQueue();
+      if (r === "joined") ui.showQueue();
       else said = r === "own" ? W.jamOwn : W.jamEnded;
     } catch (e) {
       said = W.jamFailed(e, true);
@@ -49,7 +52,12 @@
 
 <div class="jam" id="jam-host">
   {#if j?.hosting || j?.guest}
-    <JamRow calls />
+    <JamRow />
+    <div class="inset">
+      <JamNotes />
+      <Knocks />
+      <JamWaiting />
+    </div>
   {:else if starting && j}
     <div in:come out:go>
       <h3>{W.jamStart}</h3>
@@ -110,6 +118,11 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 8px;
     margin-top: 8px;
+  }
+  .inset {
+    display: flex;
+    flex-direction: column;
+    padding: 0 8px;
   }
   .actions .pill {
     white-space: normal;

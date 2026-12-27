@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The jam I host on this phone or a paired device, as the devices sheet, the player and the queue show it.
+/// The jam I host on this phone or a paired device, as the devices sheet and the player show it.
 @MainActor @Observable final class HostedJam {
     static let shared = HostedJam()
 
@@ -19,6 +19,8 @@ import SwiftUI
     private(set) var asks: [Asked] = []
     /// Who waits for an answer first.
     private(set) var call: String?
+    /// Who waits and was not listed on screen yet.
+    private(set) var calls: [JamCall] = []
     private(set) var note: String?
     private(set) var set: [String: Bool] = [:]
     /// The profile's server has providers' songs that guests may be let ask for.
@@ -40,7 +42,8 @@ import SwiftUI
             asks = (jam?["asks"] as? [[String: Any]] ?? []).map { a in
                 Asked(request: (a["request"] as? NSNumber)?.uint64Value ?? 0, from: a["from"] as? String ?? "", title: a["t"] as? String ?? "", artist: a["s"] as? String ?? "", cover: a["c"] as? String ?? "", provider: a["provider"] as? Bool ?? false)
             }
-            call = (jam?["call"] as? [String: Any]).map(Say.jamCall)
+            call = (jam?["call"] as? [String: Any]).map { Say.jamCall(JamCall($0)) }
+            calls = (jam?["calls"] as? [[String: Any]] ?? []).map(JamCall.init)
             remoteSongs = d["remoteSongsOffered"] as? Bool ?? false
             note = (jam?["note"] as? String).flatMap(HostedJam.said)
             set = (jam ?? [:]).compactMapValues { $0 as? Bool }
@@ -158,21 +161,16 @@ private struct JamPeople: View {
 }
 
 struct JamRequests: View {
-    var folded = true
     @Environment(\.look) private var look
 
     var body: some View {
         let jam = HostedJam.shared
         VStack(alignment: .leading, spacing: 0) {
-            if let note = jam.note { Text(note).type(15).foregroundStyle(look.soft).fixedSize(horizontal: false, vertical: true).padding(.vertical, 4) }
+            JamNotes(guest: false)
             Knocks(side: 32)
             if !jam.asks.isEmpty {
-                if folded {
-                    JamWaiting(title: L("Requests"), count: jam.asks.count, page: .people)
-                } else {
-                    Text(L("Requests").uppercased()).type(11, .semibold, most: 16).kerning(0.5).foregroundStyle(look.soft).padding(.top, 4)
-                    ForEach(jam.asks) { request($0) }
-                }
+                Text(L("Requests").uppercased()).type(11, .semibold, most: 16).kerning(0.5).foregroundStyle(look.soft).padding(.top, 4)
+                ForEach(jam.asks) { request($0) }
             }
         }
     }
@@ -234,14 +232,14 @@ private struct JamDetails: View {
     @Environment(\.dismiss) private var dismiss
     var body: some View {
         VStack(spacing: 0) {
-            JamRequests(folded: false).padding(.horizontal, Space.gutter)
+            JamRequests().padding(.horizontal, Space.gutter)
             JamPeople(invite: invite)
             JamChoices(start: nil)
 
             Button(L("End the Jam")) { HostedJam.shared.does(.jamEnd); dismiss() }
                 .type(16, .semibold).foregroundStyle(Color.wrong).buttonStyle(Pressed()).frame(maxWidth: .infinity, minHeight: 48).padding(.top, 8)
         }
-        .showingJamRequests()
+        .listsJamCalls()
     }
 }
 
@@ -341,7 +339,6 @@ private struct JamInvite: View {
             }
             .padding(.horizontal, Space.gutter)
         }
-        .showingJamRequests(joinsOnly: true)
         .sheet(item: $sharing) { ActivityView(items: [$0]).presentationDetents([.medium]) }
     }
 }

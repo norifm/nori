@@ -662,9 +662,9 @@ impl Session {
 fn worded(s: Said) -> Option<Msg> {
     let note = |text: String, error: bool| Msg::Note { text, error };
     Some(match s {
-        Said::Remote => Msg::Remote,
+        // Who waits in the jam is read with it.
+        Said::Remote | Said::JamCalled(_) => Msg::Remote,
         Said::JamEnded { host } => Msg::Left(crate::text::jam_ended(host.as_deref())),
-        Said::JamCalled(call) => note(crate::text::jam_call(&call), false),
         Said::Starred => Msg::Starred,
         Said::Working => Msg::Reload(Req::Work),
         Said::Overridden => Msg::Overridden,

@@ -8,6 +8,7 @@
   import { W } from "../words";
   import { copyLink } from "./copyLink";
   import Icon from "./Icon.svelte";
+  import JamNotes from "./JamNotes.svelte";
   import JamSettings from "./JamSettings.svelte";
   import JamWaiting from "./JamWaiting.svelte";
   import Knocks from "./Knocks.svelte";
@@ -87,6 +88,7 @@
       <button class="glyph quiet" aria-label={W.close} title={W.close} onclick={close}><Icon name="xmark" /></button>
     </header>
     <div class="body">
+      <JamNotes />
       <Knocks />
       <JamWaiting />
       {#if j.hosting || j.listsPeople}

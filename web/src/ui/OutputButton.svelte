@@ -1,6 +1,6 @@
 <script lang="ts" module>
   /** A device's glyph by its kind, as Android draws them. */
-  export const kindGlyph: Record<string, string> = { Phone: "smartphone-device", Desktop: "computer", Terminal: "terminal", Guest: "user", Tv: "tv" };
+  export const kindGlyph: Record<string, string> = { Phone: "smartphone-device", Desktop: "computer", Terminal: "terminal", Guest: "user", Tv: "tv", Browser: "globe" };
 </script>
 
 <script lang="ts">
@@ -28,7 +28,7 @@
   onclick={(e) => {
     e.stopPropagation();
     ui.show("devices");
-  }}><Icon name={there ? (kindGlyph[there] ?? "computer") : "computer"} />{#if named}<span class="clip">{name}</span>{/if}</button
+  }}><Icon name={there ? (kindGlyph[there] ?? "computer") : player.output ? "sound-high" : "globe"} />{#if named}<span class="clip">{name}</span>{/if}</button
 >
 
 <style>

@@ -127,7 +127,7 @@ if (embedded || !only || only.includes("jam")) {
   if (embedded) await guest.setViewport(phone);
   await join(link);
   if (!embedded) {
-    await guest.waitForSelector("#side #jam", { visible: true });
+    await guest.waitForSelector("#side #queue");
     await guest.setViewport(phone);
   }
   await guest.locator(".waiting-jam button").click();
@@ -248,9 +248,9 @@ if (embedded || !only || only.includes("jam")) {
   await until(host, async () => JSON.parse(await window.ask("jam")).members.length >= 2);
   report.members = (await json(host, "jam")).members.map((m) => `${m.name}:${m.role}`);
 
-  // Joining from Devices must leave the guest at the queue, with a way out. Watching is not
-  // listening, and only the host or an admin can change what everyone hears.
-  await guest.waitForSelector("#side #jam", { visible: true, timeout: 10000 });
+  // Joining from Devices must leave the guest at the queue. Watching is not listening, and only
+  // the host or an admin can change what everyone hears.
+  await guest.waitForSelector("#side #queue", { visible: true, timeout: 10000 });
   const control = (selector) => guest.$(selector).then(Boolean);
   await guest.waitForSelector('#bar .jam-audio[data-audio="Muted"]', { visible: true });
   expect(!(await control("#bar .controls .glyph:not(.jam-audio), #bar .jam-speaker, #bar .seek input, #bar .vol input, #queue .play")), "a watcher sees no unusable player controls");
@@ -276,12 +276,21 @@ if (embedded || !only || only.includes("jam")) {
   const pick = await guest.evaluate(async (id) => JSON.parse(await window.ask("read", JSON.stringify({ kind: "album", id }))).songs[0], other.id);
   await ask(guest, "enqueue", JSON.stringify([pick]), true);
   await until(host, async () => JSON.parse(await window.ask("jam")).pending.length > 0);
-  // The host sees it over its queue and accepts it there.
+  // The host is asked over whatever it looks at. Put off there, the request waits in Devices.
   await host.bringToFront();
   await pane(host, "queue");
-  await host.waitForSelector("#jam .request .solid");
+  await host.waitForSelector("#jam-call", { visible: true });
   const request = (await json(host, "jam")).pending[0];
-  await host.locator("#jam .request .solid").click();
+  report.asked = await host.$eval("#jam-call", (c) => c.innerText);
+  expect(report.asked.includes(request.song.title) && report.asked.includes(request.from), `the host is asked for the song (${report.asked})`);
+  expect(!(await host.$("#side .jam-row, #side .request")), "the queue says nothing of the jam");
+  await host.locator("#jam-call .open").click();
+  await host.waitForSelector("#jam-sheet .request", { visible: true });
+  await host.keyboard.press("Escape");
+  await host.waitForSelector("#jam-sheet", { hidden: true });
+  expect(!(await host.$("#jam-call")), "a request put off is not asked about again");
+  await pane(host, "devices");
+  await host.locator("#devices .request .solid").click();
   await until(host, async (id) => JSON.parse(await window.ask("now")).queue.some((s) => s.id === id), pick.id);
   report.request = { title: request.song.title, from: request.from, accepted: true };
 
@@ -341,21 +350,21 @@ if (embedded || !only || only.includes("jam")) {
   // Under Ask me first the guest waits outside, with nothing made up about who is in there, and its Home fills
   // by itself once the host lets it in.
   if (!embedded) {
-    // The queue shows who knocks itself; with it closed a note does.
-    if (await host.$("#side #queue")) await host.click("#bar [data-pane=queue]");
-    await host.waitForSelector("#side #queue", { hidden: true });
+    await pane(host, "queue");
     const asking = await ask(host, "jam_open", true, true, false);
     await join(asking);
+    await guest.waitForSelector("#side #queue");
+    await pane(guest, "devices");
     await until(guest, () => document.querySelector("#jam-note") && document.querySelector(".library-wait"), null, 60000);
-    const outside = await guest.evaluate(() => ({ page: document.querySelector(".library-wait").innerText.trim(), jam: document.querySelector("#jam").innerText, shelves: document.querySelectorAll("section[data-row]").length }));
+    const outside = await guest.evaluate(() => ({ page: document.querySelector(".library-wait").innerText.trim(), jam: document.querySelector("#jam-host").innerText, shelves: document.querySelectorAll("section[data-row]").length }));
     report.outside = outside;
     expect(outside.page === "Waiting for the host to let you in" && !outside.shelves, "a guest outside sees that it waits, and no empty shelves");
     expect(!/No one yet|joined/.test(outside.jam), "a guest outside does not know who is in the jam");
     await until(host, async () => JSON.parse(await window.ask("jam")).knocking.length === 1);
     // The host is told wherever it is in the app, and lets the guest in from there.
-    const knock = await host.waitForFunction(() => document.querySelector(".toast button") && document.querySelector(".toast").innerText.trim(), { timeout: 15000 }).then((t) => t.jsonValue(), () => null);
-    expect(/ wants to join\s*Let in$/.test(knock ?? ""), `the host is told who knocks (${knock})`);
-    await host.click(".toast button");
+    const knock = await host.waitForFunction(() => document.querySelector("#jam-call")?.innerText.trim(), { timeout: 15000 }).then((t) => t.jsonValue(), () => null);
+    expect(/ wants to join/.test(knock ?? ""), `the host is told who knocks (${knock})`);
+    await host.locator("#jam-call .solid").click();
     await until(guest, () => !document.querySelector(".library-wait") && !!document.querySelector("section[data-row] .shelf-cards"), null, 30000).catch(() => {});
     expect(await guest.evaluate(() => !document.querySelector(".library-wait") && !!document.querySelector("section[data-row] .shelf-cards")), "the guest's Home fills once the host lets it in");
 

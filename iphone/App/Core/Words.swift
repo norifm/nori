@@ -4,11 +4,8 @@ import Foundation
 extension Say {
     static var copyM3u: String { L("Copy M3U") }
 
-    /// Who waits for an answer in a jam (`phone::called`): "Ana wants to join", "Ana asked for “Song”".
-    static func jamCall(_ c: [String: Any]) -> String {
-        let name = c["name"] as? String ?? ""
-        return (c["title"] as? String).map { LF("%1$@ asked for “%2$@”", name, $0) } ?? jamKnocking(name)
-    }
+    /// Who waits for an answer in a jam: "Ana wants to join", "Ana asked for “Song”".
+    static func jamCall(_ c: JamCall) -> String { c.member == nil ? LF("%1$@ asked for “%2$@”", c.name, c.title) : jamKnocking(c.name) }
 
     /// Why plugins are off at this start: those nori stopped in, or every one.
     static func pluginsStopped(_ names: [String]?) -> String {

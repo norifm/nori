@@ -7081,12 +7081,38 @@ fn asked_first_a_guest_waits_until_the_host_or_an_admin_lets_it_in() {
     let knocking = dee.until("Gus at the door", |r| r.jam_view().and_then(|v| v.knocking.first().cloned()));
     let knock = JamCall::Knock { member: knocking.id.clone(), name: "Gus".into() };
     assert_eq!(*dee.shown.called.lock(), std::slice::from_ref(&knock), "an admin hears of the knock once, and of no request");
-    let asked = JamCall::Song { name: "Dee".into(), title: String::new(), request: Some(1) };
-    assert_eq!(*host.shown.called.lock(), [asked, knock], "the host hears of each once");
+    let song = |request| JamCall::Song { request, name: "Dee".into(), title: String::new(), cover: None, provider: false };
+    assert_eq!(*host.shown.called.lock(), [song(1), knock.clone()], "the host hears of each once");
     assert!(gus.shown.called.lock().is_empty(), "nobody waits for Gus to decide");
+
+    // Asked over the host's screen, the song keeps its place as Gus knocks: nobody comes under the finger
+    // that accepts it. Once its page listed them, only about what comes after.
+    let asked = |d: &Device| d.remote.jam_view().unwrap().asked;
+    assert_eq!(asked(&host), [song(1), knock.clone()]);
+    host.remote.jam_seen();
+    assert!(asked(&host).is_empty());
+    assert_eq!(asked(&dee), [knock], "an admin's own screen has not listed them");
     dee.remote.clone().jam_act(Op::Admit { member: knocking.id, accept: true });
     let view = gus.until("Gus in", |r| r.jam_view().filter(|v| !v.waiting && v.members.len() == 3));
     assert_eq!((view.pending.len(), view.queue.map(|q| (q.entries.len(), q.playing))), (1, Some((1, true))), "let in, it sees the jam");
+    dee.until("nobody at the door", |r| r.jam_view().filter(|v| v.asked.is_empty()));
+    gus.remote.clone().jam_act(Op::Request { song: Song { id: "s3".into(), ..Default::default() } });
+    host.until("Gus's request", |r| r.jam_view().filter(|v| v.pending.len() == 2));
+    assert_eq!(asked(&host), [JamCall::Song { request: 2, name: "Gus".into(), title: String::new(), cover: None, provider: false }]);
+
+    // A second tap on the button of the one just answered is no answer to the one that took its place.
+    let answer = |request| host.remote.clone().jam_answer(Op::Decide { request, accept: true });
+    let waiting = |d: &Device| d.remote.jam_view().unwrap().pending.iter().map(|p| p.request).collect::<Vec<_>>();
+    gus.remote.clone().jam_act(Op::Request { song: Song { id: "s4".into(), ..Default::default() } });
+    host.until("another request", |r| r.jam_view().filter(|v| v.asked.len() == 2));
+    relay.sim.pass(Duration::from_secs(1));
+    answer(2);
+    assert_eq!((waiting(&host), asked(&host).len()), (vec![1, 3], 1));
+    answer(3);
+    assert_eq!(waiting(&host), [1, 3], "asked about a moment ago");
+    relay.sim.pass(Duration::from_secs(1));
+    answer(3);
+    assert_eq!(waiting(&host), [1]);
 
     let bo = Device::guest(&relay, link, "Bo");
     bo.until("Bo waiting", |r| r.jam_view().filter(|v| v.waiting));

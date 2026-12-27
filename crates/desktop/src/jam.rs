@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 
 use nori_core::remote::wire::Role;
-use nori_core::remote::JamView;
+use nori_core::remote::{JamCall, JamView};
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 
 use crate::{words, JamAsk, JamPerson};
@@ -55,10 +55,30 @@ pub struct Shown {
     pub asked: HashSet<String>,
     /// Who knocks under Ask me first, for the host and its admins.
     pub knocking: Vec<JamPerson>,
-    /// The line under the jam's header ([`JamView::note`]).
+    /// The line under the jam's row ([`JamView::note`]).
     pub note: String,
     /// Who waits for this computer to decide, for the devices' row ([`JamView::call`]).
     pub calling: String,
+}
+
+/// The letter on a person's disc.
+fn initial(name: &str) -> slint::SharedString {
+    name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default().into()
+}
+
+/// Who or what waits, as its card says it.
+pub fn call(c: &JamCall) -> crate::JamCall {
+    match c {
+        JamCall::Knock { member, name } => crate::JamCall { member: member.into(), initial: initial(name), title: words::jam_knocking(name).into(), ..Default::default() },
+        JamCall::Song { request, name, title, cover, provider } => crate::JamCall {
+            request: request.to_string().into(),
+            title: title.into(),
+            line: words::jam_asked(name).into(),
+            note: if *provider { words::jam_downloads().into() } else { Default::default() },
+            art: cover.clone().unwrap_or_default().into(),
+            ..Default::default()
+        },
+    }
 }
 
 pub fn shown(v: &JamView) -> Shown {
@@ -66,7 +86,7 @@ pub fn shown(v: &JamView) -> Shown {
     let person = |m: &nori_core::remote::wire::JamMember, role: String| JamPerson {
         id: m.id.as_str().into(),
         name: m.name.as_str().into(),
-        initial: m.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default().into(),
+        initial: initial(&m.name),
         role: role.into(),
         admin: m.role == Role::Admin,
     };
@@ -154,6 +174,7 @@ mod tests {
             host_gone: false,
             unplayable: Vec::new(),
             needs_plugin: None,
+            asked: Vec::new(),
         };
         let s = shown(&v);
         let people: Vec<(&str, &str, bool)> = s.people.iter().map(|p| (p.name.as_str(), p.initial.as_str(), p.admin)).collect();
@@ -200,6 +221,7 @@ mod tests {
             host_gone: false,
             unplayable: Vec::new(),
             needs_plugin: None,
+            asked: Vec::new(),
         };
         let s = shown(&v);
         assert_eq!((s.host.as_str(), s.strip.as_str()), ("Desk", "Jam · Desk · 3 people"));

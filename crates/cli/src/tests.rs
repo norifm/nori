@@ -2818,6 +2818,7 @@ fn jam() -> nori_core::remote::JamView {
         host_gone: false,
         unplayable: Vec::new(),
         needs_plugin: None,
+        asked: Vec::new(),
     }
 }
 
@@ -2965,7 +2966,7 @@ fn a_guest_can_choose_local_sound_without_moving_the_jam() {
     use crate::app::DeviceRow;
     let mut a = guest();
     key(&mut a, KeyCode::Char('C'));
-    assert_eq!(a.devices.rows(), [DeviceRow::Here, DeviceRow::Jam]);
+    assert_eq!(a.devices.rows()[..2], [DeviceRow::Here, DeviceRow::Jam]);
     key(&mut a, KeyCode::Enter);
     assert_eq!(a.cmds.pop(), Some(Cmd::Load(Req::Outputs)));
     key(&mut a, KeyCode::Esc);
@@ -3093,7 +3094,8 @@ fn another_device_playing_shows_in_the_player_bar() {
 }
 
 #[test]
-fn jam_header_and_requests_in_the_queue() {
+fn the_devices_list_the_jam_and_the_queue_only_who_asked_for_a_song() {
+    use crate::app::DeviceRow;
     let mut a = app();
     a.devices.on = true;
     a.devices.jam_start = Some(nori_core::remote::JamStart::Hosting);
@@ -3104,7 +3106,17 @@ fn jam_header_and_requests_in_the_queue() {
     let s = draw(&mut a, 160, 30);
     dump("jam-queue", &s);
     let row = |text: &str| s.lines().find(|l| l.contains(text)).unwrap_or_else(|| panic!("{text} missing:\n{s}")).to_string();
-    assert!(row("Jam · 2 joined").contains("invite") && row("gus, Dee (admin)").contains("  gus"), "{s}");
+    assert!(row("Song 2").contains("Song 2 · Gus  Artist") && !row("Song 3").contains("· Gus"), "who asked for it:\n{s}");
+    assert!(!s.contains("Your Jam") && !s.contains("asked by") && !s.contains("End the Jam"), "{s}");
+    assert_eq!(a.queue_sel.at, 1, "opens on the song playing");
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds.last(), Some(&Cmd::Jump(1)));
+
+    key(&mut a, KeyCode::Char('C'));
+    let s = draw(&mut a, 160, 30);
+    dump("jam-devices", &s);
+    let row = |text: &str| s.lines().find(|l| l.contains(text)).unwrap_or_else(|| panic!("{text} missing:\n{s}")).to_string();
+    assert!(row("Your Jam").contains("invite") && row("gus, Dee (admin)").contains("  gus"), "{s}");
     assert!(row("Wish · asked by Gus").contains("  Wish") && row("Blue · asked by Dee").contains("  Blue"), "{s}");
     assert!(!s.contains("⏎ add · d no"), "the keys only on the request chosen:\n{s}");
     // The note is whole under the provider's song and wraps in a narrower panel.
@@ -3113,30 +3125,25 @@ fn jam_header_and_requests_in_the_queue() {
     assert_eq!(s.matches(crate::text::jam_downloads()).count(), 1, "only under the provider's song:\n{s}");
     let narrow = draw(&mut a, 36, 40);
     assert_eq!(under(&narrow, 2), crate::text::jam_downloads(), "wrapped:\n{narrow}");
-    assert!(row("Song 2").contains("Song 2 · Gus  Artist") && !row("Song 3").contains("· Gus"), "who asked for it:\n{s}");
-    assert!(s.contains("End the Jam") && s.contains("Jam · 2 joined"), "{s}");
+    assert!(s.contains("End the Jam"), "{s}");
 
-    // Opens on the song playing, below the jam's rows.
-    assert_eq!(a.queue_rows()[a.queue_sel.at], crate::app::QueueRow::Song(1));
-    key(&mut a, KeyCode::Enter);
-    assert_eq!(a.cmds.last(), Some(&Cmd::Jump(1)));
-    let at = |a: &mut App, row| a.queue_sel.at = a.queue_rows().iter().position(|r| *r == row).unwrap();
-    at(&mut a, crate::app::QueueRow::Ask(0));
+    let at = |a: &mut App, row| a.devices.sel.at = a.devices.rows().iter().position(|r| *r == row).unwrap();
+    at(&mut a, DeviceRow::Ask(0));
     let s = draw(&mut a, 160, 30);
     assert!(s.lines().any(|l| l.contains("Wish · asked by Gus") && l.contains("⏎ add · d no")) && s.matches("⏎ add").count() == 1, "{s}");
     key(&mut a, KeyCode::Enter);
     assert_eq!(a.cmds.last(), Some(&Cmd::JamDecide(7, true)));
-    at(&mut a, crate::app::QueueRow::Downloads(0, 0));
     key(&mut a, KeyCode::Char('d'));
-    assert_eq!(a.cmds.last(), Some(&Cmd::JamDecide(7, false)), "its note is the request's");
-    at(&mut a, crate::app::QueueRow::Ask(1));
+    assert_eq!(a.cmds.last(), Some(&Cmd::JamDecide(7, false)));
+    key(&mut a, KeyCode::Down);
+    assert_eq!(a.devices.rows()[a.devices.sel.at], DeviceRow::Ask(1), "past the first's note");
     key(&mut a, KeyCode::Char('d'));
     assert_eq!(a.cmds.last(), Some(&Cmd::JamDecide(12, false)));
     assert!(!a.cmds.iter().any(|c| matches!(c, Cmd::Remove(_))), "a refusal is no song taken out");
-    at(&mut a, crate::app::QueueRow::End);
+    at(&mut a, DeviceRow::JamEnd);
     key(&mut a, KeyCode::Enter);
     assert_eq!(a.cmds.last(), Some(&Cmd::JamEnd));
-    at(&mut a, crate::app::QueueRow::Jam);
+    at(&mut a, DeviceRow::Jam);
     key(&mut a, KeyCode::Enter);
     assert!(matches!(&a.overlay, Some(Overlay::Invite { link }) if link.starts_with("http://octo:5274/nori/jam#")));
 
@@ -3259,12 +3266,14 @@ fn guest_jam() -> nori_core::remote::JamView {
         host_gone: false,
         unplayable: Vec::new(),
         needs_plugin: None,
+        asked: Vec::new(),
     }
 }
 
 #[test]
 fn the_host_lets_in_or_refuses_who_knocks_and_hears_why_guests_only_ask() {
     use nori_core::remote::{wire::{JamMember, Role, Unreachable}, JamGuests};
+    use crate::app::DeviceRow;
     let mut a = app();
     a.devices.on = true;
     a.devices.jam_start = Some(nori_core::remote::JamStart::Hosting);
@@ -3274,10 +3283,10 @@ fn the_host_lets_in_or_refuses_who_knocks_and_hears_why_guests_only_ask() {
     j.guests = JamGuests::Unreachable { why: Unreachable::SharingOff };
     a.devices.jam = Some(j);
     a.queue = Some(queue_of(3, 0));
-    key(&mut a, KeyCode::Char('Q'));
-    let at = |a: &mut App, row| a.queue_sel.at = a.queue_rows().iter().position(|r| *r == row).unwrap();
+    key(&mut a, KeyCode::Char('C'));
+    let at = |a: &mut App, row| a.devices.sel.at = a.devices.rows().iter().position(|r| *r == row).unwrap();
     draw(&mut a, 160, 30);
-    at(&mut a, crate::app::QueueRow::Knock(0));
+    at(&mut a, DeviceRow::Knock(0));
     let s = draw(&mut a, 160, 30);
     assert!(s.lines().any(|l| l.contains("Ana wants to join") && l.contains("⏎ let in · d no")), "{s}");
     assert!(s.contains("Turn on sharing in Navidrome"), "{s}");
@@ -3293,9 +3302,77 @@ fn the_host_lets_in_or_refuses_who_knocks_and_hears_why_guests_only_ask() {
     let mut g = guest();
     g.devices.jam.as_mut().unwrap().knocking = vec![JamMember { id: "ana".into(), name: "Ana".into(), role: Role::Guest }];
     g.queue = Some(queue_of(3, 0));
-    assert!(!g.queue_rows().contains(&crate::app::QueueRow::Knock(0)));
+    assert!(!g.devices.rows().contains(&DeviceRow::Knock(0)));
     g.devices.jam.as_mut().unwrap().members[1].role = Role::Admin;
-    assert!(g.queue_rows().contains(&crate::app::QueueRow::Knock(0)));
+    assert!(g.devices.rows().contains(&DeviceRow::Knock(0)));
+}
+
+/// Who waits is asked about over the page, one at a time, until the devices list them.
+#[test]
+fn a_jam_request_is_answered_over_the_page() {
+    use nori_core::remote::{wire::Op, JamCall};
+    let mut a = app();
+    a.devices.on = true;
+    let knock = JamCall::Knock { member: "ana".into(), name: "Ana".into() };
+    let song = |provider| JamCall::Song { request: 7, name: "Gus".into(), title: "Wish".into(), cover: None, provider };
+    a.devices.jam = Some(nori_core::remote::JamView { asked: vec![knock, song(false)], ..jam() });
+    let s = draw(&mut a, 120, 30);
+    dump("jam-knock", &s);
+    assert!(s.contains("Ana wants to join") && s.contains("Y Let in") && s.contains("Z Decline") && s.contains("+1"), "{s}");
+    assert!(!s.contains("asked for"), "said once, over the page: {s}");
+    key(&mut a, KeyCode::Char('Y'));
+    key(&mut a, KeyCode::Char('Z'));
+    let admit = |accept| Cmd::JamAnswer(Box::new(Op::Admit { member: "ana".into(), accept }));
+    assert_eq!(a.cmds, [admit(true), admit(false)]);
+    a.cmds.clear();
+    a.devices.jam.as_mut().unwrap().asked = vec![song(true)];
+    let s = draw(&mut a, 120, 30);
+    dump("jam-song", &s);
+    assert!(s.contains("Gus asked for “Wish”") && s.contains(crate::text::jam_downloads()) && s.contains("Y Accept"), "{s}");
+    for (yes, button) in [(true, Button::JamAnswer(true)), (false, Button::JamAnswer(false))] {
+        let at = hit_rect(&a, Hit::Button(button));
+        click(&mut a, at.x, at.y);
+        assert_eq!(a.cmds.pop(), Some(Cmd::JamAnswer(Box::new(Op::Decide { request: 7, accept: yes }))));
+        draw(&mut a, 120, 30);
+    }
+    // The devices list everyone who waits themselves.
+    key(&mut a, KeyCode::Char('C'));
+    let s = draw(&mut a, 120, 30);
+    assert!(!s.contains("Y Accept") && s.contains("Wish · asked by Gus"), "{s}");
+    a.devices.jam.as_mut().unwrap().asked.clear();
+    key(&mut a, KeyCode::Esc);
+    assert!(!draw(&mut a, 120, 30).contains("Y Accept"));
+    a.cmds.clear();
+    key(&mut a, KeyCode::Char('Y'));
+    assert!(a.cmds.is_empty(), "nobody waits");
+}
+
+/// Enter twice in the devices lets both in, and a third opens or leaves nothing by surprise.
+#[test]
+fn once_one_who_waits_is_answered_the_next_is_selected() {
+    use crate::app::DeviceRow;
+    use nori_core::remote::wire::{JamMember, Role};
+    let member = |id: &str, role| JamMember { id: id.into(), name: id.to_uppercase(), role };
+    let mut a = app();
+    a.devices.on = true;
+    a.devices.jam = Some(nori_core::remote::JamView { pending: Vec::new(), knocking: vec![member("ana", Role::Guest), member("bo", Role::Guest)], ..jam() });
+    a.set_panel(Panel::Devices);
+    let first = a.devices.rows().iter().position(|r| *r == DeviceRow::Knock(0)).unwrap();
+    a.devices.sel.at = first;
+    for who in ["ana", "bo"] {
+        a.cmds.clear();
+        key(&mut a, KeyCode::Enter);
+        assert_eq!(a.cmds, [Cmd::JamAdmit(who.into(), true)]);
+        a.update_devices(|d| { d.jam.as_mut().unwrap().knocking.remove(0); });
+    }
+    assert_eq!(a.devices.rows()[a.devices.sel.at], DeviceRow::Here);
+
+    // A silent admin guest has no row of its own: not the jam's, which it would leave.
+    a.devices.silent = true;
+    a.devices.jam = Some(nori_core::remote::JamView { hosting: false, you: "me".into(), members: vec![member("host", Role::Host), member("me", Role::Admin)], pending: Vec::new(), knocking: vec![member("ana", Role::Guest)], ..jam() });
+    a.devices.sel.at = a.devices.rows().iter().position(|r| *r == DeviceRow::Knock(0)).unwrap();
+    a.update_devices(|d| d.jam.as_mut().unwrap().knocking.clear());
+    assert_eq!(a.devices.rows()[a.devices.sel.at], DeviceRow::Listen);
 }
 
 #[test]
@@ -3303,10 +3380,10 @@ fn a_guest_sees_it_waits_its_host_gone_needs_the_plugin_and_songs_skipped_here()
     let mut a = guest();
     a.queue = Some(queue_of(3, 0));
     a.devices.jam.as_mut().unwrap().waiting = true;
-    key(&mut a, KeyCode::Char('Q'));
+    key(&mut a, KeyCode::Char('C'));
     let s = draw(&mut a, 160, 30);
     assert!(s.contains("Waiting for the host to let you in"), "{s}");
-    assert!(s.contains("Jam · Waiting for the host") && !s.contains("joined") && !s.contains("No one yet"), "who is in there is not known yet:\n{s}");
+    assert!(!s.contains("joined") && !s.contains("No one yet") && !s.contains("Gus, Dee"), "who is in there is not known yet:\n{s}");
     let j = a.devices.jam.as_mut().unwrap();
     j.waiting = false;
     j.host_gone = true;
@@ -3320,6 +3397,7 @@ fn a_guest_sees_it_waits_its_host_gone_needs_the_plugin_and_songs_skipped_here()
     a.devices.jam.as_mut().unwrap().needs_plugin = None;
     let skipped = a.queue.as_ref().unwrap().songs[1].id.clone();
     a.devices.jam.as_mut().unwrap().unplayable = vec![skipped];
+    key(&mut a, KeyCode::Char('Q'));
     let s = draw(&mut a, 160, 30);
     assert_eq!(s.matches("· skipped here").count(), 1, "{s}");
     assert!(s.lines().any(|l| l.contains("Song 1 · skipped here")), "{s}");
@@ -3494,32 +3572,37 @@ fn a_guests_controls_go_by_its_role() {
 }
 
 #[test]
-fn a_guests_queue_shows_the_jam() {
+fn a_guests_devices_show_the_jam() {
+    use crate::app::DeviceRow;
     let mut a = guest();
     a.devices.added.insert(2, "Gus".into());
     a.queue = Some(queue_of(4, 1));
     key(&mut a, KeyCode::Char('Q'));
     let s = draw(&mut a, 160, 30);
     dump("guest-queue", &s);
-    let row = |text: &str| s.lines().find(|l| l.contains(text)).unwrap_or_else(|| panic!("{text} missing:\n{s}")).to_string();
-    let order: Vec<usize> = ["Jam · Desk · 2 joined", "Gus, Dee", "Listen here", "You asked for", "Two · waiting for Desk", "Leave the Jam", "Song 2 · Gus"].iter().map(|t| s.find(t).unwrap_or_else(|| panic!("{t} missing:\n{s}"))).collect();
-    assert!(order.windows(2).all(|w| w[0] < w[1]), "in this order:\n{s}");
-    assert!(!s.contains("One") && !row("Jam · Desk").contains("invite") && !s.contains("⏎ add"), "only its own request, nothing to decide:\n{s}");
-
+    assert!(s.contains("Song 2 · Gus") && !s.contains("Listen here"), "{s}");
     // Opens on the song playing, which a guest cannot jump to or take out.
-    assert_eq!(a.queue_rows()[a.queue_sel.at], crate::app::QueueRow::Song(1));
+    assert_eq!(a.queue_sel.at, 1);
     for k in [KeyCode::Enter, KeyCode::Char('d'), KeyCode::Char('J')] {
         key(&mut a, k);
     }
     assert!(a.cmds.is_empty(), "{:?}", a.cmds);
-    let at = |a: &mut App, row| a.queue_sel.at = a.queue_rows().iter().position(|r| *r == row).unwrap();
-    at(&mut a, crate::app::QueueRow::Ask(0));
+
+    key(&mut a, KeyCode::Char('C'));
+    let s = draw(&mut a, 160, 30);
+    dump("guest-devices", &s);
+    let row = |text: &str| s.lines().find(|l| l.contains(text)).unwrap_or_else(|| panic!("{text} missing:\n{s}")).to_string();
+    let order: Vec<usize> = ["Desk’s Jam", "Gus, Dee", "Listen here", "You asked for", "Two · waiting for Desk"].iter().map(|t| s.find(t).unwrap_or_else(|| panic!("{t} missing:\n{s}"))).collect();
+    assert!(order.windows(2).all(|w| w[0] < w[1]), "in this order:\n{s}");
+    assert!(!s.contains("One") && row("Desk’s Jam").contains("Leave") && !s.contains("⏎ add"), "only its own request, nothing to decide:\n{s}");
+    let at = |a: &mut App, row| a.devices.sel.at = a.devices.rows().iter().position(|r| *r == row).unwrap();
+    at(&mut a, DeviceRow::Ask(0));
     key(&mut a, KeyCode::Enter);
     key(&mut a, KeyCode::Char('d'));
     assert!(a.cmds.is_empty(), "the host decides");
 
     // Listen here: asked for, then playing here, or why not.
-    at(&mut a, crate::app::QueueRow::Listen);
+    at(&mut a, DeviceRow::Listen);
     key(&mut a, KeyCode::Enter);
     assert_eq!(a.cmds.last(), Some(&Cmd::Listen(true)));
     a.devices.jam.as_mut().unwrap().listening = nori_core::remote::Listening::HostOff;
@@ -3532,16 +3615,16 @@ fn a_guests_queue_shows_the_jam() {
     assert_eq!(a.cmds.last(), Some(&Cmd::Listen(false)));
 
     // Leave.
-    at(&mut a, crate::app::QueueRow::End);
+    at(&mut a, DeviceRow::Jam);
     key(&mut a, KeyCode::Enter);
     assert_eq!(a.cmds.last(), Some(&Cmd::LeaveJam));
-    // The player bar's jam opens the queue.
+    // The player bar's jam opens the devices.
     key(&mut a, KeyCode::Esc);
     a.panel = Panel::Lyrics;
     draw(&mut a, 160, 30);
-    let line = hit_rect(&a, Hit::Button(crate::app::Button::Panel(Panel::Queue)));
+    let line = hit_rect(&a, Hit::Button(crate::app::Button::Panel(Panel::Devices)));
     click(&mut a, line.x + 3, line.y);
-    assert_eq!((a.full, a.panel), (true, Panel::Queue));
+    assert_eq!((a.full, a.panel), (true, Panel::Devices));
 }
 
 /// The main screens with a library in them, at a terminal's usual size and a wide one: each shows what it
@@ -5595,6 +5678,13 @@ fn a_profile_moves_with_k_and_j() {
     assert!(a.cmds.is_empty(), "the last can't go lower");
     key(&mut a, KeyCode::Char('K'));
     assert_eq!(a.cmds.pop(), Some(Cmd::PlaceProfile { id: "c".into(), to: alone("b"), emptied: Vec::new() }));
+    // The devices over the settings have the keys: the profile behind them stays.
+    a.devices.on = true;
+    a.set_panel(Panel::Devices);
+    a.cmds.clear();
+    key(&mut a, KeyCode::Char('K'));
+    assert!(a.cmds.is_empty(), "{:?}", a.cmds);
+    key(&mut a, KeyCode::Esc);
 
     a.settings.set_facts(crate::settings_view::Facts { rules: nori_core::browse::profile_rules(true), ..Default::default() });
     select_row(&mut a, |r| matches!(r, Row::Server { id, .. } if id == "b"));

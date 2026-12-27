@@ -316,7 +316,7 @@
 
   function showGuest() {
     enter();
-    ui.showJamQueue();
+    ui.showQueue();
   }
 
   /** Only the relay advertised by this web host may connect automatically from a link. */

@@ -155,8 +155,8 @@ export type Shown = { song: string; lyrics: Lyrics; origin: string; timing: Timi
 export type LyricsNow = { song: string | null; state: "looking" | "failed" | "none" } | ({ state: "shown" } & Shown);
 
 /** Who waits for this browser to decide in its jam (the core's `JamCall`): someone at the door, or a song
- * asked for. `request`: the one accepted right from the message. */
-export type JamCall = { kind: "Knock"; member: string; name: string } | { kind: "Song"; name: string; title: string; request: number | null };
+ * asked for (`request`, one of the jam's `pending`). */
+export type JamCall = { kind: "Knock"; member: string; name: string } | { kind: "Song"; name: string; title: string; request: number };
 
 export type Jam = {
   start: "Offered" | "Hosting" | "Unsupported" | "Unavailable";
@@ -184,6 +184,8 @@ export type Jam = {
   knocking: { id: string; name: string }[];
   /** Who waits for this browser to decide, the first of them. */
   call: JamCall | null;
+  /** Those of them not listed on the page yet: asked about over it. */
+  asked: JamCall[];
   /** This guest waits to be let in. */
   waiting: boolean;
   /** Who joined is known: a guest hears it once it is in. */
