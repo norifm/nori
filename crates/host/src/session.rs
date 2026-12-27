@@ -71,12 +71,12 @@ pub enum Said {
     Pictured,
     /// What an update check found ([`Handle::update_check`]).
     Update(UpdateFound),
-    /// A download big enough to ask first (`Core::download_ask`): the client asks, and answers through
-    /// [`Handle::download_answered`].
-    DownloadAsk(nori_core::transfers::DownloadAsk),
+    /// A download big enough to ask first (`Core::download_ask`). Pass its request ID and the user's
+    /// answer to [`Handle::download_answered`].
+    DownloadAsk(u64, nori_core::transfers::DownloadAsk),
     /// A download over mobile data, with its size when that alone would ask: answered as [`Said::DownloadAsk`].
     /// Only on a device whose client says what its network is.
-    DownloadMobile(Option<nori_core::transfers::DownloadAsk>),
+    DownloadMobile(u64, Option<nori_core::transfers::DownloadAsk>),
     /// Downloaded songs to offer an analysis: AutoMix was turned on, or an update changed the analysis
     /// ([`Handle::analysis_offer`]). The client asks, and answers yes through [`Handle::analyse_downloads`].
     AnalysisOffer(nori_core::automix::AnalysisOffer),
@@ -519,11 +519,16 @@ pub struct Parts {
     pub(crate) output: parking_lot::Mutex<String>,
 }
 
-/// Songs to download once the user says yes: a playlist's, which then stays downloaded as it changes.
+enum DownloadRequest {
+    Songs(Vec<Song>),
+    Playlist(String, Vec<Song>),
+    Retry(Vec<ItemKey>),
+}
+
 struct AskedDownload {
-    songs: Vec<Song>,
-    playlist: Option<String>,
-    mobile: MobileData,
+    id: u64,
+    request: DownloadRequest,
+    metered: bool,
 }
 
 /// What a session opened its profile's account and members with, to open one again in place.
@@ -1530,40 +1535,57 @@ impl Handle {
     /// Queues `songs` for download (their covers kept too) and starts the downloader; one big enough asks
     /// first ([`Said::DownloadAsk`]).
     pub fn download(&self, songs: Vec<Song>) {
-        if !self.asks_first(&songs, None) {
-            self.download_now(songs, MobileData::Unapproved);
+        self.request_download(DownloadRequest::Songs(songs));
+    }
+
+    fn request_download(&self, request: DownloadRequest) {
+        // A client may still have the previous profile's dialog open.
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let metered = self.client.metered();
+        let size = match &request {
+            DownloadRequest::Songs(songs) | DownloadRequest::Playlist(_, songs) => {
+                let free = self.store.as_ref().and_then(|s| crate::free_bytes(&s.download_dir()));
+                self.core.download_ask(songs.clone(), free)
+            }
+            // Failed rows are already accounted for in the queue.
+            DownloadRequest::Retry(_) => None,
+        };
+        if let Some(said) = download_question(id, size, metered) {
+            *self.download_asked.lock() = Some(AskedDownload { id, request, metered });
+            (self.out)(said);
+        } else {
+            self.download_now(request, MobileData::Unapproved);
         }
     }
 
-    fn download_now(&self, songs: Vec<Song>, mobile: MobileData) {
-        match self.core.download_queue(songs) {
+    /// A late answer to a replaced question must leave the current one alone.
+    pub fn download_answered(&self, id: u64, yes: bool) {
+        let Some(asked) = self.download_asked.lock().take_if(|q| q.id == id).filter(|_| yes) else { return };
+        self.download_now(asked.request, if asked.metered { MobileData::Approved } else { MobileData::Unapproved });
+    }
+
+    fn download_now(&self, request: DownloadRequest, mobile: MobileData) {
+        let queued = match request {
+            DownloadRequest::Playlist(id, songs) => return self.download_playlist_now(id, songs, mobile),
+            DownloadRequest::Songs(songs) => self.core.download_queue(songs),
+            DownloadRequest::Retry(mut again) => {
+                // Retry the existing rows only. Inserting a snapshot could undo a Stop while the dialog was open.
+                again.retain(|id| self.core.rules_of(&id.source).is_some_and(|r| r.downloads));
+                self.core.transfers().with(|t| again.retain(|id| t.phase(id) == Some(nori_core::DownloadPhase::Failed)));
+                if again.is_empty() {
+                    return;
+                }
+                Ok(DownloadQueued { again, fresh: Vec::new() })
+            }
+        };
+        match queued {
             Ok(queued) => {
                 self.note(queued_note(&queued));
                 self.keep_download_covers();
                 self.start_downloads(&queued, mobile);
             }
             Err(e) => self.note(Note::DownloadFailed(e)),
-        }
-    }
-
-    /// Holds `songs` (playlist `playlist`'s) and asks the client, when downloading them asks first: a big
-    /// download, or any on mobile data.
-    fn asks_first(&self, songs: &[Song], playlist: Option<&str>) -> bool {
-        let free = self.store.as_ref().and_then(|s| crate::free_bytes(&s.download_dir()));
-        let metered = self.client.metered();
-        let Some(said) = download_question(self.core.download_ask(songs.to_vec(), free), metered) else { return false };
-        let mobile = if metered { MobileData::Approved } else { MobileData::Unapproved };
-        *self.download_asked.lock() = Some(AskedDownload { songs: songs.to_vec(), playlist: playlist.map(str::to_string), mobile });
-        (self.out)(said);
-        true
-    }
-
-    /// The answer to [`Said::DownloadAsk`]: yes downloads what it asked about.
-    pub fn download_answered(&self, yes: bool) {
-        let Some(asked) = self.download_asked.lock().take().filter(|_| yes) else { return };
-        match asked.playlist {
-            Some(id) => self.download_playlist_now(id, asked.songs, asked.mobile),
-            None => self.download_now(asked.songs, asked.mobile),
         }
     }
 
@@ -1600,7 +1622,7 @@ impl Handle {
     /// Retries one failed row, with the same mobile data confirmation as a song download.
     pub fn downloads_retry(&self, id: &ItemKey) {
         match self.core.download_failed_song(id) {
-            Ok(Some(song)) => self.download(vec![song]),
+            Ok(Some(song)) => self.request_download(DownloadRequest::Retry(vec![song.key()])),
             Ok(None) => {}
             Err(e) => self.note(Note::DownloadFailed(e)),
         }
@@ -1609,7 +1631,7 @@ impl Handle {
     /// Every failed download queued again, listed on the screen or not.
     pub fn downloads_retry_failed(&self) {
         match self.core.download_failed() {
-            Ok(songs) if !songs.is_empty() => self.download(songs),
+            Ok(songs) if !songs.is_empty() => self.request_download(DownloadRequest::Retry(songs.iter().map(Keyed::key).collect())),
             Ok(_) => {}
             Err(e) => self.note(Note::DownloadFailed(e)),
         }
@@ -1640,9 +1662,7 @@ impl Handle {
     /// Downloads playlist `id`, all of whose `songs` are given, and keeps it downloaded as it changes
     /// (`Core::download_playlist`).
     pub fn download_playlist(&self, id: String, songs: Vec<Song>) {
-        if !self.asks_first(&songs, Some(&id)) {
-            self.download_playlist_now(id, songs, MobileData::Unapproved);
-        }
+        self.request_download(DownloadRequest::Playlist(id, songs));
     }
 
     fn download_playlist_now(&self, id: String, songs: Vec<Song>, mobile: MobileData) {
@@ -2799,8 +2819,8 @@ fn queueable(songs: Vec<Song>) -> Vec<Song> {
 }
 
 /// What a download asks before it starts: `ask` when it is big, and on mobile data in any case.
-fn download_question(ask: Option<nori_core::transfers::DownloadAsk>, metered: bool) -> Option<Said> {
-    if metered { Some(Said::DownloadMobile(ask)) } else { ask.map(Said::DownloadAsk) }
+fn download_question(id: u64, ask: Option<nori_core::transfers::DownloadAsk>, metered: bool) -> Option<Said> {
+    if metered { Some(Said::DownloadMobile(id, ask)) } else { ask.map(|size| Said::DownloadAsk(id, size)) }
 }
 
 /// What to say of the songs accepted into the download queue.
@@ -3245,7 +3265,8 @@ mod tests {
     impl ByteSource for Asked {
         fn open(&self, url: &str, _: u64) -> Result<Body, nori_engine::OpenError> {
             self.urls.lock().push(url.into());
-            Err("refused".into())
+            // A definite refusal, so network recovery does not repeat the request.
+            Err(nori_engine::OpenError::Status(404))
         }
     }
 
@@ -3256,8 +3277,8 @@ mod tests {
         let server = Arc::new(Asked::default());
         let (asked, questions) = mpsc::channel();
         let out: Out = Arc::new(move |said| {
-            if let Said::DownloadMobile(_) = said {
-                asked.send(()).unwrap();
+            if let Said::DownloadMobile(id, _) = said {
+                asked.send(id).unwrap();
             }
         });
         let s = Session::open(Open { http: server.clone(), out, ..test_open(queue, dir.path(), group, Box::new(test_card::Card::new())) }).unwrap();
@@ -3306,10 +3327,10 @@ mod tests {
                 } else {
                     s.downloads_retry(&id);
                 }
-                questions.try_recv().expect("a retry asks before using mobile data");
+                let question = questions.try_recv().expect("a retry asks before using mobile data");
                 d.wait();
                 assert_eq!(requests(), before);
-                s.download_answered(yes);
+                s.download_answered(question, yes);
                 d.wait();
                 if !yes {
                     assert_eq!(requests(), before, "cancel leaves every failure alone");
@@ -3318,6 +3339,18 @@ mod tests {
             }
             assert_eq!(requests(), if all { (6, 6) } else { (5, 4) });
         }
+        s.downloads_retry(&id);
+        let one = questions.try_recv().unwrap();
+        s.downloads_retry_failed();
+        let all = questions.try_recv().unwrap();
+        s.download_answered(one, true);
+        d.wait();
+        assert_eq!(requests(), (6, 6), "an earlier yes cannot approve Retry all");
+        s.downloads_stop(std::slice::from_ref(&id));
+        s.download_answered(all, true);
+        d.wait();
+        assert_eq!(requests(), (6, 8), "the two remaining failures were approved");
+        assert_eq!(s.core.download_counts().pending, 2, "stopping a row during confirmation sticks");
         s.close();
     }
 

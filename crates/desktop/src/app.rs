@@ -3250,7 +3250,11 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     });
     on!(ui.on_setting_typed, h, |a, name, text| match (crate::settings::PluginAct::of(&name), crate::settings::Act::of(&name)) {
         _ if name == words::REMOVE_DOWNLOADS => a.remove_asked(),
-        _ if name == words::DOWNLOAD_ASK => a.on_session(|s| s.download_answered(true)),
+        _ if name.starts_with(words::DOWNLOAD_ASK) => {
+            if let Ok(id) = name[words::DOWNLOAD_ASK.len()..].parse() {
+                a.on_session(|s| s.download_answered(id, true));
+            }
+        }
         _ if name == words::STOP_ALL => a.on_session(|s| s.downloads_stop_all()),
         _ if name == crate::settings::GROUP_NAME => a.group_made(&text),
         _ if name == crate::settings::GROUPING_NAME => a.profiles_grouped(&text),
@@ -9344,9 +9348,9 @@ impl App {
                 self.ui().set_share_busy(false);
                 self.say(words::share_failed(), true);
             }
-            Msg::DownloadAsk(ask) => {
+            Msg::DownloadAsk(id, ask) => {
                 let (title, note) = words::download_ask(&ask);
-                self.ask_sheet(&title, &note, words::DOWNLOAD_ASK, words::download(), None, false);
+                self.ask_sheet(&title, &note, &format!("{}{id}", words::DOWNLOAD_ASK), words::download(), None, false);
             }
             Msg::Ask { text, action } => self.ask(&text, &action, Asked::Curve),
             Msg::Update { version, page } => self.ask(&crate::i18n_gen::tr("nori {version} is out").replace("{version}", &version), crate::i18n_gen::tr("Get it"), Asked::Page(page)),

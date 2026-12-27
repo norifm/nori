@@ -724,11 +724,13 @@ fn a_big_download_waits_for_the_users_yes() {
     let pending = || s.core.download_counts().pending;
     s.download(many.clone());
     assert_eq!(pending(), 0, "asked first");
-    s.download_answered(false);
-    s.download_answered(true);
+    let first = s.download_asked.lock().as_ref().unwrap().id;
+    s.download_answered(first, false);
+    s.download_answered(first, true);
     assert_eq!(pending(), 0, "no is the answer to that ask");
     s.download(many);
-    s.download_answered(true);
+    let next = s.download_asked.lock().as_ref().unwrap().id;
+    s.download_answered(next, true);
     assert_eq!(pending(), 201);
 }
 
@@ -736,10 +738,10 @@ fn a_big_download_waits_for_the_users_yes() {
 #[test]
 fn mobile_data_is_asked_about_before_a_download() {
     let big = nori_core::transfers::DownloadAsk { songs: 300, bytes: 1, free_bytes: None, fits: true };
-    assert!(download_question(None, false).is_none());
-    assert!(matches!(download_question(Some(big.clone()), false), Some(Said::DownloadAsk(_))));
-    assert!(matches!(download_question(None, true), Some(Said::DownloadMobile(None))));
-    assert!(matches!(download_question(Some(big), true), Some(Said::DownloadMobile(Some(_)))));
+    assert!(download_question(1, None, false).is_none());
+    assert!(matches!(download_question(1, Some(big.clone()), false), Some(Said::DownloadAsk(1, _))));
+    assert!(matches!(download_question(1, None, true), Some(Said::DownloadMobile(1, None))));
+    assert!(matches!(download_question(1, Some(big), true), Some(Said::DownloadMobile(1, Some(_)))));
 }
 
 /// Stop takes the songs it names out of the queue and Stop all every one left.

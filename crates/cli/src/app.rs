@@ -240,7 +240,7 @@ pub enum Cmd {
     /// Reads back the downloads an analysis was offered for (`Session::analyse_downloads`).
     AnalyseDownloads,
     /// The answer to a big download's ask (`Session::download_answered`).
-    DownloadAnswered(bool),
+    DownloadAnswered(u64, bool),
     /// Stops downloading these songs: out of the queue, or a failed one let go.
     DownloadStop(Vec<nori_core::ItemKey>),
     DownloadStopAll,
@@ -4167,9 +4167,9 @@ impl App {
                 let (title, lines) = crate::text::analysis_offer(&offer);
                 self.overlay = Some(Overlay::Confirm { scroll: 0, link: None, title, lines, yes: crate::text::analyze().into(), cmd: Box::new(Cmd::AnalyseDownloads), other: None });
             }
-            Msg::DownloadAsk(ask) => {
+            Msg::DownloadAsk(id, ask) => {
                 let (title, note) = crate::text::download_ask(&ask);
-                self.overlay = Some(Overlay::Confirm { other: None, scroll: 0, link: None, title, lines: vec![note], yes: crate::text::download().into(), cmd: Box::new(Cmd::DownloadAnswered(true)) });
+                self.overlay = Some(Overlay::Confirm { other: None, scroll: 0, link: None, title, lines: vec![note], yes: crate::text::download().into(), cmd: Box::new(Cmd::DownloadAnswered(id, true)) });
             }
             Msg::DownloadLocationChecked(result) => {
                 self.download_location_work = None;

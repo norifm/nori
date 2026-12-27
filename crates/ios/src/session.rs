@@ -87,7 +87,7 @@ pub const REPORT_MIX_OUT: i32 = 28;
 /// Imported playlists synced by themselves: the playlists, and one shown, are read again.
 pub const REPORT_IMPORTED: i32 = 29;
 /// A download asks first: [`Report::index`] songs of about [`Report::ms`] bytes, [`Report::text`] the bytes
-/// free (empty: not known), `flag` 1 when they fit. `nori_ios_download_answer` answers it.
+/// free (empty: not known), `flag` 1 when they fit. Pass the request in [`Report::id`] to `nori_ios_download_answer`.
 pub const REPORT_DOWNLOAD_ASK: i32 = 30;
 /// Sync told the app something: `flag` is a `SYNC_*` (crates/ios/src/sync.rs).
 pub const REPORT_SYNC: i32 = 31;
@@ -290,10 +290,11 @@ fn pack(said: Said) -> Packed {
             p.ms = o.minutes.into();
             p.flag = i32::from(o.reason == nori_core::automix::AnalysisReason::Changed) | i32::from(o.heavy) << 1;
         }
-        Said::DownloadAsk(_) | Said::DownloadMobile(_) => {
-            let mobile = matches!(said, Said::DownloadMobile(_));
+        Said::DownloadAsk(id, _) | Said::DownloadMobile(id, _) => {
+            let mobile = matches!(said, Said::DownloadMobile(..));
             p.kind = REPORT_DOWNLOAD_ASK;
-            if let Said::DownloadAsk(a) | Said::DownloadMobile(Some(a)) = said {
+            p.id = c(&id.to_string());
+            if let Said::DownloadAsk(_, a) | Said::DownloadMobile(_, Some(a)) = said {
                 p.index = i32::try_from(a.songs).unwrap_or(i32::MAX);
                 p.ms = i64::try_from(a.bytes).unwrap_or(i64::MAX);
                 p.text = c(&a.free_bytes.map(|f| f.to_string()).unwrap_or_default());

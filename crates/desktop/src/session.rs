@@ -124,7 +124,7 @@ pub enum Msg {
     /// [`nori_host::session::Handle::analyse_downloads`].
     AnalysisOffer(nori_core::automix::AnalysisOffer),
     /// Downloading some songs asks first ([`nori_host::session::Said::DownloadAsk`]).
-    DownloadAsk(nori_core::transfers::DownloadAsk),
+    DownloadAsk(u64, nori_core::transfers::DownloadAsk),
     /// The profile the sign-in form made, and what follows its opening when it was added.
     LoggedIn(Result<SavedServer, String>),
     /// A payment started on Stripe's checkout page, its address opened in the browser (None: nothing
@@ -656,9 +656,9 @@ fn worded(s: Said) -> Msg {
             UpdateFound::Failed(e) => note(crate::words::update_failed(&e), true),
         },
         Said::AnalysisOffer(o) => Msg::AnalysisOffer(o),
-        Said::DownloadAsk(a) => Msg::DownloadAsk(a),
+        Said::DownloadAsk(id, a) => Msg::DownloadAsk(id, a),
         // No computer says its network is metered: what comes instead only draws the downloads again.
-        Said::DownloadMobile(_) => Msg::Working,
+        Said::DownloadMobile(..) => Msg::Working,
         Said::Curve(n) => {
             let (text, action) = crate::words::curve_notice(&n);
             Msg::Ask { text, action: action.into() }
