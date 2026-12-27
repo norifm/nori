@@ -367,6 +367,8 @@ pub struct Settings {
     kept_in_memory: Mutex<Option<db::repair::Repair>>,
     /// Told after each change of the saved profiles, while profile sync runs.
     profiles_watch: RwLock<Option<ProfilesWatch>>,
+    /// Told after AutoMix or autofill changed, while this device's remote tells others of them.
+    modes_watch: RwLock<Option<ProfilesWatch>>,
     /// The pictures of profiles a browser handed.
     pictures: crate::pictures::Pictures,
 }
@@ -693,13 +695,20 @@ impl Settings {
     fn write<R>(&self, f: impl FnOnce(&mut Option<SettingsStore>) -> R) -> R {
         let watch = self.watch.read().clone();
         let profiles_watch = self.profiles_watch.read().clone();
+        let modes_watch = self.modes_watch.read().clone();
+        let modes = |k: &Option<SettingsStore>| k.as_ref().map(|s| (s.prefs.auto_mix, s.prefs.auto_fill));
         let mut k = self.kept.write();
+        let modes_before = modes(&k);
         let before = watch.as_ref().and_then(|_| Some(k.as_ref()?.prefs.clone()));
         let servers_before = profiles_watch.as_ref().and_then(|_| Some(k.as_ref()?.prefs.servers.clone()));
         let r = f(&mut k);
         let after = k.as_ref().map(|s| s.prefs.clone());
         let servers_changed = servers_before.is_some_and(|b| k.as_ref().is_some_and(|s| s.prefs.servers != b));
+        let modes_changed = modes(&k) != modes_before;
         drop(k);
+        if let Some(told) = modes_watch.filter(|_| modes_changed) {
+            told();
+        }
         if let (Some(watch), Some(before), Some(after)) = (watch, before, after) {
             if before != after {
                 watch(&before, &after);
@@ -729,6 +738,12 @@ impl Settings {
     /// stops.
     pub fn watch_profiles(&self, watch: Option<ProfilesWatch>) {
         *self.profiles_watch.write() = watch;
+    }
+
+    /// Tells `watch` after every change of AutoMix or autofill from now on, on the changing thread, in place
+    /// of the one told before.
+    pub fn watch_queue_modes(&self, watch: ProfilesWatch) {
+        *self.modes_watch.write() = Some(watch);
     }
 
     fn with_store<R>(&self, f: impl FnOnce(&mut SettingsStore) -> Option<R>) -> Option<R> {

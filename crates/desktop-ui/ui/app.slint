@@ -13944,6 +13944,8 @@ export component AppWindow inherits Window {
     callback cancel-login();
     callback setting-toggled(string, bool);
     callback setting-chosen(string, int);
+    // The queue's: AutoMix or autofill, on the device playing it.
+    callback queue-setting-chosen(string, int);
     callback setting-action(string);
     callback drag-window();
     callback zoom-window();
@@ -18547,7 +18549,7 @@ export component AppWindow inherits Window {
                 clearable: root.queue-clearable;
                 keepable: root.queue-keepable;
                 settings: root.queue-settings;
-                setting-chosen(name, i) => { root.setting-chosen(name, i); }
+                setting-chosen(name, i) => { root.queue-setting-chosen(name, i); }
                 shuffle: root.shuffle;
                 repeat: root.repeat;
                 toggle-shuffle => { root.toggle-shuffle(); }
@@ -19361,7 +19363,7 @@ export component AppWindow inherits Window {
                 clearable: root.queue-clearable;
                 keepable: root.queue-keepable;
                 settings: root.queue-settings;
-                setting-chosen(name, i) => { root.setting-chosen(name, i); }
+                setting-chosen(name, i) => { root.queue-setting-chosen(name, i); }
                 shuffle: root.shuffle;
                 repeat: root.repeat;
                 toggle-shuffle => { root.toggle-shuffle(); }

@@ -1441,11 +1441,20 @@ fn queue_offers_automix_and_autofill() {
     assert_eq!(options.iter().map(|o| o.1.as_str()).collect::<Vec<_>>(), ["OFF", "SMOOTH", "DJ"]);
     key(&mut a, KeyCode::Down);
     key(&mut a, KeyCode::Enter);
-    assert_eq!(a.cmds.last(), Some(&Cmd::Setting("autoMix".into(), "SMOOTH".into())));
+    assert_eq!(a.cmds.last(), Some(&Cmd::QueueSetting("autoMix".into(), "SMOOTH".into())));
     key(&mut a, KeyCode::Char('y'));
     let Some(Overlay::Picker { options, .. }) = &a.overlay else { panic!("no choices") };
     assert_eq!(options.iter().map(|o| o.1.as_str()).collect::<Vec<_>>(), ["OFF", "SONGS", "ALBUMS"]);
     key(&mut a, KeyCode::Esc);
+    // While another device plays the queue, they are that device's.
+    let on = |a: &App| a.queue_settings().into_iter().map(|(_, on)| on).collect::<Vec<_>>();
+    assert_eq!(on(&a), [false, true]);
+    a.devices.active = Some(("phone".into(), "Phone".into()));
+    a.devices.modes = Some(nori_core::settings_model::QueueModes { auto_mix: "DJ".into(), auto_fill: "OFF".into() });
+    assert_eq!(on(&a), [true, false]);
+    a.devices.modes = None;
+    assert!(a.queue_settings().is_empty(), "a device that doesn't tell them");
+    a.devices.active = None;
     a.rules.asks = true;
     let s = draw(&mut a, 160, 30);
     assert!(!s.contains("e AutoMix"), "a guest's queue is the host's:\n{s}");

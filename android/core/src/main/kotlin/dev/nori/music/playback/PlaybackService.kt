@@ -875,6 +875,13 @@ class PlaybackService : MediaLibraryService() {
                 }
                 is dev.nori.music.ffi.remote.Op.Shuffle -> controls.shuffleModeEnabled = op.on
                 is dev.nori.music.ffi.remote.Op.Repeat -> controls.repeatMode = op.mode.toInt()
+                is dev.nori.music.ffi.remote.Op.QueueMode -> {
+                    val before = nori.settings.value.autoMix
+                    dev.nori.music.logged("setting from another device") { nori.settings.core.settingSet(op.name, op.value) }?.let {
+                        nori.settings.took(it)
+                        nori.downloads.offerOnSwitch(before, it.prefs.autoMix)
+                    }
+                }
                 is dev.nori.music.ffi.remote.Op.Star -> scope.launch(start = CoroutineStart.UNDISPATCHED) {
                     runCatching { nori.remotes.starFromAfar(op) }.onFailure { dev.nori.music.NoriLog.w("star from another device failed: $it") }
                 }

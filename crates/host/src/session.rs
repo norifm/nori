@@ -80,8 +80,8 @@ pub enum Said {
     /// Downloaded songs to offer an analysis: AutoMix was turned on, or an update changed the analysis
     /// ([`Handle::analysis_offer`]). The client asks, and answers yes through [`Handle::analyse_downloads`].
     AnalysisOffer(nori_core::automix::AnalysisOffer),
-    /// What plugins override of the settings changed: the client draws again what it reads of the
-    /// settings in effect.
+    /// The settings changed, not by this client: what plugins override of them, or how the queue plays on,
+    /// set from another device ([`Handle::queue_setting`]). It draws again what it reads of them.
     Overridden,
     /// Imported playlists followed their links by themselves ([`Handle::imports_update`]): the playlists,
     /// and a playlist's page shown, are read again.
@@ -1566,6 +1566,32 @@ impl Handle {
             crate::player::Playback::Jam(None) => return,
         };
         self.repeat(nori_core::rules::queue_next_repeat(now));
+    }
+
+    /// The settings the queue shown plays on by, as the device playing it has them
+    /// ([`nori_core::settings_model::queue_settings`]).
+    pub fn queue_modes(&self) -> Option<nori_core::settings_model::QueueModes> {
+        self.playback().modes(|| self.core.session.settings.prefs(nori_core::settings_model::queue_modes))
+    }
+
+    /// Sets AutoMix or autofill for the queue shown: here, or on the device playing it while that is another
+    /// one. A jam's guest sets neither.
+    pub fn queue_setting(&self, name: &str, value: &str) {
+        use crate::player::Playback;
+        match self.playback() {
+            Playback::Here => {
+                self.setting(name, value);
+            }
+            Playback::There(e) => e.send(nori_remote::wire::Op::QueueMode { name: name.into(), value: value.into() }),
+            Playback::Jam(_) => {}
+        }
+    }
+
+    /// Another device set one of this queue's settings: the client reads its settings again.
+    pub(crate) fn queue_mode_from_afar(&self, name: &str, value: &str) {
+        if self.setting(name, value).is_some() {
+            (self.out)(Said::Overridden);
+        }
     }
 
     /// Starts pending work. Only a mobile data prompt can grant approval for the submitted songs.

@@ -925,17 +925,17 @@ fn core_sections(page: SettingsPage, p: &StoredPrefs, s: &SettingsState, f: &Fac
     sections
 }
 
-/// The settings the queue offers (the core's `queue_settings`; none while it plays `elsewhere`) as Settings'
-/// choice rows, each with whether it is on.
-pub fn queue_settings(p: &StoredPrefs, elsewhere: bool) -> Vec<(Row, bool)> {
+/// The settings the queue offers (the core's `queue_settings`) as `modes`, those of the device playing it, have
+/// them, as Settings' choice rows, each with whether it is on.
+pub fn queue_settings(p: &StoredPrefs, modes: Option<settings_model::QueueModes>) -> Vec<(Row, bool)> {
     let state = settings_model::state(p, settings_model::Output::default());
-    settings_model::queue_settings(p.clone(), elsewhere)
+    settings_model::queue_settings(modes)
         .into_iter()
         .map(|q| {
             let options: Vec<(String, String)> = q.spec.options.iter().map(|v| (option_words(&q.spec.name, v), v.clone())).collect();
             let shown = options.iter().find(|o| o.1 == q.value).map_or_else(|| q.value.clone(), |o| o.0.clone());
             let title = setting_words(&q.spec.name, &state).0;
-            (Row::Choice { target: Target::Setting(q.spec.name), title, options, shown, enabled: true, chips: false }, q.on)
+            (Row::Choice { target: Target::QueueSetting(q.spec.name), title, options, shown, enabled: true, chips: false }, q.on)
         })
         .collect()
 }

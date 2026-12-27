@@ -4,7 +4,7 @@
 //! the sender's state or posts an event.
 
 use alloc::{boxed::Box, string::String, vec::Vec};
-use nori_model::{PageOrigin, QueueMarks, Song};
+use nori_model::{PageOrigin, QueueMarks, QueueModes, Song};
 use serde::{Deserialize, Serialize};
 
 /// How long the door holds a poll with nothing new. Under the 60 s read timeout of common
@@ -324,6 +324,8 @@ pub enum Op {
     Shuffle { on: bool },
     /// Media3 numbering: off 0, one 1, all 2.
     Repeat { mode: u8 },
+    /// Sets one of the device's [`QueueModes`]: the setting `autoMix` or `autoFill`, to one of its options.
+    QueueMode { name: String, value: String },
     /// Hands the queue and position to device `to`, which plays on; this one pauses.
     Transfer {
         to: String,
@@ -612,6 +614,9 @@ pub struct DeviceState {
     pub shuffle: bool,
     #[serde(skip_serializing_if = "unset")]
     pub repeat: u8,
+    /// How its queue plays on, for the user's own devices; None in a jam or from an older device.
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub modes: Option<QueueModes>,
     /// The jam this device hosts.
     #[serde(skip_serializing_if = "unset")]
     pub jam: Option<JamState>,

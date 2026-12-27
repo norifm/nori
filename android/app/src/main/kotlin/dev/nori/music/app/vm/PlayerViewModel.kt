@@ -356,5 +356,6 @@ class PlayerViewModel(app: Application) : NoriViewModel(app) {
     fun move(from: Int, to: Int): Long { player.move(from, to); return player.ticket() }
     fun toggleShuffle() = player.setShuffle(!state.value.shuffle)
     fun cycleRepeat() = player.cycleRepeat()
+    fun queueMode(name: String, value: String) = player.queueMode(name, value)
     fun sleep(minutes: Int, endOfTrack: Boolean = false, songs: Int = 0) = player.sleep(minutes, endOfTrack, songs)
 }

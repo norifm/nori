@@ -138,6 +138,8 @@ export type Now = {
   device: string | null;
   /** That device's kind (`Phone`, `Desktop`, `Terminal`, `Guest`). */
   deviceKind: string | null;
+  /** That device's AutoMix and autofill, if it tells them. */
+  modes: string | null;
   jam: boolean;
   /** The browser's media session shows it: not while another device plays. */
   system: boolean;

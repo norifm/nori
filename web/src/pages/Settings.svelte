@@ -53,6 +53,7 @@
   ]);
   const page = reading("settings", () => "settings", async () => {
     void rev;
+    void ui.settingsRev;
     void ui.profilesRev;
     void sync.profiles;
     const index = searching;

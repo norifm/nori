@@ -132,6 +132,8 @@ mod tests {
             (Op::Clear, Sender::Member(Role::Admin), Err(Refusal::NotAllowed)),
             (Op::RestoreCleared, Sender::Member(Role::Admin), Err(Refusal::NotAllowed)),
             (Op::Volume { percent: 5 }, Sender::Member(Role::Admin), Err(Refusal::NotAllowed)),
+            (Op::QueueMode { name: "autoMix".into(), value: "DJ".into() }, Sender::Owner, Ok(())),
+            (Op::QueueMode { name: "autoMix".into(), value: "DJ".into() }, Sender::Member(Role::Admin), Err(Refusal::NotAllowed)),
             (Op::Transfer { to: "x".into(), sources: vec![], listen_handoff: false, takes_jam: true }, Sender::Member(Role::Admin), Err(Refusal::NotAllowed)),
             (Op::JamSet { change: JamChange::AskFirst { on: false } }, Sender::Member(Role::Admin), Err(Refusal::NotAllowed)),
             (Op::JamEnd, Sender::Member(Role::Admin), Err(Refusal::NotAllowed)),

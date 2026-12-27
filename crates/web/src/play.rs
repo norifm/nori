@@ -815,6 +815,18 @@ impl Nori {
         self.with(|h| h.cycle_repeat());
     }
 
+    /// The settings the queue offers, as the device playing it has them (`Handle::queue_modes`).
+    pub fn queue_settings(&self) -> String {
+        crate::queue_settings(self.with(|h| h.queue_modes()).unwrap_or_else(|| Some(self.app.settings.prefs(nori_core::settings_model::queue_modes))))
+    }
+
+    /// Sets AutoMix or autofill of the queue shown, on the device playing it (`Handle::queue_setting`).
+    pub fn queue_setting(&self, name: String, value: String) {
+        if self.with(|h| h.queue_setting(&name, &value)).is_none() {
+            self.app.settings.edit_by_name(&name, &value);
+        }
+    }
+
     /// Sets a setting by name and applies it; false if there is no such setting.
     pub fn setting(&self, name: String, value: String) -> bool {
         self.with(|h| h.setting(&name, &value).is_some()).unwrap_or_else(|| self.app.settings.edit_by_name(&name, &value).is_some())
@@ -885,10 +897,10 @@ impl Nori {
     /// What the player shows playing (`nori_host::player`): this browser's playback, the account's
     /// device playing while it is another one, or a jam guest's host: `{ state, playing, index, id,
     /// page, positionMs, pace, mixing, buffering, song, queue, current, from, nextSongs, nextSeconds, reorderable, shuffle, repeat, device,
-    /// deviceKind, jam, system, asks, underruns, transition }` (`asks`: a jam guest's picks are asked of the host,
+    /// deviceKind, modes, jam, system, asks, underruns, transition }` (`asks`: a jam guest's picks are asked of the host,
     /// and its lyric taps reach nothing). `queue` is in play order, each song with its list `index`;
     /// `page` the page that queue was started from; `current` the place in it of the song heard; `from` the album what plays next comes from (`QueueRows::from`), `nextSongs` and `nextSeconds` how many songs play next and for how long; `device` the name of the device playing elsewhere
-    /// and `deviceKind` its kind (`Phone`, `Desktop`, ...); `system` whether the browser's media session
+    /// and `deviceKind` its kind (`Phone`, `Desktop`, ...), `modes` its AutoMix and autofill; `system` whether the browser's media session
     /// shows it (`Playback::shown_to_system`);
     /// `transition` the plan out of the song here, `{ kind, into, reason }`.
     /// The page numbers its requests in order. `queue` is null when `held` received those same rows, and
@@ -905,6 +917,7 @@ impl Nori {
             let core = h.core.as_ref();
             let here = !shown.mirrored;
             let status = here.then(|| h.engine.status());
+            let there = h.elsewhere().map(|e| e.mirror);
             let mut report = json!({
                 "state": format!("{:?}", n.state),
                 "playing": n.playing,
@@ -927,7 +940,8 @@ impl Nori {
                 "repeat": n.repeat,
                 "volume": h.volume(),
                 "device": n.device,
-                "deviceKind": h.elsewhere().map(|e| format!("{:?}", e.mirror.kind)),
+                "deviceKind": there.as_ref().map(|m| format!("{:?}", m.kind)),
+                "modes": there.and_then(|m| m.modes).map(|m| format!("{} {}", m.auto_mix, m.auto_fill)),
                 "jam": n.jam,
                 "system": h.playback().shown_to_system(),
                 "asks": h.rules().asks,
@@ -1412,9 +1426,10 @@ fn told(s: &Said) -> Option<Value> {
         Said::Volume(v) => json!({ "kind": "volume", "volume": v }),
         Said::Curve { .. } => return None,
         Said::Starred => json!({ "kind": "starred" }),
+        Said::Overridden => json!({ "kind": "settings" }),
         // The page keeps no downloads and no account pictures, the server it comes from updates it, `drain`
         // tells the rules, and the pages' worker syncs imported playlists and the library.
-        Said::NetworkBack | Said::Working | Said::Pictured | Said::Update(_) | Said::AnalysisOffer(_) | Said::DownloadAsk(..) | Said::DownloadMobile(..) | Said::Overridden | Said::Rules | Said::Imported | Said::Syncing | Said::OnboardEq(_) => return None,
+        Said::NetworkBack | Said::Working | Said::Pictured | Said::Update(_) | Said::AnalysisOffer(_) | Said::DownloadAsk(..) | Said::DownloadMobile(..) | Said::Rules | Said::Imported | Said::Syncing | Said::OnboardEq(_) => return None,
     })
 }
 

@@ -235,6 +235,9 @@ fn desk(name: &str, kind: DeviceKind, device: (nori_testdir::TempDir, Arc<Settin
     let out: Out = {
         let (parts, shown) = (parts.clone(), shown.clone());
         Arc::new(move |s| {
+            if matches!(s, Said::Overridden) {
+                let _ = said.lock().unwrap().send(());
+            }
             if matches!(s, Said::Remote) {
                 // Read as the notice is given: a state replaced before the test reads it is kept too.
                 if let Some(p) = parts.get().and_then(std::sync::Weak::upgrade) {
@@ -416,6 +419,35 @@ fn play_on_a_newly_opened_device_plays_one_device() {
         mac.s.close();
         phone.s.close();
     }
+}
+
+/// AutoMix and autoplay set over the queue of the phone the Mac controls are the phone's: its player follows
+/// them, and the Mac keeps its own.
+#[test]
+fn the_queues_settings_are_those_of_the_device_playing_it() {
+    use nori_core::settings_model::{queue_modes, QueueModes};
+    let files = song_files();
+    let mut devices = grouped(2).into_iter();
+    let phone = desk("Phone", DeviceKind::Phone, devices.next().unwrap(), &["a", "b"], &files);
+    let mac = desk("Mac", DeviceKind::Desktop, devices.next().unwrap(), &["old"], &files);
+    let modes = |auto_mix: &str, auto_fill: &str| QueueModes { auto_mix: auto_mix.into(), auto_fill: auto_fill.into() };
+    for d in [&phone, &mac] {
+        d.s.queue_setting("autoMix", "OFF");
+        d.s.queue_setting("autoFill", "OFF");
+        assert_eq!(d.s.queue_modes(), Some(modes("OFF", "OFF")));
+    }
+    phone.s.engine.play_at(0, 0);
+    assert!(phone.time.until(Duration::from_secs(5), || phone.hz().is_some()), "the phone plays");
+    mac.follow(&phone, &mut Vec::new());
+
+    mac.s.queue_setting("autoMix", "DJ");
+    mac.s.queue_setting("autoFill", "SONGS");
+    assert_eq!(mac.s.queue_modes(), Some(modes("DJ", "SONGS")), "shown at once");
+    let own = |d: &Desk| d.s.core.session.settings.prefs(queue_modes);
+    phone.until("the phone took both", &mut Vec::new(), |p| own(p) == modes("DJ", "SONGS"));
+    assert_eq!(own(&mac), modes("OFF", "OFF"), "the Mac's own stay");
+    mac.s.close();
+    phone.s.close();
 }
 
 /// A paused queue received here must stay silent even if this player was

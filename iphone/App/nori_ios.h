@@ -121,6 +121,9 @@ void nori_ios_media_key(int32_t key);
 /// The next repeat mode after the one shown: off, all, one.
 void nori_ios_cycle_repeat(void);
 
+/// Sets AutoMix or autofill of the queue shown, on the device playing it.
+void nori_ios_queue_setting(const char *name, const char *value);
+
 /// `on` is 0 or 1.
 void nori_ios_shuffle(int32_t on);
 

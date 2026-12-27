@@ -86,6 +86,8 @@ data class PlayerState(
     val playingOn: String? = null,
     /** What [playingOn] is, for its icon. */
     val playingOnKind: dev.nori.music.ffi.remote.DeviceKind? = null,
+    /** How [playingOn]'s queue plays on; null when it doesn't say, and in a jam. */
+    val modes: dev.nori.music.ffi.model.QueueModes? = null,
     /** [playingOn] is the host of a jam this phone is a guest in: the page shows it, its controls go by [jam]. */
     val jamGuest: Boolean = false,
     /** A jam guest's controls by its role (the core's `jam_controls`): which show, and whether play joins it here again. */
@@ -244,7 +246,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
             order = if (old.order.size == queue.size && old.order.withIndex().all { (k, v) -> k == v }) old.order else queue.indices.toList(),
             queued = emptySet(), onAir = null, playing = jam?.playing ?: m.playing, advancing = (m.playing || fadeUs > 0 && appShown) && !m.buffering, buffering = m.buffering && m.playing, shuffle = m.shuffle,
             repeat = when (m.repeat.toInt()) { Player.REPEAT_MODE_ALL -> Repeat.ALL; Player.REPEAT_MODE_ONE -> Repeat.ONE; else -> Repeat.OFF },
-            durationMs = (queue.getOrNull(at)?.duration?.toLong() ?: 0L) * 1000, error = null, bridging = false, playingOn = m.name, playingOnKind = m.kind, originThere = m.page,
+            durationMs = (queue.getOrNull(at)?.duration?.toLong() ?: 0L) * 1000, error = null, bridging = false, playingOn = m.name, playingOnKind = m.kind, modes = m.modes, originThere = m.page,
             jamGuest = guest, jam = jam, waiting = jam?.waiting == true,
         )
         val length = _state.value.durationMs
@@ -586,7 +588,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
             error = p.playerError?.let { old.error ?: kindOf(it) },
             bridging = view?.bridging ?: old.bridging,
             waiting = p.playWhenReady && PlaybackService.rustPlayer?.waiting == true,
-            origin = PlaylistJni.origin(nori.sessionHandle), playingOn = null, playingOnKind = null, originThere = null,
+            origin = PlaylistJni.origin(nori.sessionHandle), playingOn = null, playingOnKind = null, modes = null, originThere = null,
             // Nothing of a jam left behind; a guest whose jam is not seen yet still only shows its queue.
             jamGuest = nori.remotes.isGuest(), jam = null,
             sleep = nori.session.sleep(),
@@ -967,6 +969,11 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
     fun cycleRepeat() = with { c ->
         mirror?.let { m -> press(m, Press.Repeat(dev.nori.music.ffi.queue.queueNextRepeat(m.repeat))); return@with }
         c.repeatMode = dev.nori.music.ffi.queue.queueNextRepeat(c.repeatMode.toUByte()).toInt()
+    }
+
+    /** AutoMix or autofill, by its setting's [name], on the mirrored device. */
+    fun queueMode(name: String, value: String) {
+        if (mirror != null) remote(Op.QueueMode(name, value))
     }
 
     /**

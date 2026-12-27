@@ -1790,17 +1790,6 @@ impl Nori {
         Value::from(nori_core::menus::queue_actions(songs, upcoming, self.rules().playlists, guest).iter().map(|a| format!("{a:?}")).collect::<Vec<_>>()).to_string()
     }
 
-    /// The settings the queue offers (`settings_model::queue_settings`; none while it plays `elsewhere`):
-    /// `[{ name, options, value, on }]`.
-    pub fn queue_settings(&self, elsewhere: bool) -> String {
-        let prefs = self.app.settings.current().unwrap_or_default();
-        let shown: Vec<Value> = nori_core::settings_model::queue_settings(prefs, elsewhere)
-            .into_iter()
-            .map(|q| json!({ "name": q.spec.name, "options": q.spec.options, "value": q.value, "on": q.on }))
-            .collect();
-        Value::from(shown).to_string()
-    }
-
     /// What the head of a page's song list offers, in order (`menus::page_actions`), by name, for `kind`
     /// (`Album`, `Artist`, `Playlist`) with `songs` songs; `id`: the artist's or the playlist's; `imported`: the
     /// playlist follows the link it was imported from; `shareable`: the page is a server's album or playlist,
@@ -2149,6 +2138,16 @@ struct Stored {
     index: i64,
 }
 
+/// The settings the queue offers (`settings_model::queue_settings`) as `modes`, those of the device playing it,
+/// have them: `[{ name, options, value, on }]`.
+fn queue_settings(modes: Option<nori_core::settings_model::QueueModes>) -> String {
+    let shown: Vec<Value> = nori_core::settings_model::queue_settings(modes)
+        .into_iter()
+        .map(|q| json!({ "name": q.spec.name, "options": q.spec.options, "value": q.value, "on": q.on }))
+        .collect();
+    Value::from(shown).to_string()
+}
+
 /// A settings row as the page draws it; None for a kind a browser never has. `stored` fills the row of what
 /// is kept (`{ kind: "stored", total, parts: [{ part, share, size }] }`, `part` "lyrics" or "index", `share`
 /// its part of the bar); an action's `size` is what it clears. Sizes are worded by `numbers::bytes`.
@@ -2223,6 +2222,16 @@ impl Nori {
     /// The core module opens no session: the profile in use opens again instead.
     fn saved_in_session(&self, _id: &str) -> bool {
         false
+    }
+
+    /// The queue's settings, as [`Nori::queue_settings`] in the player: this browser's.
+    pub fn queue_settings(&self) -> String {
+        queue_settings(Some(self.app.settings.prefs(nori_core::settings_model::queue_modes)))
+    }
+
+    /// Sets AutoMix or autofill, this browser's.
+    pub fn queue_setting(&self, name: String, value: String) {
+        self.setting(name, value);
     }
 
     /// Sets a setting by name; false if there is no such setting.

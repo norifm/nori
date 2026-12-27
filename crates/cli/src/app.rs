@@ -208,6 +208,8 @@ pub enum Cmd {
     DownloadRemove(Vec<nori_core::ItemKey>),
     Star(Starrable, nori_core::ItemKey, bool),
     Setting(String, String),
+    /// AutoMix or autofill of the queue shown, on the device playing it.
+    QueueSetting(String, String),
     CheckDownloadLocation(Option<String>),
     SetDownloadLocation { parent: Option<String>, move_existing: bool },
     Level(EqLevel, f32),
@@ -472,6 +474,7 @@ impl Cmd {
             Cmd::Shuffle(on) => format!("shuffle {on}"),
             Cmd::CycleRepeat => "repeat".into(),
             Cmd::Setting(k, v) => format!("setting {k}={v}"),
+            Cmd::QueueSetting(k, v) => format!("queue setting {k}={v}"),
             Cmd::Action(a) => format!("action {a:?}"),
             Cmd::Curve(_) => "curve".into(),
             Cmd::ReportCrash(_) => "report crash".into(),
@@ -2125,6 +2128,8 @@ pub struct Devices {
     pub sel: Sel,
     /// The device playing while it is another one: its id and name.
     pub active: Option<(String, String)>,
+    /// How the queue of the device playing plays on, while it is another one that tells it.
+    pub modes: Option<nori_core::settings_model::QueueModes>,
     /// Hearts as the device playing shows them, by song, while it is another one.
     pub hearts: HashMap<nori_core::ItemKey, bool>,
     /// The jam this computer hosts, or is a guest in.
@@ -2615,6 +2620,8 @@ fn delete_profile_sheet(p: &nori_core::SoundProfile) -> Overlay {
 pub enum Target {
     HomeFilter(Vec<nori_core::home::HomeFilter>),
     Setting(String),
+    /// AutoMix or autofill of the queue shown, on the device playing it.
+    QueueSetting(String),
     DownloadLocation,
     MoveDownloads(Option<String>),
     /// A new group's name.
@@ -2768,6 +2775,7 @@ impl Target {
     pub fn cmd(self, value: String) -> Option<Cmd> {
         match self {
             Target::Setting(name) => Some(Cmd::Setting(name, value)),
+            Target::QueueSetting(name) => Some(Cmd::QueueSetting(name, value)),
             Target::DownloadLocation | Target::MoveDownloads(_) => None,
             Target::Device => Some(Cmd::Device(value)),
             Target::Preset => value.parse().ok().map(|i| Cmd::Sound(SoundToolCmd::Preset(i))),
@@ -7969,9 +7977,15 @@ impl App {
         }
     }
 
-    /// AutoMix and autofill as the queue offers them, with whether each is on; none for a jam guest.
+    /// AutoMix and autofill as the queue offers them, with whether each is on: the playing device's, none for a
+    /// jam guest.
     pub fn queue_settings(&self) -> Vec<(crate::settings_view::Row, bool)> {
-        crate::settings_view::queue_settings(&self.prefs, self.guest())
+        let modes = match (self.guest(), &self.devices.active) {
+            (true, _) => None,
+            (_, Some(_)) => self.devices.modes.clone(),
+            (_, None) => Some(nori_core::settings_model::queue_modes(&self.prefs)),
+        };
+        crate::settings_view::queue_settings(&self.prefs, modes)
     }
 
     /// The choice of the queue's setting `i`, as Settings opens it.

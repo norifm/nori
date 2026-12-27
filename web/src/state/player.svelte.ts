@@ -525,7 +525,8 @@ class Player {
         else if (n.what === "songsFailed") ui.say(W.songsFailed);
         else if (n.what === "starFailed") ui.say(W.starFailed(n.error));
         else if (n.what === "indexStopped") ui.say(W.indexStopped(n.error));
-      } else if (s.kind === "reachable" && !s.ok) ui.say(W.offline);
+      } else if (s.kind === "settings") ui.settingsRev++;
+      else if (s.kind === "reachable" && !s.ok) ui.say(W.offline);
       else if (s.kind === "signedOut") {
         const named = async (id: string) => (JSON.parse(await ask<string>("profile", id)) as Profile).server || W.subsonic;
         void ui.loginsRefused(s.profiles as string[], named).then((id) => id && (location.hash = `${href("settings", "Servers")}/${encodeURIComponent(id)}`)).catch(unlessElsewhere);
