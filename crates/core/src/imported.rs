@@ -42,13 +42,21 @@ struct Kept {
 }
 
 impl Core {
+    fn import_paused(&self, c: &rusqlite::Connection, mixed: bool, id: &str) -> crate::Result<bool> {
+        Ok(!mixed && self.provider().subsonic_api() && crate::providers::subsonic::server::playlist_delete_pending(c, id)?)
+    }
+
     fn import_kept(&self, mixed: bool, id: &str) -> crate::Result<Option<Kept>> {
         let c = self.db.lock();
         let row = c
             .prepare_cached("SELECT link, songs FROM imported_playlists WHERE server=sid() AND mixed=?1 AND id=?2")?
             .query_row(params![mixed, id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
             .optional()?;
-        Ok(row.map(|(link, songs)| Kept { link, songs: serde_json::from_str(&songs).unwrap_or_default() }))
+        let Some((link, songs)) = row else { return Ok(None) };
+        if self.import_paused(&c, mixed, id)? {
+            return Ok(None);
+        }
+        Ok(Some(Kept { link, songs: serde_json::from_str(&songs).unwrap_or_default() }))
     }
 
     fn import_keep(&self, mixed: bool, id: &str, link: &str, songs: &[Imported], checked_ms: i64) -> crate::Result<()> {
@@ -57,6 +65,16 @@ impl Core {
             "INSERT OR REPLACE INTO imported_playlists(server, mixed, id, link, songs, checked_ms) VALUES(sid(), ?1, ?2, ?3, ?4, ?5)",
             params![mixed, id, link, songs, checked_ms],
         )?;
+        Ok(())
+    }
+
+    /// An update or review can finish after the playlist was deleted. Only creation may insert a link.
+    fn import_updated(&self, mixed: bool, id: &str, link: &str, songs: &[Imported]) -> crate::Result<()> {
+        let songs = serde_json::to_string(songs).unwrap_or_default();
+        let c = self.db.lock();
+        if !self.import_paused(&c, mixed, id)? {
+            c.execute("UPDATE imported_playlists SET songs=?4, checked_ms=?5 WHERE server=sid() AND mixed=?1 AND id=?2 AND link=?3", params![mixed, id, link, songs, db::now_ms()])?;
+        }
         Ok(())
     }
 
@@ -74,7 +92,7 @@ impl Core {
     }
 }
 
-/// Stop following a deleted playlist, in the deletion transaction for a mixed playlist.
+/// Stop following a deleted playlist, in the same transaction as its mixed playlist or queued delete.
 pub(crate) fn forget(c: &rusqlite::Connection, mixed: bool, id: &str) -> crate::Result<()> {
     c.execute("DELETE FROM imported_playlists WHERE server=sid() AND mixed=?1 AND id=?2", params![mixed, id])?;
     Ok(())
@@ -145,7 +163,7 @@ impl Client {
         if !added.is_empty() {
             self.clone().playlist_change(playlist.clone(), PlaylistChange::Add { songs: added }).await?;
         }
-        owner.core.import_keep(mixed, &playlist.id, &kept.link, &kept.songs, db::now_ms())?;
+        owner.core.import_updated(mixed, &playlist.id, &kept.link, &kept.songs)?;
         Ok(())
     }
 
@@ -213,7 +231,7 @@ impl Client {
             }
         }
         let ask = if asking { imported::asking(&mut plan.kept) } else { Vec::new() };
-        owner.core.import_keep(mixed, &playlist.id, &kept.link, &plan.kept, db::now_ms())?;
+        owner.core.import_updated(mixed, &playlist.id, &kept.link, &plan.kept)?;
         // Only now: songs found that could not be added are looked for again the next time.
         if all {
             owner.core.kv_put(&searched_key, &db::now_ms().to_string());
@@ -321,6 +339,108 @@ mod tests {
         fake.answer(OK);
         block(c.clone().playlist_change(p1.clone(), PlaylistChange::Delete)).unwrap();
         assert!(!c.clone().playlist_imported(p1));
+    }
+
+    #[test]
+    fn a_queued_deletion_pauses_the_import_until_the_server_answers() {
+        let (c, fake) = client(NetProfile { url: "http://s".into(), ..Default::default() });
+        let dir = nori_testdir::TempDir::new("queued-delete");
+        c.core.session.settings.open(&dir.join("app.db").to_string_lossy()).unwrap();
+        c.core.session.settings.edit_by_name("updateImports", "true").unwrap();
+        let p = crate::Playlist { id: "p1".into(), ..Default::default() };
+        let songs = imported::reviewed(vec![entry("A"), entry("B")], &[ImportPick::Found { song: song("a", "A", "Band", "", "", 0) }, ImportPick::Missing]);
+        c.core.import_keep(false, &p.id, LINK, &songs, 0).unwrap();
+        let delete = || {
+            fake.fail(crate::transport::FailureKind::Connect);
+            block(c.clone().playlist_change(p.clone(), PlaylistChange::Delete)).unwrap();
+            assert_eq!(c.unsent().unwrap().waiting, 1);
+            assert!(!c.clone().playlist_imported(p.clone()));
+        };
+        delete();
+        let requests = fake.asked().len();
+        assert_eq!(block(c.clone().imports_update_due()), 0);
+        block(c.clone().playlist_import_update(p.clone())).unwrap();
+        let ask = vec![ImportAsk { at: 1, entry: entry("B") }];
+        let picks = vec![ImportPick::Found { song: song("b", "B", "Band", "", "", 0) }];
+        block(c.clone().playlist_import_answer(p.clone(), ask, picks)).unwrap();
+        assert_eq!(fake.asked().len(), requests);
+
+        fake.answer(r#"{"subsonic-response":{"status":"failed","error":{"code":50,"message":"Forbidden"}}}"#);
+        block(c.flush_pending()).unwrap();
+        assert_eq!(c.unsent().unwrap().dropped, 1);
+        assert!(c.clone().playlist_imported(p.clone()));
+        let kept = c.core.import_kept(false, &p.id).unwrap().unwrap();
+        assert_eq!((kept.link.as_str(), kept.songs), (LINK, songs));
+        // Only the imported song that left the list comes out, leaving the one added by hand.
+        for answer in [embed(&[]), playlist_songs(&["mine", "a"]), playlist_songs(&["mine", "a"]), OK.into()] {
+            fake.answer(&answer);
+        }
+        assert_eq!(block(c.clone().playlist_import_update(p.clone())).unwrap(), ImportUpdated::Done { added: 0, removed: 1, ask: Vec::new() });
+        assert!(fake.asked().last().unwrap().contains("songIndexToRemove=1"));
+
+        // A temporary failure past the queue's age limit also leaves the import in place.
+        delete();
+        c.core.db.lock().execute("UPDATE pending SET queued_ms=0", []).unwrap();
+        fake.answers.lock().push_back(Ok((502, vec![])));
+        block(c.flush_pending()).unwrap();
+        assert_eq!(c.unsent().unwrap().dropped, 2);
+        assert!(c.clone().playlist_imported(p.clone()));
+
+        delete();
+        fake.answer(OK);
+        block(c.flush_pending()).unwrap();
+        assert_eq!(c.unsent().unwrap().waiting, 0);
+        assert!(!c.clone().playlist_imported(p));
+    }
+
+    #[test]
+    fn a_pending_delete_matches_only_its_source_and_playlist_beyond_the_first_batch() {
+        let dir = nori_testdir::TempDir::new("import-owners");
+        let open = |server: &str| Core::new(dir.join("nori.db").display().to_string(), server.into(), Default::default()).unwrap();
+        let (a, b) = (open("a"), open("b"));
+        let id = "p\"1";
+        a.import_keep(false, id, LINK, &[], 0).unwrap();
+        a.import_keep(true, id, LINK, &[], 0).unwrap();
+        a.import_keep(false, "p", LINK, &[], 0).unwrap();
+        b.import_keep(false, id, LINK, &[], 0).unwrap();
+        let params = [("id".into(), id.into())];
+        for _ in 0..200 {
+            a.pending_add("star", &params).unwrap();
+        }
+        assert!(a.import_kept(false, id).unwrap().is_some());
+        a.pending_add("deletePlaylist", &params).unwrap();
+        assert!(a.import_kept(false, id).unwrap().is_none());
+        assert!(a.import_kept(true, id).unwrap().is_some());
+        assert!(a.import_kept(false, "p").unwrap().is_some());
+        assert!(b.import_kept(false, id).unwrap().is_some());
+
+        let fake = Arc::new(crate::client::tests::Fake::default());
+        fake.route("/rest/", OK);
+        let client = Client::new(a.clone(), fake, Default::default());
+        block(client.flush_pending()).unwrap();
+        assert!(!a.pending_any().unwrap());
+        assert!(a.import_kept(false, id).unwrap().is_none());
+        assert!(a.import_kept(true, id).unwrap().is_some());
+        assert!(b.import_kept(false, id).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_review_finishing_after_deletion_does_not_restore_the_import() {
+        let (c, fake) = client(NetProfile { url: "http://s".into(), ..Default::default() });
+        let p = crate::Playlist { id: "p1".into(), ..Default::default() };
+        let songs = imported::reviewed(vec![entry("A")], &[ImportPick::Missing]);
+        c.core.import_keep(false, &p.id, LINK, &songs, 0).unwrap();
+        let ask = vec![ImportAsk { at: 0, entry: entry("A") }];
+        let picks = vec![ImportPick::Found { song: song("a", "A", "Band", "", "", 0) }];
+        *fake.held_route.lock() = Some("updatePlaylist".into());
+        let mut review = std::pin::pin!(c.clone().playlist_import_answer(p.clone(), ask, picks));
+        assert!(std::future::Future::poll(review.as_mut(), &mut std::task::Context::from_waker(std::task::Waker::noop())).is_pending());
+        fake.answer(OK);
+        block(c.clone().playlist_change(p.clone(), PlaylistChange::Delete)).unwrap();
+        fake.answer(OK);
+        fake.release();
+        block(review).unwrap();
+        assert!(!c.playlist_imported(p));
     }
 
     /// Many songs gone from the list leave the playlist in one request.
