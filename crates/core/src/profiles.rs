@@ -87,6 +87,13 @@ pub struct OutputArrival {
     pub id: u64,
 }
 
+impl OutputArrival {
+    /// Before the engine reports its first output, the platform may already know the route.
+    pub fn matches(&self, output: &str) -> bool {
+        self.name.as_deref().is_none_or(|name| name == output)
+    }
+}
+
 impl Core {
     /// Change the playing profile and load its sound before another arrival can save its edits.
     pub fn device_arrive_with<T>(&self, output: String, load: impl FnOnce(&OutputArrival, DeviceEffect) -> T) -> Option<T> {
@@ -189,7 +196,7 @@ impl Client {
     }
 
     fn current_output(&self, arrival: &OutputArrival, output: &str) -> bool {
-        arrival.name.as_deref().is_none_or(|name| name == output) && self.core.output_current(arrival)
+        arrival.matches(output) && self.core.output_current(arrival)
     }
 
     /// None means try the next entry. A superseded arrival ends the search without any effect.

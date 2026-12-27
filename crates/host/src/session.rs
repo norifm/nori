@@ -19,7 +19,7 @@ use nori_core::rules::{queue_keep, BridgeStep, QueueMoment};
 use nori_core::search::{SearchSession, SearchView};
 pub use nori_core::sources::{PlaylistChange, PlaylistChanged};
 use nori_core::update::UpdateCheck;
-use nori_core::settings::{SavedServer, SettingChange, StoredPrefs};
+use nori_core::settings::{SavedServer, SettingChange, SoundError, StoredPrefs};
 use nori_core::settings_store::{APPLY_AUDIO, APPLY_GAIN, CACHE_LIMIT, PLAYER, REPLAN, SOUND};
 use nori_core::transport::{block_on, Exchange, FailureKind, NetError, Transport, TransportError, TransportResponse};
 use nori_tasks::Tasks;
@@ -1958,6 +1958,23 @@ impl Handle {
             }) else { return };
             let (me, output) = (self.clone(), output.to_string());
             self.run(async move { me.device_curve(arrival, output).await });
+        }
+    }
+
+    /// An explicit device picker choice. None for an intentionally inactive device, whose
+    /// binding can be saved across a route change. A live choice belongs to one connection.
+    pub fn adopt_curve(&self, output: String, name: String, text: String, live: Option<&OutputArrival>) -> Option<Result<(), SoundError>> {
+        if live.is_some_and(|a| !a.matches(&output)) {
+            return None;
+        }
+        let save = |arrival: &OutputArrival| {
+            let effect = self.core.device_adopt(output, name, text, live.is_some())?;
+            self.curve_sound(arrival, &effect);
+            Ok(())
+        };
+        match live {
+            Some(arrival) => self.core.with_output(arrival, || save(arrival)),
+            None => self.core.with_current_output(save),
         }
     }
 

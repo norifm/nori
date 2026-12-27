@@ -2074,10 +2074,12 @@ mod tests {
         arrive(BUDS);
         let before = profiles();
         let route = std::cell::Cell::new(BUDS);
-        let pick = |during: &dyn Fn()| pick_curve(BUDS.into(), "Buds EQ".into(), || route.get().into(), |_| {
-            during();
-            Ok(Some(PRESET.into()))
-        });
+        let pick = |during: &dyn Fn()| {
+            pick_curve(BUDS.into(), "Buds EQ".into(), || route.get().into(), |_| {
+                during();
+                Ok(Some(PRESET.into()))
+            })
+        };
 
         // The audio session can know the new route before the engine sees it.
         assert!(pick(&|| route.set(&speaker)).is_null());
@@ -2103,6 +2105,9 @@ mod tests {
 
         // Choosing an inactive device still saves its binding without loading it.
         route.set(&speaker);
+        arrive(&speaker);
+        assert!(pick(&open).is_null());
+        assert_eq!(profiles(), before);
         arrive(&speaker);
         assert_eq!(answer(pick(&|| {}))["value"], true);
         assert!(profiles().iter().any(|p| p.name == "Buds EQ" && p.outputs == [BUDS]));

@@ -230,15 +230,18 @@ pub unsafe extern "C" fn nori_ios_device_adopt(
 }
 
 pub(crate) fn pick_curve(output: String, name: String, route: impl Fn() -> String, fetch: impl FnOnce(&Client) -> NetResult<Option<String>>) -> *mut c_char {
-    let live = output == route();
-    let Some((client, _)) = server() else { return std::ptr::null_mut() };
-    fetched(fetch(&client), |text| {
-        with_session(|s| {
-            let effect = s.core.device_adopt(output.clone(), name, text, live)?;
-            s.device_effect(&output, effect);
-            Ok(())
+    // Keep the originating session, even if the user reopens while the request is away.
+    with_session(|s| {
+        let Some(arrival) = s.core.output_arrival() else { return std::ptr::null_mut() };
+        let live = output == route();
+        fetched(fetch(&s.client), |text| {
+            // The system can switch routes before the engine receives its device command.
+            if live && output != route() {
+                return None;
+            }
+            s.adopt_curve(output, name, text, live.then_some(&arrival))
         })
-    })
+    }).unwrap_or(std::ptr::null_mut())
 }
 
 /// Takes `output` out of the list with whatever was chosen for it.
