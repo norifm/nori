@@ -2796,6 +2796,25 @@ fn id3_tag_is_skipped() {
 }
 
 #[test]
+fn a_refill_keeps_a_pause_that_faded_into_the_end() {
+    let a = music(1.0, 23);
+    let rig = Rig::new(&[("a", &a)], prefs_off(), Settings { fade_ms: 150, ..Settings::default() });
+    rig.engine.play_at(0, 0);
+    assert!(rig.wait_for(5, |r| r.heard.lock().len() >= a.len() * 95 / 100));
+    rig.engine.pause();
+    rig.run(500);
+    let before = rig.heard.lock().len();
+    let end = rig.queue.lock().seqs()[0];
+    rig.queue.lock().insert(1, vec![ItemKey::own("a")], nori_player::playlist::Hand::Auto);
+    rig.engine.queue_changed();
+    rig.engine.resume_after_refill(end);
+    rig.run(2_000);
+    assert_eq!(rig.heard.lock().len(), before, "the pause still stands after the fade");
+    rig.engine.next();
+    assert!(rig.wait_for(5, |r| r.heard.lock().len() >= before + a.len()));
+}
+
+#[test]
 fn a_refill_respects_a_pause_or_refused_replay_at_the_end() {
     let a = music(1.0, 23);
     for action in ["pause", "play", "seek"] {

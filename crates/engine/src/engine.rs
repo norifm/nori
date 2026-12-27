@@ -1712,6 +1712,8 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             State::Playing => Playback::Playing,
             State::Paused if self.pausing() => self.playback,
             State::Paused => Playback::Paused,
+            // The final samples can run out before a requested pause finishes fading.
+            State::Ended if self.pausing() => Playback::StoppedAtEnd,
             State::Ended => Playback::Exhausted,
         };
         self.set(to);
