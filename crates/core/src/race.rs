@@ -119,14 +119,26 @@ impl LyricsShown for Screen {
         nori_lyrics::stretched::mend(&mut pick.lyrics);
         pick.lyrics.timing = nori_lyrics::timing::with_yours(pick.lyrics.timing, self.core.lyrics_yours(&self.song_id, &pick));
         if self.put(pick.clone()) {
-            if pick.lyrics.synced && pick.lyrics.timing != nori_model::LyricsTiming::NotChecked {
-                self.core.analysis_sung(&self.song_id, &pick.lyrics);
-            }
+            self.core.apply_lyrics(&self.song_id, &pick, LyricsUpdate::Answer { own: self.own });
             if self.own {
-                self.core.lyrics_shown_here(&self.song_id, pick);
+                self.core.lyrics_changed_here();
             }
         }
     }
+}
+
+enum LyricsUpdate {
+    Answer { own: bool },
+    Edit,
+}
+
+/// The timing preference key omits individual word times. Include them here because
+/// they can move a vocal phrase. Lyrics serialization already omits the offset.
+fn sung_words(pick: &LyricsPick) -> String {
+    let source = format!("{:?}", pick.origin);
+    let lyrics = nori_lyrics::formats::to_cache(&pick.lyrics);
+    let hash = source.bytes().chain(lyrics.bytes()).fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3));
+    format!("{hash:016x}")
 }
 
 /// The lyrics a view here showed last for its own playback, sent with this device's state to those
@@ -135,6 +147,29 @@ impl LyricsShown for Screen {
 pub(crate) struct ShownHere {
     last: parking_lot::Mutex<Option<(ItemKey, LyricsPick)>>,
     moved: nori_tasks::Notify,
+}
+
+enum Retimed {
+    Shown,
+    Unpublished,
+    Replaced,
+}
+
+impl ShownHere {
+    fn retime(&self, id: &ItemKey, edit: &mut LyricsPick) -> Retimed {
+        let mut last = self.last.lock();
+        let Some((_, current)) = last.as_mut().filter(|(song, _)| song == id) else { return Retimed::Unpublished };
+        // A better answer can arrive while the edit is saved. Only the timing may differ.
+        let timing = edit.lyrics.timing;
+        edit.lyrics.timing = current.lyrics.timing;
+        let same = *current == *edit;
+        edit.lyrics.timing = timing;
+        if !same {
+            return Retimed::Replaced;
+        }
+        current.lyrics.timing = timing;
+        Retimed::Shown
+    }
 }
 
 impl Core {
@@ -148,10 +183,61 @@ impl Core {
         self.lyrics_here.moved.notify();
     }
 
-    fn lyrics_shown_here(&self, id: &ItemKey, pick: LyricsPick) {
-        *self.lyrics_here.last.lock() = Some((id.clone(), pick));
+    /// Publish an answer under the same source lock that orders AutoMix writes. A lookup
+    /// elsewhere or an edit may only contribute if it agrees with the view playing this song.
+    fn publish_lyrics(&self, id: &ItemKey, pick: &LyricsPick, update: &LyricsUpdate) -> bool {
+        let mut last = self.lyrics_here.last.lock();
+        if matches!(update, LyricsUpdate::Answer { own: true }) {
+            *last = Some((id.clone(), pick.clone()));
+            return true;
+        }
+        last.as_ref().is_none_or(|(song, current)| song != id || current == pick)
+    }
+
+    /// Keep the latest answer for each song with its phrases. Another song can take the
+    /// shared view while an edit is being saved, without superseding this song's answer.
+    fn apply_lyrics(&self, song_id: &ItemKey, pick: &LyricsPick, update: LyricsUpdate) {
+        match self.keep_sung(song_id, pick, update) {
+            Ok(true) => self.session.planner.analyses_changed(),
+            Ok(false) => {}
+            Err(e) => crate::alog::info(&format!("lyrics: where {song_id} is sung not kept: {e}")),
+        }
+    }
+
+    fn keep_sung(&self, song_id: &ItemKey, pick: &LyricsPick, update: LyricsUpdate) -> rusqlite::Result<bool> {
+        let edit = matches!(update, LyricsUpdate::Edit);
+        let lyrics = &pick.lyrics;
+        let Some(db) = self.rows(&song_id.source).filter(|_| lyrics.synced || edit) else {
+            self.publish_lyrics(song_id, pick, &update);
+            return Ok(false);
+        };
+        let spans = (edit || lyrics.timing != nori_model::LyricsTiming::NotChecked).then(|| nori_lyrics::sync::sung_phrases(lyrics, lyrics.timing));
+        let words = sung_words(pick);
+        let mut db = db.lock();
+        if !self.publish_lyrics(song_id, pick, &update) {
+            return Ok(false);
+        }
+        let tx = db.transaction()?;
+        let key = format!("sung_words|{}", song_id.id);
+        let previous = crate::db::kv_get(&tx, &key)?;
+        if previous.as_ref() != Some(&words) {
+            if edit && previous.is_some() {
+                return Ok(false);
+            }
+            crate::db::kv_put(&tx, &key, &words)?;
+        }
+        let changed = match spans {
+            Some(spans) => nori_automix::store::put_sung(&tx, &song_id.id, &spans)?,
+            None => false,
+        };
+        tx.commit()?;
+        Ok(changed)
+    }
+
+    fn lyrics_changed_here(&self) {
         self.lyrics_moved();
-        if let Some(remote) = self.remote.lock().upgrade() {
+        let remote = self.remote.lock().upgrade();
+        if let Some(remote) = remote {
             remote.lyrics_changed();
         }
     }
@@ -466,10 +552,14 @@ impl Core {
         if let Err(e) = kept {
             crate::alog::info(&format!("lyrics: timing not kept: {e}"));
         }
-        self.analysis_sung(&song_id, &pick.lyrics);
-        let shown_here = self.lyrics_here(&song_id).is_some_and(|p| p.origin == pick.origin && p.lyrics.lines == pick.lyrics.lines);
-        if shown_here {
-            self.lyrics_shown_here(&song_id, pick.clone());
+        let changed = match self.lyrics_here.retime(&song_id, &mut pick) {
+            Retimed::Shown => true,
+            Retimed::Unpublished => false,
+            Retimed::Replaced => return pick,
+        };
+        self.apply_lyrics(&song_id, &pick, LyricsUpdate::Edit);
+        if changed {
+            self.lyrics_changed_here();
         }
         pick
     }
@@ -861,6 +951,89 @@ pub(crate) mod tests {
         assert_eq!(c.core.lyrics_nudge(ItemKey::own(s.id.clone()), shown(), 0).lyrics.timing, LyricsTiming::NotChecked);
         assert_eq!(start(), 12_345, "reset restores the measured vocal");
         assert_eq!(shown().lyrics.timing, LyricsTiming::NotChecked, "reset is forgotten for good");
+    }
+
+    fn vocal_view() -> (Arc<Client>, ItemKey, super::Screen) {
+        let (c, _) = setup();
+        let id = ItemKey::own("nudged");
+        let measured = crate::TrackAnalysis { song_id: id.id.clone(), duration_ms: 20_000, vocal_start_ms: 500, ..Default::default() };
+        nori_automix::store::put(&c.core.db.lock(), &measured).unwrap();
+        let screen = super::Screen::new(Arc::new(Unseen), c.core.clone(), id.clone(), true);
+        (c, id, screen)
+    }
+
+    fn vocal_start(c: &Client, id: &ItemKey) -> i64 {
+        nori_automix::store::get_with_lyrics(&c.core.db.lock(), &id.id).unwrap().unwrap().vocal_start_ms
+    }
+
+    fn vocal_answer(start_ms: i64, timing: LyricsTiming) -> LyricsPick {
+        let line = nori_model::LyricLine { start_ms, end_ms: start_ms + 1_000, text: "the first line".into(), ..Default::default() };
+        LyricsPick { lyrics: Lyrics { synced: true, lines: vec![line], timing, ..Default::default() }, origin: LyricsOrigin::Server }
+    }
+
+    #[test]
+    fn a_late_nudge_cannot_replace_or_clear_newer_vocal_phrases() {
+        use futures_util::FutureExt;
+
+        let (c, id, screen) = vocal_view();
+        let start = || vocal_start(&c, &id);
+        let old = vocal_answer(2_000, LyricsTiming::NotChecked);
+        screen.show(old.clone());
+        let current = vocal_answer(8_000, LyricsTiming::Automatic { ms: 300 });
+        screen.show(current.clone());
+        assert_eq!(start(), 7_700);
+
+        let changed = c.core.lyrics_here.moved.notified();
+        let edited = c.core.lyrics_nudge(id.clone(), old.clone(), 1);
+        assert_eq!(start(), 7_700, "a late edit cannot move the vocal");
+        assert_eq!(c.core.lyrics_yours(&id, &old), Some(edited.lyrics.timing.offset_ms()));
+        assert_eq!(c.core.lyrics_yours(&id, &current), None);
+        c.core.lyrics_nudge(id.clone(), edited, 0);
+        assert_eq!(start(), 7_700, "a late reset cannot clear it either");
+        assert_eq!(c.core.lyrics_yours(&id, &old), None);
+        assert_eq!(c.core.lyrics_here(&id), Some(current.clone()));
+        assert!(changed.now_or_never().is_none(), "neither edit wakes followers");
+
+        let moved = c.core.lyrics_nudge(id.clone(), current, 1);
+        assert_eq!(start(), 8_000 - moved.lyrics.timing.offset_ms());
+        assert_eq!(c.core.lyrics_here(&id), Some(moved));
+    }
+
+    #[test]
+    fn a_reset_already_accepted_still_reaches_automix_after_the_song_changes() {
+        let (c, id, screen) = vocal_view();
+        let checked = vocal_answer(8_000, LyricsTiming::Automatic { ms: 300 });
+        screen.show(checked.clone());
+        let mut reset = c.core.lyrics_nudge(id.clone(), checked, 1);
+        assert_ne!(vocal_start(&c, &id), 7_700);
+
+        // Pause the reset between updating the lyrics shown here and storing the phrases.
+        reset.lyrics.timing = nori_lyrics::timing::nudged(reset.lyrics.timing, 0);
+        let key = nori_lyrics::timing::key(&id.text(), &reset.origin, &reset.lyrics);
+        crate::db::kv_delete(&c.core.db.lock(), &key).unwrap();
+        assert!(matches!(c.core.lyrics_here.retime(&id, &mut reset), Retimed::Shown));
+        let next = super::Screen::new(Arc::new(Unseen), c.core.clone(), ItemKey::own("next"), true);
+        next.show(vocal_answer(4_000, LyricsTiming::NotChecked));
+        c.core.apply_lyrics(&id, &reset, LyricsUpdate::Edit);
+        assert_eq!(vocal_start(&c, &id), 7_700);
+    }
+
+    #[test]
+    fn changing_songs_does_not_make_an_old_answer_current_again() {
+        let (c, id, screen) = vocal_view();
+        let old = vocal_answer(2_000, LyricsTiming::NotChecked);
+        screen.show(old.clone());
+        screen.show(vocal_answer(8_000, LyricsTiming::Automatic { ms: 300 }));
+        let other = ItemKey::own("next");
+        let next = super::Screen::new(Arc::new(Unseen), c.core.clone(), other.clone(), true);
+        let shown = vocal_answer(4_000, LyricsTiming::NotChecked);
+        next.show(shown.clone());
+        let edited = c.core.lyrics_nudge(id.clone(), old.clone(), 1);
+        assert_eq!(vocal_start(&c, &id), 7_700);
+        assert_eq!(c.core.lyrics_yours(&id, &old), Some(edited.lyrics.timing.offset_ms()));
+        c.core.lyrics_nudge(id.clone(), edited, 0);
+        assert_eq!(vocal_start(&c, &id), 7_700);
+        assert_eq!(c.core.lyrics_here(&other), Some(shown));
     }
 
     #[test]
