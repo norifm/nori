@@ -31,6 +31,8 @@ pub fn watched(after_crash: &mut dyn FnMut()) -> Option<i32> {
     let mut crashes: Vec<Instant> = Vec::new();
     loop {
         let mut app = Command::new(&exe);
+        #[cfg(windows)]
+        app.env("NORI_WATCHER_PID", std::process::id().to_string());
         app.args(std::env::args_os().skip(1)).env(WATCHED, crashes.len().to_string());
         #[cfg(target_os = "linux")]
         // SAFETY: only an async-signal-safe call between fork and exec.

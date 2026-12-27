@@ -682,7 +682,7 @@ fn worded(s: Said) -> Option<Msg> {
         // No computer says its network is metered.
         Said::DownloadMobile(..) => return None,
         Said::Update(found) => match found {
-            UpdateFound::Newer { version, page } => note(tr("nori {version} is out: {page}").replace("{version}", &version).replace("{page}", &page), false),
+            UpdateFound::Newer { version, page } | UpdateFound::Installer(nori_core::update::AppUpdate { version, page, .. }) => note(tr("nori {version} is out: {page}").replace("{version}", &version).replace("{page}", &page), false),
             UpdateFound::Latest(latest) => note(crate::text::android_form(tr("You have the latest version (%1$s)"), &latest), false),
             UpdateFound::Failed(e) => note(crate::text::update_failed(&e), true),
         },

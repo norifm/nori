@@ -405,6 +405,31 @@ class MacCrossBuild(unittest.TestCase):
             self.builder["confirm_cross_tests"](True)
 
 
+class DesktopUpdates(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("openssl") and shutil.which("sha256sum"), "requires release signing tools")
+    def test_signing_covers_every_desktop_target_and_binds_the_filename(self):
+        if not subprocess.check_output(["openssl", "version"]).startswith((b"OpenSSL 3", b"OpenSSL 4")):
+            self.skipTest("requires OpenSSL 3 or newer")
+        key = subprocess.check_output(["openssl", "genpkey", "-algorithm", "ED25519"])
+        public = subprocess.check_output(["openssl", "pkey", "-pubout", "-outform", "DER"], input=key)
+        env = dict(os.environ, NORI_DESKTOP_UPDATE_PRIVATE_KEY=key.decode(), NORI_DESKTOP_UPDATE_PUBLIC_KEY=public[-32:].hex())
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            suffixes = ["windows-x86_64-setup.exe", "macos-aarch64.dmg", "macos-x86_64.dmg", "linux-aarch64.AppImage", "linux-x86_64.AppImage"]
+            for suffix in suffixes:
+                (root / f"nori-desktop-{VERSION}-{suffix}").write_bytes(b"fixture")
+            subprocess.run([ROOT / "tools/host-release/sign-update.sh", root], env=env, check=True)
+            signatures = list(root.glob("*.sig"))
+            self.assertEqual(len(signatures), len(suffixes))
+            (root / "public.der").write_bytes(public)
+            for sig in signatures:
+                name = sig.name.removesuffix(".sig")
+                manifest = root / "manifest"
+                manifest.write_bytes(f"{hashlib.sha256(b'fixture').hexdigest()}  {name}\n".encode())
+                subprocess.run(["openssl", "pkeyutl", "-verify", "-rawin", "-pubin", "-keyform", "DER", "-inkey", root / "public.der",
+                                "-in", manifest, "-sigfile", sig], check=True, stdout=subprocess.DEVNULL)
+
+
 class WindowsPackaging(unittest.TestCase):
     def test_checksum_names_work_with_unix_readers(self):
         tools = ROOT / "tools/host-release"

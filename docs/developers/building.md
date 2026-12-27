@@ -770,7 +770,7 @@ you lose the key, every user must remove the app before the next release install
   architecture is cross-compiled and checked under emulation.
 - Windows (x86-64): a portable ZIP per client and a per-user desktop installer built with Inno Setup 6.
   The installer adds a Start menu shortcut and keeps the app separate from its data so uninstalling
-  leaves the library and settings in place. The installer itself is unsigned. A published release's
+  leaves the library and settings in place. The installer has no Authenticode signature. A published release's
   executables are signed through SignPath once it is set up (below). Nightlies stay unsigned. Both
   formats include the Visual C++ runtime DLLs the executable imports. The package check rejects
   ZIPs missing any of them (`tools/host-release/pe.py`).
@@ -778,6 +778,33 @@ you lose the key, every user must remove the app before the next release install
 On Linux, install Docker's binfmt handlers once:
 `docker run --privileged --rm tonistiigi/binfmt --install arm64,amd64`. A Linux host builds the Mac
 packages in Docker but cannot run them, so it checks only their signatures and the DMG's contents.
+
+### Enable desktop updates
+
+Generate an Ed25519 key once on a trusted machine with OpenSSL 3 or newer. Keep the private key
+outside the checkout. Back it up so installed clients can verify future releases.
+
+```sh
+umask 077
+openssl genpkey -algorithm ED25519 -out desktop-update.pem
+openssl pkey -in desktop-update.pem -pubout -outform DER | tail -c 32 | xxd -p -c 64
+```
+
+Set the repository variable `NORI_DESKTOP_UPDATE_PUBLIC_KEY` to the 64 hex digits and the Actions
+secret `NORI_DESKTOP_UPDATE_PRIVATE_KEY` to the entire PEM file. Publish through Full release on
+`master`. Desktop builds embed the public key. The release job signs each package's SHA-256
+checksum line, including its versioned filename, and publishes the detached `.sig` beside it.
+A missing or mismatched private key stops signing when the variable is set.
+
+Install the first enabled release manually. On the next signed release, choose **Update and restart**.
+The app verifies the signature before running the Windows installer, mounting the Mac disk image
+or replacing the Linux AppImage. On macOS, copy nori out of the disk image first. On macOS and
+Linux, the folder containing the app must be writable. Both Intel and Arm builds stay on their
+current architecture.
+
+Store builds continue to use their package manager. Windows ZIPs, Linux archives and Debian
+packages, sessions with `--data`, builds without the public key and releases without a signature
+keep the GitHub download link. The update key is independent of SignPath and Apple code signing.
 
 ### Sign the Windows executables
 

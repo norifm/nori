@@ -120,6 +120,8 @@ pub enum Msg {
     Ask { text: String, action: String, arrival: u64 },
     /// A newer nori is out: a note whose button opens its release `page`.
     Update { version: String, page: String },
+    Installer(nori_core::update::AppUpdate),
+    UpdateProgress(Arc<nori_engine::Cancel>, crate::update::Progress),
     /// Downloaded songs to offer an analysis: asked in a dialog, answered with
     /// [`nori_host::session::Handle::analyse_downloads`].
     AnalysisOffer(nori_core::automix::AnalysisOffer),
@@ -650,6 +652,7 @@ fn worded(s: Said) -> Msg {
         Said::Rules => Msg::Rules,
         Said::Syncing => Msg::Syncing,
         Said::Update(found) => match found {
+            UpdateFound::Installer(update) => Msg::Installer(update),
             UpdateFound::Newer { version, page } => Msg::Update { version, page },
             UpdateFound::Latest(latest) => note(crate::words::android_form(tr("You have the latest version (%1$s)"), &latest), false),
             UpdateFound::Failed(e) => note(crate::words::update_failed(&e), true),
