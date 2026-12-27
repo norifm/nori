@@ -47,6 +47,7 @@ impl ByteSource for Server {
 enum From {
     Server(Arc<Server>),
     File(PathBuf),
+    Browser(PathBuf, Arc<Server>),
 }
 
 /// What a unit decoded to: its samples, channels and rate.
@@ -100,8 +101,17 @@ impl Library for Songs {
         let source = match &self.0 {
             From::Server(s) => Source::Url { url: id.id.clone(), bytes: s.clone() },
             From::File(path) => Source::File(vec![path.clone()]),
+            From::Browser(path, _) => {
+                let path = path.clone();
+                Source::Opened(Arc::new(move || Ok(Box::new(std::fs::File::open(&path)?))))
+            }
         };
         Ok(Located { source, hint: None, duration_ms: Some((SECS * 1000.0) as i64), estimated: false, from_second: None })
+    }
+
+    fn after_file_error(&mut self, id: &ItemKey) -> Option<Located> {
+        let From::Browser(_, server) = &self.0 else { return None };
+        Songs(From::Server(server.clone())).locate(id).ok()
     }
 
     fn about(&self, id: &ItemKey) -> WindowSong {
@@ -188,6 +198,25 @@ fn a_passage_belongs_to_the_copy_it_was_made_from() {
     let _file = songs.open(&id, 0, Default::default()).unwrap_or_else(|(_, why)| panic!("{why}"));
     assert_eq!(p.done(), Some(false));
     assert!(songs.apart(&id, &Passage::new((1_000, 2_000))));
+}
+
+/// A browser can lose the file after preparing a passage. Its replacement
+/// on the server may have different timing for the same queue entry.
+#[test]
+fn the_browser_file_passage_does_not_follow_the_stream_fallback() {
+    let dir = nori_testdir::TempDir::new("apart-browser");
+    let path = dir.path().join("song.wav");
+    std::fs::write(&path, song()).unwrap();
+    let server = Arc::new(Server { song: song(), asked: AtomicU64::new(0) });
+    let library = Songs(From::Browser(path.clone(), server));
+    let mut songs = Sources::new(library, [50_000, 50_000, 0, 0, 1 << 30], Platform::default(), Waits::default(), std::thread::current(), Arc::default());
+    let id = ItemKey::own("b");
+    let p = Passage::new((1_000, 2_000));
+    assert!(songs.apart(&id, &p));
+    assert!(until("the file never finished", || p.done()));
+    std::fs::remove_file(path).unwrap();
+    let _stream = songs.open(&id, 0, Default::default()).unwrap_or_else(|(_, why)| panic!("{why}"));
+    assert_eq!(p.done(), Some(false));
 }
 
 /// A `sim::App` whose log the test reads.
