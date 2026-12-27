@@ -370,7 +370,10 @@ fn over_groove(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ear: &e
         if covered(&old, &heard) || heard.dip_db < old.dip_db.min(-12.0) - 2.0 { continue; }
         // Don't replace a short riser and a clean downbeat with a
         // scratch or sustained note that pushes the kick past the mix.
-        if before <= 0.0 && m.noise.is_some() && q.out_fade_end_ms <= free + 2 * span + STEP {
+        // Restoring a missing bar of the pickup can put the first
+        // word on the swap, with the recorded drop still to come.
+        let restored = before == 0.0 && b.drop_ms > first && (m.in_start_ms - q.in_start_ms) as f64 >= bar / 2.0;
+        if before <= 0.0 && !restored && m.noise.is_some() && q.out_fade_end_ms <= free + 2 * span + STEP {
             return None;
         }
         if let Some(clear) = release_riff(&q, a, b, ear, &old, line, span / 4) { return Some(clear); }
@@ -483,7 +486,7 @@ fn after_accent(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ear: &
 fn repeat_pickup(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ear: &ear::Ear, swap: BassSwap) -> Option<TransitionPlan> {
     let hold = m.held_back.filter(|h| h.part == Part::Voice)?;
     let first = b.vocal_start_ms - m.in_start_ms;
-    if first < 2 * STEP || m.out_unsung_from_ms.is_some() || !(60.0..=240.0).contains(&b.intro_bpm)
+    if first < 2 * STEP || !(60.0..=240.0).contains(&b.intro_bpm)
         || m.in_song_ms(hold.from_ms as f64) > (first + STEP) as f64 {
         return None;
     }
@@ -519,7 +522,10 @@ fn repeat_pickup(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ear: 
         let mut q = m.clone();
         if !place_pickup(&mut q, a, b, free.max(delay + STEP), delay, fade) { continue; }
         let at = q.wall_of_in_song((b.vocal_start_ms - q.in_start_ms) as f64).round() as i64;
-        if at < q.in_fade_end_ms || q.in_delay_ms + STEP >= q.out_fade_end_ms || at > q.out_fade_end_ms + bar.round() as i64 {
+        // A prepared backing leaves room for a reply only after
+        // the old vocal has actually dropped out on its own clock.
+        if at < q.in_fade_end_ms || q.in_delay_ms + STEP >= q.out_fade_end_ms || at > q.out_fade_end_ms + bar.round() as i64
+            || q.out_unsung_from_ms.is_some() && q.out_sung(at as f64) {
             continue;
         }
         if q.in_delay_ms + STEP > swap.at_ms {
