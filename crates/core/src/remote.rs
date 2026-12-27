@@ -5012,11 +5012,14 @@ impl Remote {
             // Older peers also announced playlist favorites kept only on their device.
             if mark.kind == crate::client::Starrable::Playlist && kept.seals_playlist_here(&mark.id) { continue }
             let paired = kept.core.paired_files().then(|| (mark.id.clone(), mark.on));
-            kept.core.mark_from_device(mark.kind, mark.id, mark.on, origin);
+            changed |= kept.core.mark_from_device(mark.kind, mark.id, mark.on, origin);
             let _ = kept.star_moved(mark.kind, paired);
-            changed = true;
         }
-        if changed { self.shown.marks_changed(); }
+        if changed { self.peer_mark_shown(); }
+    }
+
+    pub(crate) fn peer_mark_shown(&self) {
+        self.shown.marks_changed();
     }
 
     /// A like made here, of item `key`: shown in this device's state, and sent to nearby devices that keep
@@ -7647,6 +7650,10 @@ mod tests {
 
     struct Quiet;
     impl RemotePlayer for Quiet { fn apply(&self, _: Op) {} fn stop_cast(&self) {} }
+    impl crate::library::StarsShown for Quiet {
+        fn moved(&self) {}
+    }
+
     impl RemoteShown for Quiet {
         fn changed(&self) {}
         fn marks_changed(&self) {}
@@ -7934,19 +7941,116 @@ mod tests {
         assert_eq!(i.refused.get("laptop").copied(), Some(Refusal::OtherSource), "said why");
     }
 
+    fn with_nearby_phone(group: &Arc<Client>, dir: &nori_testdir::TempDir) -> (Arc<Remote>, Arc<Sends>) {
+        let mut prefs = group.core.session.settings.open(&dir.join("app.db").to_string_lossy()).unwrap();
+        prefs.remote_control = true;
+        group.core.session.settings.put(prefs);
+        let remote = Remote::new(group.clone(), RemoteMe { name: "T".into(), kind: DeviceKind::Desktop }, Arc::new(Quiet), Arc::new(Quiet), None, None);
+        let sends = Arc::new(Sends::default());
+        *remote.out.lock() = Some(Outbox(sends.clone()));
+        let member = Member { id: "phone".into(), name: "phone".into(), kind: DeviceKind::Phone, state: None };
+        remote.inner.lock().peers.push(Peer { tag: String::new(), clock: ClockSync::default(), library_marks: true, service: "phone".into(), bases: vec!["http://phone.test".into()], failed: 0, member, received: 0, since: None, poller: None, lost: false });
+        (remote, sends)
+    }
+
+    #[test]
+    fn overlapping_favorites_only_announce_a_confirmed_mark() {
+        use crate::client::{tests::{block, OK}, Starrable::Song};
+        use futures_util::FutureExt;
+        const REFUSED: &str = r#"{"subsonic-response":{"status":"failed","error":{"code":70,"message":"no"}}}"#;
+        let (dir, group, wire, _) = crate::sources::tests::saved_group();
+        let (remote, sends) = with_nearby_phone(&group, &dir);
+        let announced = || sends.queue.lock().waiting.drain(..).filter_map(|out| {
+            let Out::Send(_, out) = out else { return None };
+            let Some(Body::Command { op, .. }) = out.body else { return None };
+            let Op::LibraryMarks { marks } = *op else { return None };
+            Some(marks[0].on)
+        }).collect::<Vec<_>>();
+        let source = group.core.source("a").unwrap();
+        let press = |on| group.clone().star_in(Some("a".into()), Song, "1".into(), on, Arc::new(Quiet));
+        let shown = || source.core.starred(Song, "1", false);
+        let favorites = crate::cache_policy::Read::StarredItems;
+        wire.answer(r#"{"subsonic-response":{"status":"ok","starred2":{}}}"#);
+        block(source.read_each(favorites.clone(), |_| {})).unwrap();
+        for latest_first in [false, true] {
+            for (peer, removed, added, expected) in [
+                (Some(true), false, false, true),
+                (Some(false), false, false, false),
+                (None, false, false, true),
+                (Some(true), true, false, false),
+                (Some(true), false, true, true),
+                (Some(true), true, true, true),
+            ] {
+                source.core.stars.lock().insert(Song, "1".into(), true);
+                *wire.held.lock() = true;
+                let mut remove = std::pin::pin!(press(false));
+                assert!(remove.as_mut().now_or_never().is_none());
+                if let Some(on) = peer {
+                    remote.marked(vec![wire::LibraryMark { kind: Song, id: "1".into(), source: Some("a".into()), on }], MarkOrigin::Peer);
+                }
+                assert!(!shown());
+                let mut add = std::pin::pin!(press(true));
+                assert!(add.as_mut().now_or_never().is_none());
+                assert!(shown(), "the latest press shows immediately");
+                wire.release();
+                let mut answers = [(remove, removed), (add, added)];
+                if latest_first { answers.reverse(); }
+                for (i, (write, ok)) in answers.into_iter().enumerate() {
+                    wire.answer(if ok { OK } else { REFUSED });
+                    assert_eq!(block(write).is_ok(), ok);
+                    if i == 0 {
+                        assert_eq!(shown(), !latest_first || added, "the other press is still pending");
+                        assert!(source.star_on_its_way(&favorites).unwrap(), "keep cached reads until both writes finish");
+                    }
+                }
+                assert_eq!(announced(), [expected], "peer {peer:?}, latest first {latest_first}, removed {removed}, added {added}");
+                assert_eq!(shown(), expected);
+                assert!(!source.star_on_its_way(&favorites).unwrap());
+            }
+        }
+        remote.stop();
+    }
+
+    #[test]
+    fn canceling_a_favorite_reveals_the_peer_mark_to_observers_and_the_queue() {
+        use crate::client::Starrable::Song;
+        use futures_util::FutureExt;
+        struct Seen(Arc<crate::Core>, Mutex<Vec<bool>>);
+        impl RemoteShown for Seen {
+            fn changed(&self) {}
+            fn marks_changed(&self) {
+                assert!(self.0.starring.try_lock().is_some());
+                self.1.lock().push(self.0.starred(Song, "1", false));
+            }
+            fn jam_ended(&self, _: Option<String>) {}
+            fn jam_called(&self, _: JamCall) {}
+        }
+        let (client, wire) = crate::client::tests::client(crate::client::NetProfile { url: "http://test".into(), ..Default::default() });
+        client.core.session.register(vec![crate::Song::only_id("1".into())]);
+        client.core.session.set(vec![ItemKey::own("1")], Some(0), false, None);
+        let seen = Arc::new(Seen(client.core.clone(), Mutex::default()));
+        let remote = Remote::new(client.clone(), RemoteMe { name: "Test".into(), kind: DeviceKind::Desktop }, Arc::new(Quiet), seen.clone(), None, None);
+        let published = || remote.inner.lock().published.as_ref().unwrap().0.entries[0].starred;
+        {
+            *wire.held.lock() = true;
+            let mut press = std::pin::pin!(client.star(Song, "1".into(), false, Arc::new(Quiet)));
+            assert!(press.as_mut().now_or_never().is_none());
+            remote.marked(vec![wire::LibraryMark { kind: Song, id: "1".into(), source: None, on: true }], MarkOrigin::Peer);
+            remote.publish();
+            assert!(!published());
+        }
+        assert!(client.core.starred(Song, "1", false));
+        assert_eq!(*seen.1.lock(), [true], "notify only when the deferred value is visible");
+        assert!(published());
+        remote.stop();
+    }
+
     /// A like made on a group's computer reaches the account's nearby devices named as they name the song:
     /// the speaking member's song as their own.
     #[test]
     fn a_groups_likes_reach_the_accounts_devices_as_theirs() {
         let (dir, g, _a, _b) = crate::sources::tests::saved_group();
-        let mut prefs = g.core.session.settings.open(&dir.join("app.db").to_string_lossy()).unwrap();
-        prefs.remote_control = true;
-        g.core.session.settings.put(prefs);
-        let laptop = Remote::new(g.clone(), RemoteMe { name: "T".into(), kind: DeviceKind::Desktop }, Arc::new(Quiet), Arc::new(Quiet), None, None);
-        let sends = Arc::new(Sends::default());
-        *laptop.out.lock() = Some(Outbox(sends.clone()));
-        let member = Member { id: "phone".into(), name: "phone".into(), kind: DeviceKind::Phone, state: None };
-        laptop.inner.lock().peers.push(Peer { tag: String::new(), clock: ClockSync::default(), library_marks: true, service: "phone".into(), bases: vec!["http://phone.test".into()], failed: 0, member, received: 0, since: None, poller: None, lost: false });
+        let (laptop, sends) = with_nearby_phone(&g, &dir);
         laptop.publish();
         // The relay clock changed since the last state. Liking a song outside
         // the queue must not send the whole window just to update that clock.

@@ -42,9 +42,7 @@ impl Client {
     /// [`Client::star_marked`] of an item of this client's own source; `marked` is told each time its
     /// marks move.
     pub async fn star(&self, kind: Starrable, id: String, on: bool, marked: Arc<dyn StarsShown>) -> NetResult<()> {
-        self.star_marked(kind, id.clone(), on, marked, |value| {
-            self.mark_synced(kind, crate::ItemKey::own(id), value);
-        }).await
+        self.star_marked(self, kind, crate::ItemKey::own(id), on, marked).await
     }
 
 
@@ -218,46 +216,39 @@ impl Client {
         Ok(FavouritesHanded { handed, digest: stored.digest, fresh: stored.fresh })
     }
 
-    /// A like made here of `key`, told to the devices nearby ([`crate::remote::Remote::sync_mark`]).
-    pub(crate) fn mark_synced(&self, kind: Starrable, key: crate::ItemKey, on: Option<bool>) {
-        let remote = self.core.remote.lock().upgrade();
-        if let Some(remote) = remote {
-            remote.sync_mark(kind, key, on);
-        }
-    }
-
     /// Stars or unstars an item of this client's source: the mark is shown at once (`marked` is called
     /// once the marks moved), then the write is sent (queued offline), or, where the account can't keep
     /// favorites or has nowhere for one of this kind, the item is kept on this device (favorites.rs). An
     /// item kept here from before is unstarred here, and on the account only when it lists it. A refusal
-    /// restores the previous mark and returns the error. Only the latest press calls `sync`.
-    pub(crate) async fn star_marked(&self, kind: Starrable, id: String, on: bool, marked: Arc<dyn StarsShown>, sync: impl FnOnce(Option<bool>)) -> NetResult<()> {
-        let on_its_way = OnItsWay::new(&self.core, kind, &id, on);
+    /// restores the previous mark and returns the error. The profile's remote knows the source by key.
+    pub(crate) async fn star_marked(&self, profile: &Client, kind: Starrable, key: crate::ItemKey, on: bool, marked: Arc<dyn StarsShown>) -> NetResult<()> {
+        let id = &key.id;
+        let mut on_its_way = OnItsWay::new(&self.core, profile, kind, &key, on, &*marked);
         marked.moved();
         let provider = self.core.provider();
         let nowhere = || provider.favorites_here() && !provider.keeps_favorites(kind);
         // A playlist the account can save to its library is the account's; its own, and nori's, are sealed here.
-        let here = if kind == Starrable::Playlist { self.seals_playlist_here(&id) } else { self.core.rules().stars_here || nowhere() };
+        let here = if kind == Starrable::Playlist { self.seals_playlist_here(id) } else { self.core.rules().stars_here || nowhere() };
         let sent = if here {
-            self.star_here(kind, &id, on).await
-        } else if !on && self.core.here.lock().has(kind, &id) {
-            let listed = self.core.listed.lock().has(kind, &id);
-            match self.star_here(kind, &id, false).await {
+            self.star_here(kind, id, on).await
+        } else if !on && self.core.here.lock().has(kind, id) {
+            let listed = self.core.listed.lock().has(kind, id);
+            match self.star_here(kind, id, false).await {
                 Ok(()) if listed => self.write(Write::Star { kind, id: id.clone(), on }).await,
                 done => done,
             }
         } else {
             match self.write(Write::Star { kind, id: id.clone(), on }).await {
                 // The account said only now that it has nowhere for one of this kind.
-                Err(_) if nowhere() => self.star_here(kind, &id, on).await,
+                Err(_) if nowhere() => self.star_here(kind, id, on).await,
                 sent => sent,
             }
         };
         // What `marked` is told from here on is to be read from the source.
-        if !on_its_way.finish(sent.is_ok(), sync) { return sent }
+        on_its_way.finish(if sent.is_ok() { StarReply::Accepted } else { StarReply::Refused });
         if sent.is_err() {
             marked.moved();
-        } else if on && self.learn_starred(kind, &id).await {
+        } else if on && self.learn_starred(kind, id).await {
             // The lists read again, with the record now known.
             marked.moved();
         }
@@ -459,13 +450,28 @@ impl Client {
     }
 }
 
-/// The latest local press for one item in this source. A peer can still be showing the
-/// previous value while the source's reply is on its way.
+/// One entry per write, in press order. Even a superseded request keeps the source's
+/// cached favorites in use until the request finishes.
 pub(crate) struct PendingStar {
     kind: Starrable,
     id: String,
     ticket: Arc<()>,
-    heard: Option<bool>,
+    on: bool,
+    fallback: Fallback,
+}
+
+#[derive(Clone, Copy)]
+enum Fallback {
+    Before(Option<bool>),
+    Peer(bool),
+    Accepted(bool),
+    Superseded,
+}
+
+impl PendingStar {
+    fn active(&self, kind: Starrable, id: &str) -> bool {
+        self.kind == kind && self.id == id && !matches!(self.fallback, Fallback::Superseded)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -476,67 +482,100 @@ pub(crate) enum MarkOrigin {
 }
 
 impl crate::Core {
-    pub(crate) fn mark_from_device(&self, kind: Starrable, id: String, on: bool, origin: MarkOrigin) {
+    /// True if the mark can be shown now. A deferred mark is reported when it is revealed.
+    pub(crate) fn mark_from_device(&self, kind: Starrable, id: String, on: bool, origin: MarkOrigin) -> bool {
         let mut pending = self.starring.lock();
-        if let Some(at) = pending.iter().position(|p| p.kind == kind && p.id == id) {
-            if matches!(origin, MarkOrigin::Peer) {
-                pending[at].heard = Some(on);
-                return;
-            }
-            pending.swap_remove(at);
+        let mut deferred = false;
+        for press in pending.iter_mut().filter(|p| p.active(kind, &id)) {
+            press.fallback = match origin {
+                MarkOrigin::LocalPress => Fallback::Superseded,
+                MarkOrigin::Peer => {
+                    deferred = true;
+                    Fallback::Peer(on)
+                }
+            };
         }
-        self.stars.lock().insert(kind, id, on);
+        if !deferred { self.stars.lock().insert(kind, id, on); }
+        !deferred
     }
 }
+
+#[derive(Clone, Copy, PartialEq)]
+enum StarReply { Accepted, Refused, Canceled }
 
 struct OnItsWay<'a> {
     core: &'a crate::Core,
-    ticket: Arc<()>,
-    on: bool,
-    previous: Option<bool>,
+    profile: &'a Client,
+    key: &'a crate::ItemKey,
+    ticket: Option<Arc<()>>,
+    marked: &'a dyn StarsShown,
 }
 
 impl<'a> OnItsWay<'a> {
-    fn new(core: &'a crate::Core, kind: Starrable, id: &str, on: bool) -> Self {
+    fn new(core: &'a crate::Core, profile: &'a Client, kind: Starrable, key: &'a crate::ItemKey, on: bool, marked: &'a dyn StarsShown) -> Self {
         let mut pending = core.starring.lock();
-        pending.retain(|p| p.kind != kind || p.id != id);
+        let previous = core.stars.lock().insert(kind, key.id.clone(), on);
+        // A second press sees the first one's optimistic value. Both need the same
+        // fallback in case neither is accepted.
+        let fallback = pending.iter().find(|p| p.active(kind, &key.id)).map_or(Fallback::Before(previous), |p| p.fallback);
         let ticket = Arc::new(());
-        pending.push(PendingStar { kind, id: id.into(), ticket: ticket.clone(), heard: None });
-        let previous = core.stars.lock().insert(kind, id.into(), on);
-        Self { core, ticket, on, previous }
+        pending.push(PendingStar { kind, id: key.id.clone(), ticket: ticket.clone(), on, fallback });
+        Self { core, profile, key, ticket: Some(ticket), marked }
     }
 
-    /// Only the latest press may announce a change. On refusal prefer a mark received
-    /// since the press to the one we had before it.
-    fn finish(self, accepted: bool, sync: impl FnOnce(Option<bool>)) -> bool {
-        let value = {
-            let mut pending = self.core.starring.lock();
-            let Some(p) = self.take(&mut pending) else { return false };
-            if accepted {
-                Some(self.on)
+    fn finish(&mut self, reply: StarReply) {
+        let Some(ticket) = self.ticket.take() else { return };
+        let mut pending = self.core.starring.lock();
+        let Some(at) = pending.iter().position(|p| Arc::ptr_eq(&p.ticket, &ticket)) else { return };
+        let PendingStar { kind, id, on, fallback, .. } = pending.remove(at);
+        if matches!(fallback, Fallback::Superseded) { return }
+
+        // A success settles all earlier presses. It becomes the fallback for later
+        // presses without taking their place on screen.
+        let (earlier, later) = pending.split_at_mut(at);
+        if reply == StarReply::Accepted {
+            for p in earlier.iter_mut().filter(|p| p.active(kind, &id)) { p.fallback = Fallback::Superseded; }
+            for p in later.iter_mut().filter(|p| p.active(kind, &id)) { p.fallback = Fallback::Accepted(on); }
+        }
+        if later.iter().any(|p| p.active(kind, &id)) { return }
+
+        let mut announce = Some(on);
+        let mut revealed = false;
+        if reply != StarReply::Accepted {
+            let restore = if let Some(waiting) = earlier.iter().rev().find(|p| p.active(kind, &id)) {
+                // Show the earlier press again, but don't announce it before its reply.
+                announce = None;
+                Some(waiting.on)
             } else {
-                let mut stars = self.core.stars.lock();
-                stars.restore(p.kind, p.id.clone(), self.on, p.heard.or(self.previous));
-                stars.get(p.kind, &p.id)
-            }
-        };
-        sync(value);
-        true
-    }
-
-    fn take(&self, pending: &mut Vec<PendingStar>) -> Option<PendingStar> {
-        let at = pending.iter().position(|p| Arc::ptr_eq(&p.ticket, &self.ticket))?;
-        Some(pending.swap_remove(at))
+                let value = match fallback {
+                    // Without another mark, canceling a request leaves its outcome unknown.
+                    Fallback::Before(_) if reply == StarReply::Canceled => return,
+                    Fallback::Before(value) => value,
+                    Fallback::Accepted(value) => Some(value),
+                    Fallback::Peer(value) => {
+                        revealed = true;
+                        Some(value)
+                    }
+                    Fallback::Superseded => return,
+                };
+                announce = value.filter(|_| !revealed || reply != StarReply::Canceled);
+                value
+            };
+            self.core.stars.lock().restore(kind, id, on, restore);
+        }
+        drop(pending);
+        let remote = self.profile.core.remote.lock().upgrade();
+        if let Some(remote) = remote {
+            remote.sync_mark(kind, self.key.clone(), announce);
+            if revealed { remote.peer_mark_shown(); }
+        }
+        if reply == StarReply::Canceled { self.marked.moved(); }
     }
 }
 
 impl Drop for OnItsWay<'_> {
     fn drop(&mut self) {
-        // Canceled before the source answered. Let a deferred peer change through.
-        let mut pending = self.core.starring.lock();
-        if let Some(PendingStar { kind, id, heard: Some(on), .. }) = self.take(&mut pending) {
-            self.core.stars.lock().insert(kind, id, on);
-        }
+        self.finish(StarReply::Canceled);
     }
 }
 
