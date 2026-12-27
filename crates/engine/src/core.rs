@@ -751,6 +751,13 @@ pub fn about(session: &Session, id: &ItemKey) -> WindowSong {
     nori_core::queue::window_song_of(session.song(id).as_ref(), id)
 }
 
+/// What the user agreed to when submitting these downloads, independent of the current network.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum MobileData {
+    Unapproved,
+    Approved,
+}
+
 /// Runs the core's download queue: fetches pending songs whole into the store, a few at a time, oldest
 /// first, each taking up what an earlier run left of it at the same quality. Progress is the core's
 /// (`transfers`). Threads live only while there is work: with no network the songs wait, and nothing runs until
@@ -897,14 +904,14 @@ impl Downloader {
         self.start_pending(&mut w, slots, pending);
     }
 
-    /// Starts pending work, retrying only songs the caller queued. On mobile data only those get approval.
-    pub fn start_queued(self: &Arc<Self>, slots: usize, queued: &transfers::DownloadQueued) {
+    /// Starts pending work, applying the caller's retry and mobile data choices only to the submitted songs.
+    pub fn start_queued(self: &Arc<Self>, slots: usize, queued: &transfers::DownloadQueued, mobile: MobileData) {
         let mut w = self.work.lock();
         w.metered = self.client.metered();
         // A stopped failure can be fresh again.
         for id in queued.again.iter().chain(&queued.fresh) {
             w.failed.remove(id);
-            if w.metered {
+            if mobile == MobileData::Approved {
                 w.mobile.insert(id.clone());
             }
         }
@@ -920,11 +927,13 @@ impl Downloader {
         w.returning.clear();
         w.slots = slots.max(1);
         // Failed rows are unfinished too. Marking them queued would erase their failure reasons.
-        pending.retain(|id| !w.failed.contains(id) && w.allowed(id));
+        pending.retain(|id| !w.failed.contains(id));
         let now = nori_core::db::now_ms();
         for id in pending.iter().filter(|id| !w.busy.contains(*id)) {
             self.core().transfers().with(|t| t.followed(id, transfers::QUEUED, now));
         }
+        // The progress also covers songs waiting for Wi-Fi, including after a profile opens.
+        pending.retain(|id| w.allowed(id));
         self.go(w, pending);
     }
 

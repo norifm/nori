@@ -13,7 +13,7 @@ use nori_core::client::Client;
 use nori_core::settings::{SavedServer, ServerKind};
 use nori_core::transfers::HeldState;
 use nori_core::{Core, ItemKey, Keyed, Song};
-use nori_engine::core::{settings, Analyses, CoreApp, CoreLibrary, CoreQueue, Downloader};
+use nori_engine::core::{settings, Analyses, CoreApp, CoreLibrary, CoreQueue, Downloader, MobileData};
 use nori_engine::{Body, ByteSource, Config, Engine, Library, Source, State, Store};
 use parking_lot::Mutex;
 
@@ -757,25 +757,25 @@ fn mobile_retries_only_start_the_approved_songs() {
     assert_eq!(r.counts(), (0, 2));
 
     let song = |id: &str| Song { source: Some("away".into()), id: id.into(), duration: 1, ..Default::default() };
-    let start = |songs| r.d.start_queued(1, &r.core.download_queue(songs).unwrap());
+    let start = |songs, mobile| r.d.start_queued(1, &r.core.download_queue(songs).unwrap(), mobile);
     let (api, d) = (r.api.clone(), r.d.clone());
     *r.net.meanwhile.lock() = Some(Box::new(move || {
         api.metered.store(true, SeqCst);
         assert!(!d.network_back());
     }));
-    start(vec![song("b"), song("c")]);
+    start(vec![song("b"), song("c")], MobileData::Unapproved);
     r.d.wait();
     assert!(r.held());
     assert_eq!(r.counts(), (2, 2));
     r.net.served.lock().clear();
 
-    start(vec![song("missing-a")]);
+    start(vec![song("missing-a")], MobileData::Approved);
     r.d.wait();
     assert_eq!(*r.net.served.lock(), [("missing-a".to_string(), 0)]);
     assert!(r.held());
     r.net.served.lock().clear();
 
-    start(r.core.download_failed().unwrap());
+    start(r.core.download_failed().unwrap(), MobileData::Approved);
     r.d.wait();
     assert_eq!(*r.net.served.lock(), [("missing-a".to_string(), 0), ("missing-b".to_string(), 0)]);
     assert!(r.held());
@@ -784,7 +784,7 @@ fn mobile_retries_only_start_the_approved_songs() {
     // A fresh song approved on mobile data can recover there, even on the held songs' server.
     r.net.served.lock().clear();
     r.net.lose("away.test");
-    start(vec![song("new")]);
+    start(vec![song("new")], MobileData::Approved);
     r.d.wait();
     assert_eq!(r.net.lost(), 1);
     r.net.regain();

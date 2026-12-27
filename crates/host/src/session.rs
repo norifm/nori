@@ -28,7 +28,7 @@ use nori_core::{Core, CoreError, IngestStats, ItemKey, Keyed, PageOrigin, Song};
 use nori_covers::loader::{Config as CoverConfig, Loader, Shown, Ticket};
 use nori_covers::memory::Image;
 use nori_core::automix::beats::{EndRead, MixEnd};
-use nori_engine::core::{resolving, settings, Analyses, CoreApp, CoreLibrary, CoreQueue, Downloader, Measurer};
+use nori_engine::core::{resolving, settings, Analyses, CoreApp, CoreLibrary, CoreQueue, Downloader, Measurer, MobileData};
 use nori_engine::words_elsewhere::Elsewhere;
 use nori_engine::{Announced, AudioOutput, Body, ByteSource, Cancel, Config, Engine, Event, Filling, State, Store, Tuning};
 use nori_look::cover::CoverColours;
@@ -523,6 +523,7 @@ pub struct Parts {
 struct AskedDownload {
     songs: Vec<Song>,
     playlist: Option<String>,
+    mobile: MobileData,
 }
 
 /// What a session opened its profile's account and members with, to open one again in place.
@@ -1510,13 +1511,10 @@ impl Handle {
         self.repeat(nori_core::rules::queue_next_repeat(now));
     }
 
-    /// Starts work for a submission, or resumes the whole queue when opening a profile.
-    fn start_downloads(&self, queued: Option<&DownloadQueued>) {
+    /// Starts pending work. Only a mobile data prompt can grant approval for the submitted songs.
+    fn start_downloads(&self, queued: &DownloadQueued, mobile: MobileData) {
         if let Some(d) = &self.downloader {
-            match queued {
-                Some(q) => d.start_queued(DOWNLOADS_AT_ONCE, q),
-                None => d.start(DOWNLOADS_AT_ONCE),
-            }
+            d.start_queued(DOWNLOADS_AT_ONCE, queued, mobile);
             (self.out)(Said::Working);
         }
     }
@@ -1533,16 +1531,16 @@ impl Handle {
     /// first ([`Said::DownloadAsk`]).
     pub fn download(&self, songs: Vec<Song>) {
         if !self.asks_first(&songs, None) {
-            self.download_now(songs);
+            self.download_now(songs, MobileData::Unapproved);
         }
     }
 
-    fn download_now(&self, songs: Vec<Song>) {
+    fn download_now(&self, songs: Vec<Song>, mobile: MobileData) {
         match self.core.download_queue(songs) {
             Ok(queued) => {
                 self.note(queued_note(&queued));
                 self.keep_download_covers();
-                self.start_downloads(Some(&queued));
+                self.start_downloads(&queued, mobile);
             }
             Err(e) => self.note(Note::DownloadFailed(e)),
         }
@@ -1552,8 +1550,10 @@ impl Handle {
     /// download, or any on mobile data.
     fn asks_first(&self, songs: &[Song], playlist: Option<&str>) -> bool {
         let free = self.store.as_ref().and_then(|s| crate::free_bytes(&s.download_dir()));
-        let Some(said) = download_question(self.core.download_ask(songs.to_vec(), free), self.client.metered()) else { return false };
-        *self.download_asked.lock() = Some(AskedDownload { songs: songs.to_vec(), playlist: playlist.map(str::to_string) });
+        let metered = self.client.metered();
+        let Some(said) = download_question(self.core.download_ask(songs.to_vec(), free), metered) else { return false };
+        let mobile = if metered { MobileData::Approved } else { MobileData::Unapproved };
+        *self.download_asked.lock() = Some(AskedDownload { songs: songs.to_vec(), playlist: playlist.map(str::to_string), mobile });
         (self.out)(said);
         true
     }
@@ -1562,8 +1562,8 @@ impl Handle {
     pub fn download_answered(&self, yes: bool) {
         let Some(asked) = self.download_asked.lock().take().filter(|_| yes) else { return };
         match asked.playlist {
-            Some(id) => self.download_playlist_now(id, asked.songs),
-            None => self.download_now(asked.songs),
+            Some(id) => self.download_playlist_now(id, asked.songs, asked.mobile),
+            None => self.download_now(asked.songs, asked.mobile),
         }
     }
 
@@ -1641,15 +1641,15 @@ impl Handle {
     /// (`Core::download_playlist`).
     pub fn download_playlist(&self, id: String, songs: Vec<Song>) {
         if !self.asks_first(&songs, Some(&id)) {
-            self.download_playlist_now(id, songs);
+            self.download_playlist_now(id, songs, MobileData::Unapproved);
         }
     }
 
-    fn download_playlist_now(&self, id: String, songs: Vec<Song>) {
+    fn download_playlist_now(&self, id: String, songs: Vec<Song>, mobile: MobileData) {
         match self.core.download_playlist(id, songs) {
             Ok(change) => {
                 self.note(queued_note(&change.queued));
-                self.kept_changed(change);
+                self.kept_changed(change, mobile);
             }
             Err(e) => self.note(Note::DownloadFailed(e)),
         }
@@ -1664,7 +1664,7 @@ impl Handle {
         let me = self.clone();
         self.run(async move {
             if let Ok(change) = me.client.kept_playlists_sync(check).await {
-                me.kept_changed(change);
+                me.kept_changed(change, MobileData::Unapproved);
             }
         });
     }
@@ -1675,7 +1675,7 @@ impl Handle {
         let changed = block_on(self.client.clone().playlist_change(playlist, change))?;
         if let PlaylistChanged::Done { kept } = &changed {
             self.search.playlists_changed();
-            self.kept_changed(kept.clone());
+            self.kept_changed(kept.clone(), MobileData::Unapproved);
         }
         Ok(changed)
     }
@@ -1743,11 +1743,11 @@ impl Handle {
 
     /// Does what keeping playlists downloaded changed: the songs queued download, covers too, and those
     /// gone are deleted.
-    fn kept_changed(&self, change: nori_core::transfers::KeptChange) {
+    fn kept_changed(&self, change: nori_core::transfers::KeptChange, mobile: MobileData) {
         self.downloads_remove(&change.gone);
         if !change.queued.fresh.is_empty() || !change.queued.again.is_empty() {
             self.keep_download_covers();
-            self.start_downloads(Some(&change.queued));
+            self.start_downloads(&change.queued, mobile);
         }
     }
 
@@ -2157,7 +2157,7 @@ impl Handle {
     /// Downloads left waiting go on, where the profile's rules have them.
     fn resume_downloads(&self) {
         if !self.offline && self.rules().downloads && self.core.download_counts().pending > 0 {
-            self.start_downloads(None);
+            self.start_downloads(&DownloadQueued::default(), MobileData::Unapproved);
         }
     }
 
@@ -2266,7 +2266,7 @@ impl Handle {
             Chore::DownloadLibrary => {
                 return match self.core.download_queue_library() {
                     Ok(queued) => {
-                        self.start_downloads(Some(&queued));
+                        self.start_downloads(&queued, MobileData::Unapproved);
                         self.note(queued_note(&queued));
                     }
                     Err(e) => self.note(Note::DownloadFailed(e)),
@@ -3318,6 +3318,50 @@ mod tests {
             }
             assert_eq!(requests(), if all { (6, 6) } else { (5, 4) });
         }
+        s.close();
+    }
+
+    #[test]
+    fn a_retry_started_on_wifi_and_a_reopened_queue_need_mobile_consent() {
+        let dir = nori_testdir::TempDir::new("host-retry-handoff");
+        let (queue, group) = saved_group(dir.path());
+        let server = Arc::new(Asked::default());
+        let open = || Open { http: server.clone(), ..test_open(queue.clone(), dir.path(), group.clone(), Box::new(test_card::Card::new())) };
+        let song = |id: &str| Song { source: Some("nd1".into()), id: id.into(), duration: 1, ..Default::default() };
+        let stream = "http://own/rest/stream";
+        // Change paths after the host checked the cost but before the downloader starts the retry.
+        let network = server.clone();
+        let out: Out = Arc::new(move |said| {
+            if matches!(said, Said::Note(Note::Downloading(_))) && network.of(stream) > 0 {
+                network.metered.store(true, Ordering::Relaxed);
+            }
+        });
+        let s = Session::open(Open { out, ..open() }).unwrap();
+        let d = s.downloader.as_ref().unwrap();
+        s.download(vec![song("a"), song("b")]);
+        d.wait();
+        assert_eq!(server.of(stream), 2);
+        s.downloads_retry_failed();
+        d.wait();
+        assert!(d.waiting());
+        assert_eq!(server.of(stream), 2);
+        s.close();
+        drop(s);
+
+        let s = Session::open(open()).unwrap();
+        let d = s.downloader.as_ref().unwrap();
+        d.wait();
+        assert!(d.waiting(), "reopening the profile keeps the queue held");
+        assert_eq!(server.of(stream), 2);
+        let queued = s.core.download_queue(vec![song("b"), song("c")]).unwrap();
+        s.kept_changed(nori_core::transfers::KeptChange { queued, gone: Vec::new() }, MobileData::Unapproved);
+        d.wait();
+        assert!(d.waiting(), "a playlist refresh gives no consent");
+        assert_eq!(server.of(stream), 2);
+        server.metered.store(false, Ordering::Relaxed);
+        assert!(d.network_back());
+        d.wait();
+        assert_eq!(server.of(stream), 5, "Wi-Fi resumes all three songs");
         s.close();
     }
 
