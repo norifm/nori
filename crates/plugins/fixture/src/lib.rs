@@ -329,6 +329,10 @@ impl Provider for Test {
         Ok(provider::StreamSource { url: format!("https://allowed.example/song/{id}"), length: Some(1000), part: Some(100) })
     }
 
+    fn sign_in(&mut self, answer: String) -> Option<provider::SignInResult> {
+        (answer == "another account").then_some(provider::SignInResult::SignedIn(answer))
+    }
+
     fn start_code(&mut self) -> Result<provider::SignInCode, Error> {
         Ok(provider::SignInCode { code: "TEST-1".into(), url: "https://allowed.example/activate/TEST-1".into(), every: 2, lasts: Some(60), state: "poll".into() })
     }
