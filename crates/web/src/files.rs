@@ -143,6 +143,10 @@ impl Files for WebFolder {
         Some(self.handed.borrow().get(&self.id)?.files.values().map(|(f, _)| f.clone()).collect())
     }
 
+    fn is_file(&self, path: &str) -> bool {
+        self.handed.borrow().get(&self.id).is_some_and(|folder| folder.files.contains_key(path))
+    }
+
     fn open(&self, path: &str) -> io::Result<Box<dyn MediaSource>> {
         let file = self.file(path)?;
         let reader = FileReaderSync::new().map_err(js_error)?;

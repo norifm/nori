@@ -25,12 +25,12 @@ const report = {};
 // Two albums: one with its cover beside it, one whose first file holds its picture.
 const music = fs.mkdtempSync(path.join(os.tmpdir(), "nori-local-"));
 const ffmpeg = (...a) => execFileSync("ffmpeg", ["-v", "error", "-y", ...a]);
-const tone = (rel, hz, tags, picture) => {
+const tone = (rel, hz, tags, picture, seconds = 4) => {
   const out = path.join(music, rel);
   fs.mkdirSync(path.dirname(out), { recursive: true });
   const meta = Object.entries(tags).flatMap(([k, v]) => ["-metadata", `${k}=${v}`]);
   const art = picture ? ["-i", picture, "-map", "0:a", "-map", "1:v", "-c:v", "png", "-disposition:v", "attached_pic"] : [];
-  ffmpeg("-f", "lavfi", "-i", `sine=frequency=${hz}:duration=4`, ...art, ...meta, out);
+  ffmpeg("-f", "lavfi", "-i", `sine=frequency=${hz}:duration=${seconds}`, ...art, ...meta, out);
 };
 const picture = (out, color) => ffmpeg("-f", "lavfi", "-i", `color=c=${color}:s=300x300`, "-frames:v", "1", out);
 fs.mkdirSync(path.join(music, "Ann/First"), { recursive: true });
@@ -271,16 +271,27 @@ const otherFiles = ["Other", "Return"].map((album, i) => {
   tone(file, 880 + i * 110, { title: `${album} Song`, artist: "Zed", album, track: "1" }, otherArt);
   return { path: file, bytes: fs.readFileSync(path.join(music, file)).toString("base64") };
 });
+// The same file as track three of Alpha Waves' First Light in tools/dev-server.sh.
+const copy = "Alpha Waves/First Light/03 - Track 3.flac";
+tone(copy, 275, { title: "Track 3 of First Light", artist: "Alpha Waves", album_artist: "Alpha Waves", album: "First Light", track: "3", date: "2003", genre: "Test" }, null, 49);
 const other = await ask("new_profile_id");
 await ask("add_local", other, "Other");
 await ask("profile_place", other, into, []);
 await ask("profile_open", group);
-await page.evaluate(async (id, entries) => {
-  await window.ask("local_files", id, entries.map(({ path, bytes }) => {
+const copyBytes = fs.readFileSync(path.join(music, copy));
+await page.evaluate(async (id, entries, path, data) => {
+  const files = entries.map(({ path, bytes }) => {
     const file = new File([Uint8Array.from(atob(bytes), (c) => c.charCodeAt(0))], "01.flac");
     return { path, size: file.size, modified: 1, file };
-  }));
-}, other, otherFiles);
+  });
+  const handle = await (await navigator.storage.getDirectory()).getFileHandle("copy.flac", { create: true });
+  const writer = await handle.createWritable();
+  await writer.write(Uint8Array.from(atob(data), (c) => c.charCodeAt(0)));
+  await writer.close();
+  const file = await handle.getFile();
+  files.push({ path, size: file.size, modified: file.lastModified, file });
+  await window.ask("local_files", id, files);
+}, other, otherFiles, copy, copyBytes.toString("base64"));
 await ask("sync_index").catch(() => {});
 const songs = (await read({ kind: "songs", sort: "TITLE", offset: 0 })).songs ?? [];
 const titlesOf = (member) => songs.filter((s) => s.source === member).map((s) => s.title).sort();
@@ -345,6 +356,36 @@ report.published = await page.evaluate(async () => {
 });
 expect(await mediaCoverMatches(returning), "returning to a song before its cover arrives still shows its picture");
 expect(report.published === 1, "only the latest visit publishes a Media Session artwork URL");
+
+// Play the group's one server entry with streaming blocked, then remove its copy without a rescan.
+const matches = songs.filter((s) => s.artist === "Alpha Waves" && s.title === "Track 3 of First Light");
+expect(matches.length === 1 && matches[0].source === server.id, "the group shows the server's song once");
+await ask("setting", "autoFill", "OFF");
+const streams = [];
+let removed = false;
+await page.setRequestInterception(true);
+page.on("request", (r) => {
+  const url = new URL(r.url());
+  if (url.pathname !== "/rest/stream") return r.continue();
+  streams.push(url.searchParams.get("id"));
+  if (!removed) return r.abort();
+  return r.respond({ status: 200, contentType: "audio/flac", body: copyBytes });
+});
+const playCopy = async () => {
+  const start = (await page.evaluate(() => window.nori.heard()))?.seconds ?? 0;
+  await ask("play", JSON.stringify(matches), 0, false, "", "");
+  await until(async (b) => ((await window.nori.heard())?.seconds ?? 0) >= b + 2, 30000, start).catch(() => {});
+  const played = (await page.evaluate(() => window.nori.heard()))?.seconds ?? 0;
+  await ask("pause");
+  return { heardS: played - start, streams: streams.splice(0) };
+};
+report.copy = await playCopy();
+expect(report.copy.heardS >= 2 && !report.copy.streams.length, "the server song plays from the browser folder without streaming");
+// The worker still has the File. Only reading it reveals that the underlying file is gone.
+await page.evaluate(async () => (await navigator.storage.getDirectory()).removeEntry("copy.flac"));
+removed = true;
+report.removed = await playCopy();
+expect(report.removed.heardS >= 2 && report.removed.streams[0] === matches[0]?.id, "the same server song streams after its copy was deleted");
 
 report.logs = logs;
 console.log(JSON.stringify(report, null, 2));
