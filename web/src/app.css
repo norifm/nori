@@ -971,14 +971,26 @@ dialog.card .end {
   :root.dark {
     --frost: blur(24px) brightness(.68) saturate(1.2);
   }
+  /* Match Android's SoftSleeve: 22px blur rising over SOFT_FROM..SOFT_TO (58.2%..89.6%)
+     with Android's SOFT alpha stops. Negative side/bottom inset avoids edge sampling halos. */
+  .soft-edge {
+    overflow: hidden;
+  }
   .soft-edge::after {
     content: "";
     position: absolute;
-    inset: 45% 0 0;
+    inset: 58.2% -24px -24px;
     pointer-events: none;
-    -webkit-backdrop-filter: blur(12px);
-    backdrop-filter: blur(12px);
-    mask-image: linear-gradient(transparent, black 72%);
+    -webkit-backdrop-filter: blur(22px);
+    backdrop-filter: blur(22px);
+    mask-image: linear-gradient(
+      transparent 0%,
+      rgb(0 0 0 / 0.1) 22.5%,
+      rgb(0 0 0 / 0.5) 45%,
+      rgb(0 0 0 / 0.92) 63.7%,
+      black 75%,
+      black 100%
+    );
   }
 }
 

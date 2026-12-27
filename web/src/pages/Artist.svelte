@@ -1,9 +1,6 @@
 <script lang="ts">
-  // An artist, as the desktop's page: the picture across the head with the name, Play and Shuffle (every
-  // album of theirs) over its foot; the list's head ("14 releases · 162 songs" and the page's glyphs); its
-  // releases by kind as the core grouped them (`release_groups`), a shelf each; then the songs its provider
-  // lists, and its about part (the core's `ArtistAbout`): the biography with where to read on, and the similar
-  // artists at its foot. Its head shows at once from what the card that opened it knew (`known`).
+  // The artist's releases by kind, followed by provider songs and similar artists. The header opens
+  // with what the card knew while the artist and biography load independently.
   import { slide } from "svelte/transition";
   import { ask, readShowing } from "../rpc";
   import { hostConfig } from "../state/hostConfig.svelte";
@@ -15,7 +12,8 @@
   import type { Album, Artist, Song } from "../state/types";
   import { W } from "../words";
   import { motion, still } from "../ui/motion";
-  import ArtistHead from "../ui/ArtistHead.svelte";
+  import { itemMark } from "../state/menus";
+  import Hero from "../ui/Hero.svelte";
   import Cards from "../ui/Cards.svelte";
   import Page from "../ui/Page.svelte";
   import Reads from "../ui/Reads.svelte";
@@ -79,17 +77,25 @@
   });
 </script>
 
-<Page libraryPage back sketch="Artist" ready={!!a} error={page.error} again={page.again}>
+<Page libraryPage back narrow sketch="Artist" ready={!!a} error={page.error} again={page.again}>
   {#if a}
-    <ArtistHead id={a.id} name={a.name} cover={a.cover} picture={data?.picture} source={a.source} onplay={(s) => void player.playWhole("artist", id, s, a)}>
-      {#snippet actions()}
+    <Hero
+      cover={data?.picture ?? a.cover ?? albums[0]?.cover}
+      record={a.id}
+      title={a.name}
+      fallback="user"
+      {label}
+      item={itemMark("artist", a.id, { title: a.name, cover: a.cover }, a)}
+      page={{ kind: "Artist", id: a.id, source: a.source }}
+      onplay={(s) => void player.playWhole("artist", id, s, a)}
+    >
+      {#snippet seal()}
         {#if !remote.jam?.guest}<Seal what="artist" id={a.id} source={a.source} on={artistSeal(a)} />{/if}
       {/snippet}
-    </ArtistHead>
-    <div class="list-head">
-      <span class="caption">{label}</span>
-      {#if data}<PageTools tools={data.tools} artist={a} />{/if}
-    </div>
+      {#snippet actions()}
+        {#if data}<PageTools tools={data.tools} artist={a} />{/if}
+      {/snippet}
+    </Hero>
     <Reads ready={!!data || !!page.error} reading="Artist" known />
     {#if about?.biography || links.length}
       <div class="about" in:slide={{ duration: still() ? 0 : motion.moveMs }}>
@@ -110,23 +116,13 @@
 </Page>
 
 <style>
-  /* What the artist has and the page's glyphs, a hairline under, as the desktop's list head. */
-  .list-head {
-    display: flex;
-    align-items: center;
-    gap: 2px;
-    min-height: 48px;
-    margin-top: 18px;
-    border-bottom: 1px solid var(--line);
-  }
   /* The biography at a reading width, four lines until More; then where to read on. */
   .about {
-    margin-top: 16px;
     max-width: 760px;
   }
   .bio {
-    font-size: 15px;
-    line-height: 22px;
+    font-size: 14px;
+    line-height: 20px;
     white-space: pre-line;
     display: -webkit-box;
     -webkit-line-clamp: 4;
@@ -145,11 +141,5 @@
   .links a {
     display: inline-flex;
     align-items: center;
-  }
-  .caption {
-    flex: 1;
-    min-width: 0;
-    font-size: 13px;
-    color: var(--ink2);
   }
 </style>

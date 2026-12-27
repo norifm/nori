@@ -57,8 +57,10 @@
   {#if a}
     <Hero cover={a.cover} record={a.id} title={a.name} {label} item={itemMark("album", a.id, { title: a.name, line: a.artist, cover: a.cover }, a)} playable={!!data} page={{ kind: "Album", id: a.id, source: a.source }} onplay={(shuffle) => void player.play(songs, 0, shuffle, "Album", a.id, a.source)}>
       {#snippet by()}{#if a.artistId}<a href={itemHref("artist", a.artistId, a)}>{a.artist}</a>{:else}{a.artist}{/if}{/snippet}
-      {#snippet actions()}
+      {#snippet seal()}
         {#if !remote.jam?.guest}<Seal what="album" id={a.id} source={a.source} on={albumSeal(a)} />{/if}
+      {/snippet}
+      {#snippet actions()}
         {#if data}
           <PageTools tools={data.tools} {songs} share={{ kind: "Album", id: data.album.id, source: data.album.source ?? undefined, title: data.album.name, line: data.album.artist, cover: data.album.cover ?? "" }} />
           <button class="glyph" aria-label={W.more} title={W.more} onclick={() => void addToPlaylist(songs)}><Icon name="more-horiz" /></button>
