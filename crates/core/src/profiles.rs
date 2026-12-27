@@ -116,7 +116,7 @@ impl Core {
     }
 
     pub fn output_current(&self, arrival: &OutputArrival) -> bool {
-        self.output.lock().as_ref() == Some(arrival)
+        self.with_output(arrival, || ()).is_some()
     }
 
     /// Keep a profile change and the corresponding settings change together. Never wait for the
@@ -125,9 +125,20 @@ impl Core {
         self.output.lock().as_ref().map(f)
     }
 
-    /// Only for the arrival that started the work.
+    /// A response for the installed sound is already stale if the output has reported a
+    /// change, even if the engine hasn't handled it yet and the name has come back.
     pub fn with_output<T>(&self, arrival: &OutputArrival, f: impl FnOnce() -> T) -> Option<T> {
-        self.with_current_output(|current| (current == arrival).then(f)).flatten()
+        self.with_current_output(|current| (current == arrival && self.pending_outputs.load(Ordering::Acquire) == 0).then(f)).flatten()
+    }
+
+    /// Undo can still restore the outgoing profile before the engine saves its edits on
+    /// departure. A second queued change can already be a new connection to that profile.
+    pub fn undo_on_output(&self, arrival: &OutputArrival, undo: impl FnOnce()) {
+        self.with_current_output(|current| {
+            if current == arrival && self.pending_outputs.load(Ordering::Acquire) <= 1 {
+                undo();
+            }
+        });
     }
 }
 
@@ -206,17 +217,15 @@ impl Client {
         }
         let name = entry.name.clone();
         let response = self.autoeq_curve(entry).await;
-        let current = self.core.output.lock();
-        if current.as_ref() != Some(arrival) {
-            return Ok(Some(DeviceCurve::none()));
-        }
-        let Some(text) = response? else { return Ok(None) };
-        let now = Now::read(self.settings());
-        if matches!(how, Adoption::Automatic) && self.core.curve_step(output, &now) != CurveStep::Apply {
-            return Ok(Some(DeviceCurve::none()));
-        }
-        let curve = self.core.adopt_as(output, &name, &text, how, now);
-        Ok(curve.inspect(|c| load(&c.effect)).inspect_err(|e| alog::info(&format!("autoeq for {output}: {e:?}"))).ok())
+        self.core.with_output(arrival, || {
+            let Some(text) = response? else { return Ok(None) };
+            let now = Now::read(self.settings());
+            if matches!(how, Adoption::Automatic) && self.core.curve_step(output, &now) != CurveStep::Apply {
+                return Ok(Some(DeviceCurve::none()));
+            }
+            let curve = self.core.adopt_as(output, &name, &text, how, now);
+            Ok(curve.inspect(|c| load(&c.effect)).inspect_err(|e| alog::info(&format!("autoeq for {output}: {e:?}"))).ok())
+        }).unwrap_or_else(|| Ok(Some(DeviceCurve::none())))
     }
 }
 

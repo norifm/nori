@@ -2014,7 +2014,7 @@ impl Handle {
                 });
             }
             CurveNotice::Applied { output, curve, before, created } => {
-                self.core.with_output(&arrival, || {
+                self.core.undo_on_output(&arrival, || {
                     let effect = self.core.device_undo(output, curve, created, before);
                     self.curve_sound(&arrival, &effect);
                 });

@@ -221,6 +221,8 @@ pub struct Core {
     aired: Mutex<Option<(String, String)>>,
     /// Serializes an output change with the local part of applying or undoing its AutoEQ curve.
     output: Mutex<Option<profiles::OutputArrival>>,
+    /// Output reports that have already superseded a fetch, before the engine takes them.
+    pub pending_outputs: Arc<std::sync::atomic::AtomicUsize>,
     /// The "For you" row (mixes/board.rs).
     board: Mutex<mixes::board::Board>,
     /// Held through a mix's draw, so that none is drawn twice: Discover gives up `db` between its reads.
@@ -410,6 +412,7 @@ impl Core {
             server: RwLock::new(api::Server::default()),
             aired: Mutex::default(),
             output: Mutex::new(Some(Default::default())),
+            pending_outputs: Arc::default(),
             board: Mutex::new(board),
             drawing: Mutex::new(()),
             stars: Mutex::new(stars::Marks::default()),

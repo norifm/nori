@@ -164,6 +164,10 @@ impl App for CoreApp {
         self.wake = wake;
     }
 
+    fn pending_outputs(&self) -> Option<Arc<std::sync::atomic::AtomicUsize>> {
+        self.devices.as_ref().map(|core| core.pending_outputs.clone())
+    }
+
     /// The core names the device and applies its sound (`Core::device_arrive`), stored in the settings;
     /// its AutoEQ curve is the client's to ask for on `Event::Output` (`Client::device_curve`).
     fn output_changed(&mut self, kind: nori_player::outputs::OutputKind, name: &str) -> Option<(String, Option<Sound>)> {

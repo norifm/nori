@@ -13,7 +13,7 @@
 use nori_player::key::ItemKey;
 use std::borrow::Cow;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -430,6 +430,16 @@ impl Default for Config {
     }
 }
 
+/// A distinct route report stays pending until the app has switched profiles, or the
+/// command is discarded during shutdown.
+struct OutputChange(Arc<AtomicUsize>);
+
+impl Drop for OutputChange {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Release);
+    }
+}
+
 enum Command {
     PlayAt(usize, i64),
     ParkAt(usize, i64),
@@ -457,7 +467,7 @@ enum Command {
     Shallow(bool),
     Positions(Option<Duration>),
     Look,
-    Device(Device),
+    Device(Device, Option<OutputChange>),
     Release,
     Follow(Option<Box<Leading>>),
     /// Plays through this output from now on, a cast's or not ([`Engine::set_card`]).
@@ -1174,9 +1184,23 @@ where
         }
     });
     let mut track = RingTrack::new(output);
-    // Device changes arrive on the output's own thread.
+    // Keep reports from different threads in send order. Count changes by the same key
+    // as CoreApp, so repeated reports from opening a stream don't cancel a live request.
+    let reports = app.pending_outputs().map(|pending| (pending, Mutex::new(None)));
     track.watch(Arc::new(move |d| {
-        if devices.send(Command::Device(d)).is_ok() {
+        let sent = if let Some((pending, previous)) = &reports {
+            let key = nori_player::outputs::key(d.kind, &d.name);
+            let mut last = previous.lock();
+            let change = (last.as_ref() != Some(&key)).then(|| {
+                *last = Some(key);
+                pending.fetch_add(1, Ordering::Release);
+                OutputChange(pending.clone())
+            });
+            devices.send(Command::Device(d, change))
+        } else {
+            devices.send(Command::Device(d, None))
+        };
+        if sent.is_ok() {
             woken();
         }
     }));
@@ -1950,13 +1974,15 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     }
 
     /// The output device changed: the app may give it its own sound.
-    fn device(&mut self, d: Device) {
+    fn device(&mut self, d: Device, pending: Option<OutputChange>) {
         if let Some(off) = self.off.as_mut() {
             off.output_moved();
         }
         let routed = self.around.route != d.kind;
         self.around.route = d.kind;
-        let Some((name, sound)) = self.p.app.output_changed(d.kind, &d.name) else {
+        let changed = self.p.app.output_changed(d.kind, &d.name);
+        drop(pending);
+        let Some((name, sound)) = changed else {
             if routed && !self.settings.stages.is_empty() {
                 self.apply(self.settings.clone());
             }
@@ -2151,7 +2177,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                 self.told.positions = every.map(|d| d.as_millis().max(1) as i64);
                 self.told.next_position = now;
             }
-            Command::Device(d) => self.device(d),
+            Command::Device(d, pending) => self.device(d, pending),
             Command::Volume(level) => {
                 let db = nori_player::stage::Around::volume_of(level);
                 if self.around.volume_db != db {
