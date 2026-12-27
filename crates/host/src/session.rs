@@ -204,7 +204,7 @@ impl Driven {
 
     /// Something mixes are planned by has come.
     pub fn replan(&self) {
-        self.player.replan();
+        self.player.measured();
     }
 
     /// [`nori_engine::Driven::turn`], then a slice of measuring if one is due: ms until the next turn is
@@ -218,7 +218,7 @@ impl Driven {
         let measured = self.analyses.news();
         if measured != self.measured {
             self.measured = measured;
-            self.player.replan();
+            self.player.measured();
         }
         Some([next, measuring].into_iter().flatten().min())
     }

@@ -324,6 +324,24 @@ impl Planner {
         p[0] = (seq, parting);
     }
 
+    /// The player ends queue entry `seq` by `plan` (None: gapless), the one made last having come too late for it.
+    pub fn ends_by(&self, outgoing_id: &ItemKey, seq: u64, plan: Option<&Plan>) {
+        let mut p = self.state.lock();
+        let Some(last) = p.made.iter_mut().rev().find(|m| m.pair.is_some_and(|(from, _)| from == seq)) else { return };
+        if last.plan.as_ref() == plan || plan.is_some_and(|p| p.incoming_id != last.note.incoming_id) {
+            return;
+        }
+        last.note = match plan {
+            Some(plan) => TransitionNote::of(outgoing_id, &plan.incoming_id, &plan.mixer, true),
+            None => TransitionNote { kind: TransitionKind::Gapless, duration_ms: 0, ..last.note.clone() },
+        };
+        last.plan = plan.cloned();
+        drop(p);
+        if let Some(told) = &*self.planned.lock() {
+            told();
+        }
+    }
+
     /// Whether `end` of song `id` (its analysis `song`) is still to be measured or read by the beat model.
     fn unread(&self, song: &Option<TrackAnalysis>, id: &ItemKey, end: MixEnd) -> bool {
         let beats = self.beats_read.load(Ordering::Relaxed) && self.measures() && nori_model::analysable(&id.id);
@@ -882,6 +900,22 @@ mod tests {
         assert_eq!(p.previous(3), Some(TransitionKind::EchoOut));
         p.seqs.swap(0, 2);
         assert_eq!(p.previous(1), None, "a different entry now leads into b");
+    }
+
+    /// A plan too late for the player: the one it keeps to is what everyone asking gets, note and all.
+    #[test]
+    fn the_plan_the_player_ends_by_is_the_one_told() {
+        let (planner, _, _db) = crossfading();
+        planner.transition_window(vec![song("a", 200_000), song("b", 200_000)], vec![1, 2], false);
+        let late = planner.plan_for(&k("a"), 1).expect("a plan out of a");
+        let mut kept = late.clone();
+        kept.mixer.out_start_ms += 2_000;
+        planner.ends_by(&k("a"), 1, Some(&kept));
+        assert_eq!(planner.made(1), Some(Some(kept.clone())));
+        assert_eq!(planner.notes_for(1, false).0.unwrap().start_ms, kept.mixer.out_start_ms);
+        planner.ends_by(&k("a"), 1, None);
+        assert_eq!((planner.made(1), planner.notes_for(1, false).0.unwrap().kind), (Some(None), TransitionKind::Gapless));
+        assert_eq!(planner.plan_for(&k("a"), 1), Some(late), "asked again, it plans as it would");
     }
 
     #[test]

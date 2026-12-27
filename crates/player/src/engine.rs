@@ -31,6 +31,8 @@ use crate::pcm::{ByteStretcher, Format};
 
 /// Output left below this lets a held ending go unmixed.
 const DRY_US: i64 = 1_500_000;
+/// Read this far past the start of a plan that comes only now, a song keeps to the plan it had.
+const LATE_PLAN_US: i64 = 1_000_000;
 /// A hold younger than this is exempt from [`DRY_US`] (a seek into a transition starts with no runway).
 const HOLD_GRACE_MS: i64 = 10_000;
 /// Maximum gain applied to a song's buffers ([`TransitionEngine::set_gain`]): +24 dB.
@@ -211,6 +213,8 @@ pub trait Host {
     /// The player's word on the ending of song `outgoing_id` as queue entry `outgoing_seq`: what it is asked for next is
     /// planned with it.
     fn parting(&mut self, _outgoing_id: &ItemKey, _outgoing_seq: u64, _parting: Parting) {}
+    /// Queue entry `outgoing_seq` ends by `plan` (`None`: gapless) and not by the one asked for last, which came too late.
+    fn ends_by(&mut self, _outgoing_id: &ItemKey, _outgoing_seq: u64, _plan: Option<&Plan>) {}
     /// `Some(length in ms, 0 if unknown)` if `song_id` still needs analysing; sizes the analyser up front.
     fn wants_analysis(&mut self, song_id: &ItemKey) -> Option<u64>;
     /// The analyser finished `song_id`: `frames` at `rate`, `channels` wide.
@@ -815,12 +819,27 @@ impl TransitionEngine {
 
     /// Asks for the playing track's plan again now (e.g. a new analysis arrived), so that the mix out
     /// shown ([`Self::mix_out`]) is the new answer at once rather than none until the next buffer. A held
-    /// ending keeps its plan, and one let go stays let go.
-    pub fn replan<H: Host>(&mut self, host: &mut H) {
-        if self.flight.phase == Phase::Pass && !matches!(self.flight.ending, Ending::LetGo) {
-            self.flight.ending = Ending::Ask;
-            self.refresh_plan(host);
+    /// ending keeps its plan, and one let go stays let go. So does one read to `read_us`, past where the new mix begins, if
+    /// the mix it had can still be played whole: joined in its middle the new one would come in out of nowhere.
+    pub fn replan<H: Host>(&mut self, host: &mut H, read_us: i64) {
+        if self.flight.phase != Phase::Pass || matches!(self.flight.ending, Ending::LetGo) {
+            return;
         }
+        let same = self.flight.plan_for == self.playing_id;
+        let had = std::mem::replace(&mut self.flight.ending, Ending::Ask);
+        self.refresh_plan(host);
+        let (Ending::Planned(had), Ending::Planned(new), Plans::Own) = (had, &self.flight.ending, &self.plans) else { return };
+        let late = read_us - new.out_start_us() > LATE_PLAN_US;
+        if !same || !late || had.incoming_id != new.incoming_id || had.out_start_us() < read_us {
+            return;
+        }
+        if !self.fresh {
+            self.prepare(&had);
+        }
+        if let Some(id) = &self.flight.plan_for {
+            host.ends_by(&id.song, id.seq, Some(&had));
+        }
+        self.flight.ending = Ending::Planned(had);
     }
 
     /// The plan for the ending of stream `plan_for`.
@@ -884,11 +903,16 @@ impl TransitionEngine {
         if let Some(mix) = self.buffered.iter().find(|mix| mix.heard.from == Some(serial)) {
             return mix.span;
         }
-        let plan = match self.flight.plan_for.as_ref() {
-            Some(p) if p.serial == serial => self.plan(),
-            _ => self.flight.made.as_ref().filter(|(m, _)| *m == serial).and_then(|(_, p)| p.as_ref()),
-        }?;
+        let plan = self.ends_by(serial)??;
         (plan.duration_us() > 0 && !plan.awaits_analysis && plan.parted.is_none()).then_some(MixSpan { start_ms: plan.mixer.out_start_ms, length_ms: plan.held_us() / 1000 })
+    }
+
+    /// The plan stream `serial` ends by or is to end by (inner `None`: gapless); `None` for a stream not at hand.
+    pub(crate) fn ends_by(&self, serial: u64) -> Option<Option<&Plan>> {
+        match self.flight.plan_for.as_ref() {
+            Some(p) if p.serial == serial => Some(self.plan()),
+            _ => self.flight.made.as_ref().filter(|(m, _)| *m == serial).map(|(_, p)| p.as_ref()),
+        }
     }
 
     /// How the ending of stream `serial` was made: `Some(plan)` once its hold began or its last buffer
@@ -4079,7 +4103,7 @@ mod tests {
             p.mixer.out_rates = [(0.0, 1.0), (2000.0, 0.9)].map(|(at_ms, speed)| crate::types::Rate { at_ms, speed }).to_vec();
             p.mixer.in_rates = [(0.0, 1.0), (2000.0, 1.0)].map(|(at_ms, speed)| crate::types::Rate { at_ms, speed }).to_vec();
             h.plans.insert("a".into(), p);
-            e.replan(&mut h);
+            e.replan(&mut h, 1_500_000);
             feed(&mut e, &mut d, &mut h, &sine(440.0, RATE, 1.5, RATE as usize * 3 / 2), 1_500_000);
             assert!(h.log.iter().any(|l| l.contains("late hold, 506 ms in")), "half a second of the song, 506 ms of the mix: {:?}", h.log);
             let passed = d.samples().len() / 2;
@@ -4207,7 +4231,7 @@ mod tests {
             if !landed {
                 feed(&mut e, &mut d, &mut h, &tone(1000, 1.0), 1_500_000);
                 h.plans.insert("a".into(), p);
-                e.replan(&mut h);
+                e.replan(&mut h, 2_500_000);
             }
             // 2.5 s in: a second and a half into the mix, past what it hears of a, half a second of a left.
             feed(&mut e, &mut d, &mut h, &tone(1000, 0.5), 2_500_000);

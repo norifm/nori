@@ -735,6 +735,8 @@ pub struct App {
     pub parts: Option<(i64, i64)>,
     /// What the player said of the endings, in order.
     pub partings: Vec<(u64, Parting)>,
+    /// What the player said endings go by after all: the entry and where its mix starts, ms (none: gapless).
+    pub ends_by: Vec<(u64, Option<i64>)>,
     /// Analyse the playing song (slow in debug builds).
     pub measure_playing: bool,
     /// Analyse the songs ahead whole, on the player's thread (where the app's measurer would).
@@ -780,6 +782,7 @@ impl App {
             held_back: None,
             parts: None,
             partings: Vec::new(),
+            ends_by: Vec::new(),
             measure_playing: false,
             measure_ahead: true,
             gains: Default::default(),
@@ -816,6 +819,10 @@ impl Default for App {
 impl Host for App {
     fn parting(&mut self, _: &ItemKey, seq: u64, parting: Parting) {
         self.partings.push((seq, parting));
+    }
+
+    fn ends_by(&mut self, _: &ItemKey, seq: u64, plan: Option<&Plan>) {
+        self.ends_by.push((seq, plan.map(|p| p.out_start_us() / 1000)));
     }
 
     fn plan_for(&mut self, outgoing: &ItemKey, seq: u64) -> Option<Plan> {

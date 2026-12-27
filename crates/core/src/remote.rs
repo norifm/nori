@@ -5065,7 +5065,11 @@ impl Remote {
         let session = &self.client.core.session;
         let mix = playing.mix_from.or(index).and_then(|at| {
             let seq = session.playlist(|p| p.seqs().get(at as usize).copied())?;
-            let mut mix = mix_of(at, &session.planner.made(seq)??)?;
+            let plan = session.planner.made(seq)??;
+            if playing.index == Some(at) && playing.mix_from.is_none() && passed_alone(&plan, &playing) {
+                return None;
+            }
+            let mut mix = mix_of(at, &plan)?;
             if playing.mix_from == Some(at) {
                 mix.position_ms = Some(playing.mix_position_ms);
                 mix.rate = Some(playing.mix_rate);
@@ -6880,7 +6884,9 @@ impl Remote {
             at.saturating_sub(ENTRIES_BEFORE)..(at + ENTRIES_AFTER + 1).min(len)
         });
         let p = i.playing;
-        let jam = i.hosted().map(|h| JamState { along: h.along.then(|| self.along(q.index, p)), lyrics: self.lyrics_chosen(q.index), music: self.jam_music(h), desk: Some(self.jam_desk(i, h)), ..h.jam.state() });
+        let ran_ms = if p.playing && !p.buffering { i.since_played_ms(self.now()) * f64::from(p.rate) } else { 0.0 };
+        let here = Playing { position_ms: p.position_ms + ran_ms as i64, ..p };
+        let jam = i.hosted().map(|h| JamState { along: h.along.then(|| self.along(q.index, here)), lyrics: self.lyrics_chosen(q.index), music: self.jam_music(h), desk: Some(self.jam_desk(i, h)), ..h.jam.state() });
         let mut st = DeviceState {
             seq: i.seq,
             listen_handoff: true,
@@ -7387,6 +7393,16 @@ struct QueueRead {
 fn lyrics_pick(l: &SongLyrics) -> Option<LyricsPick> {
     let origin = nori_settings::lyrics_sources::LyricsOrigin::named(&l.origin)?;
     Some(LyricsPick { lyrics: nori_model::Lyrics { timing: l.timing, ..l.lyrics.clone() }, origin })
+}
+
+/// How long after its start a mix may take to be said heard, ms.
+const MIX_SAID_MS: i64 = 1_000;
+
+/// Whether the song of `p`, in no mix yet, went past the start of `plan` alone: a plan come late, which this player mixes in
+/// further on or not at all. A guest told of it now would start in the middle of it.
+fn passed_alone(plan: &Plan, p: &Playing) -> bool {
+    // A place that stands still is a seek's or a start's, whose mix is not heard yet.
+    p.rate > 0.0 && p.position_ms > plan.mixer.out_start_ms + MIX_SAID_MS
 }
 
 /// The transition planned out of list index `from`, as a jam's guests get it: once it is settled which one it is.
@@ -9705,6 +9721,33 @@ mod tests {
         assert_eq!(second.unwrap().incoming_id, ItemKey::own("c"));
         assert_eq!(into.unwrap().outgoing_id, ItemKey::own("b"));
         assert_eq!(session.transition_notes(Some(1), &ItemKey::own("a"), true), (None, None), "stale index");
+        remote.stop();
+    }
+
+    /// A host past the start of a mix it did not make plays its song alone: a guest told of the mix would play it.
+    #[test]
+    fn a_mix_the_host_does_not_play_is_not_told() {
+        let (client, _) = crate::client::tests::client(crate::client::NetProfile { url: "http://test".into(), ..Default::default() });
+        let session = &client.core.session;
+        session.settings.open("").unwrap();
+        let mut prefs = session.settings.current().unwrap();
+        prefs.crossfade_sec = 4;
+        session.settings.put(prefs);
+        let ids = ["a", "b"];
+        session.register(ids.iter().map(|id| Song { id: id.to_string(), duration: 30, ..Default::default() }).collect());
+        session.set(ids.into_iter().map(ItemKey::own).collect(), Some(0), false, None);
+        session.window();
+        let entry = session.playlist(|p| p.seqs()[0]);
+        let plan = session.planner.plan_for(&ItemKey::own("a"), entry).unwrap();
+        let start_ms = plan.mixer.out_start_ms;
+        let remote = Remote::new(client, RemoteMe { name: "Test".into(), kind: DeviceKind::Desktop }, Arc::new(Quiet), Arc::new(Quiet), None, None);
+        let past = Playing { playing: true, index: Some(0), position_ms: start_ms + 1_500, ..Default::default() };
+        let told = |p: Playing| remote.along(Some(0), p).mix.is_some();
+        assert!(told(Playing { position_ms: start_ms - 1_500, ..past }), "still to come");
+        assert!(told(Playing { position_ms: start_ms + 100, ..past }), "about to be heard");
+        assert!(!told(past), "the song went on alone");
+        assert!(told(Playing { mixing: true, mix_from: Some(0), ..past }), "heard");
+        assert!(told(Playing { rate: 0.0, ..past }), "a seek into it has not landed");
         remote.stop();
     }
 

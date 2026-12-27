@@ -278,7 +278,7 @@ class PlaybackService : MediaLibraryService() {
         if (alarm != null) armSleep(alarm) else nori.player.sleepEnded()
         observer?.service(true)
         // A song that has become whole on the device is measured then, whoever fetched it (see AutoMixPrefetch).
-        analyser = AutoMixPrefetch(nori.sources, nori.analyses) { player.replan() }
+        analyser = AutoMixPrefetch(nori.sources, nori.analyses) { player.measured() }
         // Nothing is watched until a bridge starts (see OfflineBridge). The player says itself when the
         // core handed a failure to the bridge.
         offlineBridge = OfflineBridge(this, player, { nori.coreNow }, { nori.client }, nori.session, scope, ::applyEdit, ::skipAfterError)

@@ -72,6 +72,7 @@ internal object RustPlayerJni {
     @JvmStatic @CriticalNative external fun resumeAfterRefill(h: Long, entry: Long)
     @JvmStatic @CriticalNative external fun setRepeat(h: Long, mode: Int)
     @JvmStatic @CriticalNative external fun replan(h: Long)
+    @JvmStatic @CriticalNative external fun measured(h: Long)
     @JvmStatic @CriticalNative external fun gainChanged(h: Long)
     @JvmStatic @CriticalNative external fun setShallow(h: Long, on: Boolean)
     /** The sound and the controls' fades as the core's settings are now; whether a plugin's sound stage reads the volume. */
@@ -402,6 +403,8 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
     /** A sound page is tuned: the engine trades its deep buffer for a shallow one until it stops. */
     fun setShallow(on: Boolean) = RustPlayerJni.setShallow(h, on)
     fun replan() = RustPlayerJni.replan(h)
+    /** A song was measured: the mix out of this one is planned again, unless it is about to begin. */
+    fun measured() = RustPlayerJni.measured(h)
     val mixing: Boolean get() = RustPlayerJni.mixing(h)
     /** The mix planned out of song [index] on a seek bar over its [durationMs]; null for none, and while the
      *  engine still plays another song. */
