@@ -2204,7 +2204,13 @@ fn finish_matched(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, 
         let holds = if kept == i64::MAX { tail.end_ms } else { outro_in_mix(p, kept as f64) };
         let holds = holds.min(slows_at(p, room));
         let end = tail.end_ms.min(p.out_fade_end_ms + (bars * bar_ms(a)).round() as i64);
-        if end <= holds && end > p.out_fade_end_ms {
+        // A grid can extend through a ringing chord after the drums have
+        // stopped. Leave that stretched chord low under a new singer.
+        let stretched = p.out_glide.is_some() || p.bend.is_some() || !p.out_rates.is_empty();
+        let under_voice = stretched && kept == a.silence_end_ms && (1..kept).contains(&a.mixramp_end_ms)
+            && outro_in_mix(p, a.mixramp_end_ms as f64) <= p.out_fade_end_ms
+            && sings_before(b, p.in_start_ms as f64 + p.in_song_ms(end as f64));
+        if !under_voice && end <= holds && end > p.out_fade_end_ms {
             p.out_tail = None;
             p.out_fade_end_ms = end;
         } else {
@@ -6658,28 +6664,35 @@ mod tests {
 
     #[test]
     fn rounding_a_glide_at_the_end_of_the_grid_keeps_the_same_fade() {
-        let b = track(124.8);
+        let intro = track(124.8);
+        let verse = TrackAnalysis { vocal_start_ms: 8_000, vocal_end_ms: 16_000, ..intro.clone() };
         let s = AutoMixSettings { filter_effects: false, ..dj() };
-        let mix = |end, grid| {
+        let mix = |end, grid, body, b: &TrackAnalysis| {
             let a = TrackAnalysis {
-                duration_ms: end, silence_end_ms: end, mixramp_end_ms: end, outro_grid_to_ms: grid, ..track(120.0)
+                duration_ms: end, silence_end_ms: end, mixramp_end_ms: body, outro_grid_to_ms: grid, ..track(120.0)
             };
-            let room = Room::new(Some(&a), Some(&b), end, b.duration_ms, &s);
+            let room = Room::new(Some(&a), Some(b), end, b.duration_ms, &s);
             let mut p = blank(TransitionKind::BeatMatched, 219_280, 0, 18_000, String::new());
             p.out_glide = Some(Glide { window: crate::types::Window { start_ms: 0, end_ms: 4_000 }, to: 1.04 });
             (p.out_fade_start_ms, p.out_fade_end_ms) = (14_000, 18_000);
-            play_out(&mut p, &a, Some(&b), room, &s);
-            let beats = warp::Kept::of(&a, &b);
-            finish_matched(&mut p, &a, &b, room, &s, Known { beats: &beats, ear: None });
+            play_out(&mut p, &a, Some(b), room, &s);
+            let beats = warp::Kept::of(&a, b);
+            finish_matched(&mut p, &a, b, room, &s, Known { beats: &beats, ear: None });
             p
         };
         // At this speed the extra millisecond of audio takes 0.96 ms to play.
         for end in [240_000, 240_001] {
-            let p = mix(end, end);
+            let p = mix(end, end, end, &verse);
             assert_eq!(p.out_tail, None);
             assert_eq!(p.out_fade_end_ms, end - 220_000);
+            // Once the band has fallen away, the remaining chord
+            // can still support an instrumental but must yield to a voice.
+            assert_eq!(mix(end, end, 237_500, &intro).out_tail, None);
+            let under = mix(end, end, 237_500, &verse);
+            assert_eq!(under.out_fade_end_ms, 18_000);
+            assert_eq!(under.out_tail.unwrap().end_ms, p.out_fade_end_ms);
         }
-        assert!(mix(240_001, 239_500).out_tail.is_some(), "the beats really do part before the end");
+        assert!(mix(240_001, 239_500, 240_001, &intro).out_tail.is_some(), "the beats really do part before the end");
     }
 
     #[test]
