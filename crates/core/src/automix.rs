@@ -224,26 +224,6 @@ impl Core {
         Ok(found)
     }
 
-    /// Give the planner the lead phrases at the timing the listener sees.
-    pub(crate) fn analysis_sung(&self, song_id: &ItemKey, pick: &crate::race::LyricsPick, published: bool) {
-        let spans = nori_lyrics::sync::sung_phrases(&pick.lyrics, pick.lyrics.timing);
-        let Some(db) = self.rows(&song_id.source) else { return };
-        let kept = {
-            // Check under the source's write lock. A newer answer has either displaced this
-            // pick already or will write its phrases after ours.
-            let db = db.lock();
-            if !self.lyrics_current(song_id, pick, published) {
-                return;
-            }
-            nori_automix::store::put_sung(&db, &song_id.id, &spans)
-        };
-        match kept {
-            Ok(true) => self.session.planner.analyses_changed(),
-            Ok(false) => {}
-            Err(e) => crate::alog::info(&format!("lyrics: where {song_id} is sung not kept: {e}")),
-        }
-    }
-
     /// The song's vocal curve once it is measured; None once it will not be while it plays (a profile
     /// that measures nothing, an analysis without a curve, or out of the play window).
     pub(crate) async fn voice_measured(&self, song_id: &ItemKey) -> Option<nori_player::automix::vocal::VocalCurve> {
