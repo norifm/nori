@@ -379,8 +379,10 @@ class Plugins {
   private sleeveFailed(id: string, status: number) {
     const s = player.song;
     if (s?.key !== id) return;
+    // Another worker may already be fetching a replacement for the same song.
+    const failed = sleeves.current && this.runningOf(sleeves.current.plugin);
+    if (failed) this.sleeveRequest?.answers.delete(failed);
     sleeves.current = null;
-    this.sleeveRequest = undefined;
     for (const i of this.installed) if (this.runs(i) && i.plugin.points.includes("slots")) void this.runningOf(i.plugin.id)?.call("slots", "artworkFailed", song(s), status).catch(() => {});
   }
 
