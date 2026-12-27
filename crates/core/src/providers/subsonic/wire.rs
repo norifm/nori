@@ -430,6 +430,11 @@ pub(crate) fn parse(body: &[u8]) -> Result<Response> {
     Ok(r)
 }
 
+/// Whether an answer, a refusal too, names Navidrome as its server.
+pub(super) fn from_navidrome(body: &[u8]) -> bool {
+    serde_json::from_slice::<Envelope>(body).ok().and_then(|e| e.response).is_some_and(|r| r.kind.eq_ignore_ascii_case("navidrome"))
+}
+
 /// What a `getScanStatus` answer says of the library: None while the server scans, else when it last did,
 /// and its count of songs.
 pub(super) fn scan_summary(body: &[u8]) -> Result<Option<(String, u64)>> {

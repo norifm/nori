@@ -1043,14 +1043,16 @@ fn a_providers_answer_is_not_the_networks_failure() {
 /// for anything else stays the song's own failure.
 #[test]
 fn a_song_refused_for_the_login_says_so() {
-    struct Login(bool);
+    struct Login(&'static str);
     #[async_trait::async_trait]
     impl nori_core::transport::Transport for Login {
         async fn get(&self, url: String, _: u32) -> Result<nori_core::transport::TransportResponse, nori_core::transport::TransportError> {
-            assert!(url.contains("getMusicFolders"), "{url}");
             let body = match self.0 {
-                true => r#"{"subsonic-response":{"status":"ok","musicFolders":{}}}"#,
-                false => r#"{"subsonic-response":{"status":"failed","error":{"code":40,"message":"no"}}}"#,
+                "locked" if url.ends_with("/auth/login") => r#"{"token":"t"}"#,
+                _ if !url.contains("getMusicFolders") => panic!("{url}"),
+                "takes" => r#"{"subsonic-response":{"status":"ok","musicFolders":{}}}"#,
+                "refuses" => r#"{"subsonic-response":{"status":"failed","error":{"code":40,"message":"no"}}}"#,
+                _ => r#"{"subsonic-response":{"status":"failed","type":"navidrome","error":{"code":40,"message":"no"}}}"#,
             };
             Ok(nori_core::transport::TransportResponse { status: 200, body: body.into(), headers: Vec::new() })
         }
@@ -1071,14 +1073,14 @@ fn a_song_refused_for_the_login_says_so() {
             Err(nori_engine::OpenError::stream_response())
         }
     }
-    for (takes, meant) in [(true, nori_engine::OpenError::stream_response()), (false, nori_engine::OpenError::SignIn)] {
+    for (login, meant) in [("takes", nori_engine::OpenError::stream_response()), ("refuses", nori_engine::OpenError::SignIn), ("locked", nori_engine::OpenError::Locked)] {
         let core = Core::new(String::new(), "t".into(), Default::default()).unwrap();
         core.configure(ServerConfig { url: "http://music.test".into(), user: "u".into(), password: "p".into(), ..Default::default() }).unwrap();
-        let client = Client::new(core, Arc::new(Login(takes)), Default::default());
+        let client = Client::new(core, Arc::new(Login(login)), Default::default());
         client.set_profile(NetProfile { url: "http://music.test".into(), ..Default::default() });
         let bytes = nori_engine::core::resolving(&client, Arc::new(Json));
         assert_eq!(bytes.open("http://music.test/rest/stream?id=1", 0).err(), Some(meant));
-        assert_eq!(client.core().rules().signed_out.is_empty(), takes);
+        assert_eq!(client.core().rules().signed_out.is_empty(), login != "refuses");
         let served = nori_engine::core::resolving(&client, Arc::new(Served { opened: Mutex::new(vec![(String::new(), 0)]) }));
         assert!(served.open("http://music.test/rest/stream?id=1", 0).is_ok());
     }

@@ -22,6 +22,7 @@ pub(crate) mod harness;
 
 use std::sync::Arc;
 
+pub use subsonic::lockout::Login;
 pub use subsonic::login_check;
 pub(crate) use subsonic::rows::RowEdit;
 

@@ -428,10 +428,11 @@ impl Nori {
         nori_core::settings::new_server_id()
     }
 
-    /// A cover's address the browser could not load (`Client::cover_refused`).
-    pub fn cover_refused(&self, url: String) {
-        if let Some(c) = self.client() {
-            c.cover_refused(&url);
+    /// A cover's address the browser could not load: whether to load it again (`Client::cover_failed`).
+    pub async fn cover_failed(&self, url: String) -> bool {
+        match self.client() {
+            Some(c) => c.cover_failed(&url).await,
+            None => false,
         }
     }
 

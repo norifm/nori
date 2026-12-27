@@ -1,14 +1,16 @@
-import { ask, unlessElsewhere } from "../rpc";
-import { ui } from "./ui.svelte";
+import { ask } from "../rpc";
 
-// Covers that could not be loaded are tried again once the browser is back online.
+// Covers that could not be loaded are tried again once the browser is back online, or the server that refused
+// them takes the login again.
 export const covers = $state({ tries: 0 });
 addEventListener("online", () => covers.tries++);
 
-/** The address of the cover that could not be loaded. The browser asks for covers itself, so while a profile
- * is signed out the core hears of it here: the server counts it as one more refused login. */
+/** The address of the cover that could not be loaded. The browser asks for covers itself, so the core hears of
+ * it here: it says when one refused for the login is worth loading again. */
 export function coverMissed(e: Event): string {
   const at = (e.currentTarget as HTMLImageElement).getAttribute("src") ?? "";
-  if (ui.signedOut.length) void ask("cover_refused", at).catch(unlessElsewhere);
+  void ask<boolean>("cover_failed", at)
+    .then((again) => again && covers.tries++)
+    .catch(() => {});
   return at;
 }
