@@ -50,6 +50,40 @@ pub(in crate::automix::plan) fn after_slowdown(a: &TrackAnalysis, b: &TrackAnaly
     Some(m)
 }
 
+/// A live sign-off can be the only line left in a long instrumental
+/// ending. Let it finish. The remaining crowd can ring under the new
+/// pickup instead of hiding the first line behind a slow fade.
+pub(in crate::automix::plan) fn after_signoff(m: &TransitionPlan, p: &Pair, b: &TrackAnalysis) -> Option<TransitionPlan> {
+    let a = p.a;
+    let off = m.out_unsung_from_ms?;
+    let (last, rest) = a.vocals.split_last()?;
+    let beat = beat_of(a)?.0.round() as i64;
+    let bar = beat * bar_beats(a);
+    let first = b.vocal_start_ms - m.in_start_ms;
+    if last.start_ms < off || last.end_ms - last.start_ms > bar || last.end_ms != a.vocal_end_ms
+        || rest.last().is_some_and(|line| line.end_ms > m.out_start_ms)
+        || first < MIN_FADE_MS || b.vocal_end_ms <= b.vocal_start_ms
+        || m.wall_of_in_song(first as f64) + MIN_FADE_MS as f64 > m.in_fade_end_ms as f64
+        || m.out_start_ms as f64 + m.out_heard_ms(m.in_fade_end_ms as f64) >= last.start_ms as f64 {
+        return None;
+    }
+    let cue = music_start(Some(b), p.room.in_dur);
+    let lead = (first_lead(b)?.min(b.vocal_start_ms) - cue).min(3_000);
+    let length = lead + 2 * bar;
+    let start = a.silence_end_ms.min(p.room.out_dur) - length;
+    if lead < 2 * beat || start < last.end_ms || length > p.room.max_len || cue + length > p.room.in_dur {
+        return None;
+    }
+    let mut q = blank(TransitionKind::ReverbWash, start, cue, length, "the opening riff after a live sign-off".into());
+    q.in_fade_end_ms = lead / 2;
+    q.out_fade_start_ms = lead;
+    q.out_fade_end_ms = lead + bar;
+    q.in_high_pass = Some(Sweep { start_ms: 0, end_ms: lead, from_hz: 300.0, to_hz: 20.0 });
+    q.reverb = Some(short_room(Window { start_ms: lead - 2 * beat, end_ms: lead + beat }));
+    q.in_gain_db = loudness_trim(Some(a), Some(b), p.s);
+    Some(q)
+}
+
 /// Keep a fading band's pulse under the first line. At similar tempos
 /// the first kick can take the last downbeat at the recorded speed,
 /// without ducking the words before it or removing either singer.

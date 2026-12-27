@@ -6,7 +6,7 @@
 mod pickup;
 pub(super) use pickup::{across_tempos, after_last_note, after_ring};
 mod response;
-pub(super) use response::{after_slowdown, answer_ending, answer_on_kick, over_fade, trade_bar};
+pub(super) use response::{after_signoff, after_slowdown, answer_ending, answer_on_kick, over_fade, trade_bar};
 
 use super::*;
 use crate::automix::mixer::fader_gains;

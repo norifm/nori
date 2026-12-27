@@ -24,6 +24,112 @@ pub(in crate::automix::plan) fn opening_line(m: &TransitionPlan, a: &TrackAnalys
         .or_else(|| uncover_line(m, a, b, ear, swap))
         .or_else(|| over_backing(m, a, b, swap))
         .or_else(|| wait_for_word(m, a, b, ear, swap, max_change))
+        .or_else(|| restore_intro(m, a, b, ear, swap, max_change))
+        .or_else(|| answer_on_one(m, a, b, ear, max_change))
+}
+
+/// When the cue is on the first word, the whole fade can fall on
+/// the verse. Start the guitar or chant a whole number of bars back.
+/// Keep the bass exchange and check the new beats against the old kit.
+fn restore_intro(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ear: &ear::Ear, swap: BassSwap, max_change: f64) -> Option<TransitionPlan> {
+    let first = b.vocals.first()?.start_ms;
+    if first != b.vocal_start_ms || m.in_fade_start_ms != m.in_delay_ms || m.held_back.is_some()
+        || m.out_glide.is_some_and(|g| g.window.end_ms > m.in_delay_ms) || m.bend.is_some()
+        || m.out_eq.is_some_and(|eq| eq.low.is_some()) || !(60.0..=240.0).contains(&b.intro_bpm) {
+        return None;
+    }
+    let bar = 240_000.0 / b.intro_bpm;
+    let beat = (bar / (4.0 * m.tempo_ratio)).round() as i64;
+    let bars = ((m.in_start_ms - b.silence_start_ms) as f64 / bar).round();
+    let intro = first - m.in_start_ms;
+    if bars < 1.0 || !(0..bar as i64).contains(&intro) { return None; }
+    let word = m.wall_of_in_song(intro as f64).max(m.in_delay_ms as f64);
+    if word + 4.0 * beat as f64 > m.in_fade_end_ms as f64
+        || m.out_start_ms as f64 + m.out_heard_ms(word) + STEP as f64 / 2.0 < a.vocal_end_ms as f64
+        || !b.intro_beats.iter().any(|x| x.sure && x.downbeat && x.at_ms.abs_diff(m.in_start_ms) <= (STEP / 2) as u64)
+        || moves::lead_from(b, m.in_start_ms)?.abs_diff(first) > (3 * STEP) as u64 { return None; }
+    let cue = (m.in_start_ms - (bars * bar).round() as i64).max(b.silence_start_ms);
+    // A chant can punctuate the pickup. Don't back up into a continuous line.
+    let voice = b.head.as_ref()?.part(ear::VOICE);
+    let pickup = voice.get((cue / STEP) as usize..(m.in_start_ms / STEP) as usize)?;
+    if pickup.iter().filter(|&&v| -0.5 * f32::from(v) >= b.lufs - moves::LEAD_UNDER_DB).count() * 2 > pickup.len() {
+        return None;
+    }
+    let mut q = m.clone();
+    q.in_start_ms = cue;
+    let fade = (((first - cue) as f64 / m.tempo_ratio).round() as i64 - beat / 3).min(7 * beat);
+    if fade < beat { return None; }
+    let place = |q: &mut TransitionPlan| place_pickup(q, a, b, swap.at_ms, m.in_delay_ms, fade, max_change);
+    if !place(&mut q) {
+        // The outro may slow after the bass changes hands. Finish on
+        // its measured exit only if the beats hold right up to it.
+        let end = m.wall_of_out_song((a.exit_ms - m.out_start_ms) as f64).round() as i64;
+        if m.out_tail.is_none() || m.in_key.is_some() || !m.out_rates.is_empty()
+            || a.exit_ms <= 0 || a.silence_end_ms - a.exit_ms > plan::MAX_SKIP_MS
+            || end < swap.at_ms + swap.len_ms + 2 * beat || end >= m.out_fade_end_ms
+            || end <= m.out_fade_start_ms + beat || m.high_pass.is_some_and(|p| p.end_ms > end)
+            || end <= m.low_pass?.start_ms { return None; }
+        q = m.clone();
+        q.in_start_ms = cue;
+        q.duration_ms = end;
+        q.out_fade_end_ms = end;
+        q.out_tail = None;
+        q.low_pass.as_mut()?.end_ms = m.low_pass?.end_ms.min(end);
+        if !place(&mut q) { return None; }
+    }
+    let line = q.wall_of_in_song((first - cue) as f64).round() as i64;
+    if line < q.in_fade_end_ms || line > swap.at_ms { return None; }
+    let window = Window { start_ms: (line - 4 * beat).max(q.in_delay_ms), end_ms: (swap.at_ms + 4 * beat).min(q.out_fade_end_ms) };
+    clear_line(&mut q, window, -5.0, -2.75);
+    if covered(&ear.hear(m), &ear.hear(&q)) { return None; }
+    q.reason = "beat-matched, opening the instrumental before the first word".into();
+    Some(q)
+}
+
+/// A chorus on the first downbeat needs the drum pickup before it.
+/// The planner may already have chosen to leave a fading refrain
+/// early. Use the last complete line in the chosen phrase.
+fn answer_on_one(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ear: &ear::Ear, max_change: f64) -> Option<TransitionPlan> {
+    let last = a.vocals.last()?;
+    let first = b.vocals.first()?.start_ms;
+    if first != b.vocal_start_ms || m.in_delay_ms != 0 || m.out_glide.is_some() || !m.out_rates.is_empty()
+        || m.out_unsung_from_ms.is_some() || m.held_back.is_some() || m.out_tail.is_some()
+        || m.in_key.is_some() || m.high_pass.is_some() || m.bend.is_some() || a.gap_ms > 0 || a.stop_ms > 0
+        || !(60.0..=240.0).contains(&a.bpm) || !(60.0..=240.0).contains(&b.intro_bpm) {
+        return None;
+    }
+    let one = b.intro_beats.iter().find(|x| x.sure && x.downbeat)?.at_ms;
+    let beat = (plan::bar_ms(a) / 4.0).round() as i64;
+    let word = first - m.in_start_ms;
+    if m.in_start_ms.abs_diff(one) > (STEP / 2) as u64 || !(0..=2 * beat).contains(&word)
+        || m.wall_of_in_song(word as f64) + (4 * beat) as f64 > m.in_fade_start_ms as f64
+        || last.start_ms <= m.out_start_ms || last.end_ms <= m.out_start_ms + m.in_fade_start_ms
+        || moves::first_lead(b)?.abs_diff(first) > (3 * STEP) as u64 { return None; }
+    let hit = a.outro_beats.iter().find(|x| x.sure && x.downbeat && x.at_ms >= last.end_ms)?.at_ms;
+    let hand = hit - m.out_start_ms;
+    let lead = ((one - b.silence_start_ms) as f64 / m.tempo_ratio).round() as i64;
+    let end = hand + 3 * beat;
+    if hit - last.end_ms > 2 * beat || lead < beat || lead > 4 * beat || hand < lead.max(2 * beat)
+        || end > m.out_fade_end_ms || a.silence_end_ms - hit > plan::MAX_SKIP_MS { return None; }
+    let mut q = m.clone();
+    q.in_start_ms = b.silence_start_ms;
+    q.vocal_duck = None;
+    q.fader_ride = None;
+    q.highs_in = None;
+    q.noise = None;
+    q.out_fade_start_ms = hand - 2 * beat;
+    q.out_fade_end_ms = end;
+    q.bass_swap = Some(BassSwap { at_ms: hand - beat / 2, len_ms: beat, ..m.bass_swap? });
+    q.low_pass = Some(plan::low_pass(q.out_fade_start_ms, end, plan::SWEEP_TO_HZ_MATCHED));
+    if !place_pickup(&mut q, a, b, hand, hand - lead, lead - STEP / 2, max_change) { return None; }
+    q.reverb = Some(crate::types::Reverb {
+        send: Window { start_ms: q.out_fade_start_ms, end_ms: hand - STEP / 2 },
+        wet_db: -8.0, decay_s: 2.1, freeze_ms: 0, low_cut_hz: 360.0, phrase_db: None, landing_db: None, fill_break: false,
+    });
+    let heard = ear.hear(&q);
+    if heard.voices_s > plan::CLASH_LEAST_S || heard.holes_s > ear.hear(m).holes_s { return None; }
+    q.reason = "beat-matched, the drum pickup answers the refrain".into();
+    Some(q)
 }
 
 /// Removing the old singer can leave a loud breakbeat over the
@@ -394,7 +500,8 @@ pub(super) fn place_pickup(q: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackA
     // recorded hits again at the tempo the old deck actually reaches.
     if delay < floor || delay + fade > q.duration_ms { return false; }
     place(q, delay);
-    if q.out_glide.is_none() || warp::follow_met(q, b, &beats, anchor, max_change).is_err() {
+    let followed = q.out_glide.is_some() || !q.in_rates.is_empty();
+    if !followed || warp::follow_met(q, b, &beats, anchor, max_change).is_err() {
         warp::settle(q, a, b, max_change);
     }
     let start = q.in_delay_ms;

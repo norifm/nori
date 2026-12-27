@@ -4821,6 +4821,86 @@ mod tests {
     }
 
     #[test]
+    fn let_the_guitar_intro_open_the_fader_before_the_first_word() {
+        use super::super::{ear, warp};
+        use crate::types::{Glide, VocalSpan};
+        let (mut m, mut a, mut b) = steady_pair();
+        a.tail.as_mut().unwrap().parts = sung_parts(0..120);
+        a.vocal_end_ms = 24_000;
+        b.head.as_mut().unwrap().parts = sung_parts(31..120);
+        (b.vocal_start_ms, b.vocal_end_ms, b.drop_ms) = (6_200, 30_000, 18_000);
+        b.vocals.push(VocalSpan { start_ms: 6_200, end_ms: 24_000 });
+        m.out_glide = Some(Glide { window: Window { start_ms: 0, end_ms: 4_000 }, to: 1.0 });
+        (m.in_start_ms, m.in_delay_ms, m.in_fade_start_ms, m.in_fade_end_ms) = (6_000, 4_000, 4_000, 10_000);
+        m.vocal_duck = Some(VocalDuck { until_ms: 12_500, release_ms: 1_200, db: -7.0, hz: 1_000.0 });
+        let play = |m: &TransitionPlan, b: &TrackAnalysis| opening_line(m, &a, b, &ear::Ear::of(&a, b).unwrap(), DJ_DRIFT_LIMIT);
+        let q = play(&m, &b).expect("a verse was buried under an instrumental ending");
+        assert!(q.in_start_ms < m.in_start_ms && q.vocal_duck.is_none());
+        assert_eq!(q.bass_swap, m.bass_swap);
+        assert!(q.in_fade_end_ms as f64 <= q.wall_of_in_song((b.vocal_start_ms - q.in_start_ms) as f64));
+        assert!(warp::entrance_holds(&q, &warp::Kept::of(&a, &b), 12_500.0));
+        m.in_fade_end_ms = 4_100;
+        assert!(play(&m, &b).is_none(), "the fader is already up");
+        m.in_fade_end_ms = 10_000;
+        b.head.as_mut().unwrap().parts = sung_parts(1..120);
+        assert!(play(&m, &b).is_none(), "no instrumental lead-in");
+    }
+
+    #[test]
+    fn leave_a_live_ending_before_the_drums_pull_away() {
+        use super::super::{ear, warp};
+        use crate::types::{Glide, Tail, VocalSpan};
+        let (mut m, mut a, mut b) = steady_pair();
+        a.tail.as_mut().unwrap().parts = sung_parts(0..120);
+        (a.vocal_end_ms, a.exit_ms, a.silence_end_ms) = (24_000, 56_000, 60_000);
+        for beat in &mut a.outro_beats {
+            if beat.at_ms > a.exit_ms { beat.at_ms += (beat.at_ms - a.exit_ms) / 6; }
+        }
+        b.head.as_mut().unwrap().parts = sung_parts(31..120);
+        (b.vocal_start_ms, b.vocal_end_ms, b.drop_ms) = (6_200, 30_000, 18_000);
+        b.vocals.push(VocalSpan { start_ms: 6_200, end_ms: 24_000 });
+        m.out_glide = Some(Glide { window: Window { start_ms: 0, end_ms: 4_000 }, to: 1.0 });
+        m.out_tail = Some(Tail { db: -12.0, end_ms: 20_000 });
+        m.out_fade_end_ms = 19_000;
+        m.low_pass = Some(super::super::low_pass(14_000, 19_000, 800.0));
+        (m.in_start_ms, m.in_delay_ms, m.in_fade_start_ms, m.in_fade_end_ms) = (6_000, 4_000, 4_000, 10_000);
+        let play = |a: &TrackAnalysis| opening_line(&m, a, &b, &ear::Ear::of(a, &b).unwrap(), DJ_DRIFT_LIMIT);
+        let q = play(&a).expect("a full verse over the beats that still line up");
+        assert_eq!(q.out_start_ms + q.out_fade_end_ms, a.exit_ms);
+        assert!(q.out_tail.is_none() && q.low_pass.unwrap().end_ms == q.duration_ms);
+        assert!(warp::entrance_holds(&q, &warp::Kept::of(&a, &b), 12_500.0));
+        a.exit_ms = 0;
+        assert!(play(&a).is_none(), "no measured exit before the slowdown");
+    }
+
+    #[test]
+    fn place_an_immediate_chorus_on_the_downbeat_after_the_last_line() {
+        use super::super::{ear, warp};
+        use crate::types::VocalSpan;
+        let (mut m, mut a, mut b) = steady_pair();
+        a.tail.as_mut().unwrap().parts = sung_parts(240..258);
+        a.vocal_end_ms = 51_600;
+        a.vocals.push(VocalSpan { start_ms: 48_000, end_ms: 51_600 });
+        b.intro_beats.remove(0); // Three pickup beats before the first downbeat.
+        b.head.as_mut().unwrap().parts = sung_parts(12..120);
+        (b.vocal_start_ms, b.vocal_end_ms) = (2_400, 30_000);
+        b.vocals.push(VocalSpan { start_ms: 2_400, end_ms: 21_000 });
+        (m.in_start_ms, m.in_fade_start_ms, m.in_fade_end_ms) = (2_000, 4_000, 6_000);
+        m.bass_swap = Some(BassSwap { at_ms: 6_000, len_ms: 2_000, cut_hz: 180.0 });
+        // The original curve steered around hits in another part of the recording.
+        m.in_rates = [(0.0, 1.0), (9_000.0, 1.0), (13_000.0, 1.03), (16_000.0, 1.04), (20_000.0, 1.0)]
+            .map(|(at_ms, speed)| crate::types::Rate { at_ms, speed }).to_vec();
+        let play = |a: &TrackAnalysis, b: &TrackAnalysis| opening_line(&m, a, b, &ear::Ear::of(a, b).unwrap(), DJ_DRIFT_LIMIT);
+        let q = play(&a, &b).expect("keep the first bar of the chorus");
+        let enters = q.wall_of_in_song((b.vocal_start_ms - q.in_start_ms) as f64);
+        assert!(enters >= 11_600.0 && enters < 13_000.0);
+        assert!(q.in_fade_end_ms as f64 <= enters && q.out_fade_end_ms >= 11_600);
+        assert!(warp::entrance_holds(&q, &warp::Kept::of(&a, &b), 12_000.0));
+        a.outro_beats.retain(|beat| beat.at_ms < a.vocal_end_ms);
+        assert!(play(&a, &b).is_none(), "no recorded downbeat to land on");
+    }
+
+    #[test]
     fn let_a_drumless_verse_in_before_the_kick_without_moving_the_drop() {
         use super::super::ear;
         use crate::types::{Glide, Tail};

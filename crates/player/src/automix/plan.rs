@@ -1963,7 +1963,8 @@ fn clearer_switch(mix: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ro
         let alternate = if held {
             moves::trade_bar(mix, &pair, b).or_else(|| moves::last_bar(&pair, b)).or_else(|| moves::answer_on_kick(mix, &pair, b))
         } else {
-            moves::spoken_outro(mix, &pair, b)
+            moves::after_signoff(mix, &pair, b)
+                .or_else(|| moves::spoken_outro(mix, &pair, b))
                 .or_else(|| moves::answer_chord(mix, &pair, b))
                 .or_else(|| moves::answer_on_kick(mix, &pair, b))
         };
@@ -10694,6 +10695,40 @@ mod tests {
         assert_eq!(buried_bars(&p, &a, &b), 2.0, "two bars beyond the four-bar phrase");
         p.fader_ride.as_mut().unwrap().window = Window { start_ms: 20_000, end_ms: 22_000 };
         assert_eq!(buried_bars(&p, &a, &b), 0.0, "the singer is already back at full volume");
+    }
+
+    #[test]
+    fn let_a_lone_shout_finish_before_a_quiet_pickup() {
+        use crate::types::VocalSpan;
+        let n = Edge::LEVELS;
+        let edge = || Edge { levels: vec![30; n], bass_percent: vec![10; n], parts: vec![140; 4 * n], ..Edge::default() };
+        let mut tail = edge();
+        tail.parts[2 * n..3 * n].fill(32);
+        tail.parts[3 * n + 247..3 * n + 254].fill(22);
+        let mut a = profiled(TrackAnalysis {
+            tail: Some(tail), vocal_start_ms: 10_000, vocal_end_ms: 230_800,
+            vocals: vec![VocalSpan { start_ms: 229_400, end_ms: 230_800 }], ..track(120.)
+        }, band);
+        let mut head = edge();
+        head.parts[2 * n..2 * n + 15].fill(36);
+        head.parts[3 * n + 15..3 * n + 100].fill(26);
+        let b = profiled(TrackAnalysis {
+            head: Some(head), vocal_start_ms: 3_000, vocal_end_ms: 160_000, drop_ms: 24_120, ..track(120.)
+        }, held_back);
+        let mut m = blank(TransitionKind::BeatMatched, 207_000, 120, 32_000, String::new());
+        m.out_unsung_from_ms = Some(228_000);
+        (m.in_delay_ms, m.in_fade_start_ms, m.in_fade_end_ms) = (10_000, 10_000, 16_000);
+        m.out_fade_start_ms = 24_000;
+        let answer = |a: &TrackAnalysis, m: &TransitionPlan| {
+            let ear = ear::Ear::of(a, &b).unwrap();
+            clearer_switch(m, a, &b, FOUR_MINUTES, &dj(), &ear)
+        };
+        let q = answer(&a, &m).expect("do not remove the last call for a long fade over the first line");
+        assert!(q.out_unsung_from_ms.is_none());
+        assert!(q.out_start_ms + q.out_fade_start_ms >= a.vocal_end_ms);
+        assert!(q.in_start_ms + q.in_fade_end_ms - q.in_delay_ms <= b.vocal_start_ms);
+        a.vocals.insert(0, VocalSpan { start_ms: 217_000, end_ms: 227_000 });
+        assert!(answer(&a, &m).is_none(), "a continuing verse needs the backing");
     }
 
     #[test]
