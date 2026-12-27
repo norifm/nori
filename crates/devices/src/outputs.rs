@@ -164,16 +164,14 @@ pub fn outputs_forget(settings: Arc<Settings>, known: Vec<String>, current: Stri
     next
 }
 
-/// `nori_player::dac::decide` over parallel lists of rates and `AudioFormat` encodings; `applied_*` are
-/// the modes of the port a preferred mode is held for.
+/// Android advertises parallel lists of rates and encodings. Only the mode accepted on this port is applied.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 #[allow(clippy::too_many_arguments)]
 pub fn dac_decide(
     enabled: bool, platform_ok: bool, name: String, rates: Vec<u32>, encodings: Vec<i32>, playing_rate: u32, playing_encoding: i32,
-    applied_rates: Option<Vec<u32>>, applied_encodings: Option<Vec<i32>>, was_bit_perfect: bool,
+    applied: Option<DacMode>,
 ) -> DacDecision {
-    let applied = applied_rates.zip(applied_encodings).map(|(r, e)| modes(&r, &e));
-    dac::decide(enabled, platform_ok, &name, &modes(&rates, &encodings), mode(playing_rate, playing_encoding), applied.as_deref(), was_bit_perfect)
+    dac::decide(enabled, platform_ok, &name, &modes(&rates, &encodings), mode(playing_rate, playing_encoding), applied)
 }
 
 /// A fake DAC for the test bridge.
@@ -216,6 +214,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn dac_switches_format_on_the_same_port() {
+        let port = dac_mock("K3@44100/16,48000/16,48000/float,48000/32".into());
+        let next = |rate, encoding, applied| {
+            dac_decide(true, true, port.name.clone(), port.rates.clone(), port.encodings.clone(), rate, encoding, applied)
+        };
+        let first = next(44_100, 2, None);
+        assert_eq!(first.step, DacStep::Prefer { index: 0 });
+        let second = next(48_000, 2, Some(first.modes[0]));
+        assert_eq!(second.step, DacStep::Prefer { index: 1 });
+        assert_eq!(next(48_000, 2, Some(second.modes[1])).step, DacStep::Keep);
+        let float = next(48_000, 4, Some(second.modes[1]));
+        assert_eq!(float.step, DacStep::Prefer { index: 2 });
+        assert_eq!(next(48_000, 22, Some(float.modes[2])).step, DacStep::Prefer { index: 3 }, "32-bit integer after float");
+        assert_eq!(next(48_000, 2, None).step, DacStep::Prefer { index: 1 }, "no preference after refusal or disconnect");
+    }
+
+    #[test]
     fn android_codes() {
         let seen = outputs_refresh(Settings::new(), vec![18, 2, 8, 22], vec!["".into(), "".into(), "Buds".into(), " K3 ".into()], None, String::new(), vec![], None);
         assert_eq!(seen.current, "USB: K3");
@@ -225,11 +240,11 @@ mod tests {
         assert_eq!(outputs_refresh(Settings::new(), vec![4], vec!["".into()], None, String::new(), vec![], None).current, "Wired headphones");
 
         // Dac encodings to bits.
-        let d = dac_decide(true, true, "K3".into(), vec![44_100, 96_000], vec![2, 4], 96_000, 4, None, None, false);
+        let d = dac_decide(true, true, "K3".into(), vec![44_100, 96_000], vec![2, 4], 96_000, 4, None);
         assert_eq!(d.step, DacStep::Prefer { index: 1 });
-        let d = dac_decide(true, true, "K3".into(), vec![96_000], vec![22], 96_000, 4, None, None, false);
+        let d = dac_decide(true, true, "K3".into(), vec![96_000], vec![22], 96_000, 4, None);
         assert_eq!(d.step, DacStep::Release, "float is not 32-bit integer");
-        let d = dac_decide(true, true, "K3".into(), vec![96_000], vec![22], 96_000, 22, Some(vec![96_000]), Some(vec![22]), true);
+        let d = dac_decide(true, true, "K3".into(), vec![96_000], vec![22], 96_000, 22, Some(mode(96_000, 22)));
         assert_eq!(d.step, DacStep::Keep);
 
         // Dac mock parses.
