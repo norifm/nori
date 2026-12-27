@@ -50,7 +50,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.nori.music.app.vm.ActionsViewModel
 import dev.nori.music.app.vm.CardItem
-import dev.nori.music.data.wordsOf
+import dev.nori.music.ffi.lyrics.LyricsNow
 import dev.nori.music.ffi.model.Artist
 import dev.nori.music.ffi.model.Playlist
 import dev.nori.music.ffi.model.Song
@@ -119,7 +119,7 @@ fun SongMenu(
             }
             val rules = LocalRules.current
             val nav = LocalNav.current
-            val lyrics = player?.let { p -> val l by p.lyrics.collectAsState(); hasWords(l, song.key) } == true
+            val lyrics = player?.let { p -> val l by p.lyrics.collectAsState(); l.now.shownFor(song.key) != null } == true
             var excluded by remember(song.id) { mutableStateOf(false) }
             LaunchedEffect(song.id) { excluded = runCatching { actions.excludedFromMixes(song) }.getOrDefault(false) }
             val items = remember(song, starred, excluded, download, player != null, lyrics, rules, page) { dev.nori.music.ffi.library.songMenu(song, starred, excluded, download, player != null, lyrics, rules.stars, rules.account, rules.shares, rules.playlists, rules.downloads, rules.radio, rules.asks, page) }
@@ -459,9 +459,8 @@ private fun SheetGroup(content: @Composable androidx.compose.foundation.layout.C
 @Composable
 private fun HeadLine() = Box(Modifier.padding(horizontal = SHEET_SIDE)) { Hairline(startIndent = 0.dp, endIndent = 0.dp) }
 
-/** Song [key]'s lyrics as [l] has them, when it has words. */
-private fun hasWords(l: dev.nori.music.ffi.lyrics.LyricsNow, key: ItemKey): Boolean =
-    (l as? dev.nori.music.ffi.lyrics.LyricsNow.Shown)?.let { it.song == key && it.pick.lyrics.lines.isNotEmpty() } == true
+private fun LyricsNow.shownFor(key: ItemKey): LyricsNow.Shown? =
+    (this as? LyricsNow.Shown)?.takeIf { it.song == key && it.pick.lyrics.lines.isNotEmpty() }
 
 /**
  * The playing song's lyrics: where they came from, how finely they are timed, who set their timing and
@@ -469,31 +468,32 @@ private fun hasWords(l: dev.nori.music.ffi.lyrics.LyricsNow, key: ItemKey): Bool
  */
 @Composable
 private fun LyricsSheet(player: dev.nori.music.app.vm.PlayerViewModel, id: ItemKey) {
-    val l by player.lyrics.collectAsState()
-    val found = remember(l, id) { l.wordsOf(id) } ?: return
-    val lyrics = found.lyrics
+    val display = player.lyrics.collectAsState().value
+    val shown = display.now.shownFor(id) ?: return
+    val lyrics = shown.pick.lyrics
+    val source = shown.pick.origin
     val pluginNames by player.pluginNames.collectAsState()
     Column(Modifier.nestedScroll(KeepUpwardDrags).verticalScroll(rememberScrollState(), overscrollEffect = null).windowInsetsPadding(gestureBarRoom)) {
         SheetTitle(say.lyrics)
         SheetGroup {
             GroupRow(
-                remember(found.source, lyrics.synced, lyrics.wordTimed, pluginNames, say) { say.lyricsSource(found.source, lyrics.synced, lyrics.wordTimed, pluginNames) },
+                remember(source, lyrics.synced, lyrics.wordTimed, pluginNames, say) { say.lyricsSource(source, lyrics.synced, lyrics.wordTimed, pluginNames) },
                 subtitle = if (lyrics.synced) remember(lyrics.timing, say) { say.lyricsTiming(lyrics.timing) } else null,
                 minHeight = SHEET_ROW, divider = lyrics.synced,
             )
             // The value in a slot of its own width, so − and + stay put as it changes.
             if (lyrics.synced) GroupRow(say.lyricsOffset, minHeight = SHEET_ROW, divider = false, trailing = {
-                SheetGlyph(Iconoir.Minus, say.later) { player.nudgeLyrics(id, -1) }
+                SheetGlyph(Iconoir.Minus, say.later) { display.nudge(-1) }
                 Text(
                     say.lyricsShift(dev.nori.music.ffi.lyrics.lyricsOffsetMs(lyrics.timing)),
                     Modifier.widthIn(min = 76.dp), style = MaterialTheme.typography.titleMedium,
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 )
-                SheetGlyph(Iconoir.Plus, say.lyricsEarlier) { player.nudgeLyrics(id, 1) }
+                SheetGlyph(Iconoir.Plus, say.lyricsEarlier) { display.nudge(1) }
             })
         }
         if (lyrics.synced && lyrics.timing is dev.nori.music.ffi.model.LyricsTiming.Yours) SheetGroup {
-            Item(say.reset, Iconoir.Refresh, divider = false) { player.nudgeLyrics(id, 0) }
+            Item(say.reset, Iconoir.Refresh, divider = false) { display.nudge(0) }
         }
     }
 }
