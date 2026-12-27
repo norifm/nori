@@ -163,7 +163,16 @@ fn session_opening(dir: &nori_testdir::TempDir, url: &str, card: &Card, clock: V
 /// (one `caught_up` for each). The next worker call completes only after the plugin's answer.
 #[test]
 fn a_late_plugin_pick_plays_only_after_the_queue_that_ended() {
-    for replacement in [None, Some(0), Some(1)] {
+    use nori_core::rules::{REPEAT_ALL, REPEAT_OFF, REPEAT_ONE};
+    enum Action {
+        Unchanged,
+        Replace(usize),
+        Repeat(u8),
+        OffAgain,
+    }
+    use Action::*;
+
+    for action in [Unchanged, Replace(0), Replace(1), Repeat(REPEAT_ALL), Repeat(REPEAT_ONE), OffAgain] {
         let dir = nori_testdir::TempDir::new("host-plugin-end");
         let (card, clock) = (Card::new(), Virtual::default());
         let time = Stepper::new(clock.clone(), card.pull.clone());
@@ -175,8 +184,9 @@ fn a_late_plugin_pick_plays_only_after_the_queue_that_ended() {
         let pick = Song { id: "fx-end".into(), ..songs[2].clone() };
         keep_downloads(&s, &[songs[0].clone(), songs[1].clone(), pick.clone()]);
         s.core.session.register(vec![pick]);
-        s.play(vec![Song { title: "fixture end".into(), ..songs[0].clone() }], 0, false, None);
-        assert!(time.until(Duration::from_secs(2), || card.secs() >= 0.3));
+        let album = vec![songs[0].clone(), Song { title: "fixture end".into(), ..songs[1].clone() }];
+        s.play(album, 0, false, Some(PageOrigin::new(nori_core::OriginKind::Album, "album")));
+        assert!(time.until(Duration::from_secs(3), || card.secs() >= 1.3));
 
         let (release, held) = std::sync::mpsc::channel::<()>();
         worker.post(move |_, _| {
@@ -186,8 +196,15 @@ fn a_late_plugin_pick_plays_only_after_the_queue_that_ended() {
         assert!(time.until(Duration::from_secs(3), || s.engine.status().state == State::Ended));
         caught_up(&s);
         caught_up(&s);
-        if let Some(index) = replacement {
-            s.play(vec![songs[index].clone()], 0, false, None);
+        card.heard.lock().clear();
+        match action {
+            Unchanged => {}
+            Replace(index) => s.play(vec![songs[index].clone()], 0, false, None),
+            Repeat(mode) => s.repeat(mode),
+            OffAgain => {
+                s.repeat(REPEAT_ALL);
+                s.repeat(REPEAT_OFF);
+            }
         }
         release.send(()).unwrap();
         assert_eq!(nori_tasks::block_on(worker.call(|_, _| Ok(1))), Some(1));
@@ -195,13 +212,27 @@ fn a_late_plugin_pick_plays_only_after_the_queue_that_ended() {
         time.clock.woke_engine();
         time.run(Duration::from_secs(2));
         let ids = s.core.session.playlist(|p| p.ids().to_vec());
+        if let Repeat(mode) = action {
+            assert_eq!(card.secs(), 0.0, "changing repeat leaves the ended queue stopped");
+            s.resume();
+            let next = if mode == REPEAT_ALL { 220.0 } else { 440.0 };
+            for (i, expected) in [440.0, next, 440.0, next].into_iter().enumerate() {
+                assert!(time.until(Duration::from_secs(2), || card.secs() >= (i + 1) as f64));
+                // A pull can cross into the next tone by part of a block.
+                let heard = card.last_second_hz();
+                assert!((heard - expected).abs() <= 4.0, "expected {expected} Hz, heard {heard} Hz");
+            }
+            s.close();
+            assert_eq!(ids, [songs[0].key(), songs[1].key()], "repeat keeps the original album");
+            continue;
+        }
         let heard = card.last_second_hz();
         s.close();
-        let expected = if let Some(index) = replacement {
+        let expected = if let Replace(index) = action {
             assert_eq!(ids, [songs[index].key()]);
             220.0 * (index + 1) as f64
         } else {
-            assert_eq!(ids, [ItemKey::own("a"), ItemKey::own("fx-end")]);
+            assert_eq!(ids, [songs[0].key(), songs[1].key(), ItemKey::own("fx-end")]);
             660.0
         };
         assert!((heard - expected).abs() <= 1.0, "expected {expected} Hz, heard {heard} Hz");
