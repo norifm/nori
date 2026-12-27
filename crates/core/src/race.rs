@@ -89,16 +89,21 @@ impl Screen {
         Screen { to, last: parking_lot::Mutex::new(None), core, song_id, own, sent: AtomicBool::new(false) }
     }
 
-    /// Passes `pick` on as it is, unless it is what is shown or none after some; true when it was.
-    fn put(&self, pick: LyricsPick) -> bool {
+    /// Accept a new answer unless it is what is shown or none after some.
+    fn accept(&self, pick: &LyricsPick) -> bool {
         let mut last = self.last.lock();
-        if last.as_ref().is_some_and(|p| !p.lyrics.lines.is_empty() && pick.lyrics.lines.is_empty()) || !lyrics_replaces(last.as_ref(), &pick) {
+        if last.as_ref().is_some_and(|p| !p.lyrics.lines.is_empty() && pick.lyrics.lines.is_empty()) || !lyrics_replaces(last.as_ref(), pick) {
             return false;
         }
         *last = Some(pick.clone());
-        drop(last);
-        self.to.show(pick);
         true
+    }
+
+    /// Pass on lyrics already timed by the device playing the song.
+    fn put(&self, pick: LyricsPick) {
+        if self.accept(&pick) {
+            self.to.show(pick);
+        }
     }
 
     /// Shows the lyrics the device playing the song sent, from now on instead of its own lookup's.
@@ -118,13 +123,18 @@ impl LyricsShown for Screen {
         }
         nori_lyrics::stretched::mend(&mut pick.lyrics);
         pick.lyrics.timing = nori_lyrics::timing::with_yours(pick.lyrics.timing, self.core.lyrics_yours(&self.song_id, &pick));
-        if self.put(pick.clone()) {
-            if pick.lyrics.synced && pick.lyrics.timing != nori_model::LyricsTiming::NotChecked {
-                self.core.analysis_sung(&self.song_id, &pick.lyrics);
-            }
-            if self.own {
-                self.core.lyrics_shown_here(&self.song_id, pick);
-            }
+        if !self.accept(&pick) {
+            return;
+        }
+        if self.own {
+            *self.core.lyrics_here.last.lock() = Some((self.song_id.clone(), pick.clone()));
+        }
+        if pick.lyrics.synced && pick.lyrics.timing != nori_model::LyricsTiming::NotChecked {
+            self.core.analysis_sung(&self.song_id, &pick, self.own);
+        }
+        self.to.show(pick);
+        if self.own {
+            self.core.lyrics_changed_here();
         }
     }
 }
@@ -137,19 +147,26 @@ pub(crate) struct ShownHere {
     moved: nori_tasks::Notify,
 }
 
+enum Retimed {
+    Shown,
+    Unpublished,
+    Replaced,
+}
+
 impl ShownHere {
-    fn retime(&self, id: &ItemKey, edit: &mut LyricsPick) -> bool {
+    fn retime(&self, id: &ItemKey, edit: &mut LyricsPick) -> Retimed {
         let mut last = self.last.lock();
-        let Some((_, current)) = last.as_mut().filter(|(song, _)| song == id) else { return false };
+        let Some((_, current)) = last.as_mut().filter(|(song, _)| song == id) else { return Retimed::Unpublished };
         // A better answer can arrive while the edit is saved. Only the timing may differ.
         let timing = edit.lyrics.timing;
         edit.lyrics.timing = current.lyrics.timing;
         let same = *current == *edit;
         edit.lyrics.timing = timing;
-        if same {
-            current.lyrics.timing = timing;
+        if !same {
+            return Retimed::Replaced;
         }
-        same
+        current.lyrics.timing = timing;
+        Retimed::Shown
     }
 }
 
@@ -164,9 +181,12 @@ impl Core {
         self.lyrics_here.moved.notify();
     }
 
-    fn lyrics_shown_here(&self, id: &ItemKey, pick: LyricsPick) {
-        *self.lyrics_here.last.lock() = Some((id.clone(), pick));
-        self.lyrics_changed_here();
+    /// Lookups without a local playback view can still supply AutoMix with vocal phrases.
+    pub(crate) fn lyrics_current(&self, id: &ItemKey, pick: &LyricsPick, published: bool) -> bool {
+        match self.lyrics_here.last.lock().as_ref() {
+            Some((song, current)) if song == id => current == pick,
+            _ => !published,
+        }
     }
 
     fn lyrics_changed_here(&self) {
@@ -487,9 +507,13 @@ impl Core {
         if let Err(e) = kept {
             crate::alog::info(&format!("lyrics: timing not kept: {e}"));
         }
-        self.analysis_sung(&song_id, &pick.lyrics);
-        if self.lyrics_here.retime(&song_id, &mut pick) {
-            self.lyrics_changed_here();
+        match self.lyrics_here.retime(&song_id, &mut pick) {
+            Retimed::Shown => {
+                self.analysis_sung(&song_id, &pick, true);
+                self.lyrics_changed_here();
+            }
+            Retimed::Unpublished => self.analysis_sung(&song_id, &pick, false),
+            Retimed::Replaced => {}
         }
         pick
     }
@@ -881,6 +905,42 @@ pub(crate) mod tests {
         assert_eq!(c.core.lyrics_nudge(ItemKey::own(s.id.clone()), shown(), 0).lyrics.timing, LyricsTiming::NotChecked);
         assert_eq!(start(), 12_345, "reset restores the measured vocal");
         assert_eq!(shown().lyrics.timing, LyricsTiming::NotChecked, "reset is forgotten for good");
+    }
+
+    #[test]
+    fn a_late_nudge_cannot_replace_or_clear_newer_vocal_phrases() {
+        use futures_util::FutureExt;
+
+        let (c, _) = setup();
+        let id = ItemKey::own("nudged");
+        let measured = crate::TrackAnalysis { song_id: id.id.clone(), duration_ms: 20_000, vocal_start_ms: 500, ..Default::default() };
+        nori_automix::store::put(&c.core.db.lock(), &measured).unwrap();
+        let start = || nori_automix::store::get_with_lyrics(&c.core.db.lock(), &id.id).unwrap().unwrap().vocal_start_ms;
+        let screen = super::Screen::new(Arc::new(Unseen), c.core.clone(), id.clone(), true);
+        let answer = |start_ms, timing| {
+            let line = nori_model::LyricLine { start_ms, end_ms: start_ms + 1_000, text: "the first line".into(), ..Default::default() };
+            LyricsPick { lyrics: Lyrics { synced: true, lines: vec![line], timing, ..Default::default() }, origin: LyricsOrigin::Server }
+        };
+        let old = answer(2_000, LyricsTiming::NotChecked);
+        screen.show(old.clone());
+        let current = answer(8_000, LyricsTiming::Automatic { ms: 300 });
+        screen.show(current.clone());
+        assert_eq!(start(), 7_700);
+
+        let changed = c.core.lyrics_here.moved.notified();
+        let edited = c.core.lyrics_nudge(id.clone(), old.clone(), 1);
+        assert_eq!(start(), 7_700, "a late edit cannot move the vocal");
+        assert_eq!(c.core.lyrics_yours(&id, &old), Some(edited.lyrics.timing.offset_ms()));
+        assert_eq!(c.core.lyrics_yours(&id, &current), None);
+        c.core.lyrics_nudge(id.clone(), edited, 0);
+        assert_eq!(start(), 7_700, "a late reset cannot clear it either");
+        assert_eq!(c.core.lyrics_yours(&id, &old), None);
+        assert_eq!(c.core.lyrics_here(&id), Some(current.clone()));
+        assert!(changed.now_or_never().is_none(), "neither edit wakes followers");
+
+        let moved = c.core.lyrics_nudge(id.clone(), current, 1);
+        assert_eq!(start(), 8_000 - moved.lyrics.timing.offset_ms());
+        assert_eq!(c.core.lyrics_here(&id), Some(moved));
     }
 
     #[test]

@@ -225,10 +225,18 @@ impl Core {
     }
 
     /// Give the planner the lead phrases at the timing the listener sees.
-    pub(crate) fn analysis_sung(&self, song_id: &ItemKey, lyrics: &crate::Lyrics) {
-        let spans = nori_lyrics::sync::sung_phrases(lyrics, lyrics.timing);
+    pub(crate) fn analysis_sung(&self, song_id: &ItemKey, pick: &crate::race::LyricsPick, published: bool) {
+        let spans = nori_lyrics::sync::sung_phrases(&pick.lyrics, pick.lyrics.timing);
         let Some(db) = self.rows(&song_id.source) else { return };
-        let kept = nori_automix::store::put_sung(&db.lock(), &song_id.id, &spans);
+        let kept = {
+            // Check under the source's write lock. A newer answer has either displaced this
+            // pick already or will write its phrases after ours.
+            let db = db.lock();
+            if !self.lyrics_current(song_id, pick, published) {
+                return;
+            }
+            nori_automix::store::put_sung(&db, &song_id.id, &spans)
+        };
         match kept {
             Ok(true) => self.session.planner.analyses_changed(),
             Ok(false) => {}
