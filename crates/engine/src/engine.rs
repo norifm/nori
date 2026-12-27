@@ -11,6 +11,7 @@
 //! [`REMAKE_LEAD_MS`] ahead first so the handover is never a gap.
 
 use nori_player::key::ItemKey;
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError};
@@ -1846,15 +1847,15 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     }
 
     /// Borrow the queue key only for the lookup. The loader can lock its own state.
-    fn loading_at(&self, i: usize) -> Option<&Loader> {
-        self.p.queue.read(|q| self.p.tracks.loading(q.ids().get(i)?).map(Arc::as_ref))
+    fn loading_at(&self, i: usize) -> Option<Cow<'_, Arc<Loader>>> {
+        self.p.queue.read(|q| self.p.tracks.loading(q.ids().get(i)?))
     }
 
     /// The song played, or jumped to, read from a server whose copy of it changed meanwhile
     /// ([`crate::source::Loader::changed`]): opened again from scratch where the ear is, before its mixed bytes fail it.
     fn start_again_if_changed(&mut self) {
         let Some(i) = self.jumping.map(|j| j.0).or_else(|| self.current()) else { return };
-        if self.loading_at(i).is_some_and(Loader::changed) {
+        if self.loading_at(i).is_some_and(|l| l.changed()) {
             self.start_again("its server's copy changed while it was read");
         }
     }
@@ -1867,7 +1868,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         }
         let Some(r) = self.p.reading_index().filter(|_| self.p.waiting_for_bytes()) else { return false };
         let next = self.p.queue.read(|q| q.next_of(r, q.repeat()));
-        [Some(r), next].into_iter().flatten().any(|i| self.loading_at(i).is_some_and(Loader::fetching))
+        [Some(r), next].into_iter().flatten().any(|i| self.loading_at(i).is_some_and(|l| l.fetching()))
     }
 
     /// The song's source changed after some of its bytes came ([`crate::Loader::moved`]): it opens again
@@ -3268,7 +3269,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             }
         }
         let Some(i) = self.p.reading_index().filter(|_| !self.offloading()) else { return };
-        let fresh = self.loading_at(i).and_then(Loader::announced);
+        let fresh = self.loading_at(i).and_then(|l| l.announced());
         if let Some(t) = fresh {
             let track = &self.p.sink.track;
             self.told.title = Some((t, now + (track.filled_us() + track.latency_us()) / 1000, i));
