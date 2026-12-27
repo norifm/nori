@@ -463,6 +463,7 @@ pub(crate) struct PendingStar {
 #[derive(Clone, Copy)]
 enum Fallback {
     Before(Option<bool>),
+    Mirror(bool),
     Peer(bool),
     Accepted(bool),
     Superseded,
@@ -496,7 +497,7 @@ impl crate::Core {
                     deferred = true;
                     // A snapshot can fill a gap, but cannot supersede a known mark.
                     match press.fallback {
-                        Fallback::Before(None) => Fallback::Peer(on),
+                        Fallback::Before(None) | Fallback::Mirror(_) => Fallback::Mirror(on),
                         known => known,
                     }
                 }
@@ -567,7 +568,7 @@ impl<'a> OnItsWay<'a> {
                     Fallback::Before(_) if reply == StarReply::Canceled => return,
                     Fallback::Before(value) => value,
                     Fallback::Accepted(value) => Some(value),
-                    Fallback::Peer(value) => {
+                    Fallback::Mirror(value) | Fallback::Peer(value) => {
                         revealed = true;
                         Some(value)
                     }

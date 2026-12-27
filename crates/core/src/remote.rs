@@ -8025,6 +8025,25 @@ mod tests {
         assert!(block(add).is_err());
         assert_eq!(announced(), [false]);
         assert!(!shown());
+        // With no earlier local mark, the newest snapshot supplies the fallback.
+        for (id, refused) in [("2", true), ("3", false)] {
+            *wire.held.lock() = true;
+            {
+                let mut add = std::pin::pin!(group.clone().star_in(Some("a".into()), Song, id.into(), true, Arc::new(Quiet)));
+                assert!(add.as_mut().now_or_never().is_none());
+                for on in [true, false] {
+                    remote.marked(vec![wire::LibraryMark { kind: Song, id: id.into(), source: Some("a".into()), on }], MarkOrigin::Mirror);
+                    assert!(source.core.starred(Song, id, false));
+                }
+                if refused {
+                    wire.answer(REFUSED);
+                    wire.release();
+                    assert!(block(add).is_err());
+                }
+            }
+            assert!(!source.core.starred(Song, id, true));
+            assert_eq!(announced(), if refused { vec![false] } else { vec![] });
+        }
         remote.stop();
     }
 
