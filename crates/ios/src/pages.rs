@@ -2622,9 +2622,9 @@ pub unsafe extern "C" fn nori_ios_page_share(kind: i32, id: *const c_char, name:
 
 /// The answer to [`crate::session::REPORT_DOWNLOAD_ASK`]: 1 downloads what it asked about.
 #[no_mangle]
-pub extern "C" fn nori_ios_download_answer(yes: i32) {
+pub extern "C" fn nori_ios_download_answer(request: u64, yes: i32) {
     nori_core::door::door(|| {
-        with_session(|s| s.download_answered(yes != 0));
+        with_session(|s| s.download_answered(request, yes != 0));
     })
 }
 

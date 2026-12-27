@@ -278,7 +278,7 @@ impl Cli {
         match self.core.download_queue(songs.to_vec()) {
             Ok(q) => {
                 println!("downloading {} ({} asked again)", q.fresh.len(), q.again.len());
-                self.downloader.start_queued(nori_core::transfers::DOWNLOADS_AT_ONCE, &q);
+                self.downloader.start_queued(nori_core::transfers::DOWNLOADS_AT_ONCE, &q, nori_engine::core::MobileData::Unapproved);
             }
             Err(e) => println!("download failed: {e}"),
         }

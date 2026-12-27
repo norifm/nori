@@ -751,6 +751,13 @@ pub fn about(session: &Session, id: &ItemKey) -> WindowSong {
     nori_core::queue::window_song_of(session.song(id).as_ref(), id)
 }
 
+/// What the user agreed to when submitting these downloads, independent of the current network.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum MobileData {
+    Unapproved,
+    Approved,
+}
+
 /// Runs the core's download queue: fetches pending songs whole into the store, a few at a time, oldest
 /// first, each taking up what an earlier run left of it at the same quality. Progress is the core's
 /// (`transfers`). Threads live only while there is work: with no network the songs wait, and nothing runs until
@@ -784,9 +791,11 @@ struct Work {
     returning: HashMap<Option<String>, usize>,
     /// Where each source was last asked for a song: what tells whether a network is missing for it.
     asked_at: HashMap<Option<String>, String>,
-    /// Songs at once, and whether the network was metered, as last started.
+    /// Songs at once, and whether the current network is metered.
     slots: usize,
     metered: bool,
+    /// Only these unfinished songs may use mobile data, even when workers reread the queue.
+    mobile: HashSet<ItemKey>,
     /// Being fetched when they were stopped ([`Downloader::stop`]): they end at once.
     stopped: HashSet<ItemKey>,
     /// The requests of those being fetched.
@@ -799,6 +808,15 @@ struct Work {
 }
 
 impl Work {
+    fn allowed(&self, id: &ItemKey) -> bool {
+        !self.metered || self.mobile.contains(id)
+    }
+
+    /// Requests to cancel outside the lock after a switch to mobile data.
+    fn held_requests(&self) -> Vec<Cancel> {
+        self.asking.iter().filter(|(id, _)| !self.allowed(id)).map(|(_, request)| request.clone()).collect()
+    }
+
     /// Whether `id`'s source is asked for another song now.
     fn reachable(&self, id: &ItemKey) -> bool {
         !self.away.contains(&id.source) && !(self.returning.contains_key(&id.source) && self.busy.iter().any(|b| b.source == id.source))
@@ -850,6 +868,9 @@ impl Downloader {
     /// later try; the others are no longer in the queue.
     pub fn stop(&self, ids: &[ItemKey]) {
         let mut w = self.work.lock();
+        for id in ids {
+            w.mobile.remove(id);
+        }
         let arriving: Vec<ItemKey> = ids.iter().filter(|id| w.busy.contains(*id)).cloned().collect();
         if arriving.is_empty() {
             return;
@@ -874,31 +895,50 @@ impl Downloader {
     /// Starts the whole queue, including earlier failures, `slots` songs at a time.
     pub fn start(self: &Arc<Self>, slots: usize) {
         let mut w = self.work.lock();
+        let pending = self.pending();
         w.failed.clear();
-        self.start_pending(&mut w, slots);
+        w.metered = self.client.metered();
+        if w.metered {
+            w.mobile.extend(pending.iter().cloned());
+        }
+        self.start_pending(&mut w, slots, pending);
     }
 
-    /// Starts pending work, retrying only songs the caller queued. A stopped failure can be fresh again.
-    pub fn start_queued(self: &Arc<Self>, slots: usize, queued: &transfers::DownloadQueued) {
+    /// Starts pending work, applying the caller's retry and mobile data choices only to the submitted songs.
+    pub fn start_queued(self: &Arc<Self>, slots: usize, queued: &transfers::DownloadQueued, mobile: MobileData) {
         let mut w = self.work.lock();
+        w.metered = self.client.metered();
+        // A playlist refresh can add a removed song back. Consent belongs to the old row.
+        if mobile == MobileData::Unapproved {
+            for id in &queued.fresh {
+                w.mobile.remove(id);
+            }
+        }
         for id in queued.again.iter().chain(&queued.fresh) {
             w.failed.remove(id);
+            if mobile == MobileData::Approved {
+                w.mobile.insert(id.clone());
+            }
         }
-        self.start_pending(&mut w, slots);
+        // The new network may already be visible before its change notification arrives.
+        let requests = w.held_requests();
+        self.start_pending(&mut w, slots, self.pending());
+        drop(w);
+        requests.iter().for_each(Cancel::close);
     }
 
-    fn start_pending(self: &Arc<Self>, w: &mut Work, slots: usize) {
+    fn start_pending(self: &Arc<Self>, w: &mut Work, slots: usize, mut pending: Vec<ItemKey>) {
         w.away.clear();
         w.returning.clear();
         w.slots = slots.max(1);
-        w.metered = self.client.metered();
-        let mut pending = self.pending();
         // Failed rows are unfinished too. Marking them queued would erase their failure reasons.
         pending.retain(|id| !w.failed.contains(id));
         let now = nori_core::db::now_ms();
         for id in pending.iter().filter(|id| !w.busy.contains(*id)) {
             self.core().transfers().with(|t| t.followed(id, transfers::QUEUED, now));
         }
+        // The progress also covers songs waiting for Wi-Fi, including after a profile opens.
+        pending.retain(|id| w.allowed(id));
         self.go(w, pending);
     }
 
@@ -919,39 +959,38 @@ impl Downloader {
     /// Returns whether any go on.
     pub fn network_back(self: &Arc<Self>) -> bool {
         let mut w = self.work.lock();
-        if w.away.is_empty() && w.returning.is_empty() && w.running == 0 {
+        if w.running == 0 && w.away.is_empty() && w.returning.is_empty() && !w.metered {
             return false;
         }
-        let holds = self.client.metered() && !w.metered;
-        if !holds && w.away.is_empty() && w.returning.is_empty() {
+        let was_metered = w.metered;
+        w.metered = self.client.metered();
+        let wifi_back = was_metered && !w.metered;
+        let requests = w.held_requests();
+        if w.away.is_empty() && w.returning.is_empty() && !wifi_back && requests.is_empty() {
             return false;
         }
-        // Not those stopped meanwhile: a source with none left waits for nothing.
+        // A server can have both songs waiting for Wi-Fi and approved songs waiting for a route.
         let pending = self.pending();
-        let left: HashSet<_> = pending.iter().filter(|id| !w.failed.contains(*id)).map(|id| id.source.clone()).collect();
-        if holds {
-            w.returning.clear();
-            w.away = left;
-            let requests: Vec<Cancel> = w.asking.values().cloned().collect();
-            drop(w);
-            self.woken.notify_all();
-            requests.iter().for_each(Cancel::close);
-            return false;
-        }
-        let waited = std::mem::take(&mut w.away).into_iter().chain(std::mem::take(&mut w.returning).into_keys());
-        w.returning = waited.filter(|source| left.contains(source)).map(|source| (source, 0)).collect();
+        let resumes = |id: &ItemKey| {
+            let held = wifi_back && !w.mobile.contains(id);
+            !w.failed.contains(id) && w.allowed(id) && (held || w.away.contains(&id.source) || w.returning.contains_key(&id.source))
+        };
+        w.returning = pending.iter().filter(|id| resumes(id)).map(|id| (id.source.clone(), 0)).collect();
+        w.away.clear();
         let goes = !w.returning.is_empty();
         if goes {
             self.go(&mut w, pending);
         }
+        drop(w);
         self.woken.notify_all();
+        requests.iter().for_each(Cancel::close);
         goes
     }
 
     /// Whether songs wait for a network and nothing is fetched meanwhile.
     pub fn waiting(&self) -> bool {
         let w = self.work.lock();
-        w.running == 0 && !w.away.is_empty()
+        w.running == 0 && (!w.away.is_empty() || w.metered && self.core().transfers().with(|t| t.fetching()))
     }
 
     /// Reads back from disk the downloaded songs lacking a measurement (`Core::download_unanalysed`);
@@ -982,7 +1021,7 @@ impl Downloader {
         let mut w = self.work.lock();
         let left = |w: &mut Work| {
             while let Some(id) = w.waiting.pop_front() {
-                let open = !w.busy.contains(&id) && !w.failed.contains(&id) && w.reachable(&id);
+                let open = !w.busy.contains(&id) && !w.failed.contains(&id) && w.allowed(&id) && w.reachable(&id);
                 if open && self.core().transfers().held().state(&id) == transfers::HeldState::Pending {
                     return Some(id);
                 }
@@ -1015,15 +1054,15 @@ impl Downloader {
     /// that and puts its other songs on the free slots.
     fn again(self: &Arc<Self>, id: &ItemKey, failure: Option<transfers::DownloadFailure>) -> bool {
         let mut w = self.work.lock();
-        // A canceled probe leaves the next song to find out whether the network is back.
-        if w.stopped.contains(id) {
+        // A canceled or unapproved probe leaves the next song to find out whether the network is back.
+        if w.stopped.contains(id) || !w.allowed(id) {
             return false;
         }
         let Some(tries) = w.returning.get_mut(&id.source) else { return false };
         if let (Some(transfers::DownloadFailure::Network), Some(wait)) = (failure, RETURN_WAITS_MS.get(*tries)) {
             *tries += 1;
             self.woken.wait_for(&mut w, std::time::Duration::from_millis(*wait));
-            return !w.stopped.contains(id) && !w.away.contains(&id.source);
+            return !w.stopped.contains(id) && !w.away.contains(&id.source) && w.allowed(id);
         }
         w.returning.remove(&id.source);
         if failure.is_some_and(|f| self.waits(&w, id, f)) {
@@ -1053,24 +1092,27 @@ impl Downloader {
             let now = nori_core::db::now_ms();
             let mut w = self.work.lock();
             w.busy.remove(&id);
-            w.asking.remove(&id);
+            let cancelled = w.asking.remove(&id).is_some_and(|request| request.closed());
             // Stopped: its row is gone, so there is nothing to settle, and its slot and mark go.
             if w.stopped.remove(&id) {
                 self.stopping.store(!w.stopped.is_empty(), Ordering::Relaxed);
                 core.transfers().with(|t| _ = t.removed(&id));
                 continue;
             }
-            if let Err((reason, detail)) = result {
+            if let Err((reason, detail)) = &result {
                 nori_core::alog::info(&format!("download {id}: {detail}"));
-                // Under the lock [`Downloader::network_back`] takes: a network back before this is seen, one back
-                // after it is heard.
-                if self.waits(&w, &id, reason) {
-                    if !w.returning.contains_key(&id.source) {
+                // A handoff can hold one song while another from the same server uses mobile data.
+                let held = matches!(reason, transfers::DownloadFailure::Network | transfers::DownloadFailure::Timeout) && (cancelled || !w.allowed(&id));
+                if held || self.waits(&w, &id, *reason) {
+                    if !held && !w.returning.contains_key(&id.source) {
                         w.away.insert(id.source.clone());
                     }
                     core.transfers().with(|t| _ = t.forget(&id));
                     continue;
                 }
+            }
+            w.mobile.remove(&id);
+            if let Err((reason, _)) = result {
                 w.failed.insert(id.clone());
                 core.transfers().with(|t| t.failed(&id, reason, now));
                 continue;
@@ -1119,17 +1161,32 @@ impl Downloader {
         }
         let folder = core.download_destination(id.clone()).map_err(|e| (Failure::Storage, e.to_string()))?;
         let request = Cancel::stalling_after(&self.fetching, DOWNLOAD_STALL_MS);
-        let parts = {
+        let (parts, approved) = {
             let mut w = self.work.lock();
             // Stop may have found the worker busy before it had a request to cancel.
             if w.stopped.contains(id) {
                 return Err((Failure::Other, "Stopped".into()));
             }
-            if w.away.contains(&id.source) {
+            if !w.allowed(id) || w.away.contains(&id.source) {
                 return Err((Failure::Network, "Waiting for a network".into()));
             }
             w.asking.insert(id.clone(), request.clone());
-            w.parts.get_or_insert_with(|| Arc::new(self.store.download_parts())).clone()
+            let parts = w.parts.get_or_insert_with(|| Arc::new(self.store.download_parts())).clone();
+            (parts, w.mobile.contains(id))
+        };
+        // Workers can outlive the session receiving network changes. Check the transport before
+        // opening or reading again. Only a change to mobile data needs the lock.
+        let check_network = || -> Result<(), (Failure, String)> {
+            if !approved && self.client.metered() {
+                let mut w = self.work.lock();
+                if self.client.metered() && !w.mobile.contains(id) {
+                    w.metered = true;
+                    drop(w);
+                    request.close();
+                    return Err((Failure::Network, "Waiting for Wi-Fi".into()));
+                }
+            }
+            Ok(())
         };
         let mut part = self.store.resume_download(&name, &format!("{}{}", quality.bit_rate, quality.format), folder.as_deref(), &parts).map_err(storage)?;
         let target = transfers::DownloadQuality::format_stored(quality.bit_rate, &quality.format);
@@ -1151,6 +1208,7 @@ impl Downloader {
         loop {
             let have = size(&part.path)?;
             furthest = have.max(furthest);
+            check_network()?;
             let body = match open_watched(&*self.bytes, &url, None, have, &request) {
                 // Another file than the one begun (tagged anew, replaced): nothing of that one is kept.
                 Ok(b) if have > 0 && idle < DOWNLOAD_TRIES && part.len.zip(b.len).is_some_and(|(then, now)| then != now) => {
@@ -1200,6 +1258,7 @@ impl Downloader {
             let mut file = file.map_err(storage)?;
             let (mut at, mut reader) = (if append { have } else { 0 }, body.reader);
             let read_error = loop {
+                check_network()?;
                 match reader.read(&mut chunk) {
                     Ok(0) => break None,
                     Ok(n) => {

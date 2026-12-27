@@ -411,8 +411,8 @@ pub fn stop_all_button() -> &'static str {
     tr("Stop all")
 }
 
-/// The name the ask sheet sends back when a big download is agreed to.
-pub const DOWNLOAD_ASK: &str = "download-ask";
+/// Prefix of the request ID the ask sheet returns when a big download is agreed to.
+pub const DOWNLOAD_ASK: &str = "download-ask:";
 
 /// Asks before downloading many or big songs: how many, what they take and the room for them.
 pub fn download_ask(a: &nori_core::transfers::DownloadAsk) -> (String, String) {

@@ -4512,6 +4512,15 @@ fn lyrics_show_as_the_device_playing_them_times_them() {
     phone.until("the phone's lyrics timed as the desk's", |_| (on_phone.timing() == Some(checked)).then_some(()));
     assert_eq!(on_phone.0.lock().last(), at_desk.0.lock().last(), "the same words");
 
+    // An edit from a different answer can have identical lines but a different source of word times.
+    let current = at_desk.0.lock().last().cloned().unwrap();
+    let mut stale = current.clone();
+    stale.lyrics.word_timed = !current.lyrics.word_timed;
+    desk.core.lyrics_nudge(ItemKey::own(song.id.clone()), stale, 1);
+    relay.sim.settle();
+    assert_eq!(at_desk.0.lock().last(), Some(&current));
+    assert_eq!(on_phone.0.lock().last(), Some(&current));
+
     // A step sooner on the phone moves the desk's too, and one later on the desk the phone's.
     let shown = on_phone.0.lock().last().cloned().unwrap();
     let sooner = phone.core.lyrics_nudge(ItemKey::own(song.id.clone()), shown, 1).lyrics.timing;
