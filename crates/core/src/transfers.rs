@@ -712,6 +712,25 @@ impl Core {
 /// How long a kept playlist the list says did not change goes without its songs being read.
 const KEPT_READ_MS: i64 = 24 * 60 * 60 * 1000;
 
+/// A profile can reopen while its previous sync waits for a reply. Both connections must
+/// take turns, or one can finish the other's removals before the destination answers.
+pub(crate) fn kept_sync_lock(db: &rusqlite::Connection, server: &str) -> std::sync::Arc<futures_util::lock::Mutex<()>> {
+    use std::sync::{Arc, LazyLock, Weak};
+    type Locks = HashMap<(String, String), Weak<futures_util::lock::Mutex<()>>>;
+    static LOCKS: LazyLock<parking_lot::Mutex<Locks>> = LazyLock::new(Default::default);
+
+    let Some(path) = db.path().filter(|p| !p.is_empty()) else { return Arc::default() };
+    let mut locks = LOCKS.lock();
+    locks.retain(|_, lock| lock.strong_count() > 0);
+    let slot = locks.entry((path.into(), server.into())).or_default();
+    if let Some(lock) = slot.upgrade() {
+        return lock;
+    }
+    let lock = Arc::default();
+    *slot = Arc::downgrade(&lock);
+    lock
+}
+
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Client {
     /// Brings the playlists kept downloaded up to date with the source, when `check` is due
@@ -762,14 +781,17 @@ impl Client {
     /// this profile's own), their songs queued here.
     async fn kept_sync_in(&self, member: Option<(&str, &Client)>, change: &mut KeptChange) -> NetResult<()> {
         let c = member.map_or(self, |(_, c)| c);
+        let _sync = c.core.kept_sync.lock().await;
         let source = member.map(|(m, _)| m.to_string());
         let kept = nori_transfers::kept::kept(&mut c.core.db.lock())?;
         let listed = if kept.is_empty() {
             Vec::new()
         } else {
-            let Page::Playlists { v } = c.read_now(Read::PlaylistList).await? else { return Ok(()) };
+            // A merged list can contain only the other sources when this one failed.
+            let Page::Playlists { v } = c.read_now_parts(Read::PlaylistList, None).await? else { return Ok(()) };
             v
         };
+        let mut complete = true;
         for id in kept {
             if let Some(p) = listed.iter().find(|p| p.id == id) {
                 // As the list says it was when its songs were read last. A day on they are read anyway: Navidrome
@@ -780,8 +802,12 @@ impl Client {
                 if version != 0 && read.is_some_and(|(v, at)| v == version && (0..KEPT_READ_MS).contains(&(now - at))) {
                     continue;
                 }
-                // One that fails to come is looked at again next time; what the others changed stands.
-                let Ok(songs) = c.playlist_songs_answered(id.clone()).await else { continue };
+                // An unreadable playlist might now hold a song that left another one. Keep
+                // queueing additions, but leave this source's removals for a complete sync.
+                let Ok(songs) = c.playlist_songs_answered(id.clone()).await else {
+                    complete = false;
+                    continue;
+                };
                 let songs = songs.into_iter().map(|s| crate::Song { source: source.clone(), ..s }).collect();
                 let (queued, update) = self.core.queue_playlist(&c.core, &source, id, songs)?;
                 kept::record(&mut c.core.db.lock(), update)?;
@@ -791,8 +817,10 @@ impl Client {
                 kept::record(&mut c.core.db.lock(), Update::Vanished(id))?;
             }
         }
-        let gone = kept::finish(&mut c.core.db.lock())?;
-        change.gone.extend(gone.into_iter().map(|id| ItemKey { source: source.clone(), id }));
+        if complete {
+            let gone = kept::finish(&mut c.core.db.lock())?;
+            change.gone.extend(gone.into_iter().map(|id| ItemKey { source: source.clone(), id }));
+        }
         Ok(())
     }
 
