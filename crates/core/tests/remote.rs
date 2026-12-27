@@ -2620,7 +2620,7 @@ fn a_handoff_counts_one_listen() {
         assert_eq!(phone.told(), Op::Pause);
         desk.core.session.register(songs);
         let now = relay.sim.now_us() / 1_000;
-        phone.core.session.scrobble_playing(false, now);
+        assert!(phone.core.session.scrobble_playing(false, now, nori_core::db::now_ms()).is_none());
         desk.core.session.scrobble_track(Some(ItemKey::own("long")), TrackChange::Moved, true, now, nori_core::db::now_ms(), 0);
         let donor = phone.core.session.scrobble_track(None, TrackChange::Ended, false, now, nori_core::db::now_ms(), 0);
         let receiver = desk.core.session.scrobble_track(None, TrackChange::Ended, false, now + heard, nori_core::db::now_ms() + heard, 0);
@@ -3527,7 +3527,7 @@ fn a_refused_handoff_returns_the_controls_to_the_sender() {
         }
         assert!(desk.ops.try_recv().is_err(), "a later pause wins");
         let now = relay.sim.now_us() / 1_000;
-        desk.core.session.scrobble_playing(true, now);
+        assert!(desk.core.session.scrobble_playing(true, now, nori_core::db::now_ms()).is_none());
         let left = desk.core.session.scrobble_track(None, TrackChange::Ended, false, now + 40_000, started + 100_000, 0);
         assert_eq!((left.counted.map(|s| s.id), left.counted_at), (Some("s1".into()), started));
         desk.core.session.settings.writer.flush();

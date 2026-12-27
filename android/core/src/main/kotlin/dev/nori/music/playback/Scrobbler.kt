@@ -13,12 +13,18 @@ import kotlinx.coroutines.launch
  * profile's scrobbling accounts.
  */
 class Scrobbler(private val nori: Nori, private val scope: CoroutineScope) {
-    fun onPlaying(playing: Boolean) = nori.session.scrobblePlaying(playing, SystemClock.elapsedRealtime())
+    fun onPlaying(playing: Boolean, creditMs: Long = 0L) {
+        val credit = if (playing) creditMs.coerceAtLeast(0L) else 0L
+        nori.session.scrobblePlaying(playing, SystemClock.elapsedRealtime() - credit, System.currentTimeMillis() - credit)?.let(::dispatch)
+    }
 
     /** The player's song changed to [id] ([why]). */
     fun onTrack(id: dev.nori.music.ffi.model.ItemKey?, why: dev.nori.music.ffi.queue.TrackChange, playing: Boolean) {
         val wall = System.currentTimeMillis()
-        val send = nori.session.scrobbleTrack(id, why, playing, SystemClock.elapsedRealtime(), wall, java.util.TimeZone.getDefault().getOffset(wall))
+        dispatch(nori.session.scrobbleTrack(id, why, playing, SystemClock.elapsedRealtime(), wall, java.util.TimeZone.getDefault().getOffset(wall)))
+    }
+
+    private fun dispatch(send: dev.nori.music.ffi.queue.ScrobbleSend) {
         if (send.counted == null && send.playing == null) return
         scope.launch(Dispatchers.IO) { dev.nori.music.logged("scrobble") { nori.client.scrobble(send) } }
     }

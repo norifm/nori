@@ -105,6 +105,8 @@ struct Server {
     /// The song refused until this time, ns, set by [`Server::outage`].
     refusing: Mutex<Option<(String, Option<u16>, i64)>>,
     clock: Mutex<Option<Virtual>>,
+    /// The first bytes arrive at this time on the rig's clock.
+    delay_until_ns: Option<i64>,
     /// From the song's second request on, its file is this one: the server's copy changed.
     replaced: Mutex<Vec<(String, Arc<Vec<u8>>)>>,
 }
@@ -119,6 +121,10 @@ impl Server {
 impl ByteSource for Server {
     fn open(&self, url: &str, from: u64) -> Result<Body, nori_engine::OpenError> {
         self.asked.lock().push((url.to_string(), from));
+        if let Some(ns) = self.delay_until_ns {
+            let clock = self.clock.lock().clone().unwrap();
+            clock.wait_until(ns);
+        }
         if self.down.lock().iter().any(|d| d == url) {
             return Err("the network is gone".into());
         }
@@ -1026,6 +1032,118 @@ fn next_reader_rechecks_the_download_before_output() {
 }
 
 // ---- offload ----
+
+#[cfg(feature = "core")]
+#[test]
+fn offload_scrobble_waits_for_the_first_frame() {
+    use nori_core::{queue::Session, scrobble::TrackChange, Song};
+
+    let Some(d) = encoder() else { return };
+    let server = Arc::new(Server { delay_until_ns: Some(2_000_000_000), ..Default::default() });
+    serve(&server, &[("a", &mp3(&d, "a", 20, 440))]);
+    let fake = Fake::new(MP3_ONLY);
+    let rig = Rig::new(server, vec![("a".into(), "mp3".into(), 20_000)], app(), Some(fake.clone()), offload());
+    let session = Session::default();
+    let key = ItemKey::own("a");
+    session.register(vec![Song { id: "a".into(), duration: 20, ..Default::default() }]);
+    rig.engine.park_at(0, 5_000);
+    rig.run(100);
+    assert!(rig.heard_song("a"));
+    assert!(session.scrobble_track(Some(key.clone()), TrackChange::Moved, false, 0, 1_000, 0).playing.is_none());
+    let announcements = || {
+        let now = rig.now_ms();
+        rig.events.lock().drain(..).filter_map(|e| match e {
+            Event::OutputPlaying { playing, credit_ms, .. } => {
+                let credit = if playing { credit_ms.max(0) } else { 0 };
+                session.scrobble_playing(playing, now - credit, 10_000 + now - credit)?.playing
+            }
+            _ => None,
+        }).map(|song| song.id).collect::<Vec<_>>()
+    };
+    rig.engine.play();
+    rig.run(500);
+    // Media3 can already say Playing while the offload path is still opening.
+    let s = rig.engine.status();
+    assert_eq!((s.state, s.buffering, opens(&fake)), (State::Playing, false, 0));
+    assert!(announcements().is_empty());
+    rig.engine.pause_now();
+    rig.run(500);
+    assert!(announcements().is_empty());
+    assert!(session.hand_listen(1, &key, rig.now_ms()).is_none());
+
+    rig.engine.play();
+    rig.run(1_000);
+    assert!(rig.engine.status().offloaded());
+    assert!(fake.0.lock().written > 0);
+    assert_eq!(fake.0.lock().played, 0, "queued on the chip, still silent");
+    assert!(announcements().is_empty());
+    rig.engine.pause_now();
+    rig.run(100);
+    assert!(announcements().is_empty());
+    assert!(session.hand_listen(2, &key, rig.now_ms()).is_none());
+
+    // The entire song fits on the chip. No wake from it or a visible seek bar.
+    rig.engine.play();
+    rig.run(100);
+    assert!(announcements().is_empty());
+    fake.advance_quietly(4_410);
+    rig.run(200);
+    assert_eq!(fake.0.lock().played, 4_410);
+    assert_eq!(announcements(), ["a"]);
+    // 4,410 frames at 44,100 Hz = 100 ms already presented before observation.
+    let started = 10_000 + rig.now_ms() - 100;
+    rig.engine.pause_now();
+    rig.run(100);
+    rig.engine.play();
+    rig.run(100);
+    assert!(announcements().is_empty());
+    assert_eq!(session.hand_listen(3, &key, rig.now_ms()).unwrap().started_ms, started);
+    rig.engine.stop();
+}
+
+/// The entire song fits on the chip. Its play head can stay at zero through the first second.
+#[test]
+fn offload_scrobble_after_a_slow_chip_start() {
+    let Some(d) = encoder() else { return };
+    let server = Arc::new(Server::default());
+    serve(&server, &[("a", &mp3(&d, "a", 15, 440))]);
+    let fake = Fake::new(MP3_ONLY);
+    {
+        let mut chip = fake.0.lock();
+        chip.runs = true;
+        chip.stalled = true;
+        chip.unheard = true;
+        chip.pace = Some(1.0);
+    }
+    let rig = Rig::new(server, vec![("a".into(), "mp3".into(), 15_000)], app(), Some(fake.clone()), offload());
+    rig.engine.play_at(0, 0);
+    rig.run(1_050);
+    let starts = || rig.events.lock().iter().filter(|e| matches!(e, Event::OutputPlaying { playing: true, .. })).count();
+    let credited = || rig.events.lock().iter().find_map(|e| match e {
+        Event::OutputPlaying { playing: true, credit_ms, .. } => Some(*credit_ms),
+        _ => None,
+    }).unwrap_or(0);
+    assert_eq!(fake.0.lock().written, 15 * 44_100);
+    assert_eq!(fake.0.lock().played, 0);
+    assert_eq!(starts(), 0);
+    assert!(rig.engine.status().awake, "CPU stays awake during startup first-frame window");
+
+    // No position updates, platform requests or other wakes.
+    fake.0.lock().stalled = false;
+    rig.run(2_000);
+    let started = starts();
+    let credit_ms = credited();
+    assert!(credit_ms >= 900, "expected pre-observation offload audio credited, got {credit_ms} ms");
+    let sleeps = rig.time.clock.sleeps();
+    rig.run(10_000);
+    let extra = rig.time.clock.sleeps() - sleeps;
+    rig.run(5_000);
+    assert_eq!(fake.0.lock().requests, 0);
+    let played = fake.0.lock().played;
+    assert!(played > 14 * 44_100, "played {played} frames");
+    assert_eq!((started, starts(), extra), (1, 1, 0), "played {played} frames, events {:?}, sleeps {:?}", rig.events.lock(), rig.time.clock.naps());
+    rig.engine.stop();
+}
 
 #[test]
 fn offload_joins_songs_on_one_track() {
@@ -3763,9 +3881,14 @@ fn sleeps_before_unjoinable_next() {
     let server = Arc::new(Server::default());
     serve(&server, &[("a", &a), ("b", &b)]);
     let songs = vec![("a".into(), "mp3".into(), 10_000), ("b".into(), "flac".into(), 5_000)];
-    let rig = Rig::new(server, songs, app(), Some(Fake::new(MP3_ONLY)), offload());
+    // The chip plays on its own and asks for nothing. An unmoving count signals a pending start.
+    let fake = Fake::new(MP3_ONLY);
+    fake.0.lock().runs = true;
+    fake.0.lock().unheard = true;
+    let rig = Rig::new(server, songs, app(), Some(fake.clone()), offload());
     rig.engine.play_at(0, 0);
     rig.run(1_000);
+    assert!(fake.0.lock().played > 0);
     let sleeps = rig.time.clock.sleeps();
     rig.run(3_000);
     assert!(!rig.engine.status().awake, "{:?}", rig.engine.status());

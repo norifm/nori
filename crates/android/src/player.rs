@@ -1435,6 +1435,7 @@ const EVENT_WAITING: i32 = 13;
 const EVENT_LONG_PAUSE: i32 = 14;
 const EVENT_FOCUS: i32 = 15;
 const EVENT_MIX_OUT: i32 = 16;
+const EVENT_OUTPUT_PLAYING: i32 = 17;
 
 impl Events {
     fn push(&self, e: Event) {
@@ -1458,7 +1459,7 @@ impl Events {
             _ => {}
         }
         let jumps = match &e {
-            Event::Song { jumps, .. } | Event::Looped { jumps, .. } | Event::Position { jumps, .. } => *jumps,
+            Event::Song { jumps, .. } | Event::Looped { jumps, .. } | Event::Position { jumps, .. } | Event::OutputPlaying { jumps, .. } => *jumps,
             Event::Stopped { plays } | Event::Bridge { plays } | Event::Focus { plays, .. } => *plays,
             _ => 0,
         };
@@ -1481,6 +1482,7 @@ impl Events {
             Event::Output { .. } => return,
             Event::Stopped { .. } => (EVENT_STOPPED, -1, String::new()),
             Event::Buffering(on) => (EVENT_BUFFERING, on as i32, String::new()),
+            Event::OutputPlaying { playing, credit_ms, .. } => (EVENT_OUTPUT_PLAYING, if playing { credit_ms.clamp(0, i32::MAX as i64) as i32 } else { -1 }, String::new()),
             // A seek or jump landed (Android asks for no periodic positions).
             Event::Position { index, .. } => (EVENT_LANDED, index as i32, String::new()),
             Event::Awake(_) => return,

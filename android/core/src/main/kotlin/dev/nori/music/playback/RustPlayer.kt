@@ -287,6 +287,10 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
     private var lastError: String? = null
     /** The engine waits for a song's bytes with nothing left to play (its buffering event). */
     private var buffering = false
+    // Media3 can report isPlaying as soon as Play is requested, before the engine has started.
+    internal var outputPlaying = false
+        private set
+    internal var onOutputPlayingChanged: ((Boolean, Long) -> Unit)? = null
     /**
      * Said once, by the next state: the engine moved on by itself (a song ended into the next), or put the
      * music somewhere without a jump asked for (another path, the audio chip to the CPU or back), so the
@@ -578,6 +582,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
 
     /** The engine goes to [index] at [ms], playing or paused as it is: paused, it holds the place until play. */
     private fun goTo(index: Int, ms: Long, skip: Boolean = false) {
+        if (index != current) outputPlaying = false
         current = index
         val jump = RustPlayerJni.goTo(h, index, ms, skip)
         arrivals.sent(jump)
@@ -685,11 +690,12 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         replaceItems(mediaItems)
         edited()
         val at = if (startIndex == C.INDEX_UNSET || items.isEmpty()) timeline().getFirstWindowIndex(shuffle).coerceAtLeast(0) else startIndex.coerceIn(0, items.size - 1)
-        if (items.isEmpty()) { current = 0; parkPlayback(); return done() }
+        if (items.isEmpty()) { current = 0; outputPlaying = false; parkPlayback(); return done() }
         // The song playing, kept in a queue made around it: its entry stays (`Playlist::set`), so the
         // engine carries on with it, playing or paused, with no jump.
         if (items[at].isKept() && items[at].mediaId == was) { current = at; return done() }
         // Playing, the new list plays at once, as ExoPlayer's does; paused, the engine holds its start.
+        outputPlaying = false
         val ms = if (startPositionMs == C.TIME_UNSET) 0 else startPositionMs
         if (audible()) {
             goTo(at, ms)
@@ -732,9 +738,11 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         }
         edited()
         if (items.isEmpty()) {
+            outputPlaying = false
             parkPlayback()
         } else if (gone) {
             // The song playing went: the one after it plays (or waits, paused), as media3 moves on.
+            outputPlaying = false
             goTo(current, 0)
         }
         return done()
@@ -759,8 +767,10 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         current = at.coerceAtMost(items.size - 1).coerceAtLeast(0)
         edited()
         if (items.isEmpty()) {
+            outputPlaying = false
             parkPlayback()
         } else if (playingGone) {
+            outputPlaying = false
             goTo(current, 0)
         }
         invalidateState()
@@ -842,6 +852,9 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         var remoteChanged = false
         var longPause = false
         val wasFollowing = following
+        val wasPlaying = outputPlaying
+        var outputPlayingChanged = false
+        var outputPlayingCreditMs = 0L
         while (true) {
             val e = RustPlayerJni.event(h)
             if (e < 0) break
@@ -857,6 +870,11 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
                     }
                     EVENT_STOPPED -> stoppedByItself()
                     EVENT_BUFFERING -> { buffering = arg != 0; remoteChanged = true }
+                    EVENT_OUTPUT_PLAYING -> if (RustPlayerJni.eventJumps(h) >= arrivals.sent) {
+                        outputPlaying = arg >= 0
+                        outputPlayingCreditMs = if (arg >= 0) arg.toLong() else 0L
+                        outputPlayingChanged = true
+                    }
                     EVENT_LOOPED -> { onLoop(arg, RustPlayerJni.eventJumps(h)); remoteChanged = true }
                     EVENT_TITLE -> onAnnounced(RustPlayerJni.eventText(h))
                     // A mix was planned, became audible or ended. Update local and remote observers.
@@ -878,6 +896,9 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         }
         dev.nori.music.surviving("following the engine failed", ::follow)
         invalidateState()
+        if (outputPlayingChanged || outputPlaying != wasPlaying) {
+            onOutputPlayingChanged?.invoke(outputPlaying, if (outputPlaying) outputPlayingCreditMs else 0L)
+        }
         if (remoteChanged) onRemoteStateChanged?.invoke()
         // In the drain, which a release cancels: never after the player was let go.
         if (longPause) onLongPause?.invoke()
@@ -1299,6 +1320,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         const val EVENT_LONG_PAUSE = 14
         const val EVENT_FOCUS = 15
         const val EVENT_MIX_OUT = 16
+        const val EVENT_OUTPUT_PLAYING = 17
 
         val ATTRIBUTES: AudioAttributes = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build()
         val PLATFORM_ATTRIBUTES: android.media.AudioAttributes = android.media.AudioAttributes.Builder()
