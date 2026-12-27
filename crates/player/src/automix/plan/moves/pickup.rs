@@ -503,6 +503,43 @@ pub(super) fn meet_break(old: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnaly
     Some(m)
 }
 
+/// A drop can start on the last syllable of a short call. Keep the
+/// whole call. Over an instrumental the kick stays on the switch. Over
+/// a last line (or a ringing kit) the call itself takes that beat.
+pub(super) fn call_before_drop(old: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, beat: i64) -> Option<TransitionPlan> {
+    let hit = b.drop_ms;
+    let call = hit - b.vocal_start_ms;
+    if old.kind != TransitionKind::ReverbWash || old.in_fade_end_ms - old.in_delay_ms > STEP
+        || old.in_start_ms.abs_diff(hit) > STEP as u64 || !(beat..=3 * beat).contains(&call)
+        || !b.intro_beats.iter().any(|x| x.sure && x.downbeat && x.at_ms.abs_diff(hit) <= 35)
+        || first_lead(b)?.abs_diff(b.vocal_start_ms) > STEP as u64 {
+        return None;
+    }
+    let lead = (call + beat / 2) / beat * beat;
+    let from = hit - lead - beat / 2;
+    let bass = b.head.as_ref()?.part(ear::BASS);
+    if from < b.silence_start_ms || call.abs_diff(lead) > (beat / 4) as u64
+        || active(levels(bass, 0, from as f64, (hit - STEP) as f64)?, b.lufs - LEAD_UNDER_DB) > 0.0 {
+        return None;
+    }
+    let at = old.in_delay_ms + hit - old.in_start_ms;
+    let end = old.out_start_ms + at;
+    let voice = a.tail.as_ref()?.part(ear::VOICE);
+    let start = (a.duration_ms - voice.len() as i64 * STEP).max(0);
+    let last = levels(voice, start, (end - lead - STEP) as f64, end as f64)?;
+    let wait = old.reverb.is_some() || active(last, a.lufs - LEAD_UNDER_DB) > 0.0
+        || a.vocals.iter().any(|v| v.start_ms < end && v.end_ms > end - lead);
+    let delay = at - beat / 2 - if wait { 0 } else { lead };
+    if delay < 0 || delay + 5 * beat / 8 > old.duration_ms { return None; }
+    let mut m = old.clone();
+    m.in_start_ms = from;
+    m.in_delay_ms = delay;
+    m.in_fade_end_ms = delay + (5 * beat / 8).min(b.vocal_start_ms - from);
+    if !wait { m.out_fade_start_ms = m.out_fade_start_ms.min(at - lead); }
+    m.reason = if wait { "the full call after the last beat" } else { "the call before the drop over the old groove" }.into();
+    Some(m)
+}
+
 /// A projected beat or two in a silent tail can turn a switch into a
 /// pause. Count from the final drum we actually measured.
 pub(super) fn final_strike(old: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, beat: i64, next: i64) -> Option<TransitionPlan> {

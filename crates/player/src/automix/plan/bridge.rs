@@ -1481,10 +1481,74 @@ pub(super) fn late_band(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis
     ((end - a.exit_ms as f64) / super::bar_ms(a)).clamp(0.0, 1.0)
 }
 
-/// A closing response over the incoming band needs its mids until
-/// the last bar. Leave before the refrain repeats in the fade.
+/// At a sudden stop the bass swap may be the very end of the fade.
+/// A vocal duck there hides the start of the new line and still clips
+/// the held note. Play the quiet pickup later by whole bars and let
+/// just the room under the new voice carry the old note.
+fn answer_shout(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, room: Room) -> Option<TransitionPlan> {
+    use super::{ear, moves};
+    let swap = m.bass_swap?;
+    let end = swap.at_ms + swap.len_ms;
+    if m.vocal_duck?.until_ms != end || m.out_fade_end_ms != end || end - m.out_fade_start_ms > 2 * STEP
+        || m.kind != TransitionKind::BeatMatched || m.out_tail.is_some() || m.out_unsung_from_ms.is_some()
+        || m.held_back.is_some() || m.in_loop.is_some() || m.out_loop.is_some() || m.noise.is_some()
+        || m.brake.is_some() || m.roll.is_some() || m.echo.is_some() || m.reverb.is_some()
+        || a.gap_ms > 0 || room.slows.is_some() || a.vocal_end_ms <= m.out_start_ms
+        || super::bar_beats(b) != 4 || !(60.0..=240.0).contains(&b.intro_bpm) || b.vocal_end_ms <= b.vocal_start_ms {
+        return None;
+    }
+    let bar = 240_000.0 / b.intro_bpm;
+    let beat = (bar / (4.0 * m.tempo_ratio)).round() as i64;
+    let gap = b.vocal_start_ms - m.in_start_ms;
+    let first = m.wall_of_in_song(gap as f64).round() as i64;
+    if gap < 2 * beat || first >= end || first < m.in_fade_start_ms && gap > 2 * bar as i64
+        || moves::lead_from(b, m.in_start_ms)?.abs_diff(b.vocal_start_ms) > (2 * STEP) as u64
+        || b.head.as_ref()?.part(ear::DRUMS).is_empty()
+        || !moves::no_drums(b, m.in_start_ms as f64, (b.vocal_start_ms + beat) as f64) {
+        return None;
+    }
+    let last = super::held_word(a).or_else(|| {
+        (a.stop_ms > 0 && a.stop_ms.abs_diff(a.vocal_end_ms) <= beat as u64).then_some(a.stop_ms)
+    })?;
+    let release = m.wall_of_out_heard((last - m.out_start_ms) as f64).round() as i64;
+    if release < end || release > end + 3 * beat || !moves::sings_over(a, a.tail.as_ref(), true, (last - STEP) as f64, 12.0)? {
+        return None;
+    }
+    let shift = ((m.in_song_ms(release as f64) - gap as f64 - STEP as f64 / 2.0) / bar).ceil() * bar;
+    let delay = m.wall_of_in_song(shift).round() as i64;
+    let fade = (m.in_fade_end_ms - m.in_fade_start_ms).min(gap - beat);
+    if delay < m.in_delay_ms || delay > swap.at_ms || fade <= 0 || delay + fade > end { return None; }
+    let mut q = m.clone();
+    q.in_delay_ms = delay;
+    q.in_fade_start_ms = delay;
+    q.in_fade_end_ms = delay + fade;
+    q.out_fade_start_ms = if a.stop_ms > 0 { end - beat / 2 } else { end };
+    q.out_fade_end_ms = release + STEP / 2;
+    q.lengthen(end + 8 * beat);
+    let line = q.wall_of_in_song(gap as f64).round() as i64;
+    if line < release - STEP / 2 || line > release + 3 * beat || q.duration_ms - delay > room.max_len
+        || q.out_start_ms as f64 + q.out_held_ms() > room.out_dur as f64
+        || q.in_start_ms as f64 + q.in_song_ms(q.duration_ms as f64) > room.in_dur as f64 {
+        return None;
+    }
+    q.vocal_duck = None;
+    q.low_pass = None;
+    let send = Window { start_ms: (release - 2 * beat).max(0), end_ms: release - STEP / 2 };
+    q.reverb = Some(Reverb { send, decay_s: 2.5, wet_db: -6.0, low_cut_hz: 340.0, freeze_ms: 0,
+        phrase_db: None, landing_db: None, fill_break: false });
+    q.takeover_ms = takeover(&q, a, b);
+    q.reason = "beat-matched, the first word answers the last held note".into();
+    Some(q)
+}
+
+/// Let the last note ring over a solo opening or keep a closing
+/// response over the incoming band until the refrain repeats.
 pub(super) fn finish_response(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, room: Room) {
     use crate::types::BandMove;
+    if let Some(reply) = answer_shout(m, a, b, room) {
+        *m = reply;
+        return;
+    }
     if m.out_tail.is_none() || m.low_pass.is_none() || m.out_eq.is_none() || m.held_back.is_some()
         || m.out_unsung_from_ms.is_some() || a.vocal_end_ms < a.exit_ms || !a.vocals.is_empty()
     {
@@ -4441,6 +4505,57 @@ mod tests {
         (m.in_fade_end_ms, m.out_fade_start_ms, m.out_fade_end_ms) = (500, 14_000, 20_000);
         m.bass_swap = Some(crate::types::BassSwap { at_ms: 12_000, len_ms: 500, cut_hz: 180.0 });
         (m, song(old), song(new))
+    }
+
+    #[test]
+    fn let_a_shout_ring_before_the_first_exposed_word() {
+        use crate::types::{Beat, Sweep, VocalSpan};
+        let (mut m, mut a, mut b) = under(28, 36);
+        let room = Room { out_dur: 60_000, in_dur: 60_000, max_len: 20_000, slows: None, loose: false, line: None, over: None };
+        (a.bpm, b.bpm, b.intro_bpm, a.lufs, b.lufs) = (120.0, 120.0, 120.0, -14.0, -14.0);
+        (a.vocal_end_ms, a.silence_end_ms, a.stop_ms) = (55_900, 58_000, 56_200);
+        (b.vocal_start_ms, b.vocal_end_ms) = (2_200, 46_000);
+        let beats = |at: i64| (0..35).map(|i| Beat { at_ms: at + 500 * i, sure: true, downbeat: i % 4 == 0 }).collect();
+        a.outro_beats = beats(40_000);
+        b.intro_beats = beats(0);
+        a.tail.as_mut().unwrap().parts = sung_parts(228..281);
+        let head = b.head.as_mut().unwrap();
+        head.parts = sung_parts(11..120);
+        head.parts[..2 * Edge::LEVELS].fill(140);
+        head.levels[..11].fill(84);
+        m.duration_ms = 16_000;
+        m.out_fade_start_ms = 15_700;
+        m.out_fade_end_ms = 16_000;
+        m.bass_swap = Some(BassSwap { at_ms: 14_000, len_ms: 2_000, cut_hz: 180.0 });
+        m.low_pass = Some(Sweep { start_ms: 15_000, end_ms: 16_000, from_hz: 18_000.0, to_hz: 6_000.0 });
+        m.vocal_duck = Some(VocalDuck { until_ms: 16_000, release_ms: 1_200, db: -7.0, hz: 1_000.0 });
+        let play = |m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis| {
+            let mut q = m.clone();
+            finish_response(&mut q, a, b, room);
+            q
+        };
+        // The first line is already gone by the time the fader opens.
+        (m.in_fade_start_ms, m.in_fade_end_ms) = (12_000, 14_000);
+        let q = play(&m, &a, &b);
+        assert!(q.wall_of_in_song(2_200.0) >= 16_200.0);
+        assert!(q.out_fade_end_ms >= 16_200 && q.reverb.is_some() && q.vocal_duck.is_none());
+        assert_eq!(q.in_start_ms, m.in_start_ms);
+        assert_eq!(q.bass_swap, m.bass_swap);
+
+        // A timed line can end before the recorded vowel. A single
+        // extra bar would still put the new voice under the old one.
+        a.stop_ms = 0;
+        a.vocals.push(VocalSpan { start_ms: 48_000, end_ms: 55_900 });
+        a.tail.as_mut().unwrap().parts = sung_parts(228..284);
+        b.vocal_start_ms = 10_000;
+        b.head.as_mut().unwrap().parts = sung_parts(50..120);
+        b.head.as_mut().unwrap().parts[..2 * Edge::LEVELS].fill(140);
+        (m.in_delay_ms, m.in_fade_start_ms, m.in_fade_end_ms) = (4_000, 4_000, 9_000);
+        let q = play(&m, &a, &b);
+        assert_eq!(q.in_delay_ms, 8_000);
+        assert!(q.out_fade_end_ms >= 16_800 && q.reverb.is_some());
+        b.head.as_mut().unwrap().parts[..55].fill(20);
+        assert_eq!(play(&m, &a, &b), m, "leave a locked drum beat alone");
     }
 
     #[test]

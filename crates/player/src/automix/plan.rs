@@ -7633,6 +7633,34 @@ mod tests {
     }
 
     #[test]
+    fn keep_the_short_vocal_call_attached_to_the_drop() {
+        let n = Edge::LEVELS;
+        let (mut m, mut a, mut b) = last_kit();
+        a.outro_beats.clear();
+        (b.drop_ms, b.vocal_start_ms) = (4_000, 3_100);
+        b.head.as_mut().unwrap().parts[3 * n + 15..3 * n + 20].fill(22);
+        m.out_fade_start_ms = 2_000;
+        m.out_fade_end_ms = 3_000;
+        let play = |a: &TrackAnalysis, b: &TrackAnalysis| moves::answer_ending(&m, &unmatched(a, b, &dj()), b);
+        let before = play(&a, &b).expect("carry the call over the instrumental");
+        assert_eq!(hits_at(&before, b.drop_ms), hits_at(&m, b.drop_ms));
+        assert!(before.in_start_ms + before.in_fade_end_ms - before.in_delay_ms <= b.vocal_start_ms);
+        check_skip(&before, &a, &b, a.duration_ms);
+
+        a.tail.as_mut().unwrap().parts[3 * n + 280..3 * n + 285].fill(22);
+        let after = play(&a, &b).expect("let the last singer finish before the call");
+        assert!(hits_at(&after, b.vocal_start_ms) >= hits_at(&m, b.drop_ms));
+        assert_eq!(hits_at(&after, b.drop_ms) - hits_at(&m, b.drop_ms), 1_000);
+        check_skip(&after, &a, &b, a.duration_ms);
+
+        b.head.as_mut().unwrap().parts[n + 14..n + 19].fill(22);
+        assert!(play(&a, &b).is_none(), "two bass lines would overlap");
+        b.head.as_mut().unwrap().parts[n + 14..n + 19].fill(160);
+        b.head.as_mut().unwrap().parts[3 * n..].fill(160);
+        assert!(play(&a, &b).is_none(), "no measured call at the cue");
+    }
+
+    #[test]
     fn a_light_drum_fill_can_introduce_a_call_under_a_held_note() {
         let n = Edge::LEVELS;
         let (mut m, mut a, mut b) = last_kit();
