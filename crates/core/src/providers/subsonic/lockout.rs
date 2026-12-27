@@ -36,22 +36,36 @@ pub(crate) struct Known {
     pub at: Instant,
     /// The login it is about ([`Server::login`]).
     pub login: String,
-    /// Taken after a lock ended.
-    pub unlocked: bool,
+    /// False for a lock that may hide a wrong password: it isn't asked about until it is over, as each try would
+    /// count.
+    pub sure: bool,
+    /// When a lock was last found ended.
+    pub unlocked: Option<Instant>,
 }
 
-/// Why the Navidrome at `base` refused a login: signs in to its own API with the user and password. None when
+/// Why Navidrome refused a login, by its own API.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Meant {
+    /// The password is right: the account is locked.
+    Right,
+    Wrong,
+    /// Asked too often from this address, which it limits too: it says once that passes.
+    Busy,
+    /// Not the account's password, but legacy sign-in takes an API key in its place, which only `/rest` knows.
+    PerhapsKey,
+}
+
+/// Why the Navidrome `server` refused its login: signs in to its own API with the user and password. None when
 /// that says nothing (a proxy that lets only `/rest` by).
-pub(super) async fn meant(transport: &dyn Transport, base: &str, (user, password): &(String, String)) -> Option<Login> {
+pub(super) async fn meant(transport: &dyn Transport, server: &Server, (user, password): &(String, String)) -> Option<Meant> {
     let json = serde_json::json!({ "username": user, "password": password }).to_string();
-    let r = transport.send(Exchange { url: format!("{base}/auth/login"), json: Some(json), ..Default::default() }).await.ok()?;
+    let r = transport.send(Exchange { url: format!("{}/auth/login", server.base), json: Some(json), ..Default::default() }).await.ok()?;
     let body = serde_json::from_slice::<serde_json::Value>(&r.body).ok();
     let has = |name: &str| body.as_ref().is_some_and(|b| b[name].is_string());
     match r.status {
-        200..=299 if has("token") => Some(Login::Locked),
-        // It limits this too; what the password is shows once both limits end.
-        429 => Some(Login::Locked),
-        401 if has("error") => Some(Login::Refused),
+        200..=299 if has("token") => Some(Meant::Right),
+        429 => Some(Meant::Busy),
+        401 if has("error") => Some(if server.login().contains("&p=") { Meant::PerhapsKey } else { Meant::Wrong }),
         _ => None,
     }
 }

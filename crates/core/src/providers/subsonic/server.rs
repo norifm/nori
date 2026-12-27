@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering;
 use nori_time::{Duration, Instant};
 use rusqlite::params;
 
-use super::lockout::{self, Known, Login, LOCK, LOCK_ASKED};
+use super::lockout::{self, Known, Login, Meant, LOCK, LOCK_ASKED};
 use super::{rows, wire};
 use crate::db::items::{compared, Kept};
 use crate::client::{blank, pairs, Client, NetResult, Starrable, Unsent, Write};
@@ -143,15 +143,16 @@ async fn sign_in(transport: &dyn Transport, server: &api::Server, password: Opti
         return Err(refusal);
     }
     let meant = match password.filter(|_| navidrome && locks(&refusal)) {
-        Some(password) => lockout::meant(transport, &server.base, password).await,
+        Some(password) => lockout::meant(transport, server, password).await,
         None => None,
     };
     let wait = match meant {
-        Some(Login::Refused) => None,
-        // The right password: asked until the lock ends.
-        Some(_) => Some((LOCK, LOCK_ASKED)),
+        Some(Meant::Wrong) => None,
+        // Asked until the lock ends.
+        Some(Meant::Right) => Some((LOCK, LOCK_ASKED)),
         // Perhaps a wrong one: asked once it ended, as each try would count.
-        None => lockout::left(server).filter(|_| locks(&refusal)).map(|left| (left, left)),
+        Some(Meant::Busy) => Some((LOCK, LOCK)),
+        Some(Meant::PerhapsKey) | None => lockout::left(server).filter(|_| locks(&refusal)).map(|left| (left, left)),
     };
     if let Some((left, every)) = wait {
         crate::alog::info("the account is locked for wrong logins; signing in once that ends");
@@ -165,7 +166,7 @@ async fn sign_in(transport: &dyn Transport, server: &api::Server, password: Opti
         }
     }
     lockout::refused(server);
-    Err(if meant == Some(Login::Locked) { TOO_MANY } else { refusal })
+    Err(if meant == Some(Meant::Right) { TOO_MANY } else { refusal })
 }
 
 /// Whether `server` answers and takes the login ([`answer`]). Subtidal answers `ping` whatever the password,
@@ -187,6 +188,12 @@ const LOGIN_ASKED: &str = "getMusicFolders";
 
 /// Endpoints a server may answer whatever the login.
 const PUBLIC: [&str; 2] = ["ping", "getOpenSubsonicExtensions"];
+
+/// How often a request is sent anew that found the account locked, unlocked, and locked again.
+const RELOCKED: usize = 4;
+
+/// A song or a cover refused before a lock ended is heard of within this after.
+const JUST_UNLOCKED: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 2_000 });
 
 /// Covers the browser could not load, reported within this of each other, are one page's.
 const COVERS_FAILED: Duration = Duration::from_secs(1);
@@ -632,15 +639,18 @@ impl Client {
         if !PUBLIC.contains(&endpoint) && self.login_rests() {
             return Ok(LOGIN_REFUSED.to_vec());
         }
-        let sent = Instant::now();
-        let answer = self.answered(endpoint, params, timeout_ms).await;
-        let Ok(body) = &answer else { return answer };
-        match self.login_heard(endpoint, body, sent, timeout_ms == 0).await {
-            // Refused by a lock that has ended. Another server's endpoint refuses for reasons of its own.
-            Some(Login::Taken) if wire::from_navidrome(body) => self.answered(endpoint, params, timeout_ms).await,
-            Some(Login::Locked) => Err(TOO_MANY),
-            _ => answer,
+        for _ in 0..RELOCKED {
+            let sent = Instant::now();
+            let answer = self.answered(endpoint, params, timeout_ms).await;
+            let Ok(body) = &answer else { return answer };
+            match self.login_heard(endpoint, body, sent, timeout_ms == 0).await {
+                // Refused by a lock that has ended. Another server's endpoint refuses for reasons of its own.
+                Some(Login::Taken) if wire::from_navidrome(body) => {}
+                Some(Login::Locked) => break,
+                _ => return answer,
+            }
         }
+        Err(TOO_MANY)
     }
 
     /// An answer that goes against what is known of the login (refused, or accepted again) has the server
@@ -654,6 +664,8 @@ impl Client {
         if refused == self.core.signed_out() {
             if refused {
                 lockout::refused(&self.core.server.read());
+            } else if wire::from_navidrome(body) {
+                self.lock_over(sent);
             }
             return None;
         }
@@ -690,13 +702,36 @@ impl Client {
         holds.then_some(k.said)
     }
 
-    fn login_learned(&self, server: &api::Server, said: Login, unlocked: bool) {
-        *self.login_known.lock() = Some(Known { said, at: Instant::now(), login: server.login().to_string(), unlocked });
+    fn login_learned(&self, server: &api::Server, said: Login, sure: bool) {
+        let (mut known, at) = (self.login_known.lock(), Instant::now());
+        let before = known.take().filter(|k| k.login == server.login());
+        let ended = said == Login::Taken && before.as_ref().is_some_and(|k| k.said == Login::Locked);
+        let unlocked = if ended { Some(at) } else { before.and_then(|k| k.unlocked) };
+        *known = Some(Known { said, at, login: server.login().to_string(), sure, unlocked });
+    }
+
+    /// A request `sent` then was let in: a lock found before it has ended.
+    fn lock_over(&self, sent: Instant) {
+        let locked = self.login_known.lock().as_ref().is_some_and(|k| k.said == Login::Locked && k.at <= sent);
+        if locked {
+            let server = self.core.server.read().clone();
+            self.login_learned(&server, Login::Taken, true);
+        }
+    }
+
+    /// Whether a lock ended within `lately`: what was refused then was refused for it.
+    fn unlocked_within(&self, lately: Duration) -> bool {
+        self.login_known.lock().as_ref().is_some_and(|k| k.unlocked.is_some_and(|at| at.elapsed() < lately))
+    }
+
+    /// Whether `body` refuses a login that may be right: Navidrome's lock answers alike.
+    pub(crate) fn may_be_locked(&self, body: &[u8]) -> bool {
+        self.has_login() && refusal(body) && wire::from_navidrome(body)
     }
 
     /// What the server makes of the login, for a request it refused that was `sent` then. Asked once however
     /// many requests of a page were refused together.
-    async fn login_since(&self, sent: Instant) -> Login {
+    pub(crate) async fn login_since(&self, sent: Instant) -> Login {
         if let Some(said @ Login::Locked) = self.login_known(sent) {
             return said;
         }
@@ -713,14 +748,22 @@ impl Client {
         let started = Instant::now();
         loop {
             let said = self.login_since(sent).await;
-            if said != Login::Locked || started.elapsed() >= LOCK {
+            // Once more after a lock's time, for one not asked about before ([`Known::sure`]).
+            if said != Login::Locked || started.elapsed() >= LOCK + LOCK_ASKED {
                 return said;
             }
             let _one = self.login_asking.lock().await;
             if self.login_known(sent) != Some(Login::Locked) {
                 continue;
             }
+            // Those that waited for this one waited as long.
+            if started.elapsed() >= LOCK + LOCK_ASKED {
+                return said;
+            }
             crate::sources::after(LOCK_ASKED).await;
+            if self.login_known.lock().as_ref().is_some_and(|k| !k.sure) {
+                continue;
+            }
             let server = self.core.server.read().clone();
             if !ask(&*self.transport, &server, LOGIN_ASKED, 0).await.is_err_and(|e| refuses_login(&e)) {
                 crate::alog::info("the account is no longer locked");
@@ -734,19 +777,31 @@ impl Client {
     async fn login_asked(&self) -> Login {
         let server = self.core.server.read().clone();
         let out = self.core.signed_out();
+        let mut sure = true;
         let said = match answer(&*self.transport, &server, LOGIN_ASKED, 0).await {
             (Ok(()), _) => Login::Taken,
             (Err(e), navidrome) if refuses_login(&e) => {
                 let password = self.core.account.read().as_ref().and_then(crate::Account::login).filter(|_| navidrome && !out && locks(&e));
-                match password {
-                    Some(password) => lockout::meant(&*self.transport, &server.base, &password).await.unwrap_or(Login::Refused),
-                    None => Login::Refused,
+                let meant = match password {
+                    Some(password) => lockout::meant(&*self.transport, &server, &password).await,
+                    None => None,
+                };
+                sure = !matches!(meant, Some(Meant::Busy | Meant::PerhapsKey));
+                // Refused still after a lock's time.
+                let waited = self.login_known.lock().as_ref().is_some_and(|k| k.said == Login::Locked && !k.sure && k.login == server.login());
+                match meant {
+                    Some(Meant::PerhapsKey) if waited => Login::Refused,
+                    Some(Meant::Right | Meant::Busy | Meant::PerhapsKey) => Login::Locked,
+                    Some(Meant::Wrong) | None => Login::Refused,
                 }
             }
-            (Err(_), _) if out => return Login::Refused,
-            (Err(_), _) => return Login::Taken,
+            (Err(_), _) => {
+                let said = if out { Login::Refused } else { Login::Taken };
+                self.login_learned(&server, said, true);
+                return said;
+            }
         };
-        self.login_learned(&server, said, false);
+        self.login_learned(&server, said, sure);
         let refused = said == Login::Refused;
         *self.login_tried.lock() = refused.then(Instant::now);
         match said {
@@ -761,12 +816,14 @@ impl Client {
 
     /// What the server that serves `url` makes of the login of its profile (this one, or a group's member): why
     /// it would not serve a song. Asked of it now, unless it was lately ([`LOGIN_REST`]). Doesn't wait for a
-    /// lock to end.
+    /// lock to end; one that just has still explains the refusal.
     pub async fn login_at(&self, url: &str) -> Login {
         let Some(c) = self.serving(url).filter(|c| c.has_login()) else { return Login::Taken };
         let said = if c.login_rests() { Login::Refused } else { c.login_since(Instant::now()).await };
-        if said == Login::Refused {
-            lockout::refused(&c.core.server.read());
+        match said {
+            Login::Refused => lockout::refused(&c.core.server.read()),
+            Login::Taken if c.unlocked_within(JUST_UNLOCKED) => return Login::Locked,
+            _ => {}
         }
         said
     }
@@ -785,7 +842,7 @@ impl Client {
         let lately = now.checked_sub(COVERS_FAILED).unwrap_or(now);
         match c.login_since(lately).await {
             Login::Locked => c.login_past_lock(now).await == Login::Taken,
-            Login::Taken => c.login_known.lock().as_ref().is_some_and(|k| k.unlocked && k.at >= lately),
+            Login::Taken => c.unlocked_within(JUST_UNLOCKED),
             Login::Refused => false,
         }
     }
@@ -1211,8 +1268,12 @@ mod tests {
     /// Navidrome with one account, whose password is `new`, and its lock (`auth_limiter.go`).
     struct Navidrome {
         wrong: parking_lot::Mutex<(u32, Instant)>,
-        /// Another device goes on with a wrong password, as fast as it can.
-        tried_on: bool,
+        /// Another device goes on with a wrong password, as fast as it can: no lock ends meanwhile.
+        tried_on: std::sync::atomic::AtomicBool,
+        /// How often it locks the account anew just as a page is asked for.
+        relocks: parking_lot::Mutex<u32>,
+        /// Its own API is asked too often too.
+        busy: bool,
         /// What was asked of it, by endpoint, and whether it was refused.
         asked: parking_lot::Mutex<Vec<(String, bool)>>,
     }
@@ -1221,7 +1282,11 @@ mod tests {
         const LOCKED: Duration = Duration::from_millis(100);
 
         fn locked(tried_on: bool) -> Arc<Navidrome> {
-            Arc::new(Navidrome { wrong: parking_lot::Mutex::new((5, Instant::now())), tried_on, asked: Default::default() })
+            Arc::new(Self::new(tried_on))
+        }
+
+        fn new(tried_on: bool) -> Navidrome {
+            Navidrome { wrong: parking_lot::Mutex::new((5, Instant::now())), tried_on: tried_on.into(), relocks: Default::default(), busy: false, asked: Default::default() }
         }
 
         fn login(password: &str) -> ServerConfig {
@@ -1229,12 +1294,22 @@ mod tests {
         }
 
         fn client(self: &Arc<Self>, password: &str) -> Arc<Client> {
+            self.signed_in(password, false)
+        }
+
+        fn signed_in(self: &Arc<Self>, password: &str, legacy_auth: bool) -> Arc<Client> {
             let core = crate::Core::new(String::new(), "s".into(), Default::default()).unwrap();
-            core.configure_profile(crate::settings::SavedServer { password: password.into(), ..saved("s", "http://nav") }).unwrap();
+            core.configure_profile(crate::settings::SavedServer { password: password.into(), legacy_auth, ..saved("s", "http://nav") }).unwrap();
             let c = Client::new(core, self.clone(), Default::default());
             c.covers.set_transport(self.clone());
             c.set_profile(NetProfile { url: "http://nav".into(), ..Default::default() });
             c
+        }
+
+        /// The other device stops: the lock ends [`Self::LOCKED`] from now.
+        fn left_alone(&self) {
+            self.wrong.lock().1 = Instant::now();
+            self.tried_on.store(false, std::sync::atomic::Ordering::SeqCst);
         }
 
         fn times(&self, endpoint: &str) -> usize {
@@ -1243,13 +1318,21 @@ mod tests {
 
         fn takes(&self, url: &str) -> bool {
             let mut wrong = self.wrong.lock();
-            if wrong.1.elapsed() >= Self::LOCKED && !self.tried_on {
+            if wrong.1.elapsed() >= Self::LOCKED && !self.tried_on.load(std::sync::atomic::Ordering::SeqCst) {
                 *wrong = (0, Instant::now());
+            }
+            if wrong.0 < 5 && !url.contains(LOGIN_ASKED) {
+                let mut relocks = self.relocks.lock();
+                if *relocks > 0 {
+                    *relocks -= 1;
+                    *wrong = (5, Instant::now());
+                }
             }
             if wrong.0 >= 5 {
                 return false;
             }
-            let right = url.contains(Self::login("new").server().login());
+            let legacy = ServerConfig { legacy_auth: true, ..Self::login("new") };
+            let right = url.contains(Self::login("new").server().login()) || url.contains(legacy.server().login());
             wrong.0 += u32::from(!right);
             right
         }
@@ -1271,6 +1354,7 @@ mod tests {
             assert_eq!(request.url, "http://nav/auth/login");
             self.asked.lock().push(("login".into(), false));
             let (status, body) = match request.json.unwrap().contains(r#""password":"new""#) {
+                _ if self.busy => (429, "Too Many Requests"),
                 true => (200, r#"{"token":"t"}"#),
                 false => (401, r#"{"error":"Invalid username or password"}"#),
             };
@@ -1288,11 +1372,12 @@ mod tests {
     /// was asked for comes once the lock ends, and nobody is asked to sign in.
     #[test]
     fn an_account_locked_by_another_device_is_waited_for() {
-        let nav = Navidrome::locked(false);
+        let nav = Navidrome::locked(true);
         let c = nav.client("new");
         let cover = "http://nav/rest/getCoverArt?".to_string() + Navidrome::login("new").server().login() + "&id=a";
         let song = cover.replace("getCoverArt", "stream");
         assert_eq!(block(c.login_at(&song)), Login::Locked, "a song is told at once");
+        nav.left_alone();
         let page = futures_util::future::join_all((0..8).map(|_| c.fetch("getAlbumList2", vec![])));
         let loaded = crate::transport::Transport::get(&*c.covers, cover.clone(), 0);
         let (pages, loaded, again) = block(futures_util::future::join3(page, loaded, c.cover_failed(&cover)));
@@ -1302,20 +1387,70 @@ mod tests {
         assert!(!c.core.signed_out());
         assert_eq!(nav.times("login"), 1, "asked once for all of them");
         assert!(nav.times("getMusicFolders") <= 8, "one asks for all: {}", nav.times("getMusicFolders"));
+        // A song refused just before the lock ended is asked for again.
+        assert_eq!(block(c.login_at(&song)), Login::Locked);
+        std::thread::sleep(JUST_UNLOCKED);
         assert_eq!(block(c.login_at(&song)), Login::Taken);
-        assert!(!block(c.fetch("ping", vec![])).unwrap().is_empty());
+    }
+
+    /// The other device goes on: a request refused again after a lock waits for the next one's end too.
+    #[test]
+    fn an_account_locked_again_is_waited_for_again() {
+        let nav = Arc::new(Navidrome { relocks: parking_lot::Mutex::new(2), ..Navidrome::new(false) });
+        let c = nav.client("new");
+        assert!(wire::parse(&block(c.fetch("getAlbumList2", vec![])).unwrap()).is_ok());
+        *nav.relocks.lock() = 2;
+        let cover = "http://nav/rest/getCoverArt?".to_string() + Navidrome::login("new").server().login() + "&id=a";
+        assert!(wire::parse(&block(crate::transport::Transport::get(&*c.covers, cover, 0)).unwrap().body).is_ok());
+        assert_eq!(*nav.relocks.lock(), 0);
+        assert!(!c.core.signed_out());
+    }
+
+    /// Where Navidrome's own API can't tell (asked too often, or the password may be an API key) the login is left
+    /// alone for as long as a lock lasts, as each try could lock the account anew, and is told from then on.
+    #[test]
+    fn a_login_that_may_be_wrong_rests_for_a_lock() {
+        for (busy, legacy, password, taken) in [(true, false, "new", true), (false, true, "key", false), (false, true, "new", true)] {
+            let nav = Arc::new(Navidrome { busy, ..Navidrome::new(false) });
+            let c = nav.signed_in(password, legacy);
+            let page = block(c.fetch("getAlbumList2", vec![])).unwrap();
+            assert_eq!((wire::parse(&page).is_ok(), c.core.signed_out()), (taken, !taken), "{password}, busy {busy}");
+            assert!(nav.times("login") <= 2);
+            assert!(taken || nav.wrong.lock().0 <= 2, "wrong logins sent: {}", nav.wrong.lock().0);
+        }
+        // Signing in: the wrong one is told as wrong.
+        let nav = Arc::new(Navidrome { busy: true, ..Navidrome::new(false) });
+        assert!(!block(login_check(nav.clone(), Navidrome::login("new"), String::new())).unwrap());
+        let nav = Arc::new(Navidrome { busy: true, ..Navidrome::new(false) });
+        assert!(block(login_check(nav.clone(), Navidrome::login("typo"), String::new())).is_err_and(|e| refuses_login(&e)));
+        assert_eq!(nav.wrong.lock().0, 1, "tried once after the lock");
+    }
+
+    /// An answer let in ends what is known of a lock.
+    #[test]
+    fn an_answer_let_in_ends_the_lock() {
+        let nav = Navidrome::locked(true);
+        let c = nav.client("new");
+        assert_eq!(block(c.login_since(Instant::now())), Login::Locked);
+        nav.left_alone();
+        std::thread::sleep(Navidrome::LOCKED);
+        let (now, asked) = (Instant::now(), nav.times("getMusicFolders"));
+        block(c.fetch("getAlbumList2", vec![])).unwrap();
+        assert_eq!(nav.times("getMusicFolders"), asked);
+        assert_eq!(c.login_known(now), Some(Login::Taken));
     }
 
     /// A password that is wrong signs out at once, locked or not, and signing in says which of the two it is.
     #[test]
     fn a_wrong_password_is_told_from_a_locked_account() {
-        let nav = Navidrome::locked(false);
+        let nav = Navidrome::locked(true);
         let c = nav.client("old");
         block(c.fetch("getAlbumList2", vec![])).unwrap();
         assert!(c.core.signed_out());
         assert_eq!(nav.wrong.lock().0, 5, "without waiting for the lock");
         assert!(block(login_check(nav.clone(), Navidrome::login("typo"), String::new())).is_err_and(|e| refuses_login(&e)));
         assert_eq!(nav.wrong.lock().0, 5, "nor here");
+        nav.left_alone();
         assert!(!block(login_check(nav.clone(), Navidrome::login("new"), String::new())).unwrap());
     }
 
