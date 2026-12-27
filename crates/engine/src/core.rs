@@ -1162,13 +1162,28 @@ impl Downloader {
         }
         let folder = core.download_destination(id.clone()).map_err(|e| (Failure::Storage, e.to_string()))?;
         let request = Cancel::stalling_after(&self.fetching, DOWNLOAD_STALL_MS);
-        let parts = {
+        let (parts, approved) = {
             let mut w = self.work.lock();
             if !w.allowed(id) || w.away.contains(&id.source) {
                 return Err((Failure::Network, "Waiting for a network".into()));
             }
             w.asking.insert(id.clone(), request.clone());
-            w.parts.get_or_insert_with(|| Arc::new(self.store.download_parts())).clone()
+            let parts = w.parts.get_or_insert_with(|| Arc::new(self.store.download_parts())).clone();
+            (parts, w.mobile.contains(id))
+        };
+        // Workers can outlive the session receiving network changes. Check the transport before
+        // opening or reading again. Only a change to mobile data needs the lock.
+        let check_network = || -> Result<(), (Failure, String)> {
+            if !approved && self.client.metered() {
+                let mut w = self.work.lock();
+                if self.client.metered() && !w.mobile.contains(id) {
+                    w.metered = true;
+                    drop(w);
+                    request.close();
+                    return Err((Failure::Network, "Waiting for Wi-Fi".into()));
+                }
+            }
+            Ok(())
         };
         let mut part = self.store.resume_download(&name, &format!("{}{}", quality.bit_rate, quality.format), folder.as_deref(), &parts).map_err(storage)?;
         let target = transfers::DownloadQuality::format_stored(quality.bit_rate, &quality.format);
@@ -1190,6 +1205,7 @@ impl Downloader {
         loop {
             let have = size(&part.path)?;
             furthest = have.max(furthest);
+            check_network()?;
             let body = match open_watched(&*self.bytes, &url, None, have, &request) {
                 // Another file than the one begun (tagged anew, replaced): nothing of that one is kept.
                 Ok(b) if have > 0 && idle < DOWNLOAD_TRIES && part.len.zip(b.len).is_some_and(|(then, now)| then != now) => {
@@ -1239,6 +1255,7 @@ impl Downloader {
             let mut file = file.map_err(storage)?;
             let (mut at, mut reader) = (if append { have } else { 0 }, body.reader);
             let read_error = loop {
+                check_network()?;
                 match reader.read(&mut chunk) {
                     Ok(0) => break None,
                     Ok(n) => {

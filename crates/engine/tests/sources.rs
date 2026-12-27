@@ -725,6 +725,26 @@ fn downloads_begun_on_wifi_stop_at_mobile_data() {
     }
 }
 
+/// A worker left running as another profile opens no longer receives the phone's network callbacks.
+#[test]
+fn a_download_that_misses_the_handoff_still_waits_for_wifi() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let r = Roamer::new("sources-missed-handoff", &[], &["a", "b"]);
+    let api = r.api.clone();
+    *r.net.meanwhile.lock() = Some(Box::new(move || api.metered.store(true, SeqCst)));
+    r.d.start(1);
+    r.d.wait();
+    assert_eq!(*r.net.served.lock(), [("a".to_string(), 0)]);
+    assert_eq!(r.counts(), (2, 0), "the first request stopped and the second never started");
+    assert!(r.held());
+
+    r.api.metered.store(false, SeqCst);
+    assert!(r.d.network_back());
+    r.d.wait();
+    assert!(r.whole("away", "a") && r.whole("away", "b"));
+    assert_eq!(r.counts(), (0, 0));
+}
+
 /// A server's refusal still counts if the network changes while the request is open.
 #[test]
 fn a_missing_download_stays_failed_through_a_handoff() {
