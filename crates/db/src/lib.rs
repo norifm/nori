@@ -182,13 +182,45 @@ const SERVER_TABLES: [&str; 29] = [
     "stream_cached",
 ];
 
+/// With STAT4 samples SQLite can call `sid()` while planning, with a null argument array.
+/// rusqlite 0.40.2 makes a slice from it even for zero arguments. Ignore the array here
+/// and keep `sid()` deterministic so scans can read the id once for all rows.
+fn register_sid(c: &Connection, server: &str) -> rusqlite::Result<()> {
+    use rusqlite::ffi;
+    use std::ffi::{c_int, c_void};
+
+    unsafe extern "C" fn sid(ctx: *mut ffi::sqlite3_context, _: c_int, _: *mut *mut ffi::sqlite3_value) {
+        // SAFETY: SQLite keeps the boxed String alive through this call. TRANSIENT copies its bytes before returning.
+        unsafe {
+            let server = &*ffi::sqlite3_user_data(ctx).cast::<String>();
+            let text = if server.is_empty() { c"".as_ptr() } else { server.as_ptr().cast() };
+            ffi::sqlite3_result_text64(ctx, text, server.len() as u64, ffi::SQLITE_TRANSIENT(), ffi::SQLITE_UTF8 as u8);
+        }
+    }
+
+    unsafe extern "C" fn free_server(data: *mut c_void) {
+        // SAFETY: create_function_v2 calls this once with the original pointer, even if registration fails.
+        unsafe { drop(Box::from_raw(data.cast::<String>())) }
+    }
+
+    let data = Box::into_raw(Box::new(server.to_owned()));
+    // SAFETY: the connection is open and SQLite takes ownership of data with its matching destructor.
+    let rc = unsafe {
+        ffi::sqlite3_create_function_v2(
+            c.handle(), c"sid".as_ptr(), 0, ffi::SQLITE_UTF8 | ffi::SQLITE_DETERMINISTIC,
+            data.cast(), Some(sid), None, None, Some(free_server),
+        )
+    };
+    if rc != ffi::SQLITE_OK {
+        return Err(rusqlite::Error::SqliteFailure(ffi::Error::new(rc), Some("registering sid()".into())));
+    }
+    Ok(())
+}
+
 /// Opens the database for `server`'s rows (in memory for an empty `path`).
 pub fn open(path: &str, server: &str) -> rusqlite::Result<Connection> {
     let mut c = connect(path)?;
-    let sid = server.to_string();
-    c.create_scalar_function("sid", 0, rusqlite::functions::FunctionFlags::SQLITE_UTF8 | rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC, move |_| {
-        Ok(sid.clone())
-    })?;
+    register_sid(&c, server)?;
     // Unicode lower-casing as Rust does it; SQLite's own `lower` and LIKE fold ASCII only.
     c.create_scalar_function("lower_text", 1, rusqlite::functions::FunctionFlags::SQLITE_UTF8 | rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC, |ctx| {
         Ok(ctx.get::<String>(0)?.to_lowercase())
@@ -1815,6 +1847,28 @@ mod tests {
         let sql = format!("SELECT ts, done, {} FROM downloads i", items::SONG);
         let (ts, done, back): (i64, bool, Song) = c.query_row(&sql, [], |r| Ok((r.get(0)?, r.get(1)?, items::song(r, 2)?))).unwrap();
         assert_eq!((ts, done, back), (42, true, song));
+    }
+
+    #[test]
+    fn profile_reads_after_analyze() {
+        let dir = nori_testdir::TempDir::new("db-analyze");
+        let path = dir.join("library.db").to_string_lossy().into_owned();
+        {
+            let mut c = open(&path, "Łódź").unwrap();
+            let mut other = open(&path, "").unwrap();
+            index(&mut c, &[], &[full_album()], &[]).unwrap();
+            song(&mut c, "1", "Song one");
+            song(&mut other, "1", "Song two");
+        }
+        Connection::open(&path).unwrap().execute_batch("PRAGMA analysis_limit=0; ANALYZE items;").unwrap();
+
+        for (server, albums, title) in [("Łódź", 1, "Song one"), ("", 0, "Song two")] {
+            let c = open(&path, server).unwrap();
+            assert_eq!(count(&c, ItemKind::Album).unwrap(), albums);
+            let found = search(&c, "song", 5).unwrap();
+            assert_eq!(found.songs.len(), 1);
+            assert_eq!(found.songs[0].title, title);
+        }
     }
 
     #[test]
