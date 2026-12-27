@@ -2,6 +2,54 @@
 
 use super::*;
 
+/// A band slows to a stop on beat four. Let its last interval set the
+/// next downbeat, then play the pickup and the kick at their own speed.
+pub(in crate::automix::plan) fn after_slowdown(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSettings) -> Option<TransitionPlan> {
+    let (pulse, _) = beat_of(a)?;
+    let (next, true) = beat_of(b)? else { return None };
+    let beat = next.round() as i64;
+    let bar = 4 * beat;
+    let ending = Ending::of(a, room.out_dur);
+    ending.ring_out()?;
+    let [.., one, two, three, four] = a.outro_beats.as_slice() else { return None };
+    // Even a steady recording may slow deliberately. Require four
+    // real attacks ending at the stop so a trailing echo cannot set the pace.
+    if bar_beats(a) != 4 || bar_beats(b) != 4 || a.gap_ms > 0
+        || !one.sure || !one.downbeat || four.at_ms.abs_diff(ending.exit as i64) > Edge::LEVEL_MS as u64
+        || [(one, two), (two, three), (three, four)].iter().any(|(x, y)| {
+            let interval = (y.at_ms - x.at_ms) as f64;
+            !y.sure || y.downbeat || interval < pulse * (1.0 + crate::automix::curve::SLOWS_FAR) || (interval / next - 1.0).abs() > 0.12
+        }) {
+        return None;
+    }
+    let land = four.at_ms + (four.at_ms - three.at_ms);
+    let start = land - bar;
+    let hit = b.drop_ms;
+    let cue = hit - bar;
+    // Leave timed words alone. The opening must begin with a voice on
+    // its own and the downbeat must be the actual return of the drums.
+    if !b.vocals.is_empty() || !(0..=beat).contains(&(b.vocal_start_ms - b.silence_start_ms))
+        || b.vocal_end_ms <= hit || !solo_at(b, b.vocal_start_ms)
+        || !(bar..=MAX_SKIP_MS).contains(&(cue - b.silence_start_ms))
+        || !b.intro_beats.iter().any(|x| x.sure && x.downbeat && x.at_ms.abs_diff(hit) <= 35)
+        || (drums_in(b)? - hit as f64).abs() > 35.0 || !no_drums(b, b.silence_start_ms as f64, cue as f64)
+        || a.vocal_end_ms > land - 2 * beat || start < a.silence_start_ms.max(0) || land + bar > ending.music_end as i64
+        || cue < 0 || hit + bar > room.in_dur || 2 * bar > room.max_len {
+        return None;
+    }
+    let mut m = blank(TransitionKind::MixRampFade, start, cue, 2 * bar, "first kick on the downbeat after a slowdown".into());
+    m.in_gain_db = loudness_trim(Some(a), Some(b), s);
+    m.fade_curve = FadeCurve::SineSquared;
+    m.in_fade_end_ms = 2 * beat;
+    m.out_fade_start_ms = bar - 120;
+    m.out_fade_end_ms = bar + 2 * beat;
+    if s.bass_swap {
+        m.bass_swap = Some(BassSwap { at_ms: bar - beat, len_ms: beat, cut_hz: BASS_CUT_HZ });
+    }
+    m.takeover_ms = Some(bar);
+    Some(m)
+}
+
 /// Keep a fading band's pulse under the first line. At similar tempos
 /// the first kick can take the last downbeat at the recorded speed,
 /// without ducking the words before it or removing either singer.

@@ -1824,6 +1824,11 @@ fn made(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, room: Room, s:
         return blank(TransitionKind::EqualPowerFade, out_dur - dur, 0, dur, "not analysed: equal-power fade".into());
     }
     if let Some((a, b)) = a.zip(b).filter(|_| locked.is_none() && s.filter_effects && s.beat_match) {
+        if s.style == MixStyle::Dj && room.slows.is_some() {
+            if let Some(m) = moves::after_slowdown(a, b, room, s) {
+                return m;
+            }
+        }
         if let Some(m) = bridge::closing_chord(a, b, room, s) {
             return m;
         }
@@ -10310,6 +10315,51 @@ mod tests {
         let b = profiled(track(122.0), band);
         let p = plan(Some(&slowing(0.045)), Some(&b), 240_000, 240_000, &dj());
         assert!(p.kind.beat_matched(), "{}", p.reason);
+    }
+
+    #[test]
+    fn the_first_kick_answers_the_last_bar_of_a_slowdown() {
+        use crate::types::{Beat, VocalSpan};
+        // A 120 bpm band slows to 80 and stops on beat four.
+        let mut at = 177_750;
+        let beats = (0..104).map(|k| {
+            at += 500 + 10 * (k - 78i64).max(0);
+            Beat { at_ms: at, downbeat: k % 4 == 0, sure: true }
+        }).collect();
+        let mut a = TrackAnalysis {
+            outro_beats: beats, exit_ms: at, stability: 0.95, outro_stability: 0.95,
+            vocal_start_ms: 8_000, vocal_end_ms: at - 1_500, ..track(120.0)
+        };
+        let hit = 15_120;
+        let mut parts = vec![120; 4 * Edge::LEVELS];
+        parts[(hit / Edge::LEVEL_MS) as usize..Edge::LEVELS].fill(22);
+        parts[3 * Edge::LEVELS..].fill(36);
+        let mut b = profiled(TrackAnalysis {
+            intro_beats: (0..80).map(|k| Beat { at_ms: 120 + k * 750, downbeat: k % 4 == 0, sure: true }).collect(),
+            head: Some(Edge { parts, levels: vec![30; Edge::LEVELS], ..Edge::default() }),
+            vocal_start_ms: 400, vocal_end_ms: 212_000, drop_ms: hit, ..track(80.0)
+        }, |i| if i < 5 { BarProfile { voice: 0.8, level_db: -10.0, low_db: -35.0, ..band(i) } } else { band(i) });
+        let mix = |a: &TrackAnalysis, b: &TrackAnalysis, s: &AutoMixSettings| plan(Some(a), Some(b), 240_000, 240_000, s);
+        let p = mix(&a, &b, &dj());
+        assert_eq!(p.out_start_ms + p.in_delay_ms + hit - p.in_start_ms, at + 750, "{p:?}");
+        assert_eq!(p.tempo_ratio, 1.0);
+        assert_eq!(p.takeover_ms, Some(hit - p.in_start_ms));
+        assert!(p.out_fade_end_ms > hit - p.in_start_ms);
+        check_skip(&p, &a, &b, 240_000);
+        let original = |a: &TrackAnalysis, b: &TrackAnalysis, s: &AutoMixSettings| {
+            let other = mix(a, b, s);
+            assert_ne!((other.in_start_ms, other.out_start_ms), (p.in_start_ms, p.out_start_ms));
+        };
+        original(&a, &b, &AutoMixSettings { max_transition_s: 4.0, ..dj() });
+        original(&a, &b, &AutoMixSettings { beat_match: false, ..dj() });
+        b.intro_beats[20].sure = false;
+        original(&a, &b, &dj());
+        b.intro_beats[20].sure = true;
+        a.outro_beats.last_mut().unwrap().sure = false;
+        original(&a, &b, &dj());
+        a.outro_beats.last_mut().unwrap().sure = true;
+        b.vocals.push(VocalSpan { start_ms: 400, end_ms: 2_000 });
+        original(&a, &b, &dj());
     }
 
     /// Songs gridded by their beats are checked against them once they have met halfway, not refused before.
