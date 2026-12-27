@@ -66,6 +66,11 @@ pub struct FromSecond {
 /// The client's side of the songs.
 pub trait Library: Send + 'static {
     fn locate(&mut self, id: &ItemKey) -> Result<Located, String>;
+    /// A matched server song's own source if its local copy failed to open or decode.
+    fn after_file_error(&mut self, _id: &ItemKey) -> Option<Located> {
+        None
+    }
+
     /// Length, album and track number of `id`, for the planner and seek bar.
     fn about(&self, id: &ItemKey) -> WindowSong;
     /// `next` is being fetched (a song started, or the queue changed): the moment to fetch later songs
@@ -241,6 +246,17 @@ impl<L: Library> Sources<L> {
     /// Song `id` from `from_ms`, decoded, or as packets (`Some(ahead)`, see [`Sources::open_packets`]).
     fn open_as(&mut self, id: &ItemKey, from_ms: i64, packets: Option<bool>, patience: Patience) -> OpenResult {
         let at = self.library.locate(id).map_err(|e| (PlaybackError::Source, e))?;
+        let result = self.open_located(id, &at, from_ms, packets, patience);
+        // A browser File can outlive the file on disk. Only its first read reveals the loss.
+        if result.is_err() && matches!(at.source, Source::Opened(_)) {
+            if let Some(server) = self.library.after_file_error(id) {
+                return self.open_located(id, &server, from_ms, packets, patience);
+            }
+        }
+        result
+    }
+
+    fn open_located(&mut self, id: &ItemKey, at: &Located, from_ms: i64, packets: Option<bool>, patience: Patience) -> OpenResult {
         let (encoding, platform, engine) = (self.encoding, self.platform, self.engine.clone());
         let opened = |source: Box<dyn MediaSource>, hint: Option<String>| {
             match packets {

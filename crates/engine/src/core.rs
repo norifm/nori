@@ -269,8 +269,8 @@ pub fn key_bit_rate(key: &str) -> Option<u32> {
     digits.parse::<u32>().ok().filter(|&n| n > 0)
 }
 
-impl Library for CoreLibrary {
-    fn locate(&mut self, id: &ItemKey) -> Result<Located, String> {
+impl CoreLibrary {
+    fn locate_song(&self, id: &ItemKey, try_file: bool) -> Result<Located, String> {
         let song = self.client.session().song(id);
         let duration_ms = song.as_ref().map(|s| s.duration as i64 * 1000).filter(|&d| d > 0);
         // A download may be transcoded: the file says what it is.
@@ -282,7 +282,7 @@ impl Library for CoreLibrary {
             }
             candidate = None; // The row survived removal of the file.
         }
-        if let Some(file) = self.client.file_of(id) {
+        if let Some(file) = try_file.then(|| self.client.file_of(id)).flatten() {
             nori_core::alog::info(&format!("{id} opens from its file"));
             return Ok(Located { hint: Some(file.extension()), source: Source::Opened(Arc::new(move || file.open())), duration_ms, estimated: false, from_second: None });
         }
@@ -304,6 +304,17 @@ impl Library for CoreLibrary {
             None => Source::Url { url, bytes },
         };
         Ok(Located { source, hint, duration_ms, estimated: false, from_second })
+    }
+}
+
+impl Library for CoreLibrary {
+    fn locate(&mut self, id: &ItemKey) -> Result<Located, String> {
+        self.locate_song(id, true)
+    }
+
+    fn after_file_error(&mut self, id: &ItemKey) -> Option<Located> {
+        if !self.client.can_stream_copy(id) { return None; }
+        self.locate_song(id, false).ok()
     }
 
     fn about(&self, id: &ItemKey) -> WindowSong {

@@ -94,6 +94,11 @@ pub trait Files: Send + Sync {
     /// not given), which tells a scan nothing of what is there.
     fn list(&self, folders: &[String]) -> Option<Vec<FoundFile>>;
 
+    /// Whether a local copy is still present. Check without opening the file or contacting a server.
+    fn is_file(&self, path: &str) -> bool {
+        Path::new(self.moved(path).as_deref().unwrap_or(path)).is_file()
+    }
+
     /// The file at `path`, to read.
     fn open(&self, path: &str) -> io::Result<Box<dyn MediaSource>> {
         Ok(Box::new(std::fs::File::open(path)?))

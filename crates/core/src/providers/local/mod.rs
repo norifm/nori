@@ -101,6 +101,10 @@ impl SongFile {
         Self { path, files }
     }
 
+    pub(crate) fn available(&self) -> bool {
+        self.files.is_file(&self.path)
+    }
+
     pub fn open(&self) -> io::Result<Box<dyn MediaSource>> {
         self.files.open(&self.path)
     }
@@ -796,6 +800,7 @@ mod tests {
             }
             std::fs::rename(dir.join("A"), dir.join("B")).unwrap();
             let (c, files) = open("B");
+            assert!(files.is_file(&at("A").join("Hits/01.flac").to_string_lossy()), "available at its old path before a scan");
             assert_eq!(block(c.sync_library()).unwrap().songs, 4);
             assert_eq!(files.1.load(Ordering::Relaxed), 0, "no file is read again");
             assert_eq!(starred(&c), ["Hits"], "named by whole paths: {old_ids}");
