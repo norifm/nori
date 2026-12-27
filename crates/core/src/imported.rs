@@ -42,10 +42,6 @@ struct Kept {
 }
 
 impl Core {
-    fn import_paused(&self, c: &rusqlite::Connection, mixed: bool, id: &str) -> crate::Result<bool> {
-        Ok(!mixed && self.provider().subsonic_api() && crate::providers::subsonic::server::playlist_delete_pending(c, id)?)
-    }
-
     fn import_kept(&self, mixed: bool, id: &str) -> crate::Result<Option<Kept>> {
         let c = self.db.lock();
         let row = c
@@ -53,7 +49,7 @@ impl Core {
             .query_row(params![mixed, id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
             .optional()?;
         let Some((link, songs)) = row else { return Ok(None) };
-        if self.import_paused(&c, mixed, id)? {
+        if !mixed && self.provider().subsonic_api() && crate::providers::subsonic::server::playlist_delete_pending(&c, id)? {
             return Ok(None);
         }
         Ok(Some(Kept { link, songs: serde_json::from_str(&songs).unwrap_or_default() }))
@@ -71,10 +67,11 @@ impl Core {
     /// An update or review can finish after the playlist was deleted. Only creation may insert a link.
     fn import_updated(&self, mixed: bool, id: &str, link: &str, songs: &[Imported]) -> crate::Result<()> {
         let songs = serde_json::to_string(songs).unwrap_or_default();
-        let c = self.db.lock();
-        if !self.import_paused(&c, mixed, id)? {
-            c.execute("UPDATE imported_playlists SET songs=?4, checked_ms=?5 WHERE server=sid() AND mixed=?1 AND id=?2 AND link=?3", params![mixed, id, link, songs, db::now_ms()])?;
-        }
+        // A queued deletion can still be refused. Keep matches the server already accepted.
+        self.db.lock().execute(
+            "UPDATE imported_playlists SET songs=?4, checked_ms=?5 WHERE server=sid() AND mixed=?1 AND id=?2 AND link=?3",
+            params![mixed, id, link, songs, db::now_ms()],
+        )?;
         Ok(())
     }
 
@@ -425,22 +422,34 @@ mod tests {
     }
 
     #[test]
-    fn a_review_finishing_after_deletion_does_not_restore_the_import() {
-        let (c, fake) = client(NetProfile { url: "http://s".into(), ..Default::default() });
-        let p = crate::Playlist { id: "p1".into(), ..Default::default() };
-        let songs = imported::reviewed(vec![entry("A")], &[ImportPick::Missing]);
-        c.core.import_keep(false, &p.id, LINK, &songs, 0).unwrap();
-        let ask = vec![ImportAsk { at: 0, entry: entry("A") }];
-        let picks = vec![ImportPick::Found { song: song("a", "A", "Band", "", "", 0) }];
-        *fake.held_route.lock() = Some("updatePlaylist".into());
-        let mut review = std::pin::pin!(c.clone().playlist_import_answer(p.clone(), ask, picks));
-        assert!(std::future::Future::poll(review.as_mut(), &mut std::task::Context::from_waker(std::task::Waker::noop())).is_pending());
-        fake.answer(OK);
-        block(c.clone().playlist_change(p.clone(), PlaylistChange::Delete)).unwrap();
-        fake.answer(OK);
-        fake.release();
-        block(review).unwrap();
-        assert!(!c.playlist_imported(p));
+    fn a_review_finishing_during_deletion_keeps_its_match_only_if_the_playlist_survives() {
+        for queued in [false, true] {
+            let (c, fake) = client(NetProfile { url: "http://s".into(), ..Default::default() });
+            let p = crate::Playlist { id: "p1".into(), ..Default::default() };
+            let songs = imported::reviewed(vec![entry("A")], &[ImportPick::Missing]);
+            c.core.import_keep(false, &p.id, LINK, &songs, 0).unwrap();
+            let ask = vec![ImportAsk { at: 0, entry: entry("A") }];
+            let picks = vec![ImportPick::Found { song: song("a", "A", "Band", "", "", 0) }];
+            *fake.held_route.lock() = Some("updatePlaylist".into());
+            let mut review = std::pin::pin!(c.clone().playlist_import_answer(p.clone(), ask, picks));
+            assert!(std::future::Future::poll(review.as_mut(), &mut std::task::Context::from_waker(std::task::Waker::noop())).is_pending());
+            if queued {
+                fake.fail(crate::transport::FailureKind::Connect);
+            } else {
+                fake.answer(OK);
+            }
+            block(c.clone().playlist_change(p.clone(), PlaylistChange::Delete)).unwrap();
+            fake.answer(OK);
+            fake.release();
+            block(review).unwrap();
+            assert!(!c.clone().playlist_imported(p.clone()));
+            if queued {
+                fake.answer(r#"{"subsonic-response":{"status":"failed","error":{"code":50,"message":"Forbidden"}}}"#);
+                block(c.flush_pending()).unwrap();
+                let kept = c.core.import_kept(false, &p.id).unwrap().unwrap();
+                assert_eq!(kept.songs[0].stands, imported::Stands::Song { id: "a".into(), source: None });
+            }
+        }
     }
 
     /// Many songs gone from the list leave the playlist in one request.
