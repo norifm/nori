@@ -2053,6 +2053,68 @@ mod tests {
         v
     }
 
+    #[test]
+    fn the_autoeq_picker_keeps_the_session_and_output_that_requested_the_curve() {
+        use crate::sound::pick_curve;
+        const BUDS: &str = "Bluetooth: Buds";
+        const PRESET: &str = "Preamp: -6.2 dB\nFilter 1: ON PK Fc 105 Hz Gain -3.5 dB Q 0.70\n";
+        let _one = one_session();
+        let dir = saved_profile("ios-picker");
+        let _close = Close;
+        let turns = super::Turns::new();
+        let open = || super::reopen(dir.path(), &turns, on_file(dir.path())).unwrap();
+        let speaker = nori_core::outputs::outputs_speaker();
+        let arrive = |output: &str| {
+            let s = super::held().unwrap();
+            s.device_effect(output, s.core.device_arrive(output.into()));
+        };
+        let eq = || super::held().unwrap().core.session.settings.prefs(|p| p.eq_enabled);
+        let profiles = || super::held().unwrap().core.profiles().unwrap();
+        open();
+        arrive(BUDS);
+        let before = profiles();
+        let route = std::cell::Cell::new(BUDS);
+        let pick = |during: &dyn Fn()| pick_curve(BUDS.into(), "Buds EQ".into(), || route.get().into(), |_| {
+            during();
+            Ok(Some(PRESET.into()))
+        });
+
+        // The audio session can know the new route before the engine sees it.
+        assert!(pick(&|| route.set(&speaker)).is_null());
+        route.set(BUDS);
+        assert!(pick(&|| {
+            route.set(&speaker);
+            arrive(&speaker);
+        }).is_null());
+        assert!(!eq());
+        assert_eq!(profiles(), before);
+        route.set(BUDS);
+        arrive(BUDS);
+        assert!(pick(&|| {
+            arrive(&speaker);
+            arrive(BUDS);
+        }).is_null());
+        assert!(pick(&|| {
+            open();
+            arrive(BUDS);
+        }).is_null());
+        assert_eq!(profiles(), before);
+        assert!(!eq());
+
+        // Choosing an inactive device still saves its binding without loading it.
+        route.set(&speaker);
+        arrive(&speaker);
+        assert_eq!(answer(pick(&|| {}))["value"], true);
+        assert!(profiles().iter().any(|p| p.name == "Buds EQ" && p.outputs == [BUDS]));
+        assert!(!eq());
+        super::held().unwrap().core.device_forget(BUDS.into());
+        route.set(BUDS);
+        arrive(BUDS);
+        assert!(!eq());
+        assert_eq!(answer(pick(&|| {}))["value"], true);
+        assert!(eq());
+    }
+
     /// A profile switch that fails says why as the launch's open does: the kind the app words, and what
     /// went wrong.
     #[test]

@@ -4,7 +4,7 @@
 use std::ffi::c_char;
 
 use nori_core::profiles::{device_rows, output_port, sheet, ChoiceKind, OutputPort};
-use nori_core::client::NetResult;
+use nori_core::client::{Client, NetResult};
 use nori_core::settings::SoundError;
 use nori_core::settings_store::SoundTool;
 use nori_core::transport::{block_on, NetError};
@@ -225,15 +225,18 @@ pub unsafe extern "C" fn nori_ios_device_adopt(
     nori_core::door::door(|| {
         let output = c_text(output);
         let entry = unsafe { entry_of(name, source, form, target, path) };
-        let live = output == route_key();
-        let Some((client, _)) = server() else { return std::ptr::null_mut() };
-        let name = entry.name.clone();
-        fetched(block_on(client.autoeq_curve(entry)), |text| {
-            with_session(|s| {
-                let effect = s.core.device_adopt(output.clone(), name, text, live)?;
-                s.device_effect(&output, effect);
-                Ok(())
-            })
+        pick_curve(output, entry.name.clone(), route_key, |client| block_on(client.autoeq_curve(entry)))
+    })
+}
+
+pub(crate) fn pick_curve(output: String, name: String, route: impl Fn() -> String, fetch: impl FnOnce(&Client) -> NetResult<Option<String>>) -> *mut c_char {
+    let live = output == route();
+    let Some((client, _)) = server() else { return std::ptr::null_mut() };
+    fetched(fetch(&client), |text| {
+        with_session(|s| {
+            let effect = s.core.device_adopt(output.clone(), name, text, live)?;
+            s.device_effect(&output, effect);
+            Ok(())
         })
     })
 }
