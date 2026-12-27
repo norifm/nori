@@ -1557,7 +1557,7 @@ fn sing_together<'m>(m: &'m TransitionPlan, a: &'m TrackAnalysis, b: &'m TrackAn
 
 /// Keep the outgoing backing through the handoff. Its lead may leave
 /// during a rest if it would otherwise return over the incoming verse.
-pub(super) fn part_singers(m: &mut TransitionPlan, a: &TrackAnalysis, together: i64) -> bool {
+pub(super) fn part_singers(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, together: i64) -> bool {
     let Some(swap) = m.bass_swap.filter(|_| super::can_hold_singers() && m.kind.beat_matched() && m.out_loop.is_none()) else { return false };
     let place = |t: i64| m.out_start_ms as f64 + m.out_heard_ms(t as f64);
     let sings = |t: i64, db: f32| super::moves::sings_over(a, a.tail.as_ref(), true, place(t), db);
@@ -1583,6 +1583,18 @@ pub(super) fn part_singers(m: &mut TransitionPlan, a: &TrackAnalysis, together: 
         (start..=together).rev().step_by(STEP as usize).find(quiet).filter(returns)
     });
     let Some(rest) = rest else { return false };
+    // A brass note can leak into the vocal channel. Keep the refrain
+    // through the opening fade when the words and the measured lead
+    // both leave room for it.
+    if rest < m.in_fade_end_ms && rest + super::bar_ms(a) as i64 <= swap.at_ms {
+        let until = m.in_start_ms + m.in_song_ms(m.out_fade_start_ms as f64).round() as i64;
+        let measured = b.head.as_ref().is_some_and(|e| e.part(super::ear::VOICE).len() as i64 * STEP >= until);
+        if measured && b.vocal_start_ms >= until && b.vocal_end_ms > b.vocal_start_ms
+            && super::moves::lead_from(b, m.in_start_ms).is_none_or(|t| t >= until)
+        {
+            return false;
+        }
+    }
     m.out_unsung_from_ms = Some(place(rest).round() as i64);
     true
 }
@@ -5647,10 +5659,28 @@ mod tests {
         assert!(separation_cost(&m, &a, &b) > wait);
     }
 
+    #[test]
+    fn keep_the_refrain_over_a_drum_and_horn_intro() {
+        let (mut m, mut a, mut b) = under(28, 28);
+        m.in_fade_end_ms = 8_000;
+        (a.bpm, b.bpm, a.lufs, b.lufs) = (120.0, 120.0, -14.0, -14.0);
+        let n = Edge::LEVELS;
+        let old = &mut a.tail.as_mut().unwrap().parts;
+        *old = vec![28; 4 * n];
+        old[3 * n + 220..3 * n + 230].fill(200);
+        (b.vocal_start_ms, b.vocal_end_ms) = (19_000, 55_000);
+        let head = &mut b.head.as_mut().unwrap().parts;
+        *head = vec![28; 4 * n];
+        head[3 * n..3 * n + 95].fill(72);
+        assert!(!part_singers(&mut m, &a, &b, 7_000), "a faint trace in the voice part is not a singer");
+        b.head.as_mut().unwrap().parts[3 * n + 35..3 * n + 41].fill(28);
+        assert!(part_singers(&mut m, &a, &b, 7_000), "keep a real lead that starts before the lyric timing");
+    }
+
     /// The old song plays on without its singer from the first rest around the change on, if they would sing again.
     #[test]
     fn the_singers_change_places_in_a_rest() {
-        let (m, mut a, _) = under(28, 28);
+        let (m, mut a, b) = under(28, 28);
         let swap = m.bass_swap.expect("the bass changes hands").at_ms;
         a.lufs = -14.0;
         let first = a.duration_ms - Edge::LEVELS as i64 * Edge::LEVEL_MS;
@@ -5658,7 +5688,7 @@ mod tests {
         let at = |rest: std::ops::Range<i64>, level: u8, together: i64| {
             let (mut m, mut a) = (m.clone(), a.clone());
             a.tail = Some(Edge { parts: (0..4 * Edge::LEVELS).map(|i| if rest.contains(&(i as i64 - 3 * Edge::LEVELS as i64)) { level } else { 28 }).collect(), ..Edge::default() });
-            part_singers(&mut m, &a, together).then(|| m.out_unsung_from_ms.expect("where from"))
+            part_singers(&mut m, &a, &b, together).then(|| m.out_unsung_from_ms.expect("where from"))
         };
         let parted = |rest, level| at(rest, level, swap);
         let rest = step(swap)..step(swap) + 10;
@@ -5675,6 +5705,6 @@ mod tests {
         assert_eq!(at(early, 200, 11_000), None, "keep singing if the new voice waits for the bass");
         let mut fade = m.clone();
         fade.bass_swap = None;
-        assert!(!part_singers(&mut fade, &a, swap), "not matched on the beat");
+        assert!(!part_singers(&mut fade, &a, &b, swap), "not matched on the beat");
     }
 }

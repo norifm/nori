@@ -2317,7 +2317,7 @@ fn polish(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, room: Ro
         }
         let mut parted = p.clone();
         let together = p.wall_of_in_song(clash.0).round() as i64;
-        if holds && s.part_singers && bridge::part_singers(&mut parted, a, together) {
+        if holds && s.part_singers && bridge::part_singers(&mut parted, a, b, together) {
             if let Some(clash) = heard(parted.clone(), 0.0, 0.0) {
                 let unheard = hold(&mut parted, clash);
                 heard(parted, unheard, 0.0);
