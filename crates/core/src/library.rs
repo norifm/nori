@@ -1311,7 +1311,7 @@ pub(crate) mod tests {
 
         // The same profile can open again on a different connection to the same rows.
         let saved = crate::settings::SavedServer { id: "a".into(), url: "http://a".into(), user: "u".into(), password: "p".into(), ..Default::default() };
-        let second = group.core.open_source(dir.join("nori.db").display().to_string(), saved, wire.clone(), crate::covers::CoverNet::new()).unwrap();
+        let second = group.core.clone().open_source(dir.join("nori.db").display().to_string(), saved, wire.clone(), crate::covers::CoverNet::new()).unwrap();
         playlist_holds(&wire, "p", &[]);
         let mut new = std::pin::pin!(second.kept_playlists_sync(Opened));
         assert!(new.as_mut().now_or_never().is_none());
