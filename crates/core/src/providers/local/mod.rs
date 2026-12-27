@@ -377,6 +377,12 @@ mod tests {
         songs.iter().map(|s| s.title.as_str()).collect()
     }
 
+    fn check_picked_playlist(c: &Arc<Client>, path: &Path, scanned: Vec<crate::Song>) {
+        let list = crate::m3u::playlist_file_at(path, std::fs::read(path).unwrap()).remove(0);
+        let matched = block(c.clone().playlist_link_match(list.songs, 0)).unwrap();
+        assert_eq!(matched.found, scanned.into_iter().map(Some).collect::<Vec<_>>(), "picking the file finds the same songs as scanning it");
+    }
+
     fn song(c: &Client, title: &str) -> crate::Song {
         let Page::Found { v } = read(c, Read::Search { query: title.into(), songs: 5, albums: 0, artists: 0 }) else { panic!() };
         v.songs.into_iter().find(|s| s.title == title).unwrap_or_else(|| panic!("{title} is found"))
@@ -521,6 +527,7 @@ mod tests {
         assert_eq!(c.core.local_search("mix".into(), 5).unwrap().playlists.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["mix"]);
         let Page::PlaylistPage { v } = read(&c, Read::PlaylistById { id: v[0].id.clone() }) else { panic!() };
         assert_eq!(titles(&v.songs), ["Down", "Opening"]);
+        check_picked_playlist(&c, &dir.join("lists/mix.m3u"), v.songs);
 
         let Page::Artists { v: roots } = read(&c, Read::FolderIndex) else { panic!() };
         assert_eq!(roots.iter().map(crate::Artist::holds_folders).collect::<Vec<_>>(), [Some(true)], "a root says it holds folders");
@@ -529,6 +536,20 @@ mod tests {
         assert_eq!(top.folders[1].holds_folders(), Some(false), "a folder of songs only says so before it is read");
         let Page::DirectoryPage { v: hits } = read(&c, Read::FolderById { id: top.folders[1].id.clone() }) else { panic!() };
         assert_eq!(titles(&hits.songs), ["Up", "Down"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_picked_playlist_matches_a_folder_with_a_colon() {
+        let dir = TempDir::new("local-colon");
+        put(&dir, "Bach: Cello Suites/01.flac", &flac(440.0, &["TITLE=Prelude", "ARTIST=Bach"], None));
+        put(&dir, "mix.m3u", b"Bach: Cello Suites/01.flac\n");
+        let c = opened(&dir, Arc::new(nori_local::Disk::folders()));
+        block(c.sync_library()).unwrap();
+        let Page::Playlists { v } = read(&c, Read::PlaylistList) else { panic!() };
+        let Page::PlaylistPage { v } = read(&c, Read::PlaylistById { id: v[0].id.clone() }) else { panic!() };
+        assert_eq!(titles(&v.songs), ["Prelude"]);
+        check_picked_playlist(&c, &dir.join("mix.m3u"), v.songs);
     }
 
     /// A file moved to another folder, renamed and tagged anew is the same song: its plays and seal stay.
