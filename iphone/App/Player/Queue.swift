@@ -165,12 +165,12 @@ struct QueuePanel: View {
             if !part("now").isEmpty, let way {
                 GlyphButton(glyph: way == .up ? Iconoir.arrowUp : Iconoir.arrowDown, label: L("Show current song"), size: 18, lit: true) { returns += 1 }.transition(.opacity)
             }
-            if offers.contains("Clear") { Button(Say.clear, action: clear).type(14, .semibold, most: 20).foregroundStyle(look.soft).buttonStyle(Pressed()).padding(.horizontal, 12).frame(minHeight: 44) }
+            if offers.contains("Clear") { Button(Say.clear, action: clear).type(14, .semibold, most: 20).foregroundStyle(look.soft).buttonStyle(Pressed()).padding(.leading, 12).frame(minHeight: 44) }
             if offers.contains("AddToPlaylist") {
-                GlyphButton(glyph: Iconoir.plusCircle, label: Say.addToPlaylist, quiet: true) {
+                GlyphButton(glyph: Iconoir.plusCircle, label: Say.addToPlaylist, size: 19, quiet: true) {
                     off({ nori_ios_keep_queue() }) { list in if list != 0 { sheet(.playlists(list: list, index: -1)) } }
                 }
-                .padding(.trailing, -12)
+                .endsAtEdge(19, beyond: 1.25, room: queueColumn)
             }
         }
         .animation(Theme.shared.fade, value: way != nil)
@@ -199,8 +199,12 @@ struct QueuePanel: View {
             }
             if settings.isEmpty { Spacer() }
             if !now.jam || Nori.shared.jam?.reorders == true {
-                GlyphButton(glyph: Iconoir.shuffle, label: Say.shuffle, size: now.shuffle ? 22 : 19, lit: now.shuffle, quiet: true) { nori_ios_shuffle(now.shuffle ? 0 : 1); Nori.shared.refresh() }
-                GlyphButton(glyph: now.repeatMode == 1 ? Iconoir.repeatOnce : Iconoir.repeat, label: Say.repeatMode, size: now.repeatMode != 0 ? 22 : 19, lit: now.repeatMode != 0, quiet: true) { nori_ios_cycle_repeat(); Nori.shared.refresh() }
+                HStack(spacing: 0) {
+                    GlyphButton(glyph: Iconoir.shuffle, label: Say.shuffle, size: now.shuffle ? 22 : 19, lit: now.shuffle, quiet: true) { nori_ios_shuffle(now.shuffle ? 0 : 1); Nori.shared.refresh() }
+                        .endsAtEdge(now.shuffle ? 22 : 19, beyond: 1.25, room: 34)
+                    GlyphButton(glyph: now.repeatMode == 1 ? Iconoir.repeatOnce : Iconoir.repeat, label: Say.repeatMode, size: now.repeatMode != 0 ? 22 : 19, lit: now.repeatMode != 0, quiet: true) { nori_ios_cycle_repeat(); Nori.shared.refresh() }
+                        .endsAtEdge(now.repeatMode != 0 ? 22 : 19, beyond: 2.25, room: queueColumn)
+                }
             }
         }
         .padding(.bottom, 2)
@@ -229,7 +233,7 @@ struct QueuePanel: View {
             }
             .padding(.horizontal, 12)
             .frame(maxWidth: .infinity, alignment: .leading)
-            if let take { Button(action: take) { Glyph(Iconoir.xmark, 19).foregroundStyle(look.soft).frame(width: 38, height: 38).contentShape(Rectangle()) }.buttonStyle(Pressed()).accessibilityLabel(Say.remove) } else if plays, !now.jam { Color.clear.frame(width: 38, height: 38) }
+            if let take { Button(action: take) { Glyph(Iconoir.xmark, 19).foregroundStyle(look.soft).frame(width: 38, height: 38).contentShape(Rectangle()) }.buttonStyle(Pressed()).accessibilityLabel(Say.remove).endsAtEdge(19, beyond: 6, button: 38, room: 24) } else if plays, !now.jam { Color.clear.frame(width: 24, height: 38) }
         }
         .padding(.vertical, 6)
         .contentShape(Rectangle())
@@ -300,5 +304,17 @@ struct QueuePanel: View {
             .padding(.bottom, 10)
             .transition(.opacity.combined(with: .offset(y: Theme.shared.moves ? 12 : 0)))
         }
+    }
+}
+
+/// The queue's last column, + over repeat. Clear and shuffle end where it starts, one over the other too.
+private let queueColumn: CGFloat = 44
+
+private extension View {
+    /// The queue's right edge is one line: +, repeat and every × end their drawing on it, whatever the size of the
+    /// `glyph` or of the `button` around it. `beyond`: how many of the glyph's 24 units are empty right of its drawing.
+    /// The button takes `room` of its row and reaches past the edge with the rest.
+    func endsAtEdge(_ glyph: CGFloat, beyond: CGFloat, button: CGFloat = 44, room: CGFloat) -> some View {
+        frame(width: room, alignment: .trailing).offset(x: (button - glyph) / 2 + glyph * beyond / 24)
     }
 }

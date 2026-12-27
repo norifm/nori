@@ -3100,6 +3100,24 @@ private fun queueLabelStyle() = MaterialTheme.typography.labelLarge.copy(
     fontSize = 13.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
 )
 
+/** How large a queue control without a word is drawn: larger while on. */
+private fun queueGlyph(lit: Boolean) = if (lit) 22.dp else 19.dp
+
+/** The queue's last column, + over repeat. Clear and shuffle end where it starts, one over the other too. */
+private val QUEUE_COLUMN = 44.dp
+
+/**
+ * The queue's right edge is one line: +, repeat and every × end their drawing on it, whatever the size of the
+ * glyph or of the button around it. [beyond]: how many of the [glyph]'s 24 units are empty right of its drawing.
+ * The button takes [room] of its row and reaches past the edge with the rest.
+ */
+private fun Modifier.endsAtEdge(glyph: androidx.compose.ui.unit.Dp, beyond: Float, room: androidx.compose.ui.unit.Dp) = layout { measurable, constraints ->
+    val p = measurable.measure(constraints)
+    val width = room.roundToPx()
+    val past = (p.width - glyph.toPx()) / 2 + glyph.toPx() * beyond / 24
+    layout(width, p.height) { p.place((width - p.width + past).roundToInt(), 0) }
+}
+
 /** Emphasize active modes without moving the labels or changing the tap targets. */
 @Composable
 private fun QueueControl(
@@ -3118,7 +3136,7 @@ private fun QueueControl(
             Modifier.padding(vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (showIcon) LookIcon(icon, if (label == null) description else null, Modifier.size(if (on && label == null) 22.dp else 19.dp), ink)
+            if (showIcon) LookIcon(icon, if (label == null) description else null, Modifier.size(queueGlyph(on && label == null)), ink)
             if (label != null) LookText(label, ink, style = queueLabelStyle(), maxLines = 1)
         }
     }
@@ -3251,11 +3269,7 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
                     LookText(about, quiet, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 }
             }
-            // The + glyph's ring sits this far inside its button: half the button around the glyph, then the
-            // ring's outer edge 1.25 of the glyph's 24 units in. Moved out by it, the ring's right edge is the
-            // controls' below, and Clear's words come as close to the ring.
-            val ringInset = 11.dp + 22.dp * 1.25f / 24
-            Row(Modifier.offset(x = ringInset), Arrangement.spacedBy(0.dp), Alignment.CenterVertically) {
+            Row(horizontalArrangement = Arrangement.spacedBy(0.dp), verticalAlignment = Alignment.CenterVertically) {
                 // What the whole queue takes (the core's `queue_actions`). Clear, as Apple Music's and
                 // Spotify's queues have it: what plays after the song playing goes at once, and the undo
                 // below puts it back. Into a playlist, as a mix's page keeps itself.
@@ -3272,9 +3286,9 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
                         LookIcon(icon, words(dev.nori.music.app.R.string.show_current_song), Modifier.size(18.dp), accent)
                     }
                 }
-                if (dev.nori.music.ffi.library.QueueAction.CLEAR in offers) LookTextAction(say.clear, quiet, { undo.took(Removal.Cleared(after), -1, null, 0f); vm.clearUpcoming() }, Modifier.offset(x = ringInset))
-                if (dev.nori.music.ffi.library.QueueAction.ADD_TO_PLAYLIST in offers) IconButton({ keeping = order.map { queue[it] } }, Modifier.size(44.dp)) {
-                    LookIcon(Iconoir.PlusCircle, say.addToPlaylist, Modifier.size(22.dp)) { look.color(CoverLook.ON_VARIANT) }
+                if (dev.nori.music.ffi.library.QueueAction.CLEAR in offers) LookTextAction(say.clear, quiet, { undo.took(Removal.Cleared(after), -1, null, 0f); vm.clearUpcoming() }, Modifier.offset(x = 12.dp)) // Out by its own padding.
+                if (dev.nori.music.ffi.library.QueueAction.ADD_TO_PLAYLIST in offers) IconButton({ keeping = order.map { queue[it] } }, Modifier.endsAtEdge(queueGlyph(false), 1.25f, QUEUE_COLUMN).size(44.dp)) {
+                    LookIcon(Iconoir.PlusCircle, say.addToPlaylist, Modifier.size(queueGlyph(false))) { look.color(CoverLook.ON_VARIANT) }
                 }
             }
         }
@@ -3290,8 +3304,14 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
             if (modes.isNotEmpty()) QueueModes(modes, Modifier.weight(1f)) { name, value -> settingsVm.set(name, value) }
             if (state.offersReorder) {
                 if (modes.isEmpty()) Spacer(Modifier.weight(1f))
-                QueueControl(Iconoir.Shuffle, null, say.shuffle, state.shuffle, Modifier.width(44.dp), tap = vm::toggleShuffle)
-                QueueControl(if (state.repeat == Repeat.ONE) Iconoir.RepeatOnce else Iconoir.Repeat, null, say.repeat, state.repeat != Repeat.OFF, Modifier.width(44.dp), tap = vm::cycleRepeat)
+                val repeats = state.repeat != Repeat.OFF
+                Row {
+                    QueueControl(Iconoir.Shuffle, null, say.shuffle, state.shuffle, Modifier.endsAtEdge(queueGlyph(state.shuffle), 1.25f, 34.dp).width(44.dp), tap = vm::toggleShuffle)
+                    QueueControl(
+                        if (state.repeat == Repeat.ONE) Iconoir.RepeatOnce else Iconoir.Repeat, null, say.repeat, repeats,
+                        Modifier.endsAtEdge(queueGlyph(repeats), 2.25f, QUEUE_COLUMN).width(44.dp), tap = vm::cycleRepeat,
+                    )
+                }
             }
         }
     // A jam admin moves songs in the host's queue (the songs it plays next).
@@ -3640,8 +3660,8 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
                             }
                         }
                         // The rows a swipe leaves (the song playing) have no × either; its room stays, so the × line up.
-                        if (edits && i in kept) Spacer(Modifier.size(38.dp))
-                        else if (edits) IconButton({ undo.took(Removal.One(s), i, key, 0f); vm.remove(i) }, Modifier.size(38.dp).remoteRowControls(links)) {
+                        if (edits && i in kept) Spacer(Modifier.size(24.dp, 38.dp))
+                        else if (edits) IconButton({ undo.took(Removal.One(s), i, key, 0f); vm.remove(i) }, Modifier.endsAtEdge(19.dp, 6f, 24.dp).size(38.dp).remoteRowControls(links)) {
                             LookIcon(Iconoir.Xmark, say.remove, Modifier.size(19.dp), quiet)
                         }
                     }
