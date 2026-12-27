@@ -146,7 +146,7 @@ pub(super) fn pickup_anchor(q: &TransitionPlan, beats: &warp::Kept, at: i64, del
         .min_by_key(|&t| (t.round() as i64).abs_diff(at))
 }
 
-fn place_pickup(q: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, at: i64, delay: i64, fade: i64) -> bool {
+pub(super) fn place_pickup(q: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, at: i64, delay: i64, fade: i64) -> bool {
     let beats = warp::Kept::of(a, b);
     let anchor = pickup_anchor(q, &beats, at, delay);
     let floor = q.in_delay_ms;
@@ -373,6 +373,7 @@ fn over_groove(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ear: &e
         if before <= 0.0 && m.noise.is_some() && q.out_fade_end_ms <= free + 2 * span + STEP {
             return None;
         }
+        if let Some(clear) = release_riff(&q, a, b, ear, &old, line, span / 4) { return Some(clear); }
         q.reason = "beat-matched, the new verse over the last bars of the old groove".into();
         return Some(q);
     }
@@ -471,6 +472,7 @@ fn after_accent(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ear: &
     // a longer stretch of exposed backing.
     let answers = m.held_back.is_some() && line + STEP >= m.out_fade_start_ms && new.voices_s <= (old.holes_s - new.holes_s).min(2.5);
     if new.holes_s > old.holes_s || new.voices_s > old.voices_s.max(0.6) && !answers { return None; }
+    if let Some(reply) = last_refrain(&q, a, b, span / 4) { return Some(reply); }
     q.reason = "beat-matched, the new singer answers the last accent".into();
     Some(q)
 }
@@ -530,6 +532,7 @@ fn repeat_pickup(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ear: 
         q.fader_ride = q.fader_ride.filter(|r| r.db > 0.0 && r.window.end_ms > q.in_delay_ms);
         let beat = (bar / (4.0 * m.tempo_ratio)).round() as i64;
         if count < bars && b.intro_end_ms.abs_diff(b.vocal_start_ms) <= 1_000 && q.in_delay_ms > free {
+            if let Some(reply) = last_refrain(&q, a, b, beat) { return Some(reply); }
             // The first downbeat now arrives after the original swap.
             // Land the bass there and give the last snare two beats to ring.
             let hit = q.wall_of_in_song((b.intro_end_ms - q.in_start_ms) as f64).round() as i64;
@@ -545,6 +548,28 @@ fn repeat_pickup(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ear: 
         if count > bars && at >= q.out_fade_end_ms {
             q.out_fade_start_ms = q.out_fade_start_ms.max(q.out_fade_end_ms - 8 * beat);
         }
+        // A long instrumental lead-in may have been running under a
+        // closed fader for a whole phrase. Keep the original entrance
+        // while clearing the first word on the shifted clock.
+        if m.in_delay_ms > 0 && m.in_fade_start_ms > q.in_delay_ms + 16 * beat && m.in_fade_start_ms + beat < at {
+            q.in_fade_start_ms = m.in_fade_start_ms;
+            q.in_fade_end_ms = m.in_fade_end_ms.min(at - beat);
+        }
+
+        if let Some(clear) = release_riff(&q, a, b, ear, &old, at, beat) { return Some(clear); }
+        // An instrumental pickup can still come up in stages when
+        // the riser ends before the singer. Give the riff some room
+        // and ease it out by the time the bass changes hands.
+        if let Some(ride) = m.fader_ride.filter(|r| r.db <= -7.0 && r.approach.is_none()
+            && r.window.end_ms == swap.at_ms && r.window.end_ms < at && swap.at_ms >= q.in_delay_ms + 4 * beat
+            && m.noise.is_some() && m.high_pass.is_some() && m.out_eq.is_none() && m.vocal_duck.is_none()) {
+            let start_ms = (q.in_delay_ms - 2 * beat).max(0);
+            let end_ms = (q.in_delay_ms + 8 * beat).min(q.out_fade_end_ms);
+            clear_line(&mut q, Window { start_ms, end_ms }, -4.0, -3.0);
+            q.in_fade_end_ms = (at - beat).min(swap.at_ms);
+            q.fader_ride = Some(FaderRide { db: -3.0, ..ride });
+        }
+
         let new = ear.hear(&q);
         if new.voices_s > old.voices_s.max(0.8) || new.cut_s > old.cut_s.max(0.8) || new.holes_s > old.holes_s
             || new.dip_db < (old.dip_db - 2.0).min(-10.0) || new.no_bass_s > old.no_bass_s + 5.0 {
@@ -554,6 +579,113 @@ fn repeat_pickup(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ear: 
         return Some(q);
     }
     None
+}
+
+/// Let a loud closing riff ring out behind the first word. The
+/// reverb send closes before the change, leaving the new kick dry.
+fn release_riff(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, ear: &ear::Ear, old: &ear::Heard, line: i64, beat: i64) -> Option<TransitionPlan> {
+    let swap = m.bass_swap?;
+    let out = |t| m.out_start_ms as f64 + m.out_heard_ms(t as f64);
+    let at = out(line);
+    if line < m.in_delay_ms + 4 * beat || line < 6 * beat || line + 2 * beat >= m.out_fade_end_ms
+        || m.out_eq.is_some_and(|x| x.low.is_some()) || m.vocal_duck.is_some()
+        || m.out_unsung_from_ms.is_none_or(|t| t as f64 > at) && a.vocal_end_ms as f64 > out(line + beat)
+        || m.out_tail.is_none() && plan::Ending::of(a, a.duration_ms).skipped(out(line + 2 * beat)) > plan::MAX_SKIP_MS as f64 {
+        return None;
+    }
+    let data = a.tail.as_ref()?.part(ear::BAND);
+    let band = super::Levels { start: (a.duration_ms - data.len() as i64 * STEP).max(0), data };
+    let loud = band.db(at as i64 - beat, 2 * beat / STEP)? >= a.lufs - 7.0
+        && !above_backing(a, b, at - beat as f64, b.vocal_start_ms)?;
+    let competing_drums = m.out_unsung_from_ms.is_some_and(|off| off as f64 <= at)
+        && moves::drums_on(a, at, out(line + 2 * beat))
+        && !moves::no_drums(b, b.vocal_start_ms as f64, (b.vocal_start_ms + 2 * beat) as f64);
+    if !loud && !competing_drums { return None; }
+
+    let mut q = m.clone();
+    q.in_fade_end_ms = q.in_fade_end_ms.min(line - 2 * beat);
+    q.out_fade_start_ms = line - 4 * beat;
+    q.out_fade_end_ms = line + 2 * beat;
+    // A swap that already landed on the beat before the pickup
+    // leaves the new bass in place for the whole line.
+    if swap.len_ms > beat || (swap.at_ms + swap.len_ms).abs_diff(line - beat) > STEP as u64 {
+        q.bass_swap = Some(BassSwap { at_ms: line - beat, len_ms: beat, ..swap });
+    }
+    clear_line(&mut q, Window { start_ms: line - 5 * beat, end_ms: line + beat }, -4.0, -2.0);
+    q.fader_ride = Some(FaderRide {
+        outgoing: false, approach: None, window: Window { start_ms: line - 2 * beat, end_ms: (line + 7 * beat).min(m.duration_ms) }, db: 1.5,
+    });
+    q.reverb = Some(reflections(Window { start_ms: line - 6 * beat, end_ms: line - beat }, beat, -5.0, 3.8));
+    let heard = ear.hear(&q);
+    // A tail keeps the last notes audible below the new deck.
+    let cut = if q.out_tail.is_some() { 2.0 } else { 0.8 };
+    if heard.voices_s > old.voices_s.max(0.4) || heard.cut_s > old.cut_s.max(cut)
+        || heard.holes_s > old.holes_s || heard.no_bass_s > old.no_bass_s + 1.0
+        || heard.dip_db < (old.dip_db - 3.0).min(-8.0) { return None; }
+    q.reason = "beat-matched, the closing riff rings into the first word".into();
+    Some(q)
+}
+
+/// The drum tracker can stop before the last repeated line on a
+/// studio fade. Count two more bars on the shared clock, provided
+/// the old kit has died away and the line finishes there.
+fn last_refrain(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, beat: i64) -> Option<TransitionPlan> {
+    let swap = m.bass_swap?;
+    let first = b.vocal_start_ms - m.in_start_ms;
+    let bar = 240_000.0 / b.intro_bpm;
+    if a.exit_ms <= 0 || !a.vocals.is_empty() || a.stop_ms > 0 || a.gap_ms > 0
+        || m.in_delay_ms <= 0 || m.vocal_duck.is_some() || m.high_pass.is_some()
+        || first < (bar / 2.0) as i64 || first as f64 > bar || m.in_fade_end_ms > m.in_delay_ms + 4 * beat {
+        return None;
+    }
+    let out = |t| m.out_start_ms as f64 + m.out_heard_ms(t as f64);
+    let at = out(m.in_delay_ms);
+    let exit = a.exit_ms as f64;
+    let repeat = a.outro_bars.iter().filter(|x| (x.start_ms as f64) > exit).take(2);
+    if (at - exit).abs() > 2.5 * bar || plan::fades_out(a, exit).is_none()
+        || moves::sings_over(a, a.tail.as_ref(), true, exit, 9.0) != Some(true)
+        || repeat.filter(|x| x.repeat4.is_some_and(|v| v >= 0.65) && x.pulse >= 0.5 && x.voice >= 0.5).count() < 2 { return None; }
+    let mut q = m.clone();
+    q.in_delay_ms = m.wall_of_in_song(2.0 * bar).round() as i64;
+    let line = q.wall_of_in_song(first as f64).round() as i64;
+    let end = line + 5 * beat;
+    if line < 6 * beat || end as f64 > m.out_heard_until_ms() || line < q.in_delay_ms + beat
+        || a.outro_beats.iter().any(|x| x.sure && x.at_ms as f64 >= out(q.in_delay_ms))
+        || a.tail.as_ref()?.part(ear::DRUMS).is_empty() || moves::drums_on(a, out(q.in_delay_ms), out(end))
+        || moves::sings_over(a, a.tail.as_ref(), true, out(line), 10.0) != Some(false) { return None; }
+    q.in_fade_start_ms = q.in_delay_ms;
+    q.in_fade_end_ms = line - beat / 2;
+    q.bass_swap = Some(BassSwap { at_ms: q.in_delay_ms + beat / 2, len_ms: 2 * beat, ..swap });
+    q.out_fade_start_ms = line - beat;
+    q.out_fade_end_ms = end;
+    if let Some(lp) = &mut q.low_pass {
+        lp.start_ms = line - beat;
+        lp.end_ms = line + 4 * beat;
+    }
+    clear_line(&mut q, Window { start_ms: line - 2 * beat, end_ms: line + 3 * beat }, -5.0, -2.5);
+    q.reverb = Some(reflections(Window { start_ms: line - 6 * beat, end_ms: line - 2 * beat }, beat, -4.0, 3.5));
+    // Ease a hot pickup in through the last syllable. A soft
+    // introduction needs the full fader as soon as possible.
+    let intro = super::Levels { start: 0, data: &b.head.as_ref()?.levels };
+    if intro.db(m.in_start_ms, first / STEP).is_some_and(|db| b.lufs > -60.0 && db >= b.lufs - 1.0) {
+        q.in_fade_end_ms = line;
+        let window = Window { start_ms: line - 2 * beat, end_ms: line + 9 * beat };
+        q.fader_ride = Some(FaderRide { outgoing: false, approach: None, window, db: -6.0 });
+        let band = |db| Some(BandMove { window: Window { start_ms: line - 3 * beat, end_ms: line + 3 * beat }, db });
+        q.in_eq = Some(DeckEq { low: None, mid: band(-3.0), high: band(-5.0) });
+    }
+
+    q.reason = "beat-matched, one last refrain into a quiet tail".into();
+    Some(q)
+}
+
+/// Close the send before the new attack. Sustain only the
+/// reflections for a beat, with the old bass filtered out.
+fn reflections(send: Window, beat: i64, wet_db: f32, decay_s: f32) -> crate::types::Reverb {
+    crate::types::Reverb {
+        send, wet_db, decay_s, freeze_ms: beat.min(600), low_cut_hz: 370.0,
+        phrase_db: None, landing_db: None, fill_break: false,
+    }
 }
 
 fn covered(old: &ear::Heard, heard: &ear::Heard) -> bool {

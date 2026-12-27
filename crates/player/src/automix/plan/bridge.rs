@@ -2230,9 +2230,10 @@ fn quiet_lift(m: &TransitionPlan, b: &TrackAnalysis, intro: f32, end: i64) -> Op
     let levels = Levels { start: 0, data: &b.head.as_ref()?.levels };
     let verse = b.vocal_start_ms;
     let back = 16_000;
-    let quiet = (verse..verse + back).step_by(STEP as usize).all(|t| levels.db(t, 5).is_some_and(|db| db < b.lufs - LIFT_FREE_DB));
+    let through = (m.in_start_ms + m.in_song_ms((end + back) as f64).ceil() as i64).max(verse + back);
+    let quiet = (verse..through).step_by(STEP as usize).all(|t| levels.db(t, 5).is_some_and(|db| db < b.lufs - LIFT_FREE_DB));
     if !quiet { return None; }
-    let peak = (m.in_start_ms..verse + back).step_by(STEP as usize).filter_map(|t| levels.db(t, 1)).fold(f32::NEG_INFINITY, f32::max);
+    let peak = (m.in_start_ms..through).step_by(STEP as usize).filter_map(|t| levels.db(t, 1)).fold(f32::NEG_INFINITY, f32::max);
     let db = (ride.db + b.lufs - intro).min(7.5).min(-LIFT_CREST_DB - peak - m.in_gain_db.max(0.0));
     let window = Window { start_ms: end, end_ms: end + back };
     (db >= ride.db).then_some(FaderRide { window, db, ..ride })
@@ -2256,7 +2257,24 @@ fn quiet_figure(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, intro:
     let last = m.wall_of_out_song((a.vocal_end_ms - m.out_start_ms) as f64).round() as i64;
     let buried = m.in_fade_start_ms > line + beat;
     let fading = last > m.out_fade_start_ms + beat && line.abs_diff(last) < (2 * beat) as u64 && swap.at_ms < last - 8 * beat;
-    if !buried && !fading { return None; }
+    if !buried && !fading {
+        // The last drums can mask a quiet singer even with the
+        // fader open. Leave two bars of overlap after the first
+        // word. Keep the existing bass exchange on its beat.
+        let bars = ((m.in_song_ms(m.out_fade_end_ms as f64) - first as f64) / bar).round() - 2.0;
+        let fade = m.in_fade_end_ms - m.in_fade_start_ms;
+        if bars < 1.0 || m.in_delay_ms <= 0 || m.in_fade_start_ms != m.in_delay_ms
+            || fade <= 0 || fade > 4 * beat + STEP || last > m.out_fade_start_ms { return None; }
+        let delay = m.wall_of_in_song(bars * bar).round() as i64;
+        if delay + fade > swap.at_ms { return None; }
+        let mut q = m.clone();
+        if !verse::place_pickup(&mut q, a, b, swap.at_ms, delay, fade) { return None; }
+        let at = q.wall_of_in_song((b.vocal_start_ms - q.in_start_ms) as f64).round() as i64;
+        q.fader_ride = Some(quiet_lift(&q, b, intro, at + 4 * beat)?);
+        q.reason.push_str(", two bars under a quiet first line");
+        q.takeover_ms = takeover(&q, a, b);
+        return Some(q);
+    }
 
     // When the fader was closed well into the verse, move just enough
     // bars to have the singer come in on the exchange itself.
@@ -3424,6 +3442,36 @@ mod tests {
         assert_eq!(play(&clear, &b).in_delay_ms, 0);
         b.head.as_mut().unwrap().levels[130..140].fill(32);
         assert_eq!(play(&m, &b).in_delay_ms, 0, "the verse gets loud on its own");
+    }
+
+    #[test]
+    fn let_a_quiet_singer_enter_two_bars_before_the_last_drums_finish() {
+        let grid = |from: i64| (0..=40).map(|i| crate::types::Beat { at_ms: from + 500 * i, sure: true, downbeat: i % 4 == 0 }).collect();
+        let (mut m, mut a, mut b) = under(28, 62);
+        (a.bpm, b.bpm, b.intro_bpm, a.lufs, b.lufs) = (120.0, 120.0, 120.0, -12.0, -25.0);
+        a.outro_beats = grid(40_000);
+        a.silence_end_ms = 60_000;
+        b.intro_beats = grid(0);
+        (b.vocal_start_ms, b.vocal_end_ms) = (10_000, 52_000);
+        b.head.as_mut().unwrap().parts = vec![140; 4 * Edge::LEVELS];
+        (m.in_delay_ms, m.in_fade_start_ms, m.in_fade_end_ms) = (2_000, 2_000, 4_000);
+        m.fader_ride = Some(FaderRide { outgoing: false, approach: None, window: Window { start_ms: 12_500, end_ms: 30_000 }, db: 3.0 });
+        let room = Room::new(Some(&a), Some(&b), 0, 0, &AutoMixSettings { max_transition_s: 20.0, ..Default::default() });
+        let play = |b: &TrackAnalysis| {
+            let mut q = m.clone();
+            trade_last_line(&mut q, &a, b, room);
+            q
+        };
+        let q = play(&b);
+        assert_eq!(q.in_delay_ms, 6_000);
+        assert_eq!(q.wall_of_in_song(10_000.0), 16_000.0);
+        assert_eq!(q.bass_swap, m.bass_swap);
+        assert_eq!(q.fader_ride.unwrap().db, 7.5);
+
+        // A hit after the first sixteen seconds still falls under
+        // the raised fader if the lift continues for another bar.
+        b.head.as_mut().unwrap().levels[136..140].fill(22);
+        assert!(play(&b).sounds_same(&m));
     }
 
     #[test]
@@ -4788,6 +4836,80 @@ mod tests {
         assert_eq!(q.wall_of_in_song(250.0), 12_250.0);
         a.outro_beats[19].sure = false;
         assert!(play(&a).is_none(), "no closing attack to count from");
+    }
+
+    #[test]
+    fn let_a_repeated_line_fade_after_the_last_measured_kick() {
+        use super::super::ear;
+        use crate::types::{BarProfile, Beat, Tail};
+
+        let (mut m, mut a, mut b) = under(28, 28);
+        (a.bpm, a.outro_bpm, b.bpm, b.intro_bpm, a.lufs, b.lufs) = (120., 120., 120., 120., -14., -14.);
+        (a.exit_ms, a.vocal_end_ms, a.silence_end_ms) = (44_000, 44_000, 60_000);
+        (b.vocal_start_ms, b.vocal_end_ms) = (1_500, 35_000);
+        let hit = |t| Beat { at_ms: t, downbeat: t % 2_000 == 0, sure: true };
+        a.outro_beats = (0..=8).map(|i| hit(40_000 + 500 * i)).collect();
+        b.intro_beats = (0..40).map(|i| hit(500 * i)).collect();
+        a.outro_bars = (0..8).map(|i| BarProfile {
+            start_ms: 44_000 + i * 2_000, level_db: -3.0 * i as f32, pulse: 0.9, voice: 0.8, repeat4: Some(0.75), ..BarProfile::default()
+        }).collect();
+        let tail = a.tail.as_mut().unwrap();
+        tail.parts = sung_parts(200..222);
+        tail.parts[222..Edge::LEVELS].fill(180);
+        b.head.as_mut().unwrap().parts = sung_parts(7..120);
+        (m.in_start_ms, m.in_fade_end_ms, m.out_fade_start_ms, m.out_fade_end_ms) = (1_000, 2_000, 4_500, 8_000);
+        m.out_tail = Some(Tail { db: -12., end_ms: 13_000 });
+        m.bass_swap = Some(BassSwap { at_ms: 2_000, len_ms: 2_000, cut_hz: 180. });
+        m.held_back = Some(HeldBack { part: Part::Voice, from_ms: 0, at_ms: 6_400, db: -60. });
+        let play = |a: &TrackAnalysis| opening_line(&m, a, &b, &ear::Ear::of(a, &b).unwrap());
+        let q = play(&a).expect("the last kick anchors a two-bar count");
+        assert_eq!(q.in_start_ms, 0);
+        assert!(q.in_delay_ms.abs_diff(7_000) <= 20);
+        assert_eq!(q.wall_of_in_song(1_500.), q.in_delay_ms as f64 + 1_500.);
+        assert!(q.reverb.unwrap().send.end_ms < q.out_fade_end_ms);
+        assert!(q.out_fade_end_ms <= m.out_tail.unwrap().end_ms);
+        assert!(q.in_eq.is_some() && q.fader_ride.unwrap().db < 0.0);
+        let mut soft = b.clone();
+        soft.head.as_mut().unwrap().levels[..7].fill(64);
+        let soft = opening_line(&m, &a, &soft, &ear::Ear::of(&a, &soft).unwrap()).unwrap();
+        assert!(soft.in_eq.is_none() && soft.fader_ride.is_none());
+
+        let mut once = a.clone();
+        once.outro_bars[1].repeat4 = None;
+        assert!(play(&once).unwrap().reverb.is_none(), "the closing line is not a repeat");
+        a.outro_beats.push(hit(48_000));
+        assert!(play(&a).is_none_or(|p| p.reverb.is_none()), "a real drum attack still follows");
+    }
+
+    #[test]
+    fn let_a_loud_riff_ring_under_the_pickup_instead_of_covering_the_singer() {
+        use super::super::ear;
+        use crate::types::Beat;
+
+        let (mut m, mut a, mut b) = under(28, 28);
+        let beats = |at: i64| (0..=40).map(|i| Beat { at_ms: at + 500 * i, downbeat: i % 4 == 0, sure: true }).collect();
+        a.outro_beats = beats(40_000);
+        b.intro_beats = beats(0);
+        (a.bpm, b.bpm, b.intro_bpm, a.lufs, b.lufs) = (120., 120., 120., -14., -14.);
+        (b.vocal_start_ms, b.vocal_end_ms) = (4_000, 30_000);
+        a.silence_end_ms = 60_000;
+        a.tail.as_mut().unwrap().parts = sung_parts(200..231);
+        b.head.as_mut().unwrap().parts = sung_parts(20..120);
+        (m.in_fade_end_ms, m.out_fade_start_ms) = (5_000, 12_000);
+        m.bass_swap.as_mut().unwrap().at_ms = 7_500;
+        m.held_back = Some(HeldBack { part: Part::Voice, from_ms: 3_800, at_ms: 12_000, db: -60.0 });
+        let play = |a: &TrackAnalysis| opening_line(&m, a, &b, &ear::Ear::of(a, &b).unwrap()).unwrap();
+        let band = 2 * Edge::LEVELS..3 * Edge::LEVELS;
+        a.tail.as_mut().unwrap().parts[band.clone()].fill(24);
+        let q = play(&a);
+        assert_eq!(q.wall_of_in_song(4_000.), 12_000.);
+        assert_eq!(q.reverb.unwrap().send.end_ms, 11_500);
+        assert_eq!(q.bass_swap.unwrap().at_ms, 11_500);
+        assert_eq!(q.out_fade_end_ms, 13_000);
+        assert!(q.in_fade_end_ms <= 11_000 && q.held_back.is_none());
+
+        a.tail.as_mut().unwrap().parts[band].fill(110);
+        assert!(play(&a).reverb.is_none(), "a clear pickup needs no effect");
     }
 
     #[test]
