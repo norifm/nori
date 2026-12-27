@@ -30,13 +30,14 @@ import kotlinx.coroutines.withContext
 class DeviceSound(private val settings: Settings, private val core: () -> Core, private val client: () -> Client, private val metered: () -> Boolean) {
     private val lock = Mutex()
 
-    /** Something to tell the user about the device that just connected. */
-    private val _notice = MutableStateFlow<CurveNotice?>(null)
-    val notice: StateFlow<CurveNotice?> = _notice
-    fun consume(n: CurveNotice) { _notice.compareAndSet(n, null) }
-    /** The last notice raised, seen or not: the test bridge answers it after the snackbar is gone. */
-    @Volatile var lastNotice: CurveNotice? = null
-        private set
+    /** Identity matters to StateFlow and Compose: reconnecting can raise the very same offer. */
+    class Notice internal constructor(val source: CurveNotice)
+
+    private val notices = CurveNotices(lock)
+    val notice: StateFlow<Notice?> = notices.pending
+    fun consume(n: Notice) = notices.consume(n)
+    /** The test bridge can still answer the current notice after the snackbar is gone. */
+    val lastNotice: Notice? get() = notices.current
 
     private val _profiles = MutableStateFlow<List<SoundProfile>>(emptyList())
     /** The saved profiles with the devices each is bound to. Filled by [refresh]. */
@@ -57,8 +58,7 @@ class DeviceSound(private val settings: Settings, private val core: () -> Core, 
     suspend fun onOutput(output: String): Unit = lock.withLock { arrive(output) }
 
     private suspend fun arrive(output: String) {
-        // A notice is about the device that just arrived; one left unseen for an earlier device is stale.
-        _notice.value = null
+        notices.publish(null)
         perform(output, io { core().deviceArrive(output) })
         curve(output, io { client().deviceCurve(output, metered()) })
     }
@@ -66,20 +66,18 @@ class DeviceSound(private val settings: Settings, private val core: () -> Core, 
     /** Performs an AutoEQ step's effect, then raises its notice. */
     private suspend fun curve(output: String, c: DeviceCurve) {
         perform(output, c.effect)
-        c.notice?.let { lastNotice = it; _notice.value = it }
+        c.notice?.let { notices.publish(it) }
     }
 
     /** The AutoEQ curves this output's own name points at, best first. Empty for the speaker, a nameless DAC, or no index. */
     suspend fun curvesFor(output: String): List<AutoEqEntry> = io { runCatching { core().autoeqForOutput(output, 5u) }.getOrDefault(emptyList()) }
 
-    /** Yes to an offer (`Client::device_accept`); throws, saying why, when the curve could not be fetched. */
-    suspend fun accept(offer: CurveNotice.Offer): Unit = lock.withLock {
-        curve(offer.output, io { client().deviceAccept(offer.output, offer.entry) })
-    }
-
-    /** Undoes a curve applied without asking: the sound from before, nothing bound, and this device is not offered a curve again. */
-    suspend fun undo(n: CurveNotice.Applied): Unit = lock.withLock {
-        perform(n.output, io { core().deviceUndo(n.output, n.curve, n.created, n.before) })
+    /** Accept an offer or undo an automatically applied curve for this arrival only. */
+    suspend fun answer(notice: Notice) = notices.answer(notice) { n ->
+        when (n) {
+            is CurveNotice.Offer -> curve(n.output, io { client().deviceAccept(n.output, n.entry) })
+            is CurveNotice.Applied -> perform(n.output, io { core().deviceUndo(n.output, n.curve, n.created, n.before) })
+        }
     }
 
     /** What the user picked for a device in the equalizer's device list. */
@@ -136,5 +134,26 @@ class DeviceSound(private val settings: Settings, private val core: () -> Core, 
     companion object {
         /** The profile nori_player::device::FLAT names, read once. */
         val FLAT: String by lazy { dev.nori.music.ffi.devices.deviceFlat() }
+    }
+}
+
+/** The snackbar is consumed before its action runs. Only another arrival or answer retires the action. */
+internal class CurveNotices(private val lock: Mutex) {
+    val pending = MutableStateFlow<DeviceSound.Notice?>(null)
+    @Volatile var current: DeviceSound.Notice? = null
+        private set
+
+    /** Called under DeviceSound's lock. */
+    fun publish(source: CurveNotice?) {
+        current = source?.let { DeviceSound.Notice(it) }
+        pending.value = current
+    }
+
+    fun consume(n: DeviceSound.Notice) { pending.compareAndSet(n, null) }
+
+    suspend fun answer(n: DeviceSound.Notice, act: suspend (CurveNotice) -> Unit) = lock.withLock {
+        if (current !== n) return@withLock
+        publish(null)
+        act(n.source)
     }
 }

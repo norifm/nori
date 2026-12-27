@@ -142,7 +142,9 @@ data class DeviceRow(
 }
 
 /** A line for the snackbar about the device that just connected, with the one thing it offers to do. */
-data class EqNotice(val message: String, val action: String, val source: dev.nori.music.ffi.devices.CurveNotice)
+data class EqNotice(val message: String, val action: String, val notice: DeviceSound.Notice) {
+    val source get() = notice.source
+}
 
 data class SyncUi(val running: Boolean = false, val indexed: IngestStats = IngestStats(0u, 0u, 0u, 0u), val error: String? = null)
 
@@ -1204,31 +1206,31 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     }
 
     /** What to say about the device that just connected; only while it is still the one playing. */
-    val eqNotice: StateFlow<EqNotice?> = combine(devices.notice, currentOutput) { n, current ->
+    val eqNotice: StateFlow<EqNotice?> = combine(devices.notice, currentOutput) { notice, current ->
         // Only about the device still playing; the words are Say's.
-        val (output, text) = when (n) {
+        val (output, text) = when (val n = notice?.source) {
             is dev.nori.music.ffi.devices.CurveNotice.Offer -> n.output to dev.nori.music.app.ui.say.deviceNotice(true, n.entry.name)
             is dev.nori.music.ffi.devices.CurveNotice.Applied -> n.output to dev.nori.music.app.ui.say.deviceNotice(false, n.curve)
             null -> null to null
         }
-        if (n == null || text == null || output != current) null else EqNotice(text.first, text.second, n)
+        if (notice == null || text == null || output != current) null else EqNotice(text.first, text.second, notice)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     /** The notice is on screen now, so it is not shown again. */
-    fun eqNoticeShown(n: EqNotice) = devices.consume(n.source)
+    fun eqNoticeShown(n: EqNotice) = devices.consume(n.notice)
 
     /** "Apply" on an offer, "Undo" on a curve applied without asking. */
     fun eqNoticeAction(n: EqNotice) = viewModelScope.launch {
-        when (val src = n.source) {
+        when (n.source) {
             is dev.nori.music.ffi.devices.CurveNotice.Offer -> try {
-                devices.accept(src)
+                devices.answer(n.notice)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
                 dev.nori.music.NoriLog.w("AutoEQ offer", e)
                 _autoEq.update { it.copy(task = AutoEqTask.Failed(describeConnectionError(e))) }
             }
-            is dev.nori.music.ffi.devices.CurveNotice.Applied -> logged("AutoEQ undo") { devices.undo(src) }
+            is dev.nori.music.ffi.devices.CurveNotice.Applied -> logged("AutoEQ undo") { devices.answer(n.notice) }
         }
     }
 
