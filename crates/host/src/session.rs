@@ -1609,7 +1609,7 @@ impl Handle {
     /// Every failed download queued again, listed on the screen or not.
     pub fn downloads_retry_failed(&self) {
         match self.core.download_failed() {
-            Ok(songs) if !songs.is_empty() => self.download_now(songs),
+            Ok(songs) if !songs.is_empty() => self.download(songs),
             Ok(_) => {}
             Err(e) => self.note(Note::DownloadFailed(e)),
         }
@@ -3211,19 +3211,22 @@ mod tests {
 
     /// The URLs asked of it; every request answered with an empty page, every song refused.
     #[derive(Default)]
-    struct Asked(parking_lot::Mutex<Vec<String>>);
+    struct Asked {
+        urls: parking_lot::Mutex<Vec<String>>,
+        metered: std::sync::atomic::AtomicBool,
+    }
 
     impl Asked {
         /// How many of the URLs asked start with `prefix`.
         fn of(&self, prefix: &str) -> usize {
-            self.0.lock().iter().filter(|url| url.starts_with(prefix)).count()
+            self.urls.lock().iter().filter(|url| url.starts_with(prefix)).count()
         }
     }
 
     #[async_trait::async_trait]
     impl Transport for Asked {
         async fn get(&self, url: String, _: u32) -> Result<TransportResponse, TransportError> {
-            self.0.lock().push(url);
+            self.urls.lock().push(url);
             Ok(TransportResponse { status: 200, body: br#"{"subsonic-response":{"status":"ok","version":"1.16.1"}}"#.to_vec(), headers: Vec::new() })
         }
 
@@ -3234,13 +3237,14 @@ mod tests {
         fn address_changed(&self) {}
 
         fn network(&self) -> nori_core::transport::Network {
-            nori_core::transport::Network::Unmetered
+            use nori_core::transport::Network;
+            if self.metered.load(Ordering::Relaxed) { Network::Metered } else { Network::Unmetered }
         }
     }
 
     impl ByteSource for Asked {
         fn open(&self, url: &str, _: u64) -> Result<Body, nori_engine::OpenError> {
-            self.0.lock().push(url.into());
+            self.urls.lock().push(url.into());
             Err("refused".into())
         }
     }
@@ -3250,7 +3254,13 @@ mod tests {
         let dir = nori_testdir::TempDir::new("host-retry");
         let (queue, group) = saved_group(dir.path());
         let server = Arc::new(Asked::default());
-        let s = Session::open(Open { http: server.clone(), ..test_open(queue, dir.path(), group, Box::new(test_card::Card::new())) }).unwrap();
+        let (asked, questions) = mpsc::channel();
+        let out: Out = Arc::new(move |said| {
+            if let Said::DownloadMobile(_) = said {
+                asked.send(()).unwrap();
+            }
+        });
+        let s = Session::open(Open { http: server.clone(), out, ..test_open(queue, dir.path(), group, Box::new(test_card::Card::new())) }).unwrap();
         let d = s.downloader.as_ref().unwrap();
         let song = |source: &str, id: &str| Song { source: Some(source.into()), id: id.into(), duration: 1, ..Default::default() };
         let requests = || (server.of("http://own/rest/stream"), server.of("http://other/rest/stream"));
@@ -3286,6 +3296,28 @@ mod tests {
         s.download(vec![selected]);
         d.wait();
         assert_eq!(requests(), (4, 4), "the song can still be queued afresh");
+
+        server.metered.store(true, Ordering::Relaxed);
+        for all in [false, true] {
+            let before = requests();
+            for yes in [false, true] {
+                if all {
+                    s.downloads_retry_failed();
+                } else {
+                    s.downloads_retry(&id);
+                }
+                questions.try_recv().expect("a retry asks before using mobile data");
+                d.wait();
+                assert_eq!(requests(), before);
+                s.download_answered(yes);
+                d.wait();
+                if !yes {
+                    assert_eq!(requests(), before, "cancel leaves every failure alone");
+                    assert_eq!(s.core.download_failed().unwrap().len(), 3);
+                }
+            }
+            assert_eq!(requests(), if all { (6, 6) } else { (5, 4) });
+        }
         s.close();
     }
 

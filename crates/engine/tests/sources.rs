@@ -724,3 +724,60 @@ fn downloads_begun_on_wifi_stop_at_mobile_data() {
         assert!(ids.iter().all(|id| r.whole("away", id)));
     }
 }
+
+/// Retry and Retry all on mobile data leave the rest of the same server's queue waiting for Wi-Fi.
+#[test]
+fn mobile_retries_only_start_the_approved_songs() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let r = Roamer::new("sources-mobile-retry", &[], &["missing-a", "missing-b"]);
+    r.d.start(1);
+    r.d.wait();
+    assert_eq!(r.counts(), (0, 2));
+
+    let song = |id: &str| Song { source: Some("away".into()), id: id.into(), duration: 1, ..Default::default() };
+    let start = |songs| r.d.start_queued(1, &r.core.download_queue(songs).unwrap());
+    let (api, d) = (r.api.clone(), r.d.clone());
+    *r.net.meanwhile.lock() = Some(Box::new(move || {
+        api.metered.store(true, SeqCst);
+        assert!(!d.network_back());
+    }));
+    start(vec![song("b"), song("c")]);
+    r.d.wait();
+    assert!(r.held());
+    assert_eq!(r.counts(), (2, 2));
+    r.net.served.lock().clear();
+
+    start(vec![song("missing-a")]);
+    r.d.wait();
+    assert_eq!(*r.net.served.lock(), [("missing-a".to_string(), 0)]);
+    assert!(r.held());
+    r.net.served.lock().clear();
+
+    start(r.core.download_failed().unwrap());
+    r.d.wait();
+    assert_eq!(*r.net.served.lock(), [("missing-a".to_string(), 0), ("missing-b".to_string(), 0)]);
+    assert!(r.held());
+    assert!(!r.d.network_back(), "still on mobile data");
+
+    // A fresh song approved on mobile data can recover there, even on the held songs' server.
+    r.net.served.lock().clear();
+    r.net.lose("away.test");
+    start(vec![song("new")]);
+    r.d.wait();
+    assert_eq!(r.net.lost(), 1);
+    r.net.regain();
+    assert!(r.d.network_back());
+    r.d.wait();
+    assert_eq!(*r.net.served.lock(), [("new".to_string(), 0)]);
+    assert_eq!(r.counts(), (2, 2));
+    assert!(r.held());
+
+    r.net.served.lock().clear();
+    r.api.metered.store(false, SeqCst);
+    assert!(r.d.network_back());
+    r.d.wait();
+    assert_eq!(*r.net.served.lock(), [("b".to_string(), 0), ("c".to_string(), 0)]);
+    assert!(r.whole("away", "b") && r.whole("away", "c"));
+    assert_eq!(r.counts(), (0, 2), "the failures stay failed");
+    assert!(!r.held());
+}
