@@ -26,9 +26,6 @@ const RELOCKED: f32 = 1e-4;
 const RELOCK_HOPS: f64 = 50.0;
 /// Signalsmith Stretch's analysis hop in the preset used, seconds (`presetCheaper`: 40 ms).
 const SIGNALSMITH_HOP_S: f64 = 0.04;
-/// The smallest ratio offset Signalsmith Stretch follows cleanly, in frames per hop: closer to 1 it loses up to
-/// 2.6 dB. Such ratios are snapped to 1 or to this offset (0.07 % of tempo at 44.1 kHz).
-const SIGNALSMITH_CLEAR_FRAMES: f64 = 2.5;
 /// Transposed, frequencies above this move by a fixed amount rather than in proportion, which keeps the highs clean.
 const TONALITY_HZ: f32 = 8_000.0;
 pub(crate) const MAX_CHANNELS: usize = 8;
@@ -273,6 +270,9 @@ impl Stretcher {
         self.configure(1.0, hold, ramp.max(1));
         self.to = bounded(to);
         if let Engine::Signalsmith(_) = self.engine {
+            // Round cumulative output to the nearest frame. Flooring it skips a
+            // whole sample on the first hint of acceleration, inside the lead-in.
+            self.frac = 0.5;
             self.state = State::Entering(0);
         }
     }
@@ -372,7 +372,7 @@ impl Stretcher {
         let end = k + n as u64;
         while k < end {
             let step = (end - k).min(64);
-            self.content += self.clear(self.schedule(k + step / 2)) * step as f64;
+            self.content += self.schedule(k + step / 2) * step as f64;
             k += step;
         }
         self.given = end;
@@ -405,19 +405,7 @@ impl Stretcher {
     }
 
     fn ratio_now(&self) -> f64 {
-        self.clear(self.schedule(self.synthesis_frame()))
-    }
-
-    /// `r` snapped away from the band around 1 the engine cannot follow ([`SIGNALSMITH_CLEAR_FRAMES`]).
-    fn clear(&self, r: f64) -> f64 {
-        let off = (r - 1.0) * self.hop;
-        if off == 0.0 || off.abs() >= SIGNALSMITH_CLEAR_FRAMES {
-            r
-        } else if off.abs() < SIGNALSMITH_CLEAR_FRAMES / 2.0 {
-            1.0
-        } else {
-            1.0 + off.signum() * SIGNALSMITH_CLEAR_FRAMES / self.hop
-        }
+        self.schedule(self.synthesis_frame())
     }
 
     /// One block of at most `BLOCK` input frames into `pend`.
@@ -806,6 +794,28 @@ mod tests {
     }
 
     #[test]
+    fn near_unity_holds_the_beat_through_the_return_to_plain_audio() {
+        // Rounding a 0.06% correction to zero loses 24 ms over a 40-second blend.
+        for (rate, ratio) in [(44_100, 1.00063), (48_000, 0.99897)] {
+            let x = clicks(rate * 25, rate / 2);
+            let mut s = Stretcher::new(rate as u32, 2, true);
+            let (hold, ramp) = (16 * rate as u64, 6 * rate as u64);
+            s.configure(ratio, hold, ramp);
+            let y = played(&mut s, &x);
+            assert!(s.bypassed());
+            let want = (ratio - 1.0) * (hold + ramp / 2) as f64;
+            let shift = (x.len() as f64 - y.len() as f64) / 2.0;
+            assert!((shift - want).abs() < 12.0, "{ratio}: moved {shift} frames, expected {want}");
+            let hits = peaks(&y, rate / 2);
+            assert!(hits.len() >= 32);
+            for (i, peak) in hits.into_iter().take(32).enumerate() {
+                let beat = (rate / 4 + i * (rate / 2)) as f64 / ratio;
+                assert!((peak as f64 - beat).abs() < 0.002 * rate as f64, "{ratio}: beat at {peak}, expected {beat}");
+            }
+        }
+    }
+
+    #[test]
     fn near_unity_ratio_keeps_level() {
         // Regression: Signalsmith Stretch lost up to 2.6 dB near ratio 1, heard as a step at the hand-over.
         for ratio in [0.9995, 1.0005, 0.9992, 0.9998, 0.9990, 0.9986, 0.976] {
@@ -912,8 +922,8 @@ mod tests {
 
     #[test]
     fn timeline_is_sample_accurate() {
-        // Impulses come out within 12 frames of input / ratio (1.0015: the closest to 1 Signalsmith runs at).
-        for (keep, ratio) in [(true, 1.0015f64), (true, 1.03), (true, 1.06), (true, 0.95), (false, 1.02), (false, 0.98)] {
+        // Impulses come out within 12 frames of input / ratio, even near unity.
+        for (keep, ratio) in [(true, 1.0005f64), (true, 1.0015), (true, 1.03), (true, 1.06), (true, 0.95), (false, 1.02), (false, 0.98)] {
             let mut s = Stretcher::new(44100, 2, keep);
             s.configure(ratio, 1 << 40, 0);
             let every = 11025;
