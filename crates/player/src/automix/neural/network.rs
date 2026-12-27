@@ -26,7 +26,7 @@ impl Factor {
 }
 
 /// Queries scored at once. All 750 rows of a window would spill the scores out of cache.
-const ROWS: usize = 120;
+const ROWS: usize = 40;
 
 /// Reuse the score matrix and any packed buffers across every head in a layer.
 struct Scores {
@@ -202,9 +202,24 @@ fn softmax(row: &mut [f32]) {
     row.iter_mut().for_each(|v| *v /= total);
 }
 
+/// Consecutive layers share this storage. Each must overwrite the rows it uses.
+fn workspace(scratch: &mut Vec<f32>, n: usize) -> &mut [f32] {
+    if n > scratch.len() {
+        scratch.reserve_exact(n - scratch.len());
+        scratch.resize(n, 0.);
+    }
+    &mut scratch[..n]
+}
+
 fn normalize(x: &[f32], scale: &[f32]) -> Vec<f32> {
-    let width = scale.len();
     let mut out = vec![0.; x.len()];
+    normalize_into(x, scale, &mut out);
+    out
+}
+
+fn normalize_into(x: &[f32], scale: &[f32], out: &mut [f32]) {
+    debug_assert_eq!(x.len(), out.len());
+    let width = scale.len();
     for (row, dst) in x.chunks_exact(width).zip(out.chunks_exact_mut(width)) {
         // Add eight sums side by side, which the compiler may not do on its own.
         let squares = row.as_chunks::<8>().0.iter().fold(f32x8::ZERO, |sum, &v| f32x8::from_array(v).mul_add(f32x8::from_array(v), sum));
@@ -213,7 +228,6 @@ fn normalize(x: &[f32], scale: &[f32]) -> Vec<f32> {
             *d = v * factor * gain;
         }
     }
-    out
 }
 
 // Swap time and frequency while keeping the channels for each bin together.
@@ -334,43 +348,59 @@ impl Attention {
     }
 
     /// Add the attention within each run of `length` rows.
-    fn apply(&self, x: &mut [f32], length: usize, rotation: &[(f32, f32)]) {
+    fn apply(&self, x: &mut [f32], length: usize, rotation: &[(f32, f32)], scratch: &mut Vec<f32>) {
         let channels = self.norm.len();
         let heads = channels / HEAD;
         let (mut qkv, mut output) = (self.qkv.unpack(), self.output.unpack());
         let mut gate = self.gate.weights.unpack();
-        let [mut query, mut key, mut value, mut mixed] = [(); 4].map(|_| vec![0.; length * HEAD]);
         let mut scores = Scores::new(length);
         // Keep whole runs together so each query sees the entire time or frequency axis.
-        for data in x.chunks_mut((2048 / length).max(1) * length * channels) {
-            let input = normalize(data, &self.norm);
-            let mut gates = vec![0.; input.len() / HEAD];
-            self.gate.apply_into(&mut gate, &input, &mut gates);
-            let mut all = vec![0.; input.len() * 3];
-            qkv.multiply(&input, &mut all);
-            let mut joined = input;
-            for (run, all) in all.chunks_exact(length * 3 * channels).enumerate() {
+        let count = (512 / length).max(1) * length * channels;
+        let capacity = x.len().min(count);
+        // Each projection is independent. Only its output needs to span a whole run.
+        let batch = capacity.min(128 * channels);
+        let work = workspace(scratch, 3 * capacity + batch + capacity / HEAD + 4 * length * HEAD);
+        let (all, work) = work.split_at_mut(3 * capacity);
+        let (input, work) = work.split_at_mut(batch);
+        let (gates, work) = work.split_at_mut(capacity / HEAD);
+        let mut rows = work.chunks_exact_mut(length * HEAD);
+        let [query, key, value, mixed] = std::array::from_fn(|_| rows.next().unwrap());
+        for data in x.chunks_mut(count) {
+            let all = &mut all[..data.len() * 3];
+            for (i, rows) in data.chunks(batch).enumerate() {
+                let input = &mut input[..rows.len()];
+                normalize_into(rows, &self.norm, input);
+                let gate_rows = &mut gates[i * batch / HEAD..][..rows.len() / HEAD];
+                self.gate.apply_into(&mut gate, input, gate_rows);
+                qkv.multiply(input, &mut all[i * 3 * batch..][..3 * rows.len()]);
+            }
+            let stride = length * 3 * channels;
+            for run in 0..all.len() / stride {
                 for head in 0..heads {
                     let at = head * HEAD;
-                    for (t, row) in all.chunks_exact(3 * channels).enumerate() {
+                    for (t, row) in all[run * stride..][..stride].chunks_exact(3 * channels).enumerate() {
                         let to = t * HEAD..(t + 1) * HEAD;
                         let turn = &rotation[t * HEAD / 2..][..HEAD / 2];
                         rotate(&mut query[to.clone()], &row[at..at + HEAD], turn);
                         rotate(&mut key[to.clone()], &row[channels + at..][..HEAD], turn);
                         value[to].copy_from_slice(&row[2 * channels + at..][..HEAD]);
                     }
-                    scores.attend(&query, &key, &value, &mut mixed);
+                    scores.attend(query, key, value, mixed);
                     for (t, row) in mixed.as_chunks::<HEAD>().0.iter().enumerate() {
                         let offset = (run * length + t) * heads + head;
                         let gate = 1. / (1. + (-gates[offset]).exp());
-                        for (dst, v) in joined[offset * HEAD..][..HEAD].iter_mut().zip(row) {
+                        // Every channel block has the same head offsets. Writing at the
+                        // front only touches this head in this or an earlier run, after
+                        // its complete query, key and value have been copied out.
+                        for (dst, v) in all[offset * HEAD..][..HEAD].iter_mut().zip(row) {
                             *dst = v * gate;
                         }
                     }
                 }
             }
-            let change = &mut all[..joined.len()];
-            output.multiply(&joined, change);
+            let (joined, space) = all.split_at_mut(data.len());
+            let change = &mut space[..data.len()];
+            output.multiply(joined, change);
             add(data, change);
         }
     }
@@ -393,17 +423,17 @@ impl FeedForward {
         Self { norm: w.floats(channels), expand: Linear::load(w, channels, 3 * channels), reduce: Linear::load(w, 3 * channels, channels) }
     }
 
-    fn apply(&self, x: &mut [f32]) {
+    fn apply(&self, x: &mut [f32], scratch: &mut Vec<f32>) {
         let (mut expand, mut reduce) = (self.expand.weights.unpack(), self.reduce.weights.unpack());
-        let count = 1024 * self.norm.len();
-        let mut hidden = vec![0.; x.len().min(count) * 3];
+        let count = 512 * self.norm.len();
+        let batch = workspace(scratch, x.len().min(count) * 4);
         for data in x.chunks_mut(count) {
-            let mut change = normalize(data, &self.norm);
-            let hidden = &mut hidden[..data.len() * 3];
-            self.expand.apply_into(&mut expand, &change, hidden);
+            let (change, hidden) = batch[..data.len() * 4].split_at_mut(data.len());
+            normalize_into(data, &self.norm, change);
+            self.expand.apply_into(&mut expand, change, hidden);
             gelu(hidden);
-            self.reduce.apply_into(&mut reduce, hidden, &mut change);
-            add(data, &change);
+            self.reduce.apply_into(&mut reduce, hidden, change);
+            add(data, change);
         }
     }
 }
@@ -422,12 +452,14 @@ impl Stage {
 
     fn apply(&self, mut x: Vec<f32>, bins: usize, rotation: &[(f32, f32)]) -> Vec<f32> {
         let channels = self.frequency.0.norm.len();
-        self.frequency.0.apply(&mut x, bins, rotation);
-        self.frequency.1.apply(&mut x);
+        let mut scratch = Vec::new();
+        self.frequency.0.apply(&mut x, bins, rotation, &mut scratch);
+        self.frequency.1.apply(&mut x, &mut scratch);
         x = transpose(&x, bins, channels);
         let frames = x.len() / bins / channels;
-        self.time.0.apply(&mut x, frames, rotation);
-        self.time.1.apply(&mut x);
+        self.time.0.apply(&mut x, frames, rotation, &mut scratch);
+        self.time.1.apply(&mut x, &mut scratch);
+        drop(scratch);
         transpose(&x, frames, channels)
     }
 }
@@ -454,16 +486,19 @@ impl Local {
         }
     }
 
-    fn apply(&self, x: &mut [f32]) {
-        let mut gated = Vec::with_capacity(x.len());
-        for row in self.open.apply(&normalize(x, &self.norm)).as_chunks::<{ 2 * WIDTH }>().0 {
+    fn apply(&self, x: &mut [f32], scratch: &mut Vec<f32>) {
+        let (gated, opened) = workspace(scratch, x.len() * 3).split_at_mut(x.len());
+        normalize_into(x, &self.norm, gated);
+        self.open.apply_into(&mut self.open.weights.unpack(), gated, opened);
+        for (dst, row) in gated.as_chunks_mut::<WIDTH>().0.iter_mut().zip(opened.as_chunks::<{ 2 * WIDTH }>().0) {
             let (value, gate) = row.split_at(WIDTH);
-            for (v, g) in value.as_chunks::<8>().0.iter().zip(gate.as_chunks::<8>().0) {
-                gated.extend((f32x8::from_array(*v) * sigmoid(f32x8::from_array(*g))).to_array());
+            for ((d, v), g) in dst.as_chunks_mut::<8>().0.iter_mut().zip(value.as_chunks::<8>().0).zip(gate.as_chunks::<8>().0) {
+                *d = (f32x8::from_array(*v) * sigmoid(f32x8::from_array(*g))).to_array();
             }
         }
         let (kernel, half) = (self.kernel.expand(), self.kernel.inputs() / 2);
-        let mut y = vec![0.; x.len()];
+        let (y, change) = opened.split_at_mut(x.len());
+        y.fill(0.);
         for (t, dst) in y.as_chunks_mut::<WIDTH>().0.iter_mut().enumerate() {
             let skip = half.saturating_sub(t);
             let rows = &gated.as_chunks::<WIDTH>().0[t + skip - half..];
@@ -493,7 +528,8 @@ impl Local {
             let v = f32x8::from_array(*block);
             *block = (v * sigmoid(v)).to_array();
         }
-        add(x, &self.close.apply(&y));
+        self.close.apply_into(&mut self.close.weights.unpack(), y, change);
+        add(x, change);
     }
 }
 
@@ -571,7 +607,7 @@ impl Network {
         x = self.narrow[1].apply(&x, 16);
         x = self.stages[1].apply(x, 8, &self.rotation);
         x = self.narrow[2].apply(&x, 8);
-        self.bands.apply(&mut x, 4, &self.rotation);
+        self.bands.apply(&mut x, 4, &self.rotation, &mut Vec::new());
         (self.project.apply(&x), detail)
     }
 
@@ -579,7 +615,7 @@ impl Network {
     fn stem_features(&self, input: &[f32]) -> (Vec<f32>, Vec<f32>) {
         // An even block size keeps the slower output aligned. Only the two intermediate
         // tensors need extra frames, so neither has to span the whole window.
-        const BLOCK: usize = 192;
+        const BLOCK: usize = 96;
         const STEM: usize = 32 * 32;
         const ATTACK: usize = 8 * 16;
         const SLOW: usize = 16 * 64;
@@ -646,14 +682,16 @@ impl Network {
         let (mut x, detail) = self.instruments(mel);
         let half = x.len() / WIDTH;
         let (first, mut third) = (x.clone(), Vec::new());
+        let mut scratch = Vec::new();
         for (i, (attention, local, forward)) in self.layers.iter().enumerate() {
-            attention.apply(&mut x, half, &self.rotation);
-            local.apply(&mut x);
-            forward.apply(&mut x);
+            attention.apply(&mut x, half, &self.rotation, &mut scratch);
+            local.apply(&mut x, &mut scratch);
+            forward.apply(&mut x, &mut scratch);
             if i == 2 {
                 third = x.clone();
             }
         }
+        drop(scratch);
         x = normalize(&x, &self.norm);
         let shares = self.shares(mel, [&first, &third, &x]);
         drop((first, third));
@@ -683,12 +721,13 @@ pub(super) const SHARE_DB: f32 = 30.;
 /// A convolution over three frames, followed by GELU.
 fn over_time(layer: &Linear, x: &[f32]) -> Vec<f32> {
     let channels = layer.weights.inputs() / 3;
-    let mut padded = vec![0.; x.len() + 2 * channels];
-    padded[channels..channels + x.len()].copy_from_slice(x);
     let mut patches = Vec::with_capacity(3 * x.len());
+    // The two missing neighbors at the window edges are silent.
+    patches.resize(channels, 0.);
     for at in (0..x.len()).step_by(channels) {
-        patches.extend(&padded[at..at + 3 * channels]);
+        patches.extend_from_slice(&x[at.saturating_sub(channels)..(at + 2 * channels).min(x.len())]);
     }
+    patches.resize(3 * x.len(), 0.);
     let mut out = layer.apply(&patches);
     gelu(&mut out);
     out
@@ -754,6 +793,26 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn scratch_reuse_ignores_previous_layers_and_partial_batches() {
+        let network = Network::load();
+        let (attention, local, forward) = &network.layers[0];
+        // Three independent runs leave one short attention batch and a one-row feed-forward tail.
+        let length = 171;
+        let mut clean: Vec<_> = (0..3 * length * WIDTH).map(|i| (i % 97) as f32 / 24.).collect();
+        let mut reused = clean.clone();
+        let mut scratch = vec![f32::NAN; clean.len() * 4];
+        for run in clean.chunks_exact_mut(length * WIDTH) {
+            attention.apply(run, length, &network.rotation, &mut Vec::new());
+        }
+        attention.apply(&mut reused, length, &network.rotation, &mut scratch);
+        local.apply(&mut clean, &mut Vec::new());
+        local.apply(&mut reused, &mut scratch);
+        forward.apply(&mut clean, &mut Vec::new());
+        forward.apply(&mut reused, &mut scratch);
+        assert!(clean.iter().zip(reused).all(|(a, b)| (a - b).abs() < 1e-4));
     }
 
     #[test]
