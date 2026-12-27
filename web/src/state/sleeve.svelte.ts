@@ -1,7 +1,7 @@
 // The player's sleeve a plugin gave for the song playing. Apart from the plugin host, which only loads when
 // a plugin is installed.
 
-export type Sleeve = { song: string; video?: string; still?: string; poster?: string };
+export type Sleeve = { plugin: string; song: string; video?: string; still?: string; poster?: string };
 
 class Sleeves {
   current = $state.raw<Sleeve | null>(null);

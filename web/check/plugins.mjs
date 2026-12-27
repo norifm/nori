@@ -184,8 +184,22 @@ if (installs("fm.nori.playback")) {
   check("off, nori's own speed is back", Math.abs(plain.pace - 1) < 0.01 && Math.abs(plain.passed - 1) < 0.2, plain);
 }
 
-if (installs("fm.nori.moving-covers")) {
-  await install("fm.nori.moving-covers");
+const movingCovers = "fm.nori.moving-covers";
+let coverSong;
+async function reopenPlayer(what, moving) {
+  await page.click("#bar .art");
+  await page.waitForSelector("#full .art .cover");
+  const shown = moving
+    ? await page.waitForFunction(() => document.querySelector("video[data-sleeve]")?.currentTime > 0, { timeout: 30000 }).catch(() => null)
+    : !(await page.$("[data-sleeve]"));
+  const same = await page.evaluate((key) => window.player.song?.key === key, coverSong);
+  check(what, same && !!shown);
+  await page.click("#full .close");
+  await page.waitForSelector("#full", { hidden: true });
+}
+
+if (installs(movingCovers)) {
+  await install(movingCovers);
   await wait(1500);
   await play("Midnights (Deluxe)", "Taylor Swift");
   await page.click("#bar .art");
@@ -198,7 +212,18 @@ if (installs("fm.nori.moving-covers")) {
   await wait(5000);
   const on2 = await loop();
   check("the session's refreshes leave the loop playing", on2?.src === v?.src && on2?.t > v?.t, [v?.t, on2?.t]);
+  coverSong = await page.evaluate(() => window.player.song.key);
   await page.keyboard.press("Escape");
+  await page.waitForSelector("#full", { hidden: true });
+
+  await page.evaluate((id) => window.plugins.setOn(id, false), movingCovers);
+  await reopenPlayer("turning Moving Covers off restores the song's cover", false);
+  await page.evaluate((id) => window.plugins.setOn(id, true), movingCovers);
+  await reopenPlayer("turning Moving Covers back on restarts the loop", true);
+  await page.evaluate(() => window.plugins.setAllOff(true));
+  await reopenPlayer("turning all plugins off restores the song's cover", false);
+  await page.evaluate(() => window.plugins.setAllOff(false));
+  await reopenPlayer("turning plugins back on restarts the loop", true);
 }
 
 if (installed.length > 1) {
@@ -227,6 +252,7 @@ for (const id of installed.reverse()) {
   await page.waitForFunction((x) => !window.plugins.find(x), {}, id);
   await listed();
   await page.waitForFunction((x) => !document.querySelector(`[data-installed="${x}"]`), {}, id);
+  if (id === movingCovers) await reopenPlayer("removing Moving Covers restores the song's cover", false);
 }
 if (installed.length) {
   fetched.length = 0;
