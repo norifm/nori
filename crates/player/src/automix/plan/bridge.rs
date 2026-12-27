@@ -1583,17 +1583,15 @@ pub(super) fn part_singers(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackA
         (start..=together).rev().step_by(STEP as usize).find(quiet).filter(returns)
     });
     let Some(rest) = rest else { return false };
-    // A brass note can leak into the vocal channel. Keep the refrain
-    // through the opening fade when the words and the measured lead
-    // both leave room for it.
-    if rest < m.in_fade_end_ms && rest + super::bar_ms(a) as i64 <= swap.at_ms {
-        // The lead can arrive during the old fade, before its timed
-        // lyrics. Check until the last word or the end of that fade.
-        let mut end = m.out_fade_end_ms as f64;
-        if a.vocal_end_ms as f64 > place(rest) {
-            end = end.min(m.wall_of_out_heard((a.vocal_end_ms - m.out_start_ms) as f64));
-        }
-        let until = m.in_start_ms + m.in_song_ms(end).round() as i64;
+    // Brass can leak into the vocal channel. Before the incoming fade
+    // is over, keep a full bar of the outgoing refrain unless a lead
+    // enters before its last word. Leave room for short tags as usual.
+    let bar = super::bar_ms(a);
+    if rest < m.in_fade_end_ms && (swap.at_ms - rest) as f64 >= bar && sings_after(a, place(rest))
+        && (i(rest)..end).filter(lead).count() as f64 * STEP as f64 >= bar
+    {
+        let last = m.wall_of_out_heard((a.vocal_end_ms - m.out_start_ms) as f64);
+        let until = m.in_start_ms + m.in_song_ms(last.min(m.out_fade_end_ms as f64)).round() as i64;
         let measured = b.head.as_ref().is_some_and(|e| e.part(super::ear::VOICE).len() as i64 * STEP >= until);
         if measured && b.vocal_start_ms >= until && b.vocal_end_ms > b.vocal_start_ms
             && super::moves::lead_from(b, m.in_start_ms).is_none_or(|t| t >= until)
@@ -5678,7 +5676,13 @@ mod tests {
         let head = &mut b.head.as_mut().unwrap().parts;
         *head = vec![28; 4 * n];
         head[3 * n..3 * n + 115].fill(72);
+        a.vocal_end_ms = a.duration_ms;
         assert!(!part_singers(&mut m, &a, &b, 7_000), "a faint trace in the voice part is not a singer");
+
+        let mut tag = a.clone();
+        tag.tail.as_mut().unwrap().parts[3 * n + 238..].fill(200);
+        tag.vocal_end_ms = 47_600;
+        assert!(part_singers(&mut m.clone(), &tag, &b, 7_000), "a short tag can give way to the riff");
         // A word before the timed lyrics can arrive during either fade.
         for first in [35, 80] {
             let mut pickup = b.clone();
