@@ -1587,7 +1587,13 @@ pub(super) fn part_singers(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackA
     // through the opening fade when the words and the measured lead
     // both leave room for it.
     if rest < m.in_fade_end_ms && rest + super::bar_ms(a) as i64 <= swap.at_ms {
-        let until = m.in_start_ms + m.in_song_ms(m.out_fade_start_ms as f64).round() as i64;
+        // The lead can arrive during the old fade, before its timed
+        // lyrics. Check until the last word or the end of that fade.
+        let mut end = m.out_fade_end_ms as f64;
+        if a.vocal_end_ms as f64 > place(rest) {
+            end = end.min(m.wall_of_out_heard((a.vocal_end_ms - m.out_start_ms) as f64));
+        }
+        let until = m.in_start_ms + m.in_song_ms(end).round() as i64;
         let measured = b.head.as_ref().is_some_and(|e| e.part(super::ear::VOICE).len() as i64 * STEP >= until);
         if measured && b.vocal_start_ms >= until && b.vocal_end_ms > b.vocal_start_ms
             && super::moves::lead_from(b, m.in_start_ms).is_none_or(|t| t >= until)
@@ -5668,13 +5674,20 @@ mod tests {
         let old = &mut a.tail.as_mut().unwrap().parts;
         *old = vec![28; 4 * n];
         old[3 * n + 220..3 * n + 230].fill(200);
-        (b.vocal_start_ms, b.vocal_end_ms) = (19_000, 55_000);
+        (b.vocal_start_ms, b.vocal_end_ms) = (23_000, 55_000);
         let head = &mut b.head.as_mut().unwrap().parts;
         *head = vec![28; 4 * n];
-        head[3 * n..3 * n + 95].fill(72);
+        head[3 * n..3 * n + 115].fill(72);
         assert!(!part_singers(&mut m, &a, &b, 7_000), "a faint trace in the voice part is not a singer");
-        b.head.as_mut().unwrap().parts[3 * n + 35..3 * n + 41].fill(28);
-        assert!(part_singers(&mut m, &a, &b, 7_000), "keep a real lead that starts before the lyric timing");
+        // A word before the timed lyrics can arrive during either fade.
+        for first in [35, 80] {
+            let mut pickup = b.clone();
+            pickup.head.as_mut().unwrap().parts[3 * n + first..3 * n + first + 6].fill(28);
+            assert!(part_singers(&mut m.clone(), &a, &pickup, 7_000), "keep the lead at block {first}");
+        }
+        a.vocal_end_ms = m.out_start_ms + 15_000;
+        b.head.as_mut().unwrap().parts[3 * n + 80..3 * n + 86].fill(28);
+        assert!(!part_singers(&mut m, &a, &b, 7_000), "the opening follows the last word");
     }
 
     /// The old song plays on without its singer from the first rest around the change on, if they would sing again.
