@@ -1443,9 +1443,9 @@ impl Client {
     /// Stars or unstars an item of `source` in that source ([`Client::star_marked`]); `marked` is told
     /// each time its marks move.
     pub async fn star_in(self: Arc<Self>, source: Option<String>, kind: Starrable, id: String, on: bool, marked: Arc<dyn crate::library::StarsShown>) -> NetResult<()> {
-        let sent = self.in_source(&source)?.star_marked(kind, id.clone(), on, || marked.moved()).await;
-        self.mark_synced(kind, ItemKey { source, id });
-        sent
+        self.in_source(&source)?.star_marked(kind, id.clone(), on, marked, |value| {
+            self.mark_synced(kind, ItemKey { source, id }, value);
+        }).await
     }
 
     /// Whether the profile may change `playlist`: nori's own always; a source's as
@@ -3043,6 +3043,47 @@ pub(crate) mod tests {
         fn moved(&self) {
             self.0.lock().push(((self.1)(), self.2.asked().len()));
         }
+    }
+
+    #[test]
+    fn only_the_pending_favorite_defers_a_peer_change() {
+        use crate::library::MarkOrigin;
+        use futures_util::FutureExt;
+
+        let (_dir, home, _, second, wire) = two_accounts();
+        let source = Some("acct2".to_string());
+        let remove = || home.clone().star_in(source.clone(), Starrable::Song, "1".into(), false, Arc::new(Unseen));
+        *wire.held_route.lock() = Some("/unstar?".into());
+        {
+            let mut press = std::pin::pin!(remove());
+            assert!(press.as_mut().now_or_never().is_none());
+            home.core.mark_from_device(Starrable::Song, "1".into(), true, MarkOrigin::Peer);
+            second.core.mark_from_device(Starrable::Album, "1".into(), true, MarkOrigin::Peer);
+            second.core.mark_from_device(Starrable::Song, "2".into(), true, MarkOrigin::Peer);
+            second.core.mark_from_device(Starrable::Song, "1".into(), true, MarkOrigin::Peer);
+            assert!(home.core.starred(Starrable::Song, "1", false));
+            assert!(second.core.starred(Starrable::Album, "1", false));
+            assert!(second.core.starred(Starrable::Song, "2", false));
+            assert!(!second.core.starred(Starrable::Song, "1", true));
+        }
+        assert!(second.core.starred(Starrable::Song, "1", false), "cancellation releases the peer's change");
+
+        // A press on the mirrored player is a local choice too.
+        let mut routed = std::pin::pin!(remove());
+        assert!(routed.as_mut().now_or_never().is_none());
+        second.core.mark_from_device(Starrable::Song, "1".into(), true, MarkOrigin::LocalPress);
+        assert!(second.core.starred(Starrable::Song, "1", false));
+
+        let mut old = std::pin::pin!(remove());
+        assert!(old.as_mut().now_or_never().is_none());
+        wire.answer(crate::client::tests::OK);
+        block(second.star(Starrable::Song, "1".into(), true, Arc::new(Unseen))).unwrap();
+        wire.answer(crate::client::tests::OK);
+        wire.release();
+        block(old).unwrap();
+        wire.answer(crate::client::tests::OK);
+        block(routed).unwrap();
+        assert!(second.core.starred(Starrable::Song, "1", false), "the newer press stands");
     }
 
     /// One id in two accounts is two favorites: the profile's own account starred song `1`, the second

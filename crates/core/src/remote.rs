@@ -32,6 +32,7 @@ use nori_remote::lan::Door;
 use nori_player::engine::Plan;
 use nori_player::transitions::engine_plan;
 use nori_player::types::TransitionPlan;
+use crate::library::MarkOrigin;
 use crate::race::LyricsPick;
 use nori_remote::wire::{Along, Answer, Body, CastOutput, DeviceKind, DeviceState, Edited, Entry, GroupSaid, JamChange, JamLyrics, JamMember, JamState, Member, Mix, Obeyed, Op, Outgoing, Pending, Refusal, Role, Room, SongLyrics, HOLD_MS};
 use nori_sync::{InRoom, LanTargets, RemoteRoom, Syncing};
@@ -3512,7 +3513,7 @@ impl Remote {
         let device = self.inner.lock().active.mirror().filter(|m| m.starred(&key).is_some()).map(|m| m.id.clone());
         let Some(device) = device else { return false };
         self.clone().send(device, Op::Star { id: key.id.clone(), on, source: key.source.clone() });
-        self.marked(vec![wire::LibraryMark { kind: crate::client::Starrable::Song, id: key.id, on, source: key.source }]);
+        self.marked(vec![wire::LibraryMark { kind: crate::client::Starrable::Song, id: key.id, on, source: key.source }], MarkOrigin::LocalPress);
         true
     }
 
@@ -5004,14 +5005,14 @@ impl Remote {
 
     /// Likes this account made on another device: this session's marks in the source each is kept in,
     /// and the cached pages they touch stale. A mark of a source the profile does not have is passed over.
-    fn marked(&self, marks: Vec<wire::LibraryMark>) {
+    fn marked(&self, marks: Vec<wire::LibraryMark>, origin: MarkOrigin) {
         let mut changed = false;
         for mark in marks {
             let Ok(kept) = self.client.in_source(&mark.source) else { continue };
             // Older peers also announced playlist favorites kept only on their device.
             if mark.kind == crate::client::Starrable::Playlist && kept.seals_playlist_here(&mark.id) { continue }
             let paired = kept.core.paired_files().then(|| (mark.id.clone(), mark.on));
-            kept.core.stars.lock().insert(mark.kind, mark.id, mark.on);
+            kept.core.mark_from_device(mark.kind, mark.id, mark.on, origin);
             let _ = kept.star_moved(mark.kind, paired);
             changed = true;
         }
@@ -5020,7 +5021,7 @@ impl Remote {
 
     /// A like made here, of item `key`: shown in this device's state, and sent to nearby devices that keep
     /// marks.
-    pub(crate) fn sync_mark(self: &Arc<Self>, kind: crate::client::Starrable, key: crate::ItemKey) {
+    pub(crate) fn sync_mark(self: &Arc<Self>, kind: crate::client::Starrable, key: crate::ItemKey, on: Option<bool>) {
         // Only songs in the published queue window can change a heart in that state.
         // An unrelated like should not rebuild the queue or send a clock correction.
         if kind == crate::client::Starrable::Song && self.inner.lock().published.as_ref().is_some_and(|(state, _)| {
@@ -5033,7 +5034,8 @@ impl Remote {
         }
         let Ok(kept) = self.client.in_source(&key.source) else { return };
         if kind == crate::client::Starrable::Playlist && kept.seals_playlist_here(&key.id) { return }
-        let Some(on) = kept.core.stars.lock().get(kind, &key.id) else { return };
+        let Some(on) = on else { return };
+        if kept.core.stars.lock().get(kind, &key.id) != Some(on) { return }
         let (command, peers) = {
             let mut i = self.inner.lock();
             if i.stopped { return }
@@ -5805,7 +5807,7 @@ impl Remote {
             moved
         };
         if stop_cast { self.player.stop_cast(); }
-        self.marked(liked);
+        self.marked(liked, MarkOrigin::Peer);
         if let Some(to) = next {
             return self.set_active(Some(to), Becomes::Handed);
         }
@@ -5891,7 +5893,7 @@ impl Remote {
                 let allowed = matches!(via, Via::Door) && !self.inner.lock().stopped
                     && self.client.core.session.settings.with_effective(|p| p.remote_control).unwrap_or(false);
                 let refusal = if allowed {
-                    self.marked(marks);
+                    self.marked(marks, MarkOrigin::Peer);
                     self.publish();
                     None
                 } else {
@@ -7954,10 +7956,10 @@ mod tests {
             i.seq
         };
         g.core.source("a").unwrap().core.stars.lock().insert(crate::client::Starrable::Song, "1".into(), true);
-        laptop.sync_mark(crate::client::Starrable::Song, ItemKey { source: Some("a".into()), id: "1".into() });
+        laptop.sync_mark(crate::client::Starrable::Song, ItemKey { source: Some("a".into()), id: "1".into() }, Some(true));
         // The account can't save a playlist seal. It belongs to this device alone.
         g.core.source("a").unwrap().core.stars.lock().insert(crate::client::Starrable::Playlist, "p".into(), true);
-        laptop.sync_mark(crate::client::Starrable::Playlist, ItemKey { source: Some("a".into()), id: "p".into() });
+        laptop.sync_mark(crate::client::Starrable::Playlist, ItemKey { source: Some("a".into()), id: "p".into() }, Some(true));
         let told: Vec<Op> = sends.queue.lock().waiting.drain(..).filter_map(|o| match o {
             Out::Send(_, out) => match out.body {
                 Some(Body::Command { op, .. }) => Some(*op),
@@ -7968,7 +7970,7 @@ mod tests {
         assert_eq!(laptop.inner.lock().seq, seq);
         let [Op::LibraryMarks { marks }] = &told[..] else { panic!("one like told: {told:?}") };
         assert_eq!((marks[0].id.as_str(), marks[0].on, marks[0].source.as_deref()), ("1", true, None));
-        laptop.marked(vec![wire::LibraryMark { kind: crate::client::Starrable::Playlist, id: "p".into(), on: false, source: Some("a".into()) }]);
+        laptop.marked(vec![wire::LibraryMark { kind: crate::client::Starrable::Playlist, id: "p".into(), on: false, source: Some("a".into()) }], MarkOrigin::Peer);
         assert_eq!(g.core.source("a").unwrap().core.stars.lock().get(crate::client::Starrable::Playlist, "p"), Some(true));
     }
 

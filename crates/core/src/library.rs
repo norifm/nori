@@ -42,9 +42,9 @@ impl Client {
     /// [`Client::star_marked`] of an item of this client's own source; `marked` is told each time its
     /// marks move.
     pub async fn star(&self, kind: Starrable, id: String, on: bool, marked: Arc<dyn StarsShown>) -> NetResult<()> {
-        let sent = self.star_marked(kind, id.clone(), on, || marked.moved()).await;
-        self.mark_synced(kind, crate::ItemKey::own(id));
-        sent
+        self.star_marked(kind, id.clone(), on, marked, |value| {
+            self.mark_synced(kind, crate::ItemKey::own(id), value);
+        }).await
     }
 
 
@@ -219,10 +219,10 @@ impl Client {
     }
 
     /// A like made here of `key`, told to the devices nearby ([`crate::remote::Remote::sync_mark`]).
-    pub(crate) fn mark_synced(&self, kind: Starrable, key: crate::ItemKey) {
+    pub(crate) fn mark_synced(&self, kind: Starrable, key: crate::ItemKey, on: Option<bool>) {
         let remote = self.core.remote.lock().upgrade();
         if let Some(remote) = remote {
-            remote.sync_mark(kind, key);
+            remote.sync_mark(kind, key, on);
         }
     }
 
@@ -230,11 +230,10 @@ impl Client {
     /// once the marks moved), then the write is sent (queued offline), or, where the account can't keep
     /// favorites or has nowhere for one of this kind, the item is kept on this device (favorites.rs). An
     /// item kept here from before is unstarred here, and on the account only when it lists it. A refusal
-    /// restores the previous mark and returns the error.
-    pub(crate) async fn star_marked(&self, kind: Starrable, id: String, on: bool, marked: impl Fn()) -> NetResult<()> {
-        let previous = self.core.stars.lock().insert(kind, id.clone(), on);
-        let on_its_way = OnItsWay::new(&self.core.starring);
-        marked();
+    /// restores the previous mark and returns the error. Only the latest press calls `sync`.
+    pub(crate) async fn star_marked(&self, kind: Starrable, id: String, on: bool, marked: Arc<dyn StarsShown>, sync: impl FnOnce(Option<bool>)) -> NetResult<()> {
+        let on_its_way = OnItsWay::new(&self.core, kind, &id, on);
+        marked.moved();
         let provider = self.core.provider();
         let nowhere = || provider.favorites_here() && !provider.keeps_favorites(kind);
         // A playlist the account can save to its library is the account's; its own, and nori's, are sealed here.
@@ -255,13 +254,12 @@ impl Client {
             }
         };
         // What `marked` is told from here on is to be read from the source.
-        drop(on_its_way);
+        if !on_its_way.finish(sent.is_ok(), sync) { return sent }
         if sent.is_err() {
-            self.core.stars.lock().restore(kind, id.clone(), on, previous);
-            marked();
+            marked.moved();
         } else if on && self.learn_starred(kind, &id).await {
             // The lists read again, with the record now known.
-            marked();
+            marked.moved();
         }
         #[cfg(feature = "plugins")]
         if let (Ok(()), Some(p)) = (&sent, self.core.kinds.read().plugins()) {
@@ -461,19 +459,84 @@ impl Client {
     }
 }
 
-/// Counts a star write until it ends, also one given up halfway.
-struct OnItsWay<'a>(&'a std::sync::atomic::AtomicU32);
+/// The latest local press for one item in this source. A peer can still be showing the
+/// previous value while the source's reply is on its way.
+pub(crate) struct PendingStar {
+    kind: Starrable,
+    id: String,
+    ticket: Arc<()>,
+    heard: Option<bool>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum MarkOrigin {
+    Peer,
+    /// A press here sent to the device playing supersedes an earlier write here.
+    LocalPress,
+}
+
+impl crate::Core {
+    pub(crate) fn mark_from_device(&self, kind: Starrable, id: String, on: bool, origin: MarkOrigin) {
+        let mut pending = self.starring.lock();
+        if let Some(at) = pending.iter().position(|p| p.kind == kind && p.id == id) {
+            if matches!(origin, MarkOrigin::Peer) {
+                pending[at].heard = Some(on);
+                return;
+            }
+            pending.swap_remove(at);
+        }
+        self.stars.lock().insert(kind, id, on);
+    }
+}
+
+struct OnItsWay<'a> {
+    core: &'a crate::Core,
+    ticket: Arc<()>,
+    on: bool,
+    previous: Option<bool>,
+}
 
 impl<'a> OnItsWay<'a> {
-    fn new(count: &'a std::sync::atomic::AtomicU32) -> Self {
-        count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Self(count)
+    fn new(core: &'a crate::Core, kind: Starrable, id: &str, on: bool) -> Self {
+        let mut pending = core.starring.lock();
+        pending.retain(|p| p.kind != kind || p.id != id);
+        let ticket = Arc::new(());
+        pending.push(PendingStar { kind, id: id.into(), ticket: ticket.clone(), heard: None });
+        let previous = core.stars.lock().insert(kind, id.into(), on);
+        Self { core, ticket, on, previous }
+    }
+
+    /// Only the latest press may announce a change. On refusal prefer a mark received
+    /// since the press to the one we had before it.
+    fn finish(self, accepted: bool, sync: impl FnOnce(Option<bool>)) -> bool {
+        let value = {
+            let mut pending = self.core.starring.lock();
+            let Some(p) = self.take(&mut pending) else { return false };
+            if accepted {
+                Some(self.on)
+            } else {
+                let mut stars = self.core.stars.lock();
+                stars.restore(p.kind, p.id.clone(), self.on, p.heard.or(self.previous));
+                stars.get(p.kind, &p.id)
+            }
+        };
+        sync(value);
+        true
+    }
+
+    fn take(&self, pending: &mut Vec<PendingStar>) -> Option<PendingStar> {
+        let at = pending.iter().position(|p| Arc::ptr_eq(&p.ticket, &self.ticket))?;
+        Some(pending.swap_remove(at))
     }
 }
 
 impl Drop for OnItsWay<'_> {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        // Canceled before the source answered. Let a deferred peer change through.
+        let mut pending = self.core.starring.lock();
+        if let Some(PendingStar { kind, id, heard: Some(on), .. }) = self.take(&mut pending) {
+            self.core.stars.lock().insert(kind, id, on);
+        }
     }
 }
 

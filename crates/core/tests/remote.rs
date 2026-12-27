@@ -71,6 +71,8 @@ struct Relay {
     /// Time until Navidrome replies to createShare, then to reads of the public playlist.
     create_delay: Mutex<Duration>,
     share_delay: Mutex<Duration>,
+    /// Hold the next successful unstar reply after the server took the change.
+    unstar_reply: Mutex<Option<futures_channel::oneshot::Receiver<()>>>,
     /// The devices' network is metered (mobile data).
     metered: std::sync::atomic::AtomicBool,
     /// LRCLIB's answer for any song.
@@ -101,7 +103,7 @@ impl Relay {
     fn new() -> Arc<Relay> {
         let sim = Arc::new(Native::simulated("nori-remote-test", START_US).unwrap());
         let sync = nori_sync::hub::Hub::on(sim.clone());
-        Arc::new_cyclic(|me| Relay { me: me.clone(), lan: Mutex::default(), sim, devices: Mutex::default(), asked: Mutex::default(), door_late: Default::default(), doors_refuse: Default::default(), door_backlog: Default::default(), lose_library_reply: Default::default(), retry_library_post: Default::default(), library_posts: Mutex::default(), posts: Mutex::default(), forged: Mutex::default(), navidrome: Default::default(), parts_as_whole: Default::default(), create_delay: Mutex::default(), share_delay: Mutex::default(), metered: Default::default(), lrclib: Default::default(), sync, groups: Mutex::default() })
+        Arc::new_cyclic(|me| Relay { me: me.clone(), lan: Mutex::default(), sim, devices: Mutex::default(), asked: Mutex::default(), door_late: Default::default(), doors_refuse: Default::default(), door_backlog: Default::default(), lose_library_reply: Default::default(), retry_library_post: Default::default(), library_posts: Mutex::default(), posts: Mutex::default(), forged: Mutex::default(), navidrome: Default::default(), parts_as_whole: Default::default(), create_delay: Mutex::default(), share_delay: Mutex::default(), unstar_reply: Mutex::default(), metered: Default::default(), lrclib: Default::default(), sync, groups: Mutex::default() })
     }
 
     fn asked(&self) -> Vec<String> {
@@ -216,6 +218,10 @@ impl Transport for Relay {
         let (endpoint, query) = rest.split_once('?').unwrap_or((rest, ""));
         let params: HashMap<String, String> = query.split('&').filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.to_string(), decode(v))).collect();
         self.asked.lock().push(format!("{endpoint} {} {}", params.get("id").map_or("", String::as_str), params.get("dev").map_or("", String::as_str)));
+        if endpoint == "unstar" {
+            let reply = self.unstar_reply.lock().take();
+            if let Some(reply) = reply { reply.await.unwrap(); }
+        }
         if endpoint == "stream" && params.get("u").map(String::as_str) == Some("ann") {
             return Ok(song_bytes(params.get("id").map_or("", String::as_str), request.headers.get("Range")));
         }
@@ -2932,6 +2938,51 @@ fn library_discovery_follows_the_foreground_while_playing() {
     phone.remote.clone().sight(Sight::Screen);
     assert!(announced.1.load(Ordering::Relaxed));
     phone.remote.stop();
+    relay.close();
+}
+
+#[test]
+fn a_late_mirrored_like_cannot_reverse_an_accepted_unstar() {
+    let relay = Relay::new();
+    let announced = Arc::new(Announced::default());
+    let desk = Device::found(&relay, ann(), DeviceKind::Desktop, "Desk", Some(announced.clone()));
+    desk.playing(&["a", "b"], 0);
+    desk.remote.clone().serve(true);
+    let phone = Device::account(&relay, DeviceKind::Phone, "Phone");
+    relay.offline(&[&desk, &phone]);
+    relay.door_late.store(true, Ordering::Relaxed);
+    let door = announced.0.lock().clone().unwrap();
+    phone.remote.clone().discover_active(true);
+    phone.remote.clone().lan_found(door.name, vec!["127.0.0.1".into()], door.port, door.txt);
+    phone.until("the desk mirrored", |r| r.active().filter(|m| m.rows.len() == 2));
+
+    for id in ["a", "b"] {
+        let key = ItemKey::own(id);
+        relay.sim.run("like on the desk", desk.client.star(Starrable::Song, id.into(), true, Arc::new(NoMarks))).unwrap();
+        assert_eq!(phone.remote.mirrored_starred(&key), Some(false));
+
+        // Both the car library and a plugin can write directly while the phone mirrors the desk.
+        let (reply, held) = futures_channel::oneshot::channel();
+        *relay.unstar_reply.lock() = Some(held);
+        let mut remove = std::pin::pin!(async {
+            if id == "a" {
+                phone.client.clone().star_in(None, Starrable::Song, id.into(), false, Arc::new(NoMarks)).await
+            } else {
+                phone.client.star(Starrable::Song, id.into(), false, Arc::new(NoMarks)).await
+            }
+        });
+        assert!(futures_util::FutureExt::now_or_never(remove.as_mut()).is_none());
+        assert!(relay.unstar_reply.lock().is_none(), "the server took the unstar");
+        phone.until("the older like in the poll", |r| r.mirrored_starred(&key).filter(|on| *on));
+        assert!(!phone.core.starred(Starrable::Song, id, true), "still unstarred while the reply is held");
+        reply.send(()).unwrap();
+        relay.sim.run("unstar reply", remove).unwrap();
+        relay.sim.pass(Duration::from_secs(30));
+        assert!(!phone.core.starred(Starrable::Song, id, true), "phone kept the unstar");
+        assert!(!desk.core.starred(Starrable::Song, id, true), "desk received the unstar");
+        assert_eq!(phone.remote.mirrored_starred(&key), Some(false));
+    }
+    assert_eq!((relay.asked_for("star"), relay.asked_for("unstar")), (2, 2));
     relay.close();
 }
 
