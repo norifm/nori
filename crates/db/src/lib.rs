@@ -900,31 +900,80 @@ fn fts_query(q: &str) -> Option<String> {
     (!out.is_empty()).then_some(out)
 }
 
-/// The best `limit` matches of each kind. One ranked pass over all kinds (the FTS table holds them
-/// together); json is read only for the rows kept.
+/// The best `limit` matches of each kind. One ranked pass over all kinds, loading only the rows kept.
 pub fn search(c: &Connection, query: &str, limit: u32) -> rusqlite::Result<SearchResult> {
-    let Some(q) = fts_query(query) else { return Ok(SearchResult::default()) };
-    let mut kept: [Vec<i64>; 3] = Default::default();
+    let Some(q) = fts_query(query).filter(|_| limit > 0) else { return Ok(SearchResult::default()) };
+    let mut kept = SearchHits::default();
     let mut st = c.prepare_cached("SELECT i.rowid, i.kind FROM fts JOIN items i ON i.rowid = fts.rowid WHERE fts MATCH ?1 AND i.server = sid() ORDER BY rank")?;
     let mut rows = st.query([&q])?;
     let mut left = Undecodable::new("search");
     while let Some(r) = rows.next()? {
-        let read = || -> rusqlite::Result<(i64, i64)> { Ok((r.get(0)?, r.get(1)?)) };
-        let Some((rowid, kind)) = left.kept(read())? else { continue };
-        if let Some(of_kind) = kept.get_mut(kind as usize).filter(|k| k.len() < limit as usize) {
-            of_kind.push(rowid);
-        }
-        if kept.iter().all(|k| k.len() >= limit as usize) {
+        if left.kept(kept.keep(r, limit))? == Some(true) {
             break;
         }
     }
-    let [artists, albums, songs] = kept;
-    Ok(SearchResult {
-        artists: load(c, items::LOAD_ARTIST, &artists, items::artist)?,
-        albums: load(c, items::LOAD_ALBUM, &albums, items::album)?,
-        songs: load(c, items::LOAD_SONG, &songs, items::song)?,
-        playlists: Vec::new(),
-    })
+    kept.load(c)
+}
+
+/// One result per indexed source, in `sources` order. None when the sources must be searched separately.
+pub fn search_sources(c: &mut Connection, sources: &[&str], query: &str, limit: u32) -> rusqlite::Result<Option<Vec<SearchResult>>> {
+    let Some(q) = fts_query(query).filter(|_| limit > 0) else { return Ok(Some(vec![SearchResult::default(); sources.len()])) };
+    // Keep the rowids and their contents in one read snapshot even if a member reindexes meanwhile.
+    let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
+    // Normally FTS ranks the whole file before the server filter. After ANALYZE a member's
+    // query can start from the items index instead, breaking rank ties in a different order.
+    if tx.prepare_cached("SELECT 1 FROM sqlite_schema WHERE name='sqlite_stat1'")?.exists([])? {
+        return Ok(None);
+    }
+    let mut kept = vec![SearchHits::default(); sources.len()];
+    let mut remaining = sources.len();
+    {
+        let mut st = tx.prepare_cached(
+            "WITH members AS MATERIALIZED (SELECT key, value FROM json_each(?2))
+             SELECT i.rowid, i.kind, m.key FROM fts JOIN items i ON i.rowid = fts.rowid
+             CROSS JOIN members m ON m.value = i.server WHERE fts MATCH ?1 ORDER BY rank",
+        )?;
+        let mut rows = st.query(params![q, serde_json::to_string(sources).expect("profile ids are strings")])?;
+        let mut left = Undecodable::new("search");
+        while let Some(r) = rows.next()? {
+            let member = r.get::<_, i64>(2)? as usize;
+            if left.kept(kept[member].keep(r, limit))? == Some(true) {
+                remaining -= 1;
+                if remaining == 0 {
+                    break;
+                }
+            }
+        }
+    }
+    let found = kept.into_iter().map(|hits| hits.load(&tx)).collect::<rusqlite::Result<_>>()?;
+    tx.commit()?;
+    Ok(Some(found))
+}
+
+#[derive(Clone, Default)]
+struct SearchHits {
+    kinds: [Vec<i64>; 3],
+}
+
+impl SearchHits {
+    /// True only on the row that fills the last kind.
+    fn keep(&mut self, r: &rusqlite::Row, limit: u32) -> rusqlite::Result<bool> {
+        let kind: i64 = r.get(1)?;
+        let limit = limit as usize;
+        let Some(rows) = self.kinds.get_mut(kind as usize).filter(|k| k.len() < limit) else { return Ok(false) };
+        rows.push(r.get(0)?);
+        Ok(rows.len() == limit && self.kinds.iter().all(|k| k.len() == limit))
+    }
+
+    fn load(self, c: &Connection) -> rusqlite::Result<SearchResult> {
+        let [artists, albums, songs] = self.kinds;
+        Ok(SearchResult {
+            artists: load(c, items::LOAD_ARTIST, &artists, items::artist)?,
+            albums: load(c, items::LOAD_ALBUM, &albums, items::album)?,
+            songs: load(c, items::LOAD_SONG, &songs, items::song)?,
+            playlists: Vec::new(),
+        })
+    }
 }
 
 /// The items at `rowids`, in that order, read by `sql` and `read`.

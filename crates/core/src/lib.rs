@@ -467,8 +467,7 @@ impl Core {
             return Ok(found);
         }
         let mut found = db::search(&self.db.lock(), &query, limit)?;
-        found.playlists = search::matching_playlists(self.cached_playlists_own(), &query);
-        found.playlists.truncate(limit as usize);
+        found.playlists = self.local_playlists(&query, limit);
         Ok(found)
     }
 
@@ -613,6 +612,12 @@ impl Core {
 }
 
 impl Core {
+    fn local_playlists(&self, query: &str, limit: u32) -> Vec<Playlist> {
+        let mut found = search::matching_playlists(self.cached_playlists_own(), query);
+        found.truncate(limit as usize);
+        found
+    }
+
     /// Playlists known locally without network I/O: nori's own mixed playlists plus cached server or
     /// local playlists across every source of the profile.
     pub(crate) fn cached_playlists(&self) -> Vec<Playlist> {
