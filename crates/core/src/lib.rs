@@ -215,6 +215,8 @@ pub struct Core {
     server: RwLock<api::Server>,
     /// The downloads table in memory and the platform's download reports (transfers.rs).
     downloads: Arc<transfers::Downloads>,
+    /// One automatic sync at a time for the playlists kept in these rows.
+    kept_sync: Arc<futures_util::lock::Mutex<()>>,
     /// What the platform's stream cache holds whole (cached.rs).
     cached: cached::Cached,
     /// What the station playing announced last that the library has a cover for, and that cover (radio.rs).
@@ -398,11 +400,13 @@ impl Core {
             opened => opened,
         };
         let (db, board) = opened?;
+        let kept_sync = transfers::kept_sync_lock(&db, &server);
         #[cfg(feature = "neural-beats")]
         automix::remove_downloaded_weights(&db_path);
         let db = Arc::new(Mutex::new(db));
         let core = Arc::new(Core {
             downloads: Arc::new(transfers::Downloads::load(&db, &server)?),
+            kept_sync,
             cached: Default::default(),
             id: server,
             db,
@@ -467,8 +471,7 @@ impl Core {
             return Ok(found);
         }
         let mut found = db::search(&self.db.lock(), &query, limit)?;
-        found.playlists = search::matching_playlists(self.cached_playlists_own(), &query);
-        found.playlists.truncate(limit as usize);
+        found.playlists = self.local_playlists(&query, limit);
         Ok(found)
     }
 
@@ -613,6 +616,12 @@ impl Core {
 }
 
 impl Core {
+    fn local_playlists(&self, query: &str, limit: u32) -> Vec<Playlist> {
+        let mut found = search::matching_playlists(self.cached_playlists_own(), query);
+        found.truncate(limit as usize);
+        found
+    }
+
     /// Playlists known locally without network I/O: nori's own mixed playlists plus cached server or
     /// local playlists across every source of the profile.
     pub(crate) fn cached_playlists(&self) -> Vec<Playlist> {

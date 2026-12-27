@@ -273,14 +273,6 @@ class Library(
         lifted { client.lyricsFor(ItemKey(song.source, song.id), shown) }
     }.buffer(Channel.UNLIMITED).flowOn(Dispatchers.IO)
 
-    /**
-     * [found], [song]'s lyrics, a step sooner ([dir] > 0) or later (< 0), or back to the timing the core
-     * checked them to (0); kept by the core for these words (`Core::lyrics_nudge`).
-     */
-    suspend fun lyricsNudge(song: ItemKey, found: FoundLyrics, dir: Int): FoundLyrics = withContext(Dispatchers.IO) {
-        core.lyricsNudge(song, LyricsPick(found.lyrics, found.source), dir).let { FoundLyrics(it.lyrics, it.origin) }
-    }
-
     // ---- local only: history, mixes, smart playlists (all computed in the Rust core from the index) ----
 
     suspend fun clearHistory() = withContext(Dispatchers.IO) { core.historyClear() }
@@ -301,7 +293,9 @@ class Library(
     /** What an artist, album or playlist plays, from the profile's source it comes from (null: its own; the core's `*_songs_in`). */
     suspend fun artistSongs(artistId: String, source: String?): List<Song> = withContext(Dispatchers.IO) { lifted { client.artistSongsIn(source, artistId) } }
     suspend fun albumSongs(albumId: String, source: String?): List<Song> = withContext(Dispatchers.IO) { lifted { client.albumSongsIn(source, albumId) } }
-    suspend fun playlistSongs(playlist: Playlist): List<Song> = withContext(Dispatchers.IO) { lifted { client.playlistSongsAt(playlist.id, dev.nori.music.ffi.playlistAt(playlist)) } }
+    suspend fun playlistSongs(playlist: Playlist, owner: Client? = null): List<Song> = withContext(Dispatchers.IO) {
+        lifted { (owner ?: client).playlistSongsAt(playlist.id, dev.nori.music.ffi.playlistAt(playlist)) }
+    }
 
     suspend fun shuffleAll(): List<Song> = withContext(Dispatchers.IO) { lifted { client.shuffleAll() } }
     /** The songs list's Shuffle: random songs of those [starredOnly] and [filter] keep, and what they play from (the core's `shuffle_listed`). */

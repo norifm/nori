@@ -505,6 +505,8 @@ pub struct Parts {
     /// Goes up with every queue started or song picked: a Play whose songs come after a later pick plays
     /// nothing ([`Handle::play_later`]).
     plays: std::sync::atomic::AtomicU64,
+    /// Closing and appending songs must not overlap. The next profile reuses the queue.
+    closed: parking_lot::Mutex<bool>,
     /// The download [`Said::DownloadAsk`] asked about, waiting for an answer.
     download_asked: parking_lot::Mutex<Option<AskedDownload>>,
     /// The sound pages in sight ([`Parts::sound_page`]).
@@ -748,6 +750,7 @@ impl Session {
             covers,
             covers_kept: Arc::default(),
             plays: Default::default(),
+            closed: Default::default(),
             download_asked: parking_lot::Mutex::default(),
             bytes,
             level,
@@ -823,6 +826,7 @@ impl Session {
 
     /// Saves the queue and stops the engine and the remote, which sends what it still has meanwhile.
     fn end(&self) {
+        *self.closed.lock() = true;
         #[cfg(feature = "desktop")]
         if let Some(m) = &self.media {
             m.mpris.serve(None);
@@ -1202,12 +1206,15 @@ impl Handle {
 
     /// Adds songs after the current one (`next`) or at the end, on the device playing.
     pub fn enqueue(&self, songs: Vec<Song>, next: bool) {
-        self.add(songs, next);
+        let closed = self.closed.lock();
+        if !*closed {
+            self.add(songs, next);
+        }
     }
 
     /// Enqueues an album, playlist or artist once fetched.
     pub fn enqueue_later(&self, what: Fetch, next: bool) {
-        self.fetched(what, move |me, songs| me.add(songs, next));
+        self.fetched(what, move |me, songs| me.enqueue(songs, next));
     }
 
     /// The account's active device while it is another one, which the player shows and every control

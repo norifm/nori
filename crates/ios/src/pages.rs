@@ -5,7 +5,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::ffi::{c_char, CString};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use nori_core::browse::{
     AlbumOrder, album_sorts, artist_rows, artist_sort_direction, artist_sort_kept, artist_sort_saved, artist_sorts, home_row_more, home_row_page,
@@ -169,6 +169,8 @@ struct Part {
 /// them as shown, so a tap, Play and the song menus take them as seen. Only a change to the playlist,
 /// or keeping it downloaded, needs its own order back, through `places`.
 struct ListOrder {
+    /// A page read may deliver its list after a reopen forgot the previous client's lists.
+    owner: Weak<nori_core::client::Client>,
     filling: bool,
     playlist: Playlist,
     order: PlaylistSongOrder,
@@ -660,13 +662,14 @@ fn genre_page(token: u64, name: &str, songs: Vec<Song>, shelves: Option<GenreShe
 
 /// A playlist's page: its head, and its songs in the order picked for it, kept for `token`. `whole`: they are all
 /// it holds, not only those downloaded, whose rows are not the playlist's own to change.
-fn playlist_page(client: &Arc<nori_core::client::Client>, token: u64, v: &nori_core::PlaylistDetail, prefs: HashMap<String, String>, show_notes: bool, whole: bool) -> Value {
+pub(super) fn playlist_page(client: &Arc<nori_core::client::Client>, token: u64, v: &nori_core::PlaylistDetail, prefs: HashMap<String, String>, show_notes: bool, whole: bool) -> Value {
     let pl = &v.playlist;
     let editable = (whole && playlist_editable(client, pl)).then(|| pl.clone());
     let imported = v.imported && editable.is_some();
     let at = nori_core::sources::playlist_at(pl);
     let kept = matches!(at, nori_core::sources::PlaylistAt::Source { .. } if whole).then(|| pl.id.clone());
     let (songs, mut order, sorts) = in_kept_order(&v.songs, pl, prefs);
+    order.owner = Arc::downgrade(client);
     order.filling = v.filling;
     let reorderable = editable.is_some() && songs.len() > 1 && !order.filling && order.order.is_own();
     let section = songs_section("songs", &songs, 0);
@@ -2348,16 +2351,37 @@ pub unsafe extern "C" fn nori_ios_search_pick(key: *const c_char) {
     })
 }
 
+/// Only a whole-list append needs the pages that have not arrived yet.
+fn filling_playlist(order: &ListOrder, index: i32) -> Option<Fetch> {
+    (index < 0 && order.filling).then(|| Fetch::filling_playlist(&order.playlist, order.order))
+}
+
 /// Adds song `index` of list `list` (or all of them for -1) next or at the end.
 #[no_mangle]
 pub extern "C" fn nori_ios_enqueue_list(list: u64, index: i32, next: i32) {
     nori_core::door::door(|| {
-        let songs = match usize::try_from(index) {
-            Ok(i) => list_song(list, i).map(|s| vec![s]),
-            Err(_) => list_songs(list).map(|l| l.0),
-        };
-        let Some(songs) = songs else { return };
-        with_session(|s| s.enqueue(songs, next != 0));
+        with_session(|s| {
+            let lists = lock(&LISTS);
+            let Some(l) = lists.iter().find(|l| l.id == list) else { return };
+            if let Some(order) = &l.order {
+                if !order.owner.ptr_eq(&Arc::downgrade(&s.client)) {
+                    return;
+                }
+                if let Some(fetch) = filling_playlist(order, index) {
+                    drop(lists);
+                    s.enqueue_later(fetch, next != 0);
+                    return;
+                }
+            }
+            let songs = match usize::try_from(index) {
+                Ok(i) => l.songs.get(i).map(|song| vec![song.clone()]),
+                Err(_) => Some(l.songs.clone()),
+            };
+            drop(lists);
+            if let Some(songs) = songs {
+                s.enqueue(songs, next != 0);
+            }
+        });
     })
 }
 
@@ -3211,7 +3235,7 @@ fn in_kept_order(songs: &[Song], playlist: &Playlist, prefs: HashMap<String, Str
     let ordered = playlist_songs_in_order(songs, order);
     let shown = ordered.places.iter().map(|&i| songs[i as usize].clone()).collect();
     let sorts = playlist_song_orders(order, &ordered.sorts);
-    (shown, ListOrder { filling: false, playlist: playlist.clone(), order, places: ordered.places }, sorts)
+    (shown, ListOrder { owner: Weak::new(), filling: false, playlist: playlist.clone(), order, places: ordered.places }, sorts)
 }
 
 /// A playlist's orders, as [`nori_ios_sorts`] gives a list's: every order turns around, so `ways` has the
@@ -3950,8 +3974,16 @@ mod tests {
         let ids = |songs: &[Song]| songs.iter().map(|s| s.id.clone()).collect::<Vec<_>>();
         assert_eq!(ids(&shown), ["b", "c", "a"], "A to Z by title");
         assert_eq!((&sorts["now"], &sorts["ways"][1]), (&json!("title"), &json!(1)));
+        assert_eq!(filling_playlist(&order, -1), None, "a complete list needs no fetch");
         let list = keep(List { id: 0, token: 72, songs: shown, origin: None, editable: Some(playlist.clone()), kept: Some("p".into()), order: Some(order), parts: Vec::new() });
         assert_eq!(ids(&list_songs(list).unwrap().0), ["b", "c", "a"], "Play and a tap take the songs as shown");
+        let other = Playlist { source: Some("other".into()), ..playlist.clone() };
+        let reversed = keep_playlist_order(&mut prefs, other.clone(), PlaylistSongSort::Custom);
+        let (_, mut order, _) = in_kept_order(&own[..2], &other, prefs.clone());
+        order.filling = true;
+        assert!(reversed.reversed);
+        assert_eq!(filling_playlist(&order, 0), None, "a single row needs no fetch");
+        assert_eq!(filling_playlist(&order, -1), Some(Fetch::SortedPlaylist("p".into(), nori_host::PlaylistAt::Source { source: Some("other".into()) }, reversed)));
         assert_eq!(list_edits(list, 0), [PlaylistEdit::Remove]);
         assert!(list_move(list, 2, 0).is_none());
         let change = nori_host::session::PlaylistChange::Edit { songs: vec!["a".into(), "b".into(), "c".into()], index: 1, edit: PlaylistEdit::Remove };

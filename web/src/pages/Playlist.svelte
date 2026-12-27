@@ -4,7 +4,7 @@
   // the menu and the edits only where the account may change
   // it (the core's `playlist_editable`). Deleting asks first. Its head shows at once from what the card that
   // opened it knew (`known`).
-  import { untrack } from "svelte";
+  import { onDestroy, untrack } from "svelte";
   import { ask, readShowing } from "../rpc";
   import { hostConfig } from "../state/hostConfig.svelte";
   import { known } from "../state/known";
@@ -13,6 +13,7 @@
   import { library } from "../state/library.svelte";
   import { changePlaylist, playlistActions, itemMark } from "../state/menus";
   import { player } from "../state/player.svelte";
+  import { playlistRows, type Ordered, type SongOrder } from "../state/playlistRows";
   import { remote } from "../state/remote.svelte";
   import { go } from "../state/route.svelte";
   import { ui, type Item } from "../state/ui.svelte";
@@ -29,7 +30,7 @@
   import SongList from "../ui/SongList.svelte";
 
   let { id, source, mixed = false }: { id: string; source?: string; mixed?: boolean } = $props();
-  type PlaylistRead = { m3u?: boolean; playlist: Playlist; songs: Song[]; seconds: number; total: number; filling: boolean; imported: boolean };
+  type PlaylistRead = { profile: string; m3u?: boolean; playlist: Playlist; songs: Song[]; seconds: number; total: number; filling: boolean; imported: boolean };
   /** `marks`: the favorites (`library.marks`) it was read after. */
   type Shown = PlaylistRead & { tools: string[]; marks: number };
   const page = reading(
@@ -59,10 +60,9 @@
   });
   /** The playlist's own list, in its own order: what its changes name rows of. */
   const songs = $derived(data?.songs ?? []);
-  type SongOrder = { name: string; reversed: boolean; own: boolean; way: string; all: string[]; places: number[] };
   /** The order the songs show and play in (the core's `playlist_song_order`, kept per playlist), found for the
    * list `of`; `rows` its songs in that order. Until a newer list's is found, the last one's stays shown. */
-  let ordered = $state.raw<{ of: Song[]; order?: SongOrder; rows: Song[] }>();
+  let ordered = $state.raw<Ordered>();
   /** `of` in the order kept, or with `pick` that order picked; in its own order, with no choice, if the core
    * can't tell. Only the fields the orders compare are sent. */
   const orderOf = async (playlist: Playlist, of: Song[], pick?: string) => {
@@ -74,14 +74,10 @@
       return { of, rows: of };
     }
   };
+  const ordering = playlistRows(orderOf, (result) => (ordered = result), player, () => library.opened);
+  onDestroy(() => void ordering.load());
   $effect(() => {
-    const [playlist, all] = [data?.playlist, songs];
-    if (!playlist) return void (ordered = undefined);
-    let gone = false;
-    void orderOf(playlist, all).then((o) => !gone && (ordered = o));
-    return () => {
-      gone = true;
-    };
+    void ordering.load(data);
   });
   // When a song became a favorite comes only with the playlist, so it is read again once favorites changed while
   // its songs are in that order, or while that order is not offered yet (no song had such a date). So is one
@@ -95,9 +91,8 @@
     get order() {
       return ordered?.order;
     },
-    async choose(name: string) {
-      const [playlist, of] = [data?.playlist, ordered?.of];
-      if (playlist && of) ordered = await orderOf(playlist, of, name);
+    choose(name: string) {
+      return ordering.load(data, name);
     },
   };
   /** The songs as shown; the playlist's own order while its row edits move them where they are seen. */
@@ -214,7 +209,7 @@
       {/snippet}
       {#snippet actions()}
         {#if remote.jam?.guest}{:else if seals}<Seal what="playlist" id={pl.id} source={at.source} on={playlistSeal(pl)} />{/if}
-        {#if data}<PageTools tools={data.tools} {songs} onsync={() => void sync()} share={{ kind: "Playlist", id: data.playlist.id, source: data.playlist.source ?? undefined, title: data.playlist.name, line: data.playlist.owner ?? "", cover: data.playlist.cover ?? "" }} />{/if}
+        {#if data}<PageTools tools={data.tools} onqueue={ordering.enqueue} onsync={() => void sync()} share={{ kind: "Playlist", id: data.playlist.id, source: data.playlist.source ?? undefined, title: data.playlist.name, line: data.playlist.owner ?? "", cover: data.playlist.cover ?? "" }} />{/if}
         {#if data && pl.editable}<button class="glyph" aria-label={W.more} title={W.more} onclick={more}><Icon name="more-horiz" /></button>{/if}
       {/snippet}
     </Hero>

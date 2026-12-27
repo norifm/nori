@@ -1341,6 +1341,182 @@ pub(crate) mod tests {
         assert_eq!(nori_transfers::kept::kept(&mut c.core.db.lock()).unwrap(), ["p1"]);
     }
 
+    const KEPT_PAIR: &str = r#"{"subsonic-response":{"status":"ok","playlists":{"playlist":[{"id":"p","name":"p"},{"id":"q","name":"q"}]}}}"#;
+
+    fn playlist_holds(wire: &crate::client::tests::Fake, id: &str, songs: &[&str]) {
+        let entry: Vec<_> = songs.iter().map(|song| serde_json::json!({"id": song, "title": song})).collect();
+        let reply = serde_json::json!({"subsonic-response": {"status": "ok", "playlist": {"id": id, "name": id, "entry": entry}}});
+        let route = format!("id={id}");
+        wire.unroute(&route);
+        wire.route(&route, &reply.to_string());
+    }
+
+    fn kept_pair() -> (Arc<Client>, Arc<crate::client::tests::Fake>) {
+        let (c, wire) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
+        wire.route("getPlaylists", KEPT_PAIR);
+        for id in ["p", "q"] {
+            c.core.download_playlist(id.into(), vec![Song::only_id(id.into())]).unwrap();
+            playlist_holds(&wire, id, &[id]);
+        }
+        c.core.download_settle(vec![ItemKey::own("p"), ItemKey::own("q")], vec![true; 2]).unwrap();
+        (c, wire)
+    }
+
+    #[test]
+    fn a_kept_playlist_edit_survives_sync_waiting_for_another_playlist() {
+        use crate::sources::{PlaylistChange, PlaylistChanged};
+        use futures_util::FutureExt;
+        let (c, wire) = kept_pair();
+        *wire.held_route.lock() = Some("id=q".into());
+        let mut sync = std::pin::pin!(c.kept_playlists_sync(crate::transfers::KeptCheck::Opened));
+        assert!(sync.as_mut().now_or_never().is_none());
+        assert!(wire.asked().last().unwrap().contains("id=q"));
+
+        wire.route("updatePlaylist", crate::client::tests::OK);
+        playlist_holds(&wire, "p", &["p", "new"]);
+        let playlist = crate::Playlist { id: "p".into(), name: "p".into(), owner: Some("u".into()), ..Default::default() };
+        let add = PlaylistChange::Add { songs: vec![Song::only_id("new".into())] };
+        let PlaylistChanged::Done { kept } = block(c.clone().playlist_change(playlist, add)).unwrap() else { panic!("refused") };
+        assert_eq!(kept.queued.fresh, [ItemKey::own("new")]);
+        c.core.download_settle(kept.queued.fresh, vec![true]).unwrap();
+        wire.release();
+        assert_eq!(block(sync).unwrap(), Default::default());
+        let offline = c.core.downloaded_playlist("p".into(), None, false).unwrap().unwrap();
+        assert_eq!(offline.songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["p", "new"]);
+    }
+
+    /// The server has dropped x from p. Stop a sync before q answers or fails to save.
+    fn pair_losing_x() -> (Arc<Client>, Arc<crate::client::tests::Fake>) {
+        let (c, wire) = kept_pair();
+        c.core.download_playlist("p".into(), vec![Song::only_id("p".into()), Song::only_id("x".into())]).unwrap();
+        c.core.download_settle(vec![ItemKey::own("x")], vec![true]).unwrap();
+        (c, wire)
+    }
+
+    fn canceled_kept_sync() -> (Arc<Client>, Arc<crate::client::tests::Fake>) {
+        use futures_util::FutureExt;
+        let (c, wire) = pair_losing_x();
+        *wire.held_route.lock() = Some("id=q".into());
+        assert!(c.kept_playlists_sync(crate::transfers::KeptCheck::Opened).now_or_never().is_none());
+        assert!(wire.asked().last().unwrap().contains("id=q"));
+        wire.release();
+        (c, wire)
+    }
+
+    #[test]
+    fn a_failed_kept_playlist_retry_waits_for_the_destination_before_removing_downloads() {
+        for destination in [Some(&["q", "x"][..]), Some(&["q"][..]), None] {
+            let (c, wire) = canceled_kept_sync();
+            let sync = || block(c.kept_playlists_sync(crate::transfers::KeptCheck::Opened)).unwrap();
+            wire.unroute("id=q");
+            wire.fail(crate::transport::FailureKind::Connect);
+            assert_eq!(sync(), Default::default());
+
+            if let Some(songs) = destination {
+                playlist_holds(&wire, "q", songs);
+                if songs.contains(&"x") {
+                    assert_eq!(sync(), Default::default(), "x moved to q");
+                    let offline = c.core.downloaded_playlist("q".into(), None, false).unwrap().unwrap();
+                    assert_eq!(offline.songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["q", "x"]);
+                    playlist_holds(&wire, "q", &["q"]);
+                }
+                assert_eq!(sync().gone, [ItemKey::own("x")]);
+            } else {
+                wire.unroute("getPlaylists");
+                wire.route("getPlaylists", r#"{"subsonic-response":{"status":"ok","playlists":{"playlist":[{"id":"p","name":"p"}]}}}"#);
+                assert_eq!(sync().gone, [ItemKey::own("q"), ItemKey::own("x")]);
+            }
+            assert_eq!(sync(), Default::default());
+        }
+    }
+
+    #[test]
+    fn another_sources_list_cannot_finish_an_interrupted_kept_playlist_sync() {
+        let (c, wire) = canceled_kept_sync();
+        c.core.source_added("yt".into(), crate::providers::fake::source(String::new(), "yt")).unwrap();
+        wire.unroute("getPlaylists");
+        wire.fail(crate::transport::FailureKind::Connect);
+        let retry = block(c.kept_playlists_sync(crate::transfers::KeptCheck::Opened));
+        assert!(retry.is_err(), "{retry:?}");
+        assert_eq!(nori_transfers::kept::kept(&mut c.core.db.lock()).unwrap(), ["p", "q"]);
+    }
+
+    #[test]
+    fn an_unreadable_kept_playlist_delays_only_its_members_removals() {
+        let (_dir, group, a, b) = crate::sources::tests::saved_group();
+        for (id, wire) in [("a", &a), ("b", &b)] {
+            let member = group.core.source(id).unwrap();
+            member.core.download_playlist("p".into(), vec![]).unwrap();
+            member.core.download_playlist("q".into(), vec![Song::only_id("x".into())]).unwrap();
+            wire.route("getPlaylists", KEPT_PAIR);
+        }
+        a.fail(crate::transport::FailureKind::Connect);
+        playlist_holds(&a, "q", &["new"]);
+        playlist_holds(&b, "p", &[]);
+        playlist_holds(&b, "q", &[]);
+        let change = block(group.kept_playlists_sync(crate::transfers::KeptCheck::Opened)).unwrap();
+        assert_eq!(change.queued.fresh, [ItemKey { source: Some("a".into()), id: "new".into() }]);
+        assert_eq!(change.gone, [ItemKey { source: Some("b".into()), id: "x".into() }]);
+    }
+
+    #[test]
+    fn an_older_kept_playlist_sync_cannot_finish_a_newer_move() {
+        use crate::transfers::KeptCheck::Opened;
+        use futures_util::FutureExt;
+        let (dir, group, wire, _) = crate::sources::tests::saved_group();
+        let first = group.core.source("a").unwrap();
+        first.core.download_playlist("p".into(), vec![Song::only_id("x".into())]).unwrap();
+        first.core.download_settle(vec![ItemKey::own("x")], vec![true]).unwrap();
+        first.core.download_playlist("q".into(), vec![]).unwrap();
+        wire.route("getPlaylists", KEPT_PAIR);
+        playlist_holds(&wire, "p", &["x"]);
+        playlist_holds(&wire, "q", &[]);
+        *wire.held_route.lock() = Some("id=q".into());
+        let mut old = std::pin::pin!(first.kept_playlists_sync(Opened));
+        assert!(old.as_mut().now_or_never().is_none());
+        assert!(wire.asked().last().unwrap().contains("id=q"));
+
+        // The same profile can open again on a different connection to the same rows.
+        let saved = crate::settings::SavedServer { id: "a".into(), url: "http://a".into(), user: "u".into(), password: "p".into(), ..Default::default() };
+        let second = group.core.clone().open_source(dir.join("nori.db").display().to_string(), saved, wire.clone(), crate::covers::CoverNet::new()).unwrap();
+        playlist_holds(&wire, "p", &[]);
+        let mut new = std::pin::pin!(second.kept_playlists_sync(Opened));
+        assert!(new.as_mut().now_or_never().is_none());
+        wire.release();
+        assert_eq!(block(old).unwrap(), Default::default());
+        playlist_holds(&wire, "q", &["x"]);
+        assert_eq!(block(new).unwrap(), Default::default());
+        playlist_holds(&wire, "q", &[]);
+        assert_eq!(block(second.kept_playlists_sync(Opened)).unwrap().gone, [ItemKey::own("x")]);
+    }
+
+    #[test]
+    fn a_canceled_kept_playlist_sync_cannot_claim_a_new_standalone_download() {
+        let (c, _wire) = canceled_kept_sync();
+        let x = ItemKey::own("x");
+        c.core.download_settle(vec![x.clone()], vec![false]).unwrap();
+        let queued = c.core.download_queue(vec![Song::only_id("x".into())]).unwrap();
+        assert_eq!(queued.fresh, std::slice::from_ref(&x));
+        c.core.download_settle(queued.fresh, vec![true]).unwrap();
+        c.core.download_playlist("q".into(), vec![Song::only_id("q".into()), Song::only_id("x".into())]).unwrap();
+        assert_eq!(block(c.kept_playlists_sync(crate::transfers::KeptCheck::Opened)).unwrap(), Default::default());
+        assert!(c.core.download_finished(&x).unwrap());
+    }
+
+    #[test]
+    fn a_kept_playlist_sync_retries_removal_after_a_database_error() {
+        let (c, _wire) = pair_losing_x();
+        let sync = || block(c.kept_playlists_sync(crate::transfers::KeptCheck::Opened));
+        c.core.db.lock().execute_batch(
+            "CREATE TEMP TRIGGER fail_q BEFORE UPDATE ON kept_songs WHEN new.playlist='q'
+             BEGIN SELECT RAISE(ABORT, 'q failed'); END;",
+        ).unwrap();
+        assert!(sync().is_err());
+        c.core.db.lock().execute_batch("DROP TRIGGER fail_q").unwrap();
+        assert_eq!(sync().unwrap().gone, [ItemKey::own("x")]);
+        assert_eq!(sync().unwrap(), Default::default());
+    }
+
     /// Keeping up a playlist edited here reads it once: its open page and the "Add to playlist" picker
     /// show that answer. One that fails, or holds no playlist, lets no download go.
     #[test]

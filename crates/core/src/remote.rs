@@ -1124,13 +1124,14 @@ struct PendingCast {
     from: String,
     command: u64,
     stop_here: bool,
+    accepted: bool,
     wait: CastWait,
 }
 
 enum CastWait {
     Jam,
-    Direct,
-    Forwarded { accepted: bool, previous: Option<u64> },
+    Direct { previous: Option<u64>, rev: u64, index: u32 },
+    Forwarded { previous: Option<u64> },
     Refused,
 }
 
@@ -1751,6 +1752,17 @@ impl Mirrored {
         self.since.is_none() && self.digest.is_none() && !self.pages.is_empty() && self.pages.iter().all(Option::is_some)
     }
 
+    /// Older players can acknowledge a replacement while still showing their previous queue.
+    /// Compare every turn with the list we sent, including duplicate songs and their sources.
+    fn has_queue(&self, session: &crate::queue::Session, rev: u64) -> bool {
+        self.whole() && session.playlist(|p| {
+            p.rev() == rev && p.len() == self.pages.len() && p.play_order().zip(self.pages.iter().flatten()).all(|(index, entry)| {
+                let key = &p.ids()[index];
+                entry.index as usize == index && entry.id == key.id && entry.source == key.source
+            })
+        })
+    }
+
     /// Lets go of the queue from before an edit once the newer one is whole, or when it is no longer the
     /// queue `window` shows part of (another one was started): that one is returned.
     fn settle_pages(&mut self, window: &[Entry]) -> Option<(u64, Vec<Entry>)> {
@@ -1921,7 +1933,12 @@ enum Becomes {
     Handed,
     /// Playback was handed to it by command `id` as `state`, as of `at` (this device's clock): shown so
     /// until it plays that.
-    HandedAs { id: u64, state: Box<DeviceState>, at: i64, by: Option<String> },
+    HandedAs { id: u64, state: Box<DeviceState>, at: i64, by: HandedBy },
+}
+
+enum HandedBy {
+    Here { rev: u64, index: u32, whole: bool },
+    Device(String),
 }
 
 /// The queue asked for, by command `id`, after this device took its controls back from `from`.
@@ -2712,7 +2729,7 @@ impl Inner {
         self.offer_taken() || self.hosted_there().is_some()
     }
 
-    fn take_cast(&mut self, now: i64) -> Option<Box<PendingCast>> {
+    fn take_cast(&mut self, now: i64, session: &crate::queue::Session) -> Option<Box<PendingCast>> {
         let mirror = self.active.mirror()?;
         let pending = mirror.pending_cast.as_ref()?;
         if now >= pending.until || self.active.taking().is_some() || self.handed_at_rev.is_some() {
@@ -2722,11 +2739,22 @@ impl Inner {
         let ready = match pending.wait {
             CastWait::Refused => false,
             CastWait::Jam => self.jam_arrived(),
-            CastWait::Direct => self.state_of(&mirror.id)?.0.received_queue.as_ref()
-                .is_some_and(|o| o.from == pending.from && o.id == pending.command),
+            CastWait::Direct { previous, rev, index } => {
+                let state = self.state_of(&mirror.id)?.0;
+                let ours = |o: &Obeyed| o.from == pending.from && o.id == pending.command;
+                match &state.received_queue {
+                    Some(receipt) => ours(receipt),
+                    None => pending.accepted && state.obeyed.iter().any(ours)
+                        && mirror.handed_at.is_some_and(|(instance, seq)| instance == state.instance && state.seq > seq)
+                        && previous.is_some_and(|before| state.rev > before)
+                        && state.jam.is_none() && state.handed_to.is_none()
+                        && mirror.pages_of == Some((state.rev, state.len))
+                        && state.index == Some(index) && mirror.has_queue(session, rev),
+                }
+            }
             // The sender assigns its own command ID. Both its acceptance of this request and a
             // fresh queue from that sender must arrive, in either order.
-            CastWait::Forwarded { accepted, previous } => accepted && self.state_of(&mirror.id)?.0.received_queue.as_ref()
+            CastWait::Forwarded { previous } => pending.accepted && self.state_of(&mirror.id)?.0.received_queue.as_ref()
                 .is_some_and(|o| o.from == pending.from && Some(o.id) != previous),
         };
         if !ready { return None }
@@ -3163,7 +3191,7 @@ impl Remote {
                 let id = self.next_id();
                 let shown = self.inner.lock().active.mirror().and_then(|m| Some((m.shown.clone()?, m.shown_at())));
                 let how = match shown {
-                    Some((state, at)) => Becomes::HandedAs { id, state: Box::new(DeviceState { handed_to: None, obeyed: Vec::new(), ..state }), at, by: Some(a.clone()) },
+                    Some((state, at)) => Becomes::HandedAs { id, state: Box::new(DeviceState { handed_to: None, obeyed: Vec::new(), ..state }), at, by: HandedBy::Device(a.clone()) },
                     None if cast => return self.refused_by(&d, Refusal::Stale),
                     None => Becomes::Handed,
                 };
@@ -5676,19 +5704,21 @@ impl Remote {
             let mirror = to.map(|id| {
                 let mut m = Mirrored { handed_at, ..i.mirror_of(id, self.now()) };
                 if let Becomes::HandedAs { id, state, at, by } = how {
-                    let from = by.as_ref().unwrap_or(&self.id);
-                    let wait = if i.jams() || i.hosted_there().is_some() {
-                        CastWait::Jam
-                    } else {
-                        match &by {
-                            None => CastWait::Direct,
-                            Some(_) => {
-                                let previous = i.state_of(&m.id).and_then(|(s, _)| s.received_queue.as_ref()).filter(|o| o.from == *from).map(|o| o.id);
-                                CastWait::Forwarded { accepted: false, previous }
-                            }
+                    let dest = i.state_of(&m.id).map(|(s, _)| s);
+                    let (by, wait) = match by {
+                        HandedBy::Here { rev, index, whole } => {
+                            // A shortened queue cannot be checked against the original list.
+                            let previous = dest.filter(|s| whole && s.received_queue.is_none()).map(|s| s.rev);
+                            (None, CastWait::Direct { previous, rev, index })
+                        }
+                        HandedBy::Device(from) => {
+                            let previous = dest.and_then(|s| s.received_queue.as_ref()).filter(|o| o.from == from).map(|o| o.id);
+                            (Some(from), CastWait::Forwarded { previous })
                         }
                     };
-                    m.pending_cast = Some(Box::new(PendingCast { output: None, until: self.now() + FORESEEN_US, from: from.clone(), command: id, stop_here: by.is_none(), wait }));
+                    let wait = if i.jams() || i.hosted_there().is_some() { CastWait::Jam } else { wait };
+                    let from = by.as_ref().unwrap_or(&self.id);
+                    m.pending_cast = Some(Box::new(PendingCast { output: None, until: self.now() + FORESEEN_US, from: from.clone(), command: id, stop_here: by.is_none(), accepted: false, wait }));
                     m.handed(id, state, at, by);
                 }
                 m
@@ -5887,7 +5917,7 @@ impl Remote {
                         None => gone = Some(id.clone()),
                     }
                 }
-                if let Some(pending) = i.take_cast(self.now()) {
+                if let Some(pending) = i.take_cast(self.now(), &self.client.core.session) {
                     stop_cast = pending.stop_here;
                     if let Some(output) = pending.output {
                         pressed.push((i.next_id(), id.clone(), Op::CastTo { output }));
@@ -6548,9 +6578,9 @@ impl Remote {
         };
         let session = &self.client.core.session;
         // A weighted shuffle's list is already in play order: shown shuffled, it goes as that order.
-        let (entries, index, order, shuffle, repeat) = session.playlist(|p| {
+        let (entries, index, order, shuffle, repeat, rev) = session.playlist(|p| {
             let entries: Vec<_> = p.ids().iter().cloned().zip(p.seqs().iter().copied()).collect();
-            (entries, p.current(), p.lit().then(|| p.play_order().map(|i| i as u32).collect()), p.lit(), p.repeat())
+            (entries, p.current(), p.lit().then(|| p.play_order().map(|i| i as u32).collect()), p.lit(), p.repeat(), p.rev())
         });
         let marks = session.marks();
         let Some(current) = index.or(hosts.then_some(0)) else {
@@ -6604,7 +6634,8 @@ impl Remote {
         let mut op = fitted_with(op, self.songs_most(), |rows| {
             if hosts && rows.contains(&false) { kept = Some(rows.to_vec()); }
         });
-        let Op::Replace { jam, listen, marks, .. } = &mut op else { unreachable!() };
+        let Op::Replace { jam, listen, marks, songs, .. } = &mut op else { unreachable!() };
+        let whole = songs.len() == entries.len();
         if hosts {
             *jam = Some(self.offer_jam(&to, id, kept.as_deref()).ok_or(Refusal::NotAllowed)?);
         }
@@ -6630,7 +6661,7 @@ impl Remote {
         // A nearby player can answer before the sender finishes pausing.
         // Install the mirror and queue the pause before it can reply.
         let at = handed.at_us.unwrap_or_else(|| self.now());
-        self.set_active(Some(to.clone()), Becomes::HandedAs { id, state: Box::new(handed), at, by: None });
+        self.set_active(Some(to.clone()), Becomes::HandedAs { id, state: Box::new(handed), at, by: HandedBy::Here { rev, index, whole } });
         self.player.apply(Op::Pause);
         if to == from {
             self.inner.lock().handed = transfer.map(|asked| Handed { to: to.clone(), asked, command: id, body: command.clone() });
@@ -7572,8 +7603,8 @@ fn note(i: &mut Inner, from: &str, id: u64, refusal: Option<Refusal>, now: i64) 
             if refusal.is_some() {
                 // A nearby player can refuse before cast_on attaches the output to the mirror.
                 p.wait = CastWait::Refused;
-            } else if let CastWait::Forwarded { accepted, .. } = &mut p.wait {
-                *accepted = true;
+            } else {
+                p.accepted = true;
             }
         }
     }

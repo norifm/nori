@@ -1531,6 +1531,42 @@ mod tests {
     }
 
     #[test]
+    fn a_late_playlist_page_cannot_queue_on_a_reopened_profile() {
+        use crate::pages::{forget_lists, nori_ios_enqueue_list, playlist_page};
+        let _one = one_session();
+        hear_reports();
+        let dir = nori_testdir::TempDir::new("ios-late-playlist");
+        let _close = Close;
+        let tasks = std::sync::Arc::new(nori_tasks::Native::new("ios-playlist").unwrap());
+        let open = || {
+            let (unit, out, clock) = Unit::new();
+            super::start_opening(dir.path(), profile(), Box::new(out), true, None, None, |o| {
+                super::Session::open_on(super::Open { tasks: tasks.clone(), ..o }, clock)
+            }).unwrap();
+            (unit, super::server().unwrap().0)
+        };
+        let (_first, old) = open();
+        let playlist = old.core().mixed_playlist_create("P".into(), vec![song("a"), song("b")]).unwrap();
+        let mut detail = nori_core::PlaylistDetail::new(playlist, vec![song("a")]);
+        super::close();
+        forget_lists();
+        let (_second, current) = open();
+        assert!(std::sync::Arc::ptr_eq(&old.core().session, &current.core().session));
+        // A page read may deliver its answer even after the reopen forgot the old lists.
+        let mut queue = |client, filling| {
+            detail.filling = filling;
+            let page = playlist_page(client, 82, &detail, Default::default(), true, true);
+            nori_ios_enqueue_list(page["list"].as_u64().unwrap(), -1, 0);
+            tasks.settle();
+            current.core().session.snapshot().1
+        };
+        assert_eq!(queue(&old, true), []);
+        assert_eq!(queue(&old, false), []);
+        assert_eq!(queue(&current, true), ["a", "b"].map(nori_core::ItemKey::own));
+        assert_eq!(queue(&current, false), ["a", "b", "a"].map(nori_core::ItemKey::own));
+    }
+
+    #[test]
     fn a_late_album_leaves_the_song_tapped_in_the_queue_playing() {
         use crate::pages::{keep_list, nori_ios_play_collection, nori_ios_play_list, PAGE_ALBUM};
         use std::io::{BufRead, BufReader, Write};

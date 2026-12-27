@@ -3386,7 +3386,9 @@ impl App {
 
     /// Adds the whole page to the queue.
     fn enqueue_page(&self) {
-        if !self.page_songs.is_empty() {
+        if let Some(o) = self.page_order().filter(|_| self.ui().get_page_filling()) {
+            self.on_session(|s| s.enqueue_later(Fetch::filling_playlist(&o.playlist, o.order), false));
+        } else if !self.page_songs.is_empty() {
             self.on_session(|s| s.enqueue(self.page_songs.to_vec(), false));
         }
     }

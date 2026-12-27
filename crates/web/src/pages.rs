@@ -421,7 +421,13 @@ async fn showing(mut shown: impl FnMut(String), read: impl AsyncFnOnce(&mut dyn 
 async fn playlist_page(client: &std::sync::Arc<Client>, id: String, source: Option<String>, mixed: bool, shown: &mut dyn FnMut(&Value)) -> Result<Value, JsValue> {
     let at = if mixed { nori_core::sources::PlaylistAt::Device } else { nori_core::sources::PlaylistAt::Source { source } };
     let mut last = Value::Null;
-    client.clone().read_each_playlist(id, at, |p| last = told(shown, page(client, p))).await.map_err(net_error)?;
+    // A queue action can reach the worker after it has opened a different profile.
+    let profile = client.core().session.settings.prefs(|p| p.active_server_id.clone());
+    client.clone().read_each_playlist(id, at, |p| {
+        let mut v = page(client, p);
+        v["profile"] = json!(profile);
+        last = told(shown, v);
+    }).await.map_err(net_error)?;
     Ok(last)
 }
 
