@@ -12,7 +12,7 @@ internal sealed class Want {
     data object HELD_BY_CALL : Want()
 
     /** The first jump after a pause. Its landing and the start of playback can arrive in either order. */
-    private data class Jump(val first: Long, val replaying: Boolean = false) : Want()
+    private data class Jump(val first: Long, val onLanding: Want = STOPPED) : Want()
 
     val playWhenReady: Boolean get() = this == PLAYING || this == HELD_BY_CALL
     val suppression: Int get() =
@@ -23,14 +23,13 @@ internal sealed class Want {
     /** Play, pause, seek can all precede the first play's callback. Wait for a jump after the pause. */
     fun afterLanding(number: Long): Want = when {
         this !is Jump || number < first -> this
-        replaying -> PLAYING
-        else -> STOPPED
+        else -> onLanding
     }
 
     fun afterState(previous: EngineState, now: EngineState): Want {
         val replay = previous == EngineState.ENDED && now == EngineState.PLAYING
         return when {
-            this is Jump && replaying != replay -> copy(replaying = replay)
+            this is Jump && onLanding != HELD_BY_CALL -> copy(onLanding = if (replay) PLAYING else STOPPED)
             this == STOPPED && replay -> PLAYING
             else -> this
         }
@@ -41,6 +40,10 @@ internal sealed class Want {
      * `Event::Focus`; [hold] 0 nothing, 1 a call for a while, 2 for good, a refused play too).
      */
     fun held(hold: Int, ended: Boolean = false): Want = when {
+        // Offload can still be opening when a call pauses a replay. The engine reports
+        // Paused before the hold and Playing before it releases the hold.
+        this is Jump && hold == 1 -> copy(onLanding = HELD_BY_CALL)
+        this is Jump && hold == 0 && onLanding == HELD_BY_CALL -> copy(onLanding = PLAYING)
         hold == 1 && playWhenReady -> HELD_BY_CALL
         // A refused replay is still stopped. Only a later successful jump can start it.
         hold == 2 && ended -> if (playWhenReady) STOPPED else this

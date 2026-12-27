@@ -51,6 +51,19 @@ class TransportTest {
         assertEquals(false, parked.playWhenReady)
     }
 
+    @Test fun aCallDuringAnOffloadedReplayCanEndBeforeOrAfterLanding() {
+        val replay = Want.PAUSED.afterJump(2).afterState(EngineState.ENDED, EngineState.PLAYING)
+        val interrupted = replay.afterState(EngineState.PLAYING, EngineState.PAUSED).held(1)
+        val resumed = interrupted.afterState(EngineState.PAUSED, EngineState.PLAYING).held(0)
+        assertEquals(false, resumed.afterLanding(1).playWhenReady)
+        assertEquals(Want.PLAYING, resumed.afterLanding(2))
+        assertEquals(Want.HELD_BY_CALL, interrupted.afterLanding(2))
+        assertEquals(Want.PLAYING, interrupted.afterLanding(2).afterState(EngineState.PAUSED, EngineState.PLAYING).held(0))
+        assertEquals(Want.PAUSED, interrupted.held(2).afterLanding(2).held(0))
+        // A replay and a call can both predate the pause that led to this seek.
+        assertEquals(false, resumed.afterState(EngineState.PLAYING, EngineState.PAUSED).afterLanding(2).playWhenReady)
+    }
+
     @Test fun theEnginesFocusHoldMovesWhatIsWanted() {
         // was, the engine's hold -> now.
         val table = listOf(
