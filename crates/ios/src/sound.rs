@@ -6,7 +6,6 @@ use std::ffi::c_char;
 use nori_core::profiles::{device_rows, output_port, sheet, ChoiceKind, OutputPort};
 use nori_core::client::{Client, NetResult};
 use nori_core::settings::SoundError;
-use nori_core::settings_store::SoundTool;
 use nori_core::transport::{block_on, NetError};
 use nori_core::{AutoEqEntry, Core};
 use serde_json::{json, Value};
@@ -316,16 +315,23 @@ pub unsafe extern "C" fn nori_ios_autoeq_apply(
 ) -> *mut c_char {
     nori_core::door::door(|| {
         let entry = unsafe { entry_of(name, source, form, target, path) };
-        let Some((client, _)) = server() else { return std::ptr::null_mut() };
-        fetched(block_on(client.autoeq_curve(entry)), |text| {
-            with_session(|s| {
-                if let Some(change) = s.core.session.settings.sound_tool(SoundTool::Import { text })? {
-                    s.applied(change.effect);
-                }
-                Ok(())
-            })
-        })
+        apply_curve(route_key, |client| block_on(client.autoeq_curve(entry)))
     })
+}
+
+pub(crate) fn apply_curve(route: impl Fn() -> String, fetch: impl FnOnce(&Client) -> NetResult<Option<String>>) -> *mut c_char {
+    // Keep the originating session and route, even if the user switches outputs or reopens while the request is away.
+    with_session(|s| {
+        let Some(arrival) = s.core.output_arrival() else { return std::ptr::null_mut() };
+        let output = route();
+        fetched(fetch(&s.client), |text| {
+            // The system can switch routes before the engine receives its device command.
+            if output != route() {
+                return None;
+            }
+            s.import_curve_for(&arrival, text)
+        })
+    }).unwrap_or(std::ptr::null_mut())
 }
 
 #[cfg(test)]

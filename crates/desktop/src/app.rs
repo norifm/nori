@@ -9494,19 +9494,17 @@ impl App {
             }
             Msg::Volume(v) if self.there().is_none() => self.ui().set_volume(v),
             Msg::Volume(_) => {}
-            Msg::AutoEqCurve(name, curve) => {
+            Msg::AutoEqCurve(arrival, name, curve) => {
                 let ui = self.ui();
                 ui.set_eq_autoeq_busy(false);
                 let note = match curve {
-                    Ok(Some(text)) => match self.root.app.settings.sound_tool(nori_core::settings_store::SoundTool::Import { text }) {
-                        Ok(change) => {
-                            if let Some(change) = change {
-                                self.on_session(|s| s.applied(change.effect));
-                            }
+                    Ok(Some(text)) => match self.session.as_ref().and_then(|s| s.import_curve_for(&arrival, text)) {
+                        Some(Ok(())) => {
                             ui.set_eq_chosen(-1);
                             words::autoeq_applied(&name)
                         }
-                        Err(e) => words::sound_error(&e).into(),
+                        Some(Err(e)) => words::sound_error(&e).into(),
+                        None => String::new(),
                     },
                     Ok(None) => words::autoeq_no_curve().into(),
                     Err(e) => e,
@@ -11334,13 +11332,14 @@ impl App {
         if ui.get_eq_autoeq_busy() {
             return;
         }
+        let Some(arrival) = s.core.output_arrival() else { return };
         ui.set_eq_autoeq_busy(true);
         ui.set_eq_autoeq_note("".into());
         let (client, tx) = (s.client.clone(), self.tx.clone());
         nori_host::spawn("nori-autoeq", move || {
             let name = entry.name.clone();
             let curve = nori_core::transport::block_on(client.autoeq_curve(entry)).map_err(|e| words::net_error(&e));
-            tx.send(Msg::AutoEqCurve(name, curve));
+            tx.send(Msg::AutoEqCurve(arrival, name, curve));
         });
     }
 

@@ -151,7 +151,7 @@ pub enum Msg {
     /// Provider plugin `plugin` asks for its sign-in page at `url`, for its account of profile `profile`.
     PluginSignIn { plugin: String, profile: String, url: String },
     /// A headphone's AutoEQ curve as preset text (None: AutoEQ has none for it), by the headphone's name.
-    AutoEqCurve(String, Result<Option<String>, String>),
+    AutoEqCurve(nori_core::profiles::OutputArrival, String, Result<Option<String>, String>),
     /// The AutoEQ list was fetched again, or could not be.
     AutoEqList(Result<(), String>),
     Reachable(Result<(), String>),

@@ -1978,6 +1978,18 @@ impl Handle {
         }
     }
 
+    /// Imports an AutoEQ curve into the current sound only while `arrival` still owns the output.
+    pub fn import_curve_for(&self, arrival: &OutputArrival, text: String) -> Option<Result<(), SoundError>> {
+        self.core.with_output(arrival, || {
+            if let Some(change) = self.core.session.settings.sound_tool(nori_core::settings_store::SoundTool::Import { text })? {
+                if let Some(prefs) = self.core.session.settings.current() {
+                    self.apply_for(change.effect, &prefs, arrival);
+                }
+            }
+            Ok(())
+        })
+    }
+
     /// Called under the same output guard as the profile writes.
     fn curve_sound(&self, arrival: &OutputArrival, effect: &DeviceEffect) {
         let settings = &self.core.session.settings;
