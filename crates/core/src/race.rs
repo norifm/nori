@@ -137,6 +137,22 @@ pub(crate) struct ShownHere {
     moved: nori_tasks::Notify,
 }
 
+impl ShownHere {
+    fn retime(&self, id: &ItemKey, edit: &mut LyricsPick) -> bool {
+        let mut last = self.last.lock();
+        let Some((_, current)) = last.as_mut().filter(|(song, _)| song == id) else { return false };
+        // A better answer can arrive while the edit is saved. Only the timing may differ.
+        let timing = edit.lyrics.timing;
+        edit.lyrics.timing = current.lyrics.timing;
+        let same = *current == *edit;
+        edit.lyrics.timing = timing;
+        if same {
+            current.lyrics.timing = timing;
+        }
+        same
+    }
+}
+
 impl Core {
     /// The lyrics a view here showed last for song `id`.
     pub(crate) fn lyrics_here(&self, id: &ItemKey) -> Option<LyricsPick> {
@@ -150,8 +166,13 @@ impl Core {
 
     fn lyrics_shown_here(&self, id: &ItemKey, pick: LyricsPick) {
         *self.lyrics_here.last.lock() = Some((id.clone(), pick));
+        self.lyrics_changed_here();
+    }
+
+    fn lyrics_changed_here(&self) {
         self.lyrics_moved();
-        if let Some(remote) = self.remote.lock().upgrade() {
+        let remote = self.remote.lock().upgrade();
+        if let Some(remote) = remote {
             remote.lyrics_changed();
         }
     }
@@ -467,9 +488,8 @@ impl Core {
             crate::alog::info(&format!("lyrics: timing not kept: {e}"));
         }
         self.analysis_sung(&song_id, &pick.lyrics);
-        let shown_here = self.lyrics_here(&song_id).is_some_and(|p| p.origin == pick.origin && p.lyrics.lines == pick.lyrics.lines);
-        if shown_here {
-            self.lyrics_shown_here(&song_id, pick.clone());
+        if self.lyrics_here.retime(&song_id, &mut pick) {
+            self.lyrics_changed_here();
         }
         pick
     }
