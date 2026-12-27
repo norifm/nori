@@ -39,6 +39,8 @@ class Running {
   private ended = false;
   private calls = new Map<number, { resolve(v: unknown): void; reject(e: Error): void }>();
   started: Promise<void>;
+  /** Queue the current song after lifecycle.start, even while that call is still running. */
+  songState: "starting" | "due" | "sent" = "starting";
   private startFailed!: (e: Error) => void;
   status = $state<Record<string, string>>({});
   shown = $state<Record<string, { shown: boolean; enabled: boolean }>>({});
@@ -179,8 +181,11 @@ class Plugins {
   private filled = "";
   /** Two requests for the same song can overlap when a plugin is switched off and back on. */
   private sleeveRequest?: { song: string; pending: boolean };
-  /** A worker finished starting and has yet to hear what's playing. */
-  private songDue = false;
+
+  private get songDue() {
+    for (const worker of this.running.values()) if (worker.songState === "due") return true;
+    return false;
+  }
 
   /** The list as kept, and everything that's on started. */
   load(): Promise<void> {
@@ -250,8 +255,8 @@ class Plugins {
       worker = new Running(i, code, data, urls, this.proxied ? PROXY : null, () => this.lay(), (r) => this.timedOut(id, r));
       this.running.set(id, worker);
       await worker.started;
+      worker.songState = "due";
       if (i.plugin.points.includes("lifecycle")) await worker.call("lifecycle", "start");
-      this.songDue = true;
     } catch (e) {
       // Stopped while it started (perhaps for another one): nothing failed.
       if (this.runningOf(id) !== worker) return;
@@ -333,9 +338,11 @@ class Plugins {
 
   /** Asks the plugins with a sleeve for the song, and tells those listening that it changed. */
   private async asked(s: typeof player.song) {
-    this.songDue = false;
+    for (const worker of this.running.values()) if (worker.songState === "due") worker.songState = "sent";
     if (sleeves.current?.song !== s?.key) sleeves.current = null;
-    for (const r of this.withHooks()) r.hook({ tag: "song-changed", val: s ? song(s) : undefined });
+    for (const r of this.withHooks()) {
+      if (r.songState !== "starting") r.hook({ tag: "song-changed", val: s ? song(s) : undefined });
+    }
     if (s) await this.sleeve(s);
   }
 
@@ -348,7 +355,7 @@ class Plugins {
         if (!this.runs(i) || !i.plugin.points.includes("slots")) continue;
         const plugin = i.plugin.id;
         const worker = this.runningOf(plugin);
-        if (!worker) continue;
+        if (!worker || worker.songState === "starting") continue;
         const answer = await worker.call<Sleeve | undefined>("slots", "artwork", song(s)).catch((e) => console.warn(`plugin artwork: ${e}`));
         if (request !== this.sleeveRequest || player.song?.key !== s.key) return null;
         if (!answer || !this.runs(i) || this.runningOf(plugin) !== worker) continue;
