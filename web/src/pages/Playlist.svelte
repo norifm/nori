@@ -30,7 +30,7 @@
   import SongList from "../ui/SongList.svelte";
 
   let { id, source, mixed = false }: { id: string; source?: string; mixed?: boolean } = $props();
-  type PlaylistRead = { m3u?: boolean; playlist: Playlist; songs: Song[]; seconds: number; total: number; filling: boolean; imported: boolean };
+  type PlaylistRead = { profile: string; m3u?: boolean; playlist: Playlist; songs: Song[]; seconds: number; total: number; filling: boolean; imported: boolean };
   /** `marks`: the favorites (`library.marks`) it was read after. */
   type Shown = PlaylistRead & { tools: string[]; marks: number };
   const page = reading(
@@ -74,7 +74,7 @@
       return { of, rows: of };
     }
   };
-  const ordering = playlistRows(orderOf, (result) => (ordered = result), player);
+  const ordering = playlistRows(orderOf, (result) => (ordered = result), player, () => library.opened);
   onDestroy(() => void ordering.load());
   $effect(() => {
     void ordering.load(data);

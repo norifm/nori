@@ -1,7 +1,7 @@
 import type { Playlist, Song } from "./types";
 import type { player } from "./player.svelte";
 
-type Page = { playlist: Playlist; songs: Song[]; filling: boolean };
+type Page = { profile: string; playlist: Playlist; songs: Song[]; filling: boolean };
 export type SongOrder = { name: string; reversed: boolean; own: boolean; way: string; all: string[]; places: number[] };
 export type Ordered = { of: Song[]; order?: SongOrder; rows: Song[] };
 
@@ -11,8 +11,9 @@ export function playlistRows(
   orderOf: (playlist: Playlist, songs: Song[], pick?: string) => Promise<Ordered>,
   show: (ordered?: Ordered) => void,
   queue: Pick<typeof player, "enqueue" | "queuePlaylist">,
+  opened: () => number,
 ) {
-  let current: { page: Page; answer: Promise<Ordered> } | undefined;
+  let current: { page: Page; answer: Promise<Ordered>; opening: number } | undefined;
 
   async function load(page?: Page, pick?: string) {
     if (!page) {
@@ -20,17 +21,18 @@ export function playlistRows(
       return show(undefined);
     }
     const answer = orderOf(page.playlist, page.songs, pick);
-    current = { page, answer };
+    current = { page, answer, opening: opened() };
     const ordered = await answer;
     if (current?.answer === answer) show(ordered);
   }
 
   async function enqueue() {
     if (!current) return;
-    const { page, answer } = current;
+    const { page, answer, opening } = current;
     const { rows, order } = await answer;
-    if (page.filling) return queue.queuePlaylist(page.playlist, order);
-    if (rows.length) return queue.enqueue(rows, false);
+    if (opening !== opened()) return;
+    if (page.filling) return queue.queuePlaylist(page.playlist, page.profile, order);
+    if (rows.length) return queue.enqueue(rows, false, page.profile);
   }
 
   return { load, enqueue };

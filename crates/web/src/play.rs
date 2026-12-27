@@ -512,7 +512,12 @@ impl Nori {
         let songs = what.songs(&client).await.map_err(net_error)?;
         let n = songs.len();
         if n > 0 {
-            self.with(|h| h.enqueue(songs, next));
+            // The same profile may have reopened while the playlist was still loading.
+            self.with(|h| {
+                if Arc::ptr_eq(&h.client, &client) {
+                    h.enqueue(songs, next);
+                }
+            });
         }
         Ok(n)
     }
@@ -581,7 +586,10 @@ impl Nori {
     }
 
     /// Adds `songs` (JSON) after the current one (`next`) or at the end.
-    pub fn enqueue(&self, songs: String, next: bool) -> Result<(), JsValue> {
+    pub fn enqueue(&self, songs: String, next: bool, profile: Option<String>) -> Result<(), JsValue> {
+        if profile.is_some_and(|id| self.app.settings.prefs(|p| p.active_server_id != id)) {
+            return Ok(());
+        }
         let songs: Vec<Song> = serde_json::from_str(&songs).map_err(error)?;
         self.with(|h| h.enqueue(songs, next)).ok_or_else(|| error("not signed in"))
     }
@@ -695,12 +703,15 @@ impl Nori {
     }
 
     /// Append a playlist still filling in the order chosen when Add to queue was pressed.
-    pub async fn queue_playlist(&self, playlist: String, name: String, reversed: bool) -> Result<usize, JsValue> {
+    pub async fn queue_playlist(&self, playlist: String, name: String, reversed: bool, profile: String) -> Result<Option<usize>, JsValue> {
         use nori_core::browse::{PlaylistSongOrder, PlaylistSongSort};
+        if self.app.settings.prefs(|p| p.active_server_id != profile) {
+            return Ok(None);
+        }
         let playlist: nori_core::Playlist = serde_json::from_str(&playlist).map_err(error)?;
         let sort = PlaylistSongSort::of_name(&name).ok_or_else(|| error(format!("no playlist order {name}")))?;
         let what = nori_host::Fetch::filling_playlist(&playlist, PlaylistSongOrder { sort, reversed });
-        self.queue_fetch(what, false).await
+        self.queue_fetch(what, false).await.map(Some)
     }
 
     /// Adds album, playlist or artist (`kind`) `id` whole to the queue, after the song playing with `next`:

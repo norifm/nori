@@ -19,6 +19,7 @@ import dalvik.annotation.optimization.CriticalNative
 import dalvik.annotation.optimization.FastNative
 import dev.nori.music.Nori
 import dev.nori.music.core.R
+import dev.nori.music.ffi.Client
 import dev.nori.music.ffi.queue.Hand
 import dev.nori.music.ffi.queue.NextAction
 import dev.nori.music.ffi.queue.Sleep
@@ -256,14 +257,14 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
      * [op] for the mirrored device; shown at once, as it is expected to come out. A jam guest's goes by its
      * role (the core's `jam_press`): to the host, or its play and pause to this phone's own listening.
      */
-    private fun remote(op: Op) {
-        if (!jamGuest) return run { nori.remotes.command(op) }
+    private fun remote(op: Op, owner: Client? = null) {
+        if (!jamGuest) return run { nori.remotes.command(op, owner) }
         nori.remotes.jamPress(op) { with { c -> if (op is Op.Pause) c.pause() else if (op is Op.Play) c.play() } }
     }
 
     /** [press] as the core asks it of the mirrored device [m] (`Mirror::op`). */
     private fun press(m: Mirror, press: Press) {
-        mirrorOp(m.bare(), press)?.let(::remote)
+        mirrorOp(m.bare(), press)?.let { remote(it) }
     }
 
     /** The mirrored device's list index for the page's row [row]. */
@@ -742,16 +743,19 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
         added(songs, Hand.NEXT)
     }
 
-    private fun added(songs: List<Song>, how: Hand) = made(songs, pick = false, { all -> all.map { it.queued(how) } }) { c, made ->
+    private fun added(songs: List<Song>, how: Hand, owner: Client? = null) = made(songs, pick = false, { all -> all.map { it.queued(how) } }) { c, made ->
         change(c, many = made.size > LONG_LIST) { p ->
+            // Connecting and preparing a long playlist can both outlive the profile that asked.
+            if (owner != null && nori.clientNow !== owner) return@change
             p.addMediaItems(made)
             if (p.playbackState == Player.STATE_IDLE) p.prepare()
         }
     }
 
-    fun enqueue(songs: List<Song>) = with(edit = true) {
-        if (mirror != null) return@with run { remote(Op.Add(songs, false)) }
-        added(songs, Hand.LAST)
+    fun enqueue(songs: List<Song>, owner: Client? = null) = with(edit = true) {
+        if (owner != null && nori.clientNow !== owner) return@with
+        if (mirror != null) return@with run { remote(Op.Add(songs, false), owner) }
+        added(songs, Hand.LAST, owner)
     }
 
     /** [station] as the queue, on the device playing; a jam guest's listening is the host's. */

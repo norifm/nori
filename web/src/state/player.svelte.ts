@@ -272,10 +272,12 @@ class Player {
     }
   }
 
-  private async command(call: string, args: unknown[], audio: boolean, empty?: string): Promise<boolean> {
+  private async command(call: string, args: unknown[], audio: boolean, empty?: string, opening?: number): Promise<boolean> {
     if (audio && !(await this.soundCard())) return false;
+    if (opening !== undefined && opening !== library.opened) return false;
     try {
       const result = await ask(call, ...args);
+      if (opening !== undefined && opening !== library.opened) return false;
       await this.refresh();
       if (empty && result === 0) {
         ui.say(empty);
@@ -293,13 +295,12 @@ class Player {
     return this.command("play", [JSON.stringify(songs), start, shuffle, kind, id, source ?? undefined], true);
   }
 
-  enqueue(songs: Song[], next: boolean) {
-    return this.command("enqueue", [JSON.stringify(songs), next], true);
+  enqueue(songs: Song[], next: boolean, profile?: string) {
+    return this.command("enqueue", [JSON.stringify(songs), next, profile], true, undefined, profile === undefined ? undefined : library.opened);
   }
 
-  queuePlaylist(playlist: Playlist, order?: { name: string; reversed: boolean; own: boolean }) {
-    if (!order || order.own) return this.queueWhole("playlist", playlist.id, false, playlist);
-    return this.command("queue_playlist", [JSON.stringify(playlist), order.name, order.reversed], true, W.nothingToPlay);
+  queuePlaylist(playlist: Playlist, profile: string, order?: { name: string; reversed: boolean }) {
+    return this.command("queue_playlist", [JSON.stringify(playlist), order?.name ?? "custom", !!order?.reversed, profile], true, W.nothingToPlay, library.opened);
   }
 
   /** A radio from `song`, in its source. */

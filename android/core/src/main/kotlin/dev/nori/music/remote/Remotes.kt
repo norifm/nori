@@ -444,13 +444,13 @@ class Remotes(private val context: Context, private val nori: Nori) {
      * [op] for the device this phone mirrors. The answer is shown at once, as it is expected to come out
      * (the core's foresight), and the future completes once it is; the device's next state corrects it.
      */
-    fun command(op: Op): ListenableFuture<*> {
+    fun command(op: Op, owner: Client? = null): ListenableFuture<*> {
         val done = SettableFuture.create<Unit>()
         worker.execute {
             runCatching {
                 val r = remote
                 val id = _mirror.value?.id
-                if (r != null && id != null) r.send(id, op)
+                if (r != null && id != null && (owner == null || nori.clientNow === owner)) r.send(id, op)
                 mirrorNow { done.set(Unit) }
             }.onFailure { done.set(Unit) }
         }

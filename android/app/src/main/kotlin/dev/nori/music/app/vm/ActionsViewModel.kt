@@ -1,5 +1,6 @@
 package dev.nori.music.app.vm
 
+import dev.nori.music.ffi.Client
 import dev.nori.music.ffi.LibraryWait
 import dev.nori.music.ffi.Picked
 import android.app.Application
@@ -349,13 +350,14 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
 
     /** A manual append cannot follow a partial page. Keep the playlist and order from the tap. */
     fun queuePlaylist(shown: PlaylistShown) {
-        if (!shown.detail.filling) return enqueue(shown.songs)
+        val owner = nori.clientNow ?: return
+        if (!shown.detail.filling) return add(shown.songs, next = false, say.addedToQueue, owner)
         attempt(null) {
-            val songs = nori.library.playlistSongs(shown.detail.playlist)
+            val songs = nori.library.playlistSongs(shown.detail.playlist, owner)
             val ordered = if (shown.own) songs else withContext(Dispatchers.Default) {
                 dev.nori.music.ffi.library.playlistSongsOrdered(songs, shown.order).places.map { songs[it.toInt()] }
             }
-            enqueue(ordered)
+            add(ordered, next = false, say.addedToQueue, owner)
         }
     }
 
@@ -462,10 +464,13 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     fun playNext(songs: List<Song>) = add(songs, next = true, say.playingNext)
     fun enqueue(songs: List<Song>) = add(songs, next = false, say.addedToQueue)
     /** A jam guest's goes to the jam (`Remote::jam_add`). */
-    private fun add(songs: List<Song>, next: Boolean, done: String) {
+    private fun add(songs: List<Song>, next: Boolean, done: String, owner: Client? = null) {
+        if (owner != null && nori.clientNow !== owner) return
         if (songs.isEmpty()) { _messages.trySend(say.nothingToPlay); return }
-        if (guest) return nori.remotes.ask({ it.jamAdd(songs, next) }) { picked(it, done) }
-        if (next) nori.player.playNext(songs) else nori.player.enqueue(songs)
+        if (guest) return nori.remotes.ask({
+            if (owner == null || nori.clientNow === owner) it.jamAdd(songs, next) else Picked.Nowhere
+        }) { picked(it, done) }
+        if (next) nori.player.playNext(songs) else nori.player.enqueue(songs, owner)
         _messages.trySend(done)
     }
 

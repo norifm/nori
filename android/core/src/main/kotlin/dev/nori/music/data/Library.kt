@@ -301,7 +301,9 @@ class Library(
     /** What an artist, album or playlist plays, from the profile's source it comes from (null: its own; the core's `*_songs_in`). */
     suspend fun artistSongs(artistId: String, source: String?): List<Song> = withContext(Dispatchers.IO) { lifted { client.artistSongsIn(source, artistId) } }
     suspend fun albumSongs(albumId: String, source: String?): List<Song> = withContext(Dispatchers.IO) { lifted { client.albumSongsIn(source, albumId) } }
-    suspend fun playlistSongs(playlist: Playlist): List<Song> = withContext(Dispatchers.IO) { lifted { client.playlistSongsAt(playlist.id, dev.nori.music.ffi.playlistAt(playlist)) } }
+    suspend fun playlistSongs(playlist: Playlist, owner: Client? = null): List<Song> = withContext(Dispatchers.IO) {
+        lifted { (owner ?: client).playlistSongsAt(playlist.id, dev.nori.music.ffi.playlistAt(playlist)) }
+    }
 
     suspend fun shuffleAll(): List<Song> = withContext(Dispatchers.IO) { lifted { client.shuffleAll() } }
     /** The songs list's Shuffle: random songs of those [starredOnly] and [filter] keep, and what they play from (the core's `shuffle_listed`). */
