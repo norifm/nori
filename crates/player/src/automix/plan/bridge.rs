@@ -1697,6 +1697,217 @@ pub(super) fn after_refrain(m: &TransitionPlan, a: &TrackAnalysis, room: Room) -
     Some(next)
 }
 
+/// A riser should arrive before the first word. If the verse itself
+/// starts the build, thin the old band on the way in instead.
+pub(super) fn clear_riser(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, out_duration: i64) {
+    use crate::types::{BandMove, Tail};
+    let (Some(noise), Some(swap), Some(ride)) = (m.noise, m.bass_swap, m.fader_ride) else { return };
+    if m.held_back.is_some() || m.out_unsung_from_ms.is_some() || m.out_tail.is_some() || m.in_eq.is_some()
+        || m.reverb.is_some() || m.echo.is_some() || m.in_loop.is_some() || m.out_loop.is_some()
+        || m.low_pass.is_none() || m.high_pass.is_none() || ride.outgoing || b.vocal_end_ms <= b.vocal_start_ms
+        || b.vocal_start_ms <= m.in_start_ms || b.drop_ms <= b.vocal_start_ms {
+        return;
+    }
+    let line = m.wall_of_in_song((b.vocal_start_ms - m.in_start_ms) as f64).round() as i64;
+    let first = noise.window.start_ms;
+    let hit = noise.window.end_ms;
+    let drum = (super::bar_ms(a) / super::bar_beats(a) as f64 / m.out_ratio_at(m.in_delay_ms as f64)).round() as i64;
+    if !(250..=800).contains(&drum) { return; }
+    let eq = |window, mid, high| {
+        let band = |db| Some(BandMove { window, db });
+        Some(DeckEq { low: None, mid: band(mid), high: band(high) })
+    };
+    let send = if line < first && ride.db < 0.0 && m.out_glide.is_some() && m.out_eq.is_some() {
+        // A drumless pickup under a final guitar riff. Keep the low
+        // pulse until the swap, without another sweep over the singer.
+        let entry = m.in_delay_ms;
+        let until = swap.at_ms + swap.len_ms;
+        if m.in_start_ms > 2 * STEP || entry < drum || !(drum..=4 * drum).contains(&(line - entry))
+            || m.out_fade_start_ms < entry + 12 * drum || until < entry + 20 * drum || until > m.duration_ms
+            || a.vocal_end_ms.abs_diff(m.out_start_ms + m.out_heard_ms(entry as f64) as i64) > drum as u64
+            || !super::moves::no_drums(b, m.in_start_ms as f64, b.vocal_start_ms as f64)
+            || a.vocals.iter().any(|v| v.end_ms > m.out_start_ms + m.out_heard_ms(line as f64) as i64) {
+            return;
+        }
+        let window = Window { start_ms: entry - drum / 2, end_ms: line };
+        m.out_eq = eq(window, -5.0, -3.0);
+        m.fader_ride = None;
+        m.out_fade_start_ms = entry + 4 * drum;
+        m.out_fade_end_ms = entry + 9 * drum;
+        m.out_tail = Some(Tail { db: -5.0, end_ms: until });
+        window
+    } else {
+        // Double-time drums can keep hitting between syllables even
+        // with the bass gone. Finish their fill before the slower line.
+        let end = hit + 8 * drum;
+        let out = m.out_start_ms + m.out_heard_ms(end as f64) as i64;
+        if ride.db <= 0.0 || m.in_delay_ms != 0 || m.out_eq.is_some() || a.bpm < 160.0 || b.bpm > 110.0
+            || a.vocal_end_ms > m.out_start_ms || first < 16 * drum || line <= swap.at_ms + 2 * drum
+            || line >= hit || hit - line > 6 * drum || end > m.out_fade_start_ms || b.drop_ms - b.vocal_start_ms > 2_000
+            || !super::moves::no_drums(b, m.in_start_ms as f64, m.in_start_ms as f64 + m.in_song_ms(first as f64))
+            || super::Ending::of(a, if out_duration > 0 { out_duration } else { a.duration_ms }).skipped(out as f64) > super::MAX_SKIP_MS as f64 {
+            return;
+        }
+        m.out_eq = eq(Window { start_ms: first - 2 * drum, end_ms: line }, -8.0, -12.0);
+        m.out_fade_start_ms = first + drum;
+        m.out_fade_end_ms = end;
+        Window { start_ms: first, end_ms: line - drum }
+    };
+    m.noise = None;
+    m.high_pass = None;
+    m.low_pass = None;
+    m.reverb = Some(Reverb {
+        send, decay_s: 3.4, wet_db: -6.0, low_cut_hz: 370.0,
+        freeze_ms: 0, fill_break: false, phrase_db: None, landing_db: None,
+    });
+    m.reason = m.reason.replace("a riser into it", "clearing the band before the first line");
+}
+
+/// A wordless refrain can restart on the very beat the next singer
+/// needs. Play the quiet riff leading up to that beat, leaving on a
+/// measured breath. Both decks still reach the phrase on the same beat.
+fn before_hum(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, voice: &Levels, duration: i64) {
+    use crate::types::BandMove;
+    let (Some(first), Some(ride)) = (b.intro_bars.first(), m.fader_ride) else { return };
+    let entry = m.in_delay_ms;
+    let cue = first.start_ms;
+    let riff = m.in_start_ms - cue;
+    if cue < b.silence_start_ms || cue > STEP || !(4_000..=10_000).contains(&riff)
+        || m.in_start_ms.abs_diff(b.vocal_start_ms) > STEP as u64 || m.in_fade_start_ms != entry
+        || m.out_eq.is_some() || m.in_key.is_some() || m.bend.is_some() || !m.in_rates.is_empty() || !m.out_rates.is_empty()
+        || m.out_glide.is_some_and(|g| (g.to - 1.0).abs() > 0.03)
+        || a.vocals.is_empty() || first.level_db < -15.0 || first.low_db > -15.0
+        || !super::moves::no_drums(b, cue as f64, m.in_start_ms as f64) {
+        return;
+    }
+    let delay = entry - (riff as f64 / m.tempo_ratio).round() as i64;
+    let end = entry - 3 * STEP / 2;
+    let leave = m.out_start_ms + m.out_heard_ms(end as f64).round() as i64;
+    if delay < 0 || end < 2_000 || a.vocals.iter().any(|v| v.end_ms > leave - 600)
+        || voice.db(leave - STEP * 3 / 2, 2).is_none_or(|db| db > a.lufs - 15.0)
+        || voice.db(leave - 1_500, 5).is_none_or(|db| db < a.lufs - 8.0)
+        || super::Ending::of(a, duration).skipped(leave as f64) > super::MAX_SKIP_MS as f64 {
+        return;
+    }
+    m.in_start_ms = cue;
+    m.in_delay_ms = delay;
+    m.in_fade_start_ms = delay;
+    m.in_fade_end_ms = end - 150;
+    m.out_fade_start_ms = end - 600;
+    m.out_fade_end_ms = end;
+    m.bass_swap = Some(BassSwap { at_ms: end - 400, len_ms: 350, cut_hz: super::BASS_CUT_HZ });
+    m.highs_in = None;
+    m.high_pass = None;
+    m.low_pass = None;
+    m.vocal_duck = None;
+    m.noise = None;
+    let window = Window { start_ms: end - 2_000, end_ms: end - STEP };
+    let band = Some(BandMove { window, db: -4.0 });
+    m.out_eq = Some(DeckEq { low: None, mid: band, high: band });
+    m.fader_ride = Some(FaderRide { window: Window { start_ms: entry, end_ms: entry + 1_600 }, db: -1.5, ..ride });
+    m.takeover_ms = Some(end);
+    m.reason = m.reason.replace("a riser into it", "opening riff before the refrain returns");
+}
+
+/// An instrumental outro can keep its beat under the next verse. When
+/// a long run-up to the drop buries that verse, open on its first word
+/// and move the outgoing band behind it. Neither playback clock moves.
+pub(super) fn open_verse(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, out_duration: i64) {
+    use crate::types::BandMove;
+    let (Some(swap), Some(ride), Some(noise)) = (m.bass_swap, m.fader_ride, m.noise) else { return };
+    if ride.outgoing || ride.approach.is_some() || ride.db > -6.0 || b.vocal_end_ms <= b.vocal_start_ms
+        || b.head.as_ref().is_none_or(|head| head.part(super::ear::VOICE).is_empty())
+        || m.in_loop.is_some() || m.out_loop.is_some() || m.held_back.is_some() || m.out_unsung_from_ms.is_some()
+        || m.in_eq.is_some() || m.in_high_pass.is_some() || m.in_low_pass.is_some() || m.out_tail.is_some()
+        || m.reverb.is_some() || m.echo.is_some() || m.roll.is_some() || m.opening.is_some()
+        || m.high_pass.is_none() || m.low_pass.is_none() || m.in_fade_end_ms - m.in_fade_start_ms < 4_000 {
+        return;
+    }
+    let Some(tail) = a.tail.as_ref() else { return };
+    let part = |index| {
+        let data = tail.part(index);
+        Levels { start: (a.duration_ms - data.len() as i64 * STEP).max(0), data }
+    };
+    let entry = m.in_delay_ms;
+    let Some(first) = super::moves::first_lead(b) else { return };
+    let pickup = b.vocal_start_ms.min(first) - m.in_start_ms;
+    let line = m.wall_of_in_song(pickup as f64).round() as i64;
+    let at = line.max(entry + STEP / 2);
+    let swap_end = swap.at_ms + swap.len_ms;
+    let out = |t| m.out_start_ms + m.out_heard_ms(t as f64).round() as i64;
+    let onset = out(at);
+    // Timed lyrics can miss a hummed ending or a pickup before the
+    // first verse. Listen to both recordings where the faders open.
+    if a.vocal_end_ms > out(at - 1_000) || a.vocals.iter().any(|v| v.end_ms > out(at - 1_000))
+        || (1..=6).filter(|i| super::moves::next_leads(m, b, (at + i * STEP) as f64)).count() < 5 {
+        return;
+    }
+    let duration = if out_duration > 0 { out_duration } else { a.duration_ms };
+    let voice = part(super::ear::VOICE);
+    let Some(sung) = voice.db(onset, 2_000 / STEP) else { return };
+    if sung > a.lufs - 12.0 {
+        if sung > a.lufs - 6.0 { before_hum(m, a, b, &voice, duration); }
+        return;
+    }
+    if b.vocal_start_ms - first > 2 * super::bar_ms(b) as i64 {
+        // A sung motif introduces the verse. Keep the whole buildup,
+        // easing the band back where the motif gives way to words.
+        let hit = noise.window.end_ms;
+        if m.out_eq.is_some() || m.highs_in.is_some() || m.vocal_duck.is_some() || m.in_fade_start_ms != entry
+            || m.in_fade_end_ms >= noise.window.start_ms || hit < 2_300 || hit > m.out_fade_start_ms
+            || at > entry + 2 * STEP || pickup < -2 * STEP || first < m.in_start_ms - STEP
+            || b.drop_ms.abs_diff(b.vocal_start_ms) > (2 * STEP) as u64
+            || (m.wall_of_in_song((b.vocal_start_ms - m.in_start_ms) as f64) - hit as f64).abs() > 400.0 {
+            return;
+        }
+        let window = Window { start_ms: hit - 2_300, end_ms: hit };
+        let band = |db| Some(BandMove { window, db });
+        m.in_fade_end_ms = entry + 140;
+        m.out_eq = Some(DeckEq { low: None, mid: band(-5.0), high: band(-3.0) });
+        m.fader_ride = Some(FaderRide { db: -3.0, ..ride });
+        m.noise = None;
+        m.reason = m.reason.replace("a riser into it", "sung pickup into the verse");
+        m.takeover_ms = takeover(m, a, b);
+        return;
+    }
+    if pickup < -2 * STEP || at + 3_000 > m.in_fade_end_ms || at + 4_000 > noise.window.start_ms
+        || at + 6_000 > swap.at_ms || swap_end > m.duration_ms || ride.window.start_ms < at + 2_000
+        || m.out_fade_start_ms < at + 1_000 || m.out_fade_end_ms < at + 2_000
+        || b.vocal_end_ms < b.vocal_start_ms + 3_000 {
+        return;
+    }
+    // A long guitar intro may already be audible before its singer.
+    // Never close it again to make a later entrance.
+    let start = (at - 3_000).max(entry);
+    if start > m.in_fade_start_ms { return; }
+    let release = swap_end.min(m.out_fade_end_ms);
+    let clear = super::Ending::of(a, duration).skipped(out(release) as f64) <= super::MAX_SKIP_MS as f64;
+    let window = Window { start_ms: (at - 1_350).max(0), end_ms: at + 180 };
+    let band = |db| Some(BandMove { window, db });
+    m.in_fade_start_ms = start;
+    m.in_fade_end_ms = at;
+    m.highs_in = None;
+    m.vocal_duck = None;
+    if clear {
+        m.out_eq = Some(DeckEq { low: None, mid: band(-10.0), high: band(-6.0) });
+        m.fader_ride = Some(FaderRide { db: -1.5, ..ride });
+        m.noise = None;
+        m.out_fade_start_ms = at + 900;
+        m.out_fade_end_ms = release;
+        m.reason = m.reason.replace("a riser into it", "first verse over the closing drums");
+    } else {
+        // When the drums can carry the whole transition, keep their
+        // punch but leave more space for the new voice in the middle.
+        let driving = [super::ear::DRUMS, super::ear::BASS].into_iter()
+            .all(|i| part(i).db(onset, 2_000 / STEP).is_some_and(|db| db > a.lufs - 2.0));
+        let (mid, high) = if driving { (-16.0, -7.0) } else { (-6.0, -3.0) };
+        m.out_eq = Some(DeckEq { low: None, mid: band(mid), high: band(high) });
+        m.fader_ride = Some(FaderRide { db: -3.0, ..ride });
+        m.reason += ", first verse over the closing band";
+    }
+    m.takeover_ms = takeover(m, a, b);
+}
+
 /// Moving the first line back can leave two bands at full volume until
 /// the last three beats. Give the incoming groove the last two bars,
 /// leaving the old singer in front until the handoff.

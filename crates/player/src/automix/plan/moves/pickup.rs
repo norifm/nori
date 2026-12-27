@@ -79,6 +79,107 @@ fn power(values: &[u8]) -> f64 {
     values.iter().map(|&x| edge_power(x)).sum::<f64>() / values.len() as f64
 }
 
+/// One exposed word over the last hit. Let the room carry its decay
+/// and answer on beat four, with one pass through the vocal sample.
+/// The fade detector can end the vocal at the hit itself, so also
+/// check the recorded voice and drums across the final bar.
+pub(super) fn after_last_word(p: &Pair, b: &TrackAnalysis, pulse: f64, next: f64) -> Option<TransitionPlan> {
+    let a = p.a;
+    if !p.s.bass_swap || !a.vocals.is_empty() || a.exit_ms != 0 || p.room.slows.is_some()
+        || a.vocal_end_ms <= 0 || b.vocal_start_ms <= 0 || b.drop_ms <= 0 {
+        return None;
+    }
+    let last = a.outro_beats.iter().rfind(|x| x.sure)?;
+    let beat = pulse.round() as i64;
+    let bar = (4.0 * pulse).round() as i64;
+    let at = last.at_ms + bar;
+    let ending = bar_at(&a.outro_bars, last.at_ms as f64 + pulse / 2.0)?;
+    if !last.downbeat || !(0..=beat).contains(&(a.silence_end_ms - at))
+        || ending.voice < 0.5 || ending.pulse > 0.4 || !heard_singing(a, a.tail.as_ref(), true, last.at_ms as f64)?
+        || heard_singing(a, a.tail.as_ref(), true, (at - beat) as f64)?
+        || drums_on(a, (at - 2 * beat) as f64, at as f64) || !drums_on(a, (last.at_ms - bar) as f64, last.at_ms as f64) {
+        return None;
+    }
+    let cue = build(b, next, b.head.as_ref()?)?;
+    // build() checks both copies of the vocal when an earlier one exists.
+    if !sings_before(b, cue as f64) { return None; }
+    let hit = attack(&b.intro_beats, cue as f64)? as i64;
+    // A longer crossfade here would leak the end of the previous copy.
+    let pickup = (next / 8.0).round() as i64;
+    let start = last.at_ms - 2 * beat;
+    let hand = at - beat - start;
+    let duration = hand + (12.0 * next).round() as i64;
+    if hit - pickup < b.silence_start_ms || pickup >= hand || hit + duration - hand > p.room.in_dur { return None; }
+    let mut m = handover(TransitionKind::MixRampFade, start as f64, (hand - pickup) as f64, (hit - pickup) as f64, duration as f64);
+    m.in_fade_end_ms = hand - (next / 20.0).round() as i64;
+    m.out_fade_start_ms = hand - beat;
+    m.out_fade_end_ms = hand + 2 * beat / 3;
+    m.bass_swap = Some(BassSwap { at_ms: hand - 2 * beat / 3, len_ms: beat / 2, cut_hz: BASS_CUT_HZ });
+    let window = Window { start_ms: 0, end_ms: 2 * beat };
+    let band = |db| Some(BandMove { window, db });
+    m.out_eq = Some(DeckEq { low: None, mid: band(-4.0), high: band(-10.0) });
+    let send = Window { start_ms: beat, end_ms: 3 * beat + beat / 3 };
+    m.reverb = Some(Reverb { wet_db: -4.0, decay_s: 3.8, low_cut_hz: 370.0, freeze_ms: 3 * beat, ..short_room(send) });
+    let window = Window { start_ms: hand, end_ms: hand + (6.0 * next).round() as i64 };
+    m.fader_ride = Some(FaderRide { outgoing: false, approach: None, window, db: -1.5 });
+    m.reason = "one pass through the vocal pickup after the final word".into();
+    Some(m)
+}
+
+/// A repeating instrumental can enter at three beats to four. Let its
+/// first change land on the cold stop after four complete outgoing bars.
+fn three_against_four(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSettings, beat: f64, next: f64) -> Option<TransitionPlan> {
+    let speed = 3.0 * next / (4.0 * beat);
+    if (speed - 1.0).abs() > 0.02_f64.min(tempo_limit(s)) || a.stop_ms <= 0 || a.gap_ms > 0
+        || sings_before(b, b.drop_ms as f64 + 4.0 * next) || s.previous == Some(TransitionKind::MixRampFade) {
+        return None;
+    }
+    let drop = attack(&b.intro_beats, b.drop_ms as f64)?;
+    let i = b.intro_bars.iter().position(|x| (x.start_ms as f64 - drop).abs() < 0.15 * next)?;
+    let intro = &b.intro_bars[..i];
+    let change = &b.intro_bars[i];
+    if intro.len() < 4 || change.change < 0.65 || !kick(change)
+        || intro.iter().any(|x| !kick(x) || x.voice > 0.1 || x.change > 0.25 || x.repeat1.is_none_or(|v| v < 0.50)) {
+        return None;
+    }
+    let end = a.outro_beats.iter().rfind(|x| x.downbeat && x.at_ms.abs_diff(a.stop_ms) as f64 <= 0.25 * beat)?.at_ms;
+    let start = end as f64 - 20.0 * beat;
+    let cue = drop - 12.0 * next;
+    // Both records must hold the pattern. A matching average BPM
+    // alone won't keep the kicks together every fourth beat.
+    let on = |beats: &[crate::types::Beat], t: f64| attack(beats, t).is_some();
+    if cue < b.silence_start_ms as f64 || cue - b.silence_start_ms as f64 > MAX_SKIP_MS as f64
+        || start < a.silence_start_ms as f64 || !drums_on(a, start + 4.0 * beat, end as f64)
+        || !(0..4).all(|n| on(&a.outro_beats, start + (4 * n + 4) as f64 * beat) && on(&b.intro_beats, cue + (3 * n) as f64 * next))
+        || a.vocals.iter().any(|v| v.end_ms > end) || !sings_after(a, start + 4.0 * beat) {
+        return None;
+    }
+    let at = |n: f64| (n * beat).round() as i64;
+    let release = at(20.3).min(room.out_dur - start.round() as i64);
+    let duration = at(30.5);
+    if release < at(20.0) || duration > room.max_len || drop + 12.0 * next > room.in_dur as f64
+        || Ending::of(a, room.out_dur).skipped(end as f64) > MAX_SKIP_MS as f64 {
+        return None;
+    }
+    let mut m = handover(TransitionKind::MixRampFade, start, 4.0 * beat, cue, duration as f64);
+    m.tempo_ratio = speed;
+    m.keep_pitch = true;
+    m.bend = Some(Bend { start_ms: at(20.0), end_ms: at(29.5) });
+    m.fade_curve = FadeCurve::SineSquared;
+    m.in_gain_db = loudness_trim(Some(a), Some(b), s);
+    m.in_fade_start_ms = m.in_delay_ms;
+    m.in_fade_end_ms = at(14.5);
+    m.out_fade_start_ms = at(18.5);
+    m.out_fade_end_ms = release;
+    m.bass_swap = Some(BassSwap { at_ms: at(18.85), len_ms: at(0.925), cut_hz: BASS_CUT_HZ });
+    let window = Window { start_ms: at(16.75), end_ms: at(20.0) };
+    let band = |db| Some(BandMove { window, db });
+    m.out_eq = Some(DeckEq { low: None, mid: band(-1.0), high: band(-5.0) });
+    m.takeover_ms = Some(at(20.0));
+    m.reason = "three beats to four into the opening change".into();
+    Some(m)
+}
+
 /// Six beats under the old groove, then the new drummer plays alone.
 /// Only separate the drums if they compete for a quarter of that time.
 /// Otherwise the filter softens the attack of the riff too.
@@ -98,6 +199,9 @@ fn crowded(old: &[u8], new: &[u8], a: f32, b: f32) -> bool {
 #[derive(Clone, Copy, PartialEq)]
 enum Entrance {
     Build,
+    /// Wordless backing at least 4 dB below the drums. Keep the
+    /// drum attacks intact under the incoming vocal sample.
+    Backing,
     Reply,
     Fill { crowded: bool },
     Claps,
@@ -126,6 +230,8 @@ fn entrance(a: &TrackAnalysis, b: &TrackAnalysis, start: f64, cross: f64, cue: i
             return None;
         } else if lead < 1.0 && drums > 0.1 && power(new) > power(levels(head.part(ear::BAND), 0, cue as f64, hit)?) {
             Entrance::Claps
+        } else if humming && power(old) > 2.5 * power(voice) {
+            Entrance::Backing
         } else {
             Entrance::Build
         }
@@ -151,6 +257,9 @@ pub(in crate::automix::plan) fn across_tempos(a: &TrackAnalysis, b: &TrackAnalys
     }
     let beat = beat_of(a)?.0;
     let next = beat_of(b)?.0;
+    if let Some(m) = three_against_four(a, b, room, s, beat, next) {
+        return Some(m);
+    }
     let beats = if beat > next { 12.0 } else { 24.0 };
     let speed = 16.0 * next / (beats * beat);
     if (speed - 1.0).abs() > NEXT_FREE.min(tempo_limit(s)) + 1e-6 { return None; }
@@ -220,9 +329,10 @@ pub(in crate::automix::plan) fn across_tempos(a: &TrackAnalysis, b: &TrackAnalys
     m.high_pass = Some(Sweep { start_ms: leave - (sweep * pulse).round() as i64, end_ms: leave, from_hz: 24.0, to_hz: hz });
     m.takeover_ms = Some(hand);
     m.reason = format!("{bars} {} across tempos at {:.1} BPM", if bars == 1 { "bar" } else { "bars" }, b.bpm * speed);
+    if shape == Entrance::Backing { m.reason += ", backing under the vocal pickup"; }
     // Timed lyrics can end before a long backing hum. Change to the
     // instrumental only in a measured rest before the next voice.
-    if humming && s.part_singers && can_hold_singers() {
+    if humming && shape != Entrance::Backing && s.part_singers && can_hold_singers() {
         let until = m.out_start_ms + m.in_delay_ms;
         m.out_unsung_from_ms = (m.out_start_ms + STEP..=until).step_by(STEP as usize).find(|&at| {
             sings_over(a, a.tail.as_ref(), true, at as f64, crate::automix::trust::REST_DB) == Some(false)
@@ -254,6 +364,7 @@ fn layer(m: &mut TransitionPlan, shape: Entrance, hand: i64, (beat, pulse): (f64
         Entrance::Call => (Window { start_ms: back(4.75), end_ms: back(2.0) }, -4.5, -3.0),
         Entrance::Reply => (Window { start_ms: back(8.0), end_ms: back(4.0) }, -4.0, -1.5),
         Entrance::Fill { .. } => (Window { start_ms: 0, end_ms: back(7.0) }, -4.0, -8.0),
+        Entrance::Backing => (Window { start_ms: 0, end_ms: (2.0 * beat).round() as i64 }, -15.0, -2.0),
         _ => {
             let mid = if m.out_unsung_from_ms.is_some() { -5.0 } else if humming { -17.0 } else if sung { -7.0 } else { -4.0 };
             (Window { start_ms: 0, end_ms: (3.0 * beat).round() as i64 }, mid, if humming { -1.0 } else { -1.5 })
@@ -266,10 +377,10 @@ fn layer(m: &mut TransitionPlan, shape: Entrance, hand: i64, (beat, pulse): (f64
         Entrance::Call => return,
         Entrance::Claps => (Window { start_ms: back(2.7), end_ms: back(1.6) }, -9.0),
         Entrance::Fill { .. } => (Window { start_ms: back(4.1), end_ms: back(2.95) }, -7.0),
-        _ => (Window { start_ms: (0.25 * beat).round() as i64, end_ms: (1.55 * beat).round() as i64 }, -9.5),
+        _ => (Window { start_ms: (0.25 * beat).round() as i64, end_ms: (1.55 * beat).round() as i64 }, if shape == Entrance::Backing { -15.0 } else { -9.5 }),
     };
     m.echo = Some(Echo {
-        delay_ms: echo_delay(pulse).round() as i64, send: Some(send), feedback: 0.6,
+        delay_ms: echo_delay(pulse).round() as i64, send: Some(send), feedback: if shape == Entrance::Backing { 0.44 } else { 0.6 },
         band: Some(Band { low_hz: 410.0, high_hz: 4200.0 }), wet_db, duck: None,
     });
 }

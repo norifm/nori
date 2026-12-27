@@ -31,7 +31,7 @@ const LOW_MID_HZ: [f64; 2] = [80.0, 600.0];
 
 /// Drums, bass, instruments and singers, as [`Edge::parts`].
 pub(super) const DRUMS: usize = 0;
-const BASS: usize = 1;
+pub(super) const BASS: usize = 1;
 pub(super) const BAND: usize = 2;
 pub(super) const VOICE: usize = 3;
 
@@ -578,7 +578,12 @@ impl Ear {
             };
             if let Some(r) = m.reverb {
                 let sent = if (r.send.start_ms as f64..r.send.end_ms as f64).contains(&t) { 0.8 * old } else { 0.0 };
-                room = room * ring + sent * (1.0 - ring) * 10f64.powf(0.1 * f64::from(r.wet_db));
+                // While feedback sustains the room the send is closed.
+                // Count its existing energy, without assuming a boost.
+                let until = r.send.end_ms.saturating_add(r.freeze_ms.clamp(0, 3_000));
+                if r.fill_break || until >= m.duration_ms || !(r.send.end_ms as f64..until as f64).contains(&t) {
+                    room = room * ring + sent * (1.0 - ring) * 10f64.powf(0.1 * f64::from(r.wet_db));
+                }
             }
             run = [run[1], run[2], old + new + 0.6 * room];
             let level = run.iter().sum::<f64>() / 3.0;
@@ -1095,6 +1100,28 @@ mod tests {
         let (entry, whole) = score(10..20);
         assert!(entry < 0.1 && whole > 8.0, "{entry} {whole}");
         assert!(score(0..10).0 > 8.0);
+    }
+
+    #[test]
+    fn a_sustained_room_bridges_only_the_pause_after_the_send() {
+        use crate::types::{Reverb, Window};
+        let (a, b) = songs(end(FULL, 0..0), end(FULL, 0..0));
+        let ear = Ear::of(&a, &b).unwrap();
+        let mut m = mix();
+        m.bass_swap = None;
+        (m.out_fade_start_ms, m.out_fade_end_ms) = (2_000, 2_100);
+        (m.in_fade_start_ms, m.in_fade_end_ms) = (4_000, 4_100);
+        let pause = |freeze_ms, fill_break| {
+            let mut p = m.clone();
+            p.reverb = Some(Reverb {
+                send: Window { start_ms: 500, end_ms: 2_000 }, decay_s: 2.0, wet_db: -4.0, low_cut_hz: 370.0,
+                phrase_db: None, landing_db: None, freeze_ms, fill_break,
+            });
+            ear.hole(&p)
+        };
+        let plain = pause(0, false);
+        assert!(pause(2_000, false) < pause(500, false) && pause(500, false) < plain);
+        assert_eq!(pause(2_000, true), plain, "a break fill never freezes the room");
     }
 
     /// The old song's last bars gone quiet and a next one that opens as quietly.
