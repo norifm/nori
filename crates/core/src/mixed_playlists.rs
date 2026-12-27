@@ -55,14 +55,15 @@ impl Core {
 
     /// A new playlist of nori's own named `name`, holding `songs`.
     pub fn mixed_playlist_create(&self, name: String, songs: Vec<Song>) -> Result<Playlist> {
-        let id = {
-            let mut c = self.db.lock();
-            let tx = c.transaction()?;
-            let id: i64 = tx.query_row("SELECT coalesce(max(CAST(id AS INTEGER)), 0) + 1 FROM mixed_playlists WHERE server=sid()", [], |r| r.get(0))?;
-            tx.execute("INSERT INTO mixed_playlists(server, id, name, changed_ms) VALUES(sid(), ?1, ?2, ?3)", params![id.to_string(), name, db::now_ms()])?;
-            tx.commit()?;
-            id.to_string()
-        };
+        // The number keeps the list's tie order within a millisecond. The suffix keeps a reused
+        // number from picking up a deleted playlist's saved order, or another profile's.
+        let id: String = self.db.lock().query_one(
+            "INSERT INTO mixed_playlists(server, id, name, changed_ms)
+             SELECT sid(), (coalesce(max(CAST(id AS INTEGER)), 0) + 1) || '-' || hex(randomblob(16)), ?1, ?2
+             FROM mixed_playlists WHERE server=sid() RETURNING id",
+            params![name, db::now_ms()],
+            |r| r.get(0),
+        )?;
         self.mixed_playlist_add(id.clone(), songs)?;
         Ok(self.mixed_playlist(id)?.map(|d| d.playlist).unwrap_or_default())
     }
@@ -187,6 +188,39 @@ mod tests {
 
     fn held(core: &Core, id: &str) -> Vec<(String, Option<String>)> {
         core.mixed_playlist(id.into()).unwrap().unwrap().songs.into_iter().map(|s| (s.id, s.source)).collect()
+    }
+
+    #[test]
+    fn a_new_mixed_playlist_starts_in_its_own_order_after_deletion() {
+        use crate::browse::{playlist_song_order_kept, playlist_song_order_picked, playlist_song_order_saved, playlist_songs_in_order, PlaylistSongOrder, PlaylistSongSort};
+
+        let dir = nori_testdir::TempDir::new("mixed-order");
+        let path = dir.join(db::DB_FILE).display().to_string();
+        let open = || {
+            let session = nori_queue::Session::default();
+            let prefs = session.settings.open(&path).unwrap();
+            (Core::new(path.clone(), "home".into(), session.into()).unwrap(), prefs)
+        };
+        let songs = || ["c", "a", "b"].into_iter().map(|id| song(id, None)).collect();
+        let title = playlist_song_order_picked(PlaylistSongOrder::OWN, PlaylistSongSort::Title);
+        let old = {
+            let (core, mut prefs) = open();
+            let old = core.mixed_playlist_create("Old".into(), songs()).unwrap();
+            let kept = playlist_song_order_kept(old.clone(), title);
+            prefs.list_prefs.insert(kept.key, kept.value);
+            core.session.settings.put(prefs);
+            core.session.settings.writer.flush();
+            core.mixed_playlist_delete(old.id.clone()).unwrap();
+            old
+        };
+
+        let (core, prefs) = open();
+        assert_eq!(playlist_song_order_saved(prefs.list_prefs.clone(), old.clone()), title);
+        let new = core.mixed_playlist_create("New".into(), songs()).unwrap();
+        let detail = core.mixed_playlist(new.id).unwrap().unwrap();
+        let order = playlist_song_order_saved(prefs.list_prefs, detail.playlist);
+        assert_eq!(playlist_songs_in_order(&detail.songs, order).places, [0, 1, 2]);
+        assert!(core.mixed_playlist(old.id).unwrap().is_none());
     }
 
     /// A playlist of nori's own keeps songs of any source in its order through every change, and is gone
