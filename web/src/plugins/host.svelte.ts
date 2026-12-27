@@ -179,13 +179,8 @@ class Plugins {
   private begun: Promise<unknown> = Promise.resolve();
   /** What the core was last told they fill, and which worker's core. */
   private filled = "";
-  /** Two requests for the same song can overlap when a plugin is switched off and back on. */
-  private sleeveRequest?: { song: string; pending: boolean };
-
-  private get songDue() {
-    for (const worker of this.running.values()) if (worker.songState === "due") return true;
-    return false;
-  }
+  /** Startup can finish while a song's artwork is on the way. Reuse even empty answers. */
+  private sleeveRequest?: { song: string; answers: WeakMap<Running, Promise<Sleeve | undefined>> };
 
   /** The list as kept, and everything that's on started. */
   load(): Promise<void> {
@@ -218,7 +213,7 @@ class Plugins {
       this.begun = Promise.all(this.installed.filter((i) => this.runs(i)).map((i) => this.begin(i)));
       void this.begun.then(() => {
         this.lay();
-        if (this.songDue) void this.asked(player.song);
+        void this.asked(player.song, true);
       });
       this.fill();
       await this.stages();
@@ -337,42 +332,55 @@ class Plugins {
   }
 
   /** Asks the plugins with a sleeve for the song, and tells those listening that it changed. */
-  private async asked(s: typeof player.song) {
-    for (const worker of this.running.values()) if (worker.songState === "due") worker.songState = "sent";
+  private async asked(s: typeof player.song, starting = false) {
     if (sleeves.current?.song !== s?.key) sleeves.current = null;
-    for (const r of this.withHooks()) {
-      if (r.songState !== "starting") r.hook({ tag: "song-changed", val: s ? song(s) : undefined });
+    // Replacing a plugin clears its cover even if the new worker fails to start.
+    let artwork = !starting || !sleeves.current;
+    for (const i of this.installed) {
+      if (!this.runs(i)) continue;
+      const worker = this.runningOf(i.plugin.id);
+      if (!worker || worker.songState === "starting" || (starting && worker.songState === "sent")) continue;
+      worker.songState = "sent";
+      if (i.plugin.points.includes("hooks")) worker.hook({ tag: "song-changed", val: s ? song(s) : undefined });
+      if (i.plugin.points.includes("slots")) artwork = true;
     }
-    if (s) await this.sleeve(s);
+    if (s && artwork) await this.sleeve(s, starting);
   }
 
   /** The first sleeve an installed plugin gives for `s`, shown while it plays. */
-  async sleeve(s: NonNullable<typeof player.song>) {
-    const request = { song: s.key, pending: true };
-    this.sleeveRequest = request;
-    try {
-      for (const i of this.installed) {
-        if (!this.runs(i) || !i.plugin.points.includes("slots")) continue;
-        const plugin = i.plugin.id;
-        const worker = this.runningOf(plugin);
-        if (!worker || worker.songState === "starting") continue;
-        const answer = await worker.call<Sleeve | undefined>("slots", "artwork", song(s)).catch((e) => console.warn(`plugin artwork: ${e}`));
-        if (request !== this.sleeveRequest || player.song?.key !== s.key) return null;
-        if (!answer || !this.runs(i) || this.runningOf(plugin) !== worker) continue;
-        sleeves.current = answer.tag === "loop" ? { plugin, song: s.key, video: answer.val.video, poster: answer.val.poster } : { plugin, song: s.key, still: answer.val };
-        return sleeves.current;
+  async sleeve(s: NonNullable<typeof player.song>, resume = false) {
+    const answers = resume && this.sleeveRequest?.song === s.key
+      ? this.sleeveRequest.answers
+      : new WeakMap<Running, Promise<Sleeve | undefined>>();
+    // A new pass takes priority over a late answer from the previous order.
+    const request = (this.sleeveRequest = { song: s.key, answers });
+    for (const i of this.installed) {
+      if (!this.runs(i) || !i.plugin.points.includes("slots")) continue;
+      const plugin = i.plugin.id;
+      const worker = this.runningOf(plugin);
+      if (worker?.songState !== "sent") continue;
+      let pending = answers.get(worker);
+      if (!pending) {
+        pending = worker.call<Sleeve | undefined>("slots", "artwork", song(s)).catch((e) => {
+          console.warn(`plugin artwork: ${e}`);
+          return undefined;
+        });
+        answers.set(worker, pending);
       }
-      return null;
-    } finally {
-      // Remember even an empty answer so a delayed startup won't repeat the lookup.
-      request.pending = false;
+      const answer = await pending;
+      if (request !== this.sleeveRequest || player.song?.key !== s.key) return null;
+      if (!answer || !this.runs(i) || this.runningOf(plugin) !== worker) continue;
+      sleeves.current = answer.tag === "loop" ? { plugin, song: s.key, video: answer.val.video, poster: answer.val.poster } : { plugin, song: s.key, still: answer.val };
+      return sleeves.current;
     }
+    return null;
   }
 
   private sleeveFailed(id: string, status: number) {
     const s = player.song;
     if (s?.key !== id) return;
     sleeves.current = null;
+    this.sleeveRequest = undefined;
     for (const i of this.installed) if (this.runs(i) && i.plugin.points.includes("slots")) void this.runningOf(i.plugin.id)?.call("slots", "artworkFailed", song(s), status).catch(() => {});
   }
 
@@ -427,9 +435,7 @@ class Plugins {
   private async settled(starting = false) {
     this.fill();
     await this.stages();
-    // A song change during startup may already have asked every surviving worker.
-    if (!starting || this.songDue) await this.asked(player.song);
-    else if (player.song && !sleeves.current && this.sleeveRequest?.song !== player.song.key) await this.sleeve(player.song);
+    await this.asked(player.song, starting);
   }
 
   /** The switch over every plugin: each one's own switch stays as it is. */
@@ -485,18 +491,14 @@ class Plugins {
     if (this.runningOf(id) !== worker) return;
     const current = sleeves.current;
     this.stop(id);
-    // A pending artwork request will try the next plugin when the stopped worker rejects.
     const s = player.song;
-    if (s && current?.plugin === id && current.song === s.key && !this.sleeveRequest?.pending) void this.sleeve(s);
+    if (s && current?.plugin === id && current.song === s.key) void this.sleeve(s, true);
   }
 
   private stop(id: string) {
     const worker = this.running.get(id);
     if (!worker) return;
-    if (sleeves.current?.plugin === id) {
-      if (!this.sleeveRequest?.pending || this.sleeveRequest.song !== sleeves.current.song) this.sleeveRequest = undefined;
-      sleeves.current = null;
-    }
+    if (sleeves.current?.plugin === id) sleeves.current = null;
     this.running.delete(id);
     worker.stop();
     this.lay();
