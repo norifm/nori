@@ -1019,6 +1019,10 @@ impl State {
         matches!(self.outcome, Outcome::Failed(..))
     }
 
+    fn stopped(&self) -> bool {
+        self.closed || self.failed()
+    }
+
     /// The fetch reached the end, unless it failed before.
     fn ended(&mut self) {
         if !self.failed() {
@@ -1518,7 +1522,12 @@ impl Tuning {
         }
     }
 
-    /// The connection is still wanted; once not, the platform drops it.
+    /// The station was let go or failed, even if a request is still opening.
+    pub fn stopped(&self) -> bool {
+        self.loaded.state.lock().stopped()
+    }
+
+    /// A connection is open. False during setup and between connections.
     pub fn open(&self) -> bool {
         self.icy.is_some()
     }
@@ -1538,7 +1547,7 @@ impl Tuning {
     }
 
     fn next_locked(&mut self, s: &mut State) -> Next {
-        if s.closed || s.failed() {
+        if s.stopped() {
             self.icy = None;
             return Next::Stop;
         }
@@ -3872,6 +3881,15 @@ mod tests {
             "enough at hand: the connection waits"
         );
         drop(l);
+        assert_eq!(t.poll_next(&mut cx), Poll::Ready(Next::Stop));
+
+        // The web may need a second request if the station didn't offer ICY metadata.
+        let l = Loader::live(&Arc::default(), source.clone(), "station".into(), RETRYING);
+        let mut t = source.0.lock().take().unwrap();
+        assert_eq!(t.poll_next(&mut cx), Poll::Ready(Next::Open(0)));
+        assert!(!t.open() && !t.stopped(), "still tuning");
+        drop(l);
+        assert!(t.stopped(), "no second request after leaving during setup");
         assert_eq!(t.poll_next(&mut cx), Poll::Ready(Next::Stop));
     }
 
