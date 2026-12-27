@@ -944,13 +944,15 @@ pub fn count(c: &Connection, kind: ItemKind) -> rusqlite::Result<u32> {
 /// the account's play history; for local files, what the scans kept of them and their seals.
 pub fn clear_library(c: &Connection) -> rusqlite::Result<()> {
     let tx = c.unchecked_transaction()?;
-    // A queued deletion hides its import. Dropping the queue on an account change
-    // must not expose that link to the new account under the same playlist ID.
+    // Neither a queued delete nor a direct request still awaiting a reply should leave
+    // the old link for the new account's playlist of the same ID.
     tx.execute(
-        "DELETE FROM imported_playlists WHERE server=sid() AND mixed=0
-         AND json_array(json_array('id', id)) IN (SELECT params FROM pending WHERE server=sid() AND endpoint='deletePlaylist')",
+        "DELETE FROM imported_playlists WHERE server=sid() AND mixed=0 AND (
+             json_array(json_array('id', id)) IN (SELECT params FROM pending WHERE server=sid() AND endpoint='deletePlaylist')
+             OR id IN (SELECT value FROM kv WHERE server=sid() AND key GLOB 'import.deleting.*'))",
         [],
     )?;
+    tx.execute("DELETE FROM kv WHERE server=sid() AND key GLOB 'import.deleting.*'", [])?;
     tx.execute_batch(
         "DELETE FROM fts WHERE rowid IN (SELECT rowid FROM items WHERE server=sid()); DELETE FROM items WHERE server=sid();
          DELETE FROM cache WHERE server=sid(); DELETE FROM pending WHERE server=sid(); DELETE FROM kv WHERE server=sid() AND key IN ('queue', 'queue_place', 'mix_draws', 'discover_learned', 'index.synced_state', 'index.state_checked_ms');

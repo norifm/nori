@@ -444,11 +444,92 @@ mod tests {
     }
 
     #[test]
+    fn a_direct_delete_does_not_hide_a_refused_import_edit() {
+        use crate::transport::NetError;
+        const FORBIDDEN: &str = r#"{"subsonic-response":{"status":"failed","error":{"code":50,"message":"Forbidden"}}}"#;
+        let (c, fake) = client(NetProfile { url: "http://s".into(), ..Default::default() });
+        let p = crate::Playlist { id: "p1".into(), ..Default::default() };
+        let songs = imported::reviewed(vec![entry("A")], &[ImportPick::Found { song: song("a", "A", "Band", "", "", 0) }]);
+        c.core.import_keep(false, &p.id, LINK, &songs, 0).unwrap();
+        fake.route("embed", &embed(&[]));
+        fake.route("getPlaylist?", &playlist_songs(&["a"]));
+        fake.route("updatePlaylist", FORBIDDEN);
+        fake.route("deletePlaylist", FORBIDDEN);
+
+        // The update has read its matches and is waiting for the link when the delete starts.
+        *fake.pends.lock() = true;
+        let mut update = std::pin::pin!(c.clone().playlist_import_update(p.clone()));
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(std::future::Future::poll(update.as_mut(), &mut cx).is_pending());
+        *fake.pends.lock() = false;
+        *fake.held_route.lock() = Some("deletePlaylist".into());
+        let mut delete = std::pin::pin!(c.clone().playlist_change(p.clone(), PlaylistChange::Delete));
+        assert!(std::future::Future::poll(delete.as_mut(), &mut cx).is_pending());
+        let edit = block(update);
+        fake.release();
+        assert!(matches!(block(delete), Err(NetError::PlaylistReadOnly)));
+        assert_eq!(c.core.import_kept(false, &p.id).unwrap().unwrap().songs, songs);
+        assert!(matches!(edit, Err(NetError::PlaylistReadOnly)));
+
+        // The next update can still take A out.
+        fake.unroute("updatePlaylist");
+        fake.route("updatePlaylist", OK);
+        assert!(matches!(block(c.playlist_import_update(p)).unwrap(), ImportUpdated::Done { removed: 1, .. }));
+    }
+
+    #[test]
+    fn a_direct_delete_does_not_queue_another_import_behind_it() {
+        let (c, fake) = client(NetProfile { url: "http://s".into(), ..Default::default() });
+        let p = crate::Playlist { id: "p1".into(), ..Default::default() };
+        c.core.import_keep(false, &p.id, LINK, &[], 0).unwrap();
+        *fake.held_route.lock() = Some("deletePlaylist".into());
+        let mut delete = std::pin::pin!(c.clone().playlist_change(p, PlaylistChange::Delete));
+        assert!(std::future::Future::poll(delete.as_mut(), &mut std::task::Context::from_waker(std::task::Waker::noop())).is_pending());
+
+        // The new playlist is visible only after the server takes createPlaylist.
+        let list = ImportList { name: Some("Road".into()), songs: vec![entry("A")] };
+        let picks = vec![ImportPick::Found { song: song("a", "A", "Band", "", "", 0) }];
+        fake.answer(&playlists(&["p1"]));
+        fake.answer(OK);
+        fake.answer(&playlists(&["p1", "p2"]));
+        block(c.clone().playlist_import_create("Road".into(), Some(LINK.into()), list, picks)).unwrap();
+        fake.answer(OK);
+        fake.release();
+        block(delete).unwrap();
+        let kept = c.core.import_kept(false, "p2").unwrap().expect("the second import saw its new playlist");
+        assert_eq!(kept.link, LINK);
+        assert_eq!(kept.songs[0].stands, imported::Stands::Song { id: "a".into(), source: None });
+    }
+
+    #[test]
+    fn a_direct_delete_cannot_be_replayed_on_reopen_or_left_pending_on_cancel() {
+        let dir = nori_testdir::TempDir::new("direct-delete");
+        let open = || Core::new(dir.join("nori.db").display().to_string(), "a".into(), Default::default()).unwrap();
+        let fake = Arc::new(crate::client::tests::Fake::default());
+        let c = Client::new(open(), fake.clone(), Default::default());
+        c.core.serves("http://s|u").unwrap();
+        c.core.import_keep(false, "p1", LINK, &[], 0).unwrap();
+        let reopened = {
+            *fake.held_route.lock() = Some("deletePlaylist".into());
+            let p = crate::Playlist { id: "p1".into(), ..Default::default() };
+            let mut delete = std::pin::pin!(c.clone().playlist_change(p, PlaylistChange::Delete));
+            assert!(std::future::Future::poll(delete.as_mut(), &mut std::task::Context::from_waker(std::task::Waker::noop())).is_pending());
+            let again = open();
+            assert!(!again.pending_any().unwrap());
+            assert!(again.import_kept(false, "p1").unwrap().is_some());
+            again
+        };
+        // Dropping the request releases its account-switch marker.
+        reopened.serves("http://s|another").unwrap();
+        assert!(reopened.import_kept(false, "p1").unwrap().is_some());
+    }
+
+    #[test]
     fn a_late_delete_reply_cannot_remove_or_age_a_star_that_reused_its_row() {
         use crate::client::{Starrable, Write};
         use crate::transport::{FailureKind, NetError};
 
-        for direct in [true, false] {
+        for (direct, refused) in [(true, true), (false, true), (false, false)] {
             let (c, fake) = client(NetProfile { url: "http://s".into(), ..Default::default() });
             let p = crate::Playlist { id: "p1".into(), ..Default::default() };
             c.core.import_keep(false, &p.id, LINK, &[], 0).unwrap();
@@ -465,22 +546,31 @@ mod tests {
                 }
             });
             assert!(std::future::Future::poll(request.as_mut(), &mut std::task::Context::from_waker(std::task::Waker::noop())).is_pending());
-            let row = c.core.pending_list().unwrap()[0].row_id;
+            let original = c.core.pending_list().unwrap();
 
             let other = Arc::new(crate::client::tests::Fake::default());
             let reopened = Client::new(c.core.clone(), other.clone(), Default::default());
-            other.answer(OK);
+            if !direct {
+                other.answer(OK);
+            }
             block(reopened.flush_pending()).unwrap();
+            assert_eq!(other.asked().len(), usize::from(!direct), "another client cannot replay a direct delete");
             other.fail(FailureKind::Connect);
             block(reopened.write(Write::Star { kind: Starrable::Song, id: "song".into(), on: true })).unwrap();
-            assert_eq!(c.core.pending_list().unwrap()[0].row_id, row);
+            let row = c.core.pending_list().unwrap()[0].row_id;
+            if !direct {
+                assert_eq!(row, original[0].row_id);
+            }
 
-            fake.release();
-            if direct {
+            if refused {
                 fake.answer(r#"{"subsonic-response":{"status":"failed","error":{"code":70,"message":"Not found"}}}"#);
-                assert!(matches!(block(request), Err(NetError::Api { code: 70, .. })));
             } else {
                 fake.answers.lock().push_back(Ok((502, vec![])));
+            }
+            fake.release();
+            if direct {
+                assert!(matches!(block(request), Err(NetError::Api { code: 70, .. })));
+            } else {
                 block(request).unwrap();
             }
             assert_eq!(c.unsent().unwrap().waiting, 1);

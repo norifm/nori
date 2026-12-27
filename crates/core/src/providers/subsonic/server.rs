@@ -4,7 +4,7 @@
 use std::sync::atomic::Ordering;
 
 use nori_time::{Duration, Instant};
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 
 use super::{lockout, rows, wire};
 use crate::db::items::{compared, Kept};
@@ -292,10 +292,22 @@ impl PendingCall {
     }
 }
 
-enum Replay {
-    Flush,
-    Behind(i64),
-    ImportedDelete { row: i64, account: Option<String> },
+/// Only an account switch needs to know about a direct delete. A marker left by an interrupted
+/// process neither hides the import on restart nor asks the server to delete it again.
+struct DirectDelete<'a> {
+    core: &'a Core,
+    account: Option<String>,
+    marker: Option<String>,
+}
+
+impl Drop for DirectDelete<'_> {
+    fn drop(&mut self) {
+        if let Some(key) = &self.marker {
+            if let Err(e) = crate::db::kv_delete(&self.core.db.lock(), key) {
+                crate::alog::info(&format!("clearing a playlist deletion: {e}"));
+            }
+        }
+    }
 }
 
 /// The exact pair stored by pending_add for this playlist.
@@ -327,16 +339,20 @@ impl Core {
         Ok(Some(result))
     }
 
-    /// Mark an import before sending so a profile switch drops its link with the pending
-    /// delete. The new account can even import the very same link.
-    fn begin_playlist_delete(&self, id: &str, params: &[(String, String)]) -> Result<(Option<String>, Option<i64>)> {
+    /// Another connection can switch accounts during the request. Give each overlapping delete
+    /// its own marker so finishing one cannot clear another's.
+    fn begin_playlist_delete(&self, id: &str) -> Result<DirectDelete<'_>> {
         let mut c = self.db.lock();
         let tx = c.transaction()?;
         let account = crate::db::kv_get(&tx, "server")?;
-        let imported: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM imported_playlists WHERE server=sid() AND mixed=0 AND id=?1)", [id], |r| r.get(0))?;
-        let queued = imported.then(|| Self::pending_insert(&tx, DELETE_PLAYLIST, params)).transpose()?;
+        let marker = tx.query_row(
+            "INSERT INTO kv(server, key, value)
+             SELECT server, 'import.deleting.' || hex(randomblob(16)), id FROM imported_playlists
+             WHERE server=sid() AND mixed=0 AND id=?1 RETURNING key",
+            [id], |r| r.get(0),
+        ).optional()?;
         tx.commit()?;
-        Ok((account, queued))
+        Ok(DirectDelete { core: self, account, marker })
     }
 }
 
@@ -801,31 +817,21 @@ impl Client {
         if self.core.pending_any()? {
             return self.queue_behind(endpoint, &params).await;
         }
-        let deletion = if let Some(id) = deleted_playlist_id(endpoint, &params) {
-            let (account, queued) = {
-                let _replaying = self.replaying.lock();
-                self.core.begin_playlist_delete(id, &params)?
-            };
-            if let Some(row) = queued {
-                return self.replay(Replay::ImportedDelete { row, account }).await?.map_or(Ok(()), Err);
-            }
-            Some((id, account))
-        } else {
-            None
-        };
-        let account = deletion.as_ref().and_then(|(_, account)| account.as_deref());
+        let deleted = deleted_playlist_id(endpoint, &params);
+        let deletion = deleted.map(|id| self.core.begin_playlist_delete(id)).transpose()?;
+        let account = deletion.as_ref().and_then(|d| d.account.as_deref());
         let sent = self.send_for(endpoint, params.clone(), repeatable, 0, account).await;
         if let Err(e) = self.write_status(endpoint, &params, sent) {
             if !e.nothing_sent() && !(repeatable && self.outcome_of(&e).await != Outcome::Refused) {
                 return Err(e);
             }
-            if let Some((_, account)) = deletion {
-                self.core.apply_reply(account.as_deref(), |c| Core::pending_insert(c, endpoint, &params))?;
+            if deletion.is_some() {
+                self.core.apply_reply(account, |c| Core::pending_insert(c, endpoint, &params))?;
             } else {
                 self.core.pending_add(endpoint, &params)?;
             }
-        } else if let Some((id, account)) = deletion {
-            self.core.apply_reply(account.as_deref(), |c| crate::imported::forget(c, false, id))?;
+        } else if let Some(id) = deleted {
+            self.core.apply_reply(account, |c| crate::imported::forget(c, false, id))?;
         }
         Ok(())
     }
@@ -852,7 +858,7 @@ impl Client {
             let _replaying = self.replaying.lock();
             self.core.pending_add(endpoint, params)?
         };
-        self.replay(Replay::Behind(row)).await?.map_or(Ok(()), Err)
+        self.replay(Some(row)).await?.map_or(Ok(()), Err)
     }
 
     /// Sends queued change `p`. One the server would make twice is first looked for there when an earlier
@@ -962,14 +968,14 @@ impl Client {
         if self.core.is_group() {
             return self.members_flushed().await;
         }
-        self.replay(Replay::Flush).await.map(drop)
+        self.replay(None).await.map(drop)
     }
 
     /// Replay in order, dropping refused writes and stopping at the first temporary failure.
     /// A concurrent replay returns immediately. The running one picks up any new writes.
     /// Returns how the server refused the caller's write, when this replay sent it.
     /// That write is the caller's to report, not counted as dropped.
-    async fn replay(&self, request: Replay) -> NetResult<Option<NetError>> {
+    async fn replay(&self, mut asked: Option<i64>) -> NetResult<Option<NetError>> {
         if std::mem::replace(&mut *self.replaying.lock(), true) {
             return Ok(None);
         }
@@ -983,12 +989,7 @@ impl Client {
             }
         }
         let mut done = Done(&self.replaying, true);
-        let direct_delete = matches!(&request, Replay::ImportedDelete { .. });
-        let (mut asked, account) = match request {
-            Replay::Flush => (None, self.core.server_account()?),
-            Replay::Behind(row) => (Some(row), self.core.server_account()?),
-            Replay::ImportedDelete { row, account } => (Some(row), account),
-        };
+        let account = self.core.server_account()?;
         let mut refused = None;
         loop {
             let queued = {
@@ -1004,22 +1005,13 @@ impl Client {
                 if self.core.server_account()? != account {
                     return Ok(refused);
                 }
-                // The first attempt still chooses and retries the server address as a direct
-                // write does. Only subsequent replays count against the retry limit.
                 let caller = asked.take_if(|row| *row == p.row_id).is_some();
-                let first = direct_delete && caller && p.endpoint == DELETE_PLAYLIST;
                 let params = p.params();
-                let sent = if first {
-                    let sent = self.send_for(&p.endpoint, params.clone(), true, 0, account.as_deref()).await;
-                    self.write_status(&p.endpoint, &params, sent)
-                } else {
-                    self.send_queued(&p, &params, account.as_deref()).await
-                };
+                let sent = self.send_queued(&p, &params, account.as_deref()).await;
                 let refusal = match sent {
                     Ok(()) => None,
                     Err(e) => match self.outcome_of(&e).await {
                         Outcome::Offline => return Ok(refused),
-                        Outcome::Later if first => return Ok(refused),
                         Outcome::Later => {
                             let Some(dropped) = self.core.apply_reply(account.as_deref(), |c| Core::pending_put_off(c, &p, crate::db::now_ms()))? else {
                                 return Ok(refused);
