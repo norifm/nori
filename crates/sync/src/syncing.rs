@@ -189,8 +189,13 @@ pub enum ActiveProfile {
 }
 
 /// `servers`, as sync left them, kept in `prefs`: the profile in use stays if it is there, otherwise the
-/// first one left is. `replaced` names the profiles a merge dropped, each with the one in its place.
-pub(crate) fn synced(prefs: &StoredPrefs, servers: Vec<SavedServer>, replaced: &[(String, String)]) -> (StoredPrefs, ProfilesSynced) {
+/// first one left is. `replaced` names the profiles a merge dropped, each with the one in its place. A
+/// visitor's profile goes once there is a saved one.
+pub(crate) fn synced(prefs: &StoredPrefs, mut servers: Vec<SavedServer>, replaced: &[(String, String)]) -> (StoredPrefs, ProfilesSynced) {
+    let visitor = |s: &SavedServer| nori_remote::is_visitor_key(&s.api_key);
+    if !servers.iter().all(visitor) {
+        servers.retain(|s| !visitor(s));
+    }
     // Only a deletion authorizes clients to erase rows and files.
     let removed = prefs.servers.iter().filter(|s| !servers.iter().any(|n| n.id == s.id)
         && !replaced.iter().any(|(old, _)| old == &s.id)).map(|s| s.id.clone()).collect();

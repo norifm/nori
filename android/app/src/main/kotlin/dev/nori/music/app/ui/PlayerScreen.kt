@@ -728,7 +728,7 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
                             // A jam guest's seals would be the host's; a provider may have them signed in.
                             val tap = LocalSealTap.current
                             NoiseTitleButton(vm)
-                            if (LocalRules.current.stars && !radio) TitleButton(
+                            if (LocalRules.current.stars && state.starrable) TitleButton(
                                 if (starred) Kanji.Sealed else Kanji.Seal,
                                 say.favourite, starred, rememberStamp(),
                             ) { tap(s, !starred) }
@@ -3261,7 +3261,7 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
                 // below puts it back. Into a playlist, as a mix's page keeps itself.
                 val after = if (now >= 0) order.size - now - 1 else 0
                 val playlists = LocalRules.current.playlists
-                val offers = remember(order.size, after, playlists, edits) { dev.nori.music.ffi.library.queueActions(order.size.toUInt(), after.toUInt(), playlists, !edits) }
+                val offers = remember(rows, after, playlists, edits) { dev.nori.music.ffi.library.queueActions(rows.listable, after.toUInt(), playlists, !edits) }
                 returnIcon?.let { icon ->
                     IconButton({
                         scope.launch {

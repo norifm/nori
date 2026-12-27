@@ -2944,8 +2944,16 @@ pub fn servers_grouped(list: ServerList, onto: String, id: String, name: String)
 /// are when the backup has one with the same id, or the same address and user, but for the backup's
 /// picture where one here has none. A group of the backup's holds its members as they are here
 /// ([`restored_profile`]), those in no group of their own here. The profile in use stays in use; with
-/// none, the backup's is.
-pub fn servers_restored(here: ServerList, backed: ServerList) -> ServerList {
+/// none, or a visitor's ([`nori_model::VISITOR_KEY`]), which goes, the backup's is.
+pub fn servers_restored(mut here: ServerList, mut backed: ServerList) -> ServerList {
+    let visitor = |s: &SavedServer| s.api_key == nori_model::VISITOR_KEY;
+    backed.servers.retain(|s| !visitor(s));
+    if !backed.servers.is_empty() {
+        if here.servers.iter().any(|s| s.id == here.active_server_id && visitor(s)) {
+            here.active_server_id.clear();
+        }
+        here.servers.retain(|s| !visitor(s));
+    }
     let in_use = backed.servers.iter().any(|s| s.id == backed.active_server_id).then(|| restored_profile(&here.servers, &backed.servers, &backed.active_server_id));
     let active_server_id = if here.active_server_id.is_empty() { in_use.unwrap_or_default() } else { here.active_server_id };
     let mut servers: Vec<SavedServer> = backed
@@ -3706,6 +3714,11 @@ mod tests {
         assert_eq!(l.active_server_id, "h1", "the profile in use stays");
         let none_here = servers_restored(ServerList { servers: vec![], active_server_id: String::new() }, backed.clone());
         assert_eq!((none_here.servers.len(), none_here.active_server_id.as_str()), (2, "b1"), "with none in use, the backup's is");
+        let visitor = |id: &str| SavedServer { id: id.into(), kind: ServerKind::Group, api_key: nori_model::VISITOR_KEY.into(), ..SavedServer::default() };
+        let visiting = ServerList { servers: vec![visitor("v")], active_server_id: "v".into() };
+        let kept = |l: ServerList| (l.servers.into_iter().map(|s| s.id).collect::<Vec<_>>().join(" "), l.active_server_id);
+        assert_eq!(kept(servers_restored(visiting.clone(), ServerList { servers: [backed.servers.clone(), vec![visitor("w")]].concat(), ..backed.clone() })), ("b1 b2".into(), "b1".into()), "a visitor's gives way");
+        assert_eq!(kept(servers_restored(visiting, ServerList { servers: vec![], active_server_id: String::new() })), ("v".into(), "v".into()), "to a saved one only");
         let group = SavedServer { id: "g1".into(), kind: ServerKind::Group, members: vec!["b1".into(), "b2".into()], ..SavedServer::default() };
         let grouped = servers_restored(here.clone(), ServerList { servers: [backed.servers.clone(), vec![group]].concat(), active_server_id: "g1".into() });
         assert_eq!(grouped.servers.iter().find(|x| x.id == "g1").unwrap().members, ["h1", "b2"], "a group holds the profile here that is its member");

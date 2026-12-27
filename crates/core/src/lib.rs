@@ -269,6 +269,8 @@ pub struct Core {
     /// Endpoint and scoped credential of a temporary LAN jam guest: set exactly while the provider is the
     /// jam host's ([`providers::hosted::HostedProvider`]).
     lan_jam: RwLock<Option<(String, String)>>,
+    /// The profile is a visitor's ([`share::visitor_profile`]), with no library.
+    visitor: std::sync::atomic::AtomicBool,
     /// What the app offers over the profile (a jam guest's: the host's library, read only).
     rules: RwLock<browse::ProfileRules>,
     /// Told the rules whenever they change ([`Core::watch_rules`]).
@@ -436,7 +438,7 @@ impl Core {
             home: Mutex::default(),
             shelves_answered: Mutex::default(),
             session,
-            account: RwLock::new(None), lan_jam: RwLock::new(None),
+            account: RwLock::new(None), lan_jam: RwLock::new(None), visitor: Default::default(),
             rules: RwLock::new(browse::profile_rules(false)),
             rules_shown: RwLock::new(None),
             provider: RwLock::default(),

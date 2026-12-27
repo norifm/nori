@@ -11,7 +11,7 @@ use nori_player::playlist::{Playlist, Splice, REPEAT_ALL, REPEAT_ONE};
 pub use nori_player::playlist::Hand;
 pub use nori_player::queue::Onto;
 
-use crate::{queue, Session};
+use crate::Session;
 
 /// The queue plus the state that follows it.
 #[derive(Default)]
@@ -392,19 +392,19 @@ impl Session {
         self.playlist(|p| p.rev())
     }
 
-    /// The ids to save as the server's play queue: its own songs, radio streams left out; empty while the
+    /// The ids to save as the server's play queue: its own songs, radio streams and what plays from a public link left out; empty while the
     /// profile doesn't tell its server what plays.
     pub fn to_push(&self) -> Vec<String> {
         if self.settings.in_effect(|p| p.active_server().is_some_and(|s| s.scrobble_off)) {
             return Vec::new();
         }
-        self.playlist(|p| p.ids().iter().filter_map(ItemKey::own_id).filter(|id| !queue::is_radio(id)).map(str::to_string).collect())
+        self.playlist(|p| p.ids().iter().filter_map(ItemKey::own_id).filter(|id| nori_model::song_starrable(id)).map(str::to_string).collect())
     }
 
     /// The server write saving the play queue at `current`/`position_ms`; None when there is nothing to save.
     pub fn push_write(&self, current: Option<&ItemKey>, position_ms: i64) -> Option<nori_net::requests::Write> {
         let ids = self.to_push();
-        let current = current.and_then(ItemKey::own_id).map(str::to_string);
+        let current = current.and_then(ItemKey::own_id).filter(|id| nori_model::song_starrable(id)).map(str::to_string);
         (!ids.is_empty()).then_some(nori_net::requests::Write::SaveQueue { ids, current, position_ms })
     }
 
@@ -972,13 +972,16 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn push_leaves_out_radio() {
-        let s = session(&["t1", "t2", "radio:9"], 0);
-        match s.push_write(Some(&ItemKey::own("t2")), 7) {
-            Some(nori_net::requests::Write::SaveQueue { ids: pushed, current, position_ms }) => {
-                assert_eq!((pushed, current.as_deref(), position_ms), (vec!["t1".to_string(), "t2".to_string()], Some("t2"), 7));
+    fn push_leaves_out_what_the_server_does_not_have() {
+        let shared = nori_model::shared_song("https://music.example/share/x", "s1");
+        let s = session(&["t1", "t2", "radio:9", &shared], 0);
+        for (playing, saved) in [("t2", Some("t2")), ("radio:9", None), (shared.as_str(), None)] {
+            match s.push_write(Some(&ItemKey::own(playing)), 7) {
+                Some(nori_net::requests::Write::SaveQueue { ids: pushed, current, position_ms }) => {
+                    assert_eq!((pushed, current.as_deref(), position_ms), (vec!["t1".to_string(), "t2".to_string()], saved, 7));
+                }
+                w => panic!("{w:?}"),
             }
-            w => panic!("{w:?}"),
         }
     }
 }

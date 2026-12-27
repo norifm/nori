@@ -510,7 +510,7 @@ pub(crate) fn song_json(s: &Song, i: usize) -> Value {
         "k": "song", "explicit": s.explicit_status == nori_core::ExplicitStatus::Explicit, "id": s.id, "key": nori_core::Keyed::key(s).text(), "ref": ItemRef::sent(&s.id, &s.source, false), "t": s.title, "s": s.artist, "a": s.album,
         "albumId": link(&s.album_id, &s.source), "artistId": link(&s.artist_id, &s.source),
         "c": cover(&s.cover_art), "d": s.duration, "i": i, "x": s.is_external, "n": s.track,
-        "disc": s.disc_number, "st": s.starred, "src": s.source, "station": nori_core::is_radio(&s.id),
+        "disc": s.disc_number, "st": s.starred, "src": s.source, "station": nori_core::is_radio(&s.id), "unsealed": !nori_core::song_starrable(&s.id),
     })
 }
 
@@ -2076,7 +2076,7 @@ fn queue_json(s: &nori_host::session::Session) -> Value {
         }
     }
     let mut v = queue_sections(&q.songs, &q.rows, q.view.repeat, q.view.shuffle, shown);
-    let offers = nori_core::menus::queue_actions(q.rows.order.len() as u32, q.upcoming().count() as u32, s.rules().playlists, s.guest);
+    let offers = nori_core::menus::queue_actions(q.rows.listable, q.upcoming().count() as u32, s.rules().playlists, s.guest);
     v["head"]["offers"] = offers.iter().map(|a| format!("{a:?}")).collect();
     let prefs = s.core.session.settings.current().unwrap_or_default();
     v["head"]["settings"] = nori_core::settings_model::queue_settings(prefs, q.mirrored || q.jam)
@@ -2567,17 +2567,18 @@ pub unsafe extern "C" fn nori_ios_page_actions(list: u64, kind: i32, flag: i32, 
     nori_core::door::door(|| {
         let it = ItemRef::taken(&c_text(id));
         let shared = page_shared(kind, &it).is_some();
-        let artist = (kind == PAGE_ARTIST || kind == PAGE_DOWNLOADED_ARTIST).then_some(it.id);
+        let kind_of = kind;
         let kind = match kind {
             // A genre's songs offer what an album's do, as Android's genre page.
             PAGE_ALBUM | PAGE_DOWNLOADED_ALBUM | PAGE_GENRE | PAGE_DECADE | PAGE_FOLDER => PageKind::Album,
             PAGE_ARTIST | PAGE_DOWNLOADED_ARTIST => PageKind::Artist,
-            PAGE_PLAYLIST => PageKind::Playlist { imported: flag != 0 },
+            PAGE_PLAYLIST => nori_core::menus::playlist_page(&it.id, flag != 0),
             PAGE_DOWNLOADED_PLAYLIST => PageKind::Playlist { imported: false },
             PAGE_MIX => PageKind::Mix { refreshable: flag != 0 },
             PAGE_SMART => PageKind::Smart,
             _ => return std::ptr::null_mut(),
         };
+        let artist = (kind_of == PAGE_ARTIST || kind_of == PAGE_DOWNLOADED_ARTIST).then_some(it.id);
         let songs = list_songs(list).map(|(songs, _)| songs).unwrap_or_default();
         with_session(|s| {
             let states = download_states(s, &songs);
@@ -3865,7 +3866,7 @@ mod tests {
     #[test]
     fn the_queue_runs_in_play_order_split_at_the_song_playing() {
         let songs = ["a", "b", "c", "d"].map(|id| std::sync::Arc::new(song(id)));
-        let rows = QueueRows { order: vec![2, 0, 3, 1], reorderable: false, kept: vec![0], now: 1, from: None, next_songs: 0, next_seconds: 0 };
+        let rows = QueueRows { order: vec![2, 0, 3, 1], reorderable: false, kept: vec![0], now: 1, from: None, next_songs: 0, next_seconds: 0, listable: 0 };
         let v = queue_sections(&songs, &rows, 0, true, 0);
         let ids = |s: usize| -> Vec<String> {
             v["sections"][s]["items"].as_array().unwrap().iter().map(|i| i["id"].as_str().unwrap().to_string()).collect()

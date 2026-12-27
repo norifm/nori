@@ -163,10 +163,8 @@ struct PageView<Top: View, Lead: View>: View {
     }
 
     @ViewBuilder private func content(width: CGFloat) -> some View {
-        if page.waits == 2 {
-            Empty(title: Say.jamWaitingToJoin, mark: Iconoir.community)
-        } else if page.waits == 1 {
-            Empty(title: Say.waitingForFiles, mark: Iconoir.computer, step: Say.yourDevices) { push(.yourDevices) }
+        if page.waits != 0 {
+            LibraryWaiting(waits: page.waits)
         } else if let failure = page.failure, page.sections.isEmpty {
             Empty(title: failure.title, detail: failure.detail, step: Say.tryAgain) { page.reload() }
         } else if !page.answered || asking, page.sections.isEmpty {
@@ -580,11 +578,11 @@ private struct Swipes: ViewModifier {
         if offered { content.modifier(RowSwipes(right: swipe(left: false), left: swipe(left: true))) } else { content }
     }
 
-    /// What the settings say; a radio station is removed to the left.
+    /// What the settings say; a radio station is removed to the left. Neither one nor a song of a public link is kept.
     private func swipe(left: Bool) -> RowSwipe? {
         if left, page.kind == NORI_PAGE_RADIO { return RowSwipe(glyph: Iconoir.trash, words: Say.remove) { Stations.delete(item, page: page) } }
         let what = nori_ios_row_swipe(left ? 1 : 0, Nori.shared.isFavorite(item) ? 1 : 0)
-        let kept = item.station && [NORI_SWIPE_FAVORITE, NORI_SWIPE_UNFAVORITE, NORI_SWIPE_DOWNLOAD].contains(what)
+        let kept = item.unsealed && [NORI_SWIPE_FAVORITE, NORI_SWIPE_UNFAVORITE, NORI_SWIPE_DOWNLOAD].contains(what)
         guard !kept, let (words, glyph) = Swipes.words(what) else { return nil }
         return RowSwipe(glyph: glyph, words: words) { run(what) }
     }

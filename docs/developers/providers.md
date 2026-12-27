@@ -228,6 +228,18 @@ The account's own playlists are sealed here in every profile, since no Subsonic 
 star a playlist. Such a row keeps no record: the seal marks the playlist wherever the source
 lists it, and a playlist the source no longer lists drops out.
 
+## Music of a public link
+
+A nori link names an item by its id on the sharer's server and carries that server's public link.
+`Client::shared_at` opens the profile's own copy where it has one, else what the public link plays
+(`crates/core/src/share.rs`): a page with an id starting `share:`, whose songs play from the addresses the
+link's server hands out. No provider is asked for these ids, and nothing of them is indexed, starred,
+scrobbled or put in a playlist (`nori_model::is_shared`).
+
+With no profile in use, a client puts a visitor's in use for the link (`share::visit`). It has no source and
+goes once a profile is added, by sync or a backup too, or when the app starts again (`share::visit_over`); on
+the web it lasts as long as its tab. Its Home and Library wait for a profile (`LibraryWait::Profile`) and offer adding one.
+
 ## A group of profiles
 
 A group presents multiple libraries as one. For example, two servers may both have a song

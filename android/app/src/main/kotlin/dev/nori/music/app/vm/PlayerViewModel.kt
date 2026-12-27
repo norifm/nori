@@ -98,7 +98,7 @@ class PlayerViewModel(app: Application) : NoriViewModel(app) {
                 // falls back to display order then, so read the album and duration from those same songs.
                 if (rows.reorderable) rows else dev.nori.music.ffi.mirroredQueueRows(queue, shown).copy(reorderable = false)
             }
-        } ?: dev.nori.music.ffi.QueueRows(emptyList(), false, emptyList(), -1, null, 0u, 0uL)
+        } ?: dev.nori.music.ffi.QueueRows(emptyList(), false, emptyList(), -1, null, 0u, 0uL, 0u)
 
     /**
      * A jam as the player's strip says it: who hosts it ([host] null: this phone) and how many listen, which a

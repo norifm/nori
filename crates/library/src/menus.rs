@@ -90,6 +90,9 @@ pub fn song_menu(song: Song, starred: bool, excluded: bool, download: SongDownlo
         }
         return out;
     }
+    // Played from a public link: nothing here holds it or can change it.
+    let own = !nori_model::is_shared(&song.id);
+    let (stars, account, shares, playlists, downloads, radio) = (stars && own, account && own, shares && own, playlists && own, downloads && own, radio && own);
     if stars {
         add(SongAction::Favourite { on: !starred }, false, true);
     }
@@ -364,6 +367,14 @@ pub enum PageKind {
     /// `refreshable`: a draw, which can be drawn again (not a ranking).
     Mix { refreshable: bool },
     Smart,
+    /// What a public link plays ([`nori_model::is_shared`]): nothing of it is kept here.
+    Link,
+}
+
+/// What playlist `id`'s page is, `imported` as [`PageKind::Playlist`] says.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn playlist_page(id: &str, imported: bool) -> PageKind {
+    if nori_model::is_shared(id) { PageKind::Link } else { PageKind::Playlist { imported } }
 }
 
 /// Whether an instant mix can start from a song or artist: where the profile has radio
@@ -411,7 +422,7 @@ pub fn page_actions(kind: PageKind, songs: u32, missing: u32, pending: u32, down
     match kind {
         PageKind::Mix { refreshable: true } => out.push(PageAction::Refresh),
         PageKind::Playlist { imported: true } => out.push(PageAction::Update),
-        PageKind::Smart | PageKind::Album | PageKind::Playlist { imported: false } | PageKind::Artist | PageKind::Mix { refreshable: false } => {}
+        PageKind::Smart | PageKind::Album | PageKind::Playlist { imported: false } | PageKind::Artist | PageKind::Mix { refreshable: false } | PageKind::Link => {}
     }
     if kind == PageKind::Artist {
         if downloads {
@@ -422,7 +433,7 @@ pub fn page_actions(kind: PageKind, songs: u32, missing: u32, pending: u32, down
             out.push(PageAction::InstantMix);
         }
     } else if songs > 0 {
-        if downloads {
+        if downloads && kind != PageKind::Link {
             out.push(PageAction::Download { act: download_entry(songs, missing, pending) });
         }
         out.push(PageAction::AddToQueue);
@@ -519,8 +530,8 @@ pub enum QueueAction {
     AddToPlaylist,
 }
 
-/// What the queue's head offers, in order, for a queue of `songs` songs of which `upcoming` follow the one
-/// playing. `playlists`: the account's playlists take songs ([`crate::browse::ProfileRules::playlists`]).
+/// What the queue's head offers, in order, for a queue of which `songs` songs can go into a playlist
+/// ([`nori_model::song_starrable`]) and `upcoming` follow the one playing. `playlists`: the account's playlists take songs ([`crate::browse::ProfileRules::playlists`]).
 /// A jam `guest` sees the host's queue, which is not its to keep or change: nothing.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn queue_actions(songs: u32, upcoming: u32, playlists: bool, guest: bool) -> Vec<QueueAction> {
@@ -726,6 +737,7 @@ mod tests {
             (PageKind::Artist, 0, 0, 0, false, false, true, vec![AddToQueue]),
             (mix(false), 5, 5, 0, false, false, true, vec![AddToQueue]),
             (PageKind::Smart, 0, 0, 0, false, false, true, vec![Edit]),
+            (PageKind::Link, 5, 5, 0, true, true, true, vec![AddToQueue]),
         ];
         for (kind, songs, missing, pending, downloads, mix, shares, want) in cases {
             assert_eq!(page_actions(kind, songs, missing, pending, downloads, mix, shares), want, "{kind:?}, {songs} songs, {missing} missing, {pending} pending, downloads {downloads}, mix {mix}, shares {shares}");

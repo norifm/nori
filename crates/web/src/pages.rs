@@ -787,6 +787,9 @@ pub fn song(core: &Core, s: &Song) -> Value {
     if nori_core::is_radio(&s.id) {
         v["station"] = Value::Bool(true);
     }
+    if !nori_core::song_starrable(&s.id) {
+        v["unsealed"] = Value::Bool(true);
+    }
     v
 }
 

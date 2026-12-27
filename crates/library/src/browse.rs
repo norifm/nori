@@ -1247,12 +1247,12 @@ pub fn profile_rules(guest: bool) -> ProfileRules {
 
 /// What a group offers, its members' rules `members`: whatever any of them offers, its sections and
 /// settings in their usual order; a group holds no account of its own, so its seals are its members'.
-/// Before its members open, it offers its own settings alone.
+/// Before its members open, and with none, it offers its own settings alone, the saved profiles among them.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn group_rules(members: Vec<ProfileRules>) -> ProfileRules {
     let any = |f: fn(&ProfileRules) -> bool| members.iter().any(f);
     let all = profile_rules(false);
-    let own = [SettingsPart::Profiles, SettingsPart::Look, SettingsPart::Playback, SettingsPart::Sound, SettingsPart::Lyrics, SettingsPart::Streaming, SettingsPart::Storage, SettingsPart::About];
+    let own = [SettingsPart::Profiles, SettingsPart::ServerOptions, SettingsPart::Look, SettingsPart::Playback, SettingsPart::Sound, SettingsPart::Lyrics, SettingsPart::Streaming, SettingsPart::Storage, SettingsPart::About];
     ProfileRules {
         asks: false,
         account: any(|r| r.account),
@@ -1832,7 +1832,7 @@ mod tests {
         assert!(g.playlists && g.downloads && g.indexed && g.feed && g.mixes && !g.stars_here && !g.asks);
         assert_eq!(g.sections, [Albums, Artists, Songs, Playlists, Downloads]);
         let alone = group_rules(Vec::new());
-        assert!(!alone.account && !alone.playlists && alone.sections.is_empty() && alone.settings.contains(&SettingsPart::Profiles) && !alone.settings.contains(&SettingsPart::Library));
+        assert!(!alone.account && !alone.playlists && alone.sections.is_empty() && [SettingsPart::Profiles, SettingsPart::ServerOptions].iter().all(|p| alone.settings.contains(p)) && !alone.settings.contains(&SettingsPart::Library));
     }
 
     #[test]

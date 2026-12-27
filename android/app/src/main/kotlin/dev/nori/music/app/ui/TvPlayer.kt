@@ -232,7 +232,7 @@ internal fun TvPlayer(vm: PlayerViewModel, actions: ActionsViewModel) {
                             }
                             if (audio == dev.nori.music.ffi.JamAudio.MUTED) LookText(words(dev.nori.music.app.R.string.jam_listen_here), ink, style = MaterialTheme.typography.labelLarge)
                             if (state.offersSkip) TvButton(Iconoir.ForwardSolid, say.next, 34.dp, ink) { vm.next() }
-                            song?.takeIf { LocalRules.current.stars && !radio }?.let { s ->
+                            song?.takeIf { LocalRules.current.stars && state.starrable }?.let { s ->
                                 val starred = seal.of(s)
                                 val tap = LocalSealTap.current
                                 TvButton(if (starred) Kanji.Sealed else Kanji.Seal, say.favourite, 28.dp, { look.color(if (starred) CoverLook.ACCENT else CoverLook.ON) }) { tap(s, !starred) }

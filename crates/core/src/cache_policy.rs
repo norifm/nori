@@ -692,7 +692,7 @@ impl Client {
         // whether it does); the account's own, and nori's, are sealed on this device (favorites.rs).
         let account = self.core.rules().account;
         for p in playlists_in(&mut page) {
-            let Some(listed) = p.starred.or(account.then_some(false)) else { continue };
+            let Some(listed) = p.starred.or((account && !nori_model::is_shared(&p.id)).then_some(false)) else { continue };
             let starred = self.core.starred(Starrable::Playlist, &p.id, listed);
             p.starred = Some(starred);
             p.starred_at = if starred { p.starred_at.or_else(|| self.core.playlist_sealed_here(&p.id)) } else { None };
@@ -965,16 +965,22 @@ impl Client {
 
     pub(crate) async fn read_now_parts(&self, read: Read, parts: Option<Parts>) -> NetResult<Page> {
         let provider = self.core.provider();
-        let answer = match parts {
-            Some(parts) => provider.read_in_parts(self, read.clone(), parts).await?,
-            None => provider.read(self, read.clone()).await?,
+        let shared = self.shared_answer(&read).await.transpose()?;
+        // What a public link plays is none of the library's.
+        let listed = shared.is_none();
+        let answer = match (shared, parts) {
+            (Some(answer), _) => Some(answer),
+            (None, Some(parts)) => provider.read_in_parts(self, read.clone(), parts).await?,
+            (None, None) => provider.read(self, read.clone()).await?,
         };
         let page = match answer {
             Some(Answer::Page(page) | Answer::Versioned(page, _)) => *page,
             Some(Answer::Raw(raw)) => provider.parse(self, &read, &raw)?,
             None => empty(&read)?,
         };
-        self.index(&page, matches!(read, Read::FolderIndex))?;
+        if listed {
+            self.index(&page, matches!(read, Read::FolderIndex))?;
+        }
         Ok(self.overlaid(&read, page))
     }
 }
@@ -1220,9 +1226,13 @@ impl Client {
         let marks = (stored_digest.is_some() && self.core.paired_files()).then(|| self.core.stars.lock().clone());
         let provider = self.core.provider();
         let folders = matches!(read, Read::FolderIndex);
-        let answer = match parts {
-            Some(parts) => provider.read_in_parts(self, read.clone(), parts).await?,
-            None => provider.read(self, read.clone()).await?,
+        let shared = self.shared_answer(&read).await.transpose()?;
+        // What a public link plays is none of the library's.
+        let listed = shared.is_none();
+        let answer = match (shared, parts) {
+            (Some(answer), _) => Some(answer),
+            (None, Some(parts)) => provider.read_in_parts(self, read.clone(), parts).await?,
+            (None, None) => provider.read(self, read.clone()).await?,
         };
         let page = match answer {
             Some(Answer::Raw(body)) => {
@@ -1257,7 +1267,9 @@ impl Client {
                 let digest = if let Some(known) = version.and_then(|v| self.core.confirm_kept(&k, v, revision)) {
                     known
                 } else {
-                    self.index(&page, folders)?;
+                    if listed {
+                        self.index(&page, folders)?;
+                    }
                     let digest = page_digest(&page);
                     if let Some(saved) = SavedPage::of(&read, &page) {
                         self.core.save_checked(&k, Saved { digest, page: saved }, revision)?;

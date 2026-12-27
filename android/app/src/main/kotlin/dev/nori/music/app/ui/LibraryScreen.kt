@@ -441,11 +441,22 @@ private fun AlbumBar(vm: AlbumsViewModel, shuffle: (() -> Unit)?, find: String, 
 
 @Composable
 internal fun LibraryWaiting(wait: LibraryWait) {
-    if (wait == LibraryWait.HOST) return EmptyNote(say.jamWaitingToJoin, icon = Iconoir.Community)
     val nav = LocalNav.current
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-        EmptyNote(say.waitingForFiles, icon = Iconoir.Computer)
-        TextAction(say.pairedDevices, { nav.settingsGroup(dev.nori.music.app.vm.YOUR_DEVICES) })
+        when (wait) {
+            LibraryWait.HOST -> EmptyNote(say.jamWaitingToJoin, icon = Iconoir.Community)
+            LibraryWait.OWNER -> {
+                EmptyNote(say.waitingForFiles, icon = Iconoir.Computer)
+                TextAction(say.pairedDevices, { nav.settingsGroup(dev.nori.music.app.vm.YOUR_DEVICES) })
+            }
+            LibraryWait.PROFILE -> {
+                var adding by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+                val settings: dev.nori.music.app.vm.SettingsViewModel = appViewModel()
+                NoriDialog(adding, { adding = false }, DialogStyle.Page) { LoginScreen(settings) { adding = false } }
+                EmptyNote(say.nothingHere, icon = Iconoir.MusicNote)
+                TextAction(say.addProfile, { adding = true })
+            }
+        }
     }
 }
 

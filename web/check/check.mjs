@@ -2292,6 +2292,50 @@ if (!only || only.includes("tabs")) {
   await broken.close();
 }
 
+if (!only || only.includes("visitor")) {
+  // A public link opened in a browser with no profile: its songs on a page of nori's own, played from the
+  // link alone, while Home and Library offer the profile whose adding ends the visit.
+  const id = album("Second Wind", "Alpha Waves");
+  const share = (await (await subsonic("createShare", id)).json())["subsonic-response"].shares.share[0];
+  const visit = await browser.createBrowserContext();
+  try {
+    const guest = await visit.newPage();
+    guest.on("pageerror", (e) => logs.push(`visitor pageerror: ${e}`));
+    await guest.setViewport({ width: 1280, height: 800 });
+    // Chrome on macOS and Windows would ask to open the link in an installed nori, over the page.
+    await guest.setUserAgent({ userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36" });
+    await guest.goto(new URL(`share#t=a&i=${encodeURIComponent(id)}&n=Second%20Wind&u=${encodeURIComponent(share.url)}`, url), { waitUntil: "load" });
+    await guest.waitForSelector(".songs li .play", { timeout: 30000 });
+    const shown = await guest.evaluate(() => ({ title: document.querySelector("main h1")?.textContent.trim(), songs: document.querySelectorAll(".songs li .play").length }));
+    const t0 = Date.now();
+    await guest.click(".hero [data-key-play]");
+    await guest.waitForFunction(async () => ((await window.nori.heard?.())?.seconds ?? 0) > 0, { timeout: 30000, polling: 20 });
+    const firstSoundMs = Date.now() - t0;
+    await heardFor(3, await guest.evaluate(() => window.nori.heard()), guest);
+    const heard = await guest.evaluate(() => window.nori.heard());
+    const playing = JSON.parse(await guest.evaluate(() => window.ask("now")));
+    const offers = [];
+    for (const at of ["#/library", "#/home"]) {
+      await guest.evaluate((h) => (location.hash = h), at);
+      offers.push(await guest.waitForSelector("#wait-add-profile", { timeout: 10000 }).then(() => true, () => false));
+    }
+    await guest.click("#wait-add-profile");
+    await (await guest.waitForSelector('#add-profile [data-kind="subsonic"]')).click();
+    for (const [field, words] of [["url", new URL(url).origin], ["user", "admin"], ["password", "admin"]]) await (await guest.waitForSelector(`#add-profile [data-field="${field}"]`)).type(words);
+    await guest.click("#add-profile-add");
+    await guest.waitForFunction(() => window.nori.page === "home" && window.nori.albums > 0 && !document.querySelector("#wait-add-profile"), { timeout: 30000, polling: 200 }).catch(() => {});
+    const saved = JSON.parse(await guest.evaluate(() => window.ask("profiles"))).saved;
+    report.visitor = { ...shown, firstSoundMs, dry: heard.dry, state: playing.state, offers, saved: saved.map((p) => p.label) };
+    expect(shown.title === "Second Wind" && shown.songs > 1, "a public link opens on a page of nori's own without a profile");
+    expect(playing.state === "Playing" && heard.dry === 0, "its songs play from the link alone");
+    expect(offers.every(Boolean), "a visitor's Library and Home offer to add a profile");
+    expect(saved.length === 1 && saved[0].on && !saved[0].visitor, "the profile added is the only one left");
+  } finally {
+    await visit.close();
+    await subsonic("deleteShare", share.id);
+  }
+}
+
 if (!only || only.includes("offline")) {
   // The service worker keeps the shell and modules: a reload comes from it, and so does a start without
   // the network, the library from the databases. Nothing of the API or audio is kept.

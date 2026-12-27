@@ -27,7 +27,7 @@ class Remote {
   // The core worker knows which libraries belong to another device. Only the player can
   // tell whether their owner is serving, and Data Saver may leave it unloaded.
   needsPlayer = $derived(!player.up && sources.pairedFiles);
-  libraryWaits = $derived(this.devices.libraryWaits === undefined ? (sources.pairedFiles ? "Owner" : null) : this.devices.libraryWaits);
+  libraryWaits = $derived(this.devices.libraryWaits === undefined ? (sources.visiting ? "Profile" : sources.pairedFiles ? "Owner" : null) : this.devices.libraryWaits);
   /** A handoff is offered only for the invitation the visitor just opened. */
   nativeInvite = $state("");
   expanded = false;

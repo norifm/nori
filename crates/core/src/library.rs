@@ -168,8 +168,10 @@ impl Client {
     }
 
     /// The playlists `songs` may be added to, each with the ones it lacks ([`crate::menus::playlist_choices`]):
-    /// newest edit first across sources. Playlists that cannot take the songs come last.
-    pub async fn playlist_choices(self: Arc<Self>, songs: Vec<Song>) -> NetResult<Vec<crate::menus::PlaylistChoice>> {
+    /// newest edit first across sources. Playlists that cannot take the songs come last. No playlist takes a
+    /// song of no library ([`nori_model::song_starrable`]): it is left out.
+    pub async fn playlist_choices(self: Arc<Self>, mut songs: Vec<Song>) -> NetResult<Vec<crate::menus::PlaylistChoice>> {
+        songs.retain(|s| nori_model::song_starrable(&s.id));
         let mut held = Vec::new();
         if !self.core.others().is_empty() {
             let mine = self.core.mixed_playlists()?;
@@ -1926,6 +1928,9 @@ pub(crate) mod tests {
         assert_eq!(fake.asked().len(), asked + 2, "only the list and the edited playlist");
         assert_eq!(seen(&c)[0].2, 2);
         assert_eq!(fake.asked().len(), asked + 2, "reopening the picker reads from cache");
+        let shared = Song::only_id(nori_model::shared_song("https://music.example/share/x", "s9"));
+        let choices = block(c.clone().playlist_choices(vec![shared, Song::only_id("s3".into())])).unwrap();
+        assert!(!choices.is_empty() && choices.iter().all(|p| p.adds.iter().map(|s| s.id.as_str()).eq(["s3"])), "a public link's song goes into none");
 
         // After the browse window, only the list and playlists changed elsewhere need a request.
         c.core.db.lock().execute("UPDATE cache SET ts=ts-300000 WHERE server=sid()", []).unwrap();

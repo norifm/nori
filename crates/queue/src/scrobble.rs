@@ -115,8 +115,10 @@ pub enum TrackChange {
     Ended,
 }
 
-/// The song to follow after a change: none once ended; a radio stream only when it loops.
+/// The song to follow after a change: none once ended; a radio stream only when it loops. One played from a
+/// public link is of no library to count it in.
 fn followed(id: Option<ItemKey>, why: TrackChange) -> Option<ItemKey> {
+    let id = id.filter(|i| !nori_model::is_shared(&i.id));
     match why {
         TrackChange::Ended => None,
         TrackChange::Looped => id,

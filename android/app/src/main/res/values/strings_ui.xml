@@ -1139,6 +1139,7 @@
     <string name="jam_ask_first">Ask me first</string>
     <string name="jam_streams">Guests stream from your server</string>
     <string name="jam_let_in">Let in</string>
+    <string name="nothing_here">Nothing here yet</string>
     <string name="jam_note_waiting">Waiting for the host to let you in</string>
     <string name="jam_note_host_gone">The host left. The Jam ends in 5 minutes.</string>
     <string name="jam_note_paused">Paused by %1$s</string>

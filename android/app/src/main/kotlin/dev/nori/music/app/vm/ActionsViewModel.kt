@@ -86,7 +86,7 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
      */
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     val libraryWaits: StateFlow<LibraryWait?> = nori.opens.flatMapLatest { (_, core) ->
-        if (core.kind() != dev.nori.music.ffi.settings.ServerKind.Local && !nori.remotes.isGuest()) return@flatMapLatest flowOf(null)
+        if (core.kind() != dev.nori.music.ffi.settings.ServerKind.Local && !nori.remotes.isGuest()) return@flatMapLatest flowOf(core.libraryWaits())
         var waited = false
         nori.remotes.changes.map {
             val waits = core.libraryWaits()

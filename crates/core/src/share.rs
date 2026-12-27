@@ -1,11 +1,14 @@
 //! A link to a song, album or playlist: the public one made by the server it is kept on, and nori's own,
-//! which opens the item in nori where the library has it and carries the public one for where it has not.
+//! which opens the item in nori: from the library where that has it, else from the public link it carries,
+//! whose songs play without an account there ([`Client::shared_answer`]).
 
 use std::sync::Arc;
 
 use crate::cache_policy::{Page, Read};
 use crate::client::{Client, NetResult};
-use crate::CoreError;
+use crate::providers::Answer;
+use crate::transport::{Exchange, NetError};
+use crate::{CoreError, Playlist, PlaylistDetail, Song};
 
 /// What a share link opens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -172,10 +175,10 @@ pub fn is_share_link(link: &str) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 pub enum SharedAt {
-    /// In the open profile's library: the album (a song's own) or playlist `id` of `source` to show,
-    /// named `name` there.
+    /// The album (a song's own) or playlist `id` of `source` to show, named `name` there: the open
+    /// profile's, or what the public link plays, as a playlist ([`nori_model::is_shared`]).
     Here { source: Option<String>, kind: ShareKind, id: String, name: String },
-    /// Not in it: the item's name to say so with, and the public link to open instead when it has one.
+    /// Not here: the item's name to say so with, and the public link to open in a browser when it has one.
     Elsewhere { name: String, public: Option<String> },
 }
 
@@ -185,6 +188,130 @@ pub fn shared_elsewhere(link: &str) -> Option<SharedAt> {
     Shared::parse(link).map(|s| SharedAt::Elsewhere { name: s.name, public: s.public })
 }
 
+/// The profile nori link `link` is opened with where none is in use: a visitor's, of no source, named after
+/// the public link's server, whose songs are all it plays. None for a link that carries no share of a server.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn visitor_profile(link: &str) -> Option<crate::settings::SavedServer> {
+    let public = Shared::parse(link)?.public.filter(|l| bare_link(l).contains(SHARES))?;
+    let host = url::Url::parse(&public).ok()?.host_str()?.to_string();
+    Some(crate::settings::SavedServer {
+        id: crate::settings::new_server_id(),
+        name: host,
+        kind: crate::settings::ServerKind::Group,
+        api_key: nori_remote::VISITOR_KEY.into(),
+        ..Default::default()
+    })
+}
+
+/// Puts a visitor's profile ([`visitor_profile`]) in use to open nori link `link` with; None where a profile
+/// is in use, or the link plays nothing this way.
+pub fn visit(settings: &crate::settings_store::Settings, link: &str) -> Option<crate::settings::SavedServer> {
+    if settings.prefs(|p| p.active_server().is_some()) {
+        return None;
+    }
+    let visitor = visitor_profile(link)?;
+    settings.change(|p| crate::providers::profile_activated(p.clone(), visitor.clone()));
+    Some(visitor)
+}
+
+/// Drops a visitor's profile left in use, as an app starts or its link played nothing: the first saved one is
+/// in use then, if any. The id of the one dropped, whose rows are the caller's to forget.
+pub fn visit_over(settings: &crate::settings_store::Settings) -> Option<String> {
+    use crate::settings::{servers_removed, ServerList};
+    let in_use = settings.prefs(|p| p.active_server().filter(|s| nori_remote::is_visitor_key(&s.api_key)).map(|s| s.id.clone()));
+    let visitor = in_use?;
+    settings.change(|p| {
+        let left = servers_removed(ServerList { servers: p.servers.clone(), active_server_id: p.active_server_id.clone() }, visitor.clone());
+        crate::settings::StoredPrefs { servers: left.servers, active_server_id: left.active_server_id, ..p.clone() }
+    });
+    Some(visitor)
+}
+
+/// The longest page of a public link that is read, and how long its server has to answer.
+const LINK_PAGE_MOST: u64 = 8 << 20;
+const LINK_PAGE_TIMEOUT_MS: u32 = 15_000;
+
+/// Where a Navidrome serves its shares, under its own address.
+const SHARES: &str = "/share/";
+
+/// What a Navidrome share's page hands its player (`window.__SHARE_INFO__`).
+#[derive(serde::Deserialize)]
+struct SharePlayer {
+    tracks: Vec<ShareTrack>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+#[derive(Default)]
+struct ShareTrack {
+    /// The token its audio and its picture are asked with, which holds its id on the server.
+    id: String,
+    title: String,
+    artist: String,
+    album: String,
+    duration: f64,
+}
+
+/// The id song token `token` (a JWT) is for on its server, which stays when the token is made anew.
+fn token_song(token: &str) -> Option<String> {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    #[derive(serde::Deserialize)]
+    struct Claims {
+        id: String,
+    }
+    let claims = URL_SAFE_NO_PAD.decode(token.split('.').nth(1)?).ok()?;
+    serde_json::from_slice::<Claims>(&claims).ok().map(|c| c.id).filter(|id| !id.is_empty())
+}
+
+/// Public link `public` without what a page shows of it: the address its songs are under.
+fn bare_link(public: &str) -> &str {
+    public.split(['#', '?']).next().unwrap_or(public).trim_end_matches('/')
+}
+
+/// What public link `link` ([`bare_link`]) plays, read from its page `html`: a list no account may change,
+/// each song with the address it plays at. None where the page is no Navidrome share's.
+fn shared_list(link: &str, html: &str) -> Option<PlaylistDetail> {
+    let base = &link[..link.rfind(SHARES)?];
+    let info = html.split_once("__SHARE_INFO__")?.1.trim_start().strip_prefix('=')?;
+    // The page writes the player's JSON as a string.
+    let info: String = serde_json::Deserializer::from_str(info).into_iter().next()?.ok()?;
+    let player: SharePlayer = serde_json::from_str(&info).ok()?;
+    let token = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'));
+    let songs: Vec<Song> = player
+        .tracks
+        .into_iter()
+        .filter(|t| token(&t.id))
+        .map(|t| Song {
+            id: nori_model::shared_song(link, &token_song(&t.id).unwrap_or_else(|| t.id.clone())),
+            title: t.title,
+            artist: t.artist,
+            album: t.album,
+            duration: t.duration.max(0.0) as u32,
+            cover_art: Some(format!("{base}/share/img/{}?size={{size}}", t.id)),
+            path: Some(format!("{base}/share/s/{}", t.id)),
+            ..Song::default()
+        }
+        .dressed())
+        .collect();
+    let first = songs.first()?;
+    let meta = |property: &str| {
+        let said = html.split_once(&format!("property=\"{property}\" content=\""))?.1.split_once('"')?.0;
+        Some(nori_lyrics::formats::decode_html(said)).filter(|s| !s.trim().is_empty())
+    };
+    let list = Playlist {
+        id: nori_model::shared_page(link),
+        name: meta("og:title").unwrap_or_else(|| first.title.clone()),
+        owner: url::Url::parse(link).ok().and_then(|u| u.host_str().map(String::from)),
+        read_only: Some(true),
+        song_count: Some(songs.len() as u32),
+        duration: songs.iter().fold(0u32, |t, s| t.saturating_add(s.duration)),
+        // The share's own picture, an album's or a playlist's tiles, at any size.
+        cover_art: meta("og:image").filter(|p| p.starts_with(&format!("{base}/share/img/"))).map(|p| format!("{}?size={{size}}", bare_link(&p))).or_else(|| first.cover_art.clone()),
+        ..Playlist::default()
+    };
+    Some(PlaylistDetail::new(list, songs))
+}
+
 /// Whether a library's `name` is the one a link carries: links are retyped and libraries retagged, so
 /// case and the space around it do not count.
 fn same_name(name: &str, shared: &str) -> bool {
@@ -192,6 +319,32 @@ fn same_name(name: &str, shared: &str) -> bool {
 }
 
 impl Client {
+    /// The answer to a `read` of what a public link plays, from the link's page; None for any other read,
+    /// which the profile's provider answers.
+    pub(crate) async fn shared_answer(&self, read: &Read) -> Option<NetResult<Answer>> {
+        let (Read::PlaylistById { id } | Read::PlaylistSongs { id } | Read::SongById { id } | Read::LyricsBySong { song_id: id }) = read else { return None };
+        if !nori_model::is_shared(id) {
+            return None;
+        }
+        let page = match (read, nori_model::shared_link(id)) {
+            (Read::PlaylistById { .. }, Some(link)) => self.shared_songs(link).await.map(|v| Page::PlaylistPage { v }),
+            (Read::PlaylistSongs { .. }, Some(link)) => self.shared_songs(link).await.map(|v| Page::Songs { v: v.songs }),
+            // Its server says no more of a song than the page does.
+            _ => crate::cache_policy::empty(read),
+        };
+        Some(page.map(|page| Answer::Page(Box::new(page))))
+    }
+
+    /// What public link `link` plays now, asked with nothing of this profile's.
+    async fn shared_songs(&self, link: &str) -> NetResult<PlaylistDetail> {
+        let asked = Exchange { url: link.into(), timeout_ms: LINK_PAGE_TIMEOUT_MS, most: Some(LINK_PAGE_MOST), ..Default::default() };
+        let page = self.transport.send(asked).await?;
+        if page.status != 200 {
+            return Err(NetError::Http { status: page.status });
+        }
+        shared_list(link, &String::from_utf8_lossy(&page.body)).ok_or_else(|| NetError::Parse { reason: "The link opens no songs".into() })
+    }
+
     /// The page showing `shared` in this source, when it holds the item under that id and name. A song
     /// shows on its album; one without an album has no page.
     async fn shared_page(&self, shared: &Shared) -> Option<(ShareKind, String, String)> {
@@ -255,13 +408,22 @@ impl Client {
     }
 
     /// Where nori link `link` leads in the open profile: the page of the first of its sources that holds
-    /// the item, else elsewhere. None for a link that is none.
+    /// the item, else what the public link it carries plays, else elsewhere. None for a link that is none.
     pub async fn shared_at(self: Arc<Self>, link: String) -> Option<SharedAt> {
         let shared = Shared::parse(&link)?;
         let own = (!self.core.is_group()).then(|| (None, self.clone()));
         for (source, client) in own.into_iter().chain(self.core.others().into_iter().map(|(id, c)| (Some(id), c))) {
             if let Some((kind, id, name)) = client.shared_page(&shared).await {
                 return Some(SharedAt::Here { source, kind, id, name });
+            }
+        }
+        // Any other address is a page for a browser alone.
+        let list = shared.public.as_deref().map(bare_link).filter(|link| link.contains(SHARES)).map(nori_model::shared_page);
+        if let Some(id) = list {
+            let read = Read::PlaylistById { id: id.clone() };
+            // Kept at any age, else asked and kept for the screen about to show it.
+            if self.read_stored(read.clone()).is_ok_and(|s| s.page.is_some()) || matches!(self.read_refresh(read, None).await, Ok(Some(_))) {
+                return Some(SharedAt::Here { source: None, kind: ShareKind::Playlist, id, name: shared.name });
             }
         }
         Some(SharedAt::Elsewhere { name: shared.name, public: shared.public })
@@ -415,6 +577,127 @@ mod tests {
         wire.fail(FailureKind::Connect);
         assert_eq!(at("nori://share?t=a&i=al8&n=Hejira"), elsewhere("Hejira", None), "a server out of reach holds nothing to open");
         assert_eq!(at("https://music.example/share/Ab1"), None, "the server's own link is no nori link");
+    }
+
+    const PUBLIC: &str = "https://music.example/nd/share/Ab1";
+
+    /// A Navidrome share's page as it serves it, playing `tracks` (`{token, title}`).
+    fn share_page(title: &str, tracks: &[(String, &str)]) -> String {
+        let tracks: Vec<_> = tracks.iter().map(|(token, title)| serde_json::json!({ "id": token, "title": title, "artist": "Ana", "album": "Rivers", "updatedAt": "2026-05-14T20:48:09.834Z", "duration": 200.7 })).collect();
+        let info = serde_json::json!({ "id": "Ab1", "description": "", "downloadable": true, "tracks": tracks }).to_string();
+        format!(
+            r#"<!DOCTYPE html><html><head><meta property="og:url" content="{PUBLIC}"><meta property="og:title" content="{title}">
+            <meta property="og:image" content="https://music.example/nd/share/img/pic.t.k?size=300"><meta property="og:image:width" content="300">
+            <script>window.__APP_CONFIG__ = "{{\"baseURL\":\"\"}}"</script><script>
+              window.__SHARE_INFO__ = {}
+            </script></head></html>"#,
+            serde_json::to_string(&info).unwrap()
+        )
+    }
+
+    fn token(song: &str, made: u32) -> String {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+        format!("h.{}.s{made}", URL_SAFE_NO_PAD.encode(format!(r#"{{"exp":{made},"id":"{song}","iss":"ND","sid":"Ab1"}}"#)))
+    }
+
+    /// A link to what no source of the profile holds opens the songs its public link plays, as a list of its
+    /// own that is no part of the library; each plays from its own address, whatever the profile.
+    #[test]
+    fn a_nori_link_plays_from_its_public_link() {
+        let id = format!("share:{PUBLIC}");
+        let link = format!("nori://share?t=p&i=p9&n=Road&u={}", nori_remote::encode(&format!("{PUBLIC}/?x=1#top")));
+        let here = Some(SharedAt::Here { source: None, kind: ShareKind::Playlist, id: id.clone(), name: "Road".into() });
+        let page = share_page("Road &amp; River", &[(token("s1", 5), "One"), (token("s2", 5), "Two"), ("no\"token".into(), "Bad")]);
+        let (own, wire) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
+        let (member, theirs) = client(NetProfile { url: "http://a".into(), ..Default::default() });
+        let (group, wide) = client(NetProfile::default());
+        group.core.configure_profile(crate::settings::SavedServer { id: "g".into(), kind: crate::settings::ServerKind::Group, members: vec!["a".into()], ..Default::default() }).unwrap();
+        group.core.source_added("a".into(), member).unwrap();
+        for (what, c, wires) in [("a server", &own, vec![&wire]), ("a group", &group, vec![&wide, &theirs])] {
+            wires.iter().for_each(|w| {
+                w.route("getPlaylist", MISSING);
+                w.route(PUBLIC, &page);
+            });
+            assert_eq!(block(c.clone().shared_at(link.clone())), here, "{what}");
+            let asked = |w: &&std::sync::Arc<crate::client::tests::Fake>| w.sent.lock().iter().filter(|e| e.url == PUBLIC && e.headers.is_empty()).count();
+            assert_eq!(wires.iter().map(asked).sum::<usize>(), 1, "{what}: asked once, with nothing of the profile's");
+
+            let mut pages = Vec::new();
+            block(c.clone().read_each_playlist(id.clone(), crate::sources::PlaylistAt::Source { source: None }, |p| pages.push(p))).unwrap();
+            assert_eq!(wires.iter().map(asked).sum::<usize>(), 1, "{what}: opened from the answer it was looked up with");
+            let [Page::PlaylistPage { v }] = &pages[..] else { panic!("{what}: {pages:?}") };
+            assert_eq!((v.playlist.name.as_str(), v.playlist.owner.as_deref(), v.playlist.song_count, v.playlist.duration), ("Road & River", Some("music.example"), Some(2), 400), "{what}");
+            assert_eq!((v.playlist.read_only, v.playlist.starred), (Some(true), None), "{what}: nothing the account keeps");
+            assert_eq!(v.playlist.cover_art.as_deref(), Some("https://music.example/nd/share/img/pic.t.k?size={size}"), "{what}");
+            let songs: Vec<_> = v.songs.iter().map(|s| (s.id.clone(), s.title.as_str(), s.path.clone())).collect();
+            let song = |n: &str, title| (format!("{id}#{n}"), title, Some(format!("https://music.example/nd/share/s/{}", token(n, 5))));
+            assert_eq!(songs, [song("s1", "One"), song("s2", "Two")], "{what}");
+            assert_eq!(v.songs[0].line, "Ana", "{what}: its row says who plays it");
+            let cover = c.core.cover_address(v.songs[0].cover_art.clone().unwrap(), 320);
+            assert_eq!(cover, Some(format!("https://music.example/nd/share/img/{}?size=320", token("s1", 5))), "{what}");
+
+            c.core.session.register(v.songs.clone());
+            let first = crate::Keyed::key(&v.songs[0]);
+            let plays = c.resolve(first.clone(), false, false).unwrap();
+            assert_eq!(Some(&plays.url), v.songs[0].path.as_ref(), "{what}");
+            assert!(plays.key.starts_with(&first.id) && !plays.key.contains(&token("s1", 5)), "{what}: kept under the song, whose address may change: {}", plays.key);
+            let held: i64 = c.core.db.lock().query_row("SELECT count(*) FROM items", [], |r| r.get(0)).unwrap();
+            assert_eq!(held, 0, "{what}: not in the library's index");
+        }
+        let rules = own.core.rules();
+        let song = Song { id: format!("{id}#s1"), title: "One".into(), ..Default::default() };
+        let menu = crate::menus::song_menu(song, false, false, crate::menus::SongDownload::None, false, true, rules.stars, rules.account, true, rules.playlists, true, true, false, None);
+        use crate::menus::SongAction;
+        assert_eq!(menu.into_iter().map(|m| m.action).collect::<Vec<_>>(), [SongAction::PlayNext, SongAction::AddToQueue, SongAction::Details]);
+    }
+
+    /// Nobody signed in, a link's songs play over a profile of no source, which is no account of the user's:
+    /// it goes when the visit is over or another is signed in to.
+    #[test]
+    fn a_visitor_plays_a_link_without_an_account() {
+        let settings = crate::settings_store::Settings::new();
+        settings.open("").unwrap();
+        let link = format!("https://app.nori.fm/share#t=s&i=s1&n=One&u={}", nori_remote::encode(PUBLIC));
+        assert!(visit(&settings, "nori://share?t=s&i=s1&n=One").is_none(), "a link that carries no public one");
+        let visitor = visit(&settings, &link).expect("a visitor's profile");
+        assert_eq!((visitor.name.as_str(), settings.prefs(|p| p.active_server().map(|s| s.id.clone()))), ("music.example", Some(visitor.id.clone())));
+        assert!(visit(&settings, &link).is_none(), "one is in use");
+
+        let (c, wire) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
+        wire.route(PUBLIC, &share_page("One", &[(token("s1", 5), "One")]));
+        c.core.configure_profile(visitor.clone()).unwrap();
+        let rules = c.core.rules();
+        assert!(!rules.asks && !rules.account && rules.sections.is_empty() && rules.settings.contains(&crate::settings_pages::SettingsPart::ServerOptions), "no library, and it may sign in: {rules:?}");
+        assert!(matches!(block(c.clone().shared_at(link.clone())), Some(SharedAt::Here { kind: ShareKind::Playlist, .. })));
+        assert_eq!(c.core.library_waits(), Some(crate::providers::LibraryWait::Profile), "its Home and Library offer adding a profile");
+        assert!(block(c.read_now(crate::cache_policy::Read::Ping)).is_ok(), "no server of its own to be out of reach");
+        c.core.configure_profile(crate::settings::SavedServer { id: "own".into(), url: "http://nd".into(), ..Default::default() }).unwrap();
+        assert_eq!(c.core.library_waits(), None);
+
+        assert_eq!((visit_over(&settings), visit_over(&settings)), (Some(visitor.id), None));
+        assert_eq!(settings.prefs(|p| (p.servers.len(), p.active_server_id.clone())), (0, String::new()));
+        visit(&settings, &link).unwrap();
+        let account = crate::settings::SavedServer { id: "a".into(), url: "http://nd".into(), ..Default::default() };
+        let saved = |p: &crate::settings::StoredPrefs| (p.servers.iter().map(|s| s.id.clone()).collect::<Vec<_>>(), p.active_server_id.clone());
+        settings.update(|p| p.servers.insert(0, account.clone()));
+        assert!(visit_over(&settings).is_some());
+        assert_eq!(settings.prefs(saved), (vec!["a".to_string()], "a".to_string()), "one saved meanwhile is in use then");
+        settings.update(|p| (p.servers, p.active_server_id) = Default::default());
+        visit(&settings, &link).unwrap();
+        settings.change(|p| crate::providers::profile_activated(p.clone(), account.clone()));
+        assert_eq!(settings.prefs(|p| p.servers.iter().map(|s| s.id.clone()).collect::<Vec<_>>()), ["a"]);
+    }
+
+    #[test]
+    fn a_public_link_that_plays_nothing_opens_in_a_browser() {
+        let gone = share_page("Gone", &[]);
+        for (what, page) in [("another service's page", "<html><title>Hi</title></html>"), ("a share of nothing", gone.as_str()), ("a page cut short", "window.__SHARE_INFO__ = \"{\\\"tracks")] {
+            let (c, wire) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
+            wire.route("getAlbum", MISSING);
+            wire.route(PUBLIC, page);
+            let at = block(c.clone().shared_at(format!("nori://share?t=a&i=al9&n=Gone&u={}", nori_remote::encode(PUBLIC))));
+            assert_eq!(at, Some(SharedAt::Elsewhere { name: "Gone".into(), public: Some(PUBLIC.into()) }), "{what}");
+        }
     }
 
     /// The page a link leads to opens from the answer the link was looked up with. A failed lookup is not

@@ -58,7 +58,7 @@ use nori_settings::settings_store::Settings;
 /// The frames, for clients that speak them (the terminal and desktop host).
 pub use nori_remote::wire;
 /// The invite's QR code, for clients that draw it themselves.
-pub use nori_remote::{is_guest_key, is_home_only, is_invite, parse_invite, position_now, qr_code, Invite, QrCode};
+pub use nori_remote::{is_guest_key, is_home_only, is_invite, is_passing_key, is_visitor_key, parse_invite, position_now, qr_code, Invite, QrCode};
 /// Android's pairing scanner reads camera frames with it; a browser has no scanner.
 #[cfg(not(target_arch = "wasm32"))]
 pub use nori_remote::qr_read;
@@ -753,7 +753,7 @@ const BEFORE_JAM: &str = "host.beforeJam";
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn jam_joining(settings: &crate::settings_store::Settings) {
     let Some(prefs) = settings.current() else { return };
-    if prefs.active_server().is_some_and(|s| !nori_remote::is_guest_key(&s.api_key)) {
+    if prefs.active_server().is_some_and(|s| !nori_remote::is_passing_key(&s.api_key)) {
         settings.keep_app_value(BEFORE_JAM, prefs.active_server_id.clone());
     }
 }
@@ -765,7 +765,7 @@ pub fn jam_return(settings: &crate::settings_store::Settings, list: crate::setti
     after_jam(list.servers, settings.app_value(BEFORE_JAM))
 }
 
-/// Drop the guest and switch back in one edit. Read the stored ID first so the
+/// Drop the guest, or the visitor, and switch back in one edit. Read the stored ID first so the
 /// database lookup never holds the settings write lock.
 pub fn leave_guest_profile(settings: &crate::settings_store::Settings) -> Option<crate::settings::SavedServer> {
     let before = settings.app_value(BEFORE_JAM);
@@ -777,7 +777,7 @@ pub fn leave_guest_profile(settings: &crate::settings_store::Settings) -> Option
 }
 
 fn after_jam(servers: Vec<crate::settings::SavedServer>, before: Option<String>) -> crate::settings::ServerList {
-    let servers: Vec<_> = servers.into_iter().filter(|s| !nori_remote::is_guest_key(&s.api_key)).collect();
+    let servers: Vec<_> = servers.into_iter().filter(|s| !nori_remote::is_passing_key(&s.api_key)).collect();
     let before = before.filter(|id| servers.iter().any(|s| &s.id == id));
     let active_server_id = before.or_else(|| servers.first().map(|s| s.id.clone())).unwrap_or_default();
     crate::settings::ServerList { servers, active_server_id }
@@ -6021,8 +6021,8 @@ impl Remote {
                 *song = known;
             }
         }
-        // A station plays by its address, which only the device that is gone had.
-        if songs.iter().any(|s| crate::is_radio(&s.id) && s.path.is_none()) {
+        // A station, or a song of a public link, plays by its address, which only the device that is gone had.
+        if songs.iter().any(|s| (crate::is_radio(&s.id) || nori_model::is_shared(&s.id)) && s.path.is_none()) {
             return;
         }
         {
@@ -6397,8 +6397,8 @@ impl Remote {
 
     /// Only the owner can interpret a file path. Send the library ID and opaque picture.
     fn prepare_song(&self, song: &mut Song) {
-        // A station's path is its stream's address, all there is to play it by.
-        if !crate::is_radio(&song.id) {
+        // A station's path, and that of a song of a public link, is all there is to play it by.
+        if !crate::is_radio(&song.id) && !nori_model::is_shared(&song.id) {
             song.path = None;
         }
         crate::providers::hosted::remote_art(&self.client.core, &song.source, crate::db::ItemKind::Song, &song.id, &mut song.cover_art);

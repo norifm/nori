@@ -36,6 +36,20 @@ pub fn is_guest_key(api_key: &str) -> bool {
     api_key.starts_with(GUEST_KEY)
 }
 
+pub use nori_model::VISITOR_KEY;
+
+/// Whether a profile's API key is a visitor's.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn is_visitor_key(api_key: &str) -> bool {
+    api_key == VISITOR_KEY
+}
+
+/// Whether a profile's API key says it lasts only while it is open: a jam guest's, or a visitor's.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn is_passing_key(api_key: &str) -> bool {
+    is_guest_key(api_key) || is_visitor_key(api_key)
+}
+
 /// The app's own invite link, which Android opens nori with; the invite page hands the invite over as one.
 const APP_INVITE: &str = "nori://jam";
 

@@ -1057,6 +1057,7 @@
     <string name="jam_ask_first">先徵得我同意</string>
     <string name="jam_streams">客人從你的伺服器收聽</string>
     <string name="jam_let_in">允許加入</string>
+    <string name="nothing_here">這裡還沒有內容</string>
     <string name="jam_note_waiting">正在等待主持人允許加入</string>
     <string name="jam_note_host_gone">主持人已離開，Jam 將在 5 分鐘後結束。</string>
     <string name="jam_note_paused">%1$s 已暫停播放</string>

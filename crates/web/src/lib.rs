@@ -461,6 +461,9 @@ impl Nori {
             if nori_core::remote::is_guest_key(&p.api_key) {
                 row["guest"] = Value::Bool(true);
             }
+            if nori_core::remote::is_visitor_key(&p.api_key) {
+                row["visitor"] = Value::Bool(true);
+            }
             row
         };
         let list: Vec<Value> = nori_core::settings::profile_rows(&prefs.servers, &[])
@@ -838,7 +841,24 @@ impl Nori {
     /// Whether the install has no profile yet: its first run, with the welcome (`welcome`) and then the
     /// questions (`setup`).
     pub fn first_run(&self) -> bool {
-        self.app.settings.current().unwrap_or_default().servers.is_empty()
+        self.app.settings.current().unwrap_or_default().servers.iter().all(|s| nori_core::remote::is_passing_key(&s.api_key))
+    }
+
+    /// Opens a visitor's profile to play nori link `link` with (`nori_core::share::visit`); false where the
+    /// link carries nothing to play so.
+    pub fn visit(&self, link: String) -> Result<bool, JsValue> {
+        let Some(visitor) = nori_core::share::visit(&self.app.settings, &link) else { return Ok(false) };
+        self.enter(visitor).map(|_| true)
+    }
+
+    /// Ends a visit: a visitor's profile left in use is dropped, and what it played with it.
+    pub fn visit_over(&self) {
+        if self.active().is_some_and(|p| nori_core::remote::is_visitor_key(&p.api_key)) {
+            self.leave_for(None);
+            if let Some(visitor) = nori_core::share::visit_over(&self.app.settings) {
+                let _ = nori_core::db::db_forget_server(db(), visitor);
+            }
+        }
     }
 
     /// Takes the welcome's `ask` (JSON `{ kind, source }`: `read`, `toggled`, `continue`, `added`, `back`; a
@@ -925,7 +945,7 @@ impl Nori {
     pub fn logout(&self) {
         self.leave_for(None);
         let mut prefs = self.app.settings.current().unwrap_or_default();
-        prefs.servers.retain(|s| !nori_core::remote::is_guest_key(&s.api_key));
+        prefs.servers.retain(|s| !nori_core::remote::is_passing_key(&s.api_key));
         prefs.active_server_id.clear();
         self.app.settings.put(prefs);
     }
@@ -1764,8 +1784,8 @@ impl Nori {
         Value::from(drawn.map(|s| format!("{s:?}")).collect::<Vec<_>>()).to_string()
     }
 
-    /// What the queue's head offers, in order (`menus::queue_actions`), by name, for a queue of `songs` songs
-    /// of which `upcoming` follow the one playing; `guest`: a jam guest's.
+    /// What the queue's head offers, in order (`menus::queue_actions`), by name, for a queue of which `songs`
+    /// songs can go into a playlist and `upcoming` follow the one playing; `guest`: a jam guest's.
     pub fn queue_actions(&self, songs: u32, upcoming: u32, guest: bool) -> String {
         Value::from(nori_core::menus::queue_actions(songs, upcoming, self.rules().playlists, guest).iter().map(|a| format!("{a:?}")).collect::<Vec<_>>()).to_string()
     }
@@ -1782,19 +1802,19 @@ impl Nori {
     }
 
     /// What the head of a page's song list offers, in order (`menus::page_actions`), by name, for `kind`
-    /// (`Album`, `Artist`, `Playlist`) with `songs` songs; `artist`: the artist page's id; `imported`: the
+    /// (`Album`, `Artist`, `Playlist`) with `songs` songs; `id`: the artist's or the playlist's; `imported`: the
     /// playlist follows the link it was imported from; `shareable`: the page is a server's album or playlist,
     /// which the server may share. A browser keeps no downloads.
-    pub fn page_actions(&self, kind: String, songs: u32, artist: Option<String>, imported: Option<bool>, shareable: Option<bool>) -> Result<String, JsValue> {
-        use nori_core::menus::{artist_mix_offered, page_actions, PageKind};
+    pub fn page_actions(&self, kind: String, songs: u32, id: Option<String>, imported: Option<bool>, shareable: Option<bool>) -> Result<String, JsValue> {
+        use nori_core::menus::{artist_mix_offered, page_actions, playlist_page, PageKind};
         let kind = match kind.as_str() {
             "Album" => PageKind::Album,
             "Artist" => PageKind::Artist,
-            "Playlist" => PageKind::Playlist { imported: imported.unwrap_or(false) },
+            "Playlist" => playlist_page(id.as_deref().unwrap_or_default(), imported.unwrap_or(false)),
             _ => return Err(error(format!("no page {kind}"))),
         };
         let rules = self.rules();
-        let mix = artist.is_some_and(|id| artist_mix_offered(&rules, &id));
+        let mix = kind == PageKind::Artist && id.is_some_and(|id| artist_mix_offered(&rules, &id));
         let shares = rules.share_pages && shareable.unwrap_or(false);
         Ok(Value::from(page_actions(kind, songs, 0, 0, false, mix, shares).iter().map(|a| format!("{a:?}")).collect::<Vec<_>>()).to_string())
     }

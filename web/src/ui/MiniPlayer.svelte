@@ -27,7 +27,7 @@
   </button>
   {#if !n?.asks}
     <OutputButton />
-    {#if !s.station}<Seal what="song" id={s.id} source={s.source} on={!!s.starred} />{/if}
+    {#if !s.unsealed}<Seal what="song" id={s.id} source={s.source} on={!!s.starred} />{/if}
   {/if}
   {#if remote.adminSpeaker}<Volume speakerOnly />{/if}
   {#if remote.guestAudio || !remote.can("playPause")}

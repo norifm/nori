@@ -300,7 +300,7 @@ void nori_ios_lan_lost(const char *service);
 /// The devices list is in sight (1) or not (0).
 void nori_ios_remote_watch(int32_t on);
 /// What the library waits for before it can be read: 0 nothing, 1 the device with its files, 2 the jam's
-/// host to let this guest in.
+/// host to let this guest in, 3 a profile to be added (a visitor's, who plays what a shared link carries).
 int32_t nori_ios_library_waits(void);
 /// Ordered output rows, their data and keys as JSON to free. Pass back the keys while the sheet stays open.
 char *nori_ios_remote_devices(const char *previous, int32_t expanded);
@@ -642,8 +642,9 @@ char *nori_ios_page_share(int32_t kind, const char *id, const char *name, int32_
 /// Whether the share sheet makes links that open in nori (1), as it was last left.
 int32_t nori_ios_share_in_nori(void);
 /// Where a nori link to a song, album or playlist leads, as JSON to free: {at: "here", page, arg, title}
-/// (the page of that kind to open on `arg`) or {at: "elsewhere", name, public}; NULL for a link that is
-/// none. Blocks.
+/// (the page of that kind to open on `arg`), {at: "elsewhere", name, public, left} (`left`: the visitor's
+/// profile in use for it is dropped) or {at: "visit"} (one was put in use: open it and ask again); NULL for
+/// a link that is none. Blocks.
 char *nori_ios_shared_at(const char *link);
 char *nori_ios_playlist_matches(const char *names, const char *query);
 uint64_t nori_ios_keep_queue(void);

@@ -381,6 +381,20 @@ class Nori private constructor(private val context: Context) {
     }
 
     /**
+     * Where nori link [link] leads (the core's `shared_at`); null for no such link. With no profile in use a
+     * visitor's is put in use for it (the core's `visitor_profile`), which goes again where the link plays
+     * nothing here, as another is signed in to, and as the app starts.
+     */
+    suspend fun sharedAt(link: String): dev.nori.music.ffi.SharedAt? {
+        visitorGone?.join()
+        val visitor = if (settings.value.loggedIn) null else dev.nori.music.ffi.visitorProfile(link)
+        if (visitor != null) withContext(Dispatchers.Main) { activateProfile(visitor, save = true) }
+        val at = library.sharedAt(link, settings.value.loggedIn)
+        if (visitor != null && at !is dev.nori.music.ffi.SharedAt.Here) removeServer(visitor.id)
+        return at
+    }
+
+    /**
      * Leaves the jam, at once: its music stops, and a jam guest profile goes and the one in use before it
      * opens again. The relay is told on the way (the core's `jam_leave`). A device of the host's own
      * account following along has no guest profile: its own stays. Main thread.
@@ -511,8 +525,8 @@ class Nori private constructor(private val context: Context) {
         downloads.switching()
         // An import's matches are this profile's songs: it ends.
         imports.close()
-        val leftJam = settings.value.server?.takeIf { dev.nori.music.ffi.remote.isGuestKey(it.apiKey) && it.id != profile.id }
-        if (leftJam != null) remotes.leave()
+        val left = settings.value.server?.takeIf { dev.nori.music.ffi.remote.isPassingKey(it.apiKey) && it.id != profile.id }
+        if (left != null && dev.nori.music.ffi.remote.isGuestKey(left.apiKey)) remotes.leave()
         // The playback service saves the queue it plays to the profile it was, and takes up this one's.
         // The old core is dropped, not closed: a request may still be using it, and the cleaner frees it.
         synchronized(lock) { opened = null; _unopened.value = null }
@@ -524,7 +538,7 @@ class Nori private constructor(private val context: Context) {
         library.onServerChanged()
         library.onProfileChanged()
         remotes.refresh()
-        leftJam?.let { removeLater(it.id) }
+        left?.let { removeLater(it.id) }
         syncWhenDue()
     }
 
@@ -652,9 +666,7 @@ class Nori private constructor(private val context: Context) {
     suspend fun logout() = settings.value.server?.let { removeServer(it.id) }
 
     /** [removeServer] from where nothing waits for it, on the main thread; a failure is logged. */
-    private fun removeLater(id: String) {
-        mainScope.launch { logged("removing a profile") { removeServer(id) } }
-    }
+    private fun removeLater(id: String) = mainScope.launch { logged("removing a profile") { removeServer(id) } }
 
     /**
      * Removed profile [id]'s rows in the app's database, and its downloads with their files; a whole library
@@ -904,6 +916,12 @@ class Nori private constructor(private val context: Context) {
             }
         }
     }
+
+    /**
+     * The removal of a visitor's profile left from the last run: it lasts while the app runs. Down here because
+     * removing one uses the fields above.
+     */
+    private val visitorGone = settings.value.server?.takeIf { dev.nori.music.ffi.remote.isVisitorKey(it.apiKey) }?.let { removeLater(it.id) }
 
     // Last: the downloads thread opens the core, whose plugins may call back into any field above.
     init { downloads.start() }

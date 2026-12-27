@@ -83,6 +83,7 @@ import dev.nori.music.app.vm.SettingsViewModel
 import dev.nori.music.look.CoverLook
 import androidx.compose.ui.graphics.ColorProducer
 import dev.nori.music.look.LyricsClock
+import dev.nori.music.playback.starrable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 
@@ -670,7 +671,7 @@ private fun LyricsHeader(vm: PlayerViewModel, actions: ActionsViewModel, song: d
             // A jam guest's seal would be the host's.
             val tap = LocalSealTap.current
             NoiseTitleButton(vm)
-            if (LocalRules.current.stars) TitleButton(if (starred) Kanji.Sealed else Kanji.Seal, say.favourite, starred, rememberStamp()) { tap(s, !starred) }
+            if (LocalRules.current.stars && s.starrable) TitleButton(if (starred) Kanji.Sealed else Kanji.Seal, say.favourite, starred, rememberStamp()) { tap(s, !starred) }
             TitleButton(Iconoir.MoreHoriz, say.more, false) { menu(s) }
         }
     }

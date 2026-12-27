@@ -83,6 +83,7 @@ import dev.nori.music.ffi.model.ItemKey
 import dev.nori.music.ffi.model.Song
 import dev.nori.music.data.key
 import dev.nori.music.look.CoverLook
+import dev.nori.music.playback.starrable
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.drawscope.clipRect
@@ -758,7 +759,8 @@ internal fun rowSwipe(action: SwipeAction, song: Song, actions: ActionsViewModel
     // What it does is nori-core's (`row_swipe`); there are twenty answers in all, so each is asked once.
     // What it says is one of Say's words, read once per locale: a row allocates no text.
     val rules = LocalRules.current
-    val act = SwipeActs.of(action, starred, rules.stars, rules.downloads) ?: return null
+    val kept = song.starrable
+    val act = SwipeActs.of(action, starred, rules.stars && kept, rules.downloads && kept) ?: return null
     val (sealed, seal) = Kanji.Sealed to Kanji.Seal
     // Made once per row and answer: a new one on every pass would make the row compose again with it.
     return remember(act, song, actions, say) {

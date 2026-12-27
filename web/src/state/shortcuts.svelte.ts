@@ -325,7 +325,7 @@ function pressed(e: KeyboardEvent) {
     case "A":
     case "f":
       if (item) done = act(item, e.key);
-      else if (e.key === "f" && player.song) {
+      else if (e.key === "f" && player.song && !player.song.unsealed) {
         const s = player.song;
         void library.change({ kind: "star", what: "song", id: s.id, source: s.source ?? undefined, on: !s.starred }).then(() => player.refresh());
       } else if (e.key === "x" || e.key === "X") {

@@ -346,8 +346,28 @@
     phase = "inviteError";
   }
 
+  /** Whether this tab is a visitor's, who has no profile in use and plays what a shared link carries: loaded
+   * again it stays one, and a new tab starts at the sign-in. */
+  const visiting = {
+    get now() {
+      try {
+        return sessionStorage.getItem("nori-visiting") === "1";
+      } catch {
+        return false;
+      }
+    },
+    set now(on: boolean) {
+      try {
+        if (on) sessionStorage.setItem("nori-visiting", "1");
+        else sessionStorage.removeItem("nori-visiting");
+      } catch {
+        // A private window may have no session storage: loaded again, it asks to sign in.
+      }
+    },
+  };
+
   /** Nori link `link` opened, which the installed app takes as `app`: with its item in the open profile's
-   * library the player opens on its page (false); else the page that offers nori and the public link
+   * library, or played from its public link, the player opens on its page (false); else the page that offers nori and the public link
    * shows in the player's place (true). */
   async function openShared(link: string, app: string, signedIn: boolean): Promise<boolean> {
     type At = { at: "here"; kind: string; id: string; source: string | null } | { at: "elsewhere"; name: string; public: string | null };
@@ -411,12 +431,20 @@
     const relay = publicApp ? publicRelay : hostConfig.syncServer;
     if (invitation && relay) return openJam(invitation, relay);
     let saved = false;
+    // A visit lasts as long as its tab, and another link starts another.
+    if (sharedLink || !visiting.now) await ask("visit_over");
     const opened = await ui.opening(async () => (saved = await ask<boolean>("resume")));
     const sharedApp = sharedLink && opened ? await ask<string | null>("shared_app", sharedLink) : null;
     if (sharedLink && sharedApp) {
       // The link asks for nori: the installed app gets it first, this player when the app did not take it.
       await handOver(sharedApp);
-      if (await openShared(sharedLink, sharedApp, saved)) return;
+      const visits = !saved && await ask<boolean>("visit", sharedLink);
+      if (await openShared(sharedLink, sharedApp, saved)) {
+        if (visits) await ask("visit_over");
+        return;
+      }
+      visiting.now = visits;
+      saved ||= visits;
     }
     if (!opened) {
       // The profile in use did not open: why, with Try Again, in the pages' place.

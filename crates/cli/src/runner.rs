@@ -242,6 +242,10 @@ struct Runner {
     member: Option<nori_host::account::Account>,
     /// Pairing and profile sync; runs nothing unless this computer is paired with sync on.
     sync: Arc<nori_core::sync::Syncing>,
+    /// A nori link opened before its profile was: looked up once that is.
+    shared_waiting: Option<String>,
+    /// A visitor's profile was put in use for the link being looked up.
+    visiting: bool,
     /// Install on Your devices is under way.
     installing: bool,
     /// A backup restored here had a pairing, which it doesn't bring: Your devices says so.
@@ -278,6 +282,9 @@ pub fn run(o: Options) -> Result<(), String> {
 
 fn run_with(o: Options, root: &Arc<Root>) -> Result<(), String> {
     let mut prefs = root.open_settings().map_err(|e| format!("the settings: {e}"))?;
+    if root.visit_over() {
+        prefs = root.app.settings.current().unwrap_or_default();
+    }
     crate::i18n_gen::set_language(prefs.language.resolve(&nori_core::settings::system_locale_from_env()));
     // A server given on the command line is added (or found) and made active.
     if let Some((url, user, password)) = o.login.clone() {
@@ -330,7 +337,7 @@ fn run_with(o: Options, root: &Arc<Root>) -> Result<(), String> {
     let mpris = o.mpris.then(|| nori_mpris::Mpris::start("").ok().map(Arc::new)).flatten();
     let told = Arc::new(crate::pairing::Told { root: root.clone(), tx: tx.clone() });
     let sync = nori_host::sync::computer(root.app.settings.clone(), told, nori_core::sync::Reach::Computer);
-    let mut r = Runner { sync, installing: false, not_restored: false, moved_asked: false, root: root.clone(), tx, session: None, waiting: None, opening: None, openings: Arc::default(), lyrics_viewed: false, jams_looked: false, mpris, art, picker, tickets: Vec::new(), heard: None, clock: (Default::default(), Instant::now()), repaint: false, unseen_cover: false, playback: Playback::Here, queue: None, #[cfg(feature = "sign-in-window")] sign_in_window: None, code: None, codes: 0, member: None, o };
+    let mut r = Runner { sync, shared_waiting: None, visiting: false, installing: false, not_restored: false, moved_asked: false, root: root.clone(), tx, session: None, waiting: None, opening: None, openings: Arc::default(), lyrics_viewed: false, jams_looked: false, mpris, art, picker, tickets: Vec::new(), heard: None, clock: (Default::default(), Instant::now()), repaint: false, unseen_cover: false, playback: Playback::Here, queue: None, #[cfg(feature = "sign-in-window")] sign_in_window: None, code: None, codes: 0, member: None, o };
     // Plugins reach the web before any profile opens; a session's own transport takes over.
     app.settings.own.kinds.set_transport(r.root.http());
     r.sync_read(&mut app);
@@ -492,8 +499,15 @@ impl Runner {
                 for m in early {
                     self.take(app, m);
                 }
+                if let Some(link) = self.shared_waiting.take() {
+                    self.open_shared(app, link);
+                }
             }
             Err(said) => {
+                self.shared_waiting = None;
+                if std::mem::take(&mut self.visiting) {
+                    self.root.visit_over();
+                }
                 app.session_ended();
                 app.login.flow.on(AddEvent::Unopened { said });
             }
@@ -964,6 +978,30 @@ impl Runner {
         });
     }
 
+    /// Looks up where nori link `link` leads ([`Msg::SharedAt`]). With no profile in use, a visitor's plays what
+    /// the link carries ([`nori_core::share::visit`]); one still opening looks it up once it is open.
+    fn open_shared(&mut self, app: &mut App, link: String) {
+        if let Some(s) = &self.session {
+            let (client, tx, at) = (s.client.clone(), self.tx.clone(), s.id);
+            return nori_host::spawn("nori-shared", move || {
+                if let Some(found) = block_on(client.shared_at(link)) {
+                    let _ = tx.send(Msg::From(at, Box::new(Msg::SharedAt(found))));
+                }
+            });
+        }
+        if self.opening.is_none() {
+            let Some(visitor) = nori_core::share::visit(&self.root.app.settings, &link) else {
+                if let Some(at) = nori_core::share::shared_elsewhere(&link) {
+                    app.handle(Msg::SharedAt(at));
+                }
+                return;
+            };
+            self.visiting = true;
+            self.open(app, visitor, None, View::Home);
+        }
+        self.shared_waiting = Some(link);
+    }
+
     /// The profile in use opened again, as signing in or out left it.
     fn reopen(&mut self, app: &mut App) {
         let Some(profile) = self.root.app.settings.current().and_then(|p| p.active_server().cloned()) else { return };
@@ -1128,6 +1166,18 @@ impl Runner {
                 self.sign_in_checked(name.clone());
                 app.handle(m);
                 return self.reopen(app);
+            }
+            // The visitor's profile put in use for a link that plays nothing goes again.
+            Msg::SharedAt(at) => {
+                let visited = std::mem::take(&mut self.visiting);
+                if visited && matches!(at, nori_core::share::SharedAt::Elsewhere { .. }) && self.root.visit_over() {
+                    if let Some(s) = self.session.take() {
+                        s.close_for(None);
+                    }
+                    app.session_ended();
+                    prefs_changed(app);
+                    self.reopen(app);
+                }
             }
             // The guest profile opens in place of the user's own, which opens again on leaving.
             Msg::Joined(Ok(pass)) => {
@@ -1674,6 +1724,7 @@ impl Runner {
                 nori_host::desktop::open_in_browser(&nori_host::desktop::folder::Client::Terminal.crash_issue_link(source, crash));
                 return;
             }
+            Cmd::OpenShared(link) => return self.open_shared(app, link),
             Cmd::SwitchServer(id) => {
                 let settings = &self.root.app.settings;
                 let Some(p) = nori_host::profile_picked(settings, &id) else { return };
@@ -1858,14 +1909,6 @@ impl Runner {
                     let _ = tx.send(Msg::From(at, Box::new(Msg::Shared(link))));
                 });
             }
-            Cmd::OpenShared(link) => {
-                let (client, tx, at) = (s.client.clone(), self.tx.clone(), s.id);
-                nori_host::spawn("nori-shared", move || {
-                    if let Some(found) = block_on(client.shared_at(link)) {
-                        let _ = tx.send(Msg::From(at, Box::new(Msg::SharedAt(found))));
-                    }
-                });
-            }
             Cmd::Star(nori_core::client::Starrable::Song, key, on) => s.star_song(key, on, self.there()),
             Cmd::Star(kind, key, on) => s.star(key.source, kind, key.id, on),
             Cmd::Pick(device) => {
@@ -2036,7 +2079,7 @@ impl Runner {
                     }
                 }
             }
-            Cmd::Quit | Cmd::AskAnyHost(_) | Cmd::Keep(_) | Cmd::Mouse(_) | Cmd::Images(_) | Cmd::Paint(_) | Cmd::Device(_) | Cmd::Login(_) | Cmd::SaveProfile { .. } | Cmd::ImportCert { .. } | Cmd::SwitchServer(_) | Cmd::RenameProfile(..) | Cmd::Scrobbler { .. } | Cmd::NewGroup(_) | Cmd::Grouped { .. } | Cmd::ProfileIcon(..) | Cmd::SourcesShown(..) | Cmd::ProfilePicture(..) | Cmd::PlaceProfile { .. } | Cmd::RemoveProfile(_) | Cmd::EditProfile(_) | Cmd::ReportCrash(_) | Cmd::ChooseIdentity(_) | Cmd::Setting(..) | Cmd::CheckDownloadLocation(_) | Cmd::SetDownloadLocation { .. } | Cmd::JoinJam(_) | Cmd::OfferSignIn | Cmd::SignInWindow | Cmd::SignIn(_) | Cmd::SignInCode | Cmd::SignOut | Cmd::StopReminding | Cmd::RepairSaid | Cmd::Plugin(_) | Cmd::Backup { .. } | Cmd::Sync(_) => {}
+            Cmd::Quit | Cmd::AskAnyHost(_) | Cmd::Keep(_) | Cmd::Mouse(_) | Cmd::Images(_) | Cmd::Paint(_) | Cmd::Device(_) | Cmd::Login(_) | Cmd::SaveProfile { .. } | Cmd::ImportCert { .. } | Cmd::SwitchServer(_) | Cmd::RenameProfile(..) | Cmd::Scrobbler { .. } | Cmd::NewGroup(_) | Cmd::Grouped { .. } | Cmd::ProfileIcon(..) | Cmd::SourcesShown(..) | Cmd::ProfilePicture(..) | Cmd::PlaceProfile { .. } | Cmd::RemoveProfile(_) | Cmd::EditProfile(_) | Cmd::ReportCrash(_) | Cmd::ChooseIdentity(_) | Cmd::Setting(..) | Cmd::CheckDownloadLocation(_) | Cmd::SetDownloadLocation { .. } | Cmd::JoinJam(_) | Cmd::OpenShared(_) | Cmd::OfferSignIn | Cmd::SignInWindow | Cmd::SignIn(_) | Cmd::SignInCode | Cmd::SignOut | Cmd::StopReminding | Cmd::RepairSaid | Cmd::Plugin(_) | Cmd::Backup { .. } | Cmd::Sync(_) => {}
         }
     }
 }
@@ -2237,7 +2280,7 @@ mod tests {
         let (tx, rx) = channel();
         let told = Arc::new(crate::pairing::Told { root: root.clone(), tx: tx.clone() });
         let sync = nori_host::sync::computer(root.app.settings.clone(), told, nori_core::sync::Reach::Computer);
-        let mut r = Runner { sync, installing: false, not_restored: false, moved_asked: false, o, root: root.clone(), tx, session: None, waiting: None, opening: None, openings: Arc::default(), lyrics_viewed: false, jams_looked: false, mpris: None, art: None, picker: None, tickets: Vec::new(), heard: None, clock: (Default::default(), Instant::now()), repaint: false, unseen_cover: false, playback: Playback::Here, queue: None, #[cfg(feature = "sign-in-window")] sign_in_window: None, code: None, codes: 0, member: None };
+        let mut r = Runner { sync, shared_waiting: None, visiting: false, installing: false, not_restored: false, moved_asked: false, o, root: root.clone(), tx, session: None, waiting: None, opening: None, openings: Arc::default(), lyrics_viewed: false, jams_looked: false, mpris: None, art: None, picker: None, tickets: Vec::new(), heard: None, clock: (Default::default(), Instant::now()), repaint: false, unseen_cover: false, playback: Playback::Here, queue: None, #[cfg(feature = "sign-in-window")] sign_in_window: None, code: None, codes: 0, member: None };
         let mut app = App::new(root.app.clone());
         app.settings.own.kinds = root.plugins().kinds.clone();
         r.open(&mut app, prefs.active_server().cloned().unwrap(), None, View::Home);
@@ -2544,6 +2587,48 @@ mod tests {
         assert!(current(Some(2), &mut opening, note(1)).is_none());
         assert!(current(None, &mut opening, note(1)).is_none());
         assert!(matches!(current(Some(2), &mut opening, Msg::Resize), Some(Msg::Resize)));
+    }
+
+    /// With no profile in use a nori link is played by a visitor's, which goes again where the link it was
+    /// put in use for plays nothing, and stays when a later one does.
+    #[test]
+    fn a_nori_link_plays_with_no_profile() {
+        use nori_core::share::{ShareKind, SharedAt};
+        let dir = nori_testdir::TempDir::new("cli-runner-visit");
+        let (mut r, mut app, rx) = runner(&dir, vec![saved("a", "Ann")]);
+        r.carry(&mut app, Cmd::RemoveProfile("a".into()));
+        assert_eq!((r.session.is_none(), app.view), (true, View::Login));
+        let visitor = |r: &Runner| r.root.app.settings.prefs(|p| p.active_server().is_some_and(|s| nori_core::remote::is_visitor_key(&s.api_key)));
+        let link = "https://app.nori.fm/share#t=s&i=s1&n=Song&u=https%3A%2F%2Fmusic.invalid%2Fshare%2Fx";
+        // Offline the link's page can't be read. The browser it would open in stays closed: what the app
+        // asks for next is not carried out.
+        app.handle(Msg::Paste(link.into()));
+        for c in std::mem::take(&mut app.cmds) {
+            r.carry(&mut app, c);
+        }
+        assert!(visitor(&r) && r.opening.is_some());
+        while visitor(&r) {
+            let m = rx.recv_timeout(nori_testdir::STUCK).expect("where the link leads");
+            r.take(&mut app, m);
+        }
+        assert!(r.session.is_none() && app.view == View::Login, "no profile again");
+        assert!(app.cmds.iter().any(|c| matches!(c, Cmd::OpenLink(u) if u == "https://music.invalid/share/x")));
+        app.cmds.clear();
+
+        r.open_shared(&mut app, link.into());
+        while r.session.is_none() {
+            let m = rx.recv_timeout(nori_testdir::STUCK).expect("the visitor's profile opened");
+            r.take(&mut app, m);
+        }
+        let id = r.session.as_ref().unwrap().id;
+        let mut leads = |r: &mut Runner, at: SharedAt| {
+            r.take(&mut app, Msg::From(id, Box::new(Msg::SharedAt(at))));
+            app.cmds.clear();
+        };
+        leads(&mut r, SharedAt::Here { source: None, kind: ShareKind::Playlist, id: "share:x".into(), name: "Song".into() });
+        leads(&mut r, SharedAt::Elsewhere { name: "Gone".into(), public: None });
+        assert!(visitor(&r) && r.session.is_some(), "what the first link plays goes on");
+        r.session.take().unwrap().close();
     }
 
     /// A profile opens on a thread of its own, its data repaired as it opens however long that takes: the

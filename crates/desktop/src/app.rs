@@ -152,6 +152,7 @@ fn refilled(prev: &ModelRc<crate::SettingRow>, next: ModelRc<crate::SettingRow>)
 fn library_waits_shown(ui: &AppWindow, waits: Option<nori_core::providers::LibraryWait>) {
     ui.set_library_waits(waits.is_some());
     ui.set_waits_for_host(waits == Some(nori_core::providers::LibraryWait::Host));
+    ui.set_waits_for_profile(waits == Some(nori_core::providers::LibraryWait::Profile));
 }
 
 fn needs_library(view: View, offline: bool) -> bool {
@@ -1233,6 +1234,8 @@ pub struct App {
     /// A link to a song, album or playlist nori was started with, until the profile it is looked up in
     /// is open.
     shared_waiting: Option<String>,
+    /// A visitor's profile was put in use for the link being looked up.
+    visiting: bool,
     downloads_stored: Option<nori_core::library::DownloadedLibrary>,
     downloads_kinds: Vec<nori_core::library::DownloadKind>,
     downloads_kind: Option<nori_core::library::DownloadKind>,
@@ -2078,6 +2081,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             download_keys: Vec::new(),
             sharing: None,
             shared_waiting: None,
+            visiting: false,
             downloads_stored: None,
             downloads_kinds: Vec::new(),
             downloads_kind: None,
@@ -2318,6 +2322,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             })
         });
         a.window_settings();
+        a.root.visit_over();
         let prefs = a.root.app.settings.current().unwrap_or_default();
         match prefs.active_server().cloned() {
             Some(p) => a.open(p, None),
@@ -4926,7 +4931,7 @@ impl App {
                 self.page = Some(PageShown::Playlist { editable, imported, order: Some(Box::new(shown)) });
                 ui.set_page_filling(d.filling);
                 let moves = self.newer_songs(songs);
-                self.page_actions(PageKind::Playlist { imported });
+                self.page_actions(self.playlist_kind(imported));
                 self.show_page_sorts();
                 self.show_page_rows(&moves);
             }
@@ -5035,6 +5040,15 @@ impl App {
         }
         self.page_tint = Some(tint);
         self.page_colours(c.as_deref());
+    }
+
+    /// What the playlist's page is to the core, `imported` or not.
+    fn playlist_kind(&self, imported: bool) -> PageKind {
+        let id = match &self.page_fetch {
+            Some(Fetch::Playlist(id, _)) => id.as_str(),
+            _ => "",
+        };
+        nori_core::menus::playlist_page(id, imported)
     }
 
     /// The list head's glyphs for the page's songs (the core's `page_actions`), how many are not downloaded
@@ -5156,7 +5170,7 @@ impl App {
             Some(PageShown::Album) => PageKind::Album,
             Some(PageShown::Artist) => PageKind::Artist,
             Some(PageShown::Mix(Some(_))) => PageKind::Mix { refreshable: true },
-            Some(PageShown::Playlist { imported, .. }) => PageKind::Playlist { imported: *imported },
+            Some(PageShown::Playlist { imported, .. }) => self.playlist_kind(*imported),
             Some(PageShown::Mix(None) | PageShown::Songs) | None => PageKind::Playlist { imported: false },
         });
     }
@@ -7876,9 +7890,9 @@ impl App {
         self.session.as_ref().is_some_and(|s| s.rules().account)
     }
 
-    /// `s`'s seal as the lists show it; none where songs carry no seals (`ProfileRules::stars`).
+    /// `s`'s seal as the lists show it; none where songs carry no seals (`ProfileRules::stars`), or it takes none.
     fn heart(&self, s: &Song) -> Option<bool> {
-        self.session.as_ref().is_some_and(|x| x.rules().stars).then(|| self.starred(s))
+        self.session.as_ref().is_some_and(|x| x.rules().stars && nori_core::song_starrable(&s.id)).then(|| self.starred(s))
     }
 
     /// Joins the jam `link` invites to, as a guest profile of its own.
@@ -9948,6 +9962,7 @@ impl App {
             p.set_mix_from(ui.get_mix_from());
             p.set_mix_to(ui.get_mix_to());
             p.set_live(ui.get_live());
+            p.set_now_unsealed(ui.get_now_unsealed());
             p.set_shuffle(ui.get_shuffle());
             p.set_repeat(ui.get_repeat());
             p.set_volume(ui.get_volume());
@@ -10687,6 +10702,13 @@ impl App {
             ui.set_join_open(true);
             self.join_jam(link);
         } else if nori_core::share::is_share_link(&link) {
+            // With no profile in use, a visitor's plays what the link carries.
+            if self.session.is_none() && self.opening.is_none() {
+                if let Some(visitor) = nori_core::share::visit(&self.root.app.settings, &link) {
+                    self.visiting = true;
+                    self.open(visitor, None);
+                }
+            }
             // A link nori was started with comes before its profile is open, and the library answers it.
             if self.session.is_none() && self.opening.is_some() {
                 self.shared_waiting = Some(link);
@@ -10709,14 +10731,23 @@ impl App {
     /// else the public link it carries, in the browser.
     fn shared_opened(&mut self, at: nori_core::share::SharedAt) {
         use nori_core::share::{ShareKind, SharedAt};
+        let visited = std::mem::take(&mut self.visiting);
         match at {
             SharedAt::Here { source, kind: ShareKind::Playlist, id, .. } => self.open_page(PageAsk::Playlist(id, nori_core::sources::PlaylistAt::Source { source })),
             SharedAt::Here { source, id, .. } => self.open_page(PageAsk::Album(id, source)),
-            SharedAt::Elsewhere { name, public: Some(public) } => {
-                nori_host::desktop::open_in_browser(&public);
-                self.say(&words::shared_in_browser(&name), false);
+            SharedAt::Elsewhere { name, public } => {
+                let said = match public {
+                    Some(public) => {
+                        nori_host::desktop::open_in_browser(&public);
+                        words::shared_in_browser(&name)
+                    }
+                    None => words::shared_elsewhere(&name),
+                };
+                if visited && self.root.visit_over() {
+                    return self.left(&said);
+                }
+                self.say(&said, false);
             }
-            SharedAt::Elsewhere { name, public: None } => self.say(&words::shared_elsewhere(&name), false),
         }
     }
 
@@ -11743,6 +11774,7 @@ impl App {
         ui.set_duration_ms((song.duration as i64 * 1000) as i32);
         let station = nori_core::is_radio(&song.id);
         ui.set_live(station);
+        ui.set_now_unsealed(!nori_core::song_starrable(&song.id));
         ui.set_playing_station(if station { nori_core::unradio(&song.id).into() } else { "".into() });
         ui.set_playing_station_source(card_source(&song.source));
         let art = song.cover_art.clone().unwrap_or_default();
@@ -11877,7 +11909,7 @@ impl App {
             }).collect();
             let rows = Rows { songs: Songs::Queued(q.songs.clone()), marks };
             self.queue_shown(rows);
-            let offers = nori_core::menus::queue_actions(q.rows.order.len() as u32, q.upcoming().count() as u32, self.session.as_ref().is_some_and(|s| s.rules().playlists), ui.global::<crate::Jam>().get_guest());
+            let offers = nori_core::menus::queue_actions(q.rows.listable, q.upcoming().count() as u32, self.session.as_ref().is_some_and(|s| s.rules().playlists), ui.global::<crate::Jam>().get_guest());
             ui.set_queue_clearable(offers.contains(&nori_core::menus::QueueAction::Clear));
             ui.set_queue_keepable(offers.contains(&nori_core::menus::QueueAction::AddToPlaylist));
             ui.set_queue_from(q.rows.from.clone().unwrap_or_default().into());
@@ -19144,6 +19176,14 @@ pub(crate) mod tests {
         settle_home();
         assert!(words().iter().any(|w| w == "Waiting for the host to let you in") && !words().iter().any(|w| w == "Your devices" || w == "On another device"), "{:?}", words());
         ui.set_waits_for_host(false);
+        // A visitor, who plays what a shared link carries, has no library: a profile can be added.
+        ui.set_waits_for_profile(true);
+        settle_home();
+        assert!(words().iter().any(|w| w == "Add profile") && !words().iter().any(|w| w == "Your devices"), "{:?}", words());
+        if std::env::var_os("NORI_DESKTOP_SHOTS").is_some() {
+            keep_shot(&ui.window().take_snapshot().unwrap(), "desktop-wait-home-visitor");
+        }
+        ui.set_waits_for_profile(false);
         ui.set_view(View::Downloads);
         settle_home();
         assert!(!shown(), "downloads are on this device");

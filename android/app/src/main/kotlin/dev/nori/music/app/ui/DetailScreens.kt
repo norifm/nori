@@ -664,7 +664,7 @@ private fun PlaylistPage(
                 GlyphButton(Iconoir.Download, say.saveM3u, quiet = true) { save.launchPicker("playlist.m3u8") }
             }
             PageActionGlyphs(
-                PageKind.Playlist(imported = detail?.imported == true), own, list.downloaded, actions, playlistId = id.takeIf { !playlist.mixed }, playlist = shown,
+                dev.nori.music.ffi.library.playlistPage(id, detail?.imported == true), own, list.downloaded, actions, playlistId = id.takeIf { !playlist.mixed }, playlist = shown,
                 // nori's own playlists live on this phone: no server makes them a link.
                 share = if (playlist.mixed) null else dev.nori.music.app.vm.ShareItem(
                     dev.nori.music.ffi.ShareKind.PLAYLIST, dev.nori.music.ffi.model.ItemKey(playlist.source, id), playlist.name, playlist.owner.orEmpty(), vm.cover(playlist.coverArt, CoverSize.ROW),

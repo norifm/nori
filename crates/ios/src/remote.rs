@@ -161,7 +161,8 @@ pub unsafe extern "C" fn nori_ios_remote_cast_on(plugin: *const c_char, id: *con
 }
 
 /// What the library waits for before any of its pages can be read: 0 nothing, 1 the device with its files,
-/// 2 the jam's host to let this guest in.
+/// 2 the jam's host to let this guest in,
+/// 3 a profile to be added (a visitor's, who plays what a shared link carries).
 #[no_mangle]
 pub extern "C" fn nori_ios_library_waits() -> i32 {
     nori_core::door::door(|| {
@@ -170,6 +171,7 @@ pub extern "C" fn nori_ios_library_waits() -> i32 {
             None => 0,
             Some(LibraryWait::Owner) => 1,
             Some(LibraryWait::Host) => 2,
+            Some(LibraryWait::Profile) => 3,
         })
         .unwrap_or(0)
     })
