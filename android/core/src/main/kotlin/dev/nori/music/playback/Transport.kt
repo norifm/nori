@@ -25,7 +25,8 @@ internal enum class Want {
      */
     fun held(hold: Int): Want = when {
         hold == 1 && playWhenReady -> HELD_BY_CALL
-        hold == 2 -> PAUSED
+        // A refused replay is still stopped. Only a later successful jump can start it.
+        hold == 2 && this != STOPPED -> PAUSED
         hold == 0 && this == HELD_BY_CALL -> PLAYING
         else -> this
     }

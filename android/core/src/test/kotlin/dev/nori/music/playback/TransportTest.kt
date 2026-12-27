@@ -10,7 +10,10 @@ class TransportTest {
         assertEquals(false, ended.playWhenReady)
         assertEquals(Want.PLAYING, ended.afterState(EngineState.ENDED, EngineState.PLAYING))
         assertEquals(Want.PAUSED, Want.PAUSED.afterState(EngineState.ENDED, EngineState.PLAYING))
-        assertEquals(Want.PAUSED, ended.held(2).afterState(EngineState.ENDED, EngineState.PLAYING))
+        val refused = ended.held(2)
+        assertEquals(false, refused.playWhenReady)
+        assertEquals(false, refused.held(0).playWhenReady)
+        assertEquals(Want.PLAYING, refused.held(0).afterState(EngineState.ENDED, EngineState.PLAYING))
         assertEquals(Want.HELD_BY_CALL, Want.HELD_BY_CALL.afterState(EngineState.ENDED, EngineState.PLAYING))
         assertEquals(Want.STOPPED, ended.held(1).held(0))
     }

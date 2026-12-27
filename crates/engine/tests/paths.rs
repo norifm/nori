@@ -1366,10 +1366,10 @@ fn offload_follows_queue_edits() {
 }
 
 #[test]
-fn a_late_offload_refill_waits_for_next_after_the_sleep_timer() {
+fn a_late_offload_refill_respects_the_sleep_timer_and_an_immediate_pause() {
     let Some(d) = encoder() else { return };
     let (a, b) = (mp3(&d, "a", 5, 440), mp3(&d, "b", 3, 660));
-    for timer in [true, false] {
+    for stop in ["timer", "pause", "natural"] {
         let server = Arc::new(Server::default());
         serve(&server, &[("a", &a), ("b", &b)]);
         let fake = Fake::new(MP3_ONLY);
@@ -1378,11 +1378,17 @@ fn a_late_offload_refill_waits_for_next_after_the_sleep_timer() {
         rig.queue.0.lock().set(vec![ItemKey::own("a")], Some(0), false, 0);
         rig.engine.queue_changed();
         rig.engine.play_at(0, 0);
-        if timer {
+        if stop == "timer" {
             rig.engine.pause_at_end(true);
         }
         assert!(rig.wait(5, |_| fake.calls().contains(&Call::EndOfStream)));
-        fake.advance(fake.written());
+        let left = if stop == "pause" { 44_100 / 20 } else { 0 };
+        if stop == "pause" {
+            fake.advance_quietly(fake.written() - left);
+            rig.engine.pause_now();
+        } else {
+            fake.advance(fake.written());
+        }
         assert!(rig.wait(5, |r| r.engine.status().state == State::Ended));
         let end = rig.queue.0.lock().seqs()[0];
         let written = fake.written();
@@ -1390,7 +1396,7 @@ fn a_late_offload_refill_waits_for_next_after_the_sleep_timer() {
         rig.engine.queue_changed();
         rig.engine.resume_after_refill(end);
         rig.run(2_000);
-        if timer {
+        if stop != "natural" {
             assert_eq!(rig.engine.status().state, State::Ended);
             assert_eq!(fake.written(), written, "nothing joined the stopped track");
             assert!(!rig.heard_song("b"));
@@ -1399,7 +1405,7 @@ fn a_late_offload_refill_waits_for_next_after_the_sleep_timer() {
         assert!(rig.wait(5, |r| r.heard_song("b") && fake.0.lock().playing && fake.written() == 3 * 44_100));
         fake.advance(3 * 44_100);
         assert!(rig.wait(5, |r| r.engine.status().state == State::Ended));
-        assert_eq!(fake.0.lock().played, 8 * 44_100);
+        assert_eq!(fake.0.lock().played, 8 * 44_100 - left);
     }
 }
 

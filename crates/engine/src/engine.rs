@@ -1712,9 +1712,9 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             State::Playing => Playback::Playing,
             State::Paused if self.pausing() => self.playback,
             State::Paused => Playback::Paused,
-            // The final samples can run out before a requested pause finishes fading.
-            State::Ended if self.pausing() => Playback::StoppedAtEnd,
-            State::Ended => Playback::Exhausted,
+            // A pause can race the last samples or the offload track's end notification.
+            State::Ended if self.playback == Playback::Playing => Playback::Exhausted,
+            State::Ended => Playback::StoppedAtEnd,
         };
         self.set(to);
     }
