@@ -221,8 +221,10 @@ penalty from the previous transition's technique (passed in the settings).
 **Tempos far apart.** [Measurements of 1,557 DJ mixes](https://arxiv.org/abs/2008.10267) and
 [aligned track pairs in Raveform](https://mir-aidj.github.io/raveform/) give a useful reference for how far
 a DJ moves each song. In a long blend, protect the tempo the listener already hears. The next song takes
-the first 8 % of the change and can move by up to 12 %. The current one can slow down by 8 % or speed up
-by 4 % over many bars. A tighter limit in settings still applies.
+the first 8 % of the change and can move by up to 12 % to meet the current song. The current one can
+slow down by 8 % or speed up by 4 % over many bars. To follow individual beats in a live recording,
+the DJ preset allows corrections up to 14 % from the recorded tempo. A custom limit also applies to
+these corrections. With pitch preservation off, the limit is at most 2 %.
 
 When the songs keep their own tempos, a guitar pickup can play over the old beat. A pulsing synth can
 clash with it even when the drum estimate is quiet. Check the level changes across the pickup and time a
@@ -230,13 +232,17 @@ short snare fill by its first stroke. On a cold stop the new singer can answer i
 chord the next hit can arrive a beat before the chord ends. Move both the cue and its playback delay back
 by the same amount to open the fader before the attack.
 
+If a band slows to a stop, use the last four clear attacks to predict the next downbeat. A bar of
+the new song at its own speed can lead into a kick on that beat. Check the cue against the timed
+words and the 15-second skip limit. Without enough clear beats, leave the original handoff in place.
+
 Judge the result with both faders moving. A new line under the old singer can be inaudible even when its
 cue is intact. The drum and vocal levels tell the planner when the voice can come forward. Two bars of
 the old backing can carry the change of bass, but keeping two whole bands up masks the new song.
 
 A locked build can repeat one instrumental hit in eighths *before* the drop. The planner reads
-the hit through the final tempo curve and turns the repeats down by the downbeat. Neither effect
-requires another decoder or a change to the queue.
+the hit through the final tempo curve and turns the repeats down by the downbeat. It uses the same
+decoder and leaves the queue alone.
 
 ## 6. How it is checked
 
