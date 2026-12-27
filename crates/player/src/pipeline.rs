@@ -4,7 +4,7 @@
 
 use crate::apart::{Passage, Spans};
 use crate::burst::{Burst, Fed, BUFFER_US};
-use crate::engine::{Heard, Host, StreamFormat, StreamId, TransitionEngine};
+use crate::engine::{Heard, Host, Plans, StreamFormat, StreamId, TransitionEngine};
 use crate::heard::{HeardTracker, PlayerNow, Seen, StreamAt};
 use crate::key::ItemKey;
 use crate::pcm::Format;
@@ -736,7 +736,8 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
 
     /// The plan out of the playing song is asked for again.
     pub fn replan(&mut self) {
-        self.call(|e, _, a| e.replan(a));
+        let read_us = self.head.reader().map_or(0, |r| r.r.at_us());
+        self.call(|e, _, a| e.replan(a, read_us));
     }
 
     /// The plan out of the audible song is asked for again (settings, an analysis or the queue changed).
@@ -750,7 +751,7 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         if self.mixing() {
             return;
         }
-        let Some((cur, _)) = self.ear() else { return };
+        let Some((cur, at_ms)) = self.ear() else { return };
         let Some(period) = self.periods.iter().rev().find(|p| p.index == cur).copied() else { return };
         let id = self.id_at(cur);
         // Read on gaplessly into a song that no longer follows.
@@ -776,7 +777,22 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         let said = |p: &Option<crate::engine::Plan>| p.as_ref().map_or("gapless".to_string(), |p| format!("a mix from {} ms", p.out_start_us() / 1000));
         let why = if astray { "another song follows it now".to_string() } else { format!("{} now, {} as it was made", said(&plan), said(&made)) };
         self.app.log(&format!("the ending of {id} is made again from {} ms: {why}", part_us / 1000));
+        if part_us / 1000 <= at_ms {
+            return self.stays(cur, part_us / 1000);
+        }
         self.remake_from(cur, part_us / 1000, false);
+    }
+
+    /// The ending of song `cur`, asked to be made again from `ms`, plays as it was made: the planner hears of it, for all
+    /// who go by its plans (a jam's guests).
+    fn stays(&mut self, cur: usize, ms: i64) {
+        let (id, seq) = (self.id_at(cur), self.seq_at(cur));
+        self.app.log(&format!("{id} is not made again from {ms} ms: it plays as it was made"));
+        // By a leader's plans the planner here has no say.
+        let own = matches!(self.engine.plans, Plans::Own);
+        if let Some(plan) = self.serial_at(cur).filter(|_| own).and_then(|s| self.engine.ends_by(s)) {
+            self.app.ends_by(&id, seq, plan);
+        }
     }
 
     /// Opens song `i` again at `ms`, to read on from there once it is open ([`Player::remade`]).
@@ -786,7 +802,10 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         let Some(read) = self.head.read_mut() else { return };
         match self.tracks.open(&id, ms, Patience::Full) {
             Ok(r) => read.remaking = Some(Opening { index: i, from_ms: ms, offset_us, r, alone }),
-            Err((_, why)) => self.app.log(&format!("{id} would not open again ({why}): its ending plays as it was made")),
+            Err((_, why)) => {
+                self.app.log(&format!("{id} would not open again: {why}"));
+                self.stays(i, ms);
+            }
         }
         self.remade();
     }
@@ -804,8 +823,7 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         let frame = o.from_ms * format.rate as i64 / 1000;
         let pts = o.offset_us + frame * 1_000_000 / format.rate as i64;
         if o.r.error().is_some() || self.sink.format != Some(format) || !self.sink.cut_at(pts) {
-            self.app.log(&format!("{} is not made again from {} ms: it plays as it was made", self.id_at(o.index), o.from_ms));
-            return;
+            return self.stays(o.index, o.from_ms);
         }
         self.call(|e, _, a| e.flush(a));
         self.burst.restart();
@@ -1548,20 +1566,10 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         self.engine.mix_position_us().map(|us| us / 1000)
     }
 
-    /// The mix planned out of the song at queue `index`, as its latest stream has it. None for a plan that came once the song
-    /// was read past its start: the ending plays alone.
+    /// The mix planned out of the song at queue `index`, as its latest stream has it.
     pub fn mix_out(&self, index: usize) -> Option<crate::types::MixSpan> {
         let period = self.periods.iter().rev().find(|p| p.index == index)?;
-        self.engine.mix_out(period.serial).filter(|mix| !self.reads_past(index, mix.start_ms * 1000))
-    }
-
-    /// Song `cur` is read on past `start_us` with no mix begun there ([`Player::ending_made`], every turn and so without a copy).
-    fn reads_past(&self, cur: usize, start_us: i64) -> bool {
-        let reading = self.head.reader().filter(|r| r.index == cur);
-        match self.serial_at(cur).and_then(|s| self.engine.made(s)) {
-            Some(made) if self.engine.holding() || reading.is_none() => made.is_none(),
-            _ => reading.is_some_and(|r| start_us < r.r.at_us()),
-        }
+        self.engine.mix_out(period.serial)
     }
 
     /// Whether the mix out of the audible song is made already and begins within `ms`.

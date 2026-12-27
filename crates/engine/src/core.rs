@@ -126,6 +126,10 @@ impl Host for CoreApp {
         self.session.planner.parting(outgoing_seq, parting);
     }
 
+    fn ends_by(&mut self, outgoing_id: &ItemKey, outgoing_seq: u64, plan: Option<&Plan>) {
+        self.session.planner.ends_by(outgoing_id, outgoing_seq, plan);
+    }
+
     /// Not a song being measured as it arrives: that measure ends sooner, with the song's bytes.
     fn wants_analysis(&mut self, song_id: &ItemKey) -> Option<u64> {
         if self.analyses.arrivals.lock().has(song_id) {

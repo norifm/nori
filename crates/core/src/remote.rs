@@ -7395,17 +7395,14 @@ fn lyrics_pick(l: &SongLyrics) -> Option<LyricsPick> {
     Some(LyricsPick { lyrics: nori_model::Lyrics { timing: l.timing, ..l.lyrics.clone() }, origin })
 }
 
-/// How long a mix made before its songs are analyzed, which [`Playing::mix_out`] does not say, may take to be heard, ms.
-const UNSAID_MIX_MS: i64 = 1_000;
+/// How long after its start a mix may take to be said heard, ms.
+const MIX_SAID_MS: i64 = 1_000;
 
-/// Whether the song heard went past the start of `plan` alone: it came too late (an analysis landed after that), and this
-/// player makes no mix of it. A guest who starts there would mix on their own until the song's end.
+/// Whether the song of `p`, in no mix yet, went past the start of `plan` alone: a plan come late, which this player mixes in
+/// further on or not at all. A guest told of it now would start in the middle of it.
 fn passed_alone(plan: &Plan, p: &Playing) -> bool {
-    let start_ms = plan.mixer.out_start_ms;
-    let made = p.mix_out.is_some_and(|m| m.start_ms == start_ms);
-    let unsaid_ms = if plan.awaits_analysis { UNSAID_MIX_MS } else { 0 };
-    // A place that stands still is a seek's or a start's, whose mix is not made yet.
-    !made && p.rate > 0.0 && p.position_ms > start_ms + unsaid_ms
+    // A place that stands still is a seek's or a start's, whose mix is not heard yet.
+    p.rate > 0.0 && p.position_ms > plan.mixer.out_start_ms + MIX_SAID_MS
 }
 
 /// The transition planned out of list index `from`, as a jam's guests get it: once it is settled which one it is.
@@ -9747,13 +9744,10 @@ mod tests {
         let past = Playing { playing: true, index: Some(0), position_ms: start_ms + 1_500, ..Default::default() };
         let told = |p: Playing| remote.along(Some(0), p).mix.is_some();
         assert!(told(Playing { position_ms: start_ms - 1_500, ..past }), "still to come");
+        assert!(told(Playing { position_ms: start_ms + 100, ..past }), "about to be heard");
         assert!(!told(past), "the song went on alone");
-        let made = wire::MixRange { start_ms, length_ms: plan.held_us() / 1000 };
-        assert!(told(Playing { mix_out: Some(made), ..past }), "made, and about to be heard");
         assert!(told(Playing { mixing: true, mix_from: Some(0), ..past }), "heard");
         assert!(told(Playing { rate: 0.0, ..past }), "a seek into it has not landed");
-        let waits = Plan { awaits_analysis: true, ..plan };
-        assert!(!passed_alone(&waits, &Playing { position_ms: start_ms + 500, ..past }) && passed_alone(&waits, &past), "one not said is given time to be heard");
         remote.stop();
     }
 

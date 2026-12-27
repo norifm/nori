@@ -45,6 +45,11 @@ const SETTLE_US: i64 = 250_000;
 const SETTLED_MS: f64 = 3.0;
 /// A start into a mix heard this far off its place once the mix is over is made again, ms.
 const MIXED_OFF_MS: f64 = 15.0;
+/// Elsewhere in a mix than the leader for this long, µs, this one starts again where the leader is. Not at once: the two
+/// change songs in a mix a moment apart.
+const MIX_ASTRAY_US: i64 = 1_500_000;
+/// Starts again this often in one mix at most, the last time on the leader's song alone ([`Following::unmixed`]).
+const MIX_STARTS: u8 = 2;
 /// Most a start is planned ahead of its moment for an output slow to start, µs.
 const START_DELAY_MAX_US: i64 = 1_000_000;
 /// The leader's place moving this far from where its last word runs on is a jump there (a seek, a
@@ -200,6 +205,9 @@ pub(super) struct Following {
     pub output_lead_us: i64,
     /// Since when this one plays another song than the leader's, µs.
     elsewhere: Option<i64>,
+    /// Since when this one is elsewhere in a mix than the leader, µs, and how often it started again in it.
+    mix_astray: Option<i64>,
+    mix_starts: u8,
     /// A reading off the line the others make, held back until the next says whether the gap stepped
     /// (when, µs; the gap with the time slipped in, ms).
     odd: Option<(i64, f64)>,
@@ -234,6 +242,8 @@ impl Following {
             start_lead_us: START_LEAD_US,
             output_lead_us: 0,
             elsewhere: None,
+            mix_astray: None,
+            mix_starts: 0,
             odd: None,
             relined: false,
             held: false,
@@ -369,6 +379,11 @@ impl Following {
         }
     }
 
+    /// The leader's mix, landed in here, led elsewhere: its song is started without the mix.
+    pub fn unmixed(&self) -> bool {
+        self.mix_starts >= MIX_STARTS
+    }
+
     /// The gap moved for a reason of the leader's: judged once it settles, saying nothing of how late
     /// starts are heard here.
     fn resettle(&mut self) {
@@ -397,7 +412,7 @@ impl Following {
     fn start_at(&mut self, at_us: i64) -> Step {
         self.leapt = false;
         self.look_at = None;
-        self.elsewhere = None;
+        (self.elsewhere, self.mix_astray) = (None, None);
         self.started_at = at_us;
         self.settling = Settling::Settling { read: None, mixed: false, paced: false };
         self.readings.clear();
@@ -449,13 +464,25 @@ impl Following {
         self.elsewhere = None;
         // Through a mix the place heard is the seek bar's reckoning: looked at again once it is over (a
         // start into a mix is judged then, its gap the mix's, not the output's).
+        let gap = ms - self.led.place_at(now_us);
         if here.mix.is_some() {
             if let Settling::Settling { mixed, .. } = &mut self.settling {
                 *mixed = true;
             }
-            return Step::Stay;
+            // Far off, it is another mix than the leader's.
+            if index == self.led.index && gap.abs() <= STRAY_MS || self.mix_starts >= MIX_STARTS {
+                self.mix_astray = None;
+                return Step::Stay;
+            }
+            let since = *self.mix_astray.get_or_insert(now_us);
+            if now_us - since < MIX_ASTRAY_US {
+                self.look_at = Some(since + MIX_ASTRAY_US);
+                return Step::Stay;
+            }
+            self.mix_starts += 1;
+            return self.start(now_us);
         }
-        let gap = ms - self.led.place_at(now_us);
+        (self.mix_astray, self.mix_starts) = (None, 0);
         let slipped = here.slipped.heard_ms;
         let mut settled_now = false;
         let mut delay_error = None;
@@ -648,6 +675,29 @@ mod tests {
         f.started(0);
         f.starting = None;
         assert!(matches!(f.step(0, here(None)), Step::Start { at_us, .. } if at_us == START_LEAD_US));
+    }
+
+    /// In a mix the two places are close, or one is still a song behind for a moment. Anything else lasting is another mix.
+    #[test]
+    fn another_mix_than_the_leaders_is_left() {
+        let in_mix = |index: usize, ms: f64| Here { mix: Some([1, 2]), ..here(Some((index, ms))) };
+        let mut f = Following::new(led(10_000.0, 0));
+        f.leapt = false;
+        let there = |s: i64| 10_000.0 + s as f64 * 1_250.0;
+        assert_eq!(f.step(1_000_000, in_mix(1, 70_000.0)), Step::Stay, "the leader's title changed first");
+        assert_eq!(f.step(2_000_000, in_mix(2, there(2) + 100.0)), Step::Stay);
+        assert_eq!(f.step(20_000_000, in_mix(2, there(20) + 400.0)), Step::Stay, "as near as a mix's reckoning is");
+        for started in [false, true] {
+            assert_eq!(f.step(30_000_000, in_mix(2, there(30) - 14_000.0)), Step::Stay, "looked at again first");
+            assert!(matches!(f.step(31_500_000, in_mix(2, there(31) - 14_000.0)), Step::Start { index: 2, .. }));
+            f.starting = None;
+            assert_eq!(f.unmixed(), started, "the second time without the mix");
+        }
+        for s in [40, 50] {
+            assert_eq!(f.step(s * 1_000_000, in_mix(2, there(s) - 14_000.0)), Step::Stay, "no more in this mix");
+        }
+        f.step(60_000_000, here(Some((2, there(60)))));
+        assert!(!f.unmixed(), "the next mix is played");
     }
 
     #[test]

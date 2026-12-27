@@ -149,10 +149,10 @@ fn a_song_measured_elsewhere_is_not_measured_again_as_it_plays() {
     assert!(!p.app.log.iter().any(|l| l.starts_with("analysed a")), "a measured once: {:?}", p.app.log);
 }
 
-/// The measurements can land once a song is past where its mix would have begun. Its ending plays as it was made, and nobody
-/// is told of the other mix: a jam's guests would play one the host does not.
+/// The measurements can land once a song is past where its mix would have begun. The fade planned before them can still be
+/// heard whole, so it plays, and whoever asks for the plan gets that one: a jam's guests would play a mix the host does not.
 #[test]
-fn a_mix_planned_too_late_is_not_said() {
+fn a_mix_planned_too_late_leaves_the_one_before() {
     let minute = |id: &str| {
         let mut s = Synth::new(118.0);
         (s.rate, s.secs) = (22_050, 60.0);
@@ -164,6 +164,8 @@ fn a_mix_planned_too_late_is_not_said() {
     p.play_from(0);
     p.seek(34_000);
     p.run_for(1_000);
+    let fade = p.mix_out(0);
+    assert!(p.app.logged("EqualPowerFade 12000 ms at 48000"), "{:?}", p.app.log);
     for id in ["a", "b"] {
         // Its music ends 15 s before the song does, so its mix would have begun some ten seconds before that.
         let end = 45_000;
@@ -171,8 +173,10 @@ fn a_mix_planned_too_late_is_not_said() {
         p.app.analyses.insert(id.into(), heard);
     }
     p.replan_ending();
-    assert!(p.app.logged("a is not made again from"), "planned before the place: {:#?} at {}", p.app.log, p.position_ms());
-    assert_eq!(p.mix_out(0), None, "{:?}", p.app.log);
+    assert!(p.app.logged("a is not made again from 32792 ms"), "planned before the place: {:#?} at {}", p.app.log, p.position_ms());
+    assert_eq!((p.mix_out(0), p.app.ends_by.last().map(|e| e.1)), (fade, Some(Some(48_000))), "{:?}", p.app.log);
+    assert!(p.run_until(20_000, |p| p.mixing()), "the fade is heard: {:?}", p.app.log);
+    assert!(!p.app.logged("late hold"), "{:?}", p.app.log);
 }
 
 #[test]
