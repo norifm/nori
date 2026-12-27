@@ -1366,6 +1366,50 @@ fn offload_follows_queue_edits() {
 }
 
 #[test]
+fn a_late_offload_refill_respects_the_sleep_timer_and_an_immediate_pause() {
+    let Some(d) = encoder() else { return };
+    let (a, b) = (mp3(&d, "a", 5, 440), mp3(&d, "b", 3, 660));
+    for stop in ["timer", "pause", "natural"] {
+        let server = Arc::new(Server::default());
+        serve(&server, &[("a", &a), ("b", &b)]);
+        let fake = Fake::new(MP3_ONLY);
+        let songs = vec![("a".into(), "mp3".into(), 5_000), ("b".into(), "mp3".into(), 3_000)];
+        let rig = Rig::new(server, songs, app(), Some(fake.clone()), offload());
+        rig.queue.0.lock().set(vec![ItemKey::own("a")], Some(0), false, 0);
+        rig.engine.queue_changed();
+        rig.engine.play_at(0, 0);
+        if stop == "timer" {
+            rig.engine.pause_at_end(true);
+        }
+        assert!(rig.wait(5, |_| fake.calls().contains(&Call::EndOfStream)));
+        let left = if stop == "pause" { 44_100 / 20 } else { 0 };
+        if stop == "pause" {
+            fake.advance_quietly(fake.written() - left);
+            rig.engine.pause_now();
+        } else {
+            fake.advance(fake.written());
+        }
+        assert!(rig.wait(5, |r| r.engine.status().state == State::Ended));
+        let end = rig.queue.0.lock().seqs()[0];
+        let written = fake.written();
+        rig.queue.0.lock().insert(1, vec![ItemKey::own("b")], nori_player::playlist::Hand::Auto);
+        rig.engine.queue_changed();
+        rig.engine.resume_after_refill(end);
+        rig.run(2_000);
+        if stop != "natural" {
+            assert_eq!(rig.engine.status().state, State::Ended);
+            assert_eq!(fake.written(), written, "nothing joined the stopped track");
+            assert!(!rig.heard_song("b"));
+            rig.engine.next();
+        }
+        assert!(rig.wait(5, |r| r.heard_song("b") && fake.0.lock().playing && fake.written() == 3 * 44_100));
+        fake.advance(3 * 44_100);
+        assert!(rig.wait(5, |r| r.engine.status().state == State::Ended));
+        assert_eq!(fake.0.lock().played, 8 * 44_100 - left);
+    }
+}
+
+#[test]
 fn offload_sleep_timer_survives_a_seek() {
     restart_with_sleep_timer(false);
 }

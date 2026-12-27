@@ -47,6 +47,7 @@ pub(crate) static CLASS: Class = Class {
         native!(c"pauseNow", c"(J)V", pause_now),
         native!(c"releaseNow", c"(J)V", release_now),
         native!(c"queueChanged", c"(J)V", queue_changed),
+        native!(c"resumeAfterRefill", c"(JJ)V", resume_after_refill),
         native!(c"setRepeat", c"(JI)V", set_repeat),
         native!(c"replan", c"(J)V", replan),
         native!(c"gainChanged", c"(J)V", gain_changed),
@@ -1737,6 +1738,14 @@ extern "system" fn queue_changed(h: jlong) {
     nori_core::door::door(|| {
         if let Some(p) = player(h) {
             p.engine.queue_changed();
+        }
+    })
+}
+
+extern "system" fn resume_after_refill(h: jlong, entry: jlong) {
+    nori_core::door::door(|| {
+        if let Some(p) = player(h) {
+            p.engine.resume_after_refill(entry as u64);
         }
     })
 }

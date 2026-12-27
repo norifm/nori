@@ -114,7 +114,10 @@ enum Playback {
     /// Paused, the fade down heard until `until` (engine ms), when the output stops.
     Pausing { until: i64 },
     Paused,
-    Ended,
+    /// Only a queue that ran out of songs can resume on a late refill.
+    Exhausted,
+    /// A timer, pause or refused play at the end leaves the queue stopped.
+    StoppedAtEnd,
 }
 
 impl Playback {
@@ -123,7 +126,7 @@ impl Playback {
             Playback::Idle => State::Idle,
             Playback::Playing | Playback::Waiting { .. } => State::Playing,
             Playback::Pausing { .. } | Playback::Paused => State::Paused,
-            Playback::Ended => State::Ended,
+            Playback::Exhausted | Playback::StoppedAtEnd => State::Ended,
         }
     }
 }
@@ -1716,7 +1719,9 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             State::Playing => Playback::Playing,
             State::Paused if self.pausing() => self.playback,
             State::Paused => Playback::Paused,
-            State::Ended => Playback::Ended,
+            // A pause can race the last samples or the offload track's end notification.
+            State::Ended if self.playback == Playback::Playing => Playback::Exhausted,
+            State::Ended => Playback::StoppedAtEnd,
         };
         self.set(to);
     }
@@ -1975,7 +1980,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         if let Some(f) = self.following.as_mut().filter(|f| !f.joins) {
             let hold = match c {
                 Command::PlayAt(..) | Command::ParkAt(..) | Command::GoTo(..) | Command::Next | Command::Previous => return self.jumps += 1,
-                Command::Seek(_) => return,
+                Command::Seek(_) | Command::Refilled(_) => return,
                 Command::Play => false,
                 Command::Toggle => self.playback.state() == State::Playing && !f.held,
                 Command::Pause(_) | Command::Release => true,
@@ -2103,12 +2108,12 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                 }
             }
             Command::Refilled(entry) => {
-                let continues = self.state() == State::Ended && self.p.queue.read(|q| {
+                let continues = self.playback == Playback::Exhausted && self.p.queue.read(|q| {
                     q.current().and_then(|at| q.seqs().get(at)).copied() == Some(entry)
                         && q.repeat() == nori_player::playlist::REPEAT_OFF && q.next().is_some()
                 });
                 if continues {
-                    self.jumps += 1;
+                    // Like a gapless transition, this has no client jump number.
                     self.hold(Switched::Next);
                     self.play_with_focus();
                 }
@@ -3305,7 +3310,11 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             self.parked = Some(Parked::chosen(n, 0, self.p.id_at(n)));
         }
         self.stopped();
-        self.set_state(if next.is_some() { State::Paused } else { State::Ended });
+        if next.is_some() {
+            self.set_state(State::Paused);
+        } else {
+            self.set(Playback::StoppedAtEnd);
+        }
     }
 
     /// Everything written to the offload track was heard: the end of the queue (or of the sleep timer's

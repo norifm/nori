@@ -1377,6 +1377,11 @@ impl Offload {
 
     /// The song after `last` is opened to be written next, or nothing more is.
     fn write_next<L: Library, Q: Queue>(&mut self, last: usize, tracks: &mut Sources<L>, queue: &Known<Q>) {
+        // Once the engine took the end, a refill needs its own start. Appending packets here
+        // would put the next song under the stopped play head and report it as heard.
+        if self.t.end_noted {
+            return;
+        }
         match self.next_of(last, queue) {
             Some(n) => self.open_next(n, &queue.read(|q| q.ids()[n].clone()), tracks),
             None => self.close(Tail::End),
