@@ -476,6 +476,8 @@ impl PendingStar {
 
     fn reveal_on_rollback(&self, reply: StarReply) -> Option<bool> {
         let (latest, origin) = self.deferred?;
+        // A queue poll can predate an accepted write even if its reply arrives later.
+        if matches!((origin, self.fallback), (MarkOrigin::Mirror, Fallback::Accepted(on)) if latest != on) { return None }
         // Cancellation has no reply. On refusal, keep a different mark as Marks::restore does.
         if reply == StarReply::Canceled || latest != self.on { return Some(latest) }
         // Only an explicit peer change can confirm the refused press, and even that
@@ -574,7 +576,9 @@ impl<'a> OnItsWay<'a> {
                 Some(waiting.on)
             } else if let Some(value) = press.reveal_on_rollback(reply) {
                 revealed = true;
-                announce = (reply == StarReply::Refused).then_some(value);
+                // Other nearby devices still need to hear about a matching accepted write.
+                let confirmed = matches!(fallback, Fallback::Accepted(accepted) if accepted == value);
+                announce = (reply == StarReply::Refused || confirmed).then_some(value);
                 Some(value)
             } else {
                 announce = match fallback {

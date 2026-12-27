@@ -7962,6 +7962,53 @@ mod tests {
         }).collect()
     }
 
+    const REFUSED: &str = r#"{"subsonic-response":{"status":"failed","error":{"code":70,"message":"no"}}}"#;
+
+    fn check_repeated_unstar(mirrored: bool, refusal: Option<&str>) {
+        use crate::client::{tests::{block, OK}, Starrable::Song};
+        use futures_util::FutureExt;
+        let (dir, group, wire, _) = crate::sources::tests::saved_group();
+        let (remote, sends) = with_nearby_phone(&group, &dir);
+        let source = group.core.source("a").unwrap();
+        source.core.stars.lock().insert(Song, "1".into(), true);
+        let unstar = || group.clone().star_in(Some("a".into()), Song, "1".into(), false, Arc::new(Quiet));
+        let state = |starred| DeviceState {
+            entries: vec![wire::Entry { id: "1".into(), source: Some("a".into()), starred, ..Default::default() }],
+            ..Default::default()
+        };
+        *wire.held.lock() = true;
+        {
+            let mut first = std::pin::pin!(unstar());
+            assert!(first.as_mut().now_or_never().is_none());
+            let mut second = std::pin::pin!(unstar());
+            assert!(second.as_mut().now_or_never().is_none());
+            wire.answer(OK);
+            wire.release();
+            block(first).unwrap();
+            assert!(announced_favorites(&sends).is_empty());
+            let marks = liked_since(&state(!mirrored), &state(mirrored));
+            assert_eq!(marks.len(), 1);
+            remote.marked(marks, MarkOrigin::Mirror);
+            if let Some(reply) = refusal {
+                wire.answer(reply);
+                assert!(block(second).is_err());
+            }
+        }
+        assert!(!source.core.starred(Song, "1", true));
+        assert_eq!(announced_favorites(&sends), [false]);
+        remote.stop();
+    }
+
+    #[test]
+    fn refusing_a_repeated_unstar_ignores_a_stale_mirror() {
+        check_repeated_unstar(true, Some(REFUSED));
+    }
+
+    #[test]
+    fn canceling_a_repeated_unstar_still_announces_the_first() {
+        check_repeated_unstar(false, None);
+    }
+
     #[test]
     fn canceling_a_favorite_keeps_a_peer_change_after_an_accepted_unstar() {
         use crate::client::{tests::{block, OK}, Starrable::Song};
@@ -8019,7 +8066,6 @@ mod tests {
     fn overlapping_favorites_only_announce_a_confirmed_mark() {
         use crate::client::{tests::{block, OK}, Starrable::Song};
         use futures_util::FutureExt;
-        const REFUSED: &str = r#"{"subsonic-response":{"status":"failed","error":{"code":70,"message":"no"}}}"#;
         let (dir, group, wire, _) = crate::sources::tests::saved_group();
         let (remote, sends) = with_nearby_phone(&group, &dir);
         let announced = || announced_favorites(&sends);
