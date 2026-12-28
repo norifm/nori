@@ -20,14 +20,14 @@ const FEW: usize = 5;
 const PREFIX: usize = 3;
 
 /// A search's telling words, folded.
-struct Query {
+pub(crate) struct Query {
     words: Vec<String>,
     /// A slip of the finger in a word counts as the word.
     loose: bool,
 }
 
 impl Query {
-    fn new(query: &str) -> Self {
+    pub fn new(query: &str) -> Self {
         Query { words: telling_words(query), loose: false }
     }
 
@@ -59,6 +59,11 @@ impl Query {
     fn says(&self, name: &[String]) -> bool {
         let mut telling = name.iter().filter(|w| !is_filler(w)).peekable();
         telling.peek().is_some() && telling.all(|w| (0..self.words.len()).any(|i| self.words[i] == *w || (self.words[i].chars().count() >= PREFIX && self.same(i, w))))
+    }
+
+    /// Whether the query is a song's or an album's name and, if it says more, its artist: "sleepless pan-pot".
+    pub fn names(&self, name: &str, artist: &str) -> bool {
+        self.says(&parted(name).0) && self.within(&[words(name), words(artist)].concat())
     }
 
     /// Whether `name` is all the query says, give or take a filler.
@@ -246,7 +251,7 @@ pub(crate) fn prune_page(page: &mut SearchResult, shown: &SearchResult, query: &
 impl Answered {
     /// Whether the album is what was asked for, by its name or its name and artist.
     pub fn is_album(&self, a: &Album) -> bool {
-        !self.titled && self.query.says(&parted(&a.name).0) && self.query.within(&[words(&a.name), words(&a.artist)].concat())
+        !self.titled && self.query.names(&a.name, &a.artist)
     }
 
     /// Whether the album's name and artist hold the query's words.

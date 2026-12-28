@@ -613,20 +613,22 @@ pub const SHELF_MOST: usize = 10;
 
 /// The results page of `r` (ranked already, [`ranked`]) for `query`. The top result is the top song,
 /// unless an artist, album or playlist answers the query better by its name than the song does by its
-/// title (a song that answers only with its artist's name counts 1): then the first that answers best,
+/// title (a song that answers only with its artist's name counts 1; a title or an album's name said together
+/// with its artist is as good as the name alone): then the first that answers best,
 /// artists before albums before playlists. With nothing answering it is still the top song, or the first
 /// of the other kinds.
 pub fn search_layout(r: &SearchResult, query: &str) -> SearchLayout {
     let mut q = QueryWords::new(query);
+    let named = crate::relevance::Query::new(query);
     let song = r.songs.first().map(|s| {
         let by_title = q.answering(&s.title);
-        let score = if by_title > 0 { by_title } else if !q.words.is_empty() && q.matches(&s.title, &s.artist) { 1 } else { 0 };
+        let score = if named.names(&s.title, &s.artist) { 3 } else if by_title > 0 { by_title } else if !q.words.is_empty() && q.matches(&s.title, &s.artist) { 1 } else { 0 };
         (score, SearchItem { kind: SearchKind::Songs, at: 0 })
     });
     let mut best = |names: &mut dyn Iterator<Item = &str>| names.enumerate().map(|(i, n)| (q.answering(n), i)).max_by_key(|&(score, i)| (score, Reverse(i)));
     let others = [
         (SearchKind::Artists, best(&mut r.artists.iter().map(|a| a.name.as_str()))),
-        (SearchKind::Albums, best(&mut r.albums.iter().map(|a| a.name.as_str()))),
+        (SearchKind::Albums, r.albums.iter().position(|a| named.names(&a.name, &a.artist)).map(|i| (3, i)).or(best(&mut r.albums.iter().map(|a| a.name.as_str())))),
         (SearchKind::Playlists, best(&mut r.playlists.iter().map(|p| p.name.as_str()))),
     ];
     let better = others
@@ -833,6 +835,11 @@ mod tests {
         assert_eq!(top(&rap, "rap god"), Some((Songs, 0)), "a title as good as a name: the song");
         let side = answer(&[("Far Song One", "Nori")], &[], &["Near", "Far Side"], &["Far Side Mix"]);
         assert_eq!(top(&side, "far side"), Some((Albums, 1)), "the album named so, wherever it is in its list");
+        let asked = answer(&[("Sleepless (feat. L.O.U.)", "Pan-Pot")], &["Pan-Pot"], &[], &["Pan-Pot - Sleepless and others"]);
+        assert_eq!(top(&asked, "sleepless pan-pot"), Some((Songs, 0)), "the song and its artist before a playlist with the words");
+        let mut album = answer(&[("Let It Happen", "Tame Impala")], &["Tame Impala"], &["The Slow Rush", "Currents"], &["Currents Tame Impala mix"]);
+        album.albums[1].artist = "Tame Impala".into();
+        assert_eq!(top(&album, "currents tame impala"), Some((Albums, 1)));
         let mix = answer(&[("Chill", "x")], &[], &[], &["Morning Chill", "Chill Mix"]);
         assert_eq!(top(&mix, "chill mix"), Some((Playlists, 1)));
         let fuzzy = answer(&[], &["Somebody"], &["Something"], &[]);
