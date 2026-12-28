@@ -34,6 +34,8 @@ class SyncScreensTest {
             PairingView.Starting to PairStep.Starting,
             code to PairStep.Code(code.link, "K7M-2QX-9HD"),
             PairingView.Code("nori://pair#v=1", null) to PairStep.Code("nori://pair#v=1"),
+            PairingView.Merging(PairSide.TAKE) to PairStep.Merging,
+            PairingView.Merge("MacBook", listOf("a", "b", "c"), PairSide.TAKE) to PairStep.Join("MacBook", listOf("a", "b", "c"), mergeGroups = true),
             PairingView.Join("MacBook", listOf("a", "b", "c")) to PairStep.Join("MacBook", listOf("a", "b", "c")),
             PairingView.Waiting("MacBook", PairSide.SHOW) to PairStep.Waiting("MacBook"),
             PairingView.Confirm(c) to PairStep.Confirm(c),
@@ -68,8 +70,6 @@ class SyncScreensTest {
         assertTrue("finding its group by an auth key", showsCodeAtOnce(alone.copy(state = SyncState.Offline(0)), 1))
         // Off, the core cannot tell whether this device is paired, and pairing is refused anyway.
         assertFalse("sync off", showsCodeAtOnce(alone.copy(on = false), 1))
-        assertTrue(takesCode(profiles = 1))
-        assertFalse(takesCode(profiles = 0))
     }
 
     @Test fun `only a profile that syncs asks about the other devices`() {

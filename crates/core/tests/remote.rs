@@ -980,8 +980,10 @@ fn a_playlist_edit_reaches_its_owner_once_with_only_lan_discovery() {
         device.group.as_ref().unwrap().0.settings_changed();
     }
     let members = first.until("both files profiles", |_| first.core.session.settings.with_prefs(|p| {
-        let ids: Vec<_> = p.servers.iter().filter(|s| s.kind == ServerKind::Local).map(|s| s.id.clone()).collect();
-        (ids.len() == 2).then_some(ids)
+        // Either computer can win the profile order. Put the playlist owner second
+        // in this group regardless of where it appears in the profile list.
+        let local = |name: &str| p.servers.iter().find(|s| s.kind == ServerKind::Local && s.name == name).map(|s| s.id.clone());
+        Some(vec![local("studio")?, local("desk")?])
     }).flatten());
     first.core.session.settings.change(|p| {
         let group = SavedServer { id: "group".into(), kind: ServerKind::Group, members: members.clone(), ..Default::default() };

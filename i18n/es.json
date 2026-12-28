@@ -3153,7 +3153,6 @@
     "unreachable": "inaccesible",
     "user/repo or https://…/index.json": "usuario/repo o https://…/index.json",
     "view": "vista",
-    "y copy link · esc close": "y copiar enlace · esc cerrar",
     "y copy link · tab type a code · esc close": "y copiar enlace · tab escribir un código · esc cerrar",
     "yes": "sí",
     "your server": "tu servidor",
@@ -3237,6 +3236,14 @@
     "Only recent account history is available. Time is estimated from known song lengths.": "Solo está disponible el historial reciente de la cuenta. El tiempo se estima con la duración conocida de las canciones.",
     "Sign in to download your library.": "Inicia sesión para descargar tu biblioteca.",
     "Sign in to see listening history across devices.": "Inicia sesión para ver el historial de todos tus dispositivos.",
-    "This source doesn’t share listening history across devices.": "Esta fuente no comparte el historial de escucha entre dispositivos."
+    "This source doesn’t share listening history across devices.": "Esta fuente no comparte el historial de escucha entre dispositivos.",
+    "Merge device groups with %1$s?": "¿Unir los grupos de dispositivos con %1$s?",
+    "Merge device groups with %@?": "¿Unir los grupos de dispositivos con %@?",
+    "enter merge · esc cancel": "intro unir · esc cancelar",
+    "Every device in both groups, including offline ones, gets access to synced profiles and shared sign-ins. Update older apps to reconnect.": "Todos los dispositivos de ambos grupos, incluso sin conexión, tendrán acceso a los perfiles sincronizados y a los datos de inicio de sesión compartidos. Actualiza las apps antiguas para reconectar.",
+    "Merge not confirmed. Check your devices before trying again.": "No se confirmó la unión. Comprueba tus dispositivos antes de volver a intentarlo.",
+    "Merging device groups…": "Uniendo grupos de dispositivos…",
+    "Update nori on %1$s and reconnect it before merging.": "Actualiza nori en %1$s y vuelve a conectarlo antes de unir los grupos.",
+    "Update nori on %@ and reconnect it before merging.": "Actualiza nori en %@ y vuelve a conectarlo antes de unir los grupos."
   }
 }

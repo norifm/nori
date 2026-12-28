@@ -173,6 +173,30 @@ Compare all three words on both screens before accepting. A different set of wor
 and start again. Each device also closes its pairing attempt after five minutes on its own
 monotonic clock, even if the relay stops responding.
 
+Either device can show or take the code, even before adding a profile. When one device has a
+group, that group stays. If the scanner is
+new, it sends its own offer (`Request`) after checking the meeting. The display admits it over the
+same connection, with the original deadline. A device alone after a reset can also join this way.
+
+When both devices have peers on the same relay, both screens ask **Merge**. This gives every device
+in both groups access to the combined synced profiles and shared sign-ins. Cancel on either device
+before both approvals to keep the groups separate. Each approval must match the words on its screen. The ordinary Join
+and Pair actions cannot approve a merge. Once both approve, closing the screen only dismisses
+progress. The scanner waits for the device ID it assigned to arrive in its group before reporting
+success. If confirmation times out, check **Your devices** before trying again.
+
+The scanner's group keeps its room and backup setting. The other group uses the relay's committed
+handoff to deliver that room's key to each enrolled installation, including offline ones when they
+reconnect. Update those clients too, since an older client cannot read a merge handoff. Fresh member
+IDs prevent an earlier departure from blocking a device's return. The groups bring their current
+profiles. A deletion in one group cannot erase a surviving copy in the other. The handoff carries
+the moving group's deletion and merge markers, so an offline member cannot bring back a removed
+profile. A surviving profile records the deletion in its history and keeps its original edit stamp
+so a rename made offline still wins over an older copy. Between different relays,
+pairing still moves only the device showing the code and warns about the peers it leaves.
+
+For a new device showing the code, the exchange proceeds as follows.
+
 1. The new device starts `Joining`. It makes a one-time lock, joins a random meeting room and asks the
    server's time. It then shows the code (`PairingView::Code`), without words.
 2. The device with the profiles reads the code with `Admitting::read`: scanned, pasted, or from a
@@ -209,9 +233,11 @@ monotonic clock, even if the relay stops responding.
 The code is one link, also the QR code's text:
 
 ```text
-nori://pair#v=1&s=<server>&r=<meeting room>&l=<lock>&n=<name>&k=<p|d|t|v>&p=<s|a>&e=<expiry>[&g=<devices>&t=<tag>]
+nori://pair#v=<version>&s=<server>&r=<meeting room>&l=<lock>&n=<name>&k=<p|d|t|v|b>&p=<s|a>&e=<expiry>[&g=<devices>&t=<tag>[&m=1]]
 ```
 
+A device without peers shows version 1. A device with peers shows version 2 so that an older scanner
+asks for an update instead of starting another group. `m=1` offers a merge on the group's relay.
 `s` and `n` are base64url text. `k` says what the device is, for its icon: a phone, a computer, a
 terminal or a TV. `p` says whether the device plays plugins' profiles. `e` is the server's
 time in Unix ms when the code dies, five minutes after it was made. `g` and `t` come from a device in a
@@ -281,13 +307,13 @@ The third way a code travels is the local network (`nearby.rs`). It works only b
   confirm the words, as for a pasted link.
 
 The two meet on the server while sync is on. With sync off, or when the server refuses or cannot be
-reached before the meeting begins, they meet through the new device's pairing door instead
-(`PairingDoor` in `crates/remote/src/lan/pairing.rs`). The door opens when the new device starts to join
-a group and closes when it stops; its port rides in the announcement, and the addresses mDNS resolved
-ride in `nearby_found`. The device with the profiles posts pairing's messages there
-(`pairing_exchange`, IPv4 only), the door answers with what the new device says, and a door that no
-longer answers ends the pairing (`Gone`). The device with the profiles asks the door again each second
-while the new device's user has not said yes. The door admits anyone: pairing's messages are made to
+reached before the meeting begins, they meet through the displaying device's pairing door instead
+(`PairingDoor` in `crates/remote/src/lan/pairing.rs`). The door opens while this device offers its code
+and closes when pairing ends; its port rides in the announcement, and the addresses mDNS resolved
+ride in `nearby_found`. The scanning device posts pairing's messages there
+(`pairing_exchange`, IPv4 only), the door answers with what the display says, and a door that no
+longer answers ends the pairing (`Gone`). The scanner asks the door again each second while waiting
+for the other device. The door admits anyone: pairing's messages are made to
 cross a relay nobody trusts, and both users compare the words. Once paired, the two control each other
 on that network; sync and remote control away from it need the server.
 
@@ -467,6 +493,11 @@ the device has seen, then the device's id to settle a tie. No wall clock orders 
 names the versions it was made over (`Shared::base`, the latest 32). The rules:
 
 - A profile added on two devices while apart is kept on both.
+- The profile list has its own version. Moving a profile and renaming it elsewhere both take
+  effect. For concurrent moves, the list with the higher stamp wins. It names profiles and groups
+  by sync identity. Each device fills only the synced positions, leaving private profiles in place
+  and keeping its active profile. A move preserves the shared slots of profiles switched off locally
+  or still on the way.
 - A change made over the version a device holds lays over it.
 - Two changes made over one version are a conflict. The one with the higher stamp is kept, whole: a
   profile is one value, never merged field by field. The other is set aside, and every device that sees
@@ -483,8 +514,9 @@ names the versions it was made over (`Shared::base`, the latest 32). The rules:
   may bring the profile back.
 - Matching server profiles share a kind, address and user. Plugin profiles merge by account only
   when their providers name the same account and their sync identities originated on different
-  devices. The device that made an older profile adds its origin after an update. Two channels added together stay
-  separate (`Shared::beside`).
+  devices. The device that made an older profile adds its origin after an update. Two channels added
+  together stay separate (`Shared::beside`). A confirmed sign-in merges matching profiles immediately.
+  Resuming sync also checks for matches saved before the last disconnect.
 - At pairing the sending device's identity wins. Later merges keep the lower sync identity.
   Each device keeps its current sign-in, then prefers the profile added there. The open profile
   follows the merge. The history, favorites and playlists made under the other ID move to the one

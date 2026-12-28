@@ -63,7 +63,7 @@ impl Device {
 impl Device {
     /// The provider names the session profile `local` has here; what this device then tells the others.
     fn names_account(&mut self, local: &str, account: &str) -> Changes {
-        let (_, mut said) = self.book.named(local, account.into(), Some("Ann".into()), &mut self.servers, self.by);
+        let mut said = self.book.named(local, account.into(), Some("Ann".into()), &mut self.servers, self.by);
         said.removed.extend(self.book.merge_accounts(&mut self.servers, self.by, self.now_ms).removed);
         said
     }
@@ -123,6 +123,48 @@ fn files_and_groups_without_sign_ins_match_on_the_phone_and_web() {
     assert_eq!(changes.profiles.len(), 1);
     assert!(web.hear(changes));
     assert_eq!(native.book.state(), web.book.state());
+}
+
+#[test]
+fn reordering_a_subset_keeps_other_slots_and_settles() {
+    let mut a = Device::new("a", vec![
+        named("Home", "https://home.example"), named("Work", "https://work.example"),
+        named("Studio", "https://studio.example"), named("Car", "https://car.example"),
+    ]);
+    let mut b = Device::new("b", vec![]);
+    a.meet(&mut b);
+    b.servers[0].sync_off = true;
+    assert!(b.say().is_empty());
+    b.servers.swap(1, 2);
+    a.hear(b.say());
+    assert_eq!(a.ids(), ["id-Home", "id-Studio", "id-Work", "id-Car"]);
+    a.servers[3].sync_off = true;
+    a.servers.swap(1, 2);
+    b.hear(a.say());
+    assert_eq!(b.servers.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Home", "Work", "Studio", "Car"]);
+    assert!(a.say().is_empty() && b.say().is_empty());
+    assert_eq!(a.book.order, b.book.order);
+}
+
+#[test]
+fn concurrent_moves_settle_without_a_profile_edit_or_an_echo() {
+    let mut a = Device::new("a", vec![
+        named("Home", "https://home.example"), named("Work", "https://work.example"), named("Studio", "https://studio.example"),
+    ]);
+    let mut b = Device::new("b", vec![]);
+    a.meet(&mut b);
+    a.servers.rotate_left(1);
+    b.servers.rotate_right(1);
+    let (left, right) = (a.say(), b.say());
+    assert!(left.profiles.is_empty() && right.profiles.is_empty());
+    assert!(a.hear(right));
+    assert!(!b.hear(left));
+    let order = |d: &Device| d.servers.iter().map(|s| s.name.clone()).collect::<Vec<_>>();
+    assert_eq!(order(&a), ["Studio", "Home", "Work"]);
+    assert_eq!(order(&a), order(&b));
+    assert!(a.say().is_empty() && b.say().is_empty());
+    assert!(a.book.answer(&b.book.state(), true).is_empty());
+    assert!(b.book.answer(&a.book.state(), true).is_empty());
 }
 
 #[test]
@@ -427,10 +469,10 @@ fn a_merge_heard_before_its_profile_keeps_this_device_s_address() {
     b.say();
     let (keep, drop) = (b.get("Public").id.clone(), b.get("Home").id.clone());
     let merged = b.book.merge(&keep, &drop, &mut b.servers, "b", 5_000);
-    a.hear(Changes { profiles: vec![], removed: merged.removed });
+    a.hear(Changes { removed: merged.removed, ..Default::default() });
     assert_eq!(at(&a, "Home"), ("http://192.168.1.5:4533", ""));
     assert!(a.say().is_empty());
-    a.hear(Changes { profiles: merged.profiles, removed: vec![] });
+    a.hear(Changes { profiles: merged.profiles, ..Default::default() });
     assert_eq!(at(&a, "Public"), ("http://192.168.1.5:4533", "https://music.example"));
     assert_eq!(at(&b, "Public"), ("https://music.example", "http://192.168.1.5:4533"));
     assert!(a.say().is_empty() && b.say().is_empty());
@@ -483,12 +525,12 @@ fn a_late_group_follows_two_merges_received_in_reverse() {
     let first = a.say();
     let mut b = Device::new("b", vec![]);
     let (groups, rest) = first.profiles.into_iter().partition(|p| p.kind() == ServerKind::Group);
-    b.hear(Changes { profiles: rest, removed: vec![] });
+    b.hear(Changes { profiles: rest, order: first.order, ..Default::default() });
     let one = a.book.merge("id-Public", "id-Home", &mut a.servers, "a", 5000);
     let two = a.book.merge("id-Work", "id-Public", &mut a.servers, "a", 6000);
     b.hear(two);
     b.hear(one);
-    b.hear(Changes { profiles: groups, removed: vec![] });
+    b.hear(Changes { profiles: groups, ..Default::default() });
     assert_eq!(b.get("Group").members, [b.get("Work").id.clone()]);
     assert_eq!(b.names(), ["Group", "Work"]);
     assert!(b.say().is_empty());
@@ -730,8 +772,8 @@ fn a_group_names_its_members_by_each_device_s_own_ids() {
     let home = a.sync_id("Home");
     assert!(first.profiles.iter().any(|p| p.profile.get("members") == Some(&serde_json::json!([home]))), "a names the member by its sync identity: {first:?}");
     let (groups, rest): (Vec<Shared>, Vec<Shared>) = first.profiles.into_iter().partition(|p| p.kind() == ServerKind::Group);
-    b.hear(Changes { profiles: groups, removed: Vec::new() });
-    b.hear(Changes { profiles: rest, removed: Vec::new() });
+    b.hear(Changes { profiles: groups, order: first.order, ..Default::default() });
+    b.hear(Changes { profiles: rest, ..Default::default() });
     assert_eq!(b.get("Both").members, [b.get("Home").id.clone()]);
     assert_ne!(b.get("Home").id, "id-Home");
     assert!(b.say().is_empty(), "the group's members as b names them are the same group");
@@ -761,6 +803,26 @@ fn a_removal_goes_back_over_a_later_change_it_set_aside() {
     assert!(back.removed.iter().any(|m| m.id == id), "{back:?}");
     b.hear(back);
     assert!(b.servers.is_empty());
+}
+
+#[test]
+fn a_survivor_replaces_a_newer_deletion_in_the_kept_copy_without_becoming_an_edit() {
+    let (mut a, mut b) = (Device::new("a", vec![named("Home", "https://home.example")]), Device::new("b", vec![]));
+    a.meet(&mut b);
+    let original = a.book.state().profiles[0].stamp.clone();
+    b.servers.clear();
+    b.say();
+    let copy = b.book.state();
+    assert!(copy.removed[0].stamp > original);
+
+    let merge = a.book.group_merge(b.book.destination());
+    a.book.merge_group(&merge, &mut a.servers, a.now_ms);
+    a.hear(copy.clone());
+    let reply = a.book.answer(&copy, true);
+    assert_eq!(reply.profiles[0].stamp, original);
+    b.hear(reply);
+    assert_eq!(b.names(), ["Home"]);
+    assert!(b.book.state().removed.is_empty());
 }
 
 #[test]
@@ -851,7 +913,7 @@ fn an_unnamed_session_rejoins_only_after_confirmation_even_after_restart() {
     a.hears(b.names_account(&id, "UC1"));
     let temporary = a.book.local_of(b.book.sync_id(&id).unwrap()).unwrap().to_string();
     assert_ne!(temporary, "own");
-    assert_eq!(a.servers[1].members, [temporary.as_str()]);
+    assert_eq!(a.servers.iter().find(|s| s.is_group()).unwrap().members, [temporary.as_str()]);
     assert!(a.servers[0].sync_off);
     a.book = serde_json::from_slice(&serde_json::to_vec(&a.book).unwrap()).unwrap();
     a.book.resume(&mut a.servers, &a.here, "a", 1000);
@@ -891,6 +953,28 @@ fn a_merge_marker_cannot_attach_an_unknown_session_to_another_account() {
 }
 
 #[test]
+fn an_older_identity_and_a_newer_login_stay_one_on_replay_and_upgrade() {
+    let (mut a, mut b) = (Device::new("a", vec![youtube("a")]), Device::new("b", vec![youtube("b")]));
+    for d in [&mut a, &mut b] {
+        d.say();
+        d.names_account(d.by, "UC1");
+        d.book.records[0].shared.id = d.by.into();
+    }
+    let newer = b.book.state();
+    a.hears(newer.clone());
+    a.hears(newer.clone());
+    assert_eq!(a.ids(), ["a"]);
+    assert_eq!(a.book.records[0].shared.origin.as_deref(), Some("a"));
+    // Simulate a book saved before the fix, where the winner's origin was overwritten
+    // and the exact same edit was inserted again under the losing sync ID.
+    a.book.records[0].shared.origin = Some("b".into());
+    a.book.add(newer.profiles[0].clone(), &mut a.servers, &a.here);
+    assert_eq!(a.servers.len(), 2);
+    a.book.resume(&mut a.servers, &a.here, a.by, a.now_ms);
+    assert_eq!(a.ids(), ["a"]);
+}
+
+#[test]
 fn channels_keep_their_origin_across_an_edit_by_another_device() {
     let mut a = Device::new("a", vec![youtube("one"), youtube("two")]);
     a.say();
@@ -916,7 +1000,7 @@ fn an_old_peers_account_only_merge_cannot_remove_a_channel() {
     }
     let profiles = a.book.state().profiles;
     let marker = Marker { id: profiles[1].id.clone(), stamp: a.book.next("old"), base: profiles[1].as_base(), at_ms: 1000, into: Some(profiles[0].id.clone()) };
-    a.hears(Changes { removed: vec![marker], profiles: vec![] });
+    a.hears(Changes { removed: vec![marker], ..Default::default() });
     assert_eq!(a.ids(), ["one", "two"]);
     assert!(a.servers[1].sync_off);
     assert!(a.book.took_place().is_empty());

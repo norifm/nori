@@ -425,6 +425,7 @@
 "Evens out quiet and loud parts" = "Iguala las partes suaves y fuertes";
 "Every band goes back to 0 dB, and the pre-amp to automatic." = "Todas las bandas vuelven a 0 dB y el preamp a automático.";
 "Every band is removed, and the pre-amp goes back to automatic." = "Se quitan todas las bandas y el preamp vuelve a automático.";
+"Every device in both groups, including offline ones, gets access to synced profiles and shared sign-ins. Update older apps to reconnect." = "Todos los dispositivos de ambos grupos, incluso sin conexión, tendrán acceso a los perfiles sincronizados y a los datos de inicio de sesión compartidos. Actualiza las apps antiguas para reconectar.";
 "Every month" = "Cada mes";
 "Every song, at the download quality." = "Todas las canciones, con la calidad de descarga.";
 "Everything" = "Todo";
@@ -672,6 +673,9 @@
 "Matched against the synced library: sync it in Settings so every song can be found." = "Se compara con la biblioteca sincronizada: sincronízala en Ajustes para encontrar todas las canciones.";
 "Medium" = "Media";
 "Merge" = "Unir";
+"Merge device groups with %@?" = "¿Unir los grupos de dispositivos con %@?";
+"Merge not confirmed. Check your devices before trying again." = "No se confirmó la unión. Comprueba tus dispositivos antes de volver a intentarlo.";
+"Merging device groups…" = "Uniendo grupos de dispositivos…";
 "Midnight" = "Medianoche";
 "Missing lyrics and the AutoEQ headphone list. Third-party lookups" = "Letras que faltan y la lista de auriculares de AutoEQ. Consultas a terceros";
 "Mixing" = "Mezclando";
@@ -1293,7 +1297,6 @@
 "This code was already used." = "Este código ya se usó.";
 "This device" = "Este dispositivo";
 "This device only" = "Solo este dispositivo";
-"This device’s code" = "El código de este dispositivo";
 "This iPhone" = "Este iPhone";
 "This isn’t a .p12 certificate with its key." = "No es un certificado .p12 con su clave.";
 "This isn’t a nori pairing code." = "Esto no es un código de vinculación de nori.";
@@ -1367,6 +1370,7 @@
 "Update" = "Actualizar";
 "Update %1$@" = "Actualizar %1$@";
 "Update Offline search first, under Library." = "Actualiza antes la Búsqueda sin conexión, en Biblioteca.";
+"Update nori on %@ and reconnect it before merging." = "Actualiza nori en %@ y vuelve a conectarlo antes de unir los grupos.";
 "Update nori on %@ to keep syncing." = "Actualiza nori en %@ para seguir sincronizando.";
 "Update nori on the other device." = "Actualiza nori en el otro dispositivo.";
 "Update nori to keep syncing." = "Actualiza nori para seguir sincronizando.";

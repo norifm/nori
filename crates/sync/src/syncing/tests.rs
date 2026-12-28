@@ -162,7 +162,16 @@ fn pair(old: &Device, new: &Device) {
     let PairingView::Code { link, .. } = new.syncing.pairing() else { panic!("a code: {:?}", new.syncing.pairing()) };
     assert_eq!(old.syncing.pair_take(link, Came::Camera, "Pixel".into()), None);
     settle(&[old, new]);
-    confirm_both(old, new, true);
+    if matches!(old.syncing.pairing(), PairingView::Join { .. }) {
+        let PairingView::Confirm { confirmation } = new.syncing.pairing() else { panic!("the existing group admits the scanner") };
+        assert_eq!(old.syncing.pairing(), PairingView::Join { name: "MacBook".into(), words: confirmation.words });
+        old.syncing.pair_join();
+        new.syncing.pair_confirm(true);
+        settle(&[old, new]);
+        assert_eq!((old.syncing.pairing(), new.syncing.pairing()), (PairingView::Paired, PairingView::Sent));
+    } else {
+        confirm_both(old, new, true);
+    }
 }
 
 /// Both users say yes, the device with the profiles first, `keep_copy` its answer.
@@ -187,6 +196,331 @@ fn short_code(d: &Device) -> String {
     match d.syncing.pairing() {
         PairingView::Code { short: Some(short), .. } => short,
         other => panic!("a short code: {other:?}"),
+    }
+}
+
+#[test]
+fn two_groups_that_signed_into_the_same_plugin_keep_their_own_logins() {
+    use crate::profile::tests::youtube;
+    let hub = Hub::new(NOW);
+    let mac = Device::new(&hub, Reach::Computer, vec![]);
+    let stable = Device::new(&hub, Reach::Computer, vec![youtube("stable")]);
+    let pc = Device::new(&hub, Reach::Computer, vec![]);
+    let nightly = Device::new(&hub, Reach::Computer, vec![youtube("nightly")]);
+    let all = [&mac, &stable, &pc, &nightly];
+    pair(&stable, &mac);
+    pair(&nightly, &pc);
+    let ids = all.map(|d| d.settings.current().unwrap().active_server_id);
+    for (d, id) in all.iter().zip(&ids) {
+        assert_eq!(d.syncing.signed_in(id.clone(), Some("account".into()), Some("Filip".into())), SignInCheck::Accepted);
+    }
+    settle(&all);
+    mac.syncing.pair_show("Mac".into());
+    settle(&all);
+    let PairingView::Code { link, .. } = mac.syncing.pairing() else { panic!("code") };
+    pc.syncing.pair_take(link, Came::Camera, "PC".into());
+    settle(&all);
+    let PairingView::Merge { words, .. } = pc.syncing.pairing() else { panic!("merge") };
+    pc.syncing.pair_merge(words.join(" "));
+    mac.syncing.pair_merge(words.join(" "));
+    settle(&all);
+    for (d, id) in all.iter().zip(&ids) {
+        let prefs = d.settings.current().unwrap();
+        assert_eq!(prefs.active_server_id, *id);
+        assert_eq!(prefs.servers.len(), 1);
+        assert_eq!(prefs.servers[0].user, "Filip");
+        assert!(!prefs.servers[0].sync_off);
+        assert_eq!(d.syncing.devices().len(), 3);
+    }
+}
+
+#[test]
+fn group_handoff_respects_deletions_and_redirects_even_when_one_member_is_away() {
+    for edit in ["online deletion", "offline deletion", "manual merge"] {
+        let hub = Hub::new(NOW);
+        let work = SavedServer { name: "Work".into(), ..navidrome("b", "http://192.168.1.5:4533") };
+        let pc = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
+        let phone = Device::new(&hub, Reach::Computer, vec![work]);
+        let mac = Device::new(&hub, Reach::Computer, vec![]);
+        let tablet = Device::new(&hub, Reach::Computer, vec![]);
+        let all = [&mac, &tablet, &pc, &phone];
+        pair(&pc, &phone);
+        pair(&mac, &tablet);
+        phone.set_sync(false);
+        settle(&all);
+        if edit == "manual merge" {
+            pc.syncing.merge(pc.syncing.offers().pop().unwrap());
+        } else {
+            let device = if edit == "online deletion" { &pc } else { &phone };
+            device.settings.update(|p| p.servers.retain(|s| s.name != "Work"));
+        }
+        settle(&all);
+        pc.syncing.pair_show("PC".into());
+        settle(&all);
+        let PairingView::Code { link, .. } = pc.syncing.pairing() else { panic!("code") };
+        mac.syncing.pair_take(link, Came::Camera, "Mac".into());
+        settle(&all);
+        let PairingView::Merge { words, .. } = mac.syncing.pairing() else { panic!("merge") };
+        mac.syncing.pair_merge(words.join(" "));
+        pc.syncing.pair_merge(words.join(" "));
+        settle(&all);
+        phone.set_sync(true);
+        settle(&all);
+        for d in all {
+            assert_eq!(d.names(), ["Home"], "{edit}");
+            if edit == "manual merge" {
+                assert!(!d.settings.current().unwrap().servers[0].alt_url.is_empty());
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Split { Deleted, RedirectDeleted, Hidden, Renamed, OfflineRename, HiddenDisplay }
+
+fn reunite_split(edit: Split, pc_scans: bool) {
+    let hub = Hub::new(NOW);
+    let mac = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
+    let stable = Device::new(&hub, Reach::Computer, vec![]);
+    let pc = Device::new(&hub, Reach::Computer, vec![]);
+    let nightly = Device::new(&hub, Reach::Computer, vec![]);
+    let all = [&mac, &stable, &pc, &nightly];
+    pair(&pc, &mac);
+    pc.told.events.lock().unwrap().clear();
+    pair(&pc, &stable);
+    settle(&all);
+    pc.syncing.reset();
+    settle(&all);
+    pc.told.events.lock().unwrap().clear();
+    pair(&pc, &nightly);
+    if edit == Split::RedirectDeleted {
+        let work = SavedServer { name: "Work".into(), ..navidrome("work", "http://192.168.1.5:4533") };
+        pc.settings.update(|p| {
+            p.active_server_id = work.id.clone();
+            p.servers.push(work);
+        });
+        settle(&all);
+        pc.syncing.merge(MergeOffer { a: "work".into(), b: pc.settings.current().unwrap().servers[0].id.clone() });
+        settle(&all);
+        assert_eq!(nightly.names(), ["Work"]);
+    }
+    nightly.settings.put(StoredPrefs { servers: vec![], active_server_id: String::new(), ..nightly.settings.current().unwrap() });
+    settle(&all);
+    assert!(pc.names().is_empty());
+    assert_eq!(mac.names(), ["Home"]);
+    stable.set_sync(false);
+    settle(&all);
+    let tablet = Device::new(&hub, Reach::Computer, vec![]);
+    let mut all = all.to_vec();
+    if edit == Split::HiddenDisplay {
+        pair(&tablet, &mac);
+        all.push(&tablet);
+        settle(&all);
+    }
+    if edit == Split::Renamed {
+        mac.rename("Renamed");
+    } else if edit == Split::OfflineRename {
+        stable.rename("Renamed");
+    } else if matches!(edit, Split::Hidden | Split::HiddenDisplay) {
+        mac.syncing.sync_off("a".into(), false);
+        mac.settings.update(|p| p.servers[0].sync_off = true);
+        settle(&all);
+        mac.syncing.shutdown();
+        settle(&all);
+        mac.syncing.settings_changed();
+        settle(&all);
+        if edit == Split::HiddenDisplay {
+            tablet.rename("Renamed");
+        }
+    }
+    settle(&all);
+    let (reader, display) = if pc_scans { (&pc, &mac) } else { (&mac, &pc) };
+    display.syncing.pair_show("Display".into());
+    settle(&all);
+    let PairingView::Code { link, .. } = display.syncing.pairing() else { panic!("code") };
+    reader.syncing.pair_take(link, Came::Camera, "Reader".into());
+    settle(&all);
+    let PairingView::Merge { words, .. } = reader.syncing.pairing() else { panic!("merge") };
+    reader.syncing.pair_merge(words.join(" "));
+    display.syncing.pair_merge(words.join(" "));
+    settle(&all);
+    if edit == Split::Deleted {
+        mac.rename("Renamed");
+        settle(&all);
+    }
+    stable.set_sync(true);
+    settle(&all);
+    for &d in &all {
+        let hidden = d.settings.current().unwrap().servers.first().is_some_and(|s| s.sync_off);
+        let expected = if hidden || matches!(edit, Split::Hidden | Split::RedirectDeleted) { "Home" } else { "Renamed" };
+        assert_eq!(d.names(), [expected], "PC scanned: {pc_scans}");
+        assert!(!d.told.events.lock().unwrap().iter().any(|e| matches!(e, SyncEvent::Conflict { .. })));
+        assert_eq!(d.syncing.devices().iter().filter(|d| d.online).count(), all.len() - 1, "PC scanned: {pc_scans}");
+    }
+}
+
+#[test]
+fn reuniting_a_split_group_preserves_the_surviving_profile_in_either_direction() {
+    for pc_scans in [true, false] {
+        reunite_split(Split::Deleted, pc_scans);
+    }
+}
+
+#[test]
+fn a_redirect_to_a_deleted_profile_cannot_erase_a_survivor_in_either_group() {
+    for pc_scans in [true, false] {
+        reunite_split(Split::RedirectDeleted, pc_scans);
+    }
+}
+
+#[test]
+fn the_scanner_protects_a_profile_switched_off_only_here() {
+    reunite_split(Split::Hidden, false);
+}
+
+#[test]
+fn a_late_member_cannot_undo_a_rename_made_before_reuniting() {
+    reunite_split(Split::Renamed, true);
+}
+
+#[test]
+fn an_offline_rename_survives_reuniting_with_a_deleted_copy() {
+    reunite_split(Split::OfflineRename, true);
+}
+
+#[test]
+fn a_hidden_display_does_not_make_other_members_rewrite_their_versions() {
+    reunite_split(Split::HiddenDisplay, true);
+}
+
+#[test]
+fn a_missing_member_key_names_the_device_before_the_merge_can_be_approved() {
+    let hub = Hub::new(NOW);
+    let pc = Device::new(&hub, Reach::Computer, vec![]);
+    let mac = Device::new(&hub, Reach::Computer, vec![]);
+    let tablet = Device::new(&hub, Reach::Computer, vec![]);
+    let phone = Device::new(&hub, Reach::Computer, vec![]);
+    pair(&pc, &phone);
+    pair(&mac, &tablet);
+    let all = [&mac, &tablet, &pc, &phone];
+    pc.syncing.shutdown();
+    settle(&all);
+    let mut kept = crate::group::Kept::load(&pc.settings).unwrap();
+    kept.group.saw("legacy", "Old phone", Default::default(), nori_time::unix_ms());
+    kept.save(&pc.settings);
+    pc.syncing.settings_changed();
+    settle(&all);
+    pc.syncing.pair_show("PC".into());
+    settle(&all);
+    let PairingView::Code { link, .. } = pc.syncing.pairing() else { panic!("code") };
+    mac.syncing.pair_take(link, Came::Camera, "Mac".into());
+    settle(&all);
+    assert_eq!(pc.syncing.pairing(), PairingView::Refused { reason: PairingRefused::MissingKey { name: "Old phone".into() } });
+    assert!(matches!(mac.syncing.pairing(), PairingView::Refused { .. }));
+    assert_eq!(mac.syncing.devices().len(), 1);
+}
+
+#[test]
+fn merging_two_groups_requires_both_approvals_and_includes_offline_members() {
+    let hub = Hub::new(NOW);
+    let pc = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
+    let nightly = Device::new(&hub, Reach::Computer, vec![]);
+    let mac = Device::new(&hub, Reach::Computer, vec![SavedServer { name: "Work".into(), ..navidrome("b", "https://work.example") }]);
+    let stable = Device::new(&hub, Reach::Computer, vec![]);
+    let all = [&mac, &stable, &pc, &nightly];
+    pair(&pc, &nightly);
+    pair(&mac, &stable);
+    nightly.set_sync(false);
+    settle(&all);
+    let meet = || {
+        pc.syncing.pair_show("PC".into());
+        settle(&all);
+        let PairingView::Code { link, .. } = pc.syncing.pairing() else { panic!("a code") };
+        assert_eq!(mac.syncing.pair_take(link, Came::Camera, "Mac".into()), None);
+        settle(&all);
+        let PairingView::Merge { words, side: PairSide::Take, .. } = mac.syncing.pairing() else { panic!("merge offer") };
+        assert!(matches!(pc.syncing.pairing(), PairingView::Merge { words: w, side: PairSide::Show, .. } if w == words));
+        words.join(" ")
+    };
+    let stale = meet();
+    mac.syncing.pair_merge(stale.clone());
+    pc.syncing.pair_join();
+    pc.syncing.pair_cancel();
+    settle(&all);
+    assert_eq!(mac.names(), ["Work"]);
+    assert_eq!(pc.names(), ["Home"]);
+    let words = meet();
+    pc.syncing.pair_merge(words.clone());
+    mac.syncing.pair_merge(stale);
+    mac.syncing.pair_confirm(true);
+    settle(&all);
+    assert_eq!(mac.syncing.devices().len(), 1);
+    assert_eq!(pc.names(), ["Home"]);
+    mac.syncing.pair_merge(words);
+    settle(&[&mac, &stable]);
+    assert_eq!(mac.syncing.pairing(), PairingView::Merging { side: PairSide::Take });
+    settle(&all);
+    assert_eq!(mac.syncing.pairing(), PairingView::Paired);
+    assert_eq!(pc.syncing.pairing(), PairingView::Paired);
+    assert_eq!(mac.syncing.devices().len(), 3);
+    nightly.set_sync(true);
+    settle(&all);
+    for d in all {
+        assert_eq!(d.syncing.devices().iter().filter(|d| d.online).count(), 3);
+        assert_eq!(d.names(), mac.names());
+        assert_eq!(d.names().len(), 2);
+    }
+    nightly.rename("After merge");
+    settle(&all);
+    assert!(all.iter().all(|d| d.names()[0] == "After merge"));
+}
+
+#[test]
+fn an_unpaired_scanner_joins_the_group_that_showed_the_code() {
+    for came in [Came::Camera, Came::Link, Came::Nearby] {
+        let hub = Hub::new(NOW);
+        let pixel = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
+        let mac = Device::new(&hub, Reach::Computer, vec![]);
+        let new = Device::new(&hub, Reach::Computer, vec![]);
+        pair(&pixel, &mac);
+        pixel.told.events.lock().unwrap().clear();
+        let all = [&pixel, &mac, &new];
+        let mdns = with_mdns(&pixel);
+        with_mdns(&new);
+        if came == Came::Nearby {
+            new.set_sync(false);
+        }
+        pixel.syncing.pair_show("Pixel".into());
+        settle(&all);
+        let PairingView::Code { link, .. } = pixel.syncing.pairing() else { panic!("a code") };
+        let code = match came {
+            Came::Nearby => {
+                new.syncing.pair_look(true);
+                found(&new, NearbyService::Pairing, &mdns.announced().unwrap());
+                new.syncing.nearby()[0].link.clone()
+            }
+            Came::Link => short_code(&pixel),
+            Came::Camera => link,
+        };
+        assert_eq!(new.syncing.pair_take(code, came, "MacBook".into()), None);
+        settle(&all);
+        let PairingView::Confirm { confirmation } = pixel.syncing.pairing() else { panic!("the existing group must admit the scanner: {:?}", pixel.syncing.pairing()) };
+        assert_eq!((confirmation.leaves, confirmation.asks_keep_copy), (None, false));
+        assert_eq!(new.syncing.pairing(), PairingView::Join { name: "Pixel".into(), words: confirmation.words });
+        new.syncing.pair_join();
+        settle(&all);
+        assert!(!new.paired());
+        pixel.syncing.pair_confirm(false);
+        new.tasks.pass(S);
+        settle(&all);
+        assert_eq!(new.syncing.pairing(), PairingView::Paired);
+        assert_eq!(pixel.syncing.pairing(), PairingView::Sent);
+        new.set_sync(true);
+        settle(&all);
+        assert!(all.iter().all(|d| d.syncing.devices().len() == 2 && d.syncing.keeps_copy()));
+        mac.rename("Studio");
+        settle(&all);
+        assert_eq!(new.names(), ["Studio"]);
     }
 }
 
@@ -372,6 +706,30 @@ fn a_code_taken_with_no_server_in_reach_says_so_soon() {
     assert_eq!(pixel.syncing.pairing(), PairingView::Refused { reason: PairingRefused::Server { reason: Refusal::Unavailable } });
 }
 
+#[test]
+fn a_scanner_joining_an_existing_group_does_not_wait_on_a_missing_display() {
+    for cancel in [true, false] {
+        let hub = Hub::new(NOW);
+        let display = Device::new(&hub, Reach::Computer, vec![]);
+        let peer = Device::new(&hub, Reach::Computer, vec![]);
+        let scanner = Device::new(&hub, Reach::Computer, vec![]);
+        pair(&display, &peer);
+        display.syncing.pair_show("Display".into());
+        settle(&[&display]);
+        let PairingView::Code { link, .. } = display.syncing.pairing() else { panic!("code") };
+        scanner.syncing.pair_take(link, Came::Camera, "Scanner".into());
+        settle(&[&scanner]);
+        assert_eq!(scanner.syncing.pairing(), PairingView::Starting);
+        if cancel {
+            display.syncing.pair_cancel();
+        } else {
+            scanner.tasks.pass(20 * S);
+        }
+        settle(&[&scanner]);
+        assert_eq!(scanner.syncing.pairing(), PairingView::Refused { reason: PairingRefused::Gone });
+    }
+}
+
 /// Both users may take their time once they are asked.
 #[test]
 fn the_question_waits_for_its_users() {
@@ -486,6 +844,38 @@ fn two_devices_pair_through_the_server_and_their_profiles_sync_both_ways() {
     let id = |d: &Device| d.told.synced.lock().unwrap().last().cloned();
     assert!(mac.names().is_empty(), "removed on every paired device");
     assert!(matches!(id(&mac), Some(ProfilesSynced { removed, active: ActiveProfile::Switched }) if removed.len() == 1));
+}
+
+#[test]
+fn profile_order_syncs_both_ways_without_moving_private_profiles_or_switching_playback() {
+    use nori_settings::settings::{ProfilePlace, ServerKind};
+    let hub = Hub::new(NOW);
+    let home = navidrome("home", "https://music.example");
+    let group = SavedServer { id: "group".into(), name: "Mix".into(), kind: ServerKind::Group, members: vec![home.id.clone()], ..Default::default() };
+    let work = SavedServer { name: "Work".into(), ..navidrome("work", "https://work.example") };
+    let desk = Device::new(&hub, Reach::Computer, vec![group, work, home]);
+    let phone = Device::new(&hub, Reach::Computer, vec![]);
+    let both = [&desk, &phone];
+    pair(&desk, &phone);
+    assert_eq!(phone.names(), ["Mix", "Work", "Home"]);
+    let active = phone.settings.current().unwrap().active_server_id;
+    phone.settings.update(|p| p.servers.insert(1, SavedServer { id: "private".into(), name: "Private".into(), sync_off: true, ..Default::default() }));
+    settle(&both);
+    phone.told.synced.lock().unwrap().clear();
+    desk.settings.profile_place("work".into(), ProfilePlace::Alone { before: Some("group".into()) }, vec![]).unwrap().unwrap();
+    settle(&both);
+    assert_eq!(phone.names(), ["Work", "Private", "Mix", "Home"]);
+    assert_eq!(phone.settings.current().unwrap().active_server_id, active);
+    assert_eq!(phone.told.synced.lock().unwrap().as_slice(), [ProfilesSynced { active: ActiveProfile::Same, removed: vec![] }]);
+    phone.set_sync(false);
+    let saved = phone.settings.current().unwrap().servers;
+    phone.settings.profile_place(saved[2].id.clone(), ProfilePlace::Alone { before: Some(saved[0].id.clone()) }, vec![]).unwrap().unwrap();
+    desk.rename("Office");
+    settle(&both);
+    phone.set_sync(true);
+    settle(&both);
+    assert_eq!(desk.names(), ["Mix", "Office", "Home"]);
+    assert_eq!(phone.names(), ["Mix", "Office", "Private", "Home"]);
 }
 
 #[test]
@@ -1817,7 +2207,7 @@ fn an_edit_on_the_joining_device_survives_the_welcome() {
     settle(&both);
     assert_eq!(phone.syncing.pairing(), PairingView::Paired);
     assert_eq!(phone.names(), ["Studio", "Home"]);
-    assert_eq!(desk.names(), ["Home", "Studio"]);
+    assert_eq!(desk.names(), phone.names());
 }
 
 #[test]
@@ -1965,7 +2355,7 @@ fn deleting_a_profile_while_unpaired_cannot_remove_it_from_the_group_on_rejoinin
         phone.told.events.lock().unwrap().clear();
         if shows_code { pair(&desk, &phone); } else { pair(&phone, &desk); }
         assert_eq!(desk.names(), ["Home", "Files", "Mix"]);
-        assert_eq!(phone.names(), ["Files", "Mix", "Home"]);
+        assert_eq!(phone.names(), desk.names());
         for device in [&desk, &phone] {
             let saved = device.settings.current().unwrap().servers;
             let mix = saved.iter().find(|s| s.name == "Mix").unwrap().clone();
@@ -2260,6 +2650,91 @@ fn merged_profiles_are_not_deletions() {
 }
 
 #[test]
+fn signing_in_after_pairing_merges_the_offline_peers_profile_immediately() {
+    use crate::profile::tests::youtube;
+    for added_later in [false, true] {
+        let hub = Hub::new(NOW);
+        let a = Device::new(&hub, Reach::Computer, vec![youtube("desk")]);
+        let b = Device::new(&hub, Reach::Computer, if added_later { vec![] } else { vec![youtube("phone")] });
+        pair(&a, &b);
+        a.syncing.account_named("desk".into(), "account".into(), Some("Filip".into()));
+        settle(&[&a, &b]);
+        let imported = b.settings.current().unwrap().servers.into_iter().find(|s| s.id != "phone").unwrap().id;
+        b.settings.update(|p| {
+            p.active_server_id = imported.clone();
+            if added_later {
+                p.servers.push(youtube("phone"));
+            }
+        });
+        let db = b.settings.app_db().unwrap();
+        for id in [&imported, "phone"] {
+            db.lock().execute("INSERT INTO favorites_here VALUES(?1, 2, ?1, '{}', 0)", [id]).unwrap();
+        }
+        // The profile watcher and the other device have not run since the sign-in.
+        assert_eq!(b.syncing.signed_in("phone".into(), Some("account".into()), Some("Filip".into())), SignInCheck::Accepted);
+        let prefs = b.settings.current().unwrap();
+        assert_eq!(prefs.servers.len(), 1);
+        assert_eq!(prefs.active_server_id, "phone");
+        assert_eq!(prefs.servers[0].user, "Filip");
+        assert_eq!(db.lock().query_row("SELECT count(*) FROM favorites_here WHERE server='phone'", [], |r| r.get::<_, i64>(0)).unwrap(), 2);
+        settle(&[&a, &b]);
+        assert_eq!(a.names(), ["YT"]);
+        assert_eq!(b.names(), ["YT"]);
+    }
+}
+
+#[test]
+fn signing_in_to_a_session_set_aside_by_sync_reclaims_its_profile() {
+    use crate::profile::tests::youtube;
+    let hub = Hub::new(NOW);
+    let desk = Device::new(&hub, Reach::Computer, vec![youtube("desk")]);
+    let phone = Device::new(&hub, Reach::Computer, vec![]);
+    pair(&desk, &phone);
+    let id = phone.settings.current().unwrap().active_server_id;
+    phone.told.synced.lock().unwrap().clear();
+    assert_eq!(phone.syncing.signed_in(id, Some("account".into()), Some("Ann".into())), SignInCheck::Accepted);
+    assert!(phone.told.synced.lock().unwrap().is_empty(), "a sign-in alone must not reopen the player");
+    settle(&[&desk, &phone]);
+    let prefs = desk.settings.current().unwrap();
+    assert!(prefs.active_server().unwrap().sync_off);
+    assert_eq!(prefs.servers.len(), 2);
+    assert_eq!(desk.syncing.signed_in("desk".into(), Some("account".into()), Some("Ann".into())), SignInCheck::Accepted);
+    let prefs = desk.settings.current().unwrap();
+    assert_eq!(prefs.servers.len(), 1);
+    assert_eq!(prefs.active_server_id, "desk");
+    assert_eq!(prefs.servers[0].user, "Ann");
+    assert!(!prefs.servers[0].sync_off);
+}
+
+#[test]
+fn sync_resumes_with_one_profile_even_if_the_last_sign_in_never_got_a_reply() {
+    let provider = |id: &str| SavedServer {
+        id: id.into(), kind: nori_settings::settings::ServerKind::Plugin { id: "another.provider".into() },
+        user: "Ann".into(), ..Default::default()
+    };
+    let hub = Hub::new(NOW);
+    let desk = Device::new(&hub, Reach::Computer, vec![provider("desk")]);
+    let phone = Device::new(&hub, Reach::Computer, vec![provider("phone")]);
+    pair(&desk, &phone);
+    desk.syncing.account_named("desk".into(), "account".into(), Some("Ann".into()));
+    settle(&[&desk, &phone]);
+    phone.syncing.shutdown();
+    // An earlier client saved both verified identities without merging them.
+    let mut kept = crate::group::Kept::load(&phone.settings).unwrap();
+    kept.book.signed_in("phone", Some("account".into()), Some("Ann".into()), &kept.group.device);
+    kept.save(&phone.settings);
+    assert_eq!(phone.names().len(), 2);
+    phone.syncing.settings_changed();
+    let prefs = phone.settings.current().unwrap();
+    assert_eq!(prefs.servers.len(), 1);
+    assert_eq!(prefs.servers[0].id, "phone");
+    assert_eq!(prefs.servers[0].user, "Ann");
+    settle(&[&desk, &phone]);
+    assert_eq!(desk.names().len(), 1);
+    assert_eq!(phone.names().len(), 1);
+}
+
+#[test]
 fn the_current_login_wins_a_merge_and_takes_what_was_done_in_the_other() {
     use crate::profile::tests::youtube;
     for downloaded in [false, true] {
@@ -2267,10 +2742,10 @@ fn the_current_login_wins_a_merge_and_takes_what_was_done_in_the_other() {
         let a = Device::new(&hub, Reach::Computer, vec![youtube("own")]);
         let b = Device::new(&hub, Reach::Computer, vec![youtube("other")]);
         pair(&a, &b);
-        let imported = a.settings.current().unwrap().servers[1].id.clone();
+        let imported = a.settings.current().unwrap().servers.into_iter().find(|s| s.id != "own").unwrap().id;
         let sign_in = |id: &str| a.syncing.signed_in(id.into(), Some("UC1".into()), Some("Ann".into()));
         assert_eq!(sign_in("own"), SignInCheck::Accepted);
-        a.settings.update(|p| p.servers[0].user.clear());
+        a.settings.update(|p| p.servers.iter_mut().find(|s| s.id == "own").unwrap().user.clear());
         assert!(matches!(a.syncing.signed_in("own".into(), Some("UC2".into()), None), SignInCheck::OtherAccount { .. }));
         let db = a.settings.app_db().unwrap();
         db.lock().execute("INSERT INTO favorites_here VALUES('own', 2, 'song', '{}', 0)", []).unwrap();

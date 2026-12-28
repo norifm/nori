@@ -1294,6 +1294,11 @@
     <plurals name="sync_confirm_title">
         <item quantity="other">要向“%1$s”提供 %2$d 个档案的登录信息吗？</item>
     </plurals>
+    <string name="sync_merging_groups">正在合并设备组…</string>
+    <string name="sync_merge_missing_key">合并前，请在 %1$s 上更新 nori 并重新连接。</string>
+    <string name="sync_merge_unconfirmed">尚未确认合并。请先检查你的设备再重试。</string>
+    <string name="sync_merge_groups_title">要与 %1$s 合并设备组吗？</string>
+    <string name="sync_merge_groups_detail">两个组中的所有设备（包括离线设备）都能访问同步的档案和共享的登录信息。旧版应用需更新才能重新连接。</string>
     <string name="sync_join_title">要加入 %1$s 的设备组吗？</string>
     <string name="sync_join_action">加入</string>
     <string name="sync_waiting_for">正在等待 %1$s 确认…</string>

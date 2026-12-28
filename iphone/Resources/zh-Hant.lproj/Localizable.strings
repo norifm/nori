@@ -425,6 +425,7 @@
 "Evens out quiet and loud parts" = "平衡音量起伏";
 "Every band goes back to 0 dB, and the pre-amp to automatic." = "所有頻段恢復為 0 dB，前級增益恢復為自動。";
 "Every band is removed, and the pre-amp goes back to automatic." = "移除所有頻段，前級增益恢復為自動。";
+"Every device in both groups, including offline ones, gets access to synced profiles and shared sign-ins. Update older apps to reconnect." = "兩組中的所有裝置（包括離線裝置）都能存取同步的設定檔和共用的登入資訊。舊版 App 需更新才能重新連線。";
 "Every month" = "每月";
 "Every song, at the download quality." = "每首歌，依下載音質。";
 "Everything" = "全部";
@@ -672,6 +673,9 @@
 "Matched against the synced library: sync it in Settings so every song can be found." = "依已同步的音樂庫比對：請在設定中同步，以便找到每首歌。";
 "Medium" = "中";
 "Merge" = "合併";
+"Merge device groups with %@?" = "要和 %@ 合併裝置組嗎？";
+"Merge not confirmed. Check your devices before trying again." = "尚未確認合併。請先檢查你的裝置再重試。";
+"Merging device groups…" = "正在合併裝置群組…";
 "Midnight" = "午夜";
 "Missing lyrics and the AutoEQ headphone list. Third-party lookups" = "缺少的歌詞和 AutoEQ 耳機清單。第三方查詢";
 "Mixing" = "混音中";
@@ -1293,7 +1297,6 @@
 "This code was already used." = "此配對碼已被使用。";
 "This device" = "此裝置";
 "This device only" = "僅限此裝置";
-"This device’s code" = "本裝置的配對碼";
 "This iPhone" = "此 iPhone";
 "This isn’t a .p12 certificate with its key." = "這不是包含金鑰的 .p12 憑證。";
 "This isn’t a nori pairing code." = "這不是 nori 配對碼。";
@@ -1367,6 +1370,7 @@
 "Update" = "更新";
 "Update %1$@" = "更新 %1$@";
 "Update Offline search first, under Library." = "請先在「音樂庫」中更新離線搜尋。";
+"Update nori on %@ and reconnect it before merging." = "合併前，請在 %@ 上更新 nori 並重新連線。";
 "Update nori on %@ to keep syncing." = "請更新 %@ 上的 nori 以繼續同步。";
 "Update nori on the other device." = "請更新另一台裝置上的 nori。";
 "Update nori to keep syncing." = "請更新 nori 以繼續同步。";

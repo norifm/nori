@@ -168,6 +168,9 @@ enum Say {
         profiles == 0 ? "\(syncPair) · \(name)" : profiles == 1 ? LF("Give %@ your sign-ins for 1 profile?", name) : LF("Give %@ your sign-ins for %lld profiles?", name, profiles)
     }
     static var syncConfirmWords: String { L("Same words on the other screen?") }
+    static func syncMergeGroupsTitle(_ name: String) -> String { LF("Merge device groups with %@?", name) }
+    static var syncMergingGroups: String { L("Merging device groups…") }
+    static var syncMergeGroupsDetail: String { L("Every device in both groups, including offline ones, gets access to synced profiles and shared sign-ins. Update older apps to reconnect.") }
     static func syncJoinTitle(_ name: String) -> String { LF("Join %@’s devices?", name) }
     static var syncJoinAction: String { L("Join") }
     static func syncWaitingFor(_ name: String) -> String { LF("Waiting for %@ to confirm…", name) }
@@ -182,6 +185,8 @@ enum Say {
         case "NotACode": return L("This isn’t a nori pairing code.")
         case "Newer": return L("Update nori to pair.")
         case "Older": return L("Update nori on the other device.")
+        case "MissingKey": return LF("Update nori on %@ and reconnect it before merging.", server ?? "")
+        case "MergeUnconfirmed": return L("Merge not confirmed. Check your devices before trying again.")
         case "Expired": return showing ? L("This code expired.") : L("This code expired. Make a new one.")
         case "AlreadyPaired": return L("Already paired.")
         case "Gone": return L("This code no longer works.")

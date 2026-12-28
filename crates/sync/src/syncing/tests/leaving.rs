@@ -154,6 +154,11 @@ fn a_device_that_joins_a_group_on_another_server_tells_the_one_it_left() {
         for d in [&pixel, &desk] {
             assert!(d.syncing.use_server(MINE.into()));
         }
+        // The destination must already have a group. An unpaired desk joins the Pixel.
+        let partner = Device::new(&other, Reach::Computer, vec![]);
+        partner.syncing.use_server(MINE.into());
+        pair(&desk, &partner);
+        settle(&[&desk, &partner]);
         away(&mac, &[&pixel, &mac]);
         hub.wall(true);
         let_in(&desk, &pixel);
@@ -163,7 +168,7 @@ fn a_device_that_joins_a_group_on_another_server_tells_the_one_it_left() {
         assert!(told_all(&pixel) && pixel.net.open_sockets() == 1);
         back(&mac, &[&pixel, &mac, &desk]);
         assert_eq!((mac.syncing.devices().len(), left(&mac, "Pixel")), (0, 1), "copy {copy}");
-        assert_eq!(pixel.syncing.devices().len(), 1, "it is in its new group");
+        assert_eq!(pixel.syncing.devices().len(), 2, "it is in its new group");
     }
 }
 

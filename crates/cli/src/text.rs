@@ -2933,6 +2933,18 @@ pub fn check_words() -> &'static str {
     tr("Same words on the other screen?")
 }
 
+pub fn merge_groups(name: &str) -> String {
+    tr("Merge device groups with %1$s?").replace("%1$s", name)
+}
+
+pub fn merging_groups() -> &'static str {
+    tr("Merging device groups…")
+}
+
+pub fn merge_groups_detail() -> &'static str {
+    tr("Every device in both groups, including offline ones, gets access to synced profiles and shared sign-ins. Update older apps to reconnect.")
+}
+
 /// The new device's question: whether to join the group of `name`, the device that took its code.
 pub fn join_devices(name: &str) -> String {
     tr("Join %1$s’s devices?").replace("%1$s", name)
@@ -2969,8 +2981,8 @@ pub fn pair_code_keys() -> &'static str {
     tr("y copy link · tab type a code · esc close")
 }
 
-pub fn pair_code_only_keys() -> &'static str {
-    tr("y copy link · esc close")
+pub fn pair_merging_keys() -> &'static str {
+    tr("esc close")
 }
 
 pub fn pair_stopped_keys() -> &'static str {
@@ -2983,6 +2995,10 @@ pub fn pair_take_keys() -> &'static str {
 
 pub fn pair_confirm_keys() -> &'static str {
     tr("enter pair · space switch the copy · esc cancel")
+}
+
+pub fn pair_merge_keys() -> &'static str {
+    tr("enter merge · esc cancel")
 }
 
 pub fn pair_join_keys() -> &'static str {
@@ -3026,6 +3042,8 @@ pub fn pairing_refused(reason: &nori_core::sync::PairingRefused, showing: bool) 
     match reason {
         R::NotACode => tr("This isn’t a nori pairing code.").into(),
         R::Newer => tr("Update nori to pair.").into(),
+        R::MissingKey { name } => tr("Update nori on %1$s and reconnect it before merging.").replace("%1$s", name),
+        R::MergeUnconfirmed => tr("Merge not confirmed. Check your devices before trying again.").into(),
         R::Older => tr("Update nori on the other device.").into(),
         R::Expired if showing => tr("This code expired.").into(),
         R::Expired => tr("This code expired. Make a new one.").into(),

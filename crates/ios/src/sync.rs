@@ -142,15 +142,18 @@ fn state(sync: &Syncing) -> String {
     let synced: Vec<String> = prefs.servers.iter().map(|p| p.id.clone()).filter(|id| sync.synced(id.clone())).collect();
     let mut v = json!({
         "state": state, "refused": refused, "retryMs": retry_ms, "name": crate::session::DEVICE_NAME, "devices": devices, "nearby": nearby, "nearbyJams": jams, "paired": paired, "on": prefs.sync,
-        "ownServer": server.own, "serverFixed": server.fixed, "authKey": sync.auth_key(), "opens": opens, "gives": !prefs.servers.is_empty(), "keepsCopy": sync.keeps_copy(), "offers": offers, "synced": synced,
+        "ownServer": server.own, "serverFixed": server.fixed, "authKey": sync.auth_key(), "opens": opens, "keepsCopy": sync.keeps_copy(), "offers": offers, "synced": synced,
         "needed": sync.needed_plugins().iter().map(|p| json!({ "id": p.id, "file": p.repo.is_none() })).collect::<Vec<_>>(),
     });
     match sync.pairing() {
         PairingView::Code { link, short } => v["pairing"] = json!({ "code": link, "short": short }),
+        PairingView::Merge { name, words, .. } => v["pairing"] = json!({ "join": { "name": name, "words": words, "merge": true } }),
         PairingView::Join { name, words } => v["pairing"] = json!({ "join": { "name": name, "words": words } }),
+        PairingView::Merging { .. } => v["pairing"] = "Merging".into(),
         PairingView::Waiting { name, .. } => v["pairing"] = json!({ "waiting": name }),
         PairingView::Confirm { confirmation: c } => v["pairing"] = json!({ "confirm": { "name": c.name, "profiles": c.profiles, "leaves": c.leaves, "words": c.words, "asksKeepCopy": c.asks_keep_copy } }),
         PairingView::Refused { reason: nori_core::sync::PairingRefused::Server { reason } } => v["pairing"] = json!({ "refused": "Server", "server": format!("{reason:?}") }),
+        PairingView::Refused { reason: nori_core::sync::PairingRefused::MissingKey { name } } => v["pairing"] = json!({ "refused": "MissingKey", "missingDevice": name }),
         // The sync server a typed code was looked for on.
         PairingView::Refused { reason: nori_core::sync::PairingRefused::NoDevice { server } } => v["pairing"] = json!({ "refused": "NoDevice", "syncServer": server }),
         PairingView::Refused { reason } => v["pairing"] = json!({ "refused": format!("{reason:?}") }),
@@ -384,6 +387,16 @@ pub unsafe extern "C" fn nori_ios_sync_use_other(id: *const c_char) {
     nori_core::door::door(|| {
         if let Some(s) = SYNC.get() {
             s.use_other(c_text(id));
+        }
+    })
+}
+
+/// Approves the displayed group merge on this device.
+#[no_mangle]
+pub unsafe extern "C" fn nori_ios_sync_merge_groups(words: *const c_char) {
+    nori_core::door::door(|| {
+        if let Some(s) = SYNC.get() {
+            s.pair_merge(c_text(words));
         }
     })
 }

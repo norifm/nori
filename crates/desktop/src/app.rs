@@ -2901,6 +2901,10 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
         a.sync.pair_confirm(keep);
         a.pair_shown();
     });
+    on!(sheet.on_merge_groups, h, |a, words| {
+        a.sync.pair_merge(words.to_string());
+        a.pair_shown();
+    });
     on!(sheet.on_join, h, |a| {
         a.sync.pair_join();
         a.pair_shown();
@@ -10805,7 +10809,6 @@ impl App {
         }
         let ui = self.ui();
         let sheet = ui.global::<crate::PairSheet>();
-        sheet.set_gives(gives);
         sheet.set_pasted("".into());
         sheet.set_own(false);
         sheet.set_own_offered(!paired);
@@ -19901,7 +19904,6 @@ pub(crate) mod tests {
         pair.nearby = vec![nori_core::sync::NearbyDevice { service: "pixel-8".into(), name: "Pixel 8".into(), kind: nori_core::remote::wire::DeviceKind::Phone, link: "nori://pair#near".into() }];
         pair.fill(&ui, &PairingView::Idle, true);
         let sheet = ui.global::<crate::PairSheet>();
-        sheet.set_gives(true);
         sheet.set_open(true);
         ui.show().unwrap();
         assert!(shown(&ui, "Pair a device") && shown(&ui, "This device") && shown(&ui, "Another device"), "both roles on one sheet");
@@ -19927,6 +19929,17 @@ pub(crate) mod tests {
         click(&ui, "Pair");
         click(&ui, "Cancel");
         assert_eq!(*heard.borrow(), ["confirm true", "confirm false", "close"], "keeping a copy is chosen first, and can be turned off");
+        let yes = heard.clone();
+        sheet.on_merge_groups(move |words| yes.borrow_mut().push(format!("merge {words}")));
+        heard.borrow_mut().clear();
+        pair.fill(&ui, &PairingView::Merge { name: "Pixel 8".into(), words: ["acorn", "bison", "cedar"].map(String::from).to_vec(), side: nori_core::sync::PairSide::Take }, true);
+        assert!(shown(&ui, "Merge device groups with Pixel 8?") && shown(&ui, words::merge_groups_detail()));
+        assert!(!shown(&ui, "Keep an encrypted copy"));
+        ui.window().dispatch_event(slint::platform::WindowEvent::PointerExited);
+        shot(&ui, "pair-merge");
+        click(&ui, "Merge");
+        click(&ui, "Cancel");
+        assert_eq!(*heard.borrow(), ["merge acorn bison cedar", "close"]);
         // Opened again, as pair_open makes it.
         let mut pair = crate::pairing::Sheet::new(crate::pairing::Role::Take);
         pair.fill(&ui, &ask(None, false), true);
@@ -19946,7 +19959,7 @@ pub(crate) mod tests {
         ui.global::<crate::PairSheet>().set_open(true);
         ui.show().unwrap();
         assert!(shown(&ui, "Reaching the sync server…"));
-        assert!(!shown(&ui, "Another device"), "a device without profiles can only show its code");
+        assert!(shown(&ui, "Another device"), "a fresh install can take a code too");
         let link = "nori://pair#v=1&s=aHR0cHM6Ly9zeW5jLm5vcmlmbS5jb20&r=room&l=lock&n=RGVzaw&p=a&e=1";
         pair.fill(&ui, &PairingView::Code { link: link.into(), short: Some("K7M-2QX-9HD".into()) }, true);
         shot(&ui, "pair-code");
@@ -19963,6 +19976,9 @@ pub(crate) mod tests {
         click(&ui, "Join");
         pair.fill(&ui, &PairingView::Waiting { name: "MacBook".into(), side: nori_core::sync::PairSide::Show }, true);
         assert!(shown(&ui, "Waiting for MacBook to confirm…"));
+        pair.fill(&ui, &PairingView::Merging { side: nori_core::sync::PairSide::Show }, true);
+        assert!(shown(&ui, "Merging device groups…") && !shown(&ui, "Cancel"));
+        shot(&ui, "pair-merging");
         pair.fill(&ui, &PairingView::Refused { reason: PairingRefused::Expired }, true);
         assert!(shown(&ui, "This code expired.") && !shown(&ui, "Copy link"));
         click(&ui, "New code");
