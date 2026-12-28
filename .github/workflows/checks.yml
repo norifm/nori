@@ -52,13 +52,12 @@ jobs:
       - name: Check changed lines for whitespace errors
         if: github.event_name == 'pull_request'
         run: git diff --check HEAD^1 HEAD
-      - run: python3 tools/test-release.py
-      - run: python3 tools/test-altstore.py
-      - run: python3 tools/test-ci-checks.py
-      - run: python3 tools/test-ci-caches.py
-      - run: python3 tools/test-ci-retry.py
-      - run: python3 tools/test-ci-sweep.py
-      - run: python3 tools/test-check-changed.py
+      - name: Test release and CI scripts
+        shell: bash
+        run: |
+          # These tests use independent temporary repositories. Wait for every suite, even on failure.
+          suites=(release altstore ci-checks ci-caches ci-retry ci-sweep check-changed)
+          printf '%s\n' "${suites[@]}" | xargs -P 4 -I {} python3 tools/test-{}.py
       - name: Check translations and generated text
         run: python3 tools/i18n.py check
       - name: Test and lint the repository checks
@@ -97,16 +96,20 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      # The plugin host tests build their fixture for wasm32-wasip2.
+      - &install-test-rust
+        name: Install Rust while preparing system dependencies
+        run: |
+          .github/actions/background.sh start rust bash -e -c '
+            rustup update stable --no-self-update
+            rustup default stable
+            rustup target add wasm32-wasip2
+          '
       - uses: ./.github/actions/apt
         with:
           parallel: true
           packages: checks
-      - name: Install Rust
-        run: |
-          rustup update stable --no-self-update
-          rustup default stable
-          # The plugin host's tests build their fixture plugin (crates/plugins/fixture).
-          rustup target add wasm32-wasip2
+      - run: .github/actions/background.sh wait rust
       # Shared with the release workflow's tests, which only read it.
       - uses: ./.github/actions/cargo-cache
         with:
@@ -227,15 +230,12 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - *install-test-rust
       - uses: ./.github/actions/apt
         with:
           parallel: true
           packages: checks
-      - name: Install Rust
-        run: |
-          rustup update stable --no-self-update
-          rustup default stable
-          rustup target add wasm32-wasip2
+      - run: .github/actions/background.sh wait rust
       - uses: ./.github/actions/cargo-cache
         with:
           name: desktop-test
@@ -289,14 +289,17 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Install Rust while preparing system dependencies
+        run: |
+          .github/actions/background.sh start rust bash -e -c '
+            rustup update stable --no-self-update
+            rustup default stable
+          '
       - uses: ./.github/actions/apt
         with:
           parallel: true
           packages: checks
-      - name: Install Rust
-        run: |
-          rustup update stable --no-self-update
-          rustup default stable
+      - run: .github/actions/background.sh wait rust
       - uses: ./.github/actions/cargo-cache
         with:
           name: clippy

@@ -63,7 +63,10 @@ def stale(caches, now, closed=frozenset()):
         if match:
             slot = (ref, match[1])
             gradle[slot] += 1
-            if gradle[slot] > GRADLE_KEEP:
+            # The core, debug APK and release each restore a different dependency archive.
+            # Their Gradle homes include the job name, but dependency keys only contain a hash.
+            keep = 3 if match[1].startswith("dependencies-") else GRADLE_KEEP
+            if gradle[slot] > keep:
                 gone.append(c)
         if c["key"].startswith(OWN):
             continue
