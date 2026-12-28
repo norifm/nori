@@ -173,7 +173,7 @@ impl Jam {
             }
             Op::Request { song } => {
                 let By::Member(from) = by else { return Err(Refusal::NotAllowed) };
-                if self.waiting.iter().any(|w| w.song.id == song.id) {
+                if self.waiting.iter().any(|w| w.song.id == song.id && w.song.source == song.source) {
                     return Ok(None);
                 }
                 if self.waiting.iter().filter(|w| w.from == from).count() >= MAX_WAITING {

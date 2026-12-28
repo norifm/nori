@@ -7520,7 +7520,9 @@ fn songs_of_guest_state(s: &mut DeviceState) {
             }
         }
     }
-    s.entries.iter_mut().for_each(entry_of_guest);
+    // Guests match pending requests to library rows by the ID that includes the source.
+    let pending = s.jam.iter_mut().flat_map(|j| j.pending.iter_mut().map(|p| &mut p.song));
+    s.entries.iter_mut().chain(pending).filter(|e| e.source.is_some()).for_each(entry_of_guest);
 }
 
 fn entry_of_guest(e: &mut Entry) {
@@ -7951,6 +7953,25 @@ mod tests {
         let Op::Add { songs, .. } = super::songs_of_host(Op::Add { songs: vec![guest], next: false }) else { panic!("an add") };
         assert_eq!(songs.iter().map(|s| (s.id.as_str(), s.album_id.as_deref(), s.source.as_deref())).collect::<Vec<_>>(), [("1", Some("al"), Some("a"))]);
         assert_eq!(songs[0].artists, [credit("x"), credit("y"), credit("")]);
+    }
+
+    #[test]
+    fn a_jam_guest_can_request_the_same_id_from_two_sources() {
+        let mut jam = Jam::new("j".into(), "k".into(), "host".into(), "Host".into());
+        jam.present(&[Member { id: "gus".into(), ..Default::default() }]);
+        let (first, second) = ("42\u{1f}a", "42\u{1f}b");
+        for id in [first, second, first] {
+            let op = songs_of_host(Op::Request { song: Song::only_id(id.into()) });
+            jam.apply(By::Member("gus"), op).unwrap();
+        }
+
+        let mut state = DeviceState { jam: Some(jam.state()), ..Default::default() };
+        songs_of_guest_state(&mut state);
+        let pending = state.jam.unwrap().pending;
+        let ids = pending.iter().map(|p| (p.song.id.as_str(), p.song.source.as_deref())).collect::<Vec<_>>();
+        assert_eq!(ids, [(first, None), (second, None)]);
+        let song = jam.apply(By::Host, Op::Decide { request: pending[1].request, accept: true }).unwrap().unwrap();
+        assert_eq!((song.id.as_str(), song.source.as_deref()), ("42", Some("b")));
     }
 
     #[test]
