@@ -24,6 +24,8 @@ pub fn parse(path: &str, text: &str) -> M3u {
     for line in text.trim_start_matches('\u{feff}').lines().map(str::trim).filter(|l| !l.is_empty()) {
         if let Some(n) = line.strip_prefix("#PLAYLIST:") {
             name = n.trim().to_string();
+        } else if is_file_uri(line) {
+            paths.extend(file_uri_path(line));
         } else if !line.starts_with('#') && !line.contains("://") {
             paths.push(song_path(dir, line));
         }
@@ -31,10 +33,54 @@ pub fn parse(path: &str, text: &str) -> M3u {
     M3u { name, paths }
 }
 
+fn is_file_uri(line: &str) -> bool {
+    line.get(.."file:/".len()).is_some_and(|s| s.eq_ignore_ascii_case("file:/"))
+}
+
+/// A local file URI's absolute path. Only URI entries use percent escapes. A plain path
+/// from an exported playlist can contain a literal `%20`.
+pub fn file_uri_path(line: &str) -> Option<String> {
+    if !is_file_uri(line) {
+        return None;
+    }
+    let mut path = line["file:".len()..].split(['?', '#']).next()?;
+    if let Some(rest) = path.strip_prefix("//") {
+        let (host, tail) = rest.split_at(rest.find('/')?);
+        if (!host.is_empty() && !host.eq_ignore_ascii_case("localhost")) || tail.starts_with("//") {
+            return None;
+        }
+        path = tail;
+    }
+    let mut decoded = Vec::with_capacity(path.len());
+    let mut bytes = path.bytes();
+    while let Some(b) = bytes.next() {
+        if b == b'%' {
+            let high = char::from(bytes.next()?).to_digit(16)?;
+            let low = char::from(bytes.next()?).to_digit(16)?;
+            let byte = (high * 16 + low) as u8;
+            if byte == 0 || std::path::is_separator(char::from(byte)) {
+                return None;
+            }
+            decoded.push(byte);
+        } else {
+            decoded.push(b);
+        }
+    }
+    let path = std::str::from_utf8(&decoded).ok()?;
+    #[cfg(windows)]
+    let path = path.strip_prefix('/')?;
+    let path = Path::new(path);
+    path.is_absolute().then(|| normal(path))
+}
+
 /// A song's path from the playlist's folder, resolved without opening the song.
 pub fn song_path(dir: &Path, line: &str) -> String {
+    normal(&dir.join(line.replace('\\', "/")))
+}
+
+fn normal(path: &Path) -> String {
     let mut out = PathBuf::new();
-    for c in dir.join(line.replace('\\', "/")).components() {
+    for c in path.components() {
         match c {
             Component::ParentDir => {
                 out.pop();
@@ -57,5 +103,13 @@ mod tests {
         assert_eq!(m.name, "Road trip");
         assert_eq!(m.paths, ["/m/lists/First/01.flac", "/m/Other/02.mp3", "/m/lists/sub/03.mp3", "/abs/04.ogg"]);
         assert_eq!(parse("/m/Chill.m3u", "a.mp3").name, "Chill");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_local_file_uris_name_songs() {
+        let text = "FILE://localhost/m/J%C3%B3ga%20%2520.flac\nfile:/m/sub/../%23one+two.mp3#t=5\n\
+                    file://nas/m/a.mp3\nfile:////nas/m/b.mp3\nfile:///m/%ff.mp3\nfile:/m/%zz.mp3\nfile:///m%2Fa.mp3\n";
+        assert_eq!(parse("/m/list.m3u8", text).paths, ["/m/Jóga %20.flac", "/m/#one+two.mp3"]);
     }
 }

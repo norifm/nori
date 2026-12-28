@@ -558,6 +558,34 @@ mod tests {
         check_picked_playlist(&c, &dir.join("mix.m3u"), v.songs);
     }
 
+    #[test]
+    fn file_uris_keep_their_places_in_scanned_and_picked_playlists() {
+        let dir = TempDir::new("local-uri");
+        let first = "東京/01 #1+100%.flac";
+        put(&dir, first, &flac(440.0, &["TITLE=Opening"], None));
+        put(&dir, "02%20.flac", &flac(550.0, &["TITLE=Closing"], None));
+        put(&dir, "mix.m3u8", b"02%20.flac\n");
+        let files = Arc::new(nori_local::Disk::folders());
+        let c = opened(&dir, files.clone());
+        block(c.sync_library()).unwrap();
+
+        // The previous scanner saw this file but kept only the plain path.
+        let uri = url::Url::from_file_path(dir.join(first)).unwrap();
+        put(&dir, "mix.m3u8", format!("{uri}\n02%20.flac\n{uri}\n").as_bytes());
+        let folders = [dir.to_string_lossy().into_owned()];
+        let list = files.list(&folders).unwrap().into_iter().find(|f| f.path.ends_with("mix.m3u8")).unwrap();
+        c.core.kv_put("local_others", &format!("{}\u{1f}{}\u{1f}{}", list.path, list.size, list.modified_ms));
+        block(c.sync_library()).unwrap();
+        let Page::Playlists { v } = read(&c, Read::PlaylistList) else { panic!() };
+        let Page::PlaylistPage { v } = read(&c, Read::PlaylistById { id: v[0].id.clone() }) else { panic!() };
+        assert_eq!(titles(&v.songs), ["Opening", "Closing", "Opening"]);
+        let export = crate::m3u::export(&v.playlist, &v.songs).unwrap();
+        let paths: Vec<_> = v.songs.iter().map(|s| s.path.as_deref().unwrap()).collect();
+        assert_eq!(nori_local::playlist::parse(&list.path, &export).paths, paths);
+        check_picked_playlist(&c, Path::new(&list.path), v.songs);
+        block(scan::scan(&c.core, &*files, &folders, |_| panic!("already indexed"))).unwrap();
+    }
+
     /// A file moved to another folder, renamed and tagged anew is the same song: its plays and seal stay.
     #[test]
     fn a_moved_renamed_file_keeps_its_plays_and_seal() {
