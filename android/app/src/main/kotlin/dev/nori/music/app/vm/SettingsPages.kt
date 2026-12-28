@@ -70,7 +70,7 @@ sealed interface SettingRow {
     /** [byProfile]: the downloads part split by profile, when more than one has any. [accents]: the first parts' colors. */
     data class Usage(val key: String, val title: String, val total: String, val parts: List<UsagePart>, val byProfile: List<UsagePart>, val accents: List<Int>) : SettingRow
     /** [level]: dragged through the core's in-place level edit instead of by [name]. */
-    data class Slider(val key: String, val name: String, val label: String, val value: Float, val min: Float, val max: Float, val centred: Boolean, val level: EqLevel?) : SettingRow
+    data class Slider(val key: String, val name: String, val label: String, val value: Float, val min: Float, val max: Float, val centred: Boolean, val level: EqLevel?, val enabled: Boolean) : SettingRow
     /**
      * The four seasons' themes as tiles, each with its paper, accent and on dots, and following the calendar
      * as a switch under them: [chosen] is the core's value, [following] the value that follows, [now] the
@@ -108,7 +108,7 @@ sealed interface SettingRow {
 /** One season's tile: its value, its name, and the colors of its theme in the mode the app is in (ARGB). */
 data class SeasonTile(val season: dev.nori.music.ffi.look.Season, val value: String, val label: String, val page: Int, val accent: Int)
 
-data class SettingsSection(val title: String, val rows: List<SettingRow>, val nested: Set<SettingRow> = emptySet())
+data class SettingsSection(val id: SectionId, val title: String, val rows: List<SettingRow>, val nested: Set<SettingRow> = emptySet())
 
 /** Empty [sections] for a page the screen draws itself (About, Licences). */
 data class SettingsPage(val title: String, val sections: List<SettingsSection>)
@@ -377,6 +377,10 @@ class SettingsSearch(res: Resources, p: StoredPrefs, s: SettingsState, f: Settin
             if (words.second != 0) page(id, words.first, words.second)
             val section = res.getString(words.first)
             val sections = dev.nori.music.ffi.settings.settingsPage(group, SettingsClient.PHONE, p, s, facts)
+            if (sections.any { it.id == SectionId.ADVANCED_OUTPUT }) {
+                val title = res.getString(R.string.advanced)
+                add(Entry(SettingsHit(id, settingKey(title), title, section), listOf(title)))
+            }
             for (row in sections.flatMap { it.rows }) {
                 if (!row.shown) continue
                 val item = row.item
@@ -395,6 +399,12 @@ class SettingsSearch(res: Resources, p: StoredPrefs, s: SettingsState, f: Settin
                 }
                 val detail = if (hint.isEmpty()) section else res.getString(R.string.settings_hit_detail, section, hint)
                 val fields = mutableListOf(title, hint)
+                if (item is RowItem.Setting) when (item.spec.name) {
+                    "profilePerOutput" -> fields.add(res.getString(R.string.settings_per_device_old))
+                    "soundBypass" -> fields.add(res.getString(R.string.settings_sound_bypass_old))
+                    "hiRes" -> fields.add(res.getString(R.string.settings_hi_res_old))
+                    "maxRate" -> fields.add(res.getString(R.string.settings_max_rate_old))
+                }
                 // These controls live in the editor behind a single row on the Sound page.
                 val link = (item as? RowItem.Link)?.to?.takeIf { row.enabled }
                 if (link == SettingsLink.EQUALIZER) {
@@ -440,7 +450,7 @@ fun settingsPage(res: Resources, id: String, p: StoredPrefs, f: SettingsFacts, s
         val rows = sec.rows.filter { it.shown }.mapNotNull { r ->
             b.row(r, libraries)?.also { if (r.depth > 0u && it !is SettingRow.Placed) nested.add(it) }
         }
-        SettingsSection(res.getString(b.sectionTitle(sec.id)), rows, nested)
+        SettingsSection(sec.id, res.getString(b.sectionTitle(sec.id)), rows, nested)
     }.filter { it.rows.isNotEmpty() }
     return SettingsPage(res.getString(words.first), shown)
 }
@@ -562,6 +572,7 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
         SectionId.EFFECTS -> R.string.settings_section_effects
         SectionId.VOLUME -> R.string.settings_section_volume
         SectionId.OUTPUT -> R.string.settings_section_output
+        SectionId.ADVANCED_OUTPUT -> R.string.advanced
         SectionId.THEME -> R.string.settings_section_theme
         SectionId.HOME -> R.string.settings_section_home
         SectionId.HOME_ROWS -> R.string.settings_home_rows
@@ -618,15 +629,19 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
         }
     }
 
-    /**
-     * The line under a setting: only where it says how things stand now, or a cost or what leaves the phone,
-     * never what the setting does.
-     */
+    /** The line under a setting: its current state, cost, or a detail missing from the label. */
     fun detail(name: String): String = when (name) {
         "autoEqEnabled" -> str(autoEqDetail(s))
         "autoMix" -> if (s.usesBeatModel) str(R.string.settings_beat_model_cost) else ""
         "similarListenBrainz" -> str(R.string.settings_similar_listenbrainz_detail)
         "castOriginal" -> str(R.string.settings_hint_cast_original)
+        "headphoneSound" -> when (s.values[name]) {
+            "NATURAL" -> str(R.string.settings_natural_detail)
+            "WIDE" -> str(R.string.settings_wide_detail)
+            else -> ""
+        }
+        "hiRes" -> str(R.string.settings_hi_res_detail)
+        "soundBypass" -> str(R.string.settings_sound_bypass_detail)
         "bitPerfect" -> bitPerfectWords(f.dac)
         "offload" -> if (f.dac.device != null) str(R.string.settings_offload_usb) else if (s.offloadPaused) str(R.string.settings_offload_paused) else ""
         else -> ""
@@ -730,14 +745,14 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
             SettingKind.CHOICE -> {
                 val options = spec.options.map { SettingOption(valueWords(name, it, spec.options), it) }
                 if (name == "season") seasons(key, title, options, value)
-                else if (chips) SettingRow.ChipChoice(key, name, title, detail(name), options, value, enabled)
+                else if (chips) SettingRow.ChipChoice(key, name, title, if (!enabled && name == "headphoneSound") "" else detail(name), options, value, enabled)
                 else SettingRow.Choice(key, name, title, options, value, options.firstOrNull { it.value == value }?.label ?: valueWords(name, value, spec.options), enabled)
             }
             SettingKind.FLAGS -> SettingRow.Flags(key, name, title, detail(name), spec.options.map { SettingOption(valueWords(name, it, spec.options), it) }, value, enabled)
             SettingKind.LEVEL -> {
                 val db = value.toFloatOrNull() ?: spec.min
                 val shown = if (db <= 0f) str(R.string.settings_off) else str(R.string.settings_db, Fmt.signedDb(db))
-                SettingRow.Slider(key, name, str(R.string.settings_volume_boost, shown), db, spec.min, spec.max, false, if (name == "volumeBoostDb") EqLevel.VOLUME_BOOST else null)
+                SettingRow.Slider(key, name, str(R.string.settings_volume_boost, shown), db, spec.min, spec.max, false, if (name == "volumeBoostDb") EqLevel.VOLUME_BOOST else null, enabled)
             }
         }
     }

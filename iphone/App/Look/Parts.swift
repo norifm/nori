@@ -612,6 +612,7 @@ struct NoriSlider: View {
     let range: ClosedRange<Double>
     var step: Double = 0
     var centered = false
+    var insetThumb = false
     let change: (Double) -> Void
     var ended: () -> Void = {}
     @State private var held = false
@@ -621,7 +622,10 @@ struct NoriSlider: View {
     var body: some View {
         GeometryReader { g in
             let w = g.size.width, span = max(0.0001, range.upperBound - range.lowerBound)
-            let place = { (v: Double) in w * CGFloat(min(1, max(0, (v - range.lowerBound) / span))) }
+            // The thumb and the drag must cover the same distance, including at the ends.
+            let inset: CGFloat = insetThumb ? min(14, w / 2) : 0
+            let travel = w - 2 * inset
+            let place = { (v: Double) in inset + travel * CGFloat(min(1, max(0, (v - range.lowerBound) / span))) }
             let to = place(value), from = centered ? place(0) : 0
             ZStack(alignment: .leading) {
                 Capsule().fill(look.text.opacity(enabled ? 0.16 : 0.07)).frame(height: 4)
@@ -633,7 +637,7 @@ struct NoriSlider: View {
             .gesture(DragGesture(minimumDistance: held ? 0 : 3).onChanged { t in
                 guard held || abs(t.translation.width) > abs(t.translation.height) else { return }
                 held = true
-                let v = range.lowerBound + Double(min(1, max(0, t.location.x / max(1, w)))) * span
+                let v = range.lowerBound + Double(min(1, max(0, (t.location.x - inset) / max(1, travel)))) * span
                 let snapped = step > 0 ? (v / step).rounded() * step : v
                 if snapped != value { change(min(range.upperBound, max(range.lowerBound, snapped))) }
             }.onEnded { _ in held = false; ended() }, isEnabled: enabled)

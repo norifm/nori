@@ -27,6 +27,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -56,6 +58,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -69,6 +72,8 @@ import dev.nori.music.downloads.DownloadMove
 import dev.nori.music.app.vm.SettingRow
 import dev.nori.music.app.vm.SettingsHit
 import dev.nori.music.app.vm.SettingsSection
+import dev.nori.music.app.vm.settingKey
+import dev.nori.music.ffi.settings.SectionId
 import dev.nori.music.app.vm.YOUR_DEVICES
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
@@ -346,10 +351,12 @@ private fun Section(title: String, content: @Composable ColumnScope.() -> Unit) 
  */
 @Composable
 private fun CompressionMeter(enabled: Boolean, divider: Boolean) {
-    val db = meterReading(appViewModel<SettingsViewModel>().compressionDb)
+    var visible by remember { mutableStateOf(false) }
+    val db = if (enabled && visible) meterReading(appViewModel<SettingsViewModel>().compressionDb) else 0f
     val active = db > 0.05f
     val scheme = MaterialTheme.colorScheme
-    Column(Modifier.fillMaxWidth().padding(horizontal = GROUP_INSET, vertical = 8.dp).alpha(if (enabled) 1f else DIMMED)) {
+    Column(Modifier.fillMaxWidth().onGloballyPositioned { visible = !it.boundsInWindow().isEmpty }
+        .padding(horizontal = GROUP_INSET, vertical = 8.dp).alpha(if (enabled) 1f else DIMMED)) {
         // The words change only with the tenth of a dB they show; the bar moves far more finely.
         Text(
             remember(kotlin.math.round(db * 10f), say) { say.compression(db) },
@@ -495,9 +502,11 @@ fun SettingsGroupScreen(vm: SettingsViewModel, id: String, highlight: String = "
                 YOUR_DEVICES -> YourDevices(vm)
                 // Profiles that may be one account, over the profiles themselves.
                 "servers" -> { MergeOffers(vm); page.sections.forEach { s -> SettingsSectionRows(vm, s) } }
-                else -> page.sections.forEach { s -> SettingsSectionRows(vm, s) }
+                else -> page.sections.forEach { s -> SettingsSectionRows(vm, s, sound = id == "sound") }
             }
-            Spacer(Modifier.height(Space.section + LocalChromeInset.current))
+            if (page.sections.lastOrNull()?.id != SectionId.ADVANCED_OUTPUT) {
+                Spacer(Modifier.height(Space.section + LocalChromeInset.current))
+            }
         }
     }
 }
@@ -551,7 +560,7 @@ private fun KeyDialog(row: SettingRow.Ranked, onDismiss: () -> Unit, onSave: (St
 
 /** One section of a page as SettingsPages.kt laid it out; this only draws the rows and hands back what was picked. */
 @Composable
-internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection) {
+internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection, sound: Boolean = false) {
     val nav = LocalNav.current
     val context = LocalContext.current
     val res = androidx.compose.ui.platform.LocalResources.current
@@ -807,9 +816,9 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
                 is SettingRow.Usage -> UsageBar(row, divider)
                 is SettingRow.Info -> GroupRow(row.title, modifier = Modifier.spotlight(row.key), subtitle = row.detail, divider = divider, wrapTitle = true)
                 is SettingRow.Slider -> {
-                    Text(row.label, Modifier.spotlight(row.key).padding(start = GROUP_INSET, end = GROUP_INSET, top = 10.dp), style = MaterialTheme.typography.bodySmall)
+                    Text(row.label, Modifier.spotlight(row.key).padding(start = GROUP_INSET, end = GROUP_INSET, top = 10.dp).alpha(if (row.enabled) 1f else DIMMED), style = MaterialTheme.typography.bodySmall)
                     // A slider with a level is edited in place on every step, like the equalizer's.
-                    NoriSlider(row.value, row.min..row.max, { v -> row.level?.let { vm.setLevel(it, v) } ?: vm.set(row.name, v.toString()) }, Modifier.padding(horizontal = GROUP_INSET), centred = row.centred)
+                    NoriSlider(row.value, row.min..row.max, { v -> row.level?.let { vm.setLevel(it, v) } ?: vm.set(row.name, v.toString()) }, Modifier.padding(horizontal = GROUP_INSET), enabled = row.enabled, centred = row.centred, insetThumb = true)
                     if (divider) Hairline(startIndent = GROUP_INSET)
                 }
                 is SettingRow.CompressionMeter -> CompressionMeter(row.enabled, divider)
@@ -898,6 +907,20 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
     val (seasons, rows) = section.rows.partition { it is SettingRow.Seasons }
     seasons.forEachIndexed { at, row -> RowOf(at, row, divider = false) }
     if (rows.isEmpty()) return
+    @Composable
+    fun Controls() {
+        rows.forEachIndexed { at, row ->
+            if (row in section.nested) {
+                Column(Modifier.padding(start = 20.dp)) { RowOf(at, row, divider = at < rows.lastIndex) }
+            } else {
+                RowOf(at, row, divider = at < rows.lastIndex)
+            }
+        }
+    }
+    if (section.id == SectionId.ADVANCED_OUTPUT) {
+        AdvancedOutput(section) { Controls() }
+        return
+    }
     if (rows.any { it is SettingRow.Ranked }) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             GroupLabel(section.title, Modifier.weight(1f))
@@ -909,14 +932,38 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
                 Icon(if (showDetails) Iconoir.NavArrowDown else Iconoir.NavArrowRight, null, Modifier.size(16.dp))
             }
         }
+    } else if (sound && section.id == SectionId.OUTPUT) {
+        val devices by vm.deviceRows.collectAsStateWithLifecycle()
+        val current = devices.firstOrNull { it.current }
+        GroupLabel(current?.let { say.outputDescription(it.port, it.reportedName) } ?: section.title)
     } else if ((rows.first() as? SettingRow.Link)?.title != section.title) GroupLabel(section.title)
-    GroupCard {
-        rows.forEachIndexed { at, row ->
-            if (row in section.nested) {
-                Box(Modifier.padding(start = 20.dp)) { RowOf(at, row, divider = at < rows.lastIndex) }
-            } else {
-                RowOf(at, row, divider = at < rows.lastIndex)
-            }
+    else if (section.id == SectionId.EQUALIZER) Spacer(Modifier.height(10.dp))
+    GroupCard { Controls() }
+}
+
+/** Open the group before a search result reports its position. A tap reveals the group itself. */
+@Composable
+private fun AdvancedOutput(section: SettingsSection, content: @Composable ColumnScope.() -> Unit) {
+    val sought = LocalSpotlight.current.key
+    val key = settingKey(section.title)
+    var opened by androidx.compose.runtime.saveable.rememberSaveable(sought) { mutableStateOf<Boolean?>(null) }
+    val expanded = opened ?: (sought != null && (key == sought || section.rows.any {
+        when (it) {
+            is SettingRow.Toggle -> it.key == sought
+            is SettingRow.Choice -> it.key == sought
+            is SettingRow.Slider -> it.key == sought
+            else -> false
+        }
+    }))
+    val reveal = remember { BringIntoViewRequester() }
+    // Include the floating navigation bar in the space scrolled into view.
+    GroupCard(Modifier.bringIntoViewRequester(reveal).padding(top = 10.dp, bottom = Space.section + LocalChromeInset.current)) {
+        GroupRow(section.title, { opened = !expanded }, Modifier.spotlight(key), divider = expanded) {
+            Icon(if (expanded) Iconoir.NavArrowUp else Iconoir.NavArrowDown, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (expanded) {
+            content()
+            if (opened == true) LaunchedEffect(Unit) { reveal.bringIntoView() }
         }
     }
 }

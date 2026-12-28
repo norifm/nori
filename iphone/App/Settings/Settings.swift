@@ -59,10 +59,22 @@ struct SettingsRoot: View {
         for p in all {
             let page = p["page"] as? String ?? "", words = SettingWords.page(page)
             if !words.line.isEmpty { out.append(Hit(page: page, title: words.name, detail: words.line, route: page == "Servers" ? .profiles : .settings(page), words: [words.line])) }
-            for r in (p["sections"] as? [[String: Any]] ?? []).flatMap({ $0["rows"] as? [[String: Any]] ?? [] }) where r["shown"] as? Bool ?? true {
+            let sections = p["sections"] as? [[String: Any]] ?? []
+            if sections.contains(where: { $0["id"] as? String == "AdvancedOutput" }) {
+                out.append(Hit(page: page, title: Say.advanced, detail: words.name, route: .setting(page, Say.advanced)))
+            }
+            for r in sections.flatMap({ $0["rows"] as? [[String: Any]] ?? [] }) where r["shown"] as? Bool ?? true {
                 guard let item = r["item"] as? [String: Any], let title = SettingRow.title(item) else { continue }
                 let hint = SettingWords.hint(item["name"] as? String ?? item["to"] as? String ?? item["action"] as? String ?? item["id"] as? String ?? item["kind"] as? String ?? "")
                 var route = Route.setting(page, title), found = [hint]
+                // Keep the previous output labels searchable after moving the controls.
+                switch item["name"] as? String {
+                case "profilePerOutput": found.append(L("Remember sound per device"))
+                case "soundBypass": found.append(L("No processing on this output"))
+                case "hiRes": found.append(L("High quality output"))
+                case "maxRate": found.append(L("Highest sample rate"))
+                default: break
+                }
                 switch item["to"] as? String {
                 case "Equalizer":
                     route = .equalizer
@@ -88,11 +100,13 @@ struct SettingsRoot: View {
 /// A settings page's scroll: groups under its name, on the season's paper.
 struct SettingsScroll<Content: View>: View {
     @Environment(\.sought) private var sought
+    var reveal: String?
     @ViewBuilder let content: Content
     var body: some View {
         let look = Theme.shared.look
         ScrollViewReader { reader in
             ScrollView { VStack(alignment: .leading, spacing: 0) { content }.padding(.bottom, Space.section) }
+                .onChange(of: reveal) { if let reveal { reader.scrollTo(reveal) } }
                 .task(id: sought) {
                     guard !sought.isEmpty else { return }
                     // Once the page has come in.
@@ -141,20 +155,27 @@ struct SettingsGroupPage: View {
     let page: String
     @State private var sections: [[String: Any]] = []
     @State private var read = false
+    @State private var advanced: Bool?
+    @Environment(\.sought) private var sought
+    @Environment(\.look) private var look
 
     var body: some View {
         let words = SettingWords.page(page)
-        SettingsScroll {
+        SettingsScroll(reveal: advanced == true ? "AdvancedOutput" : nil) {
             PushedTitle(words.name)
             if page == "About" { AboutRows(first: true) }
             ForEach(sections.indices, id: \.self) { i in
                 let s = sections[i], id = s["id"] as? String ?? "", rows = (s["rows"] as? [[String: Any]] ?? []).filter { $0["shown"] as? Bool ?? true }
                 if !rows.isEmpty {
-                    if id == "Theme" { LookControls() } else if id == "HomeRows" || id == "HomeHidden" { HomeRowsGroup(title: SettingWords.section(id), rows: rows, on: id == "HomeRows", changed: load) } else if id == "AskedOrder" { LyricsServices(rows: rows, changed: load) } else {
-                        Group(title: links(rows.first, SettingWords.section(id)) ? nil : SettingWords.section(id)) {
-                            ForEach(rows.indices, id: \.self) { SettingRow(row: rows[$0], changed: load).modifier(Spotlight(title: SettingRow.title(rows[$0]["item"] as? [String: Any] ?? [:]) ?? "")) }
-                        }
+                    if id == "Theme" { LookControls() }
+                    else if id == "HomeRows" || id == "HomeHidden" { HomeRowsGroup(title: SettingWords.section(id), rows: rows, on: id == "HomeRows", changed: load) }
+                    else if id == "AskedOrder" { LyricsServices(rows: rows, changed: load) }
+                    else if page == "Sound" && id == "Output" {
+                        let output = takenJSON(nori_ios_output_look()) as? [String: Any] ?? [:]
+                        Group(title: Say.outputDescription(port: output["port"] as? Int ?? 0, name: output["name"] as? String)) { controls(rows) }
                     }
+                    else if id == "AdvancedOutput" { advancedOutput(rows).id(id) }
+                    else { Group(title: links(rows.first, SettingWords.section(id)) ? nil : SettingWords.section(id)) { controls(rows) } }
                 }
             }
             if page == "About" { AboutRows(first: false) }
@@ -167,6 +188,23 @@ struct SettingsGroupPage: View {
         }
         .onDisappear { if page == "Sound" { nori_ios_sound_page(2, 0) } }
         .onChange(of: Nori.shared.changes) { load() }
+    }
+
+    private func controls(_ rows: [[String: Any]]) -> some View {
+        ForEach(rows.indices, id: \.self) { i in
+            SettingRow(row: rows[i], changed: load).modifier(Spotlight(title: SettingRow.title(rows[i]["item"] as? [String: Any] ?? [:]) ?? ""))
+        }
+    }
+
+    /// Show a searched-for control before the page scrolls to it.
+    private func advancedOutput(_ rows: [[String: Any]]) -> some View {
+        let expanded = advanced ?? (sought == Say.advanced || rows.contains { SettingRow.title($0["item"] as? [String: Any] ?? [:]) == sought })
+        return Group {
+            GroupRow(title: Say.advanced, action: { advanced = !expanded }) {
+                Glyph(Iconoir.navArrowDown, 20).foregroundStyle(look.soft).rotationEffect(.degrees(expanded ? 180 : 0))
+            }.modifier(Spotlight(title: Say.advanced))
+            if expanded { controls(rows) }
+        }
     }
 
     /// A section whose first row is a link of its own name says it once.
@@ -229,14 +267,16 @@ struct SettingRow: View {
     }
 
     @ViewBuilder private func setting(_ title: String) -> some View {
-        let options = item["options"] as? [String] ?? [], detail = name == "autoMix" && item["costs"] as? Bool != true ? "" : SettingWords.detail(name)
+        let options = item["options"] as? [String] ?? []
+        let omitDetail = (name == "autoMix" && item["costs"] as? Bool != true) || (name == "headphoneSound" && row["enabled"] as? Bool == false)
+        let detail = omitDetail ? "" : SettingWords.detail(name)
         switch item["type"] as? String {
         case "Switch": SwitchRow(title: title, detail: detail, indent: indent, on: value == "true") { set($0 ? "true" : "false") }
         case "Level":
             let min = (item["min"] as? NSNumber)?.doubleValue ?? 0, max = (item["max"] as? NSNumber)?.doubleValue ?? 1, now = level ?? Double(value) ?? min
             VStack(alignment: .leading, spacing: 2) {
-                Text("\(title): \(now <= 0 ? SettingWords.off : String(format: "+%.1f dB", now))").type(13, .medium)
-                NoriSlider(value: now, range: min...max, step: 0.5) { if $0 != level { level = $0; Setting.set(name, String($0)) } } ended: { level = nil; changed() }.accessibilityLabel(title)
+                Text("\(title): \(now <= 0 ? SettingWords.off : String(format: "+%.1f dB", now))").type(13, .medium).opacity(row["enabled"] as? Bool == false ? 0.38 : 1)
+                NoriSlider(value: now, range: min...max, step: 0.5, insetThumb: true) { if $0 != level { level = $0; Setting.set(name, String($0)) } } ended: { level = nil; changed() }.accessibilityLabel(title)
             }
             .padding(.horizontal, Space.groupInset).padding(.top, 10)
         case "Flags":
@@ -266,7 +306,8 @@ struct SettingRow: View {
         switch item["to"] as? String {
         case "Equalizer":
             let status = item["eq"] as? String
-            GroupRow(title, value: status == "On" ? SettingWords.on : status == "NoProcessing" ? SettingWords.noProcessing : SettingWords.off, arrow: true) { push(.equalizer) }
+            let bypassed = status == "NoProcessing"
+            GroupRow(title, detail: bypassed ? SettingWords.bypassed : nil, value: bypassed ? nil : (status == "On" ? SettingWords.on : SettingWords.off), arrow: true) { push(.equalizer) }
         case "HomeRows": GroupRow(title, arrow: true) { push(.settings("HomeRows")) }
         case "LyricsSources":
             let n = item["sources"] as? Int ?? 0
@@ -362,18 +403,23 @@ struct SettingRow: View {
 /// What a meter reads, on its beat while the page is on the screen.
 struct Metered<Content: View>: View {
     let compressor: Bool
+    var active = true
     @ViewBuilder let content: (Double) -> Content
     @Environment(\.scenePhase) private var phase
     var body: some View {
-        TimelineView(.animation(minimumInterval: 0.12, paused: phase != .active || PlayerSheet.shared.stands || !Nori.shared.now.playing)) { _ in content(Double(nori_ios_meter(compressor ? 1 : 0))) }
+        TimelineView(.animation(minimumInterval: 0.12, paused: !active || phase != .active || PlayerSheet.shared.stands || !Nori.shared.now.playing)) { _ in
+            content(active ? Double(nori_ios_meter(compressor ? 1 : 0)) : 0)
+        }
     }
 }
 
 /// What the compressor takes off now; the bar's whole width is 20 dB.
 private struct Compressing: View {
     @Environment(\.look) private var look
+    @Environment(\.isEnabled) private var enabled
+    @State private var visible = false
     var body: some View {
-        Metered(compressor: true) { db in
+        Metered(compressor: true, active: visible && enabled) { db in
             VStack(alignment: .leading, spacing: 6) {
                 Text(db > 0.05 ? LF("Compressing: −%1$@ dB", String(format: "%.1f", db)) : L("Not compressing now")).type(12, .medium).foregroundStyle(db > 0.05 ? look.text : look.soft)
                 GeometryReader { g in
@@ -383,6 +429,7 @@ private struct Compressing: View {
             }
         }
         .padding(.leading, Space.groupInset + 20).padding(.trailing, Space.groupInset).padding(.vertical, 8)
+        .onScrollVisibilityChange(threshold: 0.01) { visible = $0 }
         .accessibilityElement(children: .combine)
     }
 }

@@ -1232,6 +1232,7 @@ fun NoriSlider(
     centred: Boolean = false,
     /** How far a remote's left or right moves it; a twentieth of the range when not given. */
     step: Float? = null,
+    insetThumb: Boolean = false,
 ) {
     val scheme = MaterialTheme.colorScheme
     val track = scheme.onSurface.copy(alpha = if (enabled) 0.16f else 0.07f)
@@ -1239,7 +1240,13 @@ fun NoriSlider(
     val knob = if (enabled) Color.White else Color(0xFFBDBDBD)
     val span = (range.endInclusive - range.start).takeIf { it > 0f } ?: 1f
     val fraction = ((value - range.start) / span).coerceIn(0f, 1f)
-    val pick: (Float, Float) -> Unit = { x, w -> if (w > 0f) onChange(range.start + (x / w).coerceIn(0f, 1f) * span) }
+    // Keep the thumb inside the row and map touches to the same travel as its center.
+    val r = with(androidx.compose.ui.platform.LocalDensity.current) { 14.dp.toPx() }
+    val inset = if (insetThumb) r else 0f
+    val pick: (Float, Float) -> Unit = { x, w ->
+        val travel = w - 2 * inset
+        if (travel > 0f) onChange(range.start + ((x - inset) / travel).coerceIn(0f, 1f) * span)
+    }
     // On a TV the remote stops on it and moves it with left and right, its knob ringed; nothing else could reach it.
     val tv = LocalTv.current
     var focused by remember { mutableStateOf(false) }
@@ -1255,13 +1262,13 @@ fun NoriSlider(
                 if (e.type == androidx.compose.ui.input.key.KeyEventType.KeyDown) onChange((value + by).coerceIn(range.start, range.endInclusive))
                 true
             }.focusable(enabled) else Modifier)
-            .pointerInput(enabled, range) {
+            .pointerInput(enabled, range, inset) {
                 if (!enabled) return@pointerInput
                 detectHorizontalDragGestures(
                     onDragStart = { pick(it.x, size.width.toFloat()) },
                 ) { change, _ -> pick(change.position.x, size.width.toFloat()) }
             }
-            .pointerInput(enabled, range) {
+            .pointerInput(enabled, range, inset) {
                 if (!enabled) return@pointerInput
                 detectTapGestures { pick(it.x, size.width.toFloat()) }
             }
@@ -1272,13 +1279,13 @@ fun NoriSlider(
                 val y = (size.height - h) / 2f
                 val radius = androidx.compose.ui.geometry.CornerRadius(h / 2f, h / 2f)
                 drawRoundRect(track, androidx.compose.ui.geometry.Offset(0f, y), androidx.compose.ui.geometry.Size(size.width, h), radius)
-                val from = if (centred) size.width * ((0f - range.start) / span).coerceIn(0f, 1f) else 0f
-                val to = size.width * fraction
+                val travel = (size.width - 2 * inset).coerceAtLeast(0f)
+                val from = if (centred) inset + travel * ((0f - range.start) / span).coerceIn(0f, 1f) else 0f
+                val to = inset + travel * fraction
                 drawRoundRect(
                     fill, androidx.compose.ui.geometry.Offset(minOf(from, to), y),
                     androidx.compose.ui.geometry.Size(kotlin.math.abs(to - from), h), radius,
                 )
-                val r = 14.dp.toPx()
                 val cx = to.coerceIn(r, (size.width - r).coerceAtLeast(r))
                 drawCircle(Color.Black.copy(alpha = if (enabled) 0.18f else 0.08f), r + 1.dp.toPx(), androidx.compose.ui.geometry.Offset(cx, size.height / 2f + 1.5f.dp.toPx()))
                 drawCircle(knob, r, androidx.compose.ui.geometry.Offset(cx, size.height / 2f))

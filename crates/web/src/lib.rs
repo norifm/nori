@@ -2095,7 +2095,7 @@ impl Nori {
         let stored = Stored { lyrics: lyrics_bytes, index: core.map_or(0, |c| c.database_bytes()) };
         let sections: Vec<Value> = settings_pages::page(page, SettingsClient::Web, &prefs, &state, &facts)
             .into_iter()
-            .map(|sec| json!({ "id": format!("{:?}", sec.id), "rows": sec.rows.iter().filter_map(|r| settings_row(r, &stored)).collect::<Vec<_>>() }))
+            .map(|sec| json!({ "id": format!("{:?}", sec.id), "rows": sec.rows.iter().filter_map(|r| settings_row(r, &stored, state.eq_status)).collect::<Vec<_>>() }))
             .collect();
         Ok(Value::from(sections).to_string())
     }
@@ -2173,13 +2173,13 @@ fn queue_settings(modes: Option<nori_core::settings_model::QueueModes>) -> Strin
 /// A settings row as the page draws it; None for a kind a browser never has. `stored` fills the row of what
 /// is kept (`{ kind: "stored", total, parts: [{ part, share, size }] }`, `part` "lyrics" or "index", `share`
 /// its part of the bar); an action's `size` is what it clears. Sizes are worded by `numbers::bytes`.
-fn settings_row(r: &settings_pages::SettingsRow, stored: &Stored) -> Option<Value> {
+fn settings_row(r: &settings_pages::SettingsRow, stored: &Stored, eq_status: nori_core::settings_model::EqStatus) -> Option<Value> {
     use settings_pages::{RowItem, SettingsAction};
     let size = |b: i64| nori_core::numbers::bytes(b, nori_core::numbers::POINT);
     let item = match &r.item {
         RowItem::Setting { spec, value, chips } => json!({ "kind": "setting", "name": spec.name, "type": format!("{:?}", spec.kind), "options": spec.options, "min": spec.min, "max": spec.max, "value": value, "chips": chips }),
         RowItem::Note { note } => json!({ "kind": "note", "note": format!("{note:?}") }),
-        RowItem::Link { to: settings_pages::SettingsLink::Equalizer } => json!({ "kind": "link", "to": "equalizer" }),
+        RowItem::Link { to: settings_pages::SettingsLink::Equalizer } => json!({ "kind": "link", "to": "equalizer", "eqStatus": format!("{eq_status:?}") }),
         RowItem::Link { to: settings_pages::SettingsLink::HomeRows } => json!({ "kind": "link", "to": "home-rows" }),
         RowItem::HomeRow { row, on } => json!({ "kind": "homeRow", "row": format!("{row:?}"), "name": row.name(), "on": on }),
         RowItem::Stored => {

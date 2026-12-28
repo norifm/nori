@@ -2286,7 +2286,7 @@ fn setting_line(line: &SLine<'_>, across: Option<usize>, w: usize, t: &Theme) ->
     if let Some((share, centred)) = settings_view::slider_share(row) {
         let mut bar = slider_bar(share, centred, (w / 3).clamp(8, 30));
         bar.push(' ');
-        return spread(vec![Span::styled(format!("    {title}"), text_style)], Span::styled(bar, Style::default().fg(t.ink)), w);
+        return spread(vec![Span::styled(format!("    {title}"), text_style)], Span::styled(bar, text_style), w);
     }
     if title.is_empty() && !detail.is_empty() {
         return Line::from(Span::styled(fit(&format!("    {detail}"), w).into_owned(), t.dim().add_modifier(Modifier::ITALIC)));

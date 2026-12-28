@@ -1206,8 +1206,6 @@ pub struct App {
     /// The equalizer page's AutoEQ search and what it found, and the saved sound profiles shown.
     autoeq_query: String,
     autoeq_hits: Vec<nori_core::AutoEqEntry>,
-    /// The output playing now, as the engine names it.
-    output: String,
     /// The token allowed on a scrobbling service's page for the account being added, once asked for.
     scrobbler_approved: Option<String>,
     /// The songs of Home's sections, by section (none for a section of albums or playlists).
@@ -2073,7 +2071,6 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             search_groups: Vec::new(),
             autoeq_query: String::new(),
             autoeq_hits: Vec::new(),
-            output: String::new(),
             scrobbler_approved: None,
             shelf_songs: Vec::new(),
             card_song: None,
@@ -9385,10 +9382,12 @@ impl App {
                             Some(Asked::Curve(_)) => self.note_done(),
                             asked => self.note_asks.set(asked),
                         }
-                        self.output = name.clone();
+                        self.facts.current_output.clone_from(name);
                         self.output_shown();
                         if self.ui().get_view() == View::Equalizer {
                             self.eq_extras();
+                        } else if self.ui().get_view() == View::Settings {
+                            self.settings_shown();
                         }
                     }
                     Event::Buffering(b) if matches!(self.playback, Playback::Here) => {
@@ -9430,7 +9429,11 @@ impl App {
                 let folders = if f.asked { f.folders } else { std::mem::take(&mut self.facts.folders) };
                 // A folder read can finish after the listener picked another output.
                 let device = session::own::text(&self.root.app.settings, session::own::DEVICE).unwrap_or_default();
-                self.facts = crate::settings::Facts { device, folders, folded: std::mem::take(&mut self.facts.folded), syncing: self.facts.syncing, library_progress: self.facts.library_progress, ..*f };
+                self.facts = crate::settings::Facts {
+                    device, folders, folded: std::mem::take(&mut self.facts.folded),
+                    advanced_output_open: self.facts.advanced_output_open, current_output: std::mem::take(&mut self.facts.current_output),
+                    syncing: self.facts.syncing, library_progress: self.facts.library_progress, ..*f
+                };
                 self.show_audio_outputs();
                 self.settings_shown();
             }
@@ -10419,7 +10422,7 @@ impl App {
 
     /// The controlled device this computer's output plays on.
     fn output_device(&self) -> Option<&nori_plugins::ControlledDevice> {
-        nori_plugins::output_device(&self.plugged.controlled, (!self.output.is_empty()).then_some(self.output.as_str()))
+        nori_plugins::output_device(&self.plugged.controlled, (!self.facts.current_output.is_empty()).then_some(self.facts.current_output.as_str()))
     }
 
     /// The headphones this computer plays on, when a plugin controls their noise and the music is this
@@ -10459,9 +10462,9 @@ impl App {
                 let d = self.output_device().expect("just found");
                 (false, 2, d.level.map_or_else(|| d.name.clone(), |l| words::with_level(&d.name, l)))
             }
-            _ if self.output.is_empty() => (false, 0, words::this_computer().to_string()),
+            _ if self.facts.current_output.is_empty() => (false, 0, words::this_computer().to_string()),
             _ => {
-                let look = output_look(self.output.clone());
+                let look = output_look(self.facts.current_output.clone());
                 let glyph = match look.glyph {
                     OutputGlyph::Phone => 0,
                     OutputGlyph::Headphones => 1,
@@ -11506,8 +11509,8 @@ impl App {
         // Nothing searched: the curves that may be the headphones playing now, best first.
         if self.autoeq_query.trim().is_empty() {
             ui.set_eq_autoeq_empty(false);
-            self.autoeq_hits = s.core.autoeq_for_output(self.output.clone(), 3);
-            ui.set_eq_autoeq_for(words::autoeq_for(&self.output).into());
+            self.autoeq_hits = s.core.autoeq_for_output(self.facts.current_output.clone(), 3);
+            ui.set_eq_autoeq_for(words::autoeq_for(&self.facts.current_output).into());
             self.show_autoeq_hits();
         }
     }
@@ -11803,6 +11806,10 @@ impl App {
 
     fn setting_action(&mut self, name: &str) {
         match Act::of(name) {
+            Some(Act::AdvancedOutput) => {
+                self.facts.advanced_output_open = !self.facts.advanced_output_open;
+                self.settings_shown();
+            }
             Some(Act::Equalizer(panel)) => {
                 self.ui().set_eq_panel(panel);
                 self.go(View::Equalizer);
@@ -15129,7 +15136,7 @@ pub(crate) mod tests {
     /// starts under it.
     #[test]
     fn a_long_description_grows_its_row() {
-        use i_slint_backend_testing::ElementHandle;
+        use i_slint_backend_testing::{AccessibleRole, ElementHandle};
         slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
             i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
         ))).unwrap();
@@ -15143,7 +15150,8 @@ pub(crate) mod tests {
         let long = "Search and play YouTube Music. Best effort: YouTube can stop it working at any time. Sign in with Google to see your own Home, your library and your likes.";
         let quiet = "0.81 · nori’s own";
         let one = |label: &str| {
-            let found: Vec<ElementHandle> = ElementHandle::find_by_accessible_label(&ui, label).collect();
+            // The button or switch shares its label with the text whose height we measure.
+            let found: Vec<_> = ElementHandle::find_by_accessible_label(&ui, label).filter(|e| e.accessible_role() == Some(AccessibleRole::Text)).collect();
             assert_eq!(found.len(), 1, "{label}");
             let (at, size) = (found[0].absolute_position(), found[0].size());
             (at.y, size.height)
@@ -15172,6 +15180,36 @@ pub(crate) mod tests {
             }
         }
         assert!(cut.is_empty(), "{cut:#?}");
+    }
+
+    /// Pressing the center of the knob at either end must select the exact bound, including Off.
+    #[test]
+    fn settings_slider_reaches_both_limits_inside_the_labels() {
+        use i_slint_backend_testing::ElementHandle;
+        let ui = testing_window();
+        ui.set_view(View::Settings);
+        let row = crate::SettingRow {
+            kind: 5, name: "volumeBoostDb".into(), title: "Volume boost".into(), button: "+6 dB".into(),
+            value: 6.0, max: 12.0, enabled: true, first: true, last: true, ..Default::default()
+        };
+        ui.set_settings(ModelRc::new(VecModel::from(vec![row])));
+        let picked = Rc::new(Cell::new(None));
+        let seen = picked.clone();
+        ui.on_setting_slid(move |_, value, last| { if last { seen.set(Some(value)); } });
+        ui.show().unwrap();
+        settled(&ui);
+        let line = ElementHandle::find_by_element_type_name(&ui, "SettingLine").next().unwrap();
+        let bar = line.query_descendants().match_inherits("Bar").find_first().unwrap();
+        let label = ElementHandle::find_by_accessible_label(&ui, "Volume boost").next().unwrap();
+        let value = ElementHandle::find_by_accessible_label(&ui, "+6 dB").next().unwrap();
+        let radius = bar.size().height / 2.0;
+        let y = bar.absolute_position().y + radius;
+        let left = label.absolute_position().x + radius;
+        let right = value.absolute_position().x + value.size().width - radius;
+        for (x, expected) in [(left, 0.0), ((left + right) / 2.0, 6.0), (right, 12.0)] {
+            press(ui.window(), x, y, slint::platform::PointerEventButton::Left);
+            assert_eq!(picked.take(), Some(expected));
+        }
     }
 
     /// A setting's chips stay on one line: where the page is too narrow for them, the row is its value and a

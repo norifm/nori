@@ -2390,7 +2390,7 @@ pub fn downloading(n: u64) -> String {
 pub fn eq_bypass(why: nori_core::settings::EqBypass) -> &'static str {
     match why {
         nori_core::settings::EqBypass::BitPerfect => tr("Bit-perfect USB output is active, so nothing here touches the audio."),
-        nori_core::settings::EqBypass::Output => tr("No processing on this output: nothing here changes the sound. Turn it off in Settings, under Sound."),
+        nori_core::settings::EqBypass::Output => tr("EQ and effects are bypassed. Turn off bypass in Settings › Sound › Advanced."),
     }
 }
 

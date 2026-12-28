@@ -81,14 +81,19 @@
     <string name="settings_section_output">Output</string>
     <string name="settings_equalizer">Equalizer</string>
     <string name="settings_equalizer_off_now">Off now</string>
-    <string name="settings_equalizer_no_processing">No processing</string>
+    <string name="settings_equalizer_no_processing">EQ and effects bypassed</string>
     <string name="settings_autoeq">AutoEQ for headphones</string>
     <string name="settings_autoeq_suggest">Suggest a preset when headphones connect.</string>
     <string name="settings_autoeq_apply">Apply a preset when headphones connect.</string>
     <string name="settings_autoeq_offline">Turn on online lookups in Library.</string>
-    <string name="settings_per_device">Remember sound per device</string>
-    <string name="settings_sound_bypass">No processing on this output</string>
-    <string name="settings_sound_bypass_detail">No equalizer or effects on this output; allows offload. Kept per device.</string>
+    <string name="settings_per_device">Separate settings for each device</string>
+    <string name="settings_sound_bypass">Bypass EQ and effects</string>
+    <string name="settings_sound_bypass_detail">Volume leveling and transitions still apply.</string>
+    <!-- Search also recognizes the old names of the output settings. -->
+    <string name="settings_per_device_old">Remember sound per device</string>
+    <string name="settings_sound_bypass_old">No processing on this output</string>
+    <string name="settings_hi_res_old">High quality output</string>
+    <string name="settings_max_rate_old">Highest sample rate</string>
     <string name="settings_system_effects">System audio effects</string>
     <string name="settings_section_effects">Effects</string>
     <string name="settings_volume_boost">Volume boost: %1$s</string>
@@ -99,9 +104,10 @@
     <string name="settings_compressor_light">Light</string>
     <string name="settings_compressor_car">Car</string>
     <string name="settings_compressor_night">Night</string>
-    <string name="settings_hi_res">High quality output</string>
-    <string name="settings_max_rate">Highest sample rate</string>
-    <string name="settings_max_rate_auto">Each song\'s own</string>
+    <string name="settings_hi_res">High-precision audio</string>
+    <string name="settings_hi_res_detail">Use floating point when supported.</string>
+    <string name="settings_max_rate">Sample rate limit</string>
+    <string name="settings_max_rate_auto">No limit</string>
     <string name="settings_max_rate_48">48 kHz</string>
     <string name="settings_max_rate_96">96 kHz</string>
     <string name="settings_max_rate_192">192 kHz</string>
@@ -472,6 +478,8 @@
     <string name="settings_hint_sync_server">Self-hosted sync server, custom server, auth key</string>
     <!-- Settings > Plugins: one switch over every plugin. -->
     <string name="settings_headphone_sound">Headphone sound</string>
+    <string name="settings_natural_detail">Blends the left and right channels slightly.</string>
+    <string name="settings_wide_detail">Makes the stereo image wider.</string>
     <string name="settings_headphone_natural">Natural</string>
     <string name="settings_headphone_wide">Wide</string>
     <string name="settings_hint_headphone_sound">Crossfeed, bs2b, virtualizer, spatial, surround, out of your head</string>
@@ -480,7 +488,7 @@
     <string name="settings_leveling_song">Song</string>
     <string name="settings_leveling_album">Album</string>
     <string name="settings_leveling_auto">Auto</string>
-    <string name="settings_level">Level</string>
+    <string name="settings_level">Target loudness</string>
     <string name="settings_hint_level">LUFS, loudness target, −23, −18, −14</string>
     <string name="settings_level_quiet">Quiet</string>
     <string name="settings_level_normal">Normal</string>

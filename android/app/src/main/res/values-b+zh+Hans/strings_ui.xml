@@ -354,7 +354,7 @@
     <string name="autoeq_credit_graphic">曲线来自 AutoEQ 项目（jaakkopasanen/AutoEq）。轻点一条会让图形均衡器的滑块贴合它。</string>
     <string name="devices">设备</string>
     <string name="other_devices">其他设备</string>
-    <string name="devices_note">仅当“设置 › 声音 › 按设备记住音效”开启时，设备才会保留各自的音效。</string>
+    <string name="devices_note">在声音中开启“为每台设备单独设置”以记住这些选择。</string>
     <string name="flat">平直</string>
     <string name="flat_detail">此设备关闭均衡器</string>
     <string name="no_processing">无处理</string>
@@ -921,7 +921,7 @@
     <string name="preset_loudness">响度补偿</string>
     <string name="preset_small_speakers">小音箱</string>
     <string name="eq_bypass_bit_perfect">USB 比特完美输出已启用，此处设置不会影响音频。</string>
-    <string name="eq_bypass_output">此输出不做处理，此处设置不会改变声音。可在下方“设备”中为该设备换用其他音效，或在“设置 › 声音”中关闭。</string>
+    <string name="eq_bypass_output">已绕过均衡器和音效。可在设置 › 声音 › 高级中关闭此选项。</string>
     <string name="profile_used_for">用于 %1$s</string>
     <string name="output_speaker">手机扬声器</string>
     <string name="output_wired">有线耳机</string>

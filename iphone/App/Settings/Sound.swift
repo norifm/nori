@@ -31,7 +31,7 @@ struct EqualizerPage: View {
             PushedTitle(text: Say.equalizer) { Toggle(Say.equalizer, isOn: Binding(get: { on }, set: { Setting.set("eq", $0 ? "true" : "false"); read() })).toggleStyle(NoriToggle(bare: true)).padding(.trailing, Space.gutter - Space.tight) }
             Group { GroupRow(L("Profiles"), glyph: Iconoir.musicNote, arrow: true) { profiles = true } }.padding(.top, -6).padding(.bottom, 8)
             if eq["bypassed"] as? Bool == true {
-                Text(L("No processing on this output, so nothing here changes the sound. Give the device another sound under Devices below, or turn it off in Settings, under Sound."))
+                Text(L("EQ and effects are bypassed. Turn off bypass in Settings › Sound › Advanced."))
                     .type(15).foregroundStyle(Color.wrong).padding(12).frame(maxWidth: .infinity, alignment: .leading)
                     .background(Color.wrong.opacity(0.12), in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous)).padding(.horizontal, Space.gutter).padding(.bottom, 8)
             }
@@ -459,7 +459,7 @@ private struct SoundDevices: View {
                 }
             }
             if Setting.value("profilePerOutput") == "false" {
-                Text(L("Devices keep their sound only while Settings, then Sound, then Remember sound per device is on.")).type(13).foregroundStyle(Color.wrong).padding(.horizontal, Space.gutter).padding(.vertical, 6)
+                Text(L("Enable Separate settings for each device in Sound to remember these choices.")).type(13).foregroundStyle(Color.wrong).padding(.horizontal, Space.gutter).padding(.vertical, 6)
             }
         }
         .sheet(isPresented: Binding(get: { opened != nil }, set: { if !$0 { opened = nil } }), onDismiss: { rows = OutputInfo.all() }) { if let opened { OutputSheet(output: opened) } }

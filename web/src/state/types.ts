@@ -212,7 +212,7 @@ export type SettingRow = {
   item:
     | { kind: "setting"; name: string; type: "Switch" | "Choice" | "Level" | "Text" | "Colour"; options: string[]; min: number; max: number; value: string; chips: boolean }
     | { kind: "note"; note: string }
-    | { kind: "link"; to: string }
+    | { kind: "link"; to: string; eqStatus?: "On" | "Off" | "NoProcessing" }
     /** A Home row: `row` the core's `HomeRow`, `name` what `homeRow:<name>` and `homeMove` take. */
     | { kind: "homeRow"; row: string; name: string; on: boolean }
     /** What this browser keeps: the total, then each part's share of the bar and its size. */
