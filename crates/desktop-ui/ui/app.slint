@@ -4179,9 +4179,11 @@ component LyricScroll inherits Flickable {
 
 // A page's scroll that Back returns to: it starts at `Scroll.want` once its content reaches that far (pages
 // fill in after they open) or the user scrolls it, and keeps `Scroll.at`. Off (`remember`), it is a plain one.
-component Remembered inherits Flickable {
-    // Up and down only: a long title or row is cut to the page, never scrolled sideways.
-    content-width: self.width;
+component Remembered inherits Rectangle {
+    in property <length> content-height;
+    in-out property <length> content-y <=> page.content-y;
+    in property <bool> interactive: true;
+    in property <bool> mouse-drag-pan-enabled: true;
     in property <bool> remember: true;
     in property <bool> scroll-bar: true;
     property <bool> placed;
@@ -4203,22 +4205,24 @@ component Remembered inherits Flickable {
             Scroll.at = -root.content-y;
         }
     }
-    flicked => {
-        root.placed = true;
+    page := Flickable {
+        content-width: self.width;
+        content-height: root.content-height;
+        interactive: root.interactive;
+        mouse-drag-pan-enabled: root.mouse-drag-pan-enabled;
+        flicked => { root.placed = true; }
+        zone := TouchArea {
+            width: page.content-width;
+            height: page.content-height;
+            @children
+        }
     }
-    // Only notes where the pointer is: the content's own buttons and drags take every event as before.
-    zone := TouchArea {
-        width: root.content-width;
-        height: root.content-height;
-        @children
-    }
-    // An overlay scroll bar, kept in place while the content scrolls under it and clear of the top pill and
-    // the player pill where the list runs under them. It shows while the pointer is over the list.
+    // Keep the thumb outside the Flickable so a drag on it cannot turn into a page pan.
     if root.scroll-bar: SlimScrollBar {
         property <length> top: max(4px, Chrome.top-room - root.absolute-position.y);
         property <length> bottom: max(4px, root.absolute-position.y + root.height - (Chrome.window-height - Chrome.bottom-room));
-        x: root.content-width - self.width;
-        y: -root.content-y + self.top;
+        x: root.width - self.width;
+        y: self.top;
         height: max(0px, root.height - self.top - self.bottom);
         content-height: root.content-height;
         visible-height: root.height;
