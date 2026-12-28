@@ -15116,7 +15116,7 @@ pub(crate) mod tests {
     /// starts under it.
     #[test]
     fn a_long_description_grows_its_row() {
-        use i_slint_backend_testing::ElementHandle;
+        use i_slint_backend_testing::{AccessibleRole, ElementHandle};
         slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
             i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
         ))).unwrap();
@@ -15130,7 +15130,8 @@ pub(crate) mod tests {
         let long = "Search and play YouTube Music. Best effort: YouTube can stop it working at any time. Sign in with Google to see your own Home, your library and your likes.";
         let quiet = "0.81 · nori’s own";
         let one = |label: &str| {
-            let found: Vec<ElementHandle> = ElementHandle::find_by_accessible_label(&ui, label).collect();
+            // The button or switch shares its label with the text whose height we measure.
+            let found: Vec<_> = ElementHandle::find_by_accessible_label(&ui, label).filter(|e| e.accessible_role() == Some(AccessibleRole::Text)).collect();
             assert_eq!(found.len(), 1, "{label}");
             let (at, size) = (found[0].absolute_position(), found[0].size());
             (at.y, size.height)
@@ -15159,6 +15160,36 @@ pub(crate) mod tests {
             }
         }
         assert!(cut.is_empty(), "{cut:#?}");
+    }
+
+    /// Pressing the center of the knob at either end must select the exact bound, including Off.
+    #[test]
+    fn settings_slider_reaches_both_limits_inside_the_labels() {
+        use i_slint_backend_testing::ElementHandle;
+        let ui = testing_window();
+        ui.set_view(View::Settings);
+        let row = crate::SettingRow {
+            kind: 5, name: "volumeBoostDb".into(), title: "Volume boost".into(), button: "+6 dB".into(),
+            value: 6.0, max: 12.0, enabled: true, first: true, last: true, ..Default::default()
+        };
+        ui.set_settings(ModelRc::new(VecModel::from(vec![row])));
+        let picked = Rc::new(Cell::new(None));
+        let seen = picked.clone();
+        ui.on_setting_slid(move |_, value, last| { if last { seen.set(Some(value)); } });
+        ui.show().unwrap();
+        settled(&ui);
+        let line = ElementHandle::find_by_element_type_name(&ui, "SettingLine").next().unwrap();
+        let bar = line.query_descendants().match_inherits("Bar").find_first().unwrap();
+        let label = ElementHandle::find_by_accessible_label(&ui, "Volume boost").next().unwrap();
+        let value = ElementHandle::find_by_accessible_label(&ui, "+6 dB").next().unwrap();
+        let radius = bar.size().height / 2.0;
+        let y = bar.absolute_position().y + radius;
+        let left = label.absolute_position().x + radius;
+        let right = value.absolute_position().x + value.size().width - radius;
+        for (x, expected) in [(left, 0.0), ((left + right) / 2.0, 6.0), (right, 12.0)] {
+            press(ui.window(), x, y, slint::platform::PointerEventButton::Left);
+            assert_eq!(picked.take(), Some(expected));
+        }
     }
 
     /// A setting's chips stay on one line: where the page is too narrow for them, the row is its value and a

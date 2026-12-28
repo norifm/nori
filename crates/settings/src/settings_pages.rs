@@ -421,13 +421,16 @@ impl Page<'_> {
         let effects_available = !p.sound_bypass && !self.s.untouched;
         let volume = vec![
             self.chips("replayGain"),
-            self.chips("loudnessLevel").under().enabled(p.replay_gain != GainMode::Off),
-            self.setting("volumeBoostDb").enabled(effects_available),
+            self.setting("loudnessLevel").under().enabled(p.replay_gain != GainMode::Off),
         ];
+        let mut advanced = vec![self.setting("compressor").enabled(effects_available)];
+        if self.phone() {
+            advanced.push(row(RowItem::CompressionMeter).under().enabled(effects_available && p.compressor.is_some()));
+        }
+        advanced.push(self.setting("volumeBoostDb").enabled(effects_available));
         let mut eq = vec![row(RowItem::Link { to: SettingsLink::Equalizer })];
         if self.web() {
-            let effects = vec![self.chips("compressor").enabled(effects_available)];
-            return vec![(SectionId::Equalizer, eq), (SectionId::Effects, effects), (SectionId::Volume, volume)];
+            return vec![(SectionId::Equalizer, eq), (SectionId::Volume, volume), (SectionId::AdvancedOutput, advanced)];
         }
         // A guest has no Library page to follow the disabled row's instructions to.
         if p.third_party_lookups || self.f.parts.contains(&SettingsPart::Library) {
@@ -436,11 +439,7 @@ impl Page<'_> {
         if self.android() {
             eq.push(row(RowItem::Link { to: SettingsLink::SystemEffects }));
         }
-        let mut effects = vec![self.chips("headphoneSound").enabled(effects_available), self.chips("compressor").enabled(effects_available)];
-        if self.phone() {
-            effects.push(row(RowItem::CompressionMeter).under().enabled(effects_available && p.compressor.is_some()));
-        }
-        let mut advanced = vec![self.setting("hiRes"), self.setting("maxRate")];
+        advanced.extend([self.setting("hiRes"), self.setting("maxRate")]);
         if self.android() {
             advanced.extend([self.setting("bitPerfect"), row(RowItem::Note { note: SettingsNote::Dac }), self.setting("offload")]);
         }
@@ -448,7 +447,7 @@ impl Page<'_> {
         vec![
             (SectionId::Output, vec![self.setting("profilePerOutput")]),
             (SectionId::Equalizer, eq),
-            (SectionId::Effects, effects),
+            (SectionId::Effects, vec![self.chips("headphoneSound").enabled(effects_available)]),
             (SectionId::Volume, volume),
             (SectionId::AdvancedOutput, advanced),
         ]
@@ -833,7 +832,9 @@ mod tests {
             let sound = layout(SettingsPage::Sound, client, &facts());
             assert_eq!(sound.iter().map(|(id, _)| *id).collect::<Vec<_>>(), [Output, Equalizer, Effects, Volume, AdvancedOutput]);
             assert_eq!(sound[0].1, ["profilePerOutput"]);
-            let mut advanced = vec!["hiRes", "maxRate"];
+            assert_eq!(sound[2].1, ["headphoneSound"]);
+            assert_eq!(sound[3].1, ["replayGain", "  loudnessLevel"]);
+            let mut advanced = vec!["compressor", "volumeBoostDb", "hiRes", "maxRate"];
             if client == SettingsClient::Phone {
                 advanced.extend(["bitPerfect", "offload"]);
             }
@@ -990,6 +991,10 @@ mod tests {
     #[test]
     fn a_browser_offers_what_applies_there() {
         let d = StoredPrefs::default();
+        let sound = layout(SettingsPage::Sound, SettingsClient::Web, &facts());
+        assert_eq!(sound.iter().map(|(id, _)| *id).collect::<Vec<_>>(), [SectionId::Equalizer, SectionId::Volume, SectionId::AdvancedOutput]);
+        assert_eq!(sound[1].1, ["replayGain", "  loudnessLevel"]);
+        assert_eq!(sound[2].1, ["compressor", "volumeBoostDb"]);
         assert_eq!(pages(SettingsClient::Web, &ALL_PARTS), [SettingsPage::Playing, SettingsPage::Sound, SettingsPage::Look, SettingsPage::Lyrics, SettingsPage::Library, SettingsPage::Devices, SettingsPage::Data, SettingsPage::About]);
         // About has no updates to check in a browser: the page draws itself.
         assert!(page(SettingsPage::About, SettingsClient::Web, &d, &state(&d, Output::default()), &facts()).is_empty());

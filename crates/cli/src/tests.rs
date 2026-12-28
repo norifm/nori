@@ -1315,15 +1315,18 @@ fn advanced_output_opens_and_returns_to_sound() {
     let mut a = app_over(StoredPrefs { sound_bypass: true, ..StoredPrefs::default() });
     a.go(View::Settings);
     let sound = draw(&mut a, 136, 70);
-    assert!(sound.contains("EQ and effects bypassed") && !sound.contains("Sample rate limit"), "{sound}");
-    select_row(&mut a, |r| matches!(r, Row::Slider { target: Target::Level(_), .. }));
-    assert!(a.settings.step(true).is_empty(), "volume boost is bypassed");
+    assert!(sound.contains("EQ and effects bypassed") && sound.contains("Target loudness"), "{sound}");
+    assert!(!sound.contains("Compressor") && !sound.contains("Volume boost") && !sound.contains("Sample rate limit"), "{sound}");
 
     select_row(&mut a, |r| matches!(r, Row::Link { title, .. } if title == "Advanced"));
     let at = a.settings.row.at;
     key(&mut a, KeyCode::Enter);
     let advanced = draw(&mut a, 100, 25);
     assert!(advanced.contains("Sample rate limit") && !advanced.contains("Target loudness"), "{advanced}");
+    select_row(&mut a, |r| matches!(r, Row::Choice { target: Target::Setting(n), .. } if n == "compressor"));
+    assert!(a.settings.step(true).is_empty(), "compressor is bypassed");
+    select_row(&mut a, |r| matches!(r, Row::Slider { target: Target::Level(_), .. }));
+    assert!(a.settings.step(true).is_empty(), "volume boost is bypassed");
     select_row(&mut a, |r| matches!(r, Row::Toggle { switch: Switch::Setting(n), .. } if n == "soundBypass"));
     key(&mut a, KeyCode::Enter);
     assert_eq!(a.cmds.last(), Some(&Cmd::Setting("soundBypass".into(), "false".into())));

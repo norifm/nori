@@ -42,10 +42,14 @@
   let rev = $state(0);
   void sync.read();
   let query = $state("");
+  let advanced = $state(false);
+  // Keep the thumb, fill and label together during a drag. Commit only on change.
+  let preview = $state.raw<{ row: SettingRow; value: number }>();
   const searching = $derived(!!query.trim());
   $effect(() => {
     void route.visit;
     query = "";
+    if (route.arg !== "Sound") advanced = false;
   });
   const eqWords = $derived([
     W.equalizer, W.eq.graphic, W.eq.parametric, W.eq.headphones, "AutoEQ", W.eq.profiles, W.eq.presets,
@@ -67,24 +71,30 @@
     const version = name === "About" ? (JSON.parse(await ask<string>("about")) as { version: string }).version : "";
     // Only read other pages while finding a setting. Further keystrokes filter locally.
     const options = new Map<string, string[]>();
+    let advancedWords: string[] = [];
     if (index) {
       for (const n of names) {
         const groups = n === name ? sections : JSON.parse(await ask<string>("settings_page", n)) as SettingsSection[];
         const titles = groups.flatMap((s) => {
           const rows = shownRows(s);
           if (!rows.length) return [];
-          return [W.sections[s.id] ?? "", ...rows.flatMap(({ item }) => {
+          const words = rows.flatMap(({ item }) => {
             if (item.kind === "setting") return [label(item.name)];
             if (item.kind === "link") return item.to === "home-rows" ? [W.homeRowsPage] : item.to === "devices" ? [W.yourDevices, W.syncServer, W.syncPair, W.syncKeepCopy] : eqWords;
             if (item.kind === "stored") return [W.storedHere];
             return item.kind === "action" ? [W.clearLyrics] : [];
-          })];
+          });
+          if (s.id === "AdvancedOutput") {
+            advancedWords = [W.advanced, ...words];
+            return advancedWords;
+          }
+          return [W.sections[s.id] ?? "", ...words];
         });
         if (n === "Look") titles.push(W.settingNames.language, W.settingNames.theme, W.season, W.seasonFollow);
         options.set(n, titles);
       }
     }
-    return { names, sections, profiles, folders, supported, version, options };
+    return { names, sections, profiles, folders, supported, version, options, advancedWords };
   });
   /** The page open: on a wide screen the first while none is asked for. */
   const name = $derived(route.arg || (ui.wide ? "Servers" : ""));
@@ -95,8 +105,13 @@
   /** The page's sections the rows draw: Appearance is the look, drawn whole, then the row opening Home's rows. */
   const drawn = $derived((page.data?.sections ?? []).filter((s) => name !== "Look" || s.id === "Home"));
 
-  async function set(setting: string, value: string) {
-    await ask("setting", setting, value);
+  async function set(setting: string, value: string, drag?: typeof preview) {
+    if (!(await ask<boolean>("setting", setting, value).catch(() => false))) {
+      // An earlier change can finish while the next drag is in progress.
+      if (drag && preview === drag) preview = undefined;
+      ui.say(W.tryAgain);
+      return;
+    }
     if (setting === "season" || setting === "theme" || setting === "motion" || setting === "playlistNotes") await refreshTheme();
     if (setting === "language") await refreshLanguage();
     rev++;
@@ -307,6 +322,7 @@
   }
 
   const shownRows = (s: SettingsSection) => s.rows.filter((r) => r.shown);
+  const revealAdvanced = (group: HTMLElement) => group.scrollIntoView({ block: "nearest" });
   const label = (setting: string) => setting === "season" ? W.season : W.settingNames[setting] ?? setting;
   // The familiar abbreviation and the full name work even when the editor has a localized title.
   const term = $derived(/^(eq|equalizer)$/i.test(query.trim()) ? W.equalizer : query.trim());
@@ -318,7 +334,11 @@
     {#each results.rows as [key, title] (key)}
       {@const detail = page.data?.options.get(key)?.find((word) => word.toLocaleLowerCase().includes(term.toLocaleLowerCase())) ?? W.settingsPages[key]?.[1]}
       {@const editor = key === "Sound" && detail && eqWords.includes(detail)}
-      <a class="group-row" data-result={key} href={editor ? href("equalizer") : key === "Support" && !ui.wide ? href("support") : href("settings", key)} onclick={() => (query = "")}>
+      <a class="group-row" data-result={key} href={editor ? href("equalizer") : key === "Support" && !ui.wide ? href("support") : href("settings", key)}
+        onclick={() => {
+          advanced = key === "Sound" && !!detail && !!page.data?.advancedWords.includes(detail);
+          query = "";
+        }}>
         <Icon name={glyphs[key] ?? "settings"} /><span class="words">
           {editor ? W.equalizer : title}
           {#if detail}<span class="sub">{editor && detail === W.equalizer ? title : detail}</span>{/if}
@@ -461,12 +481,20 @@
   {#if name === "About" && page.data}<About version={page.data.version} />{/if}
   {#each drawn as sec (sec.id)}
     {@const rest = shownRows(sec)}
+    {@const expandable = sec.id === "AdvancedOutput"}
     {#if rest.length}
-      {#if !(rest.length === 1 && (sec.id === "Equalizer" || sec.id === name))}
+      {#if !expandable && !(rest.length === 1 && (sec.id === "Equalizer" || sec.id === name))}
         <div class="group-label">{W.sections[sec.id] ?? sec.id}</div>
       {/if}
-      <div class="group">
-        {#each rest as r, i (i)}{@render row(r)}{/each}
+      <div class="group" class:advanced={expandable} {@attach expandable && advanced ? revealAdvanced : undefined}>
+        {#if expandable}
+          <button class="group-row" aria-expanded={advanced} onclick={() => (advanced = !advanced)}>
+            <span class="words">{W.advanced}</span><Icon name={advanced ? "nav-arrow-up" : "nav-arrow-down"} />
+          </button>
+        {/if}
+        {#if !expandable || advanced}
+          {#each rest as r, i (i)}{@render row(r)}{/each}
+        {/if}
       </div>
     {/if}
   {/each}
@@ -526,20 +554,24 @@
         ><span class="words">{label(it.name)}</span><span class="value">{W.choice(it.name, it.value)}</span><Icon name="nav-arrow-right" /></button
       >
     {:else if it.type === "Level"}
+      {@const value = preview?.row === r ? preview.value : Number(it.value)}
+      {@const shown = W.level(it.name, value)}
       <div class="group-row level" class:under={r.depth > 0} class:off={!r.enabled} data-setting={it.name}>
         <span class="words">{label(it.name)}</span>
-        <span class="value">{W.level(it.name, Number(it.value))}</span>
+        <span class="value">{shown}</span>
         <input
           class="range"
           type="range"
           min={it.min}
           max={it.max}
           step={(it.max - it.min) / 24}
-          value={it.value}
-          style:--v="{((Number(it.value) - it.min) / (it.max - it.min || 1)) * 100}%"
+          {value}
+          style:--v="{((value - it.min) / (it.max - it.min || 1)) * 100}%"
           aria-label={label(it.name)}
+          aria-valuetext={shown}
           disabled={!r.enabled}
-          onchange={(e) => void set(it.name, e.currentTarget.value)}
+          oninput={(e) => (preview = { row: r, value: e.currentTarget.valueAsNumber })}
+          onchange={(e) => void set(it.name, e.currentTarget.value, preview)}
         />
       </div>
     {/if}
@@ -661,6 +693,10 @@
   .under {
     padding-left: 34px;
   }
+  .group.advanced {
+    margin-top: var(--gap-tight);
+    scroll-margin-bottom: calc(var(--bar-h) + var(--gap-section) + env(safe-area-inset-bottom));
+  }
   /* A profile's row: its mark, its words, the check on the one in use and its menu; the hairline from where
      its words start. A click anywhere else on it opens it. */
   .profile {
@@ -765,6 +801,13 @@
   }
   .level {
     flex-wrap: wrap;
+    row-gap: 0;
+    padding-block: 8px 4px;
+  }
+  @media (min-width: 720px) {
+    .level {
+      padding-right: 16px;
+    }
   }
   .stored {
     flex-wrap: wrap;
@@ -804,5 +847,6 @@
   }
   .level .range {
     width: 100%;
+    padding: 0;
   }
 </style>

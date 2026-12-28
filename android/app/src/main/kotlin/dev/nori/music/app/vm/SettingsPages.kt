@@ -745,7 +745,7 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
             SettingKind.CHOICE -> {
                 val options = spec.options.map { SettingOption(valueWords(name, it, spec.options), it) }
                 if (name == "season") seasons(key, title, options, value)
-                else if (chips) SettingRow.ChipChoice(key, name, title, detail(name), options, value, enabled)
+                else if (chips) SettingRow.ChipChoice(key, name, title, if (!enabled && name == "headphoneSound") "" else detail(name), options, value, enabled)
                 else SettingRow.Choice(key, name, title, options, value, options.firstOrNull { it.value == value }?.label ?: valueWords(name, value, spec.options), enabled)
             }
             SettingKind.FLAGS -> SettingRow.Flags(key, name, title, detail(name), spec.options.map { SettingOption(valueWords(name, it, spec.options), it) }, value, enabled)

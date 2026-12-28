@@ -2910,9 +2910,12 @@ mod tests {
         let page = |f: &Facts| rows(&p, f, &Kinds::builtin(), &Plugged::default(), tab, OCTOBER);
         let closed = page(&f);
         assert!(closed.iter().any(|r| r.name == ADVANCED_OUTPUT && r.fold == Fold::Shut));
-        assert!(!closed.iter().any(|r| r.name == "soundBypass"));
+        assert!(!closed.iter().any(|r| matches!(r.name.as_str(), "compressor" | "volumeBoostDb" | "soundBypass")));
         assert!(closed.iter().any(|r| r.name == EQUALIZER && r.detail == "EQ and effects bypassed"));
-        assert!(closed.iter().any(|r| r.name == "volumeBoostDb" && !r.enabled));
+        for (query, key) in [("compressor", "compressor"), ("volume boost", "volumeBoostDb")] {
+            let found = matching_groups(&p, &f, &Kinds::builtin(), &Plugged::default(), query, OCTOBER);
+            assert!(found.iter().any(|r| r.name == key && !r.enabled));
+        }
         for (query, key) in [("sample rate", "maxRate"), ("High quality output", "hiRes"), ("No processing", "soundBypass")] {
             let found = matching_groups(&p, &f, &Kinds::builtin(), &Plugged::default(), query, OCTOBER);
             assert!(found.iter().any(|r| r.name == key && r.enabled));
@@ -2920,6 +2923,8 @@ mod tests {
         f.advanced_output_open = true;
         let open = page(&f);
         assert!(open.iter().any(|r| r.name == ADVANCED_OUTPUT && r.fold == Fold::Open));
+        assert!(open.iter().any(|r| r.name == "volumeBoostDb" && !r.enabled));
+        assert!(open.iter().any(|r| r.name == "compressor" && !r.enabled));
         assert!(open.iter().any(|r| r.name == "soundBypass" && r.on && r.enabled));
     }
 
@@ -2937,8 +2942,10 @@ mod tests {
         assert_eq!(drawn("autoFill"), (SEGMENTS, false, true));
         assert_eq!(drawn("autoFillBasis"), (CHOICE, true, false), "autoplay stopped: its basis stays, in a step, unable to act");
         assert_eq!(drawn("autoFillRemote"), (TOGGLE, true, false));
+        assert_eq!(drawn("headphoneSound"), (SEGMENTS, false, true));
         assert_eq!(drawn("replayGain"), (SEGMENTS, false, true));
-        assert_eq!(drawn("loudnessLevel"), (SEGMENTS, true, false), "leveling off: its level stays, chips in a step");
+        assert_eq!(drawn("loudnessLevel"), (CHOICE, true, false), "leveling off: the nested target menu stays disabled");
+        assert_eq!(drawn("compressor"), (CHOICE, false, true));
         let model = lines(vec![("Up next".into(), rows.into_iter().filter(|r| r.name == "autoFillBasis").collect())], &p, &facts, OCTOBER);
         assert_eq!((model[1].nested, model[1].chosen), (true, 0), "the value kept while it can't act: Similar music");
     }

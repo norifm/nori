@@ -1252,6 +1252,30 @@ if (!only || only.includes("about")) {
   expect(text.includes("Permission is hereby granted"), "a credit shows its license's text");
 }
 
+if (!only || only.includes("sound")) {
+  await hash("#/settings/Sound", "settings");
+  const advanced = ".advanced > button[aria-expanded]";
+  const boost = "[data-setting=volumeBoostDb]";
+  await page.waitForSelector(advanced);
+  expect(!!(await page.$("button.under[data-setting=loudnessLevel]")) && !(await page.$(boost)), "Sound nests target loudness and starts with Advanced closed");
+  await page.click(advanced);
+  await page.waitForSelector("button[data-setting=compressor]");
+  expect(await page.$eval(boost, (row) => {
+    const slider = row.querySelector("input").getBoundingClientRect();
+    return slider.left === row.querySelector(".words").getBoundingClientRect().left && slider.right === row.querySelector(".value").getBoundingClientRect().right;
+  }), "the volume boost slider aligns with its label and value");
+  await page.click(advanced);
+  await page.waitForSelector(boost, { hidden: true });
+
+  // A result inside the closed group reveals it, including when searching from a different page.
+  await hash("#/settings/Playing", "settings");
+  await page.type(".page-head .find input", "Compressor");
+  await page.waitForFunction(() => document.querySelector("[data-result=Sound] .sub")?.textContent === "Compressor");
+  await page.click("[data-result=Sound]");
+  await page.waitForSelector(boost, { visible: true });
+  expect(await page.$eval(advanced, (b) => b.ariaExpanded === "true"), "finding the compressor opens Advanced");
+}
+
 if (!only || only.includes("language")) {
   // The language picked is the one the page speaks, and the core's plural rule comes with it: Polish
   // counts 22 as "few" and 112 as "many". System follows the browser's language again.

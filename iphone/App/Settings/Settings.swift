@@ -267,14 +267,16 @@ struct SettingRow: View {
     }
 
     @ViewBuilder private func setting(_ title: String) -> some View {
-        let options = item["options"] as? [String] ?? [], detail = name == "autoMix" && item["costs"] as? Bool != true ? "" : SettingWords.detail(name)
+        let options = item["options"] as? [String] ?? []
+        let omitDetail = (name == "autoMix" && item["costs"] as? Bool != true) || (name == "headphoneSound" && row["enabled"] as? Bool == false)
+        let detail = omitDetail ? "" : SettingWords.detail(name)
         switch item["type"] as? String {
         case "Switch": SwitchRow(title: title, detail: detail, indent: indent, on: value == "true") { set($0 ? "true" : "false") }
         case "Level":
             let min = (item["min"] as? NSNumber)?.doubleValue ?? 0, max = (item["max"] as? NSNumber)?.doubleValue ?? 1, now = level ?? Double(value) ?? min
             VStack(alignment: .leading, spacing: 2) {
                 Text("\(title): \(now <= 0 ? SettingWords.off : String(format: "+%.1f dB", now))").type(13, .medium).opacity(row["enabled"] as? Bool == false ? 0.38 : 1)
-                NoriSlider(value: now, range: min...max, step: 0.5) { if $0 != level { level = $0; Setting.set(name, String($0)) } } ended: { level = nil; changed() }.accessibilityLabel(title)
+                NoriSlider(value: now, range: min...max, step: 0.5, insetThumb: true) { if $0 != level { level = $0; Setting.set(name, String($0)) } } ended: { level = nil; changed() }.accessibilityLabel(title)
             }
             .padding(.horizontal, Space.groupInset).padding(.top, 10)
         case "Flags":
@@ -401,18 +403,23 @@ struct SettingRow: View {
 /// What a meter reads, on its beat while the page is on the screen.
 struct Metered<Content: View>: View {
     let compressor: Bool
+    var active = true
     @ViewBuilder let content: (Double) -> Content
     @Environment(\.scenePhase) private var phase
     var body: some View {
-        TimelineView(.animation(minimumInterval: 0.12, paused: phase != .active || PlayerSheet.shared.stands || !Nori.shared.now.playing)) { _ in content(Double(nori_ios_meter(compressor ? 1 : 0))) }
+        TimelineView(.animation(minimumInterval: 0.12, paused: !active || phase != .active || PlayerSheet.shared.stands || !Nori.shared.now.playing)) { _ in
+            content(active ? Double(nori_ios_meter(compressor ? 1 : 0)) : 0)
+        }
     }
 }
 
 /// What the compressor takes off now; the bar's whole width is 20 dB.
 private struct Compressing: View {
     @Environment(\.look) private var look
+    @Environment(\.isEnabled) private var enabled
+    @State private var visible = false
     var body: some View {
-        Metered(compressor: true) { db in
+        Metered(compressor: true, active: visible && enabled) { db in
             VStack(alignment: .leading, spacing: 6) {
                 Text(db > 0.05 ? LF("Compressing: −%1$@ dB", String(format: "%.1f", db)) : L("Not compressing now")).type(12, .medium).foregroundStyle(db > 0.05 ? look.text : look.soft)
                 GeometryReader { g in
@@ -422,6 +429,7 @@ private struct Compressing: View {
             }
         }
         .padding(.leading, Space.groupInset + 20).padding(.trailing, Space.groupInset).padding(.vertical, 8)
+        .onScrollVisibilityChange(threshold: 0.01) { visible = $0 }
         .accessibilityElement(children: .combine)
     }
 }
