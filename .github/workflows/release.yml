@@ -65,7 +65,6 @@ jobs:
   # The core for each ABI on its own runner, side by side: each is a whole-program optimized build of its own.
   android-rust:
     needs: resolve
-    # nightly.yml's Ubuntu: a build script it cached needs the same glibc.
     runs-on: ubuntu-24.04
     strategy:
       matrix:

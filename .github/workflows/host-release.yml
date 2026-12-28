@@ -478,7 +478,7 @@ jobs:
           mkdir -p build/compiled
           python3 release-tooling/tools/host-release/linux.py --prepare-flatpak --arch x86_64 &
           fp_prep=$!
-          release-tooling/.github/actions/wait-artifacts.sh build/compiled '^linux-x86_64-compile$' unsigned-linux-x86_64
+          release-tooling/.github/actions/wait-artifacts.sh build/compiled 'linux-x86_64-compile$' unsigned-linux-x86_64
           wait "$fp_prep"
           chmod +x build/compiled/nori-desktop build/compiled/nori-cli
           release-tooling/tools/host-release.sh --native --no-test --package-only --workspace "$PWD" --platform linux-x86_64 --binaries "$PWD/build/compiled" --output build/host-release
