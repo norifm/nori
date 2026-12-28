@@ -16,12 +16,14 @@
   import { come, go, settle } from "./motion";
   import { Near } from "./near.svelte";
 
-  let { albums = [], artists = [], playlists = [], mosaics = [], row = false, libraryOnly = false, sub, children }: { albums?: Album[]; artists?: Artist[]; playlists?: Playlist[]; mosaics?: string[][]; row?: boolean; libraryOnly?: boolean; sub?: (a: Album) => string; children?: Snippet } = $props();
+  let { albums = [], artists = [], playlists = [], mosaics = [], row = false, stationary = false, libraryOnly = false, sub, children }: { albums?: Album[]; artists?: Artist[]; playlists?: Playlist[]; mosaics?: string[][]; row?: boolean; stationary?: boolean; libraryOnly?: boolean; sub?: (a: Album) => string; children?: Snippet } = $props();
   const near = new Near(() => (row ? 0 : albums.length), ".cell");
-  /** A long grid's cards come and go as it scrolls: they stand where they are at once. */
-  const settled: typeof settle = (node, places) => (near.long ? { duration: 0 } : settle(node, places));
-  const came: typeof come = (node) => (near.long ? { duration: 0 } : come(node));
-  const went: typeof go = (node) => (near.long ? { duration: 0 } : go(node));
+  // Home updates the contents of each slot so a reorder keeps the focused link
+  // and the scroll snap target in place. Card fades only the contents.
+  // A long grid's cards still appear directly as it scrolls.
+  const settled: typeof settle = (node, places) => (stationary || near.long ? { duration: 0 } : settle(node, places));
+  const came: typeof come = (node) => (stationary || near.long ? { duration: 0 } : come(node));
+  const went: typeof go = (node) => (stationary || near.long ? { duration: 0 } : go(node));
 </script>
 
 {#if children}
@@ -35,18 +37,18 @@
 {/if}
 
 {#snippet cells()}
-  {#each artists as a, ki (keyAt(artists, ki, (a) => itemKey(a.id, a)))}
+  {#each artists as a, ki (stationary ? ki : keyAt(artists, ki, (a) => itemKey(a.id, a)))}
     <!-- How many albums: two artists of one name are told apart. -->
-    <div class="cell" inert={libraryOnly && !!a.isExternal} animate:settle in:come out:go><Card href={itemHref("artist", a.id, a)} kind="artist" id={a.id} cover={a.cover} title={a.name} sub={a.albumCount ? W.albumCount(a.albumCount) : ""} round fallback="user" remote={a.isExternal} kept={a} mark={sources.mark(a)} onopen={() => know("artist", a)} /></div>
+    <div class="cell" inert={libraryOnly && !!a.isExternal} animate:settled in:came out:went><Card {stationary} href={itemHref("artist", a.id, a)} kind="artist" id={a.id} cover={a.cover} title={a.name} sub={a.albumCount ? W.albumCount(a.albumCount) : ""} round fallback="user" remote={a.isExternal} kept={a} mark={sources.mark(a)} onopen={() => know("artist", a)} /></div>
   {/each}
-  {#each row ? albums.map((_, at) => ({ at, gap: 0, nth: 0 })) : near.pieces as p (p.gap ? `gap:${p.nth}` : keyAt(albums, p.at, (a) => itemKey(a.id, a)))}
+  {#each row ? albums.map((_, at) => ({ at, gap: 0, nth: 0 })) : near.pieces as p (stationary ? p.at : p.gap ? `gap:${p.nth}` : keyAt(albums, p.at, (a) => itemKey(a.id, a)))}
     {@const a = albums[p.at]}
-    <div class={p.gap ? "gap" : "cell"} style:height={p.gap ? near.tall(p) : undefined} data-piece={p.at} inert={!!p.gap || (libraryOnly && !!a.isExternal)} animate:settled in:came out:went>{#if !p.gap}<Card href={itemHref("album", a.id, a)} kind="album" id={a.id} cover={a.cover} title={a.name} sub={sub ? sub(a) : (a.subtitle ?? a.artist)} remote={a.isExternal} kept={a} mark={sources.mark(a)} onopen={() => know("album", a)} />{/if}</div>
+    <div class={p.gap ? "gap" : "cell"} style:height={p.gap ? near.tall(p) : undefined} data-piece={p.at} inert={!!p.gap || (libraryOnly && !!a.isExternal)} animate:settled in:came out:went>{#if !p.gap}<Card {stationary} href={itemHref("album", a.id, a)} kind="album" id={a.id} cover={a.cover} title={a.name} sub={sub ? sub(a) : (a.subtitle ?? a.artist)} remote={a.isExternal} kept={a} mark={sources.mark(a)} onopen={() => know("album", a)} />{/if}</div>
   {/each}
-  {#each playlists as p, ki (keyAt(playlists, ki, (p) => itemKey(p.id, p)))}
+  {#each playlists as p, ki (stationary ? ki : keyAt(playlists, ki, (p) => itemKey(p.id, p)))}
     {@const count = p.songCount ? W.songCount(p.songCount) : (p.comment ?? "")}
     {@const subText = p.shared && p.owner ? (count ? `${p.owner} · ${count}` : p.owner) : count}
-    <div class="cell" inert={libraryOnly && !!p.remote} animate:settle in:come out:go><Card href={itemHref("playlist", p.id, p)} kind="playlist" id={p.id} cover={p.cover} mosaic={mosaics[ki]} title={p.name} sub={subText} fallback="playlist" editable={!!p.editable} remote={p.remote} kept={p} mark={sources.mark(p)} onopen={() => know("playlist", p)} /></div>
+    <div class="cell" inert={libraryOnly && !!p.remote} animate:settled in:came out:went><Card {stationary} href={itemHref("playlist", p.id, p)} kind="playlist" id={p.id} cover={p.cover} mosaic={mosaics[ki]} title={p.name} sub={subText} fallback="playlist" editable={!!p.editable} remote={p.remote} kept={p} mark={sources.mark(p)} onopen={() => know("playlist", p)} /></div>
   {/each}
 {/snippet}
 
