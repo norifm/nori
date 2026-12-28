@@ -12,6 +12,8 @@
 # (tools/wasm-clang.sh finds one).
 # `web/build.sh --shell` builds the shell again over the modules already in web/dist/pkg.
 # `web/build.sh --check` skips release LTO and precompression, and runs wasm-opt at -O0.
+# NORI_WEB_SIDE_BY_SIDE=1 compiles the modules at the same time, each in a target of its own (CI): most of a
+# module's build waits for one core. It skips the queue for builds, so it is for a machine with nothing else to do.
 set -euo pipefail
 shell_only=false
 check_only=false
@@ -60,11 +62,17 @@ cp "$root/crates/beat-model/solo.weights" "$dist/pkg/"
 # Vector instructions: a browser that lets nori open its databases' files has them, both are from March 2023 or before.
 export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="-C target-feature=+simd128"
 
+side_by_side=false
+if [[ ${NORI_WEB_SIDE_BY_SIDE:-} == 1 ]]; then side_by_side=true; fi
+queue=(python3 "$root/tools/with-resource.py" build)
+if $side_by_side; then queue=(env); fi
+
 # One module: `name` built from `package` with cargo's `flags`.
 module() {
-  local name="$1" package="$2"; shift 2
-  python3 "$root/tools/with-resource.py" build cargo build --profile web --target wasm32-unknown-unknown -p "$package" "$@"
-  bind_copy "$name" "$root/target/wasm32-unknown-unknown/web/${package//-/_}.wasm"
+  local name="$1" package="$2" target="$root/target"; shift 2
+  if $side_by_side; then target+="/web-$name"; fi
+  "${queue[@]}" cargo build --profile web --target wasm32-unknown-unknown --target-dir "$target" -p "$package" "$@"
+  bind_copy "$name" "$target/wasm32-unknown-unknown/web/${package//-/_}.wasm"
 }
 
 # Nori's rhythm model, and letters.wasm, which places the words of lyrics nobody timed: built for speed, in a target
@@ -73,7 +81,7 @@ rhythm() {
   local fast=3
   if $check_only; then fast=0; fi
   CARGO_PROFILE_WEB_OPT_LEVEL=$fast \
-    python3 "$root/tools/with-resource.py" build cargo build --profile web --target wasm32-unknown-unknown --target-dir "$root/target/web-rhythm" -p nori-web-rhythm -p nori-web-letters
+    "${queue[@]}" cargo build --profile web --target wasm32-unknown-unknown --target-dir "$root/target/web-rhythm" -p nori-web-rhythm -p nori-web-letters
   bind_copy rhythm "$root/target/web-rhythm/wasm32-unknown-unknown/web/nori_web_rhythm.wasm"
   bind_copy letters "$root/target/web-rhythm/wasm32-unknown-unknown/web/nori_web_letters.wasm"
 }
@@ -88,6 +96,16 @@ bind_copy() {
   # Cargo overwrites the player with the core. Bind a copy while it compiles.
   cp "$wasm" "$dist/pkg/$name.wasm"
   bind_module "$name" "$dist/pkg/$name.wasm" &
+  jobs+=("$!")
+}
+
+# Builds one of the modules while the script goes on.
+beside() {
+  (
+    jobs=()
+    "$@"
+    for job in "${jobs[@]}"; do wait "$job"; done
+  ) &
   jobs+=("$!")
 }
 
@@ -143,22 +161,28 @@ if $shell_only; then
   build_shell
 else
   # Vite leaves dist/pkg intact. Type-check after all four declarations are ready.
-  (prepare_shell; build_shell) &
+  (
+    prepare_shell
+    build_shell
+    if ! $check_only; then "$here/compress.sh" "$dist" "$previous" ./assets; fi
+  ) &
   jobs=("$!")
+  run=
+  if $side_by_side; then run=beside; fi
   # Let the largest module optimize and compress while Cargo builds the smaller ones.
-  module player nori-web --config "$fast"
-  module core nori-web --no-default-features
-  module codecs nori-web-codecs
-  rhythm
+  $run module player nori-web --config "$fast"
+  $run module core nori-web --no-default-features
+  $run module codecs nori-web-codecs
+  $run rhythm
   for job in "${jobs[@]}"; do wait "$job"; done
   typecheck &
   checker=$!
 fi
 
 # The service worker keeps this build's shell and modules, under the hash of them all.
-# Not the plugin host's generator and worker, fetched only with a plugin, nor the fonts past Latin,
-# kept once a page needs them.
-kept=$(cd "$dist" && ls index.html decoder.js $(ls assets/* | grep -Ev 'js-component-bindgen|/(install|runner|hls)-|-rest-') pkg/core.js pkg/core.wasm pkg/player.js pkg/player.wasm pkg/codecs.js pkg/codecs.wasm)
+# Not the compressed twins, nor the plugin host's generator and worker, fetched only with a plugin,
+# nor the fonts past Latin, kept once a page needs them.
+kept=$(cd "$dist" && ls index.html decoder.js $(ls assets/* | grep -Ev '\.(br|gz)$|js-component-bindgen|/(install|runner|hls)-|-rest-') pkg/core.js pkg/core.wasm pkg/player.js pkg/player.wasm pkg/codecs.js pkg/codecs.wasm)
 build=$(cd "$dist" && cat $kept pkg/rhythm.js pkg/rhythm.wasm pkg/letters.js pkg/letters.wasm pkg/solo.weights | python3 -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest()[:16])')
 files=$(printf '%s\n' $kept | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read().split()))')
 sed -i.bak -e "s|__BUILD__|$build|" -e "s|__FILES__|$files|" "$dist/sw.js" && rm "$dist/sw.js.bak"

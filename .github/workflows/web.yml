@@ -44,23 +44,23 @@ env:
   # Cargo's jobs on the runner; a developer's machine uses all its cores.
   CARGO_BUILD_JOBS: '4'
 jobs:
-  # One runner for the four modules. On a runner each they compiled in half the time, but waited longer than that
-  # for the runners: the repository gets 20 at once, for everything.
+  # One runner for the four modules, which it compiles side by side. On a runner each they waited longer than they
+  # compiled: the repository gets 20 at once, for everything. An ARM runner compiles faster than an x86-64 one.
   build:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 40
     env:
-      RUSTC_WRAPPER: ''
+      NORI_WEB_SIDE_BY_SIDE: '1'
     steps:
       - name: The Support page's service is set
         run: |
           test -n "$NORI_SUPPORT_URL" && test -n "$NORI_STRIPE_KEY" ||
             { echo "::error::Set the repository variables NORI_SUPPORT_URL and NORI_STRIPE_KEY: without them the apps have no Support page"; exit 1; }
       - uses: actions/checkout@v7
-      - uses: Swatinem/rust-cache@v2
+      # Holds the workspace's crates too, so a merge compiles only what it changed and what depends on that.
+      - uses: ./.github/actions/cargo-cache
         with:
-          key: web
-          save-if: ${{ github.ref == 'refs/heads/master' }}
+          name: web-build
       - uses: ./.github/actions/web-toolchain
       - run: web/build.sh
       # With the .br and .gz twins, which the image serves.
@@ -84,6 +84,9 @@ jobs:
           if-no-files-found: error
           overwrite: true
           retention-days: 1
+      - uses: ./.github/actions/cargo-cache-save
+        with:
+          complete: true
 
   # Beside the deploy, which does not wait for it.
   image:
@@ -109,8 +112,18 @@ jobs:
         with:
           name: web-files
           path: web/dist
+      # The relay is pinned, so its two binaries are compiled once and then come from the cache.
       - uses: docker/build-push-action@v7
         with:
+          context: web
+          target: relay
+          platforms: linux/amd64,linux/arm64
+          outputs: type=cacheonly
+          cache-from: type=gha,scope=web-relay
+          cache-to: type=gha,scope=web-relay
+      - uses: docker/build-push-action@v7
+        with:
+          cache-from: type=gha,scope=web-relay
           context: web
           platforms: linux/amd64,linux/arm64
           push: true
