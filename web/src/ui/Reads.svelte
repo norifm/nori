@@ -4,14 +4,13 @@
   // in; once `ready`, what follows this place fades in over the sketch as it fades out, and nothing moves.
   // An answer inside the quick-load time is simply there. nori's Motion setting asking for less makes each
   // change direct. Its place is a box of no height, so the page's margins and its own rules run as before.
-  // `line`: only the line under a known hero's name (Sketch's `line`).
   import { tick } from "svelte";
   import { fade } from "svelte/transition";
   import { ask } from "../rpc";
   import Sketch, { type Part } from "./Sketch.svelte";
   import { motion, still } from "./motion";
 
-  let { ready, reading, known = false, line = false, compact = false }: { ready: boolean; reading: string; known?: boolean; line?: boolean; compact?: boolean } = $props();
+  let { ready, reading, known = false, compact = false }: { ready: boolean; reading: string; known?: boolean; compact?: boolean } = $props();
 
   let at = $state<HTMLElement>();
   /** The read outlasted the quick-load time: the sketch shows, and the answer will fade in over it. */
@@ -21,7 +20,7 @@
     parts = undefined;
     let gone = false;
     const wait = setTimeout(async () => {
-      const json = line ? "[]" : await ask<string>("sketch", reading, known).catch(() => null);
+      const json = await ask<string>("sketch", reading, known).catch(() => null);
       if (!gone && json) parts = JSON.parse(json);
     }, motion.quickLoadMs);
     return () => {
@@ -40,7 +39,7 @@
 </script>
 
 <div class="reads" class:compact={compact && !ready} bind:this={at}>
-  {#if parts && !ready}<div class="sketch" transition:fade={shown()}><Sketch {parts} {line} {compact} /></div>{/if}
+  {#if parts && !ready}<div class="sketch" transition:fade={shown()}><Sketch {parts} {compact} /></div>{/if}
 </div>
 
 <style>

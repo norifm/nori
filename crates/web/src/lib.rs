@@ -1844,12 +1844,6 @@ impl Nori {
         Ok(Value::from(sketch(reading(&page)?, known).into_iter().map(part).collect::<Vec<_>>()).to_string())
     }
 
-    /// Whether page `page`, its head known, holds the line under its name with a placeholder until its
-    /// answer (`sketch::head_line_awaited`).
-    pub fn head_line_awaited(&self, page: String) -> Result<bool, JsValue> {
-        Ok(nori_core::sketch::head_line_awaited(reading(&page)?))
-    }
-
     /// What row `index` of a playlist of `songs` songs offers to change, in order (`menus::playlist_edits`),
     /// by name; nothing unless the account may change it, and no moves unless its rows show in its own order
     /// (`own_order`).

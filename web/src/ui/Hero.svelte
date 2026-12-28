@@ -49,7 +49,7 @@
     {#if by}<div class="by">{@render by()}</div>{/if}
     <!-- What the list holds fades in when the page's answer brings it, and from one count to the next.
          On a phone it moves into the list head under the transport row, matching Android and iOS. -->
-    {#if ui.wide && (label || pending)}<div class="label">{#key label}<span in:fade={{ duration: still() ? 0 : motion.fadeMs }}>{label || "\u00a0"}</span>{/key}</div>{/if}
+    {#if ui.wide && (label || pending || page?.kind === "Playlist")}<div class="label">{#key label}<span in:fade={{ duration: still() ? 0 : motion.fadeMs }}>{label || "\u00a0"}</span>{/key}</div>{/if}
     <div class="hero-actions">
       <button class="pill" disabled={!playable && !play.toggles} data-key-play onclick={() => play.press(() => onplay(false))}><Icon name={play.pausing ? "pause-solid" : "play-solid"} />{play.pausing ? W.pause : W.play}</button>
       <button class="pill quiet shuffle" disabled={!playable} data-key-shuffle aria-label={W.shuffle} title={W.shuffle} onclick={() => onplay(true)}><Icon name="shuffle" /><span>{W.shuffle}</span></button>

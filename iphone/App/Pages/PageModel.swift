@@ -102,6 +102,7 @@ final class PageModel {
         return k.hasPrefix("downloaded") ? k.dropFirst("downloaded".count).lowercased() : k
     }
     var ofArtist: Bool { kind == NORI_PAGE_ARTIST || kind == NORI_PAGE_DOWNLOADED_ARTIST }
+    var ofPlaylist: Bool { kind == NORI_PAGE_PLAYLIST || kind == NORI_PAGE_DOWNLOADED_PLAYLIST }
     var numbered: Bool { kind == NORI_PAGE_ALBUM || kind == NORI_PAGE_DOWNLOADED_ALBUM }
 
     func reload() {

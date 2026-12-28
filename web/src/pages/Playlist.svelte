@@ -5,6 +5,8 @@
   // it (the core's `playlist_editable`). Deleting asks first. Its head shows at once from what the card that
   // opened it knew (`known`).
   import { onDestroy, untrack } from "svelte";
+  import { fade } from "svelte/transition";
+  import { motion, still } from "../ui/motion";
   import { ask, readShowing } from "../rpc";
   import { hostConfig } from "../state/hostConfig.svelte";
   import { known } from "../state/known";
@@ -30,7 +32,7 @@
   import SongList from "../ui/SongList.svelte";
 
   let { id, source, mixed = false }: { id: string; source?: string; mixed?: boolean } = $props();
-  type PlaylistRead = { profile: string; m3u?: boolean; playlist: Playlist; songs: Song[]; seconds: number; total: number; filling: boolean; imported: boolean };
+  type PlaylistRead = { profile: string; m3u?: boolean; playlist: Playlist; note?: string | null; songs: Song[]; seconds: number; total: number; filling: boolean; imported: boolean };
   /** `marks`: the favorites (`library.marks`) it was read after. */
   type Shown = PlaylistRead & { tools: string[]; marks: number };
   const page = reading(
@@ -100,12 +102,6 @@
   /** The songs as shown; the playlist's own order while its row edits move them where they are seen. */
   const shownSongs = $derived(ordered?.rows ?? []);
   const ownOrder = $derived(ordered?.order?.own ?? true);
-  // The description comes only with the page: its line's room is held with a placeholder until then
-  // (the core's `head_line_awaited`), and given back smoothly when there is none.
-  let lineAwaited = $state(false);
-  $effect(() => {
-    void ask<boolean>("head_line_awaited", "Playlist").then((a) => (lineAwaited = a));
-  });
   // A long list's filter (offered by the core's `filter_offered`), narrowing it by the core's `filter_rows`.
   let filter = $state("");
   let offered = $state(false);
@@ -206,8 +202,9 @@
       onplay={(s) => void player.play(shownSongs, 0, s, "Playlist", id, at.source)}
     >
       {#snippet by()}
-        {#if data?.playlist.comment}<span class="comment">{data.playlist.comment}</span>
-        {:else if lineAwaited}<span class="awaited" class:given={!!data || !!page.error}><Reads ready={!!data || !!page.error} reading="Playlist" known line /></span>{/if}
+        <span class="comment clip" title={data?.note ?? undefined}>
+          {#if data?.note}<span in:fade={{ duration: still() ? 0 : motion.fadeMs }}>{data.note}</span>{/if}
+        </span>
       {/snippet}
       {#snippet seal()}
         {#if remote.jam?.guest}{:else if seals}<Seal what="playlist" id={pl.id} source={at.source} on={playlistSeal(pl)} />{/if}
@@ -243,20 +240,11 @@
     justify-content: center;
     color: var(--ink2);
   }
+  /* Reserve the line before the first read, even when the playlist has no visible note. */
   .comment {
+    display: block;
+    height: 1lh;
     font-size: 15px;
     font-weight: 400;
-  }
-  .awaited {
-    display: block;
-    height: 1.25em;
-    overflow: hidden;
-    transition: height var(--move-ms) ease-out;
-  }
-  .awaited.given {
-    height: 0;
-  }
-  :global(.still) .awaited {
-    transition: none;
   }
 </style>

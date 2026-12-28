@@ -638,7 +638,7 @@ private fun PlaylistPage(
         title = playlist.name,
         // The page's own description: the card that opened it may carry another line there (a provider's, who made it).
         subtitle = remember(detail?.playlist?.comment, prefs.playlistNotes) { dev.nori.music.ffi.library.playlistDescription(detail?.playlist?.comment, prefs.playlistNotes) },
-        subtitleAwaited = detail == null && failed == null && remember { dev.nori.music.ffi.library.headLineAwaited(dev.nori.music.ffi.library.Reading.PLAYLIST) },
+        reserveSubtitle = true,
         onPlay = detail?.let { { actions.play(inOrder, from = from) } },
         onShuffle = detail?.let { { actions.shuffle(inOrder, from) } },
         awaitingPlay = detail == null && failed == null,

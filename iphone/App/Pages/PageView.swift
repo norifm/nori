@@ -43,12 +43,10 @@ struct PageView<Top: View, Lead: View>: View {
     /// A genre's or a decade's page has the Library's own lists, one at a time.
     private var scoped: Bool { [NORI_PAGE_GENRE, NORI_PAGE_DECADE].contains(page.kind) && page.sections.count > 1 }
     private var banner: Bool { [NORI_PAGE_GENRE, NORI_PAGE_DECADE].contains(page.kind) && Nori.shared.rules.indexed }
-    /// A playlist's page: in the order picked for it.
-    private var ordered: Bool { page.kind == NORI_PAGE_PLAYLIST || page.kind == NORI_PAGE_DOWNLOADED_PLAYLIST }
     private var scope: String { page.sections.contains { $0.key == listed } ? listed : page.sections.first?.key ?? "" }
 
-    /// Nothing for a picture: an artist without a photo, an album without a cover. An artist's row tells before the page answers.
-    private var bare: Bool { (page.answered || page.ofArtist) && page.cover.isEmpty && (page.head["covers"] as? [String] ?? []).isEmpty }
+    /// Artist and playlist rows can open without artwork. Use the same compact header while reading them.
+    private var bare: Bool { (page.answered || page.ofArtist || (page.ofPlaylist && !page.ref.title.isEmpty)) && page.cover.isEmpty && (page.head["covers"] as? [String] ?? []).isEmpty }
 
     /// A mix with no covers for a picture.
     private var tiled: Bool { page.kind == NORI_PAGE_MIX && page.answered && page.cover.isEmpty && (page.head["covers"] as? [String] ?? []).isEmpty }
@@ -437,7 +435,7 @@ struct PageView<Top: View, Lead: View>: View {
     }
 
     /// A playlist's songs are enough to turn around or look through.
-    private var turns: Bool { ordered && (page.head["findable"] as? Bool == true || !((page.head["sorts"] as? [String: Any])?["all"] as? [Any] ?? []).isEmpty) }
+    private var turns: Bool { page.ofPlaylist && (page.head["findable"] as? Bool == true || !((page.head["sorts"] as? [String: Any])?["all"] as? [Any] ?? []).isEmpty) }
 
     /// Over a playlist's songs: the order they show in, and Find where they are many.
     private var sorts: some View {

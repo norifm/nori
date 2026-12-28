@@ -89,8 +89,8 @@ fun HeroPage(
     item: String? = null,
     /** The artist line under the title, in ink; tapping it opens [onSubtitle]. */
     subtitle: String? = null,
-    /** The line under the title comes with the page's answer: its room is held with a placeholder until then. */
-    subtitleAwaited: Boolean = false,
+    /** Keep playlist titles level with album titles even when no description comes back. */
+    reserveSubtitle: Boolean = false,
     /** The title's size: Literata 27 for a record, larger for an artist. */
     titleSize: TextUnit = 27.sp,
     /** Keep square artist photos in frame without zooming to fill the extra space behind the title. */
@@ -204,10 +204,9 @@ fun HeroPage(
         }
         // Upright over a picture the title block rises into the melt, overlapping the picture's last rows.
         val rise = !wide && picture != null
-        // The room of the line under the title, from 0 (none) to 1: held while [subtitleAwaited], its words
-        // fading in over the placeholder when they come; given back smoothly when none come.
+        // A description can fade in without changing the title position or moving the playback controls.
         val subtitled = !subtitle.isNullOrEmpty()
-        val lineHeld = subtitled || subtitleAwaited
+        val lineHeld = subtitled || reserveSubtitle
         val subtitleLine = remember { androidx.compose.animation.core.Animatable(if (lineHeld) 1f else 0f) }
         LaunchedEffect(lineHeld) { subtitleLine.animateTo(if (lineHeld) 1f else 0f, AppMotion.move()) }
         val subtitleWords = remember { androidx.compose.animation.core.Animatable(if (subtitled) 1f else 0f) }
@@ -232,7 +231,6 @@ fun HeroPage(
                     },
                     Alignment.TopCenter,
                 ) {
-                    if (subtitleAwaited && !subtitled) SketchLine(subtitleStyle, 0.5f, Modifier.padding(top = 3.dp))
                     if (subtitled) Text(
                         subtitle.orEmpty(),
                         Modifier

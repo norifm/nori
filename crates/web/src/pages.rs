@@ -862,7 +862,11 @@ fn page(client: &Client, mut p: Page) -> Value {
         }),
         Page::Songs { v } => json!({ "songs": songs(core, &v) }),
         Page::Playlists { v } => json!({ "playlists": v.iter().map(|p| playlist(client, p)).collect::<Value>() }),
-        Page::PlaylistPage { v } => json!({ "playlist": playlist(client, &v.playlist), "m3u": nori_core::m3u::local_playlist_id(v.playlist.id.clone()), "songs": songs(core, &v.songs), "seconds": v.seconds, "total": v.total, "filling": v.filling, "imported": v.imported }),
+        Page::PlaylistPage { v } => json!({
+            "playlist": playlist(client, &v.playlist), "m3u": nori_core::m3u::local_playlist_id(v.playlist.id.clone()),
+            "note": nori_core::pages::playlist_description(v.playlist.comment.clone(), core.session.settings.in_effect(|p| p.playlist_notes)),
+            "songs": songs(core, &v.songs), "seconds": v.seconds, "total": v.total, "filling": v.filling, "imported": v.imported,
+        }),
         Page::StarredPage { v } => json!({ "artists": artists(core, &v.artists), "albums": albums(core, &v.albums), "songs": songs(core, &v.songs), "playlists": v.playlists.iter().map(|p| playlist(client, p)).collect::<Vec<_>>() }),
         Page::Genres { v } => json!({ "genres": v }),
         Page::Stations { v } => {

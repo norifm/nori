@@ -196,9 +196,8 @@ struct Hero: View {
     private var item: Item { Item(page.head.isEmpty ? ["t": page.ref.title, "c": page.ref.cover] : page.head) }
     private var kindName: String { page.subject }
 
-    /// Whether a line stands under the name.
-    /// A playlist's description comes only with the page: its room is held until then.
-    static func hasLine(_ page: PageModel) -> Bool { !line(page).isEmpty || page.kind == NORI_PAGE_PLAYLIST && !page.answered }
+    /// Keep a playlist's title level with an album's even when no description comes back.
+    static func hasLine(_ page: PageModel) -> Bool { page.ofPlaylist || !line(page).isEmpty }
     /// An album's artist or a playlist's description; nothing else has a line there.
     static func line(_ page: PageModel) -> String {
         if page.head.isEmpty { return page.ref.line }
@@ -269,6 +268,7 @@ struct Hero: View {
             }
             .buttonStyle(Pressed())
             .disabled(artist.isEmpty)
+            .accessibilityHidden(words.isEmpty)
         }
     }
 

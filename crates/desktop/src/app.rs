@@ -4489,7 +4489,7 @@ impl App {
         ui.set_page_seals(matches!(ask, PageAsk::Playlist(..)) && self.account());
         ui.set_page_title("".into());
         ui.set_page_sub("".into());
-        ui.set_page_sub_awaited(ask.reading().is_some_and(nori_core::sketch::head_line_awaited));
+        ui.set_page_playlist(matches!(ask, PageAsk::Playlist(..) | PageAsk::DownloadedPlaylist { .. }));
         ui.set_page_sub_artist("".into());
         ui.set_page_caption("".into());
         ui.set_page_art("".into());
@@ -20717,6 +20717,29 @@ pub(crate) mod tests {
         ui.set_page_reorderable(false);
         chord(&ui, &[Key::Alt], Key::DownArrow);
         assert_eq!(moves.borrow().len(), 2);
+    }
+
+    #[test]
+    fn playlist_title_stays_put_as_the_description_and_count_arrive() {
+        let ui = shown_window(1000.0, 720.0);
+        ui.set_view(View::Page);
+        ui.set_page_kind(PageLayout::List);
+        ui.set_page_playlist(true);
+        ui.set_page_title("Road trip".into());
+        ui.set_loading(true);
+        ui.show().unwrap();
+        let title_y = || {
+            settled(&ui);
+            i_slint_backend_testing::ElementHandle::find_by_element_id(&ui, "AppWindow::head-title").next().unwrap().absolute_position().y
+        };
+        let opening = title_y();
+        ui.set_loading(false);
+        assert_eq!(title_y(), opening);
+        ui.set_page_caption("12 songs".into());
+        for note in ["", "Late night driving", &"Long description ".repeat(20), ""] {
+            ui.set_page_sub(note.into());
+            assert_eq!(title_y(), opening);
+        }
     }
 
     #[test]
