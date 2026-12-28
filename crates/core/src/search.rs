@@ -665,6 +665,28 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn forgetting_a_recent_search_after_a_profile_merge_does_not_reveal_an_older_one() {
+        let dir = nori_testdir::TempDir::new("merged-searches");
+        let path = dir.join("nori.db").display().to_string();
+        let open = |id: &str| Core::new(path.clone(), id.into(), Default::default()).unwrap();
+        let home = open("home");
+        for i in 0..SEARCHES_KEPT {
+            home.db.lock().execute("INSERT INTO searches(server, query, ts) VALUES(sid(), ?1, ?2)", rusqlite::params![format!("query {i}"), i]).unwrap();
+        }
+        open("old").search_remember("blue".into()).unwrap();
+        open("separate").search_remember("blue".into()).unwrap();
+        crate::db::merge_server(&mut home.db.lock(), "old", "home").unwrap();
+
+        let shown = home.search_history().unwrap();
+        assert_eq!(shown.len(), SEARCHES_KEPT as usize);
+        assert_eq!(shown[0], "blue");
+        home.search_forget_one("blue".into()).unwrap();
+        drop(home);
+        assert_eq!(open("home").search_history().unwrap(), &shown[1..]);
+        assert_eq!(open("separate").search_history().unwrap(), ["blue"]);
+    }
+
+    #[test]
     fn stock_octo_previews_never_delay_or_replace_the_real_query() {
         use futures_util::FutureExt;
         for slow in ["query=Maphra", "query=nori-preview"] {

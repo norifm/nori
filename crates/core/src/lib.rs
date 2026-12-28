@@ -649,9 +649,19 @@ impl Core {
 
     /// Forgets one recent search.
     pub fn search_forget_one(&self, query: String) -> Result<()> {
-        self.db.lock().execute("DELETE FROM searches WHERE server=sid() AND query=?1", [query])?;
-        Ok(())
+        prune_searches(&self.db.lock(), Some(&query))
     }
+}
+
+// A profile merge or an older version can leave more searches than we show. Apply the limit
+// before removing a query so an older search cannot take its place on the next read.
+fn prune_searches(c: &Connection, forget: Option<&str>) -> Result<()> {
+    c.execute(
+        "WITH recent AS (SELECT query FROM searches WHERE server=sid() ORDER BY ts DESC LIMIT ?1)
+         DELETE FROM searches WHERE server=sid() AND query NOT IN (SELECT query FROM recent WHERE query IS NOT ?2)",
+        params![crate::search::SEARCHES_KEPT, forget],
+    )?;
+    Ok(())
 }
 
 impl Core {
@@ -930,8 +940,7 @@ impl Core {
     pub fn search_remember(&self, query: String) -> Result<()> {
         let c = self.db.lock();
         c.execute("INSERT OR REPLACE INTO searches(server, query, ts) VALUES(sid(), ?1, ?2)", params![query.trim(), db::now_ms()])?;
-        c.execute("DELETE FROM searches WHERE server=sid() AND query NOT IN (SELECT query FROM searches WHERE server=sid() ORDER BY ts DESC LIMIT ?1)", [crate::search::SEARCHES_KEPT])?;
-        Ok(())
+        prune_searches(&c, None)
     }
 }
 
