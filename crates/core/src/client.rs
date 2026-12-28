@@ -78,6 +78,13 @@ pub struct Client {
     pub(crate) covers: Arc<crate::covers::CoverNet>,
 }
 
+crosses_threads!(Client {
+    core, transport, profile, second, chosen_on, choosing, login_asking, login_tried, login_known, nets, lyrics,
+    prefetch, replaying, row_edits, dropped, car, autoeq_fetching, autoeq_failed_ms, labs_failed_ms,
+    kept_checked_ms, favourites_missed, syncing, sync_wanted, sync_asked, sync_whole, scrobbling, me, covers,
+    #[cfg(not(target_arch = "wasm32"))] guests_songs,
+});
+
 /// Changes made here the server has not taken.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
