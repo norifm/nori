@@ -5,7 +5,7 @@ use super::{
     AutoMixSettings, BandMove, DeckEq, Found, Levels, Records, Room, STEP, TrackAnalysis,
     TransitionKind, TransitionPlan, VOICE, Window, db, ear, moves, step, takeover,
 };
-use super::super::{arrange, harmony_fit, sung_cut_s, warp};
+use super::super::{harmony_fit, sung_cut_s, warp};
 
 struct Line {
     busy: usize,
@@ -114,8 +114,10 @@ pub(in super::super) fn resolve(
 }
 
 pub(in super::super) fn retry(
-    first: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSettings,
+    first: &TransitionPlan, alternatives: &mut super::super::Alternatives, s: &AutoMixSettings,
+    original_tempos: Option<&(TransitionPlan, Option<Found>)>,
 ) -> Option<(TransitionPlan, Option<Found>)> {
+    let (a, b, room) = (alternatives.a, alternatives.b, alternatives.room);
     let simple = |p: &TransitionPlan| p.bass_swap.is_some() && p.out_unsung_from_ms.is_none()
         && p.in_key.is_none() && p.in_loop.is_none() && p.out_loop.is_none() && p.roll.is_none()
         && p.held_back.is_none() && p.brake.is_none() && p.vocal_duck.is_none();
@@ -138,12 +140,14 @@ pub(in super::super) fn retry(
         let fits = harmony_fit(&a.tail.as_ref()?.harmony, &b.head.as_ref()?.harmony)?;
         if fits > 0.45 && super::lift(first, a, b, s.match_loudness)? > 0.0 { return None; }
     }
-    let trial = if natural {
-        AutoMixSettings { max_tempo_change_pct: 0.0, ..s.clone() }
-    } else {
-        AutoMixSettings { max_transition_s: 16.0, ..s.clone() }
+    // A forced bend and a buried line can both call for the same
+    // recorded tempos. Recheck that plan even after spending the retry.
+    let (mut other, found) = match (natural, original_tempos) {
+        (true, Some((_, Some(_)))) => return None,
+        (true, Some((plan, None))) => (plan.clone(), None),
+        (true, None) => alternatives.try_mix(&AutoMixSettings { max_tempo_change_pct: 0.0, ..s.clone() })?,
+        (false, _) => alternatives.try_mix(&AutoMixSettings { max_transition_s: 16.0, ..s.clone() })?,
     };
-    let (mut other, found) = arrange(Some(a), Some(b), room.out_dur, room.in_dur, &trial);
     if !simple(&other) || other.in_start_ms > first.in_start_ms + 4_000 || other.in_start_ms + 1_000 > lead
         || other.out_fade_end_ms - other.out_fade_start_ms < 1_500
         || other.out_fade_end_ms - other.in_delay_ms < 5_000
@@ -249,8 +253,9 @@ fn pass_riff(first: &TransitionPlan, records: &Records, voice: i64) -> Option<Tr
 }
 
 pub(in super::super) fn separate_parts(
-    first: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSettings, matched: Found,
+    first: &TransitionPlan, alternatives: &mut super::super::Alternatives, s: &AutoMixSettings, matched: Found,
 ) -> Option<(TransitionPlan, Option<Found>)> {
+    let (a, b, room) = (alternatives.a, alternatives.b, alternatives.room);
     let clear = |p: &TransitionPlan| p.in_loop.is_none() && p.out_loop.is_none() && p.roll.is_none()
         && p.held_back.is_none() && p.out_unsung_from_ms.is_none() && p.vocal_duck.is_none() && p.in_key.is_none();
     if first.kind != TransitionKind::BeatMatched || first.out_fade_end_ms - first.in_delay_ms < 24_000
@@ -258,9 +263,9 @@ pub(in super::super) fn separate_parts(
     let records = Records::new(a, b, s.match_loudness)?;
     let (voice, band) = competing_parts(first, &records)?;
     if voice < 3_000 || band < 1_000 { return None; }
-    let shorter = || {
+    let mut shorter = || {
         let trial = AutoMixSettings { max_transition_s: 14.0, ..s.clone() };
-        let (mut next, found) = arrange(Some(a), Some(b), room.out_dur, room.in_dur, &trial);
+        let (mut next, found) = alternatives.try_mix(&trial)?;
         if !clear(&next) || !matches!(next.kind, TransitionKind::BeatMatched | TransitionKind::ReverbWash)
             || next.in_start_ms > first.in_start_ms + STEP || next.out_fade_end_ms - next.in_delay_ms < 5_000
             || next.in_start_ms > b.vocal_start_ms || moves::enters_mid_line(b, next.in_start_ms as f64)
@@ -352,6 +357,40 @@ mod tests {
         b.head.as_mut().unwrap().parts.clear();
         assert!(!leaves_room(&m, &a, &b, false));
         assert!(competing_parts(&m, &Records::new(&a, &b, false).unwrap()).is_none());
+    }
+
+    #[test]
+    fn a_buried_line_can_use_the_tempo_trial_already_paid_for() {
+        use crate::automix::plan::{Alternatives, Search, blank};
+        use crate::types::{BassSwap, Glide};
+        let n = Edge::LEVELS;
+        let edge = |part: usize, note: usize| {
+            let mut parts = vec![160; 4 * n];
+            parts[part * n..(part + 1) * n].fill(24);
+            let mut harmony = vec![0.0; 12];
+            harmony[note] = 1.0;
+            Edge { parts, harmony, levels: vec![24; n], bass_percent: vec![25; n], mids: vec![26; n],
+                highs: vec![50; n], ..Edge::default() }
+        };
+        let a = TrackAnalysis { duration_ms: 60_000, lufs: -12.0, tail: Some(edge(ear::BAND, 0)), ..Default::default() };
+        let mut head = edge(VOICE, 1);
+        head.parts[VOICE * n..VOICE * n + 25].fill(160);
+        let b = TrackAnalysis { head: Some(head), tail: None, ..a.clone() };
+        let s = AutoMixSettings { max_transition_s: 20.0, ..Default::default() };
+        let room = Room::new(Some(&a), Some(&b), 60_000, 60_000, &s);
+        let mut trials = Alternatives { a: &a, b: &b, room, search: Search::Spent };
+        let mut first = blank(TransitionKind::BeatMatched, 40_000, 0, 20_000, String::new());
+        first.out_glide = Some(Glide { window: Window { start_ms: 0, end_ms: 2_000 }, to: 0.94 });
+        first.bass_swap = Some(BassSwap { at_ms: 6_000, len_ms: 200, cut_hz: 180.0 });
+        first.out_fade_start_ms = 15_000;
+        first.in_fade_end_ms = 2_000;
+        let mut wash = blank(TransitionKind::ReverbWash, 55_000, 0, 5_000, String::new());
+        wash.bass_swap = Some(BassSwap { at_ms: 2_000, len_ms: 200, cut_hz: 180.0 });
+        wash.in_fade_end_ms = 2_000;
+        wash.out_fade_start_ms = 3_000;
+        assert!(retry(&first, &mut trials, &s, None).is_none());
+        let (plan, _) = retry(&first, &mut trials, &s, Some(&(wash, None))).unwrap();
+        assert_eq!(plan.kind, TransitionKind::ReverbWash);
     }
 
     #[test]

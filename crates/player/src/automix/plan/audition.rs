@@ -156,11 +156,23 @@ pub(super) fn unaligned(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis
         after[i] = activity(new.db(m.in_start_ms + m.in_sample_ms(t as f64) as i64 - STEP / 2, 1)?, b.lufs);
     }
     let distance = pulse_distance(before, after)?;
-    if distance > 0.25 || landing(m, a, b, glide)?.lift < -4.0 { return None; }
+    if distance > 0.25 { return None; }
+    let lift = landing(m, a, b, glide)?.lift;
+    if lift < -6.0 { return None; }
     let h = ear::Ear::of(a, b)?.for_shuffle(m, !glide);
+    handoff_score(distance, lift, h)
+}
+
+fn handoff_score(distance: f32, lift: f64, h: ear::Heard) -> Option<f64> {
     if h.cut_s > 0.4 || h.voices_s > 0.6 || h.cost() > 20.0 { return None; }
-    // A modest alternative only. Never buy a fourth audition with it.
-    Some(0.9 - f64::from(distance.max(0.0)))
+    // A natural exchange can carry a groove without a big change in
+    // register. Require drums on the way in, drums and bass after the
+    // switch, and little simultaneous playing by the two bands.
+    if h.drive >= 0.75 && h.blend_s <= 0.6 && h.dip_db >= -5.0
+        && h.falls_db <= 2.0 && h.lull_s <= 1.0 && h.cut_s == 0.0 && h.voices_s == 0.0 {
+        return Some(0.9 + 0.6 * h.drive - f64::from(distance.max(0.0)));
+    }
+    (lift >= -4.0).then_some(0.9 - f64::from(distance.max(0.0)))
 }
 
 fn pulse_distance(mut a: [f32; 30], mut b: [f32; 30]) -> Option<f32> {
@@ -361,8 +373,9 @@ fn stronger(before: ear::Heard, after: ear::Heard) -> bool {
 /// This changes which cues can win, never truncates the first mix, and
 /// cannot feed the alternate back into the search.
 pub(super) fn try_phrase(
-    first: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSettings,
+    first: &TransitionPlan, alternatives: &mut super::Alternatives, s: &AutoMixSettings,
 ) -> Option<(TransitionPlan, Found)> {
+    let (a, b, room) = (alternatives.a, alternatives.b, alternatives.room);
     let plain = |m: &TransitionPlan| m.kind == TransitionKind::BeatMatched && m.bass_swap.is_some()
         && m.out_unsung_from_ms.is_none() && m.in_loop.is_none() && m.out_loop.is_none() && m.roll.is_none();
     if !plain(first) || first.duration_ms - first.in_delay_ms < 10_000 || !groove_available(b) { return None; }
@@ -375,7 +388,7 @@ pub(super) fn try_phrase(
     let max_len = if (60.0..100.0).contains(&b.intro_bpm) { 22_000 } else { 13_000 };
     if room.max_len <= max_len { return None; }
     let shorter = AutoMixSettings { max_transition_s: max_len as f32 / 1000.0, ..s.clone() };
-    let (mut other, found) = super::arrange(Some(a), Some(b), room.out_dur, room.in_dur, &shorter);
+    let (mut other, found) = alternatives.try_mix(&shorter)?;
     let found = found?;
     if !plain(&other) || other.in_key.is_some() || !stronger(before, ear.for_shuffle(&other, !s.match_loudness)) { return None; }
     let end = |m: &TransitionPlan| m.out_start_ms as f64 + m.out_held_ms();
@@ -1543,6 +1556,25 @@ mod tests {
         a.exit_ms -= 600;
         b.head.as_mut().unwrap().parts.clear();
         assert!(resolve(&a, &b, room).is_none());
+    }
+
+    #[test]
+    fn only_a_clear_groove_can_carry_a_quieter_exchange() {
+        let clean = ear::Heard { drive: 0.9, moment: 3.0, ..Default::default() };
+        let score = |h| handoff_score(0.1, -5.0, h);
+        assert!(score(clean).is_some_and(|s| s > 1.2));
+        for problem in [
+            ear::Heard { drive: 0.4, ..clean },
+            ear::Heard { blend_s: 2.0, ..clean },
+            ear::Heard { dip_db: -6.0, ..clean },
+            ear::Heard { falls_db: 3.0, ..clean },
+            ear::Heard { lull_s: 2.0, ..clean },
+            ear::Heard { cut_s: 0.2, ..clean },
+            ear::Heard { voices_s: 0.2, ..clean },
+        ] {
+            assert_eq!(score(problem), None);
+            assert!(handoff_score(0.1, 0.0, problem).is_none_or(|s| s <= 0.9));
+        }
     }
 
     #[test]

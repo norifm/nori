@@ -1,6 +1,5 @@
 //! Compare a crowded beat match with a shorter phrase at the original tempos.
-use super::{AutoMixSettings, Levels, Room, STEP, TrackAnalysis, TransitionKind, TransitionPlan, VOICE};
-use super::super::arrange;
+use super::{AutoMixSettings, Levels, STEP, TrackAnalysis, TransitionKind, TransitionPlan, VOICE};
 
 fn crowded(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> Option<bool> {
     let swap = m.bass_swap?;
@@ -75,27 +74,23 @@ fn trades_lines(m: &TransitionPlan, next: &TransitionPlan, a: &TrackAnalysis, b:
 /// Compare finished arrangements. The same alternative at the original
 /// tempos can address several problems, so plan it at most once.
 pub(in super::super) fn compare(
-    m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSettings, loose: bool,
-    extra: Option<&crate::automix::flow::Reserve>,
+    m: &TransitionPlan, alternatives: &mut super::super::Alternatives, s: &AutoMixSettings, loose: bool,
 ) -> Option<(TransitionPlan, Option<super::Found>)> {
+    let (a, b) = (alternatives.a, alternatives.b);
     let dense = crowded(m, a, b) == Some(true);
     let held = holds_line(m);
     let forced = loose && bends_both(m);
-    let other = if dense || forced || held {
-        if extra.is_some_and(|budget| !budget.take()) { return None; }
+    let trial = if dense || forced || held {
         let natural = AutoMixSettings { max_tempo_change_pct: 0.0, ..s.clone() };
-        let (next, found) = arrange(Some(a), Some(b), room.out_dur, room.in_dur, &natural);
-        found.is_none().then_some(next)
+        alternatives.try_mix(&natural)
     } else { None };
-    if dense && other.as_ref().is_some_and(|n| preserves_phrases(m, n, a, b)) {
-        let mut next = other?;
+    if dense && trial.as_ref().is_some_and(|(n, found)| found.is_none() && preserves_phrases(m, n, a, b)) {
+        let (mut next, _) = trial?;
         next.reason += ", separating a dense opening from the last verse";
         return Some((next, None));
     }
-    if extra.is_none() {
-        if let Some(retry) = super::verse::retry(m, a, b, room, s) { return Some(retry); }
-    }
-    let mut next = other?;
+    if let Some(retry) = super::verse::retry(m, alternatives, s, trial.as_ref()) { return Some(retry); }
+    let (mut next, None) = trial? else { return None };
     if forced && keeps_lines(m, &next, a, b) {
         next.reason = "trading phrases at the recorded tempos to avoid a forced beat match".into();
     } else if held && trades_lines(m, &next, a, b) && super::verse::leaves_room(&next, a, b, s.match_loudness) {

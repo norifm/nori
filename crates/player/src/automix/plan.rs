@@ -1384,14 +1384,16 @@ fn ease_out(p: &mut TransitionPlan, a: &TrackAnalysis) {
 
 /// The best mix on the beat over the other stretches of either end ([`other_grids`]), finished, when it is better than
 /// the one over the grids in use and nothing would be missed in it.
-fn other_stretches(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSettings, short_cause: &str, by_beats: bool, whole: (&TrackAnalysis, &TrackAnalysis)) -> Option<Matched> {
-    let (outs, incs) = (other_grids(a, true, room.loose), other_grids(b, false, room.loose));
-    if outs.is_empty() && incs.is_empty() {
+fn other_stretches(a: &TrackAnalysis, (b, incs): (&TrackAnalysis, &[TrackAnalysis]), room: Room, s: &AutoMixSettings, short_cause: &str, by_beats: bool, whole: (&TrackAnalysis, &TrackAnalysis)) -> Option<Matched> {
+    let outs = other_grids(a, true, room.loose);
+    // Smooth tries the original grids separately. The loose DJ pass
+    // includes them here, even when there are no other stretches.
+    if !room.loose && outs.is_empty() && incs.is_empty() {
         return None;
     }
     let mut best: Option<Matched> = None;
     for (i, x) in core::iter::once(a).chain(&outs).enumerate() {
-        for (j, y) in core::iter::once(b).chain(&incs).enumerate() {
+        for (j, y) in core::iter::once(b).chain(incs).enumerate() {
             if !grid_ok(x) || !grid_ok(y) {
                 continue;
             }
@@ -1582,21 +1584,52 @@ fn apply_fade_filter(p: &mut TransitionPlan, a: Option<&TrackAnalysis>, b: Optio
 const KEY_CLASH: i32 = 3;
 
 pub fn plan(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_duration_ms: i64, in_duration_ms: i64, s: &AutoMixSettings) -> TransitionPlan {
-    // Only the selected pair gets a second search for an alternate phrase.
+    planned(out, inc, out_duration_ms, in_duration_ms, s, Search::Playback).0
+}
+
+/// Each shortlisted song gets its own chance to fix a musical conflict.
+/// Never let a difficult earlier song consume a later song's retry.
+enum Search { Playback, Shuffle, Spent }
+
+struct Alternatives<'a> {
+    a: &'a TrackAnalysis,
+    b: &'a TrackAnalysis,
+    room: Room,
+    search: Search,
+}
+
+impl Alternatives<'_> {
+    fn try_mix(&mut self, s: &AutoMixSettings) -> Option<(TransitionPlan, Option<Found>)> {
+        match self.search {
+            Search::Spent => return None,
+            Search::Shuffle => self.search = Search::Spent,
+            Search::Playback => {}
+        }
+        Some(arrange(Some(self.a), Some(self.b), self.room.out_dur, self.room.in_dur, s))
+    }
+}
+
+/// Check the same cues and corrections in the same order as playback.
+/// Shuffle can try one alternative per song, only on measured trouble.
+fn planned(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_duration_ms: i64, in_duration_ms: i64, s: &AutoMixSettings, search: Search) -> (TransitionPlan, Option<Found>) {
     let first = arrange(out, inc, out_duration_ms, in_duration_ms, s);
-    if s.style != MixStyle::Dj || !s.filter_effects || !s.bass_swap || s.max_transition_s <= 13.0 { return first.0; }
-    let (Some(a), Some(b), Some(found)) = (out, inc, first.1) else { return first.0 };
+    if s.style != MixStyle::Dj || !s.filter_effects || !s.bass_swap || s.max_transition_s <= 13.0 { return first; }
+    let (Some(a), Some(b), Some(found)) = (out, inc, first.1) else { return first };
     let room = Room::new(out, inc, out_duration_ms, in_duration_ms, s);
     if let Some(plan) = audition::verse::resolve(&first.0, a, b, room, s.match_loudness) {
-        return plan;
+        return (plan, first.1);
     }
-    if let Some(next) = audition::density::compare(&first.0, a, b, room, s, found.loose, None) {
-        return next.0;
+    let mut alternatives = Alternatives { a, b, room, search };
+    if let Some(next) = audition::density::compare(&first.0, &mut alternatives, s, found.loose) {
+        return next;
     }
-    if let Some(next) = audition::verse::separate_parts(&first.0, a, b, room, s, found) {
-        return next.0;
+    if let Some(next) = audition::verse::separate_parts(&first.0, &mut alternatives, s, found) {
+        return next;
     }
-    audition::try_phrase(&first.0, a, b, room, s).map_or(first.0, |(plan, _)| plan)
+    match audition::try_phrase(&first.0, &mut alternatives, s) {
+        Some((plan, found)) => (plan, Some(found)),
+        None => first,
+    }
 }
 
 /// One complete arrangement, including any late corrections to the
@@ -1663,14 +1696,8 @@ const OUT_OF_TUNE: f64 = 0.08;
 
 /// Compare finished mixes within one style. A DJ can also choose a
 /// clean handoff at the original tempos if both pulses are known.
-pub fn worth(out: &TrackAnalysis, inc: &TrackAnalysis, out_duration_ms: i64, in_duration_ms: i64, s: &AutoMixSettings, extra: &super::flow::Reserve) -> Option<f64> {
-    let (mut p, mut found) = arrange(Some(out), Some(inc), out_duration_ms, in_duration_ms, s);
-    if let Some(first) = found.filter(|_| s.style == MixStyle::Dj && s.filter_effects && s.bass_swap && s.max_transition_s > 13.0) {
-        let room = Room::new(Some(out), Some(inc), out_duration_ms, in_duration_ms, s);
-        if let Some(next) = audition::density::compare(&p, out, inc, room, s, first.loose, Some(extra)) {
-            (p, found) = next;
-        }
-    }
+pub fn worth(out: &TrackAnalysis, inc: &TrackAnalysis, out_duration_ms: i64, in_duration_ms: i64, s: &AutoMixSettings) -> Option<f64> {
+    let (p, found) = planned(Some(out), Some(inc), out_duration_ms, in_duration_ms, s, Search::Shuffle);
     if s.style == MixStyle::Dj && s.beat_match && !p.kind.beat_matched() {
         return audition::unaligned(&p, out, inc, s.match_loudness);
     }
@@ -1685,9 +1712,17 @@ pub fn worth(out: &TrackAnalysis, inc: &TrackAnalysis, out_duration_ms: i64, in_
     // Two bands can play together for bars. Penalize the overlap
     // only when the old riff also competes with the new singer.
     let grade = score + bonus.unwrap_or(0.0);
-    if grade >= 1.6 || heard.is_none_or(|h| h.blend_s < 8.0) { return Some(grade); }
+    let Some(h) = heard.filter(|_| grade < 1.6) else { return Some(grade) };
     let pressure = audition::verse::competition(&p, out, inc, s.match_loudness);
-    Some(grade - 0.4 * pressure * ((1.6 - grade) / 0.6).clamp(0.0, 1.0))
+    Some(grade - masking_cost(grade, h, pressure))
+}
+
+/// The opening words can be buried even on a short handoff. Measure
+/// the time the riff competes with the singer, not just how long both
+/// bands play. A strong continuing groove can support a short answer.
+fn masking_cost(grade: f64, h: ear::Heard, pressure: f64) -> f64 {
+    let sustained = if h.blend_s >= 8.0 { 0.4 } else { 0.0 };
+    (0.6 + (sustained - 0.6) * h.drive) * pressure * ((1.6 - grade) / 0.6).clamp(0.0, 1.0)
 }
 
 /// Contrast favors a dramatic entrance. Check it against the phrase
@@ -1808,7 +1843,7 @@ fn made(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, room: Room, s:
     if let Some(((a, b), whole)) = pairs {
         if !s.beat_match {
             why_not = "beat matching off".into();
-        } else if let Some(m) = (s.style == MixStyle::Smooth).then(|| other_stretches(a, b, room, s, short_cause, by_beats, whole)).flatten() {
+        } else if let Some(m) = (s.style == MixStyle::Smooth).then(|| other_stretches(a, (b, &other_grids(b, false, false)), room, s, short_cause, by_beats, whole)).flatten() {
             *matched = Some(Found { loose: false, worth: m.worth, lands: m.lands });
             return m.plan;
         } else if !grid_ok(a) || !grid_ok(b) {
@@ -1845,14 +1880,13 @@ fn made(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, room: Room, s:
     // Nothing clean of four bars: the two on one beat even so, over both their voices and however far apart in tempo.
     if let Some(((a, b), whole)) = pairs.filter(|_| s.style == MixStyle::Dj && s.beat_match) {
         let loose = Room { loose: true, slows: slows_far, ..room };
+        // A different outgoing line cannot change the incoming grids.
+        // Fit them once and avoid searching the same grid pair again
+        // when all the alternatives were rejected.
+        let incs = other_grids(b, false, true);
         let mix = |a: &TrackAnalysis, line: Option<i64>, over: Option<f64>| {
             let loose = Room { line, over, ..loose };
-            other_stretches(a, b, loose, s, short_cause, by_beats, whole).or_else(|| {
-                if !grid_ok(a) || !grid_ok(b) {
-                    return None;
-                }
-                matched_pair(a, b, loose, s, short_cause, by_beats, whole).ok()?.playable(a, b, loose, s)
-            }).filter(|m| !m.short())
+            other_stretches(a, (b, &incs), loose, s, short_cause, by_beats, whole).filter(|m| !m.short())
         };
         let own = poor.as_ref().map(|m| m.worth);
         let mut found = mix(a, None, own);
@@ -4797,10 +4831,38 @@ mod tests {
         p.out_start_ms as f64 + p.out_song_ms(if p.out_tail.is_some() { p.out_fade_end_ms } else { p.duration_ms } as f64)
     }
 
+    #[test]
+    fn a_short_blend_can_still_cover_a_whole_line() {
+        let cost = |blend_s, drive, pressure| masking_cost(1.0, ear::Heard { blend_s, drive, ..Default::default() }, pressure);
+        assert!(cost(4.0, 0.2, 1.0) > cost(4.0, 0.9, 1.0));
+        assert_eq!(cost(4.0, 1.0, 1.0), 0.0);
+        assert_eq!(cost(8.0, 1.0, 1.0), 0.4);
+        assert_eq!(cost(8.0, 0.2, 0.0), 0.0);
+    }
+
+    #[test]
+    fn shuffle_checks_each_forced_match_once() {
+        let (a, s) = (track(108.0), dj());
+        let natural = AutoMixSettings { max_tempo_change_pct: 0.0, ..s.clone() };
+        for b in [track(90.0), track(120.0)] {
+            let room = Room::new(Some(&a), Some(&b), 240_000, 240_000, &s);
+            let mut alternatives = Alternatives { a: &a, b: &b, room, search: Search::Shuffle };
+            let (m, _) = arrange(Some(&a), Some(&b), room.out_dur, room.in_dur, &s);
+            // Judge this two-deck bend as the fallback match. Even a
+            // rejected natural handoff must count against this song only.
+            let checked = audition::density::compare(&m, &mut alternatives, &s, true);
+            assert!(alternatives.try_mix(&natural).is_none());
+            let mut playback = Alternatives { a: &a, b: &b, room, search: Search::Playback };
+            let expected = audition::density::compare(&m, &mut playback, &s, true);
+            assert_eq!(checked.map(|p| p.0), expected.map(|p| p.0));
+            assert!(playback.try_mix(&natural).is_some());
+        }
+    }
+
     /// A shuffled queue chooses among a DJ's mixes by what listeners say of such mixes, and among smooth ones by score.
     #[test]
     fn a_dj_likes_a_mix_at_one_tempo_better_than_a_bent_one() {
-        let of = |out: f64, inc: f64, s: &AutoMixSettings| worth(&track(out), &track(inc), 240_000, 240_000, s, &crate::automix::flow::Reserve::default());
+        let of = |out: f64, inc: f64, s: &AutoMixSettings| worth(&track(out), &track(inc), 240_000, 240_000, s);
         let (even, down, up) = (of(124.0, 124.0, &dj()).unwrap(), of(124.0, 112.0, &dj()).unwrap(), of(112.0, 124.0, &dj()).unwrap());
         assert!(even > down + 0.2 && even > up + 0.2, "{even} {down} {up}");
         assert!((0.0..=3.0).contains(&even), "about a rating: {even}");

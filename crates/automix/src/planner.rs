@@ -368,12 +368,12 @@ impl Planner {
     }
 
     /// What the mix of `next` in over the end of `song` is worth (`plan::worth`); None without a reliable score.
-    pub fn flows_into(&self, s: &AutoMixSettings, song: (&WindowSong, &Heard), next: (&WindowSong, &Heard), extra: &nori_player::automix::flow::Reserve) -> Option<f64> {
+    pub fn flows_into(&self, s: &AutoMixSettings, song: (&WindowSong, &Heard), next: (&WindowSong, &Heard)) -> Option<f64> {
         let s = AutoMixSettings { out_tag_bpm: song.0.tag_bpm, in_tag_bpm: next.0.tag_bpm, ..s.clone() };
         if song.0.radio || next.0.radio {
             return None;
         }
-        nori_player::automix::plan::worth(&song.1.track, &next.1.track, song.0.duration_ms, next.0.duration_ms, &s, extra)
+        nori_player::automix::plan::worth(&song.1.track, &next.1.track, song.0.duration_ms, next.0.duration_ms, &s)
     }
 
     /// Window songs the queue knows no length of (a YouTube feed's) take the length their analysis
