@@ -11,7 +11,6 @@ import dev.nori.music.ffi.settings.StoredPrefs
 import dev.nori.music.ffi.settings.SavedServer
 import dev.nori.music.ffi.settings.ProfilePlace
 import dev.nori.music.app.ui.say
-import dev.nori.music.downloads.DownloadSubmission
 import dev.nori.music.ffi.cert.CertException
 import dev.nori.music.net.describeConnectionError
 import dev.nori.music.ffi.model.MusicFolder
@@ -157,6 +156,7 @@ data class StorageUi(
     /** Every profile's downloads: they share the phone's download cache. */
     val downloadBytes: Long = 0L,
     val allDownloadSongs: Int = 0,
+    val hasDownloads: Boolean = false,
     /** Each profile with downloads (the id its rows are kept under) and what they hold. */
     val profileDownloads: List<Pair<String, Long>> = emptyList(),
     val indexBytes: Long = 0L,
@@ -310,7 +310,6 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     /** What a settings page depends on besides the settings, from this platform. */
     val settingsFacts: StateFlow<SettingsFacts> by lazy {
         combine(combine(dac, _sync, _storage, _folders, librariesElsewhere, ::factsOf), update, nori.plugins.names, _backup, _folded) { f, u, names, b, folded -> f.copy(update = u, installsUpdates = nori.updates.installs, pluginNames = names, backup = b, folded = folded) }
-            .combine(nori.reportedRules) { facts, _ -> facts.copy(libraryDownload = nori.rules.libraryDownload) }
             .combine(nori.onboard.view) { facts, v -> facts.copy(eqOn = v.name.takeIf { v.onDevice }) }
             .stateIn(
                 viewModelScope, SharingStarted.WhileSubscribed(5_000),
@@ -330,7 +329,6 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
         storage = st,
         folders = folders,
         librariesElsewhere = elsewhere,
-        libraryDownload = nori.rules.libraryDownload,
     )
 
     /** A row's setting changed: its name and the value picked, which the core reads and applies; false for a name or value it does not take. */
@@ -406,14 +404,10 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     }
 
     /** A button on a settings row. */
-    fun act(action: String, onDownload: ((DownloadSubmission) -> Unit)?) {
+    fun act(action: String) {
         when (action) {
             "sync-library" -> syncLibrary()
-            // [Downloads.submit] catches what queueing throws, in the result.
-            "download-library" -> viewModelScope.launch {
-                val result = nori.downloads.downloadLibrary()
-                onDownload?.invoke(result)
-            }
+            "clear-downloads" -> clearDownloads()
             "clear-stream" -> clearStreamCache()
             "clear-covers" -> clearCovers()
             "clear-lyrics" -> clearLyrics()
@@ -498,6 +492,7 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
             lyricsBytes = runCatching { nori.core.lyricsCacheBytes() }.getOrDefault(0L),
             downloadBytes = nori.sources.downloadBytes(),
             allDownloadSongs = profiles.sumOf { it.files.size },
+            hasDownloads = nori.core.hasDownloads(),
             profileDownloads = profiles.map { it.profile to nori.sources.downloadBytes(it.files) },
             indexBytes = index.sumOf { dirBytes(files[it.toInt()]) },
             unsentWaiting = unsent?.waiting?.toInt() ?: 0,
@@ -515,6 +510,15 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
 
     internal fun changeDownloadLocation(path: String, files: List<String> = emptyList()) =
         nori.downloads.changeLocation(path, files)
+
+    private fun clearDownloads() {
+        val owner = nori.coreNow ?: return
+        _storage.update { it.copy(busy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            logged("clearing downloads") { nori.downloads.clear(owner) }
+            refreshStorage()
+        }
+    }
 
     /** Empties the streamed-music cache; downloads, covers and the index stay. */
     fun clearStreamCache() = viewModelScope.launch(Dispatchers.IO) {

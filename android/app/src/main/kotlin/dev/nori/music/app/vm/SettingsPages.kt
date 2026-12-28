@@ -9,7 +9,6 @@ import dev.nori.music.ffi.model.MusicFolder
 import dev.nori.music.ffi.settings.EqLevel
 import dev.nori.music.ffi.settings.EqStatus
 import dev.nori.music.ffi.settings.KeyAction
-import dev.nori.music.ffi.settings.LibraryDownload
 import dev.nori.music.ffi.settings.PageFacts
 import dev.nori.music.ffi.settings.RowItem
 import dev.nori.music.ffi.settings.SavedServer
@@ -119,7 +118,6 @@ data class ActionAsk(val title: String, val text: String, val confirm: String)
 
 /** What a page depends on besides the settings, from this phone. */
 data class SettingsFacts(
-    val libraryDownload: LibraryDownload = LibraryDownload.INDEXED,
     val dac: DacState = DacState(),
     val sync: SyncUi = SyncUi(),
     val storage: StorageUi = StorageUi(),
@@ -328,7 +326,7 @@ private fun itemWords(item: RowItem): Pair<Int, Int>? = when (item) {
     is RowItem.Action -> when (item.action) {
         SettingsAction.SYNC_LIBRARY -> R.string.settings_offline_search to R.string.settings_hint_offline_search
         SettingsAction.DOWNLOAD_FOLDER -> R.string.settings_download_folder to R.string.settings_hint_download_folder
-        SettingsAction.DOWNLOAD_LIBRARY -> R.string.settings_download_library to 0
+        SettingsAction.CLEAR_DOWNLOADS -> R.string.settings_downloads to 0
         SettingsAction.CLEAR_STREAM -> R.string.settings_streamed to R.string.settings_hint_streamed
         SettingsAction.CLEAR_COVERS -> R.string.settings_covers to R.string.settings_hint_covers
         SettingsAction.CLEAR_LYRICS -> R.string.settings_lyrics_cache to R.string.settings_hint_lyrics_cache
@@ -346,8 +344,7 @@ private fun pageFacts(res: Resources, f: SettingsFacts, parts: List<SettingsPart
     parts = parts,
     car = res.configuration.uiMode and android.content.res.Configuration.UI_MODE_TYPE_MASK == android.content.res.Configuration.UI_MODE_TYPE_CAR,
     folders = f.folders.map { it.id },
-    indexedSongs = f.sync.indexed.songs,
-    libraryDownload = f.libraryDownload,
+    hasDownloads = f.storage.hasDownloads,
     syncing = f.sync.running,
     streamBytes = f.storage.streamBytes,
     coverBytes = f.storage.coverBytes,
@@ -482,6 +479,11 @@ fun dacBlockWords(res: Resources, b: dev.nori.music.ffi.model.DacBlock): String 
 
 /** Whether clearing [action] asks first, and what it says; null for one that is done at once. */
 fun settingsActionAsks(res: Resources, action: String, f: SettingsFacts): ActionAsk? = when (action) {
+    "clear-downloads" -> ActionAsk(
+        res.getString(R.string.settings_clear_downloads_title),
+        res.getString(R.string.settings_clear_downloads_text),
+        res.getString(R.string.settings_clear),
+    )
     // What is gone is fetched again from somebody else's services, song by song.
     "clear-lyrics" -> ActionAsk(
         res.getString(R.string.settings_clear_lyrics_title),
@@ -749,7 +751,7 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
             val status = if (n == 0) str(R.string.settings_lyrics_sources_none) else res.getQuantityString(R.plurals.settings_lyrics_sources_on, n, n)
             linkRow(R.string.settings_lyrics_sources, status, n == 0, "page:lyrics-sources")
         }
-        SettingsLink.DOWNLOADS -> actionRow(R.string.settings_downloads, str(R.string.settings_downloads_detail), str(R.string.settings_show), true, "downloads")
+        SettingsLink.DOWNLOADS -> linkRow(R.string.settings_downloads, "", false, "downloads")
         SettingsLink.YOUR_DEVICES -> linkRow(R.string.settings_your_devices, "", false, "page:$YOUR_DEVICES")
     }
 
@@ -780,16 +782,7 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
                 val hint = if (volumes?.isEmpty() == true && selected.isEmpty()) str(R.string.settings_download_card) else null
                 SettingRow.Choice(settingKey(title), "downloadFolder", title, options, selected, shown, canChoose, hint)
             }
-            SettingsAction.DOWNLOAD_LIBRARY -> {
-                val detail = when (f.libraryDownload) {
-                    LibraryDownload.ACCOUNT -> R.string.settings_download_account
-                    LibraryDownload.SIGN_IN -> R.string.settings_download_sign_in
-                    LibraryDownload.UNSUPPORTED -> R.string.settings_download_unsupported
-                    LibraryDownload.INDEXED -> if (enabled) R.string.settings_download_library_detail else R.string.settings_download_library_unindexed
-                }
-                val action = if (f.libraryDownload == LibraryDownload.ACCOUNT) "download-account" else "download-library"
-                actionRow(R.string.settings_download_library, str(detail), str(R.string.settings_download), enabled, action)
-            }
+            SettingsAction.CLEAR_DOWNLOADS -> actionRow(R.string.settings_downloads, str(R.string.settings_downloads_detail), clearing, enabled, "clear-downloads")
             SettingsAction.CLEAR_STREAM -> actionRow(R.string.settings_streamed, str(R.string.settings_streamed_detail), clearing, enabled, "clear-stream")
             SettingsAction.CLEAR_COVERS -> actionRow(R.string.settings_covers, str(R.string.settings_covers_detail), clearing, enabled, "clear-covers")
             SettingsAction.CLEAR_LYRICS -> actionRow(R.string.settings_lyrics_cache, str(R.string.settings_lyrics_cache_detail, Fmt.bytes(f.storage.lyricsBytes)), clearing, enabled, "clear-lyrics")

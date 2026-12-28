@@ -1916,6 +1916,8 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
             send(token, &json!({
                 "running": !active.is_empty() || work.is_some(),
                 "work": work.as_ref().map(work_json),
+                "libraryDownload": format!("{:?}", core.library_download_mode()),
+                "autoDownloadLibrary": core.auto_download_library(),
                 "kinds": kind_names,
                 "kind": picked.map(kind_name),
                 "sections": out,

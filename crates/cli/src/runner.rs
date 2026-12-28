@@ -1978,6 +1978,12 @@ impl Runner {
                 };
                 sound_edited(s, app, effect);
             }
+            Cmd::Action(c @ nori_host::session::Chore::ClearDownloads) => {
+                let (tx, id) = (self.tx.clone(), s.id);
+                s.action_later(c, move || {
+                    let _ = tx.send(Msg::From(id, Box::new(Msg::Reload(crate::backend::Req::Facts))));
+                });
+            }
             Cmd::Action(c) => s.action_later(c, || {}),
             Cmd::Curve(arrival) => s.curve_answer(arrival),
             Cmd::SoundProfiles { open } => app.sound_profiles_read(s.client.core().profiles().unwrap_or_default(), open),

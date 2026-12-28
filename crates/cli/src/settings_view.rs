@@ -296,6 +296,7 @@ pub struct Storage {
 /// Non-setting facts shown on the page, loaded when Settings opens.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Facts {
+    pub has_downloads: bool,
     /// Whether the server was asked for `folders` and `identities`; before, those known last stay.
     pub asked: bool,
     /// Offline index counts: songs, albums, artists.
@@ -868,8 +869,7 @@ fn page_facts(f: &Facts) -> PageFacts {
     PageFacts {
         parts: f.rules.settings.clone(),
         folders: f.folders.iter().map(|m| m.id.clone()).collect(),
-        indexed_songs: f.indexed.0,
-        library_download: f.rules.library_download,
+        has_downloads: f.has_downloads,
         syncing: f.syncing,
         stream_bytes: f.storage.stream,
         cover_bytes: f.storage.covers,
@@ -1360,6 +1360,13 @@ pub fn open_row(row: Row, across: usize) -> Option<Opened> {
             Act::Downloads => Opened::View(View::Downloads),
             Act::AddServer => Opened::Login,
             Act::JoinJam => Opened::Overlay(Overlay::Join { text: String::new(), at: 0, error: None, busy: false }),
+            Act::Chore(Chore::ClearDownloads) => Opened::Overlay(Overlay::Confirm {
+                title: tr("Clear downloads?").into(),
+                lines: vec![tr("This removes downloads for this profile, cancels pending downloads and turns off automatic downloads. Your library stays intact.").into()],
+                yes: tr("Clear").into(),
+                cmd: Box::new(Cmd::Action(Chore::ClearDownloads)),
+                other: None, scroll: 0, link: None,
+            }),
             Act::Chore(c) => Opened::Cmds(vec![Cmd::Action(c)]),
             Act::CheckUpdate => Opened::Cmds(vec![Cmd::CheckUpdate]),
             Act::InstallPlugin => Opened::Overlay(Overlay::Input { title: tr("A .noriplugin file or a plugin folder").into(), text: String::new(), secret: false, target: Target::Install }),
@@ -1408,6 +1415,17 @@ pub fn open_row(row: Row, across: usize) -> Option<Opened> {
         // Picking the season worn while following stops following it.
         Row::Season { value, picked: false, enabled: true, .. } => Opened::Cmds(vec![Cmd::Setting("season".into(), value)]),
         _ => return None,
+    })
+}
+
+pub fn library_download(mode: settings_pages::LibraryDownload) -> (bool, &'static str) {
+    let enabled = matches!(mode, settings_pages::LibraryDownload::Account | settings_pages::LibraryDownload::Indexed);
+    (enabled, match mode {
+        settings_pages::LibraryDownload::Account => tr("Download the songs currently in your account library."),
+        settings_pages::LibraryDownload::SignIn => tr("Sign in to download your library."),
+        settings_pages::LibraryDownload::Unsupported => tr("Whole-library downloads are unavailable for this profile."),
+        settings_pages::LibraryDownload::Indexed => tr("Every song, at the download quality."),
+        settings_pages::LibraryDownload::NeedsIndex => tr("Update Offline search first, under Library."),
     })
 }
 
@@ -1854,7 +1872,7 @@ fn row_of(r: settings_pages::SettingsRow, p: &StoredPrefs, s: &SettingsState, f:
         }
         RowItem::Link { to: SettingsLink::HomeRows } => Row::Link { title: tr("Home rows").into(), status: String::new(), action: Act::Page(PluginPage::HomeRows) },
         RowItem::Link { to: SettingsLink::Downloads } => {
-            Row::Action { title: tr("Downloads").into(), detail: tr("Remove them from the Downloads page.").into(), button: tr("Show").into(), enabled: true, action: Act::Downloads }
+            Row::Link { title: tr("Downloads").into(), status: String::new(), action: Act::Downloads }
         }
         RowItem::Link { to: SettingsLink::YourDevices } => {
             let sync = &own.sync;
@@ -1878,13 +1896,7 @@ fn row_of(r: settings_pages::SettingsRow, p: &StoredPrefs, s: &SettingsState, f:
                     enabled,
                     action: Act::DownloadFolder(p.download_folders.selected.clone()),
                 },
-                SettingsAction::DownloadLibrary => chore(tr("Download the whole library"), match f.rules.library_download {
-                    settings_pages::LibraryDownload::Account => tr("Download the songs currently in your account library."),
-                    settings_pages::LibraryDownload::SignIn => tr("Sign in to download your library."),
-                    settings_pages::LibraryDownload::Unsupported => tr("Whole-library downloads are unavailable for this profile."),
-                    settings_pages::LibraryDownload::Indexed if enabled => tr("Every song, at the download quality."),
-                    settings_pages::LibraryDownload::Indexed => tr("Update Offline search first, under Library."),
-                }.into(), tr("Download"), Chore::DownloadLibrary),
+                SettingsAction::ClearDownloads => chore(tr("Downloads"), tr("Downloaded songs for this profile.").into(), tr("Clear"), Chore::ClearDownloads),
                 SettingsAction::ClearStream => chore(tr("Streamed music"), tr("Oldest goes first. Downloads stay.").into(), tr("Clear"), Chore::ClearStream),
                 SettingsAction::ClearCovers => chore(tr("Covers"), tr("Fetched again when needed.").into(), tr("Clear"), Chore::ClearCovers),
                 SettingsAction::ClearLyrics => chore(tr("Lyrics"), tr("{value} from the web. Fetched again when needed.").replace("{value}", &numbers::bytes(f.storage.lyrics, POINT)), tr("Clear"), Chore::ClearLyrics),

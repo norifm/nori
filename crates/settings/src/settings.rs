@@ -876,6 +876,13 @@ impl DownloadFolders {
     }
 }
 
+const AUTO_DOWNLOAD_LIBRARIES: Custom<Vec<String>> = Custom {
+    load: |t, d| t.and_then(|s| serde_json::from_str(s).ok()).unwrap_or(d),
+    save: |ids| serde_json::json!(ids).to_string(),
+    set: None,
+    show: None,
+};
+
 const DOWNLOAD_FOLDERS: Custom<DownloadFolders> = Custom {
     load: |t, d| {
         let Some((selected, previous)) = t.and_then(|s| serde_json::from_str::<(Option<String>, Vec<String>)>(s).ok()) else { return d };
@@ -1129,6 +1136,9 @@ pub struct StoredPrefs {
     #[setting("support", SUPPORT, default = Supporter::default())]
     pub support: Supporter,
     // Downloads and storage.
+    /// Profiles whose new library songs this device downloads on unmetered connections.
+    #[setting("autoDownloadLibraries", AUTO_DOWNLOAD_LIBRARIES, default = Vec::new(), hidden)]
+    pub auto_download_libraries: Vec<String>,
     #[setting("downloadFolders", DOWNLOAD_FOLDERS, default = DownloadFolders::default(), hidden)]
     pub download_folders: DownloadFolders,
     #[setting("wifi", Quality, default = SavedQuality::default(), show = K::Choice(QUALITIES))]

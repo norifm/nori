@@ -1297,6 +1297,7 @@ private fun Downloads(actions: ActionsViewModel) {
             }
         }
         LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
+            item(key = "download-library") { LibraryDownloadControl(actions) }
             // Until the songs are read there is nothing to say, not "nothing downloaded" for a frame.
             if (library != null && kinds.isEmpty()) item { EmptyNote(Note.NOTHING_DOWNLOADED) }
             if (active == null || active == dev.nori.music.ffi.library.DownloadKind.PLAYLISTS) {

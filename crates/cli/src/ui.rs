@@ -1711,11 +1711,23 @@ fn downloads(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool)
         put(f, Paragraph::new(Line::from(line)), row_of(body, 0));
         body = below(body, 2);
     }
-    let rows = downloads.ready().map(|d| d.rows()).unwrap_or_default();
-    if rows.is_empty() {
-        return empty(f, body, t, tr("Nothing downloaded yet"));
+    let Some(downloads) = downloads.ready() else { return };
+    let rows = downloads.rows();
+    if rows.len() == 1 {
+        empty(f, below(body, 1), t, tr("Nothing downloaded yet"));
+        body.height = body.height.min(1);
     }
     list(f, body, downloads_sel, rows.len(), ListRef::Downloads, hits, t, focused, &|i, w| match &rows[i] {
+        crate::app::DownloadRow::Library => {
+            let (allowed, explanation) = crate::settings_view::library_download(downloads.mode);
+            let (title, detail) = if downloads.automatic {
+                (tr("Turn off"), tr("Download new songs automatically"))
+            } else {
+                (tr("Download the whole library"), explanation)
+            };
+            let style = if allowed || downloads.automatic { bold().fg(t.ink) } else { t.dim() };
+            Line::from(vec![Span::styled(title, style), Span::styled(format!(" · {detail}"), t.dim())])
+        }
         crate::app::DownloadRow::Header(title) => Line::from(Span::styled(title.clone(), bold().fg(t.ink))),
         crate::app::DownloadRow::Album(a) => {
             let mut line = item_line(Entry::Album(a), w.saturating_sub(2), t, false, false, tags);

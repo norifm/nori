@@ -13092,6 +13092,10 @@ export component AppWindow inherits Window {
     in property <bool> menu-download;
     // Downloads: what is on its way ("4 to go · 1 failed"), the kind chips (All first, -1 All, 0 albums,
     // 1 artists, 2 songs, 3 playlists), and what is kept (songs in `songs`).
+    in property <bool> downloads-allowed;
+    in property <bool> downloads-automatic;
+    in property <string> downloads-explanation;
+    callback download-library();
     in property <string> downloads-line;
     // The queue while anything is unfinished: the song in flight of how many ("34 of 412", empty while
     // nothing arrives), its pace, how far all of it is (-1: no bar), and its lines, each list cut short.
@@ -13597,7 +13601,7 @@ export component AppWindow inherits Window {
     in-out property <bool> ask-open;
     in property <string> ask-title;
     in property <string> ask-note;
-    in property <string> ask-name;
+    in-out property <string> ask-name;
     in property <string> ask-button;
     // A second answer beside the button, sent as `setting-typed(ask-other-name, "")`; none when empty.
     in property <string> ask-other;
@@ -17127,6 +17131,31 @@ export component AppWindow inherits Window {
                             padding-bottom: 22px;
                             spacing: 2px;
                             PageTitle { text: L10n.t("Downloads"); }
+                            if root.downloads-explanation != "": HorizontalLayout {
+                                spacing: 10px;
+                                padding-top: 6px;
+                                padding-bottom: 6px;
+                                if root.downloads-automatic: Text {
+                                    text: L10n.t("Download new songs automatically");
+                                    color: Theme.text;
+                                    vertical-alignment: center;
+                                    wrap: word-wrap;
+                                    font-size: 13px;
+                                }
+                                Capsule {
+                                    enabled: root.downloads-allowed || root.downloads-automatic;
+                                    text: root.downloads-automatic ? L10n.t("Turn off") : L10n.t("Download the whole library");
+                                    clicked => { root.download-library(); }
+                                }
+                                if !root.downloads-allowed: Text {
+                                    text: root.downloads-explanation;
+                                    color: Theme.dim;
+                                    vertical-alignment: center;
+                                    wrap: word-wrap;
+                                    font-size: 13px;
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
                             if !root.downloads-unfinished: Text {
                                 text: root.downloads-line;
                                 color: Theme.dim;
@@ -20313,6 +20342,22 @@ export component AppWindow inherits Window {
                     color: Theme.dim;
                     font-size: 13px;
                     wrap: word-wrap;
+                }
+            }
+            if root.ask-name == "download-library" || root.ask-name == "keep-library": HorizontalLayout {
+                spacing: 12px;
+                Text {
+                    horizontal-stretch: 1;
+                    text: L10n.t("Download new songs automatically");
+                    color: Theme.text;
+                    font-size: 14px;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                }
+                auto-library := Toggle {
+                    on: root.ask-name == "keep-library";
+                    enabled: true;
+                    toggled(v) => { root.ask-name = v ? "keep-library" : "download-library"; }
                 }
             }
             if root.ask-field: Field {

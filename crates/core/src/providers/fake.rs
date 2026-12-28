@@ -28,6 +28,7 @@ struct Fake {
     albums_read: Mutex<u32>,
     /// Its album lists its songs the other way round, as a newer answer might.
     turned: Mutex<bool>,
+    extra_song: Mutex<bool>,
     /// Nothing reaches it.
     offline: Mutex<bool>,
     /// Its long playlist's reads, and what holds a read after its first part.
@@ -115,6 +116,7 @@ impl Provider for Fake {
         Ok(match read {
             Read::SongPage { offset: 0, count: i32::MAX } => {
                 let mut songs = vec![song("saved", "Saved"), song("saved", "Duplicate"), song("ext-skip", "External")];
+                if *self.extra_song.lock() { songs.push(song("new", "New")); }
                 songs.extend((0..200).map(|i| song(&format!("song-{i}"), "Saved")));
                 Some(Page::Found { v: SearchResult { songs, ..Default::default() } })
             }
@@ -371,21 +373,69 @@ mod tests {
         let mut rules = c.core.rules();
         rules.library_download = crate::settings_pages::LibraryDownload::Account;
         c.core.set_rules(rules);
-        let batch = block(c.clone().prepare_account_downloads()).unwrap().unwrap();
+        let batch = block(c.clone().prepare_account_downloads()).unwrap();
         assert_eq!(batch.ask(None).unwrap().songs, 201);
         assert!(c.core.downloads(false).unwrap().is_empty());
-        let queued = batch.queue().unwrap();
+        let queued = batch.queue(false).unwrap();
         assert_eq!(queued.fresh.len(), 201);
         assert_eq!(queued.fresh[0].id, "saved");
-        assert!(block(c.clone().prepare_account_downloads()).unwrap().is_none());
+        assert!(block(c.clone().prepare_account_downloads()).unwrap().is_empty());
         assert_eq!(c.core.index_size().unwrap().songs, 0);
         *provider.offline.lock() = true;
         assert!(block(c.clone().prepare_account_downloads()).is_err());
         c.core.forget_marks();
-        assert!(batch.queue().is_err(), "a confirmation from a previous channel is stale");
+        assert!(batch.queue(false).is_err(), "a confirmation from a previous channel is stale");
         *provider.offline.lock() = false;
         provider.ended.lock().0 = true;
         assert!(block(c.clone().prepare_account_downloads()).is_err());
+    }
+
+    #[test]
+    fn automatic_downloads_follow_additions_and_clear_retires_confirmations() {
+        let (original, provider) = fake();
+        let wire = Arc::new(Wire::default());
+        let c = Client::new(original.core.clone(), wire.clone(), Default::default());
+        c.core.session.settings.open("").unwrap();
+        block(c.sign_in("let me in".into()));
+        let mut rules = c.core.rules();
+        rules.library_download = crate::settings_pages::LibraryDownload::Account;
+        c.core.set_rules(rules);
+        let prepare = || block(c.clone().prepare_account_downloads()).unwrap();
+        let sync = || block(c.sync_library_downloads()).unwrap().fresh;
+        assert!(sync().is_empty());
+        let queued = prepare().queue(false).unwrap();
+        assert!(!c.core.auto_download_library());
+        let empty = prepare();
+        assert!(empty.is_empty());
+        empty.queue(true).unwrap();
+        assert!(c.core.auto_download_library());
+        c.core.download_remove(queued.fresh[0].clone()).unwrap();
+        assert!(sync().is_empty(), "a local removal sticks");
+        *provider.extra_song.lock() = true;
+        *wire.metered.lock() = true;
+        assert!(sync().is_empty());
+        *wire.metered.lock() = false;
+        *provider.offline.lock() = true;
+        assert!(block(c.sync_library_downloads()).is_err());
+        *provider.offline.lock() = false;
+        let added = sync();
+        assert_eq!(added.len(), 1);
+        assert_eq!(added[0].id, "new");
+        assert!(sync().is_empty());
+        prepare().queue(false).unwrap();
+        assert!(c.core.auto_download_library());
+        c.core.download_done(added[0].clone()).unwrap();
+        c.core.download_playlist("list".into(), vec![song("new", "New")]).unwrap();
+        let stale = prepare();
+        let ids = block(c.core.downloads_to_clear()).unwrap();
+        assert_eq!(ids.len(), 202);
+        assert!(!c.core.auto_download_library());
+        assert!(stale.queue(true).is_err());
+        assert!(nori_transfers::kept::kept(&mut c.core.db.lock()).unwrap().is_empty());
+        assert!(c.core.download_finished(&added[0]).unwrap(), "the platform still needs its file name");
+        c.core.download_settle(ids.clone(), vec![false; ids.len()]).unwrap();
+        assert!(!c.core.has_downloads());
+        assert!(sync().is_empty());
     }
 
     /// Someone's playlist shows a seal, saved or not, and the account's own none. A save or an unsave

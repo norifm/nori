@@ -259,6 +259,7 @@
 "Choosing a song" = "选择歌曲时";
 "Clear" = "清除";
 "Clear all" = "全部清除";
+"Clear downloads?" = "清空下载？";
 "Clear history" = "清除历史";
 "Clear the covers. They are fetched again when needed" = "清除封面。需要时重新获取";
 "Clear the history?" = "清除历史记录？";
@@ -379,6 +380,8 @@
 "Download all" = "全部下载";
 "Download everything" = "下载全部内容";
 "Download failed" = "下载失败";
+"Download new songs automatically" = "自动下载新歌曲";
+"Download now" = "立即下载";
 "Download on mobile data" = "使用移动数据下载";
 "Download on mobile data?" = "使用移动数据下载？";
 "Download queue" = "下载队列";
@@ -387,6 +390,7 @@
 "Download the songs currently in your account library." = "下载当前账号音乐库中的歌曲。";
 "Download the whole library" = "下载整个音乐库";
 "Downloaded" = "已下载";
+"Downloaded songs for this profile." = "此配置已下载的歌曲。";
 "Downloaded to your server if accepted" = "接受后会下载到你的服务器";
 "Downloading" = "正在下载";
 "Downloading %@" = "正在下载 %@";
@@ -986,7 +990,6 @@
 "Remove the %lld downloaded" = "移除已下载的 %lld 首";
 "Remove the band" = "删除频段";
 "Remove the value from the rule." = "请删除规则中的值。";
-"Remove them from the Downloads page." = "在“下载”页面中删除。";
 "Remove there" = "从其他设备移除";
 "Removed “%@”" = "已移除“%@”";
 "Rename" = "重命名";
@@ -1076,7 +1079,6 @@
 "Shared secret" = "共享密钥";
 "Shares artist and song names" = "会分享艺人和歌名";
 "Shares the app's log of the last day, what is playing and the settings you changed, to attach to an issue" = "分享应用最近一天的日志、正在播放的内容和你更改过的设置，以附到问题报告中";
-"Show" = "显示";
 "Show all" = "显示全部";
 "Show current song" = "显示当前歌曲";
 "Show profiles" = "显示档案";
@@ -1311,6 +1313,7 @@
 "This profile syncs with %1$@. Sign in to that account." = "此档案与 %1$@ 同步。请登录该账号。";
 "This profile syncs with another account. Sign in to that one." = "此档案与另一个账号同步。请登录那个账号。";
 "This profile’s plugin isn’t installed here." = "此档案的插件未在此安装。";
+"This removes downloads for this profile, cancels pending downloads and turns off automatic downloads. Your library stays intact." = "这将移除此配置的下载内容，取消待处理的下载并关闭自动下载。音乐库不受影响。";
 "This repo isn’t nori’s. Its plugins can do what their pages say. Add it only if you trust it." = "此仓库不属于 nori。其插件可执行其页面所述的操作。仅在信任时添加。";
 "This server is set to Wi-Fi only." = "此服务器设为仅 Wi-Fi。";
 "This song could not be found." = "找不到这首歌。";

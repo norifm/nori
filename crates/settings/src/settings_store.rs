@@ -889,7 +889,7 @@ impl Settings {
     /// [`Settings::backed_up`] and the saved profiles in it, read together: the files a backup takes for
     /// them (pictures, certificates) are those it names.
     pub fn backed_up_profiles(&self) -> (serde_json::Map<String, Value>, Vec<crate::settings::SavedServer>) {
-        self.prefs(|p| (save(p).iter().filter(|(k, _)| !matches!(k.as_str(), "downloadFolders" | "localApi")).map(|(k, v)| (k.clone(), json_of(v))).collect(), p.servers.clone()))
+        self.prefs(|p| (save(p).iter().filter(|(k, _)| !matches!(k.as_str(), "downloadFolders" | "autoDownloadLibraries" | "localApi")).map(|(k, v)| (k.clone(), json_of(v))).collect(), p.servers.clone()))
     }
 
     /// Restores a backup's settings ([`Settings::backed_up`]), read as stored ones are (defaults for what
@@ -906,7 +906,7 @@ impl Settings {
             Some(name) if unkept.contains(name) => crate::settings::profile_with_icon(s, crate::settings::ProfileIcon::Letter),
             _ => s,
         });
-        let prefs = StoredPrefs { local_api: here.local_api, download_folders: here.download_folders, servers: servers.collect(), active_server_id: list.active_server_id, ..restored };
+        let prefs = StoredPrefs { local_api: here.local_api, auto_download_libraries: here.auto_download_libraries, download_folders: here.download_folders, servers: servers.collect(), active_server_id: list.active_server_id, ..restored };
         let server = prefs.active_server_id != here.active_server_id;
         let effect = self.put(prefs.clone());
         SettingChange { prefs, server, effect }
@@ -1108,7 +1108,9 @@ mod tests {
         change(&card);
         change("");
         settings.edit_by_name("localApi", "true").unwrap();
+        settings.update(|p| p.auto_download_libraries.push("here".into()));
         let mut saved = settings.backed_up();
+        assert!(!saved.contains_key("autoDownloadLibraries"));
         assert!(!saved.contains_key("downloadFolders"));
         assert!(!saved.contains_key("localApi"));
         settings.edit_by_name("localApi", "false").unwrap();

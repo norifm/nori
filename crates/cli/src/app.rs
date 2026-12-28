@@ -4139,6 +4139,9 @@ impl App {
                 self.say(text, false);
             }
             Msg::Indexed(text) => {
+                if self.view == View::Downloads {
+                    self.cmds.push(Cmd::Load(Req::Downloads));
+                }
                 self.say(text, false);
                 self.library_changed();
                 if self.settings.facts_asked {
@@ -4166,12 +4169,23 @@ impl App {
             // A page or list on screen, read again.
             Msg::Reload(Req::Work) => {
                 self.cmds.push(Cmd::Load(Req::Work));
+                // Recheck the active profile before offering Clear when Settings next opens.
+                if self.view != View::Settings {
+                    self.settings.facts_asked = false;
+                }
                 // Many downloads are removed on a thread of their own, which says so once it is done.
                 if self.view == View::Downloads {
                     self.cmds.push(Cmd::Load(Req::Downloads));
                 }
                 if let Some(songs) = self.page().and_then(Page::songs).filter(|s| !s.is_empty()) {
                     self.cmds.push(Cmd::ReadDownloads(songs.iter().map(nori_core::Keyed::key).collect()));
+                }
+            }
+            Msg::Reload(Req::Facts) => {
+                if self.view == View::Settings {
+                    self.cmds.push(Cmd::Load(Req::Facts));
+                } else {
+                    self.settings.facts_asked = false;
                 }
             }
             Msg::Reload(Req::Sync) => {
@@ -7088,7 +7102,7 @@ impl App {
                     DownloadRow::Artist(a) => Some(Item::DownloadedArtist((*a).clone())),
                     DownloadRow::Playlist(p) => Some(Item::DownloadedPlaylist((*p).clone())),
                     DownloadRow::Song(songs, i, _) | DownloadRow::Queued(songs, i) => Some(Item::Song((*songs).into(), *i)),
-                    DownloadRow::Header(_) | DownloadRow::More(_) | DownloadRow::RetryAll => None,
+                    DownloadRow::Library | DownloadRow::Header(_) | DownloadRow::More(_) | DownloadRow::RetryAll => None,
                 }
             }
             _ => None,
@@ -7168,9 +7182,27 @@ impl App {
             return;
         }
         if a == Action::Open && self.focus == Focus::Main && self.view == View::Downloads && self.pages.is_empty() {
-            let retry = self.downloads.ready().is_some_and(|d| matches!(d.rows().get(self.downloads_sel.at), Some(DownloadRow::RetryAll)));
-            if retry {
-                return self.cmds.push(Cmd::DownloadRetryFailed);
+            if let Some(d) = self.downloads.ready() {
+                match d.rows().get(self.downloads_sel.at) {
+                    Some(DownloadRow::Library) if d.automatic => return self.cmds.push(Cmd::Action(Chore::StopKeepingLibrary)),
+                    Some(DownloadRow::Library) => {
+                        let (allowed, explanation) = crate::settings_view::library_download(d.mode);
+                        if !allowed {
+                            return self.say(explanation, false);
+                        }
+                        self.overlay = Some(Overlay::Confirm {
+                            title: tr("Download the whole library").into(),
+                            lines: vec![explanation.into()],
+                            yes: tr("Download now").into(),
+                            cmd: Box::new(Cmd::Action(Chore::DownloadLibrary)),
+                            other: Some((tr("Download new songs automatically").into(), Box::new(Cmd::Action(Chore::KeepLibrary)))),
+                            scroll: 0, link: None,
+                        });
+                        return;
+                    }
+                    Some(DownloadRow::RetryAll) => return self.cmds.push(Cmd::DownloadRetryFailed),
+                    _ => {}
+                }
             }
         }
         let Some(item) = self.selected() else { return };
@@ -8908,7 +8940,7 @@ impl Downloads {
     /// many more it holds, and Retry all over the failed songs), then what is kept.
     pub fn rows(&self) -> Vec<DownloadRow<'_>> {
         use nori_core::library::DownloadKind;
-        let mut out = Vec::new();
+        let mut out = vec![DownloadRow::Library];
         match self.kind {
             None => {
                 // Those saved already are songs kept, which d asks to remove, not songs to stop.
@@ -8961,6 +8993,7 @@ impl Downloads {
 
 /// A downloads page row: a heading, album, artist, playlist, or song in its list (a failed one with why).
 pub enum DownloadRow<'a> {
+    Library,
     Header(String),
     /// A song downloading or waiting.
     Queued(&'a [Song], usize),

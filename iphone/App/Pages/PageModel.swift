@@ -207,6 +207,7 @@ final class PageModel {
         if kind == NORI_PAGE_HOME, was.opened != now.opened { arg = "" }
         if was.opened != now.opened { return reload() }
         if kind == NORI_PAGE_HOME, was.shelves != now.shelves { return reload() }
+        if kind == NORI_PAGE_DOWNLOADS, was.settings != now.settings { return reload() }
         if was.downloads != now.downloads {
             // A list read on past its first page keeps its place: only its marks change.
             guard extended, offline == Setting.offline else { return reload() }

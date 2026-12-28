@@ -34,7 +34,8 @@ use nori_core::sources::{PlaylistAt, PlaylistChanged};
 use nori_core::home::HomePlace;
 use nori_host::pages::{HomePart, PageAsk, PageGot, ShelfItems};
 use nori_host::player::{Playback, QueueShown};
-use crate::settings::{Act, SourceMark, Target};
+use crate::settings::{chore_name, Act, Chore, SourceMark, Target};
+use crate::i18n_gen::tr;
 use crate::song_rows::{self, Mark, Rows, SongRows, Songs};
 use crate::sung::Part;
 use crate::words;
@@ -3181,6 +3182,14 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_clear_queue, h, |a| a.clear_queue());
     on!(ui.on_keep_queue, h, |a| a.keep_queue());
     on!(ui.on_analyse_downloads, h, |a| a.on_session(|s| s.analyse_downloads()));
+    on!(ui.on_download_library, h, |a| {
+        let ui = a.ui();
+        if ui.get_downloads_automatic() {
+            a.run_chore(Chore::StopKeepingLibrary);
+        } else if ui.get_downloads_allowed() {
+            a.ask_sheet(tr("Download the whole library"), &ui.get_downloads_explanation(), chore_name(Chore::DownloadLibrary), tr("Download now"), None, false);
+        }
+    });
     on!(ui.on_downloads_stop_all, h, |a| a.stop_all_downloads());
     on!(ui.on_downloads_retry_all, h, |a| a.on_session(|s| s.downloads_retry_failed()));
     on!(ui.on_download_line_act, h, |a, at, retry| a.download_line_act(at, retry));
@@ -3270,6 +3279,7 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
         None => a.slid(&name, v, last),
     });
     on!(ui.on_setting_typed, h, |a, name, text| match (crate::settings::PluginAct::of(&name), crate::settings::Act::of(&name)) {
+        (None, Some(Act::Chore(c))) => a.run_chore(c),
         _ if name == words::REMOVE_DOWNLOADS => a.remove_asked(),
         _ if name.starts_with(words::DOWNLOAD_ASK) => {
             if let Ok(id) = name[words::DOWNLOAD_ASK.len()..].parse() {
@@ -4161,6 +4171,7 @@ impl App {
             }
             View::Downloads => {
                 self.downloads_finished = None;
+                ui.set_downloads_explanation("".into());
                 Some(Req::Page(PageAsk::Downloads))
             }
             View::Stats => {
@@ -5044,13 +5055,20 @@ impl App {
                 self.stats_server = server.or(self.stats_server);
                 show_stats(&ui, &page, self.stats_server);
             }
-            Data::Downloads(d, failures) if ui.get_view() == View::Downloads => {
+            Data::Downloads(d, failures, mode, automatic) if ui.get_view() == View::Downloads => {
+                let (allowed, explanation) = crate::settings::library_download(mode);
+                ui.set_downloads_allowed(allowed);
+                ui.set_downloads_explanation(explanation.into());
+                ui.set_downloads_automatic(automatic);
                 self.download_keys = download_sections_shown(&ui, &d.sections, &failures);
                 self.downloads_finished = Some(d.sections.finished_count());
                 self.downloads_stored = Some(d.stored);
                 self.show_downloads();
             }
-            Data::DownloadProgress(s, failures) if ui.get_view() == View::Downloads => self.download_keys = download_sections_shown(&ui, &s, &failures),
+            Data::DownloadProgress(s, failures, automatic) if ui.get_view() == View::Downloads => {
+                ui.set_downloads_automatic(automatic);
+                self.download_keys = download_sections_shown(&ui, &s, &failures);
+            }
             Data::Page(PageGot::Genre { songs, summary }) if shown => {
                 let Req::Page(PageAsk::Genre(name)) = req else { return };
                 self.scope_read(PageAsk::Genre(name.clone()), name, songs, summary);
@@ -9403,6 +9421,9 @@ impl App {
             #[cfg(target_os = "macos")]
             Msg::WidgetOpen(route) => self.widget_open(route),
             Msg::Indexed(text) => {
+                if self.ui().get_view() == View::Downloads {
+                    self.on_session(|s| s.load(Req::Page(PageAsk::Downloads)));
+                }
                 self.say(&text, false);
                 self.library_changed();
             }
@@ -9478,7 +9499,11 @@ impl App {
                     self.opened(id, opened);
                 }
             }
-            Msg::ChoreDone => self.on_session(|s| s.facts()),
+            Msg::ChoreDone => {
+                if self.ui().get_view() == View::Settings {
+                    self.on_session(|s| s.facts());
+                }
+            }
             Msg::NetworkBack => {
                 self.retry();
                 self.albums_wanted();
@@ -11844,14 +11869,21 @@ impl App {
                 self.sync.keep_apart(a, b);
                 self.settings_shown();
             }
-            Some(Act::Chore(c)) => {
-                let tx = self.tx.clone();
-                self.on_session(|s| s.action_later(c, move || {
-                    tx.send(Msg::ChoreDone);
-                }));
-            }
+            Some(Act::Chore(Chore::ClearDownloads)) => self.ask_sheet(
+                tr("Clear downloads?"),
+                tr("This removes downloads for this profile, cancels pending downloads and turns off automatic downloads. Your library stays intact."),
+                chore_name(Chore::ClearDownloads), tr("Clear"), None, false,
+            ),
+            Some(Act::Chore(c)) => self.run_chore(c),
             None => {}
         }
+    }
+
+    fn run_chore(&self, c: Chore) {
+        let tx = self.tx.clone();
+        self.on_session(|s| s.action_later(c, move || {
+            tx.send(Msg::ChoreDone);
+        }));
     }
 
     /// Shows `song` as the one playing, and asks for its lyrics.
@@ -21544,6 +21576,38 @@ pub(crate) mod tests {
             assert!(middle(&ui, "Nothing matches").is_some());
             ui.set_find_text("".into());
         }
+    }
+
+    #[test]
+    fn empty_downloads_offer_a_one_time_download_or_automatic_downloads() {
+        let ui = shown_window(1000.0, 720.0);
+        ui.set_view(View::Downloads);
+        ui.set_downloads_allowed(true);
+        ui.set_downloads_explanation("Download the songs currently in your account library.".into());
+        let weak = ui.as_weak();
+        ui.on_download_library(move || {
+            let ui = weak.unwrap();
+            ui.set_ask_title("Download the whole library".into());
+            ui.set_ask_note(ui.get_downloads_explanation());
+            ui.set_ask_button("Download now".into());
+            ui.set_ask_name(chore_name(Chore::DownloadLibrary).into());
+            ui.set_ask_open(true);
+        });
+        let answers = Rc::new(RefCell::new(Vec::new()));
+        let heard = answers.clone();
+        ui.on_setting_typed(move |name, _| heard.borrow_mut().push(name.to_string()));
+        ui.show().unwrap();
+        keep_shot(&settled(&ui), "downloads-empty");
+        assert!(middle(&ui, "Nothing downloaded yet").is_some());
+        click(&ui, "Download the whole library");
+        let toggle = i_slint_backend_testing::ElementHandle::find_by_element_id(&ui, "AppWindow::auto-library").next().unwrap();
+        let (p, s) = (toggle.absolute_position(), toggle.size());
+        press(ui.window(), p.x + s.width / 2.0, p.y + s.height / 2.0, slint::platform::PointerEventButton::Left);
+        keep_shot(&settled(&ui), "downloads-automatic");
+        click(&ui, "Download now");
+        click(&ui, "Download the whole library");
+        click(&ui, "Download now");
+        assert_eq!(*answers.borrow(), ["keep-library", "download-library"]);
     }
 
     /// Genres, History and Downloads each say they are empty, then show what they hold; a genre opens its

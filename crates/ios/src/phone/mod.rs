@@ -77,7 +77,7 @@ enum Ask {
     SettingsPage { page: String },
     /// Every page's rows, for the settings' search: `[{page, sections}]`.
     SettingsAll,
-    /// A chore of the settings: `SyncLibrary`, `DownloadLibrary`, `ClearStream`, `ClearCovers` or `ClearLyrics`.
+    /// A maintenance action from Settings or Downloads.
     SettingsDo { action: String },
     /// Every setting's value by name, as in effect.
     SettingsValues,
@@ -209,7 +209,7 @@ enum Ask {
     LibraryNarrow { albums: bool, to: Narrowing },
     /// What `to` leaves of the albums or songs on the page of `scope`, as that page's section and list.
     ScopeLeft { albums: bool, scope: Scope, to: Narrowing },
-    /// What the downloads are doing: `{now, head, waiting, failed, asks, marks}`, `since` the last answer's `now`.
+    /// What the downloads are doing: `{now, head, waiting, failed, asks, marks, automatic}`, `since` the last answer's `now`.
     Downloading { #[serde(default)] since: i64 },
     /// The next `n` songs to play, as rows.
     UpNext { n: usize },
@@ -346,13 +346,24 @@ fn answered(dir: &Path, ask: Ask) -> Answer {
             let chore = match action.as_str() {
                 "SyncLibrary" => Chore::SyncLibrary,
                 "DownloadLibrary" => Chore::DownloadLibrary,
+                "KeepLibrary" => Chore::KeepLibrary,
+                "StopKeepingLibrary" => Chore::StopKeepingLibrary,
+                "ClearDownloads" => Chore::ClearDownloads,
                 "ClearStream" => Chore::ClearStream,
                 "ClearCovers" => Chore::ClearCovers,
                 "ClearLyrics" => Chore::ClearLyrics,
                 _ => return Err(Failed::Refused("unknown".into(), Some(action))),
             };
-            settings::clearing(matches!(chore, Chore::ClearStream | Chore::ClearCovers | Chore::ClearLyrics));
-            open(|s| s.action(chore))?;
+            open(|s| {
+                if matches!(chore, Chore::ClearDownloads | Chore::ClearStream | Chore::ClearCovers | Chore::ClearLyrics) {
+                    settings::clearing(true);
+                }
+                s.action(chore);
+                // A failed download clear reports DownloadFailed instead of Done.
+                if chore == Chore::ClearDownloads {
+                    settings::clearing(false);
+                }
+            })?;
             Value::Null
         }
         Ask::Account { id } => account::state(dir, &id)?,
@@ -500,7 +511,7 @@ fn downloading(s: &nori_host::session::Session, since: i64) -> Result<Value, nor
         let facts = facts.map(|f| json!([f.percent, f.speed_bps, f.eta_s]));
         (id.text().into_owned(), json!({ "phase": format!("{phase:?}"), "facts": facts }))
     }).collect();
-    Ok(json!({ "now": now, "head": head, "waiting": counts.waiting, "failed": counts.failed, "asks": nori_core::menus::stop_all_asks(counts.waiting + counts.failed), "marks": marks }))
+    Ok(json!({ "now": now, "head": head, "automatic": s.core.auto_download_library(), "waiting": counts.waiting, "failed": counts.failed, "asks": nori_core::menus::stop_all_asks(counts.waiting + counts.failed), "marks": marks }))
 }
 
 /// `answer` as the door hands it over.

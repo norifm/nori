@@ -379,6 +379,8 @@ pub enum Data {
 /// The downloads screen's sections.
 #[derive(Default)]
 pub struct Downloads {
+    pub mode: nori_core::settings_pages::LibraryDownload,
+    pub automatic: bool,
     pub active: Vec<Song>,
     /// The first `saved` of `active` are downloaded, still worked on (`DownloadSections`).
     pub saved: u32,
@@ -705,6 +707,7 @@ fn worded(s: Said) -> Option<Msg> {
             Note::CurveFailed(e) => note(tr("Could not fetch the AutoEQ curve: {why}").replace("{why}", &net_error(&e)), true),
             Note::Done(chore) => note(
                 match chore {
+                    Chore::ClearDownloads => tr("Cleared the downloads"),
                     Chore::ClearStream => tr("Cleared the streamed music"),
                     Chore::ClearLyrics => tr("Cleared the lyrics found online"),
                     _ => tr("Cleared the covers"),
@@ -768,6 +771,8 @@ fn data_of(got: PageGot, editable: &dyn Fn(&nori_core::Playlist) -> bool, core: 
             let nori_host::pages::Downloads { sections, stored } = *d;
             let failures = core.download_failures(sections.failed.iter().map(nori_core::Keyed::key).collect());
             Data::Downloads(Box::new(Downloads {
+                mode: core.library_download_mode(),
+                automatic: core.auto_download_library(),
                 finished: sections.finished_count(),
                 active: sections.active,
                 saved: sections.saved,
@@ -826,6 +831,7 @@ fn facts(core: &nori_core::Core, client: &nori_core::client::Client, store: Opti
     let download_profiles: Vec<(String, i64)> = listed.into_iter().map(|p| { let b = store.map_or(0, |s| s.download_bytes_of(&p.files)) as i64; (p.profile, b) }).collect();
     Facts {
         asked: false,
+        has_downloads: core.has_downloads(),
         indexed: (index.songs, index.albums, index.artists),
         storage: Storage {
             stream: store.map_or(0, |s| s.cache_bytes()) as i64,

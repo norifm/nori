@@ -8,18 +8,21 @@ use nori_transfers::kept::{self, Update};
 use crate::automix::Lacking;
 use crate::cache_policy::{Page, Read};
 use crate::client::{Client, NetResult, Write};
+use crate::settings_pages::LibraryDownload;
 use crate::{Core, ItemKey, Keyed};
 
 pub use nori_transfers::kept::{KeptChange, KeptCheck};
 pub use nori_transfers::transfers::*;
 
-/// A single account read, held while the client asks about space and mobile data.
-/// Confirming queues exactly those songs, without fetching the library a second time.
+const LIBRARY_SNAPSHOT: &str = "downloads.library";
+
+/// One read, kept while the client confirms space and mobile data.
 #[cfg_attr(feature = "ffi", derive(uniffi::Object))]
 pub struct AccountDownloads {
     client: Arc<Client>,
     revision: u64,
     songs: Vec<crate::Song>,
+    keys: Vec<String>,
 }
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
@@ -28,44 +31,195 @@ impl AccountDownloads {
         self.client.core.ask_for_songs(&self.songs, free_bytes)
     }
 
-    pub fn queue(&self) -> NetResult<DownloadQueued> {
-        self.client.require_account_library(self.revision)?;
-        Ok(self.client.core.download_queue(self.songs.clone())?)
+    pub fn is_empty(&self) -> bool {
+        self.songs.is_empty()
+    }
+
+    pub fn queue(&self, automatic: bool) -> NetResult<DownloadQueued> {
+        let core = &self.client.core;
+        let _commit = core.library_commit.lock();
+        self.client.require_library(self.revision)?;
+        let queued = core.download_queue(self.songs.clone())?;
+        if automatic {
+            core.save_library_snapshot(&self.keys)?;
+            core.keep_library(true);
+        }
+        Ok(queued)
+    }
+}
+
+impl Core {
+    fn keep_library(&self, enabled: bool) {
+        if self.auto_download_library() == enabled {
+            return;
+        }
+        self.session.settings.update(|p| {
+            p.auto_download_libraries.retain(|id| id != &self.id);
+            if enabled {
+                p.auto_download_libraries.push(self.id.clone());
+            }
+        });
+        if !enabled {
+            if let Err(e) = crate::db::kv_delete(&self.db.lock(), LIBRARY_SNAPSHOT) {
+                crate::alog::info(&format!("forgetting the download snapshot: {e}"));
+            }
+        }
+    }
+
+    fn save_library_snapshot(&self, keys: &[String]) -> crate::Result<()> {
+        crate::db::kv_put(&self.db.lock(), LIBRARY_SNAPSHOT, &serde_json::to_string(keys).unwrap())?;
+        Ok(())
+    }
+
+    fn library_index(&self) -> crate::Result<Vec<crate::Song>> {
+        if !self.is_group() {
+            return self.indexed_songs();
+        }
+        let mut songs = Vec::new();
+        for (id, member) in self.others() {
+            let rules = member.core.rules();
+            if rules.indexed && rules.downloads {
+                songs.extend(member.core.indexed_songs()?.into_iter().map(|s| crate::Song { source: Some(id.clone()), ..s }));
+            }
+        }
+        Ok(songs)
+    }
+}
+
+#[cfg_attr(feature = "ffi", uniffi::export)]
+impl Core {
+    pub fn library_download_mode(&self) -> LibraryDownload {
+        let mode = self.rules().library_download;
+        if mode != LibraryDownload::Indexed {
+            return mode;
+        }
+        let ready = if self.is_group() {
+            self.others().iter().any(|(_, c)| {
+                let r = c.core.rules();
+                r.indexed && r.downloads && c.core.has_indexed_song().unwrap_or(false)
+            })
+        } else {
+            self.has_indexed_song().unwrap_or(false)
+        };
+        if ready { mode } else { LibraryDownload::NeedsIndex }
+    }
+
+    pub fn auto_download_library(&self) -> bool {
+        self.session.settings.prefs(|p| p.auto_download_libraries.contains(&self.id))
+    }
+
+    pub fn stop_library_downloads(&self) {
+        let _commit = self.library_commit.lock();
+        self.account_revision.fetch_add(1, Ordering::Relaxed);
+        self.keep_library(false);
+    }
+
+    pub fn has_downloads(&self) -> bool {
+        let counts = self.download_counts();
+        counts.done != 0 || counts.pending != 0 || self.auto_download_library()
+    }
+
+    /// Keep the download rows until the platform has removed their original files.
+    pub async fn downloads_to_clear(&self) -> crate::Result<Vec<ItemKey>> {
+        let _sync = self.kept_sync.lock().await;
+        let mut members = self.others();
+        members.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut guards = Vec::new();
+        for (_, member) in &members {
+            guards.push(member.core.kept_sync.lock().await);
+            member.core.stop_library_downloads();
+        }
+        self.stop_library_downloads();
+        let mut db = self.db.lock();
+        let tx = db.transaction()?;
+        let ids = {
+            let mut query = tx.prepare(concat!("SELECT nullif(server, sid()), id FROM downloads WHERE server ", crate::db::in_profile!()))?;
+            let rows = query.query_map([], |r| crate::db::key_of(r, 0))?;
+            crate::db::decoded(rows, "downloads")?
+        };
+        for table in ["kept_songs", "kept_brought", "kept_playlists"] {
+            tx.execute(&format!(concat!("DELETE FROM {} WHERE server ", crate::db::in_profile!()), table), [])?;
+        }
+        tx.commit()?;
+        Ok(ids)
     }
 }
 
 impl Client {
-    fn require_account_library(&self, revision: u64) -> NetResult<()> {
-        if self.core.rules().library_download != crate::settings_pages::LibraryDownload::Account
-            || self.account() != crate::providers::AccountState::SignedIn
-            || self.core.account_revision.load(Ordering::Relaxed) != revision
-        {
-            return Err(crate::providers::nowhere("signed-in song library"));
+    fn require_library(&self, revision: u64) -> NetResult<()> {
+        let valid = match self.core.library_download_mode() {
+            LibraryDownload::Account => self.account() == crate::providers::AccountState::SignedIn,
+            LibraryDownload::Indexed => true,
+            _ => false,
+        };
+        if !valid || self.core.account_revision.load(Ordering::Relaxed) != revision {
+            return Err(crate::providers::nowhere("song library"));
         }
         Ok(())
+    }
+
+    async fn library_songs(&self, revision: u64) -> NetResult<(Vec<crate::Song>, Vec<String>)> {
+        self.require_library(revision)?;
+        let mut songs = if self.core.rules().library_download == LibraryDownload::Account {
+            // A cached page or a public catalog cannot stand in for the account library.
+            let read = Read::SongPage { offset: 0, count: i32::MAX };
+            let Some(crate::providers::Answer::Page(page)) = self.core.provider().read(self, read).await? else {
+                return Err(crate::providers::nowhere("account songs"));
+            };
+            let Page::Found { mut v } = *page else { return Err(crate::providers::nowhere("account songs")) };
+            v.songs.retain(|s| s.source.is_none());
+            v.songs
+        } else {
+            self.core.library_index()?
+        };
+        self.require_library(revision)?;
+        let mut seen = HashSet::new();
+        songs.retain(|s| !s.id.is_empty() && !s.id.starts_with("ext-") && seen.insert(s.key()));
+        let keys = songs.iter().map(|s| s.key().text().into_owned()).collect();
+        let held = self.core.downloads.held();
+        songs.retain(|s| held.state(&s.key()) == HeldState::Absent);
+        Ok((songs, keys))
     }
 }
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Client {
-    /// Ask the provider directly. A saved page, search results or another group's songs must
-    /// never stand in for the account's own library when the network fails.
-    pub async fn prepare_account_downloads(self: Arc<Self>) -> NetResult<Option<Arc<AccountDownloads>>> {
+    pub async fn prepare_account_downloads(self: Arc<Self>) -> NetResult<Arc<AccountDownloads>> {
         let revision = self.core.account_revision.load(Ordering::Relaxed);
-        self.require_account_library(revision)?;
-        let read = Read::SongPage { offset: 0, count: i32::MAX };
-        let Some(crate::providers::Answer::Page(page)) = self.core.provider().read(&self, read).await? else {
-            return Err(crate::providers::nowhere("account songs"));
-        };
-        self.require_account_library(revision)?;
-        let Page::Found { mut v } = *page else { return Err(crate::providers::nowhere("account songs")) };
-        let mut seen = HashSet::new();
-        v.songs.retain(|s| s.source.is_none() && !s.id.is_empty() && !s.id.starts_with("ext-") && seen.insert(s.id.clone()));
-        {
-            let held = self.core.downloads.held();
-            v.songs.retain(|s| held.state(&s.key()) == HeldState::Absent);
+        let (songs, keys) = self.library_songs(revision).await?;
+        Ok(Arc::new(AccountDownloads { client: self, revision, songs, keys }))
+    }
+
+    /// Compare membership, not files. Stopping a transfer or deleting a local copy must stick.
+    pub async fn sync_library_downloads(&self) -> NetResult<DownloadQueued> {
+        let core = &self.core;
+        if !core.auto_download_library() || self.transport.network() != crate::transport::Network::Unmetered {
+            return Ok(DownloadQueued::default());
         }
-        Ok((!v.songs.is_empty()).then(|| Arc::new(AccountDownloads { client: self, revision, songs: v.songs })))
+        let _sync = core.kept_sync.lock().await;
+        let revision = core.account_revision.load(Ordering::Relaxed);
+        if !core.auto_download_library() {
+            return Ok(DownloadQueued::default());
+        }
+        let (mut songs, keys) = self.library_songs(revision).await?;
+        let _commit = core.library_commit.lock();
+        self.require_library(revision)?;
+        if !core.auto_download_library() || self.transport.network() != crate::transport::Network::Unmetered {
+            return Ok(DownloadQueued::default());
+        }
+        let previous = crate::db::kv_get(&core.db.lock(), LIBRARY_SNAPSHOT)?
+            .and_then(|v| serde_json::from_str::<HashSet<String>>(&v).ok());
+        let mut queued = DownloadQueued::default();
+        if let Some(previous) = previous {
+            songs.retain(|s| !previous.contains(s.key().text().as_ref()));
+            if !songs.is_empty() {
+                queued = core.download_queue(songs)?;
+            } else if previous.len() == keys.len() && keys.iter().all(|k| previous.contains(k)) {
+                return Ok(queued);
+            }
+        }
+        core.save_library_snapshot(&keys)?;
+        Ok(queued)
     }
 }
 
@@ -302,16 +456,7 @@ impl Core {
 
     /// Queues every indexed song, in index order ([`Core::download_queue`]); a group's, its members'.
     pub fn download_queue_library(&self) -> crate::Result<DownloadQueued> {
-        if self.is_group() {
-            let mut songs = Vec::new();
-            for (id, member) in self.others().into_iter().filter(|(_, c)| c.core.rules().indexed) {
-                songs.extend(member.core.indexed_songs()?.into_iter().map(|s| crate::Song { source: Some(id.clone()), ..s }));
-            }
-            return self.download_queue(songs);
-        }
-        self.downloads.with(|t| t.follow_quality(self.download_kbps()));
-        let rows = self.indexed_songs()?;
-        self.queue_downloads(rows)
+        self.download_queue(self.library_index()?)
     }
 
     /// Downloaded songs lacking a current analysis or, with AutoMix on, the beat model's read, newest first.
@@ -796,8 +941,8 @@ impl Client {
     /// Brings the playlists kept downloaded up to date with the source, when `check` is due
     /// ([`nori_transfers::kept::check_due`]): songs added are queued, the songs that left them go when
     /// keeping brought them, and a playlist no longer listed, or whose downloads were all removed, is let
-    /// go. Asks nothing while no playlist is kept. A group keeps none of its own: its members' are looked
-    /// at, each in its member.
+    /// go. Also checks for library additions on opted-in profiles. A group's playlists are looked
+    /// at in each member.
     pub async fn kept_playlists_sync(&self, check: KeptCheck) -> NetResult<KeptChange> {
         let mut change = KeptChange::default();
         let now = crate::db::now_ms();
@@ -818,6 +963,13 @@ impl Client {
             failed
         } else {
             nori_tasks::background(self.kept_sync_in(None, &mut change)).await.err()
+        };
+        let failed = match self.sync_library_downloads().await {
+            Ok(queued) => {
+                change.add(KeptChange { queued, gone: Vec::new() });
+                failed
+            }
+            Err(e) => Some(e),
         };
         match failed {
             None => Ok(change),
@@ -990,6 +1142,10 @@ mod tests {
             ProfileDownloads { profile: "home".into(), files: vec![download_name("h1", "home"), download_name("h2", "home")] },
         ]);
         assert_eq!(away.downloads_by_profile().unwrap().len(), 2, "either profile sees both");
+        let ids = crate::client::tests::block(home.downloads_to_clear()).unwrap();
+        assert_eq!(ids.len(), 3);
+        home.download_settle(ids, vec![false; 3]).unwrap();
+        assert_eq!(away.downloads_by_profile().unwrap(), [listed[0].clone()], "clearing home leaves away intact");
     }
 
     /// Group `g` over the database at `path`, with member `nd` opened as its source over `wire`.

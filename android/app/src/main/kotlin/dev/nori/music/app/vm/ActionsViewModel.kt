@@ -140,8 +140,8 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     init { nori.downloads.offerAtStart() }
 
     /**
-     * The app came on screen: playlists kept downloaded follow the server's changes, looked at again at most
-     * every half hour (the core's `kept_playlists_sync`); with none kept nothing is asked.
+     * Check kept playlists and opted-in library downloads when the app returns to the screen.
+     * The core limits these checks to once per half hour.
      */
     fun shown() {
         viewModelScope.launch { runCatching { nori.library.syncKept(KeptCheck.SHOWN) } }
@@ -566,20 +566,44 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
         }
     }
 
+    data class LibraryDownloads(val profile: String, val mode: dev.nori.music.ffi.settings.LibraryDownload, val automatic: Boolean)
+
+    val libraryDownloads = readOnDownloadChange(
+        combine(nori.opens, nori.reportedRules, nori.library.indexVersion, nori.downloads.libraryChanges) { _, _, _, _ -> },
+    ) {
+        val profile = nori.settings.value.activeServerId
+        val owner = nori.core
+        LibraryDownloads(profile, owner.libraryDownloadMode(), owner.autoDownloadLibrary())
+    }
+
     private var readingLibrary: kotlinx.coroutines.Job? = null
 
-    fun downloadAccountLibrary() {
+    fun stopAutomaticDownloads(profile: String) {
+        if (nori.settings.value.activeServerId != profile) return
+        val owner = nori.coreNow ?: return
+        attempt(null) { nori.downloads.stopAutomatic(owner) }
+    }
+
+    fun downloadLibrary(profile: String, automatic: Boolean) {
+        if (nori.settings.value.activeServerId != profile) return
         if (readingLibrary?.isActive == true || _downloadQuestion.value != null) return
         val owner = nori.clientNow ?: return
         readingLibrary = attempt(null) {
-            val batch = withContext(Dispatchers.IO) { owner.prepareAccountDownloads() }
-            if (nori.clientNow !== owner) return@attempt
-            if (batch == null) return@attempt tell(say.noNewDownloads)
+            val (batch, empty) = withContext(Dispatchers.IO) {
+                val prepared = owner.prepareAccountDownloads()
+                prepared to prepared.isEmpty()
+            }
+            if (nori.clientNow !== owner || _downloadQuestion.value != null) return@attempt
+            if (empty && !automatic) return@attempt tell(say.noNewDownloads)
+            val start: suspend () -> Unit = {
+                if (nori.clientNow === owner) {
+                    val result = nori.downloads.downloadLibrary(owner, batch, automatic)
+                    if (empty && result.failure == null) tell(say.noNewDownloads) else tellDownloadSubmission(result)
+                }
+            }
+            if (empty) return@attempt start()
             val (mobile, ask) = withContext(Dispatchers.IO) { nori.http.onMobileData to batch.ask(nori.downloads.freeBytes()?.toULong()) }
             if (nori.clientNow !== owner || _downloadQuestion.value != null) return@attempt
-            val start: suspend () -> Unit = {
-                if (nori.clientNow === owner) tellDownloadSubmission(nori.downloads.downloadAccount(owner, batch))
-            }
             if (mobile || ask != null) _downloadQuestion.value = DownloadQuestion(ask, mobile, start)
             else start()
         }

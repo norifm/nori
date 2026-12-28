@@ -697,8 +697,40 @@ struct DownloadsPage: View {
             if !kinds.isEmpty {
                 Strip(all: [""] + kinds, now: now ?? "", words: { $0.isEmpty ? Say.searchAll : Say.shelf($0) }) { pick($0) }.padding(.vertical, 5)
             }
-        } lead: { EmptyView() }
+        } lead: {
+            if let mode = page.raw["libraryDownload"] as? String {
+                libraryControls(mode, automatic: page.raw["autoDownloadLibrary"] as? Bool == true)
+            }
+        }
         .onChange(of: all.turn) { page.reload() }
+        .onChange(of: Nori.shared.rules.signedOut) { page.reload() }
+    }
+
+    private func libraryControls(_ mode: String, automatic: Bool) -> some View {
+        let available = mode == "Account" || mode == "Indexed"
+        let detail = switch mode {
+        case "Account": L("Download the songs currently in your account library.")
+        case "Indexed": SettingWords.downloadLibraryDetail
+        case "NeedsIndex": L("Update Offline search first, under Library.")
+        case "SignIn": L("Sign in to download your library.")
+        default: L("Whole-library downloads are unavailable for this profile.")
+        }
+        return Group {
+            GroupRow(SettingWords.downloadLibrary, detail: detail, value: available ? L("Download now") : nil) {
+                Ask.settingsDo("DownloadLibrary").go()
+            }
+            .disabled(!available)
+            if available || automatic {
+                SwitchRow(title: L("Download new songs automatically"), detail: L("Wi-Fi only"), on: automatic) { on in
+                    guard on else { return Ask.settingsDo("StopKeepingLibrary").go() }
+                    let profile = Nori.shared.changes.profile
+                    Nori.shared.question = Question(title: SettingWords.downloadLibrary, text: L("Download new songs automatically"), yes: L("Download now"), no: Say.cancel) {
+                        if Nori.shared.changes.profile == profile { Ask.settingsDo("KeepLibrary").go() }
+                    }
+                }
+            }
+        }
+        .padding(.bottom, 8)
     }
 
     private func pick(_ key: String) {

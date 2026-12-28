@@ -383,7 +383,7 @@ private fun ActionRowSetting(row: SettingRow.Action, divider: Boolean, onClick: 
             .padding(start = GROUP_INSET, end = 8.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(Modifier.weight(1f).alpha(if (row.enabled || row.action == "download-library") 1f else DIMMED)) {
+        Column(Modifier.weight(1f).alpha(if (row.enabled) 1f else DIMMED)) {
             Text(row.title, style = MaterialTheme.typography.bodyLarge)
             Text(row.detail, style = MaterialTheme.typography.bodySmall, color = if (row.error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
         }
@@ -463,13 +463,13 @@ fun SettingsScreen(vm: SettingsViewModel) {
 
 /** One group's page: its rows on their plates, scrolled to whichever row the search sent us to. */
 @Composable
-fun SettingsGroupScreen(vm: SettingsViewModel, id: String, highlight: String = "", actions: dev.nori.music.app.vm.ActionsViewModel? = null) {
+fun SettingsGroupScreen(vm: SettingsViewModel, id: String, highlight: String = "") {
     val nav = LocalNav.current
     val p by vm.prefs.collectAsStateWithLifecycle()
     val facts by vm.settingsFacts.collectAsStateWithLifecycle()
     // The page's facts, fetched while it is open: the songs AutoMix measured, what is stored on the
     // phone, the server's music folders.
-    if (id == "data" && LocalPageOnTop.current) LifecycleStartEffect(vm) {
+    if (id == "data" && LocalPageOnTop.current) LifecycleStartEffect(vm, p.activeServerId) {
         val storage = vm.watchStorage()
         onStopOrDispose { storage.cancel() }
     }
@@ -489,13 +489,13 @@ fun SettingsGroupScreen(vm: SettingsViewModel, id: String, highlight: String = "
             when (id) {
                 // The build's facts, then the rows the page builder made for About (the update check).
                 "about" -> AboutContent({ title, content -> Section(title, content) }, { nav.settingsGroup("licences") }, vm::reportProblem) {
-                    page.sections.forEach { s -> SettingsSectionRows(vm, s, actions) }
+                    page.sections.forEach { s -> SettingsSectionRows(vm, s) }
                 }
                 "licences" -> LicencesContent { title, content -> Section(title, content) }
                 YOUR_DEVICES -> YourDevices(vm)
                 // Profiles that may be one account, over the profiles themselves.
-                "servers" -> { MergeOffers(vm); page.sections.forEach { s -> SettingsSectionRows(vm, s, actions) } }
-                else -> page.sections.forEach { s -> SettingsSectionRows(vm, s, actions) }
+                "servers" -> { MergeOffers(vm); page.sections.forEach { s -> SettingsSectionRows(vm, s) } }
+                else -> page.sections.forEach { s -> SettingsSectionRows(vm, s) }
             }
             Spacer(Modifier.height(Space.section + LocalChromeInset.current))
         }
@@ -551,13 +551,13 @@ private fun KeyDialog(row: SettingRow.Ranked, onDismiss: () -> Unit, onSave: (St
 
 /** One section of a page as SettingsPages.kt laid it out; this only draws the rows and hands back what was picked. */
 @Composable
-internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection, actions: dev.nori.music.app.vm.ActionsViewModel?) {
+internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection) {
     val nav = LocalNav.current
     val context = LocalContext.current
     val res = androidx.compose.ui.platform.LocalResources.current
     val p by vm.prefs.collectAsStateWithLifecycle()
     var editing by androidx.compose.runtime.saveable.rememberSaveable(stateSaver = ProfileOpen) { mutableStateOf<SavedServer?>(null) }
-    var asking by remember { mutableStateOf<Pair<String, dev.nori.music.app.vm.ActionAsk>?>(null) }
+    var asking by remember(p.activeServerId) { mutableStateOf<Pair<String, dev.nori.music.app.vm.ActionAsk>?>(null) }
     // Android tells an app of a Bluetooth device connecting only with this permission: asked as the switch turns on.
     val askBluetooth = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> if (granted) vm.set("playOnBluetooth", "true") }
     val bluetoothAllowed = { android.os.Build.VERSION.SDK_INT < 31 || androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.BLUETOOTH_CONNECT) == android.content.pm.PackageManager.PERMISSION_GRANTED }
@@ -572,7 +572,6 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
             backupFile = null
         }
     }
-    val onDownload = actions?.let { it::tellDownloadSubmission }
     val act: (String) -> Unit = { action ->
         when (action) {
             "equalizer" -> nav.equalizer()
@@ -584,7 +583,6 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
                 )
             }
             "downloads" -> nav.downloads()
-            "download-account" -> actions?.downloadAccountLibrary()
             "pair-device" -> nav.go("pair-device")
             "add-server" -> { vm.openLogin(null); editing = vm.newProfile() }
             "backup" -> saveBackup.launchPicker(dev.nori.music.ffi.backup.backupFileName())
@@ -593,7 +591,7 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
             else -> when {
                 action.startsWith("page:") -> nav.settingsGroup(action.removePrefix("page:"))
                 // Whether it asks first, and what it says (`settingsActionAsks`).
-                else -> vm.actionAsks(action, res)?.let { asking = action to it } ?: vm.act(action, onDownload)
+                else -> vm.actionAsks(action, res)?.let { asking = action to it } ?: vm.act(action)
             }
         }
     }
@@ -601,7 +599,7 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
         AlertCard(
             title = { Text(ask.title) },
             text = { Text(ask.text) },
-            confirmButton = { TextAction(ask.confirm, { vm.act(action, onDownload); asking = null }) },
+            confirmButton = { TextAction(ask.confirm, { vm.act(action); asking = null }, destructive = action == "clear-downloads") },
             dismissButton = { TextAction(say.cancel, { asking = null }) },
         )
     }

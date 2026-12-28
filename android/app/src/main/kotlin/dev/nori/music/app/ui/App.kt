@@ -752,7 +752,7 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
                     page("library") { LibraryScreen(actions) }
                     page("settings") { SettingsScreen(settings) }
                     page("settings/{id}?key={key}") { e ->
-                        SettingsGroupScreen(settings, e.arguments!!.getString("id")!!, e.arguments?.getString("key").orEmpty(), actions)
+                        SettingsGroupScreen(settings, e.arguments!!.getString("id")!!, e.arguments?.getString("key").orEmpty())
                     }
                     page("equalizer") { EqualizerScreen(settings) }
                     page("pair-device") { PairDevice() }

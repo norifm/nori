@@ -526,7 +526,7 @@ private fun OnlineStep(vm: SettingsViewModel) {
     val sections = remember(prefs, facts, res) { vm.settingsPage("setup-online", prefs, facts, res)?.sections.orEmpty() }
     ActionPage(content = {
         StepTitle(SetupStep.ONLINE)
-        Column(Modifier.takesRemote(SetupStep.ONLINE)) { sections.forEach { SettingsSectionRows(vm, it, null) } }
+        Column(Modifier.takesRemote(SetupStep.ONLINE)) { sections.forEach { SettingsSectionRows(vm, it) } }
     }) { place ->
         PillButton(
             say.setupContinue, null, vm::setupNext,
@@ -580,7 +580,7 @@ private fun LookStep(vm: SettingsViewModel, last: Boolean) {
     ActionPage(content = {
         StepTitle(SetupStep.LOOK)
         // A remote starts on the first season.
-        Column(Modifier.takesRemote(SetupStep.LOOK)) { sections.forEach { SettingsSectionRows(vm, it, null) } }
+        Column(Modifier.takesRemote(SetupStep.LOOK)) { sections.forEach { SettingsSectionRows(vm, it) } }
     }) { place ->
         PillButton(
             if (last) say.setupStart else say.setupContinue, null, start,

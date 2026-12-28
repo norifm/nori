@@ -259,7 +259,8 @@
     <string name="settings_download_library">下载整个音乐库</string>
     <string name="settings_download_library_detail">每首歌，按下载音质。</string>
     <string name="settings_download_library_unindexed">请先在“音乐库”中更新离线搜索。</string>
-    <string name="settings_download">下载</string>
+    <string name="download_now">立即下载</string>
+    <string name="download_new_songs_automatically">自动下载新歌曲</string>
     <string name="settings_cache_size">在线播放缓存空间</string>
     <string name="settings_stored">存储在此设备上</string>
     <string name="settings_removed_profile">已删除的档案</string>
@@ -281,8 +282,9 @@
     <string name="settings_lyrics_cache">歌词</string>
     <string name="settings_lyrics_cache_detail">来自网络 · %1$s。需要时会重新下载。</string>
     <string name="settings_downloads">下载</string>
-    <string name="settings_downloads_detail">在“下载”页面中删除。</string>
-    <string name="settings_show">显示</string>
+    <string name="settings_downloads_detail">此配置已下载的歌曲。</string>
+    <string name="settings_clear_downloads_title">清空下载？</string>
+    <string name="settings_clear_downloads_text">这将移除此配置的下载内容，取消待处理的下载并关闭自动下载。音乐库不受影响。</string>
     <string name="settings_clear_lyrics_title">清除歌词缓存？</string>
     <string name="settings_section_backup">备份</string>
     <string name="settings_back_up">备份</string>

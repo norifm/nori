@@ -259,6 +259,7 @@
 "Choosing a song" = "選擇歌曲時";
 "Clear" = "清除";
 "Clear all" = "全部清除";
+"Clear downloads?" = "清空下載項目？";
 "Clear history" = "清除紀錄";
 "Clear the covers. They are fetched again when needed" = "清除封面。需要時重新取得";
 "Clear the history?" = "清除歷史紀錄？";
@@ -379,6 +380,8 @@
 "Download all" = "全部下載";
 "Download everything" = "下載全部內容";
 "Download failed" = "下載失敗";
+"Download new songs automatically" = "自動下載新歌曲";
+"Download now" = "立即下載";
 "Download on mobile data" = "使用行動數據下載";
 "Download on mobile data?" = "要使用行動數據下載嗎？";
 "Download queue" = "下載佇列";
@@ -387,6 +390,7 @@
 "Download the songs currently in your account library." = "下載目前帳號音樂庫中的歌曲。";
 "Download the whole library" = "下載整個音樂庫";
 "Downloaded" = "已下載";
+"Downloaded songs for this profile." = "此設定檔已下載的歌曲。";
 "Downloaded to your server if accepted" = "接受後會下載到你的伺服器";
 "Downloading" = "正在下載";
 "Downloading %@" = "正在下載 %@";
@@ -986,7 +990,6 @@
 "Remove the %lld downloaded" = "移除已下載的 %lld 首";
 "Remove the band" = "移除頻段";
 "Remove the value from the rule." = "請移除規則中的值。";
-"Remove them from the Downloads page." = "在「下載」頁面中移除。";
 "Remove there" = "從其他裝置移除";
 "Removed “%@”" = "已移除「%@」";
 "Rename" = "重新命名";
@@ -1076,7 +1079,6 @@
 "Shared secret" = "共用密鑰";
 "Shares artist and song names" = "會分享藝人和歌名";
 "Shares the app's log of the last day, what is playing and the settings you changed, to attach to an issue" = "分享應用程式最近一天的記錄、正在播放的內容和你變更過的設定，以附到問題回報中";
-"Show" = "顯示";
 "Show all" = "顯示全部";
 "Show current song" = "顯示目前歌曲";
 "Show profiles" = "顯示設定檔";
@@ -1311,6 +1313,7 @@
 "This profile syncs with %1$@. Sign in to that account." = "此設定檔與 %1$@ 同步。請登入該帳號。";
 "This profile syncs with another account. Sign in to that one." = "此設定檔與另一個帳號同步。請登入那個帳號。";
 "This profile’s plugin isn’t installed here." = "此設定檔的外掛未在此安裝。";
+"This removes downloads for this profile, cancels pending downloads and turns off automatic downloads. Your library stays intact." = "這會移除此設定檔的下載項目、取消等候中的下載並關閉自動下載。音樂庫不受影響。";
 "This repo isn’t nori’s. Its plugins can do what their pages say. Add it only if you trust it." = "此儲存庫不屬於 nori。其外掛可執行其頁面所述的動作。僅在信任時新增。";
 "This server is set to Wi-Fi only." = "此伺服器設為僅限 Wi-Fi。";
 "This song could not be found." = "找不到這首歌。";

@@ -60,7 +60,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.nori.music.app.R
 import dev.nori.music.app.vm.ActionsViewModel
+import dev.nori.music.ffi.settings.LibraryDownload
 import dev.nori.music.downloads.DownloadMark
 import dev.nori.music.downloads.DownloadPhase
 import dev.nori.music.downloads.processing
@@ -405,6 +407,47 @@ internal fun PageStopButton(
     }
 }
 
+@Composable
+internal fun LibraryDownloadControl(actions: ActionsViewModel) {
+    val current by actions.libraryDownloads.collectAsStateWithLifecycle()
+    val state = current ?: return
+    val enabled = state.mode == LibraryDownload.ACCOUNT || state.mode == LibraryDownload.INDEXED
+    val detail = words(when (state.mode) {
+        LibraryDownload.ACCOUNT -> R.string.settings_download_account
+        LibraryDownload.INDEXED -> R.string.settings_download_library_detail
+        LibraryDownload.NEEDS_INDEX -> R.string.settings_download_library_unindexed
+        LibraryDownload.SIGN_IN -> R.string.settings_download_sign_in
+        LibraryDownload.UNSUPPORTED -> R.string.settings_download_unsupported
+    })
+    val title = words(R.string.settings_download_library)
+    val automatic = words(R.string.download_new_songs_automatically)
+    val now = words(R.string.download_now)
+    var confirming by remember(state) { mutableStateOf(false) }
+    val start = { actions.downloadLibrary(state.profile, automatic = false) }
+    GroupCard(Modifier.padding(vertical = Space.tight)) {
+        GroupRow(
+            title, if (enabled) start else null, subtitle = detail, wrapTitle = true,
+            divider = enabled || state.automatic,
+        ) {
+            if (enabled) TextAction(now, start)
+        }
+        if (enabled || state.automatic) {
+            GroupRow(automatic, {
+                if (state.automatic) actions.stopAutomaticDownloads(state.profile) else confirming = true
+            }, subtitle = words(R.string.settings_server_wifi_only), divider = false, wrapTitle = true) { NoriSwitch(state.automatic, null) }
+        }
+    }
+    // Opting in includes the current library. Make that explicit even for a small batch on Wi-Fi.
+    NoriDialog(confirming, { confirming = false }) {
+        AlertCard(
+            title = { Text(title) },
+            text = { Text(automatic) },
+            confirmButton = { TextAction(now, { confirming = false; actions.downloadLibrary(state.profile, automatic = true) }) },
+            dismissButton = { TextAction(say.cancel, { confirming = false }) },
+        )
+    }
+}
+
 /**
  * What is downloading, waiting, failed and finished lately, with a way to stop or retry each. A big
  * batch lists the head of each list and how many more it holds (the core's `DownloadSections`). The
@@ -439,6 +482,7 @@ fun DownloadsScreen(actions: ActionsViewModel) {
         }
         val scroll = rememberLazyListState()
         LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = Space.section + LocalChromeInset.current)) {
+            item(key = "download-library") { LibraryDownloadControl(actions) }
             // Every section's rows come from this one call, so a row moving between sections is the same
             // row: its second line cross-fades rather than being drawn anew.
             var firstSection = true

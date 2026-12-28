@@ -404,12 +404,13 @@ impl Provider for PluginProvider {
         // the worker can take a queued write with the new credentials.
         let retired = {
             let mut worker = self.serves.write();
-            let (changed, reopen) = {
+            let (changed, reopen, replacing) = {
                 let old = self.open.read();
                 let changed = old.id != profile.id || old.url != profile.url || old.user != profile.user
                     || old.password != profile.password || old.api_key != profile.api_key;
-                (changed, changed || old.kind != profile.kind || old.name != profile.name)
+                (changed, changed || old.kind != profile.kind || old.name != profile.name, changed && !old.id.is_empty())
             };
+            if replacing { core.stop_library_downloads(); }
             let retired = changed.then(|| core.take_stars());
             *self.open.write() = profile.clone();
             // The plugin reads the profile name too. An unchanged save keeps the live session.

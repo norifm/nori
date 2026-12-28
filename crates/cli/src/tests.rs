@@ -7871,6 +7871,31 @@ fn a_crash_is_offered_for_a_report_once() {
     assert_eq!(reports, [&Cmd::ReportCrash("Rust panic at crates/x.rs:1:1".into())]);
 }
 
+#[test]
+fn empty_downloads_offer_the_account_library_and_can_stop_automatic_downloads_after_sign_out() {
+    use nori_core::settings_pages::LibraryDownload;
+    use nori_host::session::Chore;
+    let mut a = app();
+    a.view = View::Downloads;
+    a.focus = Focus::Main;
+    let data = |mode, automatic| Msg::Data(Req::Downloads, Ok(Data::Downloads(Box::new(crate::backend::Downloads { mode, automatic, ..Default::default() }))));
+    a.handle(data(LibraryDownload::Account, false));
+    let drawn = draw(&mut a, 120, 30);
+    assert!(drawn.contains("Nothing downloaded yet") && drawn.contains("Download the whole library"), "{drawn}");
+    key(&mut a, KeyCode::Enter);
+    assert!(matches!(&a.overlay, Some(Overlay::Confirm { cmd, other: Some((_, other)), .. })
+        if matches!(**cmd, Cmd::Action(Chore::DownloadLibrary)) && matches!(**other, Cmd::Action(Chore::KeepLibrary))));
+    key(&mut a, KeyCode::Esc);
+    a.handle(data(LibraryDownload::SignIn, false));
+    assert!(draw(&mut a, 120, 30).contains("Sign in to download your library."));
+    a.cmds.clear();
+    key(&mut a, KeyCode::Enter);
+    assert!(a.overlay.is_none() && a.cmds.is_empty());
+    a.handle(data(LibraryDownload::SignIn, true));
+    key(&mut a, KeyCode::Enter);
+    assert!(matches!(a.cmds.last(), Some(Cmd::Action(Chore::StopKeepingLibrary))));
+}
+
 /// The queue lists its head and counts the rest; d stops a waiting song, c asks before stopping several,
 /// and Retry all queues the failed ones again.
 #[test]
