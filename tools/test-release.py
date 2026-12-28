@@ -706,7 +706,9 @@ class MacosWidgetPackaging(unittest.TestCase):
             self.assertTrue((bundle / "Contents/Resources/Assets.car").is_file())
             self.assertTrue((bundle / "Contents/Helpers/nori.app/Contents/MacOS/NoriWidgetHost").is_file())
 
-    def test_widget_archives_have_distinct_numeric_bundle_versions(self):
+    # The widget builder selects its toolchain when run_path loads it.
+    @patch("platform.system", return_value="Darwin")
+    def test_widget_archives_have_distinct_numeric_bundle_versions(self, _system):
         app = runpy.run_path(str(ROOT / "tools/host-release/app.py"))
         widgets = runpy.run_path(str(ROOT / "macos/Widgets/build.py"))
 
@@ -718,8 +720,9 @@ class MacosWidgetPackaging(unittest.TestCase):
                 widgets["build_host"](output, output, "arm64", version, output)
                 (output / "libNoriWidgetBridge.dylib").touch()
 
-        with tempfile.TemporaryDirectory() as temporary, patch("platform.system", return_value="Darwin"), \
+        with tempfile.TemporaryDirectory() as temporary, \
                 patch("subprocess.run", side_effect=build), \
+                patch.object(widgets["apple"], "check_intents"), \
                 patch.dict(widgets["build_appex"].__globals__, verify_extension_entrypoint=lambda *_: None):
             for versions in (("1.4.0-beta.2", "1.4.0-beta.3", "1.4.0", "1.4.1-beta.1"),
                              ("1.4.0-nightly.202612280200", "1.4.0-nightly.202612290200")):
