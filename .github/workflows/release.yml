@@ -92,7 +92,6 @@ jobs:
           lscpu | grep -E 'Architecture|Model name|CPU\(s\):' || true
           rustup update stable --no-self-update && rustup default stable
           rustup target add ${{ matrix.target }}
-          echo "NORI_DIST_PREFIX=cargo-dist-android-${{ matrix.abi }}-$RUNNER_OS-$RUNNER_ARCH-$(rustc -vV | sha256sum | cut -c1-16)" >> "$GITHUB_ENV"
           version=28.2.13676358
           ndk="$ANDROID_HOME/ndk/$version"
           if [ ! -f "$ndk/source.properties" ]; then
@@ -110,18 +109,6 @@ jobs:
             ~/.cargo/git/db
           key: registry-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: registry-${{ runner.arch }}-
-      # The slowest of the three, and the nightly keeps its dependencies fresh.
-      - if: matrix.abi == 'arm64-v8a'
-        uses: actions/cache/restore@v6
-        with:
-          path: |
-            ${{ runner.temp }}/nori-dist-target.tar.zst
-            ~/.cache/nori-ci-mtimes
-          key: ${{ env.NORI_DIST_PREFIX }}-${{ github.sha }}
-          restore-keys: ${{ env.NORI_DIST_PREFIX }}-
-      - if: matrix.abi == 'arm64-v8a'
-        name: Restore compiled dist dependencies
-        run: release-tooling/tools/host-release/dist-cache.sh restore
       - name: Build Android Rust core
         run: cargo ndk -t ${{ matrix.abi }} -o android/core/build/rust/jniLibs build --locked -p nori-android --profile dist --features neural-beats
       - uses: actions/upload-artifact@v7

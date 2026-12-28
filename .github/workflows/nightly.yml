@@ -68,7 +68,6 @@ jobs:
           lscpu | grep -E 'Architecture|Model name|CPU\(s\):' || true
           rustup update stable --no-self-update && rustup default stable
           rustup target add aarch64-linux-android
-          echo "NORI_DIST_PREFIX=cargo-dist-android-arm64-v8a-$RUNNER_OS-$RUNNER_ARCH-$(rustc -vV | sha256sum | cut -c1-16)" >> "$GITHUB_ENV"
           version=28.2.13676358
           ndk="$ANDROID_HOME/ndk/$version"
           if [ ! -f "$ndk/source.properties" ]; then
@@ -86,15 +85,6 @@ jobs:
             ~/.cargo/git/db
           key: registry-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: registry-${{ runner.arch }}-
-      - uses: actions/cache/restore@v6
-        with:
-          path: |
-            ${{ runner.temp }}/nori-dist-target.tar.zst
-            ~/.cache/nori-ci-mtimes
-          key: ${{ env.NORI_DIST_PREFIX }}-${{ github.sha }}
-          restore-keys: ${{ env.NORI_DIST_PREFIX }}-
-      - name: Restore compiled dist dependencies
-        run: tools/host-release/dist-cache.sh restore
       - name: Build the nightly Android Rust core
         run: |
           tools/bump-version.sh "${{ needs.stamp.outputs.version }}"
@@ -105,19 +95,6 @@ jobs:
           overwrite: true
           path: android/core/build/rust/jniLibs/
           if-no-files-found: error
-      - name: Pack dist dependency cache
-        if: github.ref == 'refs/heads/master'
-        id: pack-cache
-        run: |
-          tools/host-release/dist-cache.sh save
-          if [ -f "$RUNNER_TEMP/nori-dist-target.tar.zst" ]; then echo "save=true" >> "$GITHUB_OUTPUT"; fi
-      - uses: actions/cache/save@v6
-        if: steps.pack-cache.outputs.save == 'true'
-        with:
-          path: |
-            ${{ runner.temp }}/nori-dist-target.tar.zst
-            ~/.cache/nori-ci-mtimes
-          key: ${{ env.NORI_DIST_PREFIX }}-${{ github.sha }}
   android:
     timeout-minutes: 60
     needs: stamp

@@ -557,19 +557,8 @@ jobs:
           overwrite: true
           path: build/host-release/${{ matrix.platform }}/*
           if-no-files-found: error
-      - name: Pack dist dependency cache
-        if: github.ref == 'refs/heads/master' && (inputs.source == 'master' || inputs.source == github.sha)
-        id: pack-cache
-        run: |
-          release-tooling/tools/host-release/dist-cache.sh save
-          if [ -f "$RUNNER_TEMP/nori-dist-target.tar.zst" ]; then echo "save=true" >> "$GITHUB_OUTPUT"; fi
-      - uses: actions/cache/save@v6
-        if: steps.pack-cache.outputs.save == 'true'
-        with:
-          path: |
-            ${{ runner.temp }}/nori-dist-target.tar.zst
-            ~/.cache/nori-ci-mtimes
-          key: ${{ env.NORI_DIST_PREFIX }}-${{ github.sha }}
+      # Omitted from master cache save for now (575 MiB) so all master caches stay under 9 GB.
+      # Restore steps above stay ready if budget opens up (e.g. after old web rust-cache expires).
   # Beside the packages, not before them: a debug build shares nothing with the shipping one.
   test:
     name: test (${{ matrix.platform }})
