@@ -38,7 +38,8 @@ impl Core {
     pub(crate) fn queue_save(&self, queue: &QueueTaken, position_ms: u64) -> crate::Result<()> {
         let mut saved = self.saved_queue.lock();
         if let Some(s) = saved.as_ref().filter(|s| s.at == queue.at) {
-            if save_place(&self.db.lock(), s.place(queue.index), position_ms, &s.stamp, &s.stamp)? {
+            let (index, position) = s.place(queue.index, position_ms);
+            if save_place(&self.db.lock(), index, position, &s.stamp, &s.stamp)? {
                 return Ok(());
             }
         }
@@ -57,9 +58,10 @@ impl Core {
         let mut s = SavedQueue::of(queue.at, whole);
         let marked = |by: fn(Hand) -> bool| whole.hands.iter().zip(0..).filter(|(&h, _)| by(h)).filter_map(|(_, i)| s.kept_at(i)).collect();
         let songs: Vec<Arc<Song>> = whole.songs.iter().flatten().cloned().collect();
+        let (index, position) = s.place(queue.index, position_ms);
         let list = QueueList {
-            index: s.place(queue.index),
-            position: position_ms,
+            index,
+            position,
             origin: whole.origin.as_ref(),
             list: whole.list.as_ref().map(ListAsked::of),
             order: whole.order.as_ref().map(|o| o.iter().filter_map(|&i| s.kept_at(i)).collect()),
@@ -123,10 +125,15 @@ impl Core {
         if q.rows.is_empty() {
             return Ok(q);
         }
-        // A list naming more songs than there have been rows is damaged, however well it parses.
-        let last: u32 = tx.prepare_cached("SELECT coalesce(max(id), 0) FROM queue_songs WHERE server=sid()")?.query_row([], |r| r.get(0))?;
-        if q.rows.iter().map(|&(_, n)| u64::from(n)).sum::<u64>() > u64::from(last) + 1 {
-            return Ok(StoredQueue::default());
+        // The largest id can be arbitrarily high after edits, or itself be missing. Allow 1 MiB
+        // of empty slots for recovery and count actual rows only for a larger allocation.
+        const MISSING: u64 = (1 << 20) / std::mem::size_of::<Song>() as u64;
+        let slots = q.rows.iter().map(|&(_, n)| u64::from(n)).sum::<u64>();
+        if slots > MISSING {
+            let rows: i64 = tx.prepare_cached("SELECT count(*) FROM queue_songs WHERE server=sid()")?.query_row([], |r| r.get(0))?;
+            if slots - MISSING > rows as u64 {
+                return Ok(StoredQueue::default());
+            }
         }
         // Each row and where its song goes, in the order the rows are read in.
         let mut places: Vec<(u32, usize)> = q.rows.iter().flat_map(|&(first, n)| first..first.saturating_add(n)).zip(0..).collect();
@@ -156,14 +163,15 @@ impl Core {
         if saved.as_ref().is_some_and(|s| s.stamp == stamp) {
             return;
         }
-        *saved = Some(SavedQueue { at: QueueAt::LOADED, len: songs.len() as u32, songs: shared.into_iter().zip(rows).collect(), dropped: Vec::new(), stamp });
+        *saved = Some(SavedQueue { at: QueueAt::LOADED, songs: shared.into_iter().zip(rows).collect(), dropped: Vec::new(), stamp });
     }
 }
 
 /// Moves the stored place to `index` and `position_ms` under `stamp`, when the songs stored are still the
 /// ones written with `was`; false when another app has written its own since.
 fn save_place(c: &Connection, index: u32, position_ms: u64, stamp: &str, was: &str) -> crate::Result<bool> {
-    let mut st = c.prepare_cached("UPDATE kv SET value=?1 WHERE server=sid() AND key='queue_place' AND json_extract(value, '$.stamp')=?2")?;
+    // A malformed place is replaced with the whole queue, just like a missing one.
+    let mut st = c.prepare_cached("UPDATE kv SET value=?1 WHERE server=sid() AND key='queue_place' AND CASE WHEN json_valid(value) THEN json_extract(value, '$.stamp') END=?2")?;
     Ok(st.execute([place_json(index, position_ms, stamp).as_str(), was])? > 0)
 }
 
@@ -311,15 +319,20 @@ impl RowChange {
         let (left, end) = (&was[head..was.len() - tail], songs.len() - tail);
         let mut gone = Vec::new();
         let mut moved: HashMap<_, &(Arc<Song>, u32)> = HashMap::with_capacity(left.len());
-        for old in left {
-            // Of a song queued twice one row is found again.
-            gone.extend(moved.insert(key(&old.0), old).map(|twice| twice.1));
+        // Keep one row per occurrence, without a separate allocation for songs queued once.
+        let mut repeats: HashMap<_, Vec<_>> = HashMap::new();
+        for old in left.iter().rev() {
+            let id = key(&old.0);
+            if let Some(later) = moved.insert(id, old) {
+                repeats.entry(id).or_default().push(later);
+            }
         }
         let mut next = was.iter().map(|old| old.1 + 1).max().unwrap_or(0);
         let mut rows: Vec<u32> = was[..head].iter().map(|old| old.1).collect();
         let mut fresh = Vec::new();
         for song in &songs[head..end] {
-            let old = moved.remove(&key(song));
+            let id = key(song);
+            let old = moved.remove(&id).or_else(|| repeats.get_mut(&id)?.pop());
             rows.push(match old {
                 Some(old) if same(song, old) => old.1,
                 _ => {
@@ -331,6 +344,7 @@ impl RowChange {
             });
         }
         gone.extend(moved.values().map(|old| old.1));
+        gone.extend(repeats.into_values().flatten().map(|old| old.1));
         rows.extend(was[was.len() - tail..].iter().map(|old| old.1));
         Ok(RowChange { rows, fresh, gone })
     }
@@ -353,27 +367,42 @@ pub(crate) struct SavedQueue {
     pub(crate) at: QueueAt,
     /// The songs stored, shared with the session, and the row each has.
     songs: Vec<(Arc<Song>, u32)>,
-    /// The list indexes of the songs left out, in order.
-    dropped: Vec<u32>,
-    len: u32,
+    /// Each omitted index and the next kept index in play order, sorted by omitted index.
+    dropped: Vec<(u32, u32)>,
     /// The stamp written with them.
     stamp: String,
 }
 
 impl SavedQueue {
     fn of(at: QueueAt, whole: &QueueWhole) -> SavedQueue {
-        let dropped = whole.songs.iter().zip(0..).filter(|(s, _)| s.is_none()).map(|(_, i)| i).collect();
-        SavedQueue { at, songs: Vec::new(), dropped, len: whole.songs.len() as u32, stamp: String::new() }
+        let mut dropped = Vec::new();
+        if whole.songs.iter().any(Option::is_none) {
+            let order = (0..whole.songs.len() as u32).map(|i| whole.order.as_ref().map_or(i, |o| o[i as usize]));
+            // Like queue_without, wrap to the first kept entry if the last one is gone.
+            let kept = |i: u32| whole.songs[i as usize].is_some();
+            let mut next = order.clone().find(|&i| kept(i)).unwrap_or(0);
+            for i in order.rev() {
+                if kept(i) {
+                    next = i;
+                } else {
+                    dropped.push((i, next));
+                }
+            }
+            dropped.sort_unstable();
+        }
+        SavedQueue { at, songs: Vec::new(), dropped, stamp: String::new() }
     }
 
-    /// `index` among the kept songs.
-    fn place(&self, index: u32) -> u32 {
-        let before = index - self.dropped.partition_point(|&d| d < index) as u32;
-        before.min((self.len - self.dropped.len() as u32).saturating_sub(1))
+    /// The position belongs only to the current entry. Its successor starts at zero.
+    fn place(&self, index: u32, position_ms: u64) -> (u32, u64) {
+        match self.dropped.binary_search_by_key(&index, |&(i, _)| i) {
+            Ok(at) => (self.kept_at(self.dropped[at].1).unwrap_or(0), 0),
+            Err(before) => (index - before as u32, position_ms),
+        }
     }
 
     /// List index `i`'s place among the kept songs; None for one dropped.
     fn kept_at(&self, i: u32) -> Option<u32> {
-        self.dropped.binary_search(&i).err().map(|before| i - before as u32)
+        self.dropped.binary_search_by_key(&i, |&(i, _)| i).err().map(|before| i - before as u32)
     }
 }

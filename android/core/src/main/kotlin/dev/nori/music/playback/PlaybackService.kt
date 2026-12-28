@@ -1324,10 +1324,10 @@ class PlaybackService : MediaLibraryService() {
         // Not cancellable: a mark made is always handed back, to be ended.
         val restoring = withContext(saves + NonCancellable) {
             dev.nori.music.ffi.model.recoveryStart(filesDir.path)
-            dev.nori.music.ffi.model.restoringQueue()
+            dev.nori.music.ffi.model.restoringQueue(key)
         }
         if (restoring == null) {
-            withContext(saves) { dev.nori.music.logged("setting the queue aside") { core.saveQueue(dev.nori.music.ffi.model.PlayQueue(emptyList(), 0u, 0uL)) } }
+            withContext(saves) { dev.nori.music.logged("setting the queue aside") { core.setAsideQueue() } }
             return
         }
         try {

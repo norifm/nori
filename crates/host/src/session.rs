@@ -1135,10 +1135,9 @@ impl Handle {
     /// A queue the last run ended while opening is set aside: this one starts empty.
     fn restore(&self) {
         use nori_core::alog::{self, CrashEvent};
-        use nori_core::recovery::{self, Step};
         let session = &self.core.session;
-        let Some(_running) = recovery::step(Step::RestoreQueue) else {
-            if let Err(e) = self.core.save_queue(Default::default()) {
+        let Some(_running) = nori_core::recovery::restoring_queue(self.profile_id.clone()) else {
+            if let Err(e) = self.core.set_aside_queue() {
                 alog::info(&format!("the queue that crashed the last run was not set aside: {e}"));
             }
             session.set(Vec::new(), None, false, None);
