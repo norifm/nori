@@ -1375,7 +1375,7 @@ impl Nori {
             "season": name(now.season), "dark": dark, "page": hex(palette.page), "surface": hex(palette.surface), "ink": hex(palette.ink),
             "ink2": hex(r.on_surface_variant), "idle": hex(nori_look::theme::idle_icon(palette.ink, palette.page)), "hair": hex(r.outline_variant), "outline": hex(r.outline),
             "accent": hex(palette.accent), "on": hex(palette.on), "onAccent": hex(r.on_primary),
-            "still": prefs.motion != nori_core::settings::Motion::Full, "tiles": tiles,
+            "still": prefs.motion != nori_core::settings::Motion::Full, "playlistNotes": prefs.playlist_notes, "tiles": tiles,
             "usage": nori_look::theme::usage_accents(nori_core::settings::season_of(prefs.season), month, day, southern(&zone), dark).into_iter().map(hex).collect::<Vec<_>>(),
         })
         .to_string()

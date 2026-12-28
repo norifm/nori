@@ -6,7 +6,7 @@ struct PageRef: Hashable {
     var kind: Int32
     var arg = ""
     var title = ""
-    /// The tile's cover, and an album's artist, shown while the page loads.
+    /// The tile's cover, and an album's artist or playlist's note, shown while the page loads.
     var cover = "", line = ""
     /// The covers on a mix's, a genre's or a decade's tile.
     var covers: [String] = []

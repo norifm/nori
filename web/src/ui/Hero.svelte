@@ -24,6 +24,7 @@
     round = false,
     fallback = "compact-disc",
     by,
+    note,
     label = "",
     page,
     onplay,
@@ -34,7 +35,7 @@
     record,
     collection = false,
     pending = false,
-  }: { cover?: string; mosaic?: string[]; title: string; round?: boolean; fallback?: string; by?: Snippet; label?: string; page?: PlayedPage; onplay: (shuffle: boolean) => void; playable?: boolean; seal?: Snippet; actions?: Snippet; item?: ReturnType<typeof itemMark>; record?: string; collection?: boolean; pending?: boolean } = $props();
+  }: { cover?: string; mosaic?: string[]; title: string; round?: boolean; fallback?: string; by?: Snippet; note?: string | null; label?: string; page?: PlayedPage; onplay: (shuffle: boolean) => void; playable?: boolean; seal?: Snippet; actions?: Snippet; item?: ReturnType<typeof itemMark>; record?: string; collection?: boolean; pending?: boolean } = $props();
 
   // The cover's colors, lent to the page and the chrome while it is open; the season's until they come. The
   // page of one `record` (its id) keeps those of the first cover it had.
@@ -44,9 +45,11 @@
 
 <div class="hero" class:collection class:circle={round} class:pending class:illustrated={!ui.wide && (collection || !!(record && cover))}>
   <div class="art" class:soft-edge={!!record && !!cover && !ui.wide} {...item}><Cover src={cover} {mosaic} {round} radius="var(--hero-art)" {fallback} /></div>
-  <div class="text">
+  <div class="text" class:playlist={page?.kind === "Playlist"} class:described={!!note} style:--note-ms={`${motion.fadeMs}ms`}>
     <h1 {...item}>{title}</h1>
-    {#if by}<div class="by">{@render by()}</div>{/if}
+    {#if page?.kind === "Playlist"}
+      <div class="by"><div class="comment clip" title={note ?? undefined}>{note ?? ""}</div></div>
+    {:else if by}<div class="by">{@render by()}</div>{/if}
     <!-- What the list holds fades in when the page's answer brings it, and from one count to the next.
          On a phone it moves into the list head under the transport row, matching Android and iOS. -->
     {#if ui.wide && (label || pending || page?.kind === "Playlist")}<div class="label">{#key label}<span in:fade={{ duration: still() ? 0 : motion.fadeMs }}>{label || "\u00a0"}</span>{/key}</div>{/if}
@@ -101,6 +104,34 @@
     font-size: 20px;
     font-weight: 500;
     color: var(--ink2);
+  }
+  /* Grow into the space above the title. Neither the artwork nor the transport moves. */
+  .playlist {
+    --note-line: 20px;
+  }
+  .playlist .by {
+    height: 0;
+    opacity: 0;
+  }
+  .comment {
+    font-size: 15px;
+    font-weight: 400;
+    line-height: var(--note-line);
+    /* Reveal only the space the title has freed above the song count. */
+    clip-path: inset(0 0 100%);
+    transition: clip-path var(--note-ms) ease-out;
+  }
+  .described .comment {
+    clip-path: inset(0);
+  }
+  .described h1,
+  .described .by {
+    transform: translateY(calc(-1 * var(--note-line)));
+    opacity: 1;
+  }
+  .playlist h1,
+  .playlist .by {
+    transition: transform var(--note-ms) ease-out, opacity var(--note-ms) ease-out;
   }
   .by :global(a:hover) {
     color: var(--ink);

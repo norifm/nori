@@ -420,6 +420,7 @@ int32_t nori_ios_download_act(uint64_t list, int32_t act);
 /// [{p, a}]}, times in ms; p 0 head, 1 shelf, 2 grid, 3 rows; a 0 square, 1 round, 2 number, 3 words alone.
 /// Null for a page with no sketch.
 char *nori_ios_sketch(int32_t kind);
+int32_t nori_ios_show_playlist_note(const char *id, const char *comment);
 /// A page's list head (page kind as NORI_PAGE_*; `flag` a mix drawn again, or a playlist imported from a link;
 /// `id` the page's ref), JSON to free: [{a, act, n}], a 0 download (act and n as the entries), 1 everything by
 /// the artist, 2 add to queue, 3 new mix, 4 edit, 5 the artist's instant mix, 6 sync the imported playlist.

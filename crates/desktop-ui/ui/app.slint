@@ -147,6 +147,8 @@ export struct Card {
     owner: string,
     readonly: bool,
     writable: bool,
+    // A Home or Favorites row can outlive the playlist data it came from.
+    playlist-note: string,
     // A playlist of nori's own, kept on this device, its songs from any source.
     mixed: bool,
     // On a shelf's newer answer: how many places it moved (it slides there from the old one), or that it
@@ -13098,6 +13100,10 @@ export component AppWindow inherits Window {
     in property <string> page-title;
     in property <string> page-sub;
     in property <bool> page-playlist;
+    // The opening row is already laid out. Only a later answer changes the space under the title.
+    in property <bool> animate-playlist-note;
+    property <float> note-reveal: root.page-playlist && root.page-sub != "" ? 1 : 0;
+    animate note-reveal { duration: 200ms; enabled: root.animate-playlist-note && !Motion.reduced; easing: ease-out; }
     // The artist the page's subtitle names (an album's), whose page a click on it opens.
     in property <string> page-sub-artist;
     // The source of the album or artist the page shows; empty for the profile's own.
@@ -17335,17 +17341,19 @@ export component AppWindow inherits Window {
                                                     menu(x, y) => { Go.card-menu(root.page-card, head-art.source, x, y); }
                                                 }
                                             }
-                                            // Keep the title in place even when the note or count is missing.
-                                            if root.page-playlist: Text {
-                                                height: 26px;
-                                                text: root.page-sub;
-                                                color: Theme.text;
-                                                font-size: 20px;
-                                                font-weight: 500;
-                                                overflow: elide;
-                                                opacity: root.page-sub == "" ? 0 : 1;
-                                                animate opacity { duration: Motion.reduced ? 0ms : Motion.fade-in; easing: Curves.fade-in; }
-                                                Tooltip { Hint { label: root.page-sub; } }
+                                            if root.note-reveal > 0: Rectangle {
+                                                height: 26px * root.note-reveal;
+                                                clip: true;
+                                                Text {
+                                                    height: 26px;
+                                                    text: root.page-sub;
+                                                    color: Theme.text;
+                                                    font-size: 20px;
+                                                    font-weight: 500;
+                                                    overflow: elide;
+                                                    opacity: root.note-reveal;
+                                                    Tooltip { Hint { label: root.page-sub; } }
+                                                }
                                             }
                                             if !root.page-playlist && root.page-sub != "": Link {
                                                 text: root.page-sub;

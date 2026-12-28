@@ -98,7 +98,7 @@ struct PageView<Top: View, Lead: View>: View {
     }
 
     private func list(width: CGFloat, place: HeroPlace, top safe: CGFloat) -> some View {
-        let across = place.sleeve.across, head = across ? 0 : place.head(line: Hero.hasLine(page), top: safe)
+        let across = place.sleeve.across, head = across ? 0 : place.head(line: page.ofPlaylist || !Hero.line(page).isEmpty, top: safe) - (page.ofPlaylist && !place.pictured ? HeroPlace.line : 0)
         return ScrollViewReader { rows in List {
             Color.clear.frame(height: 0).id("top").listRowInsets(EdgeInsets()).listRowSeparator(.hidden).listRowBackground(Color.clear)
             SwiftUI.Group {
@@ -548,11 +548,13 @@ extension Section {
 
 extension Route {
     /// The page an item opens.
-    init?(_ item: Item) {
+    init?(_ item: Item, opening: Bool = true) {
         let kinds: [String: Int32] = ["downloadedAlbum": NORI_PAGE_DOWNLOADED_ALBUM, "downloadedArtist": NORI_PAGE_DOWNLOADED_ARTIST, "downloadedPlaylist": NORI_PAGE_DOWNLOADED_PLAYLIST,
                                       "album": NORI_PAGE_ALBUM, "artist": NORI_PAGE_ARTIST, "playlist": NORI_PAGE_PLAYLIST, "folder": NORI_PAGE_FOLDER]
         if let kind = kinds[item.kind] {
-            self = .page(PageRef(kind: kind, arg: item.ref, title: item.title, cover: item.cover, line: item.kind.lowercased().hasSuffix("album") ? item.by : ""))
+            var line = item.kind.lowercased().hasSuffix("album") ? item.by : ""
+            if opening, let comment = item.playlistComment, nori_ios_show_playlist_note(item.id, comment) != 0 { line = comment }
+            self = .page(PageRef(kind: kind, arg: item.ref, title: item.title, cover: item.cover, line: line))
         } else if item.kind == "decade" {
             self = .page(PageRef(kind: NORI_PAGE_DECADE, arg: item.id, title: Say.decade(item.year), cover: item.covers.first ?? "", covers: Array(item.covers.prefix(4))))
         } else if item.kind == "genre" {

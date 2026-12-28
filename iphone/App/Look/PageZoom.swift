@@ -72,7 +72,7 @@ extension View {
     /// This is the cover of the page `item` opens: opened, that page grows out of it, and it goes back into it.
     /// `radius` is the corner the cover is drawn with. It costs nothing until such a page opens.
     @ViewBuilder func opens(_ item: Item, radius: CGFloat) -> some View {
-        if let address = Route(item)?.address { modifier(OpensFrom(address: address, radius: radius)) } else { self }
+        if let address = Route(item, opening: false)?.address { modifier(OpensFrom(address: address, radius: radius)) } else { self }
     }
 }
 

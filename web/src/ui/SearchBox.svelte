@@ -8,6 +8,7 @@
   import { fly } from "svelte/transition";
   import { cubicOut } from "svelte/easing";
   import { itemMark, songMenu } from "../state/menus";
+  import { know } from "../state/known";
   import { go, goItem, route, searchFor } from "../state/route.svelte";
   import { pointer } from "../state/ui.svelte";
   import { sources } from "../state/sources.svelte";
@@ -109,6 +110,7 @@
       case "album":
         return goItem("album", f.albums[l.at].id, f.albums[l.at]);
       case "playlist":
+        know("playlist", f.playlists[l.at]);
         return goItem("playlist", f.playlists[l.at].id, f.playlists[l.at]);
       case "song":
         return void player.play(f.songs.slice(l.at, l.at + 1), 0);

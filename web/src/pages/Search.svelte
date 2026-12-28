@@ -12,6 +12,7 @@
   import { remote } from "../state/remote.svelte";
   import { itemMark, songMenu } from "../state/menus";
   import { sources } from "../state/sources.svelte";
+  import { know } from "../state/known";
   import { href, itemHref, route, searchFor } from "../state/route.svelte";
   import { forgetSearch, forgetSearches, more, pick, remember, results, search, typed, type Item, type Kind, type View } from "../state/search.svelte";
   import { pointer, ui } from "../state/ui.svelte";
@@ -102,6 +103,11 @@
       }
     }
   }
+  function openTop(view: View, t: Item, link: string) {
+    remember();
+    if (t.kind === "playlists") know("playlist", view.playlists[t.at]);
+    location.hash = link;
+  }
   /** The top result played: a song alone, else what it is from its start. */
   function playTop(view: View, t: Item) {
     remember();
@@ -169,7 +175,7 @@
                   <section class="top-col">
                     <SectionTitle title={W.topResult} />
                     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-                    <div class="top" {...c.menu} inert={v.libraryOnly && c.remote} onclick={() => (c.href ? (remember(), (location.hash = c.href)) : playTop(v, t))} id="search-top">
+                    <div class="top" {...c.menu} inert={v.libraryOnly && c.remote} onclick={() => (c.href ? openTop(v, t, c.href) : playTop(v, t))} id="search-top">
                       <div class="art"><Cover src={c.cover} radius="0" fallback={t.kind === "artists" ? "user" : "music-note"} mark={c.mark} /></div>
                       <div class="words">
                         <span class="label">{W.topKind[t.kind]}</span>

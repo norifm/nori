@@ -97,7 +97,7 @@
 
   async function set(setting: string, value: string) {
     await ask("setting", setting, value);
-    if (setting === "season" || setting === "theme" || setting === "motion") await refreshTheme();
+    if (setting === "season" || setting === "theme" || setting === "motion" || setting === "playlistNotes") await refreshTheme();
     if (setting === "language") await refreshLanguage();
     rev++;
     ui.settingsRev++;

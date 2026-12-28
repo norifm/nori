@@ -1851,7 +1851,7 @@ struct HomeShown {
 /// Home's sections in the order woven (`HomeShelves::places`) from `parts`, whose rows are `rows`: a
 /// row's shelf, or a source's own Home shelf as it lists it ([`feed_sections`]). An empty shelf of a
 /// source's own is left out. `shown(at)` is the section shown at `at` now, whose cards stay in place.
-fn home_shown(parts: &HomeParts, rows: &[nori_core::settings::HomeRow], shown: impl Fn(usize) -> Option<Shelf>) -> HomeShown {
+fn home_shown(parts: &HomeParts, rows: &[nori_core::settings::HomeRow], notes: bool, shown: impl Fn(usize) -> Option<Shelf>) -> HomeShown {
     let (row_shelves, feed, places) = parts;
     let mut out = HomeShown { shelves: Vec::new(), songs: Vec::new(), rows: Vec::new() };
     for place in places {
@@ -1864,7 +1864,7 @@ fn home_shown(parts: &HomeParts, rows: &[nori_core::settings::HomeRow], shown: i
             }
             HomePlace::Feed { at } => {
                 let Some(f) = feed.get(at as usize).filter(|f| !(f.songs.is_empty() && f.albums.is_empty() && f.playlists.is_empty() && f.artists.is_empty())) else { continue };
-                for (section, songs, fresh) in feed_sections(f.clone()) {
+                for (section, songs, fresh) in feed_sections(f.clone(), notes) {
                     let old = shown(out.shelves.len()).filter(|o| same_shelf(o, &section));
                     out.shelves.push(Shelf { cards: cards(moved(old.as_ref(), fresh).into_iter()), ..section });
                     out.songs.push(songs);
@@ -1920,9 +1920,9 @@ fn shelf_shape(shape: nori_core::browse::HomeShape) -> ShelfShape {
 /// A source's or a plugin's shelf as Home's sections: its songs, then the rest of it (albums, playlists, artists)
 /// under them; a part with nothing in it is none. Each section without its cards, its songs, and its cards (a
 /// section of songs, the songs').
-fn feed_sections(f: nori_core::FeedShelf) -> Vec<(Shelf, Vec<Song>, Vec<Card>)> {
+fn feed_sections(f: nori_core::FeedShelf, notes: bool) -> Vec<(Shelf, Vec<Song>, Vec<Card>)> {
     let section = |shape, under| Shelf { title: f.title.as_str().into(), loaded: true, shape, fit: true, under, ..Default::default() };
-    let rest: Vec<Card> = f.albums.iter().map(album_card).chain(f.playlists.iter().map(playlist_card)).chain(f.artists.iter().map(artist_card)).collect();
+    let rest: Vec<Card> = f.albums.iter().map(album_card).chain(f.playlists.iter().map(|p| playlist_row(p, notes, false))).chain(f.artists.iter().map(artist_card)).collect();
     let under = !f.songs.is_empty();
     let songs = under.then(|| (section(ShelfShape::Songs, false), f.songs.clone(), f.songs.iter().map(song_card).collect()));
     songs.into_iter().chain((!rest.is_empty()).then(|| (section(ShelfShape::Cards, under), Vec::new(), rest))).collect()
@@ -3665,6 +3665,7 @@ impl App {
                 self.history.clear();
                 self.compositor.end_transition();
                 // Reuse is local to one profile, even when two servers share IDs.
+                self.known.retain(|c| c.kind != 2);
                 self.lists = Lists::default();
                 self.library.clear();
                 self.songs = Rc::default();
@@ -4298,7 +4299,7 @@ impl App {
                 songs: vec![Vec::new()],
                 rows: vec![None],
             },
-            (_, parts) => home_shown(parts.as_ref().unwrap_or(&self.home_parts), &self.home_rows, |at| self.shelves.row_data(at)),
+            (_, parts) => home_shown(parts.as_ref().unwrap_or(&self.home_parts), &self.home_rows, self.root.app.settings.in_effect(|p| p.playlist_notes), |at| self.shelves.row_data(at)),
         };
         let places = self.shelves.iter().zip(&self.shelf_rows).map(|(s, row)| shown.shelves.iter().zip(&shown.rows).position(|(n, r)| r == row && same_shelf(n, &s))).collect();
         put_shelves(&self.shelves, shown.shelves);
@@ -4489,6 +4490,7 @@ impl App {
         ui.set_page_seals(matches!(ask, PageAsk::Playlist(..)) && self.account());
         ui.set_page_title("".into());
         ui.set_page_sub("".into());
+        ui.set_animate_playlist_note(false);
         ui.set_page_playlist(matches!(ask, PageAsk::Playlist(..) | PageAsk::DownloadedPlaylist { .. }));
         ui.set_page_sub_artist("".into());
         ui.set_page_caption("".into());
@@ -4507,8 +4509,21 @@ impl App {
         ui.set_page_similar(ModelRc::default());
         (self.page_tint, self.page_tint_asked) = (None, None);
         self.page_colours(None);
+        let notes = ui.get_page_playlist() && self.root.app.settings.in_effect(|p| p.playlist_notes);
         if let Some(c) = self.known.iter().rev().find(|c| card_page(c).as_ref() == Some(&ask)).cloned() {
             self.show_known(&c);
+            if notes {
+                ui.set_page_sub(c.playlist_note);
+            }
+        }
+        if notes && ui.get_page_sub().is_empty() {
+            let downloads = self.downloads_stored.as_ref().map_or(&[][..], |v| v.playlists.as_slice());
+            if let Some(p) = opening_playlist(&ask, ui.get_view(), &self.library, &self.lists.playlists, &self.search_found.playlists, downloads) {
+                ui.set_page_sub(nori_core::pages::playlist_header_note(p, true).unwrap_or_default().into());
+                if ui.get_page_title().is_empty() {
+                    self.show_known(&playlist_card(p));
+                }
+            }
         }
         // A mix opens on its tile's name, covers and colors until its songs are read, as on Android.
         if let Some(t) = self.mixes.iter().find(|t| matches!(&ask, PageAsk::Mix(id) if *id == t.id)).cloned() {
@@ -4767,11 +4782,12 @@ impl App {
             }
             // Shelves of rows the profile no longer shows are an older read's.
             Data::Home(HomePart::Shelves(home)) if matches!(&req, Req::Home(rows) if *rows == self.home_rows) => {
+                let notes = self.root.app.settings.in_effect(|p| p.playlist_notes);
                 for ((shelf, row_songs), items) in self.home_parts.0.iter_mut().zip(home.rows) {
                     let Some(items) = items else { continue };
                     let (fresh, songs) = match items {
                         ShelfItems::Albums { v } => (v.iter().map(album_card).collect(), Vec::new()),
-                        ShelfItems::Playlists { v } => (v.iter().map(playlist_card).collect(), Vec::new()),
+                        ShelfItems::Playlists { v } => (v.iter().map(|p| playlist_row(p, notes, false)).collect(), Vec::new()),
                         ShelfItems::Songs { v } => (v.iter().map(song_card).collect(), v),
                     };
                     let old = shelf.clone();
@@ -4851,7 +4867,8 @@ impl App {
             Data::Page(PageGot::Favorites(v)) => {
                 self.lists.favorite_albums = v.albums.iter().map(album_card).collect();
                 self.lists.favorite_artists = v.artists.iter().map(artist_card).collect();
-                self.lists.favorite_playlists = v.playlists.iter().map(shared_playlist_card).collect();
+                let notes = self.root.app.settings.in_effect(|p| p.playlist_notes);
+                self.lists.favorite_playlists = v.playlists.iter().map(|p| playlist_row(p, notes, true)).collect();
                 self.show_favorites();
                 if ui.get_view() != View::Favorites {
                     return;
@@ -4933,7 +4950,7 @@ impl App {
                 ui.set_page_starred(self.session.as_ref().is_some_and(|s| s.core.starred_in(d.playlist.source.clone(), nori_core::client::Starrable::Playlist, &d.playlist.id, listed)));
                 ui.set_page_title(d.playlist.name.as_str().into());
                 let notes = self.root.app.settings.in_effect(|p| p.playlist_notes);
-                ui.set_page_sub(nori_core::pages::playlist_description(d.playlist.comment.clone(), notes).unwrap_or_default().into());
+                playlist_detail_note(&ui, &d.playlist, notes);
                 // Filling, as many as its source says, its length still unknown.
                 let caption = match (d.songs.is_empty(), d.filling) {
                     (true, _) => String::new(),
@@ -6980,7 +6997,10 @@ impl App {
         let Some(v) = self.row_view.as_mut().filter(|v| v.row == Some(row)) else { return };
         let (fresh, songs, count): (Vec<Card>, Vec<Song>, usize) = match got {
             PageGot::Albums(a) => (a.iter().map(album_card).collect(), Vec::new(), a.len()),
-            PageGot::Playlists(p) => (p.iter().map(playlist_card).collect(), Vec::new(), p.len()),
+            PageGot::Playlists(p) => {
+                let notes = self.root.app.settings.in_effect(|p| p.playlist_notes);
+                (p.iter().map(|p| playlist_row(p, notes, false)).collect(), Vec::new(), p.len())
+            }
             PageGot::Songs { songs, .. } => (songs.iter().map(song_card).collect(), songs.clone(), songs.len()),
             _ => return,
         };
@@ -12183,6 +12203,38 @@ fn card_source(source: &Option<String>) -> SharedString {
     source.as_deref().unwrap_or_default().into()
 }
 
+/// Prefer the collection the user opened. Never infer a note from a card's count or attribution.
+fn opening_playlist<'a>(
+    ask: &PageAsk, view: View, library: &'a [nori_core::overview::LibraryShelf],
+    lists: &'a [nori_core::Playlist], search: &'a [nori_core::Playlist], downloads: &'a [nori_core::Playlist],
+) -> Option<&'a nori_core::Playlist> {
+    use nori_core::overview::LibraryShelfItems;
+    let (id, at) = match ask {
+        PageAsk::Playlist(id, at) => (id, at),
+        PageAsk::DownloadedPlaylist { id, source, mixed } => {
+            return downloads.iter().find(|p| p.id == *id && p.source == *source && p.mixed == *mixed);
+        }
+        _ => return None,
+    };
+    let matches = |p: &&nori_core::Playlist| p.id == *id && nori_core::sources::playlist_at(p) == *at;
+    let shelf = || library.iter().find_map(|s| match &s.items {
+        LibraryShelfItems::Playlists { v } => v.iter().find(matches),
+        _ => None,
+    });
+    let listed = || lists.iter().find(matches);
+    match view {
+        View::All => shelf().or_else(listed),
+        View::Search => search.iter().find(matches).or_else(listed).or_else(shelf),
+        _ => listed().or_else(shelf),
+    }
+}
+
+fn playlist_detail_note(ui: &AppWindow, playlist: &nori_core::Playlist, show: bool) {
+    ui.set_animate_playlist_note(show);
+    let note = if show { nori_core::pages::playlist_description(playlist.comment.clone(), true) } else { None };
+    ui.set_page_sub(note.unwrap_or_default().into());
+}
+
 /// The page of playlist `p`: nori's own, or its source's.
 fn playlist_ask(p: &nori_core::Playlist) -> PageAsk {
     PageAsk::Playlist(p.id.clone(), nori_core::sources::playlist_at(p))
@@ -12616,6 +12668,15 @@ fn card_playlist(c: &Card) -> nori_core::Playlist {
         read_only: (c.readonly || c.writable).then_some(c.readonly),
         ..Default::default()
     }
+}
+
+/// Home and Favorites retain only cards. Keep the note separate from the owner or song count.
+fn playlist_row(p: &nori_core::Playlist, notes: bool, shared: bool) -> Card {
+    let mut card = if shared { shared_playlist_card(p) } else { playlist_card(p) };
+    if let Some(note) = nori_core::pages::playlist_header_note(p, notes) {
+        card.playlist_note = note.into();
+    }
+    card
 }
 
 /// A playlist's card: its song count, or its own line (a provider's, who made it) when not counted.
@@ -18695,7 +18756,7 @@ pub(crate) mod tests {
         let rows = [HomeRow::Newest, HomeRow::Recent];
         let feed = nori_core::FeedShelf { title: "Picked".into(), albums: vec![nori_core::Album { id: "a".into(), ..Default::default() }], ..Default::default() };
         let parts: HomeParts = (home_shelves(&rows).into_iter().map(|s| (s, Vec::new())).collect(), vec![feed], vec![HomePlace::Feed { at: 0 }, HomePlace::Row { at: 1 }, HomePlace::Row { at: 0 }]);
-        let shown = home_shown(&parts, &rows, |_| None);
+        let shown = home_shown(&parts, &rows, true, |_| None);
         assert_eq!(shown.rows, [None, Some(HomeRow::Recent), Some(HomeRow::Newest)]);
         assert_eq!(shown.shelves.len(), shown.songs.len());
     }
@@ -19162,7 +19223,7 @@ pub(crate) mod tests {
         type Section = (bool, Vec<String>, Vec<(i32, String)>);
         let got = |f: nori_core::FeedShelf| -> Vec<Section> {
             let read = |(s, songs, cards): (Shelf, Vec<Song>, Vec<Card>)| (s.under, songs.into_iter().map(|s| s.id).collect(), cards.iter().map(|c| (c.kind, c.id.to_string())).collect());
-            feed_sections(f).into_iter().map(read).collect()
+            feed_sections(f, true).into_iter().map(read).collect()
         };
         let picks = nori_core::FeedShelf { title: "Quick picks".into(), songs: vec![song("s1"), song("s2")], albums: vec![album("al")], artists: vec![artist], ..Default::default() };
         assert_eq!(got(picks), [
@@ -20720,7 +20781,28 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn playlist_title_stays_put_as_the_description_and_count_arrive() {
+    fn playlist_header_uses_the_opening_shelf_and_exact_source() {
+        use nori_core::overview::{LibraryShelf, LibraryShelfItems};
+        let row = |source: &str, note: &str| nori_core::Playlist {
+            id: "p".into(), source: Some(source.into()), comment: Some(note.into()), ..Default::default()
+        };
+        let ask = playlist_ask(&row("b", ""));
+        let shelves = [LibraryShelf {
+            section: nori_core::settings::LibrarySection::Playlists,
+            items: LibraryShelfItems::Playlists { v: vec![row("a", "Other server"), row("b", "Road trip")] },
+            covers: vec![],
+        }];
+        let lists = [row("b", "Older note")];
+        let found = opening_playlist(&ask, View::All, &shelves, &lists, &[], &[]).unwrap();
+        assert_eq!(nori_core::pages::playlist_header_note(found, true).as_deref(), Some("Road trip"));
+        assert!(opening_playlist(&ask, View::All, &[], &[row("a", "Wrong")], &[], &[]).is_none());
+        let device = PageAsk::Playlist("p".into(), PlaylistAt::Device);
+        assert!(opening_playlist(&device, View::All, &shelves, &lists, &[], &[]).is_none());
+    }
+
+    #[test]
+    fn playlist_title_only_moves_for_a_late_visible_note() {
+        use i_slint_backend_testing::ElementHandle;
         let ui = shown_window(1000.0, 720.0);
         ui.set_view(View::Page);
         ui.set_page_kind(PageLayout::List);
@@ -20728,18 +20810,55 @@ pub(crate) mod tests {
         ui.set_page_title("Road trip".into());
         ui.set_loading(true);
         ui.show().unwrap();
-        let title_y = || {
-            settled(&ui);
-            i_slint_backend_testing::ElementHandle::find_by_element_id(&ui, "AppWindow::head-title").next().unwrap().absolute_position().y
+        let positions = |ms| {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(ms));
+            slint::platform::update_timers_and_animations();
+            ui.window().take_snapshot().unwrap();
+            let y = |id| ElementHandle::find_by_element_id(&ui, id).next().unwrap().absolute_position().y;
+            (y("AppWindow::head-title"), y("AppWindow::head-art"), y("AppWindow::toolbar"))
         };
-        let opening = title_y();
+        let compact = positions(0);
         ui.set_loading(false);
-        assert_eq!(title_y(), opening);
+        assert_eq!(positions(300), compact);
         ui.set_page_caption("12 songs".into());
-        for note in ["", "Late night driving", &"Long description ".repeat(20), ""] {
-            ui.set_page_sub(note.into());
-            assert_eq!(title_y(), opening);
+        assert_eq!(positions(300), compact);
+        ui.set_page_sub("Late night driving".into());
+        let known = positions(0);
+        assert!(known.0 < compact.0);
+        assert_eq!(positions(300), known);
+        ui.set_page_sub("Long description ".repeat(20).into());
+        assert_eq!(positions(300), known);
+        ui.set_page_sub("".into());
+        assert_eq!(positions(0), compact);
+        let detail = |show, text: &str| playlist_detail_note(&ui, &nori_core::Playlist {
+            comment: Some(text.into()), ..Default::default()
+        }, show);
+        for (show, text) in [(false, "Hidden"), (true, " "), (true, "Auto-imported from 'mix.m3u'")] {
+            detail(show, text);
+            assert_eq!(positions(0), compact);
+            assert_eq!(positions(250), compact);
         }
+        detail(true, "Late night driving");
+        let mut last = positions(0);
+        assert_eq!(last, compact);
+        for i in 0..5 {
+            let frame = positions(40);
+            if i == 1 {
+                assert!(known.0 < frame.0 && frame.0 < compact.0);
+            }
+            assert_eq!((frame.1, frame.2), (compact.1, compact.2));
+            assert!(frame.0 <= last.0 && frame.0 >= known.0);
+            last = frame;
+        }
+        assert_eq!(last, known);
+        ui.set_page_sub("".into());
+        positions(0);
+        let middle = positions(100);
+        assert!(known.0 < middle.0 && middle.0 < compact.0);
+        assert_eq!(positions(150), compact);
+        ui.global::<Motion>().set_reduced(true);
+        ui.set_page_sub("Late night driving".into());
+        assert_eq!(positions(0), known);
     }
 
     #[test]
