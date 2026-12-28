@@ -1866,13 +1866,14 @@ fn bit_perfect_is_exact() {
 
 // ---- a live stream ----
 
-/// An endless WAV stream with ICY blocks every 4 KB; the title changes at 64 KB.
+/// An endless WAV stream with ICY blocks every 4 KB. Only the first station sends a title.
 struct Station;
 
 struct Live {
     at: u64,
     since: usize,
     header: Vec<u8>,
+    announces: bool,
     /// An ICY block still being handed over.
     meta: Vec<u8>,
 }
@@ -1897,7 +1898,11 @@ impl Read for Live {
         if self.since == EVERY {
             self.since = 0;
             let music = self.at;
-            let text = if (60_000..60_000 + EVERY as u64 * 2).contains(&music) { b"StreamTitle='Artist - Song';".to_vec() } else { Vec::new() };
+            let text = if self.announces && (60_000..60_000 + EVERY as u64 * 2).contains(&music) {
+                b"StreamTitle='Artist - Song';".to_vec()
+            } else {
+                Vec::new()
+            };
             let blocks = text.len().div_ceil(16);
             self.meta = vec![blocks as u8];
             self.meta.extend_from_slice(&text);
@@ -1919,12 +1924,13 @@ impl ByteSource for Station {
         Err("a live stream is opened live".into())
     }
 
-    fn open_live(&self, _: &str, _: &nori_engine::Cancel) -> Result<(Body, Option<usize>), String> {
+    fn open_live(&self, url: &str, _: &nori_engine::Cancel) -> Result<(Body, Option<usize>), String> {
         let mut header = wav(44_100, 16, &[]);
         // Endless: the largest WAV length.
         header[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
         header[40..44].copy_from_slice(&(u32::MAX - 36).to_le_bytes());
-        Ok((Body { start: 0, len: None, reader: Box::new(Live { at: 0, since: 0, header, meta: Vec::new() }) }, Some(EVERY)))
+        let reader = Live { at: 0, since: 0, header, announces: url == "radio:1", meta: Vec::new() };
+        Ok((Body { start: 0, len: None, reader: Box::new(reader) }, Some(EVERY)))
     }
 }
 
@@ -1939,6 +1945,42 @@ impl Library for Radio {
     fn about(&self, id_key: &ItemKey) -> WindowSong {
         let id = id_key.id.as_str();
         WindowSong { id: ItemKey::own(id), title: id.into(), radio: true, ..Default::default() }
+    }
+}
+
+/// A pending title follows the station if it moves, and never appears on a replacement at its old index.
+#[test]
+fn a_buffered_title_stays_with_its_station() {
+    for keep in [false, true] {
+        let queue = SharedQueue::default();
+        queue.0.lock().set(vec![ItemKey::own("radio:1")], Some(0), false, 0);
+        let card = common::card::Card::new();
+        card.pull.lock().latency_us = 1_000_000;
+        let clock = Virtual::default();
+        let time = Stepper::new(clock.clone(), card.pull.clone());
+        let engine = common::Running(Engine::start_on(Radio, app(), queue.clone(), Box::new(card.clone()), None, Config::default(), clock, |_| {}));
+        engine.play_at(0, 0);
+        // Half a second of stereo PCM takes the card past both title blocks, still inside its latency.
+        assert!(time.until(Duration::from_secs(5), || card.secs() >= 0.5));
+        assert_eq!(engine.status().announced, None);
+        card.pull.lock().latency_us = 0;
+
+        let mut stations = vec![ItemKey::own("radio:2")];
+        if keep {
+            stations.push(ItemKey::own("radio:1"));
+        }
+        let at = stations.len() - 1;
+        queue.0.lock().set(stations, Some(at), false, 0);
+        engine.queue_changed();
+        if !keep {
+            engine.play_at(0, 0);
+        }
+        // Play past even a full output buffer and the original device delay.
+        assert!(time.until(Duration::from_secs(20), || card.secs() >= 15.0));
+        let now = engine.status();
+        assert_eq!(now.index, Some(at));
+        assert_eq!(now.id, Some(ItemKey::own(if keep { "radio:1" } else { "radio:2" })));
+        assert_eq!(now.announced.as_ref().map(|t| t.title.as_str()), keep.then_some("Artist - Song"));
     }
 }
 

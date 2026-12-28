@@ -3095,6 +3095,10 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     /// dip follows its entry, or goes to what took its place.
     fn follow_parked(&mut self) {
         let now_at = |seqs: &[u64], q: &Known<Q>, i: usize| seqs.get(i).and_then(|&s| q.read(|q| q.index_of(s)));
+        // A title waiting for the buffered audio follows its station, or goes away with it.
+        self.told.title = self.told.title.take().and_then(|(title, due, i)| {
+            now_at(&self.seqs, &self.p.queue, i).map(|k| (title, due, k))
+        });
         if let Some(d) = self.dip.as_mut() {
             for s in &mut d.then {
                 if let Switched::To(i, _) = s {
