@@ -148,13 +148,14 @@ impl Analyses {
     /// `ids` just finished downloading: looks up their lyrics, marks what else each needs and queues those
     /// needing a read-back.
     pub fn saved(self: &Arc<Self>, ids: Vec<ItemKey>) {
-        if let Some(client) = self.client() {
-            let waiting: Vec<ItemKey> = ids.iter().filter(|id| client.core().transfers().with(|t| t.waits(id, Work::Lyrics))).cloned().collect();
-            if self.read_back.lyrics.lock().add(waiting) {
-                self.spawn_lyrics();
-            }
-        }
+        let Some(client) = self.client() else { return };
+        let waiting: Vec<ItemKey> = ids.iter().filter(|id| client.core().transfers().with(|t| t.waits(id, Work::Lyrics))).cloned().collect();
+        // A cached lyric can finish immediately. Mark analysis first so Android never sees
+        // an empty batch between the two and releases the download service's CPU lock.
         self.plan(ids, true);
+        if self.read_back.lyrics.lock().add(waiting) {
+            self.spawn_lyrics();
+        }
     }
 
     /// "Analyse downloaded songs" (`Core::download_unanalysed`): as [`Analyses::saved`] without lyrics.

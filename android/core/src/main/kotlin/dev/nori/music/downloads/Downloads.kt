@@ -580,7 +580,12 @@ class Downloads(
         runCatching { dev.nori.music.playback.MeasureJni.processSaved(analyses(), itemKeyTexts(got).toTypedArray()) }.onFailure { Log.w(TAG, "could not read ${got.size} downloads back", it) }
         watchMarks()
         // Each shows as processing until its lyrics, analysis and beats are over, or a step runs past its time.
-        main.post { main.removeCallbacks(expire); expire.run() }
+        main.post {
+            main.removeCallbacks(expire)
+            expire.run()
+            // Recovery may find finished files without ever starting media3's service.
+            if (worker == null && processingNow() != null) hold(foreground = true)
+        }
     }
 
     private val _analysisOffer = kotlinx.coroutines.flow.MutableStateFlow<dev.nori.music.ffi.AnalysisOffer?>(null)
@@ -616,8 +621,7 @@ class Downloads(
             watchMarks()
             main.post {
                 // Asked from the app's own screen: the service may start in the foreground, and is held for the work.
-                runCatching { DownloadService.startForeground(context, DownloadWorker::class.java) }.onFailure { Log.w(TAG, "could not start the download service", it) }
-                hold()
+                hold(foreground = true)
                 refreshMarks()
                 main.removeCallbacks(expire); expire.run()
             }
@@ -661,11 +665,14 @@ class Downloads(
     /**
      * Keeps the download service up for the songs still processing once nothing is left to download: a start
      * of its own is the newest, so the stop media3 asks for when it goes idle does not take (see
-     * [DownloadWorker.onStartCommand]). The service is in the foreground as this is asked, so it may be started.
+     * [DownloadWorker.onStartCommand]). For analysis without an active download, start directly with
+     * the hold so media3 cannot stop an idle service between two starts.
      */
-    internal fun hold() {
-        runCatching { context.startService(Intent(context, DownloadWorker::class.java).setAction(ACTION_HOLD)) }
-            .onFailure { Log.w(TAG, "could not keep the download service for the songs still processing", it) }
+    internal fun hold(foreground: Boolean = false) {
+        val intent = Intent(context, DownloadWorker::class.java).setAction(ACTION_HOLD)
+        runCatching {
+            if (foreground) context.startForegroundService(intent) else context.startService(intent)
+        }.onFailure { Log.w(TAG, "could not keep the download service for the songs still processing", it) }
     }
 
     /** Ends the processing that has run its time (`download_processing_expire`), and comes back for the next. */
@@ -694,6 +701,7 @@ class Downloads(
         // Songs queued while Android let nothing start from the background still wait.
         resume()
         worker?.let { return it.shown() }
+        if (processingNow() != null) return hold(foreground = true)
         if (!lazyManager.isInitialized() || manager.isIdle) return
         dev.nori.music.logged("bring the download service back") { DownloadService.start(context, DownloadWorker::class.java) }
     }
@@ -1550,12 +1558,13 @@ class DownloadWorker : DownloadService(FOREGROUND_NOTIFICATION_ID_NONE) {
     internal fun shown() {
         if (inFront != false) return
         inFront = null
-        if (moving) show()
+        if (moving || holding) show()
     }
 
     /** Takes or lets go of the CPU lock for what is going on now. Main thread. */
     private fun awake(done: Boolean = false) {
-        val hold = !done && (holding || !getDownloadManager().isIdle)
+        // onIdle runs before Android delivers ACTION_HOLD. Keep the CPU awake across that gap.
+        val hold = !done && (holding || !getDownloadManager().isIdle || Nori.get(this).downloads.processingNow() != null)
         if (hold == wakeLock.isHeld) return
         if (hold) wakeLock.acquire() else wakeLock.release()
     }
@@ -1582,6 +1591,7 @@ class DownloadWorker : DownloadService(FOREGROUND_NOTIFICATION_ID_NONE) {
         val downloads = Nori.get(this).downloads
         if (intent?.action == ACTION_HOLD) {
             holdId = startId
+            if (inFront == null) show()
             // Over already (a quick one): let go at once; otherwise its notification says what is left.
             if (downloads.processingNow() == null) release() else { awake(); downloads.held() }
             return START_NOT_STICKY
@@ -1600,10 +1610,10 @@ class DownloadWorker : DownloadService(FOREGROUND_NOTIFICATION_ID_NONE) {
 
     /** The saved songs are processed: the hold goes, and the service with it unless downloads came meanwhile. */
     internal fun release() {
-        val id = holdId ?: return
+        val id = holdId
         holdId = null
         awake()
-        stopSelfResult(id)
+        if (id != null) stopSelfResult(id)
     }
 
     /**
