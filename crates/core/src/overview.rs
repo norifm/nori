@@ -183,8 +183,7 @@ impl Core {
                     } else {
                         Vec::new()
                     };
-                    let played = |d: &Decade| mosaics.get(&d.start.to_string()).map_or((0, 0), |d| (d.last, d.plays));
-                    LibraryShelfItems::Decades { v: overview_decades(decades, sort, reversed, seed, played) }
+                    LibraryShelfItems::Decades { v: overview_decades(decades) }
                 }
                 _ => continue,
             };
@@ -483,7 +482,13 @@ mod tests {
         let Some(LibraryShelfItems::Genres { v }) = shelf(&shelves, Genres) else { panic!() };
         assert_eq!(v.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), ["Jazz", "Rock"], "the last played");
         let Some(LibraryShelfItems::Decades { v }) = shelf(&shelves, Decades) else { panic!() };
-        assert_eq!(v.iter().map(|d| d.start).collect::<Vec<_>>(), [1960, 1990]);
+        assert_eq!(v.iter().map(|d| d.start).collect::<Vec<_>>(), [1990, 1960], "the timeline stays chronological while genres reorder");
+
+        for sort in [LibrarySort::ByName, LibrarySort::Frequent, LibrarySort::Random] {
+            let shelves = core.library_overview(pages.clone(), sort, true, 7).unwrap();
+            let Some(LibraryShelfItems::Decades { v }) = shelf(&shelves, Decades) else { panic!() };
+            assert_eq!(v, &core.browse_decades().unwrap(), "the timeline matches Search for {sort:?}");
+        }
 
         let once = core.library_overview(pages.clone(), LibrarySort::Random, false, 7).unwrap();
         assert_eq!(core.library_overview(pages, LibrarySort::Random, false, 7).unwrap(), once, "a shuffle stays for its seed");

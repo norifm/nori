@@ -210,7 +210,7 @@ struct Timeline: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 0) {
                 ForEach(Array(decades.enumerated()), id: \.offset) { i, item in
-                    Button { tap(item) } label: { Color.clear }.buttonStyle(Stop(name: Say.decade(item.year), last: i == decades.count - 1)).accessibilityLabel(Say.decade(item.year))
+                    Button { tap(item) } label: { Color.clear }.buttonStyle(Stop(name: Say.decade(item.year), first: i == 0, last: i == decades.count - 1)).accessibilityLabel(Say.decade(item.year))
                 }
             }
             .padding(.horizontal, Space.gutter)
@@ -218,17 +218,24 @@ struct Timeline: View {
     }
 
     private struct Stop: ButtonStyle {
-        let name: String, last: Bool
+        let name: String, first: Bool, last: Bool
         @Environment(\.look) private var look
 
         func makeBody(configuration: Configuration) -> some View {
             let held = configuration.isPressed
+            let gap: CGFloat = last ? 0 : 28
             Text(name).type(17, .semibold, .title, most: 26).tracking(-0.3).foregroundStyle(held ? look.lit : look.text).fixedSize()
-                .padding(.top, 4).padding(.trailing, last ? 0 : 28).padding(.bottom, 14)
-                .overlay(alignment: .bottomLeading) {
-                    ZStack(alignment: .leading) {
-                        look.line.frame(height: 0.5)
-                        (held ? look.lit : look.text.opacity(0.45)).frame(width: held ? 2 : 1, height: 7)
+                .padding(.top, 4).padding(.trailing, gap).padding(.bottom, 14)
+                .overlay(alignment: .bottom) {
+                    GeometryReader { bounds in
+                        let center = (bounds.size.width - gap) / 2
+                        ZStack {
+                            look.line.frame(height: 0.5)
+                                .padding(.leading, first ? center : 0)
+                                .padding(.trailing, last ? center : 0)
+                            (held ? look.lit : look.text.opacity(0.45)).frame(width: 1, height: 7)
+                                .padding(.trailing, gap)
+                        }
                     }
                     .frame(height: 7).padding(.bottom, 2.5)
                 }

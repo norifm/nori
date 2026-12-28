@@ -303,6 +303,7 @@ struct PageView<Top: View, Lead: View>: View {
     private static var grids: Set<Int32> { [NORI_PAGE_ALBUMS, NORI_PAGE_HOME_ROW, NORI_PAGE_DOWNLOADS] }
 
     private func layout(_ s: Section) -> Layout {
+        if s.key == "decades", [NORI_PAGE_LIBRARY, NORI_PAGE_SEARCH].contains(page.kind) { return .timeline }
         // Home's and the Library's shelves all scroll sideways, each in its own shape.
         if [NORI_PAGE_HOME, NORI_PAGE_LIBRARY].contains(page.kind) {
             switch s.items.first?.kind {
@@ -319,7 +320,6 @@ struct PageView<Top: View, Lead: View>: View {
         if page.kind == NORI_PAGE_SEARCH {
             // Before a search: ways in that need no words.
             if s.key == "genres" { return .cells }
-            if s.key == "decades" { return .timeline }
             if s.key == "top" { return .top }
         }
         guard s.grid else { return .list }

@@ -12588,7 +12588,7 @@ fn library_shelf(s: &nori_core::overview::LibraryShelf, find: &nori_core::pages:
         I::Artists { v } => (ShelfShape::Cards, v.iter().map(artist_card).collect()),
         I::Songs { v } => (ShelfShape::Songs, v.iter().map(song_card).collect()),
         I::Genres { v } => (ShelfShape::Tiles, v.iter().map(genre_card).collect()),
-        I::Decades { v } => (ShelfShape::Tiles, v.iter().map(decade_card).collect()),
+        I::Decades { v } => (ShelfShape::Timeline, v.iter().map(decade_card).collect()),
     };
     // A mosaic of its albums' covers where it has no picture of its own.
     let covered = shown.into_iter().zip(s.covers.iter().map(Some).chain(std::iter::repeat(None))).map(|(card, covers)| match covers {
@@ -21547,7 +21547,7 @@ pub(crate) mod tests {
         ui.set_search_blank(true);
         let genre = |name: &str| Card { id: name.into(), title: name.into(), sub: "4 songs".into(), kind: 6, ..Default::default() };
         ui.set_search_genres(cards(["Jazz", "Rock", "Pop", "Folk", "Ambient"].map(genre).into_iter()));
-        ui.set_decades(decade_lines(&[nori_core::browse::Decade { start: 2020, song_count: 3 }, nori_core::browse::Decade { start: 1990, song_count: 12 }]));
+        ui.set_decades(decade_lines(&[2020, 2010, 2000, 1990, 1980, 1970, 1960, 1950].map(|start| nori_core::browse::Decade { start, song_count: 4 })));
         let did = Rc::new(RefCell::new(Vec::new()));
         let seen = did.clone();
         ui.on_open_genre(move |g| seen.borrow_mut().push(format!("genre {g}")));
@@ -21556,7 +21556,7 @@ pub(crate) mod tests {
         let seen = did.clone();
         ui.on_go(move |v| seen.borrow_mut().push(format!("{v:?}")));
         ui.show().unwrap();
-        settled(&ui);
+        keep_shot(&settled(&ui), "decades-search");
         assert!(middle(&ui, "Search").is_none(), "no empty note while there is something to browse");
         let (jazz, folk, ambient) = (middle(&ui, "Jazz").unwrap(), middle(&ui, "Folk").unwrap(), middle(&ui, "Ambient").unwrap());
         assert!(folk.1 == jazz.1 && ambient.1 > jazz.1 && (ambient.0 - jazz.0).abs() < 1.0, "four tiles to a row in the pill's 1040 px: {jazz:?} {folk:?} {ambient:?}");
@@ -21565,6 +21565,10 @@ pub(crate) mod tests {
         click(&ui, "Genres");
         click(&ui, "Decades");
         assert_eq!(*did.borrow(), ["genre Rock", "decade 1990", "Genres", "Decades"]);
+        ui.set_decades(decade_lines(&[nori_core::browse::Decade { start: 1950, song_count: 4 }]));
+        keep_shot(&settled(&ui), "decades-single");
+        click(&ui, "1950s");
+        assert_eq!(did.borrow().last().unwrap(), "decade 1950");
     }
 
     /// The Radio tab lists the stations by name: a click plays one, its Delete asks first, and a new one is
@@ -21853,7 +21857,11 @@ pub(crate) mod tests {
             shelf("Albums", vec![card("al-1", "Blue Hour", "Nori Sessions", 0)]),
             shelf("Artists", vec![card("ar-1", "Alpha Waves", "", 1)]),
             Shelf { shape: ShelfShape::Tiles, ..shelf("Genres", vec![Card { covers: ModelRc::new(VecModel::from(vec![SharedString::from("a"), "b".into()])), ..card("Rock", "Rock", "12 songs", 6) }, card("Jazz", "Jazz", "3 songs", 6), card("Pop", "Pop", "1 song", 6)]) },
-            Shelf { shape: ShelfShape::Tiles, ..shelf("Decades", vec![Card { year: 1990, ..card("1990", "1990s", "4 songs", 8) }]) },
+            library_shelf(&nori_core::overview::LibraryShelf {
+                section: nori_core::settings::LibrarySection::Decades,
+                items: nori_core::overview::LibraryShelfItems::Decades { v: [1980, 2020, 2010, 2000, 1990, 1970, 1960, 1950].into_iter().map(|start| nori_core::browse::Decade { start, song_count: 4 }).collect() },
+                covers: vec![],
+            }, &nori_core::pages::Find::new("")),
         ])));
         let mosaics = Rc::new(std::cell::RefCell::new(Vec::new()));
         let seen = mosaics.clone();
@@ -21878,7 +21886,26 @@ pub(crate) mod tests {
         ui.window().set_size(slint::LogicalSize::new(1280.0, 1600.0));
         keep_shot(&settled(&ui), "all-tiles");
         assert!(mosaics.borrow().iter().any(|ids| ids == &["a", "b"]), "the genre's mosaic: {:?}", mosaics.borrow());
-        assert!(middle(&ui, "1990s").is_some(), "a decade's tile");
+        let (first, next) = (middle(&ui, "1980s").unwrap(), middle(&ui, "2020s").unwrap());
+        assert!(first.0 < next.0 && first.1 == next.1, "one timeline in shelf order");
+        let year = Rc::new(std::cell::Cell::new(0));
+        let seen = year.clone();
+        ui.on_open_decade(move |start| seen.set(start));
+        click(&ui, "1990s");
+        assert_eq!(year.get(), 1990);
+        use slint::platform::Key;
+        page_shortcuts(&ui);
+        ui.window().set_size(slint::LogicalSize::new(520.0, 1600.0));
+        settled(&ui);
+        chord(&ui, &[], Key::End);
+        keep_shot(&settled(&ui), "decades-end");
+        assert!((0.0..500.0).contains(&middle(&ui, "1950s").unwrap().0), "End reveals the last decade");
+        chord(&ui, &[], Key::LeftArrow);
+        chord(&ui, &[], Key::Return);
+        assert_eq!(year.get(), 1960, "Left steps one decade");
+        chord(&ui, &[], Key::Home);
+        settled(&ui);
+        unchoose(&ui);
         ui.window().set_size(slint::LogicalSize::new(1280.0, 860.0));
         settled(&ui);
         choose_option(&ui, "Favorites", 3);

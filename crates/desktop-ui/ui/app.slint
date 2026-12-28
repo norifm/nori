@@ -626,9 +626,8 @@ export struct Pick {
     accent: color,
 }
 
-// How a Home section is drawn (`browse::home_shapes`): a row of cards, two rows of small tiles, or songs as
-// rows in columns.
-export enum ShelfShape { cards, tiles, songs }
+// Home shelf shapes plus the Library’s decade timeline.
+export enum ShelfShape { cards, tiles, songs, timeline }
 
 // A page to read more on, outside nori.
 export struct PageLink {
@@ -4861,22 +4860,25 @@ component GenreTile inherits Rectangle {
     }
 }
 
-// A decade stop on Search's horizontal timeline axis: Literata year above a hairline and crossing tick.
+// Literata year above a hairline and crossing tick.
 component DecadeStop inherits Rectangle {
-    in property <DecadeLine> decade;
+    in property <string> name;
+    in property <bool> picked;
+    in property <bool> first;
     in property <bool> last;
+    property <length> tick-x: label.preferred-width / 2;
     accessible-role: button;
-    accessible-label: root.decade.name;
+    accessible-label: root.name;
     accessible-action-default => { root.clicked(); }
     callback clicked;
-    property <bool> lit: touch.has-hover || touch.pressed;
+    property <bool> lit: root.picked || touch.has-hover || touch.pressed;
     height: 40px;
     width: label.preferred-width + (root.last ? 0px : 28px);
     background: transparent;
     label := Text {
         x: 0px;
         y: 2px;
-        text: root.decade.name;
+        text: root.name;
         color: root.lit ? Theme.accent : Theme.text;
         animate color { duration: Motion.fade-in; easing: ease-out; }
         font-family: Type.title;
@@ -4884,16 +4886,16 @@ component DecadeStop inherits Rectangle {
         font-weight: 600;
     }
     Rectangle {
-        x: 0px;
-        y: parent.height - 6px;
-        width: parent.width;
-        height: 1px;
+        x: root.first ? root.tick-x : 0px;
+        y: parent.height - 5.5px - self.height / 2;
+        width: (root.last ? root.tick-x : parent.width) - self.x;
+        height: 0.5px;
         background: Theme.hairline;
     }
     Rectangle {
-        x: 0px;
+        x: root.tick-x - self.width / 2;
         y: parent.height - 9px;
-        width: root.lit ? 2px : 1px;
+        width: 1px;
         height: 7px;
         background: root.lit ? Theme.accent : Theme.dim;
         animate background { duration: Motion.fade-in; easing: ease-out; }
@@ -4901,6 +4903,65 @@ component DecadeStop inherits Rectangle {
     touch := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
+    }
+}
+
+component DecadeTimeline inherits Flickable {
+    in property <int> count;
+    in property <int> picked: -1;
+    in property <length> inset: 8px;
+    pure callback name-at(int) -> string;
+    callback open(int);
+    height: 40px;
+    content-width: max(self.width, decades-row.preferred-width);
+    content-height: self.height;
+    interactive: self.content-width > self.width;
+    changed content-width => {
+        root.content-x = clamp(root.content-x, root.width - root.content-width, 0px);
+    }
+    TouchArea {
+        width: root.content-width;
+        scroll-event(e) => {
+            let next = clamp(root.content-x + e.delta-y, root.width - root.content-width, 0px);
+            if !root.interactive || e.delta-y == 0 || next == root.content-x { return reject; }
+            root.content-x = next;
+            accept
+        }
+    }
+    decades-row := HorizontalLayout {
+        padding-left: root.inset;
+        alignment: start;
+        for i in root.count: DecadeStop {
+            name: root.name-at(i);
+            picked: root.picked == i;
+            property <length> available: root.width;
+            changed available => { self.reveal(); }
+            changed picked => { self.reveal(); }
+            function reveal() {
+                if self.picked {
+                    let left = self.x + root.content-x;
+                    let right = left + self.width;
+                    if left < 14px {
+                        root.content-x = min(0px, 14px - self.x);
+                    } else if right > root.width - 18px {
+                        root.content-x = max(root.width - root.content-width, root.width - 18px - self.x - self.width);
+                    }
+                }
+            }
+            first: i == 0;
+            last: i == root.count - 1;
+            clicked => { root.open(i); }
+        }
+    }
+    if root.content-x < 0px: Rectangle {
+        x: -root.content-x;
+        width: 14px;
+        background: @linear-gradient(90deg, Theme.ground, Theme.ground.with-alpha(0));
+    }
+    if root.content-x + root.content-width > root.width: Rectangle {
+        x: root.width - root.content-x - self.width;
+        width: 18px;
+        background: @linear-gradient(90deg, Theme.ground.with-alpha(0), Theme.ground);
     }
 }
 
@@ -15072,39 +15133,10 @@ export component AppWindow inherits Window {
                                                     clicked => { root.go(View.decades); }
                                                 }
                                             }
-                                            decades-strip := Flickable {
-                                                height: 40px;
-                                                content-width: max(self.width, decades-row.preferred-width);
-                                                content-height: self.height;
-                                                interactive: self.content-width > self.width;
-                                                TouchArea {
-                                                    width: decades-strip.content-width;
-                                                    scroll-event(e) => {
-                                                        let next = clamp(decades-strip.content-x + e.delta-y, decades-strip.width - decades-strip.content-width, 0px);
-                                                        if !decades-strip.interactive || e.delta-y == 0 || next == decades-strip.content-x { return reject; }
-                                                        decades-strip.content-x = next;
-                                                        accept
-                                                    }
-                                                }
-                                                decades-row := HorizontalLayout {
-                                                    padding-left: 8px;
-                                                    alignment: start;
-                                                    for d[i] in root.decades: DecadeStop {
-                                                        decade: d;
-                                                        last: i == root.decades.length - 1;
-                                                        clicked => { root.open-decade(d.start); }
-                                                    }
-                                                }
-                                                if decades-strip.content-x < 0px: Rectangle {
-                                                    x: -decades-strip.content-x;
-                                                    width: 14px;
-                                                    background: @linear-gradient(90deg, Theme.ground, Theme.ground.with-alpha(0));
-                                                }
-                                                if decades-strip.content-x + decades-strip.content-width > decades-strip.width: Rectangle {
-                                                    x: decades-strip.width - decades-strip.content-x - self.width;
-                                                    width: 18px;
-                                                    background: @linear-gradient(90deg, Theme.ground.with-alpha(0), Theme.ground);
-                                                }
+                                            DecadeTimeline {
+                                                count: root.decades.length;
+                                                name-at(i) => { return root.decades[i].name; }
+                                                open(i) => { root.open-decade(root.decades[i].start); }
                                             }
                                         }
                                     }
@@ -15680,7 +15712,26 @@ export component AppWindow inherits Window {
                                         all-flick.reveal(self.y, self.height, Frame.library-head-end);
                                     }
                                 }
-                                all-shelf := ShelfView {
+                                if shelf.shape == ShelfShape.timeline: VerticalLayout {
+                                    padding-left: root.page-gutter;
+                                    padding-right: root.page-gutter;
+                                    padding-bottom: 52px;
+                                    spacing: 14px;
+                                    opacity: waiting.answer;
+                                    SectionTitle {
+                                        text: shelf.title;
+                                        more: true;
+                                        clicked => { root.library-shelf-opened(index); }
+                                    }
+                                    DecadeTimeline {
+                                        inset: 0px;
+                                        count: shelf.cards.length;
+                                        picked: all-row.picked;
+                                        name-at(i) => { return shelf.cards[i].title; }
+                                        open(i) => { root.open-decade(shelf.cards[i].year); }
+                                    }
+                                }
+                                if shelf.shape != ShelfShape.timeline: all-shelf := ShelfView {
                                     flow: root.slide-flow;
                                     lag: root.page-lag;
                                     swing: root.slide-swing;
@@ -15732,8 +15783,7 @@ export component AppWindow inherits Window {
                                             }
                                         }
                                     }
-                                    // Genres and decades as the search's genre tiles, two to a column, their art
-                                    // their albums' covers.
+                                    // Genres as Search's tiles, two to a column.
                                     if shelf.shape == ShelfShape.tiles: Rectangle {
                                         for slot in all-shelf.slots: all-tiles := Rectangle {
                                             property <int> column: all-shelf.first + slot;
@@ -15750,13 +15800,7 @@ export component AppWindow inherits Window {
                                                 card: self.c;
                                                 picture: self.c.covers.length > 0 ? root.pick-art(self.c.covers, root.covers-rev) : root.art(self.c.art, 0, root.covers-rev);
                                                 picked: all-row.picked == self.at;
-                                                open => {
-                                                    if self.c.kind == 8 {
-                                                        root.open-decade(self.c.year);
-                                                    } else {
-                                                        root.open-genre(self.c.id);
-                                                    }
-                                                }
+                                                open => { root.open-genre(self.c.id); }
                                             }
                                         }
                                     }

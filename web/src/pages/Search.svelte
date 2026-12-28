@@ -19,6 +19,7 @@
   import { W } from "../words";
   import { come, go, lift, rise, settle } from "../ui/motion";
   import Cards from "../ui/Cards.svelte";
+  import DecadeTimeline from "../ui/DecadeTimeline.svelte";
   import Cover from "../ui/Cover.svelte";
   import Empty from "../ui/Empty.svelte";
   import GenreTile from "../ui/GenreTile.svelte";
@@ -135,14 +136,7 @@
     {/if}
     {#if browse?.decades.length}
       <div class="way-in"><SectionTitle title={W.librarySections.Decades} href={href("decades")} /></div>
-      <div class="decades-rail">
-        {#each browse.decades as d (d.start)}
-          <a class="decade-stop" href={href("decade", String(d.start))}>
-            <span class="yr">{W.decade(d.start)}</span>
-            <span class="axis" aria-hidden="true"></span>
-          </a>
-        {/each}
-      </div>
+      <DecadeTimeline decades={browse.decades} />
     {/if}
   {:else if v?.state === "failed" && !v.kinds.length}
     <p class="empty">{v.fallback || W.pageFailed(null)}</p>
@@ -477,61 +471,6 @@
     grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
     gap: 12px;
   }
-  .decades-rail {
-    display: flex;
-    overflow-x: auto;
-    scrollbar-width: none;
-    margin: 0 calc(-1 * var(--gutter));
-    padding: 4px var(--gutter) 8px;
-  }
-  .decades-rail::-webkit-scrollbar {
-    display: none;
-  }
-  .decade-stop {
-    position: relative;
-    flex: none;
-    display: flex;
-    flex-direction: column;
-    padding: 2px 28px 4px 0;
-    -webkit-tap-highlight-color: transparent;
-  }
-  .decade-stop:last-child {
-    padding-right: 0;
-  }
-  .decade-stop .yr {
-    padding-bottom: 8px;
-    font: 600 17px/20px var(--display);
-    color: var(--ink);
-    transition: color var(--fade-ms, 160ms) ease-out;
-  }
-  .decade-stop .axis {
-    position: relative;
-    height: 1px;
-    background: var(--hair);
-    margin-right: -28px;
-  }
-  .decade-stop:last-child .axis {
-    margin-right: 0;
-  }
-  .decade-stop .axis::before {
-    content: "";
-    position: absolute;
-    left: 0;
-    top: -3px;
-    width: 1px;
-    height: 7px;
-    background: color-mix(in srgb, var(--ink) 45%, transparent);
-    transition: background-color var(--fade-ms, 160ms) ease-out;
-  }
-  .decade-stop:hover .yr,
-  .decade-stop:active .yr {
-    color: var(--accent);
-  }
-  .decade-stop:hover .axis::before,
-  .decade-stop:active .axis::before {
-    width: 2px;
-    background: var(--accent);
-  }
   /* The desktop's start page: each heading 8 px in with its arrow beside it, 10 px over what it heads. */
   @media (min-width: 720px) {
     .busy:not(.more) {
@@ -549,10 +488,6 @@
     :global(.reads + .way-in > .section-title),
     :global(.reads + .recent-head > .section-title) {
       padding-top: 0;
-    }
-    .decades-rail {
-      margin: 0;
-      padding-inline: 8px;
     }
   }
   .recent-head {

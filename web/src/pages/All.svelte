@@ -1,8 +1,8 @@
 <script lang="ts">
   // The Library's All page, as Android's: a shelf for each section the profile offers, in the core's order
-  // (`library_overview`), each the head of that section in the page's one order. A shelf's title opens its
+  // (`library_overview`), with decades always newest first. A shelf's title opens its
   // section, which keeps its own order; Find keeps what is typed in each of them. Random is shuffled once per opening of the page: a heart or a
-  // refresh leaves it in place. Genres and decades are tiles as Search's genres, in two rows that scroll
+  // refresh leaves it in place. Genres are tiles as in Search, in two rows that scroll
   // sideways together as Home's songs; an item with no picture of its own shows the core's mosaic.
   import { ask, readShowing } from "../rpc";
   import { keyAt } from "../state/keys";
@@ -11,6 +11,7 @@
   import { W } from "../words";
   import Cards from "../ui/Cards.svelte";
   import CollectionOrder from "../ui/CollectionOrder.svelte";
+  import DecadeTimeline from "../ui/DecadeTimeline.svelte";
   import Empty from "../ui/Empty.svelte";
   import GenreTile from "../ui/GenreTile.svelte";
   import Page from "../ui/Page.svelte";
@@ -73,15 +74,13 @@
         <SectionTitle title={W.librarySections[s.section] ?? s.section} href={sectionPage[s.section]?.[0]} />
         {#if s.kind === "songs"}
           <SongShelf songs={s.items} />
-        {:else if s.kind === "genres" || s.kind === "decades"}
+        {:else if s.kind === "decades"}
+          <DecadeTimeline decades={s.items} />
+        {:else if s.kind === "genres"}
           {@const rows = Math.min(ROWS, s.items.length)}
           <div class="tiles" style:--rows={rows}>
             <Shelf count={Math.ceil(s.items.length / rows)} least={220}>
-              {#if s.kind === "genres"}
-                {#each s.items as g, ki (keyAt(s.items, ki, (g) => g.name))}<div class="cell" animate:settle in:come out:go><GenreTile genre={g} mosaic={s.covers[ki]} /></div>{/each}
-              {:else}
-                {#each s.items as d, ki (d.start)}<div class="cell" animate:settle in:come out:go><GenreTile decade={d} mosaic={s.covers[ki]} /></div>{/each}
-              {/if}
+              {#each s.items as g, ki (keyAt(s.items, ki, (g) => g.name))}<div class="cell" animate:settle in:come out:go><GenreTile genre={g} mosaic={s.covers[ki]} /></div>{/each}
             </Shelf>
           </div>
         {:else}
