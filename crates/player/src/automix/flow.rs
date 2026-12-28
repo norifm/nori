@@ -155,10 +155,21 @@ pub struct Waiting<'a> {
     pub free: bool,
 }
 
+/// One spare search for the whole shortlist. A forced beat match can
+/// spend it on the natural-tempo alternative that playback checks.
+#[derive(Default)]
+pub struct Reserve(std::cell::Cell<bool>);
+
+impl Reserve {
+    pub(super) fn take(&self) -> bool { !self.0.replace(true) }
+}
+
 /// Which of `near`, the next songs in their shuffled order, plays after the song ending in `end`: of the few likeliest to
 /// mix well the one whose mix is worth the most (`worth`, None without a reliable score), else the first in turn. A song
 /// that has waited long enough goes first.
-pub fn next(end: &Ends, near: &[Waiting], s: &AutoMixSettings, worth: impl Fn(usize) -> Option<f64>) -> usize {
+pub fn next(end: &Ends, near: &[Waiting], s: &AutoMixSettings, score: impl Fn(usize, &Reserve) -> Option<f64>) -> usize {
+    let extra = Reserve::default();
+    let worth = |i| score(i, &extra);
     if near.first().is_none_or(|w| w.passed >= LOOK) {
         return 0;
     }
@@ -203,7 +214,7 @@ pub fn next(end: &Ends, near: &[Waiting], s: &AutoMixSettings, worth: impl Fn(us
         None if shortlist.iter().any(|r| r.0 == 0) => (0, 0.0),
         None => return 0,
     };
-    if s.style != MixStyle::Dj || best >= 1.2 || fits.len() < TRIED { return pick; }
+    if s.style != MixStyle::Dj || best >= 1.2 || fits.len() < TRIED || !extra.take() { return pick; }
     // Preserve the one-deck reserve for particularly weak shortlists.
     // The two searches share a budget of one additional full plan.
     if best < 0.85 {
@@ -247,10 +258,10 @@ mod tests {
         let (s, out) = (AutoMixSettings::default(), song(124.0, 1));
         let songs = [song(90.0, 1), song(128.0, 1), song(62.0, 1), song(125.0, 1)];
         let near = waiting(&songs);
-        assert_eq!(next(&out, &near, &s, |i| (i == 2).then_some(-1.0)), 2, "half the tempo is the same beat");
-        assert_eq!(next(&out, &near, &s, |i| Some([9.0, 5.0, 1.0, 4.0][i])), 1, "the best mix; the song out of reach is not asked about");
-        assert_eq!(next(&out, &near, &s, |_| Some(2.0)), 1, "of mixes as good, the song first in turn");
-        assert_eq!(next(&out, &near, &s, |_| None), 0, "none does: the shuffled order stands");
+        assert_eq!(next(&out, &near, &s, |i, _| (i == 2).then_some(-1.0)), 2, "half the tempo is the same beat");
+        assert_eq!(next(&out, &near, &s, |i, _| Some([9.0, 5.0, 1.0, 4.0][i])), 1, "the best mix; the song out of reach is not asked about");
+        assert_eq!(next(&out, &near, &s, |_, _| Some(2.0)), 1, "of mixes as good, the song first in turn");
+        assert_eq!(next(&out, &near, &s, |_, _| None), 0, "none does: the shuffled order stands");
         assert!(out.carries(&songs[0], &s).is_none(), "90 against 124 is out of reach");
     }
 
@@ -261,7 +272,7 @@ mod tests {
         let songs = [song(100.0, 1), song(150.0, 1), song(118.0, 6), song(130.0, 6), song(62.0, 6), song(124.0, 1)];
         let near = waiting(&songs);
         let tried = std::cell::RefCell::new(Vec::new());
-        assert_eq!(next(&out, &near, &s, |i| { tried.borrow_mut().push(i); Some([9.0, 9.0, 1.0, 1.4, 1.2, 9.0][i]) }), 3, "the best of those tried");
+        assert_eq!(next(&out, &near, &s, |i, _| { tried.borrow_mut().push(i); Some([9.0, 9.0, 1.0, 1.4, 1.2, 9.0][i]) }), 3, "the best of those tried");
         assert_eq!(*tried.borrow(), [2, 3, 4], "in turn; the keys do not matter");
     }
 
@@ -282,7 +293,7 @@ mod tests {
             let mut near = waiting(songs);
             near[4].free = false;
             let order = std::cell::RefCell::new(Vec::new());
-            let pick = next(&out, &near, &s, |i| {
+            let pick = next(&out, &near, &s, |i, _| {
                 order.borrow_mut().push(i);
                 Some(if i == 2 { 2.0 } else { 1.0 })
             });
@@ -303,7 +314,7 @@ mod tests {
         near[2].free = false;
         let choose = |score, near: &[Waiting]| {
             let tried = std::cell::RefCell::new(Vec::new());
-            let pick = next(&out, near, &s, |i| {
+            let pick = next(&out, near, &s, |i, _| {
                 tried.borrow_mut().push(i);
                 [Some(0.8), Some(score), Some(3.0)][i]
             });
@@ -332,12 +343,18 @@ mod tests {
         near[5].free = false;
         let choose = |score, reserve| {
             let tried = std::cell::RefCell::new(Vec::new());
-            let pick = next(&out, &near, &s, |i| {
+            let pick = next(&out, &near, &s, |i, _| {
                 tried.borrow_mut().push(i);
                 [Some(0.1), Some(score), None, Some(2.5), reserve, Some(3.0)][i]
             });
             (pick, tried.into_inner())
         };
+        let searches = std::cell::Cell::new(0);
+        next(&out, &near, &s, |_, extra| {
+            searches.set(searches.get() + 1 + usize::from(extra.take()));
+            Some(0.1)
+        });
+        assert_eq!(searches.get(), TRIED + 1);
         assert_eq!(choose(1.0, Some(2.5)), (1, vec![0, 1, 2]));
         assert_eq!(choose(0.8, Some(1.32)), (1, vec![0, 1, 2, 4]));
         assert_eq!(choose(0.5, None), (1, vec![0, 1, 2, 4]));
@@ -357,18 +374,18 @@ mod tests {
         let out = track(200_000);
         let tracks = [10_000, 12_000, 14_000, 200_000, 220_000].map(track);
         let songs = tracks.each_ref().map(Ends::of);
-        let worth = |i: usize| crate::automix::plan::worth(&out, &tracks[i], out.duration_ms, tracks[i].duration_ms, &s);
+        let worth = |i: usize| crate::automix::plan::worth(&out, &tracks[i], out.duration_ms, tracks[i].duration_ms, &s, &Reserve::default());
         assert!(worth(3).is_some_and(|score| score > 1.2));
         let tried = std::cell::RefCell::new(Vec::new());
-        let pick = next(&Ends::of(&out), &waiting(&songs), &s, |i| {
+        let pick = next(&Ends::of(&out), &waiting(&songs), &s, |i, _| {
             tried.borrow_mut().push(i);
             worth(i)
         });
         assert_eq!((pick, tried.into_inner()), (3, vec![0, 1, 2, 3]));
         let mut near = waiting(&songs);
-        assert_eq!(next(&Ends::of(&out), &near, &s, |i| (i == 3).then_some(1.19)), 0);
+        assert_eq!(next(&Ends::of(&out), &near, &s, |i, _| (i == 3).then_some(1.19)), 0);
         near[0].ends = None;
-        assert_eq!(next(&Ends::of(&out), &near, &s, |i| (i == 4).then_some(2.0)), 0);
+        assert_eq!(next(&Ends::of(&out), &near, &s, |i, _| (i == 4).then_some(2.0)), 0);
     }
 
     #[test]
@@ -380,7 +397,7 @@ mod tests {
         let mut songs = vec![out.clone(), out.clone(), out.clone(), song(136.0, 1)];
         songs[3].start.as_mut().unwrap().intro_bpm = 136.0;
         assert_eq!(out.hopes(&songs[3], &s), Some(0.0));
-        assert_eq!(next(&out, &waiting(&songs), &s, |i| Some([0.1, 0.4, 0.3][i])), 1);
+        assert_eq!(next(&out, &waiting(&songs), &s, |i, _| Some([0.1, 0.4, 0.3][i])), 1);
     }
 
     #[test]
@@ -389,15 +406,15 @@ mod tests {
         let songs = [song(90.0, 1), song(124.0, 1)];
         let mut near = waiting(&songs);
         near[0].passed = LOOK;
-        assert_eq!(next(&out, &near, &s, |_| Some(1.0)), 0, "passed over often enough");
+        assert_eq!(next(&out, &near, &s, |_, _| Some(1.0)), 0, "passed over often enough");
         near[0].passed = 0;
         near[1].free = false;
-        assert_eq!(next(&out, &near, &s, |_| Some(1.0)), 0, "not to be moved ahead");
+        assert_eq!(next(&out, &near, &s, |_, _| Some(1.0)), 0, "not to be moved ahead");
         near[1] = Waiting { ends: None, passed: 0, free: true };
-        assert_eq!(next(&out, &near, &s, |_| Some(1.0)), 0, "not analysed");
-        assert_eq!(next(&out, &[], &s, |_| Some(1.0)), 0);
+        assert_eq!(next(&out, &near, &s, |_, _| Some(1.0)), 0, "not analysed");
+        assert_eq!(next(&out, &[], &s, |_, _| Some(1.0)), 0);
         // A song whose beat was not found mixes with none.
-        assert_eq!(next(&Ends::of(&TrackAnalysis::default()), &waiting(&songs), &s, |_| Some(1.0)), 0);
+        assert_eq!(next(&Ends::of(&TrackAnalysis::default()), &waiting(&songs), &s, |_, _| Some(1.0)), 0);
     }
 
     fn unsteady(bpm: f64) -> TrackAnalysis {
@@ -430,7 +447,7 @@ mod tests {
         near[4].free = false;
         let check = |settings, best, reserve| {
             let tried = std::cell::RefCell::new(Vec::new());
-            let pick = next(&out, &near, &settings, |i| {
+            let pick = next(&out, &near, &settings, |i, _| {
                 tried.borrow_mut().push(i);
                 [Some(best), None, Some(0.1), Some(3.), Some(3.), reserve][i]
             });
@@ -448,7 +465,7 @@ mod tests {
             assert_eq!(check(settings, 1., Some(2.)), (0, vec![0, 1, 2]));
         }
         near[5].free = false;
-        assert_eq!(next(&out, &near, &dj, |i| { assert!(i < 3); Some(1.) }), 0);
+        assert_eq!(next(&out, &near, &dj, |i, _| { assert!(i < 3); Some(1.) }), 0);
         track.intro_bars[0].repeat1 = Some(f32::NAN);
         assert!(Intro::of(&track).is_none());
     }
@@ -462,23 +479,23 @@ mod tests {
         near[1].free = false;
         assert!(songs.iter().all(|song| out.carries(song, &dj).is_none()));
         let tried = std::cell::RefCell::new(Vec::new());
-        assert_eq!(next(&out, &near, &dj, |i| {
+        assert_eq!(next(&out, &near, &dj, |i, _| {
             tried.borrow_mut().push(i);
             [None, Some(9.), Some(1.3), Some(1.5), Some(8.)][i]
         }), 3);
         assert_eq!(tried.into_inner(), [2, 3, 0]);
-        assert_eq!(next(&out, &near, &dj, |_| None), 0);
-        assert_eq!(next(&out, &near, &dj, |i| {
+        assert_eq!(next(&out, &near, &dj, |_, _| None), 0);
+        assert_eq!(next(&out, &near, &dj, |i, _| {
             assert_ne!(i, 0, "no need to score the first song without a challenger");
             Some(1.19)
         }), 0);
-        assert_eq!(next(&out, &near, &dj, |i| Some(if i == 0 { 1. } else { 1.54 })), 0);
-        assert_eq!(next(&out, &near, &dj, |i| Some(if i == 0 { 1. } else { 1.56 })), 2);
-        assert_eq!(next(&out, &near, &AutoMixSettings::default(), |_| unreachable!()), 0);
+        assert_eq!(next(&out, &near, &dj, |i, _| Some(if i == 0 { 1. } else { 1.54 })), 0);
+        assert_eq!(next(&out, &near, &dj, |i, _| Some(if i == 0 { 1. } else { 1.56 })), 2);
+        assert_eq!(next(&out, &near, &AutoMixSettings::default(), |_, _| unreachable!()), 0);
         near[0].passed = LOOK;
-        assert_eq!(next(&out, &near, &dj, |_| unreachable!()), 0);
+        assert_eq!(next(&out, &near, &dj, |_, _| unreachable!()), 0);
         near[0] = Waiting { ends: None, passed: 0, free: true };
-        assert_eq!(next(&out, &near, &dj, |_| unreachable!()), 0);
+        assert_eq!(next(&out, &near, &dj, |_, _| unreachable!()), 0);
     }
 
     #[test]

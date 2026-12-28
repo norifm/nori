@@ -1590,7 +1590,7 @@ pub fn plan(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_durati
     if let Some(plan) = audition::verse::resolve(&first.0, a, b, room, s.match_loudness) {
         return plan;
     }
-    if let Some(next) = audition::density::compare(&first.0, a, b, room, s, found.loose) {
+    if let Some(next) = audition::density::compare(&first.0, a, b, room, s, found.loose, None) {
         return next.0;
     }
     if let Some(next) = audition::verse::separate_parts(&first.0, a, b, room, s, found) {
@@ -1663,10 +1663,14 @@ const OUT_OF_TUNE: f64 = 0.08;
 
 /// Compare finished mixes within one style. A DJ can also choose a
 /// clean handoff at the original tempos if both pulses are known.
-pub fn worth(out: &TrackAnalysis, inc: &TrackAnalysis, out_duration_ms: i64, in_duration_ms: i64, s: &AutoMixSettings) -> Option<f64> {
-    // Spend one full search per shuffle candidate. Alternate arrangements
-    // are reserved for playback, once the next song has been chosen.
-    let (p, found) = arrange(Some(out), Some(inc), out_duration_ms, in_duration_ms, s);
+pub fn worth(out: &TrackAnalysis, inc: &TrackAnalysis, out_duration_ms: i64, in_duration_ms: i64, s: &AutoMixSettings, extra: &super::flow::Reserve) -> Option<f64> {
+    let (mut p, mut found) = arrange(Some(out), Some(inc), out_duration_ms, in_duration_ms, s);
+    if let Some(first) = found.filter(|_| s.style == MixStyle::Dj && s.filter_effects && s.bass_swap && s.max_transition_s > 13.0) {
+        let room = Room::new(Some(out), Some(inc), out_duration_ms, in_duration_ms, s);
+        if let Some(next) = audition::density::compare(&p, out, inc, room, s, first.loose, Some(extra)) {
+            (p, found) = next;
+        }
+    }
     if s.style == MixStyle::Dj && s.beat_match && !p.kind.beat_matched() {
         return audition::unaligned(&p, out, inc, s.match_loudness);
     }
@@ -4796,7 +4800,7 @@ mod tests {
     /// A shuffled queue chooses among a DJ's mixes by what listeners say of such mixes, and among smooth ones by score.
     #[test]
     fn a_dj_likes_a_mix_at_one_tempo_better_than_a_bent_one() {
-        let of = |out: f64, inc: f64, s: &AutoMixSettings| worth(&track(out), &track(inc), 240_000, 240_000, s);
+        let of = |out: f64, inc: f64, s: &AutoMixSettings| worth(&track(out), &track(inc), 240_000, 240_000, s, &crate::automix::flow::Reserve::default());
         let (even, down, up) = (of(124.0, 124.0, &dj()).unwrap(), of(124.0, 112.0, &dj()).unwrap(), of(112.0, 124.0, &dj()).unwrap());
         assert!(even > down + 0.2 && even > up + 0.2, "{even} {down} {up}");
         assert!((0.0..=3.0).contains(&even), "about a rating: {even}");

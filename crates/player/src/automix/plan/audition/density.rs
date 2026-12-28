@@ -76,11 +76,13 @@ fn trades_lines(m: &TransitionPlan, next: &TransitionPlan, a: &TrackAnalysis, b:
 /// tempos can address several problems, so plan it at most once.
 pub(in super::super) fn compare(
     m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSettings, loose: bool,
+    extra: Option<&crate::automix::flow::Reserve>,
 ) -> Option<(TransitionPlan, Option<super::Found>)> {
     let dense = crowded(m, a, b) == Some(true);
     let held = holds_line(m);
     let forced = loose && bends_both(m);
     let other = if dense || forced || held {
+        if extra.is_some_and(|budget| !budget.take()) { return None; }
         let natural = AutoMixSettings { max_tempo_change_pct: 0.0, ..s.clone() };
         let (next, found) = arrange(Some(a), Some(b), room.out_dur, room.in_dur, &natural);
         found.is_none().then_some(next)
@@ -90,7 +92,9 @@ pub(in super::super) fn compare(
         next.reason += ", separating a dense opening from the last verse";
         return Some((next, None));
     }
-    if let Some(retry) = super::verse::retry(m, a, b, room, s) { return Some(retry); }
+    if extra.is_none() {
+        if let Some(retry) = super::verse::retry(m, a, b, room, s) { return Some(retry); }
+    }
     let mut next = other?;
     if forced && keeps_lines(m, &next, a, b) {
         next.reason = "trading phrases at the recorded tempos to avoid a forced beat match".into();
