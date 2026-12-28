@@ -33,7 +33,7 @@ use crate::jam::{JamHeard, JamRoom};
 use crate::keys::{AuthKey, GroupKey, RoomName};
 use crate::nearby::{self, Doors, Nearby, NearbyAnnouncement, NearbyDevice, NearbyJam, NearbyService, NearbyTxt};
 use crate::room::{Heard, Refusal, Relay, RoomKind};
-use crate::session::{Elsewhere, LanTargets, Open, Outcome, Profiles, RemoteHeard, Session, SyncEvent};
+use crate::session::{Edited, Elsewhere, LanTargets, Login, Open, Outcome, Profiles, RemoteHeard, Session, SyncEvent};
 use crate::short::{Seeking, ShortCode, Sought};
 
 /// What a client does with what sync brings. Notifications come on any thread, after sync
@@ -308,6 +308,8 @@ enum GroupStart {
 
 /// The paired device's session and its connection.
 struct Paired {
+    /// Startup precedes the first call on which the client can hear of a merge.
+    resumed: Option<ProfilesSynced>,
     /// Last attempt with the open client's connections. Retry on reconnect, with no timer.
     asked_accounts: Option<i64>,
     /// Rejoin to learn whether a removal committed if the relay never answered it.
@@ -693,6 +695,19 @@ impl Syncing {
         inner.running.as_ref().map_or_else(nori_time::device_us, |r| r.tasks.now_us())
     }
 
+    fn identify_account(&self, local: &str, login: Login, name: Option<String>) -> SignInCheck {
+        let mut tells = Vec::new();
+        let check = self.with(|s, inner, now| {
+            let unix_ms = Syncing::unix_ms(inner, now);
+            let Some(p) = inner.running.as_mut().and_then(|r| r.paired.as_mut()) else { return SignInCheck::Accepted };
+            let (check, out) = p.session.identify_account(&p.link, local, login, name, &s.client.here(), unix_ms);
+            s.outcome(out, &mut tells);
+            check
+        });
+        self.tell(tells);
+        check
+    }
+
     /// The open client can identify pre-pairing plugin sessions, independent of remote control.
     pub fn on_accounts(&self, identify: impl Fn(Arc<Syncing>) -> nori_tasks::Task + Send + Sync + 'static) {
         self.with(|_, inner, _| {
@@ -829,12 +844,19 @@ impl Syncing {
         let Some(running) = inner.running.as_mut() else { return };
         // No watcher ran while sync was off. Reconcile before advertising our version to peers,
         // even when there is no kept copy to bring the two sides together.
+        let mut out = Outcome::default();
         let session = Session::open_with(self.settings.clone(), |kept| {
             let here = self.client.here();
-            self.settings.update(|p| kept.book.resume(&mut p.servers, &here, &kept.group.device, (now + running.unix_offset) / 1000));
+            Profiles::Stored(&self.settings).edit(&mut out, |current| {
+                let mut servers = current.to_vec();
+                kept.book.resume(&mut servers, &here, &kept.group.device, (now + running.unix_offset) / 1000);
+                ((), (servers != current).then(|| Edited { servers, replaced: kept.book.took_place() }))
+            });
         });
         let Some(session) = session else { return };
-        running.paired = Some(self.paired(session, running, &inner.presence, now, first));
+        let mut paired = self.paired(session, running, &inner.presence, now, first);
+        paired.resumed = out.applied.pop();
+        running.paired = Some(paired);
     }
 
     fn paired(&self, session: Session, running: &Running, presence: &Presence, now: i64, start: GroupStart) -> Paired {
@@ -847,7 +869,7 @@ impl Syncing {
                 _ => link.restore_group(&session.room(), &session.group().device, &session.group().seen, matches!(start, GroupStart::BeforePlayer)),
             }
         }
-        Paired { session, link, resting, asked_accounts: None, removal_due: None }
+        Paired { session, link, resting, resumed: None, asked_accounts: None, removal_due: None }
     }
 
     /// The next moment the timer task acts at, on the executor's clock.
@@ -1110,6 +1132,9 @@ impl Syncing {
         'pump: loop {
             let mut any = false;
             if let Some(paired) = running.paired.as_mut() {
+                if let Some(synced) = paired.resumed.take() {
+                    tells.push(Tell::Profiles(synced));
+                }
                 for received in paired.link.received() {
                     any = true;
                     let h = match received {
@@ -2100,24 +2125,7 @@ impl Syncing {
     /// A sign-in here to `account`, called `name` by its provider, for profile `local`: accepted only
     /// for the account the profile syncs with.
     pub fn signed_in(&self, local: String, account: Option<String>, name: Option<String>) -> SignInCheck {
-        let (check, events) = self.with(|_, inner, _| match inner.running.as_mut().and_then(|r| r.paired.as_mut()) {
-            Some(p) => {
-                let result = p.session.signed_in(&p.link, &local, account, name.clone());
-                // Android updates its form asynchronously. Record an accepted login before a
-                // reply to the sign-in can merge this profile with one that signed out.
-                if let Some(name) = name.filter(|_| !matches!(result.0, SignInCheck::OtherAccount { .. })) {
-                    self.settings.update(|prefs| {
-                        if let Some(s) = prefs.servers.iter_mut().find(|s| s.id == local) {
-                            s.user = name;
-                        }
-                    });
-                }
-                result
-            }
-            None => (SignInCheck::Accepted, Vec::new()),
-        });
-        self.tell(events.into_iter().map(Tell::Event).collect());
-        check
+        self.identify_account(&local, Login::New(account), name)
     }
 
     /// The synced profiles whose sign-in here no provider has named yet, for the core to ask
@@ -2135,16 +2143,7 @@ impl Syncing {
     /// The sign-in saved profile `local` has had here is `account`'s, which its provider calls `name`. The
     /// same account's profile from another device becomes one with it, the one signed in here staying.
     pub fn account_named(&self, local: String, account: String, name: Option<String>) {
-        let here = self.client.here();
-        let mut tells = Vec::new();
-        self.with(|s, inner, now| {
-            let unix_ms = Syncing::unix_ms(inner, now);
-            if let Some(p) = inner.running.as_mut().and_then(|r| r.paired.as_mut()) {
-                let out = p.session.account_named(&p.link, &local, account, name, Profiles::Stored(&s.settings), &here, unix_ms);
-                s.outcome(out, &mut tells);
-            }
-        });
-        self.tell(tells);
+        self.identify_account(&local, Login::Existing(account), name);
     }
 
     /// Takes the side of synced profile `id` that a [`SyncEvent::Conflict`] or

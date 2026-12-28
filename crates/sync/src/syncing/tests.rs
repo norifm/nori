@@ -489,6 +489,38 @@ fn two_devices_pair_through_the_server_and_their_profiles_sync_both_ways() {
 }
 
 #[test]
+fn profile_order_syncs_both_ways_without_moving_private_profiles_or_switching_playback() {
+    use nori_settings::settings::{ProfilePlace, ServerKind};
+    let hub = Hub::new(NOW);
+    let home = navidrome("home", "https://music.example");
+    let group = SavedServer { id: "group".into(), name: "Mix".into(), kind: ServerKind::Group, members: vec![home.id.clone()], ..Default::default() };
+    let work = SavedServer { name: "Work".into(), ..navidrome("work", "https://work.example") };
+    let desk = Device::new(&hub, Reach::Computer, vec![group, work, home]);
+    let phone = Device::new(&hub, Reach::Computer, vec![]);
+    let both = [&desk, &phone];
+    pair(&desk, &phone);
+    assert_eq!(phone.names(), ["Mix", "Work", "Home"]);
+    let active = phone.settings.current().unwrap().active_server_id;
+    phone.settings.update(|p| p.servers.insert(1, SavedServer { id: "private".into(), name: "Private".into(), sync_off: true, ..Default::default() }));
+    settle(&both);
+    phone.told.synced.lock().unwrap().clear();
+    desk.settings.profile_place("work".into(), ProfilePlace::Alone { before: Some("group".into()) }, vec![]).unwrap().unwrap();
+    settle(&both);
+    assert_eq!(phone.names(), ["Work", "Private", "Mix", "Home"]);
+    assert_eq!(phone.settings.current().unwrap().active_server_id, active);
+    assert_eq!(phone.told.synced.lock().unwrap().as_slice(), [ProfilesSynced { active: ActiveProfile::Same, removed: vec![] }]);
+    phone.set_sync(false);
+    let saved = phone.settings.current().unwrap().servers;
+    phone.settings.profile_place(saved[2].id.clone(), ProfilePlace::Alone { before: Some(saved[0].id.clone()) }, vec![]).unwrap().unwrap();
+    desk.rename("Office");
+    settle(&both);
+    phone.set_sync(true);
+    settle(&both);
+    assert_eq!(desk.names(), ["Mix", "Office", "Home"]);
+    assert_eq!(phone.names(), ["Mix", "Office", "Private", "Home"]);
+}
+
+#[test]
 fn merging_two_addresses_of_the_same_server_keeps_both_local_histories() {
     let hub = Hub::new(NOW);
     let phone = Device::new(&hub, Reach::Computer, vec![navidrome("phone", "https://music.example")]);
@@ -1817,7 +1849,7 @@ fn an_edit_on_the_joining_device_survives_the_welcome() {
     settle(&both);
     assert_eq!(phone.syncing.pairing(), PairingView::Paired);
     assert_eq!(phone.names(), ["Studio", "Home"]);
-    assert_eq!(desk.names(), ["Home", "Studio"]);
+    assert_eq!(desk.names(), phone.names());
 }
 
 #[test]
@@ -1965,7 +1997,7 @@ fn deleting_a_profile_while_unpaired_cannot_remove_it_from_the_group_on_rejoinin
         phone.told.events.lock().unwrap().clear();
         if shows_code { pair(&desk, &phone); } else { pair(&phone, &desk); }
         assert_eq!(desk.names(), ["Home", "Files", "Mix"]);
-        assert_eq!(phone.names(), ["Files", "Mix", "Home"]);
+        assert_eq!(phone.names(), desk.names());
         for device in [&desk, &phone] {
             let saved = device.settings.current().unwrap().servers;
             let mix = saved.iter().find(|s| s.name == "Mix").unwrap().clone();
@@ -2260,6 +2292,91 @@ fn merged_profiles_are_not_deletions() {
 }
 
 #[test]
+fn signing_in_after_pairing_merges_the_offline_peers_profile_immediately() {
+    use crate::profile::tests::youtube;
+    for added_later in [false, true] {
+        let hub = Hub::new(NOW);
+        let a = Device::new(&hub, Reach::Computer, vec![youtube("desk")]);
+        let b = Device::new(&hub, Reach::Computer, if added_later { vec![] } else { vec![youtube("phone")] });
+        pair(&a, &b);
+        a.syncing.account_named("desk".into(), "account".into(), Some("Filip".into()));
+        settle(&[&a, &b]);
+        let imported = b.settings.current().unwrap().servers.into_iter().find(|s| s.id != "phone").unwrap().id;
+        b.settings.update(|p| {
+            p.active_server_id = imported.clone();
+            if added_later {
+                p.servers.push(youtube("phone"));
+            }
+        });
+        let db = b.settings.app_db().unwrap();
+        for id in [&imported, "phone"] {
+            db.lock().execute("INSERT INTO favorites_here VALUES(?1, 2, ?1, '{}', 0)", [id]).unwrap();
+        }
+        // The profile watcher and the other device have not run since the sign-in.
+        assert_eq!(b.syncing.signed_in("phone".into(), Some("account".into()), Some("Filip".into())), SignInCheck::Accepted);
+        let prefs = b.settings.current().unwrap();
+        assert_eq!(prefs.servers.len(), 1);
+        assert_eq!(prefs.active_server_id, "phone");
+        assert_eq!(prefs.servers[0].user, "Filip");
+        assert_eq!(db.lock().query_row("SELECT count(*) FROM favorites_here WHERE server='phone'", [], |r| r.get::<_, i64>(0)).unwrap(), 2);
+        settle(&[&a, &b]);
+        assert_eq!(a.names(), ["YT"]);
+        assert_eq!(b.names(), ["YT"]);
+    }
+}
+
+#[test]
+fn signing_in_to_a_session_set_aside_by_sync_reclaims_its_profile() {
+    use crate::profile::tests::youtube;
+    let hub = Hub::new(NOW);
+    let desk = Device::new(&hub, Reach::Computer, vec![youtube("desk")]);
+    let phone = Device::new(&hub, Reach::Computer, vec![]);
+    pair(&desk, &phone);
+    let id = phone.settings.current().unwrap().active_server_id;
+    phone.told.synced.lock().unwrap().clear();
+    assert_eq!(phone.syncing.signed_in(id, Some("account".into()), Some("Ann".into())), SignInCheck::Accepted);
+    assert!(phone.told.synced.lock().unwrap().is_empty(), "a sign-in alone must not reopen the player");
+    settle(&[&desk, &phone]);
+    let prefs = desk.settings.current().unwrap();
+    assert!(prefs.active_server().unwrap().sync_off);
+    assert_eq!(prefs.servers.len(), 2);
+    assert_eq!(desk.syncing.signed_in("desk".into(), Some("account".into()), Some("Ann".into())), SignInCheck::Accepted);
+    let prefs = desk.settings.current().unwrap();
+    assert_eq!(prefs.servers.len(), 1);
+    assert_eq!(prefs.active_server_id, "desk");
+    assert_eq!(prefs.servers[0].user, "Ann");
+    assert!(!prefs.servers[0].sync_off);
+}
+
+#[test]
+fn sync_resumes_with_one_profile_even_if_the_last_sign_in_never_got_a_reply() {
+    let provider = |id: &str| SavedServer {
+        id: id.into(), kind: nori_settings::settings::ServerKind::Plugin { id: "another.provider".into() },
+        user: "Ann".into(), ..Default::default()
+    };
+    let hub = Hub::new(NOW);
+    let desk = Device::new(&hub, Reach::Computer, vec![provider("desk")]);
+    let phone = Device::new(&hub, Reach::Computer, vec![provider("phone")]);
+    pair(&desk, &phone);
+    desk.syncing.account_named("desk".into(), "account".into(), Some("Ann".into()));
+    settle(&[&desk, &phone]);
+    phone.syncing.shutdown();
+    // An earlier client saved both verified identities without merging them.
+    let mut kept = crate::group::Kept::load(&phone.settings).unwrap();
+    kept.book.signed_in("phone", Some("account".into()), Some("Ann".into()), &kept.group.device);
+    kept.save(&phone.settings);
+    assert_eq!(phone.names().len(), 2);
+    phone.syncing.settings_changed();
+    let prefs = phone.settings.current().unwrap();
+    assert_eq!(prefs.servers.len(), 1);
+    assert_eq!(prefs.servers[0].id, "phone");
+    assert_eq!(prefs.servers[0].user, "Ann");
+    settle(&[&desk, &phone]);
+    assert_eq!(desk.names().len(), 1);
+    assert_eq!(phone.names().len(), 1);
+}
+
+#[test]
 fn the_current_login_wins_a_merge_and_takes_what_was_done_in_the_other() {
     use crate::profile::tests::youtube;
     for downloaded in [false, true] {
@@ -2267,10 +2384,10 @@ fn the_current_login_wins_a_merge_and_takes_what_was_done_in_the_other() {
         let a = Device::new(&hub, Reach::Computer, vec![youtube("own")]);
         let b = Device::new(&hub, Reach::Computer, vec![youtube("other")]);
         pair(&a, &b);
-        let imported = a.settings.current().unwrap().servers[1].id.clone();
+        let imported = a.settings.current().unwrap().servers.into_iter().find(|s| s.id != "own").unwrap().id;
         let sign_in = |id: &str| a.syncing.signed_in(id.into(), Some("UC1".into()), Some("Ann".into()));
         assert_eq!(sign_in("own"), SignInCheck::Accepted);
-        a.settings.update(|p| p.servers[0].user.clear());
+        a.settings.update(|p| p.servers.iter_mut().find(|s| s.id == "own").unwrap().user.clear());
         assert!(matches!(a.syncing.signed_in("own".into(), Some("UC2".into()), None), SignInCheck::OtherAccount { .. }));
         let db = a.settings.app_db().unwrap();
         db.lock().execute("INSERT INTO favorites_here VALUES('own', 2, 'song', '{}', 0)", []).unwrap();

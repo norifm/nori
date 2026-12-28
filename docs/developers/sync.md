@@ -467,6 +467,10 @@ the device has seen, then the device's id to settle a tie. No wall clock orders 
 names the versions it was made over (`Shared::base`, the latest 32). The rules:
 
 - A profile added on two devices while apart is kept on both.
+- The profile list has its own version. Moving a profile and renaming it elsewhere both take
+  effect. For concurrent moves, the list with the higher stamp wins. It names profiles and groups
+  by sync identity. Each device fills only the synced positions, leaving private profiles in place
+  and keeping its active profile.
 - A change made over the version a device holds lays over it.
 - Two changes made over one version are a conflict. The one with the higher stamp is kept, whole: a
   profile is one value, never merged field by field. The other is set aside, and every device that sees
@@ -483,8 +487,9 @@ names the versions it was made over (`Shared::base`, the latest 32). The rules:
   may bring the profile back.
 - Matching server profiles share a kind, address and user. Plugin profiles merge by account only
   when their providers name the same account and their sync identities originated on different
-  devices. The device that made an older profile adds its origin after an update. Two channels added together stay
-  separate (`Shared::beside`).
+  devices. The device that made an older profile adds its origin after an update. Two channels added
+  together stay separate (`Shared::beside`). A confirmed sign-in merges matching profiles immediately.
+  Resuming sync also checks for matches saved before the last disconnect.
 - At pairing the sending device's identity wins. Later merges keep the lower sync identity.
   Each device keeps its current sign-in, then prefers the profile added there. The open profile
   follows the merge. The history, favorites and playlists made under the other ID move to the one
