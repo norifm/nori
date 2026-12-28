@@ -454,8 +454,8 @@ struct Roaming {
     gone: std::sync::atomic::AtomicBool,
     /// Tries that fail yet, the network being back.
     late: Mutex<usize>,
-    /// The next body breaks after this many bytes and its host is out of reach with the network from then on.
-    breaks: Mutex<Option<(usize, &'static str)>>,
+    /// The next body breaks after this many bytes.
+    breaks: Mutex<Option<usize>>,
     lost: Mutex<Vec<String>>,
     /// Run as the next song is asked for.
     meanwhile: Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -511,9 +511,8 @@ impl ByteSource for Roaming {
             return Err(nori_engine::OpenError::Status(404));
         }
         let mut song = roaming_song(&id);
-        if let Some((at, host)) = self.breaks.lock().take() {
+        if let Some(at) = self.breaks.lock().take() {
             song.truncate(at);
-            self.lose(host);
         }
         let mut c = Cursor::new(song);
         c.set_position(from);
@@ -595,7 +594,9 @@ fn downloads_wait_for_the_network_and_go_on_where_they_broke() {
     assert!(!r.held());
 
     let r = Roamer::new("sources-roaming-break", &[], &ids[1..]);
-    *r.net.breaks.lock() = Some((ROAMING_LEN / 2, "away.test"));
+    *r.net.breaks.lock() = Some(ROAMING_LEN / 2);
+    let net = r.net.clone();
+    *r.net.meanwhile.lock() = Some(Box::new(move || net.lose("away.test")));
     r.d.start(4);
     r.d.wait();
     assert!(r.counts().0 > 0 && r.counts().1 == 0, "they wait, none failed: {:?}", r.counts());
@@ -613,6 +614,29 @@ fn downloads_wait_for_the_network_and_go_on_where_they_broke() {
     assert_eq!(resumed, [ROAMING_LEN as u64 / 2], "the broken song alone is taken up, at its byte: {served:?}");
     assert_eq!(served.iter().map(|s| &s.0).collect::<std::collections::HashSet<_>>().len(), served.len(), "each asked for once");
     assert!(!r.d.network_back(), "nothing waits any more");
+}
+
+/// The first connection after a network change brings half the song. The immediate range request
+/// fails, so the delayed retry has to find the part created since the workers started.
+#[test]
+fn a_reconnect_retry_resumes_the_bytes_it_already_got() {
+    let r = Roamer::new("sources-reconnect-retry", &[], &["a"]);
+    r.net.lose("away.test");
+    r.d.start(1);
+    r.d.wait();
+    assert!(r.held());
+
+    r.net.regain();
+    *r.net.breaks.lock() = Some(ROAMING_LEN / 2);
+    let net = r.net.clone();
+    *r.net.meanwhile.lock() = Some(Box::new(move || *net.late.lock() = 1));
+    assert!(r.d.network_back());
+    r.d.wait();
+
+    assert_eq!(r.net.lost(), 2, "the offline request and the first range request failed");
+    assert_eq!(r.counts(), (0, 0));
+    assert!(r.whole("away", "a"), "the saved song must contain its first half exactly once");
+    assert_eq!(*r.net.served.lock(), [("a".into(), 0), ("a".into(), ROAMING_LEN as u64 / 2)]);
 }
 
 /// One server out of reach while there is a network: its songs are tried once each and fail, as ever, the other
