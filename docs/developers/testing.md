@@ -168,6 +168,23 @@ The tests need two things that are easy to miss:
 - The `wasm32-wasip2` target, for the plugin host's tests: `rustup target add wasm32-wasip2`. Without
   it, a test fails with "the fixture builds (rustup target add wasm32-wasip2)".
 
+### Test Subsonic servers
+
+Start Docker and make sure Rust stable and FFmpeg are on the `PATH`. From the repository root,
+run the full set or name the servers you want to check.
+
+```sh
+python3 tools/subsonic/run.py                  # all servers
+python3 tools/subsonic/run.py gonic airsonic   # just these two
+```
+
+The [runner](../../tools/subsonic/run.py) builds the HTTP test once and starts each server
+with a disposable account and generated tracks. The [Rust test](../../crates/http/tests/subsonic.rs)
+checks sign-in, library sync, search, album tracks, the audio stream, favorites and playlist edits.
+Navidrome also checks switching between two libraries. Supysonic uses legacy authentication.
+Ordinary Rust test runs skip it. The [Subsonic servers workflow](../../.github/workflows/subsonic.yml)
+runs it on relevant PRs, weekly and on request.
+
 ### Where the harnesses are
 
 - `crates/player/tests/pipeline` runs the whole player on a simulated output.

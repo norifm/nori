@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""Exercise nori's Subsonic client against fresh servers with generated music."""
+
+import argparse
+from contextlib import ExitStack
+from http.client import HTTPException
+from importlib import import_module
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import traceback
+from urllib.parse import urlencode
+from urllib.request import urlopen
+
+
+ROOT = Path(__file__).resolve().parents[2]
+TEST = "subsonic::server"
+SERVERS = ("navidrome", "gonic", "airsonic", "lms", "supysonic", "octo")
+
+
+def docker(*args):
+    return subprocess.check_output(["docker", *args], text=True, timeout=300).strip()
+
+
+class Server:
+    docker = staticmethod(docker)
+
+    def __init__(self, resources, music):
+        self.resources = resources
+        self.music = music
+
+    def run(self, image, port, *options, command=()):
+        self.container = docker("create", "-p", f"127.0.0.1::{port}", "-v", f"{self.music}:/music:ro",
+                                *options, image, *command)
+        self.resources.callback(docker, "rm", "-fv", self.container)
+        docker("start", self.container)
+        return "http://" + docker("port", self.container, str(port))
+
+    def stop(self):
+        docker("stop", self.container)
+
+    def wait_for(self, predicate, timeout=90):
+        end = time.monotonic() + timeout
+        last = None
+        while time.monotonic() < end:
+            try:
+                if predicate():
+                    return
+            except (OSError, HTTPException) as error:
+                last = error
+            if docker("inspect", "-f", "{{.State.Running}}", self.container) != "true":
+                raise RuntimeError("Server exited during setup") from last
+            time.sleep(0.5)
+        raise TimeoutError(f"Server was not ready in {timeout}s") from last
+
+    def track(self, library, artist, album, number, title):
+        path = library / artist / album / f"{number:02} {title}.mp3"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i",
+                        f"sine=frequency={330 * number}:duration=8", "-metadata", f"title={title}",
+                        "-metadata", f"artist={artist}", "-metadata", f"album={album}",
+                        "-metadata", f"track={number}", "-metadata", "genre=Rock", str(path)], check=True)
+        return path
+
+
+def build():
+    # Build once before starting any containers. Cargo reports the executable even with a custom target dir.
+    command = ["tools/with-resource.py", "build", "cargo", "test", "--locked", "-p", "nori-http",
+               "--test", "http", "--no-run", "--message-format=json-render-diagnostics"]
+    lines = subprocess.check_output(command, cwd=ROOT, text=True).splitlines()
+    for line in lines:
+        message = json.loads(line)
+        binary = message.get("executable")
+        if binary and message["target"]["name"] == "http":
+            # libtest exits successfully even if a stale filter selects no tests.
+            tests = subprocess.check_output([binary, "--list", "--ignored"], text=True)
+            if f"{TEST}: test" not in tests.splitlines():
+                raise RuntimeError(f"Missing integration test {TEST}")
+            return binary
+    raise RuntimeError("Cargo did not build the HTTP integration tests")
+
+
+def check(name, binary):
+    print(f"Starting {name}", flush=True)
+    with ExitStack() as resources:
+        music = Path(resources.enter_context(tempfile.TemporaryDirectory())) / "music"
+        server = Server(resources, music)
+        track = server.track(music, "Nori Quartet", "Test Signals", 1, "Beacon")
+        server.track(music, "Nori Quartet", "Test Signals", 2, "Lantern")
+        base, user, password = import_module(name).start(server)
+        query = urlencode(dict(u=user, p=password, v="1.15.0", c="fixture", f="json", query=""))
+
+        def scanned():
+            with urlopen(f"{base}/rest/search3?{query}", timeout=5) as response:
+                result = json.load(response)["subsonic-response"]
+            found = result.get("searchResult3") or {}
+            return {"Beacon", "Lantern"} <= {song["title"] for song in found.get("song") or []}
+
+        server.wait_for(scanned)
+        print(f"{name} scanned the fixture", flush=True)
+        if binary:
+            env = dict(os.environ, NORI_TEST_SERVER=name, NORI_TEST_URL=base, NORI_TEST_USER=user,
+                       NORI_TEST_PASSWORD=password, NORI_TEST_TRACK=str(track))
+            subprocess.run([binary, "--ignored", "--exact", TEST, "--nocapture"],
+                           cwd=ROOT, env=env, timeout=180, check=True)
+
+
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--setup-only", action="store_true")
+    parser.add_argument("servers", nargs="*", metavar="SERVER", help=", ".join(SERVERS))
+    options = parser.parse_args()
+    for name in options.servers:
+        if name not in SERVERS:
+            parser.error(f"unknown server {name}")
+    binary = None if options.setup_only else build()
+    failures = []
+    for server_name in options.servers or SERVERS:
+        try:
+            check(server_name, binary)
+        except Exception:
+            failures.append(server_name)
+            traceback.print_exc()
+    if failures:
+        sys.exit("Failed servers: " + ", ".join(failures))
