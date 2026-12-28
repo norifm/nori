@@ -275,6 +275,217 @@ reference exists, use `reference::clicks` to detect discontinuities.
 For Android, `crates/android/src/track/air.rs` simulates mixer timing, including late and
 irregular Bluetooth timestamps. Check that each frame plays once without gaps or clicks.
 
+### Find standout AutoMix transitions
+
+To test unfamiliar music, run
+`python3 tools/automix-panels.py catalog.tsv --panels 2 --queues 30 --seed 37165 > panels.tsv`.
+The tab-separated catalog needs `song_id`, `artist`, `title` and `genre`. This example
+needs 240 distinct artists and titles. Each queue pairs one outgoing song with
+three alternatives. Use `--exclude prior.tsv` for each earlier catalog.
+Keep one panel untouched until the changes and selection criteria are fixed.
+Use the default random draw for the main result. Report `--sampling broad`
+(more varied outgoing genres) and `--sampling stress` (same and different
+genre options per queue) separately. Check aliases and collaborations by hand.
+Keep the `panel` column on the renders. The scorer rejects a song that appears
+in two panels, even in opposite roles. For fully rated panels it reports how
+many clips you would need to hear in rank order to find half of the FIRE mixes.
+It counts everyone tied at that point and reports how many BAD mixes slip in.
+
+After rendering, run `python3 tools/automix-score.py mixes.tsv > ranked.tsv` with NumPy and ffmpeg.
+Give each local render at least six seconds on each side of the bass change. The tab-separated
+header needs `outgoing`, `incoming` (song IDs) and `clip` (relative to the manifest).
+Add `handoff_s` when the change is off center. For long blends include
+`exit_s`, the time of the last outgoing sound, including any tail. Leave at
+least two seconds afterward. The tool checks the clip length and reports
+the drop between the 800 ms windows on either side as `exit_drop_db`.
+A positive value means the music got quieter. Listen through the exit
+even when the score around the bass change looks good.
+
+The `groove` column measures whether a low pattern returns every two beats
+and a midrange figure every four beats after the handoff. It contributes
+to the offline score. The live DJ picker uses the song's stored bar analysis
+and the planned faders because it runs before the mix plays.
+
+Sort `risk` highest first to check suspect arrivals, including highly ranked
+ones. It compares 1.5-second attack patterns with other passages in the
+first eight seconds after the handoff, allowing small changes of speed.
+A strong match in forward order compared with reverse lowers the risk.
+Zero means no advantage over reverse. A quiet solo can also score near
+zero. This is a listening cue, independent of the FIRE estimate.
+The earlier measure of level and tonal changes is now called `imbalance`.
+
+Check `rise_db` for a sudden entrance even when the fade looks long.
+Within three seconds of the handoff, the tool finds the largest increase
+that lasts through two half-second windows. It uses median power in
+100 ms blocks and caps the range at 30 dB. `rise_ms` locates that change
+relative to the handoff. Positive times are later. `fall_db` and `fall_ms`
+measure the reverse, a drop from two established half-second windows
+into a quieter half second. Intentional changes also register, so neither
+measurement lowers the FIRE score.
+
+Include the full ending before a suspected pause. `quiet_ms` measures
+the longest near-silence anywhere in the render, even before the scoring
+window. `quiet_start_ms` locates it relative to the handoff. The tool uses
+100 ms blocks at least 50 dB below the 95th percentile of block power.
+Check the original recording for intentional rests and leading silence.
+
+For a timing check, add `beats_s` with space-separated times in seconds from
+the start of the clip. Use at least four expected attacks on the planned
+playback clock, including tempo changes and delays. Keep 120 ms clear at each
+clip edge. Compare `attacks` with `expected` before reading the median signed
+`offset_ms` and absolute `p90_ms`. Positive offsets are late. The detector
+looks within 90 ms of each beat. It leaves timing blank below four clear
+attacks. Low coverage, syncopation or two active drummers require listening.
+An attack in the rendered mix can come from either deck. To check for two
+distinct hits, supply `out_solo` and `in_solo` paths to isolated renders of
+the same plan. Silence the other deck without moving the clocks. Keep all
+three clips the same length and mark only beats both decks should play.
+Check `paired_attacks` first. The scorer reports median incoming lateness
+in `deck_offset_ms`, absolute separation in `deck_p90_ms`, and the change in
+lateness per second in `deck_drift_ms_s`. Blank values mean too few clear
+pairs or inconsistent timing. These measurements do not affect the rank.
+
+Add `--blind panel --seed 42` to create numbered links to the top tenth and an equal
+number of random controls. Give listeners only the numbered clips. Keep the key
+private until they finish, then fill in `panel/key.tsv`. Rate the transition itself
+`BAD`, `OK`, `GOOD` or `FIRE` for an exceptional mix. Compare the two groups in the key.
+
+For a broader search, add `--diverse` to the blind command. The discovery
+panel favors new songs in either role among the top third, then fills the
+remaining slots in score order. This can surface more artists at the cost of
+missing several great transitions from one song. It leaves the score, normal
+ranking and playback unchanged. Use a fully rated manifest to compare the
+discovery panel with the original top tenth.
+
+To check how often the shortlist misses exceptional mixes, use a fully
+rated manifest. `fire_estimate` estimates the fraction of FIRE ratings at
+a given score from 316 individually rated pairs. `audition` marks estimates
+of at least 21%. This cutoff prioritizes listening and can miss good blends
+on unfamiliar material. Keep both artists out of training when testing it.
+Use `--unseen-from training.tsv --unseen-from development.tsv` to reject a
+panel if a song ID occurs in either role in a previous manifest. Use stable
+IDs across the files. Check artist overlap and alternate releases separately.
+The report counts missed FIRE and selected BAD clips only for fully rated
+groups. Compare the expected FIRE count against the actual total. The Brier
+score averages squared probability errors over every clip, including those
+below the cutoff. Lower is better on the same panel.
+Add `--screen` to the blind command to sample equal numbers above
+and below the cutoff within each outgoing genre. Genres with no comparison
+remain in the report. The balanced panel alone cannot measure recall.
+
+To test which song to play next, add `--matched` to the blind command. Each adjacent
+pair starts on the same song. One clip is the top pick and the other is a random
+alternative. If several shuffles start on the same song, give each draw a
+distinct `queue_id` and use it for all alternatives in that draw. Otherwise
+the tool pools them and can compare songs that never competed for a slot.
+Ask for a preference or tie as well as a grade for each clip.
+The report counts a queue only when every candidate has a rating. It shows
+how often the winner was exceptional when at least one such choice existed.
+Within-queue AUC compares candidates for the same outgoing song, giving each
+queue equal weight. Only queues with both outcomes count toward that metric.
+Add an optional `outgoing_genre` column to break down results by genre. Use
+the same label for every appearance of an outgoing song. Check the sample
+counts before drawing conclusions about a genre.
+
+Use `--blind panel --challenge` to hear cases where those two judgments
+disagree. It pairs the highest score with the lowest risk in the same
+queue, skipping queues where the winner already has the lowest risk.
+A tie among alternatives goes to the higher score. The report shows
+the change in FIRE and BAD counts on fully rated disagreements. This
+deliberately selects difficult comparisons. Keep a random control panel
+for measuring the overall success rate.
+
+To compare a proposed FIRE detector, freeze its predictions before listening.
+Add a finite `candidate_score` to every row, with higher values meaning
+better. Use one render per pair per queue. Run with `--compare` to compare
+both rankings on the same clips. Include `transition_kind` from the plan
+to see where the score works. Check FIRE against GOOD alone as well as
+against all other ratings. A detector can learn to avoid bad choices
+without recognizing exceptional ones. When FIRE is rare, compare average
+precision with the fraction of FIRE clips in the panel. This gives credit
+for finding exceptional mixes early across all score thresholds, grouping
+equal scores together. The top tenth includes all ties at its boundary.
+
+On fully graded queues, check how often the selector misses a GOOD or
+better option and how often the mixer provided none. Contested FIRE
+counts exclude queues where every choice or no choice earned FIRE.
+The within-queue FIRE versus GOOD comparison gives each qualifying
+queue equal weight. It tests whether the selector can recognize the
+better transition from the same outgoing song.
+
+To try the frozen audio model, use
+`python3 tools/automix-score.py mixes.tsv --texture --compare` on a
+manifest without `candidate_score`. It measures changes in tone and attacks
+on either side of the handoff. The output keeps the original score and
+adds a relative rank for comparing alternatives. It also works with
+`--independent` and `--variants`. When grading a saved key, omit `--texture`
+so the stored predictions stay fixed. A high rank can still hide an
+audible defect. Check BAD selections separately on a fresh panel.
+
+For a transition that holds a singer back, check the engine log for
+whether the singer was removed or turned down. A virtual clock can
+outrun separation. Record the path for each clip and compare both
+paths when testing the same plan.
+
+Add `--blind panel --compare` to hear only draws where the two winners
+differ. A tie keeps the higher original score. Rate both winners in each
+comparison to see counts of FIRE, GOOD or better, and BAD for changed
+picks. Check how often a new BAD replaces a better mix even when the
+total stays flat. Include `outgoing_genre` to see these swaps by genre.
+Use the complete rated set for overall AUC and top-tenth yield.
+A panel selected for disagreements cannot estimate those figures.
+
+For a full evaluation, put labels in a `rating` column of the original manifest and rerun
+to see how many standouts made the top tenth. Keep both songs out of the
+development set when testing on new music. The shortlist gives each ordered pair one slot per queue.
+
+For standalone FIRE labels, run with `--independent --blind panel --identical 6 --seed 42`
+on a manifest with at least six transitions and one version per ordered pair
+per queue. Listen to the numbered clips individually in order. Keep
+`panel/key.tsv` private until grading is complete. Give each clip a grade
+on its own merits, even when several deserve the same grade. Put the grades
+in that key's `rating` column and run the tool on `panel/key.tsv` with
+`--independent` alone. It checks repeat agreement and changes across the
+FIRE threshold. Only first presentations count toward quality metrics. If the manifest
+includes a frozen `candidate_score`, the key preserves it for a comparison
+against the audio score on the same standalone grades.
+
+The independent panel includes every clip, takes one alternative per
+outgoing song in each round and adds six hidden repeats in this example.
+Use separate listeners for alternatives when possible. Keep these grades
+separate from side-by-side preferences. A winner can still be a weak mix.
+
+To test changes to the mixer itself, give each song pair exactly two rows in
+the same version order. Run with `--blind panel --variants --identical 2 --seed 42`
+for two or more comparisons. This keeps both renders in the listening panel
+before ranking can discard one, randomizes the order and hides two additional
+pairs of identical clips. Mark the preferred side or a tie and any audible
+defect separately from the grade. Report the identical controls separately.
+A preference on a control is a reason to double-check small differences.
+
+Copy grades back to the original manifest and rerun with `--variants`
+alone. This mode keeps both versions in manifest order. It reports grade
+changes and tests whether the scores can tell a better edit of the same
+two songs from a worse one. Only pairs with two grades contribute. For
+FIRE or BAD discrimination, exactly one clip must have that grade.
+The report also measures how often the higher grade ranks first.
+It averages accuracy by outgoing song and again by incoming song so one
+repeated intro or ending cannot dominate both figures. Equal scores earn
+half credit. Equal grades give no ranking evidence.
+
+To test a new detector, add a finite `candidate_score` for every render
+before collecting grades. Higher means better. The report compares both
+rankings on the same edits, including how often each places FIRE first
+and BAD last. The separate risk measure uses higher values for more risk.
+
+A steady pulse or a strong bass return can score well even when two leads fight.
+Check that the last word, the pickup and the following bars all work together.
+The separate risk score helps pick cases to inspect alongside the playback tests.
+Check high `spike_db` values even on highly ranked mixes. Listen at `spike_ms`
+milliseconds relative to the handoff for a click or a beat that briefly returns.
+This measures an isolated edge in the mono render. A drum can produce one too.
+Keep testing both channels at the mixer’s native rate for sample-level defects.
+
 ## Run the Kotlin unit tests
 
 ```sh
