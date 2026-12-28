@@ -147,6 +147,8 @@ pub struct Nori {
     welcome: std::cell::RefCell<nori_core::providers::flow::WelcomeFlow>,
     /// The queue Home offers (`offer::Offered`).
     offered: std::cell::RefCell<nori_core::offer::Offered>,
+    /// Find indexes keyed by the page's list revision.
+    filters: std::cell::RefCell<std::collections::VecDeque<(u32, Arc<nori_core::pages::TextIndex>)>>,
     /// Each album grid's pages, by the grid's number; the oldest fall off.
     grids: std::cell::RefCell<std::collections::VecDeque<(u32, nori_core::paged::Paged<u32>)>>,
 }
@@ -224,6 +226,7 @@ impl Nori {
             ruled: Arc::new(Ruled(nori_tasks::OneThread(tell))),
             welcome: Default::default(),
             offered: Default::default(),
+            filters: Default::default(),
             grids: Default::default(),
         })
     }
@@ -1693,10 +1696,30 @@ impl Nori {
         Ok(Value::from(nori_core::browse::artist_rows(albums)).to_string())
     }
 
-    /// The rows of `rows` (JSON, each a list of fields) that `filter` keeps, by position (`pages::TextIndex::view`).
-    pub fn filter_rows(&self, rows: String, filter: String) -> Result<String, JsValue> {
-        let rows: Vec<Vec<String>> = serde_json::from_str(&rows).map_err(error)?;
-        Ok(Value::from(nori_core::pages::TextIndex::new(rows).view(filter).rows).to_string())
+    /// The page sends the fields once per list. A replacement worker or an
+    /// evicted list asks for them again by returning None.
+    pub fn filter_rows(&self, id: u32, rows: Option<String>, filter: String) -> Result<Option<String>, JsValue> {
+        let mut filters = self.filters.borrow_mut();
+        let index = if let Some(rows) = rows {
+            let index = nori_core::pages::TextIndex::new(serde_json::from_str(&rows).map_err(error)?);
+            filters.retain(|(key, _)| *key != id);
+            index
+        } else if let Some(at) = filters.iter().position(|(key, _)| *key == id) {
+            filters.remove(at).unwrap().1
+        } else {
+            return Ok(None);
+        };
+        let result = index.matching(&filter);
+        filters.push_back((id, index));
+        // Enough for the six shelves on All, with room for a page transition.
+        if filters.len() > 8 {
+            filters.pop_front();
+        }
+        Ok(Some(Value::from(result).to_string()))
+    }
+
+    pub fn filter_drop(&self, id: u32) {
+        self.filters.borrow_mut().retain(|(key, _)| *key != id);
     }
 
     /// Home's rows, in the order kept (`browse::home_rows_shown`, `home_shelves`): `[{ row, kind: "albums",
