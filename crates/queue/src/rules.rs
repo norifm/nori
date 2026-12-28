@@ -74,10 +74,14 @@ impl Session {
     }
 
     /// The upcoming analysable ids to analyse, for AutoMix and the lyrics' timing: the song playing and
-    /// as many after it as are prepared ahead on either network (only those on the device are measured);
+    /// as many after it as are prepared ahead on either network, including the next for AutoMix;
     /// empty when the profile measures nothing.
     pub fn measure(&self) -> Vec<ItemKey> {
-        let ahead = self.settings.in_effect(|p| p.songs_ahead_wifi.max(p.songs_ahead_mobile).max(0) as usize);
+        // AutoMix prepares the next song even at zero (precache_range). This only reads local bytes.
+        let ahead = self.settings.in_effect(|p| {
+            let minimum = i32::from(p.auto_mix.on() && !self.planner.transitions_off());
+            p.songs_ahead_wifi.max(p.songs_ahead_mobile).max(minimum) as usize
+        });
         let n = if self.planner.measures() { 1 + ahead } else { 0 };
         self.playlist(|p| p.upcoming().take(UPCOMING).take(n).map(|i| &p.ids()[i]).filter(|id| crate::queue::analysable(&id.id)).cloned().collect())
     }
@@ -337,6 +341,17 @@ mod tests {
         let s = Session::default();
         assert_eq!(plain(s.precache_list(ids(&["1", "2", "ext-3", "4"]), |id| id.id == "2")), ["1", "4"]);
         assert_eq!(plain(s.precache_list(ids(&["1", "2"]), |_| false)), ["1", "2"]);
+    }
+
+    #[test]
+    fn automix_measures_the_next_song_even_without_extra_prefetch() {
+        let (_dir, s) = crate::playlist::tests::opened(|p| {
+            p.songs_ahead_wifi = 0;
+            p.songs_ahead_mobile = 0;
+            p.auto_mix = nori_settings::settings::AutoMixMode::Smooth;
+        });
+        s.set(ids(&["playing", "ext-next", "ext-later"]), Some(0), false, None);
+        assert_eq!(plain(s.measure()), ["playing", "ext-next"]);
     }
 
     #[test]
