@@ -7,26 +7,33 @@
   // covers drawn as a mix's in its place, for an item with no picture of its own (the core's).
   import type { Profile } from "../state/types";
   import { coverMissed, covers } from "../state/covers.svelte";
-  import { held, heldCover } from "../state/heldCover";
+  import { held, heldCover, sharePicture } from "../state/heldCover";
   import Icon from "./Icon.svelte";
   import Mosaic from "./Mosaic.svelte";
   import ProfileMark from "./ProfileMark.svelte";
 
-  let { src, mosaic = [], round = false, radius = "var(--r-cover)", fallback = "music-note", mark }: { src?: string; mosaic?: string[]; round?: boolean; radius?: string; fallback?: string; mark?: Profile } = $props();
+  let { src, mosaic = [], round = false, radius = "var(--r-cover)", fallback = "music-note", mark, onmiss }: { src?: string; mosaic?: string[]; round?: boolean; radius?: string; fallback?: string; mark?: Profile; onmiss?: (src: string) => void } = $props();
   /** The cover that could not be loaded, by its picture's own address (the page may be gone by then), and the
    * try it was. */
   let failed = $state.raw<{ src: string; at: number }>();
   const gone = $derived(!!failed && failed.src === src && failed.at === covers.tries);
+  function missed(address: string) {
+    failed = { src: address, at: covers.tries };
+    onmiss?.(address);
+  }
 </script>
 
 <div class="cover" style:border-radius={round ? "50%" : radius} style:--corner={round ? "11px" : radius}>
   {#if mosaic.length}
     <Mosaic covers={mosaic} />
-  {:else if src && held(src)}
+  {:else if src && !gone && held(src)}
     <Icon name={fallback} />
-    {#key src}<img use:heldCover={src} hidden alt="" decoding="async" />{/key}
+    {#key src}
+      {@const address = src}
+      <img use:heldCover={address} hidden alt="" decoding="async" onerror={() => sharePicture(address) && missed(address)} />
+    {/key}
   {:else if src && !gone}
-    <img {src} alt="" loading="lazy" decoding="async" onerror={(e) => (failed = { src: coverMissed(e), at: covers.tries })} />
+    <img {src} alt="" loading="lazy" decoding="async" onerror={(e) => missed(coverMissed(e))} />
   {:else}
     <Icon name={fallback} />
   {/if}

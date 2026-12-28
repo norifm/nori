@@ -206,6 +206,7 @@
   {#if pl}
     <Hero
       cover={pl.cover}
+      standIn={shared ? songs[0]?.cover : undefined}
       record={id}
       title={pl.name}
       note={worn.playlistNotes ? (data ? data.note : pl.headerNote) : undefined}
