@@ -570,6 +570,9 @@ pub struct DeviceState {
     /// A transition is audible at the host.
     #[serde(skip_serializing_if = "unset")]
     pub mixing: bool,
+    /// While the song still comes in under a mix: where in it that ends. Absent on older devices.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mix_in_ms: Option<i64>,
     /// Shown on the seek bar before the mix is audible. Absent on older devices.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mix_out: Option<MixRange>,
@@ -1339,7 +1342,7 @@ mod tests {
         assert!(!st.listen_handoff, "older devices keep their existing accounting");
         let old: Op = serde_json::from_str(r#"{"op":"transfer","to":"phone"}"#).unwrap();
         assert!(matches!(old, Op::Transfer { listen_handoff: false, .. }));
-        let running = DeviceState { instance: Some(7), seq: 8, mix_out: Some(MixRange { start_ms: 73_000, length_ms: 7_000 }), ..st };
+        let running = DeviceState { instance: Some(7), seq: 8, mix_in_ms: Some(9_000), mix_out: Some(MixRange { start_ms: 73_000, length_ms: 7_000 }), ..st };
         let json = serde_json::to_string(&running).unwrap();
         assert_eq!(serde_json::from_str::<DeviceState>(&json).unwrap(), running);
 

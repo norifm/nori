@@ -2541,7 +2541,7 @@ impl Handle {
             Event::Error { .. } => self.sync_when_due(),
             _ => {}
         }
-        if matches!(e, Event::Song { .. } | Event::Looped { .. } | Event::State(_) | Event::Position { .. } | Event::Placed { .. } | Event::Mixing(_) | Event::MixOut(_)
+        if matches!(e, Event::Song { .. } | Event::Looped { .. } | Event::State(_) | Event::Position { .. } | Event::Placed { .. } | Event::Mixing(_) | Event::Mixes { .. }
                 | Event::Buffering(_) | Event::Following(_) | Event::Waiting(_)) {
             self.remotes.played(&self.engine);
         }

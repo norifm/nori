@@ -2630,7 +2630,7 @@ fn idle() {
     assert_eq!(a.next_wake(now), None, "idle: no timer at all");
     a.now.state = State::Paused;
     assert_eq!(a.next_wake(now), None, "paused: no timer at all");
-    a.now = crate::app::Now { state: State::Playing, position_ms: 12_300, at: now, fading_until: None, speed: 1.0, mixing: false, mix_out: None, buffering: false };
+    a.now = crate::app::Now { state: State::Playing, position_ms: 12_300, at: now, fading_until: None, speed: 1.0, mixing: false, mix_in_ms: None, mix_out: None, buffering: false };
     let wake = a.next_wake(now).unwrap();
     let ms = wake.duration_since(now).as_millis();
     assert!((690..=710).contains(&ms), "the next whole second of the song: {ms}");
@@ -2666,7 +2666,7 @@ fn idle() {
 fn clock_wakes_only_where_drawn() {
     let mut a = app();
     let now = moment();
-    a.now = crate::app::Now { state: State::Playing, position_ms: 12_300, at: now, fading_until: None, speed: 1.0, mixing: false, mix_out: None, buffering: false };
+    a.now = crate::app::Now { state: State::Playing, position_ms: 12_300, at: now, fading_until: None, speed: 1.0, mixing: false, mix_in_ms: None, mix_out: None, buffering: false };
     a.song = Some(Song { id: "s".into(), title: "Song".into(), duration: 200, ..Default::default() });
     // A still sketch leaves the clock as the only reason to wake.
     a.reduced_motion = true;
@@ -2690,7 +2690,7 @@ fn the_clock_alone_shows_what_a_whole_frame_would() {
     let start = moment();
     for (full, colors) in [(false, Colors::True), (false, Colors::Indexed), (true, Colors::True), (true, Colors::None)] {
         let mut a = app();
-        a.now = crate::app::Now { state: State::Playing, position_ms: 58_000, at: start, fading_until: None, speed: 1.0, mixing: false, mix_out: None, buffering: false };
+        a.now = crate::app::Now { state: State::Playing, position_ms: 58_000, at: start, fading_until: None, speed: 1.0, mixing: false, mix_in_ms: None, mix_out: None, buffering: false };
         a.song = Some(Song { id: "s".into(), title: "Song".into(), duration: 100, ..Default::default() });
         (a.colors, a.reduced_motion, a.home.offline) = (colors, true, true);
         if full {
@@ -3056,7 +3056,7 @@ fn devices_panel() {
 }
 
 #[test]
-fn seek_bar_marks_the_mix_out() {
+fn seek_bar_marks_the_mixes() {
     let mut a = app();
     a.heard(Some(song("s1", "First", 40)));
     let mix_out = Some(nori_engine::MixSpan { start_ms: 30_000, length_ms: 10_000 });
@@ -3069,6 +3069,12 @@ fn seek_bar_marks_the_mix_out() {
     assert!(fg[..quarter].iter().all(|&c| c == a.look.ink), "played in ink: {fg:?}");
     assert!(fg[quarter + 1..3 * quarter - 1].iter().all(|&c| c == a.look.hair), "to come on the hairline: {fg:?}");
     assert!(fg[3 * quarter + 1..].iter().all(|&c| c == a.look.quiet), "the mix in quiet ink: {fg:?}");
+    (a.now.mix_in_ms, a.now.mix_out) = (Some(20_000), None);
+    draw(&mut a, 160, 30);
+    let buf = LAST.with(|l| l.borrow().clone()).unwrap();
+    let fg: Vec<_> = (r.x..r.x + r.width).map(|x| buf[(x, r.y)].fg).collect();
+    assert!(fg[quarter + 1..2 * quarter - 1].iter().all(|&c| c == a.look.quiet), "still coming in, in quiet ink: {fg:?}");
+    assert!(fg[2 * quarter + 1..].iter().all(|&c| c == a.look.hair), "the rest on the hairline: {fg:?}");
 }
 
 #[test]
@@ -3690,7 +3696,7 @@ fn the_main_screens() {
         in_use(&mut a, "music.example");
         a.heard(Some(tracks[1].clone()));
         a.queue = Some(queued(tracks.clone(), vec![], 1));
-        a.now = crate::app::Now { state: State::Playing, position_ms: 95_000, at: moment(), fading_until: None, speed: 1.0, mixing: false, mix_out: None, buffering: false };
+        a.now = crate::app::Now { state: State::Playing, position_ms: 95_000, at: moment(), fading_until: None, speed: 1.0, mixing: false, mix_in_ms: None, mix_out: None, buffering: false };
         for (name, s) in screens(&mut a, w, h, mode) {
             let want = match name {
                 "home" => "Kind of Blue",

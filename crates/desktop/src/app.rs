@@ -10089,8 +10089,8 @@ impl App {
             p.set_buffering(ui.get_buffering());
             p.set_position_ms(ui.get_position_ms());
             p.set_duration_ms(ui.get_duration_ms());
-            p.set_mix_from(ui.get_mix_from());
-            p.set_mix_to(ui.get_mix_to());
+            p.set_mix_in(ui.get_mix_in());
+            p.set_mix_out(ui.get_mix_out());
             p.set_live(ui.get_live());
             p.set_now_unsealed(ui.get_now_unsealed());
             p.set_shuffle(ui.get_shuffle());
@@ -12012,9 +12012,9 @@ impl App {
         let playing = now.playing;
         ui.set_playing(playing);
         ui.set_mixing(now.mixing && now.state == State::Playing);
-        let (mix_from, mix_to) = now.mix_on_bar().unwrap_or_default();
-        ui.set_mix_from(mix_from);
-        ui.set_mix_to(mix_to);
+        let marks = now.mix_marks();
+        ui.set_mix_in(marks.into);
+        ui.set_mix_out(marks.out);
         if self.shows() == View::Page {
             self.hero_shown();
         }
@@ -15613,7 +15613,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn both_players_animate_the_mix_mark_even_when_a_skip_interrupts_it() {
+    fn both_players_animate_the_mix_marks_even_when_a_skip_interrupts_them() {
         slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
             i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
         )))
@@ -15624,12 +15624,12 @@ pub(crate) mod tests {
         ui.set_now_title("Playing track".into());
         ui.set_duration_ms(200_000);
         bar.set_duration_ms(200_000);
-        let mark = |start: f32| {
-            let end = if start > 0.0 { 1.0 } else { 0.0 };
-            ui.set_mix_from(start);
-            ui.set_mix_to(end);
-            bar.set_mix_from(start);
-            bar.set_mix_to(end);
+        // As much of the bar at its start as at its end.
+        let mark = |share: f32| {
+            ui.set_mix_in(share);
+            ui.set_mix_out(1.0 - share);
+            bar.set_mix_in(share);
+            bar.set_mix_out(1.0 - share);
         };
         let frame = |ms| {
             i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(ms));
@@ -15637,12 +15637,13 @@ pub(crate) mod tests {
             ui.window().take_snapshot().unwrap();
             bar.window().take_snapshot().unwrap();
         };
-        mark(0.9);
+        mark(0.1);
         frame(0);
         frame(1000);
         use i_slint_backend_testing::ElementHandle;
-        let marks = [ElementHandle::find_by_element_type_name(&ui, "MixMark").next().unwrap(), ElementHandle::find_by_element_type_name(&bar, "MixMark").next().unwrap()];
-        let widths = || marks.each_ref().map(|m| m.size().width);
+        let marks: Vec<_> = ElementHandle::find_by_element_type_name(&ui, "MixMark").chain(ElementHandle::find_by_element_type_name(&bar, "MixMark")).collect();
+        assert_eq!(marks.len(), 4, "one at each end of both bars");
+        let widths = || marks.iter().map(|m| m.size().width).collect::<Vec<_>>();
         let initial = widths();
         mark(0.0);
         frame(0);
@@ -15652,7 +15653,7 @@ pub(crate) mod tests {
             assert!(m.computed_opacity() > 0.0 && m.computed_opacity() < 1.0);
             assert!(fading[i] > 0.0 && fading[i] < initial[i]);
         }
-        mark(0.8);
+        mark(0.2);
         frame(0);
         assert_eq!(widths(), fading);
         frame(1000);

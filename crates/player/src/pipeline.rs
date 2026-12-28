@@ -778,18 +778,22 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         let why = if astray { "another song follows it now".to_string() } else { format!("{} now, {} as it was made", said(&plan), said(&made)) };
         self.app.log(&format!("the ending of {id} is made again from {} ms: {why}", part_us / 1000));
         if part_us / 1000 <= at_ms {
-            return self.stays(cur, part_us / 1000);
+            let settled = plan.is_none_or(|p| !p.awaits_analysis);
+            return self.stays(cur, part_us / 1000, settled);
         }
         self.remake_from(cur, part_us / 1000, false);
     }
 
     /// The ending of song `cur`, asked to be made again from `ms`, plays as it was made: the planner hears of it, for all
-    /// who go by its plans (a jam's guests).
-    fn stays(&mut self, cur: usize, ms: i64) {
+    /// who go by its plans (a jam's guests). `settled`: no analysis is to come that would ask again.
+    fn stays(&mut self, cur: usize, ms: i64, settled: bool) {
         let (id, seq) = (self.id_at(cur), self.seq_at(cur));
         self.app.log(&format!("{id} is not made again from {ms} ms: it plays as it was made"));
         // By a leader's plans the planner here has no say.
         let own = matches!(self.engine.plans, Plans::Own);
+        if let (Some(serial), true) = (self.serial_at(cur), settled) {
+            self.engine.settle(serial);
+        }
         if let Some(plan) = self.serial_at(cur).filter(|_| own).and_then(|s| self.engine.ends_by(s)) {
             self.app.ends_by(&id, seq, plan);
         }
@@ -804,7 +808,7 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
             Ok(r) => read.remaking = Some(Opening { index: i, from_ms: ms, offset_us, r, alone }),
             Err((_, why)) => {
                 self.app.log(&format!("{id} would not open again: {why}"));
-                self.stays(i, ms);
+                self.stays(i, ms, false);
             }
         }
         self.remade();
@@ -823,7 +827,7 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         let frame = o.from_ms * format.rate as i64 / 1000;
         let pts = o.offset_us + frame * 1_000_000 / format.rate as i64;
         if o.r.error().is_some() || self.sink.format != Some(format) || !self.sink.cut_at(pts) {
-            return self.stays(o.index, o.from_ms);
+            return self.stays(o.index, o.from_ms, false);
         }
         self.call(|e, _, a| e.flush(a));
         self.burst.restart();
@@ -1512,7 +1516,7 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
 
     /// Time until what is heard changes within a mix or held ending, µs of song time: the takeover as
     /// the seek bar reckons it ([`crate::heard`]), or the transition engine's next change (with
-    /// `song_only`, only a change of song).
+    /// `song_only`, only a mix's start and end and a change of song).
     pub fn until_heard_changes_us(&self, song_only: bool) -> Option<i64> {
         let h = self.engine.heard();
         let takeover = match h.id {
@@ -1570,6 +1574,12 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
     pub fn mix_out(&self, index: usize) -> Option<crate::types::MixSpan> {
         let period = self.periods.iter().rev().find(|p| p.index == index)?;
         self.engine.mix_out(period.serial)
+    }
+
+    /// Where in the song at queue `index` the audible mix into it ends, ms; None if it is not the one coming in.
+    pub fn mix_in_ms(&self, index: usize) -> Option<i64> {
+        let [from, to] = self.mix_entries()?;
+        self.engine.mix_in_ms().filter(|_| to == index && from != index)
     }
 
     /// Whether the mix out of the audible song is made already and begins within `ms`.

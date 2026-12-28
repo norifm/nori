@@ -210,6 +210,7 @@ pub struct Playing {
     /// The network would not bring the song: held and tried again.
     pub waiting: bool,
     pub mixing: bool,
+    pub mix_in_ms: Option<i64>,
     pub mix_out: Option<wire::MixRange>,
     /// The queue entry mixed out of, even after the incoming song becomes current.
     pub mix_from: Option<u32>,
@@ -228,6 +229,7 @@ impl Default for Playing {
     fn default() -> Self {
         Playing { playing: false, fade_us: 0, buffering: false, held: false, waiting: false,
             mixing: false,
+            mix_in_ms: None,
             mix_out: None,
             mix_from: None,
             mix_position_ms: 0,
@@ -356,6 +358,7 @@ pub struct Mirror {
     pub playing: bool,
     pub buffering: bool,
     pub mixing: bool,
+    pub mix_in_ms: Option<i64>,
     pub mix_out: Option<wire::MixRange>,
     /// During a pause the output can keep moving for this long from `at_us`.
     pub fade_us: u32,
@@ -1642,7 +1645,7 @@ impl Mirrored {
             }
             Change::Place { index, ms, at } => {
                 if index != st.index {
-                    st.mix_out = None;
+                    (st.mix_in_ms, st.mix_out) = (None, None);
                 }
                 (index, ms, at)
             }
@@ -1913,6 +1916,7 @@ impl Mirrored {
             buffering: st.buffering,
 
             mixing: st.mixing,
+            mix_in_ms: st.mix_in_ms,
             mix_out: st.mix_out,
             position_ms: st.position_ms,
             duration,
@@ -4025,6 +4029,7 @@ impl Remote {
             buffering: st.buffering,
 
             mixing: st.mixing,
+            mix_in_ms: st.mix_in_ms,
             mix_out: st.mix_out,
             position_ms: st.position_ms,
             duration: at.and_then(|a| st.entries.get(a as usize)).map_or(0, |e| e.duration),
@@ -6896,6 +6901,7 @@ impl Remote {
             fade_us: if p.playing || p.buffering { 0 } else { p.fade_us },
             buffering: p.buffering,
             mixing: p.mixing,
+            mix_in_ms: p.mix_in_ms.filter(|_| p.index.is_some() && p.index == q.index),
             mix_out: p.mix_out.filter(|_| p.index.is_some() && p.index == q.index),
             position_ms: p.position_ms,
             index: q.index,
@@ -7781,7 +7787,7 @@ fn same_but_time(last: &DeviceState, now: &DeviceState) -> bool {
         (Some(a), Some(b)) => (a - b).abs() <= SERVER_SLACK_US,
         (a, b) => a == b,
     };
-    let DeviceState { instance, seq: _, listen_handoff, takes_jam, playing, fade_us, buffering, mixing, mix_out, position_ms: _, at_us: _, server_us: _, sync_us: _, rate, index, rev, len, entries, volume, shuffle, repeat, modes, jam, handed_to, received_queue, obeyed, source, sources, library, library_sources, outputs, lyrics, page } = last;
+    let DeviceState { instance, seq: _, listen_handoff, takes_jam, playing, fade_us, buffering, mixing, mix_in_ms, mix_out, position_ms: _, at_us: _, server_us: _, sync_us: _, rate, index, rev, len, entries, volume, shuffle, repeat, modes, jam, handed_to, received_queue, obeyed, source, sources, library, library_sources, outputs, lyrics, page } = last;
     let ran = |rate: Option<f32>| if *playing && !*buffering { (elapsed_ms as f64 * rate.unwrap_or(1.0) as f64) as i64 } else { 0 };
     let jam_same = match (jam, &now.jam) {
         (Some(a), Some(b)) => jam_same_but_time(a, b, ran),
@@ -7801,6 +7807,7 @@ fn same_but_time(last: &DeviceState, now: &DeviceState) -> bool {
         && *fade_us == now.fade_us
         && *buffering == now.buffering
         && *mixing == now.mixing
+        && *mix_in_ms == now.mix_in_ms
         && *mix_out == now.mix_out
         && *rate == now.rate
         && *index == now.index
@@ -7958,7 +7965,7 @@ mod tests {
 
     #[test]
     fn the_players_controls_become_the_devices_commands() {
-        let mut m = Mirror { id: "desk".into(), name: "Desk".into(), kind: DeviceKind::Desktop, rows: Vec::new(), rows_rev: 0, page: None, fade_us: 0, duration: 0, at: None, len: 3, rev: 7, playing: true, buffering: false, mixing: false, mix_out: None, position_ms: 0, rate: 1.0, at_us: 0, shuffle: false, repeat: 0, modes: None, next: None, previous: None, volume: Some(40), refused: None };
+        let mut m = Mirror { id: "desk".into(), name: "Desk".into(), kind: DeviceKind::Desktop, rows: Vec::new(), rows_rev: 0, page: None, fade_us: 0, duration: 0, at: None, len: 3, rev: 7, playing: true, buffering: false, mixing: false, mix_in_ms: None, mix_out: None, position_ms: 0, rate: 1.0, at_us: 0, shuffle: false, repeat: 0, modes: None, next: None, previous: None, volume: Some(40), refused: None };
         let pressed = [
             (Press::Toggle, Some(Op::Pause)),
             (Press::Play, Some(Op::Play)),
@@ -7982,7 +7989,7 @@ mod tests {
 
     #[test]
     fn a_bluetooth_play_or_pause_leaves_the_device_playing_and_its_skips_reach_it() {
-        let m = Mirror { id: "desk".into(), name: "Desk".into(), kind: DeviceKind::Desktop, rows: Vec::new(), rows_rev: 0, page: None, fade_us: 0, duration: 0, at: None, len: 3, rev: 7, playing: true, buffering: false, mixing: false, mix_out: None, position_ms: 0, rate: 1.0, at_us: 0, shuffle: false, repeat: 0, modes: None, next: None, previous: None, volume: Some(40), refused: None };
+        let m = Mirror { id: "desk".into(), name: "Desk".into(), kind: DeviceKind::Desktop, rows: Vec::new(), rows_rev: 0, page: None, fade_us: 0, duration: 0, at: None, len: 3, rev: 7, playing: true, buffering: false, mixing: false, mix_in_ms: None, mix_out: None, position_ms: 0, rate: 1.0, at_us: 0, shuffle: false, repeat: 0, modes: None, next: None, previous: None, volume: Some(40), refused: None };
         // press: from this device, from Bluetooth
         let table = [
             (Press::Pause, Some(Op::Pause), None),
@@ -7999,7 +8006,7 @@ mod tests {
 
     #[test]
     fn a_volume_key_steps_the_devices_volume_by_fives_within_its_range() {
-        let mut m = Mirror { id: "desk".into(), name: "Desk".into(), kind: DeviceKind::Desktop, rows: Vec::new(), rows_rev: 0, page: None, fade_us: 0, duration: 0, at: None, len: 0, rev: 0, playing: true, buffering: false, mixing: false, mix_out: None, position_ms: 0, rate: 1.0, at_us: 0, shuffle: false, repeat: 0, modes: None, next: None, previous: None, volume: None, refused: None };
+        let mut m = Mirror { id: "desk".into(), name: "Desk".into(), kind: DeviceKind::Desktop, rows: Vec::new(), rows_rev: 0, page: None, fade_us: 0, duration: 0, at: None, len: 0, rev: 0, playing: true, buffering: false, mixing: false, mix_in_ms: None, mix_out: None, position_ms: 0, rate: 1.0, at_us: 0, shuffle: false, repeat: 0, modes: None, next: None, previous: None, volume: None, refused: None };
         assert_eq!(m.volume_key(true), None, "a volume the device does not offer");
         // volume now: up, down
         let table = [(40, 45, 35), (42, 45, 40), (98, 100, 95), (100, 100, 95), (3, 5, 0), (0, 5, 0)];
@@ -8011,7 +8018,7 @@ mod tests {
 
     #[test]
     fn a_system_volume_panel_sees_the_devices_volume_one_key_step_a_notch() {
-        let mut m = Mirror { id: "desk".into(), name: "Desk".into(), kind: DeviceKind::Desktop, rows: Vec::new(), rows_rev: 0, page: None, fade_us: 0, duration: 0, at: None, len: 0, rev: 0, playing: true, buffering: false, mixing: false, mix_out: None, position_ms: 0, rate: 1.0, at_us: 0, shuffle: false, repeat: 0, modes: None, next: None, previous: None, volume: None, refused: None };
+        let mut m = Mirror { id: "desk".into(), name: "Desk".into(), kind: DeviceKind::Desktop, rows: Vec::new(), rows_rev: 0, page: None, fade_us: 0, duration: 0, at: None, len: 0, rev: 0, playing: true, buffering: false, mixing: false, mix_in_ms: None, mix_out: None, position_ms: 0, rate: 1.0, at_us: 0, shuffle: false, repeat: 0, modes: None, next: None, previous: None, volume: None, refused: None };
         assert_eq!(m.volume_step(), None, "a volume the device does not offer");
         // volume now: the notch shown, the volume of the notch above
         for (now, step, above) in [(0, 0, 5), (2, 0, 5), (3, 1, 10), (45, 9, 50), (47, 9, 50), (100, 20, 100)] {

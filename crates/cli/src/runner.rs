@@ -1308,7 +1308,7 @@ impl Runner {
         }
         let now = s.now();
         let on = crate::app::MusicClock::read();
-        app.follow_now(Now { state: now.state, position_ms: now.position_ms, at: on.instant(now.at), fading_until: now.fading_until.map(|u| on.instant(u)), speed: now.pace, mixing: now.mixing, mix_out: now.mix_out, buffering: now.buffering });
+        app.follow_now(Now { state: now.state, position_ms: now.position_ms, at: on.instant(now.at), fading_until: now.fading_until.map(|u| on.instant(u)), speed: now.pace, mixing: now.mixing, mix_in_ms: now.mix_in_ms, mix_out: now.mix_out, buffering: now.buffering });
         let id = now.song.as_ref().map(nori_core::Keyed::key);
         let stale = s.queue_stale(self.queue.as_ref());
         if id != self.heard {

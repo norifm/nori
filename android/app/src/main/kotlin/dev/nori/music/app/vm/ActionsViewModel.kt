@@ -223,7 +223,7 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
 
     val mixPlayer get() = nori.player.state
     val mixing get() = nori.player.mixing
-    val plannedMix get() = nori.player.mixOut
+    val mixMarks get() = nori.player.mixMarks
 
     data class SongMix(val view: dev.nori.music.ffi.queue.MixView, val live: Boolean)
 
@@ -231,7 +231,7 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
         val state = mixPlayer.value
         if (state.playingOn != null || state.jamGuest || state.index < 0) return@withContext null
         val clock = dev.nori.music.playback.PlaybackService.rustPlayer?.mixClock()
-        if (clock == null && plannedMix.value == null) return@withContext null
+        if (clock == null && mixMarks.value.out == 1f) return@withContext null
         val view = nori.session.mixView((clock?.first ?: state.index).toUInt(), song.key, clock != null)
         view?.let { SongMix(it, clock != null) }
     }

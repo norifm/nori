@@ -10,7 +10,7 @@ use nori_core::playlist::PlaylistView;
 use nori_core::settings_model::QueueModes;
 use nori_core::stage::QueueRows;
 use nori_core::Song;
-use nori_engine::{MixSpan, State};
+use nori_engine::{MixMarks, MixSpan, State};
 use nori_time::Moment;
 
 use crate::remote::Elsewhere;
@@ -94,7 +94,8 @@ pub struct Now {
     pub fading_until: Option<Moment>,
     pub pace: f32,
     pub mixing: bool,
-    /// The mix planned out of the song shown, for its seek bar.
+    /// The mixes in and out of the song shown, for its seek bar ([`Now::mix_marks`]).
+    pub mix_in_ms: Option<i64>,
     pub mix_out: Option<MixSpan>,
     pub buffering: bool,
     pub shuffle: bool,
@@ -121,9 +122,9 @@ impl Now {
         self.fading_until.map_or(0, |u| u.saturating_duration_since(Moment::now()).as_millis() as i64)
     }
 
-    /// Where the mix out sits on the song's seek bar: its start and end, 0 to 1.
-    pub fn mix_on_bar(&self) -> Option<(f32, f32)> {
-        self.mix_out?.on_bar(self.song.as_ref().map_or(0, |s| s.duration as i64 * 1000))
+    /// Where the mixes sit on the song's seek bar.
+    pub fn mix_marks(&self) -> MixMarks {
+        MixMarks::of(self.mix_in_ms, self.mix_out, self.song.as_ref().map_or(0, |s| s.duration as i64 * 1000))
     }
 
     /// The device or jam host's playback, as this player shows it.
@@ -147,6 +148,7 @@ impl Now {
             fading_until: (fade_us > 0).then(|| at + std::time::Duration::from_micros(fade_us)),
             pace: m.rate as f32,
             mixing: m.playing && m.mixing,
+            mix_in_ms: m.mix_in_ms,
             mix_out: m.mix_out.map(|r| MixSpan { start_ms: r.start_ms, length_ms: r.length_ms }),
             buffering: m.playing && m.buffering,
             shuffle: m.shuffle,
@@ -170,6 +172,7 @@ impl Now {
             fading_until: None,
             pace: 1.0,
             mixing: false,
+            mix_in_ms: None,
             mix_out: None,
             buffering: false,
             shuffle: false,
@@ -298,6 +301,7 @@ impl Handle {
                 fading_until: st.fading_until,
                 pace: st.pace,
                 mixing: st.mixing,
+                mix_in_ms: st.mix_in_ms,
                 mix_out: st.mix_out,
                 buffering: held || st.buffering,
                 shuffle,

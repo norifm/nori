@@ -30,7 +30,7 @@
   /** The position the times show. */
   let at = $state(0);
   const length = $derived(player.anchor.length);
-  const mix = $derived(player.now?.mixOut ?? null);
+  const [into, out] = $derived(player.now?.mixMarks ?? [0, 1]);
   const shownMs = $derived(dragging ? dragMs : at);
 
   /** The bar's place for `ms`: shifted left by what is still to play. */
@@ -87,7 +87,8 @@
   {#if inline}<span class="time">{W.time(shownMs)}</span>{/if}
   <div class="bar" use:wheel={(steps) => remote.can("seek") && !dragging && length > 0 && void player.control("wheel_seek", steps)}>
     <div class="track" bind:clientWidth={width}>
-      <div class="mix" style:left="{(mix?.[0] ?? 1) * 100}%" style:right="{(1 - (mix?.[1] ?? 1)) * 100}%" style:opacity={mix ? 1 : 0}></div>
+      <div class="mix" style:left="0" style:right="{(1 - into) * 100}%" style:opacity={into > 0 ? 1 : 0}></div>
+      <div class="mix" style:left="{out * 100}%" style:right="0" style:opacity={out < 1 ? 1 : 0}></div>
       <div class="run" bind:this={run}></div>
     </div>
     {#if length > 0 && remote.can("seek")}
@@ -155,7 +156,7 @@
     background: color-mix(in srgb, var(--ink) 22%, transparent);
     clip-path: inset(-8px -8px -8px 0);
   }
-  /* The mix out of the song, under the run. */
+  /* The mixes into and out of the song, under the run. */
   .mix {
     position: absolute;
     top: 0;

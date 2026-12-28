@@ -216,7 +216,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
             // Back here: the page shows this phone's own player again.
             was != null -> {
                 _mixing.value = false
-                _mixOut.value = null
+                _mixMarks.value = MixMarks.NONE
                 controller?.let { publish(it, queueChanged = true) } ?: run { _state.value = PlayerState() }
             }
         }
@@ -249,9 +249,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
             durationMs = (queue.getOrNull(at)?.duration?.toLong() ?: 0L) * 1000, error = null, bridging = false, playingOn = m.name, playingOnKind = m.kind, modes = m.modes, originThere = m.page,
             jamGuest = guest, jam = jam, waiting = jam?.waiting == true,
         )
-        val length = _state.value.durationMs
-        _mixOut.value = m.mixOut?.takeIf { length > 0 && it.startMs in 0L until length }
-            ?.let { MixOnBar(it.startMs.toFloat() / length, 1f) }
+        _mixMarks.value = MixMarks(RustPlayerJni.mixMarksOf(m.mixInMs ?: -1, m.mixOut?.startMs ?: -1, _state.value.durationMs))
     }
 
     /** Use the host's playhead projection for both the seek bar and the lyrics. */
@@ -408,9 +406,9 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
      */
     val mixing: StateFlow<Boolean> = _mixing
 
-    private val _mixOut = MutableStateFlow<MixOnBar?>(null)
-    /** The mix planned out of the song shown, for its seek bar; pushed as [mixing] is. */
-    val mixOut: StateFlow<MixOnBar?> = _mixOut
+    private val _mixMarks = MutableStateFlow(MixMarks.NONE)
+    /** The mixes in and out of the song shown, for its seek bar; pushed as [mixing] is. */
+    val mixMarks: StateFlow<MixMarks> = _mixMarks
 
     /** The player's own place, as the controller runs it on: for the test bridge's traces only. */
     val playerPositionMs: Long get() = controller?.currentPosition ?: -1L
@@ -593,7 +591,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
             jamGuest = nori.remotes.isGuest(), jam = null,
             sleep = nori.session.sleep(),
         )
-        _mixOut.value = _state.value.let { s -> PlaybackService.rustPlayer?.mixOut(s.index, s.durationMs) }
+        _mixMarks.value = _state.value.let { s -> PlaybackService.rustPlayer?.mixMarks(s.index, s.durationMs) } ?: MixMarks.NONE
     }
 
     /**
