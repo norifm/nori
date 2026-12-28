@@ -1137,6 +1137,37 @@ pub(crate) mod tests {
         assert!(matches!(&pages[..], [Page::AlbumPage { v }] if v.album.name == "Arca (server)"), "the server's own page, the index's never kept: {pages:?}");
     }
 
+    /// An album can be the only page read before going offline. Its credits still open from the song menu.
+    #[test]
+    fn an_artists_page_opens_offline_from_album_and_song_credits() {
+        use crate::transport::FailureKind;
+        let (c, wire) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
+        wire.answer(r#"{"subsonic-response":{"status":"ok","album":{"id":"a","name":"Duets","artistId":"lead","artist":"Lead","songCount":2,"song":[
+            {"id":"one","title":"One","albumId":"a","track":1,"artistId":"lead","artist":"Lead & Guest","artists":[{"id":"lead","name":"Lead"},{"id":"g1","name":"Guest"}]},
+            {"id":"two","title":"Two","albumId":"a","track":2,"artistId":"lead","artist":"Lead & Other","artists":[{"id":"lead","name":"Lead"},{"id":"g10","name":"Other"}]}
+        ]}}}"#);
+        block(c.read_now(Read::AlbumById { id: "a".into() })).unwrap();
+
+        wire.fail(FailureKind::Connect);
+        let mut pages = Vec::new();
+        block(c.clone().read_each_artist(None, "g1".into(), |p| pages.push(p))).unwrap();
+        let [Page::ArtistPage { v }] = &pages[..] else { panic!("the guest's page: {pages:?}") };
+        assert_eq!((v.artist.id.as_str(), v.artist.name.as_str()), ("g1", "Guest"));
+        assert!(v.albums.is_empty() && !v.filling);
+        assert_eq!(v.songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["one"]);
+
+        wire.fail(FailureKind::Connect);
+        assert_eq!(block(c.artist_songs_of("g1".into())).unwrap().into_iter().map(|s| s.id).collect::<Vec<_>>(), ["one"]);
+        wire.fail(FailureKind::Connect);
+        let Page::ArtistPage { v } = block(c.read_now(Read::ArtistById { id: "lead".into() })).unwrap() else { panic!() };
+        assert_eq!(v.artist.name, "Lead");
+        assert_eq!(v.albums.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["a"]);
+        assert!(v.songs.is_empty(), "the release already holds both songs");
+        wire.fail(FailureKind::Connect);
+        assert!(block(c.read_now(Read::ArtistById { id: "g".into() })).is_err(), "no such credit");
+        assert!(c.core.indexed_artist("g1").is_none(), "opening a credit leaves the index alone");
+    }
+
     /// A page never opened before shows what the offline index holds while the server answers (#479: an
     /// artist stayed grey for the 5 s octo-fiesta took), then the server's: an artist's releases, their
     /// count not said while more may come, and an album the index holds whole.
