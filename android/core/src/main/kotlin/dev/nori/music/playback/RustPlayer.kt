@@ -158,7 +158,7 @@ internal class RustBridge(private val player: EnginePlayer) {
     fun open(url: String, key: String, from: Long, end: Long, ticket: Long): RustBody? = player.open(url, key, from, end, ticket)
     /** The Rust side lets a request go that has not answered or sends nothing: its call is cancelled. From any of its threads. */
     fun cancel(ticket: Long) = player.tickets.cancel(ticket)
-    fun openLive(url: String): RustBody? = player.openLive(url)
+    fun openLive(url: String, ticket: Long): RustBody? = player.openLive(url, ticket)
     /** The engine asks for the audio focus ([take]; whether granted) or gives it back. On the engine's thread. */
     fun focus(take: Boolean): Boolean = player.platformFocus(take)
     /** The files that hold every byte of download [key], in order, for the engine to read in place; null while any is missing. */
@@ -1232,15 +1232,16 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
     @Volatile private var offloadTrack: AudioTrack? = null
 
     /** A radio station's stream, straight from the network, its announcements asked for. Called on a loader thread. */
-    internal fun openLive(url: String): RustBody? {
+    internal fun openLive(url: String, ticket: Long): RustBody? {
         val (source, every) = try {
-            nori.sources.openLive(url)
+            nori.sources.openLive(url, tickets.start(ticket) ?: return null)
         } catch (e: Exception) {
+            tickets.end(ticket)
             dev.nori.music.NoriLog.w("rust player: the station would not open: $e")
             return null
         }
         loaded(+1)
-        return RustBody(source, -1, every) { loaded(-1) }
+        return RustBody(source, -1, every) { tickets.end(ticket); loaded(-1) }
     }
 
     /**

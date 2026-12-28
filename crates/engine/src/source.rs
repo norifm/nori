@@ -281,6 +281,14 @@ impl Cancel {
         self.stalls(Progress::Start);
     }
 
+    /// Clear a seek's cancellation for the new range. Pushed requests use the platform's stall timer.
+    fn resume_pushed(&self) {
+        let mut s = self.0.lock();
+        if !s.closed && matches!(s.request, Request::Off(Off::Asked)) {
+            s.request = Request::Idle;
+        }
+    }
+
     /// Arm the deadline and clear cancellation atomically when starting a new request.
     fn stalls(&self, progress: Progress) {
         let mut s = self.0.lock();
@@ -1541,6 +1549,11 @@ impl Tuning {
         self.loaded.state.lock().stopped()
     }
 
+    /// Lets the platform interrupt a pending connection or read when the listener leaves.
+    pub fn cancel(&self) -> &Cancel {
+        &self.loaded.cancel
+    }
+
     /// A connection is open. False during setup and between connections.
     pub fn open(&self) -> bool {
         self.icy.is_some()
@@ -2300,6 +2313,7 @@ impl Loaded {
             }
             // Wanted from there, whatever an opening's try read since.
             if s.pushed {
+                self.cancel.resume_pushed();
                 s.reader_at = at;
             }
             s.base = at;
@@ -3560,6 +3574,43 @@ mod tests {
         assert_eq!(*s.0.opens.lock(), vec![0, 4_000_000]);
     }
 
+    #[test]
+    fn a_far_seek_cancels_only_the_old_pushed_request() {
+        #[derive(Default)]
+        struct Takes(Mutex<Option<Filling>>);
+        impl ByteSource for Takes {
+            fn open(&self, _: &str, _: u64) -> Result<Body, OpenError> {
+                unreachable!("the platform asks for it")
+            }
+            fn push(&self, fill: Filling) -> Option<Filling> {
+                *self.0.lock() = Some(fill);
+                None
+            }
+        }
+        let source = Arc::new(Takes::default());
+        let l = start(source.clone(), "song", LOAD, Some(50_000));
+        let mut fill = source.0.lock().take().unwrap();
+        let mut cx = Context::from_waker(Waker::noop());
+        assert_eq!(fill.poll_next(&mut cx), Poll::Ready(Next::Open(0)));
+        let (off, called) = std::sync::mpsc::channel();
+        let first = off.clone();
+        fill.cancel().on_cancel(move || first.send(0).unwrap());
+        fill.opened(0, Ok((0, Some(5_000_000))));
+        fill.took(0, Ok(&[1; 1000]));
+        assert_eq!(fill.poll_next(&mut cx), Poll::Ready(Next::Read(1000)));
+
+        let mut reader = l.reader();
+        reader.seek(SeekFrom::Start(4_000_000)).unwrap();
+        assert_eq!(reader.read(&mut [0]).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(called.try_recv(), Ok(0));
+        assert_eq!(fill.poll_next(&mut cx), Poll::Ready(Next::Open(4_000_000)));
+        fill.cancel().on_cancel(move || off.send(1).unwrap());
+        assert!(called.try_recv().is_err(), "the new range is still wanted");
+        drop(reader);
+        drop(l);
+        assert_eq!(called.try_recv(), Ok(1));
+    }
+
     // ---- requests called off ----
 
     /// Never answers (or never sends a byte) until cancelled; counts requests and cancellations. A
@@ -3963,7 +4014,10 @@ mod tests {
         let mut t = source.0.lock().take().unwrap();
         assert_eq!(t.poll_next(&mut cx), Poll::Ready(Next::Open(0)));
         assert!(!t.open() && !t.stopped(), "still tuning");
+        let (off, called) = std::sync::mpsc::channel();
+        t.cancel().on_cancel(move || off.send(()).unwrap());
         drop(l);
+        assert_eq!(called.try_recv(), Ok(()), "interrupt the outstanding station request");
         assert!(t.stopped(), "no second request after leaving during setup");
         assert_eq!(t.poll_next(&mut cx), Poll::Ready(Next::Stop));
     }
