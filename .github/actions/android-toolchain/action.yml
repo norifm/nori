@@ -7,17 +7,10 @@ inputs:
   ndk:
     description: Install the NDK. An app around an already built core doesn't need it.
     default: 'true'
-  emulator-only:
-    description: Run the emulator with a prebuilt APK, without Gradle or Rust
-    default: 'false'
-  emulator:
-    description: Start nori-test in the background for the Android app checks
-    default: 'false'
 runs:
   using: composite
   steps:
     - name: Install Rust targets while preparing the Android SDK and Gradle
-      if: inputs.emulator-only != 'true'
       shell: bash
       env:
         TARGETS: ${{ inputs.targets }}
@@ -45,21 +38,7 @@ runs:
       with:
         packages: platform-tools
         log-accepted-android-sdk-licenses: false
-    - name: Start the emulator while preparing the build tools
-      if: inputs.emulator == 'true' || inputs.emulator-only == 'true'
-      shell: bash
-      run: |
-        .github/actions/background.sh start emulator bash -e -c '
-          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
-          if [[ "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]; then
-            bash .github/actions/android-toolchain/install.sh emulator
-          fi
-          time tools/test-avd.sh
-          sudo chmod a+rw /dev/kvm
-          time NORI_EMULATOR_BOOT_TIMEOUT=300 tools/emulator.sh nori-test
-        '
     - name: Locate or install the pinned NDK
-      if: inputs.emulator-only != 'true'
       shell: bash
       env:
         NDK: ${{ inputs.ndk }}
@@ -78,14 +57,11 @@ runs:
         echo "ANDROID_NDK_ROOT=$ndk" >> "$GITHUB_ENV"
         echo "NORI_NDK_PENDING=${pending:-false}" >> "$GITHUB_ENV"
     - uses: gradle/actions/setup-gradle@v6
-      if: inputs.emulator-only != 'true'
     - name: Wait for Rust before installing cargo-ndk
-      if: inputs.emulator-only != 'true'
       shell: bash
       run: |
         "$GITHUB_ACTION_PATH/../background.sh" wait android-rust
         if [[ "$NORI_NDK_PENDING" == true ]]; then "$GITHUB_ACTION_PATH/../background.sh" wait ndk; fi
     - uses: taiki-e/install-action@v2
-      if: inputs.emulator-only != 'true'
       with:
         tool: cargo-ndk@4.1.2
