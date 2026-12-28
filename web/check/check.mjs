@@ -2331,6 +2331,17 @@ if (!only || only.includes("visitor")) {
     const guest = await visit.newPage();
     guest.on("pageerror", (e) => logs.push(`visitor pageerror: ${e}`));
     await guest.setViewport({ width: 1280, height: 800 });
+    // A public picture is available once. Asking again for its colors must not cost
+    // the header or full player an image the browser already has.
+    const pictures = new Set();
+    const art = fs.readFileSync(new URL("../../crates/covers/testdata/photo.jpg", import.meta.url));
+    await guest.setRequestInterception(true);
+    guest.on("request", (r) => {
+      if (!new URL(r.url()).pathname.includes("/share/img/")) return void r.continue();
+      if (pictures.has(r.url())) return void r.respond({ status: 429 });
+      pictures.add(r.url());
+      void r.respond({ contentType: "image/jpeg", headers: { "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store" }, body: art });
+    });
     // Chrome on macOS and Windows would ask to open the link in an installed nori, over the page.
     await guest.setUserAgent({ userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36" });
     await guest.goto(new URL(`share#t=a&i=${encodeURIComponent(id)}&n=Second%20Wind&u=${encodeURIComponent(share.url)}`, url), { waitUntil: "load" });
@@ -2343,11 +2354,17 @@ if (!only || only.includes("visitor")) {
     await heardFor(3, await guest.evaluate(() => window.nori.heard()), guest);
     const heard = await guest.evaluate(() => window.nori.heard());
     const playing = JSON.parse(await guest.evaluate(() => window.ask("now")));
+    const hasArt = (selector) => guest.waitForFunction((s) => document.querySelector(s)?.naturalWidth > 0, { timeout: 5000 }, selector).then(() => true, () => false);
+    expect(await hasArt(".hero .art img") && await hasArt("#bar .art img"), "a share shows the playlist and playing song's pictures");
     const offers = [];
     for (const at of ["#/library", "#/home"]) {
       await guest.evaluate((h) => (location.hash = h), at);
       offers.push(await guest.waitForSelector("#wait-add-profile", { timeout: 10000 }).then(() => true, () => false));
     }
+    await guest.click("#bar .art");
+    expect(await hasArt("#full .art img"), "the full player keeps the share's cover after going Home");
+    await guest.click("#full .close");
+    await guest.waitForSelector("#full", { hidden: true });
     await guest.click("#wait-add-profile");
     await (await guest.waitForSelector('#add-profile [data-kind="subsonic"]')).click();
     for (const [field, words] of [["url", new URL(url).origin], ["user", "admin"], ["password", "admin"]]) await (await guest.waitForSelector(`#add-profile [data-field="${field}"]`)).type(words);
