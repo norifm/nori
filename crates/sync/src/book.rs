@@ -80,20 +80,11 @@ fn deletions<'a>(markers: impl Iterator<Item = &'a Marker> + Clone) -> BTreeMap<
     }
 }
 
-#[derive(Serialize, Deserialize)]
-struct Restoration {
-    before: Stamp,
-    base: Vec<Stamp>,
-    after: Stamp,
-}
-
-/// Every member sees the same removal history and restores the same version under
-/// one stamp. A late arrival must not manufacture a competing edit.
+/// Every member carries the same removal history into the new group.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct GroupMerge {
     destination: Destination,
     removed: Vec<Marker>,
-    restored: BTreeMap<String, Restoration>,
 }
 
 /// What a merge did that the user is to hear of.
@@ -379,22 +370,11 @@ impl Book {
         Destination { live, deleted }
     }
 
-    pub(crate) fn group_merge(&mut self, destination: Destination, by: &str) -> GroupMerge {
-        let mut restored = BTreeMap::new();
-        for (id, stamp) in &destination.deleted {
-            self.seen(stamp);
-            if let Some(record) = self.records.iter().find(|r| !r.off && r.shared.id == *id) {
-                restored.insert(id.clone(), Restoration {
-                    before: record.shared.stamp.clone(),
-                    base: record.shared.base.clone(),
-                    after: self.next(by),
-                });
-            }
-        }
-        GroupMerge { destination, removed: self.removed.clone(), restored }
+    pub(crate) fn group_merge(&self, destination: Destination) -> GroupMerge {
+        GroupMerge { destination, removed: self.removed.clone() }
     }
 
-    pub(crate) fn merge_group(&mut self, merge: &GroupMerge, servers: &mut Vec<SavedServer>, by: &str, now_ms: i64) -> (bool, Vec<Notice>) {
+    pub(crate) fn merge_group(&mut self, merge: &GroupMerge, servers: &mut Vec<SavedServer>, now_ms: i64) -> (bool, Vec<Notice>) {
         let mut notices = Vec::new();
         let mut changed = false;
         // A deletion on one side of a split cannot erase a surviving profile on the
@@ -408,24 +388,12 @@ impl Book {
             }
         }
         for (id, stamp) in &merge.destination.deleted {
-            let Some(i) = self.records.iter().position(|r| !r.off && r.shared.id == *id) else { continue };
             self.seen(stamp);
-            let restored = match merge.restored.get(id) {
-                Some(r) if self.records[i].shared.stamp == r.before => r.after.clone(),
-                // This member missed an edit before the handoff. Its old stamp is already
-                // in the restored profile's history. Never restamp stale content as new.
-                Some(r) if r.base.contains(&self.records[i].shared.stamp) => {
-                    let profile = &mut self.records[i].shared;
-                    profile.base = bases([stamp.clone()].into_iter().chain(profile.base.iter().cloned()));
-                    continue;
-                }
-                // A genuinely independent edit, or a profile only this member had.
-                _ => self.next(by),
-            };
-            self.seen(&restored);
-            let profile = &mut self.records[i].shared;
-            profile.base = bases([stamp.clone()].into_iter().chain(profile.as_base()));
-            profile.stamp = restored;
+            // Reuniting is not an edit. Preserve the ancestry of a rename made by
+            // another member, even if the device showing the code never saw it.
+            if let Some(record) = self.records.iter_mut().find(|r| r.shared.id == *id) {
+                record.shared.acknowledge_removal(stamp);
+            }
         }
         (changed, notices)
     }
@@ -607,12 +575,16 @@ impl Book {
     pub(crate) fn answer(&self, theirs: &Changes, whole: bool) -> Changes {
         let mine = self.state();
         let profile = |id: &str| theirs.profiles.iter().find(|p| p.id == id);
-        let stamp_of = |id: &str| profile(id).map(|p| &p.stamp).or_else(|| theirs.removed.iter().find(|m| m.id == id).map(|m| &m.stamp));
+        let removal = |id: &str| theirs.removed.iter().find(|m| m.id == id);
+        let stamp_of = |id: &str| profile(id).map(|p| &p.stamp).or_else(|| removal(id).map(|m| &m.stamp));
         let newer = |id: &str, stamp: &Stamp| stamp_of(id).map_or(whole, |theirs| stamp > theirs);
         // A removal wins over a change made without knowing it, whatever their counters.
         let removes = |m: &Marker| profile(&m.id).map_or_else(|| newer(&m.id, &m.stamp), |p| !p.knows(&m.stamp));
         Changes {
-            profiles: mine.profiles.into_iter().filter(|p| newer(&p.id, &p.stamp) || profile(&p.id).is_some_and(|theirs| p.completes(theirs) || !whole && p.wants(theirs))).collect(),
+            profiles: mine.profiles.into_iter().filter(|p| {
+                newer(&p.id, &p.stamp) || removal(&p.id).is_some_and(|m| p.knows(&m.stamp))
+                    || profile(&p.id).is_some_and(|theirs| p.completes(theirs) || !whole && p.wants(theirs))
+            }).collect(),
             removed: mine.removed.into_iter().filter(removes).collect(),
             order: mine.order.filter(|ours| theirs.order.as_ref().map_or(whole, |other| ours.stamp > other.stamp)),
         }

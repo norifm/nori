@@ -191,8 +191,9 @@ reconnect. Update those clients too, since an older client cannot read a merge h
 IDs prevent an earlier departure from blocking a device's return. The groups bring their current
 profiles. A deletion in one group cannot erase a surviving copy in the other. The handoff carries
 the moving group's deletion and merge markers, so an offline member cannot bring back a removed
-profile. All members restore a surviving version under the same stamp. Between different
-relays, pairing still moves only the device showing the code and warns about the peers it leaves.
+profile. A surviving profile records the deletion in its history and keeps its original edit stamp
+so a rename made offline still wins over an older copy. Between different relays,
+pairing still moves only the device showing the code and warns about the peers it leaves.
 
 For a new device showing the code, the exchange proceeds as follows.
 

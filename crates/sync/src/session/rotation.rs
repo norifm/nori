@@ -120,7 +120,7 @@ impl Session {
 
     /// Move every member of this room, including currently offline ones. Only pinned devices
     /// get a box. A stale roster must never silently evict an installation without a key.
-    pub(crate) fn merge_group(&mut self, relay: &dyn Relay, destination: &Group, profiles: Destination) -> bool {
+    pub(crate) fn merge_group(&self, relay: &dyn Relay, destination: &Group, profiles: Destination) -> bool {
         let group = self.group();
         if !self.can_merge_group() || !crate::auth::same_server(self.server(), &destination.server) || group.key == destination.key {
             return false;
@@ -136,9 +136,7 @@ impl Session {
             let fresh = if *id == group.device { destination.device.clone() } else { crate::group::new_device_id() };
             (id.clone(), fresh)
         }).collect();
-        let by = &devices[&group.device];
-        let profiles = Box::new(self.kept.book.group_merge(profiles, by));
-        let group = self.group();
+        let profiles = Box::new(self.kept.book.group_merge(profiles));
         let change = Transition::Merge { devices, profiles };
         let rotation = Rotation { keep: destination.keep.clone(), sender: group.device.clone(), change, keys, names, boxes: BTreeMap::new() };
         let Some(blob) = rotation.boxes_for(group, &destination.key) else { return false };
@@ -171,13 +169,13 @@ impl Session {
         if next.is_none() && !rotation.change.removes(&me) && rotation.boxes.contains_key(&me) {
             return out;
         }
-        if let Transition::Merge { devices, profiles } = &rotation.change {
+        if let Transition::Merge { profiles, .. } = &rotation.change {
             if next.is_some() {
                 let book = &mut self.kept.book;
                 let Some(notices) = servers.edit(&mut out, |current| {
                     book.notice(current, here, &me, now_ms);
                     let mut list = current.to_vec();
-                    let (changed, notices) = book.merge_group(profiles, &mut list, &devices[&me], now_ms);
+                    let (changed, notices) = book.merge_group(profiles, &mut list, now_ms);
                     (notices, changed.then(|| Edited { servers: list, replaced: book.took_place() }))
                 }) else { return out };
                 out.events.extend(notices.into_iter().map(|n| self.notice_event(n)));

@@ -276,7 +276,7 @@ fn group_handoff_respects_deletions_and_redirects_even_when_one_member_is_away()
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Split { Deleted, RedirectDeleted, Hidden, Renamed }
+enum Split { Deleted, RedirectDeleted, Hidden, Renamed, OfflineRename, HiddenDisplay }
 
 fn reunite_split(edit: Split, pc_scans: bool) {
     let hub = Hub::new(NOW);
@@ -310,15 +310,28 @@ fn reunite_split(edit: Split, pc_scans: bool) {
     assert_eq!(mac.names(), ["Home"]);
     stable.set_sync(false);
     settle(&all);
+    let tablet = Device::new(&hub, Reach::Computer, vec![]);
+    let mut all = all.to_vec();
+    if edit == Split::HiddenDisplay {
+        pair(&tablet, &mac);
+        all.push(&tablet);
+        settle(&all);
+    }
     if edit == Split::Renamed {
         mac.rename("Renamed");
-    } else if edit == Split::Hidden {
+    } else if edit == Split::OfflineRename {
+        stable.rename("Renamed");
+    } else if matches!(edit, Split::Hidden | Split::HiddenDisplay) {
         mac.syncing.sync_off("a".into(), false);
         mac.settings.update(|p| p.servers[0].sync_off = true);
         settle(&all);
         mac.syncing.shutdown();
         settle(&all);
         mac.syncing.settings_changed();
+        settle(&all);
+        if edit == Split::HiddenDisplay {
+            tablet.rename("Renamed");
+        }
     }
     settle(&all);
     let (reader, display) = if pc_scans { (&pc, &mac) } else { (&mac, &pc) };
@@ -337,11 +350,12 @@ fn reunite_split(edit: Split, pc_scans: bool) {
     }
     stable.set_sync(true);
     settle(&all);
-    for d in all {
-        let expected = if matches!(edit, Split::Renamed | Split::Deleted) { "Renamed" } else { "Home" };
+    for &d in &all {
+        let hidden = d.settings.current().unwrap().servers.first().is_some_and(|s| s.sync_off);
+        let expected = if hidden || matches!(edit, Split::Hidden | Split::RedirectDeleted) { "Home" } else { "Renamed" };
         assert_eq!(d.names(), [expected], "PC scanned: {pc_scans}");
         assert!(!d.told.events.lock().unwrap().iter().any(|e| matches!(e, SyncEvent::Conflict { .. })));
-        assert_eq!(d.syncing.devices().iter().filter(|d| d.online).count(), 3, "PC scanned: {pc_scans}");
+        assert_eq!(d.syncing.devices().iter().filter(|d| d.online).count(), all.len() - 1, "PC scanned: {pc_scans}");
     }
 }
 
@@ -367,6 +381,16 @@ fn the_scanner_protects_a_profile_switched_off_only_here() {
 #[test]
 fn a_late_member_cannot_undo_a_rename_made_before_reuniting() {
     reunite_split(Split::Renamed, true);
+}
+
+#[test]
+fn an_offline_rename_survives_reuniting_with_a_deleted_copy() {
+    reunite_split(Split::OfflineRename, true);
+}
+
+#[test]
+fn a_hidden_display_does_not_make_other_members_rewrite_their_versions() {
+    reunite_split(Split::HiddenDisplay, true);
 }
 
 #[test]

@@ -806,6 +806,26 @@ fn a_removal_goes_back_over_a_later_change_it_set_aside() {
 }
 
 #[test]
+fn a_survivor_replaces_a_newer_deletion_in_the_kept_copy_without_becoming_an_edit() {
+    let (mut a, mut b) = (Device::new("a", vec![named("Home", "https://home.example")]), Device::new("b", vec![]));
+    a.meet(&mut b);
+    let original = a.book.state().profiles[0].stamp.clone();
+    b.servers.clear();
+    b.say();
+    let copy = b.book.state();
+    assert!(copy.removed[0].stamp > original);
+
+    let merge = a.book.group_merge(b.book.destination());
+    a.book.merge_group(&merge, &mut a.servers, a.now_ms);
+    a.hear(copy.clone());
+    let reply = a.book.answer(&copy, true);
+    assert_eq!(reply.profiles[0].stamp, original);
+    b.hear(reply);
+    assert_eq!(b.names(), ["Home"]);
+    assert!(b.book.state().removed.is_empty());
+}
+
+#[test]
 fn sync_on_again_after_removing_elsewhere_brings_the_profile_back() {
     let (mut a, mut b) = (Device::new("a", vec![named("Home", "https://home.example")]), Device::new("b", vec![]));
     a.meet(&mut b);

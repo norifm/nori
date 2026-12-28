@@ -1632,7 +1632,7 @@ impl Syncing {
                 }
                 if matches!(meeting, Some(Pair::Joining { joining, .. }) if joining.merge) {
                     let destination = welcomed.into_destination().and_then(|(target, profiles)| {
-                        let p = running.paired.as_mut()?;
+                        let p = running.paired.as_ref()?;
                         if p.link.room(&p.session.room()) != Some(RoomState::Open) { return None }
                         p.session.merge_group(&p.link, &target, profiles).then(|| target.key.room())
                     });
