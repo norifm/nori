@@ -437,6 +437,9 @@ fn unset<T: Default + PartialEq>(value: &T) -> bool {
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 #[serde(default, rename_all = "camelCase")]
 pub struct Entry {
+    /// This occurrence in the player's queue, stable across edits. Absent on older players.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sequence: Option<u64>,
     /// The list index commands name it by.
     #[serde(skip_serializing_if = "unset")]
     pub index: u32,
@@ -480,6 +483,7 @@ pub struct Entry {
 impl Entry {
     pub fn of(index: u32, turn: u32, song: &Song, by: Option<String>) -> Entry {
         Entry {
+            sequence: None,
             index,
             turn,
             id: song.id.clone(),

@@ -128,6 +128,8 @@ export global ProfileDrops {
 }
 
 export struct Card {
+    // Places vacated before this card by a removal.
+    shift: int,
     id: string,
     // The profile's other source it comes from; empty for the profile's own.
     source: string,
@@ -446,6 +448,9 @@ export struct IdentityLine {
 // 2 failed or 3 saved and still worked on, or how many more its section holds (2); `at` is the song's place,
 // which its buttons send.
 export struct DownloadLine {
+    // Logical pixels. Headings, songs and counts have different heights.
+    height: int,
+    shift: int,
     kind: int,
     title: string,
     line: string,
@@ -3372,36 +3377,78 @@ component PickedRow inherits Rectangle {
     height: 0;
 }
 
-// A page's song row that the page's newer answer moves (`SongRow::shift`, `SongRow::new`): one it kept
-// slides from its old place, rows `step` apart, to its new one; a new one fades in, as do the rows joining a
-// playlist still filling in. Reduced motion puts them in place at once.
-component SlidingRow inherits Rectangle {
+// Keep the distance still to travel in the view. A refresh of a playing or download
+// mark must not stop the slide, and a second removal can arrive before it finishes.
+component RowSlide inherits Rectangle {
+    in property <int> place;
+    property <int> previous;
+    init => { root.previous = root.place; }
+    out property <length> offset;
+    property <bool> jump;
+    animate offset { duration: self.jump || Motion.reduced ? 0ms : Motion.move; easing: Curves.move; }
+    public function slide(distance: length) {
+        if root.place != root.previous || distance != 0px {
+            root.jump = true;
+            root.offset = root.place == root.previous ? root.offset + distance : 0px;
+            root.previous = root.place;
+            root.jump = false;
+            root.offset = 0px;
+        }
+    }
+}
+
+// At the end of a list losing a row, the viewport moves too. Apply that
+// correction on the same curve as the rows, so a song at the bottom stays put.
+struct ListPosition { count: int, y: length }
+component ListEnd inherits RowSlide {
+    in property <int> count;
+    in property <length> extent;
+    in property <length> viewport;
+    in-out property <length> scroll;
+    property <ListPosition> now: { count: root.count, y: root.scroll };
+    property <ListPosition> last;
+    visible: false;
+    init => { root.last = root.now; }
+    changed now => {
+        let bottom = min(0px, root.viewport - root.extent);
+        if root.last.count > root.count && root.count > 0 && root.last.y < bottom {
+            root.scroll = bottom;
+            if bottom - root.last.y < root.viewport {
+                root.slide(root.last.y - bottom);
+            }
+        }
+        root.last = root.now;
+    }
+}
+
+component CardSlide inherits RowSlide {
+    in property <Card> item;
+    in property <length> step: self.height;
+    changed item => { root.slide(root.item.shift * root.step); }
+}
+
+// A new page song fades in. Only a row already on screen slides when its song changes:
+// a slot reused by scrolling has no previous position to travel from.
+component SlidingRow inherits RowSlide {
     in property <SongRow> song;
     in property <length> step;
-    out property <length> dy: root.song.shift * root.step * (1 - root.moved);
-    property <float> moved: 1;
+    out property <length> dy: root.offset;
+    property <bool> fading;
     property <float> shown: 1;
-    property <bool> jump;
-    animate moved { duration: self.jump || Motion.reduced ? 0ms : Motion.move; easing: Curves.move; }
-    animate shown { duration: self.jump || Motion.reduced ? 0ms : Motion.fade-in; easing: Curves.fade-in; }
+    animate shown { duration: self.fading || Motion.reduced ? 0ms : Motion.fade-in; easing: Curves.fade-in; }
     opacity: root.shown;
     function arrive() {
-        root.jump = true;
-        root.moved = 0;
-        root.shown = root.song.new ? 0 : 1;
-        root.jump = false;
-        root.moved = 1;
+        root.fading = true;
+        root.shown = 0;
+        root.fading = false;
         root.shown = 1;
     }
     changed song => {
-        if root.song.shift != 0 || root.song.new {
-            root.arrive();
-        }
+        root.slide(root.song.shift * root.step);
+        if root.song.new { root.arrive(); }
     }
     init => {
-        if root.song.new {
-            root.arrive();
-        }
+        if root.song.new { root.arrive(); }
     }
 }
 
@@ -4206,6 +4253,13 @@ component Remembered inherits Rectangle {
             Scroll.at = -root.content-y;
         }
     }
+    in property <int> row-count;
+    end-motion := ListEnd {
+        count: root.row-count;
+        extent: root.content-height;
+        viewport: root.height;
+        scroll <=> root.content-y;
+    }
     page := Flickable {
         content-width: self.width;
         content-height: root.content-height;
@@ -4213,6 +4267,7 @@ component Remembered inherits Rectangle {
         mouse-drag-pan-enabled: root.mouse-drag-pan-enabled;
         flicked => { root.placed = true; }
         zone := TouchArea {
+            y: end-motion.offset;
             width: page.content-width;
             height: page.content-height;
             @children
@@ -4242,7 +4297,19 @@ component Remembered inherits Rectangle {
     }
 }
 
+component SlidingCard inherits CardView {
+    in property <length> step;
+    out property <length> dx: motion.offset;
+    motion := CardSlide {
+        place: root.at;
+        item: root.card;
+        step: root.step;
+        visible: false;
+    }
+}
+
 component Grid inherits Remembered {
+    row-count: root.cards.length;
     // Embedded grids fill their content. Only the enclosing page scrolls.
     in property <length> view-y: -self.content-y;
     in property <length> view-height: self.height;
@@ -4406,7 +4473,9 @@ component Grid inherits Remembered {
     changed need => { root.slots = max(root.slots, root.need * 2); }
     Rectangle {
         opacity: root.answer;
-        for slot in root.slots: CardView {
+        for slot in root.slots: SlidingCard {
+            at: self.i;
+            step: root.step;
             property <int> i: root.first + mod(slot - mod(root.first, root.slots) + root.slots, root.slots);
             property <Card> c: root.cards[self.i];
             // Its place now, and the one it is flowing from.
@@ -4425,9 +4494,9 @@ component Grid inherits Remembered {
             property <length> come: self.down ? self.xn - root.in-left : self.up ? root.out-right - self.xn : 0;
             property <length> gone: root.flow * (self.leave + self.come);
             visible: self.i < root.first + root.visible-count;
-            x: self.down ? (self.gone < self.leave ? self.xo + self.gone : root.in-left + self.gone - self.leave)
+            x: self.dx + (self.down ? (self.gone < self.leave ? self.xo + self.gone : root.in-left + self.gone - self.leave)
                 : self.up ? (self.gone < self.leave ? self.xo - self.gone : root.out-right - (self.gone - self.leave))
-                : self.xo + (self.xn - self.xo) * root.flow;
+                : self.xo + (self.xn - self.xo) * root.flow);
             y: (self.down || self.up) && self.gone < self.leave ? self.yo : self.yn;
             side: root.side;
             card: self.c;
@@ -15168,6 +15237,7 @@ export component AppWindow inherits Window {
                     VerticalLayout {
                         opacity: search-wait.answer;
                         search-flick := Remembered {
+                            row-count: root.search-songs.length;
                             vertical-stretch: 1;
                             content-height: found.preferred-height;
                             // With a kind picked, its next page is asked for as the end comes within a screen,
@@ -15399,9 +15469,11 @@ export component AppWindow inherits Window {
                                         count: root.search-albums.length;
                                         more: root.search-links[1] > 0;
                                         show-all => { root.search-chip-picked(root.search-links[1]); }
-                                        for c[i] in root.search-albums: CardView {
+                                        for c[i] in root.search-albums: SlidingCard {
                                             dimmed: root.search-library-only && c.remote;
-                                            x: albums-found.gap + i * albums-found.step;
+                                            at: i;
+                                            step: albums-found.step;
+                                            x: albums-found.gap + i * self.step + self.dx;
                                             side: albums-found.side;
                                             card: c;
                                             picked: albums-found.picked == i;
@@ -15433,9 +15505,11 @@ export component AppWindow inherits Window {
                                         more: root.search-links[2] > 0;
                                         show-all => { root.search-chip-picked(root.search-links[2]); }
                                         round: true;
-                                        for c[i] in root.search-artists: CardView {
+                                        for c[i] in root.search-artists: SlidingCard {
                                             dimmed: root.search-library-only && c.remote;
-                                            x: artists-found.gap + i * artists-found.step;
+                                            at: i;
+                                            step: artists-found.step;
+                                            x: artists-found.gap + i * self.step + self.dx;
                                             side: artists-found.side;
                                             card: c;
                                             picked: artists-found.picked == i;
@@ -15467,9 +15541,11 @@ export component AppWindow inherits Window {
                                         count: root.search-playlists.length;
                                         more: root.search-links[3] > 0;
                                         show-all => { root.search-chip-picked(root.search-links[3]); }
-                                        for c[i] in root.search-playlists: CardView {
+                                        for c[i] in root.search-playlists: SlidingCard {
                                             dimmed: root.search-library-only && c.remote;
-                                            x: playlists-found.gap + i * playlists-found.step;
+                                            at: i;
+                                            step: playlists-found.step;
+                                            x: playlists-found.gap + i * self.step + self.dx;
                                             side: playlists-found.side;
                                             card: c;
                                             picked: playlists-found.picked == i;
@@ -15496,16 +15572,23 @@ export component AppWindow inherits Window {
                                                 search-flick.reveal(self.absolute-position.y - search-flick.absolute-position.y - search-flick.content-y + self.picked * 56px, 56px, Chrome.top-room);
                                             }
                                         }
-                                        for s[i] in root.search-songs: SongLine {
-                                            picked: search-songs.picked == i;
-                                            dimmed: root.search-library-only && s.remote;
+                                        for s[i] in root.search-songs: SlidingRow {
+                                            height: 56px;
                                             song: s;
-                                            number: i + 1;
-                                            thumb: true;
-                                            picture: root.art(s.art, 0, root.covers-rev);
-                                            play => { root.song(2, i, s.id, -1); }
-                                            menu => { return root.song-menu(2, i, s.id); }
-                                            act(kind, id) => { root.song(2, i, s.id, kind); }
+                                            step: 56px;
+                                            place: i;
+                                            SongLine {
+                                                y: parent.dy;
+                                                picked: search-songs.picked == i;
+                                                dimmed: root.search-library-only && s.remote;
+                                                song: s;
+                                                number: i + 1;
+                                                thumb: true;
+                                                picture: root.art(s.art, 0, root.covers-rev);
+                                                play => { root.song(2, i, s.id, -1); }
+                                                menu => { return root.song-menu(2, i, s.id); }
+                                                act(kind, id) => { root.song(2, i, s.id, kind); }
+                                            }
                                         }
                                         // The next page on its way: the rows it fills, sketched.
                                         if root.search-loading-more: PageSketch {
@@ -15624,7 +15707,7 @@ export component AppWindow inherits Window {
                                                 least: Frame.least;
                                                 title: g.songs.length > 0 ? "" : g.title;
                                                 count: g.cards.length;
-                                                for slot in cards-by.slots: CardView {
+                                                for slot in cards-by.slots: SlidingCard {
                                                     property <int> i: cards-by.first + slot;
                                                     property <int> asked: KeyPick.menu-asked;
                                                     changed asked => {
@@ -15634,7 +15717,9 @@ export component AppWindow inherits Window {
                                                     }
                                                     visible: self.i < g.cards.length;
                                                     dimmed: root.search-library-only && self.card.remote;
-                                                    x: cards-by.gap + self.i * cards-by.step;
+                                                    at: self.i;
+                                                    step: cards-by.step;
+                                                    x: cards-by.gap + self.i * self.step + self.dx;
                                                     side: cards-by.side;
                                                     card: g.cards[self.i];
                                                     round: self.card.kind == 1;
@@ -15720,10 +15805,12 @@ export component AppWindow inherits Window {
                             least: Frame.least;
                             title: self.shelf.title;
                             count: self.shelf.cards.length;
-                            for card-slot in artist-row.slots: CardView {
+                            for card-slot in artist-row.slots: SlidingCard {
                                 property <int> i: artist-row.first + card-slot;
                                 property <Card> c: artist-row.shelf.cards[self.i];
-                                x: artist-row.gap + self.i * artist-row.step;
+                                at: self.i;
+                                step: artist-row.step;
+                                x: artist-row.gap + self.i * self.step + self.dx;
                                 side: artist-row.side;
                                 card: self.c;
                                 picture: root.art(self.c.art, 0, root.covers-rev);
@@ -16062,6 +16149,12 @@ export component AppWindow inherits Window {
                         y: Frame.library-bar-y + 44px;
                         width: root.browser-w;
                         height: parent.height - self.y;
+                        artists-end := ListEnd {
+                            count: root.artists.length;
+                            extent: self.count * 56px;
+                            viewport: artists-list.visible-height;
+                            scroll <=> artists-list.content-y;
+                        }
                         artists-list := ListView {
                             vertical-scrollbar-policy: ScrollBarPolicy.always-off;
                             horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
@@ -16073,7 +16166,9 @@ export component AppWindow inherits Window {
                                     self.content-y = KeyPick.shown-at(self.content-y, self.visible-height, self.content-height, self.picked * 56px, 56px, 0, Chrome.bottom-room);
                                 }
                             }
-                            for a[i] in root.artists: artists-row := Rectangle {
+                            for a[i] in root.artists: artists-row := CardSlide {
+                                item: a;
+                                place: i;
                                 height: 56px;
                                 // The keys' region 0 is the artists; their releases beside are the next.
                                 property <bool> picked: KeyPick.section == 0 && KeyPick.at == i;
@@ -16087,6 +16182,7 @@ export component AppWindow inherits Window {
                                     }
                                 }
                                 HorizontalLayout {
+                                    y: artists-row.offset + artists-end.offset;
                                     padding-left: 12px;
                                     padding-right: 12px;
                                     // The one chosen is raised, a step of paper and a hairline, never filled; the one the
@@ -16301,6 +16397,12 @@ export component AppWindow inherits Window {
                             }
                             songs-zone := TouchArea {
                                 // Notes where the pointer is, for the scroll bar; the rows take every event as before.
+                                songs-end := ListEnd {
+                                    count: root.songs.length;
+                                    extent: self.count * 56px;
+                                    viewport: songs-list.visible-height;
+                                    scroll <=> songs-list.content-y;
+                                }
                                 songs-list := ListView {
                                     // The row the keys chose comes into view.
                                     property <int> picked: KeyPick.at;
@@ -16324,9 +16426,13 @@ export component AppWindow inherits Window {
                                     changed content-y => { self.near-end(); }
                                     changed content-height => { self.near-end(); }
                                     // Each row inside the margins, the list's scroll bar at the window's edge.
-                                    for s[i] in root.songs: Rectangle {
+                                    for s[i] in root.songs: SlidingRow {
                                         height: 56px;
+                                        song: s;
+                                        step: 56px;
+                                        place: i;
                                         SongLine {
+                                            y: parent.dy + songs-end.offset;
                                             x: root.page-gutter - 8px;
                                             width: parent.width - 2 * self.x;
                                             song: s;
@@ -16374,6 +16480,7 @@ export component AppWindow inherits Window {
                         text: L10n.t("Favorites");
                     }
                     favorites-flick := Remembered {
+                        row-count: root.songs.length;
                         y: Frame.bar-y;
                         height: parent.height - self.y;
                         content-height: favorites.preferred-height;
@@ -16391,10 +16498,12 @@ export component AppWindow inherits Window {
                                 least: Frame.least;
                                 title: L10n.t("Albums");
                                 count: root.favorite-albums.length;
-                                for slot in liked-albums.slots: CardView {
+                                for slot in liked-albums.slots: SlidingCard {
                                     property <int> i: liked-albums.first + slot;
                                     property <Card> c: root.favorite-albums[self.i];
-                                    x: liked-albums.gap + self.i * liked-albums.step;
+                                    at: self.i;
+                                    step: liked-albums.step;
+                                    x: liked-albums.gap + self.i * self.step + self.dx;
                                     side: liked-albums.side;
                                     card: self.c;
                                     picture: root.art(self.c.art, 0, root.covers-rev);
@@ -16414,10 +16523,12 @@ export component AppWindow inherits Window {
                                 title: L10n.t("Artists");
                                 round: true;
                                 count: root.favorite-artists.length;
-                                for slot in liked-artists.slots: CardView {
+                                for slot in liked-artists.slots: SlidingCard {
                                     property <int> i: liked-artists.first + slot;
                                     property <Card> c: root.favorite-artists[self.i];
-                                    x: liked-artists.gap + self.i * liked-artists.step;
+                                    at: self.i;
+                                    step: liked-artists.step;
+                                    x: liked-artists.gap + self.i * self.step + self.dx;
                                     side: liked-artists.side;
                                     card: self.c;
                                     round: true;
@@ -16437,10 +16548,12 @@ export component AppWindow inherits Window {
                                 least: Frame.least;
                                 title: L10n.t("Playlists");
                                 count: root.favorite-playlists.length;
-                                for slot in liked-playlists.slots: CardView {
+                                for slot in liked-playlists.slots: SlidingCard {
                                     property <int> i: liked-playlists.first + slot;
                                     property <Card> c: root.favorite-playlists[self.i];
-                                    x: liked-playlists.gap + self.i * liked-playlists.step;
+                                    at: self.i;
+                                    step: liked-playlists.step;
+                                    x: liked-playlists.gap + self.i * self.step + self.dx;
                                     side: liked-playlists.side;
                                     card: self.c;
                                     picture: root.art(self.c.art, 0, root.covers-rev);
@@ -16484,10 +16597,13 @@ export component AppWindow inherits Window {
                                     to: liked-songs.seen-to;
                                     span: favorites-flick.height + 800px;
                                 }
-                                for slot in liked-songs-seen.slots: Rectangle {
+                                for slot in liked-songs-seen.slots: SlidingRow {
                                     property <int> i: liked-songs-seen.at(slot);
                                     property <SongRow> s: root.songs[self.i];
-                                    y: liked-songs.head + self.i * 56px;
+                                    song: self.s;
+                                    step: 56px;
+                                    place: self.i;
+                                    y: self.dy + liked-songs.head + self.i * 56px;
                                     height: 56px;
                                     visible: self.i < liked-songs-seen.end;
                                     if self.i < root.songs.length: SongLine {
@@ -16521,6 +16637,7 @@ export component AppWindow inherits Window {
                         opacity: waiting.sketch;
                     }
                     lines-list := LineList {
+                        row-count: root.genres.length;
                         pad: root.page-gutter;
                         if root.view == View.decades || root.genre-sorts.length > 0: HorizontalLayout {
                             padding-left: 8px;
@@ -16559,9 +16676,11 @@ export component AppWindow inherits Window {
                                 to: lines-rows.seen-from + lines-list.height;
                                 span: lines-list.height;
                             }
-                            for slot in lines-seen.slots: Rectangle {
+                            for slot in lines-seen.slots: CardSlide {
                                 property <int> i: lines-seen.at(slot);
-                                y: self.i * 48px;
+                                place: self.i;
+                                item: lines-rows.years ? {} : root.genres[self.i];
+                                y: self.i * 48px + self.offset;
                                 height: 48px;
                                 visible: self.i < lines-seen.end;
                                 if !lines-rows.years && self.i < root.genres.length: PlainLine {
@@ -16605,6 +16724,7 @@ export component AppWindow inherits Window {
                         opacity: waiting.sketch;
                     }
                     stations-list := LineList {
+                        row-count: root.stations.length;
                         pad: root.page-gutter;
                         HorizontalLayout {
                             height: Frame.library-under-bar - Frame.library-bar-y;
@@ -16621,20 +16741,25 @@ export component AppWindow inherits Window {
                                 }
                             }
                         }
-                        for s[i] in root.stations: StationLine {
-                            opacity: waiting.answer;
-                            picked: KeyPick.at == i;
-                            changed picked => {
-                                if self.picked { stations-list.reveal(self.y, self.height, Frame.library-head-end); }
+                        for s[i] in root.stations: CardSlide {
+                            height: 60px;
+                            item: s;
+                            StationLine {
+                                y: parent.offset;
+                                opacity: waiting.answer;
+                                picked: KeyPick.at == i;
+                                changed picked => {
+                                    if self.picked { stations-list.reveal(parent.y, self.height, Frame.library-head-end); }
+                                }
+                                text: s.title;
+                                // What is on, while it plays and says so.
+                                line: self.playing && root.now-title != s.title ? root.now-title + " · " + root.now-artist : s.sub;
+                                source: s.source;
+                                picture: root.art(s.art, 0, root.covers-rev);
+                                playing: root.playing-station == s.id && root.playing-station-source == s.source;
+                                clicked => { root.play-station(s); }
+                                remove => { root.confirm-delete(s); }
                             }
-                            text: s.title;
-                            // What is on, while it plays and says so.
-                            line: self.playing && root.now-title != s.title ? root.now-title + " · " + root.now-artist : s.sub;
-                            source: s.source;
-                            picture: root.art(s.art, 0, root.covers-rev);
-                            playing: root.playing-station == s.id && root.playing-station-source == s.source;
-                            clicked => { root.play-station(s); }
-                            remove => { root.confirm-delete(s); }
                         }
                     }
                     Veil {
@@ -16746,7 +16871,14 @@ export component AppWindow inherits Window {
                         width: parent.width - self.x - root.page-gutter + 30px;
                         height: parent.height - self.y;
                         content-height: folder-pane.preferred-height;
+                        folder-end := ListEnd {
+                            count: root.folder-songs.length + root.folder-children.length;
+                            extent: folder-flick.content-height;
+                            viewport: folder-flick.height;
+                            scroll <=> folder-flick.content-y;
+                        }
                         folder-pane := VerticalLayout {
+                            y: folder-end.offset;
                             width: parent.width;
                             padding-left: 30px;
                             padding-right: 30px;
@@ -16845,11 +16977,13 @@ export component AppWindow inherits Window {
                                     to: folder-sub-rows.seen-from + folder-flick.height;
                                     span: folder-flick.height;
                                 }
-                                for slot in folder-subs-seen.slots: Rectangle {
+                                for slot in folder-subs-seen.slots: CardSlide {
                                     property <int> i: folder-subs-seen.at(slot);
+                                    place: self.i;
+                                    item: root.folder-children[self.i];
                                     x: -8px;
                                     width: parent.width + 16px;
-                                    y: self.i * 40px;
+                                    y: self.i * 40px + self.offset;
                                     height: 40px;
                                     visible: self.i < folder-subs-seen.end;
                                     if self.i < root.folder-children.length: FolderSubLine {
@@ -16890,12 +17024,15 @@ export component AppWindow inherits Window {
                                     to: folder-song-rows.seen-to;
                                     span: folder-flick.height + 800px;
                                 }
-                                for slot in folder-songs-seen.slots: Rectangle {
+                                for slot in folder-songs-seen.slots: SlidingRow {
                                     property <int> i: folder-songs-seen.at(slot);
                                     property <SongRow> s: root.folder-songs[self.i];
                                     x: -8px;
                                     width: parent.width + 16px;
-                                    y: folder-song-rows.top-gap + folder-song-rows.head + self.i * 56px;
+                                    song: self.s;
+                                    step: 56px;
+                                    place: self.i;
+                                    y: self.dy + folder-song-rows.top-gap + folder-song-rows.head + self.i * 56px;
                                     height: 56px;
                                     visible: self.i < folder-songs-seen.end;
                                     if self.i < root.folder-songs.length: SongLine {
@@ -16973,6 +17110,12 @@ export component AppWindow inherits Window {
                             }
                             history-zone := TouchArea {
                                 // Notes where the pointer is, for the scroll bar; the rows take every event as before.
+                                history-end := ListEnd {
+                                    count: root.songs.length;
+                                    extent: self.count * 56px;
+                                    viewport: history-list.visible-height;
+                                    scroll <=> history-list.content-y;
+                                }
                                 history-list := ListView {
                                     // The row the keys chose comes into view.
                                     property <int> picked: KeyPick.at;
@@ -16994,9 +17137,13 @@ export component AppWindow inherits Window {
                                     }
                                     changed content-y => { self.near-end(); }
                                     changed content-height => { self.near-end(); }
-                                    for s[i] in root.songs: Rectangle {
+                                    for s[i] in root.songs: SlidingRow {
                                         height: 56px;
+                                        song: s;
+                                        step: 56px;
+                                        place: i;
                                         SongLine {
+                                            y: parent.dy + history-end.offset;
                                             x: root.page-gutter - 8px;
                                             width: parent.width - 2 * self.x;
                                             song: s;
@@ -17283,6 +17430,7 @@ export component AppWindow inherits Window {
                         }
                     }
                     downloads-flick := Remembered {
+                        row-count: root.songs.length + root.download-lines.length;
                         y: download-head.height;
                         height: parent.height - self.y;
                         content-height: kept.preferred-height;
@@ -17294,14 +17442,18 @@ export component AppWindow inherits Window {
                             if root.downloads-picked < 0 && root.download-lines.length > 0: VerticalLayout {
                                 opacity: waiting.answer;
                                 padding-bottom: 20px;
-                                for l in root.download-lines: Rectangle {
-                                    height: l.kind == 0 ? 34px : l.kind == 2 ? 26px : 44px;
+                                for l in root.download-lines: RowSlide {
+                                    property <DownloadLine> item: l;
+                                    changed item => { self.slide(l.shift * 1px); }
+                                    height: l.height * 1px;
                                     if l.kind == 0: SectionTitle {
+                                        y: parent.offset;
                                         x: root.page-gutter;
                                         width: parent.width - 2 * root.page-gutter;
                                         text: l.title;
                                     }
                                     if l.kind == 2: Text {
+                                        y: parent.offset;
                                         x: root.page-gutter;
                                         height: parent.height;
                                         text: l.title;
@@ -17310,6 +17462,7 @@ export component AppWindow inherits Window {
                                         vertical-alignment: center;
                                     }
                                     if l.kind == 1: HorizontalLayout {
+                                        y: parent.offset;
                                         padding-left: root.page-gutter;
                                         padding-right: root.page-gutter - 6px;
                                         spacing: 6px;
@@ -17368,10 +17521,12 @@ export component AppWindow inherits Window {
                                 least: Frame.least;
                                 title: L10n.t("Playlists");
                                 count: root.downloaded-playlists.length;
-                                for slot in kept-playlists.slots: CardView {
+                                for slot in kept-playlists.slots: SlidingCard {
                                     property <int> i: kept-playlists.first + slot;
                                     property <Card> c: root.downloaded-playlists[self.i];
-                                    x: kept-playlists.gap + self.i * kept-playlists.step;
+                                    at: self.i;
+                                    step: kept-playlists.step;
+                                    x: kept-playlists.gap + self.i * self.step + self.dx;
                                     side: kept-playlists.side;
                                     card: self.c;
                                     picture: root.art(self.c.art, 0, root.covers-rev);
@@ -17390,10 +17545,12 @@ export component AppWindow inherits Window {
                                 least: Frame.least;
                                 title: L10n.t("Albums");
                                 count: root.downloaded-albums.length;
-                                for slot in kept-albums.slots: CardView {
+                                for slot in kept-albums.slots: SlidingCard {
                                     property <int> i: kept-albums.first + slot;
                                     property <Card> c: root.downloaded-albums[self.i];
-                                    x: kept-albums.gap + self.i * kept-albums.step;
+                                    at: self.i;
+                                    step: kept-albums.step;
+                                    x: kept-albums.gap + self.i * self.step + self.dx;
                                     side: kept-albums.side;
                                     card: self.c;
                                     picture: root.art(self.c.art, 0, root.covers-rev);
@@ -17476,10 +17633,13 @@ export component AppWindow inherits Window {
                                     to: kept-songs.seen-to;
                                     span: downloads-flick.height + 800px;
                                 }
-                                for slot in kept-songs-seen.slots: Rectangle {
+                                for slot in kept-songs-seen.slots: SlidingRow {
                                     property <int> i: kept-songs-seen.at(slot);
                                     property <SongRow> s: root.songs[self.i];
-                                    y: kept-songs.head + self.i * 56px;
+                                    song: self.s;
+                                    step: 56px;
+                                    place: self.i;
+                                    y: self.dy + kept-songs.head + self.i * 56px;
                                     height: 56px;
                                     visible: self.i < kept-songs-seen.end;
                                     if self.i < root.songs.length: SongLine {
@@ -17506,6 +17666,7 @@ export component AppWindow inherits Window {
                     push: true;
                     Rectangle {
                         page-flick := Remembered {
+                            row-count: root.page-songs.length;
                             mouse-drag-pan-enabled: !root.page-reorderable;
                             content-height: detail.preferred-height;
                             detail := VerticalLayout {
@@ -17846,6 +18007,7 @@ export component AppWindow inherits Window {
                                         property <int> i: slot == page-songs-seen.slots ? song-rows.lost : slot == song-rows.held-slot ? song-rows.from : page-songs-seen.at(slot);
                                         property <SongRow> s: root.page-songs[self.i];
                                         song: self.s;
+                                        place: self.i;
                                         step: song-rows.row-h;
                                         visible: self.held || (self.i >= page-songs-seen.first && self.i < page-songs-seen.end);
                                         property <bool> held: song-rows.dragging && song-rows.from == self.i;

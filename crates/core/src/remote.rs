@@ -328,7 +328,7 @@ impl MirrorRows {
     /// Rows built just now, with their number for [`Mirror::rows_rev`].
     fn made<'a>(entries: impl Iterator<Item = &'a Entry>) -> (MirrorRows, u64) {
         static MADE: AtomicU64 = AtomicU64::new(1);
-        let rows: Vec<MirrorRow> = entries.map(|e| MirrorRow { index: e.index, song: e.song() }).collect();
+        let rows: Vec<MirrorRow> = entries.map(|e| MirrorRow { index: e.index, sequence: e.sequence, song: e.song() }).collect();
         (rows.into(), MADE.fetch_add(1, Ordering::Relaxed))
     }
 }
@@ -554,6 +554,7 @@ pub enum Press {
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct MirrorRow {
     pub index: u32,
+    pub sequence: Option<u64>,
     pub song: Song,
 }
 
@@ -4013,7 +4014,7 @@ impl Remote {
             id: host.id.clone(),
             name: host.name.clone(),
             kind: host.kind,
-            rows: st.entries.iter().map(|e| MirrorRow { index: e.index, song: e.song() }).collect(),
+            rows: st.entries.iter().map(|e| MirrorRow { index: e.index, sequence: e.sequence, song: e.song() }).collect(),
             rows_rev: 0,
             page: None,
             at,
@@ -6859,10 +6860,12 @@ impl Remote {
                     .map(|(i, turn)| {
                         let id = &p.ids()[i];
                         let by = jam.and_then(|j| j.by_seq.get(&p.seqs()[i]).cloned());
-                        match s.songs.get(id) {
+                        let mut entry = match s.songs.get(id) {
                             Some((song, _)) => Entry::of(i as u32, turn as u32, song, by),
                             None => Entry::of(i as u32, turn as u32, &Song::only_key(id.clone()), by),
-                        }
+                        };
+                        entry.sequence = Some(p.seqs()[i]);
+                        entry
                     })
                     .collect()
             });
