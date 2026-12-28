@@ -141,11 +141,36 @@ jobs:
         with:
           ref: ${{ inputs.source }}
           persist-credentials: false
-      - uses: ./.github/actions/android-toolchain
+      - uses: actions/setup-java@v6
         with:
-          targets: ''
-          ndk: false
-          emulator-only: true
+          distribution: temurin
+          java-version: '21'
+      # Release tests may check out older source with an older toolchain action.
+      - id: sdk
+        shell: bash
+        run: |
+          if [ -d "${ANDROID_HOME:-}/platform-tools" ] && [ -x "${ANDROID_HOME:-}/cmdline-tools/latest/bin/sdkmanager" ]; then
+            echo "preinstalled=true" >> "$GITHUB_OUTPUT"
+            echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+            echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          fi
+      - if: steps.sdk.outputs.preinstalled != 'true'
+        uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+      - name: Boot the emulator while preparing the music
+        shell: bash
+        run: |
+          .github/actions/background.sh start emulator bash -e -c '
+            export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+            if [[ "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]; then
+              bash .github/actions/android-toolchain/install.sh emulator
+            fi
+            time tools/test-avd.sh
+            sudo chmod a+rw /dev/kvm
+            time NORI_EMULATOR_BOOT_TIMEOUT=300 tools/emulator.sh nori-test
+          '
       - name: Compile the accessibility helper while the emulator boots
         run: |
           .github/actions/background.sh start ui-dump bash -e -c '
