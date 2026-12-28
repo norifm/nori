@@ -227,7 +227,7 @@ impl Client {
         let found: Vec<Option<Song>> = futures_util::stream::iter(entries).map(|(e, search)| self.find_imported_in(e, search)).buffered(at_once).try_collect().await?;
         let found = found.into_iter().map(|s| s.filter(takes)).collect();
         let added = imported::looked(&mut plan.kept, &plan.look, found);
-        let ids = songs.iter().map(|s| s.id.clone()).collect();
+        let ids = crate::sources::playlist_row_ids(&playlist, &songs);
         self.clone().playlist_rows_removed(playlist.clone(), ids, &plan.removed).await?;
         let added_n = added.len() as u32;
         if !added.is_empty() {

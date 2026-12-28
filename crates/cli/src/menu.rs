@@ -258,7 +258,7 @@ impl App {
     fn own_row(&self, song: &Song, at: usize) -> Option<(&nori_core::PlaylistDetail, usize, bool)> {
         let Some(Page::Playlist { detail: Load::Ready(d), editable: true, order, places, .. }) = self.page() else { return None };
         let own = *places.get(at)? as usize;
-        d.songs.get(own).is_some_and(|s| s.id == song.id).then_some((&**d, own, order.is_own()))
+        d.songs.get(own).is_some_and(|s| s.id == song.id && s.source == song.source).then_some((&**d, own, order.is_own()))
     }
 
     /// The station of the stations' list that `song` plays, while that list has the menu.
@@ -277,7 +277,7 @@ impl App {
 
     fn edit_row(&mut self, e: PlaylistEdit, song: &Song, at: usize) {
         let Some((d, at, _)) = self.own_row(song, at) else { return };
-        let (playlist, songs) = (d.playlist.clone(), d.songs.iter().map(|s| s.id.clone()).collect());
+        let (playlist, songs) = (d.playlist.clone(), nori_core::sources::playlist_row_ids(&d.playlist, &d.songs));
         let said = match e {
             PlaylistEdit::Remove => crate::text::removed_from(&d.playlist.name),
             PlaylistEdit::MoveUp | PlaylistEdit::MoveDown => crate::text::moved().into(),
