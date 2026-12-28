@@ -12,7 +12,7 @@ use crate::db::items::{compared, Kept};
 use crate::client::{blank, pairs, Client, NetResult, Starrable, Unsent, Write};
 use crate::transport::{self, FailureKind, NetError, Outcome, Transport};
 use crate::providers::local::{SyncProgress, SyncUnit};
-use crate::providers::LibraryState;
+use crate::providers::{LibraryState, SYNCED_AT};
 use crate::{api, browse, settings, Core, IngestStats, Result, ServerConfig, ServerInfo};
 
 /// Ping timeout for the first address before falling back to the second.
@@ -505,7 +505,11 @@ impl Core {
     /// Library sync: indexes a search3 page; how many of each it lists, and the index rows it filled.
     pub(crate) fn ingest_search(&self, body: Vec<u8>) -> Result<(IngestStats, Vec<i64>)> {
         let f = wire::found(&body)?;
-        let rows = self.index_page(&mut self.db.lock(), &f.artists, &f.albums, &f.songs)?;
+        let mut db = self.db.lock();
+        // Once any page changes the index, only a completed walk can vouch for it again.
+        // Keep the summary so an interrupted walk still waits for an unmetered retry.
+        crate::db::kv_delete(&db, SYNCED_AT)?;
+        let rows = self.index_page(&mut db, &f.artists, &f.albums, &f.songs)?;
         Ok((IngestStats { artists: f.artists.len() as u32, albums: f.albums.len() as u32, songs: f.songs.len() as u32, ..Default::default() }, rows))
     }
 
@@ -2444,6 +2448,41 @@ mod tests {
         fake.answer(r#"{"subsonic-response":{"status":"ok"}}"#);
         assert!(block(c.sync_library()).is_err());
         assert_eq!(c.core.index_size().unwrap().songs, 2);
+    }
+
+    /// Replacing a song in an older album can leave both the song count and the newest album unchanged.
+    /// A server without a scan timestamp then gives no other hint that the old song still needs pruning.
+    #[test]
+    fn a_partial_refresh_is_retried_with_the_same_library_state() {
+        let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+        let page = |id: &str| {
+            library_now(&fake, "newest");
+            fake.answer(&format!(r#"{{"subsonic-response":{{"status":"ok","searchResult3":{{"song":[{{"id":"a","title":"Kept"}},{{"id":"{id}","title":"{id}"}}]}}}}}}"#));
+        };
+        page("removed");
+        fake.answer(EMPTY_PAGE);
+        block(c.sync_library()).unwrap();
+
+        page("replacement");
+        for _ in 0..=PAGE_WAITS.len() {
+            fake.fail(FailureKind::Connect);
+        }
+        assert!(block(c.sync_library()).is_err());
+        assert_eq!(c.core.index_size().unwrap().songs, 3, "the failed walk pruned nothing");
+        *fake.metered.lock() = true;
+        let asked = fake.asked().len();
+        assert!(!block(c.sync_due()), "a retry waits for an unmetered network");
+        assert_eq!(fake.asked().len(), asked);
+        *fake.metered.lock() = false;
+        library_now(&fake, "newest");
+        assert!(block(c.sync_due()));
+        page("replacement");
+        fake.answer(EMPTY_PAGE);
+        block(c.sync_automatic(false)).unwrap();
+        assert_eq!(c.core.index_size().unwrap().songs, 2);
+        assert!(c.core.local_search("removed".into(), 10).unwrap().songs.is_empty());
+        library_now(&fake, "newest");
+        assert!(!block(c.sync_asked()), "a complete walk can use the server summary again");
     }
 
     /// A page lost on its way is asked for again, a few times; what another try would not change is not.
