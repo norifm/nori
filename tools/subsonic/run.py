@@ -19,7 +19,7 @@ from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[2]
 TEST = "subsonic::server"
-SERVERS = ("navidrome", "gonic", "airsonic", "lms", "supysonic", "octo")
+SERVERS = ("navidrome", "gonic", "airsonic", "ampache", "lms", "supysonic", "octo", "subtidal")
 
 
 def docker(*args):
@@ -100,8 +100,11 @@ def check(name, binary):
             found = result.get("searchResult3") or {}
             return {"Beacon", "Lantern"} <= {song["title"] for song in found.get("song") or []}
 
-        server.wait_for(scanned)
-        print(f"{name} scanned the fixture", flush=True)
+        if name == "subtidal":
+            print("Subtidal is ready for the sign-in check", flush=True)
+        else:
+            server.wait_for(scanned)
+            print(f"{name} scanned the fixture", flush=True)
         if binary:
             env = dict(os.environ, NORI_TEST_SERVER=name, NORI_TEST_URL=base, NORI_TEST_USER=user,
                        NORI_TEST_PASSWORD=password, NORI_TEST_TRACK=str(track))
@@ -112,7 +115,7 @@ def check(name, binary):
 if __name__ == "__main__":
     sys.dont_write_bytecode = True
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--setup-only", action="store_true")
+    parser.add_argument("--setup-only", action="store_true", help="check the fixtures without building or running nori")
     parser.add_argument("servers", nargs="*", metavar="SERVER", help=", ".join(SERVERS))
     options = parser.parse_args()
     for name in options.servers:

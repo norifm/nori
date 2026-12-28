@@ -181,7 +181,10 @@ python3 tools/subsonic/run.py gonic airsonic   # just these two
 The [runner](../../tools/subsonic/run.py) builds the HTTP test once and starts each server
 with a disposable account and generated tracks. The [Rust test](../../crates/http/tests/subsonic.rs)
 checks sign-in, library sync, search, album tracks, the audio stream, favorites and playlist edits.
-Navidrome also checks switching between two libraries. Supysonic uses legacy authentication.
+Navidrome also checks switching between two libraries. Ampache uses the generated API key as the
+password for token authentication. Supysonic uses legacy authentication. Subtidal only checks
+sign-in errors for a missing Tidal session and a wrong password, so it needs no Tidal account.
+
 Ordinary Rust test runs skip it. The [Subsonic servers workflow](../../.github/workflows/subsonic.yml)
 runs it on relevant PRs, weekly and on request.
 

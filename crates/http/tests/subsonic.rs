@@ -25,7 +25,21 @@ fn server() {
         ..Default::default()
     };
     assert_eq!(url::Url::parse(&config.url).unwrap().host_str(), Some("127.0.0.1"));
-    config.legacy_auth |= block_on(login_check(http.clone(), config.clone(), String::new())).expect("sign in");
+    let login = block_on(login_check(http.clone(), config.clone(), String::new()));
+    if server == "subtidal" {
+        // A public ping succeeds even with no upstream session.
+        assert!(matches!(&login, Err(NetError::Api { code: 0, reason }) if reason.contains("/setup")), "{login:?}");
+    } else {
+        config.legacy_auth |= login.expect("sign in");
+        library(&server, &http, &config);
+    }
+
+    let wrong = ServerConfig { password: "wrong".into(), ..config };
+    let refused = block_on(login_check(http, wrong, String::new()));
+    assert!(matches!(refused, Err(NetError::Api { code: 40, .. } | NetError::Http { status: 401 | 403 })), "wrong password: {refused:?}");
+}
+
+fn library(server: &str, http: &Arc<Http>, config: &ServerConfig) {
     let open = || {
         let core = Core::new(String::new(), "fixture".into(), Arc::default()).unwrap();
         let url = core.configure(config.clone()).unwrap();
@@ -101,8 +115,4 @@ fn server() {
     assert_eq!(listed.iter().map(|s| &s.id).collect::<Vec<_>>(), [&song.id, &tracks[1].id]);
     write(Write::DeletePlaylist { id });
     assert!(playlists().is_none());
-
-    let wrong = ServerConfig { password: "wrong".into(), ..config };
-    let refused = block_on(login_check(http, wrong, String::new()));
-    assert!(matches!(refused, Err(NetError::Api { code: 40, .. } | NetError::Http { status: 401 | 403 })), "wrong password: {refused:?}");
 }
