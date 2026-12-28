@@ -519,7 +519,7 @@ impl Playlist {
             if !gone(h) {
                 return Some(shift(h));
             }
-            self.play_order().skip(self.position(h)? + 1).find(|&i| !gone(i)).map(shift)
+            self.play_order().skip(self.position(h)? + 1).find(|&i| !gone(i) && self.hand[i] != Hand::Bridge).map(shift)
         });
         Arc::make_mut(&mut self.ids).drain(from..to);
         Arc::make_mut(&mut self.seqs).drain(from..to);
@@ -768,7 +768,12 @@ impl Playlist {
 
     /// Server back: removes the bridge's songs and plays the parked song.
     pub fn unbridge(&mut self) -> Option<Splice> {
-        self.end_bridge(true)
+        // With no successor, removing the current download would select a song from history.
+        // Let it finish just as when the server answers during a bridge song.
+        if self.parked.is_none() && !self.left_bridge() {
+            return self.shorten_bridge();
+        }
+        self.end_bridge(self.parked.is_some())
     }
 
     /// Server back after the user left the bridge: removes the bridge's songs; the song playing goes on.
@@ -1378,6 +1383,30 @@ mod tests {
         p.bridge(ids(&["other"]));
         p.restore_all_taken();
         assert_eq!(parked(&p), Some("a"), "an old undo cannot redirect a new bridge");
+    }
+
+    #[test]
+    fn reconnect_after_clearing_upcoming_keeps_the_download_playing() {
+        let mut p = Playlist::default();
+        p.set_in_order(ids(&["failed", "history"]), 0, vec![1, 0], 0);
+        p.bridge(ids(&["download"]));
+        p.clear_upcoming();
+        assert_eq!(p.unbridge(), None, "no parked song to seek to");
+        assert_eq!(current(&p), Some("download"));
+    }
+
+    #[test]
+    fn removing_a_moved_parked_song_skips_temporary_downloads() {
+        let mut p = Playlist::default();
+        p.set_in_order(ids(&["failed", "a"]), 0, vec![0, 1], 0);
+        p.bridge(ids(&["x", "y", "z"]));
+        p.move_range(3, 4, 2);
+        p.remove_undoably(3, 4);
+        assert_eq!(parked(&p), Some("a"));
+        p.moved_to(1);
+        assert!(!p.next_is_parked(), "z is another download");
+        p.unbridge();
+        assert_eq!(current(&p), Some("a"));
     }
 
     #[test]
