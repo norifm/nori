@@ -239,6 +239,7 @@ fn repeat_all_and_one_gapless() {
     p.set_repeat(REPEAT_ALL);
     p.play_from(0);
     p.run_for(14_000);
+    assert!((p.position_ms() - 2_000).abs() <= STEP, "repeat all at {} ms", p.position_ms());
     let heard = p.sink.heard_samples();
     let round: Vec<i16> = s.concat();
     assert!(heard[..round.len() * 2] == [round.clone(), round.clone()].concat()[..], "a, b, a, b, sample for sample");
@@ -246,9 +247,22 @@ fn repeat_all_and_one_gapless() {
     p.set_repeat(REPEAT_ONE);
     p.play_from(1);
     p.run_for(8_000);
+    assert!((p.position_ms() - 2_000).abs() <= STEP, "repeat one at {} ms", p.position_ms());
     let heard = p.sink.heard_samples();
     assert!(heard[..s[1].len() * 2] == [s[1].clone(), s[1].clone()].concat()[..], "b, b, sample for sample");
     assert!(p.sink.gaps.is_empty() && p.sink.timestamp_jumps == 0);
+}
+
+#[test]
+fn pause_at_end_stops_after_the_current_repeat() {
+    let s = songs(1, 3.0);
+    let mut p = Player::new(queue(&s));
+    p.set_repeat(REPEAT_ONE);
+    p.play_from(0);
+    p.run_for(8_000);
+    p.pause_at_end(true);
+    assert!(p.run_to_end(12_000));
+    assert_eq!(p.sink.heard_frames as usize, frames(9.0), "the timer stops after the third pass");
 }
 
 /// The client sets repeat on the queue, then tells the player: a press told late leaves the newer one.
@@ -445,6 +459,53 @@ fn the_next_song_is_fetched_once_the_one_playing_has_come() {
     arrived.store(true, std::sync::atomic::Ordering::Release);
     p.run_for(500);
     assert_eq!(p.tracks.ahead, ["s2"]);
+}
+
+#[test]
+fn repeat_changed_while_paused_replaces_the_pending_prefetch() {
+    let s = songs(2, 30.0);
+    let mut p = Player::new(queue(&s));
+    let arrived = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    p.tracks.arriving.push(("s0".into(), arrived.clone()));
+    p.play_from(0);
+    p.run_for(100);
+    p.pause();
+    p.set_repeat(REPEAT_ONE);
+    arrived.store(true, std::sync::atomic::Ordering::Release);
+    p.resume();
+    p.run_for(500);
+    assert!(p.tracks.ahead.is_empty(), "repeating the current entry needs no prefetch: {:?}", p.tracks.ahead);
+    p.set_repeat(nori_player::playlist::REPEAT_OFF);
+    p.run_for(500);
+    assert_eq!(p.tracks.ahead, ["s1"]);
+}
+
+#[test]
+fn repeat_changed_after_the_next_song_failed_to_open() {
+    let s = songs(2, 12.0);
+    let mut p = Player::new(queue(&s));
+    p.tracks.broken.push("s1".into());
+    p.play_from(0);
+    p.run_for(9_000);
+    p.set_repeat(REPEAT_ONE);
+    p.run_for(5_000);
+    assert!(p.failures.is_empty(), "{:?}", p.failures);
+    assert_eq!(p.loops, 1);
+}
+
+#[test]
+fn shuffled_order_changed_after_the_next_song_failed_to_open() {
+    let s = songs(3, 12.0);
+    let mut p = Player::shuffled(queue(&s), 42);
+    let order: Vec<_> = p.queue.live.play_order().collect();
+    p.tracks.broken.push(format!("s{}", order[1]));
+    p.play_from(order[0]);
+    p.run_for(9_000);
+    p.queue.live.move_range(order[1], order[1] + 1, order[2]);
+    p.queue_changed();
+    p.run_for(5_000);
+    assert!(p.failures.is_empty(), "{:?}", p.failures);
+    assert_eq!(p.current(), Some(order[2]));
 }
 
 #[test]

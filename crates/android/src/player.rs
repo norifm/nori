@@ -1365,6 +1365,10 @@ impl Library for AndroidLibrary {
         self.analyses.measure_as_it_comes(id, hint, false)
     }
 
+    fn is_provider(&self, id: &ItemKey) -> bool {
+        self.current.get().is_some_and(|client| client.is_provider(id))
+    }
+
     /// The song played nothing and will be refetched: drops its stream cache entry (never a download).
     fn forget(&mut self, id: &ItemKey) {
         if is_radio(&id.id) {

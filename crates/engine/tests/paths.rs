@@ -1032,6 +1032,46 @@ fn next_reader_rechecks_the_download_before_output() {
 
 // ---- offload ----
 
+/// Probing a song for the chip and prefetching while it plays both open real streams.
+#[cfg(feature = "core")]
+#[test]
+fn offload_never_requests_a_skipped_provider_song() {
+    let Some(d) = encoder() else { return };
+    let (core, _client) = common::own_core(&d, |p| p.skip_explicit = true);
+    let ids = ["a", "ext-skip", "b"];
+    core.session.register(vec![nori_core::Song { id: ids[1].into(), explicit_status: nori_core::ExplicitStatus::Explicit, ..Default::default() }]);
+    let b = mp3(&d, "b", 10, 660);
+    for on_cpu in [false, true] {
+        core.session.set(ids.map(ItemKey::own).to_vec(), Some(0), false, None);
+        let server = Arc::new(Server::default());
+        let a = if on_cpu { flac(&d, "a", 10, 440) } else { mp3(&d, "a", 10, 440) };
+        serve(&server, &[("a", &a), ("ext-skip", &b), ("b", &b)]);
+        let songs = ids.map(|id| (id.into(), if on_cpu && id == "a" { "flac" } else { "mp3" }.into(), 10_000)).to_vec();
+        let (clock, card, chip) = (Virtual::default(), Card::new(), Fake::new(MP3_ONLY));
+        chip.phone(true, false);
+        chip.0.lock().clock = Some(clock.clone());
+        card.pull.lock().chip = Some(chip.clone());
+        *server.clock.lock() = Some(clock.clone());
+        let config = Config { settings: offload(), ..Config::default() };
+        let engine = Engine::start_on(Songs(server.clone(), songs, vec![]), app(), nori_engine::core::CoreQueue(core.session.clone()), Box::new(card.clone()), Some(Box::new(chip.clone())), config, clock.clone(), |_| {});
+        let time = Stepper::new(clock, card.pull.clone());
+        engine.queue_changed();
+        engine.play_at(0, 0);
+        assert!(time.until(Duration::from_secs(25), || engine.status().index == Some(2) && engine.status().position_ms > 1_000), "{:?}", engine.status());
+        assert!(engine.status().offloaded());
+        assert!(chip.0.lock().played > 0);
+        // A paused button press walks past the explicit entry even when one song repeats.
+        engine.pause();
+        assert!(time.until(Duration::from_secs(5), || engine.status().state == State::Paused));
+        engine.go_to(0, 0);
+        engine.set_repeat(REPEAT_ONE);
+        engine.next();
+        engine.play();
+        assert!(time.until(Duration::from_secs(5), || engine.status().state == State::Playing && engine.status().index == Some(2)));
+        assert_eq!(server.asked("ext-skip"), 0, "started on CPU: {on_cpu}, {:?}", server.asked.lock());
+    }
+}
+
 #[cfg(feature = "core")]
 #[test]
 fn offload_scrobble_waits_for_the_first_frame() {

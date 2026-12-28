@@ -5,7 +5,7 @@ use nori_automix::planner::TransitionNote;
 use std::sync::Arc;
 
 use nori_model::{ItemKey, PageOrigin, Song};
-use nori_player::playlist::{Playlist, Splice, REPEAT_ALL, REPEAT_ONE};
+use nori_player::playlist::{Playlist, Splice};
 
 // Public so the uniffi scaffolding can name them.
 pub use nori_player::playlist::Hand;
@@ -192,11 +192,6 @@ impl PlaylistView {
     }
 }
 
-/// The repeat mode for walking neighbours: repeat one walks like repeat all.
-pub(crate) fn walk_repeat(p: &Playlist) -> u8 {
-    if p.repeat() == REPEAT_ONE { REPEAT_ALL } else { p.repeat() }
-}
-
 /// A song of a list and its neighbours in play order, as ReplayGain reads them.
 struct Around {
     before: Option<ItemKey>,
@@ -208,7 +203,7 @@ struct Around {
 impl Around {
     fn of(p: &Playlist, i: usize) -> Around {
         let id = |i: usize| p.ids()[i].clone();
-        let repeat = walk_repeat(p);
+        let repeat = p.walk_repeat();
         Around { before: p.previous_of(i, repeat).map(id), song: id(i), after: p.next_of(i, repeat).map(id), shuffling: p.shuffling() }
     }
 }
@@ -332,7 +327,7 @@ impl Session {
         if !skip_explicit {
             return false;
         }
-        let has_next = list.next_of(index, walk_repeat(list)).is_some();
+        let has_next = list.next_of(index, list.walk_repeat()).is_some();
         let explicit = list.ids().get(index).is_some_and(|id| self.explicit(id));
         nori_player::queue::arrival(true, skip_explicit, explicit, has_next, false) == Onto::Skip
     }
@@ -763,7 +758,7 @@ pub(crate) mod tests {
         s.set(ids(&["e1", "c", "e2"]), Some(1), false, None);
         let skips = |s: &Session, i: usize| s.skips(&s.playlist(nori_player::playlist::Playlist::clone), i);
         assert_eq!((skips(&s, 0), skips(&s, 1), skips(&s, 2)), (true, false, false), "the last explicit song plays: nothing comes after it");
-        s.repeat(REPEAT_ONE);
+        s.repeat(nori_player::playlist::REPEAT_ONE);
         assert!(skips(&s, 2), "repeating, the queue goes on past its end");
         let (_dir, s) = opened(|_| {});
         s.register(vec![explicit("e1"), Song::only_id("c".into())]);
