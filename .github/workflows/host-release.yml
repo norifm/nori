@@ -25,25 +25,18 @@ on:
         default: ''
 permissions:
   contents: read
+  actions: read
 env:
   NORI_DESKTOP_UPDATE_PUBLIC_KEY: ${{ vars.NORI_DESKTOP_UPDATE_PUBLIC_KEY }}
   # The Support page's service, compiled into every client (docs/developers/support.md).
   NORI_SUPPORT_URL: ${{ vars.NORI_SUPPORT_URL }}
   NORI_STRIPE_KEY: ${{ vars.NORI_STRIPE_KEY }}
 jobs:
-  # GitHub has few Macs: Docker compiles and packages the Mac clients on Linux, where nothing can run them.
-  macos:
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: [aarch64, x86_64]
-    runs-on: ubuntu-24.04
+  # Compiles the macOS WidgetKit helper and reload bridge for both architectures in parallel with Rust.
+  macos-widgets:
+    timeout-minutes: 30
+    runs-on: ubuntu-24.04-arm
     steps:
-      - name: The Support page's service is set
-        run: |
-          test -n "$NORI_SUPPORT_URL" && test -n "$NORI_STRIPE_KEY" ||
-            { echo "::error::Set the repository variables NORI_SUPPORT_URL and NORI_STRIPE_KEY: without them the apps have no Support page"; exit 1; }
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.source }}
@@ -54,20 +47,169 @@ jobs:
       - name: Stamp the version
         if: inputs.version != ''
         run: tools/bump-version.sh "${{ inputs.version }}"
-      - name: Build and package the Mac clients in Docker
+      - id: apple-tools
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/nori-apple-macos
+          key: macos-tools-v2-26.1-${{ runner.arch }}
+      - name: Prepare macOS SDK and signing tool
+        run: |
+          export NORI_APPLE_DIR="$HOME/.cache/nori-apple-macos"
+          export NORI_APPLE_SDK_DIR="$RUNNER_TEMP/nori-apple-sdk"
+          release-tooling/tools/host-release/apple-tools.sh macos-sdk
+      - name: Build macOS widgets for arm64 and x86_64
+        run: |
+          NORI_APPLE_DIR="$HOME/.cache/nori-apple-macos"
+          NORI_APPLE_SDK_DIR="$RUNNER_TEMP/nori-apple-sdk"
+          version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
+          mkdir -p build/widgets/aarch64 build/widgets/x86_64
+          # Generate nori.icns once on the host so the Swift container needs no Python packages.
+          python3 -m venv "$RUNNER_TEMP/icon-venv"
+          "$RUNNER_TEMP/icon-venv/bin/pip" install -q --disable-pip-version-check Pillow==12.3.0
+          "$RUNNER_TEMP/icon-venv/bin/python" -c 'from PIL import Image; Image.open("docs/brand/nori-macos.png").save("build/widgets/nori.icns", format="ICNS")'
+          docker run --rm --init \
+            -v "$PWD:/workspace:ro" \
+            -v "$PWD/release-tooling:/tooling:ro" \
+            -v "$NORI_APPLE_DIR:/opt/nori-apple:ro" \
+            -v "$NORI_APPLE_SDK_DIR:/opt/nori-sdk:ro" \
+            -v "$PWD/build/widgets:/out" \
+            swift:6.3.3-noble bash -euo pipefail -c '
+              apt-get update -qq && apt-get install -y -qq --no-install-recommends lld-20 llvm-20 python3 >/dev/null
+              ln -sf /usr/bin/ld64.lld-20 /usr/bin/ld64.lld
+              bash /tooling/tools/host-release/apple-swift.sh /opt/apple-swift
+              export SDKROOT=/opt/nori-sdk/MacOSX26.1.sdk NORI_SWIFT_RESOURCES=/opt/apple-swift PATH="/opt/nori-apple/bin:$PATH"
+              python3 /workspace/macos/Widgets/build.py --output /out/aarch64 --version "'"$version"'" --arch arm64 --icon /out/nori.icns &
+              p1=$!
+              python3 /workspace/macos/Widgets/build.py --output /out/x86_64 --version "'"$version"'" --arch x86_64 --icon /out/nori.icns &
+              p2=$!
+              wait "$p1" "$p2"
+              chmod -R a+rX /out
+            '
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-widgets-aarch64
+          overwrite: true
+          path: build/widgets/aarch64/*
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-widgets-x86_64
+          overwrite: true
+          path: build/widgets/x86_64/*
+          if-no-files-found: error
+  # GitHub has few Macs: Linux compiles and packages the Mac clients natively using the macOS SDK and lld.
+  macos:
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [aarch64, x86_64]
+    runs-on: ubuntu-24.04-arm
+    env:
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - name: The Support page's service is set
+        run: |
+          lscpu | grep -E 'Architecture|Model name|CPU\(s\):' || true
+          test -n "$NORI_SUPPORT_URL" && test -n "$NORI_STRIPE_KEY" ||
+            { echo "::error::Set the repository variables NORI_SUPPORT_URL and NORI_STRIPE_KEY: without them the apps have no Support page"; exit 1; }
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.source }}
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: release-tooling
+      - uses: ./release-tooling/.github/actions/apt
+        with:
+          packages: clang llvm-20 lld-20 cmake hfsprogs zlib1g-dev fonts-dejavu-core zstd
+      - name: Install Rust
+        run: |
+          rustup update stable --no-self-update && rustup default stable
+          rustup target add ${{ matrix.arch }}-apple-darwin
+          echo "RUSTC_WRAPPER=$PWD/release-tooling/tools/sccache.sh" >> "$GITHUB_ENV"
+          echo "NORI_DIST_PREFIX=cargo-dist-macos-${{ matrix.arch }}-$RUNNER_OS-$RUNNER_ARCH-$(rustc -vV | sha256sum | cut -c1-16)" >> "$GITHUB_ENV"
+      - id: registry
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: registry-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: registry-${{ runner.arch }}-
+      - uses: actions/cache/restore@v6
+        with:
+          path: |
+            ${{ runner.temp }}/nori-dist-target.tar.zst
+            ~/.cache/nori-ci-mtimes
+          key: ${{ env.NORI_DIST_PREFIX }}-${{ github.sha }}
+          restore-keys: ${{ env.NORI_DIST_PREFIX }}-
+      - name: Restore compiled dist dependencies
+        run: release-tooling/tools/host-release/dist-cache.sh restore
+      - id: apple-tools
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/nori-apple-macos
+          key: macos-tools-v2-26.1-${{ runner.arch }}
+      - name: Prepare macOS SDK and packaging tools
+        run: |
+          export NORI_APPLE_DIR="$HOME/.cache/nori-apple-macos"
+          export NORI_APPLE_SDK_DIR="$RUNNER_TEMP/nori-apple-sdk"
+          release-tooling/tools/host-release/apple-tools.sh macos
+          echo "$NORI_APPLE_DIR/bin" >> "$GITHUB_PATH"
+          echo "SDKROOT=$NORI_APPLE_SDK_DIR/MacOSX26.1.sdk" >> "$GITHUB_ENV"
+      - uses: actions/cache/save@v6
+        if: steps.apple-tools.outputs.cache-hit != 'true' && github.ref == 'refs/heads/master' && (inputs.source == 'master' || inputs.source == github.sha) && matrix.arch == 'aarch64'
+        with:
+          path: ~/.cache/nori-apple-macos
+          key: macos-tools-v2-26.1-${{ runner.arch }}
+      - name: Stamp the version
+        if: inputs.version != ''
+        run: tools/bump-version.sh "${{ inputs.version }}"
+      - name: Build and package the Mac clients
         env:
+          GH_TOKEN: ${{ github.token }}
           PLATFORM: macos-${{ matrix.arch }}
-        run: release-tooling/tools/host-release.sh --allow-untested-macos --no-test --workspace "$PWD" --platform "$PLATFORM" --output build/host-release
+        run: |
+          mkdir -p build/compiled build/widgets
+          release-tooling/.github/actions/wait-artifacts.sh build/widgets 'macos-widgets' macos-widgets-${{ matrix.arch }} &
+          widgets=$!
+          release-tooling/tools/host-release.sh --cross-macos --no-test --workspace "$PWD" --platform "$PLATFORM" --compile-into "$PWD/build/compiled"
+          wait "$widgets"
+          NORI_PREBUILT_WIDGETS="$PWD/build/widgets" \
+            release-tooling/tools/host-release.sh --cross-macos --no-test --package-only --workspace "$PWD" --platform "$PLATFORM" --binaries "$PWD/build/compiled" --output build/host-release
       - uses: actions/upload-artifact@v7
         with:
           name: host-macos-${{ matrix.arch }}
           overwrite: true
           path: build/host-release/macos-${{ matrix.arch }}/*
           if-no-files-found: error
+      - name: Pack dist dependency cache
+        if: github.ref == 'refs/heads/master' && (inputs.source == 'master' || inputs.source == github.sha)
+        id: pack-cache
+        run: |
+          release-tooling/tools/host-release/dist-cache.sh save
+          if [ -f "$RUNNER_TEMP/nori-dist-target.tar.zst" ]; then echo "save=true" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/cache/save@v6
+        if: steps.pack-cache.outputs.save == 'true'
+        with:
+          path: |
+            ${{ runner.temp }}/nori-dist-target.tar.zst
+            ~/.cache/nori-ci-mtimes
+          key: ${{ env.NORI_DIST_PREFIX }}-${{ github.sha }}
+      - uses: actions/cache/save@v6
+        if: steps.registry.outputs.cache-hit != 'true' && github.ref == 'refs/heads/master' && (inputs.source == 'master' || inputs.source == github.sha) && matrix.arch == 'aarch64'
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: ${{ steps.registry.outputs.cache-primary-key }}
   # Linux compiles the Windows clients in half a Windows runner's time. `windows` below packages and runs them.
   windows-compile:
     timeout-minutes: 60
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-arm
     outputs:
       commit: ${{ steps.source.outputs.commit }}
       artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
@@ -77,6 +219,7 @@ jobs:
     steps:
       - name: The Support page's service is set
         run: |
+          lscpu | grep -E 'Architecture|Model name|CPU\(s\):' || true
           test -n "$NORI_SUPPORT_URL" && test -n "$NORI_STRIPE_KEY" ||
             { echo "::error::Set the repository variables NORI_SUPPORT_URL and NORI_STRIPE_KEY: without them the apps have no Support page"; exit 1; }
       - uses: actions/checkout@v7
@@ -89,12 +232,30 @@ jobs:
           path: release-tooling
       - uses: ./release-tooling/.github/actions/apt
         with:
-          packages: clang lld llvm nasm
+          packages: clang lld llvm nasm zstd
       - name: Install Rust
         run: |
           rustup update stable --no-self-update && rustup default stable
           rustup target add x86_64-pc-windows-msvc
           echo "RUSTC_WRAPPER=$PWD/release-tooling/tools/sccache.sh" >> "$GITHUB_ENV"
+          echo "NORI_DIST_PREFIX=cargo-dist-windows-x86_64-$RUNNER_OS-$RUNNER_ARCH-$(rustc -vV | sha256sum | cut -c1-16)" >> "$GITHUB_ENV"
+      - uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: registry-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: registry-${{ runner.arch }}-
+      - uses: actions/cache/restore@v6
+        with:
+          path: |
+            ${{ runner.temp }}/nori-dist-target.tar.zst
+            ~/.cache/nori-ci-mtimes
+          key: ${{ env.NORI_DIST_PREFIX }}-${{ github.sha }}
+          restore-keys: ${{ env.NORI_DIST_PREFIX }}-
+      - name: Restore compiled dist dependencies
+        run: release-tooling/tools/host-release/dist-cache.sh restore
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-xwin@0.25.0
@@ -134,6 +295,19 @@ jobs:
           overwrite: true
           path: build/symbols/*.pdb
           if-no-files-found: error
+      - name: Pack dist dependency cache
+        if: github.ref == 'refs/heads/master' && (inputs.source == 'master' || inputs.source == github.sha)
+        id: pack-cache
+        run: |
+          release-tooling/tools/host-release/dist-cache.sh save
+          if [ -f "$RUNNER_TEMP/nori-dist-target.tar.zst" ]; then echo "save=true" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/cache/save@v6
+        if: steps.pack-cache.outputs.save == 'true'
+        with:
+          path: |
+            ${{ runner.temp }}/nori-dist-target.tar.zst
+            ~/.cache/nori-ci-mtimes
+          key: ${{ env.NORI_DIST_PREFIX }}-${{ github.sha }}
   windows:
     needs: windows-compile
     timeout-minutes: 60
@@ -194,6 +368,7 @@ jobs:
     steps:
       - name: The Support page's service is set
         run: |
+          lscpu | grep -E 'Architecture|Model name|CPU\(s\):' || true
           test -n "$NORI_SUPPORT_URL" && test -n "$NORI_STRIPE_KEY" ||
             { echo "::error::Set the repository variables NORI_SUPPORT_URL and NORI_STRIPE_KEY: without them the apps have no Support page"; exit 1; }
       - uses: actions/checkout@v7
@@ -205,13 +380,31 @@ jobs:
           path: release-tooling
       - uses: ./release-tooling/.github/actions/apt
         with:
-          packages: libasound2-dev libasound2-plugins libfontconfig1-dev libfreetype6-dev libegl1-mesa-dev libgl1-mesa-dev libwayland-dev libxkbcommon-dev libx11-dev libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev dpkg-dev file squashfs-tools zstd flatpak librsvg2-bin imagemagick
+          packages: libasound2-dev libasound2-plugins libfontconfig1-dev libfreetype6-dev libegl1-mesa-dev libgl1-mesa-dev libwayland-dev libxkbcommon-dev libx11-dev libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev dpkg-dev file squashfs-tools zstd flatpak librsvg2-bin imagemagick lld
       - name: Install appimagetool
         run: sudo release-tooling/tools/host-release/appimagetool.sh
       - name: Install Rust
         run: |
           rustup update stable --no-self-update && rustup default stable
           echo "RUSTC_WRAPPER=$PWD/release-tooling/tools/sccache.sh" >> "$GITHUB_ENV"
+          echo "NORI_DIST_PREFIX=cargo-dist-${{ matrix.platform }}-$RUNNER_OS-$RUNNER_ARCH-$(rustc -vV | sha256sum | cut -c1-16)" >> "$GITHUB_ENV"
+      - uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: registry-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: registry-${{ runner.arch }}-
+      - uses: actions/cache/restore@v6
+        with:
+          path: |
+            ${{ runner.temp }}/nori-dist-target.tar.zst
+            ~/.cache/nori-ci-mtimes
+          key: ${{ env.NORI_DIST_PREFIX }}-${{ github.sha }}
+          restore-keys: ${{ env.NORI_DIST_PREFIX }}-
+      - name: Restore compiled dist dependencies
+        run: release-tooling/tools/host-release/dist-cache.sh restore
       - name: Stamp the version
         if: inputs.version != ''
         run: tools/bump-version.sh "${{ inputs.version }}"
@@ -219,6 +412,9 @@ jobs:
         env:
           TARGET_PLATFORM: ${{ matrix.platform }}
         run: |
+          # Avoid yeslogic-fontconfig-sys watching /usr/lib and invalidating nori-desktop-ui across runners.
+          arch="${TARGET_PLATFORM#linux-}"
+          export NORI_CARGO_CONFIG="target.${arch}-unknown-linux-gnu.fontconfig.rustc-link-lib = [\"fontconfig\", \"freetype\"]"
           release-tooling/tools/host-release.sh --native --no-test --workspace "$PWD" --platform "$TARGET_PLATFORM" --output build/host-release
       - uses: actions/upload-artifact@v7
         with:
@@ -226,22 +422,41 @@ jobs:
           overwrite: true
           path: build/host-release/${{ matrix.platform }}/*
           if-no-files-found: error
+      # Keep total release caches within the ~2.5 GB budget by saving linux-x86_64 (the slower Linux build).
+      - name: Pack dist dependency cache
+        if: github.ref == 'refs/heads/master' && (inputs.source == 'master' || inputs.source == github.sha) && matrix.platform == 'linux-x86_64'
+        id: pack-cache
+        run: |
+          release-tooling/tools/host-release/dist-cache.sh save
+          if [ -f "$RUNNER_TEMP/nori-dist-target.tar.zst" ]; then echo "save=true" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/cache/save@v6
+        if: steps.pack-cache.outputs.save == 'true'
+        with:
+          path: |
+            ${{ runner.temp }}/nori-dist-target.tar.zst
+            ~/.cache/nori-ci-mtimes
+          key: ${{ env.NORI_DIST_PREFIX }}-${{ github.sha }}
   # Beside the packages, not before them: a debug build shares nothing with the shipping one.
   test:
+    name: test (${{ matrix.platform }})
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         include:
-          - runner: ubuntu-22.04
+          # Reuses master's existing cargo-desktop-test and apt-tree-ubuntu26 caches (0 MB extra cache).
+          - runner: ubuntu-26.04
             platform: linux-x86_64
+            apt_packages: checks
+            use_desktop_cache: true
           - runner: ubuntu-22.04-arm
             platform: linux-aarch64
+            apt_packages: libasound2-dev libasound2-plugins libfontconfig1-dev libfreetype6-dev libegl1-mesa-dev libgl1-mesa-dev libwayland-dev libxkbcommon-dev libx11-dev libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev zstd lld
+            use_desktop_cache: false
     runs-on: ${{ matrix.runner }}
     env:
       RUSTC_WRAPPER: ''
       CARGO_INCREMENTAL: '0'
-      CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_PROFILE_TEST_DEBUG: '0'
     steps:
       - uses: actions/checkout@v7
@@ -253,17 +468,45 @@ jobs:
           path: release-tooling
       - uses: ./release-tooling/.github/actions/apt
         with:
-          packages: libasound2-dev libasound2-plugins libfontconfig1-dev libfreetype6-dev libegl1-mesa-dev libgl1-mesa-dev libwayland-dev libxkbcommon-dev libx11-dev libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev dpkg-dev file squashfs-tools zstd flatpak librsvg2-bin imagemagick
+          packages: ${{ matrix.apt_packages }}
+          parallel: ${{ matrix.use_desktop_cache }}
       - name: Install Rust
         run: |
+          lscpu | grep -E 'Architecture|Model name|CPU\(s\):' || true
           rustup update stable --no-self-update && rustup default stable
           # The plugin host's tests build their fixture plugin (crates/plugins/fixture).
           rustup target add wasm32-wasip2
           echo "RUSTC_WRAPPER=$PWD/release-tooling/tools/sccache.sh" >> "$GITHUB_ENV"
+      - if: matrix.use_desktop_cache
+        uses: ./release-tooling/.github/actions/cargo-cache
+        with:
+          name: desktop-test
+      - if: "!matrix.use_desktop_cache"
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: registry-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: registry-${{ runner.arch }}-
+      - if: env.NORI_APT_PENDING == 'true'
+        run: release-tooling/.github/actions/background.sh wait apt
       - name: Test the Linux clients
-        run: release-tooling/tools/host-release.sh --native --workspace "$PWD" --platform "${{ matrix.platform }}" --test-only
+        env:
+          USE_DESKTOP_CACHE: ${{ matrix.use_desktop_cache }}
+        run: |
+          if [[ "$USE_DESKTOP_CACHE" == true ]]; then
+            # Match checks.yml's desktop-test cache fingerprint (tests only, never shipped).
+            unset NORI_SUPPORT_URL NORI_STRIPE_KEY
+            export NORI_CARGO_CONFIG='target.x86_64-unknown-linux-gnu.fontconfig.rustc-link-lib = ["fontconfig", "freetype"]'
+            export NORI_SPLIT_DESKTOP_TEST=1
+          elif command -v ld.lld >/dev/null 2>&1; then
+            export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-fuse-ld=lld"
+          fi
+          release-tooling/tools/host-release.sh --native --workspace "$PWD" --platform "${{ matrix.platform }}" --test-only
   publish:
-    needs: [macos, windows, build, test]
+    needs: [macos-widgets, macos, windows, build, test]
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.release != '' }}
     runs-on: ubuntu-22.04
     permissions:
