@@ -562,9 +562,7 @@
     "Apple Music's lyrics, syllable by syllable. Finds more with a key. Unofficial.": "Letras de Apple Music, sílaba a sílaba. Encuentra más con una clave. No oficial.",
     "Applied %1$s. The equalizer screen now holds that curve.": "Se aplicó %1$s. La pantalla del ecualizador tiene ahora esa curva.",
     "Applied %@. The equalizer screen now holds that curve.": "Se aplicó %@. La pantalla del ecualizador tiene ahora esa curva.",
-    "Applies a known correction curve when headphones connect": "Aplica una curva de corrección conocida al conectar auriculares",
     "Apply": "Aplicar",
-    "Apply AutoEQ automatically": "Aplicar AutoEQ automáticamente",
     "Apps and devices": "Apps y dispositivos",
     "Artist": "Artista",
     "Artists": "Artistas",
@@ -606,7 +604,6 @@
     "AutoEQ for the headphones just connected: apply it, or undo it": "AutoEQ para los auriculares recién conectados: aplicarlo o deshacerlo",
     "AutoEQ has no curve for that one, so it's left out of the list from now on.": "AutoEQ no tiene curva para ese, así que desde ahora no sale en la lista.",
     "AutoEQ has no curve for these headphones.": "AutoEQ no tiene curva para estos auriculares.",
-    "AutoEQ list updates": "Actualizar la lista de AutoEQ",
     "AutoMix": "AutoMix",
     "AutoMix mixes songs best once they are analyzed.": "AutoMix mezcla mejor las canciones ya analizadas.",
     "AutoMix mixes songs best once they're analyzed.": "AutoMix mezcla mejor las canciones ya analizadas.",
@@ -1218,7 +1215,6 @@
     "Headphone presets": "Presets de auriculares",
     "Headphone sound": "Sonido en auriculares",
     "Headphones": "Auriculares",
-    "Headphones with a known AutoEQ curve get it as soon as they connect, instead of being asked.": "Los auriculares con una curva de AutoEQ conocida la reciben al conectarse, sin preguntar.",
     "Headphones, a speaker or a car: the queue goes on where it stopped": "Auriculares, altavoz o coche: la cola sigue donde se quedó",
     "Help": "Ayuda",
     "Hide advanced": "Ocultar avanzado",
@@ -2402,7 +2398,6 @@
     "The filter changes the tone.": "El filtro cambia el timbre.",
     "The full player on the song alone, its queue or its lyrics (again: back)": "El reproductor completo con la canción sola, su cola o su letra (otra vez: atrás)",
     "The group a profile goes into": "El grupo al que va un perfil",
-    "The headphone list, downloaded on Wi-Fi and refreshed monthly": "La lista de auriculares, descargada con Wi-Fi y actualizada cada mes",
     "The headphones playing: on to their next noise control mode": "Los auriculares en uso: siguiente modo de control de ruido",
     "The host left. The Jam ends in 5 minutes.": "El anfitrión se fue. El Jam acaba en 5 minutos.",
     "The host refused the invite. Ask for a fresh link.": "El anfitrión rechazó la invitación. Pide un enlace nuevo.",
@@ -3244,6 +3239,10 @@
     "Merge not confirmed. Check your devices before trying again.": "No se confirmó la unión. Comprueba tus dispositivos antes de volver a intentarlo.",
     "Merging device groups…": "Uniendo grupos de dispositivos…",
     "Update nori on %1$s and reconnect it before merging.": "Actualiza nori en %1$s y vuelve a conectarlo antes de unir los grupos.",
-    "Update nori on %@ and reconnect it before merging.": "Actualiza nori en %@ y vuelve a conectarlo antes de unir los grupos."
+    "Update nori on %@ and reconnect it before merging.": "Actualiza nori en %@ y vuelve a conectarlo antes de unir los grupos.",
+    "Turn on online lookups in Library.": "Activa las búsquedas en línea en Biblioteca.",
+    "AutoEQ is off in Sound settings.": "AutoEQ está desactivado en los ajustes de sonido.",
+    "Apply a preset when headphones connect.": "Aplica un ajuste al conectar los auriculares.",
+    "Suggest a preset when headphones connect.": "Sugiere un ajuste al conectar los auriculares."
   }
 }

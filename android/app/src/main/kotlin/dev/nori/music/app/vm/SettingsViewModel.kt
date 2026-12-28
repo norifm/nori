@@ -1274,14 +1274,9 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
 
     private fun AutoEqUi.counted(n: UInt) = copy(count = n.toInt())
 
-    /**
-     * Downloads the AutoEQ index (850 kB) now so searching is local afterwards; the core otherwise keeps
-     * it by itself on Wi-Fi (Nori.keepAutoEqList).
-     */
+    /** A manual download for local search works on any network, even with automatic suggestions off. */
     fun downloadAutoEqIndex() = viewModelScope.launch {
         if (_autoEq.value.busy) return@launch
-        // Asked for by name, with a button: that is the consent, on any network. The lookups switch and
-        // "AutoEQ list updates" are for what the app fetches on its own, not for a download the user started.
         _autoEq.update { it.copy(task = AutoEqTask.Downloading(it.applied)) }
         try {
             val n = withContext(Dispatchers.IO) { nori.client.autoeqUpdate(true, nori.http.metered) }

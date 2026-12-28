@@ -2,7 +2,7 @@
 activeServerId = text "a1"
 autoDownloadLibraries = text "[\"a1\"]"
 autoEqAuto = flag true
-autoEqDownload = flag false
+autoEqDownload = flag true
 autoFill = int 2
 autoFillBasis = int 2
 autoFillLive = flag false
@@ -99,7 +99,7 @@ wifiFormat = text "mp3"
 activeServerId = text ""
 autoDownloadLibraries = text "[]"
 autoEqAuto = flag false
-autoEqDownload = flag true
+autoEqDownload = flag false
 autoFill = int 1
 autoFillBasis = int 0
 autoFillLive = flag true
@@ -193,8 +193,8 @@ wifiFormat = text ""
 
 ## values by name, every setting changed
 altMaxBitRate = "192"
-autoEqAuto = "true"
-autoEqDownload = "false"
+autoEqAuto = "false"
+autoEqEnabled = "false"
 autoFill = "ALBUMS"
 autoFillBasis = "GENRE"
 autoFillLive = "false"
@@ -271,7 +271,7 @@ wifi = "320:mp3"
 ## specs
 altMaxBitRate = Choice ["0", "320", "192", "128", "96"] 0.0..0.0 default "0"
 autoEqAuto = Switch ["false", "true"] 0.0..0.0 default "false"
-autoEqDownload = Switch ["false", "true"] 0.0..0.0 default "true"
+autoEqEnabled = Switch ["false", "true"] 0.0..0.0 default "false"
 autoFill = Choice ["OFF", "SONGS", "ALBUMS"] 0.0..0.0 default "SONGS"
 autoFillBasis = Choice ["SIMILAR", "ARTIST", "GENRE", "ERA"] 0.0..0.0 default "SIMILAR"
 autoFillLive = Switch ["false", "true"] 0.0..0.0 default "true"

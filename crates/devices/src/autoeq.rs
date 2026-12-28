@@ -124,12 +124,12 @@ pub fn fetched_ms(c: &Connection) -> rusqlite::Result<Option<i64>> {
     Ok(kv(c, FETCHED_KEY)?.and_then(|v| v.parse().ok()))
 }
 
-/// Whether to fetch the index automatically: download on, unmetered, and the index missing or
+/// On an allowed network with AutoEQ enabled, refresh when the index is missing or
 /// [`INDEX_STALE_MS`] old, and no fetch failed in the last [`RETRY_MS`] (a clock that went backwards
 /// counts as old).
-pub fn index_due(auto: bool, metered: bool, stored: u32, fetched_ms: Option<i64>, failed_ms: Option<i64>, now_ms: i64) -> bool {
+pub fn index_due(stored: u32, fetched_ms: Option<i64>, failed_ms: Option<i64>, now_ms: i64) -> bool {
     let recent = |t: i64, ms: i64| now_ms >= t && now_ms - t < ms;
-    auto && !metered && (stored == 0 || fetched_ms.is_none_or(|t| !recent(t, INDEX_STALE_MS))) && failed_ms.is_none_or(|t| !recent(t, RETRY_MS))
+    (stored == 0 || fetched_ms.is_none_or(|t| !recent(t, INDEX_STALE_MS))) && failed_ms.is_none_or(|t| !recent(t, RETRY_MS))
 }
 
 /// Hides the entry at `path`, which has no usable curve.
@@ -144,6 +144,8 @@ fn usable(text: &str) -> bool {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Curve {
+    /// The output or permission changed. Leave the entry in the list.
+    Cancelled,
     /// A preset or graphic curve's text.
     Found(String),
     /// Neither file exists with usable filters.
@@ -152,9 +154,12 @@ pub enum Curve {
 
 /// Fetches an entry's curve: one file, then the other when the first is 404/410 or unusable
 /// (`graphic_first` for the graphic equalizer). Network and server errors are errors, never `Missing`.
-pub async fn fetch_curve(transport: &dyn nori_net::transport::Transport, e: &AutoEqEntry, graphic_first: bool) -> Result<Curve, nori_net::transport::NetError> {
+pub async fn fetch_curve(transport: &dyn nori_net::transport::Transport, e: &AutoEqEntry, graphic_first: bool, allowed: impl Fn() -> bool) -> Result<Curve, nori_net::transport::NetError> {
     let urls = if graphic_first { [graphic_url(e), preset_url(e)] } else { [preset_url(e), graphic_url(e)] };
     for url in urls {
+        if !allowed() {
+            return Ok(Curve::Cancelled);
+        }
         let r = transport.get(url, 0).await?;
         if r.status == 404 || r.status == 410 {
             continue;
@@ -358,17 +363,15 @@ mod tests {
         let day = 24 * 3_600_000;
         let now = 100 * day;
         let hour = 3_600_000;
-        assert!(index_due(true, false, 0, None, None, now), "never fetched");
-        assert!(index_due(true, false, 0, Some(now), None, now), "fetched but empty");
-        assert!(index_due(true, false, 8000, None, None, now), "kept before its time was noted");
-        assert!(!index_due(true, false, 8000, Some(now - 29 * day), None, now));
-        assert!(index_due(true, false, 8000, Some(now - 30 * day), None, now));
-        assert!(index_due(true, false, 8000, Some(now + day), None, now), "a clock that went backwards");
-        assert!(!index_due(true, true, 0, None, None, now), "never on a metered network");
-        assert!(!index_due(false, false, 0, None, None, now), "never with the download switched off");
-        assert!(!index_due(true, false, 0, None, Some(now - hour + 1), now), "failed within the hour");
-        assert!(index_due(true, false, 0, None, Some(now - hour), now), "failed an hour ago");
-        assert!(index_due(true, false, 0, None, Some(now + day), now), "failed in the future");
+        assert!(index_due(0, None, None, now), "never fetched");
+        assert!(index_due(0, Some(now), None, now), "fetched but empty");
+        assert!(index_due(8000, None, None, now), "kept before its time was noted");
+        assert!(!index_due(8000, Some(now - 29 * day), None, now));
+        assert!(index_due(8000, Some(now - 30 * day), None, now));
+        assert!(index_due(8000, Some(now + day), None, now), "a clock that went backwards");
+        assert!(!index_due(0, None, Some(now - hour + 1), now), "failed within the hour");
+        assert!(index_due(0, None, Some(now - hour), now), "failed an hour ago");
+        assert!(index_due(0, None, Some(now + day), now), "failed in the future");
     }
 
     #[test]
@@ -480,7 +483,7 @@ mod tests {
         fn curve_first(graphic: bool, pages: Vec<(&'static str, u16, &'static str)>) -> (Result<Curve, nori_net::transport::NetError>, usize) {
             let web = Web { pages, asked: Mutex::new(Vec::new()) };
             let e = entry(REAL.lines().nth(2).unwrap()).unwrap();
-            let got = block_on(fetch_curve(&web, &e, graphic));
+            let got = block_on(fetch_curve(&web, &e, graphic, || true));
             let asked = web.asked.lock().unwrap().len();
             (got, asked)
         }

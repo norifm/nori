@@ -56,10 +56,11 @@ fun DevicesSection(vm: SettingsViewModel) {
             AnimatedRows(listOf(current), { it.output }) { d -> DeviceItem(d, divider = false) { pick(d) } }
         }
     }
-    GroupLabel(if (current != null && others.isNotEmpty()) say.otherDevices else say.devices)
-    GroupCard {
-        AnimatedRows(others, { it.output }) { d -> DeviceItem(d) { pick(d) } }
-        Toggle(say.autoeqAuto, say.autoeqAutoDetail, p.autoEqAuto, divider = false) { on -> vm.update { it.copy(autoEqAuto = on) } }
+    if (others.isNotEmpty()) {
+        GroupLabel(if (current != null) say.otherDevices else say.devices)
+        GroupCard {
+            AnimatedRows(others, { it.output }) { d -> DeviceItem(d, divider = d != others.last()) { pick(d) } }
+        }
     }
     AnimatedVisibility(!p.profilePerOutput, enter = AppMotion.grow(), exit = AppMotion.shrink()) {
         Text(
@@ -166,7 +167,7 @@ private fun DeviceSheet(vm: SettingsViewModel, d: DeviceRow, onDone: () -> Unit)
         dev.nori.music.ffi.devices.deviceSheet(d.output, d.current, profiles.map { it.name })
     }
     val intro = remember(d.kind, say) { say.deviceIntro(d.kind) }
-    val automatic = remember(p.autoEqAuto, say) { say.deviceAutomatic(p.autoEqAuto) }
+    val automatic = say.deviceAutomatic(p.autoEqEnabled && p.thirdPartyLookups, p.autoEqAuto && p.profilePerOutput)
     val curves = if (!eq.tooShort && eq.query == query) eq.hits else suggested
     val pick = { c: DeviceSound.Choice -> vm.assignDevice(d.output, c, onDone) }
     // While a plugin controls these headphones, all of it under their sound.

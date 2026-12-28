@@ -1670,6 +1670,16 @@ fn setting_words(name: &str, s: &SettingsState) -> (String, String) {
         "offlineMode" => tr("Offline mode"),
         "bridgeOffline" => tr("Play downloads when offline"),
         "playOnBluetooth" => tr("Resume when Bluetooth connects"),
+        "autoEqEnabled" => {
+            let detail = if s.values["thirdPartyLookups"] != "true" {
+                tr("Turn on online lookups in Library.")
+            } else if s.values["autoEqAuto"] == "true" {
+                tr("Apply a preset when headphones connect.")
+            } else {
+                tr("Suggest a preset when headphones connect.")
+            };
+            return (tr("AutoEQ for headphones").into(), detail.into());
+        }
         "headphoneSound" => tr("Headphone sound"),
         "compressor" => tr("Compressor"),
         "replayGain" => tr("Volume leveling"),

@@ -16343,7 +16343,7 @@ pub(crate) mod tests {
         setup.show(&ui);
         let rows = crate::settings::setup_online_rows(&nori_core::settings::StoredPrefs::default(), &facts, &nori_core::providers::Kinds::builtin(), &Default::default(), today);
         let names: Vec<String> = rows.iter().map(|r| r.name.to_string()).filter(|n| !n.is_empty()).collect();
-        assert_eq!(names, ["lyricsOnline", "autoEqDownload", "similarListenBrainz"]);
+        assert_eq!(names, ["lyricsOnline", "similarListenBrainz"]);
         ui.set_setup_rows(rows);
         let did = Rc::new(RefCell::new(Vec::<String>::new()));
         let seen = did.clone();

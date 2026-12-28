@@ -512,10 +512,10 @@ mod tests {
         assert_eq!(value_of(&StoredPrefs { volume_boost_db: 3.5, ..d.clone() }, "volumeBoostDb").as_deref(), Some("3.5"));
         assert_eq!(value_of(&d, "nope"), None);
         // In effect: off while looking things up is off.
-        let off = StoredPrefs { third_party_lookups: false, ..d.clone() };
+        let off = StoredPrefs { third_party_lookups: false, auto_eq_enabled: true, ..d.clone() };
         assert_eq!(value_of(&d, "lyricsOnline").as_deref(), Some("true"));
         assert_eq!(value_of(&off, "lyricsOnline").as_deref(), Some("false"));
-        assert_eq!(value_of(&off, "autoEqDownload").as_deref(), Some("false"));
+        assert_eq!(value_of(&off, "autoEqEnabled").as_deref(), Some("false"));
     }
 
     #[test]

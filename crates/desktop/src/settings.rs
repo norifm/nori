@@ -567,8 +567,16 @@ fn setting_words(name: &str, s: &SettingsState) -> (String, String) {
         "offlineMode" => (tr("Offline mode"), ""),
         "bridgeOffline" => (tr("Play downloads when offline"), ""),
         "playOnBluetooth" => (tr("Resume when Bluetooth connects"), ""),
-        "autoEqAuto" => (tr("AutoEQ for headphones"), ""),
-        "autoEqDownload" => (tr("AutoEQ list updates"), ""),
+        "autoEqEnabled" => {
+            let detail = if s.values.get("thirdPartyLookups").is_some_and(|v| v == "false") {
+                tr("Turn on online lookups in Library.")
+            } else if s.values.get("autoEqAuto").is_some_and(|v| v == "true") {
+                tr("Apply a preset when headphones connect.")
+            } else {
+                tr("Suggest a preset when headphones connect.")
+            };
+            (tr("AutoEQ for headphones"), detail)
+        }
         "profilePerOutput" => (tr("Remember sound per device"), ""),
         "soundBypass" => (tr("No processing on this output"), ""),
         "closeKeepsPlaying" => (tr("Keep playing when closed"), ""),
@@ -2632,7 +2640,7 @@ mod tests {
         }
         let autoeq = search("AutoEQ");
         assert!(autoeq.iter().any(|r| r.name == "eq-headphones"));
-        assert!(autoeq.iter().any(|r| r.name == "autoEqAuto"));
+        assert!(autoeq.iter().any(|r| r.name == "autoEqEnabled"));
         assert_eq!(autoeq.iter().filter(|r| r.kind == HEADING && r.title.contains("EQUALIZER")).count(), 1);
         let autoplay = search("autoplay");
         assert!(autoplay.iter().any(|r| r.name == "autoFillBasis" && r.nested));
@@ -2820,6 +2828,24 @@ mod tests {
         f.devices.push(f.device.clone());
         assert_eq!(audio_outputs(&f).len(), 3);
         assert_eq!(option_value(Target::Device, 2, &f), Some(f.device));
+    }
+
+    #[test]
+    fn autoeq_explains_what_happens_on_connection() {
+        let facts = Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() };
+        let switch = |p: &StoredPrefs| {
+            let mut rows = groups(p, &facts, &Kinds::builtin(), &Plugged::default(), SettingsPage::Sound, OCTOBER)
+                .into_iter().flat_map(|(_, rows)| rows).filter(|r| r.name.starts_with("autoEq"));
+            let row = rows.next().unwrap();
+            assert!(rows.next().is_none());
+            (row.enabled, row.detail)
+        };
+        let mut p = StoredPrefs { auto_eq_auto: true, profile_per_output: true, ..StoredPrefs::default() };
+        assert_eq!(switch(&p), (true, "Apply a preset when headphones connect.".into()));
+        p.profile_per_output = false;
+        assert_eq!(switch(&p), (true, "Suggest a preset when headphones connect.".into()));
+        p.third_party_lookups = false;
+        assert_eq!(switch(&p), (false, "Turn on online lookups in Library.".into()));
     }
 
     /// The device played through is Sound's, first in its Output group so the rows after it read as its own, and nowhere on Appearance.

@@ -231,8 +231,7 @@ private val SETTING_WORDS: Map<String, Pair<Int, Int>> = mapOf(
     "offlineMode" to (R.string.settings_offline_mode to 0),
     "bridgeOffline" to (R.string.settings_bridge_offline to R.string.settings_hint_bridge_offline),
     "playOnBluetooth" to (R.string.settings_play_on_bluetooth to 0),
-    "autoEqAuto" to (R.string.settings_autoeq_auto to R.string.settings_hint_autoeq_auto),
-    "autoEqDownload" to (R.string.settings_autoeq_list to R.string.settings_hint_autoeq_list),
+    "autoEqEnabled" to (R.string.settings_autoeq to R.string.settings_autoeq_suggest),
     "profilePerOutput" to (R.string.settings_per_device to R.string.settings_hint_per_device),
     "soundBypass" to (R.string.settings_sound_bypass to R.string.settings_sound_bypass_detail),
     "headphoneSound" to (R.string.settings_headphone_sound to R.string.settings_hint_headphone_sound),
@@ -389,7 +388,11 @@ class SettingsSearch(res: Resources, p: StoredPrefs, s: SettingsState, f: Settin
                     else -> itemWords(item)
                 } ?: continue
                 val title = res.getString(name)
-                val hint = if (description == 0) "" else res.getString(description)
+                val hint = when {
+                    item is RowItem.Setting && item.spec.name == "autoEqEnabled" -> res.getString(autoEqDetail(s))
+                    description == 0 -> ""
+                    else -> res.getString(description)
+                }
                 val detail = if (hint.isEmpty()) section else res.getString(R.string.settings_hit_detail, section, hint)
                 val fields = mutableListOf(title, hint)
                 // These controls live in the editor behind a single row on the Sound page.
@@ -538,6 +541,12 @@ fun updateButton(res: Resources, s: Updates.State, installs: Boolean): String? =
     else -> res.getString(R.string.update_check)
 }
 
+private fun autoEqDetail(s: SettingsState): Int = when {
+    s.values["thirdPartyLookups"] == "false" -> R.string.settings_autoeq_offline
+    s.values["autoEqAuto"] == "true" -> R.string.settings_autoeq_apply
+    else -> R.string.settings_autoeq_suggest
+}
+
 /** Turns the core's rows into the screen's, in words. */
 private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: SettingsFacts, val s: SettingsState) {
     fun str(id: Int) = res.getString(id)
@@ -614,6 +623,7 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
      * never what the setting does.
      */
     fun detail(name: String): String = when (name) {
+        "autoEqEnabled" -> str(autoEqDetail(s))
         "autoMix" -> if (s.usesBeatModel) str(R.string.settings_beat_model_cost) else ""
         "similarListenBrainz" -> str(R.string.settings_similar_listenbrainz_detail)
         "castOriginal" -> str(R.string.settings_hint_cast_original)
