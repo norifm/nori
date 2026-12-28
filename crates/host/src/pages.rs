@@ -78,8 +78,8 @@ pub enum PageAsk {
     DownloadedArtist { id: String, name: String, source: Option<String> },
     DownloadedPlaylist { id: String, source: Option<String>, mixed: bool },
     Artist(String, Option<String>),
-    /// An artist page's about part (`pages::ArtistAbout`), read after its page: a provider answers both
-    /// from one read of the artist.
+    /// An artist page's about part (`pages::ArtistAbout`), asked before its page: a provider answers
+    /// both from one read of the artist.
     ArtistAbout(String, Option<String>),
     /// A playlist by id, where it is kept.
     Playlist(String, crate::PlaylistAt),

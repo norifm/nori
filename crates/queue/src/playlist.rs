@@ -72,7 +72,7 @@ impl Queue {
     /// are still coming.
     fn set_origin(&mut self, origin: Option<PageOrigin>, ids: &[ItemKey]) {
         self.origin_gen = self.origin_gen.wrapping_add(1);
-        self.follows = self.pages.follow(origin.as_ref(), ids.len(), self.origin_gen);
+        self.follows = self.pages.follow(origin.as_ref(), ids, self.origin_gen);
         self.from_list = self.pages.list(origin.as_ref(), ids);
         self.origin = origin;
         self.flow = Default::default();
