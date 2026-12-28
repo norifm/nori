@@ -46,7 +46,7 @@ pub(super) fn page(parser: Parser, r: Response) -> NetResult<Page> {
     Ok(match parser {
         Parser::AlbumList => Page::Albums { v: r.album_list2.unwrap_or_default().album },
         Parser::Artists => Page::Artists { v: r.artists.unwrap_or_default().artists() },
-        Parser::Indexes => Page::Artists { v: r.indexes.unwrap_or_default().artists() },
+        Parser::Indexes => Page::Artists { v: r.indexes.unwrap_or_default().folders() },
         Parser::Album => Page::AlbumPage { v: r.album.unwrap_or_default().into() },
         Parser::AlbumSongs => Page::Songs { v: r.album.unwrap_or_default().song },
         Parser::Artist => Page::ArtistPage { v: r.artist.unwrap_or_default().into() },
@@ -260,6 +260,7 @@ struct Index {
 #[serde(default)]
 struct Artists {
     index: Vec<Index>,
+    shortcut: Option<Vec<Artist>>,
 }
 
 #[derive(Deserialize, Default)]
@@ -483,6 +484,18 @@ impl Response {
 impl Artists {
     fn artists(self) -> Vec<Artist> {
         self.index.into_iter().flat_map(|i| i.artist).collect()
+    }
+
+    /// `getIndexes` can list a folder as a shortcut, in the alphabetical index, or both.
+    fn folders(mut self) -> Vec<Artist> {
+        let shortcuts = self.shortcut.take().unwrap_or_default();
+        let mut folders = self.artists();
+        for shortcut in shortcuts {
+            if !folders.iter().any(|f| f.id == shortcut.id) {
+                folders.push(shortcut);
+            }
+        }
+        folders
     }
 }
 
