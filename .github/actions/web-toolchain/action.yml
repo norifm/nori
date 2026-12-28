@@ -17,8 +17,16 @@ runs:
         cache-dependency-path: web/package-lock.json
     - id: compiler
       shell: bash
+      env:
+        COMPRESS: ${{ inputs.compress }}
       run: |
-        if command -v llvm-ar && clang --print-targets | grep wasm32; then
+        # Ubuntu 24.04 includes LLVM 18. The clang and llvm metapackages only add
+        # unversioned commands that are already available together in this directory.
+        llvm=/usr/lib/llvm-18/bin
+        if [[ "$COMPRESS" == false && -x "$llvm/llvm-ar" ]] && "$llvm/clang" --print-targets | grep wasm32; then
+          echo "$llvm" >> "$GITHUB_PATH"
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+        elif command -v llvm-ar && clang --print-targets | grep wasm32; then
           echo "ready=true" >> "$GITHUB_OUTPUT"
         fi
     - if: steps.compiler.outputs.ready != 'true' || (inputs.optimize == 'true' && inputs.compress == 'true')
