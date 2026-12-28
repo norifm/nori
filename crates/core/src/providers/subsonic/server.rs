@@ -123,11 +123,11 @@ async fn ask(transport: &dyn Transport, server: &api::Server, endpoint: &str, ti
     answer(transport, server, endpoint, timeout_ms).await.0
 }
 
-/// Whether `server` answers `endpoint` without an error, and whether it says it is Navidrome.
-async fn answer(transport: &dyn Transport, server: &api::Server, endpoint: &str, timeout_ms: u32) -> (NetResult<()>, bool) {
+/// Whether `server` answers `endpoint` without an error, and the name it gives.
+async fn answer(transport: &dyn Transport, server: &api::Server, endpoint: &str, timeout_ms: u32) -> (NetResult<()>, String) {
     match transport::get(transport, server.url(endpoint, &[]), timeout_ms).await {
-        Ok(body) => (wire::parse(&body).map(drop).map_err(Into::into), wire::from_navidrome(&body)),
-        Err(e) => (Err(e), false),
+        Ok(body) => wire::login_reply(&body),
+        Err(e) => (Err(e), String::new()),
     }
 }
 
@@ -138,12 +138,12 @@ async fn ping(transport: &dyn Transport, server: &api::Server, timeout_ms: u32) 
 /// Signs in to `server`. Refused only while the account is locked, it waits the lock out ([`lockout`]): until
 /// then the server's answer says nothing of this login. `password`: the user and password, but not for a key.
 async fn sign_in(transport: &dyn Transport, server: &api::Server, password: Option<&(String, String)>) -> NetResult<()> {
-    let (said, navidrome) = takes_login(transport, server).await;
+    let (said, name) = takes_login(transport, server).await;
     let Err(refusal) = said else { return Ok(()) };
     if !refuses_login(&refusal) {
         return Err(refusal);
     }
-    let meant = match password.filter(|_| navidrome && locks(&refusal)) {
+    let meant = match password.filter(|_| name.eq_ignore_ascii_case("navidrome") && locks(&refusal)) {
         Some(password) => lockout::meant(transport, server, password).await,
         None => None,
     };
@@ -170,17 +170,18 @@ async fn sign_in(transport: &dyn Transport, server: &api::Server, password: Opti
     Err(if meant == Some(Meant::Right) { TOO_MANY } else { refusal })
 }
 
-/// Whether `server` answers and takes the login ([`answer`]). Subtidal answers `ping` whatever the password,
-/// so an endpoint that needs the login is asked too; only its refusal of the login counts, as a server may
-/// lack the endpoint.
-async fn takes_login(transport: &dyn Transport, server: &api::Server) -> (NetResult<()>, bool) {
+/// Subtidal answers `ping` publicly. Its private endpoint also reports a missing Tidal session
+/// (code 0). Other servers may lack this endpoint, so only a login refusal counts there.
+async fn takes_login(transport: &dyn Transport, server: &api::Server) -> (NetResult<()>, String) {
     let pinged = answer(transport, server, "ping", 0).await;
     if pinged.0.is_err() {
         return pinged;
     }
-    match answer(transport, server, LOGIN_ASKED, 0).await {
-        (Err(e), navidrome) if refuses_login(&e) => (Err(e), navidrome),
-        _ => pinged,
+    let private = answer(transport, server, LOGIN_ASKED, 0).await;
+    if pinged.1.eq_ignore_ascii_case("subtidal") || private.0.as_ref().is_err_and(refuses_login) {
+        private
+    } else {
+        pinged
     }
 }
 
@@ -917,8 +918,8 @@ impl Client {
         let mut sure = true;
         let said = match answer(&*self.transport, &server, LOGIN_ASKED, 0).await {
             (Ok(()), _) => Login::Taken,
-            (Err(e), navidrome) if refuses_login(&e) => {
-                let password = self.core.account.read().as_ref().and_then(crate::Account::login).filter(|_| navidrome && !out && locks(&e));
+            (Err(e), name) if refuses_login(&e) => {
+                let password = self.core.account.read().as_ref().and_then(crate::Account::login).filter(|_| name.eq_ignore_ascii_case("navidrome") && !out && locks(&e));
                 let meant = match password {
                     Some(password) => lockout::meant(&*self.transport, &server, &password).await,
                     None => None,
@@ -2145,6 +2146,19 @@ mod tests {
         for folders in [OK, &refused(0), &refused(70), "<html>not found</html>"] {
             assert!(matches!(check(folders), Ok(false)), "{folders}");
         }
+    }
+
+    #[test]
+    fn subtidal_needs_its_upstream_session_too() {
+        let fake = Arc::new(Fake::default());
+        fake.route("/rest/ping", r#"{"subsonic-response":{"status":"ok","type":"Subtidal"}}"#);
+        fake.route("/rest/getMusicFolders", r#"{"subsonic-response":{"status":"failed","type":"Subtidal","error":{"code":0,"message":"Subtidal is not logged into Tidal. Open /setup on this server to sign in."}}}"#);
+        let config = ServerConfig { url: "http://nas".into(), user: "u".into(), password: "p".into(), ..Default::default() };
+        let login = || block(login_check(fake.clone(), config.clone(), String::new()));
+        assert!(matches!(login(), Err(NetError::Api { code: 0, reason }) if reason.contains("/setup")));
+        fake.unroute("/rest/getMusicFolders");
+        fake.route("/rest/getMusicFolders", TAKEN);
+        assert!(matches!(login(), Ok(false)));
     }
 
     #[test]
