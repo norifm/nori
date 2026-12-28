@@ -386,7 +386,7 @@ impl Client {
         if stored.fresh {
             return Ok(None);
         }
-        self.read_refresh(read, stored.digest).await
+        self.read_stale(read, stored.digest).await
     }
 }
 

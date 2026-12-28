@@ -1076,6 +1076,17 @@ impl Client {
         Ok(Stored { page: page.map(|p| self.overlaid(&read, p)), digest: Some(digest), fresh })
     }
 
+    /// Whether an answer to `read` was kept within its window, told without reading the page.
+    pub(crate) fn kept_lately(&self, read: &Read) -> NetResult<bool> {
+        let Some((k, window)) = self.kept_key(read) else { return Ok(false) };
+        let kept = self.core.kept.lock().get(&k).map(|kept| kept.at);
+        let at = match kept {
+            Some(at) => Some(at),
+            None => self.core.db.lock().prepare_cached("SELECT ts FROM cache WHERE server=sid() AND key=?1")?.query_row([&k], |r| r.get(0)).optional()?,
+        };
+        Ok(at.is_some_and(|at: i64| at != DRAW_OVER && crate::db::now_ms() - at < window))
+    }
+
     /// The page saved on disk under kept key `key` in an earlier session, not fresh: the source is asked
     /// again. Nothing when none was saved, or it is older than [`SAVED_FOR`].
     fn saved(&self, read: &Read, key: &str) -> Stored {
@@ -1188,7 +1199,7 @@ impl Client {
         if stored.fresh {
             return Ok(stored.page);
         }
-        Ok(self.read_refresh(read, stored.digest).await?.or(stored.page))
+        Ok(self.read_stale(read, stored.digest).await?.or(stored.page))
     }
 
     /// An empty refresh or a song gone from the server must not erase the words of a
