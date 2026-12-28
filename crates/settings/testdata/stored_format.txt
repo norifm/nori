@@ -1,5 +1,6 @@
 ## stored, every setting changed
 activeServerId = text "a1"
+autoDownloadLibraries = text "[\"a1\"]"
 autoEqAuto = flag true
 autoEqDownload = flag false
 autoFill = int 2
@@ -96,6 +97,7 @@ wifiFormat = text "mp3"
 
 ## stored, the defaults
 activeServerId = text ""
+autoDownloadLibraries = text "[]"
 autoEqAuto = flag false
 autoEqDownload = flag true
 autoFill = int 1

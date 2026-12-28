@@ -1696,6 +1696,11 @@ fn downloads(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool)
         Load::Ready(_) => {}
         _ => return sketch(f, body, t, &mut app.shown, Reading::Songs, false),
     }
+    let more = [(Span::styled(format!("⋯ {}  F2", crate::text::more()), t.dim()), Button::DownloadsMenu)];
+    let menu = right_of(row_of(area, 0), &more);
+    if area.height >= 3 && menu.x > area.x + View::Downloads.name().width() as u16 {
+        buttons(f, &mut app.hits, menu, &more);
+    }
     let App { downloads, downloads_sel, hits, prefs, settings, .. } = app;
     let tags = Tags::of(prefs, &settings.own.kinds);
     let kinds = downloads.ready().map(|d| nori_core::library::download_kinds(&d.stored)).unwrap_or_default();
@@ -1711,7 +1716,8 @@ fn downloads(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool)
         put(f, Paragraph::new(Line::from(line)), row_of(body, 0));
         body = below(body, 2);
     }
-    let rows = downloads.ready().map(|d| d.rows()).unwrap_or_default();
+    let Some(downloads) = downloads.ready() else { return };
+    let rows = downloads.rows();
     if rows.is_empty() {
         return empty(f, body, t, tr("Nothing downloaded yet"));
     }
@@ -4028,7 +4034,8 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
             put(f, Paragraph::new(lines), inner);
         }
         Overlay::Confirm { title, lines: said, yes, link, scroll, other, .. } => {
-            let w = 64.min(area.width);
+            let keys = crate::text::confirm_keys(yes, other.as_ref().map(|o| o.0.as_str()));
+            let w = (keys.width() + 4).max(64).min(area.width as usize) as u16;
             let iw = w.saturating_sub(4).max(1) as usize;
             let mut lines = Vec::new();
             let mut add = |text: &str, style: Style| lines.extend(text.split('\n').flat_map(|l| wrap(l, iw)).map(|row| Line::from(Span::styled(row, style))));
@@ -4042,15 +4049,17 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
                 add(crate::text::scrobbler_link_keys(), t.dim());
             }
             let rows = lines.len();
-            let r = centred(area, w, rows as u16 + 3);
+            let hints: Vec<_> = wrap(&keys, iw).into_iter().map(|row| Line::from(Span::styled(row, t.dim()))).collect();
+            let footer = hints.len() as u16;
+            let r = centred(area, w, rows as u16 + 2 + footer);
             let inner = popup(f, r, Span::styled(format!(" {title} "), bold().fg(t.ink)), t);
-            // The keys stay on its last row; the text above scrolls when it is taller than the room.
-            let room = inner.height.saturating_sub(1) as usize;
+            // Keep both choices and Cancel visible while the message scrolls.
+            let room = inner.height.saturating_sub(footer) as usize;
             // As far as a paragraph scrolls.
             *scroll = (*scroll).min(rows.saturating_sub(room)).min(u16::MAX as usize);
             let text = Rect { x: inner.x + 1, width: inner.width.saturating_sub(2), height: room as u16, ..inner };
             put(f, Paragraph::new(lines).scroll((*scroll as u16, 0)), text);
-            put(f, Paragraph::new(Span::styled(crate::text::confirm_keys(yes, other.as_ref().map(|o| o.0.as_str())), t.dim())), Rect { y: text.y + text.height, height: 1, ..text });
+            put(f, Paragraph::new(hints), Rect { y: text.y + text.height, height: footer.min(inner.height), ..text });
         }
     }
 }

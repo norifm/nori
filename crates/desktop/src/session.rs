@@ -299,9 +299,9 @@ pub enum Req {
 pub enum Data {
     Home(HomePart),
     Page(PageGot),
-    Downloads(Box<nori_host::pages::Downloads>, Vec<Option<nori_core::transfers::DownloadFailure>>),
+    Downloads(Box<nori_host::pages::Downloads>, Vec<Option<nori_core::transfers::DownloadFailure>>, nori_core::settings_pages::LibraryDownload, bool),
     /// What is on its way, and why each failed song failed.
-    DownloadProgress(Box<nori_core::transfers::DownloadSections>, Vec<Option<nori_core::transfers::DownloadFailure>>),
+    DownloadProgress(Box<nori_core::transfers::DownloadSections>, Vec<Option<nori_core::transfers::DownloadFailure>>, bool),
 }
 
 /// Desktop-only settings, stored as app values in the database.
@@ -441,11 +441,11 @@ impl Session {
                     let data = r.map(|got| match got {
                         PageGot::Downloads(d) => {
                             let failures = core.download_failures(d.sections.failed.iter().map(nori_core::Keyed::key).collect());
-                            Data::Downloads(d, failures)
+                            Data::Downloads(d, failures, core.library_download_mode(), core.auto_download_library())
                         }
                         PageGot::DownloadProgress(s) => {
                             let failures = core.download_failures(s.failed.iter().map(nori_core::Keyed::key).collect());
-                            Data::DownloadProgress(s, failures)
+                            Data::DownloadProgress(s, failures, core.auto_download_library())
                         }
                         other => Data::Page(other),
                     });
@@ -590,6 +590,7 @@ impl Session {
             let profiles: Vec<(String, u64)> =
                 listed.into_iter().map(|p| { let b = store.as_ref().map_or(0, |s| s.download_bytes_of(&p.files)); (p.profile, b) }).collect();
             let facts = crate::settings::Facts {
+                has_downloads: core.has_downloads(),
                 indexed: (index.songs, index.albums, index.artists),
                 stream_bytes: store.as_ref().map_or(0, |s| s.cache_bytes()),
                 cover_bytes,
@@ -681,6 +682,7 @@ fn worded(s: Said) -> Msg {
             Note::CurveFailed(e) => note(tr("Could not fetch the AutoEQ curve: {why}").replace("{why}", &net_error(&e)), true),
             Note::Done(chore) => note(
                 match chore {
+                    Chore::ClearDownloads => tr("Cleared the downloads"),
                     Chore::ClearStream => tr("Cleared the streamed music"),
                     Chore::ClearLyrics => tr("Cleared the lyrics found online"),
                     _ => tr("Cleared the covers"),

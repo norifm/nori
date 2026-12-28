@@ -247,6 +247,8 @@ pub struct Core {
     /// Favorite writes in press order at this source ([`Client::prepare_star`]).
     starring: Mutex<Vec<library::PendingStar>>,
     cache_revision: AtomicU64,
+    /// Serializes committing a library batch with turning it off or clearing downloads.
+    library_commit: Mutex<()>,
     /// Retires a pending download confirmation when the plugin changes account or channel.
     account_revision: AtomicU64,
     /// Scopes paired-library validators to this open database.
@@ -362,6 +364,7 @@ impl Core {
     /// Drops this session's star marks and the favourites listed: they were another account's.
     #[cfg(any(feature = "plugins", test))]
     pub(crate) fn forget_marks(&self) {
+        self.stop_library_downloads();
         self.clear_stars();
         self.ratings.lock().clear();
     }
@@ -432,6 +435,7 @@ impl Core {
             remote: Mutex::default(),
             starring: Mutex::default(),
             cache_revision: AtomicU64::new(0),
+            library_commit: Mutex::default(),
             account_revision: AtomicU64::new(0),
             #[cfg(not(target_arch = "wasm32"))]
             favorites_version: Default::default(),

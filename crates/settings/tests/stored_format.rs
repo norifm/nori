@@ -16,6 +16,7 @@ fn golden_path() -> String {
 /// Every setting away from its default.
 fn sample() -> StoredPrefs {
     StoredPrefs {
+        auto_download_libraries: vec!["a1".into()],
         servers: vec![SavedServer {
             id: "a1".into(),
             kind: ServerKind::Plugin { id: "fm.nori.youtube-music".into() },

@@ -70,6 +70,7 @@ pub enum Action {
     Filter,
     /// The menu of what is selected, or of the song playing in the full player.
     Menu,
+    DownloadsMenu,
     /// Starts a jam around the selected item.
     Jam,
     /// History's listening stats.
@@ -221,6 +222,7 @@ pub const BINDINGS: &[Binding] = &[
     b!(List, "", Action::PlayNext, "", [(Char('A'), S), (Char('A'), N)]),
     b!(List, "x / X", Action::PlayAll, "Play the whole page, or shuffle it; on an import, create its playlist", [(Char('x'), N)]),
     b!(List, "", Action::ShuffleAll, "", [(Char('X'), S), (Char('X'), N)]),
+    b!(List, "F2", Action::DownloadsMenu, "Downloads and storage", [(F(2), N)]),
     b!(List, "D", Action::Download, "Download", [(Char('D'), S), (Char('D'), N)]),
     b!(List, "f", Action::Star, "Favorite or not", [(Char('f'), N)]),
     b!(List, "i", Action::Jam, "Start a Jam with it: it plays, and friends with the link ask for songs", [(Char('i'), N)]),

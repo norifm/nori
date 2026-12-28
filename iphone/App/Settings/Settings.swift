@@ -69,7 +69,6 @@ struct SettingsRoot: View {
                     found += [L("Graphic"), L("Parametric"), L("Presets"), L("Headphone presets"), L("Profiles"), L("Auto pre-amp"), L("Balance"), L("Mono"), L("Limiter"), L("Frequency"), L("Gain"), L("Paste a preset"), L("Filter type"), L("Audio channel"), "EQ", "Equalizer", "AutoEQ"]
                 case "HomeRows": route = .settings("HomeRows")
                 case "LyricsSources": route = .settings("LyricsSources")
-                case "Downloads": route = .downloads
                 case "YourDevices": route = .yourDevices
                 default: if page == "Servers" { route = .profiles }
                 }
@@ -190,6 +189,7 @@ struct SettingRow: View {
     @Environment(\.push) private var push
     @Environment(\.look) private var look
     @State private var level: Double?
+    @State private var clearingDownloads = false
 
     private var item: [String: Any] { row["item"] as? [String: Any] ?? [:] }
     private var name: String { item["name"] as? String ?? "" }
@@ -200,9 +200,9 @@ struct SettingRow: View {
         switch item["kind"] as? String {
         case "setting": return SettingWords.title(item["name"] as? String ?? "")
         case "link":
-            return ["Equalizer": SettingWords.equalizer, "HomeRows": SettingWords.homeRows, "LyricsSources": SettingWords.lyricsSources, "Downloads": SettingWords.downloads, "YourDevices": SettingWords.yourDevices][item["to"] as? String ?? ""]
+            return ["Equalizer": SettingWords.equalizer, "HomeRows": SettingWords.homeRows, "LyricsSources": SettingWords.lyricsSources, "YourDevices": SettingWords.yourDevices][item["to"] as? String ?? ""]
         case "action":
-            return ["SyncLibrary": SettingWords.offlineSearch, "DownloadLibrary": SettingWords.downloadLibrary, "ClearStream": SettingWords.streamed, "ClearCovers": SettingWords.covers, "ClearLyrics": SettingWords.lyricsCache, "MakeBackup": SettingWords.backUp, "RestoreBackup": SettingWords.restore, "CheckUpdate": L("Check for updates")][item["action"] as? String ?? ""]
+            return ["SyncLibrary": SettingWords.offlineSearch, "ClearDownloads": SettingWords.downloads, "ClearStream": SettingWords.streamed, "ClearCovers": SettingWords.covers, "ClearLyrics": SettingWords.lyricsCache, "MakeBackup": SettingWords.backUp, "RestoreBackup": SettingWords.restore, "CheckUpdate": L("Check for updates")][item["action"] as? String ?? ""]
         case "stored": return SettingWords.stored
         case "lyricsSource": return SettingWords.service(item["id"] as? String ?? "").name
         case "unsent": return SettingWords.unsent
@@ -271,7 +271,6 @@ struct SettingRow: View {
         case "LyricsSources":
             let n = item["sources"] as? Int ?? 0
             GroupRow(title, value: n == 0 ? SettingWords.lyricsSourcesNone : LP("settings_lyrics_sources_on", n, "%d on", "%d on"), arrow: true, indent: indent) { push(.settings("LyricsSources")) }.opacity(n == 0 ? 0.6 : 1)
-        case "Downloads": button(title, L("Remove them from the Downloads page."), L("Show")) { push(.downloads) }
         case "YourDevices": GroupRow(title, arrow: true) { push(.yourDevices) }
         default: EmptyView()
         }
@@ -281,14 +280,20 @@ struct SettingRow: View {
         let what = item["action"] as? String ?? "", bytes = Size.words(item["bytes"] as? Int ?? 0)
         switch what {
         case "SyncLibrary": button(title, Nori.shared.indexStopped ?? indexed, item["syncing"] as? Bool == true ? SettingWords.updating : SettingWords.update, wrong: Nori.shared.indexStopped != nil) { run(what) }
-        case "DownloadLibrary":
-            let detail = switch item["libraryDownload"] as? String {
-            case "Account": L("Download the songs currently in your account library.")
-            case "SignIn": L("Sign in to download your library.")
-            case "Unsupported": L("Whole-library downloads are unavailable for this profile.")
-            default: row["enabled"] as? Bool == false ? L("Update Offline search first, under Library.") : SettingWords.downloadLibraryDetail
+        case "ClearDownloads":
+            button(title, L("Downloaded songs for this profile."), clearingDownloads ? L("Clearing…") : clear) {
+                let profile = Nori.shared.changes.profile
+                Nori.shared.question = Question(title: L("Clear downloads?"), text: L("This removes downloads for this profile, cancels pending downloads and turns off automatic downloads. Your library stays intact."), yes: SettingWords.clear, no: Say.cancel, destructive: true) {
+                    clearingDownloads = true
+                    Task {
+                        defer { clearingDownloads = false }
+                        guard Nori.shared.changes.profile == profile else { return }
+                        _ = try? await Ask.settingsDo(what).answer()
+                        changed()
+                    }
+                }
             }
-            button(title, detail, Say.download) { run(what) }
+            .disabled(clearingDownloads)
         case "ClearStream": button(title, SettingWords.streamedDetail, clear) { run(what) }
         case "ClearCovers": button(title, SettingWords.coversDetail, clear) { run(what) }
         case "ClearLyrics":

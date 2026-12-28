@@ -15,6 +15,9 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -60,7 +63,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.nori.music.app.R
 import dev.nori.music.app.vm.ActionsViewModel
+import dev.nori.music.ffi.settings.LibraryDownload
 import dev.nori.music.downloads.DownloadMark
 import dev.nori.music.downloads.DownloadPhase
 import dev.nori.music.downloads.processing
@@ -402,6 +407,80 @@ internal fun PageStopButton(
     ) {
         DownloadRing(progressFlow, 24.dp, 1.5.dp, track, ink, plain)
         Box(Modifier.size(7.dp).background(ink, RoundedCornerShape(1.5.dp)))
+    }
+}
+
+@Composable
+internal fun LibraryDownloadsMenu(actions: ActionsViewModel) {
+    val nav = LocalNav.current
+    val current by actions.libraryDownloads.collectAsStateWithLifecycle()
+    val state = current ?: return
+    var menu by remember(state.profile) { mutableStateOf(false) }
+    var review by remember(state) { mutableStateOf(false) }
+    val title = words(R.string.library_downloads)
+    Box {
+        GlyphButton(Iconoir.MoreHoriz, say.more, Modifier.testTag("downloads-more"), quiet = true) { menu = true }
+        if (state.automatic) {
+            Box(Modifier.align(Alignment.TopEnd).padding(top = 10.dp, end = 8.dp).size(6.dp).background(MaterialTheme.colorScheme.primary, PillShape))
+        }
+        NoriPopover(menu, { menu = false }) {
+            PopoverItem(title, chosen = state.automatic, icon = Iconoir.AlbumList) { menu = false; review = true }
+            PopoverItem(words(R.string.settings_section_storage), icon = Iconoir.Download) { menu = false; nav.settingsGroup("data") }
+        }
+    }
+    NoriSheet(state.takeIf { review }, { review = false }) { shown ->
+        LibraryDownloadsSheet(actions, shown, title) { review = false }
+    }
+}
+
+@Composable
+private fun LibraryDownloadsSheet(actions: ActionsViewModel, state: ActionsViewModel.LibraryDownloads, title: String, close: () -> Unit) {
+    val available = state.mode == LibraryDownload.ACCOUNT || state.mode == LibraryDownload.INDEXED
+    val detail = words(when (state.mode) {
+        LibraryDownload.ACCOUNT -> R.string.settings_download_account
+        LibraryDownload.INDEXED -> R.string.settings_download_library_detail
+        LibraryDownload.NEEDS_INDEX -> R.string.settings_download_library_unindexed
+        LibraryDownload.SIGN_IN -> R.string.settings_download_sign_in
+        LibraryDownload.UNSUPPORTED -> R.string.settings_download_unsupported
+    })
+    var review by remember(state) { mutableStateOf<ActionsViewModel.LibraryReview?>(null) }
+    var automatic by remember(state) { mutableStateOf(state.automatic) }
+    LaunchedEffect(state) {
+        if (available) review = actions.reviewLibraryDownloads(state.profile)
+    }
+    val batch = review
+    val stopping = state.automatic && !automatic
+    val canStart = batch?.start != null && (!batch.empty || automatic != state.automatic)
+    Column(Modifier.windowInsetsPadding(gestureBarRoom).verticalScroll(rememberScrollState())) {
+        SheetTitle(title)
+        if (available && batch == null) {
+            LoadingDots(Modifier.padding(horizontal = Space.gutter, vertical = Space.tight))
+        } else {
+            Text(
+                batch?.detail ?: detail, Modifier.padding(horizontal = Space.gutter),
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (batch?.start != null || state.automatic) {
+            Spacer(Modifier.height(Space.tight))
+            Hairline(startIndent = Space.gutter, endIndent = Space.gutter)
+            GroupRow(
+                words(R.string.download_new_songs_automatically), { automatic = !automatic },
+                Modifier.padding(horizontal = SHEET_SIDE), subtitle = words(R.string.settings_server_wifi_only),
+                divider = false, wrapTitle = true,
+            ) { NoriSwitch(automatic, null) }
+        }
+        Row(Modifier.align(Alignment.End).padding(end = Space.tight), verticalAlignment = Alignment.CenterVertically) {
+            TextAction(if (canStart || stopping) say.cancel else say.close, close)
+            if (stopping) {
+                PillButton(say.homeOfflineOff, null, { close(); actions.stopAutomaticDownloads(state.profile) }, prominent = true)
+            } else if (canStart) {
+                PillButton(
+                    if (batch.empty) say.save else words(R.string.download_now), null,
+                    { close(); batch.start.invoke(automatic) }, Modifier.testTag("download-ask-yes"), prominent = true,
+                )
+            }
+        }
     }
 }
 

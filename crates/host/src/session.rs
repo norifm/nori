@@ -147,6 +147,9 @@ pub enum Note {
 pub enum Chore {
     SyncLibrary,
     DownloadLibrary,
+    KeepLibrary,
+    StopKeepingLibrary,
+    ClearDownloads,
     ClearStream,
     ClearCovers,
     ClearLyrics,
@@ -528,7 +531,7 @@ pub struct Parts {
 }
 
 enum DownloadRequest {
-    Account(Arc<nori_core::transfers::AccountDownloads>),
+    Account(Arc<nori_core::transfers::AccountDownloads>, bool),
     Songs(Vec<Song>),
     Playlist(String, Vec<Song>),
     Retry(Vec<ItemKey>),
@@ -1099,6 +1102,11 @@ impl Handle {
                 out(Said::Note(Note::Indexing));
             }
             let synced = if automatic { block_on(me.client.sync_automatic(me.offline)) } else { block_on(me.client.sync_library()) };
+            if synced.is_ok() && !me.offline && me.rules().indexed && me.core.auto_download_library() {
+                if let Ok(queued) = block_on(me.client.sync_library_downloads()) {
+                    me.kept_changed(nori_core::transfers::KeptChange { queued, gone: Vec::new() }, MobileData::Unapproved);
+                }
+            }
             drop(counted);
             out(Said::Syncing);
             match synced {
@@ -1633,7 +1641,7 @@ impl Handle {
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let metered = self.client.metered();
         let size = match &request {
-            DownloadRequest::Account(batch) => batch.ask(self.store.as_ref().and_then(|s| crate::free_bytes(&s.download_dir()))),
+            DownloadRequest::Account(batch, _) => batch.ask(self.store.as_ref().and_then(|s| crate::free_bytes(&s.download_dir()))),
             DownloadRequest::Songs(songs) | DownloadRequest::Playlist(_, songs) => {
                 let free = self.store.as_ref().and_then(|s| crate::free_bytes(&s.download_dir()));
                 self.core.download_ask(songs.clone(), free)
@@ -1658,8 +1666,11 @@ impl Handle {
     fn download_now(&self, request: DownloadRequest, mobile: MobileData) {
         let queued = match request {
             DownloadRequest::Playlist(id, songs) => return self.download_playlist_now(id, songs, mobile),
-            DownloadRequest::Account(batch) => match batch.queue() {
-                Ok(queued) => Ok(queued),
+            DownloadRequest::Account(batch, automatic) => match batch.queue(automatic) {
+                Ok(queued) => {
+                    (self.out)(Said::Working);
+                    Ok(queued)
+                }
                 Err(e) => return self.note(Note::SongsFailed(e)),
             },
             DownloadRequest::Songs(songs) => self.core.download_queue(songs),
@@ -1928,21 +1939,23 @@ impl Handle {
     }
 
     fn downloads_removed(&self, ids: &[ItemKey]) {
+        if let Err(e) = self.remove_files(ids) {
+            nori_core::alog::info(&format!("removing downloads: {e}"));
+        }
+    }
+
+    fn remove_files(&self, ids: &[ItemKey]) -> Result<(), nori_core::CoreError> {
         if ids.is_empty() {
-            return;
+            return Ok(());
         }
         let names = ids.iter().map(|id| self.core.download_name(id)).collect::<Vec<_>>();
         if let Some(store) = &self.store {
-            if let Err(e) = store.delete_downloads(&names) {
-                nori_core::alog::info(&format!("removing downloads: {e}"));
-                return;
-            }
+            store.delete_downloads(&names).map_err(|e| nori_core::CoreError::Db { reason: e.to_string() })?;
         }
-        match self.core.download_settle(ids.to_vec(), vec![false; ids.len()]) {
-            Ok(()) => self.downloads_stopped(ids),
-            Err(e) => nori_core::alog::info(&format!("removing downloads: {e}")),
-        }
+        self.core.download_settle(ids.to_vec(), vec![false; ids.len()])?;
+        self.downloads_stopped(ids);
         self.keep_download_covers();
+        Ok(())
     }
 
     /// Sets a setting by name and applies its effects, as Android's player does. None if no such setting.
@@ -2451,24 +2464,36 @@ impl Handle {
     pub fn action(&self, chore: Chore) {
         match chore {
             Chore::SyncLibrary => return self.sync(),
-            Chore::DownloadLibrary => {
-                use nori_core::settings_pages::LibraryDownload;
-                match self.rules().library_download {
-                    LibraryDownload::Account => return match block_on(self.client.clone().prepare_account_downloads()) {
-                        Ok(Some(batch)) => self.request_download(DownloadRequest::Account(batch)),
-                        Ok(None) => self.note(Note::Downloading(0)),
-                        Err(e) => self.note(Note::SongsFailed(e)),
-                    },
-                    LibraryDownload::SignIn | LibraryDownload::Unsupported => return,
-                    LibraryDownload::Indexed => {}
-                }
-                return match self.core.download_queue_library() {
-                    Ok(queued) => {
-                        self.start_downloads(&queued, MobileData::Unapproved);
-                        self.note(queued_note(&queued));
+            Chore::DownloadLibrary | Chore::KeepLibrary => {
+                return match block_on(self.client.clone().prepare_account_downloads()) {
+                    Ok(batch) => {
+                        let empty = batch.is_empty();
+                        let request = DownloadRequest::Account(batch, chore == Chore::KeepLibrary);
+                        if empty {
+                            self.download_now(request, MobileData::Unapproved);
+                        } else {
+                            self.request_download(request);
+                        }
                     }
-                    Err(e) => self.note(Note::DownloadFailed(e)),
+                    Err(e) => self.note(Note::SongsFailed(e)),
                 };
+            }
+            Chore::StopKeepingLibrary => {
+                self.core.stop_library_downloads();
+                return (self.out)(Said::Working);
+            }
+            Chore::ClearDownloads => {
+                self.download_asked.lock().take();
+                let result = block_on(self.core.downloads_to_clear()).and_then(|ids| {
+                    if let Some(d) = &self.downloader {
+                        d.stop(&ids);
+                    }
+                    self.remove_files(&ids)
+                });
+                (self.out)(Said::Working);
+                if let Err(e) = result {
+                    return self.note(Note::DownloadFailed(e));
+                }
             }
             Chore::ClearStream => {
                 if let Some(store) = &self.store {
@@ -3872,6 +3897,29 @@ mod tests {
         d.wait();
         assert_eq!(requests(), (6, 8), "the two remaining failures were approved");
         assert_eq!(s.core.download_counts().pending, 2, "stopping a row during confirmation sticks");
+        s.close();
+    }
+
+    #[test]
+    fn clear_downloads_removes_finished_files_and_pending_group_rows() {
+        let dir = nori_testdir::TempDir::new("host-clear-downloads");
+        let (queue, group) = saved_group(dir.path());
+        let s = Session::open(Open { offline: true, ..test_open(queue, dir.path(), group, Box::new(test_card::Card::new())) }).unwrap();
+        let songs = ["nd1", "nd2"].map(|source| Song { source: Some(source.into()), id: "same".into(), ..Default::default() });
+        let queued = s.core.download_queue(songs.to_vec()).unwrap();
+        assert_eq!(queued.fresh.len(), 2);
+        let done = queued.fresh[0].clone();
+        let store = s.store.as_ref().unwrap();
+        let file = store.download_path(&s.core.download_name(&done));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, b"saved").unwrap();
+        s.core.download_settle(vec![done], vec![true]).unwrap();
+        assert!(s.core.has_downloads());
+        s.action(Chore::ClearDownloads);
+        assert!(!file.exists());
+        assert!(!s.core.has_downloads());
+        assert!(s.core.download_ids(true).unwrap().is_empty());
+        assert!(s.core.download_ids(false).unwrap().is_empty());
         s.close();
     }
 

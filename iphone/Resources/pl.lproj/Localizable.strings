@@ -259,6 +259,7 @@
 "Choosing a song" = "Wybór utworu";
 "Clear" = "Wyczyść";
 "Clear all" = "Wyczyść wszystko";
+"Clear downloads?" = "Wyczyścić pobrane utwory?";
 "Clear history" = "Wyczyść historię";
 "Clear the covers. They are fetched again when needed" = "Wyczyść okładki. Zostaną pobrane ponownie w razie potrzeby";
 "Clear the history?" = "Wyczyścić historię?";
@@ -379,6 +380,7 @@
 "Download all" = "Pobierz wszystko";
 "Download everything" = "Pobierz wszystko";
 "Download failed" = "Pobieranie nieudane";
+"Download new songs automatically" = "Automatycznie pobieraj nowe utwory";
 "Download on mobile data" = "Pobierz przez sieć komórkową";
 "Download on mobile data?" = "Pobrać przez sieć komórkową?";
 "Download queue" = "Kolejka pobierania";
@@ -387,6 +389,7 @@
 "Download the songs currently in your account library." = "Pobierz utwory, które są teraz w bibliotece na Twoim koncie.";
 "Download the whole library" = "Pobierz całą bibliotekę";
 "Downloaded" = "Pobrane";
+"Downloaded songs for this profile." = "Utwory pobrane na tym profilu.";
 "Downloaded to your server if accepted" = "Po akceptacji pobierze się na twój serwer";
 "Downloading" = "Pobieranie";
 "Downloading %@" = "Pobieranie %@";
@@ -609,6 +612,7 @@
 "Libraries shown in nori. Tap one to hide it." = "Biblioteki widoczne w nori. Dotknij, aby ukryć.";
 "Library" = "Biblioteka";
 "Library and search" = "Biblioteka i wyszukiwanie";
+"Library downloads" = "Pobieranie biblioteki";
 "Library index" = "Indeks biblioteki";
 "Licenses" = "Licencje";
 "Light" = "Lekki";
@@ -986,7 +990,6 @@
 "Remove the %lld downloaded" = "Usuń pobrane (%lld)";
 "Remove the band" = "Usuń pasmo";
 "Remove the value from the rule." = "Usuń wartość z reguły.";
-"Remove them from the Downloads page." = "Usuń je na stronie Pobrane.";
 "Remove there" = "Usuń tam";
 "Removed “%@”" = "Usunięto „%@”";
 "Rename" = "Zmień nazwę";
@@ -1076,7 +1079,6 @@
 "Shared secret" = "Wspólny sekret";
 "Shares artist and song names" = "Udostępnia wykonawców i tytuły utworów";
 "Shares the app's log of the last day, what is playing and the settings you changed, to attach to an issue" = "Udostępnia dziennik aplikacji z ostatniego dnia, to, co gra, i zmienione ustawienia, do dołączenia do zgłoszenia";
-"Show" = "Pokaż";
 "Show all" = "Pokaż wszystko";
 "Show current song" = "Pokaż bieżący utwór";
 "Show profiles" = "Pokaż profile";
@@ -1311,6 +1313,7 @@
 "This profile syncs with %1$@. Sign in to that account." = "Ten profil synchronizuje się z %1$@. Zaloguj się na to konto.";
 "This profile syncs with another account. Sign in to that one." = "Ten profil synchronizuje się z innym kontem. Zaloguj się na nie.";
 "This profile’s plugin isn’t installed here." = "Wtyczka tego profilu nie jest tu zainstalowana.";
+"This removes downloads for this profile, cancels pending downloads and turns off automatic downloads. Your library stays intact." = "Usuniemy utwory pobrane na tym profilu, anulujemy oczekujące pobrania i wyłączymy automatyczne pobieranie. Twoja biblioteka pozostanie bez zmian.";
 "This repo isn’t nori’s. Its plugins can do what their pages say. Add it only if you trust it." = "To repozytorium nie należy do nori. Jego wtyczki mogą robić to, co piszą ich strony. Dodaj je tylko, jeśli mu ufasz.";
 "This server is set to Wi-Fi only." = "Ten serwer ma ustawione tylko Wi-Fi.";
 "This song could not be found." = "Nie znaleziono tego utworu.";

@@ -39,6 +39,7 @@ import SwiftUI
     /// Counts songs moving on: one started, was saved, failed or left.
     private(set) var turn = 0
     private(set) var read = false
+    @ObservationIgnored private var automatic = false
     @ObservationIgnored private var since: Int64 = 0
 
     /// Anything to show over the downloaded music.
@@ -80,7 +81,9 @@ import SwiftUI
             all[key] = Mark(phase: phase, percent: facts[safe: 0] ?? -1, speed: facts[safe: 1] ?? 0, left: facts[safe: 2] ?? -1)
         }
         let counts = (d["waiting"] as? Int ?? 0, d["failed"] as? Int ?? 0)
-        let moved = counts != (waiting, failed) || all.mapValues(\.phase) != marks.mapValues(\.phase)
+        let auto = d["automatic"] as? Bool == true
+        let moved = auto != automatic || counts != (waiting, failed) || all.mapValues(\.phase) != marks.mapValues(\.phase)
+        automatic = auto
         let next = (d["head"] as? [String: Any]).map(Downloads.head)
         if all != marks { marks = all }
         let fell = Set(all.filter { $0.value.phase == .failed }.keys)

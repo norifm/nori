@@ -274,10 +274,11 @@
     <string name="settings_download_account">Pobierz utwory, które są teraz w bibliotece na Twoim koncie.</string>
     <string name="settings_download_sign_in">Zaloguj się, aby pobrać swoją bibliotekę.</string>
     <string name="settings_download_unsupported">Na tym profilu nie można pobrać całej biblioteki.</string>
-    <string name="settings_download_library">Pobierz całą bibliotekę</string>
+    <string name="library_downloads">Pobieranie biblioteki</string>
     <string name="settings_download_library_detail">Każdy utwór, w jakości pobierania.</string>
     <string name="settings_download_library_unindexed">Najpierw zaktualizuj Wyszukiwanie offline w Bibliotece.</string>
-    <string name="settings_download">Pobierz</string>
+    <string name="download_now">Pobierz teraz</string>
+    <string name="download_new_songs_automatically">Automatycznie pobieraj nowe utwory</string>
     <string name="settings_cache_size">Limit pamięci podręcznej muzyki</string>
     <string name="settings_stored">Zapisane na tym urządzeniu</string>
     <string name="settings_removed_profile">Usunięty profil</string>
@@ -308,8 +309,9 @@
     <string name="settings_lyrics_cache">Teksty</string>
     <string name="settings_lyrics_cache_detail">Z internetu · %1$s. W razie potrzeby teksty zostaną pobrane ponownie.</string>
     <string name="settings_downloads">Pobrane</string>
-    <string name="settings_downloads_detail">Usuń je na stronie Pobrane.</string>
-    <string name="settings_show">Pokaż</string>
+    <string name="settings_downloads_detail">Utwory pobrane na tym profilu.</string>
+    <string name="settings_clear_downloads_title">Wyczyścić pobrane utwory?</string>
+    <string name="settings_clear_downloads_text">Usuniemy utwory pobrane na tym profilu, anulujemy oczekujące pobrania i wyłączymy automatyczne pobieranie. Twoja biblioteka pozostanie bez zmian.</string>
     <string name="settings_clear_lyrics_title">Wyczyścić pamięć tekstów?</string>
     <string name="settings_section_backup">Kopia zapasowa</string>
     <string name="settings_back_up">Utwórz kopię</string>

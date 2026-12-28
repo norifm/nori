@@ -540,7 +540,16 @@ class Library(
         withContext(Dispatchers.IO) { core.libraryFacetsIn(albums, scope) }
 
     suspend fun sync(automatic: Boolean = false): IngestStats = withContext(Dispatchers.IO) {
-        lifted { if (automatic) client.syncAutomatic(false) else client.syncLibrary() }
+        val owner = client
+        val stats = lifted { if (automatic) owner.syncAutomatic(false) else owner.syncLibrary() }
+        // A download failure must not turn a successful index refresh into a failed sync.
+        dev.nori.music.logged("download new library songs") {
+            if (clientNow() === owner && coreNow()?.autoDownloadLibrary() == true) {
+                val queued = owner.syncLibraryDownloads()
+                keptChanged(owner, dev.nori.music.ffi.transfers.KeptChange(queued, emptyList()))
+            }
+        }
+        stats
     }.also { stats ->
         if (stats != indexed) {
             indexed = stats

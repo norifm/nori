@@ -38,8 +38,7 @@ pub(crate) fn clearing(on: bool) {
 fn facts() -> PageFacts {
     let mut f = PageFacts { parts: parts(), storage_busy: CLEARING.load(std::sync::atomic::Ordering::Relaxed), ..PageFacts::default() };
     with_session(|s| {
-        f.library_download = s.rules().library_download;
-        f.indexed_songs = s.core.index_size().map_or(0, |i| i.songs);
+        f.has_downloads = s.core.has_downloads();
         f.syncing = s.syncing();
         f.stream_bytes = s.store.as_ref().map_or(0, |st| st.cache_bytes()) as i64;
         f.cover_bytes = s.covers.as_ref().map_or(0, |l| l.disk_bytes()) as i64;
@@ -87,7 +86,7 @@ fn row(r: &SettingsRow, state: &SettingsState, f: &PageFacts) -> Value {
                 A::ClearLyrics => f.lyrics_bytes,
                 _ => 0,
             };
-            json!({ "kind": "action", "action": format!("{action:?}"), "libraryDownload": format!("{:?}", f.library_download), "bytes": bytes, "index": index(), "syncing": f.syncing, "busy": f.storage_busy, "coversFailed": with_session(|s| s.core.index_size().ok().map(|i| i.pictures_failed)).flatten() })
+            json!({ "kind": "action", "action": format!("{action:?}"), "bytes": bytes, "index": index(), "syncing": f.syncing, "busy": f.storage_busy, "coversFailed": with_session(|s| s.core.index_size().ok().map(|i| i.pictures_failed)).flatten() })
         }
         RowItem::Stored => json!({ "kind": "stored", "profiles": downloads_by_profile(), "stream": f.stream_bytes, "covers": f.cover_bytes, "lyrics": f.lyrics_bytes }),
         RowItem::Server { index } => json!({ "kind": "server", "index": index }),

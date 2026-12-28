@@ -8834,6 +8834,7 @@ component RowMenu inherits IconButton {
     accessible-label: L10n.t("More");
     in property <[string]> options;
     in property <[string]> values;
+    in property <[Glyph]> icons;
     callback chosen(string);
     glyph: Icons.more-horiz;
     clicked => { menu.show(); }
@@ -8846,7 +8847,7 @@ component RowMenu inherits IconButton {
             option-rows := VerticalLayout {
                 padding: MenuShape.inset;
                 for o[i] in root.options: MenuRow {
-                    icon: o == "Remove" ? Icons.trash : o == "Edit" ? Icons.settings : Icons.edit-pencil;
+                    icon: i < root.icons.length ? root.icons[i] : o == "Remove" ? Icons.trash : o == "Edit" ? Icons.settings : Icons.edit-pencil;
                     text: o;
                     clicked => {
                         root.chosen(root.values[i]);
@@ -13092,6 +13093,11 @@ export component AppWindow inherits Window {
     in property <bool> menu-download;
     // Downloads: what is on its way ("4 to go · 1 failed"), the kind chips (All first, -1 All, 0 albums,
     // 1 artists, 2 songs, 3 playlists), and what is kept (songs in `songs`).
+    in property <bool> downloads-allowed;
+    in property <bool> downloads-automatic;
+    in property <string> downloads-explanation;
+    callback download-library();
+    callback open-storage();
     in property <string> downloads-line;
     // The queue while anything is unfinished: the song in flight of how many ("34 of 412", empty while
     // nothing arrives), its pace, how far all of it is (-1: no bar), and its lines, each list cut short.
@@ -13597,7 +13603,7 @@ export component AppWindow inherits Window {
     in-out property <bool> ask-open;
     in property <string> ask-title;
     in property <string> ask-note;
-    in property <string> ask-name;
+    in-out property <string> ask-name;
     in property <string> ask-button;
     // A second answer beside the button, sent as `setting-typed(ask-other-name, "")`; none when empty.
     in property <string> ask-other;
@@ -17126,7 +17132,31 @@ export component AppWindow inherits Window {
                             padding-top: Chrome.top-room + 8px;
                             padding-bottom: 22px;
                             spacing: 2px;
-                            PageTitle { text: L10n.t("Downloads"); }
+                            HorizontalLayout {
+                                PageTitle {
+                                    horizontal-stretch: 1;
+                                    text: L10n.t("Downloads");
+                                }
+                                if root.downloads-explanation != "": RowMenu {
+                                    y: (parent.height - self.height) / 2;
+                                    quiet: true;
+                                    options: [L10n.t("Library downloads"), L10n.t("Storage")];
+                                    values: ["library", "storage"];
+                                    icons: [Icons.album-list, Icons.download];
+                                    chosen(value) => {
+                                        if value == "library" { root.download-library(); }
+                                        else { root.open-storage(); }
+                                    }
+                                    if root.downloads-automatic: Rectangle {
+                                        x: parent.width - self.width;
+                                        y: 4px;
+                                        width: 6px;
+                                        height: 6px;
+                                        border-radius: 3px;
+                                        background: Theme.accent;
+                                    }
+                                }
+                            }
                             if !root.downloads-unfinished: Text {
                                 text: root.downloads-line;
                                 color: Theme.dim;
@@ -20315,6 +20345,24 @@ export component AppWindow inherits Window {
                     wrap: word-wrap;
                 }
             }
+            if root.ask-name == "download-library" || root.ask-name == "keep-library" || root.ask-name == "stop-keeping-library": HorizontalLayout {
+                spacing: 12px;
+                Text {
+                    horizontal-stretch: 1;
+                    text: L10n.t("Download new songs automatically");
+                    color: Theme.text;
+                    font-size: 14px;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                }
+                auto-library := Toggle {
+                    on: root.ask-name == "keep-library";
+                    enabled: root.downloads-allowed || self.on;
+                    toggled(v) => {
+                        root.ask-name = v ? "keep-library" : root.downloads-automatic ? "stop-keeping-library" : "download-library";
+                    }
+                }
+            }
             if root.ask-field: Field {
                 height: 34px;
                 border-radius: 8px;
@@ -20350,7 +20398,8 @@ export component AppWindow inherits Window {
                     }
                 }
                 Capsule {
-                    text: root.ask-button;
+                    text: root.ask-name == "stop-keeping-library" ? L10n.t("Turn off") : root.ask-button;
+                    enabled: root.ask-name != "keep-library" || root.downloads-allowed;
                     clicked => {
                         root.ask-open = root.ask-stays;
                         root.setting-typed(root.ask-name, root.ask-text);

@@ -141,7 +141,7 @@ pub enum SettingsLink {
 pub enum SettingsAction {
     SyncLibrary,
     DownloadFolder,
-    DownloadLibrary,
+    ClearDownloads,
     ClearStream,
     ClearCovers,
     ClearLyrics,
@@ -215,6 +215,7 @@ pub struct SettingsSection {
 pub enum LibraryDownload {
     #[default]
     Indexed,
+    NeedsIndex,
     Account,
     SignIn,
     Unsupported,
@@ -230,9 +231,7 @@ pub struct PageFacts {
     pub car: bool,
     /// The active server's music folders, by id.
     pub folders: Vec<String>,
-    /// Songs in the offline index.
-    pub indexed_songs: u32,
-    pub library_download: LibraryDownload,
+    pub has_downloads: bool,
     pub syncing: bool,
     pub stream_bytes: i64,
     pub cover_bytes: i64,
@@ -599,12 +598,7 @@ impl Page<'_> {
             buffering.push(self.setting("songsAheadMobile").under());
         }
         buffering.push(self.setting("cacheMb"));
-        let can_download = match f.library_download {
-            LibraryDownload::Indexed => f.indexed_songs > 0,
-            LibraryDownload::Account => true,
-            LibraryDownload::SignIn | LibraryDownload::Unsupported => false,
-        };
-        let mut downloads = vec![self.setting("download"), self.setting("bridgeOffline"), row(RowItem::Action { action: SettingsAction::DownloadFolder }), row(RowItem::Action { action: SettingsAction::DownloadLibrary }).enabled(can_download)];
+        let mut downloads = vec![self.setting("download"), self.setting("bridgeOffline"), row(RowItem::Action { action: SettingsAction::DownloadFolder })];
         if self.client == SettingsClient::Iphone {
             downloads.retain(|r| r.item != RowItem::Action { action: SettingsAction::DownloadFolder });
         }
@@ -619,8 +613,8 @@ impl Page<'_> {
             clear(SettingsAction::ClearCovers, f.cover_bytes),
             clear(SettingsAction::ClearLyrics, f.lyrics_bytes),
         ];
-        if self.phone() {
-            storage.push(row(RowItem::Link { to: SettingsLink::Downloads }));
+        if f.parts.contains(&SettingsPart::Downloads) {
+            storage.push(row(RowItem::Action { action: SettingsAction::ClearDownloads }).enabled(!f.storage_busy && f.has_downloads));
         }
         let backup = vec![row(RowItem::Action { action: SettingsAction::MakeBackup }), row(RowItem::Action { action: SettingsAction::RestoreBackup })];
         vec![(SectionId::Streaming, streaming), (SectionId::Buffering, buffering), (SectionId::Downloads, downloads), (SectionId::Storage, storage), (SectionId::Backup, backup)]
@@ -713,13 +707,13 @@ mod tests {
     }
 
     #[test]
-    fn download_library_uses_the_profiles_source() {
-        for (library_download, indexed_songs, enabled) in [(LibraryDownload::Account, 0, true), (LibraryDownload::SignIn, 23, false), (LibraryDownload::Unsupported, 23, false), (LibraryDownload::Indexed, 0, false), (LibraryDownload::Indexed, 1, true)] {
-            let f = PageFacts { library_download, indexed_songs, ..facts() };
+    fn clearing_downloads_requires_a_download_and_idle_storage() {
+        for (has_downloads, storage_busy, enabled) in [(true, false, true), (true, true, false), (false, false, false)] {
+            let f = PageFacts { has_downloads, storage_busy, ..facts() };
             for client in [SettingsClient::Phone, SettingsClient::Iphone, SettingsClient::Desktop, SettingsClient::Terminal] {
                 let rows = every_row(client, &StoredPrefs::default(), &f);
-                let row = rows.iter().find(|r| r.item == RowItem::Action { action: SettingsAction::DownloadLibrary }).unwrap();
-                assert_eq!(row.enabled, enabled, "{client:?} {library_download:?}");
+                let row = rows.iter().find(|r| r.item == RowItem::Action { action: SettingsAction::ClearDownloads }).unwrap();
+                assert_eq!(row.enabled, enabled, "{client:?}");
             }
         }
     }

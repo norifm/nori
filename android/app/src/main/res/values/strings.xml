@@ -312,10 +312,11 @@
     <string name="settings_download_account">Download the songs currently in your account library.</string>
     <string name="settings_download_sign_in">Sign in to download your library.</string>
     <string name="settings_download_unsupported">Whole-library downloads are unavailable for this profile.</string>
-    <string name="settings_download_library">Download the whole library</string>
+    <string name="library_downloads">Library downloads</string>
     <string name="settings_download_library_detail">Every song, at the download quality.</string>
     <string name="settings_download_library_unindexed">Update Offline search first, under Library.</string>
-    <string name="settings_download">Download</string>
+    <string name="download_now">Download now</string>
+    <string name="download_new_songs_automatically">Download new songs automatically</string>
     <string name="settings_cache_size">Space for streamed music</string>
     <string name="settings_stored">Stored on this device</string>
     <string name="settings_removed_profile">A removed profile</string>
@@ -341,8 +342,9 @@
     <string name="settings_lyrics_cache">Lyrics</string>
     <string name="settings_lyrics_cache_detail">%1$s from the web. Fetched again when needed.</string>
     <string name="settings_downloads">Downloads</string>
-    <string name="settings_downloads_detail">Remove them from the Downloads page.</string>
-    <string name="settings_show">Show</string>
+    <string name="settings_downloads_detail">Downloaded songs for this profile.</string>
+    <string name="settings_clear_downloads_title">Clear downloads?</string>
+    <string name="settings_clear_downloads_text">This removes downloads for this profile, cancels pending downloads and turns off automatic downloads. Your library stays intact.</string>
     <string name="settings_clear_lyrics_title">Clear the lyrics cache?</string>
     <!-- A backup: the settings, sound profiles and plugins in one file, locked with a password (nori-backup). -->
     <string name="settings_section_backup">Backup</string>

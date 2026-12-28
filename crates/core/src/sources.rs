@@ -2428,7 +2428,7 @@ pub(crate) mod tests {
     #[test]
     fn download_library_queues_every_members_index() {
         let (_dir, g) = indexed_group();
-        let mut queued: Vec<String> = g.core.download_queue_library().unwrap().fresh.iter().map(|k| k.text().into_owned()).collect();
+        let mut queued: Vec<String> = block(g.clone().prepare_account_downloads()).unwrap().queue(false).unwrap().fresh.iter().map(|k| k.text().into_owned()).collect();
         queued.sort();
         let key = |source: &str, id: &str| ItemKey { source: Some(source.into()), id: id.into() }.text().into_owned();
         let mut want = vec![key("a", "1"), key("a", "2"), key("b", "1"), key("b", "9")];

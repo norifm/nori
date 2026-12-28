@@ -2622,6 +2622,7 @@ pub enum Target {
     Setting(String),
     /// AutoMix or autofill of the queue shown, on the device playing it.
     QueueSetting(String),
+    DownloadsMenu,
     DownloadLocation,
     MoveDownloads(Option<String>),
     /// A new group's name.
@@ -2776,7 +2777,7 @@ impl Target {
         match self {
             Target::Setting(name) => Some(Cmd::Setting(name, value)),
             Target::QueueSetting(name) => Some(Cmd::QueueSetting(name, value)),
-            Target::DownloadLocation | Target::MoveDownloads(_) => None,
+            Target::DownloadsMenu | Target::DownloadLocation | Target::MoveDownloads(_) => None,
             Target::Device => Some(Cmd::Device(value)),
             Target::Preset => value.parse().ok().map(|i| Cmd::Sound(SoundToolCmd::Preset(i))),
             Target::SoundProfile => value.strip_prefix(SOUND_PROFILE).map(|name| Cmd::LoadSoundProfile(name.to_string())),
@@ -2963,6 +2964,7 @@ pub enum Button {
     AboutLink(usize),
     /// Star the playing song.
     StarSong,
+    DownloadsMenu,
     Help,
     Connect,
     /// The login's way to Settings › Plugins.
@@ -4139,6 +4141,9 @@ impl App {
                 self.say(text, false);
             }
             Msg::Indexed(text) => {
+                if self.view == View::Downloads {
+                    self.cmds.push(Cmd::Load(Req::Downloads));
+                }
                 self.say(text, false);
                 self.library_changed();
                 if self.settings.facts_asked {
@@ -4166,12 +4171,23 @@ impl App {
             // A page or list on screen, read again.
             Msg::Reload(Req::Work) => {
                 self.cmds.push(Cmd::Load(Req::Work));
+                // Recheck the active profile before offering Clear when Settings next opens.
+                if self.view != View::Settings {
+                    self.settings.facts_asked = false;
+                }
                 // Many downloads are removed on a thread of their own, which says so once it is done.
                 if self.view == View::Downloads {
                     self.cmds.push(Cmd::Load(Req::Downloads));
                 }
                 if let Some(songs) = self.page().and_then(Page::songs).filter(|s| !s.is_empty()) {
                     self.cmds.push(Cmd::ReadDownloads(songs.iter().map(nori_core::Keyed::key).collect()));
+                }
+            }
+            Msg::Reload(Req::Facts) => {
+                if self.view == View::Settings {
+                    self.cmds.push(Cmd::Load(Req::Facts));
+                } else {
+                    self.settings.facts_asked = false;
                 }
             }
             Msg::Reload(Req::Sync) => {
@@ -5924,6 +5940,7 @@ impl App {
                                     self.cmds.push(if value == "card" { Cmd::SupportCard } else { Cmd::SupportMonthly { stop: value == "stop" } });
                                     None
                                 }
+                                Target::DownloadsMenu => self.downloads_menu_picked(&value),
                                 Target::MoveDownloads(parent) => {
                                     self.set_download_location(parent, value == "move");
                                     None
@@ -6560,6 +6577,15 @@ impl App {
                 Some(o) => self.overlay = Some(o),
                 None => self.dirty = false,
             },
+            Action::DownloadsMenu => {
+                if self.view == View::Downloads && self.pages.is_empty() && !self.full && self.downloads.ready().is_some() {
+                    self.overlay = Some(Overlay::Picker {
+                        title: tr("Downloads").into(),
+                        options: vec![(tr("Library downloads").into(), "library".into()), (tr("Storage").into(), "storage".into())],
+                        sel: Sel::default(), target: Target::DownloadsMenu,
+                    });
+                }
+            }
             Action::Menu => self.open_menu(),
             Action::Undo if self.queue_in_focus() => self.cmds.push(Cmd::Undo),
             Action::Undo => self.dirty = false,
@@ -8141,6 +8167,41 @@ impl App {
         }
     }
 
+    fn downloads_menu_picked(&mut self, value: &str) -> Option<Overlay> {
+        if value == "storage" {
+            let data = crate::settings_view::Gid::Core(nori_core::settings_pages::SettingsPage::Data);
+            let group = crate::settings_view::groups().position(|g| g.id == data)?;
+            while self.settings.leave() {}
+            self.go(View::Settings);
+            self.settings.pages(&self.prefs);
+            self.settings.jump(group);
+            return None;
+        }
+        let d = self.downloads.ready()?;
+        if d.automatic {
+            return Some(Overlay::Confirm {
+                title: tr("Library downloads").into(),
+                lines: vec![tr("Download new songs automatically").into()],
+                yes: tr("Turn off").into(),
+                cmd: Box::new(Cmd::Action(Chore::StopKeepingLibrary)),
+                other: None, scroll: 0, link: None,
+            });
+        }
+        let (allowed, explanation) = crate::settings_view::library_download(d.mode);
+        if !allowed {
+            self.say(explanation, false);
+            return None;
+        }
+        Some(Overlay::Confirm {
+            title: tr("Download the whole library").into(),
+            lines: vec![explanation.into()],
+            yes: tr("Download now").into(),
+            cmd: Box::new(Cmd::Action(Chore::DownloadLibrary)),
+            other: Some((tr("Download new songs automatically").into(), Box::new(Cmd::Action(Chore::KeepLibrary)))),
+            scroll: 0, link: None,
+        })
+    }
+
     /// Stops every unfinished download, asking first when there are several (the core's `stop_all_asks`).
     fn stop_all_downloads(&mut self) {
         let unfinished = self.downloads.ready().map_or(0, |d| d.unfinished());
@@ -8806,6 +8867,7 @@ impl App {
                     self.star(Starrable::Song, id, listed);
                 }
             }
+            Button::DownloadsMenu => self.do_action(Action::DownloadsMenu),
             Button::Help => self.do_action(Action::Help),
             Button::Connect => self.connect(AfterAdding::Remind),
             Button::LoginSignIn => self.connect(AfterAdding::SignIn),

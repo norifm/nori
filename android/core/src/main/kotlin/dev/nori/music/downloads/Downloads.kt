@@ -864,14 +864,26 @@ class Downloads(
         return result
     }
 
-    suspend fun downloadAccount(owner: Client, batch: dev.nori.music.ffi.AccountDownloads): DownloadSubmission = submit {
-        val opening = DownloadsJni.opening
-        if (opening == null || opening.core !== coreNow() || clientOf() !== owner) DownloadSubmission(0)
-        else queued(batch.queue(), opening.handle)
+    // A preference can change even when no songs were queued or removed.
+    private val libraryVersion = MutableStateFlow(0L)
+    val libraryChanges: StateFlow<Long> = libraryVersion
+
+    suspend fun stopAutomatic(owner: Core) = withContext(Dispatchers.IO) {
+        if (coreNow() === owner) {
+            owner.stopLibraryDownloads()
+            libraryVersion.update { it + 1 }
+        }
     }
 
-    /** Every song of the offline index, in one call to the core; sync the library first so the index is complete. */
-    suspend fun downloadLibrary(): DownloadSubmission = submit { queued(core.downloadQueueLibrary()) }
+    suspend fun downloadLibrary(owner: Client, batch: dev.nori.music.ffi.AccountDownloads, automatic: Boolean): DownloadSubmission = submit {
+        val opening = DownloadsJni.opening
+        if (opening == null || opening.core !== coreNow() || clientOf() !== owner) DownloadSubmission(0)
+        else {
+            val result = batch.queue(automatic)
+            if (automatic) libraryVersion.update { it + 1 }
+            queued(result, opening.handle)
+        }
+    }
 
     // A submission finishes even if its caller leaves the screen after the queue has been written.
     private suspend fun submit(queue: suspend () -> DownloadSubmission): DownloadSubmission =
@@ -956,6 +968,28 @@ class Downloads(
         io.execute {
             if (!forget(names)) return@execute
             for (id in ids) settle(h, id, false)
+            keepCovers()
+        }
+    }
+
+    /** Clear this opening only. Keep the rows until their files (including legacy names) are gone. */
+    suspend fun clear(owner: Core) = withContext(NonCancellable + Dispatchers.IO) {
+        val opening = DownloadsJni.opening
+        if (opening?.core !== owner || coreNow() !== owner) return@withContext
+        val h = opening.handle
+        val ids = owner.downloadsToClear()
+        libraryVersion.update { it + 1 }
+        if (ids.isEmpty()) return@withContext
+        val names = ids.map { DownloadsJni.name(h, it.source, it.id) ?: return@withContext }
+        withContext(Dispatchers.Main.immediate) {
+            if (h == DownloadsJni.h) waiting.drop(ids)
+        }
+        if (!forget(names)) return@withContext
+        owner.downloadSettle(ids, List(ids.size) { false })
+        if (h == DownloadsJni.h) {
+            for (id in ids) progress.remove(id)
+            uncounted(ids, h)
+            publish()
             keepCovers()
         }
     }

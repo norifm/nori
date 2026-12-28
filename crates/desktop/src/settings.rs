@@ -110,6 +110,7 @@ fn appearance_pick(p: &StoredPrefs) -> i32 {
 /// Non-setting facts the pages show (sizes, counts, devices).
 #[derive(Default, Clone)]
 pub struct Facts {
+    pub has_downloads: bool,
     pub indexed: (u32, u32, u32),
     /// Whether the server was asked for `folders`; before, those known last stay.
     pub asked: bool,
@@ -368,13 +369,27 @@ impl Act {
 
 pub use nori_host::session::Chore;
 
-const CHORES: [Chore; 5] = [Chore::SyncLibrary, Chore::DownloadLibrary, Chore::ClearStream, Chore::ClearCovers, Chore::ClearLyrics];
+pub fn library_download(mode: settings_pages::LibraryDownload) -> (bool, &'static str) {
+    let enabled = matches!(mode, settings_pages::LibraryDownload::Account | settings_pages::LibraryDownload::Indexed);
+    (enabled, match mode {
+        settings_pages::LibraryDownload::Account => tr("Download the songs currently in your account library."),
+        settings_pages::LibraryDownload::SignIn => tr("Sign in to download your library."),
+        settings_pages::LibraryDownload::Unsupported => tr("Whole-library downloads are unavailable for this profile."),
+        settings_pages::LibraryDownload::Indexed => tr("Every song, at the download quality."),
+        settings_pages::LibraryDownload::NeedsIndex => tr("Update Offline search first, under Library."),
+    })
+}
+
+const CHORES: [Chore; 8] = [Chore::SyncLibrary, Chore::DownloadLibrary, Chore::KeepLibrary, Chore::StopKeepingLibrary, Chore::ClearDownloads, Chore::ClearStream, Chore::ClearCovers, Chore::ClearLyrics];
 
 /// A chore's row name in the UI.
-fn chore_name(c: Chore) -> &'static str {
+pub fn chore_name(c: Chore) -> &'static str {
     match c {
         Chore::SyncLibrary => "sync-library",
         Chore::DownloadLibrary => "download-library",
+        Chore::KeepLibrary => "keep-library",
+        Chore::StopKeepingLibrary => "stop-keeping-library",
+        Chore::ClearDownloads => "clear-downloads",
         Chore::ClearStream => "clear-stream",
         Chore::ClearCovers => "clear-covers",
         Chore::ClearLyrics => "clear-lyrics",
@@ -766,13 +781,7 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
                     options.push((tr("Choose folder…").into(), String::new()));
                     Row { kind: CHOICE, name: DOWNLOAD_FOLDER.into(), title: tr("Download location").into(), chosen: Some(i32::from(p.download_folders.selected.is_some())), options, enabled, ..Default::default() }
                 }
-                SettingsAction::DownloadLibrary => action(tr("Download the whole library"), match f.rules.library_download {
-                    settings_pages::LibraryDownload::Account => tr("Download the songs currently in your account library."),
-                    settings_pages::LibraryDownload::SignIn => tr("Sign in to download your library."),
-                    settings_pages::LibraryDownload::Unsupported => tr("Whole-library downloads are unavailable for this profile."),
-                    settings_pages::LibraryDownload::Indexed if enabled => tr("Every song, at the download quality."),
-                    settings_pages::LibraryDownload::Indexed => tr("Update Offline search first, under Library."),
-                }.into(), tr("Download"), enabled, Chore::DownloadLibrary),
+                SettingsAction::ClearDownloads => action(tr("Downloads"), tr("Downloaded songs for this profile.").into(), tr("Clear"), enabled, Chore::ClearDownloads),
                 SettingsAction::ClearStream => action(tr("Streamed music"), tr("{value}. Oldest goes first. Downloads stay.").replace("{value}", &bytes(f.stream_bytes)), tr("Clear"), enabled, Chore::ClearStream),
                 SettingsAction::ClearCovers => action(tr("Covers"), tr("{value}. Fetched again when needed.").replace("{value}", &bytes(f.cover_bytes)), tr("Clear"), enabled, Chore::ClearCovers),
                 SettingsAction::ClearLyrics => action(tr("Lyrics"), tr("{value} from the web. Fetched again when needed.").replace("{value}", &bytes(f.lyrics_bytes)), tr("Clear"), enabled, Chore::ClearLyrics),
@@ -1134,8 +1143,7 @@ fn groups(p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, page: Se
     let facts = PageFacts {
         parts: f.rules.settings.clone(),
         folders: f.folders.iter().map(|(_, id)| id.clone()).collect(),
-        indexed_songs: f.indexed.0,
-        library_download: f.rules.library_download,
+        has_downloads: f.has_downloads,
         syncing: f.syncing,
         stream_bytes: f.stream_bytes as i64,
         cover_bytes: f.cover_bytes as i64,
@@ -2698,15 +2706,9 @@ mod tests {
     /// Download the whole library is off until the offline index holds songs, and says what to do (#456).
     #[test]
     fn downloading_the_library_says_what_it_waits_for() {
-        let p = StoredPrefs::default();
-        let today = Today { month: 10, day: 19, southern: false };
-        let row = |songs| {
-            let f = Facts { rules: nori_core::browse::profile_rules(false), indexed: (songs, 0, 0), ..Default::default() };
-            let r = (0..8).flat_map(|tab| groups(&p, &f, &Kinds::builtin(), &Plugged::default(), tab_page(&f, tab), today)).flat_map(|(_, rows)| rows).find(|r| r.name == chore_name(Chore::DownloadLibrary)).expect("download the library");
-            (r.enabled, r.detail.to_string())
-        };
-        assert_eq!(row(0), (false, "Update Offline search first, under Library.".into()));
-        assert_eq!(row(3), (true, "Every song, at the download quality.".into()));
+        use settings_pages::LibraryDownload;
+        assert_eq!(library_download(LibraryDownload::NeedsIndex), (false, "Update Offline search first, under Library."));
+        assert_eq!(library_download(LibraryDownload::Indexed), (true, "Every song, at the download quality."));
     }
 
     /// Offline search says how far a sync is, a scan of the library's files or a server's songs listed, in its
