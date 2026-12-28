@@ -360,6 +360,8 @@ struct Renderer {
     reject: Arc<Mutex<Option<&'static str>>>,
     /// It takes its time as a real TV does ([`SLOW`]).
     slow: Arc<AtomicBool>,
+    /// The queued file it advances to on resume, before the next position check.
+    next_on_resume: Arc<Mutex<Option<String>>>,
     searches: Arc<Mutex<u32>>,
     actions: Arc<Mutex<Vec<(String, String)>>>,
 }
@@ -394,6 +396,8 @@ impl Renderer {
         let rejecting = reject.clone();
         let slow: Arc<AtomicBool> = Arc::default();
         let slowly = slow.clone();
+        let next_on_resume = Arc::new(Mutex::new(None));
+        let advancing = next_on_resume.clone();
         // When a slow renderer was given its URI, when told to play it, and where in it it plays, ms.
         let (mut given, mut told, mut at) = (Instant::now(), None::<Instant>, 0u64);
         let (refusing, mut uri, mut failed) = (refuses.clone(), String::new(), false);
@@ -471,6 +475,9 @@ impl Renderer {
                         }
                         "GetPositionInfo" => format!("<TrackURI>{uri}</TrackURI><RelTime>0:{:02}:{:02}</RelTime>", at / 60_000, at / 1000 % 60),
                         "Play" => {
+                            if let Some(next) = advancing.lock().unwrap().take() {
+                                (uri, at) = (next, 0);
+                            }
                             let (stream, files) = *refusing.lock().unwrap();
                             // It fetches what it was sent, can't play it and stops, saying it failed.
                             failed = if uri.ends_with("/a/wav") { stream } else { files };
@@ -518,7 +525,7 @@ impl Renderer {
                 }
             }
         });
-        Renderer { search, refuses, reject, slow, searches, actions }
+        Renderer { search, refuses, reject, slow, next_on_resume, searches, actions }
     }
 
     /// Whether it was told to play `uri`'s end, as its last SetAVTransportURI.
@@ -714,7 +721,49 @@ fn a_slow_renderer_is_given_time_to_start_the_song() {
     assert_eq!(tag(&renderer.asked("Seek").unwrap(), "Target"), "0:01:00");
     let cast = rig.session.cast().unwrap();
     assert!(cast.kind == CastKind::Target && cast.playing && cast.position_ms >= 60_000, "{cast:?}");
+
+    // This TV also refuses a seek while paused. It must resume at the new position.
+    let pauses = renderer.times("Pause");
+    rig.moment_at(0, false, 60_000);
+    until("the renderer pauses", || renderer.times("Pause") > pauses);
+    rig.moment_at(0, false, 90_000);
+    until("the paused seek is reported", || rig.session.cast().is_some_and(|c| !c.playing && c.position_ms == 90_000));
+    assert_eq!(renderer.times("Seek refused"), 1);
+    rig.moment_at(0, true, 90_000);
+    until("the renderer plays again", || rig.session.cast().is_some_and(|c| c.playing));
+    assert_eq!(renderer.times("SetAVTransportURI"), 1, "the renderer still had the paused song");
+    assert_eq!(tag(&renderer.asked("Seek").unwrap(), "Target"), "0:01:30");
+    assert!(rig.session.cast().unwrap().position_ms >= 90_000);
     assert!(rig.session.notices.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_paused_seek_reopens_the_song_if_the_renderer_already_advanced() {
+    let rig = Rig::new("casters-dlna-gapless-seek");
+    rig.moment_at(0, true, 179_800);
+    let renderer = Renderer::start();
+    cast_to_renderer(&rig, &renderer);
+    until("the renderer has song B queued", || renderer.asked("SetNextAVTransportURI").is_some());
+    rig.moment_at(0, false, 179_800);
+    until("the renderer pauses", || renderer.asked("Pause").is_some());
+    renderer.slow.store(true, Ordering::Relaxed);
+    rig.moment_at(0, false, 90_000);
+    until("the renderer refuses the paused seek", || renderer.times("Seek refused") == 1);
+    renderer.slow.store(false, Ordering::Relaxed);
+
+    // The last fraction of A plays out before nori can retry the seek.
+    let next = renderer.asked("SetNextAVTransportURI").unwrap();
+    *renderer.next_on_resume.lock().unwrap() = Some(tag(&next, "NextURI").to_string());
+    let before = renderer.actions.lock().unwrap().len();
+    rig.moment_at(0, true, 90_000);
+    until("the seek is retried", || renderer.actions.lock().unwrap()[before..].iter().any(|(a, _)| a == "Seek"));
+    let actions = renderer.actions.lock().unwrap();
+    let mut sent = actions[before..].iter().filter(|(a, _)| matches!(a.as_str(), "SetAVTransportURI" | "Seek"));
+    let (action, load) = sent.next().unwrap();
+    assert_eq!(action, "SetAVTransportURI", "sought in song B");
+    assert!(load.contains("&lt;dc:title&gt;A&lt;/dc:title&gt;"));
+    assert_eq!(tag(&sent.next().unwrap().1, "Target"), "0:01:30");
+    assert!(!rig.session.controls.lock().unwrap().contains(&Control::Next));
 }
 
 /// nori paused while a TV starts the song: the TV can't pause yet, and is paused once it plays.
