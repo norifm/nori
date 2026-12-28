@@ -7,15 +7,29 @@
   },
   "skia": {
     "version": "0.157.0",
-    "binaries": {
-      "x86_64-linux": {
-        "key": "30669978c3f39a73e8a7-x86_64-unknown-linux-gnu-ganesh-gl-jpegd-jpege-pdf-vulkan",
-        "hash": "sha256-bj28Ad1yXTFZhRPySj60zdFh6vdTDTVYOfREfwH5T7w="
+    "crateHash": "sha256-OTDH9ejYEzZNdMOxeyJ/O7OoRQT5O7H4wiLY/Vp9nG8=",
+    "cargoHash": "sha256-drmr4hDgL4H665ywi6QFargU4kt8qIOZybOD1fqUSWk=",
+    "sources": {
+      "skia": {
+        "owner": "rust-skia",
+        "repo": "skia",
+        "rev": "6a8fe80eadfac737c12e64229a1b9530bc78f3d1",
+        "hash": "sha256-L2kQNj+8A5S1ALHV/R0oD7H1QyHtb1APRTwymo7ndFQ="
       },
-      "aarch64-linux": {
-        "key": "30669978c3f39a73e8a7-aarch64-unknown-linux-gnu-ganesh-gl-jpegd-jpege-pdf-vulkan",
-        "hash": "sha256-l4Z79a68LFGXGZ218TVqdtQguCG+F3aj5ftpUQsWk/c="
+      "vulkanmemoryallocator": {
+        "owner": "GPUOpen-LibrariesAndSDKs",
+        "repo": "VulkanMemoryAllocator",
+        "rev": "eb744ea7a2b17040121b4bbb4d6f9e8a77e3cae7",
+        "hash": "sha256-LBZJcom7G7maF9wpUVeVEJQAJwGy6365INk3VD0/0PM="
       },
+      "wuffs": {
+        "owner": "google",
+        "repo": "wuffs-mirror-release-c",
+        "rev": "7411f488fe2e2c205c3d3b3d28638b7356522930",
+        "hash": "sha256-AMuAaCbNJYnSeac1B1IRSUh4rlE2KphT04/Ak4Pig5M="
+      }
+    },
+    "darwinBinaries": {
       "x86_64-darwin": {
         "key": "30669978c3f39a73e8a7-x86_64-apple-darwin-ganesh-gl-jpegd-jpege-metal-pdf",
         "hash": "sha256-uizlTxt9sKF/X48cd/5mZSh+dYXVSZdMhOmHdtXTBY8="
