@@ -267,7 +267,7 @@ fn host_of(base: &str) -> &str {
     base.split_once("://").map_or(base, |(_, rest)| rest)
 }
 
-/// Auth and protocol query params, excluded from cover keys.
+/// Auth and protocol query params on Subsonic's getCoverArt requests.
 const SIGNATURE: [&str; 8] = ["u", "t", "s", "p", "apiKey", "v", "c", "f"];
 
 /// Whether cover URL `url` is a provider's ([`provider_cover_id`]); such covers are not cached since they
@@ -344,8 +344,8 @@ impl CoverNet {
         alike.push((a.to_string(), p.to_string()));
     }
 
-    /// Feeds a cover URL's cache key to `part` without allocating: the primary host, the path and every
-    /// param except [`SIGNATURE`], so the key survives new tokens, passwords and the other address.
+    /// Feeds the primary host, path and query to `part` without allocating. Only Subsonic covers omit
+    /// [`SIGNATURE`] since other sites can use those parameters for the image's version or size.
     pub fn key_parts(&self, url: &str, mut part: impl FnMut(&[u8])) {
         let (head, query) = url.split_once('?').unwrap_or((url, ""));
         let (base, path) = match head.find("/rest/") {
@@ -362,9 +362,10 @@ impl CoverNet {
             part(alike.iter().find(|(a, _)| a == host).map_or(host, |(_, p)| p.as_str()).as_bytes());
         }
         part(path.as_bytes());
+        let subsonic = path.ends_with("/rest/getCoverArt") || path.ends_with("/rest/getCoverArt.view");
         for pair in query.split('&').filter(|p| !p.is_empty()) {
             let name = pair.split_once('=').map_or(pair, |(k, _)| k);
-            if !SIGNATURE.contains(&name) {
+            if !subsonic || !SIGNATURE.contains(&name) {
                 part(b"&");
                 part(pair.as_bytes());
             }
@@ -542,7 +543,12 @@ mod tests {
         };
         net.alike("http://keys.lan:4533/", "https://keys.example");
         assert_eq!(key("http://keys.lan:4533/rest/getCoverArt?u=a&t=x&s=y&id=al-1&size=320"), key("https://keys.example/rest/getCoverArt?u=b&id=al-1&size=320"));
+        assert_eq!(key("https://keys.example/music/rest/getCoverArt.view?u=a&s=x&id=al-1"), key("https://keys.example/music/rest/getCoverArt.view?u=b&s=y&id=al-1"));
         assert_ne!(key("https://other.example/rest/getCoverArt?id=al-1&size=320"), key("https://keys.example/rest/getCoverArt?id=al-1&size=320"));
+        // A station's revised logo and a plugin's larger rendition each need their own file.
+        assert_ne!(key("https://radio.example/apple-touch-icon.png?v=4&w=1"), key("https://radio.example/apple-touch-icon.png?v=5&w=1"));
+        let (large, stand_ins) = core.cover_addresses("https://img.example/rest/image?s={size}", FULL).unwrap();
+        assert_ne!(key(&large), key(&stand_ins[0]));
         // Images named by their path, not a query.
         assert_ne!(key("https://yt3.googleusercontent.com/abc=w320-h320-l90-rj"), key("https://yt3.googleusercontent.com/def=w320-h320-l90-rj"));
         assert_ne!(key("https://yt3.googleusercontent.com/abc=w320-h320-l90-rj"), key("https://yt3.googleusercontent.com/abc=w800-h800-l90-rj"));
