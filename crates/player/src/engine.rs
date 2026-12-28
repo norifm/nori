@@ -157,6 +157,25 @@ impl Plan {
     fn stretching(&self) -> bool {
         (self.tempo_ratio() - 1.0).abs() > 1e-4 || self.mixer.in_rates.iter().any(|k| (k.speed - 1.0).abs() > 1e-4) || self.mixer.in_key.is_some()
     }
+
+    /// Once the new song is up, an early end to the old recording
+    /// need only shorten its fade. Keep the hit and the decay in time.
+    fn shorten_wash_fade(&mut self, end: i64) -> bool {
+        if self.mixer.kind != crate::types::TransitionKind::ReverbWash || self.out_stretching() {
+            return false;
+        }
+        let m = &mut self.mixer;
+        let Some(room) = &mut m.reverb else { return false };
+        if room.fill_break || room.freeze_ms > 0 || m.out_tail.is_some() || m.brake.is_some()
+            || end < m.in_fade_end_ms.max(m.in_delay_ms) || end.saturating_sub(m.out_fade_start_ms.max(room.send.start_ms)) < 300
+            || end >= m.out_fade_end_ms {
+            return false;
+        }
+        m.out_fade_end_ms = end;
+        room.send.end_ms = room.send.end_ms.min(end);
+        m.takeover_ms = m.takeover_ms.filter(|&t| t <= end);
+        true
+    }
 }
 
 /// A stream the decoder announces: its song, the queue entry it plays (its sequence number), and a serial
@@ -1638,7 +1657,7 @@ impl TransitionEngine {
                 self.flight.mix_source_id = self.current_id.clone().filter(|id| self.flight.held_id.as_ref() != Some(id));
                 self.playing_id = self.current_id.clone();
                 let mut late = h.late_us.clamp(0, p.duration_us());
-                let mut squeezed = false;
+                let mut refit = false;
                 if p.mixer.out_loop.is_none() && h.len < h.limit {
                     let m = &p.mixer;
                     let (ended, heard) = (m.wall_of_out_song(m.out_song_ms(late as f64 / 1000.0) + out.us(h.len) as f64 / 1000.0), m.out_heard_until_ms());
@@ -1647,9 +1666,14 @@ impl TransitionEngine {
                     // length still rounds to the plan or the old deck is below -60 dB.
                     // Both the plain and stretched paths pad the missing frames with silence.
                     if to < m.duration_ms && crate::automix::mixer::deck_gains(m)(ended).0 > 0.001 {
-                        host.log(&format!("mixing: {} ended {ended:.0} ms into the {heard:.0} ms its mix hears of it: the mix is made to fit", song(&self.flight.held_id)));
-                        p.mixer.squeeze(to);
-                        squeezed = true;
+                        let change = if p.shorten_wash_fade(ended.floor() as i64) {
+                            "the outgoing fade ends early"
+                        } else {
+                            p.mixer.squeeze(to);
+                            "the mix is made to fit"
+                        };
+                        host.log(&format!("mixing: {} ended {ended:.0} ms into the {heard:.0} ms its mix hears of it: {change}", song(&self.flight.held_id)));
+                        refit = true;
                     }
                 }
                 // A bend, glide or rates need the outgoing stretcher made for them; without one both decks keep one speed
@@ -1719,7 +1743,7 @@ impl TransitionEngine {
                     self.tail[len..end].fill(0);
                     MixOut::Once { read: 0, end }
                 };
-                if late != h.late_us || squeezed {
+                if late != h.late_us || refit {
                     self.take_over(&p, late);
                     if let Some(from) = self.flight.held_from_us {
                         self.heard.audible_us = from - self.held_offset_us + self.flight.takeover.outgoing_us;
@@ -4233,6 +4257,45 @@ mod tests {
             d.position = Some(w[1].0);
             assert_eq!(e.position_us(&mut d, &mut h, false), Some(w[1].0), "the position is the clock's");
         }
+    }
+
+    #[test]
+    fn an_early_end_during_a_wash_keeps_the_next_hit_and_the_room_on_time() {
+        use crate::types::{Reverb, TransitionKind, Window};
+        // A 9.223 s wash from playback. Only 3.869 s of the requested
+        // 4.723 s of outgoing audio survived decoding.
+        let run = |held_ms: i64, tick| {
+            let (mut e, mut d, mut h) = (TransitionEngine::new(), Down::default(), Host_::default());
+            let mut p = fade("b", 1_000_000);
+            let m = &mut p.mixer;
+            m.kind = TransitionKind::ReverbWash;
+            (m.duration_ms, m.out_fade_start_ms, m.out_fade_end_ms) = (9_223, 2_444, 4_723);
+            (m.in_delay_ms, m.in_fade_start_ms, m.in_fade_end_ms) = (2_424, 2_424, 2_444);
+            m.reverb = Some(Reverb {
+                send: Window { start_ms: 0, end_ms: 4_723 }, decay_s: 9.0, wet_db: 0.0, low_cut_hz: 250.0,
+                phrase_db: None, landing_db: None, freeze_ms: 0, fill_break: false,
+            });
+            h.plans.insert("a".into(), p);
+            e.configure(&mut d, &mut h, stream("a", FMT));
+            let end_us = (1_000 + held_ms) * 1_000;
+            feed(&mut e, &mut d, &mut h, &sine(440.0, RATE, end_us as f64 / 1e6, 0), 0);
+            e.configure(&mut d, &mut h, stream("b", FMT));
+            e.handle_discontinuity(&mut d, &mut h);
+            let mut next = tone(tick, 0.08);
+            next.resize(FMT.bytes(8_000_000), 0);
+            feed(&mut e, &mut d, &mut h, &next, end_us);
+            assert!(e.play_to_end_of_stream(&mut d, &mut h));
+            d.samples()
+        };
+        let reference = run(4_723, 6000);
+        let early = run(3_869, 6000);
+        let room = run(3_869, 0);
+        let at = |ms| ms * RATE as usize * 2 / 1_000;
+        assert_eq!(early.len(), reference.len());
+        assert!(early[..at(3_423)] == room[..at(3_423)], "the next deck must not come in early");
+        assert!(early[at(3_444)..at(3_490)] != room[at(3_444)..at(3_490)], "the attack is on time");
+        assert!(room[at(5_800)..at(6_200)].iter().any(|v| v.abs() > 40), "the last chord still rings");
+        assert!(run(2_000, 6000).len() < reference.len(), "a stop before the cue still needs a shorter mix");
     }
 
     /// A reverb rings on a second after the outgoing song's last frame, the incoming song silent: the mix runs past
