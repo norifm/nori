@@ -409,15 +409,26 @@ pub struct SignInFlow {
     pub attempt: SignInAttempt,
 }
 
+/// Why signing in is offered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum SignInWhy {
+    /// A profile just added, or the person asked: the account's row, a seal tapped while signed out.
+    Asked,
+    /// The provider ended the session.
+    Ended,
+    /// The provider refuses to play music without an account.
+    Blocked,
+}
+
 /// What is shown for signing in: nothing, the offer, the provider's sign-in page, or a code to allow.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 pub enum SignInShown {
     #[default]
     Closed,
-    /// Signing in offered, which can be skipped: a profile just added, the account's row, or a session
-    /// the provider `ended`.
-    Offered { ended: bool },
+    /// Signing in offered, which can be skipped.
+    Offered { why: SignInWhy },
     /// The provider's page, at `start` where its plugin asked for it there; None: the provider's own.
     Page { start: Option<String> },
     /// A code to allow in a browser ([`super::code::CodeSignIn`]); None while it is asked for. Once it
@@ -440,9 +451,8 @@ pub enum SignInAttempt {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 pub enum SignInEvent {
-    /// Signing in offered: a profile just added, the account's row or a seal tapped while signed out, a
-    /// session the provider `ended`. The page stays if it is open.
-    Offer { ended: bool },
+    /// Signing in offered. The page stays if it is open.
+    Offer { why: SignInWhy },
     /// The provider's page opens, at `start` where its plugin asked; its last failure is left.
     Open { start: Option<String> },
     /// The code step opens, or a new code is asked for there; its last failure is left. The client
@@ -480,9 +490,9 @@ impl SignInFlow {
     /// Takes `event`. Returns false for an answer sent while one is on its way: the client does not send it.
     pub fn on(&mut self, event: SignInEvent) -> bool {
         match event {
-            SignInEvent::Offer { ended } => {
+            SignInEvent::Offer { why } => {
                 if !matches!(self.shown, SignInShown::Page { .. } | SignInShown::Code { .. }) {
-                    self.shown = SignInShown::Offered { ended };
+                    self.shown = SignInShown::Offered { why };
                 }
             }
             SignInEvent::Open { start } => {
@@ -569,10 +579,10 @@ impl Client {
         let step = match added {
             Some(after) => self.core.provider().info().after_adding(after),
             None if self.account() == AccountState::SignedIn => return Some(SignInEvent::Close),
-            None => self.reminds_to_sign_in().then_some(SignInStep::Offer),
+            None => return self.reminds_to_sign_in().then(|| self.sign_in_offer()),
         }?;
         match step {
-            SignInStep::Offer => Some(SignInEvent::Offer { ended: added.is_none() && self.account() == AccountState::Ended }),
+            SignInStep::Offer => Some(SignInEvent::Offer { why: SignInWhy::Asked }),
             SignInStep::Open => self.sign_in_open(),
             SignInStep::StopReminding => {
                 self.stop_reminding();
@@ -581,9 +591,15 @@ impl Client {
         }
     }
 
-    /// Signing in offered when asked: the account's row, a seal tapped while signed out.
+    /// Signing in offered, and why: when asked (the account's row, a seal tapped while signed out), or once
+    /// the profile joins [`crate::browse::ProfileRules::needs_account`].
     pub fn sign_in_offer(&self) -> SignInEvent {
-        SignInEvent::Offer { ended: self.account() == AccountState::Ended }
+        let why = match self.account() {
+            _ if self.core.rules().needs_account.contains(&self.core.id) => SignInWhy::Blocked,
+            AccountState::Ended => SignInWhy::Ended,
+            AccountState::SignedIn | AccountState::SignedOut => SignInWhy::Asked,
+        };
+        SignInEvent::Offer { why }
     }
 
     /// What the offer's sign-in opens: the provider's first way elsewhere, its code or its page; None
@@ -752,11 +768,11 @@ mod tests {
     fn one_sign_in_dialog_at_a_time() {
         let mut s = SignInFlow::default();
         s.on(SignInEvent::Open { start: Some("https://plugin".into()) });
-        s.on(SignInEvent::Offer { ended: true });
+        s.on(SignInEvent::Offer { why: SignInWhy::Ended });
         assert_eq!(s.shown, SignInShown::Page { start: Some("https://plugin".into()) }, "the offer waits for the page");
         s.on(SignInEvent::Close);
-        s.on(SignInEvent::Offer { ended: true });
-        assert_eq!(s.shown, SignInShown::Offered { ended: true });
+        s.on(SignInEvent::Offer { why: SignInWhy::Ended });
+        assert_eq!(s.shown, SignInShown::Offered { why: SignInWhy::Ended });
         s.on(SignInEvent::Close);
         assert_eq!(s, SignInFlow::default());
     }
@@ -777,7 +793,7 @@ mod tests {
         assert!(s.busy(), "an answer on its way goes on");
         s.on(SignInEvent::Answered { result: SignInResult::SignedIn { name: "me".into() } });
         assert_eq!(s, SignInFlow::default(), "signed in, the page has done its work");
-        s.on(SignInEvent::Offer { ended: false });
+        s.on(SignInEvent::Offer { why: SignInWhy::Asked });
         s.on(SignInEvent::Sent);
         s.on(SignInEvent::Unsent);
         assert_eq!(s.attempt, SignInAttempt::Idle, "a window that would not open sent nothing");
@@ -796,7 +812,7 @@ mod tests {
         assert!(s.on(SignInEvent::Code), "a code to start");
         assert_eq!(s.shown, SignInShown::Code { code: None, expired: false });
         assert!(s.checks_code());
-        s.on(SignInEvent::Offer { ended: true });
+        s.on(SignInEvent::Offer { why: SignInWhy::Ended });
         s.on(SignInEvent::CodeShown { code: code() });
         assert_eq!(s.shown, SignInShown::Code { code: Some(code()), expired: false }, "the offer waits for the code");
         s.on(SignInEvent::CodeShown { code: SignInCode { code: "late".into(), ..code() } });

@@ -224,6 +224,8 @@ struct Rules: Equatable {
     var settings: Set<Int> = Set(0...10)
     /// The profiles whose servers refuse their login, by id.
     var signedOut: [String] = []
+    /// The profiles whose providers refuse to play without an account, by id.
+    var needsAccount: [String] = []
 
     init() {}
 
@@ -238,6 +240,7 @@ struct Rules: Equatable {
         sections = Set(d["sections"] as? [Int] ?? [])
         settings = Set(d["settings"] as? [Int] ?? [])
         signedOut = d["signedOut"] as? [String] ?? []
+        needsAccount = d["needsAccount"] as? [String] ?? []
     }
 }
 

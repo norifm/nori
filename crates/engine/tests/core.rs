@@ -1036,6 +1036,7 @@ impl nori_core::providers::ResolveStream for Failing {
         let e = match address.strip_prefix("fails:")? {
             "network" => NetError::Transport { kind: nori_core::transport::FailureKind::Connect, detail: None },
             "gone" => NetError::Http { status: 404 },
+            "account" => NetError::Http { status: 401 },
             _ => NetError::Api { code: 0, reason: "a preview only".into() },
         };
         Some(Err(e))
@@ -1053,6 +1054,7 @@ fn a_providers_answer_is_not_the_networks_failure() {
     let resolving = nori_engine::core::Resolving::new(Arc::new(Served::default()), Arc::new(Failing));
     assert!(matches!(resolving.open("fails:network", 0), Err(nori_engine::OpenError::Failed(_))));
     assert_eq!(resolving.open("fails:gone", 0).err(), Some(nori_engine::OpenError::Status(404)));
+    assert_eq!(resolving.open("fails:account", 0).err(), Some(nori_engine::OpenError::SignIn));
     assert_eq!(resolving.open("fails:preview", 0).err(), Some(nori_engine::OpenError::Refused("a preview only".into())));
 }
 

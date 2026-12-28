@@ -12,7 +12,7 @@ use nori_core::browse::{AlbumOrder, AlbumSort, HistoryAfter, LibraryFacets, Libr
 use nori_core::paged::Paged;
 use nori_core::library::QueueOffer;
 use nori_core::offer::Offered;
-use nori_core::providers::flow::{AddDo, AddEvent, AddFlow, SignInEvent, SignInFlow, SignInShown, WelcomeDo, WelcomeEvent, WelcomeFlow, WelcomePage, WelcomeSource};
+use nori_core::providers::flow::{AddDo, AddEvent, AddFlow, SignInEvent, SignInFlow, SignInShown, SignInWhy, WelcomeDo, WelcomeEvent, WelcomeFlow, WelcomePage, WelcomeSource};
 use nori_core::providers::{AfterAdding, FirstStep, LibraryWait};
 use nori_core::menus::{DownloadAct, PageAction, PageKind, SongDownload};
 use nori_core::mixes::board::{MixSheet, MixTile};
@@ -6085,7 +6085,7 @@ impl App {
                     }
                 }
                 KeyCode::Char('p') if user.is_empty() => *pasting = true,
-                KeyCode::Char('d') if flow.shown == (nori_core::providers::flow::SignInShown::Offered { ended: true }) => {
+                KeyCode::Char('d') if flow.shown == (nori_core::providers::flow::SignInShown::Offered { why: SignInWhy::Ended }) => {
                     self.cmds.push(Cmd::StopReminding);
                     self.overlay = None;
                 }

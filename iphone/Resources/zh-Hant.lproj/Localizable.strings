@@ -13,6 +13,7 @@
 "%1$@ didn’t accept these cookies. Sign in again in a private window and copy them anew." = "%1$@ 未接受這些 Cookie。請在無痕視窗中重新登入並再次複製。";
 "%1$@ didn’t accept this sign-in." = "%1$@ 未接受此次登入。";
 "%1$@ from the web. Fetched again when needed." = "來自網路 · %1$@。需要時會重新下載。";
+"%1$@ is blocking playback without an account." = "%1$@ 不允許未登入時播放音樂。";
 "%1$@ listened" = "已聽 %1$@";
 "%1$@ signed you out. Sign in again to see your library and likes." = "%1$@已將你登出。重新登入即可查看音樂庫和喜歡的內容。";
 "%1$@ was installed from a file: install it again" = "%1$@ 是從檔案安裝的：請重新安裝";
@@ -1093,10 +1094,10 @@
 "Sideways" = "橫向時";
 "Sign in" = "登入";
 "Sign in again to download." = "請重新登入以下載。";
-"Sign in again." = "請重新登入。";
 "Sign in to %1$@" = "登入%1$@";
 "Sign in to %1$@?" = "要登入 %1$@ 嗎？";
 "Sign in to download your library." = "登入後即可下載你的音樂庫。";
+"Sign in to play." = "登入後即可播放。";
 "Sign in to see listening history across devices." = "請登入以查看所有裝置的播放紀錄。";
 "Sign in with a code" = "用代碼登入";
 "Sign out" = "登出";
@@ -1104,6 +1105,7 @@
 "Signed out" = "已登出";
 "Signed until" = "簽署有效期至";
 "Signed, and thanks for sticking with us" = "簽好了，謝謝你一直陪著我們";
+"Signing in through a plugin may be against %1$@’s terms." = "透過外掛登入可能違反 %1$@ 的條款。";
 "Signing in through a plugin may be against %1$@’s terms. Music still plays without signing in." = "透過外掛登入可能違反 %1$@ 的條款。不登入也能播放音樂。";
 "Signing in…" = "正在登入…";
 "Signs in once; only the session is kept" = "只登入一次，僅保留工作階段";

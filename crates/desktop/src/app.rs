@@ -39,7 +39,7 @@ use crate::i18n_gen::tr;
 use crate::song_rows::{self, Mark, Rows, SongRows, Songs};
 use crate::sung::Part;
 use crate::words;
-use nori_core::providers::flow::{AddDo, AddEvent, AddFlow, AddPage, SignInEvent, SignInFlow, SignInShown};
+use nori_core::providers::flow::{AddDo, AddEvent, AddFlow, AddPage, SignInEvent, SignInFlow, SignInShown, SignInWhy};
 use nori_core::providers::AfterAdding;
 
 use crate::{AppWindow, ArtistLink, CaptionBar, Card, CountedTab, Credits, Detail, DownloadLine, FilterChip, FilterChoice, FilterRow, FolderCrumb, FolderNode, FoundGroup, IdentityLine, LibraryTabs, LoginKind, LyricPiece, Motion, PageLayout, Panel, Pick, PlayerBar, PlaylistChoice, Shelf, ShelfShape, SketchArt, SketchKind, SketchPart, SongGo, SongPlace, SongRow, TopBar, View, WorkCard};
@@ -3694,6 +3694,7 @@ impl App {
                 ui.set_import_progress(-1.0);
                 library_waits_shown(&ui, s.core.library_waits());
                 self.facts.rules.signed_out.clear();
+                self.facts.rules.needs_account.clear();
                 self.session = Some(s);
                 self.narrowed();
                 // What the last profile's library had for the words typed is not this one's.
@@ -3722,12 +3723,12 @@ impl App {
                 match self.session.as_ref().and_then(|s| s.client.sign_in_due(added)) {
                     Some(offer @ SignInEvent::Offer { .. }) => self.offer_sign_in(offer),
                     Some(SignInEvent::Code) => {
-                        self.offer_sign_in(SignInEvent::Offer { ended: false });
+                        self.offer_sign_in(SignInEvent::Offer { why: SignInWhy::Asked });
                         self.sign_in_code();
                     }
                     Some(SignInEvent::Close) => {}
                     Some(_) => {
-                        self.offer_sign_in(SignInEvent::Offer { ended: false });
+                        self.offer_sign_in(SignInEvent::Offer { why: SignInWhy::Asked });
                         self.sign_in_window();
                     }
                     None => {}
@@ -3822,7 +3823,8 @@ impl App {
         let ui = self.ui();
         ui.set_signin_open(self.sign_in.shown != SignInShown::Closed);
         ui.set_signin_busy(self.sign_in.busy());
-        ui.set_signin_ended(self.sign_in.shown == SignInShown::Offered { ended: true });
+        ui.set_signin_ended(self.sign_in.shown == SignInShown::Offered { why: SignInWhy::Ended });
+        ui.set_signin_blocked(self.sign_in.shown == SignInShown::Offered { why: SignInWhy::Blocked });
         let (step, code, expired) = match &self.sign_in.shown {
             SignInShown::Code { code, expired } => (true, code.as_ref(), *expired),
             _ => (false, None, false),
@@ -8162,6 +8164,7 @@ impl App {
         ui.set_can_shuffle(rules.account);
         self.mirror();
         self.logins_shown(rules.signed_out);
+        self.accounts_needed(rules.needs_account);
         match offer {
             Some(SignInEvent::Close) => {
                 self.sign_in_on(SignInEvent::Close);
@@ -8189,6 +8192,21 @@ impl App {
         let Some(profile) = prefs.servers.iter().find(|s| &s.id == id) else { return };
         let name = words::server_called(profile, self.kinds());
         self.ask_sheet(&words::provider_sign_in(&name), &words::signed_you_out(&name), &format!("{}{id}", crate::settings::SIGN_IN_AGAIN), words::sign_in(), None, false);
+    }
+
+    /// A profile whose provider came to refuse to play without an account opens its account sheet, once.
+    fn accounts_needed(&mut self, needs: Vec<String>) {
+        let before = std::mem::replace(&mut self.facts.rules.needs_account, needs);
+        let Some(id) = self.facts.rules.needs_account.iter().find(|id| !before.contains(id)).cloned() else { return };
+        let prefs = self.root.app.settings.current().unwrap_or_default();
+        let Some(account) = self.session.as_ref().and_then(|s| s.sign_in_account(&id)) else { return };
+        let Some(saved) = prefs.servers.iter().find(|s| s.id == id).cloned() else { return };
+        if matches!(self.sign_in.shown, SignInShown::Page { .. } | SignInShown::Code { .. }) || self.sign_in.busy() {
+            return;
+        }
+        let offer = account.client().sign_in_offer();
+        self.apart = (prefs.active_server_id != id).then_some((account, saved));
+        self.offer_sign_in(offer);
     }
 
     /// The first screen: what a new profile plays from.
@@ -8910,8 +8928,9 @@ impl App {
     fn offer_sign_in(&mut self, offer: SignInEvent) {
         let Some(profile) = self.sheet_profile() else { return };
         self.sign_in_on(offer);
-        let ended = self.sign_in.shown == SignInShown::Offered { ended: true };
-        let user = if ended { String::new() } else { profile.user.clone() };
+        // Ended or refused, the name the profile keeps is no one signed in.
+        let out = matches!(self.sign_in.shown, SignInShown::Offered { why: SignInWhy::Ended | SignInWhy::Blocked });
+        let user = if out { String::new() } else { profile.user.clone() };
         let info = self.kinds().providers().into_iter().find(|i| i.kind == profile.kind);
         let service = words::provider_of(self.kinds(), &profile.kind).name;
         let ui = self.ui();
@@ -8926,7 +8945,7 @@ impl App {
         ui.set_signin_pasting(false);
         self.identities.clear();
         self.identities_shown();
-        if !ended && !profile.user.is_empty() && info.is_some_and(|i| i.identities.is_some()) {
+        if !out && !profile.user.is_empty() && info.is_some_and(|i| i.identities.is_some()) {
             self.read_identities();
         }
     }
@@ -9406,6 +9425,7 @@ impl App {
             Msg::Lyrics(now) => self.lyrics_now(now),
             Msg::Facts(f) => {
                 self.logins_shown(f.rules.signed_out.clone());
+                self.accounts_needed(f.rules.needs_account.clone());
                 // The folders shut, and the sync, are followed here.
                 let folders = if f.asked { f.folders } else { std::mem::take(&mut self.facts.folders) };
                 // A folder read can finish after the listener picked another output.
@@ -9908,7 +9928,7 @@ impl App {
                 let shown_on = self.sheet_profile().map(|p| p.id);
                 self.apart = (prefs.active_server_id != profile).then_some((account, saved));
                 if self.sign_in.shown == SignInShown::Closed || shown_on.as_deref() != Some(profile.as_str()) {
-                    self.offer_sign_in(SignInEvent::Offer { ended: false });
+                    self.offer_sign_in(SignInEvent::Offer { why: SignInWhy::Asked });
                 }
                 self.sign_in_page(nori_core::settings::ServerKind::Plugin { id: plugin }, Some(url));
             }

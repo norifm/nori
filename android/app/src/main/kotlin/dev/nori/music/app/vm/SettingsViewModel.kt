@@ -690,12 +690,15 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
 
     // Each time the open profile's rules change (it opened, or its account changed under it), a session the
     // provider ended offers to sign in again, until told not to, and closes once it is back (the core's `sign_in_due`);
-    // the profile keeps the account's picture as it is now.
+    // the profile keeps the account's picture as it is now. A provider that came to refuse to play without an
+    // account offers to sign in, once.
     init {
         viewModelScope.launch {
             var before: Pair<String, dev.nori.music.ffi.library.ProfileRules>? = null
             nori.reportedRules.collect { reported ->
-                val known = before?.takeIf { it.first == reported?.first }?.second?.signedOut.orEmpty()
+                val last = before?.takeIf { it.first == reported?.first }?.second
+                val known = last?.signedOut.orEmpty()
+                val needs = reported?.second?.needsAccount.orEmpty().firstOrNull { it !in last?.needsAccount.orEmpty() }
                 before = reported
                 val signedOut = reported?.second?.signedOut.orEmpty()
                 val refused = signedOut.firstOrNull { it !in known }
@@ -705,8 +708,31 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
                     logged("sign-in due") { nori.signInDue(null)?.let(::signInOn) }
                     logged("account picture") { nori.keepAccountPicture() }
                 }
+                if (needs != null) offerAccount(needs)
             }
         }
+    }
+
+    /** The profile whose page shows its account: the account calls stay on it while it does. */
+    private var accountPage: SavedServer? = null
+
+    /** The account part of [profile]'s page shows it (null: it left the screen), and an offer that waited for that. */
+    fun accountPage(profile: SavedServer?) {
+        accountPage = profile
+        accountOf(profile)
+        if (profile == null) nori.reportedRules.value?.second?.needsAccount.orEmpty().firstOrNull { it == waitingOffer }?.let { viewModelScope.launch { offerAccount(it) } }
+    }
+
+    private var waitingOffer: String? = null
+
+    /** Offers to sign in to profile [id], the one open or a group's member, unless a sign-in shows. */
+    private suspend fun offerAccount(id: String) {
+        waitingOffer = id.takeIf { accountPage != null && accountPage?.id != id }
+        if (waitingOffer != null) return
+        val shown = _account.value.flow.shown
+        if (shown is dev.nori.music.ffi.SignInShown.Page || shown is dev.nori.music.ffi.SignInShown.Code) return
+        accountOf(prefs.value.servers.firstOrNull { it.id == id && it.id != prefs.value.activeServerId }).join()
+        logged("sign-in offer") { signInOn(nori.signInOffer()) }
     }
 
     /** The ended session's offer no longer comes back at start. */

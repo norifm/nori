@@ -77,15 +77,22 @@ fun SignInFlow(vm: SettingsViewModel, open: ServerKind) {
             confirmButton = { TextAction(words.pageButton, { vm.openSignIn() }, Modifier.testTag("offer-sign-in")) },
             dismissButton = {
                 Row {
-                    if (offered.ended) TextAction(say.word(R.string.dont_show_again), vm::stopReminding, Modifier.testTag("offer-quiet"))
+                    if (offered.why == dev.nori.music.ffi.SignInWhy.ENDED) TextAction(say.word(R.string.dont_show_again), vm::stopReminding, Modifier.testTag("offer-quiet"))
                     TextAction(say.notNow, vm::skipSignIn, Modifier.testTag("offer-skip"))
                 }
             },
             title = { Text(words.offerTitle) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(if (offered.ended) words.signedOutAgain else words.offerText)
-                    Text(words.risk, style = MaterialTheme.typography.bodySmall)
+                    val blocked = offered.why == dev.nori.music.ffi.SignInWhy.BLOCKED
+                    Text(
+                        when (offered.why) {
+                            dev.nori.music.ffi.SignInWhy.ASKED -> words.offerText
+                            dev.nori.music.ffi.SignInWhy.ENDED -> words.signedOutAgain
+                            dev.nori.music.ffi.SignInWhy.BLOCKED -> words.blocked
+                        },
+                    )
+                    Text(if (blocked) words.blockedRisk else words.risk, style = MaterialTheme.typography.bodySmall)
                 }
             },
         )

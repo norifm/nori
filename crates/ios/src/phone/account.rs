@@ -62,7 +62,7 @@ fn page() -> Option<String> {
 
 fn event(e: SignInEvent) -> Value {
     match e {
-        SignInEvent::Offer { ended } => json!({ "kind": "offer", "ended": ended }),
+        SignInEvent::Offer { why } => json!({ "kind": "offer", "why": format!("{why:?}") }),
         SignInEvent::Close => json!({ "kind": "close" }),
         SignInEvent::Code => json!({ "kind": "code" }),
         SignInEvent::Open { start } => json!({ "kind": "page", "url": start.or_else(page) }),
