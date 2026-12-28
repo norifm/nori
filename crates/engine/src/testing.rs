@@ -251,8 +251,10 @@ impl Virtual {
                 return None;
             }
             let mut s = self.0.s.lock();
-            if let Some(&t) = s.due_ns.iter().filter(|&&d| d > s.now_ns).min() {
-                return Some(t);
+            // A loader still at work, or let go and not yet running, may come to wait for a nearer time.
+            match s.due_ns.iter().min() {
+                Some(&t) if t > s.now_ns && !s.loaders_busy() => return Some(t),
+                _ => {}
             }
             self.0.cv.wait_for(&mut s, Duration::from_millis(1));
         }
