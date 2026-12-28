@@ -235,6 +235,47 @@ fn two_groups_that_signed_into_the_same_plugin_keep_their_own_logins() {
 }
 
 #[test]
+fn group_handoff_respects_deletions_and_redirects_even_when_one_member_is_away() {
+    for edit in ["online deletion", "offline deletion", "manual merge"] {
+        let hub = Hub::new(NOW);
+        let work = SavedServer { name: "Work".into(), ..navidrome("b", "http://192.168.1.5:4533") };
+        let pc = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
+        let phone = Device::new(&hub, Reach::Computer, vec![work]);
+        let mac = Device::new(&hub, Reach::Computer, vec![]);
+        let tablet = Device::new(&hub, Reach::Computer, vec![]);
+        let all = [&mac, &tablet, &pc, &phone];
+        pair(&pc, &phone);
+        pair(&mac, &tablet);
+        phone.set_sync(false);
+        settle(&all);
+        if edit == "manual merge" {
+            pc.syncing.merge(pc.syncing.offers().pop().unwrap());
+        } else {
+            let device = if edit == "online deletion" { &pc } else { &phone };
+            device.settings.update(|p| p.servers.retain(|s| s.name != "Work"));
+        }
+        settle(&all);
+        pc.syncing.pair_show("PC".into());
+        settle(&all);
+        let PairingView::Code { link, .. } = pc.syncing.pairing() else { panic!("code") };
+        mac.syncing.pair_take(link, Came::Camera, "Mac".into());
+        settle(&all);
+        let PairingView::Merge { words, .. } = mac.syncing.pairing() else { panic!("merge") };
+        mac.syncing.pair_merge(words.join(" "));
+        pc.syncing.pair_merge(words.join(" "));
+        settle(&all);
+        phone.set_sync(true);
+        settle(&all);
+        for d in all {
+            assert_eq!(d.names(), ["Home"], "{edit}");
+            if edit == "manual merge" {
+                assert!(!d.settings.current().unwrap().servers[0].alt_url.is_empty());
+            }
+        }
+    }
+}
+
+#[test]
 fn reuniting_a_split_group_preserves_the_surviving_profile_in_either_direction() {
     for pc_scans in [true, false] {
         let hub = Hub::new(NOW);
@@ -255,6 +296,8 @@ fn reuniting_a_split_group_preserves_the_surviving_profile_in_either_direction()
         settle(&all);
         assert!(pc.names().is_empty());
         assert_eq!(mac.names(), ["Home"]);
+        stable.set_sync(false);
+        settle(&all);
         let (reader, display) = if pc_scans { (&pc, &mac) } else { (&mac, &pc) };
         display.syncing.pair_show("Display".into());
         settle(&all);
@@ -265,8 +308,13 @@ fn reuniting_a_split_group_preserves_the_surviving_profile_in_either_direction()
         reader.syncing.pair_merge(words.join(" "));
         display.syncing.pair_merge(words.join(" "));
         settle(&all);
+        mac.rename("Renamed");
+        settle(&all);
+        stable.set_sync(true);
+        settle(&all);
         for d in all {
-            assert_eq!(d.names(), ["Home"], "PC scanned: {pc_scans}");
+            assert_eq!(d.names(), ["Renamed"], "PC scanned: {pc_scans}");
+            assert!(!d.told.events.lock().unwrap().iter().any(|e| matches!(e, SyncEvent::Conflict { .. })));
             assert_eq!(d.syncing.devices().iter().filter(|d| d.online).count(), 3, "PC scanned: {pc_scans}");
         }
     }

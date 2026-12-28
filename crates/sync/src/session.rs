@@ -1175,7 +1175,7 @@ impl Session {
                 }
                 out
             }
-            Heard::Retired { room: r, blob } if r == room => self.retired(relay, &blob, now_ms),
+            Heard::Retired { room: r, blob } if r == room => self.retired(relay, &blob, servers, here, now_ms),
             Heard::Copy { room: r, blob } if r == room => self.copy(relay, blob, servers, here, now_ms),
             Heard::OffMarker { room: r, marker } if r == room => {
                 self.look_for_missing(relay);

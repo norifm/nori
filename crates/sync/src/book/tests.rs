@@ -126,6 +126,27 @@ fn files_and_groups_without_sign_ins_match_on_the_phone_and_web() {
 }
 
 #[test]
+fn reordering_a_subset_keeps_other_slots_and_settles() {
+    let mut a = Device::new("a", vec![
+        named("Home", "https://home.example"), named("Work", "https://work.example"),
+        named("Studio", "https://studio.example"), named("Car", "https://car.example"),
+    ]);
+    let mut b = Device::new("b", vec![]);
+    a.meet(&mut b);
+    b.servers[0].sync_off = true;
+    assert!(b.say().is_empty());
+    b.servers.swap(1, 2);
+    a.hear(b.say());
+    assert_eq!(a.ids(), ["id-Home", "id-Studio", "id-Work", "id-Car"]);
+    a.servers[3].sync_off = true;
+    a.servers.swap(1, 2);
+    b.hear(a.say());
+    assert_eq!(b.servers.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Home", "Work", "Studio", "Car"]);
+    assert!(a.say().is_empty() && b.say().is_empty());
+    assert_eq!(a.book.order, b.book.order);
+}
+
+#[test]
 fn concurrent_moves_settle_without_a_profile_edit_or_an_echo() {
     let mut a = Device::new("a", vec![
         named("Home", "https://home.example"), named("Work", "https://work.example"), named("Studio", "https://studio.example"),

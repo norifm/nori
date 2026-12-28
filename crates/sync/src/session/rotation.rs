@@ -2,7 +2,7 @@
 //! group key lets a device read the transition, but not any other device's box.
 use super::*;
 use crate::keys::{b64, unb64, LockKey};
-use crate::profile::Stamp;
+use crate::book::{Destination, GroupMerge};
 
 /// Keep the original string on the wire for removals. A merge assigns fresh member IDs
 /// because the destination can remember a previous departure under the same ID.
@@ -10,7 +10,7 @@ use crate::profile::Stamp;
 #[serde(untagged)]
 enum Transition {
     Remove(String),
-    Merge { devices: BTreeMap<String, String>, deleted: BTreeMap<String, Stamp> },
+    Merge { devices: BTreeMap<String, String>, profiles: Box<GroupMerge> },
 }
 
 impl Transition {
@@ -115,7 +115,7 @@ impl Session {
 
     /// Move every member of this room, including currently offline ones. Only pinned devices
     /// get a box. A stale roster must never silently evict an installation without a key.
-    pub(crate) fn merge_group(&self, relay: &dyn Relay, destination: &Group, deleted: BTreeMap<String, Stamp>) -> bool {
+    pub(crate) fn merge_group(&mut self, relay: &dyn Relay, destination: &Group, profiles: Destination) -> bool {
         let group = self.group();
         if !self.can_merge_group() || !crate::auth::same_server(self.server(), &destination.server) || group.key == destination.key {
             return false;
@@ -126,8 +126,11 @@ impl Session {
         if keys.values().any(|key| destination.pins.values().any(|other| other == key)) {
             return false;
         }
-        let devices = keys.keys().map(|id| (id.clone(), crate::group::new_device_id())).collect();
-        let change = Transition::Merge { devices, deleted };
+        let devices: BTreeMap<_, _> = keys.keys().map(|id| (id.clone(), crate::group::new_device_id())).collect();
+        let by = &devices[&group.device];
+        let profiles = Box::new(self.kept.book.group_merge(profiles, by));
+        let group = self.group();
+        let change = Transition::Merge { devices, profiles };
         let rotation = Rotation { keep: destination.keep.clone(), sender: group.device.clone(), change, keys, names, boxes: BTreeMap::new() };
         let Some(blob) = rotation.boxes_for(group, &destination.key) else { return false };
         relay.probe(&self.room());
@@ -149,7 +152,7 @@ impl Session {
         true
     }
 
-    pub(super) fn retired(&mut self, relay: &dyn Relay, blob: &[u8], now_ms: i64) -> Outcome {
+    pub(super) fn retired(&mut self, relay: &dyn Relay, blob: &[u8], servers: Profiles<'_>, here: &Here, now_ms: i64) -> Outcome {
         let mut out = Outcome::default();
         let Some(mut rotation) = self.key().open(Sealed::Rotation, blob).and_then(|plain| serde_json::from_slice::<Rotation>(&plain).ok()) else {
             return out;
@@ -159,6 +162,18 @@ impl Session {
         if next.is_none() && !rotation.change.removes(&me) && rotation.boxes.contains_key(&me) {
             return out;
         }
+        if let Transition::Merge { devices, profiles } = &rotation.change {
+            if next.is_some() {
+                let book = &mut self.kept.book;
+                let Some(notices) = servers.edit(&mut out, |current| {
+                    book.notice(current, here, &me, now_ms);
+                    let mut list = current.to_vec();
+                    let (changed, notices) = book.merge_group(profiles, &mut list, &devices[&me], now_ms);
+                    (notices, changed.then(|| Edited { servers: list, replaced: book.took_place() }))
+                }) else { return out };
+                out.events.extend(notices.into_iter().map(|n| self.notice_event(n)));
+            }
+        }
         self.leave_rooms(relay);
         let group = &mut self.kept.group;
         group.departed.clear();
@@ -167,9 +182,8 @@ impl Session {
         }
         if let Some(key) = next {
             rotation.keys.remove(&me);
-            if let Transition::Merge { devices, deleted } = &rotation.change {
+            if let Transition::Merge { devices, .. } = &rotation.change {
                 group.device = devices[&me].clone();
-                self.kept.book.merge_group(deleted, &group.device);
                 self.new = true;
             }
             group.key = key;

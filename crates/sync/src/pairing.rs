@@ -22,7 +22,7 @@ use nori_settings::settings::SavedServer;
 use nori_settings::settings_store::Settings;
 use serde::{Deserialize, Serialize};
 
-use crate::book::Changes;
+use crate::book::{Changes, Destination};
 use crate::group::{new_device_id, Group, KeepCopy, Kept, Seen};
 use crate::keys::{b64, digest, random, unb64, AuthKey, GroupKey, Lock, LockKey, RoomName};
 use crate::profile::{guest, Here, Plays};
@@ -127,7 +127,7 @@ impl Code {
             Plays::ServersAndPlugins => "a",
         };
         let kind = KINDS.iter().find(|(k, _)| *k == self.kind).map_or("", |(_, text)| text);
-        let version = if self.group.is_some() { GROUP_CODE } else { VERSION };
+        let version = if self.group.as_ref().is_some_and(|(others, _)| *others > 0) { GROUP_CODE } else { VERSION };
         let mut link = format!("{LINK}v={version}&s={}&r={}&l={}&n={}&k={kind}&p={plays}&e={}", b64(self.server.as_bytes()), self.meeting.as_str(), self.lock.text(), b64(self.name.as_bytes()), self.expires_ms);
         if let Some((others, tag)) = &self.group {
             link.push_str(&format!("&g={others}&t={tag}"));
@@ -160,7 +160,7 @@ impl Code {
             (Some(Ok(others)), Some(tag)) => Some((others, tag.to_string())),
             _ => return Err(NotACode),
         };
-        if version < GROUP_CODE && group.is_some() {
+        if version < GROUP_CODE && group.as_ref().is_some_and(|(others, _)| *others > 0) {
             return Err(PairingRefused::Older);
         }
         Ok(Code {
@@ -209,6 +209,8 @@ struct Welcome {
     /// paired without the server control each other at once.
     #[serde(default)]
     profiles: Changes,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    destination: Option<Destination>,
     /// The auth key of the group's server, when it is private.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     auth: Option<String>,
@@ -345,7 +347,7 @@ impl Joining {
         let group = previous.map(|s| (s.devices().len() as u32, s.key().tag(lock.key())));
         let unix_offset_ms = unix_ms - now.as_millis() as i64;
         let mut joining = Joining {
-            can_merge: previous.is_some_and(|s| !s.alone() && crate::auth::same_server(s.server(), &server)),
+            can_merge: previous.is_some_and(|s| crate::auth::same_server(s.server(), &server)),
             merge: false,
             seed: GroupKey::new(),
             lock,
@@ -526,7 +528,7 @@ impl Joining {
                     unpaired_by: None,
                 };
                 let auth = welcome.auth.as_deref().and_then(AuthKey::parse);
-                Some(JoinStep::Paired(Welcomed { group: Box::new(group), profiles: welcome.profiles, auth }))
+                Some(JoinStep::Paired(Welcomed { group: Box::new(group), profiles: welcome.profiles, destination: welcome.destination, auth }))
             }
             (Meet::Welcome { .. }, Met::Paired) => Some(JoinStep::Refused(PairingRefused::Spent)),
             (Meet::Welcome { .. }, _) => Some(JoinStep::Refused(PairingRefused::Tampered)),
@@ -555,6 +557,7 @@ impl Joining {
 pub struct Welcomed {
     group: Box<Group>,
     profiles: Changes,
+    destination: Option<Destination>,
     auth: Option<AuthKey>,
 }
 
@@ -564,15 +567,11 @@ impl Welcomed {
     pub(crate) fn found(key: GroupKey, copied: Option<Copied>, server: String, name: String) -> Welcomed {
         let Copied { profiles, keep, pins, seen, departed } = copied.unwrap_or_default();
         let group = Group { departed, seed: GroupKey::new(), pins, key, server, device: new_device_id(), name, seen, keep, unpaired_by: None };
-        Welcomed { group: Box::new(group), profiles, auth: None }
+        Welcomed { group: Box::new(group), profiles, destination: None, auth: None }
     }
 
-    pub(crate) fn deleted(&self) -> BTreeMap<String, crate::profile::Stamp> {
-        self.profiles.removed.iter().filter(|m| m.into.is_none()).map(|m| (m.id.clone(), m.stamp.clone())).collect()
-    }
-
-    pub(crate) fn destination(&self) -> &Group {
-        &self.group
+    pub(crate) fn into_destination(self) -> Option<(Box<Group>, Destination)> {
+        Some((self.group, self.destination?))
     }
 
     /// The auth key of the group's server, that server, and this device's name.
@@ -679,7 +678,7 @@ impl Admitting {
         let mut scanner = Self::read(text, name, own)?;
         let established = scanner.code.group.as_ref().is_some_and(|(others, _)| *others > 0);
         scanner.merge = scanner.code.can_merge && established && own.is_some_and(|s| !s.alone() && crate::auth::same_server(s.server(), scanner.server()));
-        if scanner.code.group.is_some() && own.is_none_or(|s| s.alone() && established) {
+        if (established || scanner.code.can_merge) && scanner.code.group.is_some() && own.is_none_or(|s| s.alone() && established) {
             let code = &scanner.code;
             let mut joining = Joining::start(None, code.server.clone(), scanner.name.clone(), here, None, at, 0);
             joining.meeting = code.meeting.clone();
@@ -857,13 +856,10 @@ impl Admitting {
         let me = Seen { device: group.device.clone(), name: group.name.clone(), kind, last_ms: now_ms, online: false };
         let seen = group.seen.iter().cloned().chain([me]).collect();
         let device = new_device_id();
-        let mut welcome = Welcome { pins: group.roster(), v: VERSION, device: device.clone(), key: group.key.text(), server: group.server.clone(), keep: group.keep.clone(), seen, profiles: own_profiles.with_pictures(0), auth: self.auth.as_ref().map(AuthKey::text) };
+        let mut welcome = Welcome { pins: group.roster(), v: VERSION, device: device.clone(), key: group.key.text(), server: group.server.clone(), keep: group.keep.clone(), seen, profiles: own_profiles.with_pictures(0), destination: None, auth: self.auth.as_ref().map(AuthKey::text) };
         if self.merge {
-            // The group exchanges profiles once the relay commits. Until then only the
-            // destination's deletions matter, so live copies from the other group survive.
-            welcome.profiles.profiles.clear();
-            welcome.profiles.removed.retain(|m| m.into.is_none());
-            for marker in &mut welcome.profiles.removed { marker.base.clear(); }
+            // The groups exchange actual profiles only after the relay commits.
+            welcome.destination = Some(Destination::from_changes(std::mem::take(&mut welcome.profiles)));
             welcome.auth = None;
         }
         let seal = |welcome: &Welcome| {

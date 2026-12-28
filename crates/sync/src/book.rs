@@ -6,6 +6,8 @@
 //! is kept and the other set aside for the user to take instead. A removal wins over a change made
 //! without knowing it, which is set aside to restore. A profile is one value: a change replaces it whole.
 
+use std::collections::BTreeMap;
+
 use nori_settings::pictures::Pictures;
 use nori_settings::settings::{new_server_id, SavedServer, ServerKind};
 use serde::{Deserialize, Serialize};
@@ -54,6 +56,31 @@ pub(crate) struct Marker {
     pub at_ms: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub into: Option<String>,
+}
+
+/// Only identities and deletion stamps are needed before the rooms have joined.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Destination {
+    live: Vec<String>,
+    deleted: BTreeMap<String, Stamp>,
+}
+
+impl Destination {
+    pub(crate) fn from_changes(changes: Changes) -> Self {
+        Self {
+            live: changes.profiles.into_iter().map(|p| p.id).collect(),
+            deleted: changes.removed.into_iter().filter(|m| m.into.is_none()).map(|m| (m.id, m.stamp)).collect(),
+        }
+    }
+}
+
+/// Every member sees the same removal history and restores the same version under
+/// one stamp. A late arrival must not manufacture a competing edit.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct GroupMerge {
+    destination: Destination,
+    removed: Vec<Marker>,
+    restored: BTreeMap<String, (Stamp, Stamp)>,
 }
 
 /// What a merge did that the user is to hear of.
@@ -326,28 +353,48 @@ impl Book {
                 }
             }
         }
-        self.enter_group();
+        self.removed.clear();
+        self.order = None;
         self
     }
 
-    /// Deletions and ordering decisions belong only to the group that made them.
-    fn enter_group(&mut self) {
-        self.removed.clear();
-        self.order = None;
+    pub(crate) fn group_merge(&mut self, destination: Destination, by: &str) -> GroupMerge {
+        let mut restored = BTreeMap::new();
+        for (id, stamp) in &destination.deleted {
+            self.seen(stamp);
+            if let Some(record) = self.records.iter().find(|r| !r.off && r.shared.id == *id) {
+                restored.insert(id.clone(), (record.shared.stamp.clone(), self.next(by)));
+            }
+        }
+        GroupMerge { destination, removed: self.removed.clone(), restored }
     }
 
-    /// The two groups chose to combine their current profiles. A profile still in this
-    /// group explicitly supersedes a deletion the other group made while they were apart.
-    pub(crate) fn merge_group(&mut self, deleted: &std::collections::BTreeMap<String, Stamp>, by: &str) {
-        self.enter_group();
-        for (id, stamp) in deleted {
+    pub(crate) fn merge_group(&mut self, merge: &GroupMerge, servers: &mut Vec<SavedServer>, by: &str, now_ms: i64) -> (bool, Vec<Notice>) {
+        let mut notices = Vec::new();
+        let mut changed = false;
+        // A deletion on one side of a split cannot erase a surviving profile on the
+        // other. Keep every other deletion, including ones made while offline.
+        let keep = |m: &Marker| m.into.is_some() || !merge.destination.live.contains(&m.id);
+        self.removed.retain(keep);
+        for m in &merge.removed {
+            if keep(m) && now_ms - m.at_ms < MARKER_MS {
+                changed |= self.fold(m, servers, &mut notices);
+            }
+        }
+        for (id, stamp) in &merge.destination.deleted {
             let Some(i) = self.records.iter().position(|r| !r.off && r.shared.id == *id) else { continue };
             self.seen(stamp);
-            let restored = self.next(by);
+            let restored = match merge.restored.get(id) {
+                Some((before, after)) if self.records[i].shared.stamp == *before => after.clone(),
+                // A genuinely independent edit, or a profile only this member had.
+                _ => self.next(by),
+            };
+            self.seen(&restored);
             let profile = &mut self.records[i].shared;
             profile.base = bases([stamp.clone()].into_iter().chain(profile.as_base()));
             profile.stamp = restored;
         }
+        (changed, notices)
     }
 
     /// [`Book::notice`] as sync starts. Settings a repair lost, or that no longer decode, hold none of the
@@ -432,21 +479,36 @@ impl Book {
     fn notice_order(&mut self, servers: &[SavedServer], by: &str) -> bool {
         let ids: Vec<_> = servers.iter().filter_map(|s| self.sync_id(&s.id)).collect();
         if ids.len() < 2 || ids == self.ordered_ids() { return false }
-        let ids = ids.into_iter().map(str::to_owned).collect();
+        // Preserve the slots of profiles switched off here or not yet received.
+        let mut local = ids.into_iter();
+        let mut ids = Vec::new();
+        for id in self.shared_order() {
+            if self.local_of(id).is_none() {
+                ids.push(id.to_owned());
+            } else if let Some(next) = local.next() {
+                ids.push(next.to_owned());
+            }
+        }
+        ids.extend(local.map(str::to_owned));
         self.order = Some(Box::new(ProfileOrder { stamp: self.next(by), ids }));
         true
     }
 
-    /// The shared order projected onto this device. A merge keeps the first of the two places.
-    fn ordered_ids(&self) -> Vec<&str> {
+    /// A merge keeps the first of the two places. Only a known deletion frees a slot.
+    fn shared_order(&self) -> Vec<&str> {
         let mut ids = Vec::new();
         for id in self.order.iter().flat_map(|o| &o.ids) {
-            let id = self.removed.iter().find(|m| m.id == *id).and_then(|m| m.into.as_ref()).unwrap_or(id);
-            if self.local_of(id).is_some() && !ids.contains(&id.as_str()) {
-                ids.push(id.as_str());
-            }
+            let id = match self.removed.iter().find(|m| m.id == *id) {
+                Some(m) => match &m.into { Some(target) => target, None => continue },
+                None => id,
+            };
+            if !ids.contains(&id.as_str()) { ids.push(id.as_str()); }
         }
         ids
+    }
+
+    fn ordered_ids(&self) -> Vec<&str> {
+        self.shared_order().into_iter().filter(|id| self.local_of(id).is_some()).collect()
     }
 
     /// Fill only synced slots. Profiles added independently follow in their existing order.

@@ -105,7 +105,7 @@ fn a_device_that_saw_the_code_cannot_pull_the_new_device_in_without_its_yes() {
         unpaired_by: None,
     };
     let welcome =
-        serde_json::to_vec(&Welcome { pins: Default::default(), v: VERSION, device: "d".into(), key: group.key.text(), server: SERVER.into(), keep: group.keep.clone(), seen: Vec::new(), profiles: Changes::default(), auth: None })
+        serde_json::to_vec(&Welcome { pins: Default::default(), v: VERSION, device: "d".into(), key: group.key.text(), server: SERVER.into(), keep: group.keep.clone(), seen: Vec::new(), profiles: Changes::default(), destination: None, auth: None })
             .unwrap();
     let shake = m.admitting.shake.as_ref().unwrap();
     let sealed = shake.lock.seal(&welcome, &shake.info("welcome"), Some(&m.admitting.lock)).unwrap();
@@ -302,6 +302,13 @@ fn a_device_alone_in_its_group_leaves_nobody() {
     settle(&mut [&mut mac, &mut ipad], NOW);
     ipad.act(|s, l| s.reset(l, NOW));
     settle(&mut [&mut mac, &mut ipad], NOW + 1);
+    let link = hub.link();
+    let mut single = Joining::start(Some(&link), SERVER.into(), "MacBook".into(), &phone(), Some(mac.session()), Duration::ZERO, NOW + 1);
+    let code = shown(&link, &mut single);
+    assert!(code.contains("v=1&") && code.contains("&g=0&"));
+    let scan = |text| Admitting::scan(text, "Phone".into(), None, &phone(), Duration::ZERO).unwrap();
+    assert!(scan(&code).request.is_some());
+    assert!(scan(&code.replace("&m=1", "")).request.is_none(), "old displays only understand ordinary pairing");
     let mut pixel = Device::new(&hub, "Pixel", phone(), vec![youtube("y")]);
     let confirm = pair(&mut pixel, &mut ipad, NOW + 2);
     assert_eq!(confirm.leaves, None, "the iPad's group holds only the iPad");

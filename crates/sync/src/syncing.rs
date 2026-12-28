@@ -1606,9 +1606,13 @@ impl Syncing {
                     link.leave_all();
                 }
                 if matches!(meeting, Some(Pair::Joining { joining, .. }) if joining.merge) {
-                    let target = welcomed.destination();
-                    if running.paired.as_ref().is_some_and(|p| p.link.room(&p.session.room()) == Some(RoomState::Open) && p.session.merge_group(&p.link, target, welcomed.deleted())) {
-                        running.pair = Some(Pair::Merging { expires: now + REMOVAL_WAIT_US, destination: target.key.room() });
+                    let destination = welcomed.into_destination().and_then(|(target, profiles)| {
+                        let p = running.paired.as_mut()?;
+                        if p.link.room(&p.session.room()) != Some(RoomState::Open) { return None }
+                        p.session.merge_group(&p.link, &target, profiles).then(|| target.key.room())
+                    });
+                    if let Some(destination) = destination {
+                        running.pair = Some(Pair::Merging { expires: now + REMOVAL_WAIT_US, destination });
                     } else {
                         *view = PairingView::Refused { reason: PairingRefused::Gone };
                     }
