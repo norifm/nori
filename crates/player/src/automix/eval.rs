@@ -1042,35 +1042,49 @@ fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> 
 }
 
 struct Recording {
-    name: &'static str,
     result: (Analysis, Truth),
     audio: Option<Vec<f32>>,
 }
 
+/// Every harness song, each rendered and analyzed when first asked for: a test of one song waits for no other.
 fn recording(name: &str) -> &'static Recording {
-    static ALL: std::sync::OnceLock<Vec<Recording>> = std::sync::OnceLock::new();
-    let all = ALL.get_or_init(|| {
-        let pairs = mix_pairs();
-        // Render the corpus first so we can free most samples before keeping the mix tracks.
-        let songs: Vec<Song> = corpus_all().into_iter().chain(mix_songs()).collect();
-        par_map(&songs, |song| {
-            let name = song.name;
-            let (x, truth) = song.render();
-            let result = (analyse(name, &x, song.rate), truth);
-            let audio = pairs.iter().any(|&(a, b)| a == name || b == name).then_some(x);
-            Recording { name, result, audio }
-        })
-    });
-    all.iter().find(|r| r.name == name).unwrap_or_else(|| panic!("no song {name}"))
+    type All = Vec<(Song, std::sync::OnceLock<Recording>)>;
+    static ALL: std::sync::OnceLock<All> = std::sync::OnceLock::new();
+    let all = ALL.get_or_init(|| harness_songs().into_iter().map(|song| (song, Default::default())).collect());
+    let (song, made) = all.iter().find(|(song, _)| song.name == name).unwrap_or_else(|| panic!("no song {name}"));
+    made.get_or_init(|| {
+        let (x, truth) = song.render();
+        let result = (analyse(song.name, &x, song.rate), truth);
+        let audio = mix_pairs().iter().any(|&(a, b)| a == name || b == name).then_some(x);
+        Recording { result, audio }
+    })
 }
 
-/// Every harness song (the corpus and [`mix_songs`]) rendered and analyzed once per process.
+/// The corpus first, so most samples are freed before those of the mixed songs are kept.
+fn harness_songs() -> Vec<Song> {
+    corpus_all().into_iter().chain(mix_songs()).collect()
+}
+
+/// Analyzes the songs called `names` side by side, before a test reads them one by one.
+fn analyse_ahead(names: impl IntoIterator<Item = &'static str>) {
+    par_map(&names.into_iter().collect::<Vec<_>>(), |name| {
+        recording(name);
+    });
+}
+
+#[cfg(test)]
+fn analyse_all_ahead() {
+    analyse_ahead(harness_songs().iter().map(|song| song.name));
+}
+
+/// A harness song (of the corpus or [`mix_songs`]), rendered and analyzed once per process.
 pub fn analysed(name: &str) -> &'static (Analysis, Truth) {
     &recording(name).result
 }
 
 /// Scores `songs`.
 pub fn run_corpus(songs: &[Song]) -> Vec<SongScore> {
+    analyse_ahead(songs.iter().map(|song| song.name));
     songs
         .iter()
         .map(|song| {
@@ -1494,6 +1508,7 @@ pub fn mix_totals(scores: &[MixScore]) -> MixTotals {
 
 /// Plans every pair in `style`, at its length and tempo limits, and scores the plans.
 pub fn run_mixes(style: crate::types::MixStyle) -> Vec<MixScore> {
+    analyse_ahead(mix_pairs().into_iter().flat_map(|(a, b)| [a, b]));
     let deck = |name: &str| {
         let track = recording(name);
         let audio = track.audio.as_deref().expect("each song in mix_pairs keeps its samples");
@@ -1511,6 +1526,7 @@ pub fn run_mixes(style: crate::types::MixStyle) -> Vec<MixScore> {
 /// once per test run rather than once per nextest process.
 #[test]
 fn analysis_landmarks_and_transitions_hold_their_scores() {
+    analyse_all_ahead();
     let t = totals(&run_corpus(&corpus()));
     let n = t.songs as f64;
     assert!(t.tracked_f / n >= 0.95 && t.grid_f / n >= 0.83, "beat F {:.3}, grid F {:.3}", t.tracked_f / n, t.grid_f / n);
@@ -1650,7 +1666,9 @@ fn end_bars_read_what_plays() {
 /// swells peak after the beat.
 #[test]
 fn end_beats_sit_on_the_beat() {
-    for name in ["long-coda-124", "band-drift-118", "house-outro-124", "breakdown-124"] {
+    let names = ["long-coda-124", "band-drift-118", "house-outro-124", "breakdown-124"];
+    analyse_ahead(names);
+    for name in names {
         let (a, truth) = analysed(name);
         let jitter = mix_songs().into_iter().chain(corpus_all()).find(|s| s.name == name).expect("a harness song").jitter_ms / 1000.0;
         let tol = 0.010f64.max(2.5 * jitter);
@@ -1756,6 +1774,7 @@ pub fn mix_error(p: &crate::types::TransitionPlan, ta: &Truth, tb: &Truth) -> Op
 /// other through every beat-matched mix, in both styles.
 #[test]
 fn beats_and_mixes_are_accurate() {
+    analyse_all_ahead();
     let songs: Vec<Song> = mix_songs().into_iter().chain(corpus_all()).collect();
     let ends: Vec<EndAccuracy> = songs
         .iter()
@@ -1792,6 +1811,7 @@ fn beats_and_mixes_are_accurate() {
 /// octaves over the cut: closer, the band left between the two is heard as a tone.
 #[test]
 fn no_lone_band_after_the_bass_goes() {
+    analyse_ahead(mix_pairs().into_iter().flat_map(|(a, b)| [a, b]));
     for style in [crate::types::MixStyle::Smooth, crate::types::MixStyle::Dj] {
         for previous in [None, Some(crate::types::TransitionKind::FilterRide), Some(crate::types::TransitionKind::BeatMatched)] {
             let settings = crate::types::AutoMixSettings { max_transition_s: style.longest_s() as f32, max_tempo_change_pct: style.tempo_pct(), style, previous, ..Default::default() };
