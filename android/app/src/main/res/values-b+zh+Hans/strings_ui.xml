@@ -354,8 +354,6 @@
     <string name="autoeq_credit_graphic">曲线来自 AutoEQ 项目（jaakkopasanen/AutoEq）。轻点一条会让图形均衡器的滑块贴合它。</string>
     <string name="devices">设备</string>
     <string name="other_devices">其他设备</string>
-    <string name="autoeq_auto">自动应用 AutoEQ</string>
-    <string name="autoeq_auto_detail">有已知 AutoEQ 曲线的耳机连接后立即应用，无需询问。</string>
     <string name="devices_note">仅当“设置 › 声音 › 按设备记住音效”开启时，设备才会保留各自的音效。</string>
     <string name="flat">平直</string>
     <string name="flat_detail">此设备关闭均衡器</string>
@@ -937,6 +935,7 @@
     <string name="device_sheet_intro">通过 %1$s 播放的音乐的音效。设备连接时会自动切换。</string>
     <string name="device_this">此</string>
     <string name="device_this_kind">此 %1$s 设备</string>
+    <string name="device_auto_off">声音设置中已关闭 AutoEQ。</string>
     <string name="device_auto_uses">已知匹配的 AutoEQ 曲线时使用它</string>
     <string name="device_auto_offers">已知匹配的 AutoEQ 曲线时提示使用</string>
     <string name="device_notice_offer">已连接 %1$s。使用其 AutoEQ 曲线？</string>

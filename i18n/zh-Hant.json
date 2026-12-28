@@ -508,9 +508,7 @@
     "Apple Music's lyrics, syllable by syllable. Finds more with a key. Unofficial.": "Apple Music 的逐音節歌詞。有金鑰時能找到更多。非官方。",
     "Applied %1$s. The equalizer screen now holds that curve.": "已套用 %1$s。等化器頁面現在使用該曲線。",
     "Applied %@. The equalizer screen now holds that curve.": "已套用 %@。等化器頁面現在使用該曲線。",
-    "Applies a known correction curve when headphones connect": "連接耳機時套用已知的校正曲線",
     "Apply": "套用",
-    "Apply AutoEQ automatically": "自動套用 AutoEQ",
     "Apps and devices": "應用程式和裝置",
     "Artist": "藝人",
     "Artists": "藝人",
@@ -552,7 +550,6 @@
     "AutoEQ for the headphones just connected: apply it, or undo it": "剛連接的耳機的 AutoEQ：套用或復原",
     "AutoEQ has no curve for that one, so it's left out of the list from now on.": "AutoEQ 沒有該耳機的曲線，今後將不再列出。",
     "AutoEQ has no curve for these headphones.": "AutoEQ 沒有這款耳機的曲線。",
-    "AutoEQ list updates": "更新 AutoEQ 清單",
     "AutoMix": "AutoMix",
     "AutoMix mixes songs best once they are analyzed.": "歌曲分析後 AutoMix 混音效果最好。",
     "AutoMix mixes songs best once they're analyzed.": "歌曲分析後 AutoMix 混音效果最好。",
@@ -1164,7 +1161,6 @@
     "Headphone presets": "耳機預設",
     "Headphone sound": "耳機音效",
     "Headphones": "耳機",
-    "Headphones with a known AutoEQ curve get it as soon as they connect, instead of being asked.": "有已知 AutoEQ 曲線的耳機連接後立即套用，無需詢問。",
     "Headphones, a speaker or a car: the queue goes on where it stopped": "耳機、喇叭或汽車：從停下的地方繼續播放佇列",
     "Help": "說明",
     "Hide advanced": "隱藏進階選項",
@@ -2348,7 +2344,6 @@
     "The filter changes the tone.": "濾波器改變音色。",
     "The full player on the song alone, its queue or its lyrics (again: back)": "全螢幕播放器只顯示歌曲、佇列或歌詞（再按：返回）",
     "The group a profile goes into": "設定檔所屬的群組",
-    "The headphone list, downloaded on Wi-Fi and refreshed monthly": "耳機清單，透過 Wi-Fi 下載，每月更新",
     "The headphones playing: on to their next noise control mode": "正在播放的耳機：切換到下一個降噪模式",
     "The host left. The Jam ends in 5 minutes.": "主持人已離開，Jam 將在 5 分鐘後結束。",
     "The host refused the invite. Ask for a fresh link.": "主持人拒絕了邀請。請索取新連結。",
@@ -3197,6 +3192,10 @@
     "Sign in to play": "登入後即可播放",
     "Sign in to play.": "登入後即可播放。",
     "%1$@ is blocking playback without an account.": "%1$@ 不允許未登入時播放音樂。",
-    "Signing in through a plugin may be against %1$@’s terms.": "透過外掛登入可能違反 %1$@ 的條款。"
+    "Signing in through a plugin may be against %1$@’s terms.": "透過外掛登入可能違反 %1$@ 的條款。",
+    "Turn on online lookups in Library.": "請在音樂庫中開啟線上查詢。",
+    "AutoEQ is off in Sound settings.": "聲音設定中已關閉 AutoEQ。",
+    "Apply a preset when headphones connect.": "連接耳機時套用預設。",
+    "Suggest a preset when headphones connect.": "連接耳機時推薦預設。"
   }
 }

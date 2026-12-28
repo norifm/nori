@@ -34,8 +34,9 @@ def run(*args, **kwargs):
 
 
 def rust(root, profile, sdk):
+    ar = shutil.which("llvm-ar") or shutil.which("llvm-ar-20") or "llvm-ar"
     environment = dict(os.environ, SDKROOT=str(sdk), IPHONEOS_DEPLOYMENT_TARGET="18.0", RUSTC_WRAPPER="",
-                       CC_aarch64_apple_ios="iphone-cc", CXX_aarch64_apple_ios="iphone-cc", AR_aarch64_apple_ios="llvm-ar",
+                       CC_aarch64_apple_ios="iphone-cc", CXX_aarch64_apple_ios="iphone-cc", AR_aarch64_apple_ios=ar,
                        CARGO_TARGET_AARCH64_APPLE_IOS_LINKER="iphone-cc")
     run("cargo", "build", "--locked", "--profile", profile, "--target", "aarch64-apple-ios", "-p", "nori-ios",
         cwd=root, env=environment)
@@ -109,28 +110,52 @@ def info(root, folder, bundle, identifier, name, version, build, libraries, sdk)
     (bundle / "Info.plist").write_bytes(plistlib.dumps(plist, fmt=plistlib.FMT_BINARY))
 
 
-def build(root, output, version, number, profile, library):
+def compile_swift_objects(root, sdk, out_dir):
+    """Compile Swift and Objective-C object files into `out_dir` so Swift can run separately from Cargo."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    source = root / "iphone"
+    with tempfile.TemporaryDirectory(prefix="nori-iphone-swift-") as temporary:
+        work = Path(temporary)
+        (work / "protocols.json").write_text(str(list(apple.INTENT_PROTOCOLS)).replace("'", '"'))
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            code_f = pool.submit(swift, root, sdk, work, "nori", ("App", "Shared"), "-import-objc-header", source / "App/nori_iphone.h",
+                                 "-Xcc", f"-I{source / 'App'}", "-Xcc", f"-I{source / 'Sound'}")
+            widgets_f = pool.submit(swift, root, sdk, work, "noriWidgets", ("Widgets", "Shared"), "-application-extension", "-D", "NORI_WIDGETS")
+            code, widgets = code_f.result(), widgets_f.result()
+        run("clang", "-target", TARGET, "-isysroot", sdk, "-fobjc-arc", "-fmodules", f"-fmodules-cache-path={work / 'clang'}", "-Os",
+            f"-I{source / 'App'}", "-c", source / "Sound/NoriAudio.m", "-o", work / "audio.o")
+        shutil.copy2(code, out_dir / "nori.o")
+        shutil.copy2(widgets, out_dir / "noriWidgets.o")
+        shutil.copy2(work / "audio.o", out_dir / "audio.o")
+
+
+def build(root, output, version, number, profile, library, objects=None):
     sdk = Path(os.environ["NORI_IPHONE_SDK"])
     lock = (root / "Cargo.lock").read_text()
     libraries = "".join(f"{name}={v} " for name, v in re.findall(r'^name = "(symphonia|rusqlite|rustfft)"\nversion = "(.*?)"', lock, re.M))
     with tempfile.TemporaryDirectory(prefix="nori-iphone-") as temporary:
         work = Path(temporary)
-        (work / "protocols.json").write_text(str(list(apple.INTENT_PROTOCOLS)).replace("'", '"'))
         source = root / "iphone"
-        with ThreadPoolExecutor() as pool:
-            code = pool.submit(swift, root, sdk, work, "nori", ("App", "Shared"), "-import-objc-header", source / "App/nori_iphone.h",
-                               "-Xcc", f"-I{source / 'App'}", "-Xcc", f"-I{source / 'Sound'}")
-            widgets = pool.submit(swift, root, sdk, work, "noriWidgets", ("Widgets", "Shared"), "-application-extension", "-D", "NORI_WIDGETS")
+        if objects is not None:
+            code, widgets, audio = objects / "nori.o", objects / "noriWidgets.o", objects / "audio.o"
             library = library or rust(root, profile, sdk)
-            code, widgets = code.result(), widgets.result()
-        run("clang", "-target", TARGET, "-isysroot", sdk, "-fobjc-arc", "-fmodules", f"-fmodules-cache-path={work / 'clang'}", "-Os",
-            f"-I{source / 'App'}", "-c", source / "Sound/NoriAudio.m", "-o", work / "audio.o")
+        else:
+            (work / "protocols.json").write_text(str(list(apple.INTENT_PROTOCOLS)).replace("'", '"'))
+            with ThreadPoolExecutor() as pool:
+                code = pool.submit(swift, root, sdk, work, "nori", ("App", "Shared"), "-import-objc-header", source / "App/nori_iphone.h",
+                                   "-Xcc", f"-I{source / 'App'}", "-Xcc", f"-I{source / 'Sound'}")
+                widgets = pool.submit(swift, root, sdk, work, "noriWidgets", ("Widgets", "Shared"), "-application-extension", "-D", "NORI_WIDGETS")
+                library = library or rust(root, profile, sdk)
+                code, widgets = code.result(), widgets.result()
+            audio = work / "audio.o"
+            run("clang", "-target", TARGET, "-isysroot", sdk, "-fobjc-arc", "-fmodules", f"-fmodules-cache-path={work / 'clang'}", "-Os",
+                f"-I{source / 'App'}", "-c", source / "Sound/NoriAudio.m", "-o", audio)
 
         app = work / "Payload/nori.app"
         extension = app / "PlugIns/noriWidgets.appex"
         extension.mkdir(parents=True)
         runtime = apple.runtime(TARGET, sdk, work)
-        link(sdk, app / "nori", code, work / "audio.o", library, runtime, "-lc++", *(part for name in FRAMEWORKS for part in ("-framework", name)))
+        link(sdk, app / "nori", code, audio, library, runtime, "-lc++", *(part for name in FRAMEWORKS for part in ("-framework", name)))
         link(sdk, extension / "noriWidgets", widgets, runtime, "-fapplication-extension", "-Wl,-e,_NSExtensionMain",
              "-Wl,-rpath,@executable_path/../../Frameworks")
 
@@ -164,10 +189,15 @@ if __name__ == "__main__":
     parser.add_argument("--stamp", action="store_true", help="only record the asset catalog iphone/Compiled is made from")
     parser.add_argument("--profile", default="dist")
     parser.add_argument("--library", type=Path, help="link this libnori_ios.a instead of building one")
+    parser.add_argument("--swift-only", type=Path, help="only compile Swift/ObjC objects into this directory")
+    parser.add_argument("--objects", type=Path, help="link precompiled Swift/ObjC objects from this directory")
     args = parser.parse_args()
     if args.stamp:
         (ROOT / "iphone/Compiled/catalog.sha256").write_text(catalog(ROOT))
         raise SystemExit
+    if args.swift_only:
+        compile_swift_objects(args.workspace, Path(os.environ["NORI_IPHONE_SDK"]), args.swift_only)
+        raise SystemExit
     if not args.version:
         parser.error("--version is needed")
-    build(args.workspace, args.output, args.version, args.build, args.profile, args.library)
+    build(args.workspace, args.output.resolve(), args.version, args.build, args.profile, args.library, args.objects)

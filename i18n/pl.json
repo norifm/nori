@@ -670,9 +670,7 @@
     "Apple Music's lyrics, syllable by syllable. Finds more with a key. Unofficial.": "Teksty z Apple Music sylaba po sylabie. Z kluczem znajduje więcej. Nieoficjalne.",
     "Applied %1$s. The equalizer screen now holds that curve.": "Zastosowano krzywą EQ dla %1$s.",
     "Applied %@. The equalizer screen now holds that curve.": "Zastosowano krzywą EQ dla %@.",
-    "Applies a known correction curve when headphones connect": "Stosuje znaną krzywą korekcji po podłączeniu słuchawek",
     "Apply": "Zastosuj",
-    "Apply AutoEQ automatically": "Stosuj AutoEQ automatycznie",
     "Apps and devices": "Aplikacje i urządzenia",
     "Artist": "Wykonawca",
     "Artists": "Wykonawcy",
@@ -714,7 +712,6 @@
     "AutoEQ for the headphones just connected: apply it, or undo it": "AutoEQ dla właśnie podłączonych słuchawek: zastosuj lub cofnij",
     "AutoEQ has no curve for that one, so it's left out of the list from now on.": "AutoEQ nie ma krzywej dla tego modelu. Został usunięty z listy.",
     "AutoEQ has no curve for these headphones.": "AutoEQ nie ma krzywej dla tych słuchawek.",
-    "AutoEQ list updates": "Aktualizuj listę AutoEQ",
     "AutoMix": "AutoMix",
     "AutoMix mixes songs best once they are analyzed.": "AutoMix miksuje najlepiej po analizie utworów.",
     "AutoMix mixes songs best once they're analyzed.": "AutoMix miksuje najlepiej po analizie utworów.",
@@ -1326,7 +1323,6 @@
     "Headphone presets": "Presety do słuchawek",
     "Headphone sound": "Dźwięk w słuchawkach",
     "Headphones": "Słuchawki",
-    "Headphones with a known AutoEQ curve get it as soon as they connect, instead of being asked.": "Po podłączeniu słuchawek automatycznie włącz ich krzywą AutoEQ, jeśli jest dostępna.",
     "Headphones, a speaker or a car: the queue goes on where it stopped": "Po podłączeniu słuchawek, głośnika lub samochodu wznów odtwarzanie od miejsca zatrzymania",
     "Help": "Pomoc",
     "Hide advanced": "Ukryj zaawansowane",
@@ -2510,7 +2506,6 @@
     "The filter changes the tone.": "Filtr zmienia barwę dźwięku.",
     "The full player on the song alone, its queue or its lyrics (again: back)": "Pełny odtwarzacz z samym utworem, kolejką lub tekstem (ponownie: wstecz)",
     "The group a profile goes into": "Grupa, do której trafia profil",
-    "The headphone list, downloaded on Wi-Fi and refreshed monthly": "Lista słuchawek, pobierana przez Wi-Fi i odświeżana co miesiąc",
     "The headphones playing: on to their next noise control mode": "Grające słuchawki: następny tryb redukcji szumów",
     "The host left. The Jam ends in 5 minutes.": "Gospodarz wyszedł. Jam skończy się za 5 minut.",
     "The host refused the invite. Ask for a fresh link.": "Gospodarz odrzucił zaproszenie. Poproś o nowy link.",
@@ -3359,6 +3354,10 @@
     "Sign in to play": "Zaloguj się, aby odtwarzać",
     "Sign in to play.": "Zaloguj się, aby odtwarzać.",
     "%1$@ is blocking playback without an account.": "%1$@ blokuje odtwarzanie bez konta.",
-    "Signing in through a plugin may be against %1$@’s terms.": "Logowanie przez wtyczkę może naruszać zasady %1$@."
+    "Signing in through a plugin may be against %1$@’s terms.": "Logowanie przez wtyczkę może naruszać zasady %1$@.",
+    "Turn on online lookups in Library.": "Włącz wyszukiwanie online w Bibliotece.",
+    "AutoEQ is off in Sound settings.": "AutoEQ jest wyłączone w ustawieniach dźwięku.",
+    "Apply a preset when headphones connect.": "Stosuj ustawienie po podłączeniu słuchawek.",
+    "Suggest a preset when headphones connect.": "Proponuj ustawienie po podłączeniu słuchawek."
   }
 }

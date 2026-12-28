@@ -15,8 +15,7 @@ enum SettingWords {
         case "similarListenBrainz": return L("Similar music from ListenBrainz")
         case "offlineMode": return L("Offline mode")
         case "bridgeOffline": return L("Play downloads when offline")
-        case "autoEqAuto": return L("AutoEQ for headphones")
-        case "autoEqDownload": return L("AutoEQ list updates")
+        case "autoEqEnabled": return L("AutoEQ for headphones")
         case "profilePerOutput": return L("Remember sound per device")
         case "soundBypass": return L("No processing on this output")
         case "headphoneSound": return L("Headphone sound")
@@ -70,7 +69,7 @@ enum SettingWords {
     }
 
     /// What the settings' search also finds a setting by.
-    static func hint(_ name: String) -> String {
+    @MainActor static func hint(_ name: String) -> String {
         switch name {
         case "crossfadeSec": return L("One song fades into the next")
         case "autoMix": return L("Blends songs matching the beat: smooth, or DJ mixes with loops, tempo bends, risers and double drops")
@@ -82,8 +81,7 @@ enum SettingWords {
         case "autoFillLive": return L("Let autoplay pick live recordings")
         case "similarListenBrainz": return L("Asks ListenBrainz for instant mixes and autoplay. Sends the artist and song name")
         case "bridgeOffline": return L("If the server drops, keep playing from downloads")
-        case "autoEqAuto": return L("Applies a known correction curve when headphones connect")
-        case "autoEqDownload": return L("The headphone list, downloaded on Wi-Fi and refreshed monthly")
+        case "autoEqEnabled": return detail(name)
         case "profilePerOutput": return L("Each device keeps its own equalizer settings")
         case "soundBypass": return L("No equalizer or effects on this output; allows offload. Kept per device.")
         case "headphoneSound": return L("Crossfeed, bs2b, virtualizer, spatial, surround, out of your head")
@@ -274,8 +272,11 @@ enum SettingWords {
     private static let specs: [String: [String]] = Dictionary((takenJSON(nori_ios_settings()) as? [[String: Any]] ?? []).compactMap { s in (s["name"] as? String).map { ($0, s["options"] as? [String] ?? []) } }, uniquingKeysWith: { a, _ in a })
 
     /// The line under a setting: how things stand, or what it costs.
-    static func detail(_ name: String) -> String {
+    @MainActor static func detail(_ name: String) -> String {
         switch name {
+        case "autoEqEnabled":
+            if Setting.value("thirdPartyLookups") == "false" { return L("Turn on online lookups in Library.") }
+            return Setting.value("autoEqAuto") == "true" ? L("Apply a preset when headphones connect.") : L("Suggest a preset when headphones connect.")
         case "autoMix": return L("Uses more battery while songs are measured")
         case "similarListenBrainz": return L("Shares artist and song names")
         case "liveActivity": return L("The song on the Lock Screen and in the Dynamic Island")

@@ -1561,7 +1561,7 @@ if want device-sound; then section "a sound per output device"
   # platform's output events reaching it, both ways.
   dev="USB: Nori Check DAC"
   clean() {
-    "$app" do "dac off" >/dev/null; "$app" set autoEqAuto false >/dev/null
+    "$app" do "dac off" >/dev/null; "$app" set autoEqEnabled false >/dev/null
     "$app" set deleteProfile "nori check" >/dev/null; "$app" set forgetDevice "$dev" >/dev/null
   }
   clean   # a run that stopped half-way must not decide this one

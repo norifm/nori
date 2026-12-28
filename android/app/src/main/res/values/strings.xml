@@ -82,8 +82,10 @@
     <string name="settings_equalizer">Equalizer</string>
     <string name="settings_equalizer_off_now">Off now</string>
     <string name="settings_equalizer_no_processing">No processing</string>
-    <string name="settings_autoeq_auto">AutoEQ for headphones</string>
-    <string name="settings_autoeq_list">AutoEQ list updates</string>
+    <string name="settings_autoeq">AutoEQ for headphones</string>
+    <string name="settings_autoeq_suggest">Suggest a preset when headphones connect.</string>
+    <string name="settings_autoeq_apply">Apply a preset when headphones connect.</string>
+    <string name="settings_autoeq_offline">Turn on online lookups in Library.</string>
     <string name="settings_per_device">Remember sound per device</string>
     <string name="settings_sound_bypass">No processing on this output</string>
     <string name="settings_sound_bypass_detail">No equalizer or effects on this output; allows offload. Kept per device.</string>
@@ -415,8 +417,6 @@
     <string name="settings_hint_similar_listenbrainz">Asks ListenBrainz for instant mixes and autoplay. Sends the artist and song name</string>
     <string name="settings_hint_bridge_offline">If the server drops, keep playing from downloads</string>
     <string name="settings_hint_play_on_bluetooth">Headphones, a speaker or a car: the queue goes on where it stopped</string>
-    <string name="settings_hint_autoeq_auto">Applies a known correction curve when headphones connect</string>
-    <string name="settings_hint_autoeq_list">The headphone list, downloaded on Wi-Fi and refreshed monthly</string>
     <string name="settings_hint_per_device">Each device keeps its own equalizer settings</string>
     <string name="settings_hint_hi_res">Plays 24-bit files in full, effects in floating point</string>
     <string name="settings_hint_max_rate">Songs above it are converted down, 88.2 kHz to 44.1, 96 kHz to 48. Kept per output device. Not while bit perfect is on</string>

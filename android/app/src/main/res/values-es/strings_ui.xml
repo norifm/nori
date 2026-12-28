@@ -358,8 +358,6 @@
     <string name="autoeq_credit_graphic">Curvas del proyecto AutoEQ (jaakkopasanen/AutoEq). Al tocar una, los controles del ecualizador gráfico la siguen.</string>
     <string name="devices">Dispositivos</string>
     <string name="other_devices">Otros dispositivos</string>
-    <string name="autoeq_auto">Aplicar AutoEQ automáticamente</string>
-    <string name="autoeq_auto_detail">Los auriculares con una curva de AutoEQ conocida la reciben al conectarse, sin preguntar.</string>
     <string name="devices_note">Los dispositivos solo guardan su sonido con Ajustes › Sonido › Recordar el sonido por dispositivo activado.</string>
     <string name="flat">Plano</string>
     <string name="flat_detail">Ecualizador desactivado en este dispositivo</string>
@@ -958,6 +956,7 @@
     <string name="device_sheet_intro">Cómo suena la música que pasa por %1$s. Cambia solo cada vez que el dispositivo se conecta.</string>
     <string name="device_this">este</string>
     <string name="device_this_kind">este dispositivo %1$s</string>
+    <string name="device_auto_off">AutoEQ está desactivado en los ajustes de sonido.</string>
     <string name="device_auto_uses">Usa una curva de AutoEQ que encaje cuando se conoce</string>
     <string name="device_auto_offers">Ofrece una curva de AutoEQ que encaje cuando se conoce</string>
     <string name="device_notice_offer">%1$s conectado. ¿Usar su curva de AutoEQ?</string>

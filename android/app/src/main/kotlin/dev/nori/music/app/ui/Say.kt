@@ -497,8 +497,6 @@ class Say(private val r: Resources) {
     val devices: String = r.getString(R.string.devices)
     val playingOn: String = r.getString(R.string.devices_title)
     val otherDevices: String = r.getString(R.string.other_devices)
-    val autoeqAuto: String = r.getString(R.string.autoeq_auto)
-    val autoeqAutoDetail: String = r.getString(R.string.autoeq_auto_detail)
     val devicesNote: String = r.getString(R.string.devices_note)
     val flat: String = r.getString(R.string.flat)
     val flatDetail: String = r.getString(R.string.flat_detail)
@@ -1529,7 +1527,11 @@ class Say(private val r: Resources) {
         r.getString(R.string.device_sheet_intro, if (kind == null) r.getString(R.string.device_this) else r.getString(R.string.device_this_kind, kind))
 
     /** The line under "Automatic": whether a known curve is used or offered. */
-    fun deviceAutomatic(autoApply: Boolean): String = r.getString(if (autoApply) R.string.device_auto_uses else R.string.device_auto_offers)
+    fun deviceAutomatic(enabled: Boolean, autoApply: Boolean): String = r.getString(when {
+        !enabled -> R.string.device_auto_off
+        autoApply -> R.string.device_auto_uses
+        else -> R.string.device_auto_offers
+    })
 
     val syncThisDevice: String get() = r.getString(R.string.sync_this_device)
     val syncNotPaired: String get() = r.getString(R.string.sync_not_paired)

@@ -64,8 +64,10 @@
     <string name="settings_equalizer">等化器</string>
     <string name="settings_equalizer_off_now">目前關閉</string>
     <string name="settings_equalizer_no_processing">無處理</string>
-    <string name="settings_autoeq_auto">耳機 AutoEQ</string>
-    <string name="settings_autoeq_list">更新 AutoEQ 清單</string>
+    <string name="settings_autoeq">耳機 AutoEQ</string>
+    <string name="settings_autoeq_suggest">連接耳機時推薦預設。</string>
+    <string name="settings_autoeq_apply">連接耳機時套用預設。</string>
+    <string name="settings_autoeq_offline">請在音樂庫中開啟線上查詢。</string>
     <string name="settings_per_device">依裝置記住音效</string>
     <string name="settings_sound_bypass">此輸出不做處理</string>
     <string name="settings_sound_bypass_detail">此輸出不用等化器或音效，可啟用硬體卸載。依裝置儲存。</string>
@@ -349,8 +351,6 @@
     <string name="settings_hint_similar_listenbrainz">向 ListenBrainz 取得即時混合和自動播放。會傳送藝人和歌名</string>
     <string name="settings_hint_bridge_offline">伺服器斷線時，從下載繼續播放</string>
     <string name="settings_hint_play_on_bluetooth">耳機、喇叭或汽車：從停下的地方繼續播放佇列</string>
-    <string name="settings_hint_autoeq_auto">連接耳機時套用已知的校正曲線</string>
-    <string name="settings_hint_autoeq_list">耳機清單，透過 Wi-Fi 下載，每月更新</string>
     <string name="settings_hint_per_device">每個裝置保留自己的等化器設定</string>
     <string name="settings_hint_hi_res">完整播放 24 位元檔案，音效用浮點運算</string>
     <string name="settings_hint_max_rate">高於此值的歌曲會降頻：88.2 kHz 轉 44.1，96 kHz 轉 48。依輸出裝置儲存。位元完美開啟時無效</string>

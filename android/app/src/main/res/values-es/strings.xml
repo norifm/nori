@@ -64,8 +64,10 @@
     <string name="settings_equalizer">Ecualizador</string>
     <string name="settings_equalizer_off_now">Ahora desactivado</string>
     <string name="settings_equalizer_no_processing">Sin procesamiento</string>
-    <string name="settings_autoeq_auto">AutoEQ para auriculares</string>
-    <string name="settings_autoeq_list">Actualizar la lista de AutoEQ</string>
+    <string name="settings_autoeq">AutoEQ para auriculares</string>
+    <string name="settings_autoeq_suggest">Sugiere un ajuste al conectar los auriculares.</string>
+    <string name="settings_autoeq_apply">Aplica un ajuste al conectar los auriculares.</string>
+    <string name="settings_autoeq_offline">Activa las búsquedas en línea en Biblioteca.</string>
     <string name="settings_per_device">Recordar el sonido por dispositivo</string>
     <string name="settings_sound_bypass">Sin procesamiento en esta salida</string>
     <string name="settings_sound_bypass_detail">Sin ecualizador ni efectos en esta salida; permite offload. Se guarda por dispositivo.</string>
@@ -358,8 +360,6 @@
     <string name="settings_hint_similar_listenbrainz">Pide a ListenBrainz mixes instantáneos y autorreproducción. Envía el artista y la canción</string>
     <string name="settings_hint_bridge_offline">Si el servidor se cae, sigue sonando desde las descargas</string>
     <string name="settings_hint_play_on_bluetooth">Auriculares, altavoz o coche: la cola sigue donde se quedó</string>
-    <string name="settings_hint_autoeq_auto">Aplica una curva de corrección conocida al conectar auriculares</string>
-    <string name="settings_hint_autoeq_list">La lista de auriculares, descargada con Wi-Fi y actualizada cada mes</string>
     <string name="settings_hint_per_device">Cada dispositivo guarda su propio ecualizador</string>
     <string name="settings_hint_hi_res">Reproduce archivos de 24 bits completos, efectos en coma flotante</string>
     <string name="settings_hint_max_rate">Lo superior se convierte a menos: 88,2 kHz a 44,1, 96 kHz a 48. Se guarda por salida. No con bit-perfect activado</string>

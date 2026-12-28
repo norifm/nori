@@ -453,9 +453,10 @@ private struct SoundDevices: View {
                     GroupRow(now.called, detail: [Say.outputKind(port: now.port), Say.deviceSound(choice: now.choice, profile: now.profile)].compactMap { $0 }.joined(separator: " · "), glyph: now.glyph, arrow: true) { opened = now.key }
                 }
             }
-            Group(title: now != nil && !others.isEmpty ? L("Other devices") : Say.devices) {
-                ForEach(others, id: \.key) { o in GroupRow(o.called, detail: Say.outputKind(port: o.port), value: Say.deviceSound(choice: o.choice, profile: o.profile), arrow: true) { opened = o.key } }
-                SwitchRow(title: L("Apply AutoEQ automatically"), detail: L("Headphones with a known AutoEQ curve get it as soon as they connect, instead of being asked."), on: Setting.value("autoEqAuto") == "true") { Setting.set("autoEqAuto", $0 ? "true" : "false") }
+            if !others.isEmpty {
+                Group(title: now != nil ? L("Other devices") : Say.devices) {
+                    ForEach(others, id: \.key) { o in GroupRow(o.called, detail: Say.outputKind(port: o.port), value: Say.deviceSound(choice: o.choice, profile: o.profile), arrow: true) { opened = o.key } }
+                }
             }
             if Setting.value("profilePerOutput") == "false" {
                 Text(L("Devices keep their sound only while Settings, then Sound, then Remember sound per device is on.")).type(13).foregroundStyle(Color.wrong).padding(.horizontal, Space.gutter).padding(.vertical, 6)
@@ -618,7 +619,7 @@ private struct OutputSheet: View {
     }
 
     private func choice(_ code: Int, _ title: String) -> some View {
-        row(title, Say.choiceDetail(code: code, autoApply: Setting.value("autoEqAuto") == "true"), on: info?.choice == code) { nori_ios_device_assign(output, Int32(code), "") == 1 }
+        row(title, Say.choiceDetail(code: code, autoEq: Setting.value("autoEqEnabled") == "true", autoApply: Setting.value("autoEqAuto") == "true"), on: info?.choice == code) { nori_ios_device_assign(output, Int32(code), "") == 1 }
     }
 
     private func row(_ title: String, _ detail: String, on: Bool, _ set: @escaping () -> Bool) -> some View {

@@ -64,8 +64,10 @@
     <string name="settings_equalizer">EQ</string>
     <string name="settings_equalizer_off_now">Teraz wyłączony</string>
     <string name="settings_equalizer_no_processing">Bez przetwarzania</string>
-    <string name="settings_autoeq_auto">AutoEQ dla słuchawek</string>
-    <string name="settings_autoeq_list">Aktualizuj listę AutoEQ</string>
+    <string name="settings_autoeq">AutoEQ dla słuchawek</string>
+    <string name="settings_autoeq_suggest">Proponuj ustawienie po podłączeniu słuchawek.</string>
+    <string name="settings_autoeq_apply">Stosuj ustawienie po podłączeniu słuchawek.</string>
+    <string name="settings_autoeq_offline">Włącz wyszukiwanie online w Bibliotece.</string>
     <string name="settings_per_device">Zapamiętuj dźwięk dla urządzeń</string>
     <string name="settings_sound_bypass">Bez przetwarzania na tym wyjściu</string>
     <string name="settings_sound_bypass_detail">Wyłącza EQ i efekty, umożliwiając odtwarzanie sprzętowe. Dotyczy tylko tego wyjścia.</string>
@@ -376,8 +378,6 @@
     <string name="settings_hint_similar_listenbrainz">Pyta ListenBrainz o szybkie miksy i autoodtwarzanie. Wysyła wykonawcę i tytuł</string>
     <string name="settings_hint_bridge_offline">Po utracie połączenia z serwerem odtwarzaj pobrane utwory</string>
     <string name="settings_hint_play_on_bluetooth">Po podłączeniu słuchawek, głośnika lub samochodu wznów odtwarzanie od miejsca zatrzymania</string>
-    <string name="settings_hint_autoeq_auto">Stosuje znaną krzywą korekcji po podłączeniu słuchawek</string>
-    <string name="settings_hint_autoeq_list">Lista słuchawek, pobierana przez Wi-Fi i odświeżana co miesiąc</string>
     <string name="settings_hint_per_device">Każde urządzenie ma własne ustawienia EQ</string>
     <string name="settings_hint_hi_res">Odtwarza pliki 24-bit w pełni, efekty w zmiennoprzecinkowej</string>
     <string name="settings_hint_max_rate">Wyższe próbkowanie jest obniżane: 88,2 kHz do 44,1, 96 kHz do 48. Zapisywane dla wyjścia. Nie przy bit-perfect</string>

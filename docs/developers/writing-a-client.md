@@ -526,8 +526,9 @@ and multiple accounts affect reconciliation.
   The app opens under that list once the first profile connects.
   The questions follow. Each answer changes settings by name. Only devices with mobile data ask
   about its quality. The AutoMix question plays the same four covers on every client.
-  **Online extras** uses the switches from **Settings** for lyrics, similar music and, where available,
-  the AutoEQ list. They apply to every profile. The main switch stays in **Settings**.
+  **Online extras** uses the switches from **Settings** for lyrics and similar music. They apply to
+  every profile. The main switch stays in **Settings**. **AutoEQ for headphones** in **Sound** controls
+  automatic suggestions and list updates together. The equalizer can still fetch presets on request.
   **Make it yours** uses the appearance and season rows. Restoring profiles or adding more skips setup.
   The [web image](building.md#web-setup-on-the-first-visit) can preset settings before sign-in.
   Pass their names to `setup::setup_unset` to keep only questions with a setting left to choose.

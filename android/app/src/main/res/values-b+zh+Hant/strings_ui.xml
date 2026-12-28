@@ -354,8 +354,6 @@
     <string name="autoeq_credit_graphic">曲線來自 AutoEQ 專案（jaakkopasanen/AutoEq）。輕觸一條會讓圖形等化器的滑桿貼合它。</string>
     <string name="devices">裝置</string>
     <string name="other_devices">其他裝置</string>
-    <string name="autoeq_auto">自動套用 AutoEQ</string>
-    <string name="autoeq_auto_detail">有已知 AutoEQ 曲線的耳機連接後立即套用，無需詢問。</string>
     <string name="devices_note">僅當「設定 › 聲音 › 依裝置記住音效」開啟時，裝置才會保留各自的音效。</string>
     <string name="flat">平直</string>
     <string name="flat_detail">此裝置關閉等化器</string>
@@ -937,6 +935,7 @@
     <string name="device_sheet_intro">透過 %1$s 播放的音樂的音效。裝置連接時會自動切換。</string>
     <string name="device_this">此</string>
     <string name="device_this_kind">此 %1$s 裝置</string>
+    <string name="device_auto_off">聲音設定中已關閉 AutoEQ。</string>
     <string name="device_auto_uses">已知相符的 AutoEQ 曲線時使用它</string>
     <string name="device_auto_offers">已知相符的 AutoEQ 曲線時提示使用</string>
     <string name="device_notice_offer">已連接 %1$s。要使用其 AutoEQ 曲線嗎？</string>

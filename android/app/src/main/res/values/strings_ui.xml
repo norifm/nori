@@ -367,8 +367,6 @@
     <string name="autoeq_credit_graphic">Curves by the AutoEQ project (jaakkopasanen/AutoEq). Tapping one sets the graphic equalizer\'s sliders to follow it.</string>
     <string name="devices">Devices</string>
     <string name="other_devices">Other devices</string>
-    <string name="autoeq_auto">Apply AutoEQ automatically</string>
-    <string name="autoeq_auto_detail">Headphones with a known AutoEQ curve get it as soon as they connect, instead of being asked.</string>
     <string name="devices_note">Devices keep their sound only while Settings, then Sound, then Remember sound per device is on.</string>
     <string name="flat">Flat</string>
     <string name="flat_detail">The equalizer off on this device</string>
@@ -1008,6 +1006,7 @@
     <string name="device_sheet_intro">What music played through %1$s sounds like. It switches by itself whenever the device connects.</string>
     <string name="device_this">this</string>
     <string name="device_this_kind">this %1$s device</string>
+    <string name="device_auto_off">AutoEQ is off in Sound settings.</string>
     <string name="device_auto_uses">Uses a matching AutoEQ curve when one is known</string>
     <string name="device_auto_offers">Offers a matching AutoEQ curve when one is known</string>
     <string name="device_notice_offer">%1$s connected. Use its AutoEQ curve?</string>

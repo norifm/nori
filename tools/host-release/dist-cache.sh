@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Pack or unpack a lean Cargo dist target cache for CI release and nightly builds.
+# Keeps compiled third-party and workspace rlibs (with mtimes via ci-mtime.py and stale-unit
+# sweeping via ci-sweep.py) while dropping final executables and PDBs that always relink.
+#
+#   tools/host-release/dist-cache.sh restore
+#   tools/host-release/dist-cache.sh save
+set -euo pipefail
+
+tools="$(cd "$(dirname "$0")/.." && pwd)"
+archive="${NORI_DIST_CACHE_ARCHIVE:-$RUNNER_TEMP/nori-dist-target.tar.zst}"
+mtimes="${HOME}/.cache/nori-ci-mtimes/state.json"
+
+case "${1:-}" in
+  restore)
+    if [[ -f "$archive" ]]; then
+      zstd -q -dc --long=31 "$archive" | tar -xf -
+      rm -f "$archive"
+    fi
+    python3 "$tools/ci-mtime.py" restore "$mtimes"
+    python3 "$tools/ci-sweep.py" mark
+    touch "$RUNNER_TEMP/nori-dist-restored"
+    ;;
+  save)
+    if [[ ! -d target ]]; then
+      echo "No target directory to cache."
+      exit 0
+    fi
+    built=$(find target -path '*fingerprint/*' -newer "$RUNNER_TEMP/nori-dist-restored" -print -quit 2>/dev/null || true)
+    if [[ -z "$built" ]]; then
+      echo "Nothing was compiled; leaving dist cache unchanged."
+      exit 0
+    fi
+    # Drop final binaries, PDBs, incremental state, and scratch outputs before sweeping and packing.
+    find target -mindepth 2 -maxdepth 3 -type d \( -name incremental -o -name examples -o -name '*.dSYM' \) -prune -exec rm -rf {} +
+    rm -rf target/doc target/nextest target/cargo-timings target/tmp
+    rm -rf target/dist/build/nori-desktop target/dist/build/nori-cli target/dist/build/nori-android target/dist/build/nori-ios \
+           target/*/dist/build/nori-desktop target/*/dist/build/nori-cli target/*/dist/build/nori-android target/*/dist/build/nori-ios
+    find target -type f \( -name 'nori-desktop' -o -name 'nori-cli' -o -name 'nori-desktop.exe' -o -name 'nori-cli.exe' -o -name '*.pdb' -o -name 'libnorimusic.so' -o -name 'libnori_ios.a' \) -delete
+    # Intermediate C/C++ object files left beside static libraries by build scripts are never read after archiving.
+    find target -path '*/build/*/out/*' -type f -name '*.o' -delete
+    python3 "$tools/ci-sweep.py" sweep
+    order=
+    if [[ $(tar --version) == *"GNU tar"* ]]; then order=--sort=name; fi
+    tar ${order:+"$order"} --format=pax --exclude='*.d' --exclude='*.pdb' -cf - target |
+      zstd -q -T4 --long=31 -9 -o "$archive"
+    python3 "$tools/ci-mtime.py" save "$mtimes"
+    echo "dist-cache archive size: $(stat -c%s "$archive") bytes ($(du -h "$archive" | cut -f1))"
+    ;;
+  *)
+    echo "usage: $0 restore|save" >&2
+    exit 2
+    ;;
+esac

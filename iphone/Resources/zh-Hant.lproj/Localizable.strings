@@ -169,9 +169,8 @@
 "Apple Music's lyrics, syllable by syllable, looked up another way. Unofficial." = "Apple Music 的逐音節歌詞，透過另一種方式取得。非官方。";
 "Apple Music's lyrics, syllable by syllable. Finds more with a key. Unofficial." = "Apple Music 的逐音節歌詞。有金鑰時能找到更多。非官方。";
 "Applied %@. The equalizer screen now holds that curve." = "已套用 %@。等化器頁面現在使用該曲線。";
-"Applies a known correction curve when headphones connect" = "連接耳機時套用已知的校正曲線";
 "Apply" = "套用";
-"Apply AutoEQ automatically" = "自動套用 AutoEQ";
+"Apply a preset when headphones connect." = "連接耳機時套用預設。";
 "Artist" = "藝人";
 "Artists" = "藝人";
 "Ask me first" = "先徵得我同意";
@@ -195,7 +194,7 @@
 "AutoEQ curves" = "AutoEQ 曲線";
 "AutoEQ for headphones" = "耳機 AutoEQ";
 "AutoEQ has no curve for that one, so it's left out of the list from now on." = "AutoEQ 沒有該耳機的曲線，今後將不再列出。";
-"AutoEQ list updates" = "更新 AutoEQ 清單";
+"AutoEQ is off in Sound settings." = "聲音設定中已關閉 AutoEQ。";
 "AutoMix" = "AutoMix";
 "AutoMix mixes songs best once they're analyzed." = "歌曲分析後 AutoMix 混音效果最好。";
 "AutoMix's analysis changed in this update." = "此次更新改進了 AutoMix 的分析。";
@@ -506,7 +505,6 @@
 "Has %1$lld of %2$lld" = "已有 %1$lld/%2$lld";
 "Headphone presets" = "耳機預設";
 "Headphone sound" = "耳機音效";
-"Headphones with a known AutoEQ curve get it as soon as they connect, instead of being asked." = "有已知 AutoEQ 曲線的耳機連接後立即套用，無需詢問。";
 "Hide advanced" = "隱藏進階選項";
 "Hide profiles" = "隱藏設定檔";
 "Hide sources" = "隱藏來源";
@@ -1174,6 +1172,7 @@
 "Streaming" = "串流播放";
 "Strong" = "強";
 "Strong on Chinese, Japanese and Korean music, often word by word. Unofficial." = "擅長中日韓音樂，常為逐字。非官方。";
+"Suggest a preset when headphones connect." = "連接耳機時推薦預設。";
 "Summer" = "夏季";
 "Sundays" = "週日";
 "Support nori" = "支持 nori";
@@ -1224,7 +1223,6 @@
 "The download timed out." = "下載逾時。";
 "The equalizer off on this device" = "此裝置關閉等化器";
 "The file can’t be read." = "無法讀取檔案。";
-"The headphone list, downloaded on Wi-Fi and refreshed monthly" = "耳機清單，透過 Wi-Fi 下載，每月更新";
 "The host left. The Jam ends in 5 minutes." = "主持人已離開，Jam 將在 5 分鐘後結束。";
 "The host turned off listening along" = "主持人已關閉同步收聽";
 "The host’s server doesn’t share its library with guests yet. Search still works." = "主持人的伺服器尚未向訪客共享音樂庫。搜尋仍可使用。";
@@ -1347,6 +1345,7 @@
 "Tune the sound for these headphones?" = "要為這款耳機調校音效嗎？";
 "Turn off" = "關閉";
 "Turn on %1$@" = "開啟 %1$@";
+"Turn on online lookups in Library." = "請在音樂庫中開啟線上查詢。";
 "Turn on plugins" = "開啟外掛";
 "Turn on sharing in Navidrome so guests can listen" = "在 Navidrome 中開啟分享，客人才能收聽";
 "US Dollar" = "美元";
