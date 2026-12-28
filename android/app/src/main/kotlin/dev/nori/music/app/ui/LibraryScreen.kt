@@ -551,9 +551,11 @@ private fun All(actions: ActionsViewModel, onOpen: (LibrarySection) -> Unit, vm:
                         val nav = LocalNav.current
                         GenreCard(g.name, g.songCount, vm.cover(g.coverArt, CoverSize.ROW), { nav.genre(g.name) }, modifier.opensFrom("genre/${g.name}", Radius.tile), mosaic)
                     }
-                    is LibraryShelfItems.Decades -> tileShelf(title, items.v, row.covers, vm, key, i == 0, more, { it.start.toInt() }) { d, mosaic, modifier ->
-                        val nav = LocalNav.current
-                        GenreCard(remember(d.start, say) { say.decade(d.start.toInt()) }, d.songCount, null, { nav.decade(d.start.toInt()) }, modifier.opensFrom("decade/${d.start}", Radius.tile), mosaic)
+                    is LibraryShelfItems.Decades -> item(key = key) {
+                        Column(itemMotion()) {
+                            SectionTitle(title, onMore = more, first = i == 0)
+                            DecadeTimeline(items.v)
+                        }
                     }
                 }
             }
@@ -594,7 +596,7 @@ internal fun androidx.compose.foundation.lazy.LazyListScope.artistShelf(
 }
 
 /**
- * The All page's genres and decades: Search's genre tiles, in two rows scrolled sideways as Home's tiles are,
+ * The All page's genres: Search's genre tiles, in two rows scrolled sideways as Home's tiles are,
  * each drawn by [tile] with its mosaic (the core's [covers], in the items' order), empty where its own cover stands.
  */
 private fun <T> androidx.compose.foundation.lazy.LazyListScope.tileShelf(

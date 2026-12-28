@@ -34,9 +34,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -124,14 +126,7 @@ fun SearchScreen(actions: ActionsViewModel, vm: SearchViewModel = viewModel()) {
                 }
                 if (browse.decades.isNotEmpty()) item(key = "decades") {
                     SectionTitle(say.decades, onMore = { nav.librarySection(dev.nori.music.ffi.settings.LibrarySection.DECADES) })
-                    LazyRow(Modifier.remoteRestores().bleedsToEdges(), contentPadding = edgePadding(horizontal = Space.gutter)) {
-                        itemsIndexed(browse.decades, key = { _, d -> d.start.toInt() }) { index, d ->
-                            DecadeStop(
-                                remember(d.start, say) { say.decade(d.start.toInt()) },
-                                last = index == browse.decades.lastIndex,
-                            ) { nav.decade(d.start.toInt()) }
-                        }
-                    }
+                    DecadeTimeline(browse.decades)
                 }
             }
             return@LoadBox
@@ -428,7 +423,7 @@ private fun FoundPlaylist(p: dev.nori.music.ffi.model.Playlist, vm: SearchViewMo
 }
 
 /**
- * The tile a genre (or a decade) is browsed from: its [name] in Literata on the surface, a cover of its songs
+ * The tile a genre is browsed from: its [name] in Literata on the surface, a cover of its songs
  * running into the paper at the end, or the [mosaic] of its albums' covers, drawn as a mix's.
  */
 @Composable
@@ -452,12 +447,25 @@ internal fun GenreCard(name: String, songCount: UInt, cover: String?, onClick: (
     }
 }
 
-/** A decade stop on Search's horizontal timeline axis: Literata year above a hairline and crossing tick. */
+/** Search and Library each supply their own order. */
 @Composable
-private fun DecadeStop(name: String, last: Boolean, onClick: () -> Unit) {
+internal fun DecadeTimeline(decades: List<dev.nori.music.ffi.library.Decade>) {
+    val nav = LocalNav.current
+    LazyRow(Modifier.remoteRestores().bleedsToEdges(), rememberShelfState(decades.firstOrNull()?.start), contentPadding = edgePadding(horizontal = Space.gutter)) {
+        itemsIndexed(decades, key = { _, d -> d.start.toInt() }) { index, d ->
+            val year = d.start.toInt()
+            DecadeStop(remember(year, say) { say.decade(year) }, first = index == 0, last = index == decades.lastIndex) { nav.decade(year) }
+        }
+    }
+}
+
+/** Literata year above a hairline and crossing tick. */
+@Composable
+private fun DecadeStop(name: String, first: Boolean, last: Boolean, onClick: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val press = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     val pressed by press.collectIsPressedAsState()
+    val gap = if (last) 0.dp else 28.dp
     val axis = scheme.outlineVariant
     val tick = if (pressed) scheme.primary else scheme.onSurface.copy(alpha = 0.45f)
     Column(
@@ -468,13 +476,17 @@ private fun DecadeStop(name: String, last: Boolean, onClick: () -> Unit) {
             .drawWithContent {
                 drawContent()
                 val lineY = size.height - 6.dp.toPx()
-                val hair = HAIRLINE.toPx()
-                drawLine(axis, androidx.compose.ui.geometry.Offset(0f, lineY), androidx.compose.ui.geometry.Offset(size.width, lineY), hair)
-                val tickW = if (pressed) 2.dp.toPx() else 1.dp.toPx()
+                // The hit area includes the trailing gap. Center the tick on the label alone.
+                val rtl = layoutDirection == LayoutDirection.Rtl
+                val halfLabel = (size.width - gap.roundToPx()) / 2f
+                val center = if (rtl) size.width - halfLabel else halfLabel
+                val start = if (first) center else if (rtl) size.width else 0f
+                val end = if (last) center else if (rtl) 0f else size.width
+                if (start != end) drawLine(axis, Offset(start, lineY), Offset(end, lineY), HAIRLINE.toPx())
                 val halfTick = 3.5.dp.toPx()
-                drawLine(tick, androidx.compose.ui.geometry.Offset(tickW / 2f, lineY - halfTick), androidx.compose.ui.geometry.Offset(tickW / 2f, lineY + halfTick), tickW)
+                drawLine(tick, Offset(center, lineY - halfTick), Offset(center, lineY + halfTick), 1.dp.toPx())
             }
-            .padding(top = 4.dp, end = if (last) 0.dp else 28.dp, bottom = 14.dp),
+            .padding(top = 4.dp, end = gap, bottom = 14.dp),
     ) {
         Text(
             name,

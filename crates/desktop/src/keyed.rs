@@ -382,7 +382,7 @@ impl Keyed {
                     let rows = match row.shape {
                         crate::ShelfShape::Songs => 3,
                         crate::ShelfShape::Tiles => 2,
-                        crate::ShelfShape::Cards => 1,
+                        crate::ShelfShape::Cards | crate::ShelfShape::Timeline => 1,
                     };
                     region(Shelf(rows), Rows::LibraryShelf { shelf: i as i32, cards: row.cards, songs })
                 });
@@ -407,7 +407,7 @@ impl Keyed {
                     let rows = match row.shape {
                         crate::ShelfShape::Tiles => 2,
                         crate::ShelfShape::Songs => 3,
-                        crate::ShelfShape::Cards => 1,
+                        crate::ShelfShape::Cards | crate::ShelfShape::Timeline => 1,
                     };
                     let cards = if row.loaded { row.cards } else { ModelRc::default() };
                     region(Shelf(rows), Rows::HomeShelf { shelf: i as i32, cards, songs: row.shape == crate::ShelfShape::Songs })

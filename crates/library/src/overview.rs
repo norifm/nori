@@ -1,6 +1,6 @@
 //! The Library's All page: a shelf for each section the profile offers, playlists first, each the head of
-//! its section in the page's one order ([`LibrarySort`]). A shelf's own section opens from its title, in
-//! that section's own order.
+//! its section in the selected order ([`LibrarySort`]), except the timeline, which always runs newest first.
+//! A shelf's title opens its section in that section's own order.
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
@@ -254,7 +254,7 @@ pub fn overview_songs(starred: Vec<Song>, listed: Option<Vec<Song>>, sort: Libra
     v
 }
 
-/// What genres and decades go by for `sort`: nobody stars them, so Favorite is their plays.
+/// Genres have no stars, so Favorite ranks them by plays.
 fn unstarred(sort: LibrarySort) -> LibrarySort {
     if sort == LibrarySort::Favorite { LibrarySort::Frequent } else { sort }
 }
@@ -267,12 +267,9 @@ pub fn overview_genres(genres: Vec<GenreTile>, sort: LibrarySort, reversed: bool
     })
 }
 
-/// The decades shelf, by name oldest first; `played` is a decade's last listen and plays.
-pub fn overview_decades(decades: Vec<Decade>, sort: LibrarySort, reversed: bool, seed: u64, played: impl Fn(&Decade) -> (i64, u64)) -> Vec<Decade> {
-    first_ranked(decades, OVERVIEW_SHELF, unstarred(sort), reversed, seed, |d| {
-        let (at, plays) = played(d);
-        Rank { name: Cow::Owned(d.start.to_string()), played: at, plays, size: d.song_count as u64, ..Default::default() }
-    })
+/// Keep the same timeline as Search even when another shelf shuffles or changes rank.
+pub fn overview_decades(decades: Vec<Decade>) -> Vec<Decade> {
+    crate::browse::sort_decades(decades, crate::browse::DecadeSort::Decade, false)
 }
 
 #[cfg(test)]
@@ -377,7 +374,7 @@ mod tests {
     }
 
     #[test]
-    fn genres_and_decades_go_by_plays_for_favorite() {
+    fn genres_go_by_plays_for_favorite() {
         let g = |name: &str, songs: u32| GenreTile { name: name.into(), song_count: songs, cover_art: None };
         let genres = vec![g("Rock", 50), g("Jazz", 10), g("Ambient", 5), g("Pop", 20)];
         let played = |g: &GenreTile| match g.name.as_str() {
@@ -389,11 +386,6 @@ mod tests {
         assert_eq!(names(&v, |g| &g.name), ["Ambient", "Jazz", "Rock", "Pop"], "the unplayed by their songs");
         let v = overview_genres(genres, LibrarySort::ByName, true, 0, played);
         assert_eq!(names(&v, |g| &g.name), ["Rock", "Pop", "Jazz", "Ambient"]);
-        let d = |start: u32| Decade { start, song_count: 1 };
-        let v = overview_decades(vec![d(2000), d(1970), d(1990)], LibrarySort::ByName, false, 0, |_| (0, 0));
-        assert_eq!(v.iter().map(|d| d.start).collect::<Vec<_>>(), [1970, 1990, 2000]);
-        let v = overview_decades(vec![d(2000), d(1970), d(1990)], LibrarySort::Recent, false, 0, |d| (if d.start == 1990 { 20 } else if d.start == 1970 { 10 } else { 0 }, 1));
-        assert_eq!(v.iter().map(|d| d.start).collect::<Vec<_>>(), [1990, 1970, 2000], "the last played first");
     }
 
     #[test]
