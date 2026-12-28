@@ -4,6 +4,7 @@ import argparse
 import os
 import platform
 import plistlib
+import runpy
 import shutil
 import subprocess
 import tempfile
@@ -11,6 +12,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
+bundle_versions = runpy.run_path(str(ROOT / "tools/host-release/app.py"))["bundle_versions"]
 SOURCES_DIR = HERE / "Sources"
 BRIDGE_SRC = HERE / "Bridge" / "WidgetBridge.swift"
 HOST_DIR = HERE / "Host"
@@ -127,8 +129,7 @@ def build_host(dev_dir: Path, sdk: Path, arch: str, version: str, output_dir: Pa
 
     # Stamp Info.plist with matching version.
     info = plistlib.loads((HOST_DIR / "Info.plist").read_bytes())
-    info["CFBundleShortVersionString"] = version.split("-", 1)[0]
-    info["CFBundleVersion"] = version.replace("-beta.", "b").replace("-nightly.", "d")
+    info.update(bundle_versions(version))
     (host / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
 
     # Build and sign the WidgetKit extension inside PlugIns before signing the host app.
@@ -260,8 +261,7 @@ def build_appex(dev_dir: Path, sdk: Path, arch: str, version: str, output_dir: P
 
     # Stamp Info.plist with matching version.
     info = plistlib.loads((HERE / "Info.plist").read_bytes())
-    info["CFBundleShortVersionString"] = version.split("-", 1)[0]
-    info["CFBundleVersion"] = version.replace("-beta.", "b").replace("-nightly.", "d")
+    info.update(bundle_versions(version))
     (appex / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
 
     # Sign the extension with App Sandbox entitlement (works with ad-hoc or Developer ID).

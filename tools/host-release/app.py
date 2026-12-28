@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Create the desktop app bundle on macOS or a Linux cross-builder."""
 import argparse
+from datetime import datetime, timezone
 import hashlib
 import platform
 import plistlib
@@ -77,6 +78,24 @@ def widget_arch(binary, arch=None):
     return {"aarch64": "arm64", "arm64": "arm64", "x86_64": "x86_64"}[arch]
 
 
+def bundle_versions(version):
+    # LaunchServices drops the b3 in 1.4.0b3. WidgetKit rejects archives when
+    # their bundle version differs from the registered version. Split the
+    # bump-version.sh version code into Apple's four/two/two digit fields.
+    release, _, suffix = version.partition("-")
+    if suffix.startswith("nightly."):
+        stamp = datetime.strptime(suffix.removeprefix("nightly."), "%Y%m%d%H%M")
+        code = int(stamp.replace(tzinfo=timezone.utc).timestamp() // 60)
+    else:
+        major, minor, patch = map(int, release.split("."))
+        stage = int(suffix.removeprefix("beta.")) if suffix else 99
+        code = major * 1_000_000 + minor * 10_000 + patch * 100 + stage
+    return {
+        "CFBundleShortVersionString": release,
+        "CFBundleVersion": f"{code // 10000}.{code // 100 % 100}.{code % 100}",
+    }
+
+
 def bundle(binary, directory, version, arch=None):
     app = directory / "nori.app"
     if app.exists():
@@ -108,8 +127,8 @@ def bundle(binary, directory, version, arch=None):
         "CFBundleName": "nori", "CFBundleDisplayName": "nori",
         "CFBundleIdentifier": "dev.nori.desktop", "CFBundleExecutable": "nori",
         "CFBundleIconFile": "nori", "CFBundleIconName": "Nori", "CFBundlePackageType": "APPL",
-        "CFBundleShortVersionString": version.split("-", 1)[0],
-        "CFBundleVersion": version.replace("-beta.", "b").replace("-nightly.", "d"), "LSMinimumSystemVersion": "11.0",
+        **bundle_versions(version),
+        "LSMinimumSystemVersion": "11.0",
         "LSApplicationCategoryType": "public.app-category.music", "NSHighResolutionCapable": True,
         "NSBluetoothAlwaysUsageDescription": "Plugins control the Bluetooth devices they are made for, such as headphones.",
     }
