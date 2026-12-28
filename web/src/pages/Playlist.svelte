@@ -39,14 +39,23 @@
     () => ({ kind: "playlist", id, source, mixed }),
     async (asked, shown: (part: Shown) => void): Promise<Shown> => {
       const marks = untrack(() => library.marks);
-      const tools = async (d: PlaylistRead) => JSON.parse(await ask<string>("page_actions", "Playlist", d.songs.length, asked.id, d.imported && !!d.playlist.editable, !mixed && !d.playlist.remote)) as string[];
-      // A long playlist's first pages show while the rest comes (`filling`), their tools with them; none
-      // once the whole has come.
-      let whole = false;
-      const d = await readShowing<PlaylistRead>(asked, (part) => void tools(part).then((t) => !whole && shown({ ...part, tools: t, marks })));
-      const t = await tools(d);
-      whole = true;
-      return { ...d, tools: t, marks };
+      const withTools = async (d: PlaylistRead): Promise<Shown> => {
+        const tools = await ask<string>("page_actions", "Playlist", d.songs.length, asked.id, d.imported && !!d.playlist.editable, !mixed && !d.playlist.remote);
+        return { ...d, tools: JSON.parse(tools), marks };
+      };
+      // readShowing can return the very page it just showed (including a freshly resolved share).
+      // Reuse it so we ask for its actions and sort its songs only once.
+      let last: { page: PlaylistRead; ready: Promise<Shown> } | undefined;
+      const d = await readShowing<PlaylistRead>(asked, (part) => {
+        const ready = withTools(part);
+        last = { page: part, ready };
+        void ready.then((page) => {
+          if (last?.page === part) shown(page);
+        }, () => {}); // The final answer reports a failure.
+      });
+      if (last?.page === d) return last.ready;
+      last = undefined;
+      return withTools(d);
     },
   );
   const data = $derived(page.data);
