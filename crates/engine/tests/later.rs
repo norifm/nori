@@ -6,8 +6,6 @@ use crate::common;
 
 use std::collections::VecDeque;
 use std::io::Cursor;
-use std::path::Path;
-use std::process::Command;
 
 use nori_engine::demux::Demuxed;
 use nori_player::decode::{Codec, Decoder, Fault, LaterDecoder, Platform, Setup};
@@ -78,16 +76,9 @@ fn decoded(song: &[u8], hint: &str, from_ms: i64, platform: Platform) -> Vec<u8>
     out
 }
 
-fn encode(dir: &Path, name: &str, codec: &[&str]) -> Vec<u8> {
-    let out = dir.join(name);
-    let ok = Command::new("ffmpeg")
-        .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=6", "-ac", "2"])
-        .args(codec)
-        .arg(&out)
-        .status()
-        .is_ok_and(|s| s.success());
-    assert!(ok, "ffmpeg made {name}");
-    std::fs::read(out).unwrap()
+fn encode(ext: &str, codec: &[&str]) -> Vec<u8> {
+    let args = [&["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=6", "-ac", "2"], codec].concat();
+    common::ffmpeg_cached(ext, &[], None, &args).unwrap_or_else(|| panic!("ffmpeg made a.{ext}"))
 }
 
 #[test]
@@ -95,13 +86,12 @@ fn a_song_decoded_later_is_the_song_decoded_here() {
     if !common::ffmpeg() {
         return;
     }
-    let dir = nori_testdir::TempDir::new("later");
     let songs = [
-        ("mp3", encode(dir.path(), "a.mp3", &["-c:a", "libmp3lame", "-b:a", "128k"])),
-        ("flac", encode(dir.path(), "a.flac", &["-c:a", "flac"])),
-        ("ogg", encode(dir.path(), "a.ogg", &["-c:a", "vorbis", "-strict", "-2"])),
-        ("opus", encode(dir.path(), "a.opus", &["-c:a", "libopus", "-b:a", "96k"])),
-        ("m4a", encode(dir.path(), "a.m4a", &["-c:a", "aac", "-b:a", "128k"])),
+        ("mp3", encode("mp3", &["-c:a", "libmp3lame", "-b:a", "128k"])),
+        ("flac", encode("flac", &["-c:a", "flac"])),
+        ("ogg", encode("ogg", &["-c:a", "vorbis", "-strict", "-2"])),
+        ("opus", encode("opus", &["-c:a", "libopus", "-b:a", "96k"])),
+        ("m4a", encode("m4a", &["-c:a", "aac", "-b:a", "128k"])),
     ];
     let later = Platform { aac: None, later: Some(lagging) };
     for (hint, song) in &songs {

@@ -133,16 +133,20 @@ pub fn fixture_key(version: &str, ext: &str, input_args: &[&str], input: Option<
     fixture_digest(&parts)
 }
 
+/// Where the output with this cache key is kept, shared across nextest processes; its directory is made.
+fn kept_at(key: &str, ext: &str) -> std::path::PathBuf {
+    let dir = std::path::Path::new(&std::env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../../target/test-fixtures/ffmpeg");
+    let _ = std::fs::create_dir_all(&dir);
+    if ext.is_empty() { dir.join(key) } else { dir.join(format!("{key}.{ext}")) }
+}
+
 /// Disk-cached deterministic ffmpeg output under `target/test-fixtures/ffmpeg/`, shared across nextest
 /// processes. `input` is optional raw input bytes written to a temp file passed after `input_args`.
 pub fn ffmpeg_cached(ext: &str, input_args: &[&str], input: Option<&[u8]>, out_args: &[&str]) -> Option<Vec<u8>> {
-    let key = fixture_key(ffmpeg_version()?, ext, input_args, input, out_args);
-    let cache_dir = std::path::Path::new(&std::env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../../target/test-fixtures/ffmpeg");
-    let path = if ext.is_empty() { cache_dir.join(&key) } else { cache_dir.join(format!("{key}.{ext}")) };
+    let path = kept_at(&fixture_key(ffmpeg_version()?, ext, input_args, input, out_args), ext);
     if let Ok(bytes) = std::fs::read(&path) {
         return Some(bytes);
     }
-    let _ = std::fs::create_dir_all(&cache_dir);
     let tmp = nori_testdir::TempDir::new("ffmpeg-cache");
     let out = if ext.is_empty() { tmp.join("out") } else { tmp.join(format!("out.{ext}")) };
     let mut cmd = std::process::Command::new("ffmpeg");
@@ -159,6 +163,36 @@ pub fn ffmpeg_cached(ext: &str, input_args: &[&str], input: Option<&[u8]>, out_a
     let bytes = std::fs::read(&out).unwrap();
     publish(&path, &bytes);
     Some(bytes)
+}
+
+/// The files ffmpeg writes by name when run with `args` in an empty directory, kept as [`ffmpeg_cached`]'s one.
+pub fn ffmpeg_files_cached(args: &[&str]) -> Option<std::collections::HashMap<String, Vec<u8>>> {
+    let path = kept_at(&fixture_key(ffmpeg_version()?, "files", &[], None, args), "files");
+    // Each file as the length of its name, its own length, its name and its bytes.
+    if let Ok(kept) = std::fs::read(&path) {
+        let mut rest = &kept[..];
+        let mut files = std::collections::HashMap::new();
+        while let Some((lens, after)) = rest.split_first_chunk::<16>() {
+            let [name, len] = [0, 8].map(|at| u64::from_le_bytes(lens[at..at + 8].try_into().unwrap()) as usize);
+            files.insert(String::from_utf8(after[..name].to_vec()).unwrap(), after[name..name + len].to_vec());
+            rest = &after[name + len..];
+        }
+        return Some(files);
+    }
+    let dir = nori_testdir::TempDir::new("ffmpeg-files");
+    if !std::process::Command::new("ffmpeg").current_dir(&*dir).args(FFMPEG_ARGS).args(args).status().is_ok_and(|s| s.success()) {
+        return None;
+    }
+    let files: std::collections::HashMap<String, Vec<u8>> =
+        std::fs::read_dir(&*dir).unwrap().map(|f| f.unwrap()).map(|f| (f.file_name().into_string().unwrap(), std::fs::read(f.path()).unwrap())).collect();
+    let mut kept = Vec::new();
+    for (name, bytes) in &files {
+        kept.extend([name.len() as u64, bytes.len() as u64].map(u64::to_le_bytes).concat());
+        kept.extend(name.as_bytes());
+        kept.extend(bytes);
+    }
+    publish(&path, &kept);
+    Some(files)
 }
 
 /// `bytes` written to a file of their own beside `path` and moved there, so a reader finds all of them

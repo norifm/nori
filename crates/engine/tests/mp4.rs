@@ -4,7 +4,6 @@
 
 use std::path::{Path, PathBuf};
 use std::io::{Cursor, Read};
-use std::process::Command;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -19,23 +18,29 @@ use nori_player::pipeline::{Patience, Reading};
 const RATE: usize = 44_100;
 const FRAMES: usize = RATE * 3 + 317;
 
-use crate::common::{ffmpeg, Virtual};
+use crate::common::{ffmpeg, ffmpeg_cached, Virtual};
 
-fn run(args: &[&str]) {
-    let ok = Command::new("ffmpeg").args(["-hide_banner", "-loglevel", "error", "-y"]).args(args).status().is_ok_and(|s| s.success());
-    assert!(ok, "ffmpeg {args:?}");
+/// The song ffmpeg makes with `args`, written to `path`, and its bytes.
+fn song(path: &Path, args: &[&str]) -> Vec<u8> {
+    let ext = path.extension().unwrap().to_str().unwrap();
+    let bytes = ffmpeg_cached(ext, &[], None, args).unwrap_or_else(|| panic!("ffmpeg {args:?}"));
+    std::fs::write(path, &bytes).unwrap();
+    bytes
+}
+
+/// ffmpeg's decode of `song`.
+fn reference(song: &[u8]) -> Vec<i16> {
+    let raw = ffmpeg_cached("raw", &["-i"], Some(song), &["-f", "s16le", "-acodec", "pcm_s16le"]).expect("ffmpeg decodes it");
+    raw.as_chunks::<2>().0.iter().map(|&b| i16::from_le_bytes(b)).collect()
 }
 
 /// A tone of `frames` encoded to AAC in MP4, and ffmpeg's decode of it (which honours the edit list).
 fn made(dir: &Path, frames: usize) -> (PathBuf, Vec<i16>) {
     let m4a = dir.join("tone.m4a");
-    let raw = dir.join("tone.raw");
     let len = format!("{frames}");
     // Noise substitution generates random samples whose sequence changes after a seek.
-    run(&["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100", "-af", &format!("atrim=end_sample={len}"), "-ac", "2", "-c:a", "aac", "-aac_pns", "0", "-b:a", "160k", m4a.to_str().unwrap()]);
-    run(&["-i", m4a.to_str().unwrap(), "-f", "s16le", "-acodec", "pcm_s16le", raw.to_str().unwrap()]);
-    let bytes = std::fs::read(&raw).unwrap();
-    (m4a, bytes.as_chunks::<2>().0.iter().map(|&b| i16::from_le_bytes(b)).collect())
+    let bytes = song(&m4a, &["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100", "-af", &format!("atrim=end_sample={len}"), "-ac", "2", "-c:a", "aac", "-aac_pns", "0", "-b:a", "160k"]);
+    (m4a, reference(&bytes))
 }
 
 fn decode(path: &Path, from_ms: i64, aac: Option<PlatformAac>) -> Vec<i16> {
@@ -111,8 +116,7 @@ fn a_long_webm_opens_without_what_lies_before() {
     }
     let dir = nori_testdir::TempDir::new("webm");
     let webm = dir.join("long.webm");
-    run(&["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1200", "-ac", "2", "-c:a", "libopus", "-b:a", "96k", webm.to_str().unwrap()]);
-    let len = std::fs::metadata(&webm).unwrap().len();
+    let len = song(&webm, &["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1200", "-ac", "2", "-c:a", "libopus", "-b:a", "96k"]).len() as u64;
     let opened = |ms: i64| {
         let read = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let file = Counted(std::fs::File::open(&webm).unwrap(), read.clone());
@@ -162,10 +166,8 @@ fn lagging_he_aac_ends_whole() {
     // AAC at 22.05 kHz is taken for HE-AAC with implicit signalling: the platform decodes it.
     let lagging: PlatformAac = |s| Some(Box::new(Lagging { core: Decoder::new(Codec::Aac, s.rate, s.channels, s.config, false).ok()?, held: Vec::new(), shape: (s.channels, s.rate) }));
     let dir = nori_testdir::TempDir::new("heaac");
-    let (aac, raw) = (dir.join("tone.aac"), dir.join("tone.raw"));
-    run(&["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=22050:duration=3", "-ac", "2", "-c:a", "aac", "-b:a", "64k", "-f", "adts", aac.to_str().unwrap()]);
-    run(&["-i", aac.to_str().unwrap(), "-f", "s16le", "-acodec", "pcm_s16le", raw.to_str().unwrap()]);
-    let reference: Vec<i16> = std::fs::read(&raw).unwrap().as_chunks::<2>().0.iter().map(|&b| i16::from_le_bytes(b)).collect();
+    let aac = dir.join("tone.aac");
+    let reference = reference(&song(&aac, &["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=22050:duration=3", "-ac", "2", "-c:a", "aac", "-b:a", "64k", "-f", "adts"]));
     let ours = decode(&aac, 0, Some(lagging));
     assert_eq!(ours.len(), reference.len(), "every packet heard, the last ones too");
     let worst = ours.iter().zip(&reference).map(|(a, b)| (*a as i32 - *b as i32).abs()).max().unwrap();
