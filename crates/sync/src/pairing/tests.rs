@@ -162,6 +162,46 @@ fn a_key_arriving_after_five_minutes_by_this_device_s_clock_is_refused() {
 }
 
 #[test]
+fn legacy_pairing_codes_meet_on_the_current_relay() {
+    let mac = Hub::new(NOW).link();
+    let old = "https://sync.norifm.com";
+    let mut joining = Joining::start(Some(&mac), old.into(), "MacBook".into(), &browser(), None, Duration::ZERO, NOW);
+    let link = shown(&mac, &mut joining);
+    let current = b64(crate::NORI_SERVER.as_bytes());
+    assert!(link.contains(&format!("&s={current}&")));
+    let legacy = link.replace(&current, &b64(old.as_bytes()));
+    let admitting = Admitting::read(&legacy, "Pixel".into(), None).unwrap();
+    assert_eq!(admitting.server(), crate::NORI_SERVER);
+    assert_eq!(admitting.group_server(&Settings::new()), crate::NORI_SERVER);
+
+    // An established group on an older device will admit the scanner only if its
+    // reply repeats the address in the code exactly, even with a trailing slash.
+    let mut group = Code::parse(&legacy).unwrap();
+    group.server.push('/');
+    group.group = Some((1, "tag".into()));
+    let scanner = Admitting::scan(&group.link(), "Pixel".into(), None, &phone(), Duration::ZERO).unwrap();
+    assert_eq!(scanner.server(), crate::NORI_SERVER);
+    let reply = scanner.request.unwrap().link.unwrap();
+    assert_eq!(Code::parse(&reply).unwrap().server, group.server);
+}
+
+#[test]
+fn an_older_devices_welcome_keeps_the_group_on_the_current_relay() {
+    let hub = Hub::new(NOW);
+    let (mac, pixel) = (hub.link(), hub.link());
+    let mut m = meeting(&mac, &pixel);
+    asked(&mut m, &[]);
+    assert!(m.joining.accept(&mac));
+    assert_eq!(m.run(None, &[]).1, [AdmitStep::Accepted]);
+    let (kept, _) = alone(GroupKey::new(), "https://sync.norifm.com".into(), "Pixel".into(), true, &Settings::new(), Profiles::Listed(&[]), &phone(), NOW).unwrap();
+    m.admitting.send(&pixel, &kept, phone().kind, NOW).unwrap();
+    let steps = join_steps(&mac, &mut m.joining, Duration::ZERO);
+    let [JoinStep::Paired(welcome)] = &steps[..] else { panic!("a welcome") };
+    assert_eq!(welcome.group.server, crate::NORI_SERVER);
+    assert_eq!(welcome.group.key, kept.group.key);
+}
+
+#[test]
 fn codes_that_are_wrong_or_from_a_newer_nori_are_refused() {
     let hub = Hub::new(NOW);
     let mac = hub.link();

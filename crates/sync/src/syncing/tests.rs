@@ -2574,6 +2574,37 @@ fn a_server_picked_before_pairing_is_the_groups_and_stays_while_it_has_devices()
 }
 
 #[test]
+fn a_legacy_group_reconnects_in_place_and_keeps_syncing() {
+    let hub = Hub::new(NOW);
+    let pixel = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
+    let mac = Device::new(&hub, Reach::Computer, vec![]);
+    pair(&pixel, &mac);
+    pixel.set_sync(false);
+    settle(&[&pixel, &mac]);
+    pixel.settings.writer.flush();
+    let saved = || serde_json::from_str::<serde_json::Value>(&pixel.settings.app_value("syncGroup").unwrap()).unwrap();
+    // A socket still using the old name cannot reach the other device.
+    pixel.net.elsewhere("sync.norifm.com", &Hub::new(NOW));
+    let before = saved();
+    let mut legacy = before.clone();
+    legacy["group"]["server"] = "https://sync.norifm.com/".into();
+    pixel.settings.keep_app_value("syncGroup", legacy.to_string());
+    pixel.settings.writer.flush();
+    pixel.set_sync(true);
+    settle(&[&pixel, &mac]);
+    pixel.settings.writer.flush();
+    let after = saved();
+    assert_eq!(after["group"]["server"], crate::NORI_SERVER);
+    for field in ["key", "seed", "pins", "device", "keep"] {
+        assert_eq!(after["group"][field], before["group"][field], "{field}");
+    }
+    assert_eq!(pixel.syncing.state(), SyncState::Connected);
+    mac.rename("Updated");
+    settle(&[&pixel, &mac]);
+    assert_eq!(pixel.names(), ["Updated"]);
+}
+
+#[test]
 fn a_device_left_alone_takes_its_group_to_the_server_picked() {
     let hub = Hub::new(NOW);
     let (old, new) = (Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]), Device::new(&hub, Reach::Computer, vec![]));

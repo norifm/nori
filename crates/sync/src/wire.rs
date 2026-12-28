@@ -318,7 +318,7 @@ pub(crate) fn typed_server(typed: &str) -> Option<String> {
 /// The room under the server's optional path prefix; `access` is what this device presents to a private
 /// server ([`crate::keys::AuthKey::access`]).
 pub fn room_url(server: &str, room: &RoomName, kind: RoomKind, access: Option<&str>) -> Option<String> {
-    let mut url = server_url(server)?;
+    let mut url = server_url(nori_model::current_relay(server))?;
     let scheme = if url.scheme() == "https" { "wss" } else { "ws" };
     url.set_scheme(scheme).ok()?;
     let kind = match kind {
@@ -523,9 +523,9 @@ mod tests {
     fn a_room_s_address_follows_the_server_s() {
         let room = RoomName::parse(&"A".repeat(43)).unwrap();
         let a = "A".repeat(43);
-        assert_eq!(room_url("https://sync.norifm.com", &room, RoomKind::Group, None).unwrap(), format!("wss://sync.norifm.com/room/{a}?v=3&kind=group"));
+        assert_eq!(room_url("https://sync.norifm.com", &room, RoomKind::Group, None).unwrap(), format!("wss://sync.nori.fm/room/{a}?v=3&kind=group"));
         assert_eq!(room_url("http://127.0.0.1:8080/", &room, RoomKind::Meeting, None).unwrap(), format!("ws://127.0.0.1:8080/room/{a}?v=3&kind=meeting"));
-        assert_eq!(room_url("https://sync.norifm.com", &room, RoomKind::Jam, None).unwrap(), format!("wss://sync.norifm.com/room/{a}?v=3&kind=jam"));
+        assert_eq!(room_url("https://sync.norifm.com", &room, RoomKind::Jam, None).unwrap(), format!("wss://sync.nori.fm/room/{a}?v=3&kind=jam"));
         assert_eq!(room_url("https://example.com/nori/sync", &room, RoomKind::Group, None).unwrap(), format!("wss://example.com/nori/sync/room/{a}?v=3&kind=group"));
         for invalid in ["https://", "https:///path", "https://user:pass@example.org", "https://relay.example:invalid", "https://relay.example/path?x=1", "https://relay.example/#key", "https://relay.example/\\other", "https://relay.example/\r\nheader", "http://public.example"] {
             assert_eq!(room_url(invalid, &room, RoomKind::Group, None), None, "{invalid:?}");

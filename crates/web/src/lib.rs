@@ -272,9 +272,10 @@ impl Nori {
             return;
         }
         let current = settings.with_prefs(|p| p.sync_server.clone()).flatten();
-        if current.as_deref() != Some(&address) && current == settings.app_value(HOST) {
-            self.sync_server(address.clone());
-            settings.keep_app_value(HOST, address);
+        let address = nori_core::current_relay(&address);
+        if current.as_deref() != Some(address) && current.as_deref() == settings.app_value(HOST).as_deref().map(nori_core::current_relay) {
+            self.sync_server(address.into());
+            settings.keep_app_value(HOST, address.into());
         }
     }
 

@@ -35,6 +35,7 @@ pub(crate) struct Parting {
     pub device: String,
     #[serde(with = "key_text")]
     seed: GroupKey,
+    #[serde(deserialize_with = "crate::group::relay_address")]
     pub server: String,
     /// What let this device in on a private server: leaving lets go of the auth key itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]

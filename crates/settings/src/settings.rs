@@ -1180,7 +1180,7 @@ const SERVERS: Custom<Vec<SavedServer>> = Custom {
 
 /// An address, stored empty for none.
 const SYNC_SERVER: Custom<Option<String>> = Custom {
-    load: |t, d| t.map_or(d, |t| Some(t.trim()).filter(|t| !t.is_empty()).map(String::from)),
+    load: |t, d| t.map_or(d, |t| Some(t.trim()).filter(|t| !t.is_empty()).map(nori_model::current_relay).map(String::from)),
     save: |a| a.clone().unwrap_or_default(),
     set: None,
     show: None,

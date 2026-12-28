@@ -204,6 +204,7 @@ struct Welcome {
     /// news there.
     device: String,
     key: String,
+    #[serde(deserialize_with = "crate::group::relay_address")]
     server: String,
     keep: KeepCopy,
     /// The group's devices the sending device knows, itself among them: none is news to the new device.
@@ -346,7 +347,8 @@ impl Joining {
     /// a meeting room on `relay` when there is one, otherwise only for devices nearby. It leaves
     /// `previous`, the group it is in, once paired. `now` is this device's monotonic clock and `unix_ms`
     /// the Unix time at that moment.
-    pub fn start(relay: Option<&dyn Relay>, server: String, name: String, here: &Here, previous: Option<&Session>, now: Duration, unix_ms: i64) -> Joining {
+    pub fn start(relay: Option<&dyn Relay>, mut server: String, name: String, here: &Here, previous: Option<&Session>, now: Duration, unix_ms: i64) -> Joining {
+        nori_model::migrate_relay(&mut server);
         let lock = Lock::new();
         let group = previous.map(|s| (s.devices().len() as u32, s.key().tag(lock.key())));
         let unix_offset_ms = unix_ms - now.as_millis() as i64;
@@ -422,14 +424,14 @@ impl Joining {
     /// The code, once, from `time_ms`, the Unix time it is made at.
     fn code(&mut self, time_ms: Option<i64>) -> Option<JoinStep> {
         let time_ms = time_ms.filter(|_| self.link.is_none())?;
-        let link = self.offer(time_ms.saturating_add(CODE_MS));
+        let link = self.offer(&self.server, time_ms.saturating_add(CODE_MS));
         self.link = Some(link.clone());
         self.short_shown = self.short.as_ref().and_then(Showing::text);
         Some(JoinStep::Code { link, short: self.short_shown.clone() })
     }
 
-    fn offer(&self, expires_ms: i64) -> String {
-        Code { can_merge: self.can_merge, server: self.server.clone(), meeting: self.meeting.clone(), lock: self.lock.key().clone(), name: self.name.clone(), kind: self.kind, plays: self.plays, expires_ms, group: self.group.clone() }.link()
+    fn offer(&self, server: &str, expires_ms: i64) -> String {
+        Code { can_merge: self.can_merge, server: server.into(), meeting: self.meeting.clone(), lock: self.lock.key().clone(), name: self.name.clone(), kind: self.kind, plays: self.plays, expires_ms, group: self.group.clone() }.link()
     }
 
     /// The code again when its short code changed on screen.
@@ -692,7 +694,9 @@ impl Admitting {
             let code = &scanner.code;
             let mut joining = Joining::start(None, code.server.clone(), scanner.name.clone(), here, None, at, 0);
             joining.meeting = code.meeting.clone();
-            joining.link = Some(joining.offer(code.expires_ms));
+            // Older peers compare this private reply to their code byte for byte. Echo the
+            // original address here only. The meeting itself uses Admitting::server().
+            joining.link = Some(joining.offer(&code.server, code.expires_ms));
             scanner.request = Some(Box::new(joining));
         }
         Ok(scanner)
@@ -704,7 +708,7 @@ impl Admitting {
 
     /// The server the meeting is on: the client connects a [`Relay`] there.
     pub fn server(&self) -> &str {
-        &self.code.server
+        nori_model::current_relay(&self.code.server)
     }
 
     /// The new device's name.
@@ -920,7 +924,7 @@ impl Admitting {
     /// The server a group made with this pairing meets on: the one the user picked on this device, which asks
     /// about it, else the one the code names. A new device names nori's until its user says otherwise.
     pub(crate) fn group_server(&self, store: &Settings) -> String {
-        store.with_prefs(|p| p.sync_server.clone()).flatten().filter(|s| crate::wire::server_url(s).is_some()).unwrap_or_else(|| self.code.server.clone())
+        store.with_prefs(|p| p.sync_server.clone()).flatten().filter(|s| crate::wire::server_url(s).is_some()).unwrap_or_else(|| self.server().to_string())
     }
 
     /// Both users confirmed the group's first pairing: this device makes the group ([`Admitting::group_server`]),
