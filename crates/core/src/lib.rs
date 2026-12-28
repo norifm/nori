@@ -6,7 +6,7 @@
 macro_rules! crosses_threads {
     ($t:ident { $($(#[$on:meta])* $field:ident),* $(,)? }) => {
         // SAFETY: what the compiler would find by itself: every field is `Send` and `Sync`. The function below fails to
-        // compile when one is not, or when a field is missing from the list.
+        // compile when one is not, or ("pattern requires `..`") when a new field is missing from the list: add it there.
         unsafe impl Send for $t {}
         unsafe impl Sync for $t {}
         const _: fn(&$t) = |whole| {
@@ -326,8 +326,8 @@ pub struct Core {
 
 crosses_threads!(Core {
     id, db, server, downloads, kept_sync, cached, aired, output, pending_outputs, board, drawing, stars, listed,
-    artists_starred, here, playlists_here, ratings, remote, starring, cache_revision, account_revision,
-    draws_renewed_ms, kept, asking, home, shelves_answered, session, account, lan_jam, visitor, rules,
+    artists_starred, here, playlists_here, ratings, remote, starring, cache_revision, library_commit,
+    account_revision, draws_renewed_ms, kept, asking, home, shelves_answered, session, account, lan_jam, visitor, rules,
     rules_shown, provider, sources, recent, first_songs, import_files, album_lists, mixed, unread_lists,
     artist_twins, imports_updating, kinds, saved_queue, server_said, lyrics_here, words,
     #[cfg(not(target_arch = "wasm32"))] favorites_version,
