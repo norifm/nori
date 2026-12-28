@@ -460,7 +460,7 @@ impl Client {
         if stored.fresh {
             return Ok(stored.page);
         }
-        let answer = match self.read_refresh(read, stored.digest).await {
+        let answer = match self.read_stale(read, stored.digest).await {
             // Out of reach, the page kept of it stands.
             Err(e) if stored.page.is_some() && e.unserved() => None,
             answer => answer?,
@@ -602,7 +602,7 @@ impl Client {
             .enumerate()
             .filter(|(at, _)| !kept[*at].1)
             .map(|(at, (id, c))| {
-                let ask = c.read_refresh(read.clone(), kept[at].0);
+                let ask = c.read_stale(read.clone(), kept[at].0);
                 async move { (at, id, c, ask.await) }
             })
             .collect();
@@ -1003,7 +1003,7 @@ impl Client {
         let c = self.in_source(&source)?;
         let read = Read::FolderById { id };
         let stored = c.read_stored_within(read.clone(), FOLDER_AHEAD_KEPT_MS)?;
-        let page = if stored.fresh { stored.page } else { c.read_refresh(read, stored.digest).await?.or(stored.page) };
+        let page = if stored.fresh { stored.page } else { c.read_stale(read, stored.digest).await?.or(stored.page) };
         Ok(match page.map(|p| match &source { Some(s) => stamped(p, s), None => p }) {
             Some(Page::DirectoryPage { v }) => Some(v),
             _ => None,

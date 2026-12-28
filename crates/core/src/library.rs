@@ -87,7 +87,7 @@ impl Client {
         let mut listed = false;
         let asks = sources.into_iter().map(|(source, c)| async move {
             // Nobody waits for it: what a page or a song asks goes first.
-            let answer = nori_tasks::background(c.refresh(Read::StarredItems, None, None)).await;
+            let answer = nori_tasks::background(c.refresh(Read::StarredItems, None, None, false)).await;
             (source, c, answer)
         });
         for (source, c, answer) in futures_util::future::join_all(asks).await {
@@ -770,11 +770,18 @@ impl Client {
     /// [`Client::read_fetch`] where failing to reach the server is not an error when something was cached
     /// (`stored_digest`); the server's own refusal is.
     pub(crate) async fn read_refresh(&self, read: Read, stored_digest: Option<u64>) -> NetResult<Option<Page>> {
-        self.refresh(read, stored_digest, None).await
+        self.refresh(read, stored_digest, None, false).await
     }
 
-    /// [`Client::read_refresh`], `parts` getting what the source shows of its answer before the whole.
-    async fn refresh(&self, read: Read, stored_digest: Option<u64>, parts: Option<crate::cache_policy::Parts>) -> NetResult<Option<Page>> {
+    /// [`Client::read_refresh`] by a reader that just looked and found no fresh page kept: one kept since
+    /// is another read's answer, and is not asked for again.
+    pub(crate) async fn read_stale(&self, read: Read, stored_digest: Option<u64>) -> NetResult<Option<Page>> {
+        self.refresh(read, stored_digest, None, true).await
+    }
+
+    /// [`Client::read_refresh`], `parts` getting what the source shows of its answer before the whole, or
+    /// [`Client::read_stale`], `stale`.
+    async fn refresh(&self, read: Read, stored_digest: Option<u64>, parts: Option<crate::cache_policy::Parts>, stale: bool) -> NetResult<Option<Page>> {
         // Asked while another read of the page is on its way (Home and a widget at a profile's opening), it
         // waits for that answer: a plugin answers one call at a time, so asking again would wait twice.
         use crate::cache_policy::Asked;
@@ -784,6 +791,13 @@ impl Client {
             // A page with a provider's items is never fresh, but it came this moment.
             let came = matches!(t.heard(), Asked::Came(at) if *at == self.core.cache_revision.load(std::sync::atomic::Ordering::Relaxed));
             if now.fresh || came && now.page.is_some() {
+                return Ok(now.page.filter(|_| now.digest != stored_digest));
+            }
+        }
+        // Another read can end between the reader's look and its turn, leaving none to wait for.
+        if stale && turn.as_ref().is_some_and(|t| !t.waited) && self.kept_lately(&read)? {
+            let now = self.read_stored(read.clone())?;
+            if now.fresh {
                 return Ok(now.page.filter(|_| now.digest != stored_digest));
             }
         }
@@ -861,7 +875,7 @@ impl Client {
         // With nothing shown yet, what the source shows of its answer before the whole comes is shown,
         // marked as such, and the queue learns how far the page has come (`nori_queue::follow`).
         let (parts, mut came) = futures_channel::mpsc::unbounded();
-        let mut refresh = std::pin::pin!(self.refresh(read.clone(), digest, (!shown).then_some(parts)));
+        let mut refresh = std::pin::pin!(self.refresh(read.clone(), digest, (!shown).then_some(parts), true));
         let mut parted = false;
         let answer = loop {
             match futures_util::future::select(refresh.as_mut(), came.next()).await {
@@ -1312,6 +1326,28 @@ pub(crate) mod tests {
         wire.fail(FailureKind::Timeout);
         assert!(block(read()).is_err());
         assert_eq!(wire.asked().len(), 2, "a later reader asks anew");
+    }
+
+    /// Another read can answer after a reader looked and before its turn. It takes that answer; a refresh
+    /// asked for as such still asks.
+    #[test]
+    fn a_page_that_came_since_the_look_is_not_asked_again() {
+        let (c, wire) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
+        let read = || Read::AlbumById { id: "al".into() };
+        let album = r#"{"subsonic-response":{"status":"ok","album":{"id":"al","name":"al","song":[{"id":"one","title":"one","isDir":false}]}}}"#;
+        let looked = c.read_stored(read()).unwrap();
+        assert!(looked.page.is_none());
+        wire.answer(album);
+        block(c.cached_or_fetched(read())).unwrap().unwrap();
+        let late = block(c.read_stale(read(), looked.digest)).unwrap();
+        assert!(matches!(late, Some(Page::AlbumPage { v }) if v.songs.len() == 1));
+        assert_eq!(wire.asked().len(), 1, "the other read's answer");
+
+        let kept = c.read_stored(read()).unwrap().digest;
+        assert!(block(c.read_stale(read(), kept)).unwrap().is_none(), "the page the reader has");
+        wire.answer(album);
+        assert!(block(c.read_refresh(read(), kept)).unwrap().is_none());
+        assert_eq!(wire.asked().len(), 2, "a refresh asks");
     }
 
     /// Behind a proxy a stopped server answers 502: a page the index holds opens as when nothing answers.
