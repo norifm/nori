@@ -576,36 +576,52 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
         LibraryDownloads(profile, owner.libraryDownloadMode(), owner.autoDownloadLibrary())
     }
 
-    private var readingLibrary: kotlinx.coroutines.Job? = null
-
     fun stopAutomaticDownloads(profile: String) {
         if (nori.settings.value.activeServerId != profile) return
         val owner = nori.coreNow ?: return
         attempt(null) { nori.downloads.stopAutomatic(owner) }
     }
 
-    fun downloadLibrary(profile: String, automatic: Boolean) {
-        if (nori.settings.value.activeServerId != profile) return
-        if (readingLibrary?.isActive == true || _downloadQuestion.value != null) return
-        val owner = nori.clientNow ?: return
-        readingLibrary = attempt(null) {
-            val (batch, empty) = withContext(Dispatchers.IO) {
+    data class LibraryReview(val detail: String?, val empty: Boolean = false, val start: ((Boolean) -> Unit)? = null)
+
+    /** Read once while the sheet is open. Only confirmation submits the batch the user reviewed. */
+    suspend fun reviewLibraryDownloads(profile: String): LibraryReview {
+        val unavailable = LibraryReview(say.saidFailed)
+        if (nori.settings.value.activeServerId != profile) return unavailable
+        val owner = nori.clientNow ?: return unavailable
+        return try {
+            val (batch, empty, ask) = withContext(Dispatchers.IO) {
                 val prepared = owner.prepareAccountDownloads()
-                prepared to prepared.isEmpty()
+                Triple(prepared, prepared.isEmpty(), prepared.ask(nori.downloads.freeBytes()?.toULong()))
             }
-            if (nori.clientNow !== owner || _downloadQuestion.value != null) return@attempt
-            if (empty && !automatic) return@attempt tell(say.noNewDownloads)
-            val start: suspend () -> Unit = {
-                if (nori.clientNow === owner) {
-                    val result = nori.downloads.downloadLibrary(owner, batch, automatic)
-                    if (empty && result.failure == null) tell(say.noNewDownloads) else tellDownloadSubmission(result)
+            if (nori.clientNow !== owner) return unavailable
+            val mobile = !empty && withContext(Dispatchers.IO) { nori.http.onMobileData }
+            val detail = when {
+                empty -> say.noNewDownloads
+                ask != null -> say.downloadAskTitle(ask.songs.toInt()) + " " + say.downloadAskText(ask, mobile)
+                mobile -> say.downloadAskText(null, true)
+                else -> null
+            }
+            LibraryReview(detail, empty) { automatic ->
+                attempt(null) {
+                    if (nori.clientNow !== owner || nori.settings.value.activeServerId != profile || _downloadQuestion.value != null) return@attempt
+                    val start: suspend () -> Unit = {
+                        if (nori.clientNow === owner) {
+                            val result = nori.downloads.downloadLibrary(owner, batch, automatic)
+                            if (empty && result.failure == null) tell(say.noNewDownloads) else tellDownloadSubmission(result)
+                        }
+                    }
+                    // If the connection changed while the sheet was open, ask before using mobile data.
+                    val askMobile = !empty && !mobile && withContext(Dispatchers.IO) { nori.http.onMobileData }
+                    if (nori.clientNow !== owner || _downloadQuestion.value != null) return@attempt
+                    if (askMobile) _downloadQuestion.value = DownloadQuestion(ask, true, start) else start()
                 }
             }
-            if (empty) return@attempt start()
-            val (mobile, ask) = withContext(Dispatchers.IO) { nori.http.onMobileData to batch.ask(nori.downloads.freeBytes()?.toULong()) }
-            if (nori.clientNow !== owner || _downloadQuestion.value != null) return@attempt
-            if (mobile || ask != null) _downloadQuestion.value = DownloadQuestion(ask, mobile, start)
-            else start()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            dev.nori.music.NoriLog.w("reading library downloads", e)
+            LibraryReview(e.said ?: say.saidFailed)
         }
     }
 

@@ -675,6 +675,8 @@ struct SearchPage: View {
 
 /// The downloaded music, with a way to the queue over it.
 struct DownloadsPage: View {
+    @State private var reviewing = false
+    @State private var automatic = false
     @State private var page = PageModel(PageRef(kind: NORI_PAGE_DOWNLOADS))
     @Environment(\.look) private var look
     @Environment(\.push) private var push
@@ -689,24 +691,34 @@ struct DownloadsPage: View {
                             .foregroundStyle(look.soft).padding(.horizontal, 8).frame(minHeight: 34).contentShape(Rectangle())
                     }
                     .buttonStyle(Pressed())
-                    .padding(.trailing, Space.gutter - Space.tight)
                     .transition(.opacity)
                 }
+                Menu {
+                    Button(L("Library downloads")) {
+                        automatic = page.raw["autoDownloadLibrary"] as? Bool == true
+                        reviewing = true
+                    }
+                    .disabled(page.raw["libraryDownload"] == nil)
+                    Button(SettingWords.section("Storage")) { push(.settings("Data")) }
+                } label: {
+                    Glyph(Iconoir.moreHoriz, 20).foregroundStyle(look.soft).frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .accessibilityLabel(Say.more)
             }
             if all.active { WorkCard { push(.downloadQueue) }.transition(.opacity) }
             if !kinds.isEmpty {
                 Strip(all: [""] + kinds, now: now ?? "", words: { $0.isEmpty ? Say.searchAll : Say.shelf($0) }) { pick($0) }.padding(.vertical, 5)
             }
-        } lead: {
-            if let mode = page.raw["libraryDownload"] as? String {
-                libraryControls(mode, automatic: page.raw["autoDownloadLibrary"] as? Bool == true)
-            }
-        }
+        } lead: { EmptyView() }
         .onChange(of: all.turn) { page.reload() }
-        .onChange(of: Nori.shared.rules.signedOut) { page.reload() }
+        .onChange(of: Nori.shared.rules.signedOut) { reviewing = false; page.reload() }
+        .onChange(of: Nori.shared.changes.profile) { reviewing = false }
+        .sheet(isPresented: $reviewing) {
+            libraryControls(page.raw["libraryDownload"] as? String ?? "", wasAutomatic: page.raw["autoDownloadLibrary"] as? Bool == true)
+        }
     }
 
-    private func libraryControls(_ mode: String, automatic: Bool) -> some View {
+    private func libraryControls(_ mode: String, wasAutomatic: Bool) -> some View {
         let available = mode == "Account" || mode == "Indexed"
         let detail = switch mode {
         case "Account": L("Download the songs currently in your account library.")
@@ -715,22 +727,19 @@ struct DownloadsPage: View {
         case "SignIn": L("Sign in to download your library.")
         default: L("Whole-library downloads are unavailable for this profile.")
         }
-        return Group {
-            GroupRow(SettingWords.downloadLibrary, detail: detail, value: available ? L("Download now") : nil) {
-                Ask.settingsDo("DownloadLibrary").go()
-            }
-            .disabled(!available)
-            if available || automatic {
-                SwitchRow(title: L("Download new songs automatically"), detail: L("Wi-Fi only"), on: automatic) { on in
-                    guard on else { return Ask.settingsDo("StopKeepingLibrary").go() }
-                    let profile = Nori.shared.changes.profile
-                    Nori.shared.question = Question(title: SettingWords.downloadLibrary, text: L("Download new songs automatically"), yes: L("Download now"), no: Say.cancel) {
-                        if Nori.shared.changes.profile == profile { Ask.settingsDo("KeepLibrary").go() }
+        let stopping = wasAutomatic && !automatic
+        return SheetPage(title: L("Library downloads"), detail: detail) {
+            if available || wasAutomatic {
+                SwitchRow(title: L("Download new songs automatically"), detail: L("Wi-Fi only"), on: automatic) { automatic = $0 }
+                if available || stopping {
+                    SheetRow(title: stopping ? L("Turn off") : SettingWords.downloadLibrary, glyph: stopping ? nil : Iconoir.download) {
+                        reviewing = false
+                        Ask.settingsDo(stopping ? "StopKeepingLibrary" : automatic ? "KeepLibrary" : "DownloadLibrary").go()
                     }
                 }
             }
+            SheetRow(title: Say.cancel) { reviewing = false }
         }
-        .padding(.bottom, 8)
     }
 
     private func pick(_ key: String) {

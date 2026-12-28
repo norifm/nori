@@ -7872,7 +7872,7 @@ fn a_crash_is_offered_for_a_report_once() {
 }
 
 #[test]
-fn empty_downloads_offer_the_account_library_and_can_stop_automatic_downloads_after_sign_out() {
+fn downloads_menu_keeps_library_actions_out_of_the_list() {
     use nori_core::settings_pages::LibraryDownload;
     use nori_host::session::Chore;
     let mut a = app();
@@ -7881,19 +7881,54 @@ fn empty_downloads_offer_the_account_library_and_can_stop_automatic_downloads_af
     let data = |mode, automatic| Msg::Data(Req::Downloads, Ok(Data::Downloads(Box::new(crate::backend::Downloads { mode, automatic, ..Default::default() }))));
     a.handle(data(LibraryDownload::Account, false));
     let drawn = draw(&mut a, 120, 30);
-    assert!(drawn.contains("Nothing downloaded yet") && drawn.contains("Download the whole library"), "{drawn}");
+    dump("downloads-empty", &drawn);
+    assert!(drawn.contains("Nothing downloaded yet") && drawn.contains("⋯ More  F2"), "{drawn}");
+    assert!(!drawn.contains("Download the whole library") && !drawn.contains("Library downloads"));
+    let menu = hit_rect(&a, Hit::Button(Button::DownloadsMenu));
+    click(&mut a, menu.x, menu.y);
+    let shown = draw(&mut a, 120, 30);
+    dump("downloads-more", &shown);
+    assert!(shown.contains("Library downloads") && shown.contains("Storage"), "{shown}");
+    key(&mut a, KeyCode::Esc);
+    assert!(a.overlay.is_none());
+    key(&mut a, KeyCode::F(2));
     key(&mut a, KeyCode::Enter);
     assert!(matches!(&a.overlay, Some(Overlay::Confirm { cmd, other: Some((_, other)), .. })
         if matches!(**cmd, Cmd::Action(Chore::DownloadLibrary)) && matches!(**other, Cmd::Action(Chore::KeepLibrary))));
+    for width in [60, 120] {
+        let review = draw(&mut a, width, 30);
+        assert!(review.contains("esc cancel") && review.contains("download new songs automatically"), "{review}");
+        dump("downloads-review", &review);
+    }
     key(&mut a, KeyCode::Esc);
     a.handle(data(LibraryDownload::SignIn, false));
-    assert!(draw(&mut a, 120, 30).contains("Sign in to download your library."));
     a.cmds.clear();
+    key(&mut a, KeyCode::F(2));
     key(&mut a, KeyCode::Enter);
     assert!(a.overlay.is_none() && a.cmds.is_empty());
+    assert!(draw(&mut a, 120, 30).contains("Sign in to download your library."));
     a.handle(data(LibraryDownload::SignIn, true));
+    key(&mut a, KeyCode::F(2));
+    key(&mut a, KeyCode::Enter);
+    assert!(matches!(&a.overlay, Some(Overlay::Confirm { cmd, .. }) if matches!(**cmd, Cmd::Action(Chore::StopKeepingLibrary))));
     key(&mut a, KeyCode::Enter);
     assert!(matches!(a.cmds.last(), Some(Cmd::Action(Chore::StopKeepingLibrary))));
+}
+
+#[test]
+fn downloads_menu_opens_storage_in_settings() {
+    let mut a = app();
+    a.go(View::Downloads);
+    a.handle(Msg::Data(Req::Downloads, Ok(Data::Downloads(Box::default()))));
+    key(&mut a, KeyCode::F(2));
+    key(&mut a, KeyCode::Down);
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.view, View::Settings);
+    assert!(a.overlay.is_none());
+    let data = crate::settings_view::Gid::Core(nori_core::settings_pages::SettingsPage::Data);
+    assert_eq!(GROUPS[a.settings.group_at()].id, data);
+    let screen = draw(&mut a, 100, 30);
+    assert!(screen.contains("Download location"), "{screen}");
 }
 
 /// The queue lists its head and counts the rest; d stops a waiting song, c asks before stopping several,

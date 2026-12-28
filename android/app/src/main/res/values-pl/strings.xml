@@ -274,7 +274,7 @@
     <string name="settings_download_account">Pobierz utwory, które są teraz w bibliotece na Twoim koncie.</string>
     <string name="settings_download_sign_in">Zaloguj się, aby pobrać swoją bibliotekę.</string>
     <string name="settings_download_unsupported">Na tym profilu nie można pobrać całej biblioteki.</string>
-    <string name="settings_download_library">Pobierz całą bibliotekę</string>
+    <string name="library_downloads">Pobieranie biblioteki</string>
     <string name="settings_download_library_detail">Każdy utwór, w jakości pobierania.</string>
     <string name="settings_download_library_unindexed">Najpierw zaktualizuj Wyszukiwanie offline w Bibliotece.</string>
     <string name="download_now">Pobierz teraz</string>

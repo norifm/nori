@@ -1702,13 +1702,14 @@ fun NoriPopover(
 
 /** A row of a [NoriPopover]; the [chosen] one is marked with a quiet check. */
 @Composable
-fun PopoverItem(label: String, chosen: Boolean = false, onClick: () -> Unit) {
+fun PopoverItem(label: String, chosen: Boolean = false, icon: ImageVector? = null, onClick: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     Row(
         Modifier.fillMaxWidth().widthIn(min = 160.dp, max = 280.dp).heightIn(min = 44.dp)
             .clickable(onClick = onClick).padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (icon != null) Icon(icon, null, Modifier.padding(end = Space.tight).size(GROUP_ICON), tint = scheme.onSurfaceVariant)
         Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = scheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (chosen) Icon(Iconoir.Check, say.chosen, Modifier.padding(start = 12.dp).size(18.dp), tint = scheme.onSurfaceVariant)
     }

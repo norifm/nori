@@ -3171,23 +3171,18 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
         a.stats_period = nori_core::browse::StatsPeriod::ALL[at as usize];
         a.read_stats();
     });
-    on!(ui.on_open_accounts, h, |a| {
-        let accounts = crate::settings::tabs(&a.facts.rules.settings).iter().position(|t| *t == crate::settings::Tab::Page(nori_core::settings_pages::SettingsPage::Servers));
-        let tab = accounts.unwrap_or(0) as i32;
-        a.moved(Where::Settings(tab, String::new()));
-        a.ui().set_settings_query("".into());
-        a.ui().set_settings_tab(tab);
-        a.show_view(View::Settings, Spot::default());
-    });
+    on!(ui.on_open_accounts, h, |a| a.open_settings_page(nori_core::settings_pages::SettingsPage::Servers));
+    on!(ui.on_open_storage, h, |a| a.open_settings_page(nori_core::settings_pages::SettingsPage::Data));
     on!(ui.on_clear_queue, h, |a| a.clear_queue());
     on!(ui.on_keep_queue, h, |a| a.keep_queue());
     on!(ui.on_analyse_downloads, h, |a| a.on_session(|s| s.analyse_downloads()));
     on!(ui.on_download_library, h, |a| {
         let ui = a.ui();
-        if ui.get_downloads_automatic() {
-            a.run_chore(Chore::StopKeepingLibrary);
-        } else if ui.get_downloads_allowed() {
-            a.ask_sheet(tr("Download the whole library"), &ui.get_downloads_explanation(), chore_name(Chore::DownloadLibrary), tr("Download now"), None, false);
+        if !ui.get_downloads_allowed() && !ui.get_downloads_automatic() {
+            a.say(&ui.get_downloads_explanation(), false);
+        } else {
+            let chore = if ui.get_downloads_automatic() { Chore::KeepLibrary } else { Chore::DownloadLibrary };
+            a.ask_sheet(tr("Download the whole library"), &ui.get_downloads_explanation(), chore_name(chore), tr("Download now"), None, false);
         }
     });
     on!(ui.on_downloads_stop_all, h, |a| a.stop_all_downloads());
@@ -3888,6 +3883,14 @@ impl App {
     fn go(&mut self, view: View) {
         self.moved(Where::View(view));
         self.show_view(view, Spot::default());
+    }
+
+    fn open_settings_page(&mut self, page: nori_core::settings_pages::SettingsPage) {
+        let tab = crate::settings::tabs(&self.facts.rules.settings).iter().position(|t| *t == crate::settings::Tab::Page(page)).unwrap_or(0) as i32;
+        self.moved(Where::Settings(tab, String::new()));
+        self.ui().set_settings_query("".into());
+        self.ui().set_settings_tab(tab);
+        self.show_view(View::Settings, Spot::default());
     }
 
     /// Where the window is now.
@@ -21590,24 +21593,42 @@ pub(crate) mod tests {
             ui.set_ask_title("Download the whole library".into());
             ui.set_ask_note(ui.get_downloads_explanation());
             ui.set_ask_button("Download now".into());
-            ui.set_ask_name(chore_name(Chore::DownloadLibrary).into());
+            let chore = if ui.get_downloads_automatic() { Chore::KeepLibrary } else { Chore::DownloadLibrary };
+            ui.set_ask_name(chore_name(chore).into());
             ui.set_ask_open(true);
         });
         let answers = Rc::new(RefCell::new(Vec::new()));
         let heard = answers.clone();
         ui.on_setting_typed(move |name, _| heard.borrow_mut().push(name.to_string()));
+        let heard = answers.clone();
+        ui.on_open_storage(move || heard.borrow_mut().push("storage".into()));
         ui.show().unwrap();
         keep_shot(&settled(&ui), "downloads-empty");
         assert!(middle(&ui, "Nothing downloaded yet").is_some());
-        click(&ui, "Download the whole library");
-        let toggle = i_slint_backend_testing::ElementHandle::find_by_element_id(&ui, "AppWindow::auto-library").next().unwrap();
-        let (p, s) = (toggle.absolute_position(), toggle.size());
-        press(ui.window(), p.x + s.width / 2.0, p.y + s.height / 2.0, slint::platform::PointerEventButton::Left);
+        assert!(middle(&ui, "Download the whole library").is_none());
+        click(&ui, "More");
+        keep_shot(&settled(&ui), "downloads-menu");
+        press(ui.window(), 40.0, 400.0, slint::platform::PointerEventButton::Left);
+        settled(&ui);
+        assert!(answers.borrow().is_empty());
+        let toggle = || {
+            let toggle = i_slint_backend_testing::ElementHandle::find_by_element_id(&ui, "AppWindow::auto-library").next().unwrap();
+            let (p, s) = (toggle.absolute_position(), toggle.size());
+            press(ui.window(), p.x + s.width / 2.0, p.y + s.height / 2.0, slint::platform::PointerEventButton::Left);
+            settled(&ui);
+        };
+        choose_option(&ui, "More", 0);
+        toggle();
         keep_shot(&settled(&ui), "downloads-automatic");
         click(&ui, "Download now");
-        click(&ui, "Download the whole library");
+        choose_option(&ui, "More", 0);
         click(&ui, "Download now");
-        assert_eq!(*answers.borrow(), ["keep-library", "download-library"]);
+        ui.set_downloads_automatic(true);
+        choose_option(&ui, "More", 0);
+        toggle();
+        click(&ui, "Turn off");
+        choose_option(&ui, "More", 1);
+        assert_eq!(*answers.borrow(), ["keep-library", "download-library", "stop-keeping-library", "storage"]);
     }
 
     /// Genres, History and Downloads each say they are empty, then show what they hold; a genre opens its

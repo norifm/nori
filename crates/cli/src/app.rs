@@ -2622,6 +2622,7 @@ pub enum Target {
     Setting(String),
     /// AutoMix or autofill of the queue shown, on the device playing it.
     QueueSetting(String),
+    DownloadsMenu,
     DownloadLocation,
     MoveDownloads(Option<String>),
     /// A new group's name.
@@ -2776,7 +2777,7 @@ impl Target {
         match self {
             Target::Setting(name) => Some(Cmd::Setting(name, value)),
             Target::QueueSetting(name) => Some(Cmd::QueueSetting(name, value)),
-            Target::DownloadLocation | Target::MoveDownloads(_) => None,
+            Target::DownloadsMenu | Target::DownloadLocation | Target::MoveDownloads(_) => None,
             Target::Device => Some(Cmd::Device(value)),
             Target::Preset => value.parse().ok().map(|i| Cmd::Sound(SoundToolCmd::Preset(i))),
             Target::SoundProfile => value.strip_prefix(SOUND_PROFILE).map(|name| Cmd::LoadSoundProfile(name.to_string())),
@@ -2963,6 +2964,7 @@ pub enum Button {
     AboutLink(usize),
     /// Star the playing song.
     StarSong,
+    DownloadsMenu,
     Help,
     Connect,
     /// The login's way to Settings › Plugins.
@@ -5938,6 +5940,7 @@ impl App {
                                     self.cmds.push(if value == "card" { Cmd::SupportCard } else { Cmd::SupportMonthly { stop: value == "stop" } });
                                     None
                                 }
+                                Target::DownloadsMenu => self.downloads_menu_picked(&value),
                                 Target::MoveDownloads(parent) => {
                                     self.set_download_location(parent, value == "move");
                                     None
@@ -6574,6 +6577,15 @@ impl App {
                 Some(o) => self.overlay = Some(o),
                 None => self.dirty = false,
             },
+            Action::DownloadsMenu => {
+                if self.view == View::Downloads && self.pages.is_empty() && !self.full && self.downloads.ready().is_some() {
+                    self.overlay = Some(Overlay::Picker {
+                        title: tr("Downloads").into(),
+                        options: vec![(tr("Library downloads").into(), "library".into()), (tr("Storage").into(), "storage".into())],
+                        sel: Sel::default(), target: Target::DownloadsMenu,
+                    });
+                }
+            }
             Action::Menu => self.open_menu(),
             Action::Undo if self.queue_in_focus() => self.cmds.push(Cmd::Undo),
             Action::Undo => self.dirty = false,
@@ -7102,7 +7114,7 @@ impl App {
                     DownloadRow::Artist(a) => Some(Item::DownloadedArtist((*a).clone())),
                     DownloadRow::Playlist(p) => Some(Item::DownloadedPlaylist((*p).clone())),
                     DownloadRow::Song(songs, i, _) | DownloadRow::Queued(songs, i) => Some(Item::Song((*songs).into(), *i)),
-                    DownloadRow::Library | DownloadRow::Header(_) | DownloadRow::More(_) | DownloadRow::RetryAll => None,
+                    DownloadRow::Header(_) | DownloadRow::More(_) | DownloadRow::RetryAll => None,
                 }
             }
             _ => None,
@@ -7182,27 +7194,9 @@ impl App {
             return;
         }
         if a == Action::Open && self.focus == Focus::Main && self.view == View::Downloads && self.pages.is_empty() {
-            if let Some(d) = self.downloads.ready() {
-                match d.rows().get(self.downloads_sel.at) {
-                    Some(DownloadRow::Library) if d.automatic => return self.cmds.push(Cmd::Action(Chore::StopKeepingLibrary)),
-                    Some(DownloadRow::Library) => {
-                        let (allowed, explanation) = crate::settings_view::library_download(d.mode);
-                        if !allowed {
-                            return self.say(explanation, false);
-                        }
-                        self.overlay = Some(Overlay::Confirm {
-                            title: tr("Download the whole library").into(),
-                            lines: vec![explanation.into()],
-                            yes: tr("Download now").into(),
-                            cmd: Box::new(Cmd::Action(Chore::DownloadLibrary)),
-                            other: Some((tr("Download new songs automatically").into(), Box::new(Cmd::Action(Chore::KeepLibrary)))),
-                            scroll: 0, link: None,
-                        });
-                        return;
-                    }
-                    Some(DownloadRow::RetryAll) => return self.cmds.push(Cmd::DownloadRetryFailed),
-                    _ => {}
-                }
+            let retry = self.downloads.ready().is_some_and(|d| matches!(d.rows().get(self.downloads_sel.at), Some(DownloadRow::RetryAll)));
+            if retry {
+                return self.cmds.push(Cmd::DownloadRetryFailed);
             }
         }
         let Some(item) = self.selected() else { return };
@@ -8173,6 +8167,41 @@ impl App {
         }
     }
 
+    fn downloads_menu_picked(&mut self, value: &str) -> Option<Overlay> {
+        if value == "storage" {
+            let data = crate::settings_view::Gid::Core(nori_core::settings_pages::SettingsPage::Data);
+            let group = crate::settings_view::groups().position(|g| g.id == data)?;
+            while self.settings.leave() {}
+            self.go(View::Settings);
+            self.settings.pages(&self.prefs);
+            self.settings.jump(group);
+            return None;
+        }
+        let d = self.downloads.ready()?;
+        if d.automatic {
+            return Some(Overlay::Confirm {
+                title: tr("Library downloads").into(),
+                lines: vec![tr("Download new songs automatically").into()],
+                yes: tr("Turn off").into(),
+                cmd: Box::new(Cmd::Action(Chore::StopKeepingLibrary)),
+                other: None, scroll: 0, link: None,
+            });
+        }
+        let (allowed, explanation) = crate::settings_view::library_download(d.mode);
+        if !allowed {
+            self.say(explanation, false);
+            return None;
+        }
+        Some(Overlay::Confirm {
+            title: tr("Download the whole library").into(),
+            lines: vec![explanation.into()],
+            yes: tr("Download now").into(),
+            cmd: Box::new(Cmd::Action(Chore::DownloadLibrary)),
+            other: Some((tr("Download new songs automatically").into(), Box::new(Cmd::Action(Chore::KeepLibrary)))),
+            scroll: 0, link: None,
+        })
+    }
+
     /// Stops every unfinished download, asking first when there are several (the core's `stop_all_asks`).
     fn stop_all_downloads(&mut self) {
         let unfinished = self.downloads.ready().map_or(0, |d| d.unfinished());
@@ -8838,6 +8867,7 @@ impl App {
                     self.star(Starrable::Song, id, listed);
                 }
             }
+            Button::DownloadsMenu => self.do_action(Action::DownloadsMenu),
             Button::Help => self.do_action(Action::Help),
             Button::Connect => self.connect(AfterAdding::Remind),
             Button::LoginSignIn => self.connect(AfterAdding::SignIn),
@@ -8940,7 +8970,7 @@ impl Downloads {
     /// many more it holds, and Retry all over the failed songs), then what is kept.
     pub fn rows(&self) -> Vec<DownloadRow<'_>> {
         use nori_core::library::DownloadKind;
-        let mut out = vec![DownloadRow::Library];
+        let mut out = Vec::new();
         match self.kind {
             None => {
                 // Those saved already are songs kept, which d asks to remove, not songs to stop.
@@ -8993,7 +9023,6 @@ impl Downloads {
 
 /// A downloads page row: a heading, album, artist, playlist, or song in its list (a failed one with why).
 pub enum DownloadRow<'a> {
-    Library,
     Header(String),
     /// A song downloading or waiting.
     Queued(&'a [Song], usize),

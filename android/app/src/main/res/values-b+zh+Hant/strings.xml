@@ -256,7 +256,7 @@
     <string name="settings_download_account">下載目前帳號音樂庫中的歌曲。</string>
     <string name="settings_download_sign_in">登入後即可下載你的音樂庫。</string>
     <string name="settings_download_unsupported">此設定檔不支援下載整個音樂庫。</string>
-    <string name="settings_download_library">下載整個音樂庫</string>
+    <string name="library_downloads">音樂庫下載</string>
     <string name="settings_download_library_detail">每首歌，依下載音質。</string>
     <string name="settings_download_library_unindexed">請先在「音樂庫」中更新離線搜尋。</string>
     <string name="download_now">立即下載</string>

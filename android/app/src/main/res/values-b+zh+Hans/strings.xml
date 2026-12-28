@@ -256,7 +256,7 @@
     <string name="settings_download_account">下载当前账号音乐库中的歌曲。</string>
     <string name="settings_download_sign_in">登录后即可下载你的音乐库。</string>
     <string name="settings_download_unsupported">此配置不支持下载整个音乐库。</string>
-    <string name="settings_download_library">下载整个音乐库</string>
+    <string name="library_downloads">音乐库下载</string>
     <string name="settings_download_library_detail">每首歌，按下载音质。</string>
     <string name="settings_download_library_unindexed">请先在“音乐库”中更新离线搜索。</string>
     <string name="download_now">立即下载</string>

@@ -381,7 +381,6 @@
 "Download everything" = "下載全部內容";
 "Download failed" = "下載失敗";
 "Download new songs automatically" = "自動下載新歌曲";
-"Download now" = "立即下載";
 "Download on mobile data" = "使用行動數據下載";
 "Download on mobile data?" = "要使用行動數據下載嗎？";
 "Download queue" = "下載佇列";
@@ -613,6 +612,7 @@
 "Libraries shown in nori. Tap one to hide it." = "nori 中顯示的音樂庫。輕觸即可隱藏。";
 "Library" = "音樂庫";
 "Library and search" = "音樂庫與搜尋";
+"Library downloads" = "音樂庫下載";
 "Library index" = "音樂庫索引";
 "Licenses" = "授權";
 "Light" = "輕度";

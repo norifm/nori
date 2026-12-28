@@ -381,7 +381,6 @@
 "Download everything" = "Descargar todo";
 "Download failed" = "Error de descarga";
 "Download new songs automatically" = "Descargar canciones nuevas automáticamente";
-"Download now" = "Descargar ahora";
 "Download on mobile data" = "Descargar con datos móviles";
 "Download on mobile data?" = "¿Descargar con datos móviles?";
 "Download queue" = "Cola de descargas";
@@ -613,6 +612,7 @@
 "Libraries shown in nori. Tap one to hide it." = "Bibliotecas que se ven en nori. Toca una para ocultarla.";
 "Library" = "Biblioteca";
 "Library and search" = "Biblioteca y búsqueda";
+"Library downloads" = "Descargas de la biblioteca";
 "Library index" = "Índice de biblioteca";
 "Licenses" = "Licencias";
 "Light" = "Ligero";

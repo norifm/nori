@@ -1276,15 +1276,15 @@ private fun Downloads(actions: ActionsViewModel) {
     }
     val sealed = rememberSealed(shownSongs, actions)
     Column {
-        LargeTitle(
-            say.downloads,
-            trailing = if (counts != null && !hasActivity) ({
-                BarPill(false, nav::downloads, Modifier.padding(end = Space.gutter - Space.tight).testTag("downloads-queue-pill")) {
+        LargeTitle(say.downloads) {
+            if (counts != null && !hasActivity) {
+                BarPill(false, nav::downloads, Modifier.testTag("downloads-queue-pill")) {
                     Icon(Iconoir.DataTransferDown, null, Modifier.size(16.dp))
                     Text(say.queue, Modifier.padding(start = 6.dp), style = BAR_TEXT, maxLines = 1)
                 }
-            }) else null,
-        )
+            }
+            LibraryDownloadsMenu(actions)
+        }
         AnimatedVisibility(hasActivity, enter = AppMotion.appear(), exit = AppMotion.vanish()) {
             DownloadsStatusCard(waiting, failed, activeWork, nav::downloads)
         }
@@ -1297,7 +1297,6 @@ private fun Downloads(actions: ActionsViewModel) {
             }
         }
         LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
-            item(key = "download-library") { LibraryDownloadControl(actions) }
             // Until the songs are read there is nothing to say, not "nothing downloaded" for a frame.
             if (library != null && kinds.isEmpty()) item { EmptyNote(Note.NOTHING_DOWNLOADED) }
             if (active == null || active == dev.nori.music.ffi.library.DownloadKind.PLAYLISTS) {

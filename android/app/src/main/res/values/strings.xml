@@ -312,7 +312,7 @@
     <string name="settings_download_account">Download the songs currently in your account library.</string>
     <string name="settings_download_sign_in">Sign in to download your library.</string>
     <string name="settings_download_unsupported">Whole-library downloads are unavailable for this profile.</string>
-    <string name="settings_download_library">Download the whole library</string>
+    <string name="library_downloads">Library downloads</string>
     <string name="settings_download_library_detail">Every song, at the download quality.</string>
     <string name="settings_download_library_unindexed">Update Offline search first, under Library.</string>
     <string name="download_now">Download now</string>
