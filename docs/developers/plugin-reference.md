@@ -99,6 +99,14 @@ starts, and the one that has it store that. No report may start as two of the th
 UsbFilter::new(0x1209, 0x0001, 3, &["07 bb 0b"]).saved(&["07 aa 0a 00 ?? 15"], &["07 aa 0a 00 ?? 19"])
 ```
 
+Leave `stores` empty if the device persists each write itself. Otherwise the host permits a single
+matching store command. For hardware requiring several commands in order, set `sequence` and list two
+to four distinct starts. A failed transfer consumes its place in the sequence.
+
+List extra settings reads in `queries` and settings writes in `controls`. Let the listener stage a value,
+then use an action row named `usb_apply` to send up to four control reports to one device. The plugin
+should confirm that the same device still has the original value before writing and read it back afterward.
+
 In `equalizers`, name each device by the output the system lists for it, with a key of your own:
 
 ```rust
@@ -430,6 +438,7 @@ Check the plugin log for the reason.
 | `media` | A song's stream and cover URLs for another device | Nothing |
 | `cast` | Devices offered in nori's output pickers, and the cast's state | Nothing |
 | `bluetooth` | RFCOMM and GATT links to matching devices | `devices` |
+| `usb-reports` | HID control replies, pacing and EQ readback state | An open `usb-hid` connection |
 | `usb-hid` | HID reports to matching USB devices | `usb`, and the user's permission on Android |
 
 The Rust standard library also imports WASI. The native host supplies randomness, clocks
@@ -465,6 +474,12 @@ let reply = dac.receive(500)?;
 - Open the device again in each call. nori closes it when the call ends.
 - An empty answer from `connected` can also mean the system hides the device. Web rejects packages importing
   `usb-hid`.
+
+For a device that answers on the control pipe, use `usb_reports::get_report(&dac, feature, id, size)`
+after sending. Set `feature` for feature reports and clear it for input reports. The ID must match the
+last report sent. The size includes that ID and must be 2 to 1,024 bytes. Windows supports feature
+reports only on this path. Use `usb_reports::wait(&dac, ms)` for pauses of up to one second and
+`usb_reports::verifying(&dac)` to recognize a readback after writing an EQ, even after a restart.
 
 See [what the host enforces](plugin-host.md#usb-hid).
 

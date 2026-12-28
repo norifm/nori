@@ -1294,6 +1294,11 @@
     <plurals name="sync_confirm_title">
         <item quantity="other">要向「%1$s」提供 %2$d 個設定檔的登入資訊嗎？</item>
     </plurals>
+    <string name="sync_merging_groups">正在合併裝置群組…</string>
+    <string name="sync_merge_missing_key">合併前，請在 %1$s 上更新 nori 並重新連線。</string>
+    <string name="sync_merge_unconfirmed">尚未確認合併。請先檢查你的裝置再重試。</string>
+    <string name="sync_merge_groups_title">要和 %1$s 合併裝置組嗎？</string>
+    <string name="sync_merge_groups_detail">兩組中的所有裝置（包括離線裝置）都能存取同步的設定檔和共用的登入資訊。舊版 App 需更新才能重新連線。</string>
     <string name="sync_join_title">要加入 %1$s 的裝置組嗎？</string>
     <string name="sync_join_action">加入</string>
     <string name="sync_waiting_for">正在等待 %1$s 確認…</string>

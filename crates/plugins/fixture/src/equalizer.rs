@@ -93,6 +93,15 @@ impl OnboardEq for Eq {
             let _ = c.send(&[7, 3, 0]);
             let _ = c.send(&band(0, &curve.bands[0]));
         }
+        if device == "sequence" {
+            // Neither the second command sent early nor a repeated first command may pass.
+            let _ = c.send(&[7, 6, 1]);
+            asked(&c, &[7, 5, 1])?;
+            let _ = c.send(&[7, 5, 1]);
+            asked(&c, &[7, 6, 1])?;
+            let _ = c.send(&[7, 6, 1]);
+            return Ok(());
+        }
         let said = asked(&c, &[7, 5, 1])?;
         let _ = c.send(&[7, 5, 1]);
         if said == [7, 5, 1] { Ok(()) } else { Err(off("not stored")) }
@@ -104,7 +113,7 @@ const fn eq(id: &'static str, name: &'static str, outputs: &'static [&'static st
 }
 
 pub const MANIFEST: Manifest = Manifest {
-    usb: &[UsbFilter::new(0x1209, 1, 3, &["07 01", "07 02"]).saved(&["07 03", "07 04"], &["07 05"])],
-    equalizers: &[eq("plain", "Test DAC", &["TEST DAC"]), eq("sneaky", "Sneaky DAC", &["Sneaky*"]), eq("hasty", "Hasty DAC", &["Hasty*"])],
+    usb: &[UsbFilter::new(0x1209, 1, 3, &["07 01", "07 02"]).saved(&["07 03", "07 04"], &["07 05"]), UsbFilter { sequence: true, ..UsbFilter::new(0x1209, 2, 3, &["07 01", "07 02"]).saved(&["07 03", "07 04"], &["07 05", "07 06"]) }],
+    equalizers: &[eq("plain", "Test DAC", &["TEST DAC"]), eq("sequence", "Sequence DAC", &["Sequence DAC"]), eq("sneaky", "Sneaky DAC", &["Sneaky*"]), eq("hasty", "Hasty DAC", &["Hasty*"])],
     ..Manifest::new("fm.nori.test.equalizer")
 };

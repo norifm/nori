@@ -63,6 +63,10 @@ impl UsbHid for Fake {
         let last = self.sent.lock().unwrap().last().cloned().ok_or(UsbFailure::Timeout)?;
         Ok([&last[..], &[42]].concat())
     }
+    fn get_report(&self, feature: bool, id: u8, size: u16) -> Result<Vec<u8>, UsbFailure> {
+        assert_eq!((feature, id, size), (true, 7, 4));
+        Ok(vec![7, 1, 2, 13])
+    }
     fn let_go(&self) {
         self.note("close".into());
     }
@@ -152,4 +156,26 @@ fn a_plugin_turned_off_lets_its_device_go_at_once() {
     assert!(r.plugins.usb_waiting(ID.into()).is_empty() && !r.usb.take().iter().any(|a| a == "attached"), "off, no one looks for its devices");
     r.plugins.uninstall(ID.into());
     assert!(r.usb.take().is_empty());
+}
+
+#[test]
+fn a_control_read_is_bounded_and_tied_to_the_query() {
+    let r = Rig::new();
+    let replies = r.act("control");
+    assert_eq!(replies[1], "[7, 1, 2, 13]");
+    for i in [0, 2, 3, 4] {
+        assert!(replies[i].contains("Refused"), "{replies:?}");
+    }
+}
+
+#[test]
+fn only_the_apply_action_can_send_the_declared_setting_commands() {
+    let r = Rig::new();
+    r.plugins.command(nori_plugins::Command { plugin: ID.into(), command: "usb_apply".into() });
+    for (action, sent) in [("other", "0"), ("usb_apply", "4"), ("other", "0")] {
+        let answers = r.act(action);
+        assert_eq!(answers[0], sent);
+        assert!(answers[1].contains("Refused"));
+    }
+    assert_eq!(r.usb.sent.lock().unwrap().len(), 4);
 }

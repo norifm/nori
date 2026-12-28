@@ -284,11 +284,7 @@ impl TextIndex {
 
     /// The rows `filter` keeps (all of them for a blank one), and the letters of the first field.
     pub fn view(&self, filter: String) -> IndexView {
-        let find = Find::new(&filter);
-        let rows: Vec<u32> = (0..self.rows.len())
-            .filter(|&i| find.keeps(&self.rows[i]))
-            .map(|i| i as u32)
-            .collect();
+        let rows = self.matching(&filter);
         let mut letters: Vec<(char, u32)> = Vec::new();
         for (at, &i) in rows.iter().enumerate() {
             let first = self.rows[i as usize].first().and_then(|f| f.chars().next());
@@ -300,6 +296,17 @@ impl TextIndex {
         letters.sort_by_key(|l| l.0);
         let show_letters = letters.len() > INDEX_FROM;
         IndexView { rows, letters: letters.into_iter().map(|(c, row)| IndexLetter { letter: c.to_string(), row }).collect(), show_letters }
+    }
+}
+
+impl TextIndex {
+    /// Matching positions for clients without a letter rail.
+    pub fn matching(&self, filter: &str) -> Vec<u32> {
+        let find = Find::new(filter);
+        (0..self.rows.len())
+            .filter(|&i| find.keeps(&self.rows[i]))
+            .map(|i| i as u32)
+            .collect()
     }
 }
 

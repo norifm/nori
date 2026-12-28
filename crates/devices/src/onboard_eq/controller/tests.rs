@@ -432,6 +432,58 @@ fn a_curve_out_of_reach_is_refused_with_the_limit_it_breaks() {
 }
 
 #[test]
+fn preview_fits_the_device_band_count_and_filter_kinds() {
+    let mut s = sound();
+    (s.eq_mode, s.eq_graphic, s.eq_preamp_db) = (EqMode::Graphic, vec![3., 2., 0., -1., -2., 0., 1., 2., 1., 0.], None);
+    for bands in [5, 8, 9] {
+        let limits = EqLimits { bands, kinds: vec![EqKind::Peaking], q: EqSpan { min: 0.25, max: 6. }, ..limits() };
+        let r = rig(Some(Saving { limits, ..writable().unwrap() }));
+        r.on_device();
+        r.eq.preview(s.clone());
+        let OnboardSave::Preview { fit } = r.eq.view().save else { panic!("{:?}", r.eq.view().save) };
+        assert!(fit.rms_db < 1.5, "{fit:?}");
+        assert!(fit.curve.bands.len() <= bands && fit.curve.bands.iter().all(|b| b.kind == EqKind::Peaking));
+        r.eq.save();
+        assert_eq!(r.holds(), fit.curve);
+    }
+}
+
+#[test]
+fn a_device_without_a_preamp_fits_automatic_attenuation_as_cuts() {
+    let limits = EqLimits { bands: 5, preamp_db: EqSpan { min: 0., max: 0. }, ..limits() };
+    let r = rig(Some(Saving { limits, ..writable().unwrap() }));
+    r.on_device();
+    let mut s = sound();
+    r.eq.preview(s.clone());
+    assert!(matches!(r.eq.view().save, OnboardSave::Refused { limit: EqLimit::PreampDb { .. } }), "manual preamp");
+    s.eq_preamp_db = None;
+    r.eq.preview(s);
+    let OnboardSave::Preview { fit } = r.eq.view().save else { panic!("{:?}", r.eq.view().save) };
+    assert!(fit.rms_db < 0.5, "{fit:?}");
+    assert_eq!(fit.curve.preamp_db, 0.);
+    assert!(fit.curve.bands.iter().all(|b| b.gain_db <= 0.));
+    r.eq.save();
+    assert_eq!(r.holds(), fit.curve);
+}
+
+#[test]
+fn the_plugin_can_reject_a_shelf_the_bank_limits_allow() {
+    let limits = EqLimits { bands: 5, preamp_db: EqSpan { min: 0., max: 0. }, ..limits() };
+    let mut s = sound();
+    s.eq_preamp_db = None;
+    s.eq_bands = vec![band(EqKind::HighShelf, 8000., 8., 0.7)];
+    let mut attempts = 0;
+    let fit = fit(&limits, &s, |c| {
+        attempts += 1;
+        c.bands.iter().all(|b| b.kind == EqKind::Peaking || b.gain_db.abs() <= 6.).then(|| c.clone())
+    })
+    .unwrap();
+    assert_eq!(attempts, 2);
+    assert!(fit.curve.bands.iter().all(|b| b.kind == EqKind::Peaking && b.gain_db <= 0.));
+    assert!(fit.rms_db < 1., "{fit:?}");
+}
+
+#[test]
 fn the_place_is_kept_per_output_and_only_for_its_plugin() {
     let r = rig(writable());
     r.on_device();

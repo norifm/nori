@@ -833,6 +833,46 @@ impl Tracker {
         self.clock.map(|(at, instant)| at + instant.elapsed().as_millis() as i64)
     }
 
+    /// Reconcile the engine's waiting list. A newly opened profile can have thousands
+    /// of uncached songs. Read those together, leaving sparse misses to `info`.
+    pub fn follow_pending(&mut self, ids: &[ItemKey], waiting: impl Fn(&ItemKey) -> bool, now: i64) {
+        let waiting = ids.iter().filter(|id| waiting(id));
+        if self.info.len() < ids.len() / 2 {
+            let missing: HashSet<_> = waiting.clone().filter(|id| !self.info.contains_key(*id)).collect();
+            if missing.len() > ids.len() / 2 {
+                self.read_pending(&missing);
+            }
+        }
+        for (index, id) in waiting.enumerate() {
+            if index == 0 {
+                self.saw(now);
+            }
+            // An open entry can still need its estimate after a quality change,
+            // or its mark cleared when the platform queues it again.
+            if self.batch.open.contains_key(id) && self.info.contains_key(id) {
+                self.unmark(id);
+            } else {
+                self.followed(id, QUEUED, now);
+            }
+        }
+    }
+
+    fn read_pending(&mut self, missing: &HashSet<&ItemKey>) {
+        let Some(db) = self.db.clone() else { return };
+        let Some(c) = db.try_lock() else { return };
+        let sql = format!(concat!("SELECT {} FROM downloads i WHERE +server ", nori_db::in_profile!(), " AND done=0"), nori_db::items::SONG);
+        // Any unread rows still go through the ordinary per-song fallback.
+        let Ok(mut st) = c.prepare_cached(&sql) else { return };
+        let Ok(mut rows) = st.query([]) else { return };
+        while let Ok(Some(row)) = rows.next() {
+            let Ok(song) = nori_db::items::song(row, 0) else { continue };
+            let id = song.key();
+            if missing.contains(&id) {
+                self.keep_info(&id, Some(&song));
+            }
+        }
+    }
+
     /// The platform reported `id` in `state` at its clock's `now`. Returns [`NEW_BATCH`], [`DRAINED`]
     /// and [`MARKS`] flags.
     pub fn followed(&mut self, id: &ItemKey, state: i32, now: i64) -> i32 {
@@ -2030,6 +2070,34 @@ pub fn recovery(pending: &[ItemKey], known: &[DownloadKnown]) -> (DownloadRecove
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resuming_pending_downloads_preserves_sources_marks_and_estimates() {
+        let db = Arc::new(Mutex::new(nori_db::open("", "p").unwrap()));
+        nori_db::source_read(&db.lock(), "s", true).unwrap();
+        let own = Song { id: "same".into(), album: "Own".into(), duration: 100, size: 4000, ..Song::default() };
+        let member = Song { source: Some("s".into()), album: "Member".into(), cover_art: Some("art".into()), ..own.clone() };
+        let busy = Song { id: "busy".into(), ..own.clone() };
+        let ids = queue_rows(&mut db.lock(), [own.clone(), member.clone(), busy.clone()], None).unwrap().fresh;
+        let running = busy.key();
+        let mut t = Tracker { db: Some(db.clone()), ..Tracker::default() };
+        t.follow_pending(&ids, |id| *id != running, 1);
+        assert_eq!(t.batch.total, 2);
+        assert_eq!(t.batch.expected_bytes, 8000);
+        assert_eq!(t.batch.labels[&own.key()], "Own");
+        assert_eq!(t.batch.labels[&member.key()], "Member");
+        assert_eq!(t.info[&member.key()].cover, ItemKey { source: Some("s".into()), id: "art".into() }.text());
+        assert!(!t.info.contains_key(&busy.key()));
+
+        t.followed(&own.key(), DOWNLOADING, 2);
+        t.follow_pending(&ids, |id| *id != running, 3);
+        assert!(!t.marks.contains_key(&own.key()));
+        t.followed(&member.key(), FAILED, 4);
+        t.follow_quality(192);
+        t.follow_pending(&ids, |id| *id != running, 5);
+        assert_eq!((t.batch.total, t.batch.failed), (2, 0));
+        assert_eq!(t.batch.expected_bytes, 2 * expected_bytes(4000, 100, 192));
+    }
 
     #[test]
     fn rate_gate() {

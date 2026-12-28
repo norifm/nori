@@ -3099,7 +3099,6 @@
     "unreachable": "无法连接",
     "user/repo or https://…/index.json": "用户/仓库 或 https://…/index.json",
     "view": "视图",
-    "y copy link · esc close": "y 复制链接 · esc 关闭",
     "y copy link · tab type a code · esc close": "y 复制链接 · tab 输入配对码 · esc 关闭",
     "yes": "是",
     "your server": "你的服务器",
@@ -3183,6 +3182,14 @@
     "Only recent account history is available. Time is estimated from known song lengths.": "仅显示此账号最近的播放记录。收听时间根据已知的歌曲时长估算。",
     "Sign in to download your library.": "登录后即可下载你的音乐库。",
     "Sign in to see listening history across devices.": "请登录以查看所有设备的播放记录。",
-    "This source doesn’t share listening history across devices.": "此来源不支持跨设备共享播放记录。"
+    "This source doesn’t share listening history across devices.": "此来源不支持跨设备共享播放记录。",
+    "Merge device groups with %1$s?": "要与 %1$s 合并设备组吗？",
+    "Merge device groups with %@?": "要与 %@ 合并设备组吗？",
+    "enter merge · esc cancel": "回车合并 · esc 取消",
+    "Every device in both groups, including offline ones, gets access to synced profiles and shared sign-ins. Update older apps to reconnect.": "两个组中的所有设备（包括离线设备）都能访问同步的档案和共享的登录信息。旧版应用需更新才能重新连接。",
+    "Merge not confirmed. Check your devices before trying again.": "尚未确认合并。请先检查你的设备再重试。",
+    "Merging device groups…": "正在合并设备组…",
+    "Update nori on %1$s and reconnect it before merging.": "合并前，请在 %1$s 上更新 nori 并重新连接。",
+    "Update nori on %@ and reconnect it before merging.": "合并前，请在 %@ 上更新 nori 并重新连接。"
   }
 }

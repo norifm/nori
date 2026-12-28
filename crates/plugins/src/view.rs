@@ -218,7 +218,7 @@ fn card(m: &Manifest, w: &BTreeMap<String, String>, stored: &BTreeMap<String, Va
         package_id: None,
         bluetooth: m.reaches_devices(),
         usb: !m.usb.is_empty(),
-        usb_writes: m.saves_usb(),
+        usb_writes: m.saves_usb() || m.usb.iter().any(|u| !u.controls.is_empty()),
         permissions: m.permissions.clone(),
         hooks: m.hooks.clone(),
         wakes: m.wake.clone(),
@@ -356,7 +356,21 @@ impl Plugins {
             return;
         }
         if let Some(w) = self.worker(&id) {
-            w.post(move |s, p| p.nori_plugin_lifecycle().call_action(s, &row));
+            w.post(move |s, p| {
+                // A notification, hook or a row value changing never opens a settings write window.
+                // Keep the grant local to this one action, on one device, outside an EQ session.
+                let host = s.data();
+                let _session = if row == "usb_apply" && host.manifest.rows.iter().any(|r| r.id == row && r.kind == RowKind::Action) && host.manifest.usb.iter().any(|u| !u.controls.is_empty()) {
+                    let session = host.usb.hold(&host.id, true, None, std::sync::Arc::new(|| true));
+                    if let Some(session) = &session {
+                        session.step(crate::usb::Step::Adjust);
+                    }
+                    session
+                } else {
+                    None
+                };
+                p.nori_plugin_lifecycle().call_action(s, &row)
+            });
         }
     }
 

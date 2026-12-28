@@ -432,14 +432,17 @@ enforces, whatever the plugin does:
 | --- | --- |
 | Only an attached device of a model in the manifest, on the HID interface it names | `Bus::open` |
 | Never a keyboard, mouse or security key. On Android and Linux, only a device with an audio interface. macOS and Windows don't say. | `UsbHid::open` |
-| Only reports that start as one of the filter's `reads`. The host logs and refuses any other. | `Bus::send` |
+| Outside a save or settings action, only reports matching `reads` or `queries` | `Bus::send` |
 | A report that changes the device, its filter's `writes` and `stores`, only in its step of [a save the listener confirmed](#a-devices-own-equalizer) | `Bus::send`, `Session::step` |
+| At most four `controls` reports to one device per tap of the `usb_apply` action. External commands never receive this grant. | `Plugins::act`, `Bus::send` |
+| Control replies with the ID of the last report sent and the requested size | `Bus::get_report` |
 | One device open at a time over every plugin, closed when the call that opened it ends | `Bus::let_go`, from `worker::attempt` |
 | At least 5 ms between reports, at most 1,024 bytes each and at most 1 s waiting for a reply | `Bus::send`, `Bus::receive` |
 | Turning off, updating or removing the plugin closes its device before the switch returns | `Plugins::stop` |
 
-A report belongs to one list only: installation fails when one could start as two of `reads`, `writes` and
-`stores`. The host can't tell what a report does. It trusts the manifest that a report listed under `reads`
+Installation fails when reads (including `queries`) overlap any write, store or control, or when
+writes overlap stores. A control may share a command with an EQ save, such as a preset selection.
+The host trusts the manifest that a report listed under `reads` or `queries`
 changes nothing, so review those against the device's protocol. A device can also misbehave on a harmless
 report.
 

@@ -1042,9 +1042,8 @@ export struct WaitingDevice {
 // Pair a device (pairing.rs fills it): this computer's code to show (`role` 0), or another device's to
 // take (1), and what pairing came to. `stage`: 0 a line while it waits, 1 the code, 2 taking a code, 3 the
 // confirmation, 4 done, 5 stopped, with `again` to start over, 6 the new device's question, 7 a line while
-// the other device's user has yet to say yes.
+// the other device's user has yet to say yes, 8 merging after both approvals.
 export global PairSheet {
-    in property <bool> gives;
     in-out property <bool> open;
     in property <PairWords> words;
     in property <int> role;
@@ -1078,6 +1077,8 @@ export global PairSheet {
     callback copy();
     callback take(string);
     callback nearby-picked(int);
+    in property <string> merge-action;
+    callback merge-groups(string);
     callback confirm(bool);
     callback join();
     callback restart();
@@ -4226,9 +4227,11 @@ component LyricScroll inherits Flickable {
 
 // A page's scroll that Back returns to: it starts at `Scroll.want` once its content reaches that far (pages
 // fill in after they open) or the user scrolls it, and keeps `Scroll.at`. Off (`remember`), it is a plain one.
-component Remembered inherits Flickable {
-    // Up and down only: a long title or row is cut to the page, never scrolled sideways.
-    content-width: self.width;
+component Remembered inherits Rectangle {
+    in property <length> content-height;
+    in-out property <length> content-y <=> page.content-y;
+    in property <bool> interactive: true;
+    in property <bool> mouse-drag-pan-enabled: true;
     in property <bool> remember: true;
     in property <bool> scroll-bar: true;
     property <bool> placed;
@@ -4250,9 +4253,6 @@ component Remembered inherits Flickable {
             Scroll.at = -root.content-y;
         }
     }
-    flicked => {
-        root.placed = true;
-    }
     in property <int> row-count;
     end-motion := ListEnd {
         count: root.row-count;
@@ -4260,20 +4260,25 @@ component Remembered inherits Flickable {
         viewport: root.height;
         scroll <=> root.content-y;
     }
-    // Only notes where the pointer is: the content's own buttons and drags take every event as before.
-    zone := TouchArea {
-        y: end-motion.offset;
-        width: root.content-width;
-        height: root.content-height;
-        @children
+    page := Flickable {
+        content-width: self.width;
+        content-height: root.content-height;
+        interactive: root.interactive;
+        mouse-drag-pan-enabled: root.mouse-drag-pan-enabled;
+        flicked => { root.placed = true; }
+        zone := TouchArea {
+            y: end-motion.offset;
+            width: page.content-width;
+            height: page.content-height;
+            @children
+        }
     }
-    // An overlay scroll bar, kept in place while the content scrolls under it and clear of the top pill and
-    // the player pill where the list runs under them. It shows while the pointer is over the list.
+    // Keep the thumb outside the Flickable so a drag on it cannot turn into a page pan.
     if root.scroll-bar: SlimScrollBar {
         property <length> top: max(4px, Chrome.top-room - root.absolute-position.y);
         property <length> bottom: max(4px, root.absolute-position.y + root.height - (Chrome.window-height - Chrome.bottom-room));
-        x: root.content-width - self.width;
-        y: -root.content-y + self.top;
+        x: root.width - self.width;
+        y: self.top;
         height: max(0px, root.height - self.top - self.bottom);
         content-height: root.content-height;
         visible-height: root.height;
@@ -4305,6 +4310,9 @@ component SlidingCard inherits CardView {
 
 component Grid inherits Remembered {
     row-count: root.cards.length;
+    // Embedded grids fill their content. Only the enclosing page scrolls.
+    in property <length> view-y: -self.content-y;
+    in property <length> view-height: self.height;
     in property <bool> library-only;
     in property <[Card]> cards;
     in property <int> rev;
@@ -4411,11 +4419,13 @@ component Grid inherits Remembered {
     property <length> out-right: max(self.width, root.room);
     property <length> in-left: -root.step;
     property <length> row-step: root.side + 46px + 24px;
-    property <int> shown-first: max(0, floor((-self.content-y - root.head) / root.row-step) - 1) * root.columns;
-    property <int> shown-count: max(0, min(root.cards.length - root.shown-first, (ceil(self.height / root.row-step) + 2) * root.columns));
+    property <int> first-row: max(0, floor((root.view-y - root.head) / root.row-step) - 1);
+    property <int> end-row: max(0, ceil((root.view-y + root.view-height - root.head) / root.row-step) + 1);
+    property <int> shown-first: min(root.cards.length, root.first-row * root.columns);
+    property <int> shown-count: min(root.cards.length, root.end-row * root.columns) - root.shown-first;
     // While they flow, the cards drawn are those seen in either layout.
-    property <int> was-first: max(0, floor((-self.content-y - root.head) / root.row-step) - 1) * max(1, root.before);
-    property <int> was-end: min(root.cards.length, root.was-first + (ceil(self.height / root.row-step) + 2) * max(1, root.before));
+    property <int> was-first: min(root.cards.length, root.first-row * max(1, root.before));
+    property <int> was-end: min(root.cards.length, root.end-row * max(1, root.before));
     property <int> first: root.flowing ? min(root.shown-first, root.was-first) : root.shown-first;
     property <int> visible-count: root.flowing ? max(root.shown-first + root.shown-count, root.was-end) - root.first : root.shown-count;
     content-height: root.head + ceil(root.cards.length / root.columns) * root.row-step + root.bottom;
@@ -4451,12 +4461,16 @@ component Grid inherits Remembered {
     // The cards drawn. A repeater over a count makes its cards anew whenever the count is worked out
     // again, a card under a press with them; held here, they are made anew only when it outgrows them, with
     // room to spare, each card keeping its slot while it is drawn (card `i` in slot `i` mod `slots`).
+    // Reserve a full viewport on first sight, even when only part of the grid
+    // has entered it. Scrolling another row into view must not rebuild the cards.
+    property <int> need: root.visible-count == 0 ? 0 : min(root.cards.length,
+        max(root.visible-count, (ceil(root.view-height / root.row-step) + 3) * root.columns));
     property <int> slots;
     init => {
-        root.slots = root.visible-count * 2;
+        root.slots = root.need * 2;
         if root.keyed { KeyPick.columns = root.columns; }
     }
-    changed visible-count => { root.slots = max(root.slots, root.visible-count * 2); }
+    changed need => { root.slots = max(root.slots, root.need * 2); }
     Rectangle {
         opacity: root.answer;
         for slot in root.slots: SlidingCard {
@@ -5044,6 +5058,8 @@ component SectionTitle inherits Rectangle {
 
 // A titled section of the Playlists page split into the account's own and shared playlists.
 component PlaylistSection inherits VerticalLayout {
+    in property <length> view-top;
+    in property <length> view-height;
     in property <float> flow: 1;
     in property <length> lag;
     in property <length> swing;
@@ -5062,6 +5078,8 @@ component PlaylistSection inherits VerticalLayout {
         lag: root.lag;
         swing: root.swing;
         height: self.content-height;
+        view-y: root.view-top - self.absolute-position.y;
+        view-height: root.view-height;
         pad: 0;
         bottom: 0;
         interactive: false;
@@ -5076,6 +5094,8 @@ component PlaylistSection inherits VerticalLayout {
 
 // An artist's releases, a grid per kind; `titled` heads each, else only the kinds after the first.
 component ReleaseShelves inherits VerticalLayout {
+    in property <length> view-top;
+    in property <length> view-height;
     in property <float> flow: 1;
     in property <length> lag;
     in property <length> swing;
@@ -5101,6 +5121,8 @@ component ReleaseShelves inherits VerticalLayout {
             lag: root.lag;
             swing: root.swing;
             height: self.content-height;
+            view-y: root.view-top - self.absolute-position.y;
+            view-height: root.view-height;
             pad: 0;
             bottom: 0;
             interactive: false;
@@ -15581,6 +15603,8 @@ export component AppWindow inherits Window {
                                             lag: root.inner-lag;
                                             swing: root.inner-swing;
                                             height: self.content-height;
+                                            view-y: search-flick.absolute-position.y - self.absolute-position.y;
+                                            view-height: search-flick.height;
                                             pad: 0;
                                             bottom: 0;
                                             interactive: false;
@@ -16059,6 +16083,8 @@ export component AppWindow inherits Window {
                                 }
                             }
                             if root.playlists.length > 0: PlaylistSection {
+                                view-top: playlists-flick.absolute-position.y;
+                                view-height: playlists-flick.height;
                                 flow: root.slide-flow;
                                 lag: root.inner-lag;
                                 swing: root.inner-swing;
@@ -16073,6 +16099,8 @@ export component AppWindow inherits Window {
                                 play(c) => { root.play-playlist(c.id, c.source, c.mixed); }
                             }
                             PlaylistSection {
+                                view-top: playlists-flick.absolute-position.y;
+                                view-height: playlists-flick.height;
                                 flow: root.slide-flow;
                                 lag: root.inner-lag;
                                 swing: root.inner-swing;
@@ -16299,6 +16327,8 @@ export component AppWindow inherits Window {
                                 }
                             }
                             if root.artist-chosen != "": ReleaseShelves {
+                                view-top: chosen-flick.absolute-position.y;
+                                view-height: chosen-flick.height;
                                 opacity: artist-wait.answer;
                                 flow: root.slide-flow;
                                 lag: root.inner-lag - (root.browser-w - root.browser-to);
@@ -17537,6 +17567,8 @@ export component AppWindow inherits Window {
                                     lag: root.inner-lag;
                                     swing: root.inner-swing;
                                     height: self.content-height;
+                                    view-y: downloads-flick.absolute-position.y - self.absolute-position.y;
+                                    view-height: downloads-flick.height;
                                     pad: 0;
                                     bottom: 0;
                                     interactive: false;
@@ -17840,6 +17872,8 @@ export component AppWindow inherits Window {
                                     }
                                 }
                                 if root.page-kind == PageLayout.artist: ReleaseShelves {
+                                    view-top: page-flick.absolute-position.y;
+                                    view-height: page-flick.height;
                                     flow: root.slide-flow;
                                     lag: root.column-lag;
                                     swing: root.column-swing;
@@ -22568,7 +22602,7 @@ export component AppWindow inherits Window {
             title: PairSheet.stage == 3 || PairSheet.stage == 6 ? PairSheet.question : PairSheet.words.title;
             sheet-width: 420px;
             dismissed => { PairSheet.close(); }
-            if PairSheet.gives && PairSheet.stage != 3 && PairSheet.stage != 4 && PairSheet.stage < 6: pair-tabs := TabStrip {
+            if PairSheet.stage != 3 && PairSheet.stage != 4 && PairSheet.stage < 6: pair-tabs := TabStrip {
                 for role in [1, 0]: ScrollingTab {
                     reveal(left, span) => { pair-tabs.reveal(left, span); }
                     mark(l, t, w, a) => { pair-tabs.mark(l, t, w, a); }
@@ -22577,7 +22611,7 @@ export component AppWindow inherits Window {
                     clicked => { PairSheet.role-chosen(role); }
                 }
             }
-            if PairSheet.stage == 0 || PairSheet.stage == 4 || PairSheet.stage == 5 || PairSheet.stage == 7: Wrapped {
+            if PairSheet.stage == 0 || PairSheet.stage == 4 || PairSheet.stage == 5 || PairSheet.stage >= 7: Wrapped {
                 text: PairSheet.line;
                 color: PairSheet.stage == 5 ? Theme.danger : Theme.text;
                 font-size: 13px;
@@ -22609,7 +22643,7 @@ export component AppWindow inherits Window {
                 horizontal-alignment: center;
             }
             // The confirmation on the device with the profiles: whom it leaves, under the question.
-            if PairSheet.stage == 3 && PairSheet.leaves != "": Wrapped {
+            if PairSheet.leaves != "": Wrapped {
                 text: PairSheet.leaves;
                 color: Theme.dim;
                 font-size: 13px;
@@ -22736,7 +22770,7 @@ export component AppWindow inherits Window {
                     text: PairSheet.again;
                     clicked => { PairSheet.restart(); }
                 }
-                if PairSheet.stage < 4 || PairSheet.stage > 5: SmallButton {
+                if PairSheet.stage < 4 || PairSheet.stage == 6 || PairSheet.stage == 7: SmallButton {
                     y: (parent.height - self.height) / 2;
                     text: PairSheet.words.cancel;
                     clicked => { PairSheet.close(); }
@@ -22750,8 +22784,11 @@ export component AppWindow inherits Window {
                     clicked => { PairSheet.confirm(PairSheet.keep); }
                 }
                 if PairSheet.stage == 6: Capsule {
-                    text: PairSheet.words.join;
-                    clicked => { PairSheet.join(); }
+                    text: PairSheet.merge-action != "" ? PairSheet.merge-action : PairSheet.words.join;
+                    clicked => {
+                        if (PairSheet.merge-action != "") { PairSheet.merge-groups(PairSheet.code-words); }
+                        else { PairSheet.join(); }
+                    }
                 }
                 if PairSheet.stage == 4 || PairSheet.stage == 5: Capsule {
                     text: PairSheet.words.done;

@@ -3478,7 +3478,7 @@ fn sign_in_form(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
 /// The Pair a device sheet: the two sides as tabs where this computer has profiles to give, then this
 /// computer's code (the QR code, its three words, how long it works, its link), the devices waiting
 /// nearby and the pasted link, or the question on the device with the profiles; the keys at its foot.
-fn pair_sheet(f: &mut Frame, area: Rect, hits: &mut Vec<(Rect, Hit)>, sync: &crate::pairing::SyncShown, gives: bool, sheet: &Overlay, t: &Theme) {
+fn pair_sheet(f: &mut Frame, area: Rect, hits: &mut Vec<(Rect, Hit)>, sync: &crate::pairing::SyncShown, sheet: &Overlay, t: &Theme) {
     use crate::pairing::{stage, Stage};
         use nori_core::sync::PairSide as Role;
     let Overlay::Pair { role, text: typed, at, keep, shown } = sheet else { return };
@@ -3496,7 +3496,7 @@ fn pair_sheet(f: &mut Frame, area: Rect, hits: &mut Vec<(Rect, Hit)>, sync: &cra
     let fits = qr_w + 4 <= area.width && qr.len() as u16 + 17 <= area.height;
     let mut lines: Vec<Line> = Vec::new();
     let said = |lines: &mut Vec<Line>, words: &str, style: Style| lines.extend(wrap(words, iw).into_iter().map(|l| Line::from(Span::styled(l, style))));
-    let tabs = gives && !matches!(now, Stage::Confirm { .. } | Stage::Join { .. } | Stage::Asked(_));
+    let tabs = !matches!(now, Stage::Confirm { .. } | Stage::Join { .. } | Stage::Merge { .. } | Stage::Asked(_) | Stage::Merging);
     if tabs {
         lines.push(Line::from(""));
     }
@@ -3519,13 +3519,23 @@ fn pair_sheet(f: &mut Frame, area: Rect, hits: &mut Vec<(Rect, Hit)>, sync: &cra
             }
             crate::text::pair_confirm_keys()
         }
-        Stage::Join { question, words } => {
+        Stage::Join { question, words } | Stage::Merge { question, words } => {
             lines.push(Line::from(Span::styled(question.clone(), bold().fg(t.ink))));
             lines.push(Line::from(""));
             lines.push(Line::from(Span::styled(words.clone(), bold().fg(t.accent))).alignment(Alignment::Center));
             said(&mut lines, crate::text::check_words(), t.dim());
             lines.push(Line::from(""));
-            crate::text::pair_join_keys()
+            if matches!(now, Stage::Merge { .. }) {
+                said(&mut lines, crate::text::merge_groups_detail(), ink);
+                crate::text::pair_merge_keys()
+            } else {
+                crate::text::pair_join_keys()
+            }
+        }
+        Stage::Merging => {
+            said(&mut lines, crate::text::merging_groups(), t.dim());
+            lines.push(Line::from(""));
+            crate::text::pair_merging_keys()
         }
         Stage::Asked(waiting) => {
             said(&mut lines, waiting, t.dim());
@@ -3553,7 +3563,7 @@ fn pair_sheet(f: &mut Frame, area: Rect, hits: &mut Vec<(Rect, Hit)>, sync: &cra
             lines.push(Line::from(""));
             said(&mut lines, link, t.dim());
             lines.push(Line::from(""));
-            if gives { crate::text::pair_code_keys() } else { crate::text::pair_code_only_keys() }
+            crate::text::pair_code_keys()
         }
         Stage::Stopped(why) => {
             said(&mut lines, why, red);
@@ -3639,7 +3649,7 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
         return;
     }
     let missing = app.page_missing();
-    let App { overlay, hits, devices, settings, login, view, note, prefs, .. } = app;
+    let App { overlay, hits, devices, settings, login, view, note, .. } = app;
     let kinds = &*settings.own.kinds;
     let Some(o) = overlay else { return };
     match o {
@@ -3807,7 +3817,7 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
             let inner = popup(f, r, Span::styled(crate::text::invite_title(), bold().fg(t.ink)), t);
             put(f, Paragraph::new(lines).alignment(Alignment::Center), Rect { y: inner.y + 1, height: inner.height.saturating_sub(1), ..inner });
         }
-        Overlay::Pair { .. } => pair_sheet(f, area, hits, &settings.own.sync, !prefs.servers.is_empty(), o, t),
+        Overlay::Pair { .. } => pair_sheet(f, area, hits, &settings.own.sync, o, t),
         Overlay::PlaylistEditor { name, picture, choosing, .. } => {
             let r = centred(area, 72.min(area.width), if picture.is_some() { 7 } else { 5 });
             let inner = popup(f, r, Span::styled(format!(" {} ", crate::text::edit_playlist()), bold().fg(t.ink)), t);

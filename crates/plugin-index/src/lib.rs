@@ -180,7 +180,7 @@ pub fn web_blocks<'a>(points: &[String], net: &[String], imports: impl Iterator<
             "lan-serve" => add(Serving),
             "audio-out" | "cast" | "media" => add(Casting),
             "bluetooth" => add(Bluetooth),
-            "usb-hid" => add(Usb),
+            "usb-hid" | "usb-reports" => add(Usb),
             "wake" => add(Wake),
             "pipes" => add(LocalApps),
             "sign-in" => add(SignIn),

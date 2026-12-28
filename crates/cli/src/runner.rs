@@ -890,6 +890,7 @@ impl Runner {
                 prefs_changed(app);
             }
             C::Join => s.pair_join(),
+            C::MergeGroups(words) => s.pair_merge(words),
             C::Cancel => s.pair_cancel(),
             C::Look(on) => s.pair_look(on),
             C::AskReset => {

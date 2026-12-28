@@ -1146,8 +1146,11 @@ export const W = localized({
   syncStarting: "Reaching the sync server…",
   syncConfirmTitle: (name: string, profiles: number) => tp("sync_confirm_title", profiles, "Give %1$s your sign-ins for %2$d profile?", "Give %1$s your sign-ins for %2$d profiles?").replaceAll("%1$s", name).replaceAll("%2$d", String(profiles)),
   syncConfirmWords: "Same words on the other screen?",
+  syncMergeGroupsTitle: (name: string) => tf("Merge device groups with %1$s?", name),
+  syncMergeGroupsDetail: "Every device in both groups, including offline ones, gets access to synced profiles and shared sign-ins. Update older apps to reconnect.",
   syncJoinTitle: (name: string) => tf("Join %1$s’s devices?", name),
   syncJoinAction: "Join",
+  syncMergingGroups: "Merging device groups…",
   syncWaitingFor: (name: string) => tf("Waiting for %1$s to confirm…", name),
   syncConfirmLeaves: (name: string, others: number) => tp("sync_confirm_leaves", others, "%1$s will stop syncing with its %2$d other device.", "%1$s will stop syncing with its %2$d other devices.").replaceAll("%1$s", name).replaceAll("%2$d", String(others)),
   syncPairAction: "Pair",
@@ -1157,6 +1160,8 @@ export const W = localized({
       case "NotACode": return t("This isn’t a nori pairing code.");
       case "Newer": return t("Update nori to pair.");
       case "Older": return t("Update nori on the other device.");
+      case "MissingKey": return tf("Update nori on %1$s and reconnect it before merging.", server ?? "");
+      case "MergeUnconfirmed": return t("Merge not confirmed. Check your devices before trying again.");
       case "Expired": return showing ? t("This code expired.") : t("This code expired. Make a new one.");
       case "AlreadyPaired": return t("Already paired.");
       case "Gone": return t("This code no longer works.");

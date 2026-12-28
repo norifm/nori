@@ -814,6 +814,27 @@ pub(crate) fn songs_sql(members: Option<&[String]>, sort: &str, descending: bool
 /// [`Core::albums_indexed`]' query over the index's `rows`: offset ?1, limit ?2. Each order as [`favorites_in_order`] has it, every
 /// key's way turned when `reversed` except the year inside an artist's albums and the name breaking ties.
 pub(crate) fn albums_sql(rows: &str, sort: AlbumSort, reversed: bool) -> String {
+    if sort == AlbumSort::Recent {
+        // Start from evidence of a play rather than probing both histories for every
+        // song. Group repeated server plays before looking up their album.
+        let order = if reversed { "nullif(p.last_ms, 0) ASC NULLS LAST" } else { "coalesce(p.last_ms, 0) DESC" };
+        return format!(
+            "WITH plays AS (
+                SELECT i.server, i.album_id, iso_ms(i.played) AS ms FROM items i INDEXED BY items_listened
+                WHERE {rows} AND i.kind=2 AND (i.played IS NOT NULL OR i.play_count>0) AND i.played IS NOT NULL
+                UNION ALL
+                SELECT i.server, s.album_id, i.last_played_ms FROM song_stats i
+                CROSS JOIN items s ON s.server=i.server AND s.kind=2 AND s.id=i.song_id WHERE {rows}
+                UNION ALL
+                SELECT h.server, s.album_id, h.ms
+                FROM (SELECT server, song_id, max(at_ms) AS ms FROM server_plays i WHERE {rows} GROUP BY server, song_id) h
+                CROSS JOIN items s ON s.server=h.server AND s.kind=2 AND s.id=h.song_id
+             ), played AS (SELECT server, album_id, max(ms) AS last_ms FROM plays GROUP BY server, album_id HAVING max(ms)>0)
+             SELECT {} FROM items i LEFT JOIN played p ON p.server=i.server AND p.album_id=i.id
+             WHERE {rows} AND i.kind=1 ORDER BY {order}, i.name_key LIMIT ?2 OFFSET ?1",
+            db::items::ALBUM
+        );
+    }
     let order = albums_order_sql(sort, reversed);
     format!("SELECT {} FROM items i WHERE {rows} AND kind={} ORDER BY {order} LIMIT ?2 OFFSET ?1", db::items::ALBUM, db::ItemKind::Album as i64)
 }
@@ -2311,6 +2332,26 @@ pub(crate) mod tests {
         cold.sort();
         warm.sort();
         eprintln!("Recent, 200 items and 900 listens, median after a play {:?}, repeated {:?}", cold[5], warm[5]);
+    }
+
+    #[test]
+    fn recent_album_pages_keep_each_sources_latest_play() {
+        let c = db::open("", "a").unwrap();
+        c.execute_batch(
+            "INSERT INTO items(server,kind,id,name,name_key) VALUES
+                ('a',1,'x','First','first'),('b',1,'x','Other','other'),('a',1,'y','Silent','silent'),('a',1,'z','Last','last');
+             INSERT INTO items(server,kind,id,album_id) VALUES ('a',2,'song','x'),('b',2,'song','x'),('a',2,'another','z');
+             INSERT INTO server_plays(server,id,song_id,at_ms) VALUES ('a',1,'song',100),('a',2,'song',300),('b',1,'song',200);
+             INSERT INTO song_stats(server,song_id,plays,last_played_ms) VALUES ('a','song',1,150),('a','another',1,200);"
+        ).unwrap();
+        let page = |reverse, offset| {
+            let sql = albums_sql("i.server IN ('a','b')", AlbumSort::Recent, reverse);
+            c.prepare(&sql).unwrap().query_map(params![offset, 2], |r| r.get::<_, String>(1)).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap()
+        };
+        assert_eq!(page(false, 0), ["First", "Last"]);
+        assert_eq!(page(false, 2), ["Other", "Silent"]);
+        assert_eq!(page(true, 0), ["Last", "Other"]);
+        assert_eq!(page(true, 2), ["First", "Silent"]);
     }
 
     #[test]

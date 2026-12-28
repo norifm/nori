@@ -326,6 +326,9 @@ impl crate::UsbHid for SocketUsb {
         let byte = |i: usize| hex.get(i..i + 2).and_then(|b| u8::from_str_radix(b, 16).ok());
         (0..hex.len()).step_by(2).map(byte).collect::<Option<Vec<_>>>().filter(|r| !r.is_empty()).ok_or(crate::UsbFailure::Timeout)
     }
+    fn get_report(&self, _: bool, _: u8, _: u16) -> Result<Vec<u8>, crate::UsbFailure> {
+        Err(crate::UsbFailure::Unsupported)
+    }
     fn let_go(&self) {
         let _ = self.done("close".into());
     }

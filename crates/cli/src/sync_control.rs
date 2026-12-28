@@ -20,7 +20,7 @@ use nori_core::transport::{Exchange, FailureKind, Network, Transport, TransportE
 use nori_host::desktop::Root;
 use nori_host::session::Session;
 
-const HELP: &str = "state, code, take <link>, confirm [keep], join, cancel, devices, device-ids, unpair <id>, reset, keep-copy on|off, profiles, \
+const HELP: &str = "state, code, take <link>, confirm [keep], join, merge-groups <three words>, cancel, devices, device-ids, unpair <id>, reset, keep-copy on|off, profiles, \
 add <name> <url> <user> <password>, files <name> <folder>, set <setting> <value>, rename <name> <new name>, address <name> [<url> all|here], merge, remove <name>, sync on|off, server <url>|-, auth-key <key>|-, \
 foreground on|off, playing on|off, woke, look on|off, nearby, take-nearby <name>, jam-look on|off, jams, open, play <query>, \
 enqueue <query>, like <query>, playlist <name> <query>, remove-row <name> <index>, favorites, playlists, now, output [at], pause, resume, seek <ms>, next, remote watch on|off, remote devices, remote send <name>|* play|pause|next, remote pick <name>|*|here, \
@@ -106,6 +106,10 @@ fn run(data: &Path, name: String, reach: Reach) -> Result<(), String> {
             ["take", typed @ ..] if !typed.is_empty() => format!("take {:?}", syncing.pair_take(typed.join(" "), Came::Link, name.clone())),
             ["confirm", rest @ ..] => {
                 syncing.pair_confirm(rest.first() == Some(&"keep"));
+                pairing(&syncing.pairing())
+            }
+            ["merge-groups", a, b, c] => {
+                syncing.pair_merge(format!("{a} {b} {c}"));
                 pairing(&syncing.pairing())
             }
             ["join"] => {
@@ -586,6 +590,7 @@ fn pairing(view: &PairingView) -> String {
     match view {
         PairingView::Code { link, short: Some(short) } => format!("pairing Code {link} {short}"),
         PairingView::Code { link, short: None } => format!("pairing Code {link}"),
+        PairingView::Merge { name, words, .. } => format!("pairing Merge {} {name}", words.join(" ")),
         PairingView::Join { name, words } => format!("pairing Join {} {name}", words.join(" ")),
         other => format!("pairing {other:?}"),
     }

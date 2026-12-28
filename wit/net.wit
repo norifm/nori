@@ -211,3 +211,16 @@ interface usb-hid {
         receive: func(timeout-ms: u32) -> result<list<u8>, error>;
     }
 }
+
+/// Optional HID operations for devices that use control replies or need time between writes.
+interface usb-reports {
+    use types.{error};
+    use usb-hid.{connection};
+
+    /// GET_REPORT for the last output report's ID. Size includes the report ID, at most 1024 bytes.
+    get-report: func(link: borrow<connection>, feature: bool, id: u8, size: u16) -> result<list<u8>, error>;
+    /// True for readback after a write in the same EQ save, including after a reconnect.
+    verifying: func(link: borrow<connection>) -> bool;
+    /// Wait on the plugin worker, at most one second per call.
+    wait: func(link: borrow<connection>, ms: u32) -> result<_, error>;
+}

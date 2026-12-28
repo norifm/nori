@@ -1579,6 +1579,9 @@ class Say(private val r: Resources) {
     val syncSectionNearby: String get() = r.getString(R.string.sync_section_nearby)
     val syncStarting: String get() = r.getString(R.string.sync_starting)
     val syncConfirmWords: String get() = r.getString(R.string.sync_confirm_words)
+    fun syncMergeGroupsTitle(name: String): String = r.getString(R.string.sync_merge_groups_title, name)
+    val syncMergingGroups: String get() = r.getString(R.string.sync_merging_groups)
+    val syncMergeGroupsDetail: String get() = r.getString(R.string.sync_merge_groups_detail)
     fun syncJoinTitle(name: String): String = r.getString(R.string.sync_join_title, name)
     val syncJoinAction: String get() = r.getString(R.string.sync_join_action)
     fun syncWaitingFor(name: String): String = r.getString(R.string.sync_waiting_for, name)
@@ -1642,6 +1645,8 @@ class Say(private val r: Resources) {
     fun pairingRefused(why: dev.nori.music.ffi.sync.PairingRefused): String = when (why) {
         dev.nori.music.ffi.sync.PairingRefused.NotACode -> r.getString(R.string.sync_refused_not_a_code)
         dev.nori.music.ffi.sync.PairingRefused.Newer -> r.getString(R.string.sync_refused_newer)
+        is dev.nori.music.ffi.sync.PairingRefused.MissingKey -> r.getString(R.string.sync_merge_missing_key, why.name)
+        dev.nori.music.ffi.sync.PairingRefused.MergeUnconfirmed -> r.getString(R.string.sync_merge_unconfirmed)
         dev.nori.music.ffi.sync.PairingRefused.Older -> r.getString(R.string.sync_refused_older)
         dev.nori.music.ffi.sync.PairingRefused.Expired -> r.getString(R.string.sync_refused_expired)
         dev.nori.music.ffi.sync.PairingRefused.AlreadyPaired -> r.getString(R.string.sync_refused_already)

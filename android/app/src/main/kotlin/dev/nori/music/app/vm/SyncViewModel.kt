@@ -72,9 +72,10 @@ sealed interface PairStep {
     /** The code to show, [short] the code to type beside it; [note] is a refusal the new device goes on waiting after. */
     data class Code(val link: String, val short: String? = null, val note: PairingRefused? = null) : PairStep
     /** The other device took this one's code: join its group, after comparing the words? */
-    data class Join(val name: String, val words: List<String>) : PairStep
+    data class Join(val name: String, val words: List<String>, val mergeGroups: Boolean = false) : PairStep
     /** This side said yes; [name] has yet to. */
     data class Waiting(val name: String) : PairStep
+    data object Merging : PairStep
     /** The code shown here ran out: a new one is a tap away. */
     data object RanOut : PairStep
     data class Confirm(val confirmation: Confirmation) : PairStep
@@ -94,7 +95,9 @@ fun pairStep(view: PairingView, role: PairRole?, shown: PairingView.Code?): Pair
     PairingView.Idle -> PairStep.Idle
     PairingView.Starting -> PairStep.Starting
     is PairingView.Code -> PairStep.Code(view.link, view.short)
+    is PairingView.Merge -> PairStep.Join(view.name, view.words, mergeGroups = true)
     is PairingView.Join -> PairStep.Join(view.name, view.words)
+    is PairingView.Merging -> PairStep.Merging
     is PairingView.Waiting -> PairStep.Waiting(view.name)
     is PairingView.Confirm -> PairStep.Confirm(view.confirmation)
     PairingView.Paired -> PairStep.Paired
@@ -110,16 +113,15 @@ fun pairStep(view: PairingView, role: PairRole?, shown: PairingView.Code?): Pair
 /** The side of a pairing the core has under way, which a screen opened later takes up; null for none. */
 fun pairRole(view: PairingView): PairRole? = when (view) {
     is PairingView.Code, is PairingView.Join -> PairRole.SHOWS
+    is PairingView.Merging -> if (view.side == PairSide.SHOW) PairRole.SHOWS else PairRole.TAKES
+    is PairingView.Merge -> if (view.side == PairSide.SHOW) PairRole.SHOWS else PairRole.TAKES
     is PairingView.Waiting -> if (view.side == PairSide.SHOW) PairRole.SHOWS else PairRole.TAKES
     is PairingView.Confirm -> PairRole.TAKES
     else -> null
 }
 
-/** A device without profiles can only show its own code, even after joining a group. */
-fun showsCodeAtOnce(view: SyncView, profiles: Int): Boolean = view.on && (!view.paired || !takesCode(profiles))
-
-/** Whether this device can take another's code: it has profiles to give. */
-fun takesCode(profiles: Int): Boolean = profiles > 0
+/** A device without profiles opens on its own code. It can still scan another device. */
+fun showsCodeAtOnce(view: SyncView, profiles: Int): Boolean = view.on && (!view.paired || profiles == 0)
 
 /** Whether turning Sync this profile off asks about the other devices: only for a profile that syncs. */
 fun syncOffAsks(profile: String, view: SyncView): Boolean = view.paired && profile in view.synced
@@ -304,9 +306,17 @@ class SyncViewModel(app: Application) : NoriViewModel(app) {
     /** Yes to joining the group whose device took this one's code. */
     fun join() = act { it.pairJoin() }
 
+    fun mergeGroups(words: List<String>) = act { it.pairMerge(words.joinToString(" ")) }
+
+    /** Return to the tab that opened the question. A canceled code cannot be reused. */
+    fun cancelQuestion() {
+        if (_role.value != PairRole.SHOWS) return cancelPairing()
+        shown = null
+        act { it.pairCancel(); it.pairShow(name) }
+    }
+
     /** Stops the pairing under way, or forgets how the last one ended. */
     fun cancelPairing() {
-        if (!takesCode(nori.settings.value.servers.size)) return showCode()
         _role.value = PairRole.TAKES
         shown = null
         act { it.pairCancel() }

@@ -2905,6 +2905,10 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
         a.sync.pair_confirm(keep);
         a.pair_shown();
     });
+    on!(sheet.on_merge_groups, h, |a, words| {
+        a.sync.pair_merge(words.to_string());
+        a.pair_shown();
+    });
     on!(sheet.on_join, h, |a| {
         a.sync.pair_join();
         a.pair_shown();
@@ -10827,7 +10831,6 @@ impl App {
         }
         let ui = self.ui();
         let sheet = ui.global::<crate::PairSheet>();
-        sheet.set_gives(gives);
         sheet.set_pasted("".into());
         sheet.set_own(false);
         sheet.set_own_offered(!paired);
@@ -19998,7 +20001,6 @@ pub(crate) mod tests {
         pair.nearby = vec![nori_core::sync::NearbyDevice { service: "pixel-8".into(), name: "Pixel 8".into(), kind: nori_core::remote::wire::DeviceKind::Phone, link: "nori://pair#near".into() }];
         pair.fill(&ui, &PairingView::Idle, true);
         let sheet = ui.global::<crate::PairSheet>();
-        sheet.set_gives(true);
         sheet.set_open(true);
         ui.show().unwrap();
         assert!(shown(&ui, "Pair a device") && shown(&ui, "This device") && shown(&ui, "Another device"), "both roles on one sheet");
@@ -20024,6 +20026,17 @@ pub(crate) mod tests {
         click(&ui, "Pair");
         click(&ui, "Cancel");
         assert_eq!(*heard.borrow(), ["confirm true", "confirm false", "close"], "keeping a copy is chosen first, and can be turned off");
+        let yes = heard.clone();
+        sheet.on_merge_groups(move |words| yes.borrow_mut().push(format!("merge {words}")));
+        heard.borrow_mut().clear();
+        pair.fill(&ui, &PairingView::Merge { name: "Pixel 8".into(), words: ["acorn", "bison", "cedar"].map(String::from).to_vec(), side: nori_core::sync::PairSide::Take }, true);
+        assert!(shown(&ui, "Merge device groups with Pixel 8?") && shown(&ui, words::merge_groups_detail()));
+        assert!(!shown(&ui, "Keep an encrypted copy"));
+        ui.window().dispatch_event(slint::platform::WindowEvent::PointerExited);
+        shot(&ui, "pair-merge");
+        click(&ui, "Merge");
+        click(&ui, "Cancel");
+        assert_eq!(*heard.borrow(), ["merge acorn bison cedar", "close"]);
         // Opened again, as pair_open makes it.
         let mut pair = crate::pairing::Sheet::new(crate::pairing::Role::Take);
         pair.fill(&ui, &ask(None, false), true);
@@ -20043,7 +20056,7 @@ pub(crate) mod tests {
         ui.global::<crate::PairSheet>().set_open(true);
         ui.show().unwrap();
         assert!(shown(&ui, "Reaching the sync server…"));
-        assert!(!shown(&ui, "Another device"), "a device without profiles can only show its code");
+        assert!(shown(&ui, "Another device"), "a fresh install can take a code too");
         let link = "nori://pair#v=1&s=aHR0cHM6Ly9zeW5jLm5vcmlmbS5jb20&r=room&l=lock&n=RGVzaw&p=a&e=1";
         pair.fill(&ui, &PairingView::Code { link: link.into(), short: Some("K7M-2QX-9HD".into()) }, true);
         shot(&ui, "pair-code");
@@ -20060,6 +20073,9 @@ pub(crate) mod tests {
         click(&ui, "Join");
         pair.fill(&ui, &PairingView::Waiting { name: "MacBook".into(), side: nori_core::sync::PairSide::Show }, true);
         assert!(shown(&ui, "Waiting for MacBook to confirm…"));
+        pair.fill(&ui, &PairingView::Merging { side: nori_core::sync::PairSide::Show }, true);
+        assert!(shown(&ui, "Merging device groups…") && !shown(&ui, "Cancel"));
+        shot(&ui, "pair-merging");
         pair.fill(&ui, &PairingView::Refused { reason: PairingRefused::Expired }, true);
         assert!(shown(&ui, "This code expired.") && !shown(&ui, "Copy link"));
         click(&ui, "New code");
@@ -21071,6 +21087,60 @@ pub(crate) mod tests {
         slide(&ui, y, || { download_sections_shown(&ui, &sections, &[], &keys); }, 4);
         settled(&ui);
         assert_eq!(y(), target);
+    }
+
+    #[test]
+    fn playlist_scrollbar_keeps_the_drag_as_the_mouse_moves() {
+        use slint::platform::{PointerEventButton::Left, WindowEvent::*};
+        let ui = shown_window(1120., 760.);
+        ui.set_view(View::Page);
+        ui.set_inspector(Panel::Queue);
+        ui.set_page_kind(PageLayout::List);
+        ui.set_page_title("Discover Mix".into());
+        let rows = (0..64).map(|i| SongRow {
+            title: format!("Track {i:02}").into(), index: i, ..Default::default()
+        }).collect::<Vec<_>>();
+        ui.set_page_songs(ModelRc::new(VecModel::from(rows)));
+        ui.show().unwrap();
+        settled(&ui);
+        let x = 1120. - ui.get_dock_w() - 6.;
+        let at = |y| slint::LogicalPosition::new(x, y);
+        let send = |event| ui.window().dispatch_event(event);
+        send(PointerMoved { position: slint::LogicalPosition::new(x - 60., 96.) });
+        send(PointerMoved { position: at(96.) });
+        settled(&ui);
+        send(PointerPressed { position: at(96.), button: Left });
+        // Start slowly, then cross the threshold where the page used to take over the drag.
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(120));
+        slint::platform::update_timers_and_animations();
+        let scroll = ui.global::<crate::Scroll>();
+        let drag = |y| {
+            send(PointerMoved { position: at(y) });
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(16));
+            slint::platform::update_timers_and_animations();
+            ui.window().take_snapshot().unwrap();
+            scroll.get_at()
+        };
+        let start = drag(102.);
+        let down = drag(180.);
+        let back = drag(130.);
+        send(PointerReleased { position: at(130.), button: Left });
+        settled(&ui);
+        assert!(start > 0. && down > start, "dragging down moved the page from {start} to {down}");
+        assert!(back < down && back > start, "dragging back moved the page from {down} to {back}");
+        assert_eq!(scroll.get_at(), back, "releasing the thumb should stop scrolling");
+
+        // Dragging the content itself still pans the page.
+        let inside = |y| slint::LogicalPosition::new(x - 60., y);
+        send(PointerMoved { position: inside(200.) });
+        send(PointerPressed { position: inside(200.), button: Left });
+        for y in [225., 250.] {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(16));
+            send(PointerMoved { position: inside(y) });
+        }
+        send(PointerReleased { position: inside(250.), button: Left });
+        settled(&ui);
+        assert!(scroll.get_at() < back, "the content follows the mouse down");
     }
 
     #[test]
