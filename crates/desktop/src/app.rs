@@ -20825,6 +20825,8 @@ pub(crate) mod tests {
         ui.set_page_sub("Late night driving".into());
         let known = positions(0);
         assert!(known.0 < compact.0);
+        let x = |id| ElementHandle::find_by_element_id(&ui, id).next().unwrap().absolute_position().x;
+        assert_eq!(x("AppWindow::playlist-note"), x("AppWindow::head-title"));
         assert_eq!(positions(300), known);
         ui.set_page_sub("Long description ".repeat(20).into());
         assert_eq!(positions(300), known);

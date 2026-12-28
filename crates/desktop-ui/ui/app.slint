@@ -17344,7 +17344,9 @@ export component AppWindow inherits Window {
                                             if root.note-reveal > 0: Rectangle {
                                                 height: 26px * root.note-reveal;
                                                 clip: true;
-                                                Text {
+                                                playlist-note := Text {
+                                                    x: 0;
+                                                    width: parent.width;
                                                     height: 26px;
                                                     text: root.page-sub;
                                                     color: Theme.text;
