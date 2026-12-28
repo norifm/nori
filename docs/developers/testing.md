@@ -129,7 +129,8 @@ For example, editing `web/compress.sh` runs those checks and the web job. Editin
 For a full run or a change that reaches `nori-engine`, one runner takes the engine's integration tests,
 another the binaries and the other integration tests, and a third the library tests. Check all three
 results for the total.
-The second runner also builds the examples and runs the doctests.
+The second runner also runs the doctests, and on a pull request builds the examples. A push builds them on
+a fourth runner, with everything else the shared cache holds.
 Linux jobs share Cargo downloads and keep separate build directories.
 
 Changes to the flake or Nix packaging run each Linux flake check on its own runner. Nix can
