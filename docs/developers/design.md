@@ -153,13 +153,15 @@ surfaces form the season's “paper”. Derive grays from ink.
 
 ## Motion
 
-- Animate user actions and changes to a cached or refreshed page. Use `itemMotion` to move,
-  insert and remove items when a new result arrives.
-- Use the same motion for repeated actions. For example, a cover shrinks, slides and grows
-  when the listener changes songs.
-- On phones, open a page out of the cover that was tapped and close it back into that cover. A page
-  with no cover in sight to return to cross-fades. Mark a new cover with `opensFrom` on Android
-  or `opens` on iPhone.
+- Give repeated actions the same motion. Keep background refreshes quiet. Update only what
+  changed and keep the listener's place.
+- Follow the gesture when someone dismisses a surface. Continue in that direction on release
+  and return smoothly on cancellation. Let nearby content move into the freed space with it.
+- On phones, open a detail page from the artwork tapped. From text, fade it in as it grows
+  from slightly smaller to full size. Let a back drag take over mid-motion. At every depth it shrinks
+  and rounds the page under the finger. Return it to the visible artwork or, for a text link
+  or missing cover, fade the card over the stationary previous page. Mark artwork with
+  `opensFrom` on Android or `opens` on iPhone.
 - Show the result before closing a menu. When someone adds a favorite, let the button fill
   in before dismissing the menu.
 - Use nori's Motion setting to decide when to skip animations.
