@@ -902,7 +902,7 @@ def blind_panel(ranked, folder, base, seed, matched=False, variants=False, ident
     with (folder / "key.tsv").open("x", newline="") as key:
         writer = csv.writer(key, delimiter="\t", lineterminator="\n")
         extra = [key for key in ("panel", "queue_id", "outgoing_genre", "exit_s", "transition_kind") if key in ranked[0]]
-        if independent and "candidate_score" in ranked[0]:
+        if (independent or compare) and "candidate_score" in ranked[0]:
             extra.append("candidate_score")
         writer.writerow(["clip", "group", "outgoing", "incoming", "handoff_s", "rating", "preference", "defect",
                          *extra])
@@ -1024,6 +1024,10 @@ def main():
                     row["transition_kind"] = (row["transition_kind"] or "").strip() or "(unlabeled)"
                 if args.texture and "candidate_score" in row:
                     raise ValueError("--texture would overwrite candidate_score")
+                # Identical A/B controls test the listener. They are
+                # copies of a contestant, not extra model predictions.
+                if args.compare and row.get("group") == "identical":
+                    continue
                 if args.compare and pair_key(row) in seen_pairs:
                     raise ValueError("--compare needs one render per song pair per queue")
                 if args.compare:

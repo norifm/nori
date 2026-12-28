@@ -140,6 +140,21 @@ class ListeningQueue(unittest.TestCase):
             self.assertEqual({row["transition_kind"] for row in rows}, {"BeatMatched"})
             self.assertEqual([r["incoming"] for r in rows if r["group"] == "candidate"], ["1"])
 
+            key = base / "pairs/key.tsv"
+            with key.open("w") as stream:
+                writer = csv.DictWriter(stream, fieldnames=rows[0], delimiter="\t")
+                writer.writeheader()
+                for row in rows:
+                    row["rating"] = "FIRE" if row["group"] == "candidate" else "GOOD"
+                    writer.writerow(row)
+            with (patch("sys.argv", ["score", str(key), "--compare"]),
+                  patch.dict(score["main"].__globals__, decode=lambda p: p.resolve().stem,
+                             measure=lambda name, _: {"score": 10 - int(name), "risk": 1}),
+                  patch("sys.stderr", new_callable=io.StringIO) as errors,
+                  patch("sys.stdout", new_callable=io.StringIO)):
+                score["main"]()
+            self.assertIn("Different winners on 1/1 queues, FIRE 0 to 1", errors.getvalue())
+
     def test_contested_fire_and_missing_options_are_different_failures(self):
         rows = [dict(queue_id=i, outgoing="a", rating=grade, score=2-j, candidate_score=j)
                 for i, grades in enumerate([("BAD", "OK"), ("FIRE", "FIRE"), ("GOOD", "FIRE"), ("BAD", "GOOD")])
