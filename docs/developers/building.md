@@ -1016,8 +1016,11 @@ so it stays first.
 Linux runners compile the Mac clients against the macOS 26 SDK (`tools/host-release/macos-cross.sh`), which
 enables Liquid Glass window controls. One `macos-26` runner then builds the widgets, packages both apps,
 checks them, and runs the Apple Silicon ones. A Mac runner has 7 GB of memory and took twice as long to
-compile them. The `macos_on_linux` option also packages on Linux and uses an older SDK, so those builds
-retain the older window controls.
+compile them.
+
+The `macos_on_linux` option also packages on Linux and needs no Mac. Those apps have no widgets, which need
+Xcode, and nothing has run them. The nightly is built this way and leaves out the iPhone app, which needs Xcode
+too. For a nightly with both, run `gh workflow run nightly.yml -f apple=true`. The next night's replaces it.
 
 ### Caches
 
@@ -1032,8 +1035,8 @@ each change to a manifest or `Cargo.lock` would otherwise leave another copy of 
 Linux and Windows jobs pack the target directory with a 2 GiB zstd window, so copies of Rust metadata and
 code shared by test executables compress together.
 
-GitHub has few Macs, so pushes and pull requests don't run the `iphone` job. The nightly and release builds
-build the iPhone app; start Checks by hand on a branch to build it there. The `macos-widgets` job leaves a record
+GitHub has few Macs, so pushes, pull requests and nightlies don't build the iPhone app. Releases do; start Checks
+by hand on a branch to build it there. The `macos-widgets` job leaves a record
 named after the contents of every file that selects it (`tools/ci_checks.py`). A push or pull request with the same
 files skips the job for a week, so a merge doesn't repeat what its pull request built. Checks started by hand run
 every job.

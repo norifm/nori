@@ -1,12 +1,18 @@
 name: Nightly
 # Each night master has moved, one rolling prerelease tagged `nightly` is replaced: the "nori nightly" APK
-# (beside the real app; it updates itself from here), the desktop and terminal packages and the iPhone app.
+# (beside the real app; it updates itself from here) and the desktop and terminal packages. GitHub often has no
+# free Mac, so nothing here needs one unless `apple` is chosen by hand.
 # Its title carries the version nori nightly's updater compares (crates/core/src/update.rs). It stays the
 # first release listed: once another is published, it is made again over the same commit and files.
 on:
   schedule:
     - cron: '0 2 * * *'
   workflow_dispatch:
+    inputs:
+      apple:
+        description: Use Mac runners too, for the iPhone app and the Mac app's widgets
+        type: boolean
+        default: false
   release:
     types: [published]
 concurrency: nightly
@@ -35,12 +41,14 @@ jobs:
         name: Version, whether master moved since the last nightly, and whether another release is listed above it
         env:
           GH_TOKEN: ${{ github.token }}
+          APPLE: ${{ inputs.apple }}
         run: |
           base=$(sed -n 's/^ *versionName = "\([0-9.]*\).*"$/\1/p' android/app/build.gradle.kts | head -1)
           at=$(TZ=UTC git show -s --format=%cd --date=format-local:%Y%m%d%H%M HEAD)
           echo "version=$base-nightly.$at" >> "$GITHUB_OUTPUT"
+          # Chosen by hand, the Apple builds are made for a commit that already has its nightly too.
           last=$(git ls-remote origin refs/tags/nightly | cut -f1)
-          echo "changed=$([ "$last" != "$GITHUB_SHA" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "changed=$({ [ "$last" != "$GITHUB_SHA" ] || [ "$APPLE" = true ]; } && echo true || echo false)" >> "$GITHUB_OUTPUT"
           first=$(gh release list --limit 1 --exclude-drafts --json tagName --jq '.[0].tagName')
           echo "buried=$([ -n "$last" ] && [ "$first" != nightly ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
   hosts:
@@ -52,6 +60,7 @@ jobs:
     with:
       source: ${{ github.sha }}
       version: ${{ needs.stamp.outputs.version }}
+      macos_on_linux: ${{ !inputs.apple }}
   android:
     timeout-minutes: 60
     needs: stamp
@@ -88,7 +97,7 @@ jobs:
   iphone:
     timeout-minutes: 45
     needs: stamp
-    if: needs.stamp.outputs.changed == 'true'
+    if: needs.stamp.outputs.changed == 'true' && inputs.apple
     runs-on: macos-26
     env:
       CARGO_INCREMENTAL: '0'
@@ -119,6 +128,10 @@ jobs:
   publish:
     timeout-minutes: 15
     needs: [stamp, hosts, android, iphone]
+    # The iPhone job is skipped unless chosen, and the hosts' Mac job with it.
+    if: >-
+      ${{ !cancelled() && needs.hosts.result == 'success' && needs.android.result == 'success'
+      && (needs.iphone.result == 'success' || !inputs.apple) }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write

@@ -75,8 +75,8 @@ downloads run with the screen off, and battery use over an hour of playback.
     and iOS turns them over (`LyricsProvider`). Nothing wakes the app between lines, but iOS may show a line late.
 11. **An update is another `.ipa`.** nori looks for a file with `iphone` in its name among a release's (`nori_core::update`)
     and hands it to AltStore or SideStore, or to Safari without them. It can't install one itself.
-12. **CI and releases.** `checks.yml` builds the simulator app and widgets on `macos-26`; `release.yml` and `nightly.yml`
-    build `nori-iphone-<version>.ipa` (and `altstore.json` on releases).
+12. **CI and releases.** `checks.yml` builds the simulator app and widgets on `macos-26`; `release.yml`
+    builds `nori-iphone-<version>.ipa` and `altstore.json`. `nightly.yml` builds the `.ipa` only when run with `apple`.
 
 ## C interface and audio rules
 
