@@ -348,13 +348,23 @@ fn folders_in(c: &Connection, dir: &str, sep: char) -> rusqlite::Result<(Vec<Art
 /// The folder at `dir`, its folders separated by `sep`: the folders in it that hold music, and its own
 /// songs.
 fn directory(c: &Connection, dir: &str, sep: char) -> rusqlite::Result<Directory> {
+    fn file_name(song: &Song, start: usize) -> &str {
+        song.path.as_deref().and_then(|path| path.get(start..)).unwrap_or_default()
+    }
+
     let dir = dir.trim_end_matches(sep);
     let (folders, _) = folders_in(c, dir, sep)?;
     let (from, to) = under(dir, sep);
     // SQLite counts a text's characters, not its bytes.
     let own = format!("AND id IN (SELECT 'local-'||rowid FROM {FILES} AND path >= ?1 AND path < ?2 AND instr(substr(path, length(?1) + 1), ?3) = 0)");
     let mut own = songs(c, &own, params![from, to, sep.to_string()])?;
-    own.sort_by(|a, b| (a.disc_number, a.track, &a.path).cmp(&(b.disc_number, b.track, &b.path)));
+    // Untagged tracks often carry their number in the filename. Skip the shared folder prefix.
+    own.sort_by(|a, b| {
+        (a.disc_number, a.track)
+            .cmp(&(b.disc_number, b.track))
+            .then_with(|| db::natural_cmp(file_name(a, from.len()), file_name(b, from.len())))
+            .then_with(|| a.path.cmp(&b.path))
+    });
     Ok(Directory { id: format!("{FOLDER}{dir}"), name: folder(dir, sep).name, folders, songs: own })
 }
 
@@ -416,6 +426,18 @@ mod tests {
             STATEMENTS.load(Ordering::Relaxed)
         };
         assert_eq!(statements(100), statements(1));
+    }
+
+    #[test]
+    fn a_folder_orders_songs_by_disc_track_then_natural_filename() {
+        let path = |name: &str| format!("/音楽/Live/{name}.flac");
+        let song = |n: u32, name: &str, disc_number, track| Song { id: format!("local-{n}"), title: format!("t{n}"), path: Some(path(name)), disc_number, track, ..Song::default() };
+        let c = scanned(&[
+            song(1, "10", 0, 0), song(2, "2", 0, 0), song(3, "02", 0, 0),
+            song(4, "3", 2, 1), song(5, "1", 1, 2), song(6, "4", 1, 1),
+        ]);
+        let d = directory(&c, "/音楽/Live", '/').unwrap();
+        assert_eq!(d.songs.into_iter().map(|s| s.path.unwrap()).collect::<Vec<_>>(), ["02", "2", "10", "4", "1", "3"].map(path));
     }
 
     /// A folder lists the folders under it and its own songs, with Windows' separator as with others,
