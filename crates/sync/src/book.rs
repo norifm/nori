@@ -6,6 +6,8 @@
 //! is kept and the other set aside for the user to take instead. A removal wins over a change made
 //! without knowing it, which is set aside to restore. A profile is one value: a change replaces it whole.
 
+use std::collections::BTreeMap;
+
 use nori_settings::pictures::Pictures;
 use nori_settings::settings::{new_server_id, SavedServer, ServerKind};
 use serde::{Deserialize, Serialize};
@@ -56,6 +58,35 @@ pub(crate) struct Marker {
     pub into: Option<String>,
 }
 
+/// Only identities and deletion stamps are needed before the rooms have joined.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Destination {
+    live: Vec<String>,
+    deleted: BTreeMap<String, Stamp>,
+}
+
+/// A redirect is a deletion too if its final profile is gone. Keep each redirect's
+/// own stamp so the surviving profile supersedes the marker for its original ID.
+fn deletions<'a>(markers: impl Iterator<Item = &'a Marker> + Clone) -> BTreeMap<String, Stamp> {
+    let mut deleted = BTreeMap::new();
+    loop {
+        let before = deleted.len();
+        for m in markers.clone() {
+            if m.into.as_ref().is_none_or(|target| deleted.contains_key(target)) {
+                deleted.insert(m.id.clone(), m.stamp.clone());
+            }
+        }
+        if deleted.len() == before { return deleted }
+    }
+}
+
+/// Every member carries the same removal history into the new group.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct GroupMerge {
+    destination: Destination,
+    removed: Vec<Marker>,
+}
+
 /// What a merge did that the user is to hear of.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Notice {
@@ -69,9 +100,18 @@ pub(crate) enum Notice {
     CertificateDropped { name: String },
 }
 
+/// Moving a profile and editing it on another device are independent changes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct ProfileOrder {
+    stamp: Stamp,
+    ids: Vec<String>,
+}
+
 /// Profiles and markers, as one device tells another.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Changes {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    order: Option<Box<ProfileOrder>>,
     #[serde(default)]
     pub profiles: Vec<Shared>,
     #[serde(default)]
@@ -80,7 +120,7 @@ pub(crate) struct Changes {
 
 impl Changes {
     pub(crate) fn is_empty(&self) -> bool {
-        self.profiles.is_empty() && self.removed.is_empty()
+        self.profiles.is_empty() && self.removed.is_empty() && self.order.is_none()
     }
 
     /// These with at most `most` bytes of pictures, the rest only said to be held.
@@ -93,7 +133,7 @@ impl Changes {
             }
             None => p.picture_held(),
         });
-        Changes { profiles: profiles.collect(), removed: self.removed }
+        Changes { profiles: profiles.collect(), ..self }
     }
 }
 
@@ -121,6 +161,8 @@ impl MergeOffer {
 /// This device's profile sync.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Book {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    order: Option<Box<ProfileOrder>>,
     records: Vec<Record>,
     removed: Vec<Marker>,
     /// The highest counter seen.
@@ -195,7 +237,10 @@ impl Record {
     /// Legacy profiles lack an origin. They could be two channels of one account.
     fn same_account(&self, other: &Shared) -> bool {
         let a = &self.shared;
-        a.origin.as_deref().zip(other.origin.as_deref()).is_some_and(|(x, y)| !x.is_empty() && !y.is_empty() && x != y)
+        // Old clients sometimes saved the same edit under both IDs, copying its origin
+        // too. A nonempty stamp identifies one edit, even for two channels of one account.
+        let same_edit = a.stamp != Stamp::default() && a.stamp == other.stamp;
+        a.origin.as_deref().zip(other.origin.as_deref()).is_some_and(|(x, y)| !x.is_empty() && !y.is_empty() && (x != y || same_edit))
             && !a.beside && !other.beside && a.kind() == other.kind()
             && a.account.as_ref().is_some_and(|id| !id.is_empty()) && a.account == other.account
     }
@@ -313,7 +358,44 @@ impl Book {
             }
         }
         self.removed.clear();
+        self.order = None;
         self
+    }
+
+    /// A locally hidden or pending identity may still be in use elsewhere in the group.
+    /// No name, sign-in or other profile data goes in the handoff.
+    pub(crate) fn destination(&self) -> Destination {
+        let deleted = deletions(self.removed.iter());
+        let live = self.records.iter().map(|r| r.shared.id.clone()).filter(|id| !deleted.contains_key(id)).collect();
+        Destination { live, deleted }
+    }
+
+    pub(crate) fn group_merge(&self, destination: Destination) -> GroupMerge {
+        GroupMerge { destination, removed: self.removed.clone() }
+    }
+
+    pub(crate) fn merge_group(&mut self, merge: &GroupMerge, servers: &mut Vec<SavedServer>, now_ms: i64) -> (bool, Vec<Notice>) {
+        let mut notices = Vec::new();
+        let mut changed = false;
+        // A deletion on one side of a split cannot erase a surviving profile on the
+        // other. Keep every other deletion, including ones made while offline.
+        let deleted = deletions(self.removed.iter().chain(&merge.removed));
+        let keep = |m: &Marker| !deleted.contains_key(&m.id) || !merge.destination.live.contains(&m.id);
+        self.removed.retain(keep);
+        for m in &merge.removed {
+            if keep(m) && now_ms - m.at_ms < MARKER_MS {
+                changed |= self.fold(m, servers, &mut notices);
+            }
+        }
+        for (id, stamp) in &merge.destination.deleted {
+            self.seen(stamp);
+            // Reuniting is not an edit. Preserve the ancestry of a rename made by
+            // another member, even if the device showing the code never saw it.
+            if let Some(record) = self.records.iter_mut().find(|r| r.shared.id == *id) {
+                record.shared.acknowledge_removal(stamp);
+            }
+        }
+        (changed, notices)
     }
 
     /// [`Book::notice`] as sync starts. Settings a repair lost, or that no longer decode, hold none of the
@@ -321,12 +403,16 @@ impl Book {
     /// records go instead, and the others or the copy bring the profiles back.
     pub(crate) fn resume(&mut self, servers: &mut Vec<SavedServer>, here: &Here, by: &str, now_ms: i64) {
         if !self.records.iter().any(|r| !r.off && servers.iter().any(|s| s.id == r.local)) {
-            self.records.clear();
+            // The last shared profile may just have been disabled here. Keep the
+            // identity of every local copy still present, even across a restart.
+            self.records.retain(|r| r.off && servers.iter().any(|s| s.id == r.local));
         }
         self.notice(servers, here, by, now_ms);
         for r in &mut self.records {
             r.isolate_existing(servers);
         }
+        // Earlier clients could save both verified accounts and never receive a reply.
+        self.merge_accounts(servers, by, now_ms);
     }
 
     /// Takes this device's changes to `servers` into the book, each with a new stamp: a profile added,
@@ -387,7 +473,61 @@ impl Book {
             self.mark(marker.clone());
             out.removed.push(marker);
         }
+        if self.notice_order(servers, by) {
+            out.order = self.order.clone();
+        }
         out
+    }
+
+    fn notice_order(&mut self, servers: &[SavedServer], by: &str) -> bool {
+        let ids: Vec<_> = servers.iter().filter_map(|s| self.sync_id(&s.id)).collect();
+        if ids.len() < 2 || ids == self.ordered_ids() { return false }
+        // Preserve the slots of profiles switched off here or not yet received.
+        let mut local = ids.into_iter();
+        let mut ids = Vec::new();
+        for id in self.shared_order() {
+            if self.local_of(id).is_none() {
+                ids.push(id.to_owned());
+            } else if let Some(next) = local.next() {
+                ids.push(next.to_owned());
+            }
+        }
+        ids.extend(local.map(str::to_owned));
+        self.order = Some(Box::new(ProfileOrder { stamp: self.next(by), ids }));
+        true
+    }
+
+    /// A merge keeps the first of the two places. Only a known deletion frees a slot.
+    fn shared_order(&self) -> Vec<&str> {
+        let mut ids = Vec::new();
+        for id in self.order.iter().flat_map(|o| &o.ids) {
+            let id = match self.removed.iter().find(|m| m.id == *id) {
+                Some(m) => match &m.into { Some(target) => target, None => continue },
+                None => id,
+            };
+            if !ids.contains(&id.as_str()) { ids.push(id.as_str()); }
+        }
+        ids
+    }
+
+    fn ordered_ids(&self) -> Vec<&str> {
+        self.shared_order().into_iter().filter(|id| self.local_of(id).is_some()).collect()
+    }
+
+    /// Fill only synced slots. Profiles added independently follow in their existing order.
+    fn apply_order(&self, servers: &mut [SavedServer]) -> bool {
+        let ids = self.ordered_ids();
+        if ids.is_empty() { return false }
+        let slots: Vec<_> = servers.iter().enumerate().filter_map(|(i, s)| self.synced(&s.id).then_some(i)).collect();
+        let mut changed = false;
+        for (at, local) in ids.into_iter().filter_map(|id| self.local_of(id)).enumerate() {
+            let Some(from) = slots.iter().position(|&i| servers[i].id == local) else { continue };
+            for i in (at + 1..=from).rev() {
+                servers.swap(slots[i - 1], slots[i]);
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// The picture `s` shows, as it travels: as in `before`, else read from this device's.
@@ -426,7 +566,7 @@ impl Book {
     /// Everything this device holds, as a device that knows nothing would need it.
     pub(crate) fn state(&self) -> Changes {
         let profiles = self.records.iter().filter(|r| !r.off && r.shared.stamp != Stamp::default()).map(|r| r.shared.clone()).collect();
-        Changes { profiles, removed: self.removed.clone() }
+        Changes { profiles, removed: self.removed.clone(), order: self.order.clone() }
     }
 
     /// What this device holds newer than `theirs`, and when `theirs` is a whole state, what it lacks. Of a
@@ -435,13 +575,18 @@ impl Book {
     pub(crate) fn answer(&self, theirs: &Changes, whole: bool) -> Changes {
         let mine = self.state();
         let profile = |id: &str| theirs.profiles.iter().find(|p| p.id == id);
-        let stamp_of = |id: &str| profile(id).map(|p| &p.stamp).or_else(|| theirs.removed.iter().find(|m| m.id == id).map(|m| &m.stamp));
+        let removal = |id: &str| theirs.removed.iter().find(|m| m.id == id);
+        let stamp_of = |id: &str| profile(id).map(|p| &p.stamp).or_else(|| removal(id).map(|m| &m.stamp));
         let newer = |id: &str, stamp: &Stamp| stamp_of(id).map_or(whole, |theirs| stamp > theirs);
         // A removal wins over a change made without knowing it, whatever their counters.
         let removes = |m: &Marker| profile(&m.id).map_or_else(|| newer(&m.id, &m.stamp), |p| !p.knows(&m.stamp));
         Changes {
-            profiles: mine.profiles.into_iter().filter(|p| newer(&p.id, &p.stamp) || profile(&p.id).is_some_and(|theirs| p.completes(theirs) || !whole && p.wants(theirs))).collect(),
+            profiles: mine.profiles.into_iter().filter(|p| {
+                newer(&p.id, &p.stamp) || removal(&p.id).is_some_and(|m| p.knows(&m.stamp))
+                    || profile(&p.id).is_some_and(|theirs| p.completes(theirs) || !whole && p.wants(theirs))
+            }).collect(),
             removed: mine.removed.into_iter().filter(removes).collect(),
+            order: mine.order.filter(|ours| theirs.order.as_ref().map_or(whole, |other| ours.stamp > other.stamp)),
         }
     }
 
@@ -456,6 +601,9 @@ impl Book {
     pub(crate) fn welcomed(&mut self, theirs: Changes, servers: &mut Vec<SavedServer>, here: &Here, by: &str, now_ms: i64) {
         self.notice(servers, here, by, now_ms);
         self.take_as(theirs, servers, here, now_ms, true);
+        self.merge_accounts(servers, by, now_ms);
+        // Include profiles this device brought to the group in its first exchange.
+        self.notice_order(servers, by);
     }
 
     /// [`Book::take`]; with `adopt`, a profile here that is one of theirs takes their sync identity.
@@ -470,6 +618,13 @@ impl Book {
         for p in profiles.into_iter().chain(groups) {
             changed |= self.take_one(p, servers, here, &mut notices, adopt);
         }
+        if let Some(order) = theirs.order {
+            self.seen(&order.stamp);
+            if adopt || self.order.as_ref().is_none_or(|ours| order.stamp > ours.stamp) {
+                self.order = Some(order);
+            }
+        }
+        changed |= self.apply_order(servers);
         (changed, notices)
     }
 
@@ -488,7 +643,7 @@ impl Book {
             None => self.add(p, servers, here),
         };
         let shared = self.records.iter().find(|r| r.shared.id == id).map(|r| r.shared.clone());
-        (Changes { profiles: shared.filter(|_| changed).into_iter().collect(), removed: Vec::new() }, notices)
+        (Changes { profiles: shared.filter(|_| changed).into_iter().collect(), ..Changes::default() }, notices)
     }
 
     /// The plugins the synced profiles here play from that this device runs plugins for and lacks, once
@@ -653,6 +808,9 @@ impl Book {
             self.fold(&marker, servers, &mut Vec::new());
             out.removed.push(marker);
         }
+        if !out.removed.is_empty() {
+            self.apply_order(servers);
+        }
         out
     }
 
@@ -698,8 +856,13 @@ impl Book {
             if self.records[i].off {
                 return false;
             }
+            // The origin belongs to the identity, even when the newer edit is from the
+            // other profile. A later replay must still match the two distinct origins.
             if adopt || p.id < self.records[i].shared.id {
                 self.records[i].shared.id = p.id.clone();
+                self.records[i].shared.origin.clone_from(&p.origin);
+            } else {
+                p.origin.clone_from(&self.records[i].shared.origin);
             }
             if self.records[i].shared.stamp < p.stamp {
                 return self.apply(i, p, servers, here, notices);
@@ -887,7 +1050,7 @@ impl Book {
         let (id, base) = (shared.id.clone(), shared.as_base());
         let marker = Marker { id, base, stamp: self.next(by), at_ms: now_ms, into: None };
         self.mark(marker.clone());
-        Changes { profiles: Vec::new(), removed: vec![marker] }
+        Changes { removed: vec![marker], ..Changes::default() }
     }
 
     /// The profiles here that may be one; none the user kept apart.
@@ -919,7 +1082,8 @@ impl Book {
         let stamp = self.next(by);
         let marker = Marker { base: d.shared.as_base(), id: d.shared.id, stamp: self.next(by), at_ms: now_ms, into: Some(k.shared.id.clone()) };
         self.fold(&marker, servers, &mut Vec::new());
-        let mut out = Changes { profiles: Vec::new(), removed: vec![marker] };
+        self.apply_order(servers);
+        let mut out = Changes { removed: vec![marker], ..Changes::default() };
         if let Some(r) = self.records.iter_mut().find(|r| r.shared.id == k.shared.id) {
             r.shared.base = r.shared.as_base();
             r.shared.stamp = stamp;
@@ -962,7 +1126,7 @@ impl Book {
         let r = &mut self.records[i];
         r.shared.base = r.shared.as_base();
         (r.shared.account, r.shared.account_name, r.shared.beside, r.shared.stamp) = (account, name, beside, stamp);
-        (check, Changes { profiles: vec![r.shared.clone()], removed: Vec::new() })
+        (check, Changes { profiles: vec![r.shared.clone()], ..Changes::default() })
     }
 
     /// The profiles whose sign-in here was never named: one from before the pairing, or from before its
@@ -972,39 +1136,44 @@ impl Book {
             .flat_map(|r| r.pending.as_deref().into_iter().chain(r.verified.is_none().then_some(r.local.as_str()))).collect()
     }
 
+    /// An earlier sync may have put this session aside until the provider could confirm it.
+    pub(crate) fn restore_pending(&mut self, local: &str, account: &str, servers: &mut Vec<SavedServer>) -> bool {
+        let Some(r) = self.records.iter_mut().find(|r| !r.off && r.pending.as_deref() == Some(local)) else { return false };
+        r.pending = None;
+        if r.shared.account.as_deref() != Some(account) || r.has_credentials(servers) || r.unchecked {
+            return false;
+        }
+        let Some(original) = servers.iter_mut().find(|s| s.id == local && s.sync_off && s.kind == r.shared.kind()) else {
+            return false;
+        };
+        let Some(mut restored) = on_device(&r.shared, original, &mut Vec::new()) else { return false };
+        restored.sync_off = false;
+        *original = restored;
+        let temporary = std::mem::replace(&mut r.local, local.into());
+        r.from_sync = false;
+        r.verified = Some(account.into());
+        servers.retain(|s| s.id != temporary);
+        for group in servers {
+            merge_member(&mut group.members, &temporary, &r.local);
+        }
+        self.replaced.push((temporary, r.local.clone()));
+        true
+    }
+
     /// The session profile `local` has had here all along is `account`'s, called `name`. Another account than
-    /// the profile syncs with keeps its session and downloads in a profile of this device's own; true when
-    /// `servers` changed.
-    pub(crate) fn named(&mut self, local: &str, account: String, name: Option<String>, servers: &mut Vec<SavedServer>, by: &str) -> (bool, Changes) {
-        if let Some(r) = self.records.iter_mut().find(|r| !r.off && r.pending.as_deref() == Some(local)) {
-            r.pending = None;
-            if r.shared.account.as_ref() != Some(&account) || r.has_credentials(servers) || r.unchecked {
-                return (false, Changes::default());
-            }
-            let Some(original) = servers.iter_mut().find(|s| s.id == local && s.sync_off && s.kind == r.shared.kind()) else {
-                return (false, Changes::default());
-            };
-            let Some(mut restored) = on_device(&r.shared, original, &mut Vec::new()) else { return (false, Changes::default()) };
-            restored.sync_off = false;
-            *original = restored;
-            let temporary = std::mem::replace(&mut r.local, local.into());
-            r.from_sync = false;
-            r.verified = Some(account);
-            servers.retain(|s| s.id != temporary);
-            for group in servers {
-                merge_member(&mut group.members, &temporary, &r.local);
-            }
-            self.replaced.push((temporary, r.local.clone()));
-            return (true, Changes::default());
+    /// the profile syncs with keeps its session and downloads in a profile of this device's own.
+    pub(crate) fn named(&mut self, local: &str, account: String, name: Option<String>, servers: &mut Vec<SavedServer>, by: &str) -> Changes {
+        if self.restore_pending(local, &account, servers) {
+            return Changes::default();
         }
         let (check, changes) = self.signed_in(local, Some(account.clone()), name, by);
         if check == SignInCheck::Accepted {
-            return (false, changes);
+            return changes;
         }
-        let Some(i) = self.records.iter().position(|r| r.local == local && !r.off) else { return (false, changes) };
+        let Some(i) = self.records.iter().position(|r| r.local == local && !r.off) else { return changes };
         self.records[i].verified = Some(account);
         self.records[i].isolate_existing(servers);
-        (true, changes)
+        changes
     }
 
 }

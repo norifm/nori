@@ -18,6 +18,7 @@ const STOPPED: i32 = 5;
 const JOIN: i32 = 6;
 /// This side said yes, the other has yet to.
 const AGREED: i32 = 7;
+const MERGING: i32 = 8;
 
 /// What sync tells the desktop, as the window's messages.
 pub struct Told {
@@ -88,6 +89,13 @@ impl Sheet {
     pub fn shown(&mut self, view: &PairingView) -> Shown {
         let waiting = |line: &str| Shown { stage: WAITING, line: line.into(), ..Shown::default() };
         match (self.role, view) {
+            (_, PairingView::Merge { name, words: said, .. }) => Shown {
+                stage: JOIN,
+                question: words::merge_groups(name),
+                leaves: words::merge_groups_detail().into(),
+                code_words: said.join(" "),
+                ..Shown::default()
+            },
             (_, PairingView::Confirm { confirmation: c }) => {
                 Shown {
                     stage: CONFIRM,
@@ -101,6 +109,7 @@ impl Sheet {
             // The sheet closes: the core's notice says the new device was paired, and this one says Paired.
             (_, PairingView::Sent | PairingView::Paired) => Shown { stage: DONE, ..Shown::default() },
             (_, PairingView::Join { name, words: said }) => Shown { stage: JOIN, question: words::join_devices(name), code_words: said.join(" "), ..Shown::default() },
+            (_, PairingView::Merging { .. }) => Shown { stage: MERGING, line: words::merging_groups().into(), ..Shown::default() },
             (_, PairingView::Waiting { name, .. }) => Shown { stage: AGREED, line: words::waiting_for(name), ..Shown::default() },
             (Role::Show, PairingView::Code { link, short }) => Shown { stage: CODE, link: link.clone(), short: short.clone().unwrap_or_default(), ..Shown::default() },
             (Role::Show, PairingView::Idle | PairingView::Starting) => waiting(words::pair_reaching_server()),
@@ -127,6 +136,7 @@ impl Sheet {
             Role::Show => 0,
             Role::Take => 1,
         });
+        g.set_merge_action(if matches!(view, PairingView::Merge { .. }) { words::merge().into() } else { Default::default() });
         g.set_stage(shown.stage);
         g.set_qr(self.qr.1.clone());
         g.set_link(shown.link.into());

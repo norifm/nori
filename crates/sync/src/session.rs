@@ -302,6 +302,12 @@ pub struct Outcome {
     pub remote: Vec<RemoteHeard>,
 }
 
+/// A new login can be refused. A session found on this device must be preserved.
+pub(crate) enum Login {
+    New(Option<String>),
+    Existing(String),
+}
+
 /// The profiles as an edit leaves them, and those a merge dropped, each with the one in its place.
 pub(crate) struct Edited {
     pub(crate) servers: Vec<SavedServer>,
@@ -332,37 +338,41 @@ impl Profiles<'_> {
                 out.servers = next.map(|n| n.servers);
                 Some(value)
             }
-            Self::Stored(settings) => {
-                let (mut local, mut replaced) = (Vec::new(), Vec::new());
-                let result = settings.update(|prefs| {
-                    let (value, next) = change(&prefs.servers);
-                    if let Some(next) = next {
-                        let (mut after, synced) = crate::syncing::synced(prefs, next.servers, &next.replaced);
-                        // Reachable under its own id until it is known to hold no files.
-                        for (old, _) in &next.replaced {
-                            if let Some(s) = prefs.servers.iter().find(|s| s.id == *old) {
-                                local.push(SavedServer { sync_off: true, ..s.clone() });
-                            }
-                        }
-                        after.servers.extend_from_slice(&local);
-                        replaced = next.replaced;
-                        *prefs = after;
-                        out.applied.push(synced);
-                    }
-                    value
-                });
-                // Outside the settings lock. In the order they merged, so what one had goes on with the next.
-                let kept: Vec<&str> = replaced.iter().filter(|(old, into)| settings.merge_profile(old, into)).map(|(old, _)| old.as_str()).collect();
-                local.retain(|s| !kept.contains(&s.id.as_str()));
-                if !local.is_empty() {
-                    settings.update(|prefs| prefs.servers.retain(|s| !local.contains(s)));
-                    if let Some(told) = out.applied.last_mut() {
-                        told.removed.extend(local.into_iter().map(|s| s.id));
+            Self::Stored(settings) => Self::edit_stored(settings, out, |current| change(current)),
+        }
+    }
+
+    /// The caller can record a local sign-in before comparing the profiles for a merge. The
+    /// sign-in itself is already visible to the client and should not reopen the player.
+    fn edit_stored<T>(settings: &Settings, out: &mut Outcome, change: impl FnOnce(&mut [SavedServer]) -> (T, Option<Edited>)) -> Option<T> {
+        let (mut local, mut replaced) = (Vec::new(), Vec::new());
+        let result = settings.update(|prefs| {
+            let (value, next) = change(&mut prefs.servers);
+            if let Some(next) = next {
+                let (mut after, synced) = crate::syncing::synced(prefs, next.servers, &next.replaced);
+                // Reachable under its own id until it is known to hold no files.
+                for (old, _) in &next.replaced {
+                    if let Some(s) = prefs.servers.iter().find(|s| s.id == *old) {
+                        local.push(SavedServer { sync_off: true, ..s.clone() });
                     }
                 }
-                result
+                after.servers.extend_from_slice(&local);
+                replaced = next.replaced;
+                *prefs = after;
+                out.applied.push(synced);
+            }
+            value
+        });
+        // Outside the settings lock. In the order they merged, so what one had goes on with the next.
+        let kept: Vec<&str> = replaced.iter().filter(|(old, into)| settings.merge_profile(old, into)).map(|(old, _)| old.as_str()).collect();
+        local.retain(|s| !kept.contains(&s.id.as_str()));
+        if !local.is_empty() {
+            settings.update(|prefs| prefs.servers.retain(|s| !local.contains(s)));
+            if let Some(told) = out.applied.last_mut() {
+                told.removed.extend(local.into_iter().map(|s| s.id));
             }
         }
+        result
     }
 }
 
@@ -502,13 +512,12 @@ impl Session {
         self.kept.book.pictures_unsent()
     }
 
-    /// This device's profiles, `servers`, as a device that knows nothing would need them: with the
-    /// changes made here while sync was off or away.
-    pub(crate) fn profiles(&mut self, servers: &[SavedServer], here: &Here, now_ms: i64) -> Changes {
+    /// Include local edits made while sync was away before preparing a welcome or handoff.
+    pub(crate) fn for_pairing(&mut self, servers: &[SavedServer], here: &Here, now_ms: i64) -> &Kept {
         let by = self.group().device.clone();
         self.kept.book.notice(servers, here, &by, now_ms);
         self.save();
-        self.kept.book.state()
+        &self.kept
     }
 
     pub(crate) fn save(&self) {
@@ -767,8 +776,8 @@ impl Session {
         }
     }
 
-    /// The profiles, removal markers and copy's choice this device holds, as a short hash that is the
-    /// same on every device holding the same, whatever order each keeps them in.
+    /// Hash the shared order along with the profiles, removal markers and copy choice. The
+    /// order in which the records arrived on each device is immaterial.
     fn held(&self) -> String {
         let mut state = self.kept.book.state();
         state.profiles.sort_by(|a, b| a.id.cmp(&b.id));
@@ -1165,7 +1174,7 @@ impl Session {
                 }
                 out
             }
-            Heard::Retired { room: r, blob } if r == room => self.retired(relay, &blob, now_ms),
+            Heard::Retired { room: r, blob } if r == room => self.retired(relay, &blob, servers, here, now_ms),
             Heard::Copy { room: r, blob } if r == room => self.copy(relay, blob, servers, here, now_ms),
             Heard::OffMarker { room: r, marker } if r == room => {
                 self.look_for_missing(relay);
@@ -1542,35 +1551,54 @@ impl Session {
         (check, self.spread(relay, &changes))
     }
 
-    /// The profiles whose sign-in here is still to be named ([`Session::account_named`]), by this device's ids.
+    /// The profiles whose sign-in here is still to be named ([`Session::identify_account`]), by this device's ids.
     pub(crate) fn unnamed(&self) -> Vec<&str> {
         self.kept.book.unnamed()
     }
 
-    /// The session profile `local` has had here is `account`'s, called `name`; the profiles of one account
-    /// become one.
-    #[allow(clippy::too_many_arguments, reason = "the sign-in and what a merge needs")]
-    pub(crate) fn account_named(&mut self, relay: &dyn Relay, local: &str, account: String, name: Option<String>, servers: Profiles<'_>, here: &Here, now_ms: i64) -> Outcome {
+    /// Reconcile both a fresh sign-in and a session found after pairing before waiting for a peer.
+    pub(crate) fn identify_account(&mut self, relay: &dyn Relay, local: &str, login: Login, name: Option<String>, here: &Here, now_ms: i64) -> (SignInCheck, Outcome) {
         let mut out = Outcome::default();
-        let Some(changes) = servers.edit(&mut out, |current| {
+        let Some((check, changes)) = Profiles::edit_stored(&self.store, &mut out, |current| {
             let by = &self.kept.group.device;
-            // Edits here the watcher has yet to bring come first, as before any merge.
-            let mut said = self.kept.book.notice(current, here, by, now_ms);
-            let mut list = current.to_vec();
-            let (moved, named) = self.kept.book.named(local, account, name, &mut list, by);
-            let merged = self.kept.book.merge_accounts(&mut list, by, now_ms);
-            let changed = moved || !merged.is_empty();
+            let book = &mut self.kept.book;
+            // A sign-in can finish before the watcher reports the newly added profile.
+            let mut said = book.notice(current, here, by, now_ms);
+            let (check, named, mut list) = match login {
+                Login::Existing(account) => {
+                    let mut list = current.to_vec();
+                    let named = book.named(local, account, name, &mut list, by);
+                    (SignInCheck::Accepted, named, list)
+                }
+                Login::New(account) => {
+                    let (check, named) = book.signed_in(local, account.clone(), name.clone(), by);
+                    if matches!(check, SignInCheck::OtherAccount { .. }) {
+                        return ((check, said), None);
+                    }
+                    // Android updates its form asynchronously. Rank this login as signed in now.
+                    if let (Some(s), Some(name)) = (current.iter_mut().find(|s| s.id == local), name) {
+                        s.user = name;
+                    }
+                    let mut list = current.to_vec();
+                    if let Some(id) = account {
+                        book.restore_pending(local, &id, &mut list);
+                    }
+                    (check, named, list)
+                }
+            };
+            let merged = book.merge_accounts(&mut list, by, now_ms);
+            let changed = list != current;
             said.profiles.retain(|p| !named.profiles.iter().any(|n| n.id == p.id));
             said.profiles.extend(named.profiles);
             said.removed.extend(merged.removed);
-            (said, changed.then(|| Edited { servers: list, replaced: self.kept.book.took_place() }))
-        }) else { return out };
+            ((check, said), changed.then(|| Edited { servers: list, replaced: book.took_place() }))
+        }) else { return (SignInCheck::Accepted, out) };
         if changes.is_empty() {
             self.save();
         } else {
             out.events = self.spread(relay, &changes);
         }
-        out
+        (check, out)
     }
 
     /// Leaves the group. The devices connected now are told, and the others by the parting this stores

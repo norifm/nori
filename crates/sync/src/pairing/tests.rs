@@ -105,7 +105,7 @@ fn a_device_that_saw_the_code_cannot_pull_the_new_device_in_without_its_yes() {
         unpaired_by: None,
     };
     let welcome =
-        serde_json::to_vec(&Welcome { pins: Default::default(), v: VERSION, device: "d".into(), key: group.key.text(), server: SERVER.into(), keep: group.keep.clone(), seen: Vec::new(), profiles: Changes::default(), auth: None })
+        serde_json::to_vec(&Welcome { pins: Default::default(), v: VERSION, device: "d".into(), key: group.key.text(), server: SERVER.into(), keep: group.keep.clone(), seen: Vec::new(), profiles: Changes::default(), destination: None, auth: None })
             .unwrap();
     let shake = m.admitting.shake.as_ref().unwrap();
     let sealed = shake.lock.seal(&welcome, &shake.info("welcome"), Some(&m.admitting.lock)).unwrap();
@@ -128,7 +128,7 @@ fn a_reveal_of_another_key_than_the_one_committed_to_is_refused() {
         _ => None,
     }) else { panic!("a nonce") };
     let nonce = crate::keys::bytes32(&nonce).unwrap();
-    let swapped = serde_json::to_vec(&Revealed { key: Lock::new().key().text(), name: "Pixel".into() }).unwrap();
+    let swapped = serde_json::to_vec(&Revealed { merge: false, key: Lock::new().key().text(), name: "Pixel".into() }).unwrap();
     let sealed = code.lock.seal(&swapped, &reveal_info(&code.meeting, &code.lock, &nonce), None).unwrap();
     pixel.send(&code.meeting, To::Everyone, Meet::Reveal { sealed: b64(&sealed) }.bytes());
     assert!(matches!(&join_steps(&mac, &mut joining, Duration::ZERO)[..], [JoinStep::Refused(PairingRefused::Tampered)]));
@@ -272,6 +272,28 @@ fn a_device_paired_into_another_group_leaves_its_own_and_says_so() {
 }
 
 #[test]
+fn deletions_in_another_group_do_not_follow_a_device_back() {
+    let hub = Hub::new(NOW);
+    let mut mac = Device::new(&hub, "Mac", phone(), vec![youtube("y")]);
+    let mut pc = Device::new(&hub, "PC", phone(), vec![]);
+    let mut other = Device::new(&hub, "Other", phone(), vec![]);
+    let mut phone = Device::new(&hub, "Phone", phone(), vec![]);
+    pair(&mut mac, &mut pc, NOW);
+    pair(&mut other, &mut phone, NOW);
+    settle(&mut [&mut mac, &mut pc, &mut other, &mut phone], NOW);
+    pair(&mut other, &mut pc, NOW);
+    settle(&mut [&mut mac, &mut pc, &mut other, &mut phone], NOW);
+    other.edit(NOW, |list| list.clear());
+    settle(&mut [&mut pc, &mut other], NOW);
+    assert!(pc.names().is_empty());
+    assert_eq!(mac.names(), ["YT"]);
+    pair(&mut mac, &mut pc, NOW);
+    settle(&mut [&mut mac, &mut pc, &mut other], NOW);
+    assert_eq!(mac.names(), ["YT"]);
+    assert_eq!(pc.names(), ["YT"]);
+}
+
+#[test]
 fn a_device_alone_in_its_group_leaves_nobody() {
     let hub = Hub::new(NOW);
     let mut ipad = Device::new(&hub, "iPad", phone(), vec![]);
@@ -280,6 +302,13 @@ fn a_device_alone_in_its_group_leaves_nobody() {
     settle(&mut [&mut mac, &mut ipad], NOW);
     ipad.act(|s, l| s.reset(l, NOW));
     settle(&mut [&mut mac, &mut ipad], NOW + 1);
+    let link = hub.link();
+    let mut single = Joining::start(Some(&link), SERVER.into(), "MacBook".into(), &phone(), Some(mac.session()), Duration::ZERO, NOW + 1);
+    let code = shown(&link, &mut single);
+    assert!(code.contains("v=1&") && code.contains("&g=0&"));
+    let scan = |text| Admitting::scan(text, "Phone".into(), None, &phone(), Duration::ZERO).unwrap();
+    assert!(scan(&code).request.is_some());
+    assert!(scan(&code.replace("&m=1", "")).request.is_none(), "old displays only understand ordinary pairing");
     let mut pixel = Device::new(&hub, "Pixel", phone(), vec![youtube("y")]);
     let confirm = pair(&mut pixel, &mut ipad, NOW + 2);
     assert_eq!(confirm.leaves, None, "the iPad's group holds only the iPad");

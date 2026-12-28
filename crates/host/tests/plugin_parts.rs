@@ -44,14 +44,17 @@ impl Transport for Held {
     }
 }
 
-/// The songs of each playlist page shown, and whether more were on their way.
+/// The songs of each playlist's or artist's page shown, and whether more were on their way.
 struct Shown(Mutex<Sender<(Vec<String>, bool)>>);
 
 impl PageShown for Shown {
     fn show(&self, page: Page) {
-        if let Page::PlaylistPage { v } = page {
-            self.0.lock().unwrap().send((v.songs.into_iter().map(|s| s.title).collect(), v.filling)).unwrap();
-        }
+        let (songs, filling) = match page {
+            Page::PlaylistPage { v } => (v.songs, v.filling),
+            Page::ArtistPage { v } => (v.songs, v.filling),
+            _ => return,
+        };
+        self.0.lock().unwrap().send((songs.into_iter().map(|s| s.title).collect(), filling)).unwrap();
     }
 }
 
@@ -124,6 +127,51 @@ fn a_long_playlist_fills_in_and_its_queue_takes_the_rest() {
 
     block_on(client.read_cached(read, shown)).unwrap();
     assert_eq!(pages.try_iter().collect::<Vec<_>>(), [(titles(&["first", "second", "third"]), false)], "kept whole: no part shows over it");
+}
+
+/// An artist's page shows its first songs while the rest are asked. A queue started from one of them takes
+/// the rest, whichever list the client names it from, and Play waits for them all; nothing is asked twice.
+#[test]
+fn an_artists_page_fills_in_and_its_queue_takes_the_rest() {
+    use nori_core::{ItemKey, OriginKind, PageOrigin};
+    for kind in [OriginKind::Artist, OriginKind::ArtistTop] {
+        let dir = nori_testdir::TempDir::new("plugin-artist-parts");
+        let (client, requests, go) = open(&dir, "");
+        let (shown, pages) = channel();
+        let shown = Arc::new(Shown(Mutex::new(shown)));
+        let reading = {
+            let (client, shown) = (client.clone(), shown.clone());
+            std::thread::spawn(move || block_on(client.read_artist(None, "test-singer".into(), shown)))
+        };
+        assert_eq!(pages.recv_timeout(WAIT).expect("the first song, before the rest came"), (titles(&["first"]), true));
+        assert_eq!(requests.recv_timeout(WAIT).unwrap(), "https://allowed.example/songs");
+
+        // The queue holds a song of its own beside the page's: the rest join by what it was not given, so a
+        // song taken out meanwhile stays out.
+        let ids = ["test-other", "test-first"].map(ItemKey::own).to_vec();
+        assert!(client.session().set(ids, Some(0), false, Some(PageOrigin::new(kind, "test-singer"))).follows);
+        let removed = kind == OriginKind::Artist;
+        if removed {
+            client.session().remove(1, 2);
+        }
+        let ahead = |f: fn(Arc<Client>) -> Vec<nori_core::Song>| {
+            let client = client.clone();
+            std::thread::spawn(move || f(client).into_iter().map(|s| s.title).collect::<Vec<_>>())
+        };
+        let following = ahead(|c| block_on(c.queue_follow()).expect("the rest joined the queue").edit.songs);
+        let playing = ahead(|c| block_on(nori_host::Fetch::Artist("test-singer".into(), None).songs(&c)).unwrap());
+        go.send(()).unwrap();
+        reading.join().unwrap().unwrap();
+        assert_eq!(pages.recv_timeout(WAIT).unwrap(), (titles(&["first", "second", "third"]), false));
+        assert_eq!(following.join().unwrap(), titles(&["second", "third"]));
+        assert_eq!(playing.join().unwrap(), titles(&["first", "second", "third"]));
+        let first = client.session().songs(vec![ItemKey::own("test-first")]);
+        assert_eq!((client.session().playlist(|p| p.ids().len()), first.first().map(|s| s.duration)), (if removed { 3 } else { 4 }, Some(200)), "its length came with the rest");
+
+        block_on(client.read_artist(None, "test-singer".into(), shown)).unwrap();
+        assert_eq!(pages.try_iter().collect::<Vec<_>>(), [(titles(&["first", "second", "third"]), false)], "kept whole: no part shows over it");
+        assert!(requests.try_recv().is_err(), "asked once");
+    }
 }
 
 /// A manual append cannot follow the page. It waits for the full list and reverses that list.

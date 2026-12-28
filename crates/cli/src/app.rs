@@ -358,6 +358,7 @@ pub enum SyncCmd {
     Confirm { keep: bool },
     /// Yes to joining the group of the device that took this computer's code.
     Join,
+    MergeGroups(String),
     /// Stops the pairing under way, or forgets how the last one ended.
     Cancel,
     /// A pairing sheet opened or closed: devices waiting nearby are looked for while it is open.
@@ -3670,11 +3671,12 @@ impl App {
 
     pub(crate) fn open_page(&mut self, page: Page) {
         self.end_sketch();
-        self.cmds.extend(page.req().map(Cmd::Load));
-        // After the page: a provider answers both from one read of the artist.
+        // Asked before the page: a provider answers both from one read of the artist, and the page then opens
+        // with it in place.
         if let Page::Artist { id, source, .. } = &page {
             self.cmds.push(Cmd::Load(Req::ArtistAbout(id.clone(), source.clone())));
         }
+        self.cmds.extend(page.req().map(Cmd::Load));
         self.pages.push(page);
         self.focus = Focus::Main;
         self.full = false;
@@ -8345,12 +8347,10 @@ impl App {
         }
     }
 
-    /// The sheet's other role: showing this computer's code starts one; pasting a code stops it. A
-    /// computer with no profiles has nothing to give, so only shows its code.
+    /// Showing this computer's code starts a meeting. Pasting another code stops it.
     fn pair_role(&mut self, to: nori_core::sync::PairSide) {
-        let gives = !self.prefs.servers.is_empty();
         let Some(Overlay::Pair { role, shown, .. }) = &mut self.overlay else { return };
-        if *role == to || (to == nori_core::sync::PairSide::Take && !gives) {
+        if *role == to {
             return self.dirty = false;
         }
         *role = to;
@@ -8393,8 +8393,9 @@ impl App {
                 self.cmds.push(Cmd::Sync(SyncCmd::Confirm { keep }));
             }
             (Stage::Confirm { asks_keep: true, .. }, KeyCode::Char(' ')) => *keep = !*keep,
+            (Stage::Merge { words, .. }, KeyCode::Enter) => self.cmds.push(Cmd::Sync(SyncCmd::MergeGroups(words))),
             (Stage::Join { .. }, KeyCode::Enter) => self.cmds.push(Cmd::Sync(SyncCmd::Join)),
-            (Stage::Confirm { .. } | Stage::Join { .. } | Stage::Asked(_), _) => self.dirty = false,
+            (Stage::Confirm { .. } | Stage::Join { .. } | Stage::Merge { .. } | Stage::Asked(_) | Stage::Merging, _) => self.dirty = false,
             (_, KeyCode::Tab | KeyCode::BackTab) => {
                 let to = if *role == Role::Show { Role::Take } else { Role::Show };
                 self.pair_role(to);

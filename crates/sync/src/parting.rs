@@ -204,7 +204,11 @@ impl Parting {
             // The group went on under a new key. That still counts this device in unless it was the one
             // removed: it says so there.
             Heard::Retired { blob, .. } => match crate::session::rotated(&self.key, &self.device, &self.seed, &BTreeMap::new(), &blob) {
-                Some(next) => {
+                Some((next, id)) => {
+                    if self.device != id {
+                        self.device = id;
+                        self.departed.clear();
+                    }
                     relay.leave(&room);
                     relay.leave(&notes);
                     self.key = next;

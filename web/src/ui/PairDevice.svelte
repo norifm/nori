@@ -1,6 +1,6 @@
 <script lang="ts">
   // Pair a device, as Android's and the desktop's: in no group, this browser's code shows at once (the QR
-  // code, how long it works, Copy link, a new one once it ran out); with profiles to give,
+  // code, how long it works, Copy link, a new one once it ran out); on the other tab,
   // it scans or takes another device’s code. The other device's yes comes here as a question: who and how many
   // sign-ins, the three words, the group it leaves and, at a first pairing, the encrypted copy; the new
   // device is asked to join that device's group, with the same words. A browser has
@@ -49,7 +49,7 @@
     const now = await sync.read();
     if (!sync.pairing) return;
     side = now.opens;
-    if (!["Code", "Confirm", "Join", "Waiting", "Starting"].includes(now.pairing))
+    if (!["Code", "Confirm", "Join", "Waiting", "Merging", "Starting"].includes(now.pairing))
       await sync.act(side === "Show" ? "sync_code" : "sync_cancel");
     opened = true;
   }
@@ -105,7 +105,7 @@
 
   /** A refusal the new device goes on waiting after. */
   const waitsOn = $derived(side === "Show" && v?.pairing === "Refused" && (v.reason === "Tampered" || v.reason === "Spent") && !!shown);
-  const refused = $derived(v?.pairing === "Refused" ? W.pairingRefused(v.reason ?? "", side === "Show", v.reason === "NoDevice" ? v.syncServer : v.serverRefused) : "");
+  const refused = $derived(v?.pairing === "Refused" ? W.pairingRefused(v.reason ?? "", side === "Show", v.missingDevice ?? (v.reason === "NoDevice" ? v.syncServer : v.serverRefused)) : "");
   /** One square per dark module, as one path. */
   const path = (q: { size: number; dark: string }) => {
     let d = "";
@@ -119,7 +119,7 @@
   <div class="sheet tinted" id="pair-sheet">
     <div class="body">
       <h2>{W.syncPair}</h2>
-      {#if side === "Show" && !["Join", "Confirm", "Waiting"].includes(v?.pairing ?? "")}
+      {#if side === "Show" && !["Join", "Confirm", "Waiting", "Merging"].includes(v?.pairing ?? "")}
         <button class="glyph quiet dismiss" aria-label={W.close} title={W.close} onclick={close}><Icon name="xmark" /></button>
       {/if}
       {#if v?.pairing === "Confirm" && v.confirm}
@@ -140,25 +140,28 @@
           <button type="button" class="pill small" id="pair-confirm" onclick={() => void sync.act("sync_confirm", keep)}>{W.syncPairAction}</button>
         </div>
       {:else if v?.pairing === "Join" && v.join}
-        <h3 id="pair-join-title">{W.syncJoinTitle(v.join.name)}</h3>
-        <p class="words" id="pair-words">{v.join.words.join("  ")}</p>
+        {@const j = v.join}
+        <h3 id="pair-join-title">{j.merge ? W.syncMergeGroupsTitle(j.name) : W.syncJoinTitle(j.name)}</h3>
+        {#if j.merge}<p>{W.syncMergeGroupsDetail}</p>{/if}
+        <p class="words" id="pair-words">{j.words.join("  ")}</p>
         <p class="sub check">{W.syncConfirmWords}</p>
         <div class="buttons">
           <button type="button" class="pill small quiet" onclick={close}>{W.cancel}</button>
-          <button type="button" class="pill small" id="pair-join" onclick={() => void sync.act("sync_join")}>{W.syncJoinAction}</button>
+          <button type="button" class="pill small" id="pair-join" onclick={() => j.merge ? void sync.act("sync_merge_groups", j.words.join(" ")) : void sync.act("sync_join")}>{j.merge ? W.syncMerge : W.syncJoinAction}</button>
         </div>
+      {:else if v?.pairing === "Merging"}
+        <p class="sub" role="status">{W.syncMergingGroups}</p>
+        <div class="buttons"><button type="button" class="pill small quiet" onclick={close}>{W.close}</button></div>
       {:else if v?.pairing === "Waiting" && v.waiting}
         <p class="sub" id="pair-waiting">{W.syncWaitingFor(v.waiting)}</p>
         <div class="buttons">
           <button type="button" class="pill small quiet" onclick={close}>{W.cancel}</button>
         </div>
       {:else}
-        {#if v?.gives}
-          <div class="choices" role="tablist" aria-label={W.syncPair} use:choices={[W.syncAnotherDevice, W.syncThisDevice]} use:underline={side}>
-            <button role="tab" class="chip" class:on={side === "Take"} aria-selected={side === "Take"} id="paste-link" onclick={() => void choose("Take")}><span>{W.syncAnotherDevice}</span></button>
-            <button role="tab" class="chip" class:on={side === "Show"} aria-selected={side === "Show"} id="show-code" onclick={() => void choose("Show")}><span>{W.syncThisDevice}</span></button>
-          </div>
-        {/if}
+        <div class="choices" role="tablist" aria-label={W.syncPair} use:choices={[W.syncAnotherDevice, W.syncThisDevice]} use:underline={side}>
+          <button role="tab" class="chip" class:on={side === "Take"} aria-selected={side === "Take"} id="paste-link" onclick={() => void choose("Take")}><span>{W.syncAnotherDevice}</span></button>
+          <button role="tab" class="chip" class:on={side === "Show"} aria-selected={side === "Show"} id="show-code" onclick={() => void choose("Show")}><span>{W.syncThisDevice}</span></button>
+        </div>
         {#if side === "Show"}
           {#if (v?.pairing === "Code" || waitsOn) && shown}
             {#if qr}

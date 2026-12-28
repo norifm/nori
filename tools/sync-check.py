@@ -326,6 +326,7 @@ def main():
             d.quit()
         server.stop()
         check_both_ways(cli, server_binary, work, devices)
+        check_group_merge(cli, server_binary, work)
         check_short(cli, server_binary, work, devices)
         check_auth_key(cli, server_binary, work, devices)
         check_removal(cli, server_binary, work, devices)
@@ -390,6 +391,52 @@ def check_both_ways(cli, server_binary, work, devices):
               first.until("its own", 20, f"address {name}", r"^address http://192\.168\.1\.5:4533 https://public\.example ")
               and second.until("its own", 20, f"address {name}", r"^address https://public\.example http://192\.168\.1\.5:4533 "))
     finally:
+        server.stop()
+
+
+def check_group_merge(cli, server_binary, work):
+    """Two groups approve a merge, then an offline member comes back after the relay restarts."""
+    server = Server(server_binary, free_port(), work / "server-merge", members=6)
+    server.start()
+    group = []
+    try:
+        for name in ("Mac", "Stable", "PC", "Nightly"):
+            d = Device(cli, work / f"merge-{name}", name)
+            group.append(d)
+            d.ask(f"server http://127.0.0.1:{server.port}")
+        mac, stable, pc, nightly = group
+        mac.ask("add Home http://music.example admin secret")
+        pc.ask("add Work http://work.example me pw")
+        pc.ask("add Old http://old.example me pw")
+        if not (pair(mac, stable) and pair(pc, nightly) and nightly.until("the old profile", 20, "profiles", r"Old")):
+            return check("two independent groups pair", False)
+        nightly.quit()
+        pc.ask("remove Old")
+        shown = re.search(SHOWN, pc.ask("code")) or pc.until("a code", 20, "pairing", SHOWN)
+        if not shown:
+            return check("the grouped PC shows a code", False)
+        mac.ask(f"take {shown[1]}")
+        prompt = r"^pairing Merge (\S+ \S+ \S+) "
+        left, right = (d.until("merge approval", 20, "pairing", prompt) for d in (mac, pc))
+        if not left or not right or left[1] != right[1]:
+            return check("both groups see the same merge words", False)
+        mac.ask(f"merge-groups {left[1]}")
+        check("one approval leaves the groups separate", mac.ask("profiles") == "profiles Home" and pc.ask("profiles") == "profiles Work")
+        pc.ask(f"merge-groups {right[1]}")
+        check("both confirm the handoff", all(d.until("paired", 20, "pairing", r"^pairing Paired$") for d in (mac, pc)))
+        server.stop()
+        server.start()
+        group[-1] = Device(cli, work / "merge-Nightly", "Nightly")
+        check("all four reconnect after a relay restart", wait_until("both groups", 40, lambda: all(d.ask("devices").count(":online") == 3 for d in group)))
+
+        def same_order():
+            order = mac.ask("profiles")
+            return order in ("profiles Home,Work", "profiles Work,Home") and all(d.ask("profiles") == order for d in group)
+
+        check("the offline member follows the shared order without reviving a deletion", wait_until("profile order", 20, same_order))
+    finally:
+        for d in group:
+            d.quit()
         server.stop()
 
 

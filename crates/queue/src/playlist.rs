@@ -72,7 +72,7 @@ impl Queue {
     /// are still coming.
     fn set_origin(&mut self, origin: Option<PageOrigin>, ids: &[ItemKey]) {
         self.origin_gen = self.origin_gen.wrapping_add(1);
-        self.follows = self.pages.follow(origin.as_ref(), ids.len(), self.origin_gen);
+        self.follows = self.pages.follow(origin.as_ref(), ids, self.origin_gen);
         self.from_list = self.pages.list(origin.as_ref(), ids);
         self.origin = origin;
         self.flow = Default::default();
@@ -137,6 +137,13 @@ pub enum Onto {
     Skip,
     Loop,
     Song,
+}
+
+/// One snapshot of the queue, with entry numbers in list order and songs shared across views.
+pub struct SharedView {
+    pub view: PlaylistView,
+    pub songs: Option<Vec<Arc<Song>>>,
+    pub seqs: Arc<Vec<u64>>,
 }
 
 /// The queue as the app lists it.
@@ -371,20 +378,20 @@ impl Session {
 
     /// The queue view; songs are omitted when `held` equals the current `list_rev`.
     pub fn view(&self, held: u64) -> PlaylistView {
-        let (mut view, songs) = self.view_shared(held);
+        let SharedView { mut view, songs, .. } = self.view_shared(held);
         view.songs = songs.unwrap_or_default().into_iter().map(Arc::unwrap_or_clone).collect();
         view
     }
 
-    /// [`Session::view`] with the songs shared, beside it: None when `held` equals the current `list_rev`.
-    pub fn view_shared(&self, held: u64) -> (PlaylistView, Option<Vec<Arc<Song>>>) {
-        let (ids, view) = self.playlist(|p| {
+    /// The view and its entry sequences from one snapshot. Songs are omitted when `held` matches `list_rev`.
+    pub fn view_shared(&self, held: u64) -> SharedView {
+        let (ids, view, seqs) = self.playlist(|p| {
             let held = p.list_rev() == held;
             let ids = (!held).then(|| p.shared_ids().clone());
-            (ids, PlaylistView { held_start: if held { p.len() as u32 } else { 0 }, ..PlaylistView::without_songs(p) })
+            (ids, PlaylistView { held_start: if held { p.len() as u32 } else { 0 }, ..PlaylistView::without_songs(p) }, p.seqs().clone())
         });
         let songs = ids.map(|ids| self.shared(&ids));
-        (view, songs)
+        SharedView { view, songs, seqs }
     }
 
     /// Changes whenever the list or its order does.

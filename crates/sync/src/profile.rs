@@ -271,6 +271,14 @@ impl Shared {
         self.stamp == *stamp || self.base.contains(stamp)
     }
 
+    /// A deletion in the other group may predate every edit in a full history.
+    pub(crate) fn acknowledge_removal(&mut self, stamp: &Stamp) {
+        if !self.knows(stamp) {
+            self.base.truncate(BASES - 1);
+            self.base = bases(self.base.drain(..).chain([stamp.clone()]));
+        }
+    }
+
     /// The base of a version made over this one.
     pub(crate) fn as_base(&self) -> Vec<Stamp> {
         bases([self.stamp.clone()].into_iter().chain(self.base.iter().cloned()))

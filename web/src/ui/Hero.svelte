@@ -8,6 +8,7 @@
   // is read, its picture and what it holds keeping their room until they come.
   import type { Snippet } from "svelte";
   import { lendCover } from "../state/lend.svelte";
+  import { covers } from "../state/covers.svelte";
   import type { itemMark } from "../state/menus";
   import { pagePlay, type PlayedPage } from "../state/pagePlay.svelte";
   import { fade } from "svelte/transition";
@@ -19,6 +20,7 @@
 
   let {
     cover,
+    standIn,
     mosaic,
     title,
     round = false,
@@ -35,16 +37,23 @@
     record,
     collection = false,
     pending = false,
-  }: { cover?: string; mosaic?: string[]; title: string; round?: boolean; fallback?: string; by?: Snippet; note?: string | null; label?: string; page?: PlayedPage; onplay: (shuffle: boolean) => void; playable?: boolean; seal?: Snippet; actions?: Snippet; item?: ReturnType<typeof itemMark>; record?: string; collection?: boolean; pending?: boolean } = $props();
+  }: { cover?: string; standIn?: string; mosaic?: string[]; title: string; round?: boolean; fallback?: string; by?: Snippet; note?: string | null; label?: string; page?: PlayedPage; onplay: (shuffle: boolean) => void; playable?: boolean; seal?: Snippet; actions?: Snippet; item?: ReturnType<typeof itemMark>; record?: string; collection?: boolean; pending?: boolean } = $props();
+
+  // The share's own picture can fail independently of its songs' pictures.
+  let missed = $state.raw<{ src: string; at: number }>();
+  const picture = $derived(standIn && missed && missed.src === cover && missed.at === covers.tries ? standIn : cover);
+  function onmiss(src: string) {
+    if (standIn && src === cover) missed = { src, at: covers.tries };
+  }
 
   // The cover's colors, lent to the page and the chrome while it is open; the season's until they come. The
   // page of one `record` (its id) keeps those of the first cover it had.
-  lendCover(() => cover, () => record);
+  lendCover(() => picture, () => picture === cover ? record : undefined);
   const play = pagePlay(() => page);
 </script>
 
 <div class="hero" class:collection class:circle={round} class:pending class:illustrated={!ui.wide && (collection || !!(record && cover))}>
-  <div class="art" class:soft-edge={!!record && !!cover && !ui.wide} {...item}><Cover src={cover} {mosaic} {round} radius="var(--hero-art)" {fallback} /></div>
+  <div class="art" class:soft-edge={!!record && !!cover && !ui.wide} {...item}><Cover src={picture} {mosaic} {round} radius="var(--hero-art)" {fallback} {onmiss} /></div>
   <div class="text" class:playlist={page?.kind === "Playlist"} class:described={!!note} style:--note-ms={`${motion.fadeMs}ms`}>
     <h1 {...item}>{title}</h1>
     {#if page?.kind === "Playlist"}

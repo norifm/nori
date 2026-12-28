@@ -30,7 +30,7 @@ use nori_plugin_sdk::sound_stage::{Format, Inputs};
 use nori_plugin_sdk::types::Value;
 use nori_plugin_sdk::slots::{InfoLine, Motion, Sleeve};
 use nori_plugin_sdk::provider;
-use nori_plugin_sdk::types::{Album, Artist, Error, Explicit, Found, Item, Playlist, PlaylistPage, Song};
+use nori_plugin_sdk::types::{Album, Artist, ArtistPage, Error, Explicit, Found, Item, Playlist, PlaylistPage, Song};
 use nori_plugin_sdk::{settings, state, store, Account, Glyph, GuestStreams, Hooks, ItemKind, Lifecycle, Manifest, MenuAction, Place, Provider, Row, SignInCopy, Slot, Slots, SongLink, SoundStage};
 
 #[derive(Default)]
@@ -312,6 +312,15 @@ impl Provider for Test {
                 nori_plugin_sdk::parts::show_playlist(&list(&["first", "second"]));
                 fetch("https://allowed.example/third");
                 provider::Page::Playlist(list(&["first", "second", "third"]))
+            }
+            // An artist whose first song shows while the other two, and its length, are asked.
+            provider::Request::Artist(id) if id == "test-singer" => {
+                let artist = Artist { id: id.clone(), name: "Singer".into(), cover: None, image_url: None, album_count: None, starred: false, external: false };
+                let songs = |titles: &[&str]| titles.iter().map(|t| song(t.to_string())).collect::<Vec<_>>();
+                nori_plugin_sdk::parts::show_search(&Found { artists: vec![artist.clone()], albums: Vec::new(), songs: songs(&["first"]), playlists: Vec::new() });
+                fetch("https://allowed.example/songs");
+                let top_songs = songs(&["first", "second", "third"]).into_iter().map(|s| Song { duration: 200, ..s }).collect();
+                provider::Page::Artist(ArtistPage { artist, albums: Vec::new(), top_songs })
             }
             provider::Request::Search((query, ..)) => provider::Page::Found(Found { songs: vec![song(query)], albums: Vec::new(), artists: Vec::new(), playlists: Vec::new() }),
             provider::Request::Artists => provider::Page::Artists(["Followed", "Subscribed"].map(|name| Artist { id: format!("test-{name}"), name: name.into(), cover: None, image_url: None, album_count: None, starred: true, external: false }).into()),

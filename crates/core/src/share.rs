@@ -98,15 +98,19 @@ impl ShareKind {
 
 /// `address` when a browser may be sent there: an http or https address of a host, no longer than a link
 /// carries, and no link nori opens itself, which would make a share link join a jam or pair a device.
-fn public_address(address: &str) -> Option<String> {
-    if address.len() > PUBLIC_MOST || address.contains(|c: char| c.is_whitespace() || c.is_control()) {
+fn public_address(address: &str) -> Option<&str> {
+    if address.len() > PUBLIC_MOST || address.contains('\\') || address.contains(|c: char| c.is_whitespace() || c.is_control()) {
         return None;
     }
+    let (scheme, rest) = address.split_once("://")?;
     let url = url::Url::parse(address).ok()?;
+    if !scheme.eq_ignore_ascii_case(url.scheme()) || rest.starts_with('/') || !url.username().is_empty() || url.password().is_some() {
+        return None;
+    }
     if is_share_link(address) || nori_remote::is_invite(address) || nori_sync::is_pairing_code(address.into()) {
         return None;
     }
-    (matches!(url.scheme(), "http" | "https") && url.host_str().is_some_and(|h| !h.is_empty())).then(|| address.to_string())
+    (matches!(url.scheme(), "http" | "https") && url.host_str().is_some_and(|h| !h.is_empty())).then_some(address)
 }
 
 /// The part of a name the link can carry. A cut at a space must survive parsing the link again.
@@ -120,7 +124,7 @@ impl Shared {
     /// for an item a link cannot name (no id or name, or an id too long).
     pub fn new(kind: ShareKind, id: &str, name: &str, public: Option<&str>) -> Option<Shared> {
         let name = link_name(name);
-        (!id.is_empty() && id.len() <= ID_MOST && !name.is_empty()).then(|| Shared { kind, id: id.into(), name: name.into(), public: public.and_then(public_address) })
+        (!id.is_empty() && id.len() <= ID_MOST && !name.is_empty()).then(|| Shared { kind, id: id.into(), name: name.into(), public: public.and_then(public_address).map(str::to_string) })
     }
 
     fn query(&self) -> String {
@@ -268,19 +272,41 @@ fn bare_link(public: &str) -> &str {
     public.split(['#', '?']).next().unwrap_or(public).trim_end_matches('/')
 }
 
+fn valid_token(token: &str) -> bool {
+    !matches!(token, "" | "." | "..") && token.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+}
+
+/// The server and base path of a public page, including a self-hosted installation's prefix.
+fn share_base(link: &str) -> Option<&str> {
+    let (base, share) = link.rsplit_once(SHARES)?;
+    if !valid_token(share) || !base.contains("://") || link != bare_link(link) {
+        return None;
+    }
+    public_address(link)?;
+    Some(base)
+}
+
+/// A queue can come from another device. Only play the address a share page could have given
+/// this song, under the same server and base path. The token can change when the page is reopened.
+pub(crate) fn stream_of(id: &str, path: Option<String>) -> Option<String> {
+    let path = path?;
+    let (page, song) = id.split_once('#')?;
+    let base = share_base(nori_model::shared_link(page)?)?;
+    let token = path.strip_prefix(base)?.strip_prefix("/share/s/")?;
+    (valid_token(token) && token_song(token).as_deref().unwrap_or(token) == song).then_some(path)
+}
+
 /// What public link `link` ([`bare_link`]) plays, read from its page `html`: a list no account may change,
 /// each song with the address it plays at. None where the page is no Navidrome share's.
-fn shared_list(link: &str, html: &str) -> Option<PlaylistDetail> {
-    let base = &link[..link.rfind(SHARES)?];
+fn shared_list(link: &str, base: &str, html: &str) -> Option<PlaylistDetail> {
     let info = html.split_once("__SHARE_INFO__")?.1.trim_start().strip_prefix('=')?;
     // The page writes the player's JSON as a string.
     let info: String = serde_json::Deserializer::from_str(info).into_iter().next()?.ok()?;
     let player: SharePlayer = serde_json::from_str(&info).ok()?;
-    let token = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'));
     let songs: Vec<Song> = player
         .tracks
         .into_iter()
-        .filter(|t| token(&t.id))
+        .filter(|t| valid_token(&t.id))
         .map(|t| Song {
             id: nori_model::shared_song(link, &token_song(&t.id).unwrap_or_else(|| t.id.clone())),
             title: t.title,
@@ -337,12 +363,14 @@ impl Client {
 
     /// What public link `link` plays now, asked with nothing of this profile's.
     async fn shared_songs(&self, link: &str) -> NetResult<PlaylistDetail> {
+        let invalid = || NetError::Parse { reason: "The link opens no songs".into() };
+        let base = share_base(link).ok_or_else(invalid)?;
         let asked = Exchange { url: link.into(), timeout_ms: LINK_PAGE_TIMEOUT_MS, most: Some(LINK_PAGE_MOST), ..Default::default() };
         let page = self.transport.send(asked).await?;
         if page.status != 200 {
             return Err(NetError::Http { status: page.status });
         }
-        shared_list(link, &String::from_utf8_lossy(&page.body)).ok_or_else(|| NetError::Parse { reason: "The link opens no songs".into() })
+        shared_list(link, base, &String::from_utf8_lossy(&page.body)).ok_or_else(invalid)
     }
 
     /// The page showing `shared` in this source, when it holds the item under that id and name. A song
@@ -598,6 +626,33 @@ mod tests {
     fn token(song: &str, made: u32) -> String {
         use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
         format!("h.{}.s{made}", URL_SAFE_NO_PAD.encode(format!(r#"{{"exp":{made},"id":"{song}","iss":"ND","sid":"Ab1"}}"#)))
+    }
+
+    #[test]
+    fn a_public_song_never_falls_back_to_the_profile_or_an_unrelated_address() {
+        let (c, wire) = client(NetProfile { url: "https://library.example".into(), ..Default::default() });
+        let id = crate::ItemKey::own(nori_model::shared_song(PUBLIC, "s1"));
+        assert!(c.resolve_now(&id).is_none());
+        assert!(c.resolve(id.clone(), true, false).is_none());
+        for path in [
+            "file:///tmp/song",
+            "https://other.example/nd/share/s/s1",
+            "https://music.example/share/s/s1",
+            "https://music.example/nd/rest/stream?id=s1",
+            "https://music.example/nd/share/s/s1?u=other",
+            "https://music.example/nd/share/s/../s1",
+            "https://music.example/nd/share/s/s2",
+        ] {
+            c.session().register(vec![Song { path: Some(path.into()), ..Song::only_key(id.clone()) }]);
+            assert!(c.resolve_playback(&id).is_none(), "{path}");
+        }
+        for base in ["file:///tmp", "https://user:password@music.example", "https://music.example?u=other"] {
+            let link = format!("{base}/share/Ab1");
+            assert!(block(c.shared_songs(&link)).is_err());
+            let id = nori_model::shared_song(&link, "s1");
+            assert!(stream_of(&id, Some(format!("{base}/share/s/s1"))).is_none());
+        }
+        assert!(wire.sent.lock().is_empty());
     }
 
     /// A link to what no source of the profile holds opens the songs its public link plays, as a list of its

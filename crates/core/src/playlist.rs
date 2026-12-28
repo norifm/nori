@@ -54,7 +54,10 @@ impl Client {
         if let Some(list) = &follow.list {
             return self.follow_list(&follow, list);
         }
-        let read = crate::cache_policy::Read::PlaylistById { id: follow.origin.id.clone() };
+        use crate::cache_policy::{Page, Read};
+        let id = follow.origin.id.clone();
+        let artist = matches!(follow.origin.kind, crate::OriginKind::Artist | crate::OriginKind::ArtistTop);
+        let read = if artist { Read::ArtistById { id } } else { Read::PlaylistById { id } };
         let whole = match follow.origin.source.as_deref() {
             None => self.read_whole(read).await,
             Some(member) => match self.core.source(member) {
@@ -63,6 +66,15 @@ impl Client {
             },
         };
         match whole {
+            // An artist's page lists each song once, and in a group beside the other members' songs: those
+            // the queue was not given and lacks join it, wherever they stand.
+            Ok(Page::ArtistPage { v }) => {
+                let known: std::collections::HashSet<crate::ItemKey> = self.core.session.snapshot().1.into_iter().chain(follow.given.iter().cloned()).collect();
+                let (had, rest) = v.songs.into_iter().partition(|s| known.contains(&crate::Keyed::key(s)));
+                // Their lengths came with the rest.
+                self.core.session.register(had);
+                self.core.session.follow_joined(&follow, rest)
+            }
             Ok(page) => self.core.session.follow_landed(&follow, page.songs()),
             Err(_) => {
                 self.core.session.follow_dropped(&follow);

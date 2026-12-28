@@ -980,8 +980,10 @@ fn a_playlist_edit_reaches_its_owner_once_with_only_lan_discovery() {
         device.group.as_ref().unwrap().0.settings_changed();
     }
     let members = first.until("both files profiles", |_| first.core.session.settings.with_prefs(|p| {
-        let ids: Vec<_> = p.servers.iter().filter(|s| s.kind == ServerKind::Local).map(|s| s.id.clone()).collect();
-        (ids.len() == 2).then_some(ids)
+        // Either computer can win the profile order. Put the playlist owner second
+        // in this group regardless of where it appears in the profile list.
+        let local = |name: &str| p.servers.iter().find(|s| s.kind == ServerKind::Local && s.name == name).map(|s| s.id.clone());
+        Some(vec![local("studio")?, local("desk")?])
     }).flatten());
     first.core.session.settings.change(|p| {
         let group = SavedServer { id: "group".into(), kind: ServerKind::Group, members: members.clone(), ..Default::default() };
@@ -2090,11 +2092,12 @@ fn paired_groups_route_art_and_transfers_to_the_right_member() {
     let there = desk.reopen(&relay, DeviceKind::Desktop, "Desk", ServerKind::Group);
     desk.remote.clone().serve(false);
     assert_ne!(here[1], there[1]);
-    let songs: Vec<_> = here.iter().map(|member| {
+    let mut songs: Vec<_> = here.iter().map(|member| {
         let mut song = Song { id: "same".into(), cover_art: Some("art".into()), duration: 200, ..Default::default() };
         song.of_source(member);
         song
     }).collect();
+    songs.push(public_song());
     phone.core.session.register(songs.clone());
     phone.core.session.set(songs.iter().map(Keyed::key).collect(), Some(1), false, None);
     phone.remote.clone().played(Playing { playing: true, position_ms: 5_000, ..Default::default() });
@@ -2104,11 +2107,13 @@ fn paired_groups_route_art_and_transfers_to_the_right_member() {
     let cover = now.cover_art.unwrap();
     assert!(desk.core.cover_address(cover, 320).unwrap().starts_with("http://second.test/"));
     desk.remote.clone().pick(Some(phone.remote.id()));
-    desk.until("mirrored", |r| r.active());
+    let mirror = desk.until("mirrored", |r| r.active().filter(|m| m.rows.len() == 3));
+    assert_eq!(mirror.rows[2].song.source, None, "a public song has the same key on a controller");
     let started = nori_core::db::now_ms() - 60_000;
     phone.core.session.scrobble_track(Some(songs[1].key()), TrackChange::Moved, true, relay.sim.now_us() / 1_000 - 60_000, started, 0);
     desk.remote.clone().pick(None);
     let Op::Replace { songs, index: 1, play: true, .. } = desk.told() else { panic!("no playing queue") };
+    assert_eq!(songs[2], public_song(), "a public link belongs to no member");
     for (song, member) in songs.iter().zip(there) {
         assert_eq!(song.source.as_ref(), Some(&member));
         assert_eq!(ItemKey::from_text(song.cover_art.as_ref().unwrap()).source, Some(member));
@@ -2846,6 +2851,11 @@ fn a_jam_takes_requests_through_its_host() {
     dee.remote.clone().jam_act(Op::Request { song: station.clone() });
     assert_eq!(host.told(), Op::Add { songs: vec![Song { path: None, ..station }], next: false });
 
+    // Even an admin cannot install a public address through undo.
+    dee.remote.clone().jam_act(Op::Restore { song: public_song(), index: 0 });
+    assert_eq!(dee.until("the share refused", |r| r.jam_view().and_then(|v| v.refused)), Refusal::NotAllowed);
+    assert!(host.ops.try_recv().is_err());
+
     // A guest cannot accept, and is told.
     gus.remote.clone().jam_act(Op::Request { song: Song { id: "s4".into(), ..Default::default() } });
     let pending = gus.until("Gus's second request", |r| r.jam_view().and_then(|v| v.pending.first().cloned()));
@@ -3339,6 +3349,11 @@ fn a_mirrored_queue_is_cleared_and_put_back_in_its_place() {
     desk.remote.clone().send(phone_id.clone(), Op::Remove { index: 2, rev: m.rev });
     assert_eq!(phone.told(), Op::Remove { index: 2, rev: m.rev });
     phone.core.session.remove(2, 3);
+    let say = || phone.remote.clone().played(Playing { playing: true, position_ms: 5_000, index: None, volume: Some(40), ..Default::default() });
+    say();
+    let shorter = desk.until("the removal", |r| r.active().filter(|m| m.rows.len() == 4));
+    assert!(m.rows[3].sequence.is_some());
+    assert_eq!(shorter.rows[2].sequence, m.rows[3].sequence);
     assert!(!desk.remote.clone().put_back(phone_id.clone(), ItemKey::own("s4")), "only a song taken out from here");
     assert!(!desk.remote.clone().put_back(phone_id.clone(), ItemKey { source: Some("acct2".into()), id: "s3".into() }), "another source's song of the same id");
     assert!(desk.remote.clone().put_back(phone_id.clone(), ItemKey::own("s3")));
@@ -3349,6 +3364,9 @@ fn a_mirrored_queue_is_cleared_and_put_back_in_its_place() {
         }
         op => panic!("{op:?}"),
     }
+    say();
+    let restored = desk.until("the undo", |r| r.active().filter(|m| m.rows.len() == 5));
+    assert_eq!(restored.rows[3].sequence, m.rows[3].sequence);
     assert_eq!(phone.core.session.playlist(|p| p.ids().iter().map(|k| k.id.clone()).collect::<Vec<_>>()), ["s1", "s2", "s3", "s4", "s5"]);
     assert!(!desk.remote.clone().put_back(phone_id.clone(), ItemKey::own("s3")), "put back once");
 
@@ -3822,6 +3840,71 @@ fn a_controller_returning_mid_song_shows_the_audible_position() {
     relay.sim.settle();
     let off = off(desk.remote.active().expect("following on"));
     assert!(off.abs() <= 5, "the controller is {off} ms off after reconnecting");
+    relay.close();
+}
+
+fn public_song() -> Song {
+    Song {
+        id: nori_model::shared_song("https://music.example/nd/share/Ab1", "s1"),
+        path: Some("https://music.example/nd/share/s/h.eyJpZCI6InMxIn0.s".into()),
+        title: "One".into(),
+        duration: 200,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_public_song_needs_no_route_to_paired_files() {
+    use nori_core::Keyed;
+    let (relay, owner, reader, _dir) = paired_lists();
+    let song = public_song();
+    owner.core.session.register(vec![song.clone()]);
+    owner.core.session.set(vec![song.key(), ItemKey::own("local")], Some(0), false, None);
+    owner.remote.clone().played(Playing { playing: true, position_ms: 5_000, ..Default::default() });
+    owner.remote.clone().pick(Some(reader.remote.id()));
+    assert!(owner.ops.try_recv().is_err(), "a queue with a local file still needs a route");
+
+    owner.core.session.remove(1, 2);
+    owner.remote.clone().played(Playing { playing: true, position_ms: 6_000, ..Default::default() });
+    reader.until("the public song alone", |r| r.devices().into_iter().find(|d| d.id == owner.remote.id() && d.state.as_ref().is_some_and(|s| s.len == 1)));
+    reader.remote.clone().pick(Some(owner.remote.id()));
+    reader.until("the owner mirrored", |r| r.active());
+    reader.remote.clone().pick(None);
+    reader.took(&reader.told());
+    assert_eq!(owner.told(), Op::Pause);
+    assert!(reader.client.file_of(&song.key()).is_none());
+    assert_eq!(reader.client.resolve_now(&song.key()).unwrap().url, song.path.unwrap());
+    relay.close();
+}
+
+/// Play Next on a mirrored row sends only the fields displayed. The song already playing and
+/// the second copy must still have their stream when the browser hands the queue to the desktop.
+#[test]
+fn a_public_song_plays_after_requeueing_and_handoff() {
+    use nori_core::Keyed;
+    let relay = Relay::new();
+    let web = Device::account(&relay, DeviceKind::Browser, "Web");
+    let desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
+    let song = public_song();
+    web.core.session.register(vec![song.clone()]);
+    web.core.session.set(vec![song.key()], Some(0), false, None);
+    web.remote.clone().played(Playing { playing: true, position_ms: 5_000, ..Default::default() });
+    web.remote.clone().serve(true);
+    desk.remote.clone().serve(true);
+    web.until("the desk", |r| r.devices().into_iter().find(|d| d.id == desk.remote.id()));
+    desk.remote.clone().watch(true);
+    let shown = desk.until("the song on the web", |r| r.devices().into_iter().find(|d| d.id == web.remote.id()).and_then(|d| d.now));
+    let row = shown.song();
+    assert!(row.path.is_none());
+    desk.remote.clone().send(web.remote.id(), Op::Add { songs: vec![row], next: true });
+    let Op::Add { songs, .. } = web.told() else { panic!("no song queued") };
+    web.core.session.register(songs);
+    web.core.session.take(1, vec![song.key()], vec![Hand::Next]);
+    web.remote.clone().pick(Some(desk.remote.id()));
+    let op = desk.told();
+    assert!(matches!(&op, Op::Replace { songs, index: 0, play: true, .. } if songs.len() == 2 && songs.iter().all(|s| s.path == song.path)));
+    desk.took(&op);
+    assert_eq!(desk.client.resolve_now(&song.key()).unwrap().url, song.path.unwrap());
     relay.close();
 }
 
@@ -4372,10 +4455,10 @@ fn an_edit_of_a_mirrored_queue_is_told_alone() {
         let desk_id = desk.remote.id();
         phone.until("the desk", |r| r.devices().into_iter().find(|d| d.id == desk_id && d.nearby == at_door).and_then(|d| d.state));
         phone.remote.clone().pick(Some(desk_id.clone()));
-        let there = || desk.core.session.playlist(|p| (p.rev(), p.play_order().map(|i| (i as u32, p.ids()[i].id.clone(), p.ids()[i].source.clone())).collect::<Vec<_>>()));
+        let there = || desk.core.session.playlist(|p| (p.rev(), p.play_order().map(|i| (i as u32, p.ids()[i].id.clone(), p.ids()[i].source.clone(), Some(p.seqs()[i]))).collect::<Vec<_>>()));
         let same = |what: &str| {
             let (rev, rows) = there();
-            phone.until(what, |r| r.active().filter(|m| m.rev == rev && m.rows.iter().map(|r| (r.index, r.song.id.clone(), r.song.source.clone())).eq(rows.iter().cloned())));
+            phone.until(what, |r| r.active().filter(|m| m.rev == rev && m.rows.iter().map(|r| (r.index, r.song.id.clone(), r.song.source.clone(), r.sequence)).eq(rows.iter().cloned())));
             relay.sim.settle();
         };
         same("the whole queue");

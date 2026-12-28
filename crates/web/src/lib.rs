@@ -304,6 +304,10 @@ impl Nori {
         self.sync.pair_confirm(keep);
     }
 
+    pub fn sync_merge_groups(&self, words: String) {
+        self.sync.pair_merge(words);
+    }
+
     /// The user said yes to joining the group whose device took this browser's code.
     pub fn sync_join(&self) {
         self.sync.pair_join();

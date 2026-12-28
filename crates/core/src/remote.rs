@@ -330,7 +330,7 @@ impl MirrorRows {
     /// Rows built just now, with their number for [`Mirror::rows_rev`].
     fn made<'a>(entries: impl Iterator<Item = &'a Entry>) -> (MirrorRows, u64) {
         static MADE: AtomicU64 = AtomicU64::new(1);
-        let rows: Vec<MirrorRow> = entries.map(|e| MirrorRow { index: e.index, song: e.song() }).collect();
+        let rows: Vec<MirrorRow> = entries.map(|e| MirrorRow { index: e.index, sequence: e.sequence, song: e.song() }).collect();
         (rows.into(), MADE.fetch_add(1, Ordering::Relaxed))
     }
 }
@@ -557,6 +557,7 @@ pub enum Press {
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct MirrorRow {
     pub index: u32,
+    pub sequence: Option<u64>,
     pub song: Song,
 }
 
@@ -4017,7 +4018,7 @@ impl Remote {
             id: host.id.clone(),
             name: host.name.clone(),
             kind: host.kind,
-            rows: st.entries.iter().map(|e| MirrorRow { index: e.index, song: e.song() }).collect(),
+            rows: st.entries.iter().map(|e| MirrorRow { index: e.index, sequence: e.sequence, song: e.song() }).collect(),
             rows_rev: 0,
             page: None,
             at,
@@ -6267,6 +6268,20 @@ impl Remote {
         // member's could be any this device reaches.
         if in_jam {
             each_song(&mut op, |s| s.path = None);
+        } else {
+            // A controller can queue a row from its mirror. The row omits the stream address,
+            // so keep the one already playing here when registering that song again.
+            let mut missing = false;
+            each_song(&mut op, |song| {
+                if nori_model::is_shared(&song.id) {
+                    let path = song.path.take().or_else(|| self.client.core.session.song(&crate::Keyed::key(song))?.path);
+                    song.path = crate::share::stream_of(&song.id, path);
+                    missing |= song.path.is_none();
+                }
+            });
+            if missing {
+                return Err(Refusal::OtherSource);
+            }
         }
         let of_jam = is_jam(&op) || matches!(op, Op::JamSet { .. } | Op::JamEnd);
         if in_jam && self.inner.lock().offer().is_some() {
@@ -6343,6 +6358,7 @@ impl Remote {
                     h.jam.queue_songs(By::Member(from), songs)?;
                     h.requested(songs, self.client.core.session.playlist(|p| p.last_seq()));
                 }
+                Op::Restore { song, .. } if nori_model::is_shared(&song.id) => return Err(Refusal::NotAllowed),
                 Op::Replace { songs, .. } => {
                     for song in songs {
                         h.jam.may_request(By::Member(from), song)?;
@@ -6452,7 +6468,9 @@ impl Remote {
     /// Only the owner can interpret a file path. Send the library ID and opaque picture.
     fn prepare_song(&self, song: &mut Song) {
         // A station's path, and that of a song of a public link, is all there is to play it by.
-        if !crate::is_radio(&song.id) && !nori_model::is_shared(&song.id) {
+        if nori_model::is_shared(&song.id) {
+            song.path = crate::share::stream_of(&song.id, song.path.take());
+        } else if !crate::is_radio(&song.id) {
             song.path = None;
         }
         crate::providers::hosted::remote_art(&self.client.core, &song.source, crate::db::ItemKind::Song, &song.id, &mut song.cover_art);
@@ -6480,7 +6498,7 @@ impl Remote {
         if let Some(n) = self.naming() { sent = n.out_op(sent); }
         sent = fitted(sent, self.songs_most());
         if let Op::Add { songs, .. } | Op::Replace { songs, .. } = &sent {
-            if self.refuse_other_source(&device) {
+            if self.refuse_other_source(&device, Some(songs)) {
                 return;
             }
             if let Some(why) = self.refused_songs(&device, songs) {
@@ -6559,14 +6577,27 @@ impl Remote {
 
     /// Whether songs handed between this device and device `id` would not play on the other (as its last
     /// state says): they are refused here, as the device would ([`songs_refused`]).
-    fn refuse_other_source(&self, id: &str) -> bool {
+    fn refuse_other_source(&self, id: &str, sending: Option<&[Song]>) -> bool {
         let kind = speaker(&self.client).core.kind();
         if kind == crate::settings::ServerKind::Local && self.file_route(id, None) {
             return false;
         }
         let mut i = self.inner.lock();
-        let refused = i.state_of(id).filter(|(s, _)| s.sources.is_empty() || !self.client.core.is_group()).and_then(|(s, _)| s.source.as_deref()).and_then(|there| songs_refused(&kind, there));
+        let state = i.state_of(id).map(|(s, _)| s);
+        let refused = state.filter(|s| s.sources.is_empty() || !self.client.core.is_group()).and_then(|s| s.source.as_deref()).and_then(|there| songs_refused(&kind, there));
         if let Some(r) = refused {
+            // A public link needs neither profile's library. A partial mirror cannot vouch for
+            // the rest of the queue, unless the file owner checks it too ([`Self::transfer`]).
+            let public = match sending {
+                Some(songs) => only_public(songs),
+                None => state.is_some_and(|s| {
+                    let owner_checks = s.source.as_deref() == Some(crate::settings::ServerKind::Local.id());
+                    (owner_checks || s.entries.len() == s.len as usize) && !s.entries.is_empty() && s.entries.iter().all(|e| nori_model::is_shared(&e.id))
+                }),
+            };
+            if public {
+                return false;
+            }
             i.refused.insert(id.to_string(), r);
             drop(i);
             self.shown.changed();
@@ -6595,7 +6626,7 @@ impl Remote {
     }
 
     fn pull(self: &Arc<Self>, from: String) {
-        if self.refuse_other_source(&from) {
+        if self.refuse_other_source(&from, None) {
             return;
         }
         let stays = self.inner.lock().jam_stays_at(&from, None);
@@ -6710,6 +6741,9 @@ impl Remote {
                 song
             })
             .collect();
+        if songs.iter().any(|s| nori_model::is_shared(&s.id) && s.path.is_none()) {
+            return Err(Refusal::OtherSource);
+        }
         if to == from && !self.files_reachable(&to, &songs) { return Err(Refusal::DeviceFiles) }
         if to == from && songs.iter().filter_map(|s| s.source.as_ref()).any(|s| !s.starts_with("sync:") || !sources.contains(s)) {
             return Err(Refusal::OtherSource);
@@ -6864,10 +6898,12 @@ impl Remote {
                     .map(|(i, turn)| {
                         let id = &p.ids()[i];
                         let by = jam.and_then(|j| j.by_seq.get(&p.seqs()[i]).cloned());
-                        match s.songs.get(id) {
+                        let mut entry = match s.songs.get(id) {
                             Some((song, _)) => Entry::of(i as u32, turn as u32, song, by),
                             None => Entry::of(i as u32, turn as u32, &Song::only_key(id.clone()), by),
-                        }
+                        };
+                        entry.sequence = Some(p.seqs()[i]);
+                        entry
                     })
                     .collect()
             });
@@ -7528,6 +7564,10 @@ impl Naming {
     }
 
     fn song(&self, song: &mut Song, rename: fn(&Self, &mut Option<String>)) {
+        if nori_model::is_shared(&song.id) {
+            song.source = None;
+            return;
+        }
         rename(self, &mut song.source);
         Self::art(&mut song.cover_art, &song.source);
     }
@@ -7556,6 +7596,10 @@ impl Naming {
 
     fn in_entries(&self, entries: &mut [Entry]) {
         for e in entries {
+            if nori_model::is_shared(&e.id) {
+                e.source = None;
+                continue;
+            }
             self.in_source(&mut e.source);
             Self::art(&mut e.cover_art, &e.source);
         }
@@ -7850,6 +7894,10 @@ fn jam_same_but_time(last: &JamState, now: &JamState, ran: impl Fn(Option<f32>) 
         (a, b) => a == b,
     };
     along_same && *remote_songs == now.remote_songs && *members == now.members && *pending == now.pending && *lyrics == now.lyrics && *ask_first == now.ask_first && *knocking == now.knocking && *music == now.music && *desk == now.desk && *moves == now.moves
+}
+
+fn only_public(songs: &[Song]) -> bool {
+    !songs.is_empty() && songs.iter().all(|s| nori_model::is_shared(&s.id))
 }
 
 /// Why songs of a device playing from `here` and one playing from `there` (a profile's kind as its
