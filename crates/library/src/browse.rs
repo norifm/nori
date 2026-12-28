@@ -1169,7 +1169,7 @@ pub fn song_sort_kept(name: String) -> ListPref {
 
 // ---- the library ----------------------------------------------------------------
 
-pub use nori_settings::settings_pages::SettingsPart;
+pub use nori_settings::settings_pages::{LibraryDownload, SettingsPart};
 
 /// What the app offers over a profile. A jam guest's is the normal app over the host's library, read
 /// only: what it plays or queues is asked of the host, and nothing in it is the account's.
@@ -1186,6 +1186,7 @@ pub struct ProfileRules {
     pub playlists: bool,
     /// Songs, albums and playlists can be kept for offline playback on this device.
     pub downloads: bool,
+    pub library_download: LibraryDownload,
     /// A song can start a radio queue from the provider's related tracks.
     pub radio: bool,
     /// The library is kept in the offline index (synced); without it the songs list reads the server a
@@ -1242,7 +1243,7 @@ pub fn profile_rules(guest: bool) -> ProfileRules {
     let sections = if guest { vec![Albums, Artists, Songs, Genres] } else { vec![Albums, Favourites, Artists, Songs, Playlists, Smart, History, Genres, Decades, Folders, Radio, Downloads] };
     let account_only = [SettingsPart::ServerOptions, SettingsPart::Library, SettingsPart::Devices, SettingsPart::Downloads];
     let settings = SETTINGS_PARTS.into_iter().filter(|p| !guest || !account_only.contains(p)).collect();
-    ProfileRules { asks: guest, account: !guest, playlists: !guest, downloads: !guest, radio: !guest, indexed: !guest, rescans: false, sections, settings, remote: true, measures: !guest, stars: !guest, stars_here: false, scrobbles: !guest, feed: false, mixes: !guest, shares: !guest, share_pages: !guest, signed_out: Vec::new() }
+    ProfileRules { asks: guest, account: !guest, playlists: !guest, downloads: !guest, library_download: if guest { LibraryDownload::Unsupported } else { LibraryDownload::Indexed }, radio: !guest, indexed: !guest, rescans: false, sections, settings, remote: true, measures: !guest, stars: !guest, stars_here: false, scrobbles: !guest, feed: false, mixes: !guest, shares: !guest, share_pages: !guest, signed_out: Vec::new() }
 }
 
 /// What a group offers, its members' rules `members`: whatever any of them offers, its sections and
@@ -1258,6 +1259,8 @@ pub fn group_rules(members: Vec<ProfileRules>) -> ProfileRules {
         account: any(|r| r.account),
         playlists: any(|r| r.playlists),
         downloads: any(|r| r.downloads),
+        // A group queues its indexed members only. Account downloads belong to the individual profile.
+        library_download: if any(|r| r.indexed && r.downloads) { LibraryDownload::Indexed } else { LibraryDownload::Unsupported },
         radio: any(|r| r.radio),
         indexed: any(|r| r.indexed),
         rescans: any(|r| r.rescans),

@@ -566,6 +566,25 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
         }
     }
 
+    private var readingLibrary: kotlinx.coroutines.Job? = null
+
+    fun downloadAccountLibrary() {
+        if (readingLibrary?.isActive == true || _downloadQuestion.value != null) return
+        val owner = nori.clientNow ?: return
+        readingLibrary = attempt(null) {
+            val batch = withContext(Dispatchers.IO) { owner.prepareAccountDownloads() }
+            if (nori.clientNow !== owner) return@attempt
+            if (batch == null) return@attempt tell(say.noNewDownloads)
+            val (mobile, ask) = withContext(Dispatchers.IO) { nori.http.onMobileData to batch.ask(nori.downloads.freeBytes()?.toULong()) }
+            if (nori.clientNow !== owner || _downloadQuestion.value != null) return@attempt
+            val start: suspend () -> Unit = {
+                if (nori.clientNow === owner) tellDownloadSubmission(nori.downloads.downloadAccount(owner, batch))
+            }
+            if (mobile || ask != null) _downloadQuestion.value = DownloadQuestion(ask, mobile, start)
+            else start()
+        }
+    }
+
     private val _downloadQuestion = MutableStateFlow<DownloadQuestion?>(null)
     /** Songs waiting for a yes before they download: many, big, or over mobile data. */
     val downloadQuestion: StateFlow<DownloadQuestion?> = _downloadQuestion.asStateFlow()
@@ -579,7 +598,7 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
         // [downloadNow] has its failure in its result.
         viewModelScope.launch {
             val (mobile, ask) = withContext(Dispatchers.IO) { nori.http.onMobileData to nori.core.downloadAsk(songs, nori.downloads.freeBytes()?.toULong()) }
-            if (mobile || ask != null) _downloadQuestion.value = DownloadQuestion(songs, playlist, ask, mobile)
+            if (mobile || ask != null) _downloadQuestion.value = DownloadQuestion(ask, mobile) { downloadNow(songs, playlist) }
             else downloadNow(songs, playlist)
         }
     }
@@ -589,7 +608,7 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
         val q = _downloadQuestion.value ?: return
         _downloadQuestion.value = null
         // [downloadNow] has its failure in its result.
-        if (yes) viewModelScope.launch { downloadNow(q.songs, q.playlist) }
+        if (yes) viewModelScope.launch { q.start() }
     }
 
     private suspend fun downloadNow(songs: List<Song>, playlist: String?) {
@@ -800,4 +819,4 @@ internal fun dev.nori.music.ffi.model.FeedShelf.cards(): List<CardItem> =
 data class ShareItem(val kind: dev.nori.music.ffi.ShareKind, val key: ItemKey, val title: String, val line: String, val cover: String?)
 
 /** Songs asked for that wait for a yes: [ask] when they are many or big, [mobile] when they'd come over mobile data. */
-data class DownloadQuestion(val songs: List<Song>, val playlist: String?, val ask: dev.nori.music.ffi.transfers.DownloadAsk?, val mobile: Boolean)
+data class DownloadQuestion(val ask: dev.nori.music.ffi.transfers.DownloadAsk?, val mobile: Boolean, val start: suspend () -> Unit)

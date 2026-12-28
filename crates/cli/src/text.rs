@@ -3172,6 +3172,9 @@ pub fn address_asked() -> (&'static str, &'static str, &'static str, &'static st
 
 /// `n` songs being downloaded (Android's words).
 pub fn downloading(n: u64) -> String {
+    if n == 0 {
+        return tr("No new songs to download.").into();
+    }
     tr_plural("said_downloading", n, "Downloading %d song", "Downloading %d songs")
 }
 

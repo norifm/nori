@@ -257,6 +257,11 @@
     <string name="settings_moving_downloads">Moviendo descargas…</string>
     <string name="settings_move_downloads_failed">No se pudieron mover todas las descargas. Revisa el almacenamiento y el espacio libre.</string>
     <string name="settings_download_location_failed">No se pudo cambiar la ubicación de descargas. Revisa el almacenamiento e inténtalo de nuevo.</string>
+    <string name="settings_download_card">Inserta una tarjeta SD con permiso de escritura para cambiar la ubicación de las descargas.</string>
+    <string name="settings_download_none">No hay canciones nuevas para descargar.</string>
+    <string name="settings_download_account">Descarga las canciones que tienes ahora en la biblioteca de tu cuenta.</string>
+    <string name="settings_download_sign_in">Inicia sesión para descargar tu biblioteca.</string>
+    <string name="settings_download_unsupported">Este perfil no permite descargar toda la biblioteca.</string>
     <string name="settings_download_library">Descargar toda la biblioteca</string>
     <string name="settings_download_library_detail">Todas las canciones, con la calidad de descarga.</string>
     <string name="settings_download_library_unindexed">Actualiza antes la Búsqueda sin conexión, en Biblioteca.</string>

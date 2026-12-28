@@ -384,6 +384,7 @@
 "Download queue" = "下载队列";
 "Download the list" = "下载列表";
 "Download the other %lld" = "下载其余 %lld 首";
+"Download the songs currently in your account library." = "下载当前账号音乐库中的歌曲。";
 "Download the whole library" = "下载整个音乐库";
 "Downloaded" = "已下载";
 "Downloaded to your server if accepted" = "接受后会下载到你的服务器";
@@ -744,6 +745,7 @@
 "No lyrics for this song" = "这首歌没有歌词";
 "No mixing" = "不混音";
 "No mixing between songs of the same album" = "同一专辑的歌曲之间不混音";
+"No new songs to download." = "没有可下载的新歌曲。";
 "No one has joined yet" = "还没有人加入";
 "No one yet" = "还没有人";
 "No playlists in this file" = "此文件中没有歌单";
@@ -1090,6 +1092,7 @@
 "Sign in again." = "请重新登录。";
 "Sign in to %1$@" = "登录%1$@";
 "Sign in to %1$@?" = "登录 %1$@？";
+"Sign in to download your library." = "登录后即可下载你的音乐库。";
 "Sign in to see listening history across devices." = "请登录以查看所有设备的播放记录。";
 "Sign in with a code" = "用代码登录";
 "Sign out" = "退出登录";
@@ -1424,6 +1427,7 @@
 "Which lyrics services are asked, and in what order" = "查询哪些歌词服务，按什么顺序";
 "While lyrics are shown and music plays" = "显示歌词且播放音乐时";
 "Who can join" = "谁能加入";
+"Whole-library downloads are unavailable for this profile." = "此配置不支持下载整个音乐库。";
 "Wi-Fi only" = "仅 Wi-Fi";
 "Wide" = "宽广";
 "Wider" = "更宽";

@@ -384,6 +384,7 @@
 "Download queue" = "下載佇列";
 "Download the list" = "下載清單";
 "Download the other %lld" = "下載其餘 %lld 首";
+"Download the songs currently in your account library." = "下載目前帳號音樂庫中的歌曲。";
 "Download the whole library" = "下載整個音樂庫";
 "Downloaded" = "已下載";
 "Downloaded to your server if accepted" = "接受後會下載到你的伺服器";
@@ -744,6 +745,7 @@
 "No lyrics for this song" = "這首歌沒有歌詞";
 "No mixing" = "不混音";
 "No mixing between songs of the same album" = "同一專輯的歌曲之間不混音";
+"No new songs to download." = "沒有可下載的新歌曲。";
 "No one has joined yet" = "還沒有人加入";
 "No one yet" = "還沒有人";
 "No playlists in this file" = "此檔案中沒有播放清單";
@@ -1090,6 +1092,7 @@
 "Sign in again." = "請重新登入。";
 "Sign in to %1$@" = "登入%1$@";
 "Sign in to %1$@?" = "要登入 %1$@ 嗎？";
+"Sign in to download your library." = "登入後即可下載你的音樂庫。";
 "Sign in to see listening history across devices." = "請登入以查看所有裝置的播放紀錄。";
 "Sign in with a code" = "用代碼登入";
 "Sign out" = "登出";
@@ -1424,6 +1427,7 @@
 "Which lyrics services are asked, and in what order" = "查詢哪些歌詞服務，依什麼順序";
 "While lyrics are shown and music plays" = "顯示歌詞且播放音樂時";
 "Who can join" = "誰能加入";
+"Whole-library downloads are unavailable for this profile." = "此設定檔不支援下載整個音樂庫。";
 "Wi-Fi only" = "僅限 Wi-Fi";
 "Wide" = "寬廣";
 "Wider" = "更寬";

@@ -247,6 +247,8 @@ pub struct Core {
     /// Favorite writes in press order at this source ([`Client::prepare_star`]).
     starring: Mutex<Vec<library::PendingStar>>,
     cache_revision: AtomicU64,
+    /// Retires a pending download confirmation when the plugin changes account or channel.
+    account_revision: AtomicU64,
     /// Scopes paired-library validators to this open database.
     #[cfg(not(target_arch = "wasm32"))]
     favorites_version: Mutex<Option<Box<providers::local::favorites::FavoritesVersion>>>,
@@ -430,6 +432,7 @@ impl Core {
             remote: Mutex::default(),
             starring: Mutex::default(),
             cache_revision: AtomicU64::new(0),
+            account_revision: AtomicU64::new(0),
             #[cfg(not(target_arch = "wasm32"))]
             favorites_version: Default::default(),
             draws_renewed_ms: Default::default(),

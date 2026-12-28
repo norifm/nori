@@ -554,6 +554,8 @@ impl crate::Core {
 
     /// Dropping the senders wakes waiting tasks. Release any provider locks first.
     pub(crate) fn take_stars(&self) -> Vec<PendingStar> {
+        // A pending library download also belongs to the account being retired.
+        self.account_revision.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut pending = self.starring.lock();
         // Removing a false mark must not expose the old account's last list.
         *self.listed.lock() = Default::default();

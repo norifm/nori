@@ -1,6 +1,7 @@
 //! Download bookkeeping in the core's database. Progress tracking and reporting are nori-transfers'.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::{atomic::Ordering, Arc};
 
 use nori_transfers::kept::{self, Update};
 
@@ -11,6 +12,62 @@ use crate::{Core, ItemKey, Keyed};
 
 pub use nori_transfers::kept::{KeptChange, KeptCheck};
 pub use nori_transfers::transfers::*;
+
+/// A single account read, held while the client asks about space and mobile data.
+/// Confirming queues exactly those songs, without fetching the library a second time.
+#[cfg_attr(feature = "ffi", derive(uniffi::Object))]
+pub struct AccountDownloads {
+    client: Arc<Client>,
+    revision: u64,
+    songs: Vec<crate::Song>,
+}
+
+#[cfg_attr(feature = "ffi", uniffi::export)]
+impl AccountDownloads {
+    pub fn ask(&self, free_bytes: Option<u64>) -> Option<DownloadAsk> {
+        self.client.core.ask_for_songs(&self.songs, free_bytes)
+    }
+
+    pub fn queue(&self) -> NetResult<DownloadQueued> {
+        self.client.require_account_library(self.revision)?;
+        Ok(self.client.core.download_queue(self.songs.clone())?)
+    }
+}
+
+impl Client {
+    fn require_account_library(&self, revision: u64) -> NetResult<()> {
+        if self.core.rules().library_download != crate::settings_pages::LibraryDownload::Account
+            || self.account() != crate::providers::AccountState::SignedIn
+            || self.core.account_revision.load(Ordering::Relaxed) != revision
+        {
+            return Err(crate::providers::nowhere("signed-in song library"));
+        }
+        Ok(())
+    }
+}
+
+#[cfg_attr(feature = "ffi", uniffi::export)]
+impl Client {
+    /// Ask the provider directly. A saved page, search results or another group's songs must
+    /// never stand in for the account's own library when the network fails.
+    pub async fn prepare_account_downloads(self: Arc<Self>) -> NetResult<Option<Arc<AccountDownloads>>> {
+        let revision = self.core.account_revision.load(Ordering::Relaxed);
+        self.require_account_library(revision)?;
+        let read = Read::SongPage { offset: 0, count: i32::MAX };
+        let Some(crate::providers::Answer::Page(page)) = self.core.provider().read(&self, read).await? else {
+            return Err(crate::providers::nowhere("account songs"));
+        };
+        self.require_account_library(revision)?;
+        let Page::Found { mut v } = *page else { return Err(crate::providers::nowhere("account songs")) };
+        let mut seen = HashSet::new();
+        v.songs.retain(|s| s.source.is_none() && !s.id.is_empty() && !s.id.starts_with("ext-") && seen.insert(s.id.clone()));
+        {
+            let held = self.core.downloads.held();
+            v.songs.retain(|s| held.state(&s.key()) == HeldState::Absent);
+        }
+        Ok((!v.songs.is_empty()).then(|| Arc::new(AccountDownloads { client: self, revision, songs: v.songs })))
+    }
+}
 
 /// One profile's finished downloads: the id its rows are kept under (`server_db`) and the names its
 /// songs' files are saved under ([`Core::download_name`]), newest first.
@@ -37,6 +94,15 @@ pub fn downloads_by_profile(c: &rusqlite::Connection) -> crate::Result<Vec<Profi
 }
 
 impl Core {
+    fn ask_for_songs(&self, songs: &[crate::Song], free_bytes: Option<u64>) -> Option<DownloadAsk> {
+        let kbps = self.download_kbps();
+        let held = self.downloads.held();
+        let mut seen = HashSet::new();
+        let new: Vec<&crate::Song> = songs.iter().filter(|s| held.state(&s.key()) == HeldState::Absent && seen.insert(s.key())).collect();
+        let bytes = new.iter().map(|s| nori_transfers::transfers::expected_bytes(s.size as i64, s.duration as i64, kbps).max(0) as u64).sum();
+        nori_transfers::transfers::download_ask(new.len() as u32, bytes, free_bytes)
+    }
+
     /// The name song `id`'s download is saved under in the platform's store (`Held::name`).
     pub fn download_name(&self, id: &ItemKey) -> String {
         self.downloads.held().name(id)
@@ -692,12 +758,7 @@ impl Core {
     /// Whether downloading `songs` asks first ([`nori_transfers::transfers::download_ask`]): those not downloaded or on
     /// their way yet, sized at the download quality, with `free_bytes` left where they go (None: unknown).
     pub fn download_ask(&self, songs: Vec<crate::Song>, free_bytes: Option<u64>) -> Option<DownloadAsk> {
-        let kbps = self.download_kbps();
-        let held = self.downloads.held();
-        let mut seen = HashSet::new();
-        let new: Vec<&crate::Song> = songs.iter().filter(|s| held.state(&s.key()) == HeldState::Absent && seen.insert(s.key())).collect();
-        let bytes = new.iter().map(|s| nori_transfers::transfers::expected_bytes(s.size as i64, s.duration as i64, kbps).max(0) as u64).sum();
-        nori_transfers::transfers::download_ask(new.len() as u32, bytes, free_bytes)
+        self.ask_for_songs(&songs, free_bytes)
     }
 
     /// [`Core::download_sections`]' counts, without reading the songs.

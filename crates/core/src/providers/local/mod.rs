@@ -160,6 +160,7 @@ fn rules() -> ProfileRules {
         account: false,
         playlists: true,
         downloads: false,
+        library_download: crate::settings_pages::LibraryDownload::Unsupported,
         radio: false,
         indexed: true,
         rescans: true,

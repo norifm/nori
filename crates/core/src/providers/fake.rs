@@ -113,6 +113,11 @@ impl Provider for Fake {
             return Err(crate::transport::NetError::Transport { kind: crate::transport::FailureKind::Connect, detail: None });
         }
         Ok(match read {
+            Read::SongPage { offset: 0, count: i32::MAX } => {
+                let mut songs = vec![song("saved", "Saved"), song("saved", "Duplicate"), song("ext-skip", "External")];
+                songs.extend((0..200).map(|i| song(&format!("song-{i}"), "Saved")));
+                Some(Page::Found { v: SearchResult { songs, ..Default::default() } })
+            }
             Read::StarredItems => {
                 let hearts = self.hearts.lock();
                 let saved = self.listed.lock().iter().map(|id| someones(id, true)).collect();
@@ -356,6 +361,31 @@ mod tests {
         core.install(ServerKind::default(), provider.clone());
         core.configure_profile(SavedServer::default()).unwrap();
         (Client::new(core, Arc::new(Wire::default()), Default::default()), provider)
+    }
+
+    #[test]
+    fn download_library_reads_the_account_without_indexing_or_using_stale_songs() {
+        let (c, provider) = fake();
+        assert!(block(c.clone().prepare_account_downloads()).is_err());
+        block(c.sign_in("let me in".into()));
+        let mut rules = c.core.rules();
+        rules.library_download = crate::settings_pages::LibraryDownload::Account;
+        c.core.set_rules(rules);
+        let batch = block(c.clone().prepare_account_downloads()).unwrap().unwrap();
+        assert_eq!(batch.ask(None).unwrap().songs, 201);
+        assert!(c.core.downloads(false).unwrap().is_empty());
+        let queued = batch.queue().unwrap();
+        assert_eq!(queued.fresh.len(), 201);
+        assert_eq!(queued.fresh[0].id, "saved");
+        assert!(block(c.clone().prepare_account_downloads()).unwrap().is_none());
+        assert_eq!(c.core.index_size().unwrap().songs, 0);
+        *provider.offline.lock() = true;
+        assert!(block(c.clone().prepare_account_downloads()).is_err());
+        c.core.forget_marks();
+        assert!(batch.queue().is_err(), "a confirmation from a previous channel is stale");
+        *provider.offline.lock() = false;
+        provider.ended.lock().0 = true;
+        assert!(block(c.clone().prepare_account_downloads()).is_err());
     }
 
     /// Someone's playlist shows a seal, saved or not, and the account's own none. A save or an unsave

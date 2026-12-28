@@ -9,6 +9,7 @@ import dev.nori.music.ffi.model.MusicFolder
 import dev.nori.music.ffi.settings.EqLevel
 import dev.nori.music.ffi.settings.EqStatus
 import dev.nori.music.ffi.settings.KeyAction
+import dev.nori.music.ffi.settings.LibraryDownload
 import dev.nori.music.ffi.settings.PageFacts
 import dev.nori.music.ffi.settings.RowItem
 import dev.nori.music.ffi.settings.SavedServer
@@ -58,7 +59,7 @@ sealed interface SettingRow {
     sealed interface Placed : SettingRow { val id: String }
     data class Toggle(val key: String, val name: String, val title: String, val detail: String, val on: Boolean, val enabled: Boolean) : SettingRow
     /** [shown] is the chosen option's label (or the value itself when no option is it). */
-    data class Choice(val key: String, val name: String, val title: String, val options: List<SettingOption>, val selected: String, val shown: String?, val enabled: Boolean) : SettingRow
+    data class Choice(val key: String, val name: String, val title: String, val options: List<SettingOption>, val selected: String, val shown: String?, val enabled: Boolean, val subtitle: String? = null) : SettingRow
     /** A line of explanation among the rows. */
     data class Note(val text: String) : SettingRow
     /** A row that opens something ([action]), with a status at its end; [dimmed]: it is not reaching the sound now. */
@@ -118,6 +119,7 @@ data class ActionAsk(val title: String, val text: String, val confirm: String)
 
 /** What a page depends on besides the settings, from this phone. */
 data class SettingsFacts(
+    val libraryDownload: LibraryDownload = LibraryDownload.INDEXED,
     val dac: DacState = DacState(),
     val sync: SyncUi = SyncUi(),
     val storage: StorageUi = StorageUi(),
@@ -345,6 +347,7 @@ private fun pageFacts(res: Resources, f: SettingsFacts, parts: List<SettingsPart
     car = res.configuration.uiMode and android.content.res.Configuration.UI_MODE_TYPE_MASK == android.content.res.Configuration.UI_MODE_TYPE_CAR,
     folders = f.folders.map { it.id },
     indexedSongs = f.sync.indexed.songs,
+    libraryDownload = f.libraryDownload,
     syncing = f.sync.running,
     streamBytes = f.storage.streamBytes,
     coverBytes = f.storage.coverBytes,
@@ -774,9 +777,19 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
                 val shown = options.firstOrNull { it.value == selected }?.label
                     ?: volumes?.let { str(R.string.settings_storage_unavailable) }
                 val canChoose = enabled && volumes != null && (options.size > 1 || selected.isNotEmpty())
-                SettingRow.Choice(settingKey(title), "downloadFolder", title, options, selected, shown, canChoose)
+                val hint = if (volumes?.isEmpty() == true && selected.isEmpty()) str(R.string.settings_download_card) else null
+                SettingRow.Choice(settingKey(title), "downloadFolder", title, options, selected, shown, canChoose, hint)
             }
-            SettingsAction.DOWNLOAD_LIBRARY -> actionRow(R.string.settings_download_library, str(if (enabled) R.string.settings_download_library_detail else R.string.settings_download_library_unindexed), str(R.string.settings_download), enabled, "download-library")
+            SettingsAction.DOWNLOAD_LIBRARY -> {
+                val detail = when (f.libraryDownload) {
+                    LibraryDownload.ACCOUNT -> R.string.settings_download_account
+                    LibraryDownload.SIGN_IN -> R.string.settings_download_sign_in
+                    LibraryDownload.UNSUPPORTED -> R.string.settings_download_unsupported
+                    LibraryDownload.INDEXED -> if (enabled) R.string.settings_download_library_detail else R.string.settings_download_library_unindexed
+                }
+                val action = if (f.libraryDownload == LibraryDownload.ACCOUNT) "download-account" else "download-library"
+                actionRow(R.string.settings_download_library, str(detail), str(R.string.settings_download), enabled, action)
+            }
             SettingsAction.CLEAR_STREAM -> actionRow(R.string.settings_streamed, str(R.string.settings_streamed_detail), clearing, enabled, "clear-stream")
             SettingsAction.CLEAR_COVERS -> actionRow(R.string.settings_covers, str(R.string.settings_covers_detail), clearing, enabled, "clear-covers")
             SettingsAction.CLEAR_LYRICS -> actionRow(R.string.settings_lyrics_cache, str(R.string.settings_lyrics_cache_detail, Fmt.bytes(f.storage.lyricsBytes)), clearing, enabled, "clear-lyrics")

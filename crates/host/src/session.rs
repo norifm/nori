@@ -528,6 +528,7 @@ pub struct Parts {
 }
 
 enum DownloadRequest {
+    Account(Arc<nori_core::transfers::AccountDownloads>),
     Songs(Vec<Song>),
     Playlist(String, Vec<Song>),
     Retry(Vec<ItemKey>),
@@ -1632,6 +1633,7 @@ impl Handle {
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let metered = self.client.metered();
         let size = match &request {
+            DownloadRequest::Account(batch) => batch.ask(self.store.as_ref().and_then(|s| crate::free_bytes(&s.download_dir()))),
             DownloadRequest::Songs(songs) | DownloadRequest::Playlist(_, songs) => {
                 let free = self.store.as_ref().and_then(|s| crate::free_bytes(&s.download_dir()));
                 self.core.download_ask(songs.clone(), free)
@@ -1656,6 +1658,10 @@ impl Handle {
     fn download_now(&self, request: DownloadRequest, mobile: MobileData) {
         let queued = match request {
             DownloadRequest::Playlist(id, songs) => return self.download_playlist_now(id, songs, mobile),
+            DownloadRequest::Account(batch) => match batch.queue() {
+                Ok(queued) => Ok(queued),
+                Err(e) => return self.note(Note::SongsFailed(e)),
+            },
             DownloadRequest::Songs(songs) => self.core.download_queue(songs),
             DownloadRequest::Retry(mut again) => {
                 // Retry the existing rows only. Inserting a snapshot could undo a Stop while the dialog was open.
@@ -2446,6 +2452,16 @@ impl Handle {
         match chore {
             Chore::SyncLibrary => return self.sync(),
             Chore::DownloadLibrary => {
+                use nori_core::settings_pages::LibraryDownload;
+                match self.rules().library_download {
+                    LibraryDownload::Account => return match block_on(self.client.clone().prepare_account_downloads()) {
+                        Ok(Some(batch)) => self.request_download(DownloadRequest::Account(batch)),
+                        Ok(None) => self.note(Note::Downloading(0)),
+                        Err(e) => self.note(Note::SongsFailed(e)),
+                    },
+                    LibraryDownload::SignIn | LibraryDownload::Unsupported => return,
+                    LibraryDownload::Indexed => {}
+                }
                 return match self.core.download_queue_library() {
                     Ok(queued) => {
                         self.start_downloads(&queued, MobileData::Unapproved);
