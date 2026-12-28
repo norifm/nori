@@ -52,13 +52,12 @@ jobs:
       - name: Check changed lines for whitespace errors
         if: github.event_name == 'pull_request'
         run: git diff --check HEAD^1 HEAD
-      - run: python3 tools/test-release.py
-      - run: python3 tools/test-altstore.py
-      - run: python3 tools/test-ci-checks.py
-      - run: python3 tools/test-ci-caches.py
-      - run: python3 tools/test-ci-retry.py
-      - run: python3 tools/test-ci-sweep.py
-      - run: python3 tools/test-check-changed.py
+      - name: Test release and CI scripts
+        shell: bash
+        run: |
+          # These tests use independent temporary repositories. Wait for every suite, even on failure.
+          suites=(release altstore ci-checks ci-caches ci-retry ci-sweep check-changed)
+          printf '%s\n' "${suites[@]}" | xargs -P 4 -I {} python3 tools/test-{}.py
       - name: Check translations and generated text
         run: python3 tools/i18n.py check
       - name: Test and lint the repository checks
