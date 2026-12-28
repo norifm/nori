@@ -225,6 +225,24 @@ pub(crate) fn arrange(found: &mut SearchResult, query: &str) -> Answered {
     Answered { query: q, named, titled, prunes, albums, artists, library }
 }
 
+/// Drops from a later `page` of `query`'s answer what [`arrange`] would have, had it come with what is `shown`.
+pub(crate) fn prune_page(page: &mut SearchResult, shown: &SearchResult, query: &str) {
+    let mut whole = SearchResult {
+        songs: shown.songs.iter().chain(&page.songs).cloned().collect(),
+        albums: shown.albums.iter().chain(&page.albums).cloned().collect(),
+        artists: shown.artists.iter().chain(&page.artists).cloned().collect(),
+        ..Default::default()
+    };
+    arrange(&mut whole, query).prune(&mut whole);
+    fn keep<T: crate::merged::OneItem>(page: &mut Vec<T>, whole: &[T]) {
+        let kept: HashSet<(&Option<String>, &str)> = whole.iter().map(|i| (i.source(), i.id())).collect();
+        page.retain(|i| kept.contains(&(i.source(), i.id())));
+    }
+    keep(&mut page.songs, &whole.songs);
+    keep(&mut page.albums, &whole.albums);
+    keep(&mut page.artists, &whole.artists);
+}
+
 impl Answered {
     /// Whether the album is what was asked for, by its name or its name and artist.
     pub fn is_album(&self, a: &Album) -> bool {

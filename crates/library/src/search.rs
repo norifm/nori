@@ -429,11 +429,14 @@ impl Session {
     /// a page adds something, short or not: octo-fiesta merges its library's page with its providers' and
     /// drops the provider songs it has downloaded, so a page short of the size need not be the last. The
     /// end is a page that adds nothing: an empty one, or a server that answers every offset with its
-    /// first page (stock octo-fiesta) repeating it.
-    pub fn more_found(&mut self, kind: SearchKind, offset: i32, page: SearchResult) {
+    /// first page (stock octo-fiesta) repeating it. A provider pads its later pages too: rows the first page
+    /// would have dropped are not added, so a page of nothing else is also the end.
+    pub fn more_found(&mut self, kind: SearchKind, offset: i32, mut page: SearchResult) {
         let size = page_size(kind);
         self.failures = 0;
+        let query = self.query().to_string();
         let Answer::Server(r) = &mut self.answer else { return };
+        crate::relevance::prune_page(&mut page, r, &query);
         let added = match kind {
             SearchKind::Songs => append_new(&mut r.songs, page.songs),
             SearchKind::Albums => append_new(&mut r.albums, page.albums),
@@ -775,6 +778,23 @@ mod tests {
         assert!(s.view().more_to_load.is_empty());
         assert_eq!(chip_count(&r(&s), SearchKind::Songs, s.view().has_more(SearchKind::Songs)), (2 * n).to_string(), "all there is");
         assert_eq!(s.view().answer.result().unwrap().songs.len(), 2 * n);
+    }
+
+    #[test]
+    fn a_page_of_what_was_not_asked_for_is_the_end() {
+        let size = page_size(SearchKind::Songs);
+        let mut s = Session { text: "da funk daft punk".into(), ..Default::default() };
+        let page = |rows: &[(&str, &str)], from: usize| SearchResult { songs: rows.iter().enumerate().map(|(i, (title, artist))| Song { id: format!("p{}", from + i), title: title.to_string(), artist: artist.to_string(), ..Default::default() }).collect(), ..Default::default() };
+        s.answered(search_ranked(page(&[("Da Funk", "Daft Punk"), ("Funk", "Somebody")], 0), "da funk daft punk"), [size as usize, 0]);
+        let titles = |s: &Session| s.view().answer.result().unwrap().songs.iter().map(|s| s.title.clone()).collect::<Vec<_>>();
+        assert_eq!(titles(&s), ["Da Funk"]);
+        s.more_to_ask(SearchKind::Songs);
+        s.more_found(SearchKind::Songs, size, page(&[("Funky Town", "Else"), ("Da Funk (Live)", "Daft Punk")], 10));
+        assert_eq!(titles(&s), ["Da Funk", "Da Funk (Live)"]);
+        assert_eq!(s.more_to_ask(SearchKind::Songs), Some((2 * size, size)));
+        s.more_found(SearchKind::Songs, 2 * size, page(&[("Uptown Funk", "Else")], 20));
+        assert_eq!(titles(&s).len(), 2);
+        assert!(s.view().more_to_load.is_empty());
     }
 
     #[test]
