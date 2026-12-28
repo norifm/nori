@@ -87,12 +87,13 @@ def test_linux(workspace, jobs, environment):
 def native(workspace, output, target_platform, jobs, test, package_only, target_dir, binaries=None, compile_into=None,
            flatpak="with"):
     """Builds and packages `target_platform` on this worker. `compile_into`: only compiles, cross-compiling a
-    Linux of another architecture, and leaves the binaries there; `binaries`: packages those instead.
+    Linux of another architecture or Windows from Linux, and leaves the binaries there; `binaries`: packages those instead.
     `flatpak`: "with" the other packages, "without" it, or "only" it (for another architecture too)."""
     system, arch = target_platform.split("-", 1)
     current = {"Darwin": "macos", "Linux": "linux", "Windows": "windows"}[platform.system()]
-    cross = arch != ARCHES[platform.machine()]
-    if system != current or (system == "linux" and cross and compile_into is None and flatpak != "only"):
+    windows_on_linux = system == "windows" and current == "linux" and compile_into is not None
+    cross = windows_on_linux or arch != ARCHES[platform.machine()]
+    if system != current and not windows_on_linux or (system == "linux" and cross and compile_into is None and flatpak != "only"):
         raise SystemExit(f"{target_platform} requires a matching native worker")
     environment = dict(os.environ)
     if system == "windows":
@@ -103,7 +104,7 @@ def native(workspace, output, target_platform, jobs, test, package_only, target_
     environment["CARGO_TARGET_DIR"] = str(target_dir)
     target = None
     if cross:
-        target = f"{arch}-apple-darwin" if system == "macos" else f"{arch}-unknown-linux-gnu"
+        target = f"{arch}-" + {"macos": "apple-darwin", "linux": "unknown-linux-gnu", "windows": "pc-windows-msvc"}[system]
     if cross and system == "linux":
         gnu = f"{arch}-linux-gnu"
         variable = target.replace("-", "_")
@@ -117,7 +118,8 @@ def native(workspace, output, target_platform, jobs, test, package_only, target_
             run("rustup", "target", "add", target)
         if test and system == "linux" and not cross:
             test_linux(workspace, jobs, environment)
-        run("cargo", "build", "--locked", "--profile", "dist", f"-j{jobs}", *cargo_target,
+        # cargo-xwin brings Microsoft's SDK, and clang and lld in place of its compiler.
+        run("cargo", *(["xwin"] if windows_on_linux else []), "build", "--locked", "--profile", "dist", f"-j{jobs}", *cargo_target,
             "-p", "nori-cli", "-p", "nori-desktop", cwd=workspace, env=environment)
         if system == "windows":
             symbols = Path(workspace) / "build" / "symbols"
@@ -206,9 +208,6 @@ def main():
     cross_platforms = {p for p in selected if p.startswith("macos-") and
                        (args.docker_macos or platform.system() != "Darwin" or
                         ARCHES[platform.machine()] == "x86_64" and p.endswith("aarch64"))}
-    # Compiled here only: a Mac packages the binaries and runs them.
-    if args.native and args.compile_into:
-        cross_platforms = set()
     if not args.cross_macos and cross_platforms:
         if args.native:
             parser.error("this Mac target needs the Linux Docker cross-builder; omit --native")
