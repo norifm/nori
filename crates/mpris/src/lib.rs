@@ -835,9 +835,9 @@ mod bus {
         #[test]
         fn bus_name_uses_app_id_for_flatpak_and_desktop() {
             let cases = [
-                ("com.norifm.nori", None, "org.mpris.MediaPlayer2.com.norifm.nori.instance42"),
-                ("com.norifm.nori", Some("com.example.other"), "org.mpris.MediaPlayer2.com.norifm.nori.instance42"),
-                ("", Some("com.norifm.nori"), "org.mpris.MediaPlayer2.com.norifm.nori.instance42"),
+                ("fm.nori.nori", None, "org.mpris.MediaPlayer2.fm.nori.nori.instance42"),
+                ("fm.nori.nori", Some("com.example.other"), "org.mpris.MediaPlayer2.fm.nori.nori.instance42"),
+                ("", Some("fm.nori.nori"), "org.mpris.MediaPlayer2.fm.nori.nori.instance42"),
                 ("", Some(""), "org.mpris.MediaPlayer2.nori.instance42"),
                 ("", None, "org.mpris.MediaPlayer2.nori.instance42"),
             ];
@@ -849,7 +849,7 @@ mod bus {
             for (flatpak, expected) in [
                 (None, "fm.nori.Commands"),
                 (Some(""), "fm.nori.Commands"),
-                (Some("com.norifm.nori"), "com.norifm.nori.Commands"),
+                (Some("fm.nori.nori"), "fm.nori.nori.Commands"),
             ] {
                 let got = commands_bus_name_for(flatpak);
                 assert_eq!(got, expected);

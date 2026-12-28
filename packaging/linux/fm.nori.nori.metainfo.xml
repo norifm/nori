@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
-  <id>com.norifm.nori</id>
+  <id>fm.nori.nori</id>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>AGPL-3.0-or-later</project_license>
 
   <name>nori</name>
   <summary>Music player for Navidrome, Subsonic, and local files</summary>
 
-  <developer id="com.norifm">
+  <developer id="fm.nori">
     <name>nori</name>
   </developer>
 
@@ -24,7 +24,11 @@
     </ul>
   </description>
 
-  <launchable type="desktop-id">com.norifm.nori.desktop</launchable>
+  <launchable type="desktop-id">fm.nori.nori.desktop</launchable>
+
+  <replaces>
+    <id>com.norifm.nori</id>
+  </replaces>
 
   <branding>
     <color type="primary" scheme_preference="light">#f3f3f3</color>

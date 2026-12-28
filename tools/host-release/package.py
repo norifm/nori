@@ -39,13 +39,13 @@ def build_deb(binary, stage, work, output, version, arch, client):
         packaging = ROOT / "packaging/linux"
         applications = deb / "usr/share/applications"
         applications.mkdir(parents=True)
-        shutil.copy2(packaging / "com.norifm.nori.desktop", applications / "com.norifm.nori.desktop")
+        shutil.copy2(packaging / "fm.nori.nori.desktop", applications / "fm.nori.nori.desktop")
         metainfo = deb / "usr/share/metainfo"
         metainfo.mkdir(parents=True)
-        shutil.copy2(packaging / "com.norifm.nori.metainfo.xml", metainfo / "com.norifm.nori.metainfo.xml")
+        shutil.copy2(packaging / "fm.nori.nori.metainfo.xml", metainfo / "fm.nori.nori.metainfo.xml")
         icons = deb / "usr/share/icons/hicolor/512x512/apps"
         icons.mkdir(parents=True)
-        shutil.copy2(packaging / "com.norifm.nori.png", icons / "com.norifm.nori.png")
+        shutil.copy2(packaging / "fm.nori.nori.png", icons / "fm.nori.nori.png")
     doc = deb / f"usr/share/doc/nori-{client}"
     doc.mkdir(parents=True)
     shutil.copy2(ROOT / "LICENSE", doc / "copyright")

@@ -8,7 +8,7 @@ on:
   pull_request:
     paths:
       - .github/workflows/flatpak.yml
-      - packaging/flatpak/com.norifm.nori.yml
+      - packaging/flatpak/fm.nori.nori.yml
       - packaging/linux/**
       - tools/flatpak.py
       - vendor/i-slint-renderer-skia/**

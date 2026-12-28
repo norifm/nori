@@ -214,10 +214,10 @@ start Discord first so the socket exists when Flatpak starts nori.
 
 ```sh
 # Discord installed through Flatpak
-flatpak override --user --filesystem=xdg-run/app/com.discordapp.Discord:create com.norifm.nori
+flatpak override --user --filesystem=xdg-run/app/com.discordapp.Discord:create fm.nori.nori
 
 # Native Discord
-flatpak override --user --filesystem=xdg-run/discord-ipc-0 com.norifm.nori
+flatpak override --user --filesystem=xdg-run/discord-ipc-0 fm.nori.nori
 ```
 
 ## Sound stages on the audio path
