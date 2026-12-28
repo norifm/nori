@@ -264,8 +264,9 @@ final class PageModel {
         failure = nil
         extended = false
         lists()
+        let incoming = a.sections.filter { !$0.items.isEmpty }
         let put = {
-            self.sections = a.sections.filter { !$0.items.isEmpty }
+            self.sections = incoming
             self.head = a.head
             // What narrows Home stays on offer while one of them does.
             let offered = self.raw["filters"]
@@ -276,7 +277,14 @@ final class PageModel {
         if parted, !sections.isEmpty {
             parted = false
             part(put)
-        } else if answered, !sections.isEmpty { withAnimation(Theme.shared.motion, put) } else {
+        } else if answered, !sections.isEmpty {
+            // Home animates replacements within their slots. Moving entire shelves still follows the page motion.
+            if kind == NORI_PAGE_HOME, sections.map(\.anchor) == incoming.map(\.anchor) {
+                put()
+            } else {
+                withAnimation(Theme.shared.motion, put)
+            }
+        } else {
             let waited = headed || Date().timeIntervalSince(asked) * 1000 > Stage.shared.quickMs
             parted = false
             if waited { arrival = 0 }

@@ -133,10 +133,13 @@ fun Cover(url: String?, size: Dp, modifier: Modifier = Modifier, radius: Dp = Ra
     }
 }
 
+/** A Home slot keeps the outgoing picture without starting a second load. */
+internal val LocalShelfCover = androidx.compose.runtime.staticCompositionLocalOf<CoverImage?> { null }
+
 @Composable
 private fun CoverPicture(url: String?, size: Dp, modifier: Modifier, radius: Dp, plate: Boolean, standIns: List<String?>) {
     val px = with(LocalDensity.current) { size.roundToPx() }
-    val cover = rememberCover(url, px, px, standIns)
+    val cover = LocalShelfCover.current?.takeIf { it.url == url } ?: rememberCover(url, px, px, standIns)
     // Sized by its layout: asked for from layout, where the size is known, rather than through a state
     // that would compose every such cover a second time. The last size is kept for the next address.
     val measured = remember { IntArray(2) }
@@ -872,7 +875,7 @@ fun ArtistCard(name: String, subtitle: String, coverUrl: String?, size: Dp, onCl
 
 /** A long press opens its menu, unless [menu] is off (a downloaded album plays from the phone). */
 @Composable
-fun AlbumCard(album: Album, coverUrl: String?, size: Dp, onClick: () -> Unit, modifier: Modifier = Modifier, fill: Boolean = false, menu: Boolean = true, enabled: Boolean = true, opens: String = "album/${album.id}") {
+fun AlbumCard(album: Album, coverUrl: String?, size: Dp, onClick: () -> Unit, modifier: Modifier = Modifier, fill: Boolean = false, menu: Boolean = true, enabled: Boolean = true, opens: String? = "album/${album.id}") {
     val open = LocalCardMenu.current
     CoverCard(
         album.name,

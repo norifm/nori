@@ -365,6 +365,26 @@ struct MixCard: View {
     }
 }
 
+extension View {
+    /// The scroll target stays at its index. Only the two overlapping contents blend, so
+    /// the page color doesn't show through halfway between two opaque covers.
+    @ViewBuilder func homeSlot(_ item: Item, enabled: Bool) -> some View {
+        if enabled && Theme.shared.moves {
+            let identity = [item.kind, item.ref, item.key, item.cover, item.title, item.subtitle] + item.covers
+            ZStack {
+                self.compositingGroup()
+                    .id(identity)
+                    .transition(.opacity)
+                    .blendMode(.plusLighter)
+            }
+            .compositingGroup()
+            .animation(.linear(duration: 0.22), value: identity)
+        } else {
+            self
+        }
+    }
+}
+
 /// Songs as rows, three to a column, the columns scrolled sideways with the next one showing at the edge.
 struct SongColumns: View {
     let songs: [Item]
@@ -408,6 +428,7 @@ struct SongColumns: View {
 
 /// Two rows of small tiles scrolled sideways: albums to go back to, or genres and decades by their covers.
 struct Tiles: View {
+    let home: Bool
     let items: [Item]
     let tap: (Item) -> Void
     let hold: (Item) -> (() -> Void)?
@@ -419,7 +440,9 @@ struct Tiles: View {
         ScrollView(.horizontal, showsIndicators: false) {
             LazyHGrid(rows: Array(repeating: GridItem(.fixed(height), spacing: gap), count: rows), spacing: gap) {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                    SwiftUI.Group { if browses { GenreTile(item: item).frame(width: 170) } else { AlbumTile(item: item).frame(width: 220) } }.held(tap: { tap(item) }, hold: hold(item))
+                    SwiftUI.Group { if browses { GenreTile(item: item).frame(width: 170) } else { AlbumTile(item: item).frame(width: 220) } }
+                        .homeSlot(item, enabled: home)
+                        .held(tap: { tap(item) }, hold: hold(item))
                 }
             }
             .padding(.horizontal, Space.gutter)

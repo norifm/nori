@@ -4,23 +4,49 @@
   // Delete for a playlist the account may change, `editable`). A provider's (`remote`, not in the library
   // yet) has the cloud before its line, as Android's. Opened, it tells `onopen`. `mosaic`: covers drawn as a
   // mix's in place of its own (a playlist's whose source gives none, nori's own).
+  import { fade } from "svelte/transition";
+  import { still } from "./motion";
   import { itemMark } from "../state/menus";
   import type { Kept, Profile, Whole } from "../state/types";
   import Cover from "./Cover.svelte";
   import Icon from "./Icon.svelte";
 
-  let { href, kind, id, cover, mosaic = [], title, sub = "", round = false, fallback = "music-note", editable = false, remote = false, kept, mark, onopen }: { href: string; kind: Whole; id: string; cover?: string; mosaic?: string[]; title: string; sub?: string; round?: boolean; fallback?: string; editable?: boolean; remote?: boolean; kept: Kept; /** The profile it comes from, where the core marks it. */ mark?: Profile; onopen?: () => void } = $props();
+  let { stationary = false, href, kind, id, cover, mosaic = [], title, sub = "", round = false, fallback = "music-note", editable = false, remote = false, kept, mark, onopen }: { stationary?: boolean; href: string; kind: Whole; id: string; cover?: string; mosaic?: string[]; title: string; sub?: string; round?: boolean; fallback?: string; editable?: boolean; remote?: boolean; kept: Kept; /** The profile it comes from, where the core marks it. */ mark?: Profile; onopen?: () => void } = $props();
   let icon = $derived(remote ? "cloud-download" : "");
+  const dissolve = (node: Element) => fade(node, { duration: still() ? 0 : 220 });
 </script>
 
-<a class="card" class:round {href} onclick={onopen} {...itemMark(kind, id, { title, line: sub, cover: mosaic[0] ?? cover }, kept, editable)}>
+<a class="card" class:stationary class:round {href} onclick={onopen} {...itemMark(kind, id, { title, line: sub, cover: mosaic[0] ?? cover }, kept, editable)}>
+  {#if stationary}
+    {#key JSON.stringify([cover, mosaic, title, sub, icon, mark?.id])}
+      <div class="face" out:dissolve>{@render face()}</div>
+    {/key}
+  {:else}
+    {@render face()}
+  {/if}
+</a>
+
+{#snippet face()}
   <Cover src={cover} {mosaic} {round} radius="var(--r-card)" {fallback} {mark} />
   <span class="title" class:clip={!round}>{#if icon && !sub}<Icon name={icon} inline />{/if}{title}</span>
   {#if sub}<span class="sub clip">{#if icon}<Icon name={icon} inline />{/if}{sub}</span>{/if}
-</a>
+{/snippet}
 
 <style>
-  .card {
+  .card.stationary {
+    position: relative;
+  }
+  /* Svelte makes the outgoing face inert. Keep it over the opaque new one
+     from the first frame so the page never shows through the blend. */
+  .face:global([inert]) {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    background: var(--page);
+    pointer-events: none;
+  }
+  .card,
+  .face {
     display: flex;
     flex-direction: column;
     min-width: 0;

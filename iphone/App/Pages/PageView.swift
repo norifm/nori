@@ -205,7 +205,7 @@ struct PageView<Top: View, Lead: View>: View {
             case .about: about(section)
             case .names: names(section)
             case .columns: SongColumns(songs: section.items, width: width, play: { tapped($0, section) }, menu: { hold($0)?() })
-            case .tiles: Tiles(items: section.items, tap: { tapped($0, section) }, hold: hold)
+            case .tiles: Tiles(home: page.kind == NORI_PAGE_HOME, items: section.items, tap: { tapped($0, section) }, hold: hold)
             case .grid: grid(section, width: width)
             case .cells: cells(section)
             case .timeline: Timeline(decades: section.items) { tapped($0, section) }
@@ -381,7 +381,7 @@ struct PageView<Top: View, Lead: View>: View {
         let rows = s.key == "artistRow", side: CGFloat = rows ? 112 : page.kind == NORI_PAGE_STARRED ? 120 : s.items.first?.kind == "artist" ? 96 : 136
         return ScrollView(.horizontal, showsIndicators: false) {
             LazyHStack(alignment: .top, spacing: 12) {
-                ForEach(Array(s.items.enumerated()), id: \.offset) { _, item in card(item, item.kind == "mix" ? 142 : side, dated: rows, among: s.items.first?.kind != "artist") }
+                ForEach(Array(s.items.enumerated()), id: \.offset) { _, item in card(item, item.kind == "mix" ? 142 : side, dated: rows, among: s.items.first?.kind != "artist", home: page.kind == NORI_PAGE_HOME) }
             }
             .padding(.horizontal, Space.gutter)
             .scrollTargetLayout()
@@ -430,8 +430,10 @@ struct PageView<Top: View, Lead: View>: View {
         nori_ios_play_collection(CollectionMenu.kind(item), item.ref, 0)
     }
 
-    private func card(_ item: Item, _ side: CGFloat, dated: Bool = false, among: Bool = false) -> some View {
-        Card(item: item, side: side, dated: dated, among: among).held(tap: { tapped(item, nil) }, hold: hold(item)).disabled(item.disabled)
+    private func card(_ item: Item, _ side: CGFloat, dated: Bool = false, among: Bool = false, home: Bool = false) -> some View {
+        Card(item: item, side: side, dated: dated, among: among)
+            .homeSlot(item, enabled: home)
+            .held(tap: { tapped(item, nil) }, hold: hold(item)).disabled(item.disabled)
     }
 
     /// A playlist's songs are enough to turn around or look through.
