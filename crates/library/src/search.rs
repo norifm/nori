@@ -7,6 +7,7 @@ use std::hash::Hash;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub(crate) use nori_model::letters::fold;
+use nori_model::letters::{is_apostrophe, is_filler, song_words, telling_words};
 use nori_model::{is_provider_id, Album, Playlist, SearchResult, Song};
 
 /// No song, album, artist or playlist.
@@ -51,14 +52,20 @@ fn keep_first_of_each(result: &mut SearchResult) {
     keep_first(&mut result.playlists);
 }
 
-/// The answer ordered around its top song, as a music app's search reads: songs whose title and artist
-/// answer every word of `query` first, the most played of them first; then the top song's artists and
-/// album lead the others (the album added when the answer lacks it: a search for a song's title finds
-/// singles named so before the record it is on), that artist's other albums next, then albums named as
-/// asked. Ties keep the source's order, which a provider such as YouTube ranks by popularity itself.
+/// The answer ordered as a music app's search reads: the songs that answer first ([`relevance::arrange`]);
+/// the album or artist asked for by name leads its kind; then the top song's artists and album lead the
+/// others (the album added when the answer lacks it: a search for a song's title finds singles named so
+/// before the record it is on), that artist's other albums next, then albums named as asked. Ties keep the
+/// source's order, which a provider such as YouTube ranks by popularity itself.
 pub fn ranked(mut r: SearchResult, query: &str) -> SearchResult {
     let mut q = QueryWords::new(query);
-    r.songs.sort_by_cached_key(|s| (!q.matches(&s.title, &s.artist), Reverse(s.play_count)));
+    r.playlists.sort_by_cached_key(|p| Reverse(q.playlist_score(&p.name)));
+    if q.words.is_empty() {
+        r.songs.sort_by_key(|s| Reverse(s.play_count));
+        return r;
+    }
+    let answered = crate::relevance::arrange(&mut r, query);
+    answered.prune(&mut r);
     let top = r.songs.first();
     let top_source = top.and_then(|s| s.source.as_deref());
     let top_album = top.and_then(|s| s.album_id.as_deref());
@@ -70,20 +77,28 @@ pub fn ranked(mut r: SearchResult, query: &str) -> SearchResult {
         !id.is_empty() && source.as_deref() == top_source && top.is_some_and(|s| s.artist_id.as_deref() == Some(id) || s.artists.iter().any(|a| a.id == id))
     };
     r.albums.sort_by_cached_key(|a| {
-        let place = if is_top_album(a) {
-            0
-        } else if a.artist_id.as_deref().is_some_and(|id| by_top(&a.source, id)) {
-            1
-        } else if q.matches(&a.name, "") {
-            2
-        } else {
-            3
+        let place = match () {
+            _ if answered.is_album(a) => 0,
+            _ if is_top_album(a) => 1,
+            _ if a.artist_id.as_deref().is_some_and(|id| by_top(&a.source, id)) => 2,
+            _ if answered.in_album(a) => 3,
+            _ => 4,
         };
         (place, Reverse(a.play_count))
     });
-    r.artists.sort_by_cached_key(|a| (!by_top(&a.source, &a.id), !q.matches(&a.name, "")));
-    r.playlists.sort_by_cached_key(|p| Reverse(q.playlist_score(&p.name)));
+    r.artists.sort_by_cached_key(|a| (!answered.is_artist(a), !by_top(&a.source, &a.id), !answered.in_artist(a)));
     r
+}
+
+/// `query` with only the words that tell the song, for a server that found nothing: one that wants every word
+/// in its tags finds no "Bohemian Rhapsody by Queen (Official Video)". None when it says nothing else.
+pub fn plainer(query: &str) -> Option<String> {
+    let song = song_words(query);
+    let kept: Vec<&str> = query.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '[' | ']')).filter(|part| {
+        let words = nori_model::letters::words(part);
+        !words.is_empty() && words.iter().all(|w| song.contains(w))
+    }).collect();
+    (!kept.is_empty() && kept.len() < query.split_whitespace().count()).then(|| kept.join(" "))
 }
 
 /// Playlists whose name matches `query` (accent- and case-insensitive, word-prefix or substring),
@@ -140,15 +155,14 @@ struct QueryWords {
 
 impl QueryWords {
     fn new(query: &str) -> Self {
-        let words = query.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(folded).collect();
-        Self { words, text: String::new() }
+        Self { words: telling_words(query), text: String::new() }
     }
 
     fn append(&mut self, text: &str) {
         if text.is_ascii() {
-            self.text.extend(text.bytes().map(|b| if b.is_ascii_alphanumeric() { b.to_ascii_lowercase() as char } else { ' ' }));
+            self.text.extend(text.bytes().filter(|&b| !is_apostrophe(b.into())).map(|b| if b.is_ascii_alphanumeric() { b.to_ascii_lowercase() as char } else { ' ' }));
         } else {
-            self.text.extend(text.chars().map(|c| if c.is_alphanumeric() { fold(c) } else { ' ' }));
+            self.text.extend(text.chars().filter(|&c| !is_apostrophe(c)).map(|c| if c.is_alphanumeric() { fold(c) } else { ' ' }));
         }
     }
 
@@ -170,7 +184,7 @@ impl QueryWords {
     fn answering(&mut self, name: &str) -> u8 {
         if self.words.is_empty() || !self.matches(name, "") {
             0
-        } else if self.text.split_ascii_whitespace().eq(self.words.iter()) {
+        } else if self.text.split_ascii_whitespace().eq(self.words.iter()) || self.text.split_ascii_whitespace().filter(|w| !is_filler(w)).eq(self.words.iter()) {
             3
         } else {
             2
@@ -415,11 +429,14 @@ impl Session {
     /// a page adds something, short or not: octo-fiesta merges its library's page with its providers' and
     /// drops the provider songs it has downloaded, so a page short of the size need not be the last. The
     /// end is a page that adds nothing: an empty one, or a server that answers every offset with its
-    /// first page (stock octo-fiesta) repeating it.
-    pub fn more_found(&mut self, kind: SearchKind, offset: i32, page: SearchResult) {
+    /// first page (stock octo-fiesta) repeating it. A provider pads its later pages too: rows the first page
+    /// would have dropped are not added, so a page of nothing else is also the end.
+    pub fn more_found(&mut self, kind: SearchKind, offset: i32, mut page: SearchResult) {
         let size = page_size(kind);
         self.failures = 0;
+        let query = self.query().to_string();
         let Answer::Server(r) = &mut self.answer else { return };
+        crate::relevance::prune_page(&mut page, r, &query);
         let added = match kind {
             SearchKind::Songs => append_new(&mut r.songs, page.songs),
             SearchKind::Albums => append_new(&mut r.albums, page.albums),
@@ -596,20 +613,22 @@ pub const SHELF_MOST: usize = 10;
 
 /// The results page of `r` (ranked already, [`ranked`]) for `query`. The top result is the top song,
 /// unless an artist, album or playlist answers the query better by its name than the song does by its
-/// title (a song that answers only with its artist's name counts 1): then the first that answers best,
+/// title (a song that answers only with its artist's name counts 1; a title or an album's name said together
+/// with its artist is as good as the name alone): then the first that answers best,
 /// artists before albums before playlists. With nothing answering it is still the top song, or the first
 /// of the other kinds.
 pub fn search_layout(r: &SearchResult, query: &str) -> SearchLayout {
     let mut q = QueryWords::new(query);
+    let named = crate::relevance::Query::new(query);
     let song = r.songs.first().map(|s| {
         let by_title = q.answering(&s.title);
-        let score = if by_title > 0 { by_title } else if !q.words.is_empty() && q.matches(&s.title, &s.artist) { 1 } else { 0 };
+        let score = if named.names(&s.title, &s.artist) { 3 } else if by_title > 0 { by_title } else if !q.words.is_empty() && q.matches(&s.title, &s.artist) { 1 } else { 0 };
         (score, SearchItem { kind: SearchKind::Songs, at: 0 })
     });
     let mut best = |names: &mut dyn Iterator<Item = &str>| names.enumerate().map(|(i, n)| (q.answering(n), i)).max_by_key(|&(score, i)| (score, Reverse(i)));
     let others = [
         (SearchKind::Artists, best(&mut r.artists.iter().map(|a| a.name.as_str()))),
-        (SearchKind::Albums, best(&mut r.albums.iter().map(|a| a.name.as_str()))),
+        (SearchKind::Albums, r.albums.iter().position(|a| named.names(&a.name, &a.artist)).map(|i| (3, i)).or(best(&mut r.albums.iter().map(|a| a.name.as_str())))),
         (SearchKind::Playlists, best(&mut r.playlists.iter().map(|p| p.name.as_str()))),
     ];
     let better = others
@@ -764,6 +783,23 @@ mod tests {
     }
 
     #[test]
+    fn a_page_of_what_was_not_asked_for_is_the_end() {
+        let size = page_size(SearchKind::Songs);
+        let mut s = Session { text: "da funk daft punk".into(), ..Default::default() };
+        let page = |rows: &[(&str, &str)], from: usize| SearchResult { songs: rows.iter().enumerate().map(|(i, (title, artist))| Song { id: format!("p{}", from + i), title: title.to_string(), artist: artist.to_string(), ..Default::default() }).collect(), ..Default::default() };
+        s.answered(search_ranked(page(&[("Da Funk", "Daft Punk"), ("Funk", "Somebody")], 0), "da funk daft punk"), [size as usize, 0]);
+        let titles = |s: &Session| s.view().answer.result().unwrap().songs.iter().map(|s| s.title.clone()).collect::<Vec<_>>();
+        assert_eq!(titles(&s), ["Da Funk"]);
+        s.more_to_ask(SearchKind::Songs);
+        s.more_found(SearchKind::Songs, size, page(&[("Funky Town", "Else"), ("Da Funk (Live)", "Daft Punk")], 10));
+        assert_eq!(titles(&s), ["Da Funk", "Da Funk (Live)"]);
+        assert_eq!(s.more_to_ask(SearchKind::Songs), Some((2 * size, size)));
+        s.more_found(SearchKind::Songs, 2 * size, page(&[("Uptown Funk", "Else")], 20));
+        assert_eq!(titles(&s).len(), 2);
+        assert!(s.view().more_to_load.is_empty());
+    }
+
+    #[test]
     fn an_empty_page_ends_the_paging_and_a_failed_one_is_asked_again() {
         let size = page_size(SearchKind::Songs);
         let n = size as usize;
@@ -799,6 +835,11 @@ mod tests {
         assert_eq!(top(&rap, "rap god"), Some((Songs, 0)), "a title as good as a name: the song");
         let side = answer(&[("Far Song One", "Nori")], &[], &["Near", "Far Side"], &["Far Side Mix"]);
         assert_eq!(top(&side, "far side"), Some((Albums, 1)), "the album named so, wherever it is in its list");
+        let asked = answer(&[("Sleepless (feat. L.O.U.)", "Pan-Pot")], &["Pan-Pot"], &[], &["Pan-Pot - Sleepless and others"]);
+        assert_eq!(top(&asked, "sleepless pan-pot"), Some((Songs, 0)), "the song and its artist before a playlist with the words");
+        let mut album = answer(&[("Let It Happen", "Tame Impala")], &["Tame Impala"], &["The Slow Rush", "Currents"], &["Currents Tame Impala mix"]);
+        album.albums[1].artist = "Tame Impala".into();
+        assert_eq!(top(&album, "currents tame impala"), Some((Albums, 1)));
         let mix = answer(&[("Chill", "x")], &[], &[], &["Morning Chill", "Chill Mix"]);
         assert_eq!(top(&mix, "chill mix"), Some((Playlists, 1)));
         let fuzzy = answer(&[], &["Somebody"], &["Something"], &[]);
@@ -1004,9 +1045,10 @@ mod tests {
             artist_id: Some(artist.0.into()),
             album_id: Some(album.into()),
             play_count: plays,
+            created: Some("2025".into()),
             ..Default::default()
         };
-        let album = |id: &str, name: &str, artist: &str, plays: u32| Album { id: id.into(), name: name.into(), artist_id: Some(artist.into()), play_count: plays, ..Default::default() };
+        let album = |id: &str, name: &str, artist: &str, plays: u32| Album { id: id.into(), name: name.into(), artist_id: Some(artist.into()), play_count: plays, created: Some("2025".into()), ..Default::default() };
         let artist = |id: &str, name: &str| Artist { id: id.into(), name: name.into(), ..Default::default() };
         let eminem = ("em", "Eminem");
         let r = SearchResult {
@@ -1058,7 +1100,15 @@ mod tests {
 
         // A query naming the artist and the song finds it by both.
         let r = ranked(SearchResult { songs: vec![song("cover", "Eminem Rap God karaoke", ("k", "Karaoke"), "k", 0), song("real", "Rap God", eminem, "mmlp2", 0)], ..Default::default() }, "eminem rap god");
-        assert_eq!(ids(&r.songs, |s| &s.id), ["cover", "real"], "equally answered: the source's order");
+        assert_eq!(ids(&r.songs, |s| &s.id), ["real", "cover"], "the named artist's own first");
+    }
+
+    #[test]
+    fn a_plainer_query_keeps_what_tells_the_song() {
+        assert_eq!(plainer("Bohemian Rhapsody by Queen (Official Video)").as_deref(), Some("Bohemian Rhapsody Queen"));
+        assert_eq!(plainer("Don't Stop Me Now - Remastered 2011").as_deref(), Some("Don't Stop Me Now"));
+        assert_eq!(plainer("dawid podsiadło"), None);
+        assert_eq!(plainer("the"), None);
     }
 
     #[test]

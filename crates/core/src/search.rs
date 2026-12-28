@@ -250,6 +250,14 @@ impl SearchSession {
                 }
             };
             let Page::Found { mut v } = page else { return Ok::<_, crate::transport::NetError>(None) };
+            if let Some(plainer) = plainer(&query).filter(|_| found_nothing(&v)) {
+                let read = Read::Search { query: plainer, songs: sizes.search_songs, albums: sizes.search_albums, artists: sizes.search_artists };
+                let others = client.others_for(&read);
+                // It answered once already: a failure now leaves that answer.
+                if let Ok(Page::Found { v: again }) = client.read_now_merged(read, others, None::<(fn(Page), fn(Page))>).await {
+                    v = again;
+                }
+            }
             let more = match ready {
                 Some(ready) => ready,
                 None => {
@@ -755,4 +763,23 @@ pub(crate) mod tests {
         assert!(crate::client::tests::block(c.search_playlists("mix")).is_empty());
     }
 
+    /// A server wants every word in a song's tags: with nothing found it is asked once more for the words that
+    /// tell the song.
+    #[test]
+    fn a_server_that_finds_nothing_is_asked_for_the_song_alone() {
+        let (c, net) = crate::client::tests::client(crate::client::NetProfile { url: "http://s".into(), ..Default::default() });
+        net.route("query=Bohemian%20Rhapsody%20Queen&", r#"{"subsonic-response":{"status":"ok","searchResult3":{"song":[{"id":"br","title":"Bohemian Rhapsody","artist":"Queen","duration":354}]}}}"#);
+        net.route("search3", r#"{"subsonic-response":{"status":"ok","searchResult3":{}}}"#);
+        net.route("getPlaylists", r#"{"subsonic-response":{"status":"ok","playlists":{}}}"#);
+        let found = |query: &str| {
+            let s = SearchSession::new();
+            s.typed(query.into());
+            let before = net.asked().iter().filter(|url| url.contains("search3")).count();
+            let v = crate::client::tests::block(s.ask(c.clone(), query.into())).unwrap().unwrap();
+            (v.answer.result().map_or(0, |r| r.songs.len()), net.asked().iter().filter(|url| url.contains("search3")).count() - before)
+        };
+        assert_eq!(found("Bohemian Rhapsody by Queen (Official Video)"), (1, 2));
+        assert_eq!(found("Bohemian Rhapsody Queen"), (1, 1));
+        assert_eq!(found("nothing like it"), (0, 1), "no plainer way to ask");
+    }
 }

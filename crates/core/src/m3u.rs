@@ -207,7 +207,7 @@ impl Client {
         if indexed.is_some() || !search {
             return Ok(indexed);
         }
-        if let Some(found) = pick(self.searched(import_query(e.clone()), 10).await?, &e) {
+        if let Some(found) = pick(self.searched(import_query(e.clone()), CANDIDATES).await?, &e) {
             return Ok(Some(found));
         }
         // An artist the profile spells another way: its title alone, the length telling them apart.
@@ -417,8 +417,8 @@ pub(crate) mod tests {
         let ids: Vec<Option<String>> = got.found.into_iter().map(|s| s.map(|s| s.id)).collect();
         assert_eq!((ids, got.next), (vec![Some("lib".into()), Some("srv".into()), None], None));
         let asked = fake.asked();
-        assert!(asked[0].contains("search3") && asked[0].contains("query=Planet%20Earth%20Duran%20Duran"), "{}", asked[0]);
-        assert!(asked[1].contains("query=Nowhere%20Nobody"), "{}", asked[1]);
+        assert!(asked[0].contains("search3") && asked[0].contains("query=Duran%20Duran%20Planet%20Earth"), "{}", asked[0]);
+        assert!(asked[1].contains("query=Nobody%20Nowhere"), "{}", asked[1]);
         assert!(asked[2].contains("query=Nowhere&"), "its title alone: {}", asked[2]);
         assert_eq!(asked.len(), 3);
 

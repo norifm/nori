@@ -295,7 +295,7 @@ mod tests {
         nori_ios_import_choose(1, -1);
         assert_eq!(taken(nori_ios_import_review())["rows"][1]["state"], 3);
         let query = nori_ios_import_query(0);
-        assert_eq!(unsafe { std::ffi::CStr::from_ptr(query) }.to_str().unwrap(), "One Band");
+        assert_eq!(unsafe { std::ffi::CStr::from_ptr(query) }.to_str().unwrap(), "Band One");
         unsafe { crate::nori_ios_free(query) };
     }
 }

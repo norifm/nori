@@ -932,19 +932,91 @@ fn fts_query(q: &str) -> Option<String> {
     (!out.is_empty()).then_some(out)
 }
 
-/// The best `limit` matches of each kind. One ranked pass over all kinds, loading only the rows kept.
+/// The most spellings of one word the index is asked for.
+const SPELLINGS: usize = 24;
+
+/// An FTS query for words the index does not hold as typed: without those that do not tell the song
+/// ([`nori_model::letters::song_words`]), each word as any the index has that is a slip of the finger away or differs by a letter the
+/// tokenizer keeps ("podsiadlo", "Podsiadło"), and words run together or apart ("acdc", "AC/DC").
+/// It reads the index's whole vocabulary, 30 ms for 100,000 songs on a laptop: only for a search that found
+/// nothing.
+fn forgiving_query(c: &Connection, query: &str) -> rusqlite::Result<Option<String>> {
+    use nori_model::letters::{fold, misspelled, song_words};
+    let words = song_words(query);
+    if words.is_empty() {
+        return Ok(None);
+    }
+    c.execute_batch("CREATE VIRTUAL TABLE IF NOT EXISTS temp.fts_words USING fts5vocab(main, fts, row)")?;
+    // How far from what was typed, and the index's word.
+    let mut near: Vec<Vec<(usize, String)>> = vec![Vec::new(); words.len()];
+    let last = words.len() - 1;
+    let mut st = c.prepare_cached("SELECT term FROM temp.fts_words")?;
+    let mut rows = st.query([])?;
+    let mut folded = String::new();
+    while let Some(r) = rows.next()? {
+        // The tokenizer cuts no letter in two, but a damaged file can.
+        let Ok(term) = r.get_ref(0)?.as_str() else { continue };
+        folded.clear();
+        folded.extend(term.chars().map(fold));
+        for (i, w) in words.iter().enumerate() {
+            let apart = match folded.starts_with(w.as_str()) {
+                // Found as typed.
+                true if term.starts_with(w.as_str()) => None,
+                true => Some(0),
+                false => misspelled(w, &folded, i == last),
+            };
+            if let Some(apart) = apart {
+                near[i].push((apart, term.to_string()));
+            }
+        }
+    }
+    let any_of = |i: usize, w: &str| {
+        let mut any = format!("\"{w}\"*");
+        for (at, _) in w.char_indices().skip(1) {
+            any.push_str(&format!(" OR \"{} {}\"", &w[..at], &w[at..]));
+        }
+        let mut spelled = near[i].clone();
+        spelled.sort();
+        spelled.iter().take(SPELLINGS).for_each(|(_, term)| any.push_str(&format!(" OR \"{term}\"")));
+        format!("({any})")
+    };
+    let each: Vec<String> = words.iter().enumerate().map(|(i, w)| any_of(i, w)).collect();
+    let mut all = format!("({})", each.join(" AND "));
+    // "black pink" for "BLACKPINK".
+    for i in 0..last {
+        let joined = format!("\"{}{}\"*", words[i], words[i + 1]);
+        let with: Vec<&str> = each[..i].iter().map(String::as_str).chain([joined.as_str()]).chain(each[i + 2..].iter().map(String::as_str)).collect();
+        all.push_str(&format!(" OR ({})", with.join(" AND ")));
+    }
+    Ok(Some(all))
+}
+
+/// The best `limit` matches of each kind: what holds every word, what is played often before what only holds
+/// them as well. When nothing does, what the words may have been meant for ([`forgiving_query`]).
 pub fn search(c: &Connection, query: &str, limit: u32) -> rusqlite::Result<SearchResult> {
     let Some(q) = fts_query(query).filter(|_| limit > 0) else { return Ok(SearchResult::default()) };
+    let kept = hits(c, &q, limit)?;
+    if !kept.is_empty() {
+        return kept.load(c, limit);
+    }
+    match forgiving_query(c, query)? {
+        Some(q) => hits(c, &q, limit)?.load(c, limit),
+        None => Ok(SearchResult::default()),
+    }
+}
+
+/// The candidates of each kind for the FTS query `q`, in one ranked pass over all kinds.
+fn hits(c: &Connection, q: &str, limit: u32) -> rusqlite::Result<SearchHits> {
     let mut kept = SearchHits::default();
-    let mut st = c.prepare_cached("SELECT i.rowid, i.kind FROM fts JOIN items i ON i.rowid = fts.rowid WHERE fts MATCH ?1 AND i.server = sid() ORDER BY rank")?;
-    let mut rows = st.query([&q])?;
+    let mut st = c.prepare_cached("SELECT i.rowid, i.kind, rank, i.play_count FROM fts JOIN items i ON i.rowid = fts.rowid WHERE fts MATCH ?1 AND i.server = sid() ORDER BY rank")?;
+    let mut rows = st.query([q])?;
     let mut left = Undecodable::new("search");
     while let Some(r) = rows.next()? {
         if left.kept(kept.keep(r, limit))? == Some(true) {
             break;
         }
     }
-    kept.load(c)
+    Ok(kept)
 }
 
 /// One result per indexed source, in `sources` order. None when the sources must be searched separately.
@@ -957,48 +1029,71 @@ pub fn search_sources(c: &mut Connection, sources: &[&str], query: &str, limit: 
     if tx.prepare_cached("SELECT 1 FROM sqlite_schema WHERE name='sqlite_stat1'")?.exists([])? {
         return Ok(None);
     }
-    let mut kept = vec![SearchHits::default(); sources.len()];
-    let mut remaining = sources.len();
-    {
-        let mut st = tx.prepare_cached(
-            "WITH members AS MATERIALIZED (SELECT key, value FROM json_each(?2))
-             SELECT i.rowid, i.kind, m.key FROM fts JOIN items i ON i.rowid = fts.rowid
-             CROSS JOIN members m ON m.value = i.server WHERE fts MATCH ?1 ORDER BY rank",
-        )?;
-        let mut rows = st.query(params![q, serde_json::to_string(sources).expect("profile ids are strings")])?;
-        let mut left = Undecodable::new("search");
-        while let Some(r) = rows.next()? {
-            let member = r.get::<_, i64>(2)? as usize;
-            if left.kept(kept[member].keep(r, limit))? == Some(true) {
-                remaining -= 1;
-                if remaining == 0 {
-                    break;
-                }
-            }
+    let mut kept = source_hits(&tx, sources, &q, limit)?;
+    // A source that holds the words as typed answers for all of them.
+    if kept.iter().all(SearchHits::is_empty) {
+        if let Some(q) = forgiving_query(&tx, query)? {
+            kept = source_hits(&tx, sources, &q, limit)?;
         }
     }
-    let found = kept.into_iter().map(|hits| hits.load(&tx)).collect::<rusqlite::Result<_>>()?;
+    let found = kept.into_iter().map(|hits| hits.load(&tx, limit)).collect::<rusqlite::Result<_>>()?;
     tx.commit()?;
     Ok(Some(found))
 }
 
+/// [`hits`] of each of `sources`.
+fn source_hits(c: &Connection, sources: &[&str], q: &str, limit: u32) -> rusqlite::Result<Vec<SearchHits>> {
+    let mut kept = vec![SearchHits::default(); sources.len()];
+    let mut remaining = sources.len();
+    let mut st = c.prepare_cached(
+        "WITH members AS MATERIALIZED (SELECT key, value FROM json_each(?2))
+         SELECT i.rowid, i.kind, rank, i.play_count, m.key FROM fts JOIN items i ON i.rowid = fts.rowid
+         CROSS JOIN members m ON m.value = i.server WHERE fts MATCH ?1 ORDER BY rank",
+    )?;
+    let mut rows = st.query(params![q, serde_json::to_string(sources).expect("profile ids are strings")])?;
+    let mut left = Undecodable::new("search");
+    while let Some(r) = rows.next()? {
+        let member = r.get::<_, i64>(4)? as usize;
+        if left.kept(kept[member].keep(r, limit))? == Some(true) {
+            remaining -= 1;
+            if remaining == 0 {
+                break;
+            }
+        }
+    }
+    Ok(kept)
+}
+
+/// How many candidates of a kind are weighed for each one kept.
+const CANDIDATES: usize = 4;
+
+/// The rows of each kind that match, by how well (lower is better).
 #[derive(Clone, Default)]
 struct SearchHits {
-    kinds: [Vec<i64>; 3],
+    kinds: [Vec<(f64, i64)>; 3],
 }
 
 impl SearchHits {
+    fn is_empty(&self) -> bool {
+        self.kinds.iter().all(Vec::is_empty)
+    }
+
     /// True only on the row that fills the last kind.
     fn keep(&mut self, r: &rusqlite::Row, limit: u32) -> rusqlite::Result<bool> {
         let kind: i64 = r.get(1)?;
-        let limit = limit as usize;
-        let Some(rows) = self.kinds.get_mut(kind as usize).filter(|k| k.len() < limit) else { return Ok(false) };
-        rows.push(r.get(0)?);
-        Ok(rows.len() == limit && self.kinds.iter().all(|k| k.len() == limit))
+        let most = limit as usize * CANDIDATES;
+        let Some(rows) = self.kinds.get_mut(kind as usize).filter(|k| k.len() < most) else { return Ok(false) };
+        // Text alone cannot tell the song everyone means from one that repeats its words.
+        let plays = r.get::<_, Option<i64>>(3).ok().flatten().unwrap_or(0).max(0);
+        rows.push((r.get::<_, f64>(2)? - f64::from((plays + 1).ilog2().min(8)) / 2.0, r.get(0)?));
+        Ok(rows.len() == most && self.kinds.iter().all(|k| k.len() == most))
     }
 
-    fn load(self, c: &Connection) -> rusqlite::Result<SearchResult> {
-        let [artists, albums, songs] = self.kinds;
+    fn load(self, c: &Connection, limit: u32) -> rusqlite::Result<SearchResult> {
+        let [artists, albums, songs] = self.kinds.map(|mut rows| {
+            rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+            rows.into_iter().take(limit as usize).map(|(_, rowid)| rowid).collect::<Vec<i64>>()
+        });
         Ok(SearchResult {
             artists: load(c, items::LOAD_ARTIST, &artists, items::artist)?,
             albums: load(c, items::LOAD_ALBUM, &albums, items::album)?,
@@ -1887,6 +1982,40 @@ mod tests {
         assert_eq!(r.artists.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["r1"]);
         assert_eq!(r.albums.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["l1"]);
         assert_eq!(r.songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["s1", "s2"]);
+    }
+
+    /// Words the index does not hold as typed find what they were meant for; those it holds, only that.
+    #[test]
+    fn a_search_forgives_how_it_is_typed() {
+        let mut c = open("", "s").unwrap();
+        let songs: Vec<Song> = [
+            ("Bohemian Rhapsody", "Queen"), ("Małomiasteczkowy", "Dawid Podsiadło"), ("Don't Stop Me Now", "Queen"), ("Back in Black", "AC/DC"),
+            ("How You Like That", "BLACKPINK"), ("Rio - 2009 Remaster", "Duran Duran"), ("Love", "One"), ("Live", "Two"),
+        ].iter().enumerate().map(|(i, (title, artist))| Song { id: format!("s{i}"), title: title.to_string(), artist: artist.to_string(), ..Default::default() }).collect();
+        index(&mut c, &[], &[], &songs).unwrap();
+        for (query, title) in [
+            ("bohemian rhapsody by queen", "Bohemian Rhapsody"), ("bohemain rapsody", "Bohemian Rhapsody"), ("Bohemian Rhapsody - Remastered 2011", "Bohemian Rhapsody"),
+            ("podsiadlo", "Małomiasteczkowy"), ("malomiasteczkowy dawid podsiadlo", "Małomiasteczkowy"), ("podsia", "Małomiasteczkowy"),
+            ("dont stop me now", "Don't Stop Me Now"), ("acdc back in black", "Back in Black"), ("black pink how you like that", "How You Like That"), ("queen bohemian rahps", "Bohemian Rhapsody"),
+        ] {
+            let found: Vec<String> = search(&c, query, 5).unwrap().songs.into_iter().map(|s| s.title).collect();
+            assert_eq!(found, [title], "{query}");
+            let grouped = search_sources(&mut c, &["s", "other"], query, 5).unwrap().unwrap();
+            assert_eq!(grouped.iter().map(|r| r.songs.len()).collect::<Vec<_>>(), [1, 0], "{query}");
+        }
+        assert_eq!(search(&c, "love", 5).unwrap().songs.len(), 1, "found as typed: not its neighbors");
+        for nothing in ["metallica one", "zzzz", "\"", "the", "NEAR(a b)"] {
+            assert!(search(&c, nothing, 5).unwrap().songs.is_empty(), "{nothing}");
+        }
+    }
+
+    #[test]
+    fn a_song_played_often_is_found_before_one_that_repeats_the_words() {
+        let mut c = open("", "s").unwrap();
+        let mut songs: Vec<Song> = (0..40).map(|i| Song { id: format!("s{i}"), title: "Queen Queen".into(), artist: "Queen".into(), ..Default::default() }).collect();
+        songs.push(Song { id: "played".into(), title: "Under Pressure and other words".into(), artist: "Queen".into(), play_count: 40, ..Default::default() });
+        index(&mut c, &[], &[], &songs).unwrap();
+        assert_eq!(search(&c, "queen", 20).unwrap().songs[0].id, "played");
     }
 
     /// A row whose value is not of its column's kind (as a damaged file SQLite still reads leaves it) is

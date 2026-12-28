@@ -272,10 +272,17 @@ pub fn bare_title(title: &str) -> String {
     if words_of(&bare).is_empty() { title.trim().to_string() } else { bare }
 }
 
-/// What to search for an entry's song: its bare title and artist.
+/// What a title adds that names a remix: "Boris Brejcha Remix" of "In This World - Boris Brejcha Remix".
+fn remix(title: &str) -> Option<&str> {
+    let added = title.split_once(" - ").map(|(_, after)| after).or_else(|| title.split_once(['(', '[']).map(|(_, after)| after.trim_end_matches([')', ']'])))?;
+    words_of(added).split(' ').any(|w| w == "remix").then_some(added)
+}
+
+/// What to search for an entry's song: its artist and bare title, and the remix it is, if one. The artist
+/// first: YouTube Music finds a rare name more surely so.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn import_query(entry: M3uEntry) -> String {
-    format!("{} {}", bare_title(&entry.title), entry.artist).trim().to_string()
+    format!("{} {} {}", entry.artist, bare_title(&entry.title), remix(&entry.title).unwrap_or_default()).trim().to_string()
 }
 
 /// How a song's length may differ from an entry's for it to name it by an artist spelled another way
@@ -366,16 +373,31 @@ enum Fit {
     Title,
     /// That title and the entry's length, by an artist spelled another way ([`alike`]).
     Length,
+    /// Someone's upload called by its artist and title, of the entry's length ([`uploaded`]).
+    Upload,
+}
+
+/// The artist and the title in an upload's name: "Kaufmann - Thank You Evan".
+fn uploaded(title: &str) -> Option<(&str, &str)> {
+    [" - ", " – ", " — "].iter().find_map(|apart| title.split_once(apart))
+}
+
+/// Whether `s` is an upload called by the entry's artist and title.
+fn uploads(s: &Song, e: &M3uEntry) -> bool {
+    uploaded(&s.title).is_some_and(|(artist, title)| {
+        core_title(title) == core_title(&e.title) && alike(&Song { artist: artist.into(), ..Default::default() }, &e.artist)
+    })
 }
 
 fn fit(s: &Song, e: &M3uEntry) -> Option<Fit> {
+    let close = |d: u32| (s.duration as i64 - d as i64).abs() <= LENGTH_SLACK_S;
     if core_title(&s.title) != core_title(&e.title) {
-        return None;
+        return e.duration_s.filter(|&d| close(d) && uploads(s, e)).map(|_| Fit::Upload);
     }
     match (e.artist.trim().is_empty() || by(s, &e.artist), e.duration_s) {
         (true, _) if same(&s.title, &e.title) => Some(Fit::Exact),
         (true, _) => Some(Fit::Title),
-        (false, Some(d)) if (s.duration as i64 - d as i64).abs() <= LENGTH_SLACK_S && alike(s, &e.artist) => Some(Fit::Length),
+        (false, Some(d)) if close(d) && alike(s, &e.artist) => Some(Fit::Length),
         _ => None,
     }
 }
@@ -500,7 +522,14 @@ mod tests {
         assert_eq!(pick(vec![joint], &entry("Why", "Annie Lennox", None)).map(|s| s.id).as_deref(), Some("joint"), "one artist of several");
         let order: Vec<String> = ranked(found.clone(), &entry("Rio - 2009 Remaster", "Duran Duran", Some(333))).into_iter().map(|s| s.id).collect();
         assert_eq!(order, ["lib", "long", "ext", "live", "other"], "named ones best first, then the rest as searched");
-        assert_eq!(import_query(entry("Rio - 2009 Remaster", "Duran Duran", None)), "Rio Duran Duran");
+        for (title, artist, query) in [
+            ("Rio - 2009 Remaster", "Duran Duran", "Duran Duran Rio"),
+            ("In This World - Boris Brejcha Remix", "Moby", "Moby In This World Boris Brejcha Remix"),
+            ("Phobos (Pan-Pot Remix)", "Stephan Bodzin", "Stephan Bodzin Phobos Pan-Pot Remix"),
+            ("Rio", "", "Rio"),
+        ] {
+            assert_eq!(import_query(entry(title, artist, None)), query);
+        }
 
         // A library names a song with what the store leaves out, and the other way round.
         for (title, artist, duration, library_title, library_artist) in [
@@ -529,6 +558,11 @@ mod tests {
         for (artist, theirs) in [("Pink Floid", "Pink Floyd"), ("P!nk", "Pink"), ("Linkin Park", "Linkin Park feat. JAY-Z"), ("Linkin Park", "JAY-Z & Linkin Park"), ("Beatles", "The Beatles")] {
             let found = vec![song("it", "Numb", theirs, 200, false)];
             assert_eq!(pick(found, &entry("Numb", artist, Some(200))).map(|s| s.id).as_deref(), Some("it"), "{artist} as {theirs}");
+        }
+        // A label's or a fan's upload carries the artist in its title; one of another length is a mix or a clip.
+        for (title, duration, is) in [("Kaufmann - Thank You Evan", 269, true), ("Kaufmann (DE) – Thank You Evan (Original Mix)", 268, true), ("Kaufmann - Thank You Evan", 90, false), ("Someone - Thank You Evan", 268, false)] {
+            let found = vec![song("up", title, "Spectrum", duration, false)];
+            assert_eq!(pick(found, &entry("Thank You Evan", "Kaufmann (DE)", Some(268))).is_some(), is, "{title}");
         }
         let versions = vec![song("live", "Dogs (Live)", "Pink Floyd", 1000, false), song("studio", "Dogs", "Pink Floyd", 1000, false)];
         assert_eq!(pick(versions.clone(), &entry("Dogs - Live at Wembley", "Pink Floyd", None)).map(|s| s.id).as_deref(), Some("live"), "live as the entry is");
