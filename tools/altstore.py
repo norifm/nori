@@ -5,8 +5,7 @@
   tools/altstore.py NEW.ipa OUT.json --previous OLD.json   # keep the versions already in OLD.json
 
 AltStore refuses an app whose permissions differ from its source's, so everything about the app is read
-from the .ipa itself: its Info.plist, its extensions' and the entitlements signed into them. Reading those
-needs macOS's codesign, as building the .ipa does.
+from the .ipa itself: its Info.plist, its extensions' and the entitlements signed into them.
 """
 
 from __future__ import annotations
@@ -15,7 +14,7 @@ import argparse
 import datetime
 import json
 import plistlib
-import subprocess
+import struct
 import sys
 import tempfile
 import zipfile
@@ -40,8 +39,23 @@ def info(bundle: Path) -> dict:
 
 def entitlements(bundle: Path) -> dict:
     """What the bundle's signature grants it."""
-    out = subprocess.run(["codesign", "-d", "--entitlements", "-", "--xml", str(bundle)], capture_output=True, check=True).stdout
-    return plistlib.loads(out) if out.strip() else {}
+    data = (bundle / info(bundle)["CFBundleExecutable"]).read_bytes()
+    magic, _, _, _, commands = struct.unpack_from("<5I", data)
+    if magic != 0xFEEDFACF:
+        raise ValueError(f"{bundle.name}: not a 64-bit Mach-O executable")
+    at = 32
+    for _ in range(commands):
+        command, size = struct.unpack_from("<2I", data, at)
+        if command == 0x1D:  # LC_CODE_SIGNATURE: a list of blobs, one of them the entitlements
+            start = struct.unpack_from("<I", data, at + 8)[0]
+            for index in range(struct.unpack_from(">I", data, start + 8)[0]):
+                blob = start + struct.unpack_from(">I", data, start + 16 + index * 8)[0]
+                kind, length = struct.unpack_from(">2I", data, blob)
+                if kind == 0xFADE7171:
+                    return plistlib.loads(data[blob + 8:blob + length])
+            return {}
+        at += size
+    raise ValueError(f"{bundle.name}: not signed")
 
 
 def permissions(infos: list[dict], granted: list[dict]) -> dict:

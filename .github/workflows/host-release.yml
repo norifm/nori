@@ -5,9 +5,6 @@ on:
       source:
         type: string
         default: master
-      macos_on_linux:
-        type: boolean
-        default: false
       # A version to build as instead of the source's own (a nightly's), stamped by tools/bump-version.sh.
       version:
         type: string
@@ -26,10 +23,6 @@ on:
       release:
         description: Existing release tag to attach packages to (empty builds only)
         default: ''
-      macos_on_linux:
-        description: Build Mac packages in Docker on Linux (Mac execution tests skipped)
-        type: boolean
-        default: false
 permissions:
   contents: read
 env:
@@ -38,116 +31,38 @@ env:
   NORI_SUPPORT_URL: ${{ vars.NORI_SUPPORT_URL }}
   NORI_STRIPE_KEY: ${{ vars.NORI_STRIPE_KEY }}
 jobs:
-  # Linux compiles the Mac clients in half the time: its runners have the memory for the desktop interface,
-  # and a Mac's have 7 GB. `macos` below packages and runs them. With macos_on_linux, Docker does all of it.
-  macos-compile:
+  # GitHub has few Macs: Docker compiles and packages the Mac clients on Linux, where nothing can run them.
+  macos:
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         arch: [aarch64, x86_64]
     runs-on: ubuntu-24.04
-    outputs:
-      commit: ${{ steps.source.outputs.commit }}
-    env:
-      CARGO_INCREMENTAL: '0'
     steps:
       - name: The Support page's service is set
         run: |
           test -n "$NORI_SUPPORT_URL" && test -n "$NORI_STRIPE_KEY" ||
             { echo "::error::Set the repository variables NORI_SUPPORT_URL and NORI_STRIPE_KEY: without them the apps have no Support page"; exit 1; }
       - uses: actions/checkout@v7
-        id: source
         with:
           ref: ${{ inputs.source }}
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.workflow_sha }}
           path: release-tooling
-      - name: Install Rust
-        run: |
-          rustup update stable --no-self-update && rustup default stable
-          echo "RUSTC_WRAPPER=$PWD/release-tooling/tools/sccache.sh" >> "$GITHUB_ENV"
       - name: Stamp the version
         if: inputs.version != ''
         run: tools/bump-version.sh "${{ inputs.version }}"
-      - name: Package for macOS in Docker
-        if: inputs.macos_on_linux
+      - name: Build and package the Mac clients in Docker
         env:
           PLATFORM: macos-${{ matrix.arch }}
         run: release-tooling/tools/host-release.sh --allow-untested-macos --no-test --workspace "$PWD" --platform "$PLATFORM" --output build/host-release
       - uses: actions/upload-artifact@v7
-        if: inputs.macos_on_linux
         with:
           name: host-macos-${{ matrix.arch }}
           overwrite: true
           path: build/host-release/macos-${{ matrix.arch }}/*
-          if-no-files-found: error
-      - uses: ./release-tooling/.github/actions/apt
-        if: ${{ !inputs.macos_on_linux }}
-        with:
-          packages: clang lld llvm
-      - name: Install the macOS SDK
-        if: ${{ !inputs.macos_on_linux }}
-        run: release-tooling/tools/host-release/macos-cross.sh
-      - name: Compile the clients
-        if: ${{ !inputs.macos_on_linux }}
-        env:
-          PLATFORM: macos-${{ matrix.arch }}
-        run: |
-          mkdir -p build/compiled
-          release-tooling/tools/host-release.sh --native --no-test --workspace "$PWD" --platform "$PLATFORM" --compile-into "$PWD/build/compiled"
-      - uses: actions/upload-artifact@v7
-        if: ${{ !inputs.macos_on_linux }}
-        with:
-          name: compiled-macos-${{ matrix.arch }}
-          overwrite: true
-          path: build/compiled/
-          if-no-files-found: error
-          # Long enough to run the Mac job again after a weekend without a free runner.
-          retention-days: 4
-  # One Mac for both: they are scarce, and a second one can take ten minutes to start.
-  macos:
-    needs: macos-compile
-    if: ${{ !inputs.macos_on_linux }}
-    timeout-minutes: 30
-    runs-on: macos-26
-    steps:
-      # What was compiled, should a branch have moved since.
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.macos-compile.outputs.commit }}
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ github.workflow_sha }}
-          path: release-tooling
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: compiled-macos-*
-          path: compiled
-      - name: Install Rosetta for Intel tests
-        run: sudo softwareupdate --install-rosetta --agree-to-license
-      - name: Stamp the version
-        if: inputs.version != ''
-        run: tools/bump-version.sh "${{ inputs.version }}"
-      - name: Package and verify clients
-        run: |
-          for arch in aarch64 x86_64; do
-            chmod +x compiled/compiled-macos-$arch/*
-            release-tooling/tools/host-release.sh --native --package-only --workspace "$PWD" --platform macos-$arch \
-              --binaries "$PWD/compiled/compiled-macos-$arch" --output build/host-release
-          done
-      - uses: actions/upload-artifact@v7
-        with:
-          name: host-macos-aarch64
-          overwrite: true
-          path: build/host-release/macos-aarch64/*
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v7
-        with:
-          name: host-macos-x86_64
-          overwrite: true
-          path: build/host-release/macos-x86_64/*
           if-no-files-found: error
   build:
     timeout-minutes: 90
@@ -293,9 +208,8 @@ jobs:
       - name: Test the Linux clients
         run: release-tooling/tools/host-release.sh --native --workspace "$PWD" --platform "${{ matrix.platform }}" --test-only
   publish:
-    needs: [macos-compile, macos, build, test]
-    # macos_on_linux skips the Mac job. A job GitHub cancels for lack of a runner is no failure().
-    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && github.event_name == 'workflow_dispatch' && inputs.release != '' }}
+    needs: [macos, build, test]
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.release != '' }}
     runs-on: ubuntu-22.04
     permissions:
       contents: write
@@ -303,7 +217,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: packages
-          # Not the Mac binaries before packaging, nor debug symbols.
+          # Not the debug symbols.
           pattern: host-*
           merge-multiple: true
       - env:

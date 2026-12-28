@@ -28,7 +28,7 @@ Each client needs more. Install only what you build:
 | Desktop and terminal, Windows | The MSVC build tools (Visual Studio's C++ workload) |
 | Desktop and terminal, Linux | The packages below |
 | Web client | The tools in [Build the web client](#build-the-web-client) |
-| iPhone app | macOS, Xcode and XcodeGen (`brew install xcodegen`) |
+| iPhone app | macOS, Xcode and XcodeGen (`brew install xcodegen`), or Docker on Linux |
 | Linux release packages | Docker |
 
 For Android, add the targets and `cargo-ndk`:
@@ -534,7 +534,7 @@ detects the server that `NORI_NAVIDROME_URL` proxies on the page's origin.
 
 ## Build the iPhone app
 
-You need a Mac with Xcode, [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`) and
+On Linux, `tools/iphone.sh ipa` needs only Docker. On a Mac you need Xcode, [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`) and
 the Rust targets `aarch64-apple-ios` and `aarch64-apple-ios-sim`.
 
 ```sh
@@ -1013,15 +1013,12 @@ so it stays first.
 
 ### Mac builds
 
-Linux runners compile the Mac clients against the macOS 26 SDK (`tools/host-release/macos-cross.sh`), which
-enables Liquid Glass window controls. One `macos-26` runner then builds the widgets, packages both apps,
-checks them, and runs the Apple Silicon ones. A Mac runner has 7 GB of memory and took twice as long to
-compile them.
-
-GitHub often has no free Mac, so the nightly needs none. `macos_on_linux` packages the Mac apps on Linux, and
-`tools/iphone.sh ipa` there builds the iPhone app. Both use Linux Swift and Apple's SDKs in one image
-(`tools/host-release/Dockerfile.macos`). Nothing runs those apps before they are published. Releases still use Macs.
-To try the iPhone build on a Mac, run `NORI_IPHONE_DOCKER=1 tools/iphone.sh ipa`.
+GitHub often has no free Mac, so Linux runners build and package the Mac apps, their widgets and the iPhone app.
+They use Linux Swift and Apple's SDKs in one image (`tools/host-release/Dockerfile.macos`). The macOS 26 SDK
+enables Liquid Glass window controls. The build checks each app's files, architecture and signature, but Linux
+can't start the apps. After changing how they are built, try them on a Mac and in a simulator before a release.
+To make the Linux builds on a Mac, use `--docker-macos` for the Mac apps and
+`NORI_IPHONE_DOCKER=1 tools/iphone.sh ipa` for the iPhone app.
 
 Only Xcode compiles the asset catalog and describes the app's intents to Shortcuts and widgets, so
 `iphone/Compiled` and `macos/Widgets/Metadata.appintents` hold its output. After changing `Assets.xcassets` or an
@@ -1042,8 +1039,8 @@ each change to a manifest or `Cargo.lock` would otherwise leave another copy of 
 Linux and Windows jobs pack the target directory with a 2 GiB zstd window, so copies of Rust metadata and
 code shared by test executables compress together.
 
-GitHub has few Macs, so pushes and pull requests don't run the `iphone` job. Start Checks by hand on a branch
-to run it there. The `macos-widgets` job leaves a record
+The `iphone` job is slow, so pushes and pull requests don't run it. Start Checks by hand on a branch to run it
+there. The `macos-widgets` job leaves a record
 named after the contents of every file that selects it (`tools/ci_checks.py`). A push or pull request with the same
 files skips the job for a week, so a merge doesn't repeat what its pull request built. Checks started by hand run
 every job.

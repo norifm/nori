@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[2]
 def verify_signature(binary, app=None):
     data = binary.read_bytes()
     magic, cpu, _, kind, commands = struct.unpack_from("<5I", data)
-    assert magic == 0xFEEDFACF and cpu in (0x1000007, 0x100000C) and kind == 2, "macOS executable"
+    assert magic == 0xFEEDFACF and cpu in (0x1000007, 0x100000C) and kind in (2, 6), "macOS executable or library"
     at = 32
     signature = None
     for _ in range(commands):

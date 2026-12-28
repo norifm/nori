@@ -97,7 +97,12 @@ def build_bridge(dev_dir: Path, sdk: Path, arch: str, output_dir: Path) -> Path:
 
 
 def build_icon(dest: Path) -> None:
-    """Build nori.icns from the macOS brand PNG using sips and iconutil."""
+    """Build nori.icns from the macOS brand PNG using sips and iconutil, or Pillow on Linux."""
+    if LINUX:
+        from PIL import Image
+        with Image.open(ICON_SRC) as image:
+            image.save(dest, format="ICNS")
+        return
     with tempfile.TemporaryDirectory(prefix="nori-widget-icon-") as tmp:
         iconset = Path(tmp) / "nori.iconset"
         iconset.mkdir()
