@@ -559,6 +559,7 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
         SectionId.SOURCES -> R.string.settings_section_sources
         SectionId.ASKED_ORDER -> R.string.settings_section_asked_order
         SectionId.LISTS -> R.string.settings_section_lists
+        SectionId.PLAYLISTS -> R.string.playlists
         SectionId.SEARCH -> R.string.settings_section_search
         SectionId.HISTORY -> R.string.settings_section_history
         SectionId.ONLINE -> R.string.settings_section_online
