@@ -26,6 +26,7 @@ mod macos_links;
 #[cfg(target_os = "macos")]
 mod macos_widgets;
 mod menu;
+mod mix_view;
 mod motion;
 mod pairing;
 mod session;

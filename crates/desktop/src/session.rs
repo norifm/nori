@@ -206,6 +206,7 @@ pub enum Msg {
     /// A plugin's install sheet, or why it can't be installed.
     PluginPreview(Result<nori_plugins::PluginPreview, nori_plugins::Refusal>),
     /// The plugins' lines in song `song`'s details.
+    MixPicture { request: u64, picture: Option<Box<crate::mix_view::Picture>> },
     SongInfo { song: String, groups: Vec<nori_plugins::InfoGroup> },
     /// The plugins' lines under the player's output, asked for song `song`.
     PlayerStatus { song: Option<nori_core::ItemKey>, lines: Vec<String> },

@@ -349,7 +349,7 @@ impl Planner {
     }
 
     /// Song `id`'s analysis with its lyrics' timings, from its source's rows.
-    fn analysis(&self, id: &ItemKey) -> Option<nori_player::types::TrackAnalysis> {
+    pub fn analysis(&self, id: &ItemKey) -> Option<nori_player::types::TrackAnalysis> {
         let db = self.db.rows(&id.source)?;
         let c = db.lock();
         get_with_lyrics(&c, &id.id).ok().flatten()
@@ -406,6 +406,12 @@ impl Planner {
     /// The plan out of this queue entry. None while unplanned, Some(None) for gapless.
     pub fn made(&self, seq: u64) -> Option<Option<Plan>> {
         self.state.lock().out_of(seq).map(|m| m.plan.clone())
+    }
+
+    /// A screen needs the exact pair, even when both songs occur again later in the queue.
+    pub fn mix_between(&self, from: u64, to: u64) -> Option<Plan> {
+        let state = self.state.lock();
+        state.out_of(from).filter(|m| m.pair == Some((from, to)))?.plan.clone()
     }
 
     /// Tells `told` after each plan made, from the thread that asked for it; None stops.
@@ -859,7 +865,7 @@ mod tests {
         let sung = |id: &str, rest: std::ops::Range<usize>| {
             let parts: Vec<u8> = (0..4 * Edge::LEVELS).map(|i| if i >= 3 * Edge::LEVELS && rest.contains(&(i - 3 * Edge::LEVELS)) { 200 } else { 30 }).collect();
             let level = || vec![22; Edge::LEVELS];
-            let edge = || Some(Edge { db: -11.0, bands: vec![-14.0; 8], chroma: vec![0.29; 12], levels: level(), bass_percent: vec![30; Edge::LEVELS], harmony: vec![0.29; 12], tuning: 0.0, mids: level(), highs: level(), parts: parts.clone() });
+            let edge = || Some(Edge { db: -11.0, bands: vec![-14.0; 8], chroma: vec![0.29; 12], levels: level(), waveform: vec![], bass_percent: vec![30; Edge::LEVELS], harmony: vec![0.29; 12], tuning: 0.0, mids: level(), highs: level(), parts: parts.clone() });
             let row = nori_model::TrackAnalysis {
                 song_id: id.into(), analysis_version: ANALYSIS_VERSION, duration_ms: 240_000, lufs: -9.0, silence_start_ms: 100, silence_end_ms: 238_500,
                 mixramp_start_ms: 400, mixramp_end_ms: 236_000, intro_end_ms: 15_120, outro_start_ms: 206_120,

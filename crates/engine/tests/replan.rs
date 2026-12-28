@@ -234,8 +234,23 @@ fn the_status_shows_the_mix_out() {
         let rig = Rig::new("replan-span", &["h1", "h2"], one_album).measured(&["h1", "h2"]);
         rig.engine.play_at(0, SECS as i64 * 1000 - 20_000);
         let mut spans = Vec::new();
+        let mut seen = [false; 2];
         assert!(rig.until(SECS as u64, |r| {
             let s = r.engine.status();
+            if let Some((from, at)) = s.mix_clock() {
+                let current = s.index.unwrap();
+                if !seen[current] {
+                    let song = ItemKey::own(["h1", "h2"][current]);
+                    let view = r.core.session.mix_view(from as u32, song, true).unwrap();
+                    assert_eq!((view.outgoing.song.id.as_str(), view.incoming.song.id.as_str()), ("h1", "h2"));
+                    assert!(at >= view.start_ms && at <= view.start_ms + view.duration_ms as i64, "{at} during {s:?}");
+                    for lane in [&view.outgoing, &view.incoming] {
+                        assert!(lane.wave.iter().any(|&v| v > 0), "the measured sound reaches the view");
+                        assert_eq!(lane.wave.len(), lane.volume.len());
+                    }
+                    seen[current] = true;
+                }
+            }
             if s.index == Some(0) {
                 spans.push(s.mix_out);
             }
@@ -244,6 +259,11 @@ fn the_status_shows_the_mix_out() {
         let planned = rig.core.session.planner.transition_note(&ItemKey::own("h1")).expect("h1's ending was planned");
         let last = spans.last().copied().flatten();
         if mixes {
+            assert_eq!(seen, [true, true], "the same pair through takeover");
+            let measured = rig.core.session.planner.analysis(&ItemKey::own("h1")).unwrap();
+            let tail = measured.tail.unwrap();
+            assert_eq!(tail.waveform.len(), tail.levels.len() * nori_player::types::Edge::WAVE_PER_LEVEL);
+            assert!(tail.waveform.iter().any(|&v| v != 0));
             let span = last.expect("the mix out shows until the song is gone");
             assert_eq!((span.start_ms, span.length_ms), (planned.start_ms, planned.duration_ms), "{spans:?}");
             assert_eq!(rig.mix_outs.lock().unwrap().first(), Some(&Some(span)), "said as it came");

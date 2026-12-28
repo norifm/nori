@@ -1404,6 +1404,8 @@ pub struct Edge {
     /// measurement. A silent mono window uses u8::MAX.
     /// Empty for older analyses.
     pub bass_percent: Vec<u8>,
+    /// AutoMix display envelope, one byte per 20 ms. Empty on older measurements.
+    pub waveform: Vec<u8>,
     /// The levels of its middle, where voices and instruments are, and of its highs, each as `levels`.
     /// Empty for older analyses.
     pub mids: Vec<u8>,

@@ -2521,6 +2521,186 @@ component DialogGroup inherits Rectangle {
     }
 }
 
+export struct MixTrack { title: string, artist: string, bpm: int, art: string }
+export struct MixPoint { at: int, name: string, info: string, letter: string, ink: color }
+
+component MixSong inherits HorizontalLayout {
+    in property <MixTrack> track;
+    in property <image> cover;
+    in property <color> tint;
+    spacing: 10px;
+    Art {
+        width: 40px;
+        height: 40px;
+        border-radius: 8px;
+        source: root.cover;
+    }
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+        Text { text: root.track.title; color: root.tint; font-size: 16px; font-weight: 600; overflow: elide; }
+        Text { text: root.track.artist; color: Theme.dim; font-size: 13px; overflow: elide; }
+    }
+    if root.track.bpm > 0: Text {
+        text: root.track.bpm + " BPM";
+        color: Theme.dim;
+        vertical-alignment: center;
+        font-size: 13px;
+    }
+}
+
+component MixKey inherits HorizontalLayout {
+    in property <color> tint;
+    in property <string> label;
+    spacing: 5px;
+    Rectangle {
+        width: 20px; height: 8px; border-radius: 4px; background: #18181b;
+        y: (parent.height - self.height) / 2;
+        Rectangle { x: 3px; y: 3px; height: 2px; width: 14px; background: root.tint; }
+    }
+    Text { text: root.label; font-size: 12px; color: Theme.dim; }
+}
+
+component MixPanel inherits VerticalLayout {
+    in property <image> graph;
+    in property <MixTrack> before;
+    in property <MixTrack> after;
+    in property <image> cover-before;
+    in property <image> cover-after;
+    in property <[MixPoint]> points;
+    in property <bool> bass;
+    in property <bool> filter;
+    in property <int> duration;
+    in property <int> live;
+    property <int> inspection: -1;
+    property <int> at: clamp(inspection < 0 ? live : inspection, 0, duration);
+    property <float> position: at / max(duration, 1);
+    property <bool> detail: live >= 0;
+    property <float> zoom: detail ? clamp(duration / 8800, 1, 10) : 1;
+    animate zoom { duration: Motion.reduced ? 0ms : 200ms; easing: ease-in-out; }
+    pure function stamp(ms: int) -> string {
+        let v = round(ms / 100);
+        let s = mod(floor(v / 10), 60);
+        return floor(v / 600) + ":" + (s < 10 ? "0" : "") + s + "." + mod(v, 10);
+    }
+    spacing: 10px;
+    MixSong { track: root.before; cover: root.cover-before; tint: Theme.dark ? #ff96b3 : #a62b50; }
+    plot := Rectangle {
+        height: 216px;
+        clip: true;
+        background: #18181b;
+        border-radius: 14px;
+        property <length> span: self.width * root.zoom;
+        property <length> start: clamp(root.position * self.span - self.width / 2, 0px, self.span - self.width);
+        property <length> head: root.position * self.span - self.start;
+        Image {
+            x: -plot.start;
+            width: plot.span;
+            height: plot.height;
+            source: root.graph;
+            image-fit: fill;
+        }
+        Rectangle { x: plot.head; width: plot.width - self.x; background: #00000038; }
+        Rectangle { x: plot.head - 2px; width: 4px; background: #0007; }
+        Rectangle { x: plot.head - 1px; width: 2px; background: #fff; }
+        for y-pos in [5px, plot.height - 5px]: Rectangle {
+            x: plot.head - 4px; y: y-pos - 4px; width: 8px; height: 8px; border-radius: 4px; background: #fff;
+        }
+        for cue in root.points: Rectangle {
+            x: plot.span * cue.at / max(1, root.duration) - plot.start;
+            width: 1px; background: cue.ink.with-alpha(0.65);
+        }
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.inspection = round((self.mouse-x + plot.start) / plot.span * root.duration); }
+        }
+        // A bass swap can lead a filter by just a fraction of a beat. Keep both targets.
+        for cue[i] in root.points: Rectangle {
+            property <length> mark: plot.span * cue.at / max(1, root.duration) - plot.start;
+            property <length> gap: i == 0 ? 26px : plot.span * (cue.at - root.points[i - 1].at) / max(1, root.duration);
+            property <length> next: i + 1 == root.points.length ? 26px : plot.span * (root.points[i + 1].at - cue.at) / max(1, root.duration);
+            property <length> shift: mark < plot.width - 39px ? max(0px, 26px - gap) : min(0px, next - 26px);
+            visible: mark >= 0px && mark <= plot.width;
+            x: clamp(mark + shift, 13px, plot.width - 13px) - 12px;
+            y: (plot.height - self.height) / 2;
+            width: 24px; height: 24px; border-radius: 12px;
+            border-width: 2px; border-color: #18181b; background: cue.ink;
+            Text { text: cue.letter; color: #18181b; font-size: 12px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.inspection = cue.at; root.detail = true; }
+            }
+        }
+    }
+    HorizontalLayout {
+        alignment: center; spacing: 16px;
+        MixKey { label: L10n.t("Volume"); tint: #f2f4ff; }
+        if root.bass: MixKey { label: L10n.t("Bass"); tint: #ffca59; }
+        if root.filter: MixKey { label: L10n.t("Filter"); tint: #85e3b2; }
+    }
+    MixSong { track: root.after; cover: root.cover-after; tint: Theme.dark ? #7dd9ee : #006982; }
+    HorizontalLayout {
+        height: 28px;
+        spacing: 10px;
+        Text { text: root.stamp(root.at); font-size: 12px; color: Theme.text; vertical-alignment: center; }
+        Rectangle {
+            horizontal-stretch: 1;
+            Rectangle { height: 3px; y: (parent.height - self.height) / 2; background: Theme.faint;
+                Rectangle { width: parent.width * root.position; background: Theme.text; }
+                for cue in root.points: Rectangle {
+                    width: 8px; height: 8px; border-radius: 4px; background: cue.ink; border-width: 1px; border-color: #18181b;
+                    x: parent.width * cue.at / max(root.duration, 1) - 4px; y: -2.5px;
+                }
+                Rectangle { width: 12px; height: 12px; border-radius: 6px; background: Theme.text; border-color: Theme.ground; border-width: 1px; x: parent.width * root.position - 6px; y: -4.5px; }
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.inspection = round(clamp(self.mouse-x / self.width, 0, 1) * root.duration); }
+                moved => { if self.pressed { root.inspection = round(clamp(self.mouse-x / self.width, 0, 1) * root.duration); } }
+            }
+        }
+        Text { text: root.stamp(root.duration); font-size: 12px; color: Theme.dim; vertical-alignment: center; }
+    }
+    DialogGroup {
+        for cue[i] in root.points: cue-row := Rectangle {
+            property <bool> active: root.at >= cue.at && (i + 1 == root.points.length || root.at < root.points[i + 1].at);
+            border-radius: MenuShape.inner;
+            background: self.active ? Theme.chosen : row-touch.has-hover ? Theme.hover : transparent;
+            height: max(54px, row.preferred-height);
+            row := HorizontalLayout {
+                padding: 8px; spacing: 12px;
+                Rectangle {
+                    width: 22px; height: 22px; y: (parent.height - self.height) / 2; border-radius: 11px; background: cue.ink;
+                    Text { text: cue.letter; font-size: 12px; font-weight: 600; color: #18181b; horizontal-alignment: center; vertical-alignment: center; }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1; alignment: center; spacing: 2px;
+                    Text { text: cue.name; color: cue-row.active && Theme.dark ? cue.ink : Theme.text; font-size: 14px; font-weight: 600; wrap: word-wrap; }
+                    Text { text: cue.info; color: Theme.dim; font-size: 12px; wrap: word-wrap; }
+                }
+                Text { text: root.stamp(cue.at); color: Theme.dim; font-size: 12px; vertical-alignment: center; }
+            }
+            row-touch := TouchArea {
+                accessible-role: button;
+                accessible-label: cue.name;
+                mouse-cursor: pointer;
+                clicked => { root.inspection = cue.at; root.detail = true; }
+            }
+        }
+    }
+    HorizontalLayout {
+        alignment: center; spacing: 8px;
+        if root.inspection >= 0 && root.live >= 0: Capsule {
+            text: L10n.t("Follow mix");
+            clicked => { root.inspection = -1; }
+        }
+        if root.duration > 8800: Capsule {
+            text: root.detail ? L10n.t("Full mix") : L10n.t("Zoom in");
+            clicked => { root.detail = !root.detail; }
+        }
+    }
+}
+
 // A fact on a dialog's group: what it is in the quiet ink, its value at the end (in the accent when it opens
 // something), wrapping when long, and a hairline under it.
 component InfoLine inherits Rectangle {
@@ -13416,6 +13596,21 @@ export component AppWindow inherits Window {
     // A song's details, in a sheet.
     in-out property <bool> details-open;
     in property <[Detail]> details;
+    in-out property <bool> mix-open;
+    in property <MixTrack> mix-before;
+    in property <MixTrack> mix-after;
+    in-out property <image> mix-picture;
+    in property <int> mix-length;
+    in property <int> mix-live: -1;
+    in property <bool> mix-bass;
+    in property <bool> mix-filter;
+    in property <[MixPoint]> mix-points;
+    changed details-open => {
+        if !root.details-open {
+            root.mix-open = false;
+            root.mix-picture = @image-url("");
+        }
+    }
     // A dialog is over the page: the lyrics' focus blur is not drawn over it, and the page's keys wait. Every
     // `Dialog` below is named here.
     out property <bool> dialog-open: root.sound-picker-open || root.eq-paste-open || root.eq-reset-open || root.update-open || root.ask-open || root.analysis-open || root.download-location-open || root.download-location-moving || root.key-open || root.lyrics-sheet-open || root.details-open || root.picker-open || root.rename-open || root.import-naming || root.profile-renaming != "" || root.scrobbler-step > 0 || root.share-open || root.licence-open || (root.support-monthly-open && root.support-monthly-value != "") || root.move-open || root.delete-open || root.station-open || root.import-open || root.link-import-open || root.import-lists.length > 0 || root.stand-in-open || root.join-open || root.jam-invite-open || root.jam-open || root.jam-start-open || root.signin-open || PairSheet.open || YourDevices.upgrade-open || root.device-open || root.login-proxy-open || root.login-cert-open || root.login-folders-open || root.meta-filter-open || root.shortcuts-open;
@@ -20361,10 +20556,47 @@ export component AppWindow inherits Window {
             }
         }
 
-        if root.details-open: Dialog {
+        if root.details-open && root.mix-open: Dialog {
+            title: L10n.t("AutoMix");
+            sheet-width: 660px;
+            clear: 40px;
+            back: true;
+            close-button: true;
+            went-back => { root.mix-open = false; }
+            dismissed => { root.mix-open = false; }
+            Flickable {
+                content-width: self.width;
+                vertical-stretch: 1;
+                min-height: min(panel.preferred-height, 120px);
+                preferred-height: panel.preferred-height;
+                content-height: panel.preferred-height;
+                panel := MixPanel {
+                    width: parent.width;
+                    graph: root.mix-picture;
+                    before: root.mix-before;
+                    after: root.mix-after;
+                    cover-before: root.art(root.mix-before.art, 0, root.covers-rev);
+                    cover-after: root.art(root.mix-after.art, 0, root.covers-rev);
+                    duration: root.mix-length;
+                    points: root.mix-points;
+                    live: root.mix-live;
+                    bass: root.mix-bass;
+                    filter: root.mix-filter;
+                }
+            }
+        }
+
+        if root.details-open && !root.mix-open: Dialog {
             title: L10n.t("Details");
             sheet-width: 440px;
             dismissed => { root.details-open = false; }
+            if root.mix-length > 0: HorizontalLayout {
+                alignment: center;
+                Capsule {
+                    text: L10n.t("See mix");
+                    clicked => { root.mix-open = true; }
+                }
+            }
             Flickable {
                 content-width: self.width;
                 vertical-stretch: 1;

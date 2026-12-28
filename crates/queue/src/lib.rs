@@ -17,6 +17,7 @@ pub mod deciders;
 mod flow;
 pub mod follow;
 pub mod heard;
+pub mod mix_view;
 pub mod playlist;
 pub mod queue;
 pub mod rules;

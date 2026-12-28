@@ -33,6 +33,7 @@ import dev.nori.music.ffi.model.ItemKey
 import dev.nori.music.ffi.model.Song
 import dev.nori.music.data.key
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -219,6 +220,30 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
 
     /** Item [id]'s rating as shown (this session's change over its record's [listed] value). */
     fun itemRating(id: String, listed: UByte): Int = (nori.coreNow?.itemRating(id, listed) ?: listed).toInt()
+
+    val mixPlayer get() = nori.player.state
+    val mixing get() = nori.player.mixing
+    val plannedMix get() = nori.player.mixOut
+
+    data class SongMix(val view: dev.nori.music.ffi.queue.MixView, val live: Boolean)
+
+    suspend fun mixView(song: Song): SongMix? = withContext(Dispatchers.IO) {
+        val state = mixPlayer.value
+        if (state.playingOn != null || state.jamGuest || state.index < 0) return@withContext null
+        val clock = dev.nori.music.playback.PlaybackService.rustPlayer?.mixClock()
+        if (clock == null && plannedMix.value == null) return@withContext null
+        val view = nori.session.mixView((clock?.first ?: state.index).toUInt(), song.key, clock != null)
+        view?.let { SongMix(it, clock != null) }
+    }
+
+    fun mixPosition(view: dev.nori.music.ffi.queue.MixView, reduced: Boolean) = kotlinx.coroutines.flow.flow {
+        while (true) {
+            val clock = dev.nori.music.playback.PlaybackService.rustPlayer?.mixClock() ?: break
+            if (clock.first != view.fromIndex.toInt()) break
+            emit((clock.second - view.startMs).coerceIn(0L, view.durationMs.toLong()).toInt())
+            kotlinx.coroutines.delay(if (reduced) 200L else 33L)
+        }
+    }.flowOn(Dispatchers.Default)
 
     /** The lines plugins add to [song]'s info; none when they could not be asked. */
     suspend fun pluginSongInfo(song: Song): List<dev.nori.music.ffi.plugins.InfoGroup> = runCatching {

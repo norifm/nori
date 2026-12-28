@@ -157,6 +157,10 @@ fn encode_edges(a: &TrackAnalysis) -> Vec<u8> {
                             bytes.push(u8::from(x.len() == 4 * n));
                             bytes.extend_from_slice(if x.len() == 4 * n { x } else { &[] });
                         }
+                        if [h, t].iter().all(|e| e.waveform.len() == n * Edge::WAVE_PER_LEVEL) {
+                            bytes.extend_from_slice(&h.waveform);
+                            bytes.extend_from_slice(&t.waveform);
+                        }
                     }
                 }
             }
@@ -179,6 +183,7 @@ struct Curves<'a> {
     tuning: [f32; 2],
     tones: [&'a [u8]; 4],
     parts: [&'a [u8]; 2],
+    waves: [&'a [u8]; 2],
 }
 
 impl<'a> Curves<'a> {
@@ -200,9 +205,13 @@ impl<'a> Curves<'a> {
         let Some((tones, mut rest)) = rest.split_at_checked(4 * n) else { return c };
         c.tones = std::array::from_fn(|i| &tones[i * n..(i + 1) * n]);
         for part in &mut c.parts {
-            let Some((&there, after)) = rest.split_first() else { break };
-            let Some((curves, after)) = after.split_at_checked(if there == 1 { 4 * n } else { 0 }) else { break };
+            let Some((&there @ (0 | 1), after)) = rest.split_first() else { return c };
+            let Some((curves, after)) = after.split_at_checked(if there == 1 { 4 * n } else { 0 }) else { return c };
             (*part, rest) = (curves, after);
+        }
+        let size = n * Edge::WAVE_PER_LEVEL;
+        if rest.len() == 2 * size {
+            c.waves = [&rest[..size], &rest[size..]];
         }
         c
     }
@@ -218,6 +227,7 @@ fn decode_edges(b: &[u8]) -> (Option<Edge>, Option<Edge>) {
             db: f32::from_le_bytes(e[0]),
             bands: e[1..9].iter().copied().map(f32::from_le_bytes).collect(),
             chroma: e[9..].iter().copied().map(f32::from_le_bytes).collect(),
+            waveform: c.waves[end].to_vec(),
             levels: c.levels[end].to_vec(), bass_percent: c.bass[end].to_vec(),
             mids: c.tones[end].to_vec(), highs: c.tones[2 + end].to_vec(),
             parts: c.parts[end].to_vec(),
@@ -432,6 +442,12 @@ mod tests {
         assert_eq!((&got.head, &got.tail), (&a.head, &a.tail), "edges come back as measured");
         put(&c, &TrackAnalysis { song_id: "b".into(), head: None, ..a.clone() }).unwrap();
         assert_eq!(get(&c, "b").unwrap().map(|b| (b.head, b.tail)), Some((None, None)), "half measured is not measured");
+        let mut measured = a.clone();
+        measured.head.as_mut().unwrap().waveform = vec![61; Edge::LEVELS * Edge::WAVE_PER_LEVEL];
+        measured.tail.as_mut().unwrap().waveform = vec![88; Edge::LEVELS * Edge::WAVE_PER_LEVEL];
+        let packed = encode_edges(&measured);
+        assert_eq!(decode_edges(&packed), (measured.head, measured.tail));
+        assert_eq!(decode_edges(&packed[..packed.len() - 1]), (a.head.clone(), a.tail.clone()));
         let all = encode_edges(&a);
         let bytes = &all[..all.len() - 4 * Edge::LEVELS - 2 - 4 * Edge::LEVELS];
         // Cut off within the parts or before them, the rest is there.
