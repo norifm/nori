@@ -382,7 +382,7 @@ mod tests {
 
     #[test]
     fn better_lyrics_takes_its_key_on_its_row_and_plays_without_one() {
-        use crate::settings::set_by_name;
+        use crate::settings::{load, save, set_by_name};
         let off = StoredPrefs { lyrics_on: Vec::new(), ..StoredPrefs::default() };
         let keyed = set_by_name(&off, "lyricsKey:BETTER_LYRICS", " b1 ").unwrap().prefs;
         assert_eq!((keyed.better_lyrics_key.as_str(), keyed.paxsenix_key.as_str()), ("b1", ""), "its own key, not PaxSenix's");
@@ -394,6 +394,13 @@ mod tests {
         assert!(!row(&keyed).needs_key && row(&keyed).key_set);
         assert!(!row(&cleared).key_set);
         assert!(!state(&keyed).values.contains_key("betterLyricsKey"), "the key is never a value shown or reported");
+
+        let disabled = set_by_name(&keyed, "lyricsService:BETTER_LYRICS", "false").unwrap().prefs;
+        let removed = set_by_name(&disabled, "lyricsKey:BETTER_LYRICS", "").unwrap().prefs;
+        let reopened = load(&save(&removed));
+        let source = row(&reopened);
+        assert!(!source.key_set && !source.on, "removing the key leaves a disabled service off");
+        assert!(!lyrics_lookup(&reopened).services.contains(&LyricsService::BetterLyrics));
     }
 
     #[test]

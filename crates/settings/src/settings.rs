@@ -2176,20 +2176,19 @@ fn set_special(p: &StoredPrefs, n: &mut StoredPrefs, server: &mut bool, name: &s
                 n.lyrics_on.push(s);
             }
         }),
-        // `lyricsKey:PAXSENIX_SPOTIFY`: a service's key, kept and the service switched on; an empty
-        // PaxSenix key switches off every service that needs it.
+        // Adding a key switches the service on. Removing BetterLyrics' optional key leaves its
+        // switch alone. Removing the PaxSenix key switches off every service that needs it.
         _ if name.starts_with("lyricsKey:") => LyricsService::named(&name["lyricsKey:".len()..]).filter(|s| s.takes_key()).map(|s| {
-            let key = value.trim().to_string();
+            let key = value.trim();
             if s == LyricsService::BetterLyrics {
-                n.better_lyrics_key = key;
-            } else if key.is_empty() {
-                n.paxsenix_key = key;
-                n.lyrics_on.retain(|x| !x.needs_key());
-                return;
+                n.better_lyrics_key = key.to_string();
             } else {
-                n.paxsenix_key = key;
+                n.paxsenix_key = key.to_string();
+                if key.is_empty() {
+                    n.lyrics_on.retain(|x| !x.needs_key());
+                }
             }
-            if !n.lyrics_on.contains(&s) {
+            if !key.is_empty() && !n.lyrics_on.contains(&s) {
                 n.lyrics_on.push(s);
             }
         }),
