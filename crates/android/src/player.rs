@@ -1902,8 +1902,10 @@ extern "system" fn mix_marks(h: jlong, index: jlong, duration_ms: jlong) -> jlon
 
 /// [`mix_marks`] of another device's song: mixed in until `in_ms` and out from `out_ms`, each -1 for none.
 extern "system" fn mix_marks_of(in_ms: jlong, out_ms: jlong, duration_ms: jlong) -> jlong {
-    let ms = |ms: jlong| (ms >= 0).then_some(ms);
-    MixMarks::of(ms(in_ms), ms(out_ms).map(|start_ms| nori_engine::MixSpan { start_ms, length_ms: 0 }), duration_ms).packed()
+    nori_core::door::door_or(MixMarks::NONE.packed(), || {
+        let ms = |ms: jlong| (ms >= 0).then_some(ms);
+        MixMarks::of(ms(in_ms), ms(out_ms).map(|start_ms| nori_engine::MixSpan { start_ms, length_ms: 0 }), duration_ms).packed()
+    })
 }
 
 /// The place still moves: playing and heard, or paused while the fade is still heard.
