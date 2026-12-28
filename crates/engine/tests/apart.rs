@@ -15,7 +15,7 @@ use nori_player::automix::analysis::Analyzer;
 use nori_player::decode::{Decoder, Fault, LaterDecoder, Setup};
 use nori_player::engine::{Host, Plan};
 use nori_player::key::ItemKey;
-use nori_player::pipeline::Songs as _;
+use nori_player::pipeline::{Reading as _, Songs as _};
 use nori_player::sim;
 use nori_player::transitions::{Parting, TransitionPrefs, WindowSong};
 use nori_player::types::{HeldBack, Part};
@@ -33,13 +33,32 @@ const SECS: f64 = 40.0;
 struct Server {
     song: Vec<u8>,
     asked: AtomicU64,
+    /// Bytes handed over, whether on a new request or on one still open.
+    sent: Arc<AtomicU64>,
+}
+
+impl Server {
+    fn of(song: Vec<u8>) -> Arc<Server> {
+        Arc::new(Server { song, asked: AtomicU64::new(0), sent: Arc::default() })
+    }
+}
+
+/// Adds what is read to a count.
+struct Counted(Cursor<Vec<u8>>, Arc<AtomicU64>);
+
+impl std::io::Read for Counted {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.0.read(buf)?;
+        self.1.fetch_add(n as u64, Ordering::Relaxed);
+        Ok(n)
+    }
 }
 
 impl ByteSource for Server {
     fn open(&self, _: &str, from: u64) -> Result<Body, OpenError> {
         self.asked.fetch_add(1, Ordering::Relaxed);
         let rest = self.song[from as usize..].to_vec();
-        Ok(Body { start: from, len: Some(self.song.len() as u64), reader: Box::new(Cursor::new(rest)) })
+        Ok(Body { start: from, len: Some(self.song.len() as u64), reader: Box::new(Counted(Cursor::new(rest), self.sent.clone())) })
     }
 }
 
@@ -145,11 +164,11 @@ fn a_passage_is_worked_out_from_the_bytes_at_hand() {
     let dir = nori_testdir::TempDir::new("apart");
     let path = dir.path().join("song.wav");
     std::fs::write(&path, song()).unwrap();
-    let of = |song: Vec<u8>| Arc::new(Server { song, asked: AtomicU64::new(0) });
-    let server = || of(song());
+    let server = || Server::of(song());
     let id = ItemKey::own("b");
     let here = Platform::default();
-    // At most a million bytes held: not six seconds.
+    // The loader fetches 256 KiB at a time until as many bytes as its limit lie ahead of the player, so it holds up to one
+    // such piece more, depending on how far the player's opening had read by then. Of a million, at most 7.5 seconds.
     let cases = [
         (From::File(path), 1 << 30, (1_000, 2_000), here, true),
         (From::Server(server()), 1 << 30, (8_000, 9_000), here, true),
@@ -157,20 +176,22 @@ fn a_passage_is_worked_out_from_the_bytes_at_hand() {
         (From::Server(server()), 1_000_000, (1_000, 2_000), here, true),
         (From::Server(server()), 1_000_000, (8_000, 9_000), here, false),
     ];
-    // Of an MP3 half as many are twelve seconds.
+    // Of an MP3 half as many are 13.1 seconds, or 19.7 with one piece more.
     let mp3 = encoded("mp3", &["-c:a", "libmp3lame", "-b:a", "320k"]);
     let more = mp3.iter().flat_map(|song| [here, LATE].map(|p| (song, p))).flat_map(|(song, platform)| {
-        [((8_000, 9_000), true), ((15_000, 16_000), false)].map(|(passage, there)| (From::Server(of(song.clone())), 500_000, passage, platform, there))
+        [((8_000, 9_000), true), ((19_000, 20_000), false)].map(|(passage, there)| (From::Server(Server::of(song.clone())), 500_000, passage, platform, there))
     });
     // The end of a complete FLAC can be reached directly, including with a decoder that answers later.
-    let flac = encoded("flac", &["-c:a", "flac"]).map(|song| (From::Server(of(song)), 1 << 30, (35_237, 36_237), LATE, true));
+    let flac = encoded("flac", &["-c:a", "flac"]).map(|song| (From::Server(Server::of(song)), 1 << 30, (35_237, 36_237), LATE, true));
     let cases: Vec<_> = cases.into_iter().chain(more).chain(flac).collect();
     common::par_each(&cases, |(from, most, passage, platform, there)| {
         let mut songs = Sources::new(Songs(from.clone()), [50_000, 50_000, 0, 0, *most], *platform, Waits::default(), std::thread::current(), Arc::default());
-        let _next = songs.open(&id, 0, Default::default()).unwrap_or_else(|(_, why)| panic!("{why}"));
+        let mut next = songs.open(&id, 0, Default::default()).unwrap_or_else(|(_, why)| panic!("{why}"));
+        // What the player's own opening reads can bring another piece: from here on it reads nothing.
+        until("it never opened", || next.ready().then_some(()));
         let p = Passage::new(*passage);
         until("its bytes never came", || songs.apart(&id, &p).then_some(()));
-        let asked = |from: &From| if let From::Server(s) = from { s.asked.load(Ordering::Relaxed) } else { 0 };
+        let asked = |from: &From| if let From::Server(s) = from { (s.asked.load(Ordering::Relaxed), s.sent.load(Ordering::Relaxed)) } else { (0, 0) };
         let before = asked(from);
         assert_eq!(until("it was never done", || p.done()), *there, "{passage:?} of {most} bytes");
         assert_eq!(asked(from), before);
@@ -184,7 +205,7 @@ fn a_passage_belongs_to_the_copy_it_was_made_from() {
     let dir = nori_testdir::TempDir::new("apart-copy");
     let path = dir.path().join("song.wav");
     std::fs::write(&path, song()).unwrap();
-    let server = Arc::new(Server { song: song(), asked: AtomicU64::new(0) });
+    let server = Server::of(song());
     let mut songs = Sources::new(Songs(From::Server(server.clone())), [50_000, 50_000, 0, 0, 1 << 30], Platform::default(), Waits::default(), std::thread::current(), Arc::default());
     let id = ItemKey::own("b");
     let p = Passage::new((1_000, 2_000));
@@ -207,7 +228,7 @@ fn the_browser_file_passage_does_not_follow_the_stream_fallback() {
     let dir = nori_testdir::TempDir::new("apart-browser");
     let path = dir.path().join("song.wav");
     std::fs::write(&path, song()).unwrap();
-    let server = Arc::new(Server { song: song(), asked: AtomicU64::new(0) });
+    let server = Server::of(song());
     let library = Songs(From::Browser(path.clone(), server));
     let mut songs = Sources::new(library, [50_000, 50_000, 0, 0, 1 << 30], Platform::default(), Waits::default(), std::thread::current(), Arc::default());
     let id = ItemKey::own("b");
