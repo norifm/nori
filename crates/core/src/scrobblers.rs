@@ -224,6 +224,8 @@ enum Fate {
     Taken,
     /// Not taken now (offline, the service busy, the account's key refused): they wait.
     Kept,
+    /// Only these rows of the batch need another attempt.
+    SomeKept(Vec<i64>),
     /// Refused as they stand: sent again they are refused again.
     Refused,
 }
@@ -238,6 +240,31 @@ fn fate(answer: &NetResult<()>) -> Fate {
         // behind its proxy.
         Err(NetError::Http { status }) if (400..500).contains(status) && !matches!(status, 401 | 403 | 404 | 405 | 407 | 408 | 410 | 429) => Fate::Refused,
         Err(_) => Fate::Kept,
+    }
+}
+
+/// Last.fm reports each play in submission order, even on HTTP 200. A future timestamp (4)
+/// or the daily limit (5) can clear on retry. An ignored artist, track or old timestamp cannot.
+fn lastfm_fate(reply: &Value, rows: &[(i64, Track, i64)]) -> Fate {
+    let plays = &reply["scrobbles"]["scrobble"];
+    let plays = match plays {
+        Value::Array(plays) => plays.as_slice(),
+        _ => std::slice::from_ref(plays),
+    };
+    let mut kept = Vec::new();
+    for (i, play) in plays.iter().enumerate() {
+        let code = &play["ignoredMessage"]["code"];
+        if matches!(code.as_str(), Some("4" | "5")) || matches!(code.as_u64(), Some(4 | 5)) {
+            if plays.len() != rows.len() {
+                return Fate::Kept;
+            }
+            kept.push(rows[i].0);
+        }
+    }
+    match kept.len() {
+        0 => Fate::Taken,
+        n if n == rows.len() => Fate::Kept,
+        _ => Fate::SomeKept(kept),
     }
 }
 
@@ -473,11 +500,15 @@ impl Client {
     /// Sends `account`'s waiting plays, a batch at a time, until one isn't taken.
     async fn send_waiting(&self, account: &SavedScrobbler) {
         loop {
-            let rows = match self.core.waiting(&account.id) {
+            let mut rows = match self.core.waiting(&account.id) {
                 Ok(rows) if !rows.is_empty() => rows,
                 _ => return,
             };
             let fate = self.send_plays(account, &rows).await;
+            // Finish just the other rows. This leaves fewer than BATCH, so the retry waits.
+            if let Fate::SomeKept(kept) = &fate {
+                rows.retain(|(row, ..)| !kept.contains(row));
+            }
             // One play a service takes no part of has all those sent with it refused: each goes alone.
             if fate == Fate::Refused && rows.len() > 1 {
                 for row in rows.chunks(1) {
@@ -496,7 +527,10 @@ impl Client {
 
     async fn send_plays(&self, account: &SavedScrobbler, rows: &[(i64, Track, i64)]) -> Fate {
         let answer = match account.kind {
-            ScrobblerKind::LastFm | ScrobblerKind::LibreFm => self.lastfm_scrobble(account, rows).await,
+            ScrobblerKind::LastFm | ScrobblerKind::LibreFm => match self.lastfm_scrobble(account, rows).await {
+                Ok(reply) => return lastfm_fate(&reply, rows),
+                Err(e) => Err(e),
+            },
             ScrobblerKind::ListenBrainz => self.listenbrainz_listens(account, rows).await,
         };
         let fate = fate(&answer);
@@ -506,13 +540,13 @@ impl Client {
         fate
     }
 
-    async fn lastfm_scrobble(&self, a: &SavedScrobbler, rows: &[(i64, Track, i64)]) -> NetResult<()> {
+    async fn lastfm_scrobble(&self, a: &SavedScrobbler, rows: &[(i64, Track, i64)]) -> NetResult<Value> {
         let mut fields = vec![("method".to_string(), "track.scrobble".to_string()), ("api_key".into(), a.key.clone()), ("sk".into(), a.session.clone())];
         for (i, (_, t, at_ms)) in rows.iter().enumerate() {
             fields.extend(lastfm_track(t, Some(i)));
             fields.push((format!("timestamp[{i}]"), (at_ms / 1000).to_string()));
         }
-        self.lastfm(&base(a.kind, &a.url), fields, &a.secret).await.map(drop)
+        self.lastfm(&base(a.kind, &a.url), fields, &a.secret).await
     }
 
     async fn listenbrainz_listens(&self, a: &SavedScrobbler, rows: &[(i64, Track, i64)]) -> NetResult<()> {
@@ -842,6 +876,42 @@ mod tests {
         let http = |status| fate(&Err(NetError::Http { status }));
         assert_eq!([api(9), api(11), api(29), api(6)], [Fate::Kept, Fate::Kept, Fate::Kept, Fate::Refused]);
         assert_eq!([http(400), http(401), http(404), http(429), http(502)], [Fate::Refused, Fate::Kept, Fate::Kept, Fate::Kept, Fate::Kept]);
+    }
+
+    #[test]
+    fn lastfm_retries_only_the_play_over_the_daily_limit() {
+        let (c, fake) = client(NetProfile::default());
+        profile(&c, vec![lastfm()], false);
+        let at = crate::db::now_ms();
+        for (id, start) in [("a", at - 480_000), ("b", at - 240_000)] {
+            fake.fail(FailureKind::Connect);
+            block(c.scrobble(played(Some(id), start, None)));
+        }
+        fake.answer(r#"{"scrobbles":{"@attr":{"accepted":1,"ignored":2},"scrobble":[
+            {"ignoredMessage":{"code":"0"}},{"ignoredMessage":{"code":"2"}},{"ignoredMessage":{"code":"5"}}
+        ]}}"#);
+        block(c.scrobble(played(Some("a"), at, None)));
+        assert_eq!(waiting(&c), 1);
+
+        fake.answer(r#"{"scrobbles":{"scrobble":{"ignoredMessage":{"code":"0"}}}}"#);
+        block(c.flush_pending()).unwrap();
+        block(c.flush_pending()).unwrap();
+        let sent = fake.sent.lock();
+        assert_eq!(sent.len(), 4);
+        let retry = fields(&sent[3]);
+        assert_eq!(field(&retry, "track[0]"), Some("Ta"));
+        assert_eq!(field(&retry, "timestamp[0]"), Some((at / 1000).to_string().as_str()));
+        assert_eq!(field(&retry, "track[1]"), None);
+        assert_eq!(waiting(&c), 0);
+    }
+
+    #[test]
+    fn lastfm_keeps_a_play_with_a_timestamp_too_new() {
+        let (c, fake) = client(NetProfile::default());
+        profile(&c, vec![lastfm()], false);
+        fake.answer(r#"{"scrobbles":{"scrobble":{"ignoredMessage":{"code":4}}}}"#);
+        block(c.scrobble(played(Some("a"), crate::db::now_ms() + 3_600_000, None)));
+        assert_eq!(waiting(&c), 1);
     }
 
     /// One play a service refuses has the others sent with it refused too: each goes alone then, and only that
