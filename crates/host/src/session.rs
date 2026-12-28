@@ -4519,7 +4519,18 @@ mod tests {
         tasks.settle();
         assert!((card.last_second_hz() - 440.0).abs() < 5.0);
         assert_eq!(requests(), 1);
-        assert!(http.urls.lock().iter().any(|url| url.ends_with("&id=a&submission=false")));
+        let announcements = || http.urls.lock().iter().filter(|url| url.ends_with("&id=a&submission=false")).count();
+        assert_eq!(announcements(), 1);
+
+        // The last entry plays again without a song change.
+        assert!(time.until(Duration::from_secs(12), || s.engine.status().state == State::Ended));
+        tasks.settle();
+        card.heard.lock().clear();
+        s.resume();
+        assert!(time.until(Duration::from_secs(5), || card.secs() >= 1.0));
+        tasks.settle();
+        assert!((card.last_second_hz() - 440.0).abs() < 5.0);
+        assert_eq!(announcements(), 2);
         s.close();
     }
 
