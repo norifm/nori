@@ -269,6 +269,9 @@ fn search_preview_waits_before_showing_placeholders() {
     assert!(r.ui.get_search_preview_shown() && r.ui.get_search_preview().row_count() > 0);
     show(&r, SearchView::default());
     r.settle();
+    assert!(r.ui.get_search_preview_shown() && r.ui.get_search_preview().row_count() == 0);
+    r.ui.set_view(View::Search);
+    r.settle();
     assert!(!r.ui.get_search_preview_shown());
 }
 

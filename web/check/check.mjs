@@ -257,6 +257,35 @@ if (!only || only.includes("browse")) {
   expect(below.left < beside.left && below.top > beside.top && fit, "opening the sidebar moves Settings below all its categories");
   await noPane();
   await page.waitForFunction((x) => document.querySelector(".framed .column").getBoundingClientRect().left === x, {}, beside.left);
+  // The empty preview offers the same browse page as Enter without navigating on focus.
+  const field = "#nav [role=combobox]";
+  await page.focus(field);
+  await page.waitForSelector("#search-browse", { visible: true });
+  expect((await facts()).page === "settings", "empty search keeps the current page");
+  const previewWidth = () => page.$eval("#search-preview", (el) => {
+    const field = document.querySelector("#top-search-form").getBoundingClientRect();
+    const preview = el.getBoundingClientRect();
+    if (field.left !== preview.left || field.right !== preview.right) throw new Error("Search edges differ");
+    return preview.width;
+  });
+  const expanded = await previewWidth();
+  for (const query of ["", "a", "alpha"]) {
+    if (query) await page.keyboard.type(query);
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(() => !document.querySelector("#search-preview"));
+    await page.click(field);
+    await page.waitForSelector("#search-preview");
+    expect(await previewWidth() === expanded, `reopening "${query}" keeps the preview width`);
+    if (query) {
+      await page.$eval(field, (input) => input.select());
+      await page.keyboard.press("Backspace");
+    }
+  }
+  await page.click("#search-browse");
+  await page.waitForFunction(() => window.nori.page === "search");
+  expect(await page.$eval("#nav input", (input) => !input.value), "the browse action opens empty Search");
+  await page.goBack();
+  await page.waitForFunction(() => window.nori.page === "settings");
   await hash("#/search/light", "search");
   await page.waitForFunction(() => window.nori.searched?.query === "light", { timeout: 30000 });
   report.browse = { counts, search: (await facts()).searched };

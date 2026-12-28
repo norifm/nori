@@ -910,6 +910,7 @@ export const W = localized({
   seasonFollow: "Follow the seasons",
   seasons: { SPRING: "Spring", SUMMER: "Summer", AUTUMN: "Autumn", WINTER: "Winter" } as Record<string, string>,
   volume: "Volume",
+  openFullSearch: "Open full search",
   moreResults: "All results",
   // Jams.
   jam: "Jam",
