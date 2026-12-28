@@ -1325,8 +1325,9 @@ enum Say {
     }
 
     /// The line under a fixed choice in a device's page.
-    static func choiceDetail(code: Int, autoApply: Bool) -> String {
+    static func choiceDetail(code: Int, autoEq: Bool, autoApply: Bool) -> String {
         switch code {
+        case 0 where !autoEq: return L("AutoEQ is off in Sound settings.")
         case 0: return autoApply ? L("Uses a matching AutoEQ curve when one is known") : L("Offers a matching AutoEQ curve when one is known")
         case 1: return L("Nothing switches and nothing is offered")
         case 2: return L("The equalizer off on this device")

@@ -976,11 +976,12 @@ pub struct StoredPrefs {
     pub balance: f32,
     #[setting("limiterThresholdDb", within(EQ_RANGES.limiter.min, EQ_RANGES.limiter.max), default = -1.0, show = level, effect = SOUND, sound)]
     pub limiter_threshold_db: f32,
+    /// Keep automatic application for listeners who chose it before the single AutoEQ switch.
     #[setting("autoEqAuto", FLAG, default = false, show = K::Switch)]
     pub auto_eq_auto: bool,
-    /// Keep the AutoEQ index on the device (`nori_devices::autoeq::index_due`).
-    #[setting("autoEqDownload", FLAG, default = true, show = K::Switch, lookups)]
-    pub auto_eq_download: bool,
+    /// Use the stored download choice so an upgrade keeps both opt-outs and existing suggestions.
+    #[setting("autoEqDownload", FLAG, default = false, name = "autoEqEnabled", show = K::Switch)]
+    pub auto_eq_enabled: bool,
     /// "No processing on this output": the sound chain is left out. Volume leveling and transitions
     /// still apply. Part of a sound profile.
     #[setting("soundBypass", FLAG, default = false, show = K::Switch, effect = APPLY_AUDIO | SOUND, sound = bypass)]
@@ -1347,6 +1348,11 @@ impl SoundEffects {
 }
 
 impl StoredPrefs {
+    /// Background list updates and preset suggestions share the same permission.
+    pub fn autoeq_on(&self) -> bool {
+        self.auto_eq_enabled && self.third_party_lookups
+    }
+
     /// Whether the sound chain is needed (anything that alters samples is on and the output is not
     /// bypassed). Audio offload is off while it is.
     pub fn sound_chain_on(&self) -> bool {
@@ -2096,7 +2102,11 @@ pub fn set_by_name(p: &StoredPrefs, name: &str, value: &str) -> Option<SettingCh
     let mut n = p.clone();
     let mut server = false;
     // The stored key, kept as an alias.
-    let name = if name == "lyricsLrclib" { "lyricsOnline" } else { name };
+    let name = match name {
+        "lyricsLrclib" => "lyricsOnline",
+        "autoEqDownload" => "autoEqEnabled",
+        _ => name,
+    };
     match set_special(p, &mut n, &mut server, name, value) {
         Some(done) => done?,
         None => {
@@ -2202,10 +2212,12 @@ fn set_special(p: &StoredPrefs, n: &mut StoredPrefs, server: &mut bool, name: &s
     })
 }
 
-/// Values of the [`SPECIAL_SPECS`] settings.
+/// Settings with derived values, including the [`SPECIAL_SPECS`] settings.
 pub(crate) fn value_of_special(p: &StoredPrefs, name: &str) -> Option<String> {
     let server = || p.active_server();
     Some(match name {
+        "autoEqEnabled" => p.autoeq_on().to_string(),
+        "autoEqAuto" => (p.auto_eq_auto && p.profile_per_output).to_string(),
         "eqLayout" => p.eq_graphic.len().to_string(),
         "altMaxBitRate" => server().map_or(0, |s| s.alt_max_bit_rate).to_string(),
         _ => return None,
@@ -3613,13 +3625,23 @@ mod tests {
 
     #[test]
     fn lookups_switch() {
-        // Stored off stays off.
-        let kept = load(&save(&StoredPrefs { third_party_lookups: false, auto_eq_download: false, ..StoredPrefs::default() }));
-        assert!(!kept.third_party_lookups && !kept.auto_eq_download);
-        let p = StoredPrefs { third_party_lookups: false, auto_eq_download: false, ..StoredPrefs::default() };
-        let on = set_by_name(&p, "autoEqDownload", "true").unwrap().prefs;
-        assert!(on.auto_eq_download && on.third_party_lookups, "the AutoEQ list switches lookups on");
-        assert!(!set_by_name(&on, "autoEqDownload", "false").unwrap().prefs.auto_eq_download);
+        let d = StoredPrefs::default();
+        assert!(!d.autoeq_on());
+        for enabled in [false, true] {
+            for automatic in [false, true] {
+                let mut raw = save(&d);
+                raw.insert("autoEqDownload".into(), PrefValue::Flag { v: enabled });
+                raw.insert("autoEqAuto".into(), PrefValue::Flag { v: automatic });
+                let p = load(&raw);
+                assert_eq!((p.autoeq_on(), p.auto_eq_auto), (enabled, automatic));
+                let off = set_by_name(&p, "autoEqEnabled", "false").unwrap().prefs;
+                assert!(!off.autoeq_on());
+                assert_eq!(off.auto_eq_auto, automatic);
+            }
+        }
+        let p = StoredPrefs { third_party_lookups: false, ..d };
+        let on = set_by_name(&p, "autoEqEnabled", "true").unwrap().prefs;
+        assert!(on.auto_eq_enabled && !on.autoeq_on(), "AutoEQ cannot enable third-party lookups");
 
         // Lyrics online and lookups switch.
         let p = StoredPrefs::default();

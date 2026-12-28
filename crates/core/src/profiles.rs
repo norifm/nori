@@ -30,12 +30,14 @@ impl Client {
     pub async fn autoeq_update(&self, asked: bool, metered: bool) -> NetResult<Option<u32>> {
         let now = crate::db::now_ms();
         if !asked {
-            let auto = self.settings().in_effect(|p| p.auto_eq_download && p.third_party_lookups);
+            if !self.autoeq_on() || metered || self.transport.network() != crate::transport::Network::Unmetered {
+                return Ok(None);
+            }
             let (stored, fetched) = {
                 let c = self.core.db.lock();
                 (autoeq::count(&c)?, autoeq::fetched_ms(&c)?)
             };
-            if !autoeq::index_due(auto, metered, stored, fetched, *self.autoeq_failed_ms.lock(), now) {
+            if !autoeq::index_due(stored, fetched, *self.autoeq_failed_ms.lock(), now) {
                 return Ok(None);
             }
         }
@@ -52,20 +54,12 @@ impl Client {
     /// `entry`'s preset text (parametric, else graphic). None when AutoEQ has neither, which hides the
     /// entry from now on; a failed request is an error.
     pub async fn autoeq_curve(&self, entry: AutoEqEntry) -> NetResult<Option<String>> {
-        let graphic = self.settings().prefs(|p| p.eq_mode == crate::settings::EqMode::Graphic);
-        match autoeq::fetch_curve(&*self.transport, &entry, graphic).await? {
-            autoeq::Curve::Found(text) => Ok(Some(text)),
-            autoeq::Curve::Missing => {
-                alog::info(&format!("autoeq: no curve for {} ({})", entry.name, entry.path));
-                autoeq::mark_missing(&self.core.db.lock(), &entry.path)?;
-                Ok(None)
-            }
-        }
+        self.fetch_preset(entry, || true).await
     }
 
     /// The AutoEQ half of `output`'s arrival, after `Core::device_arrive`: with nothing chosen for it, the
-    /// curve its name points at is offered, or applied with "apply automatically" on. The AutoEQ list is
-    /// fetched first when it has no match and is due (`metered`: the network costs); an entry AutoEQ has
+    /// curve its name points at is offered, or applied for an existing automatic preference. The list
+    /// is refreshed when due (`metered`: the network costs). An entry AutoEQ has
     /// no curve for gives way to the next best; a failed request offers the curve instead.
     pub async fn device_curve(&self, output: String, metered: bool) -> DeviceCurve {
         let Some(arrival) = self.core.output_arrival() else { return DeviceCurve::none() };
@@ -152,19 +146,46 @@ enum Adoption {
 }
 
 impl Client {
+    fn autoeq_on(&self) -> bool {
+        self.settings().in_effect(settings::StoredPrefs::autoeq_on)
+    }
+
+    async fn fetch_preset(&self, entry: AutoEqEntry, allowed: impl Fn() -> bool) -> NetResult<Option<String>> {
+        let graphic = self.settings().prefs(|p| p.eq_mode == crate::settings::EqMode::Graphic);
+        match autoeq::fetch_curve(&*self.transport, &entry, graphic, allowed).await? {
+            autoeq::Curve::Cancelled => Ok(None),
+            autoeq::Curve::Found(text) => Ok(Some(text)),
+            autoeq::Curve::Missing => {
+                alog::info(&format!("autoeq: no curve for {} ({})", entry.name, entry.path));
+                autoeq::mark_missing(&self.core.db.lock(), &entry.path)?;
+                Ok(None)
+            }
+        }
+    }
+
     /// Hosts capture the arrival before scheduling the lookup. Load the sound while the profile
     /// still owns it, then report any notice only if the arrival is still current.
     pub async fn device_curve_for(&self, arrival: &OutputArrival, output: &str, metered: bool, load: impl Fn(&DeviceEffect)) -> DeviceCurve {
-        if !self.current_output(arrival, output) {
+        if !self.autoeq_on() || headphones_name(output).is_none() || !self.current_output(arrival, output) {
             return DeviceCurve::none();
         }
         let step = self.core.curve_step(output, &Now::read(self.settings()));
         if step == CurveStep::None {
             return DeviceCurve::none();
         }
-        let Some(mut entry) = self.best_curve(output, metered).await else { return DeviceCurve::none() };
-        if step == CurveStep::Offer {
-            return if self.core.output_current(arrival) { DeviceCurve::offer(output, entry) } else { DeviceCurve::none() };
+        // A failed refresh leaves the previous list usable. An output or setting may have changed
+        // while the list was in flight.
+        if let Err(e) = self.autoeq_update(false, metered).await {
+            alog::info(&format!("autoeq list: {e}"));
+        }
+        if !self.autoeq_on() || !self.current_output(arrival, output) {
+            return DeviceCurve::none();
+        }
+        let Some(mut entry) = self.next_curve(output) else { return DeviceCurve::none() };
+        match self.core.curve_step(output, &Now::read(self.settings())) {
+            CurveStep::None => return DeviceCurve::none(),
+            CurveStep::Offer => return DeviceCurve::offer(output, entry),
+            CurveStep::Apply => {}
         }
         for _ in 0..CURVE_TRIES {
             match self.adopt(arrival, output, entry.clone(), Adoption::Automatic, &load).await {
@@ -190,17 +211,6 @@ impl Client {
         })
     }
 
-    /// The curve `output`'s name points at; the AutoEQ list is fetched first when it has none and is due.
-    async fn best_curve(&self, output: &str, metered: bool) -> Option<AutoEqEntry> {
-        if let Some(e) = self.next_curve(output) {
-            return Some(e);
-        }
-        match self.autoeq_update(false, metered).await {
-            Ok(Some(n)) if n > 0 => self.next_curve(output),
-            _ => None,
-        }
-    }
-
     /// The best curve for `output` still listed (one AutoEQ had none for is no longer).
     fn next_curve(&self, output: &str) -> Option<AutoEqEntry> {
         self.core.autoeq_for_output(output.to_string(), 1).into_iter().next()
@@ -216,13 +226,15 @@ impl Client {
             return Ok(Some(DeviceCurve::none()));
         }
         let name = entry.name.clone();
-        let response = self.autoeq_curve(entry).await;
+        // Unlike the manual preset browser, an arrival (including an old offer) must still be
+        // allowed to fetch each file, including the fallback if the first format is missing.
+        let response = self.fetch_preset(entry, || self.autoeq_on() && self.current_output(arrival, output)).await;
         self.core.with_output(arrival, || {
-            let Some(text) = response? else { return Ok(None) };
             let now = Now::read(self.settings());
-            if matches!(how, Adoption::Automatic) && self.core.curve_step(output, &now) != CurveStep::Apply {
+            if !self.autoeq_on() || (matches!(how, Adoption::Automatic) && self.core.curve_step(output, &now) != CurveStep::Apply) {
                 return Ok(Some(DeviceCurve::none()));
             }
+            let Some(text) = response? else { return Ok(None) };
             let curve = self.core.adopt_as(output, &name, &text, how, now);
             Ok(curve.inspect(|c| load(&c.effect)).inspect_err(|e| alog::info(&format!("autoeq for {output}: {e:?}"))).ok())
         }).unwrap_or_else(|| Ok(Some(DeviceCurve::none())))
@@ -602,7 +614,7 @@ pub(crate) mod tests {
             let c = &client.core;
             let settings = client.settings();
             let prefs = settings.open("").unwrap();
-            settings.put(StoredPrefs { profile_per_output: true, auto_eq_auto: automatic, ..prefs });
+            settings.put(StoredPrefs { profile_per_output: true, auto_eq_enabled: true, auto_eq_auto: automatic, ..prefs });
             autoeq::store(&mut c.db.lock(), index, crate::db::now_ms()).unwrap();
             let speakers = SoundSettings { mono: true, ..sound() };
             c.profile_save(SoundProfile { name: "Room".into(), json: sound_json(&speakers), outputs: vec![SPEAKER.into()] }).unwrap();
@@ -763,7 +775,7 @@ pub(crate) mod tests {
         let c = &client.core;
         let settings = client.settings();
         settings.open("").unwrap();
-        settings.put(StoredPrefs { profile_per_output: true, auto_eq_auto: true, ..settings.current().unwrap() });
+        settings.put(StoredPrefs { profile_per_output: true, auto_eq_enabled: true, auto_eq_auto: true, ..settings.current().unwrap() });
         let index = "- [Sony WH-1000XM6](./Super%20Review/over-ear/Sony%20WH-1000XM6) by Super Review\n";
         autoeq::store(&mut c.db.lock(), index, crate::db::now_ms()).unwrap();
         let custom = SoundSettings { mono: true, ..sound() };
@@ -883,9 +895,9 @@ pub(crate) mod tests {
         };
         let fresh = |listed: bool| {
             let (c, fake) = client(crate::client::NetProfile { url: "h".into(), ..Default::default() });
+            let prefs = c.settings().open("").unwrap();
+            c.settings().put(StoredPrefs { auto_eq_enabled: true, auto_eq_auto: listed, ..prefs });
             if listed {
-                let prefs = c.settings().open("").unwrap();
-                c.settings().put(StoredPrefs { auto_eq_auto: true, ..prefs });
                 autoeq::store(&mut c.core.db.lock(), index, crate::db::now_ms()).unwrap();
             }
             (c, fake)
@@ -948,12 +960,69 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn autoeq_off_silences_cached_matches_but_allows_manual_presets() {
+        use crate::client::tests::{block, client};
+        const BUDS: &str = "Bluetooth: WH-1000XM6";
+        let index = "- [Sony WH-1000XM6](./Review/over-ear/Sony%20WH-1000XM6) by Review\n";
+        for (enabled, lookups) in [(false, true), (true, false)] {
+            let (c, fake) = client(crate::client::NetProfile { url: "h".into(), ..Default::default() });
+            let prefs = c.settings().open("").unwrap();
+            let off = StoredPrefs { auto_eq_enabled: enabled, third_party_lookups: lookups, ..prefs };
+            c.settings().put(off.clone());
+            c.core.device_arrive(BUDS.into());
+            assert_eq!(block(c.autoeq_update(false, false)).unwrap(), None);
+            assert!(fake.asked().is_empty());
+            fake.answer(index);
+            assert_eq!(block(c.autoeq_update(true, false)).unwrap(), Some(1));
+            let entry = c.next_curve(BUDS).unwrap();
+            for automatic in [false, true] {
+                c.settings().put(StoredPrefs { auto_eq_auto: automatic, ..off.clone() });
+                assert_eq!(block(c.device_curve(BUDS.into(), false)), DeviceCurve::none());
+            }
+            assert_eq!(block(c.device_accept(BUDS.into(), entry.clone())).unwrap(), DeviceCurve::none());
+            assert_eq!(fake.asked(), [autoeq::INDEX_URL]);
+            fake.answer(PRESET);
+            assert_eq!(block(c.autoeq_curve(entry)).unwrap().as_deref(), Some(PRESET));
+        }
+    }
+
+    #[test]
+    fn switching_off_during_an_automatic_fetch_stops_application_and_fallback() {
+        use crate::client::tests::{block, client};
+        const BUDS: &str = "Bluetooth: WH-1000XM6";
+        let index = "- [Sony WH-1000XM6](./Review/over-ear/Sony%20WH-1000XM6) by Review\n";
+        for status in [200, 404] {
+            let (c, fake) = client(crate::client::NetProfile { url: "h".into(), ..Default::default() });
+            let prefs = c.settings().open("").unwrap();
+            let on = StoredPrefs { auto_eq_enabled: true, auto_eq_auto: true, ..prefs };
+            c.settings().put(on.clone());
+            autoeq::store(&mut c.core.db.lock(), index, crate::db::now_ms()).unwrap();
+            c.core.device_arrive(BUDS.into());
+            *fake.held.lock() = true;
+            let mut request = std::pin::pin!(c.device_curve(BUDS.into(), false));
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            assert!(std::future::Future::poll(request.as_mut(), &mut cx).is_pending());
+            c.settings().put(StoredPrefs { auto_eq_enabled: false, ..on });
+            fake.answers.lock().push_back(Ok((status, PRESET.as_bytes().to_vec())));
+            fake.release();
+            assert_eq!(block(request), DeviceCurve::none());
+            assert_eq!(fake.asked().len(), 1);
+            assert!(c.next_curve(BUDS).is_some());
+            assert!(c.core.profile_for_output(BUDS.into()).unwrap().is_none());
+        }
+    }
+
+    #[test]
     fn autoeq_update_and_missing_curves() {
         use crate::client::tests::{block, client};
         let (c, fake) = client(crate::client::NetProfile { url: "h".into(), ..Default::default() });
         let index = "- [Sony WH-1000XM6](./Super%20Review/over-ear/Sony%20WH-1000XM6) by Super Review\n\
 - [Sony WH-1000XM6 (analog cable)](./Super%20Review/over-ear/Sony%20WH-1000XM6%20(analog%20cable)) by Super Review\n";
+        let prefs = c.settings().open("").unwrap();
+        c.settings().put(StoredPrefs { auto_eq_enabled: true, ..prefs });
         assert_eq!(block(c.autoeq_update(false, true)).unwrap(), None, "not automatically on metered");
+        *fake.metered.lock() = true;
+        assert_eq!(block(c.autoeq_update(false, false)).unwrap(), None, "the native host also reports the network");
         assert!(fake.asked().is_empty());
         fake.answer(index);
         assert_eq!(block(c.autoeq_update(true, true)).unwrap(), Some(2), "asked: any network");

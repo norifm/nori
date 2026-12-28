@@ -78,7 +78,6 @@ pub fn setup_asks(step: SetupStep) -> Vec<String> {
     let names: &[&str] = match step {
         SetupStep::Listening => &["autoMix"],
         SetupStep::Data => &["mobile"],
-        // The switches of every client's page (`SetupOnline`); a phone's and the desktop's add AutoEQ's.
         SetupStep::Online => &["lyricsOnline", "similarListenBrainz"],
         SetupStep::Look => &["theme", "season"],
         // Pairing needs another device. A preset cannot complete it.

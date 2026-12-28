@@ -366,8 +366,6 @@
     <string name="autoeq_credit_graphic">Suwaki graficznego EQ dopasują się do wybranej krzywej z projektu AutoEQ (jaakkopasanen/AutoEq).</string>
     <string name="devices">Urządzenia</string>
     <string name="other_devices">Inne urządzenia</string>
-    <string name="autoeq_auto">Stosuj AutoEQ automatycznie</string>
-    <string name="autoeq_auto_detail">Po podłączeniu słuchawek automatycznie włącz ich krzywą AutoEQ, jeśli jest dostępna.</string>
     <string name="devices_note">Urządzenia pamiętają dźwięk tylko przy włączonym Ustawienia › Dźwięk › Zapamiętuj dźwięk dla urządzeń.</string>
     <string name="flat">Płaski</string>
     <string name="flat_detail">EQ wyłączony na tym urządzeniu</string>
@@ -998,6 +996,7 @@
     <string name="device_sheet_intro">Jak brzmi muzyka grana przez %1$s. Przełącza się samo, gdy urządzenie się połączy.</string>
     <string name="device_this">to</string>
     <string name="device_this_kind">to urządzenie %1$s</string>
+    <string name="device_auto_off">AutoEQ jest wyłączone w ustawieniach dźwięku.</string>
     <string name="device_auto_uses">Używa pasującej krzywej AutoEQ, gdy jest znana</string>
     <string name="device_auto_offers">Proponuje pasującą krzywą AutoEQ, gdy jest znana</string>
     <string name="device_notice_offer">Podłączono %1$s. Użyć jego krzywej AutoEQ?</string>

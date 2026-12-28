@@ -134,7 +134,7 @@ fn sample() -> StoredPrefs {
         plugins_off: true,
         profile_per_output: false,
         auto_eq_auto: true,
-        auto_eq_download: false,
+        auto_eq_enabled: true,
         lyrics_sweep: false,
         lyrics_keep_screen_on: false,
         lyrics_translation: false,

@@ -64,8 +64,10 @@
     <string name="settings_equalizer">均衡器</string>
     <string name="settings_equalizer_off_now">当前关闭</string>
     <string name="settings_equalizer_no_processing">无处理</string>
-    <string name="settings_autoeq_auto">耳机 AutoEQ</string>
-    <string name="settings_autoeq_list">更新 AutoEQ 列表</string>
+    <string name="settings_autoeq">耳机 AutoEQ</string>
+    <string name="settings_autoeq_suggest">连接耳机时推荐预设。</string>
+    <string name="settings_autoeq_apply">连接耳机时应用预设。</string>
+    <string name="settings_autoeq_offline">请在音乐库中开启在线查询。</string>
     <string name="settings_per_device">按设备记住音效</string>
     <string name="settings_sound_bypass">此输出不做处理</string>
     <string name="settings_sound_bypass_detail">此输出不用均衡器或音效，可启用硬件卸载。按设备保存。</string>
@@ -349,8 +351,6 @@
     <string name="settings_hint_similar_listenbrainz">向 ListenBrainz 获取即时混合和自动播放。会发送艺人和歌名</string>
     <string name="settings_hint_bridge_offline">服务器断开时，从下载继续播放</string>
     <string name="settings_hint_play_on_bluetooth">耳机、音箱或汽车：从停下的地方继续播放队列</string>
-    <string name="settings_hint_autoeq_auto">连接耳机时应用已知的校正曲线</string>
-    <string name="settings_hint_autoeq_list">耳机列表，通过 Wi-Fi 下载，每月更新</string>
     <string name="settings_hint_per_device">每个设备保留自己的均衡器设置</string>
     <string name="settings_hint_hi_res">完整播放 24 位文件，音效用浮点运算</string>
     <string name="settings_hint_max_rate">高于此值的歌曲会降频：88.2 kHz 转 44.1，96 kHz 转 48。按输出设备保存。比特完美开启时无效</string>

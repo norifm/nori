@@ -431,9 +431,7 @@ impl Page<'_> {
             let effects = vec![self.chips("compressor")];
             return vec![(SectionId::Equalizer, eq), (SectionId::Effects, effects), (SectionId::Volume, volume)];
         }
-        if self.windowed() {
-            eq.extend([self.setting("autoEqAuto"), self.setting("autoEqDownload")]);
-        }
+        eq.push(self.setting("autoEqEnabled").enabled(p.third_party_lookups));
         if self.android() {
             eq.push(row(RowItem::Link { to: SettingsLink::SystemEffects }));
         }
@@ -530,15 +528,9 @@ impl Page<'_> {
         vec![(SectionId::AskedOrder, ranked)]
     }
 
-    /// Each online lookup's own switch, the same whatever the profile (the settings are the app's); AutoEQ's
-    /// only where there is AutoEQ (phone and desktop). The master switch stays on Library's page.
+    /// AutoEQ is opt-in under Sound. The master lookup switch stays on Library's page.
     fn setup_online(&self) -> Vec<(SectionId, Vec<SettingsRow>)> {
-        let mut rows = vec![self.setting("lyricsOnline")];
-        if self.windowed() {
-            rows.push(self.setting("autoEqDownload"));
-        }
-        rows.push(self.setting("similarListenBrainz"));
-        vec![(SectionId::Online, rows)]
+        vec![(SectionId::Online, vec![self.setting("lyricsOnline"), self.setting("similarListenBrainz")])]
     }
 
     fn library(&self) -> Vec<(SectionId, Vec<SettingsRow>)> {
@@ -753,8 +745,8 @@ mod tests {
         sorted.dedup();
         assert_eq!(sorted.len(), on_pages.len(), "each once");
         // The equalizer's own screen has these, the Plugins page its switch, and the desktop alone its window's; the
-        // Live Activity is the iPhone's.
-        let elsewhere = ["offlineMode", "eq", "eqMode", "eqPreampDb", "limiterThresholdDb", "mono", "limiter", "eqLayout", "pluginsOff", "systemTitleBar", "closeKeepsPlaying", "trayIcon", "localApi", "liveActivity"];
+        // Live Activity is the iPhone's. autoEqAuto is kept only for existing automatic presets.
+        let elsewhere = ["autoEqAuto", "offlineMode", "eq", "eqMode", "eqPreampDb", "limiterThresholdDb", "mono", "limiter", "eqLayout", "pluginsOff", "systemTitleBar", "closeKeepsPlaying", "trayIcon", "localApi", "liveActivity"];
         for s in crate::settings_model::specs() {
             if elsewhere.contains(&s.name.as_str()) {
                 continue;
@@ -874,6 +866,13 @@ mod tests {
             assert!(rows.iter().any(|r| matches!(r.item, RowItem::LyricsSource { .. })), "the services are on the lyrics page");
             assert!(!pages(client, &ALL_PARTS).contains(&SettingsPage::LyricsSources));
         }
+        for client in [SettingsClient::Phone, SettingsClient::Iphone, SettingsClient::Desktop, SettingsClient::Terminal] {
+            let sound = page(SettingsPage::Sound, client, &d, &state(&d, Output::default()), &facts());
+            let rows: Vec<_> = sound.into_iter().flat_map(|s| s.rows).collect();
+            let auto: Vec<_> = names(&rows, true).into_iter().filter(|n| n.starts_with("autoEq")).collect();
+            assert_eq!(auto, ["autoEqEnabled"], "{client:?}");
+            assert!(!live(client, &StoredPrefs { third_party_lookups: false, ..d.clone() }, "autoEqEnabled"));
+        }
         let terminal = names(&every_row(SettingsClient::Terminal, &d, &facts()), false);
         assert!(!terminal.iter().any(|n| n == "soundBypass" || n == "autoEqAuto"));
         // The terminal paints its page in the season's colors, light, dark or black.
@@ -949,10 +948,9 @@ mod tests {
     fn the_first_runs_online_page_holds_each_lookups_own_switch() {
         let d = StoredPrefs::default();
         let s = state(&d, Output::default());
-        let windowed = ["lyricsOnline", "autoEqDownload", "similarListenBrainz"];
-        let others = ["lyricsOnline", "similarListenBrainz"];
-        assert_eq!(crate::setup::setup_asks(crate::setup::SetupStep::Online), others, "the first run's question asks every client's switches");
-        for (client, want) in [(SettingsClient::Phone, &windowed[..]), (SettingsClient::Desktop, &windowed), (SettingsClient::Terminal, &others), (SettingsClient::Web, &others)] {
+        let want = ["lyricsOnline", "similarListenBrainz"];
+        assert_eq!(crate::setup::setup_asks(crate::setup::SetupStep::Online), want, "the first run's question asks every client's switches");
+        for client in [SettingsClient::Phone, SettingsClient::Iphone, SettingsClient::Desktop, SettingsClient::Terminal, SettingsClient::Web] {
             assert!(!pages(client, &ALL_PARTS).contains(&SettingsPage::SetupOnline), "{client:?}: not a category of its own");
             let rows: Vec<SettingsRow> = page(SettingsPage::SetupOnline, client, &d, &s, &facts()).into_iter().flat_map(|s| s.rows).collect();
             assert_eq!(names(&rows, true), want, "{client:?}");
@@ -961,7 +959,7 @@ mod tests {
         }
         let no_lyrics = PageFacts { parts: ALL_PARTS.into_iter().filter(|p| *p != SettingsPart::Lyrics).collect(), ..facts() };
         let rows: Vec<SettingsRow> = page(SettingsPage::SetupOnline, SettingsClient::Phone, &d, &s, &no_lyrics).into_iter().flat_map(|s| s.rows).collect();
-        assert_eq!(names(&rows, true), windowed, "the same switches whatever the profile: the settings are the app's");
+        assert_eq!(names(&rows, true), want, "the same switches whatever the profile: the settings are the app's");
     }
 
     #[test]
@@ -975,7 +973,7 @@ mod tests {
         for kept in ["autoMix", "crossfadeSec", "replayGain", "loudnessLevel", "compressor", "lyricsSweep", "remoteControl", "season", "wifi"] {
             assert!(has.iter().any(|n| n == kept), "{kept} is on the web's pages");
         }
-        for left in ["theme", "offlineMode", "bridgeOffline", "playOnBluetooth", "hiRes", "maxRate", "soundBypass", "autoEqAuto", "headphoneSound", "cacheMb", "download", "songsAheadWifi", "accent", "lyricsSize"] {
+        for left in ["theme", "offlineMode", "bridgeOffline", "playOnBluetooth", "hiRes", "maxRate", "soundBypass", "autoEqEnabled", "headphoneSound", "cacheMb", "download", "songsAheadWifi", "accent", "lyricsSize"] {
             assert!(!has.iter().any(|n| n == left), "{left} is not offered in a browser");
         }
         let links: Vec<_> = rows.iter().filter_map(|r| match r.item {

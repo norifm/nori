@@ -3249,7 +3249,7 @@ mod tests {
         let dir = nori_testdir::TempDir::new("host-autoeq");
         let prefs = nori_core::settings_store::Settings::new();
         let initial = prefs.open(&db_path(dir.path())).unwrap();
-        prefs.put(StoredPrefs { remote_control: false, auto_eq_auto: true, profile_per_output: true, ..initial });
+        prefs.put(StoredPrefs { remote_control: false, auto_eq_enabled: true, auto_eq_auto: true, profile_per_output: true, ..initial });
         let sound = || prefs.prefs(StoredPrefs::sound);
         let original = sound();
         let mut room = original.clone();
