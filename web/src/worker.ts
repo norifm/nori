@@ -7,7 +7,7 @@ import type { ForWords } from "./letters";
 import type { End } from "./rhythm";
 
 type Module = {
-  default: (init?: { module_or_path: WebAssembly.Module }) => Promise<unknown>;
+  default: (init: { module_or_path: WebAssembly.Module | Response }) => Promise<unknown>;
   Nori: { open(tell: (said: string) => void, wake: () => void, hear: (end: End) => void, spell: (given: ForWords) => void): Promise<Record<string, (...a: unknown[]) => unknown>> };
 };
 
@@ -168,8 +168,12 @@ const ready = (async () => {
   const given = player ? await handed : undefined;
   // The decoders no browser or not this one has. Without them (the network went away) the rest still plays.
   const beside = decoder?.codecsModule(given?.codecs).catch(() => {});
-  const m = (await import(/* @vite-ignore */ pkg(given ? "player" : "core"))) as Module;
-  await m.default(given && { module_or_path: given.module });
+  // Start the core download alongside its glue. The page already compiled the player.
+  const [m, module] = await Promise.all([
+    import(/* @vite-ignore */ pkg(given ? "player" : "core")) as Promise<Module>,
+    given?.module ?? fetch(new URL("../pkg/core.wasm", self.location.href)),
+  ]);
+  await m.default({ module_or_path: module });
   // The databases' files are this worker's while it lives. A worker started after another (the player's
   // after the core's, one after a crash, another tab's) waits here until the browser has let the old one
   // go, which closes its handles on the files: opened sooner, they would be busy.
