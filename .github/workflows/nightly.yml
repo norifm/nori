@@ -55,6 +55,9 @@ jobs:
       source: ${{ github.sha }}
       version: ${{ needs.stamp.outputs.version }}
   android-rust:
+    permissions:
+      contents: read
+      actions: read
     timeout-minutes: 60
     needs: stamp
     if: needs.stamp.outputs.changed == 'true'
@@ -63,17 +66,22 @@ jobs:
       CARGO_INCREMENTAL: '0'
     steps:
       - uses: actions/checkout@v7
-      - name: Install Rust target and pinned NDK
+      - name: Install the pinned NDK
+        id: ndk
+        background: true
         run: |
-          lscpu | grep -E 'Architecture|Model name|CPU\(s\):' || true
-          rustup update stable --no-self-update && rustup default stable
-          rustup target add aarch64-linux-android
           version=28.2.13676358
           ndk="$ANDROID_HOME/ndk/$version"
           if [ ! -f "$ndk/source.properties" ]; then
             bash .github/actions/android-toolchain/install.sh ndk "$version"
           fi
           echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
+      - name: Install Rust
+        run: |
+          lscpu | grep -E 'Architecture|Model name|CPU\(s\):' || true
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup target add aarch64-linux-android
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-ndk@4.1.2
@@ -85,6 +93,11 @@ jobs:
             ~/.cargo/git/db
           key: registry-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: registry-${{ runner.arch }}-
+      - id: dist
+        uses: ./.github/actions/dist-cache
+        with:
+          target: android-arm64-v8a
+      - wait: ndk
       - name: Build the nightly Android Rust core
         run: |
           tools/bump-version.sh "${{ needs.stamp.outputs.version }}"
@@ -95,6 +108,9 @@ jobs:
           overwrite: true
           path: android/core/build/rust/jniLibs/
           if-no-files-found: error
+      - uses: ./.github/actions/dist-cache-save
+        if: steps.dist.outputs.save == 'true'
+        continue-on-error: true
   android:
     timeout-minutes: 60
     needs: stamp
@@ -105,8 +121,6 @@ jobs:
       actions: read
     steps:
       - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
       - uses: ./.github/actions/release-key
         with:
           keystore: ${{ secrets.NORI_RELEASE_KEYSTORE_BASE64 }}
@@ -132,9 +146,13 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: android
+          compression-level: 0
           path: nightly/*.apk
           if-no-files-found: error
   iphone:
+    permissions:
+      contents: read
+      actions: read
     timeout-minutes: 60
     needs: stamp
     if: needs.stamp.outputs.changed == 'true'
@@ -144,16 +162,21 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          # The build number counts every commit. Only the checked-out revision needs file contents.
           fetch-depth: 0
+          filter: blob:none
+      - name: Install Rust alongside system packages
+        id: rust
+        background: true
+        run: |
+          lscpu | grep -E 'Architecture|Model name|CPU\(s\):' || true
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup target add aarch64-apple-ios
       - uses: ./.github/actions/apt
         with:
           packages: clang llvm-20 lld-20 unzip zip zstd
-      - name: Install Rust
-        run: |
-          lscpu | grep -E 'Architecture|Model name|CPU\(s\):' || true
-          rustup update stable --no-self-update && rustup default stable
-          rustup target add aarch64-apple-ios
-          echo "NORI_DIST_PREFIX=cargo-dist-iphone-$RUNNER_OS-$RUNNER_ARCH-$(rustc -vV | sha256sum | cut -c1-16)" >> "$GITHUB_ENV"
+      - wait: rust
       - uses: actions/cache/restore@v6
         with:
           path: |
@@ -162,15 +185,10 @@ jobs:
             ~/.cargo/git/db
           key: registry-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: registry-${{ runner.arch }}-
-      - uses: actions/cache/restore@v6
+      - id: dist
+        uses: ./.github/actions/dist-cache
         with:
-          path: |
-            ${{ runner.temp }}/nori-dist-target.tar.zst
-            ~/.cache/nori-ci-mtimes
-          key: ${{ env.NORI_DIST_PREFIX }}-${{ github.sha }}
-          restore-keys: ${{ env.NORI_DIST_PREFIX }}-
-      - name: Restore compiled dist dependencies
-        run: tools/host-release/dist-cache.sh restore
+          target: iphone
       - id: apple-tools
         uses: actions/cache/restore@v6
         with:
@@ -217,24 +235,16 @@ jobs:
           python3 tools/host-release/iphone.py --workspace "$PWD" --output build/iphone \
             --version "${{ needs.stamp.outputs.version }}" --build "$build" \
             --library target/aarch64-apple-ios/dist/libnori_ios.a --objects build/iphone-obj
+      - uses: ./.github/actions/dist-cache-save
+        if: steps.dist.outputs.save == 'true'
+        continue-on-error: true
+        background: true
       - uses: actions/upload-artifact@v7
         with:
           name: iphone
+          compression-level: 0
           path: build/iphone/*.ipa
           if-no-files-found: error
-      - name: Pack dist dependency cache
-        if: github.ref == 'refs/heads/master'
-        id: pack-cache
-        run: |
-          tools/host-release/dist-cache.sh save
-          if [ -f "$RUNNER_TEMP/nori-dist-target.tar.zst" ]; then echo "save=true" >> "$GITHUB_OUTPUT"; fi
-      - uses: actions/cache/save@v6
-        if: steps.pack-cache.outputs.save == 'true'
-        with:
-          path: |
-            ${{ runner.temp }}/nori-dist-target.tar.zst
-            ~/.cache/nori-ci-mtimes
-          key: ${{ env.NORI_DIST_PREFIX }}-${{ github.sha }}
   publish:
     timeout-minutes: 15
     needs: [stamp, hosts, android, iphone]

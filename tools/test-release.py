@@ -173,6 +173,42 @@ class Release(unittest.TestCase):
                                *([] if iphone else ["--no-iphone"]), *([] if hosts else ["--no-hosts"])],
                               env=self.environment, capture_output=True, text=True)
 
+    @unittest.skipUnless(sys.platform == "linux" and shutil.which("zstd"), "Linux release runner")
+    def test_release_cache_restores_dependencies_without_an_old_executable(self):
+        env = dict(os.environ, RUNNER_TEMP=str(self.root / "runner"))
+        env.pop("CARGO_TARGET_DIR", None)
+        Path(env["RUNNER_TEMP"]).mkdir()
+
+        def cache(command):
+            subprocess.run([ROOT / "tools/host-release/dist-cache.sh", command], check=True,
+                           cwd=self.root, env=env, capture_output=True)
+
+        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True)
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                        "-c", "commit.gpgsign=false", "commit", "-qm", "base", "--allow-empty"], cwd=self.root, check=True)
+        cache("restore")
+        target = self.root / "target"
+        unit = target / "dist/build/dep/1234"
+        (unit / "fingerprint").mkdir(parents=True)
+        (unit / "fingerprint/lib-dep").touch()
+        os.utime(Path(env["RUNNER_TEMP"]) / "nori-dist-restored", (1, 1))
+        (unit / "libdep.rlib").write_bytes(b"dependency")
+        binary = target / "dist/nori-cli"
+        binary.write_bytes(b"old executable")
+        cache("save")
+        shutil.rmtree(target)
+        cache("restore")
+        self.assertEqual((unit / "libdep.rlib").read_bytes(), b"dependency")
+        self.assertFalse(binary.exists())
+
+        shutil.rmtree(target)
+        bundle = Path(env["RUNNER_TEMP"]) / "nori-dist"
+        bundle.mkdir()
+        (bundle / "state.json").write_text("{}")
+        (bundle / "target.tar.zst").write_bytes(b"truncated")
+        cache("restore")
+        self.assertFalse(target.exists())
+
     def test_stage_iphone_ipa_and_altstore_source(self):
         ipa = self.output / f"nori-iphone-{VERSION}.ipa"
         source = self.output / "altstore.json"
@@ -447,6 +483,8 @@ class WindowsPackaging(unittest.TestCase):
             for client in ("desktop", "cli"):
                 (root / f"nori-{client}.exe").write_bytes(client.encode())
 
+            installer_files = {}
+
             def compile_setup(command, *, check):
                 self.assertTrue(check)
                 self.assertEqual(command[-1], tools / "windows.iss")
@@ -455,9 +493,7 @@ class WindowsPackaging(unittest.TestCase):
                 name = next(arg[2:] for arg in command[1:-1] if arg.startswith("/F"))
                 self.assertEqual(name, f"nori-desktop-{VERSION}-windows-x86_64-setup")
                 self.assertIn(f"/O{root.resolve()}", command)
-                with zipfile.ZipFile(root / f"{stage.name}.zip") as portable:
-                    self.assertEqual({p.name: p.read_bytes() for p in stage.iterdir()},
-                                     {Path(n).name: portable.read(n) for n in portable.namelist()})
+                installer_files.update({p.name: p.read_bytes() for p in stage.iterdir()})
                 self.assertEqual((stage / "nori-desktop.exe").read_bytes(), b"desktop")
                 self.assertEqual((stage / "vcruntime140.dll").read_bytes(), b"runtime")
                 (root / f"{name}.exe").write_bytes(b"setup")
@@ -469,6 +505,8 @@ class WindowsPackaging(unittest.TestCase):
                   patch.object(Path, "write_text", windows_text)):
                 packager["package"](root, root, VERSION, "windows", "x86_64")
             compiler.assert_called_once()
+            with zipfile.ZipFile(root / f"nori-desktop-{VERSION}-windows-x86_64.zip") as portable:
+                self.assertEqual(installer_files, {Path(n).name: portable.read(n) for n in portable.namelist()})
             artifacts = [*root.glob("*.zip"), *root.glob("*-setup.exe")]
             self.assertEqual(len(artifacts), 3)
             expected = [f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n".encode() for p in artifacts]
