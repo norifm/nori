@@ -1056,8 +1056,11 @@ The Checks jobs use `.github/actions/cargo-cache` to restore `target/` and Cargo
 job takes the latest available cache for its platform and Rust version. When the job compiles anything,
 `cargo-cache-save` saves the result under the commit SHA. The release test jobs read the same caches.
 
-Release and nightly builds of the Mac, Windows, x86_64 Linux and iPhone apps keep their compiled dependencies with
-`tools/host-release/dist-cache.sh`. Only runs on master save them.
+Release and nightly jobs reuse compiled dependencies from the same platform, target and Rust version.
+Only the workflow's own master commit can save them. The first build each UTC day uploads a
+three-day Actions artifact. The branch-scoped cache holds its run and artifact IDs, so the large
+archives no longer compete with Checks for cache space. If the artifact expires, the job builds
+from source. The release packaging steps select their files separately.
 
 `tools/ci-mtime.py` records Git blob and tree IDs alongside the cache. It restores timestamps for
 unchanged files and directories so Cargo can reuse build scripts that watch a whole directory.

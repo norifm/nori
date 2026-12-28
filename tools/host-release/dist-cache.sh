@@ -8,16 +8,23 @@
 set -euo pipefail
 
 tools="$(cd "$(dirname "$0")/.." && pwd)"
-archive="${NORI_DIST_CACHE_ARCHIVE:-$RUNNER_TEMP/nori-dist-target.tar.zst}"
-mtimes="${HOME}/.cache/nori-ci-mtimes/state.json"
+directory="$RUNNER_TEMP/nori-dist"
+archive="$directory/target.tar.zst"
+mtimes="$directory/state.json"
 
 case "${1:-}" in
   restore)
-    if [[ -f "$archive" ]]; then
-      zstd -q -dc --long=31 "$archive" | tar -xf -
-      rm -f "$archive"
+    # Never leave half an archive in Cargo's build directory. Treat a missing or
+    # expired artifact like a cold build, including the first run for a new target.
+    if [[ -f "$archive" && -f "$mtimes" && ! -e target ]]; then
+      if zstd -q -dc --long=31 "$archive" | tar -xf - -C "$directory" && [[ -d "$directory/target" ]]; then
+        mv "$directory/target" target
+        python3 "$tools/ci-mtime.py" restore "$mtimes"
+      else
+        echo "::warning::Could not unpack release dependencies. Building from scratch."
+      fi
     fi
-    python3 "$tools/ci-mtime.py" restore "$mtimes"
+    rm -rf "$directory"
     python3 "$tools/ci-sweep.py" mark
     touch "$RUNNER_TEMP/nori-dist-restored"
     ;;
@@ -33,13 +40,14 @@ case "${1:-}" in
     fi
     # Drop final binaries, PDBs, incremental state, and scratch outputs before sweeping and packing.
     find target -mindepth 2 -maxdepth 3 -type d \( -name incremental -o -name examples -o -name '*.dSYM' \) -prune -exec rm -rf {} +
-    rm -rf target/doc target/nextest target/cargo-timings target/tmp
+    rm -rf target/doc target/nextest target/cargo-timings target/tmp target/plugin-fixture/out target/test-fixtures
     rm -rf target/dist/build/nori-desktop target/dist/build/nori-cli target/dist/build/nori-android target/dist/build/nori-ios \
            target/*/dist/build/nori-desktop target/*/dist/build/nori-cli target/*/dist/build/nori-android target/*/dist/build/nori-ios
     find target -type f \( -name 'nori-desktop' -o -name 'nori-cli' -o -name 'nori-desktop.exe' -o -name 'nori-cli.exe' -o -name '*.pdb' -o -name 'libnorimusic.so' -o -name 'libnori_ios.a' \) -delete
     # Intermediate C/C++ object files left beside static libraries by build scripts are never read after archiving.
     find target -path '*/build/*/out/*' -type f -name '*.o' -delete
     python3 "$tools/ci-sweep.py" sweep
+    mkdir -p "$directory"
     order=
     if [[ $(tar --version) == *"GNU tar"* ]]; then order=--sort=name; fi
     tar ${order:+"$order"} --format=pax --exclude='*.d' --exclude='*.pdb' -cf - target |
