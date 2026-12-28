@@ -802,7 +802,7 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
                     page("smart/{id}", inset = false) { SmartScreen(it.arguments!!.getString("id")!!, actions) }
                     page("smartEdit/{id}") { SmartEditScreen(it.arguments!!.getString("id")!!.let { i -> if (i == "new") "" else i }) }
                     page("stats") { StatsScreen() }
-                    page("support") { SupportScreen(viewModel()) }
+                    if (!dev.nori.music.app.BuildConfig.STORE) page("support") { SupportScreen(viewModel()) }
                     page("perf") { dev.nori.music.app.PerfHooks.recorder?.Page() }
                     page("downloads") { DownloadsScreen(actions) }
                     page("import") { ImportScreen(LocalNav.current.importAsked, actions) }

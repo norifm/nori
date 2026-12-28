@@ -66,6 +66,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.LifecycleStartEffect
 import dev.nori.music.app.vm.SettingsViewModel
 import androidx.lifecycle.viewmodel.compose.viewModel
+import dev.nori.music.app.BuildConfig
 import dev.nori.music.app.R
 import dev.nori.music.app.vm.DownloadLocationChange
 import dev.nori.music.downloads.DownloadMove
@@ -409,7 +410,7 @@ fun SettingsScreen(vm: SettingsViewModel) {
     val reported by vm.reportedRules.collectAsStateWithLifecycle()
     val groups = remember(config, reported) { vm.settingsGroups(res) }
     val perf = dev.nori.music.app.PerfHooks.recorder != null
-    val supported = remember { dev.nori.music.ffi.supportService() != null }
+    val supported = remember { BuildConfig.STORE || dev.nori.music.ffi.supportService() != null }
     Column {
         LargeTitle(say.settings)
         SearchField(query, { query = it }, stringResource(R.string.settings_search), Modifier.padding(horizontal = Space.gutter, vertical = 6.dp))
@@ -459,12 +460,28 @@ fun SettingsScreen(vm: SettingsViewModel) {
                     // Plugins go before About, the last group.
                     if (i == groups.lastIndex - 1) GroupRow(say.plugins, nav::plugins, wrapTitle = true, subtitle = say.pluginsSummary, icon = Iconoir.Sparks, chevron = true)
                 }
-                // A build with a support service offers the Support page last.
-                if (supported) GroupRow(say.supportTitle, nav::support, icon = Kanji.Seal, chevron = true, divider = perf)
+                if (BuildConfig.STORE) WebSupportRow()
+                else if (supported) GroupRow(say.supportTitle, nav::support, icon = Kanji.Seal, chevron = true, divider = perf)
                 // Only the perf build has a recorder, and with it the last row (docs/developers/building.md).
                 if (perf) GroupRow(say.performance, { nav.go("perf") }, subtitle = say.performanceDetail, icon = Iconoir.DashboardSpeed, chevron = true, divider = false)
             }
         }
+    }
+}
+
+/** F-Droid opens the whole Support page in the browser, even without a service compiled into the app. */
+@Composable
+private fun WebSupportRow() {
+    val context = LocalContext.current
+    val tell = LocalMessages.current
+    val site = remember { android.net.Uri.parse("https://support.nori.fm/") }
+    var failed by remember { mutableStateOf(false) }
+    GroupRow(say.supportTitle, {
+        failed = !context.openScreen(Intent(Intent.ACTION_VIEW, site))
+        if (failed) tell(say.word(R.string.sign_in_browser_failed))
+    }, subtitle = site.host, icon = Kanji.Seal, divider = false) {
+        if (failed) TextAction(say.word(R.string.jam_copy_link), { context.copyPrivateLink(site.toString(), say.word(R.string.jam_link_copied)) })
+        else Icon(Iconoir.ShareIos, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -513,17 +530,21 @@ fun SettingsGroupScreen(vm: SettingsViewModel, id: String, highlight: String = "
 
 /** The password a new backup is locked with ([restore] false), or the one a backup to restore was. */
 @Composable
-internal fun BackupPasswordDialog(restore: Boolean, onDismiss: () -> Unit, onDone: (String) -> Unit) {
+internal fun BackupPasswordDialog(restore: Boolean, onDismiss: () -> Unit, onDone: (String, Boolean) -> Unit) {
+    var restorePlugins by remember { mutableStateOf(!BuildConfig.STORE) }
     var text by remember { mutableStateOf("") }
     AlertCard(
         title = { Text(if (restore) say.backupPassword else say.backupPasswordNew) },
         text = {
             Column {
                 if (!restore) Text(say.backupPasswordNewText, Modifier.padding(bottom = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                FormField(text, { text = it }, Modifier.fillMaxWidth(), singleLine = true, visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(), autofocus = true, onDone = { if (text.isNotEmpty()) onDone(text) })
+                FormField(text, { text = it }, Modifier.fillMaxWidth(), singleLine = true, visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(), autofocus = true, onDone = { if (text.isNotEmpty()) onDone(text, restorePlugins) })
+                if (restore && BuildConfig.STORE) {
+                    Toggle(say.restorePlugins, say.pluginDownloadWarning, restorePlugins, divider = false) { restorePlugins = it }
+                }
             }
         },
-        confirmButton = { TextAction(if (restore) say.backupOpen else say.backupSave, { onDone(text) }, enabled = text.isNotEmpty()) },
+        confirmButton = { TextAction(if (restore) say.backupOpen else say.backupSave, { onDone(text, restorePlugins) }, enabled = text.isNotEmpty()) },
         dismissButton = { TextAction(say.cancel, onDismiss) },
     )
 }
@@ -576,8 +597,8 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
     val saveBackup = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri -> if (uri != null) backupFile = uri to false }
     val openBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) backupFile = uri to true }
     NoriDialog(backupFile, { backupFile = null }) { (uri, restore) ->
-        BackupPasswordDialog(restore, { backupFile = null }) { password ->
-            if (restore) vm.restoreBackup(uri, password) else vm.makeBackup(uri, password)
+        BackupPasswordDialog(restore, { backupFile = null }) { password, plugins ->
+            if (restore) vm.restoreBackup(uri, password, plugins) else vm.makeBackup(uri, password)
             backupFile = null
         }
     }

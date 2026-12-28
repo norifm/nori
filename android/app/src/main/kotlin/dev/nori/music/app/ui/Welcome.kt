@@ -111,6 +111,7 @@ private fun WelcomeSources(vm: SettingsViewModel, plugins: dev.nori.music.app.vm
     LaunchedEffect(Unit) { plugins.loadOffers() }
     val installing = (flow.page as? WelcomePage.Installing)?.left.orEmpty()
     val sources = remember(providers, offers) { dev.nori.music.ffi.welcomeSources(providers.map { it.kind }, offers.map { it.id }) }
+    val requestDownload = rememberPluginDownload()
     val next = {
         val then = vm.welcomeOn(WelcomeEvent.Continue)
         if (then is WelcomeDo.Install) scope.launch {
@@ -140,7 +141,10 @@ private fun WelcomeSources(vm: SettingsViewModel, plugins: dev.nori.music.app.vm
             }
         }) { place ->
             PillButton(
-                if (installing.isEmpty()) say.setupContinue else say.pluginInstalling, null, next,
+                if (installing.isEmpty()) say.setupContinue else say.pluginInstalling, null, {
+                    // Ask before advancing so Cancel keeps the selection and never enters Installing.
+                    if (flow.picked.any { it is WelcomeSource.Offered }) requestDownload(next) else next()
+                },
                 place.padding(horizontal = GROUP_MARGIN, vertical = 16.dp).testTag("welcome-continue"),
                 prominent = true, enabled = flow.page == WelcomePage.Picking && flow.picked.isNotEmpty(),
             )
@@ -259,7 +263,7 @@ private fun WelcomeRestore(vm: SettingsViewModel) {
     var file by remember { mutableStateOf<android.net.Uri?>(null) }
     val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) file = uri }
     NoriDialog(file, { file = null }) { uri ->
-        BackupPasswordDialog(true, { file = null }) { password -> vm.restoreBackup(uri, password); file = null }
+        BackupPasswordDialog(true, { file = null }) { password, plugins -> vm.restoreBackup(uri, password, plugins); file = null }
     }
     val said = say.backup(backup, restore = true)
     Column(Modifier.padding(start = Space.gutter - 12.dp, top = 10.dp)) {

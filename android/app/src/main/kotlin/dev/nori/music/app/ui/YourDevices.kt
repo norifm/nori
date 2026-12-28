@@ -295,8 +295,9 @@ private fun NeededPlugins(vm: SyncViewModel, v: dev.nori.music.app.vm.SyncView) 
             GroupRow(name, subtitle = if (p.repo == null) say.syncInstallFile else null, icon = Iconoir.Download, divider = i < v.needed.lastIndex)
         }
     }
+    val requestDownload = rememberPluginDownload()
     if (dev.nori.music.app.vm.installOffered(v.needed)) PillButton(
-        say.pluginInstall, Iconoir.Download, vm::installNeeded,
+        say.pluginInstall, Iconoir.Download, { requestDownload { vm.installNeeded(v.needed) } },
         Modifier.padding(horizontal = GROUP_MARGIN, vertical = 12.dp).fillMaxWidth().testTag("install-needed"), prominent = true, enabled = !v.installing,
     )
 }

@@ -1159,6 +1159,9 @@
         <item quantity="other">%1$d plugins</item>
     </plurals>
     <string name="plugins_offer_line">%1$s · %2$s</string>
+    <string name="plugins_download_title">¿Descargar plugins?</string>
+    <string name="plugins_download_warning">Los plugins ejecutan código en nori. Al descargarlos directamente de sus repositorios, te saltas las comprobaciones de F-Droid.</string>
+    <string name="settings_restore_plugins">Restaurar plugins</string>
     <string name="plugins_install">Instalar</string>
     <string name="plugins_installing">Instalando…</string>
     <string name="plugins_update">Actualizar</string>

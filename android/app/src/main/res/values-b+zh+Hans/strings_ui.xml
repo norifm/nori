@@ -1136,6 +1136,9 @@
         <item quantity="other">%1$d 个插件</item>
     </plurals>
     <string name="plugins_offer_line">%1$s · %2$s</string>
+    <string name="plugins_download_title">下载插件？</string>
+    <string name="plugins_download_warning">插件会在 nori 中运行代码。直接从插件仓库下载会绕过 F-Droid 的检查。</string>
+    <string name="settings_restore_plugins">恢复插件</string>
     <string name="plugins_install">安装</string>
     <string name="plugins_installing">正在安装…</string>
     <string name="plugins_update">更新</string>

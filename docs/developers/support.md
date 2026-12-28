@@ -146,13 +146,14 @@ is open. If new payments appeared after the page opened, animate the newest stam
 
 | Client | Payment UI | When to refresh |
 |---|---|---|
-| Android | Stripe PaymentSheet with Google Pay | When the sheet completes |
+| Android outside F-Droid | Stripe PaymentSheet with Google Pay | When the sheet completes |
+| F-Droid | Settings opens [Support nori](https://support.nori.fm/) in the browser | The browser keeps the session |
 | Web | Link Authentication Element and Payment Element | After payment or a bank redirect to `#/support/paid` |
 | Desktop | Checkout in a browser | When the window regains focus |
 | Terminal | Checkout link and QR code | When the terminal regains focus |
 | iPhone | Checkout in Safari or a QR code for another device | When the app returns to the foreground |
 
-Android requires an email through `BillingDetailsCollectionConfiguration`. Checkout asks
+Android’s PaymentSheet requires an email through `BillingDetailsCollectionConfiguration`. Checkout asks
 for one if the customer has none. Some Payment Element methods skip email collection, so
 the web client passes the separate email field as the billing email.
 
@@ -161,8 +162,9 @@ date in `Supporter::ends` so the page can show when support expires.
 
 ## Give a build its Support page
 
-Set both variables before compiling Rust. If either is missing, `support_service()` returns
-`None` and clients hide the page.
+Set both variables before compiling Rust for in-app support. If either is missing,
+`support_service()` returns `None` and clients hide the page. F-Droid always links directly
+to the website and needs neither variable.
 
 | Variable | Value |
 |---|---|

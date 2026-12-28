@@ -430,8 +430,9 @@ such as `PlaybackError`, `SongAction` and `ReleaseKind` to [translated labels](t
   visibility and enabled flags. Call `setting_set` with the setting name and apply the returned
   `SettingChange`. `Session::setting` handles both steps on `nori-host`.
 - **Backups** — The client picks a file and prompts for a password. Save the encrypted bytes
-  from `backup_make`. Apply the `SettingChange` from `backup_restore`. These APIs require the
-  core's `plugins` feature, unavailable on web.
+  from `backup_make`. Apply the `SettingChange` from `backup_restore`. Restoring plugins can download
+  executable code. Pass `restore_plugins = false` to leave the device's plugins and repositories
+  alone. These APIs require the core's `plugins` feature, unavailable on web.
 - **Loading** — Show a cached page immediately. Otherwise wait `Stage::quick_load_ms` before
   drawing `sketch` placeholders in `SKETCH`. With Full motion, animate `SKETCH_SHEEN` every
   `sheen_ms` and fade in the result over `fade_ms`. Reduced and E-ink modes replace static

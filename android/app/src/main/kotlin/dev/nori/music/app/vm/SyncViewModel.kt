@@ -210,9 +210,9 @@ class SyncViewModel(app: Application) : NoriViewModel(app) {
     }
 
     /** Install: the plugins synced profiles need, each from its repo (the core's `Kinds::install_needed`). */
-    fun installNeeded() {
-        val needed = view.value.needed
-        if (view.value.installing || !installOffered(needed)) return
+    fun installNeeded(needed: List<NeededPlugin>) {
+        // Sync may have added another plugin while the user was deciding.
+        if (view.value.installing || view.value.needed != needed || !installOffered(needed)) return
         _view.value = _view.value.copy(installing = true)
         viewModelScope.launch {
             nori.plugins.installNeeded(needed)
