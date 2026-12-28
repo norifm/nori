@@ -4499,6 +4499,7 @@ impl App {
         ui.set_page_reorderable(false);
         ui.set_page_sorts(ModelRc::default());
         ui.set_page_songs(ModelRc::default());
+        ui.set_page_songs_more(false);
         ui.set_page_filling(false);
         ui.set_page_shelves(ModelRc::default());
         ui.set_page_bio("".into());
