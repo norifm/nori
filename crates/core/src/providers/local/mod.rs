@@ -895,6 +895,52 @@ mod tests {
         assert_eq!(files.1.load(Ordering::Relaxed), 1);
     }
 
+    #[test]
+    fn an_unchanged_false_compilation_is_regrouped_once() {
+        let dir = TempDir::new("local-artist-case");
+        put(&dir, "First/01.flac", &flac(440.0, &["TITLE=Opening", "ARTIST=Zoë"], None));
+        put(&dir, "First/02.flac", &flac(550.0, &["TITLE=Closing", "ARTIST=ZOË"], None));
+        let files = Arc::new(Counted(nori_local::Disk::folders(), AtomicUsize::new(0)));
+        let c = opened(&dir, files.clone());
+        block(c.sync_library()).unwrap();
+        let id = song(&c, "Opening").artist_id.unwrap();
+        let page = || {
+            let Page::ArtistPage { v } = read(&c, Read::ArtistById { id: id.clone() }) else { panic!() };
+            v
+        };
+
+        // The old index kept the same tags and song credits but left the album off the artist's page.
+        c.core.db.lock().execute_batch(
+            "UPDATE items SET artist='Zoë, ZOË', artist_id=NULL, is_compilation=1 WHERE kind=1;
+             UPDATE items SET album_count=0 WHERE kind=0;",
+        ).unwrap();
+        c.core.kv_put("local_others", "");
+        assert!(page().albums.is_empty());
+        block(c.sync_library()).unwrap();
+        let artist = page();
+        assert_eq!((artist.artist.album_count, artist.albums.len()), (Some(1), 1));
+        assert_eq!((artist.albums[0].artist.as_str(), artist.albums[0].is_compilation), ("Zoë", false));
+        let folders = [dir.to_string_lossy().into_owned()];
+        let writes = c.core.db.lock().total_changes();
+        block(scan::scan(&c.core, &*files, &folders, |_| panic!("already indexed"))).unwrap();
+        assert_eq!(c.core.db.lock().total_changes(), writes);
+        assert_eq!(files.1.load(Ordering::Relaxed), 2, "only the first import opens music");
+    }
+
+    #[test]
+    fn an_unchanged_real_compilation_needs_no_regrouping() {
+        let dir = TempDir::new("local-artist-credits");
+        put(&dir, "Hits/01.flac", &flac(440.0, &["ARTIST=Ann"], None));
+        put(&dir, "Hits/02.flac", &flac(550.0, &["ARTIST=Ann", "ARTIST=Bo"], None));
+        let files = Arc::new(Counted(nori_local::Disk::folders(), AtomicUsize::new(0)));
+        let c = opened(&dir, files.clone());
+        block(c.sync_library()).unwrap();
+        c.core.kv_put("local_others", "");
+        let folders = [dir.to_string_lossy().into_owned()];
+        block(scan::scan(&c.core, &*files, &folders, |_| panic!("credits already correct"))).unwrap();
+        assert_eq!(files.1.load(Ordering::Relaxed), 2);
+    }
+
     /// A sync with nothing changed reads no file; a file changed in place is the only one read again.
     #[test]
     fn a_rescan_reads_only_what_changed() {

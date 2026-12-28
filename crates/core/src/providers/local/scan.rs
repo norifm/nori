@@ -94,7 +94,7 @@ pub(super) async fn scan(core: &Core, files: &dyn Files, folders: &[String], mut
         crate::alog::info(&format!("local: the device's playlists could not be read: {e}"));
         NetError::LocalScan { reason: "Could not read the device's playlists".into() }
     })?;
-    let others_now = others
+    let mut others_now = others
         .iter()
         .map(|f| format!("{}\u{1f}{}\u{1f}{}", f.path, f.size, f.modified_ms))
         .chain(kept_lists.iter().map(|p| format!("{}\u{1f}{}\u{1f}{}", p.path, p.name, p.songs.join("\u{1f}"))))
@@ -110,6 +110,9 @@ pub(super) async fn scan(core: &Core, files: &dyn Files, folders: &[String], mut
         let lists_unread: Vec<String> = db::kv_get(&c, LISTS_UNREAD)?.and_then(|l| serde_json::from_str(&l).ok()).unwrap_or_default();
         (known(&c)?, db::kv_get(&c, OTHERS)?, lists_unread)
     };
+    // Only a matching listing without this marker needs the one-time credit check.
+    let old_grouping = others_then.as_deref() == Some(others_now.as_str());
+    others_now.push_str("\u{1e}artist case");
     // An index without the songs kept was dropped (a repaired database leaves it to fill again): it is made
     // again below from the files kept, none read.
     let whole = |size: &IngestStats, songs_kept: bool| size.songs > 0 || !songs_kept;
@@ -117,9 +120,9 @@ pub(super) async fn scan(core: &Core, files: &dyn Files, folders: &[String], mut
     let songs_kept = known.iter().any(|k| k.fingerprint.is_some() && !k.gone);
     let mut plan = scan::plan(known, &music);
     let lists_back = lists_unread.iter().any(|l| text(files, l).is_some());
-    if plan.is_empty() && others_then.as_deref() == Some(others_now.as_str()) && !lists_back {
+    if plan.is_empty() && !lists_back && (old_grouping || others_then.as_deref() == Some(others_now.as_str())) {
         let size = core.index_size()?;
-        if whole(&size, songs_kept) {
+        if whole(&size, songs_kept) && (!old_grouping || keep_album_credits(&core.db.lock(), &others_now)?) {
             return Ok(size);
         }
     }
@@ -203,6 +206,35 @@ pub(super) async fn scan(core: &Core, files: &dyn Files, folders: &[String], mut
         crate::alog::info(&format!("Local music scan skipped {skipped_files} unreadable or unsupported files"));
     }
     Ok(IngestStats { skipped_files, pictures_failed, ..core.index_size()? })
+}
+
+/// Older scans counted case variants as different artists. Check their inferred compilations
+/// once, keeping only one album's spellings. Mark the listing current if no credits need fixing.
+fn keep_album_credits(c: &Connection, listing: &str) -> rusqlite::Result<bool> {
+    let mut st = c.prepare(
+        "SELECT s.album_id, a.value FROM items s JOIN local_files f ON f.server=s.server AND f.path=s.path,
+           json_each(CASE WHEN json_valid(f.tags) THEN f.tags END, '$.artists') a
+         WHERE s.server=sid() AND s.kind=2 AND a.type='text' AND s.album_id IN
+           (SELECT id FROM items WHERE server=sid() AND kind=1 AND artist_id IS NULL AND is_compilation=1)
+         ORDER BY s.album_id",
+    )?;
+    let mut rows = st.query([])?;
+    let mut album = String::new();
+    let mut spellings = HashMap::new();
+    while let Some(row) = rows.next()? {
+        let id = row.get_ref(0)?.as_str()?;
+        if id != album {
+            id.clone_into(&mut album);
+            spellings.clear();
+        }
+        let artist = row.get_ref(1)?.as_str()?;
+        let first = spellings.entry(artist.to_lowercase()).or_insert_with(|| artist.to_string());
+        if first.as_str() != artist {
+            return Ok(false);
+        }
+    }
+    db::kv_put(c, OTHERS, listing)?;
+    Ok(true)
 }
 
 /// Writes `batch` once it holds a batch's files, and says how far the sync is.
