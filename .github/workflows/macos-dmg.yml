@@ -13,12 +13,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - runner: macos-15
-            arch: aarch64
-          - runner: macos-15-intel
-            arch: x86_64
-    runs-on: ${{ matrix.runner }}
+        arch: [aarch64, x86_64]
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - name: Download and verify the released desktop
@@ -42,12 +38,15 @@ jobs:
               target.write_bytes(tar.extractfile(binary).read())
               target.chmod(0o755)
           PY
-      - name: Check Metal availability
-        run: swift -e 'import Metal; print(MTLCopyAllDevices().map { $0.name })'
-      - name: Package and verify disk image
+      - name: Package the disk image in Docker
         env:
           RELEASE: ${{ inputs.release }}
-        run: python3 tools/host-release/dmg.py --binary nori-desktop --version "${RELEASE#v}" --output packages
+          ARCH: ${{ matrix.arch }}
+        run: |
+          docker build --build-arg "NORI_UID=$(id -u)" --build-arg "NORI_GID=$(id -g)" \
+            -f tools/host-release/Dockerfile.macos -t nori-macos-build tools/host-release
+          docker run --rm -v "$PWD:/workspace" --workdir /workspace --env HOME=/tmp nori-macos-build \
+            python3 tools/host-release/dmg.py --binary nori-desktop --version "${RELEASE#v}" --arch "$ARCH" --output packages
       - uses: actions/upload-artifact@v7
         with:
           name: dmg-${{ matrix.arch }}

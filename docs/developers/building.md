@@ -996,7 +996,6 @@ The workflows are in `.github/workflows/`:
 | Full release (`release.yml`) | By hand or from Prepare release | Every platform from a chosen revision, published or as an artifact |
 | Nightly (`nightly.yml`) | 02:00 UTC, when master moved | Replaces the `nightly` prerelease with new builds |
 | Desktop and CLI release (`host-release.yml`) | By hand, or from another workflow | The desktop and terminal packages |
-| macOS rendering checks (`macos-render.yml`) | By hand | The desktop's Metal pixel tests, on a Mac runner |
 | Web image (`web.yml`) | Changes to web build inputs on master, or a manual run | The [web image](#web-image) and, on master, the [public player](#publish-the-public-web-player) |
 | Nix (`nix.yml`) | From Checks for flake or Nix packaging changes, or by hand | Evaluates the flake and builds the desktop (without optimizations) and CLI packages in parallel |
 | Caches (`caches.yml`) | After builds of master and `candidate/*`, and every six hours | Removes superseded and unused caches, and prepares the system packages for Checks |
@@ -1016,7 +1015,8 @@ so it stays first.
 GitHub often has no free Mac, so Linux runners build and package the Mac apps, their widgets and the iPhone app.
 They use Linux Swift and Apple's SDKs in one image (`tools/host-release/Dockerfile.macos`). The macOS 26 SDK
 enables Liquid Glass window controls. The build checks each app's files, architecture and signature, but Linux
-can't start the apps. After changing how they are built, try them on a Mac and in a simulator before a release.
+can't start the apps or draw with Metal. Before a release, try them on a Mac and in a simulator, and run the
+[Metal tests](testing.md#test-the-desktop-app).
 To make the Linux builds on a Mac, use `--docker-macos` for the Mac apps and
 `NORI_IPHONE_DOCKER=1 tools/iphone.sh ipa` for the iPhone app.
 
