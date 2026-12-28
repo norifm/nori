@@ -161,7 +161,7 @@ impl Core {
 
     /// `ask` answered for each of `ids` from its source's rows; false for a song that is not analysable or whose
     /// source the profile does not have. Asked a piece at a time, so a long list never keeps others from the rows.
-    fn in_rows(&self, ids: &[ItemKey], ask: impl Fn(&Connection, &[&str]) -> rusqlite::Result<Vec<bool>>) -> Result<Vec<bool>> {
+    fn in_rows(&self, ids: &[ItemKey], ask: impl Fn(&Connection, &[(&str, i64)]) -> rusqlite::Result<Vec<bool>>) -> Result<Vec<bool>> {
         const PIECE: usize = 512;
         let mut answers = vec![false; ids.len()];
         let mut by_source: std::collections::BTreeMap<&Option<String>, Vec<usize>> = Default::default();
@@ -173,7 +173,10 @@ impl Core {
             let Some(db) = self.rows(source) else { continue };
             for piece in at.chunks(PIECE) {
                 asked.clear();
-                asked.extend(piece.iter().map(|&i| ids[i].id.as_str()));
+                self.session.store(|s| asked.extend(piece.iter().map(|&i| {
+                    let ms = s.song(&ids[i]).map_or(0, |song| song.duration as i64 * 1000);
+                    (ids[i].id.as_str(), ms)
+                })));
                 let found = ask(&db.lock(), &asked)?;
                 piece.iter().zip(found).for_each(|(&i, found)| answers[i] = found);
             }
@@ -195,7 +198,7 @@ impl Core {
         if !nori_player::transitions::whole_song(heard_ms, expected_ms) {
             return Ok(None);
         }
-        self.analysis_measure(song_id, a)
+        self.store_measurement(song_id, a, expected_ms)
     }
 
     /// Finishes an analyser fed one whole song and stores the result; None under 30 s.
@@ -204,7 +207,12 @@ impl Core {
     }
 
     /// [`Core::analysis_finish`], for a song whose ends the rhythm model reads next.
-    pub fn analysis_measure(&self, song_id: &ItemKey, mut a: Analyzer) -> Result<Option<Measured>> {
+    pub fn analysis_measure(&self, song_id: &ItemKey, a: Analyzer) -> Result<Option<Measured>> {
+        let expected_ms = self.session.store(|s| s.song(song_id).map_or(0, |song| song.duration as i64 * 1000));
+        self.store_measurement(song_id, a, expected_ms)
+    }
+
+    fn store_measurement(&self, song_id: &ItemKey, mut a: Analyzer, expected_ms: i64) -> Result<Option<Measured>> {
         if a.samples() < (a.rate() * 30.0) as u64 {
             return Ok(None);
         }
@@ -212,7 +220,7 @@ impl Core {
         let features = a.take_features();
         let (track, curve) = measure(&song_id.id, &features);
         let track = self.session.planner.refined(song_id, track);
-        let track = put_finished(&db.lock(), track, &curve)?;
+        let track = put_finished(&db.lock(), track, &curve, expected_ms)?;
         self.session.planner.analyses_changed();
         Ok(Some(Measured { track, features }))
     }

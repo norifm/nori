@@ -54,7 +54,7 @@ impl Core {
 
     fn analysis_run(&self, song_id: String, pcm: Vec<u8>, sample_rate: i32, channels: i32, encoding: Encoding) -> Result<TrackAnalysis> {
         let a = analyse_bytes(&song_id, &pcm, sample_rate, channels, encoding).track;
-        Ok(nori_automix::store::put_measured(&self.db.lock(), a)?)
+        Ok(nori_automix::store::put_measured(&self.db.lock(), a, 0)?)
     }
 }
 
@@ -80,11 +80,21 @@ fn what_the_model_read_stays() {
     assert!(core.analysis_neural_missing(vec![id.clone()]).unwrap().is_empty());
     // Measured again as it plays, the song is still what the model made of it.
     assert_eq!(measured(&id).track, read);
-    // Another file under the same id, or an analysis from before an update, starts again.
-    for other in [TrackAnalysis { duration_ms: 90_000, ..read.clone() }, TrackAnalysis { analysis_version: 38, ..read.clone() }] {
-        core.analysis_store(other).unwrap();
-        assert_eq!(measured(&id).track.intro_grid_source, 0);
-    }
+    // Replacing a file in place can keep its id. Both paths must ask to measure the new recording.
+    core.session.register(vec![crate::Song { id: id.id.clone(), duration: 60, ..Default::default() }]);
+    core.session.set(vec![id.clone()], Some(0), false, None);
+    core.session.window();
+    core.analysis_store(TrackAnalysis { duration_ms: 90_000, ..read.clone() }).unwrap();
+    assert!(core.session.planner.analysis(&id).is_none());
+    assert_eq!(core.analysis_missing(vec![id.clone()]).unwrap(), keys(&["s"]), "measure ahead");
+    assert_eq!(core.session.planner.wants_analysis(&id), Some(60_000), "measure during playback");
+    assert_eq!(measured(&id).track.intro_grid_source, 0);
+    assert!(core.analysis_missing(vec![id.clone()]).unwrap().is_empty());
+    assert_eq!(core.session.planner.wants_analysis(&id), None);
+    assert_eq!(core.session.planner.analysis(&id).unwrap().duration_ms, 60_000);
+    // An analysis from before an update also starts again.
+    core.analysis_store(TrackAnalysis { analysis_version: 38, ..read }).unwrap();
+    assert_eq!(measured(&id).track.intro_grid_source, 0);
 }
 
 #[test]
