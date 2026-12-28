@@ -10,14 +10,13 @@ on:
         default: false
 permissions:
   contents: read
-  # The app job collects the core while the core job's run is still going.
+  # Jobs download bindings, the native library and the APK as each becomes available.
   actions: read
 env:
   RUSTC_WRAPPER: ''
   CARGO_BUILD_JOBS: '4'
   CARGO_INCREMENTAL: '0'
 jobs:
-  # The Rust core on a runner of its own: beside it, Kotlin and the booting emulator took most of its cores.
   core:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -31,16 +30,22 @@ jobs:
           targets: x86_64-linux-android
       # Let Gradle configure the projects during the download. Only the help task
       # runs before Cargo's artifacts and source timestamps have been restored.
-      - &prepare-gradle
-        name: Prepare Gradle while restoring Cargo
+      - name: Prepare Gradle while restoring Cargo
         run: .github/actions/background.sh start gradle tools/with-resource.py build ./gradlew help -PrustTargets=x86_64
       - uses: ./.github/actions/cargo-cache
         with:
           name: android-debug
       - run: .github/actions/background.sh wait gradle
-      # The app job generates the same bindings from this cache.
-      - name: Build the core and the binding generator
-        run: tools/with-resource.py build ./gradlew :core:cargoNdkBuild :core:uniffiBindgen -PrustTargets=x86_64
+      # Let Kotlin start before the native build. Only this runner needs Cargo's target directory.
+      - run: tools/with-resource.py build ./gradlew :core:uniffiBindgen -PrustTargets=x86_64
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android-bindings-debug
+          path: android/core/build/generated/uniffi/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+      - run: tools/with-resource.py build ./gradlew :core:cargoNdkBuild -PrustTargets=x86_64
       - uses: actions/upload-artifact@v7
         with:
           name: android-core-debug
@@ -50,7 +55,7 @@ jobs:
           compression-level: 1
           retention-days: 1
       - uses: ./.github/actions/cargo-cache-save
-  debug:
+  apk:
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     steps:
@@ -62,20 +67,94 @@ jobs:
         with:
           targets: ''
           ndk: false
-          emulator: true
-      - name: Compile the accessibility helper while restoring the caches
+      - &bindings
+        name: Prepare resources while waiting for Kotlin bindings
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bindings=android/core/build/generated/uniffi
+          mkdir -p "$bindings" "$RUNNER_TEMP/core"
+          .github/actions/wait-artifacts.sh "$bindings" '(^|/ )core$' android-bindings-debug &
+          generated=$!
+          # External dex files do not depend on Kotlin. Build them during the wait on a cold cache.
+          tasks=(:app:processDebugResources)
+          if [[ "$GITHUB_JOB" == apk ]]; then tasks+=(:app:mergeExtDexDebug); fi
+          tools/with-resource.py build ./gradlew -x :core:uniffiBindgen -PrustTargets=x86_64 -PrustJniLibs="$RUNNER_TEMP/core" "${tasks[@]}"
+          wait "$generated"
+      - name: Compile the app while waiting for the native library
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          .github/actions/wait-artifacts.sh "$RUNNER_TEMP/core" '(^|/ )core$' android-core-debug &
+          core=$!
+          gradle() {
+            tools/with-resource.py build ./gradlew -x :core:uniffiBindgen -PrustTargets=x86_64 -PrustJniLibs="$RUNNER_TEMP/core" "$@" 2>&1 |
+              tee -a "$RUNNER_TEMP/nori-android-build.log"
+          }
+          gradle :app:compileDebugKotlin
+          wait "$core"
+          gradle :app:assembleDebug
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android-apk-debug
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+      - &build-log
+        uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: android-${{ github.job }}-build-log
+          path: ${{ runner.temp }}/nori-android-build.log
+          if-no-files-found: ignore
+  units:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.source }}
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: true
+      - *bindings
+      - name: Run the core and app unit tests
+        shell: bash
+        run: |
+          tools/with-resource.py build ./gradlew -x :core:uniffiBindgen -PrustTargets=x86_64 -PrustJniLibs="$RUNNER_TEMP/core" \
+            :core:testDebugUnitTest :app:testDebugUnitTest 2>&1 | tee "$RUNNER_TEMP/nori-android-build.log"
+      - *build-log
+  emulator:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.source }}
+          persist-credentials: false
+      - uses: ./.github/actions/android-toolchain
+        with:
+          targets: ''
+          ndk: false
+          emulator-only: true
+      - name: Compile the accessibility helper while the emulator boots
         run: |
           .github/actions/background.sh start ui-dump bash -e -c '
-            # On an empty SDK, Gradle installs the tools and the first search builds the helper.
+            # Build early when the runner already has the platform and build tools.
             if compgen -G "$ANDROID_HOME/platforms/*/android.jar" >/dev/null &&
                compgen -G "$ANDROID_HOME/build-tools/*/d8" >/dev/null; then
               tools/with-resource.py build tools/ui-dump.sh --build
             fi
           '
-      - *prepare-gradle
-      - uses: ./.github/actions/cargo-cache
-        with:
-          name: android-debug
       - id: dev-music
         uses: actions/cache/restore@v6
         with:
@@ -85,24 +164,13 @@ jobs:
         uses: ./.github/actions/apt
         with:
           packages: ffmpeg
-      - name: Build and test the APK while preparing the music
-        shell: bash
+      - name: Prepare the music and wait for the APK
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          .github/actions/background.sh wait gradle
           tools/dev-server.sh &
           server=$!
-          mkdir -p "$RUNNER_TEMP/core"
-          .github/actions/wait-artifacts.sh "$RUNNER_TEMP/core" '(^|/ )core$' android-core-debug &
-          core=$!
-          gradle() {
-            nice -n 10 tools/with-resource.py build ./gradlew "$@" -PrustTargets=x86_64 -PrustJniLibs="$RUNNER_TEMP/core" 2>&1 |
-              tee -a "$RUNNER_TEMP/nori-android-build.log"
-          }
-          gradle :app:compileDebugKotlin :core:testDebugUnitTest :app:testDebugUnitTest
-          wait "$core"
-          gradle :app:assembleDebug
+          .github/actions/wait-artifacts.sh android/app/build/outputs/apk/debug '(^|/ )apk$' android-apk-debug
           wait "$server"
       - name: Check startup, search and playback on the test emulator
         env:
@@ -149,6 +217,5 @@ jobs:
           path: |
             build/e2e/
             build/emulators/
-            ${{ runner.temp }}/nori-android-build.log
             ${{ runner.temp }}/emulator-setup.log
           if-no-files-found: ignore
