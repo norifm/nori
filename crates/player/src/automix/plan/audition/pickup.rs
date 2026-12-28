@@ -1,6 +1,76 @@
 //! Protect the recorded syllables on either side of an unaligned cut.
 
-use super::{Levels, Records, Room, STEP, TransitionPlan, VOICE, db, ear, step, takeover};
+use super::{Levels, Records, Room, STEP, TrackAnalysis, TransitionPlan, VOICE, db, ear, step, takeover};
+
+/// A loud prelude followed by digital silence can fool the onset
+/// detector. Don't cut into it and strand the listener in the gap.
+pub(super) fn restart(m: &TransitionPlan, r: &Records, room: Room) -> Option<TransitionPlan> {
+    let (a, b) = (r.a, r.b);
+    let at = m.in_delay_ms;
+    if m.in_fade_start_ms != at || m.bass_swap.is_none() || m.in_start_ms <= b.silence_start_ms
+        || m.out_fade_end_ms < at + 2_000 || m.highs_in.is_some() || m.noise.is_some() || m.mid_dip.is_some() {
+        return None;
+    }
+    let head = b.head.as_ref()?;
+    let levels = Levels::intro(b)?;
+    let limit = (b.silence_start_ms + super::super::MAX_SKIP_MS).min(room.in_dur - (m.duration_ms - at));
+    let first = (m.in_start_ms / STEP + 1) * STEP;
+    let cue = (first..=limit).step_by(STEP as usize).find(|&t| {
+        t >= m.in_start_ms + 6 * STEP && levels.db(t - 6 * STEP, 6).is_some_and(|db| db < -72.0)
+            && levels.db(t, 1).is_some_and(|db| db >= b.lufs - 12.0)
+    })?;
+    if b.vocal_start_ms < cue + 2_000 || b.vocals.iter().any(|v| v.start_ms < cue + 2_000)
+        || levels.db(cue, 8)? < b.lufs - 6.0 { return None; }
+    let voice = Levels::starting(head.part(VOICE));
+    for t in (0..cue).step_by(STEP as usize) {
+        if voice.db(t, 1)? > b.lufs - 12.0 { return None; }
+    }
+
+    let mut next = m.clone();
+    next.in_start_ms = cue;
+    next.takeover_ms = takeover(&next, a, b).or(m.takeover_ms);
+    next.reason += ", starting after a silent break";
+    Some(next)
+}
+
+/// The boost limit can leave a quiet song well below the ReplayGain
+/// reference. Estimate the residual step before opening the new deck.
+/// Keep a vocal attack intact and require backing throughout the fade.
+pub(super) fn ease_capped(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> Option<TransitionPlan> {
+    let at = m.in_delay_ms;
+    let floor = crate::gain::RG2_REFERENCE_LUFS - crate::gain::BOOST_MAX_DB;
+    if a.lufs >= floor || b.lufs < floor || m.in_fade_start_ms != at || m.bass_swap.is_none()
+        || m.out_fade_end_ms < at + 2_000 || m.highs_in.is_some() || m.noise.is_some() || m.mid_dip.is_some()
+        || b.vocal_start_ms < m.in_start_ms + 2_000 || b.vocals.iter().any(|v| v.start_ms < m.in_start_ms + 2_000) {
+        return None;
+    }
+    let tail = Levels::outro(a)?;
+    let exit = m.out_start_ms + at;
+    if tail.db(exit, 4)? < tail.db(exit - 4 * STEP, 4)? - 6.0 { return None; }
+    // A longer fade can hide the pickup and simply move the jump
+    // to the next beat. Compare every 600 ms rise through the release.
+    let head = Levels::intro(b)?;
+    let relative = 10f64.powf(f64::from(floor - b.lufs) / 10.0);
+    let rise = |plan: &TransitionPlan| {
+        let gains = super::deck_gains(plan);
+        let mut power = [0.0; 22];
+        for (i, sample) in power.iter_mut().enumerate() {
+            let dt = (i as i64 - 6) * STEP + STEP / 2;
+            let (x, y) = gains((at + dt) as f64);
+            if x > 0.0 { *sample += x * x * tail.power(exit + dt)?; }
+            if dt >= 0 { *sample += y * y * relative * head.power(m.in_start_ms + dt)?; }
+        }
+        power.windows(6).map(|w| db(&w[3..]) - db(&w[..3])).reduce(f64::max)
+    };
+    let before = rise(m)?;
+    if before < 8.0 { return None; }
+    let mut next = m.clone();
+    next.in_fade_end_ms = at + 2_000;
+    if rise(&next)? > before - 2.0 { return None; }
+    next.takeover_ms = takeover(&next, a, b).or(m.takeover_ms);
+    next.reason += ", easing up from a quiet recording";
+    Some(next)
+}
 
 /// An exit can land in a short breath followed by a final line.
 /// Keep the entire ending if the separated voice confirms the line

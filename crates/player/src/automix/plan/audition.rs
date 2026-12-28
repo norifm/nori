@@ -188,6 +188,11 @@ pub(super) fn landing(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, 
     Some(Arrival { lift, high })
 }
 
+pub(super) fn instrumental_opening(m: &TransitionPlan, b: &TrackAnalysis) -> bool {
+    let opening = m.in_start_ms + m.in_song_ms(m.duration_ms as f64).round() as i64;
+    b.vocal_start_ms >= opening && b.vocal_end_ms > b.vocal_start_ms && b.vocals.iter().all(|v| v.start_ms >= opening)
+}
+
 /// An early window is scored on a shortened recording. Check the
 /// original timeline before it can win. A sustained last line is worth
 /// waiting for when the next record has a long instrumental opening.
@@ -205,11 +210,10 @@ pub(super) fn loses_ending(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnaly
         let from = end.max(until - Edge::LEVELS as i64 * STEP);
         let strong = |&t: &i64| voice.db(t, 4).is_some_and(|db| db > a.lufs - 8.0);
         return (from..=until - 800).step_by(800).filter(strong).nth(4).is_some()
-            && ear::Ear::of(a, b).is_some_and(|ear| ear.hear(m).voices_s > super::CLASH_FREE_S);
+            && (instrumental_opening(m, b)
+                || ear::Ear::of(a, b).is_some_and(|ear| ear.hear(m).voices_s > super::CLASH_FREE_S));
     };
-    let opening = m.in_start_ms + m.in_song_ms(m.duration_ms as f64).round() as i64;
-    if last.end_ms - last.start_ms < 4_000 || last.end_ms - end < 4_000
-        || b.vocal_start_ms < opening || b.vocal_end_ms <= b.vocal_start_ms || b.vocals.iter().any(|v| v.start_ms < opening) {
+    if last.end_ms - last.start_ms < 4_000 || last.end_ms - end < 4_000 || !instrumental_opening(m, b) {
         return false;
     }
     let Some(tail) = a.tail.as_ref() else { return false };
@@ -886,7 +890,11 @@ pub(super) fn check_switch(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnaly
         || m.bend.is_some() || m.out_glide.is_some() || m.room_tail_ms > 0
         || !m.in_rates.is_empty() || !m.out_rates.is_empty() { return None; }
     let records = Records::new(a, b, glide)?;
-    pickup::finish(m, &records, room)
+    let restart = pickup::restart(m, &records, room);
+    if !glide {
+        if let Some(next) = pickup::ease_capped(restart.as_ref().unwrap_or(m), a, b) { return Some(next); }
+    }
+    restart.or_else(|| pickup::finish(m, &records, room))
         .or_else(|| pickup::answer(m, &records, room))
         .or_else(|| pickup::restore(m, &records, room))
         .or_else(|| ride_fades(m, &records, room))
@@ -1212,7 +1220,7 @@ mod tests {
     }
 
     #[test]
-    fn unlisted_chorus_after_an_early_exit_needs_a_real_clash() {
+    fn protect_a_returning_chorus_when_the_opening_leaves_room_or_the_singers_clash() {
         let (mut m, mut a, mut b) = pair();
         m.out_start_ms = 20_000;
         a.vocal_end_ms = 55_000;
@@ -1222,7 +1230,12 @@ mod tests {
         tail[..Edge::LEVELS].fill(30);
         tail[voice + 120..voice + 145].fill(28);
         tail[voice + 220..voice + 260].fill(28);
-        assert!(!loses_ending(&m, &a, &b), "an instrumental opening leaves the last line clear");
+        assert!(!loses_ending(&m, &a, &b), "no vocal timing for the next song");
+        b.vocal_start_ms = 30_000;
+        b.vocal_end_ms = 50_000;
+        assert!(loses_ending(&m, &a, &b), "the opening leaves time for the chorus to finish");
+        b.vocal_start_ms = 4_000;
+        assert!(!loses_ending(&m, &a, &b), "the earlier exit keeps the voices apart");
         b.head.as_mut().unwrap().parts[voice + 20..voice + 45].fill(28);
         assert!(loses_ending(&m, &a, &b));
         m.out_unsung_from_ms = Some(22_000);
@@ -1361,6 +1374,28 @@ mod tests {
         m.bass_swap = Some(BassSwap { at_ms: 1_875, len_ms: 125, cut_hz: 180.0 });
         let room = Room { out_dur: 60_000, in_dur: 60_000, max_len: 10_000, slows: None, loose: false, line: None, over: None };
         (m, a, b, room)
+    }
+
+    #[test]
+    fn switch_after_an_isolated_prelude_respects_the_gain_ceiling_and_any_singing() {
+        let (m, mut a, mut b, room) = dry_switch();
+        a.lufs = -36.0;
+        a.tail.as_mut().unwrap().levels.fill(72);
+        b.vocal_start_ms = 24_000;
+        b.vocal_end_ms = 48_000;
+        let head = b.head.as_mut().unwrap();
+        head.levels[60..70].fill(240);
+        let next = check_switch(&m, &a, &b, room, false).unwrap();
+        assert_eq!((next.in_start_ms, next.in_fade_end_ms), (14_000, m.in_delay_ms + 2_000));
+        assert_eq!(next.out_start_ms, m.out_start_ms);
+        let matched = check_switch(&m, &a, &b, room, true).unwrap();
+        assert_eq!((matched.in_start_ms, matched.in_fade_end_ms), (14_000, m.in_fade_end_ms));
+        b.head.as_mut().unwrap().parts[3 * Edge::LEVELS + 53] = 24;
+        let next = check_switch(&m, &a, &b, room, false).unwrap();
+        assert_eq!(next.in_start_ms, m.in_start_ms, "keep a sung prelude");
+        b.head.as_mut().unwrap().parts.fill(160);
+        b.head.as_mut().unwrap().levels[61..70].fill(24);
+        assert!(pickup::restart(&m, &Records::new(&a, &b, false).unwrap(), room).is_none());
     }
 
     #[test]

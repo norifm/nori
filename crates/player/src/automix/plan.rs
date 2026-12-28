@@ -1872,7 +1872,7 @@ fn made(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, room: Room, s:
                 let over = found.as_ref().map(|f| f.worth).into_iter().chain(own).reduce(f64::max).map(|x| x + cost);
                 if let Some(m) = mix(&left, Some(line), over).filter(|m| found.as_ref().is_none_or(|f| m.worth - cost > f.worth)) {
                     let loses = audition::loses_ending(&m.plan, whole.0, whole.1);
-                    if loses && !whole.0.vocals.is_empty() { continue; }
+                    if loses && audition::instrumental_opening(&m.plan, whole.1) { continue; }
                     // An overlap inferred from the stems can still lead
                     // to a switch that lets the last line finish. Keep
                     // that option in the race before discarding the cue.
