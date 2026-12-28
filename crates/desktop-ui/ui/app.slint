@@ -4238,6 +4238,9 @@ component Remembered inherits Flickable {
 }
 
 component Grid inherits Remembered {
+    // Embedded grids fill their content. Only the enclosing page scrolls.
+    in property <length> view-y: -self.content-y;
+    in property <length> view-height: self.height;
     in property <bool> library-only;
     in property <[Card]> cards;
     in property <int> rev;
@@ -4344,11 +4347,13 @@ component Grid inherits Remembered {
     property <length> out-right: max(self.width, root.room);
     property <length> in-left: -root.step;
     property <length> row-step: root.side + 46px + 24px;
-    property <int> shown-first: max(0, floor((-self.content-y - root.head) / root.row-step) - 1) * root.columns;
-    property <int> shown-count: max(0, min(root.cards.length - root.shown-first, (ceil(self.height / root.row-step) + 2) * root.columns));
+    property <int> first-row: max(0, floor((root.view-y - root.head) / root.row-step) - 1);
+    property <int> end-row: max(0, ceil((root.view-y + root.view-height - root.head) / root.row-step) + 1);
+    property <int> shown-first: min(root.cards.length, root.first-row * root.columns);
+    property <int> shown-count: min(root.cards.length, root.end-row * root.columns) - root.shown-first;
     // While they flow, the cards drawn are those seen in either layout.
-    property <int> was-first: max(0, floor((-self.content-y - root.head) / root.row-step) - 1) * max(1, root.before);
-    property <int> was-end: min(root.cards.length, root.was-first + (ceil(self.height / root.row-step) + 2) * max(1, root.before));
+    property <int> was-first: min(root.cards.length, root.first-row * max(1, root.before));
+    property <int> was-end: min(root.cards.length, root.end-row * max(1, root.before));
     property <int> first: root.flowing ? min(root.shown-first, root.was-first) : root.shown-first;
     property <int> visible-count: root.flowing ? max(root.shown-first + root.shown-count, root.was-end) - root.first : root.shown-count;
     content-height: root.head + ceil(root.cards.length / root.columns) * root.row-step + root.bottom;
@@ -4384,12 +4389,16 @@ component Grid inherits Remembered {
     // The cards drawn. A repeater over a count makes its cards anew whenever the count is worked out
     // again, a card under a press with them; held here, they are made anew only when it outgrows them, with
     // room to spare, each card keeping its slot while it is drawn (card `i` in slot `i` mod `slots`).
+    // Reserve a full viewport on first sight, even when only part of the grid
+    // has entered it. Scrolling another row into view must not rebuild the cards.
+    property <int> need: root.visible-count == 0 ? 0 : min(root.cards.length,
+        max(root.visible-count, (ceil(root.view-height / root.row-step) + 3) * root.columns));
     property <int> slots;
     init => {
-        root.slots = root.visible-count * 2;
+        root.slots = root.need * 2;
         if root.keyed { KeyPick.columns = root.columns; }
     }
-    changed visible-count => { root.slots = max(root.slots, root.visible-count * 2); }
+    changed need => { root.slots = max(root.slots, root.need * 2); }
     Rectangle {
         opacity: root.answer;
         for slot in root.slots: CardView {
@@ -4975,6 +4984,8 @@ component SectionTitle inherits Rectangle {
 
 // A titled section of the Playlists page split into the account's own and shared playlists.
 component PlaylistSection inherits VerticalLayout {
+    in property <length> view-top;
+    in property <length> view-height;
     in property <float> flow: 1;
     in property <length> lag;
     in property <length> swing;
@@ -4993,6 +5004,8 @@ component PlaylistSection inherits VerticalLayout {
         lag: root.lag;
         swing: root.swing;
         height: self.content-height;
+        view-y: root.view-top - self.absolute-position.y;
+        view-height: root.view-height;
         pad: 0;
         bottom: 0;
         interactive: false;
@@ -5007,6 +5020,8 @@ component PlaylistSection inherits VerticalLayout {
 
 // An artist's releases, a grid per kind; `titled` heads each, else only the kinds after the first.
 component ReleaseShelves inherits VerticalLayout {
+    in property <length> view-top;
+    in property <length> view-height;
     in property <float> flow: 1;
     in property <length> lag;
     in property <length> swing;
@@ -5032,6 +5047,8 @@ component ReleaseShelves inherits VerticalLayout {
             lag: root.lag;
             swing: root.swing;
             height: self.content-height;
+            view-y: root.view-top - self.absolute-position.y;
+            view-height: root.view-height;
             pad: 0;
             bottom: 0;
             interactive: false;
@@ -15498,6 +15515,8 @@ export component AppWindow inherits Window {
                                             lag: root.inner-lag;
                                             swing: root.inner-swing;
                                             height: self.content-height;
+                                            view-y: search-flick.absolute-position.y - self.absolute-position.y;
+                                            view-height: search-flick.height;
                                             pad: 0;
                                             bottom: 0;
                                             interactive: false;
@@ -15972,6 +15991,8 @@ export component AppWindow inherits Window {
                                 }
                             }
                             if root.playlists.length > 0: PlaylistSection {
+                                view-top: playlists-flick.absolute-position.y;
+                                view-height: playlists-flick.height;
                                 flow: root.slide-flow;
                                 lag: root.inner-lag;
                                 swing: root.inner-swing;
@@ -15986,6 +16007,8 @@ export component AppWindow inherits Window {
                                 play(c) => { root.play-playlist(c.id, c.source, c.mixed); }
                             }
                             PlaylistSection {
+                                view-top: playlists-flick.absolute-position.y;
+                                view-height: playlists-flick.height;
                                 flow: root.slide-flow;
                                 lag: root.inner-lag;
                                 swing: root.inner-swing;
@@ -16203,6 +16226,8 @@ export component AppWindow inherits Window {
                                 }
                             }
                             if root.artist-chosen != "": ReleaseShelves {
+                                view-top: chosen-flick.absolute-position.y;
+                                view-height: chosen-flick.height;
                                 opacity: artist-wait.answer;
                                 flow: root.slide-flow;
                                 lag: root.inner-lag - (root.browser-w - root.browser-to);
@@ -17380,6 +17405,8 @@ export component AppWindow inherits Window {
                                     lag: root.inner-lag;
                                     swing: root.inner-swing;
                                     height: self.content-height;
+                                    view-y: downloads-flick.absolute-position.y - self.absolute-position.y;
+                                    view-height: downloads-flick.height;
                                     pad: 0;
                                     bottom: 0;
                                     interactive: false;
@@ -17679,6 +17706,8 @@ export component AppWindow inherits Window {
                                     }
                                 }
                                 if root.page-kind == PageLayout.artist: ReleaseShelves {
+                                    view-top: page-flick.absolute-position.y;
+                                    view-height: page-flick.height;
                                     flow: root.slide-flow;
                                     lag: root.column-lag;
                                     swing: root.column-swing;
