@@ -845,6 +845,9 @@ class Nori private constructor(private val context: Context) {
         })
     }
 
+    /** Signing in to the account looked at offered, and why (the core's `sign_in_offer`). */
+    suspend fun signInOffer(): dev.nori.music.ffi.SignInEvent = accountTarget().second.let { withContext(Dispatchers.IO) { it.signInOffer() } }
+
     /** What the offer's sign-in opens: the provider's code or its page (the core's `sign_in_open`). */
     suspend fun signInOpen(): dev.nori.music.ffi.SignInEvent? = accountTarget().second.let { withContext(Dispatchers.IO) { it.signInOpen() } }
 

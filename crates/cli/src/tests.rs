@@ -4,6 +4,7 @@
 use nori_core::ItemKey;
 use std::time::{Duration, Instant};
 
+use nori_core::providers::flow::SignInWhy;
 use nori_core::providers::LibraryWait;
 use nori_core::settings::StoredPrefs;
 use nori_core::{Album, Artist, Song};
@@ -1871,9 +1872,9 @@ fn a_refused_login_asks_to_sign_in_again() {
     assert!(a.view == View::Login && a.login.typed.url == "http://music.test" && a.login.typed.user == "ann");
 }
 
-fn account(user: &str, ended: bool) -> Overlay {
+fn account(user: &str, why: SignInWhy) -> Overlay {
     let mut flow = nori_core::providers::flow::SignInFlow::default();
-    flow.on(nori_core::providers::flow::SignInEvent::Offer { ended });
+    flow.on(nori_core::providers::flow::SignInEvent::Offer { why });
     Overlay::Account { kind: nori_core::settings::ServerKind::Plugin { id: "dev.example.music".into() }, ways: Vec::new(), user: user.into(), pasting: false, text: String::new(), flow, no_window: None }
 }
 
@@ -1882,7 +1883,7 @@ fn account(user: &str, ended: bool) -> Overlay {
 #[test]
 fn the_account_sheet_signs_in_and_out() {
     let mut a = app();
-    a.overlay = Some(account("", true));
+    a.overlay = Some(account("", SignInWhy::Ended));
     let s = draw(&mut a, 100, 30);
     assert!(s.contains("Sign in to dev.example.music") && s.contains("dev.example.music signed you out") && s.contains("don't show again"), "{s}");
     key(&mut a, KeyCode::Enter);
@@ -1901,11 +1902,15 @@ fn the_account_sheet_signs_in_and_out() {
     a.handle(Msg::SignedIn(nori_core::providers::SignInResult::SignedIn { name: "Ann".into() }));
     assert!(a.overlay.is_none());
 
-    a.overlay = Some(account("", true));
+    a.overlay = Some(account("", SignInWhy::Blocked));
+    let s = draw(&mut a, 100, 30);
+    assert!(s.contains("dev.example.music is blocking playback without an account.") && !s.contains("don't show again"), "{s}");
+
+    a.overlay = Some(account("", SignInWhy::Ended));
     key(&mut a, KeyCode::Char('d'));
     assert!(matches!(a.cmds.last(), Some(Cmd::StopReminding)) && a.overlay.is_none());
 
-    a.overlay = Some(account("Ann", false));
+    a.overlay = Some(account("Ann", SignInWhy::Asked));
     assert!(draw(&mut a, 100, 30).contains("Signed in as Ann"));
     key(&mut a, KeyCode::Char('d'));
     assert!(a.overlay.is_some(), "only an ended session's sheet can be quieted");
@@ -1921,7 +1926,7 @@ fn the_account_sheet_signs_in_with_a_code() {
     use nori_core::providers::flow::SignInEvent;
     use nori_core::providers::SignIn;
     let mut a = app();
-    let Overlay::Account { kind, user, pasting, text, flow, no_window, .. } = account("", false) else { unreachable!() };
+    let Overlay::Account { kind, user, pasting, text, flow, no_window, .. } = account("", SignInWhy::Asked) else { unreachable!() };
     a.overlay = Some(Overlay::Account { kind, ways: vec![SignIn::Code, SignIn::WebPage { start_url: "https://a.example".into() }, SignIn::Paste], user, pasting, text, flow, no_window });
     assert!(draw(&mut a, 100, 30).contains("enter get a code · w sign-in window"));
     key(&mut a, KeyCode::Enter);
@@ -1955,7 +1960,7 @@ fn cookie_paste_keeps_the_link_when_the_window_fails() {
     use nori_core::providers::flow::SignInEvent;
     use nori_core::providers::SignIn;
     let mut a = app();
-    let mut sheet = account("", false);
+    let mut sheet = account("", SignInWhy::Asked);
     let Overlay::Account { ways, flow, .. } = &mut sheet else { unreachable!() };
     ways.push(SignIn::WebPage { start_url: "https://a.example/sign-in".into() });
     flow.on(SignInEvent::Open { start: Some("https://a.example/continue".into()) });
@@ -6800,7 +6805,7 @@ fn a_failed_playlist_load_closes_its_picker() {
 fn playback_errors_keep_their_cause_when_playback_stops() {
     use nori_core::model::PlaybackError as E;
     let mut a = app();
-    for (kind, cause) in [(E::Output, "audio output"), (E::Network, "music server"), (E::MissingFile, "file is missing"), (E::SignIn, "Sign in again"), (E::Audio, "unsupported or damaged")] {
+    for (kind, cause) in [(E::Output, "audio output"), (E::Network, "music server"), (E::MissingFile, "file is missing"), (E::SignIn, "Sign in to play"), (E::Audio, "unsupported or damaged")] {
         a.handle(Msg::Engine(nori_engine::Event::Error { id: None, kind, message: "decoder diagnostic".into() }));
         a.handle(Msg::Engine(nori_engine::Event::Stopped { plays: 1 }));
         assert!(a.note.as_ref().is_some_and(|n| n.1 && n.0.contains(cause) && !n.0.contains("diagnostic")), "{kind:?}: {:?}", a.note);

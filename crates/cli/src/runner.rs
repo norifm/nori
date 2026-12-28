@@ -9,7 +9,7 @@ use nori_host::desktop::{Opened, Opening, Output, ProfileRemoved, Root};
 use std::time::Instant;
 
 use nori_core::remote::wire::Op;
-use nori_core::providers::flow::{AddDo, AddEvent, SignInEvent};
+use nori_core::providers::flow::{AddDo, AddEvent, SignInEvent, SignInWhy};
 use nori_core::providers::AfterAdding;
 use nori_core::remote::JamStart;
 use nori_core::settings::SavedServer;
@@ -259,8 +259,9 @@ fn offer_sign_in_of(app: &mut App, profile: nori_core::settings::SavedServer, of
     let Some(ways) = app.settings.own.kinds.providers().into_iter().find(|i| i.kind == profile.kind).map(|i| i.sign_in).filter(|w| !w.is_empty()) else { return };
     let mut flow = nori_core::providers::flow::SignInFlow::default();
     flow.on(offer);
-    let ended = flow.shown == (nori_core::providers::flow::SignInShown::Offered { ended: true });
-    let user = if ended { String::new() } else { profile.user };
+    // Ended or refused, the name the profile keeps is no one signed in.
+    let out = matches!(flow.shown, nori_core::providers::flow::SignInShown::Offered { why: SignInWhy::Ended | SignInWhy::Blocked });
+    let user = if out { String::new() } else { profile.user };
     app.overlay = Some(crate::app::Overlay::Account { kind: profile.kind, ways, user, pasting: false, text: String::new(), flow, no_window: None });
     app.dirty = true;
 }
@@ -474,12 +475,12 @@ impl Runner {
                 match self.session.as_ref().and_then(|s| s.client.sign_in_due(added)) {
                     Some(offer @ SignInEvent::Offer { .. }) => self.offer_sign_in(app, offer),
                     Some(SignInEvent::Code) => {
-                        self.offer_sign_in(app, SignInEvent::Offer { ended: false });
+                        self.offer_sign_in(app, SignInEvent::Offer { why: SignInWhy::Asked });
                         app.sign_in_with_code();
                     }
                     Some(SignInEvent::Close) => {}
                     Some(_) => {
-                        self.offer_sign_in(app, SignInEvent::Offer { ended: false });
+                        self.offer_sign_in(app, SignInEvent::Offer { why: SignInWhy::Asked });
                         self.carry(app, Cmd::SignInWindow);
                     }
                     None => {}
@@ -582,12 +583,23 @@ impl Runner {
     fn account_changed(&mut self, app: &mut App) {
         let Some(s) = &self.session else { return };
         let Some(state) = s.account_changed() else { return };
+        let needed = app.rules.needs_account.clone();
         app.rules_changed(s.rules());
         app.excluded = s.core.mix_excluded_songs().unwrap_or_default().into_iter().collect();
         app.dirty = true;
         if let Some(offer) = s.client.sign_in_due(None).filter(|_| state == nori_core::providers::AccountState::Ended) {
             self.offer_sign_in(app, offer);
         }
+        // A provider that came to refuse to play without an account, this profile's or a member's of its group.
+        let Some(id) = app.rules.needs_account.iter().find(|id| !needed.contains(id)).cloned() else { return };
+        let Some(account) = self.session.as_ref().and_then(|s| s.sign_in_account(&id)) else { return };
+        let Some(saved) = app.prefs.servers.iter().find(|p| p.id == id).cloned() else { return };
+        // A sign-in on its way stays.
+        if matches!(&app.overlay, Some(crate::app::Overlay::Account { .. })) {
+            return;
+        }
+        offer_sign_in_of(app, saved, account.client().sign_in_offer());
+        self.member = (app.prefs.active_server_id != id).then_some(account);
     }
 
     /// The account sheet over the profile in use, as its provider has the account, opened by `offer`.

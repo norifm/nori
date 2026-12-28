@@ -521,11 +521,11 @@ mod tests {
 
     #[test]
     fn signing_in_is_offered_again_once_the_session_ended_until_told_to_stop() {
-        use crate::providers::flow::SignInEvent;
+        use crate::providers::flow::{SignInEvent, SignInWhy};
         let (c, fake) = fake();
         assert_eq!(c.sign_in_due(None), None);
         fake.ended.lock().0 = true;
-        assert_eq!(c.sign_in_due(None), Some(SignInEvent::Offer { ended: true }));
+        assert_eq!(c.sign_in_due(None), Some(SignInEvent::Offer { why: SignInWhy::Ended }));
         c.stop_reminding();
         assert_eq!(c.sign_in_due(None), None);
         assert_eq!(c.sign_in_due(Some(super::super::AfterAdding::Remind)), None, "it signs in by pasting, not on a page: nothing follows adding");

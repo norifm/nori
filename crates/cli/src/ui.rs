@@ -9,6 +9,7 @@ use std::time::Instant;
 
 use nori_core::client::Starrable;
 use crate::app::Seals;
+use nori_core::providers::flow::SignInWhy;
 use nori_core::providers::LibraryWait;
 use nori_core::search::SearchShown;
 use nori_core::sketch::{Art as Pictured, Reading, Sketch};
@@ -3935,7 +3936,11 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
             put(f, Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }), Rect { x: inner.x + 1, width: inner.width.saturating_sub(2), ..inner });
         }
         Overlay::Account { kind, ways, user, pasting, text: typed, flow, no_window } => {
-            let ended = flow.shown == (nori_core::providers::flow::SignInShown::Offered { ended: true });
+            let why = match flow.shown {
+                nori_core::providers::flow::SignInShown::Offered { why } => why,
+                _ => SignInWhy::Asked,
+            };
+            let ended = why == SignInWhy::Ended;
             let busy = flow.busy();
             let w = 76.min(area.width);
             let iw = w.saturating_sub(4).max(1) as usize;
@@ -3969,8 +3974,13 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
                 let dots = "•".repeat(typed.chars().count().min(iw.saturating_sub(1)));
                 said.push((format!("{dots}▏"), Style::default().fg(t.ink)));
             } else {
-                let why = if busy { crate::text::signing_in().into() } else if ended { crate::text::signed_out_again(&name) } else { crate::text::sign_in_why().into() };
-                said.push((why, Style::default().fg(t.ink)));
+                let line = match why {
+                    _ if busy => crate::text::signing_in().into(),
+                    SignInWhy::Ended => crate::text::signed_out_again(&name),
+                    SignInWhy::Blocked => crate::text::account_needed(&name),
+                    SignInWhy::Asked => crate::text::sign_in_why().into(),
+                };
+                said.push((line, Style::default().fg(t.ink)));
                 let code = ways.first() == Some(&nori_core::providers::SignIn::Code);
                 let keys = match (code, ended) {
                     (true, true) => crate::text::sign_in_code_keys_ended(),

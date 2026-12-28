@@ -3,7 +3,8 @@
 //! the few the trait asks for at once hop to it. What it doesn't say (the settings it opens, a guest's
 //! rules) is a provider's with no server: its library is the account's, never indexed.
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use nori_plugins::wit::provider as w;
@@ -59,6 +60,10 @@ pub(crate) struct PluginProvider {
     open: Arc<RwLock<SavedServer>>,
     /// Where its account stands, as it last said (asked with its rules).
     account: RwLock<AccountState>,
+    /// It refused to play a song without an account, and none has signed in since.
+    needs_account: AtomicBool,
+    /// One asks for the rules and sets them at a time: an older answer never lands on a newer one.
+    settling: futures_util::lock::Mutex<()>,
     /// Whether it reminds to sign in again, as it last said (asked with its rules): the client asks
     /// on the UI thread, which never waits behind the plugin's reads.
     reminds: RwLock<bool>,
@@ -82,7 +87,7 @@ impl PluginProvider {
         };
         let (cover_sizes, song_link) = manifest.map(|m| (m.cover_sizes.clone(), m.song_link.clone())).unwrap_or_default();
         let serves = Arc::new(RwLock::new(worker.clone()));
-        Some(PluginProvider { id: id.to_string(), worker, serves, rules: RwLock::new(None), open: Arc::default(), account: RwLock::new(AccountState::SignedOut), reminds: RwLock::new(false), unkept: RwLock::default(), cover_sizes, song_link, sign_in_copy })
+        Some(PluginProvider { id: id.to_string(), worker, serves, rules: RwLock::new(None), open: Arc::default(), account: RwLock::new(AccountState::SignedOut), needs_account: AtomicBool::default(), settling: Default::default(), reminds: RwLock::new(false), unkept: RwLock::default(), cover_sizes, song_link, sign_in_copy })
     }
 
     /// The plugin as it serves `profile`.
@@ -108,9 +113,8 @@ impl PluginProvider {
 
     /// Its rules for `profile`, where its account stands and whether it reminds to sign in, asked anew
     /// and kept.
-    async fn asked_rules(&self, profile: &SavedServer, guest: bool) -> ProfileRules {
+    async fn asked_rules(&self, serving: Worker, profile: &SavedServer, guest: bool) -> ProfileRules {
         let p = profile_of(profile);
-        let serving = self.serving(profile);
         let asked = serving.call(move |s, x| {
             let rules = x.nori_plugin_provider().call_rules(&mut *s, &p, guest)?;
             let account = x.nori_plugin_provider().call_account(&mut *s)?;
@@ -127,6 +131,9 @@ impl PluginProvider {
             Some(w::AccountState::Ended) => AccountState::Ended,
             Some(w::AccountState::SignedOut) | None => AccountState::SignedOut,
         };
+        if *self.account.read() == AccountState::SignedIn {
+            self.needs_account.store(false, Ordering::Relaxed);
+        }
         self.unkept.write().clear();
         let ahead = said.as_ref().and_then(|r| r.ahead).map(|a| a as usize);
         let rules = self.shown_rules(said, guest);
@@ -138,6 +145,9 @@ impl PluginProvider {
     fn shown_rules(&self, said: Option<w::ProfileRules>, guest: bool) -> ProfileRules {
         let mut shown = rules(said, guest);
         shown.shares = self.song_link.is_some() && !guest;
+        if !guest && self.needs_account.load(Ordering::Relaxed) {
+            shown.needs_account.push(self.open.read().id.clone());
+        }
         // A plugin's Songs section can be a public catalog. Only opt in providers known to
         // return the signed-in account's saved songs in a single request.
         if self.id == "fm.nori.youtube-music" && shown.downloads {
@@ -154,13 +164,18 @@ impl PluginProvider {
     /// [`PluginProvider::asked_rules`], waited for here [`ANSWER_WAIT`] at most; those of a plugin that
     /// says none after that.
     fn ask_rules(&self, profile: &SavedServer, guest: bool) -> ProfileRules {
-        soon(self.asked_rules(profile, guest)).unwrap_or_else(|| self.shown_rules(None, guest))
+        soon(self.asked_rules(self.serving(profile), profile, guest)).unwrap_or_else(|| self.shown_rules(None, guest))
     }
 
     /// Its rules for the profile open asked anew, and the core's set to them.
     async fn rules_again(&self, client: &Client) {
         let profile = self.open.read().clone();
-        client.core.set_rules(self.asked_rules(&profile, false).await);
+        self.settle(client, self.serving(&profile), &profile, false).await;
+    }
+
+    async fn settle(&self, client: &Client, serving: Worker, profile: &SavedServer, guest: bool) {
+        let _one = self.settling.lock().await;
+        client.core.set_rules(self.asked_rules(serving, profile, guest).await);
     }
 }
 
@@ -228,6 +243,7 @@ fn rules(said: Option<w::ProfileRules>, guest: bool) -> ProfileRules {
         shares: false,
         share_pages: false,
         signed_out: Vec::new(),
+        needs_account: Vec::new(),
     };
     if guest {
         shown.settings.retain(|p| !matches!(p, ServerOptions | Downloads));
@@ -434,7 +450,7 @@ impl Provider for PluginProvider {
         let before = client.core.rules();
         let profile = self.open.read().clone();
         let guest = nori_remote::is_guest_key(&profile.api_key);
-        client.core.set_rules(self.asked_rules(&profile, guest).await);
+        self.settle(client, self.serving(&profile), &profile, guest).await;
         client.core.rules() != before
     }
 
@@ -511,7 +527,7 @@ impl Provider for PluginProvider {
     }
 
     fn resolver(&self, client: &Arc<Client>) -> Option<Arc<dyn ResolveStream>> {
-        Some(Arc::new(Resolver { serves: self.serves.clone(), open: self.open.clone(), transport: client.transport.clone(), parts: Default::default() }))
+        Some(Arc::new(Resolver { serves: self.serves.clone(), open: self.open.clone(), transport: client.transport.clone(), client: Arc::downgrade(client), parts: Default::default() }))
     }
 
     fn sign_in_done(&self, address: &str, cookies: &str) -> bool {
@@ -559,8 +575,19 @@ impl Provider for PluginProvider {
             core.forget_marks();
             Ok(())
         }));
+        block_on(self.rules_again(client));
+    }
+
+    async fn song_refused(&self, client: &Client) {
         let profile = self.open.read().clone();
-        client.core.set_rules(block_on(self.asked_rules(&profile, false)));
+        // Said already, and no one signed in since.
+        if *self.account.read() != AccountState::SignedIn && client.core.rules().needs_account.contains(&profile.id) {
+            return;
+        }
+        crate::alog::info("the provider refused a song for want of an account");
+        self.needs_account.store(true, Ordering::Relaxed);
+        // The session may have ended unnoticed. The song waits: a long read stops for it.
+        self.settle(client, self.serving(&profile).ahead(), &profile, false).await;
     }
 
     fn account(&self, _client: &Client) -> AccountState {
@@ -695,6 +722,7 @@ struct Resolver {
     serves: Arc<RwLock<Worker>>,
     open: Arc<RwLock<SavedServer>>,
     transport: Arc<dyn Transport>,
+    client: Weak<Client>,
     /// How the last stream resolved is asked for, by address ([`ResolveStream::parts`]).
     parts: parking_lot::Mutex<std::collections::HashMap<String, super::StreamParts>>,
 }
@@ -714,7 +742,14 @@ impl Resolver {
         let said = block_on(calls.call(move |s, x| x.nori_plugin_provider().call_source(s, &id, kbps, used)));
         let src = match said.ok_or_else(stopped).and_then(|r| r.map_err(net_error)) {
             Ok(src) => src,
-            Err(e) => return Some(Err(e)),
+            Err(e) => {
+                let refused = self.client.upgrade().filter(|_| matches!(e, NetError::Http { status: 401 }));
+                let Some(client) = refused else { return Some(Err(e)) };
+                block_on(client.core.provider().song_refused(&client));
+                // Signed in as it is, signing in again changes nothing: this song's failure alone.
+                let signed_in = client.account() == AccountState::SignedIn;
+                return Some(Err(if signed_in { NetError::Http { status: 403 } } else { e }));
+            }
         };
         let mut parts = self.parts.lock();
         match src.length.zip(src.part) {

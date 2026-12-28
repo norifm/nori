@@ -533,6 +533,8 @@ page background behind it and keep it inside circular artwork.
 5. Check `Kinds::waits`, call `Core::configure_profile` and wrap the byte source with
    `nori_engine::core::resolving`. Use `Client::sign_in_due` and `providers::flow::SignInFlow`
    for sign-in prompts. Skip the prompt after explicit guest access and respect dismissed reminders.
+   When a profile joins `ProfileRules::needs_account`, its provider refuses to play without an account
+   (`source` answered `unauthorized` while signed out): show `Client::sign_in_offer` of that profile once.
 
 For covers, append the ID and size to the matching `Core::cover_prefixes` entry.
 Fall back to `Core::cover_address` if there's no prefix. See [Covers](#covers).

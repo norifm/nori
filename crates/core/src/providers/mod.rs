@@ -239,6 +239,10 @@ pub trait Provider: Send + Sync {
     /// No reminder until the account is signed in, and its session ends, again.
     fn stop_reminding(&self, _client: &Client) {}
 
+    /// It refused to play a song for want of an account: while none is signed in, the profile's rules say
+    /// that it needs one ([`crate::browse::ProfileRules::needs_account`]).
+    async fn song_refused(&self, _client: &Client) {}
+
     /// The signed-in account's picture as it acts now, a cover as the profile's covers are.
     async fn account_picture(&self, _client: &Client) -> Option<String> {
         None

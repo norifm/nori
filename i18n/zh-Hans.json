@@ -3190,6 +3190,13 @@
     "Merge not confirmed. Check your devices before trying again.": "尚未确认合并。请先检查你的设备再重试。",
     "Merging device groups…": "正在合并设备组…",
     "Update nori on %1$s and reconnect it before merging.": "合并前，请在 %1$s 上更新 nori 并重新连接。",
-    "Update nori on %@ and reconnect it before merging.": "合并前，请在 %@ 上更新 nori 并重新连接。"
+    "Update nori on %@ and reconnect it before merging.": "合并前，请在 %@ 上更新 nori 并重新连接。",
+    "%1$s is blocking playback without an account.": "%1$s 不允许未登录时播放音乐。",
+    "{name} is blocking playback without an account.": "{name} 不允许未登录时播放音乐。",
+    "Signing in through a plugin may be against %1$s’s terms.": "通过插件登录可能违反 %1$s 的条款。",
+    "Sign in to play": "登录后即可播放",
+    "Sign in to play.": "登录后即可播放。",
+    "%1$@ is blocking playback without an account.": "%1$@ 不允许未登录时播放音乐。",
+    "Signing in through a plugin may be against %1$@’s terms.": "通过插件登录可能违反 %1$@ 的条款。"
   }
 }

@@ -13,6 +13,7 @@
 "%1$@ didn’t accept these cookies. Sign in again in a private window and copy them anew." = "%1$@ no aceptó estas cookies. Vuelve a iniciar sesión en una ventana privada y cópialas de nuevo.";
 "%1$@ didn’t accept this sign-in." = "%1$@ no aceptó este inicio de sesión.";
 "%1$@ from the web. Fetched again when needed." = "%1$@ de Internet. Se vuelven a descargar cuando haga falta.";
+"%1$@ is blocking playback without an account." = "%1$@ bloquea la reproducción sin una cuenta.";
 "%1$@ listened" = "%1$@ de escucha";
 "%1$@ signed you out. Sign in again to see your library and likes." = "%1$@ cerró tu sesión. Vuelve a iniciarla para ver tu biblioteca y tus me gusta.";
 "%1$@ was installed from a file: install it again" = "%1$@ se instaló desde un archivo: instálalo de nuevo";
@@ -1095,10 +1096,10 @@
 "Sideways" = "En horizontal";
 "Sign in" = "Iniciar sesión";
 "Sign in again to download." = "Vuelve a iniciar sesión para descargar.";
-"Sign in again." = "Vuelve a iniciar sesión.";
 "Sign in to %1$@" = "Iniciar sesión en %1$@";
 "Sign in to %1$@?" = "¿Iniciar sesión en %1$@?";
 "Sign in to download your library." = "Inicia sesión para descargar tu biblioteca.";
+"Sign in to play." = "Inicia sesión para reproducir.";
 "Sign in to see listening history across devices." = "Inicia sesión para ver el historial de todos tus dispositivos.";
 "Sign in with a code" = "Iniciar sesión con un código";
 "Sign out" = "Cerrar sesión";
@@ -1106,6 +1107,7 @@
 "Signed out" = "Sesión cerrada";
 "Signed until" = "Firmada hasta";
 "Signed, and thanks for sticking with us" = "Firmada. Gracias por seguir ahí";
+"Signing in through a plugin may be against %1$@’s terms." = "Iniciar sesión con un plugin puede ir contra las condiciones de %1$@.";
 "Signing in through a plugin may be against %1$@’s terms. Music still plays without signing in." = "Iniciar sesión con un plugin puede ir contra las condiciones de %1$@. La música suena igual sin iniciar sesión.";
 "Signing in…" = "Iniciando sesión…";
 "Signs in once; only the session is kept" = "Inicia sesión una vez; solo se guarda la sesión";

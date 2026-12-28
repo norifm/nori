@@ -597,6 +597,7 @@ impl Resolving {
 fn provider_error(e: nori_core::transport::NetError) -> OpenError {
     match e {
         nori_core::transport::NetError::Transport { .. } => OpenError::Failed(e.to_string()),
+        nori_core::transport::NetError::Http { status: 401 } => OpenError::SignIn,
         nori_core::transport::NetError::Http { status } => OpenError::Status(status),
         _ => OpenError::Refused(e.to_string()),
     }

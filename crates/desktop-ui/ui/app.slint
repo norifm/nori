@@ -14006,6 +14006,8 @@ export component AppWindow inherits Window {
     callback sign-out();
     // The source ended the session: the sheet can be asked not to come back at start.
     in property <bool> signin-ended;
+    // The source refuses to play without an account.
+    in property <bool> signin-blocked;
     callback sign-in-quiet();
     // The sheet closed with its scrim or Close.
     callback signin-closed();
@@ -22086,7 +22088,7 @@ export component AppWindow inherits Window {
                 }
             }
             if root.signin-user == "" && !root.signin-code-step: Text {
-                text: root.signin-busy ? L10n.t("Finish signing in in the window that opened.") : root.signin-ended ? L10n.f("{name} signed you out. Sign in again to see your library and likes.", root.signin-service) : L10n.t("See your own Home, your library and your likes. Music plays without it too.");
+                text: root.signin-busy ? L10n.t("Finish signing in in the window that opened.") : root.signin-ended ? L10n.f("{name} signed you out. Sign in again to see your library and likes.", root.signin-service) : root.signin-blocked ? L10n.f("{name} is blocking playback without an account.", root.signin-service) : L10n.t("See your own Home, your library and your likes. Music plays without it too.");
                 color: Theme.dim;
                 font-size: 13px;
                 wrap: word-wrap;

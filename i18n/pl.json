@@ -3352,6 +3352,13 @@
     "Merge not confirmed. Check your devices before trying again.": "Nie potwierdzono połączenia grup. Sprawdź swoje urządzenia przed ponowną próbą.",
     "Merging device groups…": "Łączenie grup urządzeń…",
     "Update nori on %1$s and reconnect it before merging.": "Zanim połączysz grupy, zaktualizuj nori na urządzeniu %1$s i połącz je ponownie.",
-    "Update nori on %@ and reconnect it before merging.": "Zanim połączysz grupy, zaktualizuj nori na urządzeniu %@ i połącz je ponownie."
+    "Update nori on %@ and reconnect it before merging.": "Zanim połączysz grupy, zaktualizuj nori na urządzeniu %@ i połącz je ponownie.",
+    "%1$s is blocking playback without an account.": "%1$s blokuje odtwarzanie bez konta.",
+    "{name} is blocking playback without an account.": "{name} blokuje odtwarzanie bez konta.",
+    "Signing in through a plugin may be against %1$s’s terms.": "Logowanie przez wtyczkę może naruszać zasady %1$s.",
+    "Sign in to play": "Zaloguj się, aby odtwarzać",
+    "Sign in to play.": "Zaloguj się, aby odtwarzać.",
+    "%1$@ is blocking playback without an account.": "%1$@ blokuje odtwarzanie bez konta.",
+    "Signing in through a plugin may be against %1$@’s terms.": "Logowanie przez wtyczkę może naruszać zasady %1$@."
   }
 }

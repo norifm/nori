@@ -176,6 +176,7 @@ fn rules() -> ProfileRules {
         shares: false,
         share_pages: false,
         signed_out: Vec::new(),
+        needs_account: Vec::new(),
     }
 }
 

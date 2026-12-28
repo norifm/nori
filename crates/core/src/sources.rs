@@ -32,14 +32,20 @@ pub(crate) struct Source {
     pub(crate) client: Arc<Client>,
 }
 
-/// Tells a group that a member's server refuses its login, or takes it again.
+/// Tells a group that a member's server refuses its login, or that its provider wants an account to play,
+/// and when neither is so any more.
 struct MemberRules(std::sync::Weak<Core>);
 
 impl crate::browse::RulesShown for MemberRules {
     fn rules(&self, _: crate::browse::ProfileRules) {
         let Some(group) = self.0.upgrade().filter(|g| g.is_group()) else { return };
-        let signed_out: Vec<String> = group.others().into_iter().flat_map(|(_, c)| c.core.rules().signed_out).collect();
-        group.set_rules(crate::browse::ProfileRules { signed_out, ..group.rules() });
+        let (mut signed_out, mut needs_account) = (Vec::new(), Vec::new());
+        for (_, member) in group.others() {
+            let rules = member.core.rules();
+            signed_out.extend(rules.signed_out);
+            needs_account.extend(rules.needs_account);
+        }
+        group.set_rules(crate::browse::ProfileRules { signed_out, needs_account, ..group.rules() });
     }
 }
 

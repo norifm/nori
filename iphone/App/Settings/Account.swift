@@ -9,11 +9,12 @@ struct SignInAsk: Identifiable, Equatable {
     var id: String { profile + url }
 }
 
-/// Signing in offered for the open profile: just added, or its provider `ended` the session.
+/// Signing in offered for the open profile or a member of its group, and why (the core's `SignInWhy`): `Asked` (just
+/// added), `Ended` (its provider ended the session) or `Blocked` (it refuses to play without an account).
 struct SignInOffer: Equatable {
     let profile: String
     let kind: String
-    let ended: Bool
+    let why: String
 }
 
 /// The words of signing a provider's account in, by the provider's name.
@@ -22,6 +23,8 @@ struct SignInOffer: Equatable {
     init(kind: String) { name = Sources.words(kind).name }
     var signIn: String { LF("Sign in to %1$@", name) }
     var risk: String { LF("Signing in through a plugin may be against %1$@’s terms. Music still plays without signing in.", name) }
+    var blocked: String { LF("%1$@ is blocking playback without an account.", name) }
+    var blockedRisk: String { LF("Signing in through a plugin may be against %1$@’s terms.", name) }
     var signedOutAgain: String { LF("%1$@ signed you out. Sign in again to see your library and likes.", name) }
     var steps: [String] {
         [LF("In a private browser window, sign in to %1$@.", name),
@@ -67,7 +70,7 @@ extension Nori {
     private func follow(_ event: [String: Any]?) {
         guard let event, let open = Profile.all().first(where: \.active) else { return }
         switch event["kind"] as? String {
-        case "offer": signInOffer = SignInOffer(profile: open.id, kind: open.kind, ended: event["ended"] as? Bool ?? false)
+        case "offer": signInOffer = SignInOffer(profile: open.id, kind: open.kind, why: event["why"] as? String ?? "")
         case "page": if let url = event["url"] as? String { signIn = SignInAsk(profile: open.id, url: url) }
         case "code": codeSignIn = SignInAsk(profile: open.id, url: "")
         case "close": signInOffer = nil
@@ -93,10 +96,19 @@ struct SignInOffered: ViewModifier {
     func body(content: Content) -> some View {
         let nori = Nori.shared, words = AccountWords(kind: nori.signInOffer?.kind ?? "")
         content.alert(LF("Sign in to %1$@?", words.name), isPresented: Binding(get: { nori.signInOffer != nil }, set: { if !$0 { nori.signInOffer = nil } }), presenting: nori.signInOffer) { offer in
-            Button(words.signIn) { nori.openSignIn() }
-            if offer.ended { Button(L("Don’t Show Again")) { Ask(name: "signInQuiet").go() } }
+            Button(words.signIn) {
+                // A member of the open group signs in on its own page.
+                if Profile.all().first(where: \.active)?.id == offer.profile { nori.openSignIn() } else { nori.wanted = .editProfile(offer.profile, offer.kind) }
+            }
+            if offer.why == "Ended" { Button(L("Don’t Show Again")) { Ask(name: "signInQuiet").go() } }
             Button(L("Not Now"), role: .cancel) {}
-        } message: { offer in Text((offer.ended ? words.signedOutAgain : L("See your own Home, your library and your likes. Music plays without it too.")) + "\n\n" + words.risk) }
+        } message: { offer in
+            switch offer.why {
+            case "Blocked": Text(words.blocked + "\n\n" + words.blockedRisk)
+            case "Ended": Text(words.signedOutAgain + "\n\n" + words.risk)
+            default: Text(L("See your own Home, your library and your likes. Music plays without it too.") + "\n\n" + words.risk)
+            }
+        }
     }
 }
 
@@ -134,7 +146,8 @@ struct AccountPart: View {
             if !failure.isEmpty { Text(failure).type(14).foregroundStyle(Color.wrong).padding(.horizontal, Space.gutter).padding(.top, 8) }
         }
         .task(id: nori.changes) { await read() }
-        .onDisappear { Ask(name: "accountLeft").go() }
+        .onDisappear { Ask(name: "accountLeft").go(); Nori.shared.signingIn = false }
+        .onChange(of: open || page != nil || code != nil || pasting) { _, now in Nori.shared.signingIn = now }
         .sheet(isPresented: $open, onDismiss: go) { if signed { account } else { ways(words) } }
         .sheet(item: $page) { SignInPage(ask: $0) }
         .sheet(item: $code) { CodeSheet(ask: $0) }
@@ -164,7 +177,7 @@ struct AccountPart: View {
                     }
                 }
             }
-            Text(words.risk).type(13).foregroundStyle(look.soft).padding(.horizontal, Space.gutter).padding(.top, 10)
+            Text(Nori.shared.rules.needsAccount.contains(profile.id) ? words.blockedRisk : words.risk).type(13).foregroundStyle(look.soft).padding(.horizontal, Space.gutter).padding(.top, 10)
         }
     }
 

@@ -326,6 +326,13 @@ impl Provider for Test {
         if id == "who" {
             return Ok(provider::StreamSource { url: format!("https://allowed.example/as/{}", self.opened), length: None, part: None });
         }
+        // Played with an account only; one refused even so; one whose asking ends the session.
+        if id == "test-expiring" {
+            self.ended = Some(true);
+        }
+        if id == "test-vip" || id == "test-expiring" || id == "test-members" && self.ended != Some(false) {
+            return Err(Error { kind: nori_plugin_sdk::types::ErrorKind::Unauthorized, detail: "no account".into() });
+        }
         Ok(provider::StreamSource { url: format!("https://allowed.example/song/{id}"), length: Some(1000), part: Some(100) })
     }
 

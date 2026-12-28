@@ -103,6 +103,8 @@ final class Nori {
     private(set) var pluginNotice: (plugin: String, words: String, problem: Bool)?
     /// Signing in offered for the open profile, and its code step.
     var signInOffer: SignInOffer?
+    /// A profile's page shows a sheet of its account.
+    @ObservationIgnored var signingIn = false
     var codeSignIn: SignInAsk?
     /// A profile just signed in to another account than it syncs with, which signed it out again: that one's name.
     var otherAccount: [String: String] = [:]
@@ -236,6 +238,7 @@ final class Nori {
         Covers.profileOpened()
         readLanguage()
         rules.signedOut = []
+        rules.needsAccount = []
         readRules()
         Theme.shared.read()
         stage = .open
@@ -316,9 +319,13 @@ final class Nori {
     }
 
     private func readRules() {
-        let before = rules.signedOut
+        let before = rules
         rules = (takenJSON(nori_ios_rules()) as? [String: Any]).map(Rules.init) ?? Rules()
-        askSignIn(before)
+        askSignIn(before.signedOut)
+        // A provider that came to refuse to play without an account offers its sign-in, once.
+        if let id = rules.needsAccount.first(where: { !before.needsAccount.contains($0) }), signIn == nil, codeSignIn == nil, !signingIn, let p = Profile.all().first(where: { $0.id == id }) {
+            signInOffer = SignInOffer(profile: id, kind: p.kind, why: "Blocked")
+        }
     }
 
     /// A server that came to refuse its login, not among those `before`, asks to sign in again; one that takes it again
@@ -648,10 +655,10 @@ final class Nori {
         case NORI_REPORT_RULES:
             let before = rules
             readRules()
-            // A refused login alone changes no page.
+            // A refused login or an account needed alone changes no page.
             var offered = rules
-            offered.signedOut = before.signedOut
-            if rules.signedOut == before.signedOut || offered != before { changes.opened += 1 }
+            (offered.signedOut, offered.needsAccount) = (before.signedOut, before.needsAccount)
+            if rules == before || offered != before { changes.opened += 1 }
             // The account's session ended, or took up again.
             signInDue()
         case NORI_REPORT_PICTURED: changes.devices += 1
