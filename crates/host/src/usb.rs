@@ -152,6 +152,25 @@ impl UsbHid for HidPort {
         Ok(report)
     }
 
+    fn get_report(&self, feature: bool, id: u8, size: u16) -> Result<Vec<u8>, UsbFailure> {
+        let open = self.device();
+        let device = open.as_ref().ok_or(UsbFailure::NotFound)?;
+        let mut report = vec![0; usize::from(size)];
+        *report.first_mut().ok_or(UsbFailure::Refused)? = id;
+        let n = if feature {
+            device.get_feature_report(&mut report).map_err(failed)?
+        } else {
+            #[cfg(not(target_os = "windows"))]
+            {
+                device.get_input_report(&mut report).map_err(failed)?
+            }
+            #[cfg(target_os = "windows")]
+            return Err(UsbFailure::Unsupported);
+        };
+        report.truncate(n);
+        Ok(report)
+    }
+
     fn let_go(&self) {
         self.device().take();
     }

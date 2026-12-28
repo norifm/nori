@@ -84,6 +84,8 @@ pub struct UsbFilter {
     /// the user confirmed.
     pub writes: Vec<ReportStart>,
     pub stores: Vec<ReportStart>,
+    pub controls: Vec<ReportStart>,
+    pub sequence: bool,
 }
 
 /// A device whose own equalizer a plugin speaks for, known by its output's name.
@@ -562,7 +564,10 @@ impl Manifest {
             }
             // A report is of one kind: one that stores could pass for a read otherwise, or go before the check.
             let apart = |a: &[ReportStart], b: &[ReportStart]| !a.iter().any(|a| b.iter().any(|b| a.overlaps(b)));
-            if u.writes.is_empty() != u.stores.is_empty() || !(apart(&u.reads, &u.writes) && apart(&u.reads, &u.stores) && apart(&u.writes, &u.stores)) {
+            if u.sequence && (!(2..=4).contains(&u.stores.len()) || u.stores.iter().enumerate().any(|(i, s)| u.stores[..i].iter().any(|p| p.overlaps(s)))) {
+                return Err(Refusal::Unreadable("a USB store sequence needs two to four distinct commands".into()));
+            }
+            if (u.writes.is_empty() && !u.stores.is_empty()) || !apart(&u.reads, &u.controls) || !(apart(&u.reads, &u.writes) && apart(&u.reads, &u.stores) && apart(&u.writes, &u.stores)) {
                 return Err(Refusal::Unreadable(format!("USB device {:04x}:{:04x} needs reads, writes and stores that no report starts as two of", u.model.vendor, u.model.product)));
             }
         }
@@ -618,7 +623,16 @@ impl Manifest {
         const GUEST_STREAMS: [GuestStreams; 3] = [GuestStreams::SameNetwork, GuestStreams::HostAddress, GuestStreams::GuestLookup];
         let sign_in_copy = w.travel.and_then(|t| SIGN_IN_COPY.get(t.sign_in_copy as usize).copied()).unwrap_or(SignInCopy::EachDevice);
         let guest_streams = w.travel.and_then(|t| GUEST_STREAMS.get(t.guest_streams as usize).copied()).unwrap_or(GuestStreams::SameNetwork);
-        let usb = w.usb.iter().map(|u| Some(UsbFilter { model: crate::UsbModel { vendor: u.vendor, product: u.product, interface: u.interface }, reads: starts(&u.reads)?, writes: starts(&u.writes)?, stores: starts(&u.stores)? })).collect::<Option<Vec<_>>>()?;
+        let usb = w
+            .usb
+            .iter()
+            .map(|u| {
+                let mut reads = starts(&u.reads)?;
+                reads.extend(starts(&u.queries)?);
+                let model = crate::UsbModel { vendor: u.vendor, product: u.product, interface: u.interface };
+                Some(UsbFilter { model, reads, writes: starts(&u.writes)?, stores: starts(&u.stores)?, controls: starts(&u.controls)?, sequence: u.sequence })
+            })
+            .collect::<Option<Vec<_>>>()?;
         const PORTS: [nori_player::outputs::OutputPort; 2] = [nori_player::outputs::OutputPort::Usb, nori_player::outputs::OutputPort::Bluetooth];
         let equalizers = w.equalizers.into_iter().map(|e| Some(Equalizer { id: e.id, name: e.name, port: *PORTS.get(e.port as usize)?, outputs: e.outputs })).collect::<Option<Vec<_>>>()?;
         let mut m = Manifest { points, stage, rows, menu, places, shelves: w.shelves, devices, id: w.id, version: w.version, api: w.api, net: w.net, signin: w.signin, overrides: w.overrides, permissions: Vec::new(), hooks: Vec::new(), wake: Vec::new(), commands: Vec::new(), cache_bytes: 0, assets: Vec::new(), cover_sizes: w.cover_sizes, pipes: w.pipes.iter().map(|p| PipeGrant::read(p)).collect(), song_link: w.song_link.map(|(ids, url)| SongLink { ids, url }), sign_in_copy, guest_streams, usb, equalizers };
@@ -970,8 +984,14 @@ mod tests {
         assert!(matches!(read(&[KEY, sdk::UsbFilter { interface: 0, ..KEY }]), Err(Refusal::Unreadable(_))));
         const SAVED: sdk::UsbFilter = KEY.saved(&["07 aa 0a 00 ?? 15"], &["07 aa 0a 00 ?? 19"]);
         assert!(read(&[SAVED]).unwrap().saves_usb() && !m.saves_usb());
-        // A report that stores can't pass for a write or a read, and what is written can be stored.
-        for (writes, stores) in [(&["07 aa"][..], &["07 aa 0a"][..]), (&["07 bb"], &["07 aa"]), (&["07 aa"], &["07 bb 0b 01"]), (&["07 ?? ?? 01"], &["07 aa"]), (&["07 aa"], &[]), (&[], &["07 aa"])] {
+        const MULTI: sdk::UsbFilter = sdk::UsbFilter { sequence: true, controls: &["07 08"], ..KEY.saved(&["07 01"], &["07 02", "07 03"]) };
+        assert!(read(&[MULTI]).unwrap().usb[0].sequence);
+        assert!(read(&[sdk::UsbFilter { controls: &["07 bb"], ..MULTI }]).is_err());
+        assert!(read(&[sdk::UsbFilter { stores: &["07 02", "07 02 01"], ..MULTI }]).is_err());
+        // Some devices persist writes immediately. A separate store still requires writes.
+        const AUTO: sdk::UsbFilter = KEY.saved(&["07 aa"], &[]);
+        assert!(read(&[AUTO]).unwrap().saves_usb());
+        for (writes, stores) in [(&["07 aa"][..], &["07 aa 0a"][..]), (&["07 bb"], &["07 aa"]), (&["07 aa"], &["07 bb 0b 01"]), (&["07 ?? ?? 01"], &["07 aa"]), (&[], &["07 aa"])] {
             assert!(matches!(read(Box::leak(Box::new([KEY.saved(writes, stores)]))), Err(Refusal::Unreadable(_))), "{writes:?} {stores:?}");
         }
     }

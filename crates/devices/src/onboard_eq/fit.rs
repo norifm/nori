@@ -62,7 +62,7 @@ pub(super) fn outside(l: &EqLimits, curve: &OnboardCurve) -> Option<EqLimit> {
 
 /// `sound`'s equalizer fitted to a device of limits `l`, which holds a curve as `rounded` answers. Off the
 /// UI thread: a graphic curve takes many steps.
-pub fn fit(l: &EqLimits, sound: &SoundSettings, rounded: impl FnOnce(&OnboardCurve) -> Option<OnboardCurve>) -> Result<OnboardFit, EqLimit> {
+pub fn fit(l: &EqLimits, sound: &SoundSettings, mut rounded: impl FnMut(&OnboardCurve) -> Option<OnboardCurve>) -> Result<OnboardFit, EqLimit> {
     let parametric = sound.eq_mode == EqMode::Parametric;
     if parametric && sound.eq_bands.iter().any(|b| b.channel != BandChannel::Both) {
         return Err(EqLimit::Channels);
@@ -72,26 +72,53 @@ pub fn fit(l: &EqLimits, sound: &SoundSettings, rounded: impl FnOnce(&OnboardCur
         EqMode::Parametric => sound.eq_bands.iter().map(Band::from).collect(),
     };
     let preamp_db = mode_preamp_db(true, sound.eq_preamp_db, sound.eq_mode, &sound.eq_graphic, &sound.eq_bands);
-    if !l.preamp_db.holds(preamp_db) {
+    let fixed = l.preamp_db.min == 0. && l.preamp_db.max == 0.;
+    let fold_preamp = fixed && sound.eq_preamp_db.is_none() && preamp_db < 0.;
+    if !fold_preamp && !l.preamp_db.holds(preamp_db) {
         return Err(EqLimit::PreampDb { min: l.preamp_db.min, max: l.preamp_db.max });
     }
     let target = graphic::target_from_bands(&source);
     if target.iter().any(|v| !v.is_finite()) {
         return Err(EqLimit::GainDb { min: l.gain_db.min, max: l.gain_db.max });
     }
-    // Bands the device plays are kept one for one. Anything else is fitted as an AutoEQ curve is.
-    let bands = if parametric && sound.eq_bands.len() <= l.bands && sound.eq_bands.iter().all(|b| l.kinds.contains(&b.kind)) {
-        sound.eq_bands.clone()
-    } else {
-        let points: Vec<_> = graphic::target_grid().into_iter().zip(target.iter().copied()).collect();
-        let made = eqfit::fit_graphic(&points).bands;
-        made.into_iter().map(|b| SoundBand { kind: b.kind, freq: b.freq, gain_db: b.gain_db, q: b.q, channel: BandChannel::Both }).collect()
+    let mut preview = |wanted: OnboardCurve| {
+        if let Some(limit) = outside(l, &wanted) {
+            return Err(limit);
+        }
+        rounded(&wanted).ok_or(EqLimit::Shape)
     };
-    let wanted = OnboardCurve { bands, preamp_db };
-    if let Some(limit) = outside(l, &wanted) {
-        return Err(limit);
-    }
-    let curve = rounded(&wanted).ok_or(EqLimit::Shape)?;
+    // Bands the device can play are kept one for one, including manual preamp choices.
+    let curve = if !fold_preamp && parametric && sound.eq_bands.len() <= l.bands && sound.eq_bands.iter().all(|b| l.kinds.contains(&b.kind)) {
+        preview(OnboardCurve { bands: sound.eq_bands.clone(), preamp_db })?
+    } else {
+        if !l.kinds.contains(&EqKind::Peaking) {
+            return Err(EqLimit::Shape);
+        }
+        // Without a preamp, fit the attenuated response as cuts. Dropping the
+        // automatic preamp and keeping the boosts would risk clipping.
+        let offset = if fold_preamp { preamp_db as f64 } else { 0. };
+        let points: Vec<_> = graphic::target_grid().into_iter().zip(target.iter().map(|v| v + offset)).collect();
+        let mut candidate = |shelves| {
+            let bank =
+                eqfit::DeviceBank { bands: l.bands, shelves, freq_hz: (l.freq_hz.min as f64, l.freq_hz.max as f64), gain_db: (l.gain_db.min as f64, if fixed { 0. } else { l.gain_db.max as f64 }), q: (l.q.min as f64, l.q.max as f64) };
+            let made = eqfit::fit_device(&points, bank).ok_or(EqLimit::Shape)?;
+            let bands = made.bands.into_iter().map(|b| SoundBand { kind: b.kind, freq: b.freq, gain_db: b.gain_db, q: b.q, channel: BandChannel::Both }).collect();
+            let preamp_db = if fixed {
+                0.
+            } else if sound.eq_preamp_db.is_none() {
+                preamp_db.min(made.preamp_db)
+            } else {
+                preamp_db
+            };
+            preview(OnboardCurve { bands, preamp_db })
+        };
+        // A shelf can have a narrower gain range than the shared limits describe.
+        let shelves = l.bands > 2 && l.kinds.contains(&EqKind::LowShelf) && l.kinds.contains(&EqKind::HighShelf) && l.shelf_q.holds(0.7);
+        match candidate(shelves) {
+            Err(EqLimit::Shape) if shelves => candidate(false)?,
+            result => result?,
+        }
+    };
     if let Some(limit) = outside(l, &curve) {
         return Err(limit);
     }

@@ -94,7 +94,7 @@ impl std::ops::Deref for Exports {
 }
 
 /// The host interfaces linked for a plugin; a plugin importing another can't be installed here.
-pub const LINKED: [&str; 24] = ["log", "store", "http", "settings", "rows", "notices", "sockets", "pipes", "bluetooth", "usb-hid", "discovery", "lan-serve", "audio-out", "media", "cast", "session", "subsonic", "timers", "sign-in", "wake", "cache", "assets", "parts", "home-filters"];
+pub const LINKED: [&str; 25] = ["log", "store", "http", "settings", "rows", "notices", "sockets", "pipes", "bluetooth", "usb-hid", "usb-reports", "discovery", "lan-serve", "audio-out", "media", "cast", "session", "subsonic", "timers", "sign-in", "wake", "cache", "assets", "parts", "home-filters"];
 
 /// Fuel for one call that isn't a sound stage's (about a few seconds of work).
 pub(crate) const CALL_FUEL: u64 = 20_000_000_000;
@@ -456,6 +456,7 @@ pub(crate) fn linker(component: &Component) -> Result<Linker<Host>, Refusal> {
     nori::plugin::pipes::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
     nori::plugin::bluetooth::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
     nori::plugin::usb_hid::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
+    nori::plugin::usb_reports::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
     nori::plugin::discovery::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
     nori::plugin::lan_serve::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
     nori::plugin::audio_out::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;

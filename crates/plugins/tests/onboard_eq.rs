@@ -33,6 +33,7 @@ struct State {
     came: Vec<Vec<u8>>,
     reply: Vec<u8>,
     gone: bool,
+    sequence: bool,
 }
 
 impl Dac {
@@ -52,8 +53,8 @@ impl Dac {
 
 impl UsbHid for Dac {
     fn attached(&self, models: Vec<UsbModel>) -> Result<Vec<UsbDevice>, UsbFailure> {
-        let gone = self.state.lock().unwrap().gone;
-        Ok(models.into_iter().filter(|_| !gone).map(|model| UsbDevice { id: "1".into(), model, name: "TEST DAC".into() }).collect())
+        let state = self.state.lock().unwrap();
+        Ok(models.into_iter().filter(|m| !state.gone && m.product == if state.sequence { 2 } else { 1 }).map(|model| UsbDevice { id: "1".into(), model, name: "TEST DAC".into() }).collect())
     }
     fn allowed(&self, _: String) -> Result<(), UsbFailure> {
         Ok(())
@@ -93,6 +94,9 @@ impl UsbHid for Dac {
     }
     fn receive(&self, _: u32) -> Result<Vec<u8>, UsbFailure> {
         Ok(self.state.lock().unwrap().reply.clone())
+    }
+    fn get_report(&self, _: bool, _: u8, _: u16) -> Result<Vec<u8>, UsbFailure> {
+        Err(UsbFailure::Unsupported)
     }
     fn let_go(&self) {
         self.state.lock().unwrap().open = false;
@@ -242,4 +246,15 @@ fn every_plugin_off_leaves_the_device_alone() {
     r.settings.edit_by_name("pluginsOff", "true").unwrap();
     r.plugins.switched();
     assert!(!r.settings.layer().onboard_eq && r.eq.view().name.is_none());
+}
+
+#[test]
+fn a_device_can_require_two_distinct_store_commands_in_order() {
+    let r = rig();
+    r.dac.state.lock().unwrap().sequence = true;
+    r.plugins.install(&fixture("equalizer")).unwrap();
+    r.ready_on("USB: Sequence DAC");
+    r.eq.choose(EqPlace::Device);
+    assert_eq!(r.saved().save, OnboardSave::Confirmed);
+    assert_eq!(r.dac.changes(), [3, 4, 4, 4, 5, 6]);
 }

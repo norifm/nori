@@ -2,7 +2,7 @@
 //! ([`UsbHid`]: Android's USB host, hidapi on a computer). What a plugin can't get around is here: one
 //! device open at a time over every plugin, closed when the call that opened it ends or its plugin stops;
 //! no report that doesn't start as one its manifest lists, and none that changes the device outside the step
-//! of a confirmed save it belongs to ([`Session`]); and a pause between two of them. The platform
+//! of a confirmed save or the explicit settings action it belongs to ([`Session`]); and a pause between reports. The platform
 //! refuses keyboards, mice and security keys, and what it can tell is no audio device. With no plugin declaring a filter nothing here runs, and the
 //! platform is never asked.
 
@@ -89,6 +89,8 @@ pub trait UsbHid: Send + Sync {
     fn send(&self, report: Vec<u8>) -> Result<(), UsbFailure>;
     /// The open device's next input report.
     fn receive(&self, timeout_ms: u32) -> Result<Vec<u8>, UsbFailure>;
+    /// A HID GET_REPORT over the control pipe. The first byte is the report ID.
+    fn get_report(&self, feature: bool, id: u8, size: u16) -> Result<Vec<u8>, UsbFailure>;
     /// Closes the open device.
     fn let_go(&self);
 }
@@ -102,8 +104,10 @@ pub(crate) enum Step {
     Read,
     /// Within `onboard-eq.write`: the filter's `writes`.
     Write,
-    /// Within `onboard-eq.store`: one of its `stores`.
+    /// Within `onboard-eq.store`: one store, or an ordered sequence.
     Store,
+    /// Only during a user tap of the USB settings action.
+    Adjust,
 }
 
 /// nori's hold on the bus for one read or one save of an equalizer. The plugin's device stays open over its
@@ -117,7 +121,8 @@ struct Held {
     unit: Option<String>,
     wanted: nori_devices::onboard_eq::Wanted,
     written: usize,
-    stored: bool,
+    // Distinct store commands can persist different parts of a curve. Never repeat one.
+    stores: usize,
 }
 
 /// The device open now.
@@ -127,6 +132,7 @@ struct Open {
     device: String,
     filter: UsbFilter,
     sent: Option<Instant>,
+    last_id: Option<u8>,
 }
 
 #[derive(Default)]
@@ -203,7 +209,7 @@ impl Bus {
         if let Some(h) = &mut s.held {
             h.unit = Some(device.into());
         }
-        s.open = Some(Open { key, plugin: plugin.into(), device: device.into(), filter: filter.clone(), sent: None });
+        s.open = Some(Open { key, plugin: plugin.into(), device: device.into(), filter: filter.clone(), sent: None, last_id: None });
         Ok(key)
     }
 
@@ -219,14 +225,21 @@ impl Bus {
             return Err(error(types::ErrorKind::Refused, format!("a report has at most {MOST_BYTES} bytes")));
         }
         let among = |starts: &[crate::manifest::ReportStart]| starts.iter().any(|p| p.starts(&report));
-        let changes = held.as_mut().filter(|h| h.saves && match h.step {
-            Step::Read => false,
-            Step::Write => h.written < MOST_WRITES && among(&open.filter.writes),
-            Step::Store => !h.stored && among(&open.filter.stores),
+        let changes = held.as_mut().filter(|h| {
+            h.saves
+                && match h.step {
+                    Step::Read => false,
+                    Step::Write => h.written < MOST_WRITES && among(&open.filter.writes),
+                    Step::Store if open.filter.sequence => open.filter.stores.get(h.stores).is_some_and(|p| p.starts(&report)),
+                    Step::Store => h.stores == 0 && among(&open.filter.stores),
+                    Step::Adjust => h.written < 4 && among(&open.filter.controls),
+                }
         });
         if let Some(h) = changes {
             h.written += 1;
-            h.stored |= h.step == Step::Store;
+            if h.step == Step::Store {
+                h.stores += 1;
+            }
         } else if !among(&open.filter.reads) {
             let start: Vec<String> = report.iter().take(8).map(|b| format!("{b:02x}")).collect();
             nori_model::alog::info(&format!("plugin {}: a USB report starting {} is none it may send now", open.plugin, start.join(" ")));
@@ -236,7 +249,32 @@ impl Bus {
             std::thread::sleep(left);
         }
         open.sent = Some(Instant::now());
-        platform.send(report).map_err(failed)
+        let id = report.first().copied();
+        open.last_id = None;
+        platform.send(report).map_err(failed)?;
+        open.last_id = id;
+        Ok(())
+    }
+
+    fn get_report(&self, key: u64, feature: bool, id: u8, size: u16) -> Result<Vec<u8>, types::Error> {
+        let platform = self.platform().ok_or_else(|| failed(UsbFailure::Unsupported))?;
+        let mut s = self.state();
+        if s.held.as_ref().is_some_and(|h| !(h.wanted)()) {
+            return Err(closed());
+        }
+        let open = s.open.as_mut().filter(|o| o.key == key).ok_or_else(closed)?;
+        if open.last_id != Some(id) || !(2..=MOST_BYTES).contains(&usize::from(size)) {
+            return Err(error(types::ErrorKind::Refused, "invalid HID reply ID or size"));
+        }
+        if let Some(left) = open.sent.and_then(|at| APART.checked_sub(at.elapsed())) {
+            std::thread::sleep(left);
+        }
+        open.sent = Some(Instant::now());
+        let reply = platform.get_report(feature, id, size).map_err(failed)?;
+        if reply.len() != usize::from(size) || reply.first() != Some(&id) {
+            return Err(error(types::ErrorKind::Parse, "unexpected HID reply"));
+        }
+        Ok(reply)
     }
 
     fn receive(&self, key: u64, timeout_ms: u32) -> Result<Vec<u8>, types::Error> {
@@ -290,7 +328,7 @@ impl Bus {
         }
         s.next += 1;
         let id = s.next;
-        s.held = Some(Held { id, plugin: plugin.into(), step: Step::Read, saves, unit, wanted, written: 0, stored: false });
+        s.held = Some(Held { id, plugin: plugin.into(), step: Step::Read, saves, unit, wanted, written: 0, stores: 0 });
         Some(Session { bus: self.clone(), id })
     }
 }
@@ -376,6 +414,28 @@ fn failed(f: UsbFailure) -> types::Error {
 impl w::Host for Host {
     fn connected(&mut self) -> Vec<w::Device> {
         self.usb.attached(&self.manifest).into_iter().map(|d| w::Device { id: d.id, vendor: d.model.vendor, product: d.model.product, name: d.name }).collect()
+    }
+}
+
+impl crate::runtime::nori::plugin::usb_reports::Host for Host {
+    fn get_report(&mut self, c: Resource<Connection>, feature: bool, id: u8, size: u16) -> Result<Vec<u8>, types::Error> {
+        let key = self.table.get(&c).map_err(table)?.key;
+        self.mark.waiting(|| self.usb.get_report(key, feature, id, size))
+    }
+
+    fn verifying(&mut self, c: Resource<Connection>) -> bool {
+        let Ok(connection) = self.table.get(&c) else { return false };
+        let s = self.usb.state();
+        s.open.as_ref().is_some_and(|o| o.key == connection.key) && s.held.as_ref().is_some_and(|h| h.written > 0 && h.step == Step::Read)
+    }
+
+    fn wait(&mut self, c: Resource<Connection>, ms: u32) -> Result<(), types::Error> {
+        let key = self.table.get(&c).map_err(table)?.key;
+        if ms > MOST_WAIT_MS || self.usb.state().open.as_ref().is_none_or(|o| o.key != key) {
+            return Err(error(types::ErrorKind::Refused, "invalid HID wait"));
+        }
+        self.mark.waiting(|| std::thread::sleep(Duration::from_millis(ms.into())));
+        Ok(())
     }
 }
 
