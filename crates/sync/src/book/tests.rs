@@ -912,6 +912,28 @@ fn a_merge_marker_cannot_attach_an_unknown_session_to_another_account() {
 }
 
 #[test]
+fn an_older_identity_and_a_newer_login_stay_one_on_replay_and_upgrade() {
+    let (mut a, mut b) = (Device::new("a", vec![youtube("a")]), Device::new("b", vec![youtube("b")]));
+    for d in [&mut a, &mut b] {
+        d.say();
+        d.names_account(d.by, "UC1");
+        d.book.records[0].shared.id = d.by.into();
+    }
+    let newer = b.book.state();
+    a.hears(newer.clone());
+    a.hears(newer.clone());
+    assert_eq!(a.ids(), ["a"]);
+    assert_eq!(a.book.records[0].shared.origin.as_deref(), Some("a"));
+    // Simulate a book saved before the fix, where the winner's origin was overwritten
+    // and the exact same edit was inserted again under the losing sync ID.
+    a.book.records[0].shared.origin = Some("b".into());
+    a.book.add(newer.profiles[0].clone(), &mut a.servers, &a.here);
+    assert_eq!(a.servers.len(), 2);
+    a.book.resume(&mut a.servers, &a.here, a.by, a.now_ms);
+    assert_eq!(a.ids(), ["a"]);
+}
+
+#[test]
 fn channels_keep_their_origin_across_an_edit_by_another_device() {
     let mut a = Device::new("a", vec![youtube("one"), youtube("two")]);
     a.say();

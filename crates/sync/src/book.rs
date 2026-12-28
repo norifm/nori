@@ -206,7 +206,10 @@ impl Record {
     /// Legacy profiles lack an origin. They could be two channels of one account.
     fn same_account(&self, other: &Shared) -> bool {
         let a = &self.shared;
-        a.origin.as_deref().zip(other.origin.as_deref()).is_some_and(|(x, y)| !x.is_empty() && !y.is_empty() && x != y)
+        // Old clients sometimes saved the same edit under both IDs, copying its origin
+        // too. A nonempty stamp identifies one edit, even for two channels of one account.
+        let same_edit = a.stamp != Stamp::default() && a.stamp == other.stamp;
+        a.origin.as_deref().zip(other.origin.as_deref()).is_some_and(|(x, y)| !x.is_empty() && !y.is_empty() && (x != y || same_edit))
             && !a.beside && !other.beside && a.kind() == other.kind()
             && a.account.as_ref().is_some_and(|id| !id.is_empty()) && a.account == other.account
     }
@@ -764,8 +767,13 @@ impl Book {
             if self.records[i].off {
                 return false;
             }
+            // The origin belongs to the identity, even when the newer edit is from the
+            // other profile. A later replay must still match the two distinct origins.
             if adopt || p.id < self.records[i].shared.id {
                 self.records[i].shared.id = p.id.clone();
+                self.records[i].shared.origin.clone_from(&p.origin);
+            } else {
+                p.origin.clone_from(&self.records[i].shared.origin);
             }
             if self.records[i].shared.stamp < p.stamp {
                 return self.apply(i, p, servers, here, notices);
