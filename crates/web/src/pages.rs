@@ -295,7 +295,7 @@ pub async fn change(client: &std::sync::Arc<Client>, change: Change) -> Result<(
 
 /// Items of each kind as the page lists them.
 fn found(client: &Client, v: nori_core::SearchResult) -> Value {
-    let playlists: Value = v.playlists.iter().map(|p| playlist(client, p)).collect();
+    let playlists = playlists(client, &v.playlists);
     let mut found = page(client, Page::Found { v });
     found["playlists"] = playlists;
     found
@@ -797,6 +797,20 @@ fn songs(core: &Core, v: &[Song]) -> Value {
     v.iter().map(|s| song(core, s)).collect()
 }
 
+/// Keep card attribution separate from the text a playlist page may show before its own read.
+fn playlists(client: &Client, rows: &[nori_core::Playlist]) -> Value {
+    let show = !rows.is_empty() && client.core().session.settings.in_effect(|p| p.playlist_notes);
+    rows.iter().map(|p| {
+        let mut row = playlist(client, p);
+        if show {
+            if let Some(note) = nori_core::pages::playlist_header_note(p, show) {
+                row["headerNote"] = Value::String(note);
+            }
+        }
+        row
+    }).collect()
+}
+
 /// Playlist `p`, with whether the profile may change it, signed in to its source as that source's account
 /// (`Client::playlist_editable_in`).
 pub(crate) fn playlist(client: &Client, p: &nori_core::Playlist) -> Value {
@@ -861,9 +875,19 @@ fn page(client: &Client, mut p: Page) -> Value {
             "filling": v.filling,
         }),
         Page::Songs { v } => json!({ "songs": songs(core, &v) }),
-        Page::Playlists { v } => json!({ "playlists": v.iter().map(|p| playlist(client, p)).collect::<Value>() }),
-        Page::PlaylistPage { v } => json!({ "playlist": playlist(client, &v.playlist), "m3u": nori_core::m3u::local_playlist_id(v.playlist.id.clone()), "songs": songs(core, &v.songs), "seconds": v.seconds, "total": v.total, "filling": v.filling, "imported": v.imported }),
-        Page::StarredPage { v } => json!({ "artists": artists(core, &v.artists), "albums": albums(core, &v.albums), "songs": songs(core, &v.songs), "playlists": v.playlists.iter().map(|p| playlist(client, p)).collect::<Vec<_>>() }),
+        Page::Playlists { v } => json!({ "playlists": playlists(client, &v) }),
+        Page::PlaylistPage { v } => {
+            let note = if core.session.settings.in_effect(|p| p.playlist_notes) {
+                nori_core::pages::playlist_description(v.playlist.comment.clone(), true)
+            } else {
+                None
+            };
+            json!({
+                "playlist": playlist(client, &v.playlist), "m3u": nori_core::m3u::local_playlist_id(v.playlist.id.clone()), "note": note,
+                "songs": songs(core, &v.songs), "seconds": v.seconds, "total": v.total, "filling": v.filling, "imported": v.imported,
+            })
+        }
+        Page::StarredPage { v } => json!({ "artists": artists(core, &v.artists), "albums": albums(core, &v.albums), "songs": songs(core, &v.songs), "playlists": playlists(client, &v.playlists) }),
         Page::Genres { v } => json!({ "genres": v }),
         Page::Stations { v } => {
             json!({ "stations": v.iter().map(|s| json!({ "id": s.id, "source": s.source, "name": s.name, "song": song(core, &s.song()) })).collect::<Vec<_>>() })
@@ -935,7 +959,7 @@ fn library_shelves(client: &std::sync::Arc<Client>, pages: Vec<Page>, sort: nori
         .iter()
         .map(|s| {
             let (kind, items) = match &s.items {
-                LibraryShelfItems::Playlists { v } => ("playlists", v.iter().map(|p| playlist(client, p)).collect()),
+                LibraryShelfItems::Playlists { v } => ("playlists", playlists(client, v)),
                 LibraryShelfItems::Albums { v } => ("albums", albums(core, v)),
                 LibraryShelfItems::Artists { v } => ("artists", artists(core, v)),
                 LibraryShelfItems::Songs { v } => ("songs", songs(core, v)),

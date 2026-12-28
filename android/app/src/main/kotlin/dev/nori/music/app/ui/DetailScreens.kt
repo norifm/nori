@@ -585,7 +585,9 @@ fun PlaylistScreen(
     val load by vm.ui.collectAsStateWithLifecycle()
     var filter by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
     val shown = (load as? Load.Ready)?.data
-    val hint = LocalNav.current.playlistHint(id)
+    // Navigation keeps recent rows by id. Two sources can use the same id.
+    val row = LocalNav.current.playlistHint(id)
+    val hint = remember(row, id, at) { row?.takeIf { it.id == id && dev.nori.music.ffi.playlistAt(it) == at } }
     if (hint == null) {
         LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.PLAYLIST) }) { s -> PlaylistPage(id, s.detail.playlist, s, null, actions, vm, filter, { filter = it }) }
         return
@@ -636,9 +638,14 @@ private fun PlaylistPage(
         item = playlist.id,
         onLongPress = { cardMenu(dev.nori.music.app.vm.CardItem.OfPlaylist(playlist)) },
         title = playlist.name,
-        // The page's own description: the card that opened it may carry another line there (a provider's, who made it).
-        subtitle = remember(detail?.playlist?.comment, prefs.playlistNotes) { dev.nori.music.ffi.library.playlistDescription(detail?.playlist?.comment, prefs.playlistNotes) },
-        subtitleAwaited = detail == null && failed == null && remember { dev.nori.music.ffi.library.headLineAwaited(dev.nori.music.ffi.library.Reading.PLAYLIST) },
+        // Provider cards can carry a byline. Only their detail page supplies a description.
+        subtitle = if (prefs.playlistNotes && playlist.comment != null) {
+            remember(playlist.id, playlist.comment, detail != null) {
+                if (detail == null && dev.nori.music.ffi.model.isProviderId(playlist.id)) null
+                else dev.nori.music.ffi.library.playlistDescription(playlist.comment, true)
+            }
+        } else null,
+        playlistHeader = true,
         onPlay = detail?.let { { actions.play(inOrder, from = from) } },
         onShuffle = detail?.let { { actions.shuffle(inOrder, from) } },
         awaitingPlay = detail == null && failed == null,

@@ -5,7 +5,7 @@ import { publicApp } from "./hostConfig.svelte";
 import { ask } from "../rpc";
 
 /** What the core hands over (`Nori::theme`): `#rrggbb` colors. */
-type Colors = { season: string; dark: boolean; page: string; surface: string; ink: string; ink2: string; idle: string; hair: string; outline: string; accent: string; on: string; onAccent: string; still?: boolean; tiles?: Tile[]; usage?: string[] };
+type Colors = { season: string; dark: boolean; page: string; surface: string; ink: string; ink2: string; idle: string; hair: string; outline: string; accent: string; on: string; onAccent: string; still?: boolean; playlistNotes: boolean; tiles?: Tile[]; usage?: string[] };
 /** A season's tile: its paper and accent in the appearance worn. */
 export type Tile = { season: string; page: string; accent: string };
 
@@ -29,7 +29,7 @@ export const RECOLOR_MS = 340;
 
 /** The calendar's season now (SPRING ... WINTER), the seasons' tiles,
  * as the core last said, and its colors as CSS custom properties, for what wears them itself. */
-export const worn = $state({ season: "AUTUMN", tiles: [] as Tile[], usage: [] as string[], vars: "" });
+export const worn = $state({ season: "AUTUMN", playlistNotes: true, tiles: [] as Tile[], usage: [] as string[], vars: "" });
 
 /** What the core works a theme out from: the browser's date and zone, and its color scheme. */
 export function today(): [number, number, string, boolean] {
@@ -69,6 +69,8 @@ function remembered() {
 export async function refreshTheme() {
   const said = await ask<string>("theme", ...today());
   const c = JSON.parse(said) as Colors;
+  // A plugin can disable notes while a playlist card is retained. Only trust the live setting.
+  worn.playlistNotes = c.playlistNotes;
   apply(c);
   looks.day = today().slice(0, 3).join(" ");
   if (said !== last) looks.rev++;

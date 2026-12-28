@@ -43,12 +43,10 @@ struct PageView<Top: View, Lead: View>: View {
     /// A genre's or a decade's page has the Library's own lists, one at a time.
     private var scoped: Bool { [NORI_PAGE_GENRE, NORI_PAGE_DECADE].contains(page.kind) && page.sections.count > 1 }
     private var banner: Bool { [NORI_PAGE_GENRE, NORI_PAGE_DECADE].contains(page.kind) && Nori.shared.rules.indexed }
-    /// A playlist's page: in the order picked for it.
-    private var ordered: Bool { page.kind == NORI_PAGE_PLAYLIST || page.kind == NORI_PAGE_DOWNLOADED_PLAYLIST }
     private var scope: String { page.sections.contains { $0.key == listed } ? listed : page.sections.first?.key ?? "" }
 
-    /// Nothing for a picture: an artist without a photo, an album without a cover. An artist's row tells before the page answers.
-    private var bare: Bool { (page.answered || page.ofArtist) && page.cover.isEmpty && (page.head["covers"] as? [String] ?? []).isEmpty }
+    /// Artist and playlist rows can open without artwork. Use the same compact header while reading them.
+    private var bare: Bool { (page.answered || page.ofArtist || (page.ofPlaylist && !page.ref.title.isEmpty)) && page.cover.isEmpty && (page.head["covers"] as? [String] ?? []).isEmpty }
 
     /// A mix with no covers for a picture.
     private var tiled: Bool { page.kind == NORI_PAGE_MIX && page.answered && page.cover.isEmpty && (page.head["covers"] as? [String] ?? []).isEmpty }
@@ -100,7 +98,7 @@ struct PageView<Top: View, Lead: View>: View {
     }
 
     private func list(width: CGFloat, place: HeroPlace, top safe: CGFloat) -> some View {
-        let across = place.sleeve.across, head = across ? 0 : place.head(line: Hero.hasLine(page), top: safe)
+        let across = place.sleeve.across, head = across ? 0 : place.head(line: page.ofPlaylist || !Hero.line(page).isEmpty, top: safe) - (page.ofPlaylist && !place.pictured ? HeroPlace.line : 0)
         return ScrollViewReader { rows in List {
             Color.clear.frame(height: 0).id("top").listRowInsets(EdgeInsets()).listRowSeparator(.hidden).listRowBackground(Color.clear)
             SwiftUI.Group {
@@ -437,7 +435,7 @@ struct PageView<Top: View, Lead: View>: View {
     }
 
     /// A playlist's songs are enough to turn around or look through.
-    private var turns: Bool { ordered && (page.head["findable"] as? Bool == true || !((page.head["sorts"] as? [String: Any])?["all"] as? [Any] ?? []).isEmpty) }
+    private var turns: Bool { page.ofPlaylist && (page.head["findable"] as? Bool == true || !((page.head["sorts"] as? [String: Any])?["all"] as? [Any] ?? []).isEmpty) }
 
     /// Over a playlist's songs: the order they show in, and Find where they are many.
     private var sorts: some View {
@@ -550,11 +548,13 @@ extension Section {
 
 extension Route {
     /// The page an item opens.
-    init?(_ item: Item) {
+    init?(_ item: Item, opening: Bool = true) {
         let kinds: [String: Int32] = ["downloadedAlbum": NORI_PAGE_DOWNLOADED_ALBUM, "downloadedArtist": NORI_PAGE_DOWNLOADED_ARTIST, "downloadedPlaylist": NORI_PAGE_DOWNLOADED_PLAYLIST,
                                       "album": NORI_PAGE_ALBUM, "artist": NORI_PAGE_ARTIST, "playlist": NORI_PAGE_PLAYLIST, "folder": NORI_PAGE_FOLDER]
         if let kind = kinds[item.kind] {
-            self = .page(PageRef(kind: kind, arg: item.ref, title: item.title, cover: item.cover, line: item.kind.lowercased().hasSuffix("album") ? item.by : ""))
+            var line = item.kind.lowercased().hasSuffix("album") ? item.by : ""
+            if opening, let comment = item.playlistComment, nori_ios_show_playlist_note(item.id, comment) != 0 { line = comment }
+            self = .page(PageRef(kind: kind, arg: item.ref, title: item.title, cover: item.cover, line: line))
         } else if item.kind == "decade" {
             self = .page(PageRef(kind: NORI_PAGE_DECADE, arg: item.id, title: Say.decade(item.year), cover: item.covers.first ?? "", covers: Array(item.covers.prefix(4))))
         } else if item.kind == "genre" {

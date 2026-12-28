@@ -665,6 +665,7 @@ fn genre_page(token: u64, name: &str, songs: Vec<Song>, shelves: Option<GenreShe
 pub(super) fn playlist_page(client: &Arc<nori_core::client::Client>, token: u64, v: &nori_core::PlaylistDetail, prefs: HashMap<String, String>, show_notes: bool, whole: bool) -> Value {
     let pl = &v.playlist;
     let editable = (whole && playlist_editable(client, pl)).then(|| pl.clone());
+    let note = if show_notes { nori_core::pages::playlist_description(pl.comment.clone(), true) } else { None };
     let imported = v.imported && editable.is_some();
     let at = nori_core::sources::playlist_at(pl);
     let kept = matches!(at, nori_core::sources::PlaylistAt::Source { .. } if whole).then(|| pl.id.clone());
@@ -679,7 +680,7 @@ pub(super) fn playlist_page(client: &Arc<nori_core::client::Client>, token: u64,
         "k": "playlist", "id": pl.id, "ref": ItemRef::sent(&pl.id, &pl.source, pl.mixed), "t": pl.name, "s": pl.owner.as_deref().unwrap_or(""),
         // Filling, as many as its source says, its length still unknown.
         "c": cover(&pl.cover_art), "sec": if v.filling { 0 } else { v.seconds }, "n": v.total,
-        "note": nori_core::pages::playlist_description(pl.comment.clone(), show_notes).unwrap_or_default(),
+        "note": note.unwrap_or_default(),
         "findable": nori_core::pages::filter_offered(v.songs.len() as u32, false),
         "imported": imported,
         // One of the files on this device: its page saves it as one.
@@ -752,9 +753,23 @@ fn saved_json(v: &mut Value, p: &Playlist) {
 fn shared_playlist_json(p: &Playlist) -> Value {
     let mut v = playlist_json(p);
     if let Some(owner) = p.owner.as_deref().map(str::trim).filter(|o| !o.is_empty()) {
-        v["s"] = json!(owner);
+        v["playlistOwner"] = json!(owner);
     }
     v
+}
+
+/// Check the tapped row against the current preference, including after returning from Settings.
+///
+/// # Safety
+/// Both strings must be NUL-terminated UTF-8.
+#[no_mangle]
+pub unsafe extern "C" fn nori_ios_show_playlist_note(id: *const c_char, comment: *const c_char) -> i32 {
+    nori_core::door::door(|| {
+        let show = with_session(|s| s.core.session.settings.in_effect(|p| p.playlist_notes)).unwrap_or(false);
+        if !show { return 0; }
+        let row = Playlist { id: c_text(id), comment: Some(c_text(comment)), ..Default::default() };
+        i32::from(nori_core::pages::playlist_header_note(&row, show).is_some())
+    })
 }
 
 /// The `arg` of a list with a single order, turned around: decades and folders.
@@ -3930,6 +3945,18 @@ mod tests {
         }
         assert!(list_songs(a).is_some(), "an extended list is the newest");
         assert!(list_songs(other).is_none());
+    }
+
+    #[test]
+    fn shared_playlist_keeps_the_owner_separate_from_the_note() {
+        let mut row = Playlist { owner: Some("Alice".into()), ..Default::default() };
+        let empty = shared_playlist_json(&row);
+        assert_eq!(empty["playlistOwner"], "Alice");
+        assert!(empty.get("s").is_none());
+        row.comment = Some("Morning songs".into());
+        let described = shared_playlist_json(&row);
+        assert_eq!(described["playlistOwner"], "Alice");
+        assert_eq!(described["s"], "Morning songs");
     }
 
     /// An item of another source, or a playlist of nori's own, crosses to the app as a ref that comes

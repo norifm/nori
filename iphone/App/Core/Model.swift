@@ -22,6 +22,7 @@ struct Item {
     }
     let title: String
     let subtitle: String
+    let playlistComment: String?
     let cover: String
     let seconds: Int
     let index: Int
@@ -87,7 +88,8 @@ struct Item {
         album = d["a"] as? String ?? ""
         albumId = d["albumId"] as? String ?? ""
         artistId = d["artistId"] as? String ?? ""
-        if let s = d["s"] as? String {
+        playlistComment = kind == "playlist" || kind == "downloadedPlaylist" ? d["s"] as? String : nil
+        if let s = (d["playlistOwner"] ?? d["s"]) as? String {
             subtitle = s
         } else {
             subtitle = ""

@@ -10,7 +10,7 @@
   // stand still.
   import Shelf from "./Shelf.svelte";
 
-  let { parts, line, compact }: { parts: Part[]; line: boolean; compact: boolean } = $props();
+  let { parts, compact }: { parts: Part[]; compact: boolean } = $props();
 
   /** Lines of their own lengths, so rows read as titles. */
   const SHARES = [62, 46, 74, 54, 68, 40, 58, 70];
@@ -20,8 +20,6 @@
 </script>
 
 <div class="sketch" aria-hidden="true">
-  <!-- `line`: only the line under a known hero's name, still on its way. -->
-  {#if line}<span class="line by lone"><i class="p" style:width="34%"></i></span>{/if}
   {#each parts as p, n (n)}
     {#if p.part === "Head"}
       <div class="hero" class:circle={p.art === "Round"}>
@@ -253,9 +251,6 @@
     border-radius: 999px;
   }
 
-  .lone {
-    justify-content: center;
-  }
   @media (max-width: 719px) {
     .grid {
       grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
@@ -313,8 +308,7 @@
       gap: 2px;
       padding-top: 70px;
     }
-    .text .line,
-    .lone {
+    .text .line {
       justify-content: flex-start;
     }
     .h1 {

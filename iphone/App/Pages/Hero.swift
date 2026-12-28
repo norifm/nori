@@ -196,9 +196,6 @@ struct Hero: View {
     private var item: Item { Item(page.head.isEmpty ? ["t": page.ref.title, "c": page.ref.cover] : page.head) }
     private var kindName: String { page.subject }
 
-    /// Whether a line stands under the name.
-    /// A playlist's description comes only with the page: its room is held until then.
-    static func hasLine(_ page: PageModel) -> Bool { !line(page).isEmpty || page.kind == NORI_PAGE_PLAYLIST && !page.answered }
     /// An album's artist or a playlist's description; nothing else has a line there.
     static func line(_ page: PageModel) -> String {
         if page.head.isEmpty { return page.ref.line }
@@ -211,12 +208,24 @@ struct Hero: View {
 
     var body: some View {
         let bits = page.heroBits
+        let note = page.ofPlaylist ? Hero.line(page) : ""
         VStack(spacing: 0) {
             VStack(spacing: 3) {
                 Text(page.name).type(page.ofArtist ? 32 : 27, .bold, .title, most: 46).tracking(-0.3).multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.7)
                     .accessibilityAddTraits(.isHeader)
-                subtitle
+                    .offset(y: note.isEmpty ? 0 : -HeroPlace.line)
+                if !page.ofPlaylist { subtitle }
             }
+            // Keep the controls anchored. Without a note the name sits at the bottom of this space.
+            .frame(maxWidth: page.ofPlaylist ? .infinity : nil)
+            .padding(.top, page.ofPlaylist ? HeroPlace.line : 0)
+            .overlay(alignment: .bottom) {
+                if page.ofPlaylist, !note.isEmpty {
+                    Text(note).type(17, .medium, most: 28).lineLimit(1).minimumScaleFactor(0.75)
+                        .frame(height: HeroPlace.line).transition(.opacity)
+                }
+            }
+            .animation(Theme.shared.moves ? .easeOut(duration: 0.2) : nil, value: note.isEmpty)
             .padding(.horizontal, 44)
             .onLongPressGesture(minimumDuration: 0.4) { if CollectionMenu.offered(item) { Haptics.tap(); sheet(.collection(item)) } }
             HStack(spacing: 4) {
@@ -263,9 +272,9 @@ struct Hero: View {
     @ViewBuilder private var subtitle: some View {
         let words = Hero.line(page)
         let artist = page.head["artistId"] as? String ?? ""
-        if Hero.hasLine(page) {
+        if !words.isEmpty {
             Button { open(.page(PageRef(kind: NORI_PAGE_ARTIST, arg: artist, title: words))) } label: {
-                Text(words.isEmpty ? " " : words).type(17, .medium, most: 28).lineLimit(1).opacity(words.isEmpty ? 0 : 1).animation(Theme.shared.fade, value: words.isEmpty)
+                Text(words).type(17, .medium, most: 28).lineLimit(1)
             }
             .buttonStyle(Pressed())
             .disabled(artist.isEmpty)

@@ -408,11 +408,20 @@ pub fn similar_artists(similar: Vec<nori_model::Artist>) -> Vec<nori_model::Arti
     similar.into_iter().filter(|a| !a.id.is_empty() && seen.insert((a.source.clone(), a.id.clone()))).collect()
 }
 
+/// Provider tiles use their comment for attribution. Only seed a header from a library note.
+pub fn playlist_header_note(playlist: &Playlist, show: bool) -> Option<String> {
+    if !show || nori_model::is_provider_id(&playlist.id) {
+        return None;
+    }
+    playlist_description(playlist.comment.clone(), show)
+}
+
 /// A playlist's note as shown: none when `show` is off, or when it is only Navidrome's import note.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn playlist_description(comment: Option<String>, show: bool) -> Option<String> {
+    if !show { return None; }
     let text = comment.filter(|c| !c.trim().is_empty())?;
-    if !show || is_import_note(&text) {
+    if is_import_note(&text) {
         return None;
     }
     Some(text)
@@ -914,6 +923,18 @@ mod tests {
         // Shuffle unlit, enabled, pausing, Play enabled, Shuffle starts fresh (0), Play toggles (1).
         assert_eq!(here.pack(), 0b10 | 0b100 | 0b1000 | 1 << 6);
         assert_eq!(waiting.pack(), 0);
+    }
+
+    #[test]
+    fn playlist_header_uses_only_visible_library_notes() {
+        let note = |id: &str, text: &str, show| playlist_header_note(&Playlist {
+            id: id.into(), comment: Some(text.into()), ..Default::default()
+        }, show);
+        assert_eq!(note("pl", "Road trip", true).as_deref(), Some("Road trip"));
+        assert_eq!(note("pl", "Road trip", false), None);
+        assert_eq!(note("ext-123", "Channel", true), None);
+        assert_eq!(note("pl", "  ", true), None);
+        assert_eq!(note("pl", "Auto-imported from 'mix.m3u'", true), None);
     }
 
     #[test]

@@ -89,8 +89,8 @@ fun HeroPage(
     item: String? = null,
     /** The artist line under the title, in ink; tapping it opens [onSubtitle]. */
     subtitle: String? = null,
-    /** The line under the title comes with the page's answer: its room is held with a placeholder until then. */
-    subtitleAwaited: Boolean = false,
+    /** A playlist can gain a description after its title and controls are already visible. */
+    playlistHeader: Boolean = false,
     /** The title's size: Literata 27 for a record, larger for an artist. */
     titleSize: TextUnit = 27.sp,
     /** Keep square artist photos in frame without zooming to fill the extra space behind the title. */
@@ -204,12 +204,13 @@ fun HeroPage(
         }
         // Upright over a picture the title block rises into the melt, overlapping the picture's last rows.
         val rise = !wide && picture != null
-        // The room of the line under the title, from 0 (none) to 1: held while [subtitleAwaited], its words
-        // fading in over the placeholder when they come; given back smoothly when none come.
         val subtitled = !subtitle.isNullOrEmpty()
-        val lineHeld = subtitled || subtitleAwaited
-        val subtitleLine = remember { androidx.compose.animation.core.Animatable(if (lineHeld) 1f else 0f) }
-        LaunchedEffect(lineHeld) { subtitleLine.animateTo(if (lineHeld) 1f else 0f, AppMotion.move()) }
+        val subtitleLine = remember { androidx.compose.animation.core.Animatable(if (subtitled) 1f else 0f) }
+        LaunchedEffect(subtitled) {
+            subtitleLine.animateTo(if (subtitled) 1f else 0f, if (playlistHeader) AppMotion.move(stage.pageMs) else AppMotion.move())
+        }
+        // Round once for both the line and the title offset so Play stays on the same pixel.
+        fun androidx.compose.ui.unit.Density.lineHeight() = (ARTIST_LINE.toPx() * subtitleLine.value).roundToInt()
         val subtitleWords = remember { androidx.compose.animation.core.Animatable(if (subtitled) 1f else 0f) }
         LaunchedEffect(subtitled) { if (subtitled && !AppMotion.reduce) subtitleWords.animateTo(1f, AppMotion.fadeIn()) else subtitleWords.snapTo(if (subtitled) 1f else 0f) }
         // The title, the artist, the buttons and the list head. Nothing is painted here: the artwork above has
@@ -225,14 +226,13 @@ fun HeroPage(
                     maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
                 val subtitleStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 17.sp, fontWeight = FontWeight.Medium)
-                if (lineHeld || subtitleLine.value > 0f) Box(
-                    Modifier.fillMaxWidth().layout { measurable, constraints ->
+                if (subtitled || subtitleLine.value > 0f) Box(
+                    Modifier.fillMaxWidth().then(if (playlistHeader) Modifier.clipToBounds() else Modifier).layout { measurable, constraints ->
                         val placeable = measurable.measure(constraints)
-                        layout(placeable.width, (ARTIST_LINE.toPx() * subtitleLine.value).roundToInt()) { placeable.place(0, 0) }
+                        layout(placeable.width, lineHeight()) { placeable.place(0, 0) }
                     },
                     Alignment.TopCenter,
                 ) {
-                    if (subtitleAwaited && !subtitled) SketchLine(subtitleStyle, 0.5f, Modifier.padding(top = 3.dp))
                     if (subtitled) Text(
                         subtitle.orEmpty(),
                         Modifier
@@ -304,7 +304,13 @@ fun HeroPage(
                         androidx.compose.runtime.CompositionLocalProvider(if (atEnd) LocalPageEnd provides 0.dp else LocalPageStart provides 0.dp) {
                         LazyColumn(Modifier.remoteRestores().weight(1f).fillMaxHeight(), state = list) {
                             // The first song level with the top of the cover beside it.
-                            item(key = "hero-wide-top") { Spacer(Modifier.windowInsetsPadding(pageRoom).height(WIDE_TOP)) }
+                            item(key = "hero-wide-top") {
+                                // Grow the description upward into the top inset, leaving Play in place.
+                                val top = if (playlistHeader) with(androidx.compose.ui.platform.LocalDensity.current) {
+                                    ((WIDE_TOP + ARTIST_LINE).roundToPx() - lineHeight()).toDp()
+                                } else WIDE_TOP
+                                Spacer(Modifier.windowInsetsPadding(pageRoom).height(top))
+                            }
                             item(key = "hero-wide-head", contentType = "hero") { Column(Modifier.padding(bottom = 8.dp)) { head() } }
                             content()
                             item(key = "tail") { Spacer(Modifier.height(Space.section + LocalChromeInset.current)) }
@@ -323,7 +329,12 @@ fun HeroPage(
                     item(key = HERO_KEY, contentType = "hero") {
                         Box(Modifier.layout { measurable, constraints ->
                             val placeable = measurable.measure(constraints)
-                            val tuck = if (rise) (Space.titleRise + overlap - ARTIST_LINE * (1f - subtitleLine.value)).roundToPx() else 0
+                            val tuck = when {
+                                rise && playlistHeader -> (Space.titleRise + overlap - ARTIST_LINE).roundToPx() + lineHeight()
+                                rise -> (Space.titleRise + overlap - ARTIST_LINE * (1f - subtitleLine.value)).roundToPx()
+                                playlistHeader -> lineHeight()
+                                else -> 0
+                            }
                             layout(placeable.width, (placeable.height - tuck - room.getTop(this)).coerceAtLeast(0)) { placeable.place(0, 0) }
                         }) { artwork() }
                     }

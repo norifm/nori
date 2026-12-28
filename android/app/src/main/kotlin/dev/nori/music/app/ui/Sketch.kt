@@ -113,10 +113,6 @@ fun SketchShown(modifier: Modifier = Modifier, content: @Composable () -> Unit) 
     }
 }
 
-/** A line still on its way where a line of [style] will stand, centered, [share] of the width (a hero's line under its name). */
-@Composable
-fun SketchLine(style: TextStyle, share: Float, modifier: Modifier = Modifier) = SketchShown(modifier) { LineBar(style, share, align = Alignment.Center) }
-
 /** A plate of [shape] in the page's quiet ink, the shimmer's band passing over it left to right. */
 internal fun Modifier.plate(shape: Shape): Modifier = composed {
     val sheen = LocalSheen.current

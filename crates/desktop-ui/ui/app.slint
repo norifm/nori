@@ -147,6 +147,8 @@ export struct Card {
     owner: string,
     readonly: bool,
     writable: bool,
+    // A Home or Favorites row can outlive the playlist data it came from.
+    playlist-note: string,
     // A playlist of nori's own, kept on this device, its songs from any source.
     mixed: bool,
     // On a shelf's newer answer: how many places it moved (it slides there from the old one), or that it
@@ -13158,9 +13160,11 @@ export component AppWindow inherits Window {
     in property <string> page-id;
     in property <string> page-title;
     in property <string> page-sub;
-    // The line under the page's name comes with its answer (the core's `head_line_awaited`): its room is held
-    // with a placeholder while it reads, and given back smoothly when none comes.
-    in property <bool> page-sub-awaited;
+    in property <bool> page-playlist;
+    // The opening row is already laid out. Only a later answer changes the space under the title.
+    in property <bool> animate-playlist-note;
+    property <float> note-reveal: root.page-playlist && root.page-sub != "" ? 1 : 0;
+    animate note-reveal { duration: 200ms; enabled: root.animate-playlist-note && !Motion.reduced; easing: ease-out; }
     // The artist the page's subtitle names (an album's), whose page a click on it opens.
     in property <string> page-sub-artist;
     // The source of the album or artist the page shows; empty for the profile's own.
@@ -17381,19 +17385,23 @@ export component AppWindow inherits Window {
                                                     menu(x, y) => { Go.card-menu(root.page-card, head-art.source, x, y); }
                                                 }
                                             }
-                                            if root.page-sub-awaited && root.page-sub == "": Rectangle {
-                                                height: root.loading ? 26px : 0px;
-                                                animate height { duration: Motion.reduced ? 0ms : Motion.move; easing: Curves.move; }
+                                            if root.note-reveal > 0: Rectangle {
+                                                height: 26px * root.note-reveal;
                                                 clip: true;
-                                                SketchBar {
-                                                    y: 0;
+                                                playlist-note := Text {
+                                                    x: 0;
+                                                    width: parent.width;
                                                     height: 26px;
-                                                    share: 0.5;
-                                                    size: 20px;
-                                                    opacity: waiting.sketch;
+                                                    text: root.page-sub;
+                                                    color: Theme.text;
+                                                    font-size: 20px;
+                                                    font-weight: 500;
+                                                    overflow: elide;
+                                                    opacity: root.note-reveal;
+                                                    Tooltip { Hint { label: root.page-sub; } }
                                                 }
                                             }
-                                            if root.page-sub != "": Link {
+                                            if !root.page-playlist && root.page-sub != "": Link {
                                                 text: root.page-sub;
                                                 artist: root.page-sub-artist;
                                                 source: root.page-source;
@@ -17403,6 +17411,10 @@ export component AppWindow inherits Window {
                                                 wrap: word-wrap;
                                             }
                                             // What the list holds fades in when the page's answer brings it.
+                                            if root.page-playlist && root.page-caption == "": Text {
+                                                text: " ";
+                                                font-size: 13px;
+                                            }
                                             if root.page-caption != "": Text {
                                                 opacity: 0;
                                                 init => { self.opacity = 1; }

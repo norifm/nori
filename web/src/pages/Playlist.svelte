@@ -7,6 +7,7 @@
   import { onDestroy, untrack } from "svelte";
   import { ask, readShowing } from "../rpc";
   import { hostConfig } from "../state/hostConfig.svelte";
+  import { worn } from "../state/theme.svelte";
   import { known } from "../state/known";
   import { reading, sealed } from "../state/library.svelte";
   import { importMissed, type ImportAsk } from "../state/imports.svelte";
@@ -30,7 +31,7 @@
   import SongList from "../ui/SongList.svelte";
 
   let { id, source, mixed = false }: { id: string; source?: string; mixed?: boolean } = $props();
-  type PlaylistRead = { profile: string; m3u?: boolean; playlist: Playlist; songs: Song[]; seconds: number; total: number; filling: boolean; imported: boolean };
+  type PlaylistRead = { profile: string; m3u?: boolean; playlist: Playlist; note?: string | null; songs: Song[]; seconds: number; total: number; filling: boolean; imported: boolean };
   /** `marks`: the favorites (`library.marks`) it was read after. */
   type Shown = PlaylistRead & { tools: string[]; marks: number };
   const page = reading(
@@ -52,7 +53,11 @@
   /** What a public link plays (the core's `is_shared`): it waits for no library. */
   const shared = $derived(id.startsWith("share:"));
   // Until the playlist is read, what the card that opened it knew.
-  const pl = $derived(data?.playlist ?? known("playlist", id, { source, mixed }));
+  const pl = $derived.by(() => {
+    // Switching profiles clears the card cache even if both reads are still pending.
+    void library.opened;
+    return data?.playlist ?? known("playlist", id, { source, mixed });
+  });
   // Its seal, where it shows one: saved to the account's library, or sealed in this browser where the account
   // can't keep it (the core's).
   const seals = $derived(typeof pl?.starred === "boolean");
@@ -100,12 +105,6 @@
   /** The songs as shown; the playlist's own order while its row edits move them where they are seen. */
   const shownSongs = $derived(ordered?.rows ?? []);
   const ownOrder = $derived(ordered?.order?.own ?? true);
-  // The description comes only with the page: its line's room is held with a placeholder until then
-  // (the core's `head_line_awaited`), and given back smoothly when there is none.
-  let lineAwaited = $state(false);
-  $effect(() => {
-    void ask<boolean>("head_line_awaited", "Playlist").then((a) => (lineAwaited = a));
-  });
   // A long list's filter (offered by the core's `filter_offered`), narrowing it by the core's `filter_rows`.
   let filter = $state("");
   let offered = $state(false);
@@ -198,6 +197,7 @@
       cover={pl.cover}
       record={id}
       title={pl.name}
+      note={worn.playlistNotes ? (data ? data.note : pl.headerNote) : undefined}
       fallback="playlist"
       item={itemMark("playlist", id, { title: pl.name, line: pl.owner ?? "", cover: pl.cover }, at, !!pl.editable)}
       label={data ? (!songs.length ? "" : data.filling ? W.songCount(data.total) : W.listCaption(data.total, data.seconds)) : pl.songCount ? (pl.duration ? W.listCaption(pl.songCount, pl.duration) : W.songCount(pl.songCount)) : ""}
@@ -205,10 +205,6 @@
       page={{ kind: "Playlist", id, source: at.source }}
       onplay={(s) => void player.play(shownSongs, 0, s, "Playlist", id, at.source)}
     >
-      {#snippet by()}
-        {#if data?.playlist.comment}<span class="comment">{data.playlist.comment}</span>
-        {:else if lineAwaited}<span class="awaited" class:given={!!data || !!page.error}><Reads ready={!!data || !!page.error} reading="Playlist" known line /></span>{/if}
-      {/snippet}
       {#snippet seal()}
         {#if remote.jam?.guest}{:else if seals}<Seal what="playlist" id={pl.id} source={at.source} on={playlistSeal(pl)} />{/if}
       {/snippet}
@@ -242,21 +238,5 @@
     align-items: center;
     justify-content: center;
     color: var(--ink2);
-  }
-  .comment {
-    font-size: 15px;
-    font-weight: 400;
-  }
-  .awaited {
-    display: block;
-    height: 1.25em;
-    overflow: hidden;
-    transition: height var(--move-ms) ease-out;
-  }
-  .awaited.given {
-    height: 0;
-  }
-  :global(.still) .awaited {
-    transition: none;
   }
 </style>

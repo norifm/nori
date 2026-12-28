@@ -6,7 +6,7 @@ struct PageRef: Hashable {
     var kind: Int32
     var arg = ""
     var title = ""
-    /// The tile's cover, and an album's artist, shown while the page loads.
+    /// The tile's cover, and an album's artist or playlist's note, shown while the page loads.
     var cover = "", line = ""
     /// The covers on a mix's, a genre's or a decade's tile.
     var covers: [String] = []
@@ -102,6 +102,7 @@ final class PageModel {
         return k.hasPrefix("downloaded") ? k.dropFirst("downloaded".count).lowercased() : k
     }
     var ofArtist: Bool { kind == NORI_PAGE_ARTIST || kind == NORI_PAGE_DOWNLOADED_ARTIST }
+    var ofPlaylist: Bool { kind == NORI_PAGE_PLAYLIST || kind == NORI_PAGE_DOWNLOADED_PLAYLIST }
     var numbered: Bool { kind == NORI_PAGE_ALBUM || kind == NORI_PAGE_DOWNLOADED_ALBUM }
 
     func reload() {
