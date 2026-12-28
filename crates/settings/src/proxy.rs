@@ -43,9 +43,9 @@ const DEFAULT_PORT: u16 = 1080;
 /// The longest user, password or host name SOCKS5 carries: its length is one byte.
 const MOST_BYTES: usize = 255;
 
-/// The proxy a profile's proxy sheet gives: `address` as `[socks5://]host[:port]` (an IPv6 host in
-/// brackets), signed in to with `user` and `password` when a user is given; None without an address,
-/// which is how the sheet removes a proxy, whatever its login fields still hold.
+/// The proxy from a profile's sheet. `address` can be `host[:port]` (IPv6 in brackets) or a `socks5://`
+/// or `socks5h://` URL with an optional trailing slash. The sheet supplies `user` and `password` separately.
+/// An empty address removes the proxy even if the sheet still holds a login.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn proxy_from_form(address: String, user: String, password: String) -> Result<Option<SavedProxy>, ProxyError> {
     let (address, user) = (address.trim(), user.trim());
@@ -59,7 +59,7 @@ pub fn proxy_from_form(address: String, user: String, password: String) -> Resul
         (user, password) => Some(ProxyLogin { user: user.to_string(), password: password.to_string() }),
     };
     let rest = match address.split_once("://") {
-        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("socks5") || scheme.eq_ignore_ascii_case("socks5h") => rest,
+        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("socks5") || scheme.eq_ignore_ascii_case("socks5h") => rest.strip_suffix('/').unwrap_or(rest),
         Some(_) => return Err(ProxyError::NotSocks5),
         None => address,
     };
@@ -176,6 +176,8 @@ mod tests {
             (("  ", " ", ""), Ok(None)),
             (("proxy.lan", "", ""), Ok(proxy("proxy.lan", 1080, None))),
             ((" socks5://10.0.0.1:9050 ", "", ""), Ok(proxy("10.0.0.1", 9050, None))),
+            (("socks5://proxy.lan:9050/", "", ""), Ok(proxy("proxy.lan", 9050, None))),
+            (("socks5h://[::1]/", "", ""), Ok(proxy("::1", 1080, None))),
             (("SOCKS5H://proxy.lan:1081", " me ", "p@ss:w0rd "), Ok(proxy("proxy.lan", 1081, Some(("me", "p@ss:w0rd "))))),
             (("proxy.lan", "me", ""), Ok(proxy("proxy.lan", 1080, Some(("me", ""))))),
             (("[::1]:1080", "", ""), Ok(proxy("::1", 1080, None))),
@@ -186,6 +188,8 @@ mod tests {
             (("proxy lan", "", ""), Err(ProxyError::Host)),
             (("me:pw@proxy.lan", "", ""), Err(ProxyError::Login)),
             (("proxy.lan/path", "", ""), Err(ProxyError::Host)),
+            (("socks5://proxy.lan/path/", "", ""), Err(ProxyError::Host)),
+            (("socks5://proxy.lan//", "", ""), Err(ProxyError::Host)),
             (("::1", "", ""), Err(ProxyError::Host)),
             (("[::1", "", ""), Err(ProxyError::Host)),
             (("[nope]:1080", "", ""), Err(ProxyError::Host)),
