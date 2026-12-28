@@ -11,7 +11,7 @@ use nori_plugins::{GuestStreams, Plugins, SignInCopy};
 use sha2::{Digest, Sha256};
 
 /// The API and its WIT's fingerprint.
-const PINNED: (u32, &str) = (10, "fbefc2544eb2333e08186d5db07308ec84befa8764c9f0886da291578c4ac7c1");
+const PINNED: (u32, &str) = (10, "a63315f3ec248bb81d7dbc69a0881512ebdd4192a19a8903c633d492ceddecd7");
 
 /// `wit/`'s files as the interfaces they declare: comments and blank lines left out, each line trimmed.
 fn fingerprint() -> String {
@@ -59,6 +59,7 @@ fn a_plugin_built_before_an_addition_runs_with_its_defaults() {
         let profile = Profile { id: "p".into(), name: "ended".into(), address: String::new(), user: String::new(), password: String::new(), api_key: String::new() };
         let result = nori_tasks::block_on(worker.call(move |s, x| {
             x.nori_plugin_provider().call_open(&mut *s, &profile)?;
+            assert!(x.library_index().is_none());
             // Its session, ended at opening, is taken up again by a read.
             let page = x.nori_plugin_provider().call_read(&mut *s, &Request::Artists)?;
             assert!(matches!(page, Ok(Page::Artists(a)) if a.len() == 2), "it answers");

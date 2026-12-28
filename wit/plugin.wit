@@ -794,6 +794,42 @@ world account-reads {
     export listening;
 }
 
+/// A complete account library, separate from the provider's online catalog.
+interface library-index {
+    use types.{artist, album, song, error};
+
+    /// Stable, non-secret key of the server, account and acting identity. Local even
+    /// offline. None when signed out or this profile has no complete library.
+    scope: func() -> option<string>;
+
+    record snapshot {
+        /// Changes on every addition, removal and edit, including metadata.
+        revision: string,
+        artists: u32,
+        albums: u32,
+        songs: u32,
+    }
+
+    /// Cheap change check. Counts are exact and include only indexable records.
+    state: func() -> result<snapshot, error>;
+
+    record batch {
+        artists: list<artist>,
+        albums: list<album>,
+        songs: list<song>,
+        /// Opaque continuation. None only at the end of the snapshot.
+        next: option<string>,
+    }
+
+    /// Start with no cursor. Return at most limit items in total, each ID once
+    /// per kind. Fail on any interruption or change of revision. Metadata only.
+    page: func(revision: string, cursor: option<string>, limit: u32) -> result<batch, error>;
+}
+
+world indexed-library {
+    export library-index;
+}
+
 /// What a plugin built with this SDK is: every host interface it may import and every extension
 /// point it may export, in the order of their bits in its manifest: `plugin`'s, then those added since.
 /// The SDK answers each export it doesn't implement with nori's own answer.
@@ -839,4 +875,5 @@ world current {
     export account;
     export onboard-eq;
     export listening;
+    export library-index;
 }

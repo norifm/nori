@@ -87,7 +87,7 @@ pub type CallResult<T> = wasmtime::Result<T>;
 /// The plugin API's generated types and calls, for the core's side of an extension point.
 pub mod wit {
     pub use crate::runtime::points::{lifecycle, provider};
-    pub use crate::runtime::{types, Exports};
+    pub use crate::runtime::{library_index, types, Exports};
 }
 
 use nori_player::stage::StageSpec;
