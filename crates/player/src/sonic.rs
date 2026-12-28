@@ -292,6 +292,19 @@ impl<T: Sample> Clone for Sonic<T> {
 impl<T: Sample> Sonic<T> {
     /// New speed and pitch from the next input on; what is queued plays on.
     pub fn set(&mut self, speed: f32, pitch: f32) {
+        if pitch != self.pitch {
+            // The positions count frames at the old pair of rates. Start the new ratio at the
+            // frame held for interpolation, or play it now if the resampler will be bypassed.
+            self.old_rate_pos = 0;
+            self.new_rate_pos = 0;
+            if self.rate * pitch == 1.0 && self.pitch_frames > 0 {
+                Self::ensure(&mut self.output, self.ch, self.output_frames, 1);
+                let at = self.output_frames * self.ch;
+                self.output[at..at + self.ch].copy_from_slice(&self.pitch_buf[..self.ch]);
+                self.output_frames += 1;
+                self.pitch_frames = 0;
+            }
+        }
         (self.speed, self.pitch) = (speed, pitch);
     }
 
@@ -659,6 +672,23 @@ mod tests {
         // Unchanged is a copy.
         let x = sine(48000, 1.0, 330.0);
         assert_eq!(run(&mut Sonic::new(48000, 2, 1.0, 1.0, 48000), &x), x);
+    }
+
+    #[test]
+    fn changing_pitch_keeps_the_held_frame_and_uses_the_new_rate() {
+        // Moving speed with pitch isolates the resampler from time stretching.
+        for (from, to) in [(1.1, 0.9), (0.9, 1.1), (1.1, 1.0)] {
+            let mut s = Sonic::new(48_000, 1, from, from, 48_000);
+            let mut out = [0.0; 10_000];
+            s.queue_input(&[0.5f32; 8192]);
+            s.get_output(&mut out);
+            s.set(to, to);
+            s.queue_input(&[0.0; 4096]);
+            let n = s.get_output(&mut out);
+            assert!(n.abs_diff((4096.0 / to).round() as usize) <= 1, "{from} to {to}: {n} frames");
+            assert_eq!(out[0], 0.5, "the held frame plays first");
+            assert!(out[..n].iter().all(|&x| (0.0..=0.5).contains(&x)), "interpolation stays between the samples");
+        }
     }
 
     #[test]
