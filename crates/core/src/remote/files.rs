@@ -471,7 +471,7 @@ impl Remote {
             holds || self.file_route(device, member)
         };
         match self.client.core.kind() {
-            ServerKind::Local => reaches(None),
+            ServerKind::Local => super::only_public(songs) || reaches(None),
             ServerKind::Group => self.file_members().into_iter().all(|(_, shared)| {
                 !songs.iter().any(|song| song.source.as_ref() == Some(&shared)) || reaches(Some(shared))
             }),
