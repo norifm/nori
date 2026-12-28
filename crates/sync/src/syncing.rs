@@ -327,7 +327,7 @@ const REMOVAL_WAIT_US: i64 = 15 * 1_000_000;
 enum Pair {
     /// The new device: in the meeting room on the server unless sync is off, and for devices nearby
     /// through its pairing door, whose next answer `outbox` waits for.
-    Joining { expires: i64, joining: Joining, link: Option<Link>, outbox: Vec<Vec<u8>> },
+    Joining { expires: i64, joining: Box<Joining>, via: Via },
     /// The device with the profiles; `approved` once its user said yes, with whether to keep a copy.
     /// `nearby` names the service and doors of a new device picked from the nearby list: met on the
     /// server while sync is on, and through its pairing door when sync is off or the server is out of
@@ -345,8 +345,10 @@ const SEEK_US: i64 = 15_000_000;
 /// that still seems to wait but whose connection died, may never answer.
 const MEET_US: i64 = 20_000_000;
 
-/// How the device with the profiles reaches the new device.
+/// The transport stays with the device even when the scanner joins the group.
 enum Via {
+    /// Showing the original code. Replies to the next LAN request wait in the outbox.
+    Door { link: Option<Link>, outbox: Vec<Vec<u8>> },
     Server(Link),
     /// Through the pairing door, at `doors`, of the device the nearby list found as `service`. `asking`
     /// while a request is out; `poll_at` (the executor's clock) asks again while waiting for the new
@@ -381,13 +383,35 @@ impl Pair {
         }
     }
 
-    fn link(&self) -> Option<&Link> {
+    fn via_mut(&mut self) -> Option<&mut Via> {
         match self {
-            Pair::Joining { link, .. } => link.as_ref(),
-            Pair::Admitting { via: Via::Server(l), .. } | Pair::Seeking { link: l, .. } => Some(l),
-            Pair::Admitting { .. } => None,
+            Self::Joining { via, .. } | Self::Admitting { via, .. } => Some(via),
+            Self::Seeking { .. } => None,
         }
     }
+
+    fn link(&self) -> Option<&Link> {
+        let via = match self {
+            Self::Joining { via, .. } | Self::Admitting { via, .. } => via,
+            Self::Seeking { link, .. } => return Some(link),
+        };
+        match via {
+            Via::Door { link, .. } => link.as_ref(),
+            Via::Server(link) => Some(link),
+            Via::Nearby { .. } => None,
+        }
+    }
+
+    /// The scanner has checked the code and sent its own offer.
+    fn requested(&mut self) {
+        if let Self::Admitting { admitting, via, expires, .. } = self {
+            if let Some(joining) = admitting.requested() {
+                let via = std::mem::replace(via, Via::Door { link: None, outbox: Vec::new() });
+                *self = Self::Joining { expires: *expires, joining, via };
+            }
+        }
+    }
+
 }
 
 /// The jam this device hosts or is a guest in, and its connection to the jam's server.
@@ -587,18 +611,42 @@ impl Syncing {
             let at = Duration::from_micros(now.max(0) as u64);
             let mut answer = Vec::new();
             for payload in payloads {
-                let Some(Pair::Joining { joining, link, outbox, .. }) = running.pair.as_mut() else { break };
-                answer.append(outbox);
-                let direct = Direct::new(link.as_ref().map(|l| l as &dyn Relay));
-                let heard = Heard::Message { room: joining.meeting().clone(), from: DIRECT, alone: true, payload };
-                let step = joining.heard(&direct, heard, at);
-                answer.extend(direct.answer());
-                if let Some(step) = step {
-                    s.join_step(running, presence, pairing, step, now, &mut tells);
+                match running.pair.as_mut() {
+                    Some(Pair::Joining { joining, via: Via::Door { link, outbox }, .. }) => {
+                        answer.append(outbox);
+                        let direct = Direct::new(link.as_ref().map(|l| l as &dyn Relay));
+                        let heard = Heard::Message { room: joining.meeting().clone(), from: DIRECT, alone: true, payload };
+                        let step = joining.heard(&direct, heard, at);
+                        answer.extend(direct.answer());
+                        if matches!(step, Some(JoinStep::Admit(_))) {
+                            // The group answers through this door, including broadcasts.
+                            if let Some(link) = link.take() { link.leave_all(); }
+                        }
+                        if let Some(step) = step {
+                            s.join_step(running, presence, pairing, step, now, &mut tells);
+                        }
+                    }
+                    Some(Pair::Admitting { admitting, via: Via::Door { .. }, .. }) => {
+                        let direct = Direct::new(None);
+                        let heard = Heard::Message { room: admitting.meeting().clone(), from: DIRECT, alone: true, payload };
+                        let step = admitting.heard(&direct, heard, running.paired.as_ref().map(|p| &p.session), &s.servers());
+                        answer.extend(direct.answer());
+                        if let Some(step) = step {
+                            s.admit_step(running, presence, pairing, step, now, &mut tells);
+                        }
+                    }
+                    _ => break,
                 }
             }
-            if let Some(Pair::Joining { outbox, .. }) = running.pair.as_mut() {
+            // The final welcome has to travel in an actual response before the UI closes the door.
+            if matches!(running.pair, Some(Pair::Admitting { approved: Some(_), via: Via::Door { .. }, .. })) && !matches!(pairing, PairingView::Sent) {
+                s.admit(running, presence, pairing, now, &mut tells);
+            }
+            if let Some(Via::Door { outbox, .. }) = running.pair.as_mut().and_then(Pair::via_mut) {
                 answer.append(outbox);
+                if matches!(pairing, PairingView::Sent) {
+                    running.pair = None;
+                }
             }
             answer
         });
@@ -612,7 +660,7 @@ impl Syncing {
             let Inner { presence, running, pairing, .. } = inner;
             let Some(running) = running.as_mut() else { return };
             let servers = s.servers();
-            let Some(Pair::Admitting { via: Via::Nearby { service: theirs, doors, asking, .. }, .. }) = running.pair.as_mut() else { return };
+            let Some(Via::Nearby { service: theirs, doors, asking, .. }) = running.pair.as_mut().and_then(Pair::via_mut) else { return };
             if *theirs != service {
                 return;
             }
@@ -622,24 +670,33 @@ impl Syncing {
                 return s.admit_step(running, presence, pairing, AdmitStep::Refused(PairingRefused::Gone), now, &mut tells);
             };
             for payload in payloads {
-                let Some(Pair::Admitting { admitting, .. }) = running.pair.as_mut() else { return };
                 let direct = Direct::new(None);
-                let own = running.paired.as_ref().map(|p| &p.session);
-                let step = admitting.heard(&direct, Heard::Message { room: admitting.meeting().clone(), from: DIRECT, alone: true, payload }, own, &servers);
+                let message = |room: &RoomName| Heard::Message { room: room.clone(), from: DIRECT, alone: true, payload };
+                match running.pair.as_mut() {
+                    Some(Pair::Admitting { admitting, .. }) => {
+                        let own = running.paired.as_ref().map(|p| &p.session);
+                        if let Some(step) = admitting.heard(&direct, message(admitting.meeting()), own, &servers) {
+                            s.admit_step(running, presence, pairing, step, now, &mut tells);
+                        }
+                    }
+                    Some(Pair::Joining { joining, .. }) => {
+                        if let Some(step) = joining.heard(&direct, message(joining.meeting()), Duration::from_micros(now.max(0) as u64)) {
+                            s.join_step(running, presence, pairing, step, now, &mut tells);
+                        }
+                    }
+                    _ => return,
+                }
                 let said = direct.answer();
                 if let (false, Some(hook)) = (said.is_empty(), s.nearby_hook()) {
                     tells.push(Tell::NearbySend(hook, service.clone(), doors.clone(), said));
-                    if let Some(Pair::Admitting { via: Via::Nearby { asking, .. }, .. }) = running.pair.as_mut() {
+                    if let Some(Via::Nearby { asking, .. }) = running.pair.as_mut().and_then(Pair::via_mut) {
                         *asking = true;
                     }
                 }
-                if let Some(step) = step {
-                    s.admit_step(running, presence, pairing, step, now, &mut tells);
-                }
             }
-            // Until the new device's user said yes, its door is asked again.
-            if let Some(Pair::Admitting { admitting, via: Via::Nearby { asking: false, poll_at, .. }, .. }) = running.pair.as_mut() {
-                *poll_at = (!admitting.accepted()).then_some(now + NEARBY_POLL_US);
+            let accepted = matches!(running.pair, Some(Pair::Admitting { ref admitting, .. }) if admitting.accepted());
+            if let Some(Via::Nearby { asking: false, poll_at, .. }) = running.pair.as_mut().and_then(Pair::via_mut) {
+                *poll_at = (!accepted).then_some(now + NEARBY_POLL_US);
             }
         });
         self.tell(tells);
@@ -884,7 +941,7 @@ impl Syncing {
         });
         let pair = r.pair.as_ref().map(|pair| {
             let next = match pair {
-                Pair::Admitting { via: Via::Nearby { poll_at, .. }, .. } => *poll_at,
+                Pair::Admitting { via: Via::Nearby { poll_at, .. }, .. } | Pair::Joining { via: Via::Nearby { poll_at, .. }, .. } => *poll_at,
                 pair => pair.link().and_then(link_due),
             };
             next.map_or(pair.expires(), |at| at.min(pair.expires()))
@@ -959,7 +1016,7 @@ impl Syncing {
                     j.resting = true;
                 }
             }
-            if let (Some(Pair::Admitting { via: Via::Nearby { service, doors, asking, poll_at }, .. }), Some(hook)) = (running.pair.as_mut(), s.nearby_hook()) {
+            if let (Some(Via::Nearby { service, doors, asking, poll_at }), Some(hook)) = (running.pair.as_mut().and_then(Pair::via_mut), s.nearby_hook()) {
                 if poll_at.is_some_and(|at| at <= now) && !*asking {
                     (*asking, *poll_at) = (true, None);
                     tells.push(Tell::NearbySend(hook, service.clone(), doors.clone(), Vec::new()));
@@ -1099,7 +1156,7 @@ impl Syncing {
             PairingView::Code { link, .. } => Some(link.clone()),
             _ => None,
         };
-        let joining = matches!(inner.running.as_ref().and_then(|r| r.pair.as_ref()), Some(Pair::Joining { .. }));
+        let joining = matches!(inner.running.as_ref().and_then(|r| r.pair.as_ref()), Some(Pair::Joining { via: Via::Door { .. }, .. } | Pair::Admitting { via: Via::Door { .. }, .. }));
         let n = &mut inner.nearby;
         if joining && !n.door {
             n.door = true;
@@ -1268,7 +1325,7 @@ impl Syncing {
         }
         self.nearby_instead(running, tells);
         // A server out of reach still lets devices nearby pair: the code shows by this device's clock.
-        if let Some(Pair::Joining { joining, link: Some(link), .. }) = running.pair.as_mut() {
+        if let Some(Pair::Joining { joining, via: Via::Door { link: Some(link), .. }, .. }) = running.pair.as_mut() {
             if matches!(link.room(joining.meeting()), Some(RoomState::Waiting { .. } | RoomState::Stopped(_))) {
                 if let Some(step) = joining.offline(Duration::from_micros(now.max(0) as u64)) {
                     self.join_step(running, presence, pairing, step, now, tells);
@@ -1462,7 +1519,7 @@ impl Syncing {
         let servers = self.servers();
         let Running { paired, pair, unix_offset, .. } = &mut *running;
         match pair.as_mut() {
-            Some(Pair::Joining { joining, link: Some(link), .. }) => {
+            Some(Pair::Joining { joining, via: Via::Door { link: Some(link), .. } | Via::Server(link), .. }) => {
                 if let Some(step) = joining.heard(link, heard, Duration::from_micros(now.max(0) as u64)) {
                     self.join_step(running, presence, view, step, now, tells);
                 }
@@ -1474,6 +1531,8 @@ impl Syncing {
                 }
                 if let Some(step) = admitting.heard(link, heard, paired.as_ref().map(|p| &p.session), &servers) {
                     self.admit_step(running, presence, view, step, now, tells);
+                } else if let Some(pair) = pair {
+                    pair.requested();
                 }
             }
             Some(Pair::Seeking { seeking, link, name, .. }) => {
@@ -1481,7 +1540,7 @@ impl Syncing {
                 link.leave_all();
                 let name = std::mem::take(name);
                 let taken = match sought {
-                    Sought::Link(code) => Admitting::read(&code, name, paired.as_ref().map(|p| &p.session)),
+                    Sought::Link(code) => Admitting::scan(&code, name, paired.as_ref().map(|p| &p.session), &self.client.here(), Duration::from_micros(now.max(0) as u64)),
                     Sought::Refused(reason) => Err(reason),
                 };
                 *pair = match taken {
@@ -1499,13 +1558,23 @@ impl Syncing {
     /// What a step of pairing on the new device came to.
     fn join_step(&self, running: &mut Running, presence: &Presence, view: &mut PairingView, step: JoinStep, now: i64, tells: &mut Vec<Tell>) {
         match step {
+            JoinStep::Admit(mut admitting) => {
+                let Some(Pair::Joining { expires, via: Via::Door { link, outbox }, .. }) = running.pair.take() else { return };
+                let direct = Direct::new(link.as_ref().map(|l| l as &dyn Relay));
+                admitting.meet_directly(&direct);
+                let mut outbox = outbox;
+                outbox.extend(direct.answer());
+                let via = match link {
+                    Some(link) => Via::Server(link),
+                    None => Via::Door { link: None, outbox },
+                };
+                running.pair = Some(Pair::Admitting { expires, meet_by: expires, admitting: *admitting, via, approved: None, nearby: None });
+                *view = PairingView::Starting;
+            }
             JoinStep::Code { link, short } => *view = PairingView::Code { link, short },
             JoinStep::Confirm { name, words } => *view = PairingView::Join { name, words },
             JoinStep::Paired(welcomed) => {
-                if let Some(link) = running.pair.take().and_then(|p| match p {
-                    Pair::Joining { link, .. } => link,
-                    Pair::Admitting { .. } | Pair::Seeking { .. } => None,
-                }) {
+                if let Some(link) = running.pair.take().as_ref().and_then(Pair::link) {
                     link.leave_all();
                 }
                 let here = self.client.here();
@@ -1569,7 +1638,7 @@ impl Syncing {
         let direct = Direct::new(None);
         let relay: &dyn Relay = match via {
             Via::Server(link) => link,
-            Via::Nearby { .. } => &direct,
+            Via::Nearby { .. } | Via::Door { .. } => &direct,
         };
         let step = match running.paired.as_mut() {
             Some(own) => admitting.admit(relay, &mut own.session, &self.servers(), &self.client.here(), unix_ms),
@@ -1583,7 +1652,9 @@ impl Syncing {
                 Err(reason) => Some(AdmitStep::Refused(reason)),
             },
         };
-        if let (Some(Pair::Admitting { via: Via::Nearby { service, doors, .. }, .. }), Some(hook)) = (running.pair.as_ref(), hook) {
+        if let Some(Pair::Admitting { via: Via::Door { outbox, .. }, .. }) = running.pair.as_mut() {
+            outbox.extend(direct.answer());
+        } else if let (Some(Pair::Admitting { via: Via::Nearby { service, doors, .. }, .. }), Some(hook)) = (running.pair.as_ref(), hook) {
             let said = direct.answer();
             if !said.is_empty() {
                 tells.push(Tell::NearbySend(hook, service.clone(), doors.clone(), said));
@@ -1597,7 +1668,9 @@ impl Syncing {
             }
             None => return,
         }
-        running.pair = None;
+        if !matches!(running.pair, Some(Pair::Admitting { via: Via::Door { .. }, .. })) {
+            running.pair = None;
+        }
     }
 
     /// Meets the new device found nearby as `service` through its pairing door at `doors`.
@@ -1619,6 +1692,7 @@ impl Syncing {
         }
         link.leave_all();
         *via = self.meet_directly(admitting, found.clone(), tells);
+        if let Some(pair) = running.pair.as_mut() { pair.requested(); }
     }
 
     /// The platform's mDNS and the pairing doors, if it has them.
@@ -1720,7 +1794,7 @@ impl Syncing {
         // A code shown here waits on the server the settings name.
         let server = self.pairing_server();
         let shown = match self.inner().running.as_ref().and_then(|r| r.pair.as_ref()) {
-            Some(Pair::Joining { joining, link: Some(_), .. }) => joining.waiting().filter(|(_, on)| *on != server).map(|(name, _)| name.to_string()),
+            Some(Pair::Joining { joining, via: Via::Door { link: Some(_), .. }, .. }) => joining.waiting().filter(|(_, on)| *on != server).map(|(name, _)| name.to_string()),
             _ => None,
         };
         if let Some(name) = shown {
@@ -2009,7 +2083,7 @@ impl Syncing {
         // A code this device shows, or could not show for want of the key, is made again with it.
         let again = {
             let inner = self.inner();
-            let waits = matches!(inner.running.as_ref().and_then(|r| r.pair.as_ref()), Some(Pair::Joining { joining, link: Some(_), .. }) if joining.waiting().is_some());
+            let waits = matches!(inner.running.as_ref().and_then(|r| r.pair.as_ref()), Some(Pair::Joining { joining, via: Via::Door { link: Some(_), .. }, .. }) if joining.waiting().is_some());
             waits || inner.pairing == PairingView::Refused { reason: PairingRefused::Server { reason: Refusal::AuthKey } }
         };
         if again {
@@ -2173,8 +2247,8 @@ impl Syncing {
     }
 
     /// Shows a code on this device, `name`, to pair it into a group on the sync server the settings
-    /// name, and to devices nearby; with sync off, to devices nearby only. It leaves the group it is in
-    /// once paired.
+    /// name, and to devices nearby; with sync off, to devices nearby only. When exactly one device
+    /// has a group the other joins it, regardless of which one shows the code.
     pub fn pair_show(&self, name: String) {
         self.pair_begin(true, |s, running, now| {
             let server = s.pairing_server();
@@ -2183,14 +2257,14 @@ impl Syncing {
             let previous = running.paired.as_ref().map(|p| &p.session);
             let at = Duration::from_micros(now.max(0) as u64);
             let joining = Joining::start(link.as_ref().map(|l| l as &dyn Relay), server, name, &here, previous, at, (now + running.unix_offset) / 1000);
-            Some(Pair::Joining { expires: now + crate::CODE_MS * 1000, joining, link, outbox: Vec::new() })
+            Some(Pair::Joining { expires: now + crate::CODE_MS * 1000, joining: Box::new(joining), via: Via::Door { link, outbox: Vec::new() } })
         });
         // Without the server the code shows at once.
         let mut tells = Vec::new();
         self.with(|s, inner, now| {
             let Inner { presence, running, pairing, .. } = inner;
             let Some(running) = running.as_mut() else { return };
-            if let Some(Pair::Joining { joining, link: None, .. }) = running.pair.as_mut() {
+            if let Some(Pair::Joining { joining, via: Via::Door { link: None, .. }, .. }) = running.pair.as_mut() {
                 if let Some(step) = joining.offline(Duration::from_micros(now.max(0) as u64)) {
                     s.join_step(running, presence, pairing, step, now, &mut tells);
                 }
@@ -2201,16 +2275,34 @@ impl Syncing {
 
     /// The user said yes on the new device: "Join `name`'s devices?".
     pub fn pair_join(&self) {
-        self.with(|_, inner, _| {
+        let mut tells = Vec::new();
+        self.with(|s, inner, _| {
             let PairingView::Join { name, .. } = &inner.pairing else { return };
             let name = name.clone();
-            let Some(Pair::Joining { joining, link, outbox, .. }) = inner.running.as_mut().and_then(|r| r.pair.as_mut()) else { return };
-            let direct = Direct::new(link.as_ref().map(|l| l as &dyn Relay));
+            let Some(Pair::Joining { joining, via, .. }) = inner.running.as_mut().and_then(|r| r.pair.as_mut()) else { return };
+            let server = match &*via {
+                Via::Door { link, .. } => link.as_ref(),
+                Via::Server(link) => Some(link),
+                Via::Nearby { .. } => None,
+            };
+            let direct = Direct::new(server.map(|l| l as &dyn Relay));
             if joining.accept(&direct) {
-                outbox.extend(direct.answer());
+                let answer = direct.answer();
+                match via {
+                    Via::Door { outbox, .. } => outbox.extend(answer),
+                    Via::Nearby { service, doors, asking, poll_at } => {
+                        *asking = true;
+                        *poll_at = None;
+                        if let Some(hook) = s.nearby_hook() {
+                            tells.push(Tell::NearbySend(hook, service.clone(), doors.clone(), answer));
+                        }
+                    }
+                    Via::Server(_) => {}
+                }
                 inner.pairing = PairingView::Waiting { name, side: PairSide::Show };
             }
         });
+        self.tell(tells);
     }
 
     /// Takes a code another device shows on this device, `name`: scanned, pasted, typed short, or from a
@@ -2233,7 +2325,7 @@ impl Syncing {
         let mut tells = Vec::new();
         self.pair_begin(direct, |s, running, now| {
             let own = running.paired.as_ref().map(|p| &p.session);
-            let mut admitting = match Admitting::read(&text, name, own) {
+            let mut admitting = match Admitting::scan(&text, name, own, &s.client.here(), Duration::from_micros(now.max(0) as u64)) {
                 Ok(a) => a,
                 Err(r) => {
                     refused = Some(r);
@@ -2281,9 +2373,13 @@ impl Syncing {
             if !matches!(pairing, PairingView::Confirm { confirmation } if *confirmation == displayed) {
                 return;
             }
-            let Some(Pair::Admitting { approved, .. }) = running.pair.as_mut() else { return };
+            let Some(Pair::Admitting { approved, via, .. }) = running.pair.as_mut() else { return };
             *approved = Some(keep_copy);
-            s.admit(running, presence, pairing, now, &mut tells);
+            if matches!(via, Via::Door { .. }) {
+                *pairing = PairingView::Waiting { name: displayed.name, side: PairSide::Take };
+            } else {
+                s.admit(running, presence, pairing, now, &mut tells);
+            }
         });
         self.tell(tells);
     }
@@ -2737,7 +2833,8 @@ impl Syncing {
                 link.leave_all();
             }
             running.pair = begin(s, running, now);
-            if running.pair.is_some() {
+            if let Some(pair) = running.pair.as_mut() {
+                pair.requested();
                 inner.pairing = PairingView::Starting;
             }
         });

@@ -33,8 +33,10 @@ use crate::short::Showing;
 const LINK: &str = "nori://pair#";
 /// How long a code lives.
 pub const CODE_MS: i64 = 5 * 60 * 1000;
-/// The version of the code and of the key sent through it.
+/// The original code and welcome format.
 const VERSION: u32 = 1;
+/// Older scanners would take a paired device out of its group.
+const GROUP_CODE: u32 = 2;
 
 /// Why pairing refused an input or stopped.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -123,7 +125,8 @@ impl Code {
             Plays::ServersAndPlugins => "a",
         };
         let kind = KINDS.iter().find(|(k, _)| *k == self.kind).map_or("", |(_, text)| text);
-        let mut link = format!("{LINK}v={VERSION}&s={}&r={}&l={}&n={}&k={kind}&p={plays}&e={}", b64(self.server.as_bytes()), self.meeting.as_str(), self.lock.text(), b64(self.name.as_bytes()), self.expires_ms);
+        let version = if self.group.is_some() { GROUP_CODE } else { VERSION };
+        let mut link = format!("{LINK}v={version}&s={}&r={}&l={}&n={}&k={kind}&p={plays}&e={}", b64(self.server.as_bytes()), self.meeting.as_str(), self.lock.text(), b64(self.name.as_bytes()), self.expires_ms);
         if let Some((others, tag)) = &self.group {
             link.push_str(&format!("&g={others}&t={tag}"));
         }
@@ -139,7 +142,7 @@ impl Code {
             return Err(PairingRefused::Older);
         }
         let version: u32 = field("v").and_then(|v| v.parse().ok()).ok_or(NotACode)?;
-        if version > VERSION {
+        if version > GROUP_CODE || version == GROUP_CODE && field("g").is_none() {
             return Err(PairingRefused::Newer);
         }
         let text_of = |k| field(k).and_then(unb64).and_then(|b| String::from_utf8(b).ok());
@@ -154,6 +157,9 @@ impl Code {
             (Some(Ok(others)), Some(tag)) => Some((others, tag.to_string())),
             _ => return Err(NotACode),
         };
+        if version < GROUP_CODE && group.is_some() {
+            return Err(PairingRefused::Older);
+        }
         Ok(Code {
             server,
             meeting: field("r").and_then(RoomName::parse).ok_or(NotACode)?,
@@ -215,6 +221,8 @@ struct Revealed {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "camelCase")]
 enum Meet {
+    /// An unpaired scanner offers its own lock in the same meeting.
+    Request { link: String },
     Commit { hash: String },
     Nonce { nonce: String },
     /// A [`Revealed`], sealed to the new device's lock.
@@ -268,6 +276,8 @@ fn reveal_info(meeting: &RoomName, lock: &LockKey, nonce: &[u8; 32]) -> Vec<u8> 
 
 /// What a step of pairing on the new device came to.
 pub enum JoinStep {
+    /// The scanner is new. This device keeps its group and admits the scanner.
+    Admit(Box<Admitting>),
     /// Show this code: `link` is also the QR code's text, `short` the code to type beside it, once the
     /// device waits for it on the server. It comes again whenever the short code changes.
     Code { link: String, short: Option<String> },
@@ -396,11 +406,14 @@ impl Joining {
     /// The code, once, from `time_ms`, the Unix time it is made at.
     fn code(&mut self, time_ms: Option<i64>) -> Option<JoinStep> {
         let time_ms = time_ms.filter(|_| self.link.is_none())?;
-        let code = Code { server: self.server.clone(), meeting: self.meeting.clone(), lock: self.lock.key().clone(), name: self.name.clone(), kind: self.kind, plays: self.plays, expires_ms: time_ms + CODE_MS, group: self.group.clone() };
-        let link = code.link();
+        let link = self.offer(time_ms.saturating_add(CODE_MS));
         self.link = Some(link.clone());
         self.short_shown = self.short.as_ref().and_then(Showing::text);
         Some(JoinStep::Code { link, short: self.short_shown.clone() })
+    }
+
+    fn offer(&self, expires_ms: i64) -> String {
+        Code { server: self.server.clone(), meeting: self.meeting.clone(), lock: self.lock.key().clone(), name: self.name.clone(), kind: self.kind, plays: self.plays, expires_ms, group: self.group.clone() }.link()
     }
 
     /// The code again when its short code changed on screen.
@@ -435,6 +448,19 @@ impl Joining {
             return None;
         }
         match (meet, &self.met) {
+            (Meet::Request { link }, Met::Waiting) if self.group.is_some() => {
+                let Ok(admitting) = Admitting::read(&link, self.name.clone(), None) else { return None };
+                let code = &admitting.code;
+                if code.meeting != self.meeting || code.server != self.server || code.group.is_some() {
+                    return None;
+                }
+                if let Some(short) = self.short.take() {
+                    relay.leave(short.room());
+                }
+                self.met = Met::Ended;
+                // Both are already present in this meeting. Keep its original deadline.
+                Some(JoinStep::Admit(Box::new(admitting)))
+            }
             (Meet::Commit { hash }, Met::Waiting) => {
                 let Some(hash) = crate::keys::bytes32(&hash) else { return Some(JoinStep::Refused(PairingRefused::Tampered)) };
                 let nonce = random();
@@ -540,17 +566,15 @@ impl Welcomed {
     }
 
     pub(crate) fn join_profiles(self, previous: Option<(Session, &dyn Relay)>, store: Arc<Settings>, servers: Profiles<'_>, here: &Here, now_ms: i64) -> Option<(Session, Outcome)> {
-        let (book, rejoining) = match previous {
-            Some((session, relay)) => {
-                (session.leave(relay, now_ms).book, false)
-            }
-            None => (Kept::previous_book(&store), true),
+        let book = match previous {
+            Some((session, relay)) => session.leave(relay, now_ms).book,
+            None => Kept::previous_book(&store),
         };
         let mut out = Outcome::default();
         book.keep_pictures(&self.profiles.profiles);
         let book = servers.edit(&mut out, |current| {
             let mut list = current.to_vec();
-            let mut book = if rejoining { book.rejoining(&mut list) } else { book };
+            let mut book = book.rejoining(&mut list);
             book.welcomed(self.profiles, &mut list, here, &self.group.device, now_ms);
             let edited = (list != current).then(|| crate::session::Edited { servers: list, replaced: book.took_place() });
             (book, edited)
@@ -595,6 +619,8 @@ enum AdmitState {
 /// The side of the device with the profiles: it takes a code, meets the new device in its meeting room
 /// or through its LAN door, waits there while both users confirm, and sends the key.
 pub struct Admitting {
+    /// The scanner's offer, sent only after checking presence and expiration.
+    request: Option<Box<Joining>>,
     public: Option<String>,
     code: Code,
     /// This device's name, as the new device's question names it.
@@ -621,7 +647,23 @@ impl Admitting {
             }
         }
         let name = own.map_or(name, |s| s.group().name.clone());
-        Ok(Admitting { public: None, code, name, lock: Lock::new(), state: AdmitState::Checking, present: false, shake: None, accepted: false, auth: None })
+        Ok(Admitting { request: None, public: None, code, name, lock: Lock::new(), state: AdmitState::Checking, present: false, shake: None, accepted: false, auth: None })
+    }
+
+    pub(crate) fn scan(text: &str, name: String, own: Option<&Session>, here: &Here, at: Duration) -> Result<Self, PairingRefused> {
+        let mut scanner = Self::read(text, name, own)?;
+        if own.is_none() && scanner.code.group.is_some() {
+            let code = &scanner.code;
+            let mut joining = Joining::start(None, code.server.clone(), scanner.name.clone(), here, None, at, 0);
+            joining.meeting = code.meeting.clone();
+            joining.link = Some(joining.offer(code.expires_ms));
+            scanner.request = Some(Box::new(joining));
+        }
+        Ok(scanner)
+    }
+
+    pub(crate) fn requested(&mut self) -> Option<Box<Joining>> {
+        if self.checking() { None } else { self.request.take() }
     }
 
     /// The server the meeting is on: the client connects a [`Relay`] there.
@@ -678,8 +720,11 @@ impl Admitting {
         if !self.present {
             return Some(self.end(relay, PairingRefused::Gone));
         }
-        let hash = commitment(&self.code.meeting, self.lock.key(), &self.name);
-        relay.send(&self.code.meeting, To::Everyone, Meet::Commit { hash: b64(&hash) }.bytes());
+        let message = match &self.request {
+            Some(joining) => Meet::Request { link: joining.link.clone().expect("scanner made its offer") },
+            None => Meet::Commit { hash: b64(&commitment(&self.code.meeting, self.lock.key(), &self.name)) },
+        };
+        relay.send(&self.code.meeting, To::Everyone, message.bytes());
         self.state = AdmitState::Committed;
         None
     }

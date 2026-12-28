@@ -272,6 +272,28 @@ fn a_device_paired_into_another_group_leaves_its_own_and_says_so() {
 }
 
 #[test]
+fn deletions_in_another_group_do_not_follow_a_device_back() {
+    let hub = Hub::new(NOW);
+    let mut mac = Device::new(&hub, "Mac", phone(), vec![youtube("y")]);
+    let mut pc = Device::new(&hub, "PC", phone(), vec![]);
+    let mut other = Device::new(&hub, "Other", phone(), vec![]);
+    let mut phone = Device::new(&hub, "Phone", phone(), vec![]);
+    pair(&mut mac, &mut pc, NOW);
+    pair(&mut other, &mut phone, NOW);
+    settle(&mut [&mut mac, &mut pc, &mut other, &mut phone], NOW);
+    pair(&mut other, &mut pc, NOW);
+    settle(&mut [&mut mac, &mut pc, &mut other, &mut phone], NOW);
+    other.edit(NOW, |list| list.clear());
+    settle(&mut [&mut pc, &mut other], NOW);
+    assert!(pc.names().is_empty());
+    assert_eq!(mac.names(), ["YT"]);
+    pair(&mut mac, &mut pc, NOW);
+    settle(&mut [&mut mac, &mut pc, &mut other], NOW);
+    assert_eq!(mac.names(), ["YT"]);
+    assert_eq!(pc.names(), ["YT"]);
+}
+
+#[test]
 fn a_device_alone_in_its_group_leaves_nobody() {
     let hub = Hub::new(NOW);
     let mut ipad = Device::new(&hub, "iPad", phone(), vec![]);

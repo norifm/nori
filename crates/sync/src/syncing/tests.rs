@@ -162,7 +162,16 @@ fn pair(old: &Device, new: &Device) {
     let PairingView::Code { link, .. } = new.syncing.pairing() else { panic!("a code: {:?}", new.syncing.pairing()) };
     assert_eq!(old.syncing.pair_take(link, Came::Camera, "Pixel".into()), None);
     settle(&[old, new]);
-    confirm_both(old, new, true);
+    if matches!(old.syncing.pairing(), PairingView::Join { .. }) {
+        let PairingView::Confirm { confirmation } = new.syncing.pairing() else { panic!("the existing group admits the scanner") };
+        assert_eq!(old.syncing.pairing(), PairingView::Join { name: "MacBook".into(), words: confirmation.words });
+        old.syncing.pair_join();
+        new.syncing.pair_confirm(true);
+        settle(&[old, new]);
+        assert_eq!((old.syncing.pairing(), new.syncing.pairing()), (PairingView::Paired, PairingView::Sent));
+    } else {
+        confirm_both(old, new, true);
+    }
 }
 
 /// Both users say yes, the device with the profiles first, `keep_copy` its answer.
@@ -187,6 +196,55 @@ fn short_code(d: &Device) -> String {
     match d.syncing.pairing() {
         PairingView::Code { short: Some(short), .. } => short,
         other => panic!("a short code: {other:?}"),
+    }
+}
+
+#[test]
+fn an_unpaired_scanner_joins_the_group_that_showed_the_code() {
+    for came in [Came::Camera, Came::Link, Came::Nearby] {
+        let hub = Hub::new(NOW);
+        let pixel = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
+        let mac = Device::new(&hub, Reach::Computer, vec![]);
+        let new = Device::new(&hub, Reach::Computer, vec![]);
+        pair(&pixel, &mac);
+        pixel.told.events.lock().unwrap().clear();
+        let all = [&pixel, &mac, &new];
+        let mdns = with_mdns(&pixel);
+        with_mdns(&new);
+        if came == Came::Nearby {
+            new.set_sync(false);
+        }
+        pixel.syncing.pair_show("Pixel".into());
+        settle(&all);
+        let PairingView::Code { link, .. } = pixel.syncing.pairing() else { panic!("a code") };
+        let code = match came {
+            Came::Nearby => {
+                new.syncing.pair_look(true);
+                found(&new, NearbyService::Pairing, &mdns.announced().unwrap());
+                new.syncing.nearby()[0].link.clone()
+            }
+            Came::Link => short_code(&pixel),
+            Came::Camera => link,
+        };
+        assert_eq!(new.syncing.pair_take(code, came, "MacBook".into()), None);
+        settle(&all);
+        let PairingView::Confirm { confirmation } = pixel.syncing.pairing() else { panic!("the existing group must admit the scanner: {:?}", pixel.syncing.pairing()) };
+        assert_eq!((confirmation.leaves, confirmation.asks_keep_copy), (None, false));
+        assert_eq!(new.syncing.pairing(), PairingView::Join { name: "Pixel".into(), words: confirmation.words });
+        new.syncing.pair_join();
+        settle(&all);
+        assert!(!new.paired());
+        pixel.syncing.pair_confirm(false);
+        new.tasks.pass(S);
+        settle(&all);
+        assert_eq!(new.syncing.pairing(), PairingView::Paired);
+        assert_eq!(pixel.syncing.pairing(), PairingView::Sent);
+        new.set_sync(true);
+        settle(&all);
+        assert!(all.iter().all(|d| d.syncing.devices().len() == 2 && d.syncing.keeps_copy()));
+        mac.rename("Studio");
+        settle(&all);
+        assert_eq!(new.names(), ["Studio"]);
     }
 }
 

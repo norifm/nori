@@ -154,6 +154,12 @@ fn a_device_that_joins_a_group_on_another_server_tells_the_one_it_left() {
         for d in [&pixel, &desk] {
             assert!(d.syncing.use_server(MINE.into()));
         }
+        // The destination must already have a group. An unpaired desk joins the Pixel.
+        let partner = Device::new(&other, Reach::Computer, vec![]);
+        partner.syncing.use_server(MINE.into());
+        pair(&desk, &partner);
+        partner.syncing.reset();
+        settle(&[&desk, &partner]);
         away(&mac, &[&pixel, &mac]);
         hub.wall(true);
         let_in(&desk, &pixel);
