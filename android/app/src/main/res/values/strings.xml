@@ -484,8 +484,8 @@
     <string name="settings_motion_full">Full</string>
     <string name="settings_motion_reduced">Reduced</string>
     <string name="settings_motion_eink">E-ink</string>
-    <string name="settings_playlist_notes">Playlist notes</string>
-    <string name="settings_hint_playlist_notes">Playlist descriptions. The text under a playlist\'s name</string>
+    <string name="settings_playlist_notes">Playlist descriptions</string>
+    <string name="settings_hint_playlist_notes">Playlist notes below the title</string>
     <string name="jam_remote_songs">Allow remote songs</string>
     <string name="jam_remote_songs_line">Guests can request songs from external providers</string>
     <string name="jam_auto_accept">Auto-accept song requests</string>

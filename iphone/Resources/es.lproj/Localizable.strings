@@ -895,8 +895,8 @@
 "Playing on" = "Sonando en";
 "Playing on %@" = "Sonando en %@";
 "Playlist" = "Playlist";
-"Playlist descriptions. The text under a playlist's name" = "Descripciones de playlists. El texto bajo el nombre";
-"Playlist notes" = "Notas de playlists";
+"Playlist descriptions" = "Descripciones de playlists";
+"Playlist notes below the title" = "Notas de playlists bajo el título";
 "Playlist or album link" = "Enlace de playlist o álbum";
 "Playlist saved" = "Playlist guardada";
 "Playlists" = "Playlists";

@@ -895,8 +895,8 @@
 "Playing on" = "播放设备";
 "Playing on %@" = "正在 %@ 上播放";
 "Playlist" = "歌单";
-"Playlist descriptions. The text under a playlist's name" = "歌单描述。歌单名称下方的文字";
-"Playlist notes" = "歌单简介";
+"Playlist descriptions" = "歌单描述";
+"Playlist notes below the title" = "标题下方的歌单简介";
 "Playlist or album link" = "歌单或专辑链接";
 "Playlist saved" = "歌单已保存";
 "Playlists" = "歌单";

@@ -518,6 +518,7 @@ fn section_title(id: SectionId) -> &'static str {
         Sources => tr("Online lyrics"),
         AskedOrder => tr("Source order"),
         Lists => tr("Song actions"),
+        Playlists => tr("Playlists"),
         Search => tr("Search"),
         History => tr("Listening history"),
         Online => tr("Online services"),

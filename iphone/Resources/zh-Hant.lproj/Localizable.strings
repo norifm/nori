@@ -895,8 +895,8 @@
 "Playing on" = "播放裝置";
 "Playing on %@" = "正在 %@ 上播放";
 "Playlist" = "播放清單";
-"Playlist descriptions. The text under a playlist's name" = "播放清單描述。名稱下方的文字";
-"Playlist notes" = "播放清單說明";
+"Playlist descriptions" = "播放清單描述";
+"Playlist notes below the title" = "標題下方的播放清單說明";
 "Playlist or album link" = "播放清單或專輯連結";
 "Playlist saved" = "播放清單已儲存";
 "Playlists" = "播放清單";

@@ -105,6 +105,7 @@ pub enum SectionId {
     AskedOrder,
     /// What a tap and a swipe do to a song in a list.
     Lists,
+    Playlists,
     Search,
     History,
     Online,
@@ -532,7 +533,8 @@ impl Page<'_> {
     fn library(&self) -> Vec<(SectionId, Vec<SettingsRow>)> {
         let mut out = Vec::new();
         if self.phone() {
-            out.push((SectionId::Lists, vec![self.setting("tapAction"), self.setting("swipeRight"), self.setting("swipeLeft"), self.setting("playlistNotes")]));
+            out.push((SectionId::Lists, vec![self.setting("tapAction"), self.setting("swipeRight"), self.setting("swipeLeft")]));
+            out.push((SectionId::Playlists, vec![self.setting("playlistNotes")]));
         }
         if !self.web() {
             out.push((SectionId::Search, vec![row(RowItem::Action { action: SettingsAction::SyncLibrary }).enabled(!self.f.syncing)]));
@@ -774,7 +776,7 @@ mod tests {
             .collect()
     }
 
-    /// Screen protection, lyrics display order, and buffering stay grouped by purpose across clients.
+    /// Settings stay grouped by purpose across clients.
     #[test]
     fn sections_group_rows_by_purpose() {
         use SectionId::*;
@@ -786,6 +788,11 @@ mod tests {
             (ScreenProtection, s(&["burnInProtection", "  dimWhenIdle", "  dimLevel"])),
             (Motion, s(&["motion"])),
         ]);
+
+        for client in [SettingsClient::Phone, SettingsClient::Iphone] {
+            let library = layout(SettingsPage::Library, client, &facts());
+            assert_eq!(library[..2], [(Lists, s(&["tapAction", "swipeRight", "swipeLeft"])), (Playlists, s(&["playlistNotes"]))], "{client:?}");
+        }
 
         let lyrics = layout(SettingsPage::Lyrics, SettingsClient::Phone, &facts());
         assert_eq!(lyrics[0], (Display, s(&["lyricsSize", "lyricsSweep", "lyricsTranslation", "lyricsKeepScreenOn"])));

@@ -895,8 +895,8 @@
 "Playing on" = "Gra na";
 "Playing on %@" = "Gra na %@";
 "Playlist" = "Playlista";
-"Playlist descriptions. The text under a playlist's name" = "Opisy playlist. Tekst pod nazwą playlisty";
-"Playlist notes" = "Opisy playlist";
+"Playlist descriptions" = "Opisy playlist";
+"Playlist notes below the title" = "Notatki pod tytułem playlisty";
 "Playlist or album link" = "Link do playlisty lub albumu";
 "Playlist saved" = "Playlista zapisana";
 "Playlists" = "Playlisty";
