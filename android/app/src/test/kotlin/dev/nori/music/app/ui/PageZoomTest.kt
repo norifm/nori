@@ -44,6 +44,43 @@ class PageZoomTest {
         }
     }
 
+    @Test fun aTextOpeningCanBeTakenBackAndGrabbedAgainWhileReturning() {
+        val start = whole.faded(0.94f)
+        val opening = CardSpring(start, CardPose.STILL, 320f)
+        val down = Offset(95f, 690f)
+        for (t in listOf(0.03f, 0.1f, 0.2f)) {
+            val part = opening.at(whole, t)
+            assertTrue(part.width > start.width && part.width < whole.width)
+            assertTrue(part.melt > 0f && part.melt < 1f)
+            assertEquals(whole.width / 2, part.left + part.width / 2, 0.01f)
+            val held = heldPose(part, down, down + Offset(190f, 60f), 1f, page, 0.55f)
+            assertEquals(part.melt, held.melt, 0f)
+            val returning = CardSpring(held, CardPose.STILL, 320f).at(whole, 0.08f)
+            val grabbed = heldPose(returning, down, down, 1f, page, 0.55f)
+            assertTrue(grabbed.off(returning) < 0.01f)
+            val end = grabbed.faded(0.94f)
+            val back = CardSpring(grabbed, CardPose.STILL, 320f)
+            assertTrue(back.at(end, 0f).off(grabbed) < 0.01f)
+            assertTrue(back.at(end, 0.7f).off(end) < 1f)
+        }
+    }
+
+    @Test fun withoutACoverTheCardFadesWhereReleasedOrReturnsWhole() {
+        for (side in listOf(1f, -1f)) {
+            val down = Offset(if (side > 0) 40f else 960f, 900f)
+            val held = heldPose(whole, down, down + Offset(side * 450f, 120f), side, page, 0.55f)
+            val end = held.faded(0.94f)
+            assertEquals(held.left + held.width / 2, end.left + end.width / 2, 0.01f)
+            assertEquals(held.top + held.height / 2, end.top + end.height / 2, 0.01f)
+            assertTrue(end.width < held.width && end.height < held.height)
+            assertEquals(held.width / held.height, end.width / end.height, 0.001f)
+            assertEquals(1f, end.melt, 0f)
+            val spring = CardSpring(held, CardPose.STILL, 320f)
+            assertTrue(spring.at(whole, 0.7f).off(whole) < 1f)
+            assertEquals(0f, spring.at(whole, 0.1f).melt, 0f)
+        }
+    }
+
     /** Let go, it goes on from where it is at the speed it had, and ends in the cover with no bounce at rest. */
     @Test fun theSpringCarriesOnFromTheFinger() {
         val down = Offset(40f, 900f)

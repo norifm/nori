@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 /// A change of page, as on Android. A page opened from a cover grows out of it and goes back into it (`ZoomTurn`).
-/// Any other fades in over the one that opened it, with nothing moving, and going back, the two cross-fade, each
+/// A detail without a visible cover grows as it fades in and follows the same drag back. Other pages cross-fade, each
 /// shifting a little the same way (`Stage.pageShift`): run from rest, or held under a finger that swipes right
 /// anywhere nothing else takes the drag, and, let go, finished or put back. A tab tapped from deep in its stack only
 /// fades: its pages are siblings, not one under the other.
@@ -59,23 +59,23 @@ import UIKit
         return held.flatMap { $0 === turn ? $0 : nil }
     }
 
-    /// `over` between the screen and the cover on `under` it was opened from; nil where none is in sight.
+    /// A detail can be pulled back even when it came from text or its cover scrolled away.
     private func zooms(pop: Bool, over: UIViewController, under: UIViewController) -> ZoomTurn? {
         guard Theme.shared.moves, let stack else { return nil }
         let path = path(), at = stack.viewControllers.firstIndex(of: over) ?? stack.viewControllers.count
         guard var from = opened.object(forKey: over)?.from ?? path[safe: at - 1].map({ Opened(route: $0) }), let address = from.route.address else { return nil }
         // Turned on its side, or never drawn, since it was left.
         if pop, let size = over.view?.bounds.size, under.view.bounds.size != size { under.view.frame.size = size; under.view.layoutIfNeeded() }
-        guard let seat = ZoomSeat.find(address, on: under.view, near: pop ? from.at : Turns.pressed.map { under.view.convert($0, from: nil) }) else {
-            if !pop { opened.setObject(Box(from), forKey: over) }
-            return nil
-        }
-        let place = seat.place(on: under.view)
-        if !pop {
-            from.at = CGPoint(x: place.midX, y: place.midY)
-            (from.art, from.look) = (under.view.resizableSnapshotView(from: place, afterScreenUpdates: false, withCapInsets: .zero), Theme.shared.look)
-            opened.setObject(Box(from), forKey: over)
-        } else if from.look != Theme.shared.look || from.art?.bounds.size != place.size { from.art = nil }
+        let seat = ZoomSeat.find(address, on: under.view, near: pop ? from.at : Turns.pressed.map { under.view.convert($0, from: nil) })
+        if let seat {
+            let place = seat.place(on: under.view)
+            if !pop {
+                from.at = CGPoint(x: place.midX, y: place.midY)
+                (from.art, from.look) = (under.view.resizableSnapshotView(from: place, afterScreenUpdates: false, withCapInsets: .zero), Theme.shared.look)
+            } else if from.look != Theme.shared.look || from.art?.bounds.size != place.size { from.art = nil }
+        } else { from.art = nil }
+        if !pop { opened.setObject(Box(from), forKey: over) }
+        guard seat != nil || from.route.bleeds else { return nil }
         let below = stack.viewControllers.firstIndex(of: under).flatMap { path[safe: $0 - 1] }
         let turn = ZoomTurn(pop: pop, seat: seat, opened: from, bleeds: below?.bleeds ?? false) { [weak self] leaves in
             guard let self else { return }

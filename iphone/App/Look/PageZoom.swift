@@ -12,6 +12,12 @@ struct CardPose {
     /// The furthest any of it is from `o`, points; a step of the melt no eye sees counts as a pixel.
     func off(_ o: CardPose) -> CGFloat { max(abs(left - o.left), abs(top - o.top), abs(width - o.width), abs(height - o.height), abs(melt - o.melt) * 85) }
 
+    /// Without artwork, scale around the card center and let melt fade the whole card.
+    func faded(_ scale: CGFloat) -> CardPose {
+        let inset = (1 - scale) / 2
+        return CardPose(left + width * inset, top + height * inset, width * scale, height * scale, 1)
+    }
+
     /// This card as a finger holds it, which took it at `down` and is at `finger`.
     func held(_ down: CGPoint, _ finger: CGPoint, page: CGSize) -> CardPose {
         let along = min(max(0, finger.x - down.x), page.width), scale = 1 - Stage.shared.zoomShrink * along / page.width
@@ -134,7 +140,7 @@ struct Opened {
 ///
 /// The spring is worked out ahead and handed to Core Animation whole, so a page still loading its rows holds up no frame.
 @MainActor final class ZoomTurn: NSObject, UIViewControllerAnimatedTransitioning, UIViewControllerInteractiveTransitioning {
-    private let pop: Bool, seat: ZoomSeat, deeper: CGFloat, bleeds: Bool
+    private let pop: Bool, seat: ZoomSeat?, deeper: CGFloat, bleeds: Bool
     private var art: UIView?
     /// Told once it is over: whether the page on top is to go, which UIKit was not asked for.
     private let done: (_ leaves: Bool) -> Void
@@ -154,7 +160,7 @@ struct Opened {
     private var held = false, interactive = false
     private var spring: CardSpring?, started: CFTimeInterval = 0, runs = 0
 
-    init(pop: Bool, seat: ZoomSeat, opened: Opened, bleeds: Bool, done: @escaping (Bool) -> Void) {
+    init(pop: Bool, seat: ZoomSeat?, opened: Opened, bleeds: Bool, done: @escaping (Bool) -> Void) {
         (self.pop, self.seat, deeper, self.bleeds, art, into, self.done) = (pop, seat, opened.route.deeper, bleeds, opened.art, pop, done)
     }
 
@@ -214,8 +220,11 @@ struct Opened {
 
         page = box.bounds.size
         whole = CardPose(0, 0, page.width, page.height)
-        cover = CardPose(seat.place(on: under), melt: 1)
-        if art == nil { art = under.resizableSnapshotView(from: seat.place(on: under), afterScreenUpdates: true, withCapInsets: .zero) }
+        if let seat {
+            let place = seat.place(on: under)
+            cover = CardPose(place, melt: 1)
+            if art == nil { art = under.resizableSnapshotView(from: place, afterScreenUpdates: true, withCapInsets: .zero) }
+        } else { cover = whole.faded(Stage.shared.zoomUnder) }
 
         shade.isUserInteractionEnabled = false
         shade.layer.backgroundColor = UIColor(Theme.shared.look.paper).cgColor
@@ -235,12 +244,12 @@ struct Opened {
         }
         pose = pop ? whole : cover
         place(pose)
-        seat.lend(true)
+        seat?.lend(true)
     }
 
     /// Everything on the screen for one pose.
     private struct Drawn {
-        var bounds = CGRect.zero, middle = CGPoint.zero, corner: CGFloat = 0, shadow: Float = 0
+        var bounds = CGRect.zero, middle = CGPoint.zero, corner: CGFloat = 0, shadow: Float = 0, opacity: Float = 1
         var page = CATransform3DIdentity, art = CATransform3DIdentity, under = CATransform3DIdentity, seen: Float = 0
     }
 
@@ -249,15 +258,20 @@ struct Opened {
         let stage = Stage.shared
         // The card shows the page's top left, as wide as the card is (or as high, on a screen on its side).
         let scale = max(0.001, tall ? p.width / page.width : p.height / page.height)
-        let lifted = smooth((page.width - p.width) / page.width, 0, 0.06), melt = min(1, max(0, p.melt))
+        let lifted = smooth((page.width - p.width) / page.width, 0, 0.06)
+        let melt = seat == nil ? 0 : min(1, max(0, p.melt))
         // Never less of the page than the cover's own shape, nor more than there is of it.
         let width = min(tall ? p.width : max(p.width, p.height * cover.width / cover.height), page.width * scale)
         let height = min(tall ? max(p.height, p.width * cover.height / cover.width) : p.height, page.height * scale)
         d.bounds = CGRect(x: 0, y: 0, width: width, height: height)
         d.middle = CGPoint(x: p.left + width / 2, y: p.top + height / 2)
-        d.corner = min(stage.zoomCorner * lifted * (1 - melt) + seat.radius * melt, min(width, height) / 2)
+        d.corner = min(stage.zoomCorner * lifted * (1 - melt) + (seat?.radius ?? 0) * melt, min(width, height) / 2)
         d.shadow = Float(0.3 * lifted * (1 - melt))
         d.page = CATransform3DScale(CATransform3DMakeTranslation(-(1 - scale) * page.width / 2, -(1 - scale) * page.height / 2, 0), scale, scale, 1)
+        guard seat != nil else {
+            d.opacity = Float(1 - smooth(p.melt, 0, 1))
+            return d
+        }
         // Over the page's own picture it comes in at that picture's size, so the two are one, and only once it hides it
         // does it take the cover's.
         let larger = 1 + (tall ? deeper : 0) / page.width * (1 - smooth(melt, stage.zoomMeltTo, 1))
@@ -276,7 +290,8 @@ struct Opened {
         [(card.layer, "bounds", { NSValue(cgRect: $0.bounds) }), (card.layer, "position", { NSValue(cgPoint: $0.middle) }), (card.layer, "cornerRadius", { $0.corner }),
          (shade.layer, "bounds", { NSValue(cgRect: $0.bounds) }), (shade.layer, "position", { NSValue(cgPoint: $0.middle) }), (shade.layer, "cornerRadius", { $0.corner }), (shade.layer, "shadowOpacity", { $0.shadow }),
          (over?.layer, "transform", { NSValue(caTransform3D: $0.page) }), (under?.layer, "transform", { NSValue(caTransform3D: $0.under) }),
-         (art?.layer, "transform", { NSValue(caTransform3D: $0.art) }), (art?.layer, "opacity", { $0.seen })]
+         (art?.layer, "transform", { NSValue(caTransform3D: $0.art) }), (art?.layer, "opacity", { $0.seen }),
+         (seat == nil ? card.layer : nil, "opacity", { $0.opacity }), (seat == nil ? shade.layer : nil, "opacity", { $0.opacity })]
     }
 
     private func place(_ p: CardPose) {
@@ -289,7 +304,12 @@ struct Opened {
 
     /// The rest of the way by itself.
     private func run() {
-        let end = into ? cover : whole, spring = CardSpring(from: pose, speed: speed, end: end, tall: tall, ahead: into ? 2.1 : 1)
+        let landing = into && seat != nil
+        let end: CardPose
+        if !into { end = whole }
+        else if landing { end = cover }
+        else { end = pose.faded(Stage.shared.zoomUnder) }
+        let spring = CardSpring(from: pose, speed: speed, end: end, tall: tall, ahead: landing ? 2.1 : 1)
         var way: [Drawn] = [], t: CGFloat = 0
         let step: CGFloat = 1 / 120
         while t < 2, spring.at(t).off(end) > 0.4 || spring.speed(at: t).off(CardPose()) > 20 {
@@ -327,9 +347,9 @@ struct Opened {
         stop()
         pose = end
         place(end)
-        seat.lend(false)
+        seat?.lend(false)
         // The cover is drawn in its place again before the card on it goes.
-        if into { DispatchQueue.main.asyncAfter(deadline: .now() + 0.034) { self.finish() } } else { finish() }
+        if into && seat != nil { DispatchQueue.main.asyncAfter(deadline: .now() + 0.034) { self.finish() } } else { finish() }
     }
 
     private func finish() {
