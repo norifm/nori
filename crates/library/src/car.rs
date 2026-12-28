@@ -514,17 +514,21 @@ pub fn car_row(id: String) -> Option<CarRow> {
     }
 }
 
-/// Play the picked occurrence in the whole folder. If the list changed or the row predates
-/// positions, look up the key from the start of the run as before.
+/// Play the picked occurrence in the whole folder. If its position is stale or missing, look
+/// from the start of the run first, then earlier in case an edit moved it across the boundary.
 pub fn queue_for(row: &CarRow, songs: Vec<Song>, from: usize) -> CarQueue {
-    let picked = row.song.as_deref().map(ItemKey::from_text);
-    let at = picked.and_then(|key| {
+    let index = if let Some(song) = &row.song {
+        let key = ItemKey::from_text(song);
         let matches = |s: &Song| !s.is_external && s.is(&key);
-        row.index.and_then(|i| from.checked_add(i as usize))
+        let at = row.index.and_then(|i| from.checked_add(i as usize))
             .filter(|&i| songs.get(i).is_some_and(matches))
             .or_else(|| songs.iter().skip(from).position(matches).map(|i| from + i))
-    });
-    let index = at.map_or(0, |i| songs[..i].iter().filter(|s| !s.is_external).count()) as u32;
+            .or_else(|| songs.iter().take(from).position(matches));
+        let Some(at) = at else { return CarQueue::default() };
+        songs[..at].iter().filter(|s| !s.is_external).count() as u32
+    } else {
+        0
+    };
     CarQueue { songs: library_songs(songs), index, origin: origin_of(&row.parent), shuffle: row.action == Some(CarAction::Shuffle) }
 }
 
@@ -735,7 +739,7 @@ mod tests {
         let q = queue_for(&car_row("shuffle|mix:discover".into()).unwrap(), songs.clone(), 0);
         assert_eq!((q.index, q.shuffle), (0, true));
         assert_eq!(q.origin.unwrap().kind, OriginKind::Mix);
-        assert_eq!(queue_for(&car_row("in|starred|zz".into()).unwrap(), songs.clone(), 0).origin, None, "the favourites are no page's queue");
+        assert_eq!(queue_for(&car_row("in|starred|b".into()).unwrap(), songs.clone(), 0).origin, None, "the favourites are no page's queue");
         let twice = [songs.clone(), songs].concat();
         assert_eq!(queue_for(&car_row("in|album:x|b".into()).unwrap(), twice, 3).index, 4, "a song listed twice plays from where it was picked");
         assert!(car_plays_whole("album:x".into()) && car_plays_whole("genre:Jazz".into()));
@@ -746,6 +750,7 @@ mod tests {
         let row = car_row(car_song_row("search:a", 0, &theirs)).unwrap();
         assert_eq!(row.song.as_deref(), Some("a\u{1f}acct2"));
         assert_eq!(queue_for(&row, both, 0).index, 1);
+        assert!(queue_for(&row, vec![song("a", "Mine")], 0).songs.is_empty(), "the other source cannot stand in for a missing song");
         assert_eq!(album_folder(&Album { id: "al".into(), source: Some("acct2".into()), ..Default::default() }, None).id, "album:al\u{1f}acct2");
         assert_eq!(origin_of("album:al\u{1f}acct2"), Some(PageOrigin::of(OriginKind::Album, "al", Some("acct2".into()))), "the page's origin names the album and its source");
         assert!(!car_plays_whole("albums:newest".into()) && !car_plays_whole("starred".into()), "a list of folders is not played whole");
