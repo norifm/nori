@@ -509,6 +509,10 @@ impl Core {
             found.playlists.truncate(limit as usize);
             return Ok(found);
         }
+        // Until the plugin identifies the account, even a complete index may be another user's.
+        if self.provider().snapshot_index() && !self.rules().indexed {
+            return Ok(SearchResult::default());
+        }
         let mut found = db::search(&self.db.lock(), &query, limit)?;
         found.playlists = self.local_playlists(&query, limit);
         Ok(found)

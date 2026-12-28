@@ -175,6 +175,12 @@ pub trait Provider: Send + Sync {
         None
     }
 
+    /// Only a complete snapshot may write this index. Ordinary reads can include
+    /// a public catalog, and the snapshot commits its own state with the rows.
+    fn snapshot_index(&self) -> bool {
+        false
+    }
+
     /// Fills the offline index from the source: everything it lists, what it no longer lists dropped.
     /// What the index holds after.
     async fn sync(&self, _client: &Client) -> NetResult<crate::IngestStats> {
@@ -1470,7 +1476,17 @@ impl Client {
         let now = self.core.session.index_doubted() || asked;
         let others = self.core.others();
         let own = std::iter::once(self).filter(|_| !self.core.is_group());
-        let indexed: Vec<&Client> = own.chain(others.iter().map(|(_, c)| &**c)).filter(|c| c.core.rules().indexed).collect();
+        let mut indexed = Vec::new();
+        for c in own.chain(others.iter().map(|(_, c)| &**c)) {
+            // A cold plugin may still be compiling when the first foreground check starts.
+            let provider = c.core.provider();
+            if provider.snapshot_index() && !c.core.rules().indexed {
+                provider.rules_settled(c).await;
+            }
+            if c.core.rules().indexed {
+                indexed.push(c);
+            }
+        }
         // On mobile data only a first sync, of no more songs than [`FIRST_ON_MOBILE`]: until it ran, every
         // page waits for the server.
         let asks = indexed.iter().filter(|c| !metered || !c.core.index_synced()).map(|c| async move {
@@ -1571,10 +1587,10 @@ impl Client {
     /// tell, unless `whole`.
     async fn sync_source(&self, whole: bool) -> NetResult<crate::IngestStats> {
         let provider = self.core.provider();
-        let before = provider.library_state(self).await.ok().flatten();
+        let before = if provider.snapshot_index() { None } else { provider.library_state(self).await.ok().flatten() };
         let folders = self.folders_named();
         // Its pages go into the index as they come: one of other folders is of neither until it is whole.
-        if self.core.index_synced() && !self.index_current() {
+        if !provider.snapshot_index() && self.core.index_synced() && !self.index_current() {
             crate::db::kv_delete(&self.core.db.lock(), SYNCED_STATE)?;
         }
         // First: a few requests, where the songs may take minutes.

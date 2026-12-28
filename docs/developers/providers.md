@@ -23,7 +23,7 @@ download on the server. Never index these songs or open their streams during a l
 |---|---|---|
 | `Subsonic` | `providers/subsonic/` | Server requests on every platform |
 | `Local` | `providers/local/` | Music from [device storage](#where-the-files-come-from) |
-| `PluginProvider` | `providers/plugin.rs` | Plugin sources on Android, desktop and terminal |
+| `PluginProvider` | `providers/plugin.rs` | Plugin sources on Android, iPhone, desktop and terminal |
 | `HostedProvider` | `providers/hosted.rs` | Remote access to a LAN jam host's library |
 | `Group` | `providers/group.rs` | Combined capabilities for [profile groups](#a-group-of-profiles) |
 
@@ -177,6 +177,12 @@ gonic provides a count and dates albums by file creation or modification
 time. A move on the same disk can change gonic IDs without changing either signal. Using the last
 `search3` result as an additional signal would trigger unnecessary syncs because servers don't
 guarantee stable ordering. [Local profiles](#local-files) rescan files separately.
+
+A plugin can opt in with [`library-index`](plugin-reference.md#index-the-accounts-library).
+Its online catalog can exceed the account library. Only a complete snapshot writes the
+index, and the same transaction saves the revision. The host stages pages in a temporary
+database while the plugin runs. After reopening offline, the account key is enough to
+use the saved index. The web client does not open provider plugins.
 
 ### Saved pages
 

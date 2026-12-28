@@ -333,6 +333,8 @@ impl Provider for Test {
                 let top_songs = songs(&["first", "second", "third"]).into_iter().map(|s| Song { duration: 200, ..s }).collect();
                 provider::Page::Artist(ArtistPage { artist, albums: Vec::new(), top_songs })
             }
+            #[cfg(feature = "library")]
+            provider::Request::Search((query, ..)) if query == "brook" => return Err(Error { kind: nori_plugin_sdk::types::ErrorKind::Network, detail: "service unavailable".into() }),
             provider::Request::Search((query, ..)) => provider::Page::Found(Found { songs: vec![song(query)], albums: Vec::new(), artists: Vec::new(), playlists: Vec::new() }),
             provider::Request::Artists => provider::Page::Artists(["Followed", "Subscribed"].map(|name| Artist { id: format!("test-{name}"), name: name.into(), cover: None, image_url: None, album_count: None, starred: true, external: false }).into()),
             // One playlist, the channel's.
