@@ -239,7 +239,7 @@ esac
         self.git("init", "-q", "-b", "master")
         for path in ["tools/release.sh", "tools/flatpak.py", "tools/host-release/check.py",
                      "tools/host-release/dmg.py", "tools/host-release/app.py", "tools/host-release/pe.py",
-                     "packaging/linux/com.norifm.nori.metainfo.xml", "packaging/flatpak/com.norifm.nori.yml"]:
+                     "packaging/linux/fm.nori.nori.metainfo.xml", "packaging/flatpak/fm.nori.nori.yml"]:
             (self.root / path).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / path, self.root / path)
         self.version = self.root / "android/app/build.gradle.kts"
@@ -300,7 +300,7 @@ esac
         digest = hashlib.sha256(recipe.read_bytes()).hexdigest()
         self.assertIn(f"{digest}  {recipe.name}", (out / "SHA256SUMS").read_text())
         with zipfile.ZipFile(recipe) as z:
-            manifest = z.read("com.norifm.nori.yml").decode()
+            manifest = z.read("fm.nori.nori.yml").decode()
             self.assertIn(f"tag: v{version}\n        commit: {merged}\n", manifest)
             for name in ("cargo-sources.json", "flathub.json"):
                 self.assertEqual(z.read(name), (self.root / "packaging/flatpak" / name).read_bytes())
@@ -534,12 +534,12 @@ class FlatpakPackaging(unittest.TestCase):
                 "# Changelog\n\n## [Unreleased]\n\n## [2.0.0] - 2026-12-10\n\n### Added\n\n"
                 "- Added `Flathub` support with [docs](https://nori.fm/docs/)\n"
             )
-            metainfo = root / "com.norifm.nori.metainfo.xml"
+            metainfo = root / "fm.nori.nori.metainfo.xml"
             metainfo.write_text(
                 '<component>\n  <screenshots><screenshot><image>https://raw.githubusercontent.com/norifm/nori/v1.0.0/docs/screenshots/desktop-now-playing.png</image></screenshot></screenshots>\n'
                 '  <releases>\n    <release version="1.0.0" date="2026-01-01" />\n  </releases>\n</component>\n'
             )
-            manifest = root / "com.norifm.nori.yml"
+            manifest = root / "fm.nori.nori.yml"
             manifest.write_text(
                 "sources:\n"
                 "  - type: git\n"
@@ -579,6 +579,7 @@ class FlatpakPackaging(unittest.TestCase):
 
     def test_app_id_and_generated_files_stay_in_sync(self):
         app_id = self.flatpak["APP_ID"]
+        self.assertEqual(app_id, "fm.nori.nori")
         self.assertIn(f'const APP_ID: &str = "{app_id}";', (ROOT / "crates/desktop/src/main.rs").read_text())
         self.assertIn(f'APP_ID = "{app_id}"', (ROOT / "tools/host-release/linux.py").read_text())
         self.assertIn(f"Icon={app_id}", (ROOT / "packaging/linux" / f"{app_id}.desktop").read_text())
@@ -586,6 +587,37 @@ class FlatpakPackaging(unittest.TestCase):
         self.assertIn(f"id: {app_id}", (ROOT / "packaging/flatpak" / f"{app_id}.yml").read_text())
         self.assertTrue(self.flatpak["sync_metainfo"](ROOT / "CHANGELOG.md", ROOT / "packaging/linux" / f"{app_id}.metainfo.xml", check=True))
         self.assertEqual((ROOT / "packaging/flatpak/cargo-sources.json").read_text(), self.flatpak["render_cargo_sources"](ROOT / "Cargo.lock"))
+
+    @unittest.skipUnless(os.name == "posix", "Flatpak uses Unix file locks")
+    def test_flatpak_migration_preserves_both_profiles_and_never_merges(self):
+        import fcntl
+        migrate = runpy.run_path(str(ROOT / "tools/migrate-flatpak.py"))["migrate"]
+        with tempfile.TemporaryDirectory() as home:
+            apps = Path(home) / ".var/app"
+            old = apps / "com.norifm.nori/data"
+            new = apps / self.flatpak["APP_ID"] / "data"
+            new.mkdir(parents=True)
+            for name in ("nori", "nori-terminal"):
+                (old / name / "music").mkdir(parents=True)
+                (old / name / "nori.db").write_text(name)
+                (old / name / "music/song").write_bytes(b"offline")
+            with (old / "nori-terminal/desktop.lock").open("wb") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                with self.assertRaisesRegex(SystemExit, "Quit nori"):
+                    migrate(apps)
+            with patch.object(shutil, "copytree", side_effect=OSError("disk full")):
+                with self.assertRaisesRegex(OSError, "disk full"):
+                    migrate(apps)
+            self.assertFalse(list(new.iterdir()))
+            migrate(apps)
+            for name in ("nori", "nori-terminal"):
+                self.assertEqual((new / name / "nori.db").read_text(), name)
+                self.assertEqual((new / name / "music/song").read_bytes(), b"offline")
+            (new / "nori/nori.db").write_text("new settings")
+            with self.assertRaisesRegex(SystemExit, "overwrite"):
+                migrate(apps)
+            self.assertEqual((new / "nori/nori.db").read_text(), "new settings")
+            self.assertEqual((old / "nori/nori.db").read_text(), "nori")
 
 
 class FdroidNotes(unittest.TestCase):

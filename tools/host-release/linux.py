@@ -10,7 +10,7 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-APP_ID = "com.norifm.nori"
+APP_ID = "fm.nori.nori"
 PACKAGING = ROOT / "packaging/linux"
 # GNOME's runtime: it carries WebKitGTK, which the sign-in window uses.
 RUNTIME = "51"

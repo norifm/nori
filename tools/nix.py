@@ -23,7 +23,7 @@ import urllib.request
 from pathlib import Path
 from urllib.parse import urlsplit
 
-APP_ID = "com.norifm.nori"
+APP_ID = "fm.nori.nori"
 ROOT = Path(__file__).resolve().parent.parent
 LOCKFILE = ROOT / "Cargo.lock"
 SOURCES = ROOT / "packaging/nix/sources.json"

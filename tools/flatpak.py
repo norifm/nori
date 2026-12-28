@@ -3,7 +3,7 @@
 
   tools/flatpak.py --generate-sources       write packaging/flatpak/cargo-sources.json from Cargo.lock
   tools/flatpak.py --check-sources          fail if cargo-sources.json is out of sync with Cargo.lock
-  tools/flatpak.py --sync-metainfo          update <releases> in com.norifm.nori.metainfo.xml from CHANGELOG.md
+  tools/flatpak.py --sync-metainfo          update <releases> in fm.nori.nori.metainfo.xml from CHANGELOG.md
   tools/flatpak.py --check-metainfo         fail if metainfo.xml <releases> differs from CHANGELOG.md
   tools/flatpak.py --release-tag v1.2.2    set the source and screenshot tags before merging
   tools/flatpak.py --stamp v1.2.2 <commit>  point the manifest and screenshot URLs at a release tag
@@ -26,7 +26,7 @@ import zipfile
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-APP_ID = "com.norifm.nori"
+APP_ID = "fm.nori.nori"
 ROOT = Path(__file__).resolve().parent.parent
 DESKTOP = ROOT / "packaging/linux" / f"{APP_ID}.desktop"
 METAINFO = ROOT / "packaging/linux" / f"{APP_ID}.metainfo.xml"

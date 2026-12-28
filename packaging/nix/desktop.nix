@@ -133,12 +133,12 @@ rustPlatform.buildRustPackage {
     install -Dm644 LICENSE "$out/share/licenses/nori-desktop/LICENSE"
   ''
   + lib.optionalString stdenv.hostPlatform.isLinux ''
-    install -Dm644 packaging/linux/com.norifm.nori.desktop \
-      "$out/share/applications/com.norifm.nori.desktop"
-    install -Dm644 packaging/linux/com.norifm.nori.metainfo.xml \
-      "$out/share/metainfo/com.norifm.nori.metainfo.xml"
-    install -Dm644 packaging/linux/com.norifm.nori.png \
-      "$out/share/icons/hicolor/512x512/apps/com.norifm.nori.png"
+    install -Dm644 packaging/linux/fm.nori.nori.desktop \
+      "$out/share/applications/fm.nori.nori.desktop"
+    install -Dm644 packaging/linux/fm.nori.nori.metainfo.xml \
+      "$out/share/metainfo/fm.nori.nori.metainfo.xml"
+    install -Dm644 packaging/linux/fm.nori.nori.png \
+      "$out/share/icons/hicolor/512x512/apps/fm.nori.nori.png"
   '';
 
   preFixup = lib.optionalString stdenv.hostPlatform.isLinux ''
@@ -158,7 +158,7 @@ rustPlatform.buildRustPackage {
     grep -q "usage: nori-desktop" <<< "$output"
   ''
   + lib.optionalString stdenv.hostPlatform.isLinux ''
-    desktop-file-validate "$out/share/applications/com.norifm.nori.desktop"
+    desktop-file-validate "$out/share/applications/fm.nori.nori.desktop"
   ''
   + ''
     runHook postInstallCheck
