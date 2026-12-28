@@ -77,18 +77,17 @@ jobs:
       - name: Check issue forms
         run: ruby -ryaml -e 'Dir[".github/ISSUE_TEMPLATE/*.yml"].each { |file| YAML.safe_load(File.read(file)) }'
   rust:
-    name: >-
-      ${{ strategy.job-total == 1 && 'Rust · focused tests'
-          || matrix.shard == 1 && 'Rust · engine tests'
-          || matrix.shard == 2 && 'Rust · binaries, integration & doctests'
-          || 'Rust · library tests' }}
     needs: changes
     if: contains(fromJSON(needs.changes.outputs.jobs), 'rust')
     # Split long runs by target. Keep focused checks on one runner.
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON((needs.changes.outputs.tests == '' || contains(needs.changes.outputs.tests, 'package(nori-engine)')) && '[1,2,3]' || '[1]') }}
+        # `tests` only names the job. A name of its own shows as its formula whenever the job is skipped.
+        include: >-
+          ${{ fromJSON((needs.changes.outputs.tests == '' || contains(needs.changes.outputs.tests, 'package(nori-engine)'))
+              && '[{"shard": 1, "tests": "engine"}, {"shard": 2, "tests": "binaries, integration, doctests"}, {"shard": 3, "tests": "library"}]'
+              || '[{"shard": 1, "tests": "focused"}]') }}
     timeout-minutes: 45
     runs-on: ubuntu-26.04
     steps:
