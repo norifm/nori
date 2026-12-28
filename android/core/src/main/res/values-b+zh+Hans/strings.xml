@@ -78,7 +78,7 @@
     <string name="error_wrong_login">用户名或密码错误。</string>
     <string name="error_token_auth">此服务器不支持令牌认证。</string>
     <string name="error_not_allowed">此用户无权执行该操作。</string>
-    <string name="error_not_subsonic">该地址有响应，但不像 Subsonic 服务器。请检查 URL（以及反向代理路径）。</string>
+    <string name="error_server_response">该地址的响应不符合预期。请检查 URL 和反向代理路径（如有）。</string>
     <string name="error_bad_response">响应异常：%1$s</string>
     <string name="error_database">数据库：%1$s</string>
     <string name="error_smart_playlist">无法读取此智能歌单的规则。</string>

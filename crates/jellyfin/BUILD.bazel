@@ -1,0 +1,16 @@
+# Generated from Cargo manifests by tools/bazel/generate.py.
+load("//tools/bazel:workspace.bzl", "workspace_crate")
+
+workspace_crate({'name': 'nori-jellyfin',
+ 'edition': '2021',
+ 'version': '1.4.0-beta.3',
+ 'targets': [{'name': 'nori_jellyfin', 'kind': 'lib', 'root': 'src/lib.rs', 'test': True}],
+ 'features': {'tests': [], 'desktop': [], 'desktop-tests': []},
+ 'local': [],
+ 'registry': [{'label': '@crates//:serde-1.0.230',
+               'kind': 'normal',
+               'macro': False,
+               'systems': ['macos', 'linux', 'android', 'ios', 'windows'],
+               'profiles': ['tests', 'desktop', 'desktop-tests']}],
+ 'resources': [],
+ 'aliases': {}})

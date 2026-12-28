@@ -6084,7 +6084,7 @@ impl App {
                         self.cmds.push(Cmd::SignInWindow);
                     }
                 }
-                KeyCode::Char('p') if user.is_empty() => *pasting = true,
+                KeyCode::Char('p') if user.is_empty() && ways.contains(&nori_core::providers::SignIn::Paste) => *pasting = true,
                 KeyCode::Char('d') if flow.shown == (nori_core::providers::flow::SignInShown::Offered { why: SignInWhy::Ended }) => {
                     self.cmds.push(Cmd::StopReminding);
                     self.overlay = None;

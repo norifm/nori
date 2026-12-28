@@ -13,7 +13,7 @@
   // before About, the last, as Android lists them; About draws itself, with its licenses page under it.
   import { found } from "../state/find.svelte";
   import { ask } from "../rpc";
-  import { reading } from "../state/library.svelte";
+  import { reading, syncIndex } from "../state/library.svelte";
   import { folder } from "../state/folder.svelte";
   import { refreshLanguage } from "../state/i18n.svelte";
   import { remote } from "../state/remote.svelte";
@@ -114,12 +114,13 @@
     }
     if (setting === "season" || setting === "theme" || setting === "motion" || setting === "playlistNotes") await refreshTheme();
     if (setting === "language") await refreshLanguage();
+    if (setting === "musicFolders" && inUse?.kind === "jellyfin") void syncIndex();
     rev++;
     ui.settingsRev++;
   }
 
   const profiles = $derived(page.data?.profiles);
-  const named = (p: Profile) => p.label || (p.kind === "local" ? W.local : W.subsonic);
+  const named = (p: Profile) => p.label || W.provider(p.kind);
   /** Under its name: who signs in; a group's, its members. */
   const sub = (p: Profile) => (p.kind === "group" ? W.membersLine(p.members) : p.elsewhere ? W.libraryElsewhere : p.guest ? W.roles.Guest : p.user);
   // A group's member in use is listed in its group: the page names it all the same.

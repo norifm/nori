@@ -224,6 +224,7 @@ fn rules(said: Option<w::ProfileRules>, guest: bool) -> ProfileRules {
     let mut shown = ProfileRules {
         asks: guest,
         account: false,
+        subsonic: false,
         // Signed in, with its playlists in Library: their changes go to its `write`.
         playlists: r.account && r.sections.contains(&w::LibrarySection::Playlists) && !guest,
         downloads: r.downloads && !guest,

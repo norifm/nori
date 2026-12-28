@@ -820,7 +820,12 @@ class Nori private constructor(private val context: Context) {
                 }
                 accountChanged(target)
             }
-            if (other == null) logged("account picture") { keepAccountPicture(target, new = true) }
+            if (other == null) {
+                // A code can finish after the first index check, while the profile was still signed out.
+                val active = settings.value.server
+                if (active != null && (id == active.id || id in active.members)) syncWhenDue()
+                logged("account picture") { keepAccountPicture(target, new = true) }
+            }
         }
     }
 

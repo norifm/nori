@@ -99,7 +99,7 @@
     <string name="error_wrong_login">Zła nazwa użytkownika lub hasło.</string>
     <string name="error_token_auth">Ten serwer nie obsługuje uwierzytelniania tokenem.</string>
     <string name="error_not_allowed">Ten użytkownik nie może tego zrobić.</string>
-    <string name="error_not_subsonic">Ten adres odpowiedział, ale nie jak serwer Subsonic. Sprawdź URL (i ścieżkę reverse proxy).</string>
+    <string name="error_server_response">Odpowiedź jest nieprawidłowa. Sprawdź adres URL i ewentualną ścieżkę odwrotnego proxy.</string>
     <string name="error_bad_response">zła odpowiedź: %1$s</string>
     <string name="error_database">baza danych: %1$s</string>
     <string name="error_smart_playlist">Nie da się odczytać reguł tej inteligentnej playlisty.</string>

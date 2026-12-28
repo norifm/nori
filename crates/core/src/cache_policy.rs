@@ -672,7 +672,7 @@ impl Client {
             (Read::AlbumList { offset: 0, genre: None, .. }, Page::Albums { v }) if self.lists_hold_favorites(Starrable::Album) => Page::Albums { v: self.marked_albums(v) },
             (Read::ArtistIndex, Page::Artists { v }) if self.lists_hold_favorites(Starrable::Artist) => Page::Artists { v: self.marked_artists(v) },
             // Without the songs taken out here that the server still has, in the order made here.
-            (Read::PlaylistById { id }, Page::PlaylistPage { mut v }) if self.core.provider().subsonic_api() => {
+            (Read::PlaylistById { id }, Page::PlaylistPage { mut v }) if self.core.provider().queues_writes() => {
                 if self.core.rows_edited(id, &mut v.songs, |s| &s.id) {
                     v.playlist.song_count = Some(v.songs.len() as u32);
                     v.playlist.duration = v.songs.iter().fold(0u32, |t, s| t.saturating_add(s.duration));
@@ -681,7 +681,7 @@ impl Client {
                 }
                 Page::PlaylistPage { v }
             }
-            (Read::PlaylistSongs { id }, Page::Songs { mut v }) if self.core.provider().subsonic_api() => {
+            (Read::PlaylistSongs { id }, Page::Songs { mut v }) if self.core.provider().queues_writes() => {
                 self.core.rows_edited(id, &mut v, |s| &s.id);
                 Page::Songs { v }
             }

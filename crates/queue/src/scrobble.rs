@@ -14,6 +14,8 @@ use crate::{queue, Session};
 #[derive(Default)]
 pub(crate) struct Scrobbler {
     current: Option<Current>,
+    report_skips: bool,
+    sequence: u64,
     /// The donor no longer counts this entry. Only its own refused command can reclaim it.
     outgoing: Option<(u64, Current)>,
     incoming: Option<(ItemKey, Listen)>,
@@ -87,7 +89,7 @@ pub trait Scrobbles: Send + Sync {
 }
 
 /// What to tell the server and the scrobbling accounts when a song starts or is left.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct ScrobbleSend {
     /// The song left, if heard long enough to count.
@@ -96,6 +98,12 @@ pub struct ScrobbleSend {
     pub counted_at: i64,
     /// The song now playing.
     pub playing: Option<Song>,
+    /// A reported song left before it counted. Only requested by sources with playback sessions.
+    pub skipped: Option<ItemKey>,
+    /// Time actually heard of the song left, excluding pauses.
+    pub heard_ms: u64,
+    /// Incremented at every track change, including repeat one. The listen left was the preceding one.
+    pub sequence: u64,
 }
 
 /// Listening needed for a play to count, Last.fm's rule: half of `duration_s` or 4 minutes, whichever
@@ -175,6 +183,11 @@ impl Session {
         *self.scrobbles.lock() = to;
     }
 
+    /// Also tell the server when a song is left too early to scrobble.
+    pub fn report_skips(&self, on: bool) {
+        self.scrobbler.lock().report_skips = on;
+    }
+
     fn scrobble_send(&self, counted: Option<(Song, i64)>, playing: Option<Song>) -> ScrobbleSend {
         if let Some(to) = self.scrobbles.lock().clone() {
             if let Some((song, at)) = &counted {
@@ -185,7 +198,7 @@ impl Session {
             }
         }
         let counted_at = counted.as_ref().map_or(0, |(_, at)| *at);
-        ScrobbleSend { counted: counted.map(|(song, _)| song), counted_at, playing }
+        ScrobbleSend { counted: counted.map(|(song, _)| song), counted_at, playing, ..Default::default() }
     }
 }
 
@@ -193,7 +206,7 @@ impl Session {
 impl Session {
     /// Playback started or stopped at `now_ms` (monotonic). Announce only the first play here.
     pub fn scrobble_playing(&self, playing: bool, now_ms: i64, wall_ms: i64) -> Option<ScrobbleSend> {
-        let started = {
+        let (started, sequence) = {
             let mut s = self.scrobbler.lock();
             let c = s.current.as_mut()?;
             if !playing {
@@ -203,10 +216,10 @@ impl Session {
             if !Weak::ptr_eq(&c.profile, &self.db.weak()) {
                 return None;
             }
-            c.play(now_ms, wall_ms)
+            (c.play(now_ms, wall_ms), s.sequence)
         };
         self.record_playlist_play(self.origin().as_ref(), wall_ms);
-        started.map(|song| self.scrobble_send(None, Some(song)))
+        started.map(|song| ScrobbleSend { sequence, ..self.scrobble_send(None, Some(song)) })
     }
 
     /// The player's song changed to `id`. Records the song left in the history when the taste model is
@@ -220,7 +233,12 @@ impl Session {
             let rows = self.db.rows_weak(&s.source);
             (s, rows)
         });
-        let (done, started) = self.scrobbler.lock().switch(song, open.clone(), playing, now_ms, wall_ms);
+        let mut scrobbler = self.scrobbler.lock();
+        let report_skips = scrobbler.report_skips;
+        scrobbler.sequence = scrobbler.sequence.wrapping_add(1);
+        let sequence = scrobbler.sequence;
+        let (done, started) = scrobbler.switch(song, open.clone(), playing, now_ms, wall_ms);
+        drop(scrobbler);
         // The profile the song started in, not one opened since or while the write waits.
         if taste_model {
             if let Some((c, at, db)) = done.as_ref().and_then(|c| Some((c, c.started_at?, c.rows.upgrade()?))) {
@@ -233,9 +251,19 @@ impl Session {
                 self.record_playlist_play(self.origin().as_ref(), wall_ms);
             }
         }
-        let counted = done.filter(|c| Weak::ptr_eq(&c.profile, &open) && c.heard_ms >= needed_ms(c.song.duration as i64))
-            .and_then(|c| Some((c.song, c.started_at?)));
-        self.scrobble_send(counted, started)
+        let done = done.filter(|c| Weak::ptr_eq(&c.profile, &open));
+        let heard_ms = done.as_ref().map_or(0, |c| c.heard_ms.max(0) as u64);
+        let mut skipped = None;
+        let counted = done.and_then(|c| {
+            if c.heard_ms >= needed_ms(c.song.duration as i64) {
+                return Some((c.song, c.started_at?));
+            }
+            if report_skips && c.announced {
+                skipped = Some(ItemKey { source: c.song.source, id: c.song.id });
+            }
+            None
+        });
+        ScrobbleSend { skipped, heard_ms, sequence, ..self.scrobble_send(counted, started) }
     }
 }
 

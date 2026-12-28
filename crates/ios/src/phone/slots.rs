@@ -102,8 +102,8 @@ fn rating(items: &Items) -> u8 {
 
 fn entries(p: &Plugged, thing: &Thing, lang: String) -> Vec<MenuEntry> {
     let Some(items) = thing.named() else { return Vec::new() };
-    let account = open(|s| s.rules().account).unwrap_or(false);
-    p.host.menu_entries(thing.kind(), lang).into_iter().filter(|e| menu_entry_shown(e, &items, account)).collect()
+    let subsonic = open(|s| s.rules().subsonic).unwrap_or(false);
+    p.host.menu_entries(thing.kind(), lang).into_iter().filter(|e| menu_entry_shown(e, &items, subsonic)).collect()
 }
 
 /// The entries plugins add to the menu of `thing`: `{plugin, action, label, glyph, steps, now}`, `steps` over 0 for

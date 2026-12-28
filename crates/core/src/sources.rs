@@ -103,7 +103,9 @@ impl Core {
     /// A group's rules are its members' together, as they are now.
     pub(crate) fn members_ruled(&self) {
         if self.is_group() {
-            let members = self.others().into_iter().map(|(_, c)| c.core.rules()).collect();
+            let sources = self.others();
+            self.session.report_skips(sources.iter().any(|(_, c)| c.core.provider().reports_skips()));
+            let members = sources.into_iter().map(|(_, c)| c.core.rules()).collect();
             self.set_rules(crate::browse::group_rules(members));
         }
     }
@@ -1366,7 +1368,7 @@ impl Client {
     pub fn playlist_cover_allowed(self: Arc<Self>, playlist: crate::Playlist) -> bool {
         !playlist.mixed
             && self.playlist_editable_in(&playlist, &self.core.user_of(&playlist.source).unwrap_or_default())
-            && self.in_source(&playlist.source).is_ok_and(|c| c.takes_playlist_covers())
+            && self.in_source(&playlist.source).is_ok_and(|c| c.core.provider().takes_playlist_covers(&c))
     }
 
     /// Changes `playlist` where it is kept: nori's own on this device, a source's in that source, which
@@ -1384,7 +1386,12 @@ impl Client {
                 return Err(crate::transport::NetError::PlaylistReadOnly);
             }
             if let Some(png) = cover {
-                self.in_source(&playlist.source)?.upload_playlist_cover(&id, png).await?;
+                let c = self.in_source(&playlist.source)?;
+                c.core.provider().upload_playlist_cover(&c, &id, png).await?;
+                if let Some(key) = c.playlist_key(&id) {
+                    c.core.playlist_written(&key, false)?;
+                }
+                c.core.cache_stale("page:playlists")?;
             }
             if *name == playlist.name {
                 return Ok(PlaylistChanged::Done { kept: Default::default() });
@@ -1431,7 +1438,7 @@ impl Client {
         };
         let applied = match (row, edit) {
             (Some(row), _) => c.edit_row(&playlist.id, row).await?,
-            (_, Some(edit)) if c.core.provider().subsonic_api() => {
+            (_, Some(edit)) if c.core.provider().queues_writes() => {
                 c.playlist_row(&playlist.id, edit).await?;
                 true
             }
@@ -1443,8 +1450,8 @@ impl Client {
         };
         if !applied { c.write(write.clone()).await?; }
         if let Write::DeletePlaylist { id } = &write {
-            // Subsonic can still be waiting to send the delete. It forgets the import on confirmation.
-            if !c.core.provider().subsonic_api() {
+            // A queued delete forgets the import only on confirmation.
+            if !c.core.provider().queues_writes() {
                 crate::imported::forget(&c.core.db.lock(), false, id)?;
             }
         }
@@ -3505,7 +3512,7 @@ pub(crate) mod tests {
     fn a_play_is_told_to_its_songs_source() {
         let (c, wire) = merged();
         let song = |id: &str, source: Option<&str>| crate::Song { id: id.into(), source: source.map(String::from), ..Default::default() };
-        let send = |counted: crate::Song, playing: crate::Song| nori_queue::scrobble::ScrobbleSend { counted: Some(counted), counted_at: 5, playing: Some(playing) };
+        let send = |counted: crate::Song, playing: crate::Song| nori_queue::scrobble::ScrobbleSend { counted: Some(counted), counted_at: 5, playing: Some(playing), ..Default::default() };
         block(c.scrobble(send(song("f-1", Some("yt")), song("f-2", Some("gone")))));
         assert!(wire.asked().is_empty(), "nothing to the server: {:?}", wire.asked());
         wire.answer(crate::client::tests::OK);

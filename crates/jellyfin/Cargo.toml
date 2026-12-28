@@ -1,0 +1,8 @@
+[package]
+name = "nori-jellyfin"
+version.workspace = true
+edition.workspace = true
+description = "Jellyfin music library responses"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }

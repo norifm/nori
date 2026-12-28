@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  nori plays music from your files, a Navidrome or Subsonic server, and plugins such as
+  nori plays music from your files, Jellyfin, Navidrome, other Subsonic servers, and plugins such as
   YouTube Music and SoundCloud. Use it on Android, Android TV, iPhone, Windows, macOS, Linux,
   the web or the terminal.
 </p>

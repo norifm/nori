@@ -78,7 +78,7 @@
     <string name="error_wrong_login">使用者名稱或密碼錯誤。</string>
     <string name="error_token_auth">此伺服器不支援權杖驗證。</string>
     <string name="error_not_allowed">此使用者無權執行該動作。</string>
-    <string name="error_not_subsonic">該位址有回應，但不像 Subsonic 伺服器。請檢查網址（以及反向 Proxy 路徑）。</string>
+    <string name="error_server_response">該位址的回應不符預期。請檢查網址和反向代理路徑（如有）。</string>
     <string name="error_bad_response">回應異常：%1$s</string>
     <string name="error_database">資料庫：%1$s</string>
     <string name="error_smart_playlist">無法讀取此智慧播放清單的規則。</string>

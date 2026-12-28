@@ -443,10 +443,12 @@ can omit it.
 - `NORI_NAVIDROME_PROXY_ALL=true` requires `NORI_NAVIDROME_URL`. It also forwards `/app`, `/app/*`,
   `/auth/*`, `/api/*`, `/share/*` and `/ping`. It redirects `/navi` to `/app/` and enables the Navidrome
   button. Neither mode forwards `/metrics`.
-- `NORI_SERVER_URL=https://music.example.com` tells the browser which Subsonic server to contact
+- `NORI_SERVER_URL=https://music.example.com` tells the browser which music server to contact
   directly. It takes precedence over the proxy for sign-in.
+- Set `NORI_SERVER_KIND=jellyfin` for Jellyfin. The default is `subsonic`. The browser must be
+  able to reach the server and make requests from the player's origin.
 
-Use an HTTP or HTTPS origin without a path for each URL. Without `NORI_SERVER_URL`, the client checks
+Use an HTTP or HTTPS origin without a path for each URL. For Subsonic without `NORI_SERVER_URL`, the client checks
 `/rest/ping?f=json` on its own origin. A JSON response with a `subsonic-response` key selects that
 origin, even if the request lacks credentials. If neither source supplies an address, the form asks for one.
 
@@ -513,7 +515,7 @@ browser has no saved profiles. Signing out keeps the profiles.
    `autoMix=DJ,theme=DARK,season=FOLLOW,autoFill=SONGS`. Users can change them later in **Settings**.
 2. `NORI_DANGEROUS_AUTO_LOGIN=true` tries automatic sign-in. Success skips the welcome and setup
    questions. A failed attempt opens the sign-in form.
-3. For manual sign-in, `NORI_SKIP_WELCOME=true` selects **OpenSubsonic** and opens its form.
+3. For manual sign-in, `NORI_SKIP_WELCOME=true` opens the form for `NORI_SERVER_KIND`.
    Users still supply their own credentials.
 4. After the first profile connects, `NORI_SKIP_SETUP=true` skips all questions and keeps any presets.
    Other settings keep their defaults.

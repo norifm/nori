@@ -281,7 +281,7 @@ impl Doors {
             return Doors { agents: Agents::of(profile, data), members: Arc::default() };
         }
         let members = nori_core::settings::group_members(saved.to_vec(), profile.clone());
-        let hosts = MemberHosts::new(members.iter().map(|m| MemberServer { hosts: Arc::new(server_hosts(m)), user: m.user.clone(), api_key: m.api_key.clone() }).collect());
+        let hosts = MemberHosts::new(members.iter().map(|m| MemberServer { hosts: Arc::new(server_hosts(m)), user: m.user.clone(), api_key: nori_core::providers::profile_media_key(m) }).collect());
         let agents = members.iter().map(|m| (m.id.clone(), Agents::of(m, data))).collect();
         Doors { agents: Agents::plain(Agent::config_builder()), members: Arc::new(Members { hosts, agents }) }
     }

@@ -1056,7 +1056,7 @@ impl Client {
         // still waits here to be sent, and from a plugin's account, whose next edit is worked out on the kept page
         // ([`Client::kept_row`]). A source with nothing for the playlist gives a page naming none.
         let read = Read::PlaylistById { id: id.clone() };
-        let page = if c.core.provider().subsonic_api() && !c.core.pending_any()? {
+        let page = if c.core.provider().queues_writes() && !c.core.pending_any()? {
             c.read_fetch(read, None, None).await?
         } else {
             Some(c.read_now_parts(read, None).await?)

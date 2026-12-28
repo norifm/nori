@@ -5066,6 +5066,12 @@ fn the_kind_chosen_reaches_its_form() {
     assert!(s.contains("Choose a provider") && s.contains("OpenSubsonic") && s.contains("Navidrome and other servers") && s.contains("Test") && !s.contains("Server address"), "{s}");
     key(&mut a, KeyCode::Down);
     key(&mut a, KeyCode::Enter);
+    assert_eq!(a.login.flow.kind(), Some(&ServerKind::Jellyfin));
+    let jellyfin = draw(&mut a, 100, 40);
+    assert!(jellyfin.contains("Server address") && jellyfin.contains("Quick Connect") && !jellyfin.contains("Navidrome"), "{jellyfin}");
+    key(&mut a, KeyCode::Esc);
+    key(&mut a, KeyCode::Down);
+    key(&mut a, KeyCode::Enter);
     assert_eq!(a.login.flow.kind(), Some(&ServerKind::Plugin { id: nori_plugins::testing::FIXTURE.into() }));
     let s = draw(&mut a, 100, 40);
     dump("login-plugin-kind", &s);
@@ -5075,6 +5081,7 @@ fn the_kind_chosen_reaches_its_form() {
     assert!(a.cmds.is_empty() && a.login.flow.failure().is_some() && !a.login_choosing());
     key(&mut a, KeyCode::Esc);
     assert_eq!((a.login.flow.clone(), a.quit), (Default::default(), false), "back chooses again");
+    key(&mut a, KeyCode::Up);
     key(&mut a, KeyCode::Up);
     a.login.focus = LoginLine::Field(nori_core::providers::FormField::Password);
     key(&mut a, KeyCode::Enter);
@@ -6028,15 +6035,16 @@ fn the_welcome_picks_where_the_music_is() {
         a.prefs_changed(p.clone(), p);
         let s = draw(&mut a, 90, 30);
         assert!(s.contains(crate::text::welcome_title()) && s.contains("WHERE'S YOUR MUSIC?") && s.contains(crate::text::restore()) && !s.contains("秋"), "{s}");
-        let marks = |s: &str| s.lines().filter(|l| l.contains("OpenSubsonic") || l.contains("Test")).map(|l| (l.contains('○'), l.contains('●'))).collect::<Vec<_>>();
-        assert_eq!(marks(&s), [(true, false), (true, false)], "nothing picked:\n{s}");
+        let marks = |s: &str| s.lines().filter(|l| l.contains("OpenSubsonic") || l.contains("Jellyfin") || l.contains("Test")).map(|l| (l.contains('○'), l.contains('●'))).collect::<Vec<_>>();
+        assert_eq!(marks(&s), [(true, false), (true, false), (true, false)], "nothing picked:\n{s}");
         key(&mut a, KeyCode::Char('c'));
         assert_eq!(a.welcome.page, WelcomePage::Picking, "no Continue before a pick");
+        key(&mut a, KeyCode::Down);
         key(&mut a, KeyCode::Down);
         key(&mut a, KeyCode::Enter);
         let s = draw(&mut a, 90, 30);
         dump(&format!("welcome-{name}"), &s);
-        assert_eq!(marks(&s), [(true, false), (false, true)], "Test picked:\n{s}");
+        assert_eq!(marks(&s), [(true, false), (true, false), (false, true)], "Test picked:\n{s}");
         let buf = LAST.with(|l| l.borrow().clone()).unwrap();
         let at = s.lines().position(|l| l.contains('●')).unwrap() as u16;
         let x = (0..buf.area.width).find(|&x| buf[(x, at)].symbol() == "●").unwrap();
@@ -6089,7 +6097,7 @@ fn several_sources_sign_in_from_a_list() {
     let mut a = app_with_provider(&dir);
     let radio = nori_plugins::Offer { points: vec!["provider".into()], ..offer("Radio", &official(), None) };
     a.settings.own.shelf = Shelf::Read(nori_plugins::Offers { offers: vec![radio.clone()], failed: Vec::new() });
-    for _ in 0..3 {
+    for _ in 0..4 {
         key(&mut a, KeyCode::Enter);
         key(&mut a, KeyCode::Down);
     }
@@ -6102,7 +6110,7 @@ fn several_sources_sign_in_from_a_list() {
     assert_eq!(a.welcome.page, WelcomePage::SigningIn);
     let s = draw(&mut a, 90, 30);
     dump("welcome-sign-in", &s);
-    assert!(s.contains(crate::text::welcome_sign_in()) && s.contains("Couldn't install Radio") && s.matches(crate::text::welcome_connect()).count() == 2, "{s}");
+    assert!(s.contains(crate::text::welcome_sign_in()) && s.contains("Couldn't install Radio") && s.matches(crate::text::welcome_connect()).count() == 3, "{s}");
     key(&mut a, KeyCode::Char('c'));
     assert_eq!(a.welcome.page, WelcomePage::SigningIn, "no Continue before a profile is in");
     key(&mut a, KeyCode::Enter);
@@ -6114,7 +6122,7 @@ fn several_sources_sign_in_from_a_list() {
     assert_eq!(a.view, View::Login, "the other sign-ins stay over the app");
     let s = draw(&mut a, 90, 30);
     dump("welcome-signed-in", &s);
-    assert!(s.lines().any(|l| l.contains("OpenSubsonic") && l.contains('✓')) && s.matches(crate::text::welcome_connect()).count() == 1, "{s}");
+    assert!(s.lines().any(|l| l.contains("OpenSubsonic") && l.contains('✓')) && s.matches(crate::text::welcome_connect()).count() == 2, "{s}");
     key(&mut a, KeyCode::Char('c'));
     assert!(a.setup.is_some() && a.view == View::Home, "the questions");
 }

@@ -4,6 +4,7 @@
 //! Not octo-fiesta's provider items (`ext-` ids), which are a Subsonic server's.
 
 pub(crate) mod subsonic;
+mod jellyfin;
 #[cfg(feature = "plugins")]
 mod plugin;
 #[cfg(feature = "plugins")]
@@ -135,6 +136,40 @@ pub trait Provider: Send + Sync {
     /// Sends one change.
     async fn write(&self, client: &Client, w: Write) -> NetResult<()>;
 
+    /// Whether this source uses the server queue for offline writes and edits of playlist rows.
+    fn queues_writes(&self) -> bool {
+        self.subsonic_api()
+    }
+
+    /// Sends a queued change in this provider's format. Subsonic handles its own native requests.
+    async fn send_pending(&self, _client: &Client, _endpoint: &str, _params: &[(String, String)]) -> NetResult<()> {
+        Err(nowhere("queued write"))
+    }
+
+    fn takes_playlist_covers(&self, _client: &Client) -> bool {
+        false
+    }
+
+    async fn upload_playlist_cover(&self, _client: &Client, _id: &str, _png: &[u8]) -> NetResult<()> {
+        Err(NetError::PlaylistReadOnly)
+    }
+
+    /// Some servers need to end every announced playback session, even on a short listen.
+    fn reports_skips(&self) -> bool {
+        false
+    }
+
+    async fn playback_started(&self, client: &Client, id: &str, _sequence: u64) -> NetResult<()> {
+        client.read_now(Read::NowPlaying { id: id.into() }).await.map(drop)
+    }
+
+    async fn playback_stopped(&self, client: &Client, id: &str, _sequence: u64, _heard_ms: u64, counted_at: Option<i64>) -> NetResult<()> {
+        if let Some(at) = counted_at {
+            client.write(Write::Scrobble { id: id.into(), submission: true, time_ms: Some(at) }).await?;
+        }
+        Ok(())
+    }
+
     /// A reserved favorite. A provider with its own worker can check the ticket
     /// again when the write reaches the account.
     async fn write_star(&self, client: &Client, w: Write, _ticket: Arc<()>) -> NetResult<()> {
@@ -179,6 +214,11 @@ pub trait Provider: Send + Sync {
     /// What the index holds after.
     async fn sync(&self, _client: &Client) -> NetResult<crate::IngestStats> {
         Err(nowhere("library to sync"))
+    }
+
+    /// A successful sync walked the same complete list the album grid uses.
+    fn sync_lists_all_albums(&self) -> bool {
+        false
     }
 
     /// Brings the index up to a library that now `holds` this ([`LibraryState::At`]) by what changed alone,
@@ -862,6 +902,7 @@ impl Kinds {
     pub(crate) fn provider(&self, kind: &ServerKind) -> Option<Arc<dyn Provider>> {
         match kind {
             ServerKind::Subsonic => Some(Arc::new(subsonic::Subsonic::default())),
+            ServerKind::Jellyfin => Some(Arc::new(jellyfin::Jellyfin::default())),
             #[cfg(feature = "plugins")]
             ServerKind::Plugin { id } => Some(Arc::new(plugin::PluginProvider::new(id, self.plugins.clone()?)?)),
             #[cfg(not(feature = "plugins"))]
@@ -891,7 +932,7 @@ impl Kinds {
         #[cfg(not(feature = "plugins"))]
         let plugins = Vec::new();
         let local = self.files.read().is_some().then_some(ServerKind::Local);
-        std::iter::once(ServerKind::Subsonic).chain(local).chain(plugins).collect()
+        [ServerKind::Subsonic, ServerKind::Jellyfin].into_iter().chain(local).chain(plugins).collect()
     }
 }
 
@@ -1060,6 +1101,17 @@ fn server_for_login(info: &ProviderInfo, list: ServerList, profile: SavedServer)
     }
 }
 
+/// Key on a member's media requests, used to select its network policy when two
+/// accounts share an address. Jellyfin stores a whole session in the private field.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn profile_media_key(profile: &SavedServer) -> String {
+    if profile.kind == ServerKind::Jellyfin {
+        jellyfin::media_key(profile)
+    } else {
+        profile.api_key.clone()
+    }
+}
+
 /// An address as two forms may write it.
 fn address(url: &str) -> String {
     url.trim().trim_end_matches('/').to_ascii_lowercase()
@@ -1072,7 +1124,14 @@ fn address(url: &str) -> String {
 /// the form gives it another one.
 fn over_saved(info: &ProviderInfo, saved: &SavedServer, form: SavedServer) -> SavedServer {
     let moved = address(&form.url) != address(&saved.url) || address(&form.alt_url) != address(&saved.alt_url);
+    let api_key = if form.kind == ServerKind::Jellyfin && form.api_key.is_empty() && form.password.is_empty()
+        && !moved && form.user == saved.user {
+        saved.api_key.clone()
+    } else {
+        form.api_key
+    };
     SavedServer {
+        api_key,
         id: saved.id.clone(),
         sync_off: saved.sync_off,
         own_address: if moved { form.own_address } else { saved.own_address },
@@ -1360,6 +1419,7 @@ impl Core {
         };
         self.visitor.store(nori_remote::is_visitor_key(&profile.api_key), std::sync::atomic::Ordering::Release);
         provider.configure(self, &profile)?;
+        self.session.report_skips(provider.reports_skips());
         self.load_favorites_here()
     }
 
@@ -1664,6 +1724,9 @@ impl Client {
         let albums = self.core.index_size()?.albums as i32;
         if albums == 0 || !self.core.rules().indexed {
             return Ok(false);
+        }
+        if self.core.provider().sync_lists_all_albums() {
+            return Ok(true);
         }
         let last = Read::AlbumList { kind: crate::browse::AlbumSort::ByName, size: 2, offset: albums - 1, genre: None };
         Ok(self.read_now_parts(last, None).await?.albums().len() == 1)
@@ -2358,7 +2421,7 @@ mod tests {
     #[test]
     fn a_kind_without_its_plugin_has_no_provider() {
         let k = Kinds::builtin();
-        assert_eq!(k.providers().into_iter().map(|p| p.kind).collect::<Vec<_>>(), vec![ServerKind::Subsonic]);
+        assert_eq!(k.providers().into_iter().map(|p| p.kind).collect::<Vec<_>>(), vec![ServerKind::Subsonic, ServerKind::Jellyfin]);
         let missing = ServerKind::Plugin { id: "fm.nori.youtube-music".into() };
         let guest = SavedServer { api_key: nori_remote::guest_key("lan-secret"), ..saved("g", missing.clone(), "http://10.0.0.2:4000", "") };
         assert_eq!([k.waits(saved("p", missing.clone(), "", "")), k.waits(saved("s", ServerKind::Subsonic, "", "")), k.waits(guest)], [Some(ProfileWait::NoPlugins), None, None]);

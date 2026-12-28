@@ -1179,9 +1179,10 @@ pub struct ProfileRules {
     /// Playing or queueing songs asks the jam's host for them: a tap or Play asks for the song that
     /// would start, Play next and Add to queue for each song.
     pub asks: bool,
-    /// Subsonic account work: ratings, sharing, library mixes and their settings, scrobbles, now
-    /// playing and queue pushes. Local history does not require an account.
+    /// A signed-in server library, including the account's shelves, mixes and shuffle.
     pub account: bool,
+    /// The server offers Subsonic operations such as saved queues and plugin API calls.
+    pub subsonic: bool,
     /// The account's own playlists can be made and changed: songs added and removed, renamed, deleted.
     pub playlists: bool,
     /// Songs, albums and playlists can be kept for offline playback on this device.
@@ -1246,7 +1247,7 @@ pub fn profile_rules(guest: bool) -> ProfileRules {
     let sections = if guest { vec![Albums, Artists, Songs, Genres] } else { vec![Albums, Favourites, Artists, Songs, Playlists, Smart, History, Genres, Decades, Folders, Radio, Downloads] };
     let account_only = [SettingsPart::ServerOptions, SettingsPart::Library, SettingsPart::Devices, SettingsPart::Downloads];
     let settings = SETTINGS_PARTS.into_iter().filter(|p| !guest || !account_only.contains(p)).collect();
-    ProfileRules { asks: guest, account: !guest, playlists: !guest, downloads: !guest, library_download: if guest { LibraryDownload::Unsupported } else { LibraryDownload::Indexed }, radio: !guest, indexed: !guest, rescans: false, sections, settings, remote: true, measures: !guest, stars: !guest, stars_here: false, scrobbles: !guest, feed: false, mixes: !guest, shares: !guest, share_pages: !guest, signed_out: Vec::new(), needs_account: Vec::new() }
+    ProfileRules { asks: guest, account: !guest, subsonic: !guest, playlists: !guest, downloads: !guest, library_download: if guest { LibraryDownload::Unsupported } else { LibraryDownload::Indexed }, radio: !guest, indexed: !guest, rescans: false, sections, settings, remote: true, measures: !guest, stars: !guest, stars_here: false, scrobbles: !guest, feed: false, mixes: !guest, shares: !guest, share_pages: !guest, signed_out: Vec::new(), needs_account: Vec::new() }
 }
 
 /// What a group offers, its members' rules `members`: whatever any of them offers, its sections and
@@ -1260,6 +1261,7 @@ pub fn group_rules(members: Vec<ProfileRules>) -> ProfileRules {
     ProfileRules {
         asks: false,
         account: any(|r| r.account),
+        subsonic: any(|r| r.subsonic),
         playlists: any(|r| r.playlists),
         downloads: any(|r| r.downloads),
         // A group queues its indexed members only. Account downloads belong to the individual profile.

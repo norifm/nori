@@ -64,7 +64,13 @@ pub async fn fetch(x: Exchange) -> Result<TransportResponse, TransportError> {
         headers.push(("Content-Type".into(), kind.into()));
     }
     let direct = fetch_at(&x, &x.url, &headers).await;
-    let (Err(TransportError::Failed { kind: FailureKind::Connect, .. }), Some(route)) = (&direct, page_route(&x.url)) else { return direct };
+    let Err(TransportError::Failed { kind: FailureKind::Connect, .. }) = &direct else { return direct };
+    // Only the Jellyfin server may receive the password or device token, even on a CORS failure.
+    if headers.iter().any(|(key, value)| key.eq_ignore_ascii_case("Authorization") && value.starts_with("MediaBrowser "))
+        || (x.url.contains("/Audio/") && x.url.contains("&apiKey=")) {
+        return direct;
+    }
+    let Some(route) = page_route(&x.url) else { return direct };
     let sent = serde_json::to_string(&headers).unwrap_or_default();
     match fetch_at(&x, &route, &[("X-Plugin-Headers".into(), sent)]).await {
         Ok(r) if r.headers.iter().any(|h| h.name.eq_ignore_ascii_case("x-plugin-http") && h.value == "1") => Ok(r),

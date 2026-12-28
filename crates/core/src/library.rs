@@ -1040,7 +1040,7 @@ impl Client {
     /// Whether a queue is offered at all: not while playing, nor with the offer off or no account's things,
     /// nor in offline mode, which asks the server nothing and whose queue would stream.
     fn offers(&self, playing: bool) -> bool {
-        !playing && self.settings().in_effect(|p| p.queue_offer && !p.offline_mode) && self.core.rules().account
+        !playing && self.settings().in_effect(|p| p.queue_offer && !p.offline_mode) && self.core.rules().subsonic
     }
 
     /// The offer the server's queue `page` makes against the song shown here (else the queue's, else the one

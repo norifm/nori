@@ -25,11 +25,12 @@
   /** The account's picture that didn't load. */
   let failed = $state<string | null>(null);
   const account = $derived(icon === "Letter" && picture !== failed ? picture : null);
-  const plugin = $derived(!["subsonic", "local", "group"].includes(kind));
+  const providerGlyph = $derived(kind === "jellyfin" ? "jellyfin" : kind === "local" ? "folder" : kind === "group" ? "community" : glyphs.Provider);
+  const plugin = $derived(!["subsonic", "jellyfin", "local", "group"].includes(kind));
 </script>
 
 <span class="mark" style:--side="{side}px" data-icon={icon}
-  >{#if icon === "Picture" && url}<img src={url} alt="" />{:else if icon === "Picture" && url === undefined}{:else if account}<img src={account} alt="" referrerpolicy="no-referrer" onerror={() => (failed = account)} />{:else if icon === "Letter" || icon === "Picture" || (icon === "Provider" && plugin)}{letter}{:else}<Icon name={icon === "Provider" && kind === "local" ? "folder" : icon === "Provider" && kind === "group" ? "community" : glyphs[icon]} />{/if}</span
+  >{#if icon === "Picture" && url}<img src={url} alt="" />{:else if icon === "Picture" && url === undefined}{:else if account}<img src={account} alt="" referrerpolicy="no-referrer" onerror={() => (failed = account)} />{:else if icon === "Letter" || icon === "Picture" || (icon === "Provider" && plugin)}{letter}{:else}<Icon name={icon === "Provider" ? providerGlyph : glyphs[icon]} />{/if}</span
 >
 
 <style>

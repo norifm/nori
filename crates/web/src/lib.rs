@@ -18,6 +18,7 @@ mod later;
 mod play;
 #[cfg(feature = "engine")]
 mod stream;
+mod sign_in;
 mod support;
 mod sync;
 
@@ -143,6 +144,8 @@ pub struct Nori {
     ruled: Arc<Ruled>,
     #[cfg(feature = "engine")]
     live: play::Live,
+    /// A sign-in whose code the page is showing, until that page closes.
+    checking: std::cell::RefCell<Option<futures_util::future::AbortHandle>>,
     /// The first run's welcome: where the music is picked and signed in.
     welcome: std::cell::RefCell<nori_core::providers::flow::WelcomeFlow>,
     /// The queue Home offers (`offer::Offered`).
@@ -162,7 +165,7 @@ pub(crate) fn device_name() -> String {
 
 /// Whose servers refuse their login ([`nori_core::browse::ProfileRules::signed_out`]), as the page is told it.
 pub(crate) fn signed_out(rules: &nori_core::browse::ProfileRules) -> Value {
-    json!({ "kind": "signedOut", "profiles": rules.signed_out })
+    json!({ "kind": "signedOut", "profiles": rules.signed_out, "needsAccount": rules.needs_account })
 }
 
 /// Tells the page that the open profile's rules changed.
@@ -224,6 +227,7 @@ impl Nori {
             client: Default::default(),
             #[cfg(not(feature = "engine"))]
             ruled: Arc::new(Ruled(nori_tasks::OneThread(tell))),
+            checking: Default::default(),
             welcome: Default::default(),
             offered: Default::default(),
             filters: Default::default(),
@@ -840,8 +844,14 @@ impl Nori {
     }
 
     /// Signs in to `url` and keeps the profile, the active one from now on (`providers::log_in`).
-    pub async fn login(&self, url: String, user: String, password: String) -> Result<(), JsValue> {
-        let form = SavedServer { id: nori_core::settings::new_server_id(), name: user.clone(), url, user, password, ..Default::default() };
+    pub async fn login(&self, url: String, user: String, password: String, kind: Option<String>) -> Result<(), JsValue> {
+        use nori_core::settings::ServerKind;
+        let kind = match kind.as_deref() {
+            None | Some("subsonic") => ServerKind::Subsonic,
+            Some("jellyfin") => ServerKind::Jellyfin,
+            Some(_) => return Err(error("unknown server kind")),
+        };
+        let form = SavedServer { id: nori_core::settings::new_server_id(), kind, name: user.clone(), url, user, password, ..Default::default() };
         let profile = nori_core::providers::log_in(&self.kinds(), Arc::new(Fetch(())), &self.app.settings, form, nori_core::settings::SignIn::Added).await.map_err(net_error)?;
         self.enter(profile)
     }

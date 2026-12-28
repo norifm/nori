@@ -140,7 +140,7 @@ class Http(private val context: Context, private val membersOf: (SavedServer) ->
      * when the profile or the network changes.
      */
     private class Members(val list: List<Member>) {
-        private val servers = MemberHosts(list.map { MemberServer(it.hosts.server, it.hosts.profile?.user.orEmpty(), it.hosts.profile?.apiKey.orEmpty()) })
+        private val servers = MemberHosts(list.map { MemberServer(it.hosts.server, it.hosts.profile?.user.orEmpty(), it.hosts.profile?.let { profile -> dev.nori.music.ffi.profileMediaKey(profile) }.orEmpty()) })
         /** A member's place in [list], or none's. */
         private class Place(val member: Int?)
 

@@ -49,6 +49,7 @@ pub struct ProviderWords {
 /// The words of `kind`; `plugin_name` is a plugin kind's name in its own words.
 pub fn provider(kind: &ServerKind, plugin_name: Option<String>) -> ProviderWords {
     match kind {
+        ServerKind::Jellyfin => ProviderWords { name: "Jellyfin".into(), no_user: tr("Not signed in") },
         ServerKind::Subsonic => ProviderWords { name: "OpenSubsonic".into(), no_user: tr("API key") },
         ServerKind::Plugin { id } => ProviderWords { name: plugin_name.unwrap_or_else(|| id.clone()), no_user: tr("no account") },
         ServerKind::Local => ProviderWords { name: tr("Local files").into(), no_user: tr("on this computer") },
@@ -242,6 +243,7 @@ pub fn provider_sign_in(name: &str) -> String {
 /// What a row offering nori's own `kind` says under its name; a plugin's says nothing there.
 pub fn provider_about(kind: &ServerKind) -> Option<&'static str> {
     match kind {
+        ServerKind::Jellyfin => Some(tr("Music on your Jellyfin server")),
         ServerKind::Subsonic => Some(tr("Navidrome and other servers")),
         ServerKind::Local => Some(tr("Music in folders on this computer")),
         ServerKind::Plugin { .. } | ServerKind::Group => None,
@@ -1606,7 +1608,7 @@ pub fn net_error(e: &NetError) -> String {
         NetError::PlaylistChanged => tr("This playlist changed. Reopen it and try again."),
         NetError::LibraryUnconfirmed => tr("The device with the files didn’t confirm the change."),
         NetError::Api { reason, .. } => return reason.clone(),
-        NetError::Parse { .. } => tr("That address answered, but not like a Subsonic server. Check the URL (and any reverse-proxy path)."),
+        NetError::Parse { .. } => tr("That address answered, but not as expected. Check the URL (and any reverse-proxy path)."),
         NetError::Db { reason } => return tr("database: {reason}").replace("{reason}", &reason.to_string()),
         NetError::LocalScan { reason } => return reason.clone(),
     };

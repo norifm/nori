@@ -20,7 +20,11 @@ struct SignInOffer: Equatable {
 /// The words of signing a provider's account in, by the provider's name.
 @MainActor struct AccountWords {
     let name: String
-    init(kind: String) { name = Sources.words(kind).name }
+    let jellyfin: Bool
+    init(kind: String) {
+        name = Sources.words(kind).name
+        jellyfin = kind == "jellyfin"
+    }
     var signIn: String { LF("Sign in to %1$@", name) }
     var risk: String { LF("Signing in through a plugin may be against %1$@’s terms. Music still plays without signing in.", name) }
     var blocked: String { LF("%1$@ is blocking playback without an account.", name) }
@@ -103,10 +107,14 @@ struct SignInOffered: ViewModifier {
             if offer.why == "Ended" { Button(L("Don’t Show Again")) { Ask(name: "signInQuiet").go() } }
             Button(L("Not Now"), role: .cancel) {}
         } message: { offer in
-            switch offer.why {
-            case "Blocked": Text(words.blocked + "\n\n" + words.blockedRisk)
-            case "Ended": Text(words.signedOutAgain + "\n\n" + words.risk)
-            default: Text(L("See your own Home, your library and your likes. Music plays without it too.") + "\n\n" + words.risk)
+            if words.jellyfin {
+                Text(L("Sign in to see your own Home, your library and your likes."))
+            } else {
+                switch offer.why {
+                case "Blocked": Text(words.blocked + "\n\n" + words.blockedRisk)
+                case "Ended": Text(words.signedOutAgain + "\n\n" + words.risk)
+                default: Text(L("See your own Home, your library and your likes. Music plays without it too.") + "\n\n" + words.risk)
+                }
             }
         }
     }
@@ -177,7 +185,9 @@ struct AccountPart: View {
                     }
                 }
             }
-            Text(Nori.shared.rules.needsAccount.contains(profile.id) ? words.blockedRisk : words.risk).type(13).foregroundStyle(look.soft).padding(.horizontal, Space.gutter).padding(.top, 10)
+            if !words.jellyfin {
+                Text(Nori.shared.rules.needsAccount.contains(profile.id) ? words.blockedRisk : words.risk).type(13).foregroundStyle(look.soft).padding(.horizontal, Space.gutter).padding(.top, 10)
+            }
         }
     }
 
@@ -314,7 +324,7 @@ struct CodeSheet: View {
         let words = AccountWords(kind: Profile.all().first { $0.id == ask.profile }?.kind ?? ""), renew = expired || !failure.isEmpty
         SheetPage(title: words.signIn) {
             VStack(spacing: 12) {
-                Text(LF("Open the page in a browser where you’re signed in to %1$@, check the code, and allow nori.", words.name)).type(15).multilineTextAlignment(.center)
+                Text(words.jellyfin ? L("In Jellyfin, open Quick Connect and enter this code.") : LF("Open the page in a browser where you’re signed in to %1$@, check the code, and allow nori.", words.name)).type(15).multilineTextAlignment(.center)
                 if let code {
                     Text(code.code).type(28, .semibold, most: 40).tracking(4).textSelection(.enabled).foregroundStyle(renew ? look.soft : look.text)
                 } else if failure.isEmpty {
