@@ -30,7 +30,9 @@
   $effect(() => {
     if (route.top === "search") query = route.arg;
   });
-  const found = $derived(results(query));
+  const blank = $derived(!query.trim());
+  const found = $derived(blank ? null : results(query));
+  const canPreview = $derived(!remote.libraryWaits && route.top !== "search");
   let open = $state(false);
   let focused = $state(false);
   /** The line the arrows are on, by its place in the preview it was walked in (`of`); -1 for none. */
@@ -39,13 +41,13 @@
 
   function edited(text: string) {
     query = text;
-    open = !remote.libraryWaits && !!query.trim();
+    open = canPreview;
     walk(-1);
     if (route.top === "search") searchFor(query);
     if (!remote.libraryWaits) void typed(query);
   }
 
-  const shown = $derived(open && !remote.libraryWaits && !!query.trim() && route.top !== "search");
+  const shown = $derived(open && canPreview);
   const lines = $derived.by<Shown[]>(() => {
     if (!found) return [];
     const own = found.preview.map((l) => ({ ...l, of: found }));
@@ -130,6 +132,8 @@
         e.currentTarget.blur();
         history.back();
       } else e.currentTarget.blur();
+    } else if (e.key === "Tab") {
+      close();
     } else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && shown && stops.length) {
       e.preventDefault();
       const k = stops.indexOf(at);
@@ -142,8 +146,7 @@
     e.preventDefault();
     if (shown && at >= 0) return choose(lines[at]);
     close();
-    // Nothing typed: the search page, with what to browse.
-    if (!query.trim()) return go("search", "");
+    if (blank) return go("search", "");
     remember();
     searchFor(query);
   }
@@ -154,32 +157,42 @@
 <svelte:window onpointerdown={(e) => open && !box?.contains(e.target as Node) && close()} />
 
 <div class="box" bind:this={box}>
-  <form class="search" class:on={route.tab === "search" || focused} class:previewing={shown} role="search" onsubmit={submit}>
-    <Icon name="search" />
+  <form id="top-search-form" class="search" class:on={route.tab === "search" || focused} class:previewing={shown} role="search" onsubmit={submit}>
+    <label for="top-search"><Icon name="search" /></label>
     <input
+      id="top-search"
       type="search"
       placeholder={focused ? W.searchHint : W.search}
       aria-label={W.search}
       aria-expanded={shown}
       aria-controls="search-preview"
-      aria-activedescendant={shown && at >= 0 ? `search-line-${at}` : undefined}
+      aria-activedescendant={shown && blank ? "search-browse" : shown && at >= 0 ? `search-line-${at}` : undefined}
       role="combobox"
       autocomplete="off"
       value={query}
       oninput={(e) => edited(e.currentTarget.value)}
       onfocus={() => {
         focused = true;
-        open = !remote.libraryWaits && route.top !== "search" && !!query.trim();
-        if (open) void typed(query);
+        open = canPreview;
+        if (open && !blank) void typed(query);
       }}
+      onclick={() => (open = canPreview)}
       onblur={() => (focused = false)}
       onkeydown={keys}
     />
   </form>
   {#if shown}
-    <div class="popover results" id="search-preview" role="listbox" aria-label={W.search} transition:fly={{ y: -6, duration: still() ? 0 : 160, easing: cubicOut }}>
-      <Reads ready={!!found || !!search.error} reading="Search" compact />
-      {#if search.error}<p class="empty">{W.pageFailed(search.error)}</p>
+    <div class="popover results" id="search-preview" role="listbox" aria-label={W.search} transition:fly={{ y: -14, duration: still() ? 0 : 240, easing: cubicOut }}>
+      {#if blank}
+        <button id="search-browse" class="res browse" role="option" aria-selected="true" tabindex="-1" type="submit" form="top-search-form">
+          <Icon name="view-grid" />
+          <span class="words"><span class="clip">{W.openFullSearch}</span><span class="sub clip">{W.recentSearches} · {W.librarySections.Genres} · {W.librarySections.Decades}</span></span>
+          <Icon name="nav-arrow-right" />
+        </button>
+      {:else}
+        <Reads ready={!!found || !!search.error} reading="Search" compact />
+      {/if}
+      {#if !blank && search.error}<p class="empty">{W.pageFailed(search.error)}</p>
       {:else if found?.state === "nothing"}<p class="empty">{W.noResults}</p>
       {:else if found}
         {#if found.state === "failed" && !found.preview.length}<p class="empty">{found.fallback || W.pageFailed(null)}</p>{/if}
@@ -222,21 +235,30 @@
     opacity: 0.4;
   }
   .box {
+    --preview-width: 360px;
+    min-width: 0;
+    width: 180px;
     position: relative;
   }
-  /* As the desktop's: a capsule in the top pill that widens while it is typed in, and again while its
-     results show. */
+  .search label {
+    display: flex;
+    cursor: text;
+  }
+  /* Keep one width for the field and the preview, including its outgoing transition. */
+  .box:focus-within, .box:has(.results) {
+    width: var(--preview-width);
+  }
   .search {
     display: flex;
     align-items: center;
     gap: 7px;
-    width: 180px;
+    width: 100%;
     height: 36px;
     padding: 0 12px 0 10px;
     border-radius: 18px;
     background: var(--surface);
     border: 1px solid var(--hair);
-    transition: width 200ms ease-out;
+    transition: border-color var(--search-motion);
     color: var(--ink2);
   }
   .search:hover {
@@ -246,11 +268,7 @@
     color: var(--accent);
   }
   .search:focus-within {
-    width: 280px;
     border-color: var(--accent);
-  }
-  .search.previewing {
-    width: 360px;
   }
   .search :global(.icon) {
     width: 18px;
@@ -259,16 +277,15 @@
   }
   /* A circle in a top bar under 820 px. */
   @container top (max-width: 819px) {
-    .search {
+    .box {
+      --preview-width: 300px;
       width: 36px;
+    }
+    .search {
       padding: 0 8px;
     }
-    .search:focus-within {
-      width: 220px;
+    .box:focus-within .search, .box:has(.results) .search {
       padding: 0 12px 0 10px;
-    }
-    .search.previewing {
-      width: 300px;
     }
   }
   input {
@@ -297,7 +314,7 @@
     border: 1px solid var(--chrome);
     position: absolute;
     top: 46px;
-    left: 0;
+    width: 100%;
     right: 0;
     max-height: calc(100vh - 160px);
     overflow-y: auto;
@@ -330,6 +347,17 @@
     border-radius: var(--inner);
     cursor: pointer;
   }
+  .browse {
+    width: 100%;
+    padding-inline: 10px;
+    gap: 8px;
+    text-align: start;
+  }
+  .browse .sub {
+    font-size: 11px;
+    white-space: normal;
+  }
+  .browse:hover,
   .res.lit {
     background: var(--hover);
   }
@@ -357,6 +385,7 @@
     color: var(--ink2);
     opacity: 0;
   }
+  .browse > :global(.icon),
   .res.lit > :global(.icon),
   .res.all > :global(.icon) {
     opacity: 1;

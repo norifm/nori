@@ -119,6 +119,8 @@
     left: var(--chrome-x);
     width: var(--chrome-w);
     container: top / inline-size;
+    /* Match SearchBox's cubicOut. Reversing a CSS transition starts at the current frame. */
+    --search-motion: 240ms cubic-bezier(0.333, 1, 0.667, 1);
     height: 48px;
     z-index: 30;
     display: flex;
@@ -127,6 +129,13 @@
     padding: 0 8px;
     border-radius: 24px;
     border: 1px solid var(--chrome);
+  }
+  .top > :is(.back, .gear, .profile), .tab {
+    transition: scale var(--search-motion), opacity var(--search-motion);
+  }
+  .top:has(:global(.previewing)) :is(.back, .gear, .profile, .tab):not(:disabled, :hover, :focus-visible) {
+    scale: 0.95;
+    opacity: 0.88;
   }
   .tabs {
     flex: 1;

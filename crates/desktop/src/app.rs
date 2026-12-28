@@ -1754,7 +1754,13 @@ fn top(ui: &AppWindow) -> Option<TopBar> {
     bar.on_open_library(to_main(ui, |m| m.invoke_open_library()));
     bar.on_back(to_main(ui, |m| m.invoke_back_step()));
     bar.on_open_profiles(to_main(ui, |m| m.invoke_show_profiles()));
-    bar.on_search_edited(to_main_with(ui, |m, text| m.invoke_search_edited(text)));
+    bar.on_search_edited(to_main_with(ui, |m, text: SharedString| {
+        // Focusing an empty field offers the search page without querying the library.
+        m.set_search_preview_open(m.get_view() != View::Search);
+        if !text.is_empty() || !m.get_search_blank() {
+            m.invoke_search_edited(text);
+        }
+    }));
     bar.on_search_step(to_main_with(ui, |m, by| m.invoke_search_step(by)));
     bar.on_search_accepted(to_main(ui, |m| m.invoke_search_accepted()));
     bar.on_search_escaped(to_main(ui, |m| m.invoke_search_escaped()));
@@ -1765,8 +1771,8 @@ fn top(ui: &AppWindow) -> Option<TopBar> {
     bar.on_search_placed(move || {
         let (Some(bar), Some(ui)) = (pill.upgrade(), main.upgrade()) else { return };
         let chrome = ui.global::<crate::Chrome>();
-        chrome.set_search_end(bar.get_search_end());
-        chrome.set_search_w(bar.get_search_width());
+        chrome.set_search_end(bar.get_preview_end());
+        chrome.set_search_w(bar.get_preview_width());
     });
     Some(bar)
 }
@@ -3685,6 +3691,7 @@ impl App {
                 if let Some(top) = &self.top {
                     top.set_search_text("".into());
                 }
+                ui.set_search_preview_open(false);
                 self.search_edited("");
                 self.update_plugins();
                 // The last profile's song leaves the screen; the new one's, if it has one, comes with follow.
@@ -6505,11 +6512,7 @@ impl App {
 
     fn search_edited(&mut self, text: &str) {
         let Some(s) = &self.session else { return };
-        // Away from the search page, what it finds shows in the field's preview.
         let ui = self.ui();
-        if ui.get_view() != View::Search {
-            ui.set_search_preview_open(!text.trim().is_empty());
-        }
         // Typed on, Enter sends the search again rather than opening the line chosen for the words before.
         ui.set_search_preview_at(-1);
         let query = text.trim().to_string();
@@ -6517,6 +6520,7 @@ impl App {
             Some(view) => self.show_search(view),
             // The index is busy: its answer replaces what is shown (`Msg::Search`).
             None => {
+                ui.set_search_blank(false);
                 ui.set_search_query(query.as_str().into());
                 ui.set_search_busy(true);
             }
@@ -10093,7 +10097,8 @@ impl App {
             t.set_tab(self.history.lit(self.shows()));
             t.set_can_back(self.history.can_back(self.shows()));
             t.set_tabs(ui.get_library_tabs());
-            t.set_previewing(ui.get_search_preview_shown());
+            // Keep the pill expanded across the gap between editing and the first usable answer.
+            t.set_previewing(ui.get_search_preview_open() && ui.get_view() != View::Search);
             t.set_search_busy(ui.get_search_busy());
         }
     }
@@ -16893,6 +16898,7 @@ pub(crate) mod tests {
         ui.global::<crate::Chrome>().set_search_end(84.0);
         ui.global::<crate::Chrome>().set_search_w(360.0);
         let card = |kind: i32, id: &str| Card { id: id.into(), title: id.into(), kind, ..Default::default() };
+        ui.set_search_blank(false);
         ui.set_search_preview(ModelRc::new(VecModel::from(vec![card(-1, "Albums"), card(0, "al1"), card(3, "s1")])));
         ui.set_search_preview_open(true);
         let did = Rc::new(RefCell::new(Vec::new()));
@@ -16919,7 +16925,7 @@ pub(crate) mod tests {
         let shown = top();
         slide(&ui, top, || ui.set_search_preview_open(false), 4);
         assert!(top() < shown);
-        slide(&ui, top, || ui.set_search_preview_open(true), 12);
+        slide(&ui, top, || ui.set_search_preview_open(true), 16);
         assert_eq!(top(), shown);
         use slint::platform::PointerEventButton::{Left, Right};
         // The preview's lines under its 6 px inset, 64 px down at the top pill's right: the 24 px head,
@@ -17938,6 +17944,33 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn focusing_empty_search_offers_the_same_action_as_enter_without_a_query() {
+        let ui = testing_window();
+        ui.set_view(View::Albums);
+        ui.global::<crate::Chrome>().set_top_w(1040.);
+        let bar = top(&ui).unwrap();
+        bar.window().set_size(slint::LogicalSize::new(1040., 48.));
+        bar.set_room(1040.);
+        bar.set_view(View::Albums);
+        ui.on_search_edited(|_| panic!("empty focus should not start a search"));
+        let accepted = Rc::new(std::cell::Cell::new(false));
+        let seen = accepted.clone();
+        ui.on_search_accepted(move || seen.set(true));
+        ui.show().unwrap();
+        bar.show().unwrap();
+        bar.invoke_focus_search();
+        for _ in 0..3 {
+            bar.window().take_snapshot().unwrap();
+            settled(&ui);
+        }
+        assert!(ui.get_search_preview_shown());
+        assert_eq!(ui.get_view(), View::Albums);
+        let action = i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, "Open full search").next().unwrap();
+        click_middle(&ui, &action);
+        assert!(accepted.get());
+    }
+
+    #[test]
     fn the_top_pills_search_is_typed_in_where_it_is() {
         slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
             i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
@@ -18093,6 +18126,42 @@ pub(crate) mod tests {
         let chrome = ui.global::<crate::Chrome>();
         assert!(bar.get_search_width() > 36.0 && bar.get_search_width() <= 300.0, "the field takes what room there is: {}", bar.get_search_width());
         assert_eq!((chrome.get_search_end(), chrome.get_search_w()), (bar.get_search_end(), bar.get_search_width()));
+
+        // A cached result can appear as soon as the field is clicked again. Its dropdown must
+        // match both field edges from focus through the outgoing fade.
+        bar.window().set_size(slint::LogicalSize::new(1040., 48.));
+        bar.set_room(1040.);
+        let frame = |ms| {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(ms));
+            slint::platform::update_timers_and_animations();
+            bar.window().take_snapshot().unwrap();
+        };
+        frame(300);
+        frame(300);
+        let expanded = bar.get_search_width();
+        for query in ["", "a", "alpha"] {
+            bar.set_search_text(query.into());
+            bar.invoke_end_search();
+            bar.set_previewing(false);
+            frame(16);
+            frame(100);
+            assert_eq!(chrome.get_search_w(), expanded, "closing {query:?}");
+            assert_eq!(bar.get_search_width(), expanded);
+            assert_eq!(bar.get_search_end(), chrome.get_search_end());
+            frame(300);
+            assert_eq!(bar.get_search_width(), 180.);
+            bar.invoke_focus_search();
+            frame(0);
+            assert_eq!(bar.get_search_width(), expanded);
+            bar.set_previewing(true);
+            frame(16);
+            assert_eq!(bar.get_search_width(), expanded);
+            assert_eq!(bar.get_search_end(), chrome.get_search_end());
+            assert_eq!(chrome.get_search_w(), expanded, "reopening {query:?}");
+            frame(300);
+            frame(300);
+            assert_eq!(bar.get_search_width(), expanded);
+        }
     }
 
     #[test]

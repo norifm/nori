@@ -667,8 +667,7 @@ export global Chrome {
     // The player pill's width with the sidebar shut and open: the column of a page narrower than the window.
     in property <length> wide-column: self.top-w;
     in property <length> narrow-column: self.top-w;
-    // The top pill's search field: how far its right edge is from the pill's, and its width (app.rs fills them
-    // from the top pill).
+    // The search preview's right inset and width, measured by the top pill.
     in property <length> search-end;
     in property <length> search-w;
     in property <length> player-x;
@@ -756,6 +755,8 @@ export global Frame {
 // The search field's preview hangs from the field, as wide as it: the field widens to this while it shows,
 // on a pill wide enough to name its tabs or not.
 global SearchShape {
+    out property <duration> duration: Motion.reduced ? 0ms : 240ms;
+    out property <easing> curve: cubic-bezier(0.333, 1, 0.667, 1);
     out property <length> wide: 360px;
     out property <length> narrow: 300px;
 }
@@ -1642,6 +1643,7 @@ component TextButton inherits Rectangle {
 // A tab of the top pill: its glyph and, when named, its name; the current one lit in the accent and bold.
 component TabButton inherits Rectangle {
     in property <string> text;
+    in property <float> content-scale: 1;
     in property <Glyph> icon;
     in property <bool> current;
     in property <bool> named;
@@ -1659,6 +1661,7 @@ component TabButton inherits Rectangle {
     property <length> rim: root.dense ? 4px : root.tight ? 8px : 12px;
     animate rim { duration: Motion.reduced ? 0ms : Sidebar.slide; easing: Sidebar.curve; }
     row := HorizontalLayout {
+        transform-scale: root.content-scale;
         padding-left: root.rim;
         padding-right: root.rim;
         spacing: 7px * root.naming;
@@ -12551,17 +12554,31 @@ component TopContent inherits Rectangle {
     property <bool> named: root.room >= 820px;
     property <bool> tight: root.room < 560px;
     // In a narrow window only Close needs to stay beside an active search.
-    property <bool> writing: root.room < 464px && (input.focused || root.previewing);
+    property <bool> compact: root.room < 464px;
+    property <length> inset: 8px;
+    property <length> gap: 2px;
+    property <length> close-size: 36px;
+    // Keep the field and the outgoing preview aligned until the fade finishes.
+    property <bool> expanded-field: input.focused || root.previewing || root.reveal > 0;
+    property <bool> writing: root.compact && root.expanded-field;
     property <bool> has-library: root.tabs.all || root.tabs.albums || root.tabs.artists || root.tabs.songs || root.tabs.playlists || root.tabs.genres || root.tabs.decades || root.tabs.folders || root.tabs.radio || root.tabs.downloads || root.tabs.history;
     property <bool> library-tab: root.tab == View.all || root.tab == View.albums || root.tab == View.artists || root.tab == View.songs || root.tab == View.playlists || root.tab == View.genres || root.tab == View.decades || root.tab == View.folders || root.tab == View.radio || root.tab == View.downloads || root.tab == View.history || root.tab == View.stats || root.tab == View.import;
-    // A narrow field can use the full pill width for its preview.
     in property <bool> previewing;
+    // Keep the controls in their layout slots while the field takes the emphasis.
+    property <float> reveal: root.previewing ? 1 : 0;
+    animate reveal { duration: SearchShape.duration; enabled: !Motion.reduced; easing: SearchShape.curve; }
+    property <float> control-scale: 1 - 0.05 * root.reveal;
+    property <float> control-opacity: 1 - 0.12 * root.reveal;
     // The server has not answered what the field holds yet.
     in property <bool> search-busy;
     // Back has somewhere to go (app.rs's `History`): a place before, or up from the view to what holds it.
     in property <bool> can-back: root.view != View.home;
     // Where the field is: its width, and how far its right edge is from the pill's.
     out property <length> field-width: field.width;
+    // Report the available width before focus so cached results fit on their first frame.
+    property <length> expanded: root.named ? SearchShape.wide : SearchShape.narrow;
+    out property <length> preview-end: root.compact ? root.inset + root.close-size + root.gap : root.field-end;
+    out property <length> preview-width: root.compact ? root.room - root.inset - root.preview-end : min(root.expanded, field.width + spare.width);
     out property <length> field-end: root.width - field.x - field.width;
     public function focus-search() {
         input.focus();
@@ -12570,14 +12587,15 @@ component TopContent inherits Rectangle {
         input.clear-focus();
     }
     HorizontalLayout {
-        padding-left: 8px;
-        padding-right: 8px;
-        spacing: 2px;
+        padding-left: root.writing ? 0px : root.inset;
+        padding-right: root.inset;
+        spacing: root.gap;
         if !root.writing: IconButton {
+            opacity: self.enabled ? root.control-opacity : 0.3;
             y: (parent.height - self.height) / 2;
             glyph: Icons.arrow-left;
             size: 36px;
-            icon: 18px;
+            icon: 18px * root.control-scale;
             enabled: root.can-back;
             accessible-role: button;
             accessible-label: L10n.t("Back");
@@ -12585,6 +12603,8 @@ component TopContent inherits Rectangle {
             clicked => { root.back(); }
         }
         if !root.writing: TabButton {
+            content-scale: root.control-scale;
+            opacity: root.control-opacity;
             y: (parent.height - self.height) / 2;
             text: L10n.t("Home");
             icon: Icons.home-simple;
@@ -12595,6 +12615,8 @@ component TopContent inherits Rectangle {
             clicked => { root.go(View.home); }
         }
         if !root.writing && root.has-library: TabButton {
+            content-scale: root.control-scale;
+            opacity: root.control-opacity;
             y: (parent.height - self.height) / 2;
             text: L10n.t("Library");
             icon: Icons.album-list;
@@ -12605,6 +12627,8 @@ component TopContent inherits Rectangle {
             clicked => { root.open-library(); }
         }
         if !root.writing && root.tabs.favorites: TabButton {
+            content-scale: root.control-scale;
+            opacity: root.control-opacity;
             y: (parent.height - self.height) / 2;
             text: L10n.t("Favorites");
             icon: Icons.seal-outline;
@@ -12614,10 +12638,14 @@ component TopContent inherits Rectangle {
             current: root.tab == View.favorites;
             clicked => { root.go(View.favorites); }
         }
-        if !root.writing: Rectangle {
+        spare := Rectangle {
+            // With the tabs gone the spacer and its gap form the left inset.
+            max-width: root.writing ? root.inset - root.gap : root.room;
+            min-width: root.writing ? root.inset - root.gap : 0px;
             horizontal-stretch: 1;
         }
         if root.show-work && !root.writing: Rectangle {
+            opacity: root.control-opacity;
             y: (parent.height - self.height) / 2;
             width: 36px;
             height: 36px;
@@ -12645,8 +12673,7 @@ component TopContent inherits Rectangle {
         // while typed in, as far as the pill has room beside the tabs; typing shows what it finds in a preview
         // under it.
         field := Rectangle {
-            property <length> wanted: root.previewing ? (root.named ? SearchShape.wide : SearchShape.narrow) : input.focused ? (root.named ? 280px : 220px) : 180px;
-            animate wanted { duration: Motion.reduced ? 0ms : 200ms; enabled: !Motion.reduced; easing: ease-out; }
+            property <length> wanted: root.expanded-field ? root.expanded : 180px;
             y: (parent.height - self.height) / 2;
             min-width: 36px;
             preferred-width: self.wanted;
@@ -12713,7 +12740,7 @@ component TopContent inherits Rectangle {
                         accepted => { root.search-accepted(); }
                         changed focused => {
                             root.typing(self.focused);
-                            if self.focused && root.search-text != "" && root.view != View.search { root.search-edited(root.search-text); }
+                            if self.focused && root.view != View.search { root.search-edited(root.search-text); }
                         }
                     }
                 }
@@ -12768,12 +12795,14 @@ component TopContent inherits Rectangle {
             y: (parent.height - self.height) / 2;
             glyph: Icons.xmark;
             accessible-label: L10n.t("Close");
-            size: 36px;
+            size: root.close-size;
             clicked => { root.search-escaped(); }
         }
         if !root.writing: IconButton {
+            opacity: root.control-opacity;
             y: (parent.height - self.height) / 2;
             glyph: Icons.settings;
+            icon: 20px * root.control-scale;
             accessible-label: L10n.t("Settings");
             lit: root.view == View.settings || root.view == View.equalizer || root.view == View.support || root.view == View.licences || root.view == View.home-rows;
             quiet: true;
@@ -12781,6 +12810,7 @@ component TopContent inherits Rectangle {
             clicked => { root.go(View.settings); }
         }
         if !root.writing: Rectangle {
+            opacity: root.control-opacity;
             y: (parent.height - self.height) / 2;
             width: 36px;
             height: 36px;
@@ -14168,9 +14198,9 @@ export component AppWindow inherits Window {
     callback search-preview-pick(int);
     // The preview shows: the top pill widens its field to it.
     out property <bool> search-preview-shown: root.search-preview-open && root.view != View.search
-        && (root.search-preview.length > 0 || root.search-nothing || root.search-note != "" || (root.search-pending && search-wait.sketch > 0));
+        && (root.search-blank || root.search-preview.length > 0 || root.search-nothing || root.search-note != "" || (root.search-pending && search-wait.sketch > 0));
     callback search-preview-changed();
-    changed search-preview-shown => { root.search-preview-changed(); }
+    changed search-preview-open => { root.search-preview-changed(); }
     // From the top pill's field: the arrows' step through the preview, Enter, Escape and Tab's step through
     // the chips.
     callback search-step(int);
@@ -22009,19 +22039,17 @@ export component AppWindow inherits Window {
             clicked => { root.search-preview-open = false; }
         }
         Rectangle {
-            property <bool> shown: root.search-preview-shown;
-            property <bool> wide-preview: Chrome.search-w < 300px;
-            x: Chrome.top-x + (self.wide-preview ? 0px : Chrome.top-w - Chrome.search-end - self.width);
-            y: Chrome.top-room - 12px + (self.shown ? 0px : -6px);
-            animate y { duration: Motion.reduced ? 0ms : 160ms; enabled: !Motion.reduced; easing: ease-out; }
-            width: self.wide-preview ? Chrome.top-w : Chrome.search-w;
+            property <float> reveal: root.search-preview-shown ? 1 : 0;
+            animate reveal { duration: SearchShape.duration; enabled: !Motion.reduced; easing: SearchShape.curve; }
+            x: Chrome.top-x + Chrome.top-w - Chrome.search-end - self.width;
+            y: Chrome.top-room - 12px - 14px * (1 - self.reveal);
+            width: Chrome.search-w;
             border-radius: Chrome.top-radius;
             background: Theme.ground;
             border-width: 1px;
             border-color: Theme.outline;
             height: min(hits.preferred-height, root.height - Chrome.top-room - Chrome.bottom-room + 12px);
-            opacity: self.shown ? 1 : 0;
-            animate opacity { duration: Motion.reduced ? 0ms : 160ms; enabled: !Motion.reduced; easing: ease-out; }
+            opacity: self.reveal;
             visible: self.opacity > 0.01;
             clip: true;
             TouchArea {}
@@ -22030,6 +22058,21 @@ export component AppWindow inherits Window {
                 content-height: hits.preferred-height;
                 hits := VerticalLayout {
                     padding: MenuShape.inset;
+                    if root.search-blank: PanelRow {
+                        icon: Icons.view-grid;
+                        title: L10n.t("Open full search");
+                        line: L10n.t("Recent searches") + " · " + L10n.t("Genres") + " · " + L10n.t("Decades");
+                        accessible-description: self.line;
+                        border-radius: Chrome.top-radius - MenuShape.inset;
+                        clicked => { root.search-accepted(); }
+                        Icon {
+                            y: (parent.height - self.height) / 2;
+                            glyph: Icons.nav-arrow-right;
+                            colour: Theme.dim;
+                            width: 16px;
+                            height: 16px;
+                        }
+                    }
                     if root.search-pending && search-wait.sketch > 0: PageSketch {
                         parts: root.search-sketch;
                         pad: MenuShape.inset;
@@ -22678,12 +22721,14 @@ export component TopBar inherits Window {
     callback search-chip-step(int);
     callback drag-window();
     callback zoom-window();
-    // The search field moved or changed its width (`search-end`, `search-width`): its preview follows it.
+    // The preview follows the field's right edge and the room available to it.
     callback search-placed();
     out property <length> search-end: content.field-end;
     out property <length> search-width: content.field-width;
-    changed search-end => { root.search-placed(); }
-    changed search-width => { root.search-placed(); }
+    out property <length> preview-end: content.preview-end;
+    changed preview-end => { root.search-placed(); }
+    out property <length> preview-width: content.preview-width;
+    changed preview-width => { root.search-placed(); }
     public function focus-search() {
         content.focus-search();
     }
