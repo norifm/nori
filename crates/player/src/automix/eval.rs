@@ -1237,17 +1237,53 @@ pub fn vocal_overlap(p: &crate::types::TransitionPlan, both: impl Fn(f64) -> boo
     (clash as f64 * 0.05, sung as f64 * 0.05)
 }
 
-/// Short-term loudness (EBU R128: 3 s windows, K-weighted, LUFS), one window every 100 ms, of mono `x` at `rate`.
-fn short_term(x: &[f32], rate: f64) -> Vec<f64> {
+/// K-weighted power per 100 ms. For dips compare only complete blocks on all three clocks.
+fn power_blocks(x: &[f32], rate: f64, include_tail: bool) -> Vec<f32> {
     let mut m = loudness::Meter::new(rate, 0);
     m.feed(x);
-    m.finish();
-    m.blocks_k.windows(30).map(|w| -0.691 + 10.0 * (w.iter().map(|v| *v as f64).sum::<f64>() / 30.0).max(1e-12).log10()).collect()
+    if include_tail {
+        m.finish();
+    }
+    m.blocks_k
 }
 
-/// How much louder the mix gets than either song alone, LU: the loudest short-term window in it against the louder
-/// median of the 8 s before and after. Rendered through the real mixer.
-fn loudness_bump(p: &crate::types::TransitionPlan, xa: &[f32], xb: &[f32], rate: f64) -> f64 {
+/// Short-term loudness (EBU R128: 3 s windows, K-weighted, LUFS), one window every 100 ms, of mono `x` at `rate`.
+fn short_term(x: &[f32], rate: f64) -> Vec<f64> {
+    power_blocks(x, rate, true).windows(30).map(|w| -0.691 + 10.0 * (w.iter().map(|v| *v as f64).sum::<f64>() / 30.0).max(1e-12).log10()).collect()
+}
+
+/// Worst fall from the preceding 400 ms, in LU. Give either recording credit for all the power it
+/// lost, even if its fader was down. A hit or a return on the other deck cannot cancel that credit.
+fn mix_loss(a: &[f32], b: &[f32], mix: &[f32], blocks: usize) -> f64 {
+    let mean = |w: &[f32]| w.iter().map(|v| *v as f64).sum::<f64>() / w.len() as f64;
+    let mut worst = 0.0_f64;
+    for (i, w) in mix.windows(4 + blocks).enumerate() {
+        let source = |x: &[f32]| {
+            let before = mean(&x[i..i + 4]);
+            let (first, last) = x[i + 4..i + w.len()].split_at(blocks / 2);
+            // Require music in both halves. A rest followed by a loud return can average out.
+            (before, (before - mean(first).min(mean(last))).max(0.0))
+        };
+        let (old, lost_old) = source(a);
+        let (new, lost_new) = source(b);
+        // Coming down from a summed peak to one deck's level is not a hole.
+        let expected = mean(&w[..4]).min(old.max(new)) - lost_old - lost_new;
+        // Stop counting below the absolute loudness gate (about -70 LUFS).
+        let heard = mean(&w[4..]);
+        worst = worst.max(loudness::db(expected) - loudness::db(heard.max(1e-7)));
+    }
+    worst
+}
+
+#[derive(Debug, Default)]
+struct MixLoudness {
+    bump_lu: f64,
+    drop_400ms_lu: f64,
+    hole_1s_lu: f64,
+}
+
+/// Render once, measuring the dry decks at the very same song times the mixer gets.
+fn mix_loudness(p: &crate::types::TransitionPlan, xa: &[f32], xb: &[f32], rate: f64) -> MixLoudness {
     let at = |ms: i64| (ms.max(0) as f64 * rate / 1000.0) as usize;
     let (o0, i0, n) = (at(p.out_start_ms), at(p.in_start_ms), at(p.duration_ms));
     let sample = |x: &[f32], t: f64| {
@@ -1263,8 +1299,18 @@ fn loudness_bump(p: &crate::types::TransitionPlan, xa: &[f32], xb: &[f32], rate:
     let seg_b: Vec<f32> = (0..n).map(|k| if wall_ms(k) < p.in_delay_ms as f64 { 0.0 } else { sample(xb, i0 as f64 + p.in_song_ms(wall_ms(k)) * rate / 1000.0) }).collect();
     let mut m = mixer::Mixer::new(rate as u32, 1);
     m.configure(p);
+    let mut levels = MixLoudness::default();
+    // A cut deliberately stops one deck on the beat. It need not sustain the previous level.
+    let dry = (n >= at(800) && p.kind != crate::types::TransitionKind::Cut)
+        .then(|| (power_blocks(&seg_a, rate, false), power_blocks(&seg_b, rate, false)));
     let mut mixed = seg_a;
     m.process(&mut mixed, &seg_b);
+    if let Some((a, b)) = dry {
+        let power = power_blocks(&mixed, rate, false);
+        levels.drop_400ms_lu = mix_loss(&a, &b, &power, 4);
+        levels.hole_1s_lu = mix_loss(&a, &b, &power, 10);
+    }
+    // Loudest 3 s window against the louder median of the 8 s before and after.
     let pre = at(8_000);
     let before = &xa[o0.saturating_sub(pre).min(xa.len())..o0.min(xa.len())];
     let b_end = i0 + (p.in_song_ms(p.duration_ms as f64) * rate / 1000.0) as usize;
@@ -1280,7 +1326,58 @@ fn loudness_bump(p: &crate::types::TransitionPlan, xa: &[f32], xb: &[f32], rate:
     // Windows (every 100 ms, 3 s long) that end inside the mix or up to 1.5 s after it.
     let (w0, w1) = ((before.len() as f64 / rate * 10.0) as usize, ((before.len() + n) as f64 / rate * 10.0 + 15.0) as usize);
     let peak = (w0.saturating_sub(30)..w1.saturating_sub(30).min(st.len())).map(|j| st[j]).fold(f64::MIN, f64::max);
-    if peak == f64::MIN { 0.0 } else { peak - reference }
+    levels.bump_lu = if peak == f64::MIN { 0.0 } else { peak - reference };
+    levels
+}
+
+#[test]
+fn mix_loss_distinguishes_a_late_fader_from_a_rest() {
+    use crate::types::{TransitionKind, TransitionPlan};
+
+    const RATE: usize = 16_000;
+    let tone = |hz: f64| (0..6 * RATE).map(|k| (0.2 * (2.0 * PI * hz * k as f64 / RATE as f64).sin()) as f32).collect::<Vec<_>>();
+    let (a, b) = (tone(500.0), tone(800.0));
+    let mut p = TransitionPlan {
+        kind: TransitionKind::ReverbWash,
+        fade_curve: crate::types::FadeCurve::SineSquared,
+        duration_ms: 4_000,
+        out_start_ms: 500,
+        in_start_ms: 250,
+        out_fade_start_ms: 1_100,
+        out_fade_end_ms: 1_200,
+        in_fade_start_ms: 1_100,
+        in_fade_end_ms: 1_200,
+        ..plan::plan(None, None, 60_000, 60_000, &Default::default())
+    };
+    let measure = |p: &TransitionPlan| mix_loudness(p, &a, &b, RATE as f64);
+    let healthy = measure(&p);
+    assert!(healthy.drop_400ms_lu < 0.5 && healthy.hole_1s_lu < 0.5, "{healthy:?}");
+
+    p.in_fade_start_ms = 1_600;
+    p.in_fade_end_ms = 1_700;
+    let short = measure(&p);
+    assert!(short.drop_400ms_lu > 20.0 && short.hole_1s_lu < 4.0, "{short:?}");
+    p.in_fade_start_ms += 800;
+    p.in_fade_end_ms += 800;
+    let long = measure(&p);
+    assert!(long.drop_400ms_lu > 20.0 && long.hole_1s_lu > 20.0, "{long:?}");
+
+    p.kind = TransitionKind::Cut;
+    let cut = measure(&p);
+    assert_eq!((cut.drop_400ms_lu, cut.hole_1s_lu), (0.0, 0.0));
+
+    // The same silence in the recordings. A stops as B starts its delayed, quiet pickup.
+    // After B comes back it rests again, just as the now muted A returns. The cues differ.
+    p.kind = TransitionKind::ReverbWash;
+    p.in_delay_ms = 1_100;
+    p.in_fade_start_ms = 1_100;
+    p.in_fade_end_ms = 1_200;
+    let (mut a, mut b) = (a, b);
+    a[16 * RATE / 10..35 * RATE / 10].fill(0.0);
+    b[RATE / 4..RATE / 4 + 13 * RATE / 10].fill(0.0);
+    b[RATE / 4 + 19 * RATE / 10..RATE / 4 + 26 * RATE / 10].fill(0.0);
+    let rest = mix_loudness(&p, &a, &b, RATE as f64);
+    assert!(rest.drop_400ms_lu < 0.1 && rest.hole_1s_lu < 0.1, "{rest:?}");
 }
 
 /// How one planned transition came out.
@@ -1328,6 +1425,10 @@ pub struct MixScore {
     pub out_looped: bool,
     /// How much louder than either song the mix gets, LU.
     pub bump_lu: f64,
+    /// Largest fall beyond the recordings' own between adjacent 400 ms windows, LU.
+    pub drop_400ms_lu: f64,
+    /// Largest such fall from 400 ms into the following second, LU.
+    pub hole_1s_lu: f64,
 }
 
 /// Scores `p`, the plan from `a` (outgoing) into `b`, against both songs' truth.
@@ -1428,6 +1529,7 @@ pub fn score_mix(p: &crate::types::TransitionPlan, a: &Truth, b: &Truth, audio: 
         bare.high_pass = None;
     }
     let (clash_bare_s, _) = if bare != *p { competing(&bare) } else { (clash_s, both_sung_s) };
+    let levels = mix_loudness(p, audio.0, audio.1, audio.2);
     MixScore {
         kind: p.kind,
         duration_s: dur,
@@ -1454,7 +1556,9 @@ pub fn score_mix(p: &crate::types::TransitionPlan, a: &Truth, b: &Truth, audio: 
         sung_under_s,
         sung_lost_s,
         out_looped: p.out_loop.is_some(),
-        bump_lu: loudness_bump(p, audio.0, audio.1, audio.2),
+        bump_lu: levels.bump_lu,
+        drop_400ms_lu: levels.drop_400ms_lu,
+        hole_1s_lu: levels.hole_1s_lu,
     }
 }
 
@@ -1491,6 +1595,8 @@ pub struct MixTotals {
     pub out_loops: usize,
     pub bump_lu: f64,
     pub bump_max_lu: f64,
+    pub drop_400ms_max_lu: f64,
+    pub hole_1s_max_lu: f64,
 }
 
 pub fn mix_totals(scores: &[MixScore]) -> MixTotals {
@@ -1532,6 +1638,8 @@ pub fn mix_totals(scores: &[MixScore]) -> MixTotals {
         t.out_loops += s.out_looped as usize;
         t.bump_lu += s.bump_lu;
         t.bump_max_lu = t.bump_max_lu.max(s.bump_lu);
+        t.drop_400ms_max_lu = t.drop_400ms_max_lu.max(s.drop_400ms_lu);
+        t.hole_1s_max_lu = t.hole_1s_max_lu.max(s.hole_1s_lu);
     }
     t
 }
