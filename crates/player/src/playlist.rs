@@ -334,8 +334,8 @@ impl Playlist {
             order.iter_mut().for_each(|i| *i = now[*i]);
         }
         self.cur = Some(now[cur]);
-        // A parked song cleared: the queue resumes at the one after it, while the bridge's songs are in.
-        self.parked = self.parked.map(|h| now[h]).filter(|&h| h < self.ids.len() && self.bridging());
+        // A cleared parked song has no successor left in play order.
+        self.parked = self.parked.filter(|&h| stays[h] && self.bridging()).map(|h| now[h]);
         self.list_rev += 1;
         self.rev += 1;
         after
@@ -507,8 +507,13 @@ impl Playlist {
                 self.cur = Some(shift(c));
             }
         }
-        // A parked song removed: the queue resumes at the one after it.
-        self.parked = self.parked.map(|h| if gone(h) { from } else { shift(h) });
+        // If the parked song goes, resume at the next surviving entry in play order.
+        self.parked = self.parked.and_then(|h| {
+            if !gone(h) {
+                return Some(shift(h));
+            }
+            self.play_order().skip(self.position(h)? + 1).find(|&i| !gone(i)).map(shift)
+        });
         Arc::make_mut(&mut self.ids).drain(from..to);
         Arc::make_mut(&mut self.seqs).drain(from..to);
         self.list_rev += 1;
@@ -520,7 +525,7 @@ impl Playlist {
             }
         }
         // Parked only while the bridge's songs are in.
-        self.parked = self.parked.filter(|&h| h < self.ids.len() && self.bridging());
+        self.parked = self.parked.filter(|_| self.bridging());
         if self.ids.is_empty() {
             self.cur = None;
             self.order = None;
@@ -1307,6 +1312,25 @@ mod tests {
         assert_eq!((parked(&p), current(&p)), (None, Some("b")));
         assert_eq!(p.bridge(ids(&["y"])).and_then(|s| s.seek), Some(1), "a later failure bridges from the song playing");
         assert_eq!((list(&p), current(&p), parked(&p)), (vec!["a", "y", "b", "c"], Some("y"), Some("b")));
+    }
+
+    #[test]
+    fn removing_the_parked_song_follows_shuffle_order() {
+        let mut p = Playlist::default();
+        p.set_in_order(ids(&["failed", "a", "a", "b"]), 0, vec![1, 0, 2, 3], 0);
+        let next = p.seqs()[2];
+        p.bridge(ids(&["download"]));
+
+        let mut cleared = p.clone();
+        cleared.clear_upcoming();
+        assert_eq!(parked(&cleared), None, "only history and the download remain");
+        cleared.restore_all_taken();
+        assert_eq!(cleared.unbridge().and_then(|s| s.seek), Some(0), "undo resumes the failed song");
+
+        p.remove_undoably(1, 2);
+        assert!(p.next_is_parked());
+        assert_eq!(p.unbridge().and_then(|s| s.seek), Some(1));
+        assert_eq!(p.current(), p.index_of(next), "the second copy of a");
     }
 
     #[test]
