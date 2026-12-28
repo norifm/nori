@@ -49,7 +49,7 @@ const HIGHS_DECAY_SHARE: f64 = 0.36;
 
 /// The planned handoff or, without level measurements, the first point
 /// where the incoming fader is at least as high as the outgoing one.
-pub(crate) fn crossover_ms(p: &TransitionPlan) -> i64 {
+pub fn crossover_ms(p: &TransitionPlan) -> i64 {
     if let Some(at) = p.takeover_ms.filter(|at| (p.in_heard_ms()..=p.duration_ms).contains(at)) {
         return at;
     }
@@ -64,7 +64,7 @@ pub(crate) fn crossover_ms(p: &TransitionPlan) -> i64 {
 }
 
 /// Faders and loudness glide before filters and shared headroom.
-pub(crate) fn deck_gains(p: &TransitionPlan) -> impl Fn(f64) -> (f64, f64) + '_ {
+pub fn deck_gains(p: &TransitionPlan) -> impl Fn(f64) -> (f64, f64) + '_ {
     fader_gains(p, p.out_gain_db, p.in_gain_db)
 }
 
@@ -1092,6 +1092,41 @@ struct Chop {
 const CHOP_EDGE_MS: f64 = 6.0;
 /// The longest beat a roll takes, ms.
 const ROLL_BEAT_MAX_MS: f64 = 2_000.0;
+
+/// The measured part of a deck heard at a given moment of the mix, before
+/// effect tails. A delayed entry and a stopped brake have no source audio.
+pub fn deck_source_ms(p: &TransitionPlan, incoming: bool, t: f64) -> Option<f64> {
+    let at = p.roll.filter(|r| r.incoming == incoming).map_or(t, |r| rolled_ms(r, t));
+    if incoming {
+        let start = p.in_delay_ms as f64;
+        if at < start { return None; }
+        let looped = p.in_loop.filter(|l| l.ms > 0 && at < start + l.ms as f64 + p.repeats_ms() as f64);
+        let pos = looped.map_or(at, |l| start + (at - start) % l.ms as f64);
+        return Some(p.in_start_ms as f64 + p.in_song_ms(pos));
+    }
+    let pos = if let Some(b) = p.brake.filter(|b| b.len_ms > 0 && at >= b.start_ms as f64) {
+        let k = at - b.start_ms as f64;
+        if k >= b.len_ms as f64 { return None; }
+        b.start_ms as f64 + brake_read(k, b.len_ms as f64)
+    } else { at };
+    Some(p.out_start_ms as f64 + p.out_heard_ms(pos))
+}
+
+#[inline]
+fn brake_read(k: f64, len: f64) -> f64 {
+    len / BRAKE_POWER * (1.0 - (1.0 - k / len).powf(BRAKE_POWER))
+}
+
+fn rolled_ms(roll: crate::types::Roll, t: f64) -> f64 {
+    if t < roll.start_ms as f64 || t >= roll.end_ms as f64 { return t; }
+    let chop = Chop {
+        start: 0,
+        end: (roll.end_ms - roll.start_ms) as u64,
+        beat: (roll.beat_ms.round() as u64).max(1),
+        incoming: roll.incoming,
+    };
+    roll.start_ms as f64 + chop.read((t - roll.start_ms as f64) as u64, CHOP_EDGE_MS).0 as f64
+}
 
 impl Chop {
     /// Where in the kept beat frame `p` reads, and how loud: a whole beat for the first half of the roll, half a beat for
@@ -2163,7 +2198,7 @@ impl Mixer {
             let kept = k as usize * ch;
             self.brake_buf[kept..kept + ch].copy_from_slice(&o[..ch]);
         }
-        let x = len as f64 / BRAKE_POWER * (1.0 - (1.0 - k as f64 / len as f64).powf(BRAKE_POWER));
+        let x = brake_read(k as f64, len as f64);
         let (j, f) = (x.floor() as usize, x - x.floor());
         let next = (j + 1).min(k as usize);
         for (c, v) in o[..ch].iter_mut().enumerate() {

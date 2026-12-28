@@ -357,6 +357,11 @@ impl Status {
         self.positions_at(Moment::now(), self.buffering).0
     }
 
+    /// The outgoing queue entry and its clock, also after the title changes.
+    pub fn mix_clock(&self) -> Option<(usize, i64)> {
+        self.mixing.then_some((self.mix_from?, self.positions_at(Moment::now(), self.buffering).1))
+    }
+
     /// The displayed and outgoing transition positions at one moment, held while waiting for audio.
     pub fn positions_at(&self, now: Moment, buffering: bool) -> (i64, i64) {
         let elapsed = run_ms(self.state, buffering, self.at, self.fading_until, now);

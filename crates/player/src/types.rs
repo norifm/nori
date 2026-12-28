@@ -105,6 +105,8 @@ pub struct Edge {
     /// measurement. A silent mono window uses u8::MAX.
     /// Empty for older analyses.
     pub bass_percent: Vec<u8>,
+    /// AutoMix display envelope, one byte per 20 ms. Empty on older measurements.
+    pub waveform: Vec<u8>,
     /// The levels of its middle, where voices and instruments are, and of its highs, each as `levels`: a song sticks out of
     /// another in one of them long before it is the louder one. Empty for older analyses.
     pub mids: Vec<u8>,
@@ -121,6 +123,8 @@ pub struct Edge {
 
 impl Edge {
     pub const LEVEL_MS: i64 = 200;
+    pub const WAVE_MS: i64 = 20;
+    pub const WAVE_PER_LEVEL: usize = (Self::LEVEL_MS / Self::WAVE_MS) as usize;
     pub const HARMONY_MS: i64 = 24_000;
     pub const LEVELS: usize = (60_000 / Self::LEVEL_MS) as usize;
 
