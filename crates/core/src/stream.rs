@@ -222,6 +222,9 @@ impl Client {
     /// The URL and cache key of `id`'s download, through its source; None for a source the profile does
     /// not have.
     pub fn download_target(&self, id: ItemKey, quality: StreamQuality) -> Option<StreamTarget> {
+        if nori_model::is_shared(&id.id) {
+            return None;
+        }
         let url = self.in_song_source(&id, |c| c.core.provider().stream(c, id.id.clone(), quality).url)?;
         Some(StreamTarget { url, key: self.core.download_key(&id) })
     }
@@ -231,10 +234,16 @@ impl Client {
     /// The URL and cache key to stream `id`, through the source it comes from, at that source's quality
     /// on this network, or as it is cached where the network is not to be used ([`Self::cached_instead`]).
     pub(crate) fn stream_target(&self, id: &ItemKey, metered: bool, wifi: StreamQuality, mobile: StreamQuality) -> Option<StreamTarget> {
-        if let Some(url) = self.own_url(id) {
-            // A song of a public link is the same bytes whichever profile plays it.
-            let key = if is_radio(&id.id) { id.text().into_owned() } else { stream_cache_key(&id.id, "", "0") };
-            return Some(StreamTarget { url, key });
+        if nori_model::is_shared(&id.id) {
+            // Never send a public link to the profile's server, even if the queue lost its address.
+            let url = crate::share::stream_of(&id.id, self.core.session.song(id)?.path)?;
+            return Some(StreamTarget { url, key: stream_cache_key(&id.id, "", "0") });
+        }
+        if is_radio(&id.id) {
+            let path = self.core.session.song(id).and_then(|s| s.path);
+            if let Some(url) = path.filter(|p| ["http://", "https://"].iter().any(|s| p.get(..s.len()).is_some_and(|h| h.eq_ignore_ascii_case(s)))) {
+                return Some(StreamTarget { url, key: id.text().into_owned() });
+            }
         }
         if let Some(cached) = self.cached_instead(id) {
             return Some(cached);
@@ -243,16 +252,6 @@ impl Client {
             let s = c.core.provider().stream(c, id.id.clone(), c.quality(metered, wifi, mobile));
             StreamTarget { url: s.url, key: stream_cache_key(&id.id, &c.core.id, &s.quality) }
         })
-    }
-
-    /// The address of the queued radio station ([`crate::RadioStation::song`]) or song of a public link
-    /// ([`crate::share`]) `id`, each of which says its own; None for any other song, a provider's live
-    /// stream too, which its provider resolves.
-    fn own_url(&self, id: &ItemKey) -> Option<String> {
-        if nori_model::song_starrable(&id.id) {
-            return None;
-        }
-        self.core.session.song(id)?.path.filter(|p| ["http://", "https://"].iter().any(|s| p.get(..s.len()).is_some_and(|h| h.eq_ignore_ascii_case(s))))
     }
 
     /// The songs to prefetch now ([`nori_queue::Session::precache`], minus downloaded or queued downloads
