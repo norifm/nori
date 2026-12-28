@@ -364,10 +364,19 @@ impl Client {
         }
     }
 
-    /// Playlist `id`'s songs as its source answers now, never as kept for the offline index: what keeping
-    /// it downloaded follows, where an outdated copy would let go of songs still in it.
-    pub(crate) async fn playlist_songs_answered(&self, id: String) -> NetResult<Vec<Song>> {
-        Ok(playlist_songs(self.read_now_parts(Read::PlaylistSongs { id }, None).await?))
+    /// Only a fresh answer naming this playlist can release its downloads. A songs-only read
+    /// loses the id and can turn a missing playlist into an empty one.
+    pub(crate) async fn playlist_songs_answered(&self, id: &str, save_page: bool) -> NetResult<Vec<Song>> {
+        let read = Read::PlaylistById { id: id.into() };
+        let page = if save_page {
+            self.read_fetch(read, None, None).await?
+        } else {
+            Some(self.read_now_parts(read, None).await?)
+        };
+        match page {
+            Some(Page::PlaylistPage { v }) if !id.is_empty() && v.playlist.id == id => Ok(v.songs),
+            _ => Err(crate::transport::NetError::Parse { reason: "the source did not answer with the playlist".into() }),
+        }
     }
 }
 
@@ -1549,6 +1558,26 @@ pub(crate) mod tests {
         assert!(wire.asked().last().unwrap().contains("id=q"));
         wire.release();
         (c, wire)
+    }
+
+    #[test]
+    fn a_kept_playlist_needs_its_own_answer_before_removing_downloads() {
+        let (c, wire) = pair_losing_x();
+        let sync = || block(c.kept_playlists_sync(crate::transfers::KeptCheck::Opened)).unwrap();
+        wire.unroute("id=q");
+        for bad in [
+            r#"{"subsonic-response":{"status":"ok","playlist":{}}}"#,
+            r#"{"subsonic-response":{"status":"ok","playlist":{"id":"p","entry":[{"id":"other","title":"Other"}]}}}"#,
+        ] {
+            wire.answer(bad);
+            assert_eq!(sync(), Default::default(), "{bad}");
+            let offline = c.core.downloaded_playlist("q".into(), None, false).unwrap().unwrap();
+            assert_eq!(offline.songs[0].id, "q");
+        }
+        playlist_holds(&wire, "q", &["x"]);
+        assert_eq!(sync().gone, [ItemKey::own("q")], "x moved to q");
+        playlist_holds(&wire, "q", &[]);
+        assert_eq!(sync().gone, [ItemKey::own("x")], "q is now empty");
     }
 
     #[test]
