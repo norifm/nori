@@ -790,12 +790,8 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
      */
     fun putBack(back: List<Pair<Int, MediaItem>>) {
         if (back.isEmpty()) return
-        for ((index, item) in back) {
-            val at = index.coerceIn(0, items.size)
-            if (items.isNotEmpty() && at <= current) current++
-            items.add(at, item)
-            uids.add(at, nextUid++)
-        }
+        current = restoreQueueEntries(items, uids, current, nextUid, back)
+        nextUid += back.size
         edited()
         invalidateState()
     }
