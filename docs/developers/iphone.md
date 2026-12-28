@@ -76,7 +76,7 @@ downloads run with the screen off, and battery use over an hour of playback.
 11. **An update is another `.ipa`.** nori looks for a file with `iphone` in its name among a release's (`nori_core::update`)
     and hands it to AltStore or SideStore, or to Safari without them. It can't install one itself.
 12. **CI and releases.** `checks.yml` builds the simulator app and widgets on `macos-26`; `release.yml`
-    builds `nori-iphone-<version>.ipa` and `altstore.json`. `nightly.yml` builds the `.ipa` only when run with `apple`.
+    builds `nori-iphone-<version>.ipa` and `altstore.json` there. `nightly.yml` builds the `.ipa` on Linux.
 
 ## C interface and audio rules
 

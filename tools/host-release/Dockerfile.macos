@@ -1,21 +1,32 @@
-FROM ubuntu:24.04
+# Swift's own Linux image: its clang and lld build the Rust and C code too. Not older than the Swift in the SDKs.
+FROM swift:6.3.3-noble
 ARG DEBIAN_FRONTEND=noninteractive
 # A mirror's brief outage is retried, as in .github/actions/apt.
 RUN printf 'Acquire::Retries "5";\nAcquire::http::Timeout "30";\n' > /etc/apt/apt.conf.d/80-retries
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential clang lld llvm libclang-dev cmake curl ca-certificates git \
+    build-essential libclang-dev llvm-20 lld-20 cmake curl ca-certificates git unzip zip \
     python3 python3-venv hfsprogs zlib1g-dev fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/*
+# Swift's own lld leaves out Apple's systems.
+RUN ln -sf /usr/bin/ld64.lld-20 /usr/bin/ld64.lld
 ENV RUSTUP_HOME=/opt/rustup PATH=/opt/python/bin:/opt/cargo/bin:$PATH
 RUN curl -sSf https://sh.rustup.rs | CARGO_HOME=/opt/cargo sh -s -- -y --no-modify-path \
-    --profile minimal --default-toolchain stable --target aarch64-apple-darwin,x86_64-apple-darwin \
+    --profile minimal --default-toolchain stable --target aarch64-apple-darwin,x86_64-apple-darwin,aarch64-apple-ios \
     && chmod -R a+rX /opt/rustup /opt/cargo
 RUN python3 -m venv /opt/python && pip install --disable-pip-version-check Pillow==12.3.0 ds-store==1.3.3
 # The same SDK as macos-cross.sh.
 RUN curl -sSfL https://github.com/joseluisq/macosx-sdks/releases/download/26.1/MacOSX26.1.sdk.tar.xz -o /tmp/sdk.tar.xz \
     && echo 'beee7212d265a6d2867d0236cc069314b38d5fb3486a6515734e76fa210c784c  /tmp/sdk.tar.xz' | sha256sum -c - \
     && tar -xJf /tmp/sdk.tar.xz -C /opt && rm /tmp/sdk.tar.xz
-ENV SDKROOT=/opt/MacOSX26.1.sdk MACOSX_DEPLOYMENT_TARGET=11.0
+# Apple's iPhone SDK. The copy's headers and Swift interfaces are Apple's own. It adds stubs of private frameworks,
+# which are left out: the linker would take UIKit's from them, without its Swift symbols.
+RUN curl -sSfL https://github.com/xybp888/iOS-SDKs/releases/download/iOS26.5-SDKs/iPhoneOS26.5.sdk.zip -o /tmp/sdk.zip \
+    && echo 'bed0f155d84e98ad8273b3bd57a0816ae5e772e1aa8539e6d79476221ce33173  /tmp/sdk.zip' | sha256sum -c - \
+    && unzip -q /tmp/sdk.zip 'iPhoneOS26.5.sdk/*' \
+      -x 'iPhoneOS26.5.sdk/System/Library/PrivateFrameworks/*' 'iPhoneOS26.5.sdk/usr/lib/system/*' -d /opt && rm /tmp/sdk.zip
+COPY apple-swift.sh /tmp/apple-swift.sh
+RUN bash /tmp/apple-swift.sh /opt/apple-swift
+ENV SDKROOT=/opt/MacOSX26.1.sdk NORI_IPHONE_SDK=/opt/iPhoneOS26.5.sdk NORI_SWIFT_RESOURCES=/opt/apple-swift MACOSX_DEPLOYMENT_TARGET=11.0
 RUN arch=$(uname -m) && case "$arch" in \
       aarch64) digest=4af92c87ddf52f5f2d1258a3b4e56c7dcb8f1b2468df744976c5f139e031961f ;; \
       x86_64) digest=dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002 ;; \
@@ -30,6 +41,7 @@ RUN git clone https://github.com/planetbeing/libdmg-hfsplus.git /tmp/libdmg \
     && cmake --build /tmp/libdmg/build -j4 && cmake --install /tmp/libdmg/build \
     && rm -rf /tmp/libdmg
 COPY macos-cc.sh /usr/local/bin/macos-cc
+COPY iphone-cc.sh /usr/local/bin/iphone-cc
 RUN ln -s macos-cc /usr/local/bin/macos-cxx
 ARG NORI_UID=1000
 ARG NORI_GID=1000

@@ -456,9 +456,12 @@ struct GroupLabel: View {
     }
 }
 
+private struct InSheetKey: EnvironmentKey { static var defaultValue: Bool { false } }
+private struct RowHoldsKey: EnvironmentKey { static var defaultValue: Holds? { nil } }
+
 extension EnvironmentValues {
     /// Inside a sheet: its groups stand close to its sides.
-    @Entry var inSheet = false
+    var inSheet: Bool { get { self[InSheetKey.self] } set { self[InSheetKey.self] = newValue } }
 }
 
 /// Rows on one raised plate, under a small heading; without one it stands a little off what is above.
@@ -994,7 +997,7 @@ struct Holds: UIGestureRecognizerRepresentable {
 
 extension EnvironmentValues {
     /// What moves the row a `RowGrip` is on.
-    @Entry var rowHolds: Holds?
+    var rowHolds: Holds? { get { self[RowHoldsKey.self] } set { self[RowHoldsKey.self] = newValue } }
 }
 
 /// Three lines that move their row of a `HoldToMove` at a touch.

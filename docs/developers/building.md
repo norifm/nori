@@ -1018,9 +1018,16 @@ enables Liquid Glass window controls. One `macos-26` runner then builds the widg
 checks them, and runs the Apple Silicon ones. A Mac runner has 7 GB of memory and took twice as long to
 compile them.
 
-The `macos_on_linux` option also packages on Linux and needs no Mac. Those apps have no widgets, which need
-Xcode, and nothing has run them. The nightly is built this way and leaves out the iPhone app, which needs Xcode
-too. For a nightly with both, run `gh workflow run nightly.yml -f apple=true`. The next night's replaces it.
+GitHub often has no free Mac, so the nightly needs none. `macos_on_linux` packages the Mac apps on Linux, and
+`tools/iphone.sh ipa` there builds the iPhone app. Both use Linux Swift and Apple's SDKs in one image
+(`tools/host-release/Dockerfile.macos`). Nothing runs those apps before they are published. Releases still use Macs.
+To try the iPhone build on a Mac, run `NORI_IPHONE_DOCKER=1 tools/iphone.sh ipa`.
+
+Only Xcode compiles the asset catalog and describes the app's intents to Shortcuts and widgets, so
+`iphone/Compiled` and `macos/Widgets/Metadata.appintents` hold its output. After changing `Assets.xcassets` or an
+intent's name, title or parameters, run `tools/iphone.sh compiled` on a Mac and commit the result. The Linux build
+stops when the intents are out of date.
+SwiftUI's own macros, such as `@Entry` and `#Preview`, also come only with Xcode. Don't use them.
 
 ### Caches
 
@@ -1035,8 +1042,8 @@ each change to a manifest or `Cargo.lock` would otherwise leave another copy of 
 Linux and Windows jobs pack the target directory with a 2 GiB zstd window, so copies of Rust metadata and
 code shared by test executables compress together.
 
-GitHub has few Macs, so pushes, pull requests and nightlies don't build the iPhone app. Releases do; start Checks
-by hand on a branch to build it there. The `macos-widgets` job leaves a record
+GitHub has few Macs, so pushes and pull requests don't run the `iphone` job. Start Checks by hand on a branch
+to run it there. The `macos-widgets` job leaves a record
 named after the contents of every file that selects it (`tools/ci_checks.py`). A push or pull request with the same
 files skips the job for a week, so a merge doesn't repeat what its pull request built. Checks started by hand run
 every job.

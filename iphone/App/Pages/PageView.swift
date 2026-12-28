@@ -704,13 +704,17 @@ struct PaperKey: PreferenceKey {
     static func reduce(value: inout Look?, nextValue: () -> Look?) { value = nextValue() ?? value }
 }
 
+private struct PushKey: EnvironmentKey { static var defaultValue: (Route) -> Void { { _ in } } }
+private struct TabKey: EnvironmentKey { static var defaultValue: Int { -1 } }
+private struct TabShowsKey: EnvironmentKey { static var defaultValue: Bool { true } }
+
 extension EnvironmentValues {
     /// Opens a page on the tab's stack.
-    @Entry var push: (Route) -> Void = { _ in }
+    var push: (Route) -> Void { get { self[PushKey.self] } set { self[PushKey.self] = newValue } }
     /// The tab a page is in.
-    @Entry var tab = -1
+    var tab: Int { get { self[TabKey.self] } set { self[TabKey.self] = newValue } }
     /// Whether that tab is the one shown: the others stay laid out behind it.
-    @Entry var tabShows = true
+    var tabShows: Bool { get { self[TabShowsKey.self] } set { self[TabShowsKey.self] = newValue } }
 }
 
 extension View {

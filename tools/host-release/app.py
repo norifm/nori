@@ -2,6 +2,7 @@
 """Create the desktop app bundle on macOS or a Linux cross-builder."""
 import argparse
 import hashlib
+import os
 import platform
 import plistlib
 import shutil
@@ -54,7 +55,7 @@ def verify_signature(binary, app=None):
 
 
 def sign(path):
-    command = ["codesign", "--force", "--sign", "-"] if platform.system() == "Darwin" else ["rcodesign", "sign"]
+    command = ["codesign", "--force", "--sign", "-"] if platform.system() == "Darwin" else ["rcodesign", "sign", *(["--shallow"] if path.is_dir() else [])]
     subprocess.run([*command, str(path)], check=True)
     if platform.system() != "Darwin":
         binary = path / "Contents/MacOS/nori" if path.is_dir() else path
@@ -117,7 +118,7 @@ def bundle(binary, directory, version, arch=None):
     }
     (app / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
     shutil.copy2(ROOT / "LICENSE", resources / "LICENSE")
-    if platform.system() == "Darwin":
+    if platform.system() == "Darwin" or "NORI_SWIFT_RESOURCES" in os.environ:
         widget_builder = ROOT / "macos/Widgets/build.py"
         if widget_builder.is_file():
             import tempfile

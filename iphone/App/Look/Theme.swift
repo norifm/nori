@@ -283,9 +283,11 @@ final class Theme {
     }
 }
 
+private struct LookKey: EnvironmentKey { static var defaultValue: Look { MainActor.assumeIsolated { Theme.shared.look } } }
+
 extension EnvironmentValues {
     /// The colors the page around a view wears.
-    @Entry var look: Look = MainActor.assumeIsolated { Theme.shared.look }
+    var look: Look { get { self[LookKey.self] } set { self[LookKey.self] = newValue } }
 }
 
 // MARK: type
