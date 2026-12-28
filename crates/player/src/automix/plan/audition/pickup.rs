@@ -188,6 +188,13 @@ pub(super) fn fill(m: &TransitionPlan, r: &Records, room: Room) -> Option<Transi
         || m.in_fade_start_ms != at || m.highs_in.is_some() || m.noise.is_some() || m.mid_dip.is_some() {
         return None;
     }
+    // A fill can cover the resolving syllable even without a second
+    // singer. Only move it when the voice ends just after the hit.
+    let hit = m.out_start_ms + at;
+    let offset = a.vocal_end_ms - hit;
+    let shifted = (a.gap_ms <= 0 && (STEP..=2_000).contains(&offset))
+        .then(|| after_line(m, a, b, room, hit - lead)).flatten();
+    let m = shifted.as_ref().unwrap_or(m);
     let exit = m.out_start_ms + at;
     let head = Levels::intro(b)?;
     if head.db(cue, 4)? < b.lufs - 6.0 || head.db(cue - 3 * STEP, 3)? < b.lufs - 14.0
@@ -225,6 +232,10 @@ pub(super) fn answer(m: &TransitionPlan, r: &Records, room: Room) -> Option<Tran
         || Levels::starting(b.head.as_ref()?.part(VOICE)).db(cue, 5)? < b.lufs - 10.0 {
         return None;
     }
+    after_line(m, a, b, room, at)
+}
+
+fn after_line(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, room: Room, at: i64) -> Option<TransitionPlan> {
     let voice = Levels::ending(a, a.tail.as_ref()?.part(VOICE));
     if voice.db(at - 3 * STEP, 3)? < a.lufs - 12.0 || voice.db(at, 1)? < a.lufs - 16.0 {
         return None;
@@ -247,6 +258,6 @@ pub(super) fn answer(m: &TransitionPlan, r: &Records, room: Room) -> Option<Tran
     let mut next = m.clone();
     next.out_start_ms += shift;
     next.takeover_ms = takeover(&next, a, b).or(m.takeover_ms);
-    next.reason += ", letting the next voice answer the last note";
+    next.reason += ", letting the last note finish";
     Some(next)
 }

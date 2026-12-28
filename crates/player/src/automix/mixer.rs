@@ -71,10 +71,9 @@ pub fn deck_gains(p: &TransitionPlan) -> impl Fn(f64) -> (f64, f64) + '_ {
 /// Pass zero trims when comparing bar levels already relative to each recording.
 pub(super) fn fader_gains(p: &TransitionPlan, out_gain_db: f32, in_gain_db: f32) -> impl Fn(f64) -> (f64, f64) + '_ {
     let len = p.duration_ms.max(0) as f64;
-    let out_fade = span_ms(p.out_fade_start_ms, p.out_fade_end_ms, len);
+    let out = outgoing_fader(p);
     let in_fade = span_ms(p.in_fade_start_ms, p.in_fade_end_ms, len);
     let out_gain = db_to_gain((out_gain_db as f64).clamp(-24.0, 12.0));
-    let tail = p.out_tail.map(|t| (db_to_gain(t.db as f64), (out_fade.1, (t.end_ms as f64).min(len)))).filter(|(_, s)| s.0 < s.1);
     let ride = fader_ride(p);
     let glide = trim_span(p);
     let gap = trim(glide.1 - glide.0, in_gain_db as f64);
@@ -82,10 +81,21 @@ pub(super) fn fader_gains(p: &TransitionPlan, out_gain_db: f32, in_gain_db: f32)
     move |t| {
         let base = trims(gap, progress(glide, t));
         let (trim_out, trim_in) = ride.map_or(base, |r| r.trims(base, |span| progress(span, t)));
-        let g_out = out_level(p.fade_curve, progress(out_fade, t), tail.map(|(floor, s)| (floor, progress(s, t)))) * out_gain * db_to_gain(trim_out);
+        let g_out = out(t) * out_gain * db_to_gain(trim_out);
         let inc = opening(p.fade_curve, progress(in_fade, t), p.opening);
         let g_in = incoming(p.opening, t, in_fade.0, inc, trim_in);
         (g_out, g_in)
+    }
+}
+
+/// Outgoing envelope before gain trims, including the quieter tail.
+pub(super) fn outgoing_fader(p: &TransitionPlan) -> impl Fn(f64) -> f64 + '_ {
+    let len = p.duration_ms.max(0) as f64;
+    let out_fade = span_ms(p.out_fade_start_ms, p.out_fade_end_ms, len);
+    let tail = p.out_tail.map(|t| (db_to_gain(t.db as f64), (out_fade.1, (t.end_ms as f64).min(len)))).filter(|(_, s)| s.0 < s.1);
+    move |t| {
+        let progress = |(start, end): (f64, f64)| if t <= start { 0.0 } else if t >= end { 1.0 } else { (t - start) / (end - start) };
+        out_level(p.fade_curve, progress(out_fade), tail.map(|(floor, s)| (floor, progress(s))))
     }
 }
 
@@ -3252,7 +3262,6 @@ mod tests {
                     p.duration_ms = end + 100;
                     p.roll = Some(crate::types::Roll { start_ms: 1_000, end_ms: end, beat_ms, incoming: false });
                     let mut m = Mixer::new(rate, 2);
-                    m.prepare(&p);
                     m.configure(&p);
                     let roll = m.roll.unwrap();
                     let edge = CHOP_EDGE_MS * f64::from(rate) / 1000.0;

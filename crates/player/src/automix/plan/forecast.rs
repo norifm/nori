@@ -2,7 +2,7 @@
 //! These use stored track analysis and run only while planning.
 
 use super::edge_power;
-use crate::automix::mixer::{balance_pickup, bass_shares, deck_gains, deck_source_ms, fade, pickup_share, raised_cos};
+use crate::automix::mixer::{balance_pickup, bass_shares, deck_gains, deck_source_ms, fade, outgoing_fader, pickup_share, raised_cos};
 use crate::types::{Edge, TrackAnalysis, TransitionPlan};
 
 const STEP: i64 = Edge::LEVEL_MS;
@@ -132,6 +132,7 @@ pub(super) fn monitor<const N: usize>(m: &TransitionPlan, a: &TrackAnalysis, b: 
     let (tail, head) = (a.tail.as_ref()?, b.head.as_ref()?);
     let from = (a.duration_ms - tail.levels.len() as i64 * STEP).max(0);
     let gains = deck_gains(m);
+    let outgoing = outgoing_fader(m);
     // A kick in the last few ms of a block can make the pickup
     // look 20 dB louder. On a sharp attack, carry the preceding
     // block up to the cue. Leave an ongoing riff on its own clock.
@@ -148,7 +149,8 @@ pub(super) fn monitor<const N: usize>(m: &TransitionPlan, a: &TrackAnalysis, b: 
     let decay = m.reverb.map_or(0.0, |r| 10f64.powf(-6.0 * STEP as f64 / (1000.0 * f64::from(r.decay_s))));
     for i in 0..N {
         let t = start + i as i64 * STEP + STEP / 2;
-        let old = if t < m.out_fade_end_ms {
+        let out = outgoing(t as f64);
+        let old = if out > 0.0 {
             let time = if t < 0 { Some((m.out_start_ms + t) as f64) } else { deck_source_ms(m, false, t as f64) };
             match time {
                 Some(ms) => bands(tail, from, ms.round() as i64)?,
@@ -164,7 +166,6 @@ pub(super) fn monitor<const N: usize>(m: &TransitionPlan, a: &TrackAnalysis, b: 
         } else { [0.0; 3] };
         let progress = |start: i64, end: i64| ((t - start) as f64 / (end - start).max(1) as f64).clamp(0.0, 1.0);
         let (x, y) = gains(t as f64);
-        let out = fade(m.fade_curve, progress(m.out_fade_start_ms, m.out_fade_end_ms), true);
         let inc = fade(m.fade_curve, progress(m.in_fade_start_ms, m.in_fade_end_ms), false);
         let (l, r) = balance.shares(m, [old, new], [x / out.max(1e-6), y / inc.max(1e-6)]);
         let held = 1.0 / (out * out * l + inc * inc * r).max(1.0);

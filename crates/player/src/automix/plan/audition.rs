@@ -1377,6 +1377,16 @@ mod tests {
     }
 
     #[test]
+    fn forecast_hears_the_quiet_tail_until_its_own_fader_closes() {
+        let (mut m, a, mut b) = pair();
+        m.out_fade_end_ms = 10_000;
+        m.out_tail = Some(crate::types::Tail { db: -9.0, end_ms: 14_000 });
+        b.head.as_mut().unwrap().mids.fill(240);
+        let [_, mids, ..] = Records::new(&a, &b, false).unwrap().listen::<21>(&m, 10_000).unwrap();
+        assert!(mids[0] > mids[10] && mids[10] > mids[20] * 100.0);
+    }
+
+    #[test]
     fn switch_after_an_isolated_prelude_respects_the_gain_ceiling_and_any_singing() {
         let (m, mut a, mut b, room) = dry_switch();
         a.lufs = -36.0;
@@ -1594,6 +1604,12 @@ mod tests {
         assert_eq!(next.bass_swap, m.bass_swap);
         assert_eq!(next.out_start_ms, m.out_start_ms);
         assert!(fill(&a, &b, Room { max_len: 7_000, ..room }).is_none());
+        let mut sung = a.clone();
+        sung.vocal_end_ms = 42_200;
+        sung.tail.as_mut().unwrap().parts[VOICE * n + 196..VOICE * n + 211].fill(32);
+        let delayed = fill(&sung, &b, room).unwrap();
+        assert!(delayed.out_start_ms + delayed.in_delay_ms >= sung.vocal_end_ms);
+        assert_eq!(delayed.in_start_ms, next.in_start_ms);
         let parts = &mut b.head.as_mut().unwrap().parts;
         parts[VOICE * n + 47] = 30;
         assert!(fill(&a, &b, room).is_none());

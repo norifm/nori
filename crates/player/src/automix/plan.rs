@@ -1582,29 +1582,21 @@ fn apply_fade_filter(p: &mut TransitionPlan, a: Option<&TrackAnalysis>, b: Optio
 const KEY_CLASH: i32 = 3;
 
 pub fn plan(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_duration_ms: i64, in_duration_ms: i64, s: &AutoMixSettings) -> TransitionPlan {
-    planned(out, inc, out_duration_ms, in_duration_ms, s).0
-}
-
-/// Playback and shuffle must judge the same phrase, including the
-/// final beat correction, pickups, and room made for the first line.
-fn planned(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_duration_ms: i64, in_duration_ms: i64, s: &AutoMixSettings) -> (TransitionPlan, Option<Found>) {
+    // Only the selected pair gets a second search for an alternate phrase.
     let first = arrange(out, inc, out_duration_ms, in_duration_ms, s);
-    if s.style != MixStyle::Dj || !s.filter_effects || !s.bass_swap || s.max_transition_s <= 13.0 { return first; }
-    let (Some(a), Some(b), Some(found)) = (out, inc, first.1) else { return first };
+    if s.style != MixStyle::Dj || !s.filter_effects || !s.bass_swap || s.max_transition_s <= 13.0 { return first.0; }
+    let (Some(a), Some(b), Some(found)) = (out, inc, first.1) else { return first.0 };
     let room = Room::new(out, inc, out_duration_ms, in_duration_ms, s);
     if let Some(plan) = audition::verse::resolve(&first.0, a, b, room, s.match_loudness) {
-        return (plan, first.1);
+        return plan;
     }
     if let Some(next) = audition::density::compare(&first.0, a, b, room, s, found.loose) {
-        return next;
+        return next.0;
     }
     if let Some(next) = audition::verse::separate_parts(&first.0, a, b, room, s, found) {
-        return next;
+        return next.0;
     }
-    match audition::try_phrase(&first.0, a, b, room, s) {
-        Some((plan, found)) => (plan, Some(found)),
-        None => first,
-    }
+    audition::try_phrase(&first.0, a, b, room, s).map_or(first.0, |(plan, _)| plan)
 }
 
 /// One complete arrangement, including any late corrections to the
@@ -1672,7 +1664,9 @@ const OUT_OF_TUNE: f64 = 0.08;
 /// Compare finished mixes within one style. A DJ can also choose a
 /// clean handoff at the original tempos if both pulses are known.
 pub fn worth(out: &TrackAnalysis, inc: &TrackAnalysis, out_duration_ms: i64, in_duration_ms: i64, s: &AutoMixSettings) -> Option<f64> {
-    let (p, found) = planned(Some(out), Some(inc), out_duration_ms, in_duration_ms, s);
+    // Spend one full search per shuffle candidate. Alternate arrangements
+    // are reserved for playback, once the next song has been chosen.
+    let (p, found) = arrange(Some(out), Some(inc), out_duration_ms, in_duration_ms, s);
     if s.style == MixStyle::Dj && s.beat_match && !p.kind.beat_matched() {
         return audition::unaligned(&p, out, inc, s.match_loudness);
     }
