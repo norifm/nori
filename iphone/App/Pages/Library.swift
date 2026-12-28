@@ -4,6 +4,7 @@ import SwiftUI
 struct HomePage: View {
     @State private var page = PageModel(PageRef(kind: NORI_PAGE_HOME))
     @State private var offer: [String: Any]?
+    @State private var fadingOffer = false
     /// The support card is due (crates/ios/src/phone/signed.rs).
     @State private var support = false
     @Environment(\.scenePhase) private var phase
@@ -38,9 +39,12 @@ struct HomePage: View {
                 }
             } else if let offer, page.arg.isEmpty {
                 ContinueCard(offer: offer) { take in
+                    guard !fadingOffer else { return }
                     withAnimation(Theme.shared.motion) { self.offer = nil }
                     nori_ios_queue_offer_done(take ? 1 : 0)
                 }
+                .opacity(fadingOffer ? 0 : 1)
+                .allowsHitTesting(!fadingOffer)
             }
             if page.answered, page.waits == 0, page.arg.isEmpty, !page.sections.contains(where: { $0.key != "mixes" }) {
                 if page.raw["refused"] as? Bool == true, !Nori.shared.rules.account {
@@ -49,7 +53,8 @@ struct HomePage: View {
             }
         } lead: { EmptyView() }
         .task(id: "\(Nori.shared.changes.opened) \(phase == .active)") { await seekOffer() }
-        .onChange(of: Nori.shared.now.song?.key) { if offer != nil, nori_ios_queue_offer_stands() == 0 { withAnimation(Theme.shared.motion) { offer = nil } } }
+        .onChange(of: Nori.shared.now.song?.key) { checkOffer() }
+        .onChange(of: Nori.shared.now.playing) { checkOffer() }
         .onChange(of: Nori.shared.changes.settings) { page.reload() }
         // The network went, or they gave meanwhile.
         .onChange(of: [Nori.shared.networks, Nori.shared.support.count]) { if support { Task { _ = await seekSupport() } } }
@@ -63,6 +68,19 @@ struct HomePage: View {
         if arg != page.arg { page.other(arg) }
     }
 
+    private func checkOffer() {
+        guard offer != nil, !fadingOffer, nori_ios_queue_offer_stands() == 0 else { return }
+        // Keep the full slot until playback has faded the card out.
+        withAnimation(Theme.shared.fadeOut) {
+            fadingOffer = true
+        } completion: {
+            guard fadingOffer else { return }
+            let stage = Stage.shared
+            withAnimation(Theme.shared.move(1 - stage.fadeOutMs / stage.moveMs)) { offer = nil }
+            fadingOffer = false
+        }
+    }
+
     /// The support card, or the queue left: as the server last answered first, then as it answers now.
     private func seekOffer() async {
         guard phase == .active, Nori.shared.stage == .open else { return }
@@ -73,6 +91,7 @@ struct HomePage: View {
         let kept = await offMain { takenJSON(nori_ios_queue_offer_kept()) as? [String: Any] }
         if offer == nil { offer = kept }
         let found = await offMain { takenJSON(nori_ios_queue_offer()) as? [String: Any] }
+        if found != nil { fadingOffer = false }
         withAnimation(Theme.shared.motion) { offer = found }
     }
 
@@ -94,6 +113,8 @@ struct HomeCard<Art: View, Words: View, Step: View>: View {
     @ViewBuilder let words: Words
     @ViewBuilder let step: Step
     @State private var away: CGFloat = 0
+    @State private var width: CGFloat = 0
+    @State private var leaving = false
     @Environment(\.look) private var look
 
     var body: some View {
@@ -117,15 +138,26 @@ struct HomeCard<Art: View, Words: View, Step: View>: View {
         }
         .clipShape(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
         .held(tap: { done(true) })
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .offset(x: away)
-        .gesture(DragGesture(minimumDistance: 16).onChanged { g in if abs(g.translation.width) > abs(g.translation.height) { away = g.translation.width } }.onEnded { g in
-            let off = abs(g.predictedEndTranslation.width) > 180
-            withAnimation(Theme.shared.settle()) { away = off ? (g.translation.width > 0 ? 600 : -600) : 0 }
-            if off { done(false) }
+        .allowsHitTesting(!leaving)
+        .gesture(DragGesture(minimumDistance: 16, coordinateSpace: .global).onChanged { g in
+            if abs(g.translation.width) > abs(g.translation.height) { away = g.translation.width }
+        }.onEnded { g in
+            let end = g.predictedEndTranslation
+            guard away != 0, abs(end.width) > max(180, abs(end.height)), end.width * away > 0 else {
+                withAnimation(Theme.shared.settle()) { away = 0 }
+                return
+            }
+            leaving = true
+            // Finish crossing the edge before the shelves take the card's place.
+            let distance = max(abs(away), width + 2 * Space.gutter)
+            withAnimation(Theme.shared.moves ? Theme.shared.fadeOut : nil) {
+                away = away > 0 ? distance : -distance
+            } completion: { done(false) }
         })
         .padding(.horizontal, Space.gutter)
         .padding(.top, 16)
-        .transition(.opacity.combined(with: .scale(scale: 0.94)))
     }
 }
 
@@ -150,6 +182,7 @@ struct ContinueCard: View {
             Glyph(Iconoir.playSolid, 16)
             Text(Say.resume)
         }
+        .transition(.opacity)
     }
 }
 
@@ -172,6 +205,7 @@ struct SupportCard: View {
             Text(Say.supportTitle)
             Glyph(Iconoir.navArrowRight, 16)
         }
+        .transition(.opacity.combined(with: .scale(scale: 0.94)))
     }
 }
 

@@ -1,7 +1,7 @@
 // A page's newer answer replacing what it showed (Android's `itemMotion`): kept items move to their new
 // places, new ones fade in, gone ones fade out. nori's Motion setting (the `still` class) makes each direct.
 import { flip } from "svelte/animate";
-import { fade, fly } from "svelte/transition";
+import { fade, fly, slide } from "svelte/transition";
 import { ask } from "../rpc";
 
 /** nori's Motion setting asks for less. */
@@ -46,6 +46,13 @@ export const come = (node: Element) => fade(node, { duration: still() ? 0 : moti
 
 /** `out:go` on the same element: it fades out, quicker than it came. */
 export const go = (node: Element) => fade(node, { duration: still() ? 0 : motion.fadeOutMs });
+
+/** Keep the slot full while its contents fade with `out:go`, then close the gap. */
+export const foldAfterFade = (node: Element) => still() ? { duration: 0 } : slide(node, {
+  delay: motion.fadeOutMs,
+  duration: motion.moveMs - motion.fadeOutMs,
+  easing: moveEase,
+});
 
 /** `in:rise` / `out:lift` on a count that changed: the new one comes up from below as the old one rises
  * and fades; with nori's Motion setting asking for less, it changes in place. */

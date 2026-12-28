@@ -791,6 +791,7 @@ export global Motion {
     in property <bool> reduced;
     in property <duration> move;
     in property <duration> fade-in;
+    in property <duration> fade-out;
     in property <duration> page;
     in property <length> page-shift;
     // The compositor draws both pages during a change.
@@ -14792,16 +14793,33 @@ export component AppWindow inherits Window {
                             }
                             // The queue another device left, offered as Spotify offers to carry on here: a card on
                             // raised paper, the song, where it stands, Resume and a close.
-                            if root.offer-shown: HorizontalLayout {
-                                padding-left: home.gutter;
-                                padding-right: home.gutter;
-                                padding-bottom: 24px;
-                                alignment: start;
-                                // Three of the shelves' columns wide, on their grid, and as they are while the sidebar slides.
-                                property <length> room: parent.width - 2 * home.gutter;
-                                Rectangle {
-                                    width: min(3 * root.shelf-side + 2 * Frame.gap, parent.room);
+                            // Keep the plate at full height until it has faded or crossed the page edge.
+                            // Only its slot folds up, so the shelves move without clipping the plate.
+                            offer-slot := Rectangle {
+                                property <length> span: min(3 * root.shelf-side + 2 * Frame.gap, self.width - 2 * home.gutter);
+                                property <length> shift;
+                                property <bool> swiped;
+                                property <bool> shown: root.offer-shown;
+                                changed shown => {
+                                    if self.shown {
+                                        self.swiped = false;
+                                        self.shift = 0px;
+                                    }
+                                }
+                                height: self.shown ? 124px + 24px : 0px;
+                                animate height { enabled: !Motion.reduced && !self.shown; delay: Motion.fade-out; duration: Motion.move - Motion.fade-out; easing: Curves.move; }
+                                if offer-slot.height > 0px: plate := Rectangle {
+                                    x: home.gutter + offer-slot.shift;
+                                    y: 0px;
+                                    width: offer-slot.span;
                                     height: 124px;
+                                    opacity: root.offer-shown || offer-slot.swiped ? 1 : 0;
+                                    animate opacity { enabled: !Motion.reduced; duration: Motion.fade-out; easing: ease-out; }
+                                    animate x {
+                                        enabled: !Motion.reduced && !drag.held && (offer-slot.swiped || drag.returning);
+                                        duration: Motion.fade-out;
+                                        easing: offer-slot.swiped ? ease-in : ease-out;
+                                    }
                                     border-radius: 18px;
                                     clip: true;
                                     background: Theme.panel;
@@ -14816,6 +14834,38 @@ export component AppWindow inherits Window {
                                         x: 0;
                                         width: parent.height;
                                         background: @linear-gradient(90deg, Theme.panel.with-alpha(0) 55%, Theme.panel 100%);
+                                    }
+                                    drag := TouchArea {
+                                        enabled: root.offer-shown;
+                                        property <length> start;
+                                        property <bool> held;
+                                        property <bool> returning;
+                                        pointer-event(e) => {
+                                            if e.kind == PointerEventKind.cancel && self.held {
+                                                self.held = false;
+                                                self.returning = true;
+                                                offer-slot.shift = 0px;
+                                            } else if e.button == PointerEventButton.left && e.kind == PointerEventKind.down {
+                                                self.returning = false;
+                                                self.start = self.absolute-position.x + self.mouse-x - offer-slot.shift;
+                                                self.held = true;
+                                            } else if e.button == PointerEventButton.left && e.kind == PointerEventKind.up && self.held {
+                                                self.held = false;
+                                                if abs(offer-slot.shift) >= 0.3 * plate.width {
+                                                    offer-slot.swiped = true;
+                                                    offer-slot.shift = offer-slot.shift > 0px ? home.width : -plate.width - home.gutter;
+                                                    root.dismiss-offer();
+                                                } else {
+                                                    self.returning = true;
+                                                    offer-slot.shift = 0px;
+                                                }
+                                            }
+                                        }
+                                        moved => {
+                                            if self.held {
+                                                offer-slot.shift = self.absolute-position.x + self.mouse-x - self.start;
+                                            }
+                                        }
                                     }
                                     VerticalLayout {
                                         x: parent.height + 6px;
@@ -14875,6 +14925,10 @@ export component AppWindow inherits Window {
                                                 }
                                                 TouchArea {
                                                     mouse-cursor: pointer;
+                                                    enabled: root.offer-shown;
+                                                    accessible-role: button;
+                                                    accessible-label: L10n.t("Resume");
+                                                    accessible-action-default => { if self.enabled { root.take-offer(); } }
                                                     clicked => { root.take-offer(); }
                                                 }
                                             }
@@ -14888,7 +14942,7 @@ export component AppWindow inherits Window {
                                         size: 40px;
                                         icon: 18px;
                                         ink: Theme.text.with-alpha(0.6);
-                                        clicked => { root.dismiss-offer(); }
+                                        clicked => { if root.offer-shown { root.dismiss-offer(); } }
                                     }
                                 }
                             }

@@ -125,28 +125,39 @@ fun HomeScreen(actions: ActionsViewModel, settings: dev.nori.music.app.vm.Settin
             ui.filterError?.let { message ->
                 item(key = "filter-error") { Text(message, Modifier.padding(Space.gutter), color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
-            // The card stays in the list while it goes: taken or turned down, it fades and settles back as its
-            // room folds away and the page below rises into it. Arriving, it is simply there. Taken, the queue
-            // starts once the card has gone: starting playback holds the main thread for a few frames, which
-            // would cut the card's leaving short.
+            // Keep the last offer through the fade. Resume still starts after the exit so starting
+            // playback cannot stall it midway through a frame.
             if (offer != null) shownOffer[0] = offer
             shownOffer[0]?.let { o ->
                 item(key = "offer") {
-                    var taking by remember(o) { mutableStateOf(false) }
-                    val shown = remember { androidx.compose.animation.core.MutableTransitionState(true) }
-                    shown.targetState = offer != null && !taking
-                    if (taking && shown.isIdle && !shown.currentState) LaunchedEffect(o) { vm.takeOffer() }
-                    androidx.compose.animation.AnimatedVisibility(
-                        shown,
-                        enter = androidx.compose.animation.EnterTransition.None,
-                        exit = AppMotion.shrink() + androidx.compose.animation.scaleOut(AppMotion.move(), targetScale = 0.94f),
-                    ) {
-                        // Flicked away to either side, it is turned down, as its cross does: the room it leaves folds away after.
-                        androidx.compose.runtime.key(o) {
-                            val swipe = androidx.compose.material3.rememberSwipeToDismissBoxState(
-                                confirmValueChange = { it != androidx.compose.material3.SwipeToDismissBoxValue.Settled && run { vm.dismissOffer(); true } },
-                            )
-                            androidx.compose.material3.SwipeToDismissBox(swipe, backgroundContent = {}) {
+                    androidx.compose.runtime.key(o) {
+                        var taking by remember { mutableStateOf(false) }
+                        var swiped by remember { mutableStateOf(false) }
+                        val shown = remember { androidx.compose.animation.core.MutableTransitionState(offer != null) }
+                        shown.targetState = offer != null && !taking
+                        if (taking && shown.isIdle && !shown.currentState) LaunchedEffect(o) { vm.takeOffer() }
+                        // Let the whole card fade before the next shelf reaches it. A completed
+                        // swipe has already cleared the space, so the shelf can move at once.
+                        val delay = if (swiped) 0 else stage.fadeOutMs
+                        val fold = androidx.compose.animation.shrinkVertically(
+                            animationSpec = if (AppMotion.reduce) androidx.compose.animation.core.snap(delay)
+                            else androidx.compose.animation.core.tween(stage.moveMs - delay, delay, AppMotion.Ease),
+                            shrinkTowards = androidx.compose.ui.Alignment.Top,
+                            clip = false,
+                        )
+                        androidx.compose.animation.AnimatedVisibility(
+                            shown, enter = androidx.compose.animation.EnterTransition.None,
+                            exit = if (swiped) fold else AppMotion.vanish() + fold,
+                        ) {
+                            androidx.compose.material3.SwipeToDismissBox(
+                                state = androidx.compose.material3.rememberSwipeToDismissBoxState(),
+                                backgroundContent = {},
+                                gesturesEnabled = shown.targetState,
+                                onDismiss = {
+                                    swiped = true
+                                    vm.dismissOffer()
+                                },
+                            ) {
                                 QueueOfferCard(o, actions, { taking = true }, vm::dismissOffer)
                             }
                         }
