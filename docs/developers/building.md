@@ -812,12 +812,11 @@ Windows scans an unsigned download it has not seen before in full before Explore
 SmartScreen warns of an unknown publisher. A published release's `nori-desktop.exe` and `nori-cli.exe`
 are signed by SignPath Foundation's free certificate for open-source projects:
 
-1. `release.yml` asks `host-release.yml` to sign (`sign`). The Windows worker compiles with
-   `--compile-into build/unsigned` and uploads both executables as the `unsigned-windows-x86_64`
-   artifact.
+1. `release.yml` asks `host-release.yml` to sign (`sign`). Its `windows-compile` job uploads both executables
+   as the `unsigned-windows-x86_64` artifact.
 2. `signpath/github-action-submit-signing-request` sends it to SignPath. An approver approves the signing
    request on signpath.io while the job waits, for up to 40 minutes.
-3. The signed executables come back to `build/signed`, and `--package-only --binaries build/signed`
+3. The signed executables come back to `build/binaries`, and `--package-only --binaries build/binaries`
    zips and checks them.
 
 Signing runs only while the repository has the `SIGNPATH_ORGANIZATION_ID` variable and the
@@ -1025,6 +1024,13 @@ Only Xcode compiles the asset catalog and describes the app's intents to Shortcu
 intent's name, title or parameters, run `tools/iphone.sh compiled` on a Mac and commit the result. The Linux build
 stops when the intents are out of date.
 SwiftUI's own macros, such as `@Entry` and `#Preview`, also come only with Xcode. Don't use them.
+
+### Windows builds
+
+`windows-compile` in `host-release.yml` compiles the Windows apps on Linux with
+[cargo-xwin](https://github.com/rust-cross/cargo-xwin), in about half the time a Windows runner takes. It uses
+Microsoft's SDK, with clang and lld in place of Microsoft's compiler and linker. A Windows runner then makes the
+installer, checks the packages and starts both apps.
 
 ### Caches
 

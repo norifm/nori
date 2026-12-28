@@ -64,6 +64,119 @@ jobs:
           overwrite: true
           path: build/host-release/macos-${{ matrix.arch }}/*
           if-no-files-found: error
+  # Linux compiles the Windows clients in half a Windows runner's time. `windows` below packages and runs them.
+  windows-compile:
+    timeout-minutes: 60
+    runs-on: ubuntu-24.04
+    outputs:
+      commit: ${{ steps.source.outputs.commit }}
+      artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+    env:
+      CARGO_INCREMENTAL: '0'
+      XWIN_ARCH: x86_64
+    steps:
+      - name: The Support page's service is set
+        run: |
+          test -n "$NORI_SUPPORT_URL" && test -n "$NORI_STRIPE_KEY" ||
+            { echo "::error::Set the repository variables NORI_SUPPORT_URL and NORI_STRIPE_KEY: without them the apps have no Support page"; exit 1; }
+      - uses: actions/checkout@v7
+        id: source
+        with:
+          ref: ${{ inputs.source }}
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: release-tooling
+      - uses: ./release-tooling/.github/actions/apt
+        with:
+          packages: clang lld llvm nasm
+      - name: Install Rust
+        run: |
+          rustup update stable --no-self-update && rustup default stable
+          rustup target add x86_64-pc-windows-msvc
+          echo "RUSTC_WRAPPER=$PWD/release-tooling/tools/sccache.sh" >> "$GITHUB_ENV"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-xwin@0.25.0
+      # Microsoft's servers take ten minutes to send it. Change the key to fetch a newer one.
+      - id: sdk
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/cargo-xwin
+          key: windows-sdk-0.25.0
+      - name: Download the Windows SDK
+        if: steps.sdk.outputs.cache-hit != 'true'
+        run: cargo xwin cache xwin
+      - uses: actions/cache/save@v6
+        if: steps.sdk.outputs.cache-hit != 'true' && github.ref == 'refs/heads/master'
+        with:
+          path: ~/.cache/cargo-xwin
+          key: windows-sdk-0.25.0
+      - name: Stamp the version
+        if: inputs.version != ''
+        run: tools/bump-version.sh "${{ inputs.version }}"
+      - name: Compile the clients
+        run: |
+          mkdir -p build/compiled
+          release-tooling/tools/host-release.sh --native --no-test --workspace "$PWD" --platform windows-x86_64 --compile-into "$PWD/build/compiled"
+      # SignPath signs what is in this artifact: the two executables alone.
+      - uses: actions/upload-artifact@v7
+        id: unsigned
+        with:
+          name: unsigned-windows-x86_64
+          overwrite: true
+          path: build/compiled/*.exe
+          if-no-files-found: error
+      # The executables' PDBs, for reading a user's hang or crash dump; not in the packages.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: symbols-windows-x86_64
+          overwrite: true
+          path: build/symbols/*.pdb
+          if-no-files-found: error
+  windows:
+    needs: windows-compile
+    timeout-minutes: 60
+    runs-on: windows-2025
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # What was compiled, should a branch have moved since.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.windows-compile.outputs.commit }}
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: release-tooling
+      - name: Stamp the version
+        if: inputs.version != ''
+        run: tools/bump-version.sh "${{ inputs.version }}"
+      - uses: actions/download-artifact@v8
+        with:
+          name: unsigned-windows-x86_64
+          path: build/binaries
+      - if: ${{ inputs.sign && vars.SIGNPATH_ORGANIZATION_ID != '' }}
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: nori
+          signing-policy-slug: release-signing
+          github-artifact-id: ${{ needs.windows-compile.outputs.artifact-id }}
+          wait-for-completion: true
+          # An approver has until the job's own timeout to approve the release.
+          wait-for-completion-timeout-in-seconds: 2400
+          output-artifact-directory: build/binaries
+      - name: Package and verify the clients
+        run: release-tooling/tools/host-release.sh --native --workspace "$PWD" --platform windows-x86_64 --package-only --binaries "$PWD/build/binaries" --output build/host-release
+      - uses: actions/upload-artifact@v7
+        with:
+          name: host-windows-x86_64
+          overwrite: true
+          path: build/host-release/windows-x86_64/*
+          if-no-files-found: error
   build:
     timeout-minutes: 90
     strategy:
@@ -74,12 +187,7 @@ jobs:
             platform: linux-x86_64
           - runner: ubuntu-22.04-arm
             platform: linux-aarch64
-          - runner: windows-2025
-            platform: windows-x86_64
     runs-on: ${{ matrix.runner }}
-    defaults:
-      run:
-        shell: bash
     env:
       RUSTC_WRAPPER: ''
       CARGO_INCREMENTAL: '0'
@@ -95,82 +203,29 @@ jobs:
         with:
           ref: ${{ github.workflow_sha }}
           path: release-tooling
-      - if: runner.os == 'Linux'
-        uses: ./release-tooling/.github/actions/apt
+      - uses: ./release-tooling/.github/actions/apt
         with:
           packages: libasound2-dev libasound2-plugins libfontconfig1-dev libfreetype6-dev libegl1-mesa-dev libgl1-mesa-dev libwayland-dev libxkbcommon-dev libx11-dev libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev dpkg-dev file squashfs-tools zstd flatpak librsvg2-bin imagemagick
       - name: Install appimagetool
-        if: startsWith(matrix.platform, 'linux-')
         run: sudo release-tooling/tools/host-release/appimagetool.sh
       - name: Install Rust
         run: |
           rustup update stable --no-self-update && rustup default stable
-          # Checks the generated interface on every core; Windows cannot run a shell script as a wrapper.
-          if [[ $RUNNER_OS == Windows ]]; then
-            rustc -O release-tooling/tools/host-release/rustc-wrapper.rs -o "$RUNNER_TEMP/rustc-wrapper.exe"
-            echo "RUSTC_WRAPPER=$RUNNER_TEMP/rustc-wrapper.exe" >> "$GITHUB_ENV"
-          else
-            echo "RUSTC_WRAPPER=$PWD/release-tooling/tools/sccache.sh" >> "$GITHUB_ENV"
-          fi
+          echo "RUSTC_WRAPPER=$PWD/release-tooling/tools/sccache.sh" >> "$GITHUB_ENV"
       - name: Stamp the version
         if: inputs.version != ''
         run: tools/bump-version.sh "${{ inputs.version }}"
-      # Dependencies only; the clients are optimized again for every version. The Linux runners compile the
-      # dependencies in about the time a cache takes, and theirs pushed others out of the repository's 10 GB.
-      - uses: Swatinem/rust-cache@v2
-        if: "!startsWith(matrix.platform, 'linux-')"
-        with:
-          cache-bin: false
-          key: host-${{ matrix.platform }}
-          save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: Build, package and verify clients
-        if: ${{ !(inputs.sign && matrix.platform == 'windows-x86_64' && vars.SIGNPATH_ORGANIZATION_ID != '') }}
         env:
           TARGET_PLATFORM: ${{ matrix.platform }}
         run: |
           release-tooling/tools/host-release.sh --native --no-test --workspace "$PWD" --platform "$TARGET_PLATFORM" --output build/host-release
-      # Signed: compiled, the executables signed by SignPath, then packaged and verified.
-      - name: Compile the Windows clients to sign
-        if: ${{ inputs.sign && matrix.platform == 'windows-x86_64' && vars.SIGNPATH_ORGANIZATION_ID != '' }}
-        run: |
-          mkdir -p build/unsigned
-          release-tooling/tools/host-release.sh --native --workspace "$PWD" --platform windows-x86_64 --compile-into "$PWD/build/unsigned"
-      - id: unsigned
-        if: ${{ inputs.sign && matrix.platform == 'windows-x86_64' && vars.SIGNPATH_ORGANIZATION_ID != '' }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: unsigned-windows-x86_64
-          path: build/unsigned/*.exe
-          if-no-files-found: error
-      - if: ${{ inputs.sign && matrix.platform == 'windows-x86_64' && vars.SIGNPATH_ORGANIZATION_ID != '' }}
-        uses: signpath/github-action-submit-signing-request@v3
-        with:
-          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
-          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
-          project-slug: nori
-          signing-policy-slug: release-signing
-          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
-          wait-for-completion: true
-          # An approver has until the job's own timeout to approve the release.
-          wait-for-completion-timeout-in-seconds: 2400
-          output-artifact-directory: build/signed
-      - name: Package and verify the signed Windows clients
-        if: ${{ inputs.sign && matrix.platform == 'windows-x86_64' && vars.SIGNPATH_ORGANIZATION_ID != '' }}
-        run: release-tooling/tools/host-release.sh --native --workspace "$PWD" --platform windows-x86_64 --package-only --binaries "$PWD/build/signed" --output build/host-release
       - uses: actions/upload-artifact@v7
         with:
           name: host-${{ matrix.platform }}
           overwrite: true
           path: build/host-release/${{ matrix.platform }}/*
           if-no-files-found: error
-      # The Windows executables' PDBs, for reading a user's hang or crash dump; not in the packages.
-      - if: matrix.platform == 'windows-x86_64'
-        uses: actions/upload-artifact@v7
-        with:
-          name: symbols-windows-x86_64
-          overwrite: true
-          path: build/symbols/*.pdb
-          if-no-files-found: warn
   # Beside the packages, not before them: a debug build shares nothing with the shipping one.
   test:
     timeout-minutes: 45
@@ -208,7 +263,7 @@ jobs:
       - name: Test the Linux clients
         run: release-tooling/tools/host-release.sh --native --workspace "$PWD" --platform "${{ matrix.platform }}" --test-only
   publish:
-    needs: [macos, build, test]
+    needs: [macos, windows, build, test]
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.release != '' }}
     runs-on: ubuntu-22.04
     permissions:
