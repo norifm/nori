@@ -18,43 +18,43 @@ jobs:
       - id: flake
         run: |
           nix flake check --no-build
-          checks=$(nix eval --json .#checks.x86_64-linux --apply 'builtins.attrNames')
+          checks=$(nix eval --json .#checks.x86_64-linux --apply '
+            checks: map (name: {
+              check = name;
+              hash = builtins.hashString "sha256" checks.${name}.drvPath;
+            }) (builtins.attrNames checks)
+          ')
           echo "checks=$checks" >> "$GITHUB_OUTPUT"
 
   # Build every check on its own runner. The desktop and CLI builds otherwise compete for four cores.
   build:
+    name: build (${{ matrix.check }})
     needs: evaluate
     strategy:
       fail-fast: false
       matrix:
-        check: ${{ fromJSON(needs.evaluate.outputs.checks) }}
+        include: ${{ fromJSON(needs.evaluate.outputs.checks) }}
     timeout-minutes: 120
     runs-on: ubuntu-24.04
     env:
       CHECK: .#checks.x86_64-linux.${{ matrix.check }}
+      CACHE_KEY: nix-${{ matrix.check }}-${{ matrix.hash }}
     steps:
+      # No job uses the package. Remember the successful build of this exact derivation,
+      # including its dependencies and install checks. Manual runs always rebuild.
+      - id: cache
+        if: github.event_name != 'workflow_dispatch'
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/nix-checked
+          key: ${{ env.CACHE_KEY }}
+          lookup-only: true
       - uses: actions/checkout@v7
+        if: steps.cache.outputs.cache-hit != 'true'
         with:
           persist-credentials: false
       - uses: cachix/install-nix-action@v32
-      - id: package
-        run: |
-          out=$(nix eval --raw "$CHECK.outPath")
-          echo "out=$out" >> "$GITHUB_OUTPUT"
-          name=${out##*/}
-          echo "key=nix-${CHECK##*.}-${name%%-*}" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache/restore@v6
-        id: cache
-        with:
-          path: .nix-cache
-          key: ${{ steps.package.outputs.key }}
-      # Nix can fetch the desktop and CLI runtime libraries from the public binary cache.
-      - name: Restore the package and its runtime dependencies
-        if: steps.cache.outputs.cache-hit == 'true'
-        run: |
-          if ! (xargs -r nix-store --realise < .nix-cache/references && nix-store --import < .nix-cache/package); then
-            echo "::warning::Could not restore the Nix package. Building it locally."
-          fi
+        if: steps.cache.outputs.cache-hit != 'true'
       # The runner starts with an empty store. Keep Skia across Nori-only changes.
       - id: skia
         if: matrix.check == 'nori-desktop' && steps.cache.outputs.cache-hit != 'true'
@@ -74,17 +74,11 @@ jobs:
             out=$(nix build -L --no-link --print-out-paths "$CHECK.skia")
             nix-store --export "$out" > .nix-skia
           fi
-      - run: nix build -L --no-link "$CHECK"
-      - name: Export the checked package
+      - name: Build and check the package
         if: steps.cache.outputs.cache-hit != 'true'
-        env:
-          OUT: ${{ steps.package.outputs.out }}
-        run: |
-          mkdir -p .nix-cache
-          nix-store --query --references "$OUT" | awk -v self="$OUT" '$0 != self' > .nix-cache/references
-          nix-store --export "$OUT" > .nix-cache/package
+        run: nix build -L --no-link --print-out-paths "$CHECK" > "$RUNNER_TEMP/nix-checked"
       - uses: actions/cache/save@v6
-        if: steps.cache.outputs.cache-hit != 'true'
+        if: steps.cache.outputs.cache-hit != 'true' && github.event_name != 'workflow_dispatch'
         with:
-          path: .nix-cache
-          key: ${{ steps.package.outputs.key }}
+          path: ${{ runner.temp }}/nix-checked
+          key: ${{ env.CACHE_KEY }}

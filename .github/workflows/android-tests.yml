@@ -67,6 +67,7 @@ jobs:
         with:
           targets: ''
           ndk: false
+          prebuilt-bindings: true
       - name: Prepare resources while waiting for Kotlin bindings
         id: bindings
         shell: bash
@@ -91,14 +92,15 @@ jobs:
             tools/with-resource.py build ./gradlew -x :core:uniffiBindgen -PrustTargets=x86_64 -PrustJniLibs="$RUNNER_TEMP/core" "$@" 2>&1 |
               tee -a "$RUNNER_TEMP/nori-android-build.log"
           }
-          gradle :app:compileDebugKotlin
+          # Kotlin and both dex merges can finish before the JNI files arrive.
+          gradle :app:compileDebugKotlin :app:mergeLibDexDebug :app:mergeProjectDexDebug
           wait "$core"
           gradle :app:assembleDebug
       - uses: actions/upload-artifact@v7
         with:
           name: android-apk-debug
           path: android/app/build/outputs/apk/debug/app-debug.apk
-          compression-level: 0
+          compression-level: 1
           if-no-files-found: error
           overwrite: true
           retention-days: 1
@@ -151,7 +153,8 @@ jobs:
             fi
             time tools/test-avd.sh
             sudo chmod a+rw /dev/kvm
-            time NORI_EMULATOR_BOOT_TIMEOUT=300 tools/emulator.sh nori-test
+            # The job tears down the device before the local two-hour idle timer could fire.
+            time NORI_EMULATOR_IDLE_MINUTES=0 NORI_EMULATOR_BOOT_TIMEOUT=300 tools/emulator.sh nori-test
           '
       - name: Compile the accessibility helper while the emulator boots
         run: |

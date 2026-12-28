@@ -12,7 +12,10 @@ import sys
 
 CHECKS = ".github/workflows/checks.yml"
 # These actions have a single consumer in Checks, or run only during releases.
-SCOPED_ACTIONS = (".github/actions/android-toolchain/", ".github/actions/web-toolchain/", ".github/actions/release-key/")
+SCOPED_ACTIONS = (
+    ".github/actions/android-toolchain/", ".github/actions/web-toolchain/", ".github/actions/release-key/",
+    ".github/actions/dist-cache/", ".github/actions/dist-cache-save/",
+)
 EVERYWHERE = (
     "Cargo.", "vendor/", "wit/", ".cargo/", ".config/", ".github/actions/", CHECKS,
     "tools/affected.py", "tools/ci_checks.py", "tools/ci-mtime.py", "tools/ci-target.sh", "tools/ci-sweep.py", "tools/tested.py",

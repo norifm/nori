@@ -21,11 +21,12 @@ def git(*args):
 class Checks(unittest.TestCase):
     def plan(self, *paths):
         dirs = {f"crates/{name}/": f"nori-{name}" for name in
-                ("engine", "host", "desktop", "android", "ios", "web", "cli", "testdir")}
+                ("engine", "host", "desktop", "desktop-ui", "android", "ios", "web", "cli", "testdir")}
         users = {crate: set() for crate in dirs.values()}
         users["nori-engine"] = {"nori-host", "nori-android"}
         users["nori-host"] = {"nori-ios", "nori-desktop", "nori-web"}
         users["nori-testdir"] = {"nori-engine"}
+        users["nori-desktop-ui"] = {"nori-desktop"}
         return select(paths, dirs, users)
 
     def test_testdir_checks_do_not_change_its_library(self):
@@ -42,6 +43,15 @@ class Checks(unittest.TestCase):
         jobs = {"rust", "clippy", "web"}
         self.assertEqual(runner_jobs(*self.plan("web/compress.sh", "crates/cli/src/main.rs")), (jobs, False))
 
+    def test_desktop_keeps_workspace_clippy_and_runs_repository_tests_in_changes(self):
+        for path in ["crates/desktop/src/main.rs", "crates/desktop-ui/ui/root.slint"]:
+            with self.subTest(path=path):
+                self.assertEqual(runner_jobs(*self.plan(path, "web/src/app.ts")),
+                                 ({"desktop", "clippy", "web"}, True))
+                self.assertEqual(runner_jobs(*self.plan(path, "crates/cli/src/main.rs")),
+                                 ({"desktop", "clippy", "rust"}, False))
+                self.assertEqual(runner_jobs(*self.plan(path, "Cargo.lock")), (CLIENT_JOBS, False))
+
     def test_docs_and_forms_do_not_build_clients(self):
         forms = [".github/ISSUE_TEMPLATE/bug-report.yml", ".github/pull_request_template.md"]
         self.assertEqual(self.plan(*forms, "AGENTS.md", "crates/README.md", "docs/developers/testing.md")[0], set())
@@ -51,7 +61,7 @@ class Checks(unittest.TestCase):
         self.assertEqual(tests, {"nori-cli", "nori-testdir"})
 
     def test_full_build_for_shared_inputs_or_missing_comparison(self):
-        for path in ["Cargo.lock", ".github/workflows/checks.yml", ".github/actions/apt/action.yml",
+        for path in ["Cargo.lock", ".github/workflows/checks.yml", ".github/actions/unknown/action.yml",
                      "tools/ci_checks.py", "tools/ci-mtime.py", "tools/ci-target.sh", "tools/ci-sweep.py"]:
             with self.subTest(path=path):
                 self.assertEqual(self.plan(path), (CLIENT_JOBS, None))
@@ -64,14 +74,31 @@ class Checks(unittest.TestCase):
             ".github/workflows/prepare-release.yml": set(),
             ".github/workflows/caches.yml": set(),
             ".github/actions/release-key/action.yml": set(),
+            ".github/actions/dist-cache/action.yml": set(),
+            ".github/actions/dist-cache-save/action.yml": set(),
             ".github/workflows/nix.yml": {"nix"},
             ".github/workflows/android-tests.yml": {"android"},
             ".github/actions/android-toolchain/install.sh": {"android"},
             ".github/actions/web-toolchain/action.yml": {"web"},
+            ".github/actions/wait-artifacts.sh": {"android"},
         }.items():
             with self.subTest(path=path):
                 self.assertEqual(self.plan(path)[0], jobs)
                 self.assertEqual(self.plan(path, "crates/cli/src/main.rs")[0], jobs | {"rust", "clippy"})
+
+    def test_runner_inputs_keep_full_rust_coverage_and_unrelated_jobs(self):
+        for path, jobs in {
+            ".config/nextest.toml": {"rust", "desktop", "windows"},
+            ".github/actions/nextest.sh": {"rust", "desktop", "windows"},
+            ".github/actions/apt/action.yml": {"rust", "clippy", "desktop", "web", "android"},
+            ".github/actions/apt/install.sh": {"rust", "clippy", "desktop", "web", "android"},
+            "tools/tested.py": {"rust"},
+        }.items():
+            with self.subTest(path=path):
+                self.assertEqual(self.plan(path), (jobs, None))
+                self.assertEqual(self.plan(path, "crates/desktop/src/main.rs", "flake.lock"),
+                                 (jobs | {"desktop", "clippy", "nix"}, None))
+                self.assertEqual(self.plan(path, "Cargo.lock"), (CLIENT_JOBS, None))
 
     def test_workflow_edits_keep_the_rest_of_the_pr(self):
         with tempfile.TemporaryDirectory() as work, chdir(work):

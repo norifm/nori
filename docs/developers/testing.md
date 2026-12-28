@@ -129,14 +129,14 @@ For example, editing `web/compress.sh` runs those checks and the web job. Editin
 For a full run or a change that reaches `nori-engine`, one runner takes the engine's integration tests,
 another the binaries and the other integration tests, and a third the library tests. Check all three
 results for the total.
-The second runner also runs the doctests, and on a pull request builds the examples. A push builds them on
-a fourth runner, with everything else the shared cache holds.
-Linux jobs share Cargo downloads and keep separate build directories.
+The second runner also runs the doctests and builds the examples. Each runner caches the targets
+it builds. Linux jobs share Cargo downloads. For desktop-only changes, the desktop job and workspace
+Clippy still run, and `changes` handles the repository tests.
 
-Changes to the flake or Nix packaging run each Linux flake check on its own runner. Nix can
-reuse a package when its store path matches exactly. The Rust jobs run Cargo integration tests,
-so changes under `crates/*/tests/` leave the two Nix packages unchanged. To build both
-packages locally, run `nix flake check`.
+Changes to the flake or Nix packaging evaluate the flake and check each Linux package separately.
+CI records successful builds by their exact Nix derivation. A manual run builds every package.
+The Rust jobs run Cargo integration tests, so changes under `crates/*/tests/` leave the two Nix
+packages unchanged. To build both packages locally, run `nix flake check`.
 
 - Desktop checks run the window and playback tests on X11 and Wayland, including touchpad
   scrolling on Wayland.

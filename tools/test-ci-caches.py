@@ -90,6 +90,45 @@ class CacheRetention(unittest.TestCase):
         ]
         self.assertCountEqual(stale(caches, now, closed={branch}), caches[:4])
 
+    def test_reclaim_deleted_candidates_and_the_retired_web_cache(self):
+        now = datetime.now(timezone.utc)
+        entries = [
+            dict(ref=ref, key=key, createdAt=now.isoformat(), lastAccessedAt=now.isoformat())
+            for ref, key in [
+                ("refs/heads/candidate/done", "cargo-web-build-Linux-ARM64-rust-a"),
+                ("refs/heads/master", "v0-rust-web-build-Linux-x64-rust-a"),
+                ("refs/heads/candidate/active", "cargo-web-build-Linux-ARM64-rust-a"),
+                ("refs/heads/master", "cargo-web-build-Linux-ARM64-rust-a"),
+            ]
+        ]
+        with patch("subprocess.check_output", return_value="refs/heads/candidate/active\n") as query:
+            self.assertEqual(policy["deleted_candidates"](entries[-1:]), set())
+            gone = policy["deleted_candidates"](entries)
+            query.assert_called_once()
+        self.assertCountEqual(stale(entries, now, gone), entries[:2])
+
+    def test_idle_candidates_expire_before_active_branches_and_master(self):
+        now = datetime.now(timezone.utc)
+        entries = []
+        for ref in ("refs/heads/candidate/bench", "refs/pull/42/merge", "refs/heads/master"):
+            for key in ("gradle-transforms-v2-a", "cargo-workspace-lib-Linux-X64-rust-a", "node-cache-Linux-x64-npm-a"):
+                created = (now - timedelta(hours=8)).isoformat()
+                entries.append(dict(ref=ref, key=key, createdAt=created, lastAccessedAt=created))
+        entries[0]["lastAccessedAt"] = now.isoformat()
+        self.assertCountEqual(stale(entries, now), entries[1:3])
+
+    def test_keep_each_architecture_and_shard_across_refreshes(self):
+        now = datetime.now(timezone.utc)
+        keys = [
+            "node-cache-Linux-x64-npm-a", "cargo-workspace-engine-Linux-X64-rust-a",
+            "node-cache-Linux-arm64-npm-a", "node-cache-Linux-x64-npm-b",
+            "cargo-workspace-test-Linux-X64-rust-a", "cargo-workspace-lib-Linux-X64-rust-a",
+            "cargo-workspace-engine-Linux-X64-rust-b",
+        ]
+        entries = [dict(ref="refs/heads/master", key=key, createdAt=(now - timedelta(minutes=len(keys) - i)).isoformat(),
+                        lastAccessedAt=now.isoformat()) for i, key in enumerate(keys)]
+        self.assertCountEqual(stale(entries, now), entries[:2])
+
     def test_only_older_copies_of_the_same_package_or_registry_expire(self):
         now = datetime.now(timezone.utc)
 
