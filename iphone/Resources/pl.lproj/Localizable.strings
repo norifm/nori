@@ -142,7 +142,6 @@
 "Albums" = "Albumy";
 "All" = "Wszystko";
 "All devices" = "Wszystkie urządzenia";
-"All devices in both groups, including offline devices, will get access to synced profiles and shared sign-ins." = "Wszystkie urządzenia z obu grup, także te offline, uzyskają dostęp do synchronizowanych profili i udostępnionych danych logowania.";
 "All pass" = "Wszechprzepustowy";
 "All plugins" = "Wszystkie wtyczki";
 "All time" = "Cały czas";
@@ -423,6 +422,7 @@
 "Evens out quiet and loud parts" = "Wyrównuje ciche i głośne fragmenty";
 "Every band goes back to 0 dB, and the pre-amp to automatic." = "Wszystkie pasma wrócą do 0 dB, a preamp do automatycznego.";
 "Every band is removed, and the pre-amp goes back to automatic." = "Wszystkie pasma zostaną usunięte, a preamp wróci do automatycznego.";
+"Every device in both groups, including offline ones, gets access to synced profiles and shared sign-ins. Update older apps to reconnect." = "Wszystkie urządzenia z obu grup, także te offline, uzyskają dostęp do synchronizowanych profili i udostępnionych danych logowania. Zaktualizuj starsze aplikacje, aby połączyły się ponownie.";
 "Every month" = "Co miesiąc";
 "Every song, at the download quality." = "Każdy utwór, w jakości pobierania.";
 "Everything" = "Wszystko";
@@ -670,6 +670,8 @@
 "Medium" = "Średnie";
 "Merge" = "Połącz";
 "Merge device groups with %@?" = "Połączyć grupy urządzeń z %@?";
+"Merge not confirmed. Check your devices before trying again." = "Nie potwierdzono połączenia grup. Sprawdź swoje urządzenia przed ponowną próbą.";
+"Merging device groups…" = "Łączenie grup urządzeń…";
 "Midnight" = "Północ";
 "Missing lyrics and the AutoEQ headphone list. Third-party lookups" = "Brakujące teksty i lista słuchawek AutoEQ. Zewnętrzne źródła";
 "Mixing" = "Miksowanie";
@@ -1293,7 +1295,6 @@
 "This code was already used." = "Ten kod został już użyty.";
 "This device" = "To urządzenie";
 "This device only" = "Tylko to urządzenie";
-"This device’s code" = "Kod tego urządzenia";
 "This iPhone" = "Ten iPhone";
 "This isn’t a .p12 certificate with its key." = "To nie jest certyfikat .p12 z kluczem.";
 "This isn’t a nori pairing code." = "To nie jest kod parowania nori.";
@@ -1366,6 +1367,7 @@
 "Update" = "Aktualizuj";
 "Update %1$@" = "Zaktualizuj %1$@";
 "Update Offline search first, under Library." = "Najpierw zaktualizuj Wyszukiwanie offline w Bibliotece.";
+"Update nori on %@ and reconnect it before merging." = "Zanim połączysz grupy, zaktualizuj nori na urządzeniu %@ i połącz je ponownie.";
 "Update nori on %@ to keep syncing." = "Zaktualizuj nori na urządzeniu %@, aby dalej synchronizować.";
 "Update nori on the other device." = "Zaktualizuj nori na drugim urządzeniu.";
 "Update nori to keep syncing." = "Zaktualizuj nori, aby dalej synchronizować.";

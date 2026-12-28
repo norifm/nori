@@ -2618,8 +2618,12 @@ pub fn merge_groups(name: &str) -> String {
     tr("Merge device groups with %1$s?").replace("%1$s", name)
 }
 
+pub fn merging_groups() -> &'static str {
+    tr("Merging device groups…")
+}
+
 pub fn merge_groups_detail() -> &'static str {
-    tr("All devices in both groups, including offline devices, will get access to synced profiles and shared sign-ins.")
+    tr("Every device in both groups, including offline ones, gets access to synced profiles and shared sign-ins. Update older apps to reconnect.")
 }
 
 /// The new device asks before it joins the devices of `name`, which took its code.
@@ -2648,6 +2652,8 @@ pub fn pairing_refused(reason: &nori_core::sync::PairingRefused, showing: bool) 
     match reason {
         R::NotACode => tr("This isn’t a nori pairing code.").into(),
         R::Newer => tr("Update nori to pair.").into(),
+        R::MissingKey { name } => tr("Update nori on %1$s and reconnect it before merging.").replace("%1$s", name),
+        R::MergeUnconfirmed => tr("Merge not confirmed. Check your devices before trying again.").into(),
         R::Older => tr("Update nori on the other device.").into(),
         R::Expired if showing => tr("This code expired.").into(),
         R::Expired => tr("This code expired. Make a new one.").into(),

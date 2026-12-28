@@ -273,6 +273,8 @@ pub enum PairingView {
     Confirm { confirmation: Confirmation },
     /// This side said yes; waiting for the user of the other device, `name`.
     Waiting { name: String, side: PairSide },
+    /// Both devices approved. Closing now only dismisses the progress screen.
+    Merging { side: PairSide },
     /// The new device is in the group.
     Paired,
     /// The key went to the new device.
@@ -297,7 +299,7 @@ pub fn pair_side(view: PairingView, paired: bool, profiles: u32) -> PairSide {
     match view {
         PairingView::Code { .. } | PairingView::Join { .. } => PairSide::Show,
         PairingView::Confirm { .. } => PairSide::Take,
-        PairingView::Waiting { side, .. } | PairingView::Merge { side, .. } => side,
+        PairingView::Waiting { side, .. } | PairingView::Merge { side, .. } | PairingView::Merging { side } => side,
         _ if paired && profiles > 0 => PairSide::Take,
         _ => PairSide::Show,
     }
@@ -330,6 +332,8 @@ const REMOVAL_WAIT_US: i64 = 15 * 1_000_000;
 enum Pair {
     /// The relay must commit the handoff before the group changes locally.
     Merging { expires: i64, destination: RoomName },
+    /// The scanner waits for the other device to appear under the ID from its welcome.
+    Receiving { expires: i64, device: String },
     /// The new device: in the meeting room on the server unless sync is off, and for devices nearby
     /// through its pairing door, whose next answer `outbox` waits for.
     Joining { expires: i64, joining: Box<Joining>, via: Via },
@@ -368,7 +372,7 @@ impl Pair {
     fn expires(&self) -> i64 {
         match self {
             Self::Admitting { expires, meet_by, admitting, via: Via::Server(_), .. } if !admitting.asking() => *expires.min(meet_by),
-            Self::Joining { expires, .. } | Self::Admitting { expires, .. } | Self::Seeking { expires, .. } | Self::Merging { expires, .. } => *expires,
+            Self::Joining { expires, .. } | Self::Admitting { expires, .. } | Self::Seeking { expires, .. } | Self::Merging { expires, .. } | Self::Receiving { expires, .. } => *expires,
         }
     }
 
@@ -384,6 +388,7 @@ impl Pair {
                 Some(RoomState::Open) => PairingRefused::Gone,
                 _ => PairingRefused::Server { reason: Refusal::Unavailable },
             },
+            Self::Merging { .. } | Self::Receiving { .. } => PairingRefused::MergeUnconfirmed,
             _ => PairingRefused::Expired,
         }
     }
@@ -391,7 +396,7 @@ impl Pair {
     fn via_mut(&mut self) -> Option<&mut Via> {
         match self {
             Self::Joining { via, .. } | Self::Admitting { via, .. } => Some(via),
-            Self::Seeking { .. } | Self::Merging { .. } => None,
+            Self::Seeking { .. } | Self::Merging { .. } | Self::Receiving { .. } => None,
         }
     }
 
@@ -399,7 +404,7 @@ impl Pair {
         let via = match self {
             Self::Joining { via, .. } | Self::Admitting { via, .. } => via,
             Self::Seeking { link, .. } => return Some(link),
-            Self::Merging { .. } => return None,
+            Self::Merging { .. } | Self::Receiving { .. } => return None,
         };
         match via {
             Via::Door { link, .. } => link.as_ref(),
@@ -1239,7 +1244,10 @@ impl Syncing {
                     if finished {
                         let committed = matches!(&running.pair, Some(Pair::Merging { destination, .. }) if destination == &paired.session.room());
                         running.pair = None;
-                        *pairing = if committed { PairingView::Paired } else { PairingView::Refused { reason: PairingRefused::Gone } };
+                        *pairing = if committed { PairingView::Paired } else { PairingView::Refused { reason: PairingRefused::MergeUnconfirmed } };
+                    } else if matches!(&running.pair, Some(Pair::Receiving { device, .. }) if paired.session.group().seen.iter().any(|d| &d.device == device)) {
+                        running.pair = None;
+                        *pairing = PairingView::Paired;
                     }
                     Syncing::remote_heard(remote.as_ref(), &paired.session, std::mem::take(&mut out.remote), tells);
                     if !paired.session.removing() {
@@ -1595,7 +1603,12 @@ impl Syncing {
             JoinStep::Code { link, short } => *view = PairingView::Code { link, short },
             JoinStep::Confirm { name, words } => {
                 *view = if matches!(&running.pair, Some(Pair::Joining { joining, .. }) if joining.merge) {
-                    PairingView::Merge { name, words, side: PairSide::Show }
+                    if let Some(name) = running.paired.as_ref().and_then(|p| p.session.missing_key()) {
+                        if let Some(link) = running.pair.take().as_ref().and_then(Pair::link) { link.leave_all(); }
+                        PairingView::Refused { reason: PairingRefused::MissingKey { name: name.into() } }
+                    } else {
+                        PairingView::Merge { name, words, side: PairSide::Show }
+                    }
                 } else {
                     PairingView::Join { name, words }
                 };
@@ -1613,6 +1626,7 @@ impl Syncing {
                     });
                     if let Some(destination) = destination {
                         running.pair = Some(Pair::Merging { expires: now + REMOVAL_WAIT_US, destination });
+                        *view = PairingView::Merging { side: PairSide::Show };
                     } else {
                         *view = PairingView::Refused { reason: PairingRefused::Gone };
                     }
@@ -1660,6 +1674,10 @@ impl Syncing {
             }
             AdmitStep::Accepted => self.admit(running, presence, view, now, tells),
             AdmitStep::Sent => *view = PairingView::Sent,
+            AdmitStep::Merging(device) => {
+                running.pair = Some(Pair::Receiving { expires: now + REMOVAL_WAIT_US, device });
+                *view = PairingView::Merging { side: PairSide::Take };
+            }
             AdmitStep::Refused(reason) => {
                 *view = PairingView::Refused { reason };
                 if let Some(link) = running.pair.take().as_ref().and_then(Pair::link) {
@@ -1715,10 +1733,9 @@ impl Syncing {
         }
         match step {
             Some(AdmitStep::Refused(reason)) => *view = PairingView::Refused { reason },
+            Some(step @ AdmitStep::Merging(_)) => return self.admit_step(running, presence, view, step, now, tells),
             Some(_) => {
-                if !merging {
-                    tells.push(Tell::Event(SyncEvent::NewDevice { name: new }));
-                }
+                tells.push(Tell::Event(SyncEvent::NewDevice { name: new }));
                 *view = PairingView::Sent;
             }
             None => return,
@@ -2528,6 +2545,7 @@ impl Syncing {
                     let reason = match running.paired.as_ref() {
                         Some(p) if p.link.room(&p.session.room()) != Some(RoomState::Open) => Some(PairingRefused::Server { reason: Refusal::Unavailable }),
                         Some(p) if p.session.can_merge_group() => None,
+                        Some(p) => p.session.missing_key().map(|name| PairingRefused::MissingKey { name: name.into() }).or(Some(PairingRefused::Gone)),
                         _ => Some(PairingRefused::Gone),
                     };
                     if let Some(reason) = reason {
@@ -2904,7 +2922,7 @@ impl Syncing {
     fn pair_begin(&self, nearby: bool, begin: impl FnOnce(&Syncing, &Running, i64) -> Option<Pair>) {
         self.with(|s, inner, _| {
             // Only dismissal or completion can release a prompt for another pairing link.
-            if matches!(inner.pairing, PairingView::Confirm { .. } | PairingView::Join { .. } | PairingView::Merge { .. } | PairingView::Waiting { .. }) {
+            if matches!(inner.pairing, PairingView::Confirm { .. } | PairingView::Join { .. } | PairingView::Merge { .. } | PairingView::Merging { .. } | PairingView::Waiting { .. }) {
                 return;
             }
             if !s.sync_on() && !nearby {

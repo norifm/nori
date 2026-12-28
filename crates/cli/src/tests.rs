@@ -7355,7 +7355,7 @@ fn code_view() -> nori_core::sync::PairingView {
 }
 
 /// The new device's side, in Day and in Night: its code as a QR code a camera reads, how long it works
-/// and its link, copied by a key; a computer with no profiles has only this side. Once the other device
+/// and its link, copied by a key; even a computer with no profiles can switch sides. Once the other device
 /// took it, the question to join, with the three words.
 #[test]
 fn the_pair_sheet_shows_this_computers_code() {
@@ -7375,7 +7375,7 @@ fn the_pair_sheet_shows_this_computers_code() {
         for words in ["Pair a device", "K 7 M   2 Q X   9 H D", "Scan or type this on your other device", "y copy link"] {
             assert!(s.contains(words), "{words}:\n{s}");
         }
-        assert!(!s.contains(crate::text::paste_link()), "nothing to give, nothing to take:\n{s}");
+        assert!(s.contains(crate::text::paste_link()), "a new install can take a code:\n{s}");
         let (w, h, px) = photographed(&buf, 4);
         let mut image = rqrr::PreparedImage::prepare_from_greyscale(w, h, |x, y| px[y * w + x]);
         let grids = image.detect_grids();
@@ -7386,7 +7386,8 @@ fn the_pair_sheet_shows_this_computers_code() {
     key(&mut a, KeyCode::Char('y'));
     assert_eq!(a.cmds, [Cmd::CopyLink(link.clone())]);
     key(&mut a, KeyCode::Tab);
-    assert!(matches!(a.overlay, Some(Overlay::Pair { role: nori_core::sync::PairSide::Show, .. })), "no other side without profiles");
+    assert!(matches!(a.overlay, Some(Overlay::Pair { role: nori_core::sync::PairSide::Take, .. })), "a fresh install can take a code");
+    key(&mut a, KeyCode::Tab);
     let join = nori_core::sync::PairingView::Join { name: "MacBook".into(), words: vec!["acorn".into(), "bison".into(), "cedar".into()] };
     a.sync_shown(crate::pairing::SyncShown { pairing: join, ..Default::default() });
     let s = draw(&mut a, 100, 40);

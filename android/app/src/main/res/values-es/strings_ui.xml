@@ -1318,8 +1318,11 @@
         <item quantity="one">¿Dar a «%1$s» tus inicios de sesión de %2$d perfil?</item>
         <item quantity="other">¿Dar a «%1$s» tus inicios de sesión de %2$d perfiles?</item>
     </plurals>
+    <string name="sync_merging_groups">Uniendo grupos de dispositivos…</string>
+    <string name="sync_merge_missing_key">Actualiza nori en %1$s y vuelve a conectarlo antes de unir los grupos.</string>
+    <string name="sync_merge_unconfirmed">No se confirmó la unión. Comprueba tus dispositivos antes de volver a intentarlo.</string>
     <string name="sync_merge_groups_title">¿Unir los grupos de dispositivos con %1$s?</string>
-    <string name="sync_merge_groups_detail">Todos los dispositivos de ambos grupos, incluso los que estén sin conexión, tendrán acceso a los perfiles sincronizados y a los datos de inicio de sesión compartidos.</string>
+    <string name="sync_merge_groups_detail">Todos los dispositivos de ambos grupos, incluso sin conexión, tendrán acceso a los perfiles sincronizados y a los datos de inicio de sesión compartidos. Actualiza las apps antiguas para reconectar.</string>
     <string name="sync_join_title">¿Unirte a los dispositivos de %1$s?</string>
     <string name="sync_join_action">Unirse</string>
     <string name="sync_waiting_for">Esperando a que %1$s confirme…</string>

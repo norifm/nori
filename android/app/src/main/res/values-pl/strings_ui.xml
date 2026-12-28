@@ -1366,8 +1366,11 @@
         <item quantity="many">Przekazać „%1$s” dane logowania do %2$d profili?</item>
         <item quantity="other">Przekazać „%1$s” dane logowania do %2$d profili?</item>
     </plurals>
+    <string name="sync_merging_groups">Łączenie grup urządzeń…</string>
+    <string name="sync_merge_missing_key">Zanim połączysz grupy, zaktualizuj nori na urządzeniu %1$s i połącz je ponownie.</string>
+    <string name="sync_merge_unconfirmed">Nie potwierdzono połączenia grup. Sprawdź swoje urządzenia przed ponowną próbą.</string>
     <string name="sync_merge_groups_title">Połączyć grupy urządzeń z %1$s?</string>
-    <string name="sync_merge_groups_detail">Wszystkie urządzenia z obu grup, także te offline, uzyskają dostęp do synchronizowanych profili i udostępnionych danych logowania.</string>
+    <string name="sync_merge_groups_detail">Wszystkie urządzenia z obu grup, także te offline, uzyskają dostęp do synchronizowanych profili i udostępnionych danych logowania. Zaktualizuj starsze aplikacje, aby połączyły się ponownie.</string>
     <string name="sync_join_title">Dołączyć do urządzeń: %1$s?</string>
     <string name="sync_join_action">Dołącz</string>
     <string name="sync_waiting_for">Czekam, aż %1$s potwierdzi…</string>

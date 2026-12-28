@@ -21,7 +21,7 @@ export type SyncView = {
   /** The side a pairing screen opens on (the core's `pair_side`). */
   opens: "Show" | "Take";
   /** This browser has profiles to give. */
-  gives: boolean;
+  missingDevice?: string;
   state: string;
   refused?: string;
   retryMs?: number;

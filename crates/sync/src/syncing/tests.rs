@@ -321,6 +321,33 @@ fn reuniting_a_split_group_preserves_the_surviving_profile_in_either_direction()
 }
 
 #[test]
+fn a_missing_member_key_names_the_device_before_the_merge_can_be_approved() {
+    let hub = Hub::new(NOW);
+    let pc = Device::new(&hub, Reach::Computer, vec![]);
+    let mac = Device::new(&hub, Reach::Computer, vec![]);
+    let tablet = Device::new(&hub, Reach::Computer, vec![]);
+    let phone = Device::new(&hub, Reach::Computer, vec![]);
+    pair(&pc, &phone);
+    pair(&mac, &tablet);
+    let all = [&mac, &tablet, &pc, &phone];
+    pc.syncing.shutdown();
+    settle(&all);
+    let mut kept = crate::group::Kept::load(&pc.settings).unwrap();
+    kept.group.saw("legacy", "Old phone", Default::default(), nori_time::unix_ms());
+    kept.save(&pc.settings);
+    pc.syncing.settings_changed();
+    settle(&all);
+    pc.syncing.pair_show("PC".into());
+    settle(&all);
+    let PairingView::Code { link, .. } = pc.syncing.pairing() else { panic!("code") };
+    mac.syncing.pair_take(link, Came::Camera, "Mac".into());
+    settle(&all);
+    assert_eq!(pc.syncing.pairing(), PairingView::Refused { reason: PairingRefused::MissingKey { name: "Old phone".into() } });
+    assert!(matches!(mac.syncing.pairing(), PairingView::Refused { .. }));
+    assert_eq!(mac.syncing.devices().len(), 1);
+}
+
+#[test]
 fn merging_two_groups_requires_both_approvals_and_includes_offline_members() {
     let hub = Hub::new(NOW);
     let pc = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
@@ -357,7 +384,10 @@ fn merging_two_groups_requires_both_approvals_and_includes_offline_members() {
     assert_eq!(mac.syncing.devices().len(), 1);
     assert_eq!(pc.names(), ["Home"]);
     mac.syncing.pair_merge(words);
+    settle(&[&mac, &stable]);
+    assert_eq!(mac.syncing.pairing(), PairingView::Merging { side: PairSide::Take });
     settle(&all);
+    assert_eq!(mac.syncing.pairing(), PairingView::Paired);
     assert_eq!(pc.syncing.pairing(), PairingView::Paired);
     assert_eq!(mac.syncing.devices().len(), 3);
     nightly.set_sync(true);

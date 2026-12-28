@@ -48,6 +48,10 @@ pub enum PairingRefused {
     Newer,
     /// Made by nori 1.3.7 or older, which paired on the local network only: that device needs an update.
     Older,
+    /// This member has not announced a device key for the handoff.
+    MissingKey { name: String },
+    /// Both sides approved, but this device has not seen the result yet.
+    MergeUnconfirmed,
     /// Its five minutes are over.
     Expired,
     /// The new device is already in this device's group.
@@ -625,6 +629,8 @@ pub enum AdmitStep {
     Accepted,
     /// The key went to the new device, which the group now lists.
     Sent,
+    /// Wait for this newly assigned device ID to reach the destination room.
+    Merging(String),
     Refused(PairingRefused),
 }
 
@@ -897,9 +903,10 @@ impl Admitting {
             Ok(device) => {
                 // Merging devices announce their new IDs once the relay commits the
                 // handoff. No temporary member belongs in the roster.
-                if !self.merge {
-                    own.admitted(&device, &self.code.name, self.code.kind, self.public.as_deref(), now_ms);
+                if self.merge {
+                    return Some(AdmitStep::Merging(device));
                 }
+                own.admitted(&device, &self.code.name, self.code.kind, self.public.as_deref(), now_ms);
                 AdmitStep::Sent
             }
             Err(refused) => AdmitStep::Refused(refused),

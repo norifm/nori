@@ -115,6 +115,7 @@ pub enum Stage {
     Merge { question: String, words: String },
     /// This side said yes: waiting for the other device's user, whose question this is.
     Asked(String),
+    Merging,
     /// Over: the sheet closes.
     Done,
 }
@@ -135,6 +136,7 @@ pub fn stage(role: Role, view: &PairingView, shown: Option<&ShownCode>) -> Stage
         },
         (_, PairingView::Merge { name, words, .. }) => Stage::Merge { question: crate::text::merge_groups(name), words: words.join(" ") },
         (_, PairingView::Join { name, words }) => Stage::Join { question: crate::text::join_devices(name), words: words.join(" ") },
+        (_, PairingView::Merging { .. }) => Stage::Merging,
         (_, PairingView::Waiting { name, .. }) => Stage::Asked(crate::text::waiting_for(name)),
         (_, PairingView::Sent | PairingView::Paired) => Stage::Done,
         (Role::Show, PairingView::Code { link, short }) => Stage::Code { link: link.clone(), short: short.clone(), note: None },

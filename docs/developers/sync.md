@@ -173,20 +173,25 @@ Compare all three words on both screens before accepting. A different set of wor
 and start again. Each device also closes its pairing attempt after five minutes on its own
 monotonic clock, even if the relay stops responding.
 
-Either device can show the code. When one device has a group, that group stays. If the scanner is
+Either device can show or take the code, even before adding a profile. When one device has a
+group, that group stays. If the scanner is
 new, it sends its own offer (`Request`) after checking the meeting. The display admits it over the
 same connection, with the original deadline. A device alone after a reset can also join this way.
 
 When both devices have peers on the same relay, both screens ask **Merge**. This gives every device
 in both groups access to the combined synced profiles and shared sign-ins. Cancel on either device
-to keep the groups separate. Each approval must match the words on its screen. The ordinary Join
-and Pair actions cannot approve a merge.
+before both approvals to keep the groups separate. Each approval must match the words on its screen. The ordinary Join
+and Pair actions cannot approve a merge. Once both approve, closing the screen only dismisses
+progress. The scanner waits for the device ID it assigned to arrive in its group before reporting
+success. If confirmation times out, check **Your devices** before trying again.
 
 The scanner's group keeps its room and backup setting. The other group uses the relay's committed
 handoff to deliver that room's key to each enrolled installation, including offline ones when they
 reconnect. Update those clients too, since an older client cannot read a merge handoff. Fresh member
 IDs prevent an earlier departure from blocking a device's return. The groups bring their current
-profiles. A deletion in one group cannot erase a surviving copy in the other. Between different
+profiles. A deletion in one group cannot erase a surviving copy in the other. The handoff carries
+the moving group's deletion and merge markers, so an offline member cannot bring back a removed
+profile. All members restore a surviving version under the same stamp. Between different
 relays, pairing still moves only the device showing the code and warns about the peers it leaves.
 
 For a new device showing the code, the exchange proceeds as follows.
@@ -230,7 +235,7 @@ The code is one link, also the QR code's text:
 nori://pair#v=<version>&s=<server>&r=<meeting room>&l=<lock>&n=<name>&k=<p|d|t|v|b>&p=<s|a>&e=<expiry>[&g=<devices>&t=<tag>[&m=1]]
 ```
 
-An unpaired device shows version 1. A grouped device shows version 2 so that an older scanner
+A device without peers shows version 1. A device with peers shows version 2 so that an older scanner
 asks for an update instead of starting another group. `m=1` offers a merge on the group's relay.
 `s` and `n` are base64url text. `k` says what the device is, for its icon: a phone, a computer, a
 terminal or a TV. `p` says whether the device plays plugins' profiles. `e` is the server's
@@ -490,7 +495,8 @@ names the versions it was made over (`Shared::base`, the latest 32). The rules:
 - The profile list has its own version. Moving a profile and renaming it elsewhere both take
   effect. For concurrent moves, the list with the higher stamp wins. It names profiles and groups
   by sync identity. Each device fills only the synced positions, leaving private profiles in place
-  and keeping its active profile.
+  and keeping its active profile. A move preserves the shared slots of profiles switched off locally
+  or still on the way.
 - A change made over the version a device holds lays over it.
 - Two changes made over one version are a conflict. The one with the higher stamp is kept, whole: a
   profile is one value, never merged field by field. The other is set aside, and every device that sees

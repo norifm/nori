@@ -197,7 +197,7 @@ struct Kinds {
 }
 
 /// Where sync stands, as the page reads it: `{ paired, on, ownServer, serverFixed, authKey, state, refused?, retryMs?, pairing,
-/// code?, short?, words?, confirm?, reason?, serverRefused?, syncServer?, opens, gives, name, devices: [{ device, name, kind, online, lastMs }], keepsCopy, offers:
+/// code?, short?, words?, confirm?, reason?, serverRefused?, syncServer?, opens, name, devices: [{ device, name, kind, online, lastMs }], keepsCopy, offers:
 /// [{ a, b }], synced: [id], jams: [{ host, link }] }`. `opens` is the side a pairing screen opens on (`pair_side`); `short` the
 /// code to type beside `code`; a refused pairing's `reason` is a `PairingRefused` by name,
 /// `serverRefused` the server's `Refusal` with it, `syncServer` the server a typed code found nobody on.
@@ -214,7 +214,6 @@ pub(crate) fn state(sync: &Syncing, settings: &Settings, kinds: nori_core::remot
         "serverFixed": server.fixed,
         "authKey": sync.auth_key(),
         "opens": format!("{:?}", nori_core::sync::pair_side(pairing.clone(), paired, prefs.servers.len() as u32)),
-        "gives": !prefs.servers.is_empty(),
         "name": crate::device_name(),
         "devices": nori_core::remote::group_devices(sync.devices(), me, kinds)
             .iter()
@@ -258,6 +257,7 @@ pub(crate) fn state(sync: &Syncing, settings: &Settings, kinds: nori_core::remot
             v["pairing"] = "Join".into();
             v["join"] = json!({ "name": name, "words": words });
         }
+        PairingView::Merging { .. } => v["pairing"] = "Merging".into(),
         PairingView::Waiting { name, .. } => {
             v["pairing"] = "Waiting".into();
             v["waiting"] = name.into();
@@ -272,6 +272,10 @@ pub(crate) fn state(sync: &Syncing, settings: &Settings, kinds: nori_core::remot
                 nori_core::sync::PairingRefused::Server { reason } => {
                     v["reason"] = "Server".into();
                     v["serverRefused"] = format!("{reason:?}").into();
+                }
+                nori_core::sync::PairingRefused::MissingKey { name } => {
+                    v["reason"] = "MissingKey".into();
+                    v["missingDevice"] = name.into();
                 }
                 nori_core::sync::PairingRefused::NoDevice { server } => {
                     v["reason"] = "NoDevice".into();

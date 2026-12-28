@@ -50,7 +50,6 @@ import dev.nori.music.app.vm.SettingsViewModel
 import dev.nori.music.app.vm.SyncView
 import dev.nori.music.app.vm.SyncViewModel
 import dev.nori.music.app.vm.PairRole
-import dev.nori.music.app.vm.takesCode
 import dev.nori.music.app.vm.settingKey
 import dev.nori.music.ffi.settings.SavedServer
 import dev.nori.music.ffi.sync.Came
@@ -304,7 +303,7 @@ private fun NeededPlugins(vm: SyncViewModel, v: dev.nori.music.app.vm.SyncView) 
 
 /**
  * Pair a device, with the two roles a device can have: in no group, its code shows at once (the QR code,
- * Copy link, how long it works, a new one once it ran out); with profiles, it scans another's code (the
+ * Copy link, how long it works, a new one once it ran out); on the other tab, it scans another's code (the
  * camera asked for only then), takes a pasted link, or a device waiting nearby. The other device's yes
  * comes as a confirmation here. Leaving stops a pairing that did not finish. [done] leaves it: back in the
  * app, closing it over the welcome.
@@ -312,13 +311,10 @@ private fun NeededPlugins(vm: SyncViewModel, v: dev.nori.music.app.vm.SyncView) 
 @Composable
 fun PairDevice(done: () -> Unit = LocalNav.current::back) {
     val vm: SyncViewModel = viewModel()
-    val settings: SettingsViewModel = appViewModel()
     val tell = LocalMessages.current
     val step by vm.step.collectAsStateWithLifecycle()
     val role by vm.role.collectAsStateWithLifecycle()
-    val prefs by settings.prefs.collectAsStateWithLifecycle()
     val nearby by vm.nearby.collectAsStateWithLifecycle()
-    val takes = takesCode(prefs.servers.size)
     val draft = remember { mutableStateOf("") }
     LaunchedEffect(vm) { vm.opened() }
     // Devices waiting nearby are looked for only while this screen is open.
@@ -343,14 +339,14 @@ fun PairDevice(done: () -> Unit = LocalNav.current::back) {
     (step as? PairStep.Join)?.let { j -> JoinQuestion(j, { if (j.mergeGroups) vm.mergeGroups(j.words) else vm.join() }, vm::cancelPairing) }
     val refused = (step as? PairStep.Refused)?.reason?.takeIf { role == PairRole.TAKES }
     // This side said yes: another way to pair would drop the one the other device is asked about.
-    val agreed = step is PairStep.Waiting
+    val agreed = step is PairStep.Waiting || step == PairStep.Merging
     // The code taken stays behind the question about who took it.
     val taken = remember { arrayOfNulls<PairStep.Code>(1) }
     (step as? PairStep.Code)?.let { taken[0] = it }
     val shows = if (step is PairStep.Join) taken[0] else step.takeIf { role == PairRole.SHOWS && !agreed }
     Column(Modifier.imePadding().verticalScroll(rememberScrollState())) {
         LargeTitle(say.syncPair)
-        if (takes && role != null && !agreed && step !is PairStep.Join && step !is PairStep.Confirm) {
+        if (role != null && !agreed && step !is PairStep.Join && step !is PairStep.Confirm) {
             val selected = if (role == PairRole.TAKES) 0 else 1
             ChipRow(
                 listOf(say.syncAnotherDevice, say.syncThisDevice), { it == selected },
@@ -363,10 +359,9 @@ fun PairDevice(done: () -> Unit = LocalNav.current::back) {
             }
         }
         if (shows != null) {
-            if (!takes) GroupLabel(say.syncSectionCode)
             CodeCard(shows) { vm.showCode() }
             OwnServer(vm)
-        } else if (takes && role == PairRole.TAKES && !agreed) {
+        } else if (role == PairRole.TAKES && !agreed) {
             val words = pairScan()
             val ready = step == PairStep.Idle || step is PairStep.Refused
             val focus = LocalFocusManager.current
@@ -386,6 +381,7 @@ fun PairDevice(done: () -> Unit = LocalNav.current::back) {
             }
         }
         if (role == PairRole.TAKES && step == PairStep.Starting) Text(say.syncStarting, Modifier.padding(horizontal = Space.gutter, vertical = 12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (step == PairStep.Merging) Text(say.syncMergingGroups, Modifier.padding(horizontal = Space.gutter, vertical = 12.dp))
         (step as? PairStep.Waiting)?.let { w -> Text(say.syncWaitingFor(w.name), Modifier.padding(horizontal = Space.gutter, vertical = 12.dp).testTag("pair-waiting"), color = MaterialTheme.colorScheme.onSurfaceVariant) }
         refused?.let { r ->
             Text(say.pairingRefused(r), Modifier.padding(horizontal = Space.gutter, vertical = 12.dp).testTag("pair-refused"), color = MaterialTheme.colorScheme.error)

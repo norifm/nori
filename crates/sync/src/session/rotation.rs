@@ -108,9 +108,14 @@ pub(crate) fn rotated(key: &GroupKey, me: &str, seed: &GroupKey, pins: &BTreeMap
 }
 
 impl Session {
+    pub(crate) fn missing_key(&self) -> Option<&str> {
+        let group = self.group();
+        group.seen.iter().find(|d| !group.pins.contains_key(&d.device)).map(|d| d.name.as_str())
+    }
+
     pub(crate) fn can_merge_group(&self) -> bool {
         let group = self.group();
-        !self.removing() && group.seen.len() == group.pins.len() && group.seen.iter().all(|d| group.pins.contains_key(&d.device))
+        !self.removing() && group.seen.len() == group.pins.len() && self.missing_key().is_none()
     }
 
     /// Move every member of this room, including currently offline ones. Only pinned devices
@@ -126,7 +131,11 @@ impl Session {
         if keys.values().any(|key| destination.pins.values().any(|other| other == key)) {
             return false;
         }
-        let devices: BTreeMap<_, _> = keys.keys().map(|id| (id.clone(), crate::group::new_device_id())).collect();
+        // The scanner waits for this particular installation to arrive before reporting success.
+        let devices: BTreeMap<_, _> = keys.keys().map(|id| {
+            let fresh = if *id == group.device { destination.device.clone() } else { crate::group::new_device_id() };
+            (id.clone(), fresh)
+        }).collect();
         let by = &devices[&group.device];
         let profiles = Box::new(self.kept.book.group_merge(profiles, by));
         let group = self.group();

@@ -18,6 +18,7 @@ const STOPPED: i32 = 5;
 const JOIN: i32 = 6;
 /// This side said yes, the other has yet to.
 const AGREED: i32 = 7;
+const MERGING: i32 = 8;
 
 /// What sync tells the desktop, as the window's messages.
 pub struct Told {
@@ -108,6 +109,7 @@ impl Sheet {
             // The sheet closes: the core's notice says the new device was paired, and this one says Paired.
             (_, PairingView::Sent | PairingView::Paired) => Shown { stage: DONE, ..Shown::default() },
             (_, PairingView::Join { name, words: said }) => Shown { stage: JOIN, question: words::join_devices(name), code_words: said.join(" "), ..Shown::default() },
+            (_, PairingView::Merging { .. }) => Shown { stage: MERGING, line: words::merging_groups().into(), ..Shown::default() },
             (_, PairingView::Waiting { name, .. }) => Shown { stage: AGREED, line: words::waiting_for(name), ..Shown::default() },
             (Role::Show, PairingView::Code { link, short }) => Shown { stage: CODE, link: link.clone(), short: short.clone().unwrap_or_default(), ..Shown::default() },
             (Role::Show, PairingView::Idle | PairingView::Starting) => waiting(words::pair_reaching_server()),

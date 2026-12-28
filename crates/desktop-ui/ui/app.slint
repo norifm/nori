@@ -1037,9 +1037,8 @@ export struct WaitingDevice {
 // Pair a device (pairing.rs fills it): this computer's code to show (`role` 0), or another device's to
 // take (1), and what pairing came to. `stage`: 0 a line while it waits, 1 the code, 2 taking a code, 3 the
 // confirmation, 4 done, 5 stopped, with `again` to start over, 6 the new device's question, 7 a line while
-// the other device's user has yet to say yes.
+// the other device's user has yet to say yes, 8 merging after both approvals.
 export global PairSheet {
-    in property <bool> gives;
     in-out property <bool> open;
     in property <PairWords> words;
     in property <int> role;
@@ -22359,7 +22358,7 @@ export component AppWindow inherits Window {
             title: PairSheet.stage == 3 || PairSheet.stage == 6 ? PairSheet.question : PairSheet.words.title;
             sheet-width: 420px;
             dismissed => { PairSheet.close(); }
-            if PairSheet.gives && PairSheet.stage != 3 && PairSheet.stage != 4 && PairSheet.stage < 6: pair-tabs := TabStrip {
+            if PairSheet.stage != 3 && PairSheet.stage != 4 && PairSheet.stage < 6: pair-tabs := TabStrip {
                 for role in [1, 0]: ScrollingTab {
                     reveal(left, span) => { pair-tabs.reveal(left, span); }
                     mark(l, t, w, a) => { pair-tabs.mark(l, t, w, a); }
@@ -22368,7 +22367,7 @@ export component AppWindow inherits Window {
                     clicked => { PairSheet.role-chosen(role); }
                 }
             }
-            if PairSheet.stage == 0 || PairSheet.stage == 4 || PairSheet.stage == 5 || PairSheet.stage == 7: Wrapped {
+            if PairSheet.stage == 0 || PairSheet.stage == 4 || PairSheet.stage == 5 || PairSheet.stage >= 7: Wrapped {
                 text: PairSheet.line;
                 color: PairSheet.stage == 5 ? Theme.danger : Theme.text;
                 font-size: 13px;
@@ -22527,7 +22526,7 @@ export component AppWindow inherits Window {
                     text: PairSheet.again;
                     clicked => { PairSheet.restart(); }
                 }
-                if PairSheet.stage < 4 || PairSheet.stage > 5: SmallButton {
+                if PairSheet.stage < 4 || PairSheet.stage == 6 || PairSheet.stage == 7: SmallButton {
                     y: (parent.height - self.height) / 2;
                     text: PairSheet.words.cancel;
                     clicked => { PairSheet.close(); }

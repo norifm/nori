@@ -3093,7 +3093,6 @@
     "unreachable": "無法連線",
     "user/repo or https://…/index.json": "使用者/儲存庫 或 https://…/index.json",
     "view": "檢視",
-    "y copy link · esc close": "y 複製連結 · esc 關閉",
     "y copy link · tab type a code · esc close": "y 複製連結 · tab 輸入配對碼 · esc 關閉",
     "yes": "是",
     "your server": "你的伺服器",
@@ -3178,9 +3177,13 @@
     "Sign in to download your library.": "登入後即可下載你的音樂庫。",
     "Sign in to see listening history across devices.": "請登入以查看所有裝置的播放紀錄。",
     "This source doesn’t share listening history across devices.": "此來源不支援跨裝置共享播放紀錄。",
-    "All devices in both groups, including offline devices, will get access to synced profiles and shared sign-ins.": "兩組中的所有裝置（包括離線裝置）都能存取同步的設定檔和共用的登入資訊。",
     "Merge device groups with %1$s?": "要和 %1$s 合併裝置組嗎？",
     "Merge device groups with %@?": "要和 %@ 合併裝置組嗎？",
-    "enter merge · esc cancel": "回車合併 · esc 取消"
+    "enter merge · esc cancel": "回車合併 · esc 取消",
+    "Every device in both groups, including offline ones, gets access to synced profiles and shared sign-ins. Update older apps to reconnect.": "兩組中的所有裝置（包括離線裝置）都能存取同步的設定檔和共用的登入資訊。舊版 App 需更新才能重新連線。",
+    "Merge not confirmed. Check your devices before trying again.": "尚未確認合併。請先檢查你的裝置再重試。",
+    "Merging device groups…": "正在合併裝置群組…",
+    "Update nori on %1$s and reconnect it before merging.": "合併前，請在 %1$s 上更新 nori 並重新連線。",
+    "Update nori on %@ and reconnect it before merging.": "合併前，請在 %@ 上更新 nori 並重新連線。"
   }
 }

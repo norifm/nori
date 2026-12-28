@@ -8284,12 +8284,10 @@ impl App {
         }
     }
 
-    /// The sheet's other role: showing this computer's code starts one; pasting a code stops it. A
-    /// computer with no profiles has nothing to give, so only shows its code.
+    /// Showing this computer's code starts a meeting. Pasting another code stops it.
     fn pair_role(&mut self, to: nori_core::sync::PairSide) {
-        let gives = !self.prefs.servers.is_empty();
         let Some(Overlay::Pair { role, shown, .. }) = &mut self.overlay else { return };
-        if *role == to || (to == nori_core::sync::PairSide::Take && !gives) {
+        if *role == to {
             return self.dirty = false;
         }
         *role = to;
@@ -8334,7 +8332,7 @@ impl App {
             (Stage::Confirm { asks_keep: true, .. }, KeyCode::Char(' ')) => *keep = !*keep,
             (Stage::Merge { words, .. }, KeyCode::Enter) => self.cmds.push(Cmd::Sync(SyncCmd::MergeGroups(words))),
             (Stage::Join { .. }, KeyCode::Enter) => self.cmds.push(Cmd::Sync(SyncCmd::Join)),
-            (Stage::Confirm { .. } | Stage::Join { .. } | Stage::Merge { .. } | Stage::Asked(_), _) => self.dirty = false,
+            (Stage::Confirm { .. } | Stage::Join { .. } | Stage::Merge { .. } | Stage::Asked(_) | Stage::Merging, _) => self.dirty = false,
             (_, KeyCode::Tab | KeyCode::BackTab) => {
                 let to = if *role == Role::Show { Role::Take } else { Role::Show };
                 self.pair_role(to);

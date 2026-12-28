@@ -12,7 +12,6 @@ struct SyncState {
     var ownServer: String? { d["ownServer"] as? String }
     var serverFixed: Bool { d["serverFixed"] as? Bool ?? false }
     var authKey: String { d["authKey"] as? String ?? "" }
-    var gives: Bool { d["gives"] as? Bool ?? false }
     var shows: Bool { d["opens"] as? String ?? "Show" == "Show" }
     var keepsCopy: Bool { d["keepsCopy"] as? Bool ?? true }
     var synced: [String] { d["synced"] as? [String] ?? [] }
@@ -228,13 +227,12 @@ struct PairPage: View {
                         if merge { nori_ios_sync_merge_groups(words.joined(separator: " ")) } else { nori_ios_sync_join() }
                     }
                     Pill(title: Say.cancel, filled: false, wide: true) { nori_ios_sync_cancel(); dismiss() }
+                } else if s.step == "Merging" {
+                    HStack(spacing: 12) { ProgressView(); Text(Say.syncMergingGroups).type(16) }
                 } else if let w = p["waiting"] as? String { HStack(spacing: 12) { ProgressView(); Text(Say.syncWaitingFor(w)).type(16) } } else {
-                    if s.gives {
-                        Choices(all: [false, true], words: { $0 ? L("This device") : L("Another device") }, on: { $0 == showing }, pick: side)
-                    }
+                    Choices(all: [false, true], words: { $0 ? L("This device") : L("Another device") }, on: { $0 == showing }, pick: side)
                     if showing {
                         VStack(alignment: .leading, spacing: 0) {
-                            if !s.gives { GroupLabel(text: L("This device’s code")).padding(.horizontal, -Space.gutter) }
                             VStack(alignment: .leading, spacing: 14) { mine(s) }
                         }
                     } else {
@@ -258,7 +256,7 @@ struct PairPage: View {
                 take(link)
             } else {
                 showing = s.shows
-                if p["code"] == nil && p["confirm"] == nil && p["join"] == nil && p["waiting"] == nil && s.step != "Starting" {
+                if p["code"] == nil && p["confirm"] == nil && p["join"] == nil && p["waiting"] == nil && s.step != "Starting" && s.step != "Merging" {
                     if showing { nori_ios_sync_code() } else { nori_ios_sync_cancel() }
                 }
             }
@@ -289,7 +287,7 @@ struct PairPage: View {
     @ViewBuilder private func mine(_ s: SyncState) -> some View {
         let why = s.pairing["refused"] as? String, waitsOn = why == "Tampered" || why == "Spent"
         if let why, !waitsOn {
-            Text(Say.pairingRefused(why, showing: true, server: s.pairing["server"] as? String ?? s.pairing["syncServer"] as? String)).type(16)
+            Text(Say.pairingRefused(why, showing: true, server: s.pairing["missingDevice"] as? String ?? s.pairing["server"] as? String ?? s.pairing["syncServer"] as? String)).type(16)
             Pill(title: Say.syncNewCode, glyph: Iconoir.refresh, wide: true) { (code, short) = ("", ""); nori_ios_sync_code() }
         } else if code.isEmpty { HStack(spacing: 12) { ProgressView(); Text(Say.syncStarting).type(16) } } else {
             QRCode(text: code, side: codeSide).frame(maxWidth: .infinity)
@@ -303,22 +301,18 @@ struct PairPage: View {
     @ViewBuilder private func theirs(_ s: SyncState) -> some View {
         let starting = s.step == "Starting"
         VStack(alignment: .leading, spacing: 0) {
-            // A link can arrive before this phone has profiles to give. Keep its progress and refusal visible.
-            if s.gives {
-                ScanView(hint: L("Point at the code on your other device"), missing: L("No camera here. Type the code."), denied: L("No camera access. Type the code."),
-                         side: codeSide + 2 * QRCode.quietZone, paused: typing, busy: starting, resume: { typing = false }) { take($0) }
-                    .padding(.horizontal, Space.gutter).padding(.bottom, 12)
-                Group { GroupField(title: "", text: $typed, hint: Say.syncLink, keyboard: .URL) { if !starting { take(typed) } }.focused($typing) }
-                Pill(title: Say.syncPairAction, wide: true) { take(typed) }
-                    .disabled(starting || typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .padding(.horizontal, 16).padding(.vertical, 12)
-            }
+            ScanView(hint: L("Point at the code on your other device"), missing: L("No camera here. Type the code."), denied: L("No camera access. Type the code."),
+                     side: codeSide + 2 * QRCode.quietZone, paused: typing, busy: starting, resume: { typing = false }) { take($0) }
+                .padding(.horizontal, Space.gutter).padding(.bottom, 12)
+            Group { GroupField(title: "", text: $typed, hint: Say.syncLink, keyboard: .URL) { if !starting { take(typed) } }.focused($typing) }
+            Pill(title: Say.syncPairAction, wide: true) { take(typed) }
+                .disabled(starting || typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .padding(.horizontal, 16).padding(.vertical, 12)
             if starting { Text(Say.syncStarting).type(16).foregroundStyle(look.soft).padding(.horizontal, Space.gutter) }
             if let why = s.pairing["refused"] as? String {
-                Text(Say.pairingRefused(why, showing: false, server: s.pairing["server"] as? String ?? s.pairing["syncServer"] as? String)).type(16).foregroundStyle(Color.wrong).padding(.horizontal, Space.gutter)
-                if !s.gives { Pill(title: L("This device’s code"), wide: true) { side(true) }.padding(.horizontal, 16).padding(.vertical, 12) }
+                Text(Say.pairingRefused(why, showing: false, server: s.pairing["missingDevice"] as? String ?? s.pairing["server"] as? String ?? s.pairing["syncServer"] as? String)).type(16).foregroundStyle(Color.wrong).padding(.horizontal, Space.gutter)
             }
-            if s.gives, !starting, !s.nearby.isEmpty {
+            if !starting, !s.nearby.isEmpty {
                 Group(title: Say.syncSectionNearby) { ForEach(s.nearby.indices, id: \.self) { i in GroupRow(s.nearby[i]["name"] as? String ?? "", glyph: Glyph.device(s.nearby[i]["kind"] as? Int ?? 0), arrow: true) { (showing, keep) = (false, s.keepsCopy); nori_ios_sync_take_nearby(s.nearby[i]["link"] as? String ?? "") } } }
             }
         }
