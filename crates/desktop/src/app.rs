@@ -14646,12 +14646,16 @@ pub(crate) mod tests {
         let weak = ui.as_weak();
         ui.on_dismiss_offer(move || weak.unwrap().set_offer_shown(false));
         let shelf = || items(&ui, ShelfShape::Cards)[0].1;
-        let resume = || middle(&ui, "Resume").unwrap();
+        let center = || {
+            let plate = i_slint_backend_testing::ElementHandle::find_by_element_id(&ui, "AppWindow::plate").next().unwrap();
+            let (at, size) = (plate.absolute_position(), plate.size());
+            (at.x + size.width / 2.0, at.y + size.height / 2.0)
+        };
         let top = shelf();
         ui.set_offer_shown(true);
         settle_home();
         let below = shelf();
-        let start = resume();
+        let start = center();
         assert!(below > top);
         let stage = nori_core::stage::stage();
         let advance = |ms: i32| {
@@ -14662,20 +14666,20 @@ pub(crate) mod tests {
         for dx in [32.0, 210.0, -210.0, 0.0] {
             ui.set_offer_shown(true);
             settle_home();
-            assert_eq!(resume(), start);
+            assert_eq!(center(), start);
             if dx == 0.0 {
                 ui.set_offer_shown(false);
             } else {
-                let position = slint::LogicalPosition::new(start.0, start.1 - 52.0);
+                let position = slint::LogicalPosition::new(start.0, start.1);
                 ui.window().dispatch_event(PointerPressed { position, button: Left });
                 let position = slint::LogicalPosition::new(position.x + dx, position.y);
                 ui.window().dispatch_event(PointerMoved { position });
-                assert!((resume().0 - start.0 - dx).abs() < 1.0);
+                assert!((center().0 - start.0 - dx).abs() < 1.0);
                 ui.window().dispatch_event(PointerReleased { position, button: Left });
                 if dx == 32.0 {
                     settle_home();
                     assert!(ui.get_offer_shown());
-                    assert_eq!(resume(), start);
+                    assert_eq!(center(), start);
                     continue;
                 }
             }
@@ -14684,9 +14688,9 @@ pub(crate) mod tests {
             advance(stage.fade_out_ms / 2);
             assert_eq!(shelf(), below);
             if dx == 0.0 {
-                assert_eq!(resume(), start);
+                assert_eq!(center(), start);
             } else {
-                assert!((resume().0 - start.0) * dx.signum() > dx.abs());
+                assert!((center().0 - start.0) * dx.signum() > dx.abs());
             }
             advance(stage.move_ms / 2);
             assert!(top < shelf() && shelf() < below);
@@ -14695,7 +14699,7 @@ pub(crate) mod tests {
         }
         ui.global::<Motion>().set_reduced(true);
         ui.set_offer_shown(true);
-        assert_eq!(resume(), start);
+        assert_eq!(center(), start);
         ui.set_offer_shown(false);
         assert_eq!(shelf(), top);
     }
