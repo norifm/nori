@@ -17785,7 +17785,7 @@ export component AppWindow inherits Window {
                         }
                     }
                     property <length> body-y: self.whole ? 0px : self.column-y + categories.height;
-                    if root.view == View.settings: Flickable {
+                    if root.view == View.settings: settings-flick := Flickable {
                         y: settings-page.body-y;
                         height: parent.height - self.y;
                         // A mouse drag belongs to the lyrics services' handles.
@@ -17860,6 +17860,13 @@ export component AppWindow inherits Window {
                                 }
                                 source(id, on) => { root.setting-toggled("lyricsService:" + id, on); }
                             }
+                        }
+                        if !settings-page.whole: Veil {
+                            // Stay at the viewport edge below the fixed search field and any wrapped tabs.
+                            x: settings-page.column-x;
+                            width: settings-page.column-w;
+                            y: self.scrolled;
+                            scrolled: -settings-flick.content-y;
                         }
                     }
                     if root.view == View.support: SupportPage {

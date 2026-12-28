@@ -20437,29 +20437,46 @@ pub(crate) mod tests {
 
     #[test]
     fn settings_scroll_below_the_title_and_start_each_category_at_the_top() {
+        use nori_core::settings::{StoredPrefs, ThemeMode};
         let ui = testing_window();
         ui.set_view(View::Settings);
-        ui.set_settings_tabs(words_model(["Playback", "Sound"]));
+        ui.set_settings_tabs(words_model(["Playback", "Sound", "Appearance", "Lyrics", "Library", "Devices", "Downloads"]));
         ui.set_settings(ModelRc::new(VecModel::from((0..30).map(|i| crate::SettingRow {
             kind: 1, title: format!("Setting {i}").into(), enabled: true, ..Default::default()
         }).collect::<Vec<_>>())));
         ui.show().unwrap();
-        for width in [1280.0, 1000.0] {
+        let today = crate::look::Today { month: 10, day: 19, southern: false };
+        for (width, theme) in [(1280.0, ThemeMode::Light), (1000.0, ThemeMode::Dark), (502.0, ThemeMode::Midnight)] {
+            crate::look::plain(&Default::default(), &StoredPrefs { theme, ..Default::default() }, false, today).paint(&ui);
             ui.window().set_size(slint::LogicalSize::new(width, 720.0));
             let chrome = ui.global::<crate::Chrome>();
             let span = (width - 168.0).min(1040.0);
             chrome.set_top_x((width - span) / 2.0);
             chrome.set_top_w(span);
-            ui.set_settings_tab(0);
+            ui.set_settings_tab(6);
             settled(&ui);
             let at = |label| middle(&ui, label).unwrap().1;
             let (title, tab, row) = (at("Settings"), at("Sound"), at("Setting 3"));
-            ui.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled {
-                position: slint::LogicalPosition::new(width * 0.6, 450.0), delta_x: 0.0, delta_y: -100.0,
-            });
-            settled(&ui);
+            let first = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "SettingLine").next().unwrap();
+            let edge = first.absolute_position().y;
+            let sample = |dy| pixel(&ui, width * 0.6, edge + dy);
+            let panel = ink(ui.global::<crate::Theme>().get_panel());
+            let scroll = |delta_y| {
+                ui.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+                    position: slint::LogicalPosition::new(width * 0.6, 450.0), delta_x: 0.0, delta_y,
+                });
+                settled(&ui);
+            };
+            assert_eq!(sample(3.), panel, "no fade at the top");
+            scroll(-100.);
+            assert_ne!(sample(3.), panel, "Downloads fades at the fixed edge");
+            assert_eq!(sample(34.), panel, "the rest of the plate stays clear");
             assert!(at("Setting 3") < row);
             assert_eq!((at("Settings"), at("Sound")), (title, tab));
+            scroll(200.);
+            assert_eq!(at("Setting 3"), row);
+            assert_eq!(sample(3.), panel, "scrolling back removes the fade");
+            scroll(-100.);
             ui.set_settings_tab(1);
             settled(&ui);
             assert_eq!(at("Setting 3"), row);
