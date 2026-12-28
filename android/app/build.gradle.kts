@@ -183,7 +183,7 @@ androidComponents {
     onVariants(selector().withBuildType("fdroid")) { variant ->
         // On our own domain, as Flathub's. F-Droid's key could not update the GitHub release anyway, so the two
         // install side by side instead of one blocking the other.
-        variant.applicationId.set("com.norifm.nori")
+        variant.applicationId.set("fm.nori.nori")
         val code = android.defaultConfig.versionCode!! * 10 + abiPlace
         variant.outputs.forEach { it.versionCode.set(code) }
     }

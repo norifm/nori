@@ -3200,6 +3200,9 @@
     "Songs above the limit play at a lower sample rate.": "超過上限的歌曲會以較低的取樣率播放。",
     "Target loudness": "目標響度",
     "Use floating point when supported.": "在支援的裝置上使用浮點音訊。",
-    "Volume leveling and transitions still apply.": "音量平衡和歌曲轉場仍然有效。"
+    "Volume leveling and transitions still apply.": "音量平衡和歌曲轉場仍然有效。",
+    "Plugins run code in nori. Downloading them directly from their repositories bypasses F-Droid’s checks.": "外掛會在 nori 中執行程式碼。直接從外掛儲存庫下載會略過 F-Droid 的檢查。",
+    "Restore plugins": "還原外掛",
+    "Download plugins?": "下載外掛？"
   }
 }

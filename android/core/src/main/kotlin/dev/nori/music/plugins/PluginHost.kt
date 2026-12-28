@@ -519,8 +519,8 @@ class PluginHost(
      * Restores the backup [file] with [password]: the settings come back in the core (the caller takes in
      * the change it returns), the plugins from their repos. Throws its `BackupError`; nothing changes then.
      */
-    suspend fun restore(file: ByteArray, password: String): dev.nori.music.ffi.backup.Restored = withContext(Dispatchers.IO) {
-        dev.nori.music.ffi.backup.backupRestore(settings.core, plugins, file, password).also { refresh() }
+    suspend fun restore(file: ByteArray, password: String, restorePlugins: Boolean): dev.nori.music.ffi.backup.Restored = withContext(Dispatchers.IO) {
+        dev.nori.music.ffi.backup.backupRestore(settings.core, plugins, file, password, restorePlugins).also { refresh() }
     }
 
     /** The lines plugins say under the player's output row. */

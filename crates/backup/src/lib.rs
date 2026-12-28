@@ -145,6 +145,10 @@ fn make_at(settings: &Settings, plugins: &Plugins, password: &str, cost: seal::C
 /// settings, the favorites kept on this device, then the plugins, fetched through the open profile's
 /// connection. Nothing changes when the file can't be opened.
 pub async fn restore(settings: &Settings, plugins: &Plugins, file: &[u8], password: &str) -> Result<Restored, BackupError> {
+    restore_selected(settings, plugins, file, password, true).await
+}
+
+async fn restore_selected(settings: &Settings, plugins: &Plugins, file: &[u8], password: &str, restore_plugins: bool) -> Result<Restored, BackupError> {
     let contents: Contents = serde_json::from_slice(&seal::open(file, password)?).map_err(|_| BackupError::Damaged)?;
     settings.restore_sound_profiles(&contents.sound_profiles).map_err(database)?;
     // Before the profiles that use them open.
@@ -162,7 +166,13 @@ pub async fn restore(settings: &Settings, plugins: &Plugins, file: &[u8], passwo
     let pinned = pins_sealed(&backed_pins(&contents.settings), nori_db::now_ms()).into_iter().filter_map(|(profile, f)| KeptFavorite::of(profile, f));
     let kept: Vec<KeptFavorite> = contents.favorites.iter().cloned().chain(pinned).collect();
     let warning = restore_favorites(settings, &kept, &backed, &change.prefs.servers).err().map(|_| RestoreWarning::Favorites);
-    let plugins = plugins.restore(contents.plugins).await;
+    let plugins = if restore_plugins {
+        plugins.restore(contents.plugins).await
+    } else {
+        // The global plugin switch is a setting. Leave packages, repos and plugin stores alone.
+        plugins.switched();
+        Vec::new()
+    };
     Ok(Restored { settings: change, plugins, warning, pairing_not_restored: contents.paired && !nori_sync::paired(settings) })
 }
 
@@ -187,10 +197,10 @@ pub fn backup_make(settings: Arc<Settings>, plugins: Arc<Plugins>, password: Str
     make(&settings, &plugins, &password)
 }
 
-/// [`restore`] for the platform.
+/// [`restore`] for the platform. Restoring plugins can download executable code from their repos.
 #[cfg_attr(feature = "ffi", uniffi::export)]
-pub async fn backup_restore(settings: Arc<Settings>, plugins: Arc<Plugins>, file: Vec<u8>, password: String) -> Result<Restored, BackupError> {
-    restore(&settings, &plugins, &file, &password).await
+pub async fn backup_restore(settings: Arc<Settings>, plugins: Arc<Plugins>, file: Vec<u8>, password: String, restore_plugins: bool) -> Result<Restored, BackupError> {
+    restore_selected(&settings, &plugins, &file, &password, restore_plugins).await
 }
 
 /// The name a new backup file is offered under.

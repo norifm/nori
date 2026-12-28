@@ -13,6 +13,7 @@ const REPO: &str = "https://friend.example/nori/index.json";
 /// Serves each URL it has, any other with 200 "ok".
 #[derive(Default)]
 struct Web {
+    gets: Mutex<Vec<String>>,
     index_status: Mutex<Option<u16>>,
     serves: Mutex<Vec<(String, Vec<u8>)>>,
     /// What plugins sent.
@@ -22,6 +23,7 @@ struct Web {
 #[async_trait::async_trait]
 impl Transport for Web {
     async fn get(&self, url: String, _: u32) -> Result<TransportResponse, TransportError> {
+        self.gets.lock().unwrap().push(url.clone());
         if url == REPO {
             if let Some(status) = *self.index_status.lock().unwrap() {
                 return Ok(TransportResponse { status, body: Vec::new(), headers: Vec::new() });
@@ -139,6 +141,24 @@ fn set_up() -> Device {
     a.settings.put(StoredPrefs { servers: vec![server], active_server_id: "s1".into(), crossfade_sec: 4, ..StoredPrefs::default() });
     a.settings.restore_sound_profiles(&[SoundProfile { name: "Desk".into(), json: "{}".into(), outputs: vec!["usb:dac".into()] }]).unwrap();
     a
+}
+
+#[test]
+fn restoring_without_plugins_skips_their_repositories_and_packages() {
+    let a = set_up();
+    let file = make_at(&a.settings, &a.plugins, "pw", CHEAP).unwrap();
+    let b = Device::new("backup-without-plugins");
+    b.serve(&[(FIXTURE, "", &["0.1.0"]), (SECOND, "second", &["0.1.0"])]);
+    let restore = |include| nori_tasks::block_on(backup_restore(b.settings.clone(), b.plugins.clone(), file.clone(), "pw".into(), include)).unwrap();
+    let before = b.plugins.kept();
+    assert!(restore(false).plugins.is_empty());
+    assert_eq!(b.settings.current(), a.settings.current());
+    assert_eq!(b.plugins.kept(), before);
+    assert!(b.web.gets.lock().unwrap().is_empty());
+
+    assert_eq!(restore(true).plugins.len(), 2);
+    assert_eq!(b.plugins.installed().len(), 2);
+    assert!(b.web.gets.lock().unwrap().iter().any(|url| url.ends_with(".noriplugin")));
 }
 
 #[test]

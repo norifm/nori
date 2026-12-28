@@ -3362,6 +3362,9 @@
     "Songs above the limit play at a lower sample rate.": "Utwory powyżej limitu są odtwarzane z niższą częstotliwością próbkowania.",
     "Target loudness": "Docelowa głośność",
     "Use floating point when supported.": "Używaj liczb zmiennoprzecinkowych, jeśli urządzenie je obsługuje.",
-    "Volume leveling and transitions still apply.": "Wyrównywanie głośności i przejścia nadal działają."
+    "Volume leveling and transitions still apply.": "Wyrównywanie głośności i przejścia nadal działają.",
+    "Plugins run code in nori. Downloading them directly from their repositories bypasses F-Droid’s checks.": "Wtyczki uruchamiają kod w nori. Pobierając je bezpośrednio z repozytoriów, omijasz kontrole F-Droida.",
+    "Restore plugins": "Przywróć wtyczki",
+    "Download plugins?": "Pobrać wtyczki?"
   }
 }

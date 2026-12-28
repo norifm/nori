@@ -21,7 +21,7 @@ import flatpak
 ROOT = Path(__file__).resolve().parent.parent
 CHANGELOG = ROOT / "CHANGELOG.md"
 CHANGELOGS = ROOT / "fastlane/metadata/android/en-US/changelogs"
-RECIPE = ROOT / "packaging/fdroid/com.norifm.nori.yml"
+RECIPE = ROOT / "packaging/fdroid/fm.nori.nori.yml"
 # The ABIs' places in the versionCode, as android/app/build.gradle.kts adds them.
 ABI_PLACES = (1, 2, 3)
 # F-Droid keeps the last few versions; older notes would only be dead files.

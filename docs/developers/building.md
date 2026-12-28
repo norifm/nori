@@ -201,8 +201,8 @@ following Gradle task.
 
 ### F-Droid build
 
-F-Droid's app has its own ID, `com.norifm.nori`, on our domain. Its `src/fdroid` sources
-replace `src/stripe` and adjust the manifest. Support payments open in a browser.
+F-Droid's app has its own ID, `fm.nori.nori`, on our domain. Its `src/fdroid` sources
+replace `src/stripe` and adjust the manifest. Support opens [the website](https://support.nori.fm/) in a browser.
 The app omits update checks and the permission to install APKs.
 
 ```sh
@@ -214,10 +214,11 @@ the other. With separate IDs they install side by side, each with its own data. 
 single-ABI build, Gradle computes `versionCode` as the release code times ten plus 1 for
 `armeabi-v7a`, 2 for `arm64-v8a` or 3 for `x86_64`.
 
-`packaging/fdroid/com.norifm.nori.yml` is the recipe kept in F-Droid's
-[fdroiddata](https://gitlab.com/fdroid/fdroiddata) as `metadata/com.norifm.nori.yml`. For the first
-submission, `python3 tools/fdroid.py --recipe v1.4.0` prints it for that release. After that, F-Droid's bot adds each new release tag to it
-there. Change it here first, then send the change to fdroiddata. Check it with `fdroid lint` and
+`packaging/fdroid/fm.nori.nori.yml` is a template. After tagging the first stable release with this ID,
+run `python3 tools/fdroid.py --recipe v1.4.0` with that tag. Submit the output to
+[fdroiddata](https://gitlab.com/fdroid/fdroiddata) as `metadata/fm.nori.nori.yml`. After acceptance,
+F-Droid's bot adds new stable releases there. Change the template here first, then send the change
+to fdroiddata. Check it with `fdroid lint` and
 `fdroid rewritemeta` from fdroidserver in an fdroiddata checkout.
 
 The store listing is `fastlane/metadata/android/en-US/`: the title, both descriptions, the icon and the
@@ -225,9 +226,9 @@ screenshots, written by hand. `tools/fdroid.py` makes its `changelogs/<versionCo
 `CHANGELOG.md`: one per ABI for the last three releases, each under F-Droid's 500-byte limit.
 `tools/changelog.py --release` and `tools/check.sh changed` write them. A release checks they match.
 
-F-Droid's policy forbids downloading executable code without the user's consent, so the `fdroid` build
-type sets the `store_build` resource (`src/fdroid/res`), and plugin updates wait for the user there
-(docs/developers/plugins.md).
+F-Droid requires consent before downloading executable code. The app asks before fetching plugins,
+including previews and updates. Restoring plugins from a backup is opt-in. The `store_build` resource
+also keeps background update checks from installing plugins.
 
 The desktop and terminal clients find a Flatpak or Nix install on their own (`nori_host::store_build`:
 `FLATPAK_ID` set, or the binary under `/nix/store`). Other packages set `NORI_STORE_BUILD=1` when they

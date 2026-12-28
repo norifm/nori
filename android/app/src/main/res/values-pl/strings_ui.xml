@@ -1205,6 +1205,9 @@
         <item quantity="other">%1$d wtyczki</item>
     </plurals>
     <string name="plugins_offer_line">%1$s · %2$s</string>
+    <string name="plugins_download_title">Pobrać wtyczki?</string>
+    <string name="plugins_download_warning">Wtyczki uruchamiają kod w nori. Pobierając je bezpośrednio z repozytoriów, omijasz kontrole F-Droida.</string>
+    <string name="settings_restore_plugins">Przywróć wtyczki</string>
     <string name="plugins_install">Zainstaluj</string>
     <string name="plugins_installing">Instalowanie…</string>
     <string name="plugins_update">Aktualizuj</string>

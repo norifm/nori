@@ -375,11 +375,11 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
      * Restores the backup at [uri] with [password], then takes in the settings it brought back. With no profile
      * here before (the welcome's), the backup's profile is in use now and opens the app.
      */
-    fun restoreBackup(uri: android.net.Uri, password: String) = backupStep(true) {
+    fun restoreBackup(uri: android.net.Uri, password: String, restorePlugins: Boolean) = backupStep(true) {
         val file = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             getApplication<Application>().contentResolver.openInputStream(uri)?.use { readAtMost(it, PICKED_MOST) } ?: throw java.io.IOException("no stream for $uri")
         }
-        val r = nori.plugins.restore(file, password)
+        val r = nori.plugins.restore(file, password, restorePlugins)
         took(r.settings)
         // The backup brings its sync and sync server settings, never the pairing.
         nori.sync.settingsChanged()

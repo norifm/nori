@@ -143,6 +143,29 @@ class PluginPages(val open: (String) -> Unit, val browser: () -> Unit, val repos
 
 fun Nav.pluginPages() = PluginPages(::plugin, ::pluginBrowser, ::pluginRepos)
 
+/** A preview already fetches executable code. Consent covers only this action on this page. */
+@Composable
+internal fun rememberPluginDownload(): (() -> Unit) -> Unit {
+    if (!dev.nori.music.app.BuildConfig.STORE) return { download -> download() }
+    var pending by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val cancel = { pending = null }
+    NoriDialog(pending != null, cancel) {
+        AlertCard(
+            title = { Text(say.pluginDownloadTitle) },
+            text = { Text(say.pluginDownloadWarning) },
+            confirmButton = {
+                TextAction(say.word(dev.nori.music.app.R.string.download_mobile_yes), {
+                    val download = pending
+                    pending = null
+                    download?.invoke()
+                }, Modifier.testTag("plugin-download-confirm"))
+            },
+            dismissButton = { TextAction(say.cancel, cancel) },
+        )
+    }
+    return { download -> pending = download }
+}
+
 private const val BROWSER = "browser"
 private const val REPOS = "repos"
 
@@ -177,6 +200,7 @@ fun PluginsScreen(vm: PluginsViewModel, sound: SettingsViewModel, pages: PluginP
     LaunchedEffect(Unit) { vm.loadOffers() }
     val updates by vm.updates.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
+    val requestDownload = rememberPluginDownload()
     val prefs by sound.prefs.collectAsStateWithLifecycle()
     val off = prefs.pluginsOff
     val strength by animateFloatAsState(if (off) DIMMED else 1f, label = "plugins off")
@@ -201,7 +225,7 @@ fun PluginsScreen(vm: PluginsViewModel, sound: SettingsViewModel, pages: PluginP
                     updates.forEachIndexed { i, o ->
                         val to = o.versions.firstOrNull()?.version.orEmpty()
                         PluginLine(vm, o.id, o, o.name, null, say.pluginUpdateLine(o.installed.orEmpty(), to), i < updates.lastIndex, Modifier.testTag("update-${o.id}"), { pages.open(o.id) }) {
-                            TextAction(if (busy == o.id) say.pluginInstalling else say.pluginUpdate, { vm.previewOffer(o) }, enabled = busy == null)
+                            TextAction(if (busy == o.id) say.pluginInstalling else say.pluginUpdate, { requestDownload { vm.previewOffer(o) } }, enabled = busy == null)
                         }
                     }
                 }
@@ -268,6 +292,7 @@ fun PluginBrowser(vm: PluginsViewModel, pages: PluginPages) {
     val repos by vm.repos.collectAsStateWithLifecycle()
     val refused by vm.refused.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
+    val requestDownload = rememberPluginDownload()
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) vm.previewFile(uri) }
     LaunchedEffect(Unit) { vm.loadOffers() }
     Column(Modifier.fillMaxSize()) {
@@ -293,8 +318,8 @@ fun PluginBrowser(vm: PluginsViewModel, pages: PluginPages) {
                 val version = o.versions.firstOrNull()?.version.orEmpty()
                 PluginLine(vm, o.id, o, o.name, o.about, say.pluginOfferLine(version, o.repo.called()), true, Modifier.testTag("offer-${o.id}"), { pages.open(o.id) }, Space.gutter) {
                     when (o.state) {
-                        OfferState.NEW -> TextAction(if (busy == o.id) say.pluginInstalling else say.pluginInstall, { vm.previewOffer(o) }, enabled = busy == null)
-                        OfferState.UPDATE -> TextAction(if (busy == o.id) say.pluginInstalling else say.pluginUpdate, { vm.previewOffer(o) }, enabled = busy == null)
+                        OfferState.NEW -> TextAction(if (busy == o.id) say.pluginInstalling else say.pluginInstall, { requestDownload { vm.previewOffer(o) } }, enabled = busy == null)
+                        OfferState.UPDATE -> TextAction(if (busy == o.id) say.pluginInstalling else say.pluginUpdate, { requestDownload { vm.previewOffer(o) } }, enabled = busy == null)
                         OfferState.INSTALLED -> Quiet(say.pluginUpToDate)
                     }
                 }
@@ -532,6 +557,7 @@ fun PluginPage(vm: PluginsViewModel, sound: SettingsViewModel, id: String, back:
     val offers by vm.offers.collectAsStateWithLifecycle()
     val refused by vm.refused.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
+    val requestDownload = rememberPluginDownload()
     var removing by remember { mutableStateOf<PluginCard?>(null) }
     LaunchedEffect(Unit) { vm.loadOffers() }
     val card = cards.firstOrNull { it.id == id }
@@ -561,11 +587,11 @@ fun PluginPage(vm: PluginsViewModel, sound: SettingsViewModel, id: String, back:
                 Text(n.line, style = MaterialTheme.typography.bodySmall, color = if (n.problem) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (card == null && newest != null) PillButton(
-                if (busy == id) say.pluginInstalling else say.pluginInstall, null, { vm.previewVersion(id, newest) },
+                if (busy == id) say.pluginInstalling else say.pluginInstall, null, { requestDownload { vm.previewVersion(id, newest) } },
                 Modifier.fillMaxWidth().testTag("plugin-install"), prominent = true, enabled = busy == null,
             )
             if (offer?.state == OfferState.UPDATE && newest != null) PillButton(
-                if (busy == id) say.pluginInstalling else say.pluginUpdateTo(newest.version), null, { vm.previewVersion(id, newest) },
+                if (busy == id) say.pluginInstalling else say.pluginUpdateTo(newest.version), null, { requestDownload { vm.previewVersion(id, newest) } },
                 Modifier.fillMaxWidth().testTag("plugin-update"), prominent = true, enabled = busy == null,
             )
             refused?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("plugin-refused")) }
@@ -604,7 +630,7 @@ fun PluginPage(vm: PluginsViewModel, sound: SettingsViewModel, id: String, back:
                     GroupRow(
                         v.version, minHeight = 44.dp, value = v.released, divider = i < versions.lastIndex || offer?.source != null,
                         trailing = {
-                            if (v.version != (card?.version ?: newest?.version)) TextAction(say.pluginInstall, { vm.previewVersion(id, v) }, Modifier.padding(start = 8.dp), enabled = busy == null)
+                            if (v.version != (card?.version ?: newest?.version)) TextAction(say.pluginInstall, { requestDownload { vm.previewVersion(id, v) } }, Modifier.padding(start = 8.dp), enabled = busy == null)
                         },
                     )
                 }

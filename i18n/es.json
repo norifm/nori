@@ -3254,6 +3254,9 @@
     "Songs above the limit play at a lower sample rate.": "Las canciones que superan el límite se reproducen con una frecuencia de muestreo menor.",
     "Target loudness": "Sonoridad objetivo",
     "Use floating point when supported.": "Usa coma flotante si el dispositivo lo permite.",
-    "Volume leveling and transitions still apply.": "La normalización y las transiciones siguen activas."
+    "Volume leveling and transitions still apply.": "La normalización y las transiciones siguen activas.",
+    "Plugins run code in nori. Downloading them directly from their repositories bypasses F-Droid’s checks.": "Los plugins ejecutan código en nori. Al descargarlos directamente de sus repositorios, te saltas las comprobaciones de F-Droid.",
+    "Restore plugins": "Restaurar plugins",
+    "Download plugins?": "¿Descargar plugins?"
   }
 }
