@@ -766,7 +766,13 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
                     options.push((tr("Choose folder…").into(), String::new()));
                     Row { kind: CHOICE, name: DOWNLOAD_FOLDER.into(), title: tr("Download location").into(), chosen: Some(i32::from(p.download_folders.selected.is_some())), options, enabled, ..Default::default() }
                 }
-                SettingsAction::DownloadLibrary => action(tr("Download the whole library"), if enabled { tr("Every song, at the download quality.") } else { tr("Update Offline search first, under Library.") }.into(), tr("Download"), enabled, Chore::DownloadLibrary),
+                SettingsAction::DownloadLibrary => action(tr("Download the whole library"), match f.rules.library_download {
+                    settings_pages::LibraryDownload::Account => tr("Download the songs currently in your account library."),
+                    settings_pages::LibraryDownload::SignIn => tr("Sign in to download your library."),
+                    settings_pages::LibraryDownload::Unsupported => tr("Whole-library downloads are unavailable for this profile."),
+                    settings_pages::LibraryDownload::Indexed if enabled => tr("Every song, at the download quality."),
+                    settings_pages::LibraryDownload::Indexed => tr("Update Offline search first, under Library."),
+                }.into(), tr("Download"), enabled, Chore::DownloadLibrary),
                 SettingsAction::ClearStream => action(tr("Streamed music"), tr("{value}. Oldest goes first. Downloads stay.").replace("{value}", &bytes(f.stream_bytes)), tr("Clear"), enabled, Chore::ClearStream),
                 SettingsAction::ClearCovers => action(tr("Covers"), tr("{value}. Fetched again when needed.").replace("{value}", &bytes(f.cover_bytes)), tr("Clear"), enabled, Chore::ClearCovers),
                 SettingsAction::ClearLyrics => action(tr("Lyrics"), tr("{value} from the web. Fetched again when needed.").replace("{value}", &bytes(f.lyrics_bytes)), tr("Clear"), enabled, Chore::ClearLyrics),
@@ -1129,6 +1135,7 @@ fn groups(p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, page: Se
         parts: f.rules.settings.clone(),
         folders: f.folders.iter().map(|(_, id)| id.clone()).collect(),
         indexed_songs: f.indexed.0,
+        library_download: f.rules.library_download,
         syncing: f.syncing,
         stream_bytes: f.stream_bytes as i64,
         cover_bytes: f.cover_bytes as i64,

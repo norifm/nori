@@ -136,7 +136,19 @@ impl PluginProvider {
 
     /// The rules it `said`, as nori offers them; a song's link is the address the plugin names for it.
     fn shown_rules(&self, said: Option<w::ProfileRules>, guest: bool) -> ProfileRules {
-        ProfileRules { shares: self.song_link.is_some() && !guest, ..rules(said, guest) }
+        let mut shown = rules(said, guest);
+        shown.shares = self.song_link.is_some() && !guest;
+        // A plugin's Songs section can be a public catalog. Only opt in providers known to
+        // return the signed-in account's saved songs in a single request.
+        if self.id == "fm.nori.youtube-music" && shown.downloads {
+            use crate::settings_pages::LibraryDownload;
+            shown.library_download = match *self.account.read() {
+                AccountState::SignedIn if shown.sections.contains(&LibrarySection::Songs) => LibraryDownload::Account,
+                AccountState::SignedIn => LibraryDownload::Unsupported,
+                AccountState::SignedOut | AccountState::Ended => LibraryDownload::SignIn,
+            };
+        }
+        shown
     }
 
     /// [`PluginProvider::asked_rules`], waited for here [`ANSWER_WAIT`] at most; those of a plugin that
@@ -200,6 +212,7 @@ fn rules(said: Option<w::ProfileRules>, guest: bool) -> ProfileRules {
         // Signed in, with its playlists in Library: their changes go to its `write`.
         playlists: r.account && r.sections.contains(&w::LibrarySection::Playlists) && !guest,
         downloads: r.downloads && !guest,
+        library_download: crate::settings_pages::LibraryDownload::Unsupported,
         radio: r.radio && !guest,
         indexed: false,
         rescans: false,
@@ -641,7 +654,7 @@ impl PluginProvider {
                 }
             })
         });
-        let long = matches!(read, Read::PlaylistById { .. } | Read::PlaylistSongs { .. } | Read::StarredItems);
+        let long = matches!(read, Read::SongPage { count: i32::MAX, .. } | Read::PlaylistById { .. } | Read::PlaylistSongs { .. } | Read::StarredItems);
         let said = self.calls(client).read(long, parts, call).await;
         let said = self.heard(client, said.ok_or_else(stopped)?).await?;
         Ok(page(&read, said, &self.cover_sizes).map(|p| Answer::Page(Box::new(p))))

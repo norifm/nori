@@ -340,7 +340,7 @@ enum Say {
         case NORI_NOTE_NOTHING_TO_PLAY: return L("Nothing to play")
         case NORI_NOTE_SONGS_FAILED: return failure(Int32(clamping: count), detail, during: couldNotLoadSongs)
         case NORI_NOTE_NOTHING_TO_PUT_BACK: return L("Nothing to put back")
-        case NORI_NOTE_DOWNLOADING: return LF("Downloading %@", songs(count))
+        case NORI_NOTE_DOWNLOADING: return count == 0 ? L("No new songs to download.") : LF("Downloading %@", songs(count))
         case NORI_NOTE_DOWNLOAD_FAILED: return failure(Int32(clamping: count), detail, during: couldNotDownload)
         case NORI_NOTE_STAR_FAILED: return failure(Int32(clamping: count), detail, during: L("Could not change the favorite"))
         case NORI_NOTE_INDEXING: return L("Filling the offline index…")

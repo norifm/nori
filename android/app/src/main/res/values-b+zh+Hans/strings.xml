@@ -251,6 +251,11 @@
     <string name="settings_moving_downloads">正在移动下载…</string>
     <string name="settings_move_downloads_failed">未能移动全部下载。请检查存储和剩余空间。</string>
     <string name="settings_download_location_failed">无法更改下载位置。请检查存储后重试。</string>
+    <string name="settings_download_card">插入可写入的 SD 卡即可更改下载位置。</string>
+    <string name="settings_download_none">没有可下载的新歌曲。</string>
+    <string name="settings_download_account">下载当前账号音乐库中的歌曲。</string>
+    <string name="settings_download_sign_in">登录后即可下载你的音乐库。</string>
+    <string name="settings_download_unsupported">此配置不支持下载整个音乐库。</string>
     <string name="settings_download_library">下载整个音乐库</string>
     <string name="settings_download_library_detail">每首歌，按下载音质。</string>
     <string name="settings_download_library_unindexed">请先在“音乐库”中更新离线搜索。</string>

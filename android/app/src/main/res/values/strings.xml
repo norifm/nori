@@ -307,6 +307,11 @@
     <string name="settings_moving_downloads">Moving downloads…</string>
     <string name="settings_move_downloads_failed">Could not move all downloads. Check the storage and free space.</string>
     <string name="settings_download_location_failed">Could not change the download location. Check the storage and try again.</string>
+    <string name="settings_download_card">Insert a writable SD card to change the download location.</string>
+    <string name="settings_download_none">No new songs to download.</string>
+    <string name="settings_download_account">Download the songs currently in your account library.</string>
+    <string name="settings_download_sign_in">Sign in to download your library.</string>
+    <string name="settings_download_unsupported">Whole-library downloads are unavailable for this profile.</string>
     <string name="settings_download_library">Download the whole library</string>
     <string name="settings_download_library_detail">Every song, at the download quality.</string>
     <string name="settings_download_library_unindexed">Update Offline search first, under Library.</string>

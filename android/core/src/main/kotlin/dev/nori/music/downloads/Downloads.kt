@@ -864,6 +864,12 @@ class Downloads(
         return result
     }
 
+    suspend fun downloadAccount(owner: Client, batch: dev.nori.music.ffi.AccountDownloads): DownloadSubmission = submit {
+        val opening = DownloadsJni.opening
+        if (opening == null || opening.core !== coreNow() || clientOf() !== owner) DownloadSubmission(0)
+        else queued(batch.queue(), opening.handle)
+    }
+
     /** Every song of the offline index, in one call to the core; sync the library first so the index is complete. */
     suspend fun downloadLibrary(): DownloadSubmission = submit { queued(core.downloadQueueLibrary()) }
 

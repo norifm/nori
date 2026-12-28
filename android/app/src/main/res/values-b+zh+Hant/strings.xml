@@ -251,6 +251,11 @@
     <string name="settings_moving_downloads">正在移動下載…</string>
     <string name="settings_move_downloads_failed">無法移動全部下載。請檢查儲存空間和可用空間。</string>
     <string name="settings_download_location_failed">無法變更下載位置。請檢查儲存空間後再試一次。</string>
+    <string name="settings_download_card">插入可寫入的 SD 卡即可更改下載位置。</string>
+    <string name="settings_download_none">沒有可下載的新歌曲。</string>
+    <string name="settings_download_account">下載目前帳號音樂庫中的歌曲。</string>
+    <string name="settings_download_sign_in">登入後即可下載你的音樂庫。</string>
+    <string name="settings_download_unsupported">此設定檔不支援下載整個音樂庫。</string>
     <string name="settings_download_library">下載整個音樂庫</string>
     <string name="settings_download_library_detail">每首歌，依下載音質。</string>
     <string name="settings_download_library_unindexed">請先在「音樂庫」中更新離線搜尋。</string>

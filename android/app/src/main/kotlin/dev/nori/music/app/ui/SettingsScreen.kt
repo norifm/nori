@@ -258,8 +258,8 @@ private const val DIMMED = 0.38f
 private fun Choice(row: SettingRow.Choice, divider: Boolean, onChange: (String) -> Unit) {
     var open by remember { mutableStateOf(false) }
     GroupRow(
-        row.title, if (row.enabled) ({ open = true }) else null, Modifier.spotlight(row.key).alpha(if (row.enabled) 1f else DIMMED),
-        value = row.shown, chevron = true, divider = divider, wrapTitle = true,
+        row.title, if (row.enabled) ({ open = true }) else null, Modifier.spotlight(row.key).alpha(if (row.enabled || row.subtitle != null) 1f else DIMMED),
+        value = row.shown, subtitle = row.subtitle, chevron = row.subtitle == null, divider = divider, wrapTitle = true,
         trailing = { NoriPopover(open, { open = false }) { row.options.forEach { o -> PopoverItem(o.label, chosen = o.value == row.selected) { onChange(o.value); open = false } } } },
     )
 }
@@ -383,7 +383,7 @@ private fun ActionRowSetting(row: SettingRow.Action, divider: Boolean, onClick: 
             .padding(start = GROUP_INSET, end = 8.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(Modifier.weight(1f).alpha(if (row.enabled) 1f else DIMMED)) {
+        Column(Modifier.weight(1f).alpha(if (row.enabled || row.action == "download-library") 1f else DIMMED)) {
             Text(row.title, style = MaterialTheme.typography.bodyLarge)
             Text(row.detail, style = MaterialTheme.typography.bodySmall, color = if (row.error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
         }
@@ -584,6 +584,7 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
                 )
             }
             "downloads" -> nav.downloads()
+            "download-account" -> actions?.downloadAccountLibrary()
             "pair-device" -> nav.go("pair-device")
             "add-server" -> { vm.openLogin(null); editing = vm.newProfile() }
             "backup" -> saveBackup.launchPicker(dev.nori.music.ffi.backup.backupFileName())

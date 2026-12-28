@@ -384,6 +384,7 @@
 "Download queue" = "Kolejka pobierania";
 "Download the list" = "Pobierz listę";
 "Download the other %lld" = "Pobierz pozostałe (%lld)";
+"Download the songs currently in your account library." = "Pobierz utwory, które są teraz w bibliotece na Twoim koncie.";
 "Download the whole library" = "Pobierz całą bibliotekę";
 "Downloaded" = "Pobrane";
 "Downloaded to your server if accepted" = "Po akceptacji pobierze się na twój serwer";
@@ -744,6 +745,7 @@
 "No lyrics for this song" = "Brak tekstu dla tego utworu";
 "No mixing" = "Bez miksowania";
 "No mixing between songs of the same album" = "Bez miksowania utworów z tego samego albumu";
+"No new songs to download." = "Brak nowych utworów do pobrania.";
 "No one has joined yet" = "Nikt jeszcze nie dołączył";
 "No one yet" = "Jeszcze nikt";
 "No playlists in this file" = "Brak playlist w tym pliku";
@@ -1090,6 +1092,7 @@
 "Sign in again." = "Zaloguj się ponownie.";
 "Sign in to %1$@" = "Zaloguj się do %1$@";
 "Sign in to %1$@?" = "Zalogować się do %1$@?";
+"Sign in to download your library." = "Zaloguj się, aby pobrać swoją bibliotekę.";
 "Sign in to see listening history across devices." = "Zaloguj się, aby zobaczyć historię słuchania ze wszystkich urządzeń.";
 "Sign in with a code" = "Zaloguj się kodem";
 "Sign out" = "Wyloguj się";
@@ -1424,6 +1427,7 @@
 "Which lyrics services are asked, and in what order" = "Które serwisy z tekstami są pytane i w jakiej kolejności";
 "While lyrics are shown and music plays" = "Gdy widać tekst i gra muzyka";
 "Who can join" = "Kto może dołączyć";
+"Whole-library downloads are unavailable for this profile." = "Na tym profilu nie można pobrać całej biblioteki.";
 "Wi-Fi only" = "Tylko Wi-Fi";
 "Wide" = "Szeroki";
 "Wider" = "Szersze";

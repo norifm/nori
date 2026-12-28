@@ -310,6 +310,7 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     /** What a settings page depends on besides the settings, from this platform. */
     val settingsFacts: StateFlow<SettingsFacts> by lazy {
         combine(combine(dac, _sync, _storage, _folders, librariesElsewhere, ::factsOf), update, nori.plugins.names, _backup, _folded) { f, u, names, b, folded -> f.copy(update = u, installsUpdates = nori.updates.installs, pluginNames = names, backup = b, folded = folded) }
+            .combine(nori.reportedRules) { facts, _ -> facts.copy(libraryDownload = nori.rules.libraryDownload) }
             .combine(nori.onboard.view) { facts, v -> facts.copy(eqOn = v.name.takeIf { v.onDevice }) }
             .stateIn(
                 viewModelScope, SharingStarted.WhileSubscribed(5_000),
@@ -329,6 +330,7 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
         storage = st,
         folders = folders,
         librariesElsewhere = elsewhere,
+        libraryDownload = nori.rules.libraryDownload,
     )
 
     /** A row's setting changed: its name and the value picked, which the core reads and applies; false for a name or value it does not take. */

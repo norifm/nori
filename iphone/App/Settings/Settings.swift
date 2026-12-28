@@ -281,7 +281,14 @@ struct SettingRow: View {
         let what = item["action"] as? String ?? "", bytes = Size.words(item["bytes"] as? Int ?? 0)
         switch what {
         case "SyncLibrary": button(title, Nori.shared.indexStopped ?? indexed, item["syncing"] as? Bool == true ? SettingWords.updating : SettingWords.update, wrong: Nori.shared.indexStopped != nil) { run(what) }
-        case "DownloadLibrary": button(title, row["enabled"] as? Bool == false ? L("Update Offline search first, under Library.") : SettingWords.downloadLibraryDetail, Say.download) { run(what) }
+        case "DownloadLibrary":
+            let detail = switch item["libraryDownload"] as? String {
+            case "Account": L("Download the songs currently in your account library.")
+            case "SignIn": L("Sign in to download your library.")
+            case "Unsupported": L("Whole-library downloads are unavailable for this profile.")
+            default: row["enabled"] as? Bool == false ? L("Update Offline search first, under Library.") : SettingWords.downloadLibraryDetail
+            }
+            button(title, detail, Say.download) { run(what) }
         case "ClearStream": button(title, SettingWords.streamedDetail, clear) { run(what) }
         case "ClearCovers": button(title, SettingWords.coversDetail, clear) { run(what) }
         case "ClearLyrics":

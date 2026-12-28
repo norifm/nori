@@ -209,6 +209,17 @@ pub struct SettingsSection {
     pub rows: Vec<SettingsRow>,
 }
 
+/// Where a whole-library download gets its songs. Account songs are read only on request.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum LibraryDownload {
+    #[default]
+    Indexed,
+    Account,
+    SignIn,
+    Unsupported,
+}
+
 /// What a page depends on besides the settings, from the device.
 #[derive(Debug, Clone, Default, PartialEq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
@@ -221,6 +232,7 @@ pub struct PageFacts {
     pub folders: Vec<String>,
     /// Songs in the offline index.
     pub indexed_songs: u32,
+    pub library_download: LibraryDownload,
     pub syncing: bool,
     pub stream_bytes: i64,
     pub cover_bytes: i64,
@@ -587,8 +599,12 @@ impl Page<'_> {
             buffering.push(self.setting("songsAheadMobile").under());
         }
         buffering.push(self.setting("cacheMb"));
-        // The songs it queues are the offline index's: off while that is empty, where the clients say to fill it.
-        let mut downloads = vec![self.setting("download"), self.setting("bridgeOffline"), row(RowItem::Action { action: SettingsAction::DownloadFolder }), row(RowItem::Action { action: SettingsAction::DownloadLibrary }).enabled(f.indexed_songs > 0)];
+        let can_download = match f.library_download {
+            LibraryDownload::Indexed => f.indexed_songs > 0,
+            LibraryDownload::Account => true,
+            LibraryDownload::SignIn | LibraryDownload::Unsupported => false,
+        };
+        let mut downloads = vec![self.setting("download"), self.setting("bridgeOffline"), row(RowItem::Action { action: SettingsAction::DownloadFolder }), row(RowItem::Action { action: SettingsAction::DownloadLibrary }).enabled(can_download)];
         if self.client == SettingsClient::Iphone {
             downloads.retain(|r| r.item != RowItem::Action { action: SettingsAction::DownloadFolder });
         }
@@ -694,6 +710,18 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn download_library_uses_the_profiles_source() {
+        for (library_download, indexed_songs, enabled) in [(LibraryDownload::Account, 0, true), (LibraryDownload::SignIn, 23, false), (LibraryDownload::Unsupported, 23, false), (LibraryDownload::Indexed, 0, false), (LibraryDownload::Indexed, 1, true)] {
+            let f = PageFacts { library_download, indexed_songs, ..facts() };
+            for client in [SettingsClient::Phone, SettingsClient::Iphone, SettingsClient::Desktop, SettingsClient::Terminal] {
+                let rows = every_row(client, &StoredPrefs::default(), &f);
+                let row = rows.iter().find(|r| r.item == RowItem::Action { action: SettingsAction::DownloadLibrary }).unwrap();
+                assert_eq!(row.enabled, enabled, "{client:?} {library_download:?}");
+            }
+        }
     }
 
     #[test]
