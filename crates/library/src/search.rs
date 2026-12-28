@@ -7,6 +7,7 @@ use std::hash::Hash;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub(crate) use nori_model::letters::fold;
+use nori_model::letters::{is_apostrophe, is_filler, song_words, telling_words};
 use nori_model::{is_provider_id, Album, Playlist, SearchResult, Song};
 
 /// No song, album, artist or playlist.
@@ -51,14 +52,20 @@ fn keep_first_of_each(result: &mut SearchResult) {
     keep_first(&mut result.playlists);
 }
 
-/// The answer ordered around its top song, as a music app's search reads: songs whose title and artist
-/// answer every word of `query` first, the most played of them first; then the top song's artists and
-/// album lead the others (the album added when the answer lacks it: a search for a song's title finds
-/// singles named so before the record it is on), that artist's other albums next, then albums named as
-/// asked. Ties keep the source's order, which a provider such as YouTube ranks by popularity itself.
+/// The answer ordered as a music app's search reads: the songs that answer first ([`relevance::arrange`]);
+/// the album or artist asked for by name leads its kind; then the top song's artists and album lead the
+/// others (the album added when the answer lacks it: a search for a song's title finds singles named so
+/// before the record it is on), that artist's other albums next, then albums named as asked. Ties keep the
+/// source's order, which a provider such as YouTube ranks by popularity itself.
 pub fn ranked(mut r: SearchResult, query: &str) -> SearchResult {
     let mut q = QueryWords::new(query);
-    r.songs.sort_by_cached_key(|s| (!q.matches(&s.title, &s.artist), Reverse(s.play_count)));
+    r.playlists.sort_by_cached_key(|p| Reverse(q.playlist_score(&p.name)));
+    if q.words.is_empty() {
+        r.songs.sort_by_key(|s| Reverse(s.play_count));
+        return r;
+    }
+    let answered = crate::relevance::arrange(&mut r, query);
+    answered.prune(&mut r);
     let top = r.songs.first();
     let top_source = top.and_then(|s| s.source.as_deref());
     let top_album = top.and_then(|s| s.album_id.as_deref());
@@ -70,20 +77,28 @@ pub fn ranked(mut r: SearchResult, query: &str) -> SearchResult {
         !id.is_empty() && source.as_deref() == top_source && top.is_some_and(|s| s.artist_id.as_deref() == Some(id) || s.artists.iter().any(|a| a.id == id))
     };
     r.albums.sort_by_cached_key(|a| {
-        let place = if is_top_album(a) {
-            0
-        } else if a.artist_id.as_deref().is_some_and(|id| by_top(&a.source, id)) {
-            1
-        } else if q.matches(&a.name, "") {
-            2
-        } else {
-            3
+        let place = match () {
+            _ if answered.is_album(a) => 0,
+            _ if is_top_album(a) => 1,
+            _ if a.artist_id.as_deref().is_some_and(|id| by_top(&a.source, id)) => 2,
+            _ if answered.in_album(a) => 3,
+            _ => 4,
         };
         (place, Reverse(a.play_count))
     });
-    r.artists.sort_by_cached_key(|a| (!by_top(&a.source, &a.id), !q.matches(&a.name, "")));
-    r.playlists.sort_by_cached_key(|p| Reverse(q.playlist_score(&p.name)));
+    r.artists.sort_by_cached_key(|a| (!answered.is_artist(a), !by_top(&a.source, &a.id), !answered.in_artist(a)));
     r
+}
+
+/// `query` with only the words that tell the song, for a server that found nothing: one that wants every word
+/// in its tags finds no "Bohemian Rhapsody by Queen (Official Video)". None when it says nothing else.
+pub fn plainer(query: &str) -> Option<String> {
+    let song = song_words(query);
+    let kept: Vec<&str> = query.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '[' | ']')).filter(|part| {
+        let words = nori_model::letters::words(part);
+        !words.is_empty() && words.iter().all(|w| song.contains(w))
+    }).collect();
+    (!kept.is_empty() && kept.len() < query.split_whitespace().count()).then(|| kept.join(" "))
 }
 
 /// Playlists whose name matches `query` (accent- and case-insensitive, word-prefix or substring),
@@ -140,15 +155,14 @@ struct QueryWords {
 
 impl QueryWords {
     fn new(query: &str) -> Self {
-        let words = query.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(folded).collect();
-        Self { words, text: String::new() }
+        Self { words: telling_words(query), text: String::new() }
     }
 
     fn append(&mut self, text: &str) {
         if text.is_ascii() {
-            self.text.extend(text.bytes().map(|b| if b.is_ascii_alphanumeric() { b.to_ascii_lowercase() as char } else { ' ' }));
+            self.text.extend(text.bytes().filter(|&b| !is_apostrophe(b.into())).map(|b| if b.is_ascii_alphanumeric() { b.to_ascii_lowercase() as char } else { ' ' }));
         } else {
-            self.text.extend(text.chars().map(|c| if c.is_alphanumeric() { fold(c) } else { ' ' }));
+            self.text.extend(text.chars().filter(|&c| !is_apostrophe(c)).map(|c| if c.is_alphanumeric() { fold(c) } else { ' ' }));
         }
     }
 
@@ -170,7 +184,7 @@ impl QueryWords {
     fn answering(&mut self, name: &str) -> u8 {
         if self.words.is_empty() || !self.matches(name, "") {
             0
-        } else if self.text.split_ascii_whitespace().eq(self.words.iter()) {
+        } else if self.text.split_ascii_whitespace().eq(self.words.iter()) || self.text.split_ascii_whitespace().filter(|w| !is_filler(w)).eq(self.words.iter()) {
             3
         } else {
             2
@@ -1004,9 +1018,10 @@ mod tests {
             artist_id: Some(artist.0.into()),
             album_id: Some(album.into()),
             play_count: plays,
+            created: Some("2025".into()),
             ..Default::default()
         };
-        let album = |id: &str, name: &str, artist: &str, plays: u32| Album { id: id.into(), name: name.into(), artist_id: Some(artist.into()), play_count: plays, ..Default::default() };
+        let album = |id: &str, name: &str, artist: &str, plays: u32| Album { id: id.into(), name: name.into(), artist_id: Some(artist.into()), play_count: plays, created: Some("2025".into()), ..Default::default() };
         let artist = |id: &str, name: &str| Artist { id: id.into(), name: name.into(), ..Default::default() };
         let eminem = ("em", "Eminem");
         let r = SearchResult {
@@ -1058,7 +1073,15 @@ mod tests {
 
         // A query naming the artist and the song finds it by both.
         let r = ranked(SearchResult { songs: vec![song("cover", "Eminem Rap God karaoke", ("k", "Karaoke"), "k", 0), song("real", "Rap God", eminem, "mmlp2", 0)], ..Default::default() }, "eminem rap god");
-        assert_eq!(ids(&r.songs, |s| &s.id), ["cover", "real"], "equally answered: the source's order");
+        assert_eq!(ids(&r.songs, |s| &s.id), ["real", "cover"], "the named artist's own first");
+    }
+
+    #[test]
+    fn a_plainer_query_keeps_what_tells_the_song() {
+        assert_eq!(plainer("Bohemian Rhapsody by Queen (Official Video)").as_deref(), Some("Bohemian Rhapsody Queen"));
+        assert_eq!(plainer("Don't Stop Me Now - Remastered 2011").as_deref(), Some("Don't Stop Me Now"));
+        assert_eq!(plainer("dawid podsiadło"), None);
+        assert_eq!(plainer("the"), None);
     }
 
     #[test]

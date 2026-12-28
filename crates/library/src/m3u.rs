@@ -373,16 +373,31 @@ enum Fit {
     Title,
     /// That title and the entry's length, by an artist spelled another way ([`alike`]).
     Length,
+    /// Someone's upload called by its artist and title, of the entry's length ([`uploaded`]).
+    Upload,
+}
+
+/// The artist and the title in an upload's name: "Kaufmann - Thank You Evan".
+fn uploaded(title: &str) -> Option<(&str, &str)> {
+    [" - ", " – ", " — "].iter().find_map(|apart| title.split_once(apart))
+}
+
+/// Whether `s` is an upload called by the entry's artist and title.
+fn uploads(s: &Song, e: &M3uEntry) -> bool {
+    uploaded(&s.title).is_some_and(|(artist, title)| {
+        core_title(title) == core_title(&e.title) && alike(&Song { artist: artist.into(), ..Default::default() }, &e.artist)
+    })
 }
 
 fn fit(s: &Song, e: &M3uEntry) -> Option<Fit> {
+    let close = |d: u32| (s.duration as i64 - d as i64).abs() <= LENGTH_SLACK_S;
     if core_title(&s.title) != core_title(&e.title) {
-        return None;
+        return e.duration_s.filter(|&d| close(d) && uploads(s, e)).map(|_| Fit::Upload);
     }
     match (e.artist.trim().is_empty() || by(s, &e.artist), e.duration_s) {
         (true, _) if same(&s.title, &e.title) => Some(Fit::Exact),
         (true, _) => Some(Fit::Title),
-        (false, Some(d)) if (s.duration as i64 - d as i64).abs() <= LENGTH_SLACK_S && alike(s, &e.artist) => Some(Fit::Length),
+        (false, Some(d)) if close(d) && alike(s, &e.artist) => Some(Fit::Length),
         _ => None,
     }
 }
@@ -543,6 +558,11 @@ mod tests {
         for (artist, theirs) in [("Pink Floid", "Pink Floyd"), ("P!nk", "Pink"), ("Linkin Park", "Linkin Park feat. JAY-Z"), ("Linkin Park", "JAY-Z & Linkin Park"), ("Beatles", "The Beatles")] {
             let found = vec![song("it", "Numb", theirs, 200, false)];
             assert_eq!(pick(found, &entry("Numb", artist, Some(200))).map(|s| s.id).as_deref(), Some("it"), "{artist} as {theirs}");
+        }
+        // A label's or a fan's upload carries the artist in its title; one of another length is a mix or a clip.
+        for (title, duration, is) in [("Kaufmann - Thank You Evan", 269, true), ("Kaufmann (DE) – Thank You Evan (Original Mix)", 268, true), ("Kaufmann - Thank You Evan", 90, false), ("Someone - Thank You Evan", 268, false)] {
+            let found = vec![song("up", title, "Spectrum", duration, false)];
+            assert_eq!(pick(found, &entry("Thank You Evan", "Kaufmann (DE)", Some(268))).is_some(), is, "{title}");
         }
         let versions = vec![song("live", "Dogs (Live)", "Pink Floyd", 1000, false), song("studio", "Dogs", "Pink Floyd", 1000, false)];
         assert_eq!(pick(versions.clone(), &entry("Dogs - Live at Wembley", "Pink Floyd", None)).map(|s| s.id).as_deref(), Some("live"), "live as the entry is");
