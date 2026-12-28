@@ -5144,7 +5144,7 @@ dependencies = [
 
 [[package]]
 name = "nori-desktop-ui"
-version = "1.4.0-beta.3"
+version = "0.0.0"
 dependencies = [
  "slint",
  "slint-build",
