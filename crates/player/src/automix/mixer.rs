@@ -1126,13 +1126,13 @@ const ROLL_BEAT_MAX_MS: f64 = 2_000.0;
 /// The measured part of a deck heard at a given moment of the mix, before
 /// effect tails. A delayed entry and a stopped brake have no source audio.
 pub fn deck_source_ms(p: &TransitionPlan, incoming: bool, t: f64) -> Option<f64> {
-    let at = p.roll.filter(|r| r.incoming == incoming).map_or(t, |r| rolled_ms(r, t));
+    let at = if p.roll.is_some_and(|r| r.incoming == incoming && t >= r.start_ms as f64 && t < r.end_ms as f64) {
+        // Keep fractional milliseconds through the last eighth of a beat.
+        let chop = Chop::new(p, |ms| (ms as u64).saturating_mul(1000))?;
+        (chop.start + chop.read((t * 1000.0) as u64, CHOP_EDGE_MS * 1000.0).0 as u64) as f64 / 1000.0
+    } else { t };
     if incoming {
-        let start = p.in_delay_ms as f64;
-        if at < start { return None; }
-        let looped = p.in_loop.filter(|l| l.ms > 0 && at < start + l.ms as f64 + p.repeats_ms() as f64);
-        let pos = looped.map_or(at, |l| start + (at - start) % l.ms as f64);
-        return Some(p.in_start_ms as f64 + p.in_song_ms(pos));
+        return (at >= p.in_delay_ms as f64).then(|| p.in_start_ms as f64 + p.in_sample_ms(at));
     }
     let pos = if let Some(b) = p.brake.filter(|b| b.len_ms > 0 && at >= b.start_ms as f64) {
         let k = at - b.start_ms as f64;
@@ -1147,18 +1147,23 @@ fn brake_read(k: f64, len: f64) -> f64 {
     len / BRAKE_POWER * (1.0 - (1.0 - k / len).powf(BRAKE_POWER))
 }
 
-fn rolled_ms(roll: crate::types::Roll, t: f64) -> f64 {
-    if t < roll.start_ms as f64 || t >= roll.end_ms as f64 { return t; }
-    let chop = Chop {
-        start: 0,
-        end: (roll.end_ms - roll.start_ms) as u64,
-        beat: (roll.beat_ms.round() as u64).max(1),
-        incoming: roll.incoming,
-    };
-    roll.start_ms as f64 + chop.read((t - roll.start_ms as f64) as u64, CHOP_EDGE_MS).0 as f64
-}
-
 impl Chop {
+    fn new(p: &TransitionPlan, frames: impl Fn(i64) -> u64) -> Option<Self> {
+        let r = p.roll?;
+        if !(1.0..=ROLL_BEAT_MAX_MS).contains(&r.beat_ms) || r.start_ms < 0
+            || r.end_ms <= r.start_ms || r.end_ms > p.duration_ms || ((r.end_ms - r.start_ms) as f64) < 2.0 * r.beat_ms {
+            return None;
+        }
+        let start = frames(r.start_ms);
+        let end = frames(r.end_ms);
+        // The captured attack can be a few ms ahead of the grid.
+        // Fit whole slices to the actual span so the switch to halves,
+        // quarters and eighths never chops off a fresh retrigger.
+        let beats = ((r.end_ms - r.start_ms) as f64 / r.beat_ms).round();
+        let period = ((end - start) as f64 / beats).max(1.0);
+        Some(Chop { start, end, beat: period.ceil() as u64, period, incoming: r.incoming })
+    }
+
     /// Where in the kept beat frame `p` reads, and how loud: a whole beat for the first half of the roll, half a beat for
     /// the next quarter, then a quarter and an eighth, each slice from the beat's start.
     fn read(&self, p: u64, edge: f64) -> (usize, f64) {
@@ -1491,19 +1496,7 @@ impl Mixer {
     }
 
     fn chop(&self, p: &TransitionPlan) -> Option<Chop> {
-        let r = p.roll?;
-        if !(1.0..=ROLL_BEAT_MAX_MS).contains(&r.beat_ms) || r.start_ms < 0
-            || r.end_ms <= r.start_ms || r.end_ms > p.duration_ms || ((r.end_ms - r.start_ms) as f64) < 2.0 * r.beat_ms {
-            return None;
-        }
-        let start = self.frames(r.start_ms as f64);
-        let end = self.frames(r.end_ms as f64);
-        // The captured attack can be a few ms ahead of the grid.
-        // Fit whole slices to the actual span so the switch to halves,
-        // quarters and eighths never chops off a fresh retrigger.
-        let beats = ((r.end_ms - r.start_ms) as f64 / r.beat_ms).round();
-        let period = ((end - start) as f64 / beats).max(1.0);
-        Some(Chop { start, end, beat: period.ceil() as u64, period, incoming: r.incoming })
+        Chop::new(p, |ms| self.frames(ms as f64))
     }
 
     /// An echo's delay in frames, capped at a second.
@@ -3274,6 +3267,12 @@ mod tests {
                         }
                         previous = (sample, gain);
                     }
+                    // The waveform and the planner must follow the captured sample too.
+                    let t = end - 20;
+                    let sample = roll.read(m.frames(t as f64), edge).0;
+                    let pos = 1_000.0 + sample as f64 * 1000.0 / f64::from(rate);
+                    let source = p.out_start_ms as f64 + p.out_heard_ms(pos);
+                    assert!((deck_source_ms(&p, false, t as f64).unwrap() - source).abs() < 0.1);
                     assert_eq!(attacks, 5 * beats / 2);
                     assert!(previous.1 < 0.01);
                 }

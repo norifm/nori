@@ -2,7 +2,7 @@
 //! These use stored track analysis and run only while planning.
 
 use super::edge_power;
-use crate::automix::mixer::{balance_pickup, bass_shares, deck_gains, fade, pickup_share, raised_cos};
+use crate::automix::mixer::{balance_pickup, bass_shares, deck_gains, deck_source_ms, fade, pickup_share, raised_cos};
 use crate::types::{Edge, TrackAnalysis, TransitionPlan};
 
 const STEP: i64 = Edge::LEVEL_MS;
@@ -136,7 +136,7 @@ pub(super) fn monitor<const N: usize>(m: &TransitionPlan, a: &TrackAnalysis, b: 
     // look 20 dB louder. On a sharp attack, carry the preceding
     // block up to the cue. Leave an ongoing riff on its own clock.
     let attack = hand.and_then(|at| {
-        let hit = m.in_start_ms + m.in_sample_ms(at as f64).round() as i64;
+        let hit = deck_source_ms(m, true, at as f64)?.round() as i64;
         let i = usize::try_from(hit / STEP).ok()?;
         let before = *head.levels.get(i.checked_sub(1)?)?;
         let here = *head.levels.get(i)?;
@@ -149,11 +149,14 @@ pub(super) fn monitor<const N: usize>(m: &TransitionPlan, a: &TrackAnalysis, b: 
     for i in 0..N {
         let t = start + i as i64 * STEP + STEP / 2;
         let old = if t < m.out_fade_end_ms {
-            let time = if t < 0 { t } else { m.out_heard_ms(t as f64).round() as i64 };
-            bands(tail, from, m.out_start_ms + time)?
+            let time = if t < 0 { Some((m.out_start_ms + t) as f64) } else { deck_source_ms(m, false, t as f64) };
+            match time {
+                Some(ms) => bands(tail, from, ms.round() as i64)?,
+                None => [0.0; 3], // The brake has stopped.
+            }
         } else { [0.0; 3] };
         let new = if t >= m.in_delay_ms {
-            let mut ms = m.in_start_ms + m.in_sample_ms(t as f64).round() as i64;
+            let mut ms = deck_source_ms(m, true, t as f64)?.round() as i64;
             if attack.is_some_and(|(at, block)| t < at && ms >= block) {
                 ms -= STEP;
             }
