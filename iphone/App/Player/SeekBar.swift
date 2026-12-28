@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The place in the song: the played part in ink, the rest at 22 %, a planned mix at 45 %, the playhead in the
+/// The place in the song: the played part in ink, the rest at 22 %, the mixes into and out of it at 45 %, the playhead in the
 /// accent, the times under it. The core paces it (`nori_ios_pace`): drawn where the song is, half a point at a
 /// time, gliding over a jump while the times cross-fade. Held it thickens; the song seeks on letting go.
 struct SeekBar: View {
@@ -48,7 +48,7 @@ struct SeekBar: View {
 
 /// UIKit's, as it is drawn several times a second and nothing round it should be.
 final class SeekView: UIView {
-    private let track = CALayer(), mix = CALayer(), played = CALayer(), head = CALayer()
+    private let track = CALayer(), mixIn = CALayer(), mixOut = CALayer(), played = CALayer(), head = CALayer()
     private let left = UILabel(), right = UILabel(), leftWas = UILabel(), rightWas = UILabel(), middle = UILabel()
     private var now = Now(), total = 0, look = Look(NoriPalette()), shown = false
     private var pace: OpaquePointer?, reduced = false
@@ -63,11 +63,11 @@ final class SeekView: UIView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         isAccessibilityElement = true
-        for l in [track, mix, played, head] {
+        for l in [track, mixIn, mixOut, played, head] {
             l.cornerCurve = .circular
             layer.addSublayer(l)
         }
-        mix.opacity = 0
+        for l in [mixIn, mixOut] { l.opacity = 0 }
         for l in [left, right, leftWas, rightWas, middle] { addSubview(l) }
         (right.textAlignment, rightWas.textAlignment, middle.textAlignment) = (.right, .right, .center)
         let hold = UILongPressGestureRecognizer(target: self, action: #selector(touched))
@@ -115,7 +115,7 @@ final class SeekView: UIView {
             pace = nori_ios_pace(less ? 1 : 0, Float(traitCollection.displayScale))
             step(1)
         } else { step(came ? 1 : 0) }
-        placeMix()
+        placeMixes()
     }
 
     private func dress(_ l: Look) {
@@ -123,7 +123,7 @@ final class SeekView: UIView {
         CATransaction.begin()
         CATransaction.setAnimationDuration(Theme.shared.still ? 0 : Stage.shared.colorFadeMs / 1000)
         track.backgroundColor = UIColor(l[.on22]).cgColor
-        mix.backgroundColor = UIColor(l[.on45]).cgColor
+        for m in [mixIn, mixOut] { m.backgroundColor = UIColor(l[.on45]).cgColor }
         played.backgroundColor = UIColor(l[.on]).cgColor
         head.backgroundColor = UIColor(l[.accent]).cgColor
         CATransaction.commit()
@@ -139,7 +139,7 @@ final class SeekView: UIView {
         for l in [right, rightWas] { l.frame = CGRect(x: w - 80, y: y, width: 80, height: h) }
         middle.frame = CGRect(x: 80, y: y, width: max(0, w - 160), height: h)
         draw(animated: false)
-        placeMix()
+        placeMixes()
     }
 
     /// The bar, the played part and the playhead at `bar`, or where a finger has it.
@@ -150,20 +150,23 @@ final class SeekView: UIView {
         if animated { CATransaction.setAnimationDuration(0.18) } else { CATransaction.setDisableActions(true) }
         track.frame = CGRect(x: 0, y: y, width: w, height: thick)
         played.frame = CGRect(x: 0, y: y, width: w * at, height: thick)
-        mix.frame = CGRect(x: mix.frame.minX, y: y, width: mix.frame.width, height: thick)
+        for m in [mixIn, mixOut] { m.frame = CGRect(x: m.frame.minX, y: y, width: m.frame.width, height: thick) }
         head.frame = CGRect(x: w * at - r, y: Self.strip / 2 - r, width: 2 * r, height: 2 * r)
-        for l in [track, played, mix] { l.cornerRadius = thick / 2 }
+        for l in [track, played, mixIn, mixOut] { l.cornerRadius = thick / 2 }
         head.cornerRadius = r
         CATransaction.commit()
     }
 
-    private func placeMix() {
-        let w = bounds.width, to = now.mixOut
+    /// Each mix grows from its end of the bar and goes back there.
+    private func placeMixes() {
+        let w = bounds.width, (into, out) = now.mixMarks
         CATransaction.begin()
         CATransaction.setAnimationDuration(Theme.shared.moves ? Stage.shared.moveMs / 1000 : 0)
-        let r = to.map { CGRect(x: w * $0.0, y: mix.frame.minY, width: w * ($0.1 - $0.0), height: track.frame.height) } ?? CGRect(x: w, y: track.frame.minY, width: 0, height: track.frame.height)
-        if mix.frame != r { mix.frame = r }
-        mix.opacity = to == nil ? 0 : 1
+        for (l, from, to) in [(mixIn, 0, into), (mixOut, out, 1)] {
+            let r = CGRect(x: w * from, y: track.frame.minY, width: w * (to - from), height: track.frame.height)
+            if l.frame != r { l.frame = r }
+            l.opacity = to > from ? 1 : 0
+        }
         CATransaction.commit()
     }
 

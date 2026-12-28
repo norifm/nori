@@ -441,6 +441,7 @@
     <string name="provider_page_refused">%1$s no aceptó este inicio de sesión.</string>
     <string name="try_again">Reintentar</string>
     <string name="provider_offer_title">¿Iniciar sesión en %1$s?</string>
+    <string name="provider_blocked">%1$s bloquea la reproducción sin una cuenta.</string>
     <string name="provider_offer_text">Ve tu Inicio, tu biblioteca y tus me gusta. La música suena también sin ello.</string>
     <string name="not_now">Ahora no</string>
     <string name="dont_show_again">No volver a mostrar</string>
@@ -448,6 +449,7 @@
     <string name="provider_paste_guide">Guía con capturas</string>
     <string name="signed_out">Sesión cerrada</string>
     <string name="sign_in_action">Iniciar sesión</string>
+    <string name="provider_blocked_risk">Iniciar sesión con un plugin puede ir contra las condiciones de %1$s.</string>
     <string name="provider_account_risk">Iniciar sesión con un plugin puede ir contra las condiciones de %1$s. La música suena igual sin iniciar sesión.</string>
     <string name="provider_no_session">Estas no son cookies de una sesión iniciada. Cópialas con la sesión iniciada.</string>
     <string name="provider_refused">%1$s no aceptó estas cookies. Vuelve a iniciar sesión en una ventana privada y cópialas de nuevo.</string>
@@ -661,7 +663,7 @@
     <string name="playback_error_source">El servidor no envía esta canción</string>
     <string name="playback_error_audio">El audio de esta canción no es compatible o está dañado</string>
     <string name="playback_error_missing_file">Falta el archivo de la canción</string>
-    <string name="playback_error_sign_in">Vuelve a iniciar sesión</string>
+    <string name="playback_error_sign_in">Inicia sesión para reproducir</string>
     <string name="playback_error_other">Esta canción no se pudo reproducir</string>
     <string name="up_next">A continuación</string>
     <string name="sleep_end_of_track">Dormir · al final de la canción</string>

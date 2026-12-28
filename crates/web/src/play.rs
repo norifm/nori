@@ -922,6 +922,7 @@ impl Nori {
             let here = !shown.mirrored;
             let status = here.then(|| h.engine.status());
             let there = h.elsewhere().map(|e| e.mirror);
+            let marks = n.mix_marks();
             let mut report = json!({
                 "state": format!("{:?}", n.state),
                 "playing": n.playing,
@@ -932,7 +933,7 @@ impl Nori {
                 "fadingMs": n.fading_ms(),
                 "pace": n.pace,
                 "mixing": n.mixing,
-                "mixOut": n.mix_on_bar().map(|(from, to)| [from, to]),
+                "mixMarks": [marks.into, marks.out],
                 "buffering": n.buffering,
                 "song": n.song.as_ref().map(|s| crate::pages::song(core, s)),
                 "current": shown.rows.now,

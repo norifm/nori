@@ -18,7 +18,7 @@ use crate::types::{Edge, Part, TransitionPlan};
 /// The singer comes in over this long, maybe in the middle of a word.
 const IN_MS: f64 = 400.0;
 /// And goes over this long just before the first one.
-const OUT_MS: f64 = 200.0;
+pub(crate) const OUT_MS: f64 = 200.0;
 /// Worked out beyond both ends: a plan made again a little differently still finds its passage there.
 const SPARE_MS: i64 = 500;
 /// A passage is confined to the minute of the song we analyzed.

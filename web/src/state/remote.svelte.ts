@@ -5,6 +5,7 @@ import * as rpc from "../rpc";
 import { ask, facts } from "../rpc";
 import { W } from "../words";
 import { publicApp } from "./hostConfig.svelte";
+import { nativeJam } from "./jamLinks";
 import { folder } from "./folder.svelte";
 import { forgetKnown } from "./known";
 import { library, syncIndex } from "./library.svelte";
@@ -79,8 +80,7 @@ class Remote {
     await rpc.playerUp();
     const said = await ask<string>("jam_join", link.trim(), name.trim() || W.jamGuestName);
     if (said === "joined") {
-      const fragment = link.trim().split("#")[1];
-      this.nativeInvite = publicApp && fragment ? "nori://jam?" + fragment : "";
+      this.nativeInvite = publicApp ? nativeJam(link) : "";
       this.joined();
     }
     return said;

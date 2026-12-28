@@ -302,7 +302,8 @@ interface provider {
     read: func(request: request) -> result<page, error>;
     write: func(change: change) -> result<_, error>;
     /// Where song `id` streams from at most `max-kbps` (none: as it is), for `use`; the engine
-    /// fetches, caches and decodes.
+    /// fetches, caches and decodes. `unauthorized` when it is not played without an account, or the
+    /// account's session ended: the queue stops there and signing in is offered.
     source: func(id: string, max-kbps: option<u32>, %use: stream-use) -> result<stream-source, error>;
     /// The stream refused its last URL: the next `source` resolves it anew.
     refused: func(id: string);

@@ -182,9 +182,11 @@ pub(super) struct Taken {
 
 impl Taken {
     fn of(kept: Kept<Jam>, generation: u64, starts: u64) -> Option<Taken> {
-        let Some(Invite::Sync { server, .. }) = nori_remote::parse_invite(&kept.link) else { return None };
+        let Some(Invite::Sync { server, key, host }) = nori_remote::parse_invite(&kept.link) else { return None };
+        // A resumed or transferred host still advertises this link to new guests.
+        let link = if nori_remote::is_public_server(&server) { nori_remote::invite_link(&server, &key, &host) } else { kept.link };
         let seal = JamSeal::resuming(&kept.seal, first(generation, starts))?;
-        let hosted = Hosted { along: kept.along, nearby: kept.nearby, offered_as: kept.offered_as, ..Hosted::new(kept.jam, kept.link) };
+        let hosted = Hosted { along: kept.along, nearby: kept.nearby, offered_as: kept.offered_as, ..Hosted::new(kept.jam, link) };
         Some(Taken { server, seal, hosted })
     }
 }
@@ -307,6 +309,17 @@ mod tests {
         let offered = Offered::from_text(&text, |_| {}).unwrap();
         assert_eq!(offered.named(), named, "both name the same offer");
         offered
+    }
+
+    #[test]
+    fn a_jam_from_an_older_host_advertises_the_current_link() {
+        let (seal, mut host) = hosted();
+        let link = nori_remote::invite_link(nori_sync::NORI_SERVER, &seal.key_text(), &seal.host_text());
+        host.link = link.replace("nori.fm", "norifm.com");
+        let taken = offered(&seal, &mut host, UNTIL).taken;
+        assert_eq!(taken.server, nori_sync::NORI_SERVER);
+        assert_eq!(taken.hosted.link, link);
+        assert_eq!(taken.seal.room(), seal.room());
     }
 
     #[test]

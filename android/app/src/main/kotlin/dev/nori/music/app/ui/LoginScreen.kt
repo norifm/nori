@@ -101,8 +101,8 @@ private fun AccountPart(vm: SettingsViewModel, info: ProviderInfo, profile: Stri
     val words = providerWords(vm, info.kind).account
     // Another profile's account through a client of its own while this shows; nothing else opens.
     androidx.compose.runtime.DisposableEffect(profile) {
-        vm.accountOf(prefs.servers.firstOrNull { it.id == profile })
-        onDispose { vm.accountOf(null) }
+        vm.accountPage(prefs.servers.firstOrNull { it.id == profile })
+        onDispose { vm.accountPage(null) }
     }
     LaunchedEffect(name) { signed(name) }
     var open by remember { mutableStateOf(false) }
@@ -127,7 +127,7 @@ private fun AccountPart(vm: SettingsViewModel, info: ProviderInfo, profile: Stri
     NoriSheet(open, { open = false }) {
         Column(Modifier.windowInsetsPadding(gestureBarRoom)) {
             if (signedIn) AccountSheet(vm, info, ui) { open = false }
-            else SignInWays(vm, info, ui) { open = false; pasting = true }
+            else SignInWays(vm, info, profile, ui) { open = false; pasting = true }
         }
     }
     NoriSheet(pasting, { pasting = false }) { PasteSheet(vm, info, ui, words) }
@@ -156,7 +156,7 @@ private fun AccountSheet(vm: SettingsViewModel, info: ProviderInfo, ui: dev.nori
  * leaves for its own sheet ([paste]). What signing in risks stands under them.
  */
 @Composable
-private fun SignInWays(vm: SettingsViewModel, info: ProviderInfo, ui: dev.nori.music.app.vm.AccountUi, paste: () -> Unit) {
+private fun SignInWays(vm: SettingsViewModel, info: ProviderInfo, profile: String, ui: dev.nori.music.app.vm.AccountUi, paste: () -> Unit) {
     val words = providerWords(vm, info.kind).account
     SheetTitle(say.signInAction)
     GroupCard {
@@ -169,7 +169,9 @@ private fun SignInWays(vm: SettingsViewModel, info: ProviderInfo, ui: dev.nori.m
             }
         }
     }
-    Text(words.risk, Modifier.padding(horizontal = Space.gutter).padding(top = 10.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    val reported by vm.reportedRules.collectAsStateWithLifecycle()
+    val blocked = profile in reported?.second?.needsAccount.orEmpty()
+    Text(if (blocked) words.blockedRisk else words.risk, Modifier.padding(horizontal = Space.gutter).padding(top = 10.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 /** Signing in with what the provider's page shows, pasted: its steps, the guide, the box and Sign in. */

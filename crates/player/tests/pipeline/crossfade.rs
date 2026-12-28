@@ -4,6 +4,7 @@ use nori_player::key::ItemKey;
 use nori_player::automix::mixer::Mixer;
 use nori_player::playlist::Hand;
 use nori_player::sim::{prefs_off, Player};
+use nori_player::types::InLoop;
 
 use crate::common::*;
 
@@ -60,6 +61,31 @@ fn seek_before_mix_bar_follows() {
         assert_eq!(song, 0, "still a");
         assert!((ms - (30_000 + k * 250)).abs() < 100, "{} ms after the seek the bar is at {ms}", k * 250);
     }
+}
+
+/// Regression: over a loop the output's clock starts back by its repeats, in the time of the song before. With the
+/// next song there at once that was read as a place in it: a minute in, and seconds later back at its start.
+#[test]
+fn a_looped_entrance_never_shows_the_place_ahead() {
+    let (mut p, ..) = player(8);
+    p.app.in_loop = Some(InLoop { ms: 1_000, repeats: 6 });
+    p.play_from(0);
+    p.run_for(1_000);
+    p.seek(30_000);
+    let (mut places, mut into) = (Vec::new(), Vec::new());
+    for _ in 0..200 {
+        p.run_for(100);
+        let (song, ms) = shown(&mut p);
+        if song == 1 {
+            places.push(ms);
+            into.extend(p.mix_in_ms(1));
+        }
+    }
+    // Eight seconds of mix, six of them repeats: b is entered as they are over, and left alone two seconds in.
+    assert!(places.len() > 40 && places[0] < 200, "from b's start: {places:?}");
+    assert!(places.windows(2).all(|w| (w[1] - w[0] - 100).abs() < 60), "at its own pace: {places:?}");
+    into.dedup();
+    assert_eq!(into, [2_000], "one place where the mix ends");
 }
 
 #[test]

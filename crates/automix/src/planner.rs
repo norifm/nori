@@ -367,8 +367,7 @@ impl Planner {
         Some(Heard { ends: flow::Ends::of(&track), track })
     }
 
-    /// What the mix of `next` in over the end of `song` is worth (`plan::worth`); None where the two do not mix on the
-    /// beat.
+    /// What the mix of `next` in over the end of `song` is worth (`plan::worth`); None without a reliable score.
     pub fn flows_into(&self, s: &AutoMixSettings, song: (&WindowSong, &Heard), next: (&WindowSong, &Heard)) -> Option<f64> {
         let s = AutoMixSettings { out_tag_bpm: song.0.tag_bpm, in_tag_bpm: next.0.tag_bpm, ..s.clone() };
         if song.0.radio || next.0.radio {

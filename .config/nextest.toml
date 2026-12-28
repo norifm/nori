@@ -1,5 +1,7 @@
 [profile.default]
 test-threads = 4
+# A stuck test fails by name instead of holding its runner until the job's limit. None takes a minute.
+slow-timeout = { period = "60s", terminate-after = 3 }
 # Which programs passed (tools/tested.py).
 junit = { path = "junit.xml" }
 

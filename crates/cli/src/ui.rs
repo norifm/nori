@@ -9,6 +9,7 @@ use std::time::Instant;
 
 use nori_core::client::Starrable;
 use crate::app::Seals;
+use nori_core::providers::flow::SignInWhy;
 use nori_core::providers::LibraryWait;
 use nori_core::search::SearchShown;
 use nori_core::sketch::{Art as Pictured, Reading, Sketch};
@@ -2862,7 +2863,7 @@ fn volume_line(f: &mut Frame, r: Rect, app: &mut App, t: &Theme) {
     let w = word.width() as u16 + 1;
     text(f, Rect { width: w, ..r }, word, t.dim());
     let track = Rect { x: r.x + w, width: r.width.saturating_sub(w), ..r };
-    track_bar(f, track, app.volume, None, t);
+    track_bar(f, track, app.volume, nori_engine::MixMarks::NONE, t);
     app.volume_rect = track;
     app.hits.push((track, Hit::Volume));
 }
@@ -3004,21 +3005,21 @@ fn clock_line(f: &mut Frame, app: &App, t: &Theme, [a, track, b]: [Rect; 3]) {
     };
     text(f, a, &format!("{:>5}", clock(pos)), t.dim());
     text(f, b, &clock(len), t.dim());
-    let mix = app.now.mix_out.and_then(|m| m.on_bar(len));
-    track_bar(f, track, if len > 0 { pos as f32 / len as f32 } else { 0.0 }, mix, t);
+    let marks = nori_engine::MixMarks::of(app.now.mix_in_ms, app.now.mix_out, len);
+    track_bar(f, track, if len > 0 { pos as f32 / len as f32 } else { 0.0 }, marks, t);
 }
 
-/// A bar of `share` in `r`: heavy in ink up to it, a hairline after, quiet ink over `mark` (start and end,
-/// 0 to 1).
-fn track_bar(f: &mut Frame, r: Rect, share: f32, mark: Option<(f32, f32)>, t: &Theme) {
+/// A bar of `share` in `r`: heavy in ink up to it, a hairline after, quiet ink over the mixes.
+fn track_bar(f: &mut Frame, r: Rect, share: f32, marks: nori_engine::MixMarks, t: &Theme) {
     let cell = |share: f32| ((share.clamp(0.0, 1.0) * r.width as f32).round() as usize).min(r.width as usize);
     let filled = cell(share);
-    let (from, to) = mark.map_or((filled, filled), |(a, b)| (cell(a).max(filled), cell(b).max(filled)));
+    let into = cell(marks.into).max(filled);
+    let out = cell(marks.out).max(into);
     let line = Line::from(vec![
         Span::styled("━".repeat(filled), Style::default().fg(t.ink)),
-        Span::styled("─".repeat(from - filled), Style::default().fg(t.hair)),
-        Span::styled("─".repeat(to - from), t.dim()),
-        Span::styled("─".repeat(r.width as usize - to), Style::default().fg(t.hair)),
+        Span::styled("─".repeat(into - filled), t.dim()),
+        Span::styled("─".repeat(out - into), Style::default().fg(t.hair)),
+        Span::styled("─".repeat(r.width as usize - out), t.dim()),
     ]);
     put(f, Paragraph::new(line), r);
 }
@@ -3935,7 +3936,11 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
             put(f, Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }), Rect { x: inner.x + 1, width: inner.width.saturating_sub(2), ..inner });
         }
         Overlay::Account { kind, ways, user, pasting, text: typed, flow, no_window } => {
-            let ended = flow.shown == (nori_core::providers::flow::SignInShown::Offered { ended: true });
+            let why = match flow.shown {
+                nori_core::providers::flow::SignInShown::Offered { why } => why,
+                _ => SignInWhy::Asked,
+            };
+            let ended = why == SignInWhy::Ended;
             let busy = flow.busy();
             let w = 76.min(area.width);
             let iw = w.saturating_sub(4).max(1) as usize;
@@ -3969,8 +3974,13 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
                 let dots = "•".repeat(typed.chars().count().min(iw.saturating_sub(1)));
                 said.push((format!("{dots}▏"), Style::default().fg(t.ink)));
             } else {
-                let why = if busy { crate::text::signing_in().into() } else if ended { crate::text::signed_out_again(&name) } else { crate::text::sign_in_why().into() };
-                said.push((why, Style::default().fg(t.ink)));
+                let line = match why {
+                    _ if busy => crate::text::signing_in().into(),
+                    SignInWhy::Ended => crate::text::signed_out_again(&name),
+                    SignInWhy::Blocked => crate::text::account_needed(&name),
+                    SignInWhy::Asked => crate::text::sign_in_why().into(),
+                };
+                said.push((line, Style::default().fg(t.ink)));
                 let code = ways.first() == Some(&nori_core::providers::SignIn::Code);
                 let keys = match (code, ended) {
                     (true, true) => crate::text::sign_in_code_keys_ended(),

@@ -605,10 +605,10 @@ fun TrackInfo(song: Song, actions: ActionsViewModel) {
     // Which rows there are, in what order and how each reads is nori-core's (`fmt::track_info`).
     val state by actions.mixPlayer.collectAsStateWithLifecycle()
     val mixing by actions.mixing.collectAsStateWithLifecycle()
-    val planned by actions.plannedMix.collectAsStateWithLifecycle()
+    val marks by actions.mixMarks.collectAsStateWithLifecycle()
     var mix by remember(song.key) { mutableStateOf<ActionsViewModel.SongMix?>(null) }
     var viewing by remember(song.key) { mutableStateOf(false) }
-    LaunchedEffect(song.key, state.index, state.queue, state.playingOn, state.jamGuest, mixing, planned) {
+    LaunchedEffect(song.key, state.index, state.queue, state.playingOn, state.jamGuest, mixing, marks) {
         mix = actions.mixView(song)
         if (mix == null) viewing = false
     }

@@ -89,7 +89,7 @@ pub struct Plan {
     /// What the mixer runs.
     pub mixer: TransitionPlan,
     /// Made while an analysis it would use is still to come: it may change when that lands, so the
-    /// seek bar shows it only once its ending is made.
+    /// seek bar shows it only once it is settled or heard.
     pub awaits_analysis: bool,
     /// Taken instead once the song's ending is at hand without its singer ([`Parting`]). The seek bar shows neither before
     /// that is settled.
@@ -156,6 +156,25 @@ impl Plan {
     }
     fn stretching(&self) -> bool {
         (self.tempo_ratio() - 1.0).abs() > 1e-4 || self.mixer.in_rates.iter().any(|k| (k.speed - 1.0).abs() > 1e-4) || self.mixer.in_key.is_some()
+    }
+
+    /// Once the new song is up, an early end to the old recording
+    /// need only shorten its fade. Keep the hit and the decay in time.
+    fn shorten_wash_fade(&mut self, end: i64) -> bool {
+        if self.mixer.kind != crate::types::TransitionKind::ReverbWash || self.out_stretching() {
+            return false;
+        }
+        let m = &mut self.mixer;
+        let Some(room) = &mut m.reverb else { return false };
+        if room.fill_break || room.freeze_ms > 0 || m.out_tail.is_some() || m.brake.is_some()
+            || end < m.in_fade_end_ms.max(m.in_delay_ms) || end.saturating_sub(m.out_fade_start_ms.max(room.send.start_ms)) < 300
+            || end >= m.out_fade_end_ms {
+            return false;
+        }
+        m.out_fade_end_ms = end;
+        room.send.end_ms = room.send.end_ms.min(end);
+        m.takeover_ms = m.takeover_ms.filter(|&t| t <= end);
+        true
     }
 }
 
@@ -525,6 +544,9 @@ struct BufferedMix {
     out_us: i64,
     heard: Heard,
     span: Option<MixSpan>,
+    into_ms: Option<i64>,
+    /// See [`TransitionEngine::settled`].
+    settled: bool,
 }
 
 impl BufferedMix {
@@ -828,11 +850,13 @@ impl TransitionEngine {
         let same = self.flight.plan_for == self.playing_id;
         let had = std::mem::replace(&mut self.flight.ending, Ending::Ask);
         self.refresh_plan(host);
-        let (Ending::Planned(had), Ending::Planned(new), Plans::Own) = (had, &self.flight.ending, &self.plans) else { return };
+        let (Ending::Planned(mut had), Ending::Planned(new), Plans::Own) = (had, &self.flight.ending, &self.plans) else { return };
         let late = read_us - new.out_start_us() > LATE_PLAN_US;
         if !same || !late || had.incoming_id != new.incoming_id || had.out_start_us() < read_us {
             return;
         }
+        // Shown once the analyses that would have made the new one are here.
+        had.awaits_analysis = new.awaits_analysis;
         if !self.fresh {
             self.prepare(&had);
         }
@@ -898,13 +922,51 @@ impl TransitionEngine {
     }
 
     /// The mix planned out of stream `serial`, from when it is asked for until the stream has gone: none
-    /// for a gapless ending, nor while its plan awaits an analysis (a fallback made meanwhile plays unshown).
+    /// for a gapless ending, nor while the plan can still become another one. A mix heard is always shown.
     pub fn mix_out(&self, serial: u64) -> Option<MixSpan> {
+        let audible = |h: &Heard| h.mixing && h.from == Some(serial);
         if let Some(mix) = self.buffered.iter().find(|mix| mix.heard.from == Some(serial)) {
-            return mix.span;
+            return mix.span.filter(|_| mix.settled || audible(&mix.heard));
         }
         let plan = self.ends_by(serial)??;
-        (plan.duration_us() > 0 && !plan.awaits_analysis && plan.parted.is_none()).then_some(MixSpan { start_ms: plan.mixer.out_start_ms, length_ms: plan.held_us() / 1000 })
+        Self::span_of(plan).filter(|_| Self::settled(plan) || audible(&self.heard))
+    }
+
+    fn span_of(plan: &Plan) -> Option<MixSpan> {
+        (plan.duration_us() > 0).then_some(MixSpan { start_ms: plan.mixer.out_start_ms, length_ms: plan.held_us() / 1000 })
+    }
+
+    /// Where in the song coming in the audible mix ends, ms.
+    pub fn mix_in_ms(&self) -> Option<i64> {
+        let heard = self.heard();
+        let from = heard.from.filter(|_| heard.mixing)?;
+        match self.buffered.front() {
+            Some(mix) => mix.into_ms,
+            None => self.ends_by(from).flatten().map(Self::into_ms),
+        }
+    }
+
+    fn into_ms(plan: &Plan) -> i64 {
+        plan.in_skip_us() / 1000 + plan.mixer.in_clock_ms(plan.mixer.duration_ms as f64) as i64
+    }
+
+    /// Neither an analysis nor the ending without its singer can still make another mix of `plan`.
+    fn settled(plan: &Plan) -> bool {
+        !plan.awaits_analysis && plan.parted.is_none()
+    }
+
+    /// The ending of stream `serial` stays as it was made, though the analyses it was made without are here.
+    pub(crate) fn settle(&mut self, serial: u64) {
+        if let Some(mix) = self.buffered.iter_mut().find(|mix| mix.heard.from == Some(serial)) {
+            mix.settled = true;
+        }
+        if self.flight.plan_for.as_ref().is_some_and(|p| p.serial == serial) {
+            if let Ending::Planned(p) = &mut self.flight.ending {
+                p.awaits_analysis = false;
+            }
+        } else if let Some((_, Some(p))) = self.flight.made.as_mut().filter(|(m, _)| *m == serial) {
+            p.awaits_analysis = false;
+        }
     }
 
     /// The plan stream `serial` ends by or is to end by (inner `None`: gapless); `None` for a stream not at hand.
@@ -1166,11 +1228,10 @@ impl TransitionEngine {
         let native = self.native(out);
         let gain = if native.encoding == crate::pcm::Encoding::Float { self.gain } else { self.gain.min(1.0) };
         // Passed straight on, the output's sound chain applies the gain as it runs.
-        // A ringing return was fed at the song's gain. Keep the dry
-        // signal in the same units until the last reflection.
-        let ringing = self.flight.release.as_ref().is_some_and(MixRelease::ringing);
+        // Apply the song gain here if the mixer still needs it before the output chain.
+        let releasing = self.flight.release.as_ref().is_some_and(|r| r.needs_song_gain(out));
         let unsung = self.goes_unsung(pts_us, buffer.len(), native);
-        let chained = gain != 1.0 && !unsung && !ringing && self.flight.phase == Phase::Pass && self.flight.stretch.is_none() && !self.converting() && down.applies_gain();
+        let chained = gain != 1.0 && !unsung && !releasing && self.flight.phase == Phase::Pass && self.flight.stretch.is_none() && !self.converting() && down.applies_gain();
         let scaled = (unsung || gain != 1.0 && !chained).then(|| {
             let mut b = self.copy_of(buffer);
             if gain != 1.0 {
@@ -1517,13 +1578,16 @@ impl TransitionEngine {
         if let (Some(start_us), Some(end_us), Some(held)) =
             (self.flight.mix_from_us.take(), self.flight.mixed_end_us.take(), self.flight.held_from_us)
         {
+            let made = self.heard.from.and_then(|serial| self.ends_by(serial)).flatten();
             self.buffered.push_back(BufferedMix {
                 start_us,
                 takeover: self.flight.takeover,
                 end_us,
                 out_us: held - self.held_offset_us,
                 heard: self.heard,
-                span: self.heard.from.and_then(|serial| self.mix_out(serial)),
+                span: made.and_then(Self::span_of),
+                into_ms: made.map(Self::into_ms),
+                settled: made.is_some_and(Self::settled),
             });
         }
         self.flight.shift = None;
@@ -1548,7 +1612,9 @@ impl TransitionEngine {
     /// louder, not where the fade begins.
     fn take_over(&mut self, p: &Plan, late_us: i64) {
         let late = late_us.clamp(0, p.duration_us());
-        let at = (crate::automix::mixer::crossover_ms(&p.mixer) * 1000).max(late);
+        // The clock starts back by a loop's repeats: until it reaches the next song it reads the old one's time.
+        let clocked = p.mixer.in_clocked_ms().min(p.mixer.duration_ms);
+        let at = (crate::automix::mixer::crossover_ms(&p.mixer).max(clocked) * 1000).max(late);
         let (late_ms, at_ms) = (late as f64 / 1000.0, at as f64 / 1000.0);
         let (m, us) = (&p.mixer, |ms: f64| (ms * 1000.0).round() as i64);
         let lead = (m.in_delay_ms * 1000 - late).clamp(0, at - late);
@@ -1557,7 +1623,7 @@ impl TransitionEngine {
             outgoing_us: us(m.out_song_ms(at_ms) - m.out_song_ms(late_ms)),
         };
         self.heard.next_rate = if p.stretching() { m.in_ratio_at(at_ms) as f32 } else { 1.0 };
-        self.heard.next_from_us = p.in_skip_us() + us(m.in_song_ms(at_ms));
+        self.heard.next_from_us = p.in_skip_us() + us(m.in_clock_ms(at_ms));
     }
 
     /// Appends outgoing audio to the hold; what does not fit is skipped by the plan. Returns where in
@@ -1590,7 +1656,7 @@ impl TransitionEngine {
                 self.flight.mix_source_id = self.current_id.clone().filter(|id| self.flight.held_id.as_ref() != Some(id));
                 self.playing_id = self.current_id.clone();
                 let mut late = h.late_us.clamp(0, p.duration_us());
-                let mut squeezed = false;
+                let mut refit = false;
                 if p.mixer.out_loop.is_none() && h.len < h.limit {
                     let m = &p.mixer;
                     let (ended, heard) = (m.wall_of_out_song(m.out_song_ms(late as f64 / 1000.0) + out.us(h.len) as f64 / 1000.0), m.out_heard_until_ms());
@@ -1599,9 +1665,14 @@ impl TransitionEngine {
                     // length still rounds to the plan or the old deck is below -60 dB.
                     // Both the plain and stretched paths pad the missing frames with silence.
                     if to < m.duration_ms && crate::automix::mixer::deck_gains(m)(ended).0 > 0.001 {
-                        host.log(&format!("mixing: {} ended {ended:.0} ms into the {heard:.0} ms its mix hears of it: the mix is made to fit", song(&self.flight.held_id)));
-                        p.mixer.squeeze(to);
-                        squeezed = true;
+                        let change = if p.shorten_wash_fade(ended.floor() as i64) {
+                            "the outgoing fade ends early"
+                        } else {
+                            p.mixer.squeeze(to);
+                            "the mix is made to fit"
+                        };
+                        host.log(&format!("mixing: {} ended {ended:.0} ms into the {heard:.0} ms its mix hears of it: {change}", song(&self.flight.held_id)));
+                        refit = true;
                     }
                 }
                 // A bend, glide or rates need the outgoing stretcher made for them; without one both decks keep one speed
@@ -1671,7 +1742,7 @@ impl TransitionEngine {
                     self.tail[len..end].fill(0);
                     MixOut::Once { read: 0, end }
                 };
-                if late != h.late_us || squeezed {
+                if late != h.late_us || refit {
                     self.take_over(&p, late);
                     if let Some(from) = self.flight.held_from_us {
                         self.heard.audible_us = from - self.held_offset_us + self.flight.takeover.outgoing_us;
@@ -2644,21 +2715,20 @@ impl TransitionEngine {
         Some(start + self.flight.takeover.out_at(self.flight.clock_us? - self.flight.mix_from_us?, self.heard.next_rate))
     }
 
-    /// Output time from the last [`TransitionEngine::position_us`] until what is heard changes: a mix's
-    /// takeover and, unless `song_only`, a mix becoming audible, the end of it or of the clock's shift, a
-    /// held ending caught up.
+    /// Output time from the last [`TransitionEngine::position_us`] until what is heard changes: a mix's start,
+    /// takeover and end and, unless `song_only`, the end of the clock's shift, a held ending caught up.
     pub fn until_heard_changes_us(&self, song_only: bool) -> Option<i64> {
         let at = self.flight.clock_us?;
         if let Some(mix) = self.buffered.front() {
             // Re-evaluate the next hold as soon as this one leaves the output.
-            return [(!song_only).then_some(mix.start_us), Some(mix.start_us + mix.takeover.incoming_us), Some(mix.end_us)]
+            return [Some(mix.start_us), Some(mix.start_us + mix.takeover.incoming_us), Some(mix.end_us)]
                 .into_iter().flatten().filter(|&t| t > at).min().map(|t| t - at);
         }
         let takeover = self.flight.mix_from_us.map(|from| from + self.flight.takeover.incoming_us);
         let shift = self.flight.shift;
         let caught_up = self.heard.id.map(|_| self.reported - 20_000 + shift.map_or(0, |s| s.us));
-        let more = [self.flight.mix_from_us, self.flight.mixed_end_us, shift.map(|s| s.until_us), caught_up].into_iter().filter(|_| !song_only);
-        std::iter::once(takeover).chain(more).flatten().filter(|&t| t > at).min().map(|t| t - at)
+        let more = [shift.map(|s| s.until_us), caught_up].into_iter().filter(|_| !song_only);
+        [self.flight.mix_from_us, takeover, self.flight.mixed_end_us].into_iter().chain(more).flatten().filter(|&t| t > at).min().map(|t| t - at)
     }
 
     /// The output has no position because it was given nothing: everything since a seek into a
@@ -2769,6 +2839,8 @@ mod tests {
     /// A fake output: records what it takes; the test sets its position.
     #[derive(Default)]
     struct Down {
+        /// Some when simulating an active output chain that applies ReplayGain.
+        chain_gain: Option<f32>,
         taken: Vec<(Vec<u8>, i64)>,
         configured: Vec<Format>,
         discontinuities: usize,
@@ -2782,6 +2854,14 @@ mod tests {
     }
 
     impl Downstream for Down {
+        fn applies_gain(&self) -> bool {
+            self.chain_gain.is_some()
+        }
+        fn song_gain(&mut self, gain: f32) {
+            if let Some(g) = &mut self.chain_gain {
+                *g = gain;
+            }
+        }
         fn configure(&mut self, f: Format) {
             self.configured.push(f);
         }
@@ -2795,7 +2875,11 @@ mod tests {
                 return (false, 0);
             }
             let n = self.take_only.take().unwrap_or(usize::MAX).min(data.len() - from);
-            self.taken.push((data[from..from + n].to_vec(), pts_us));
+            let mut chunk = data[from..from + n].to_vec();
+            if let Some(gain) = self.chain_gain {
+                crate::pcm::scale(&mut chunk, self.configured.last().unwrap().encoding, gain);
+            }
+            self.taken.push((chunk, pts_us));
             let all = from + n == data.len();
             self.owed = if all { None } else { Some(key - n) };
             (all, n)
@@ -3911,6 +3995,33 @@ mod tests {
     }
 
     #[test]
+    fn a_lift_released_alone_keeps_the_room_replaygain_made() {
+        use crate::types::{FaderRide, Window};
+
+        let run = |chains: bool| {
+            let (mut e, mut h) = (TransitionEngine::new(), Host_::default());
+            let mut d = Down { chain_gain: chains.then_some(1.0), ..Default::default() };
+            let mut p = fade("b", 1_000_000);
+            p.mixer.fader_ride = Some(FaderRide { outgoing: false, approach: None, window: Window { start_ms: 2000, end_ms: 8000 }, db: 5.0 });
+            h.plans.insert("a".into(), p);
+            e.configure(&mut d, &mut h, stream("a", FMT));
+            feed(&mut e, &mut d, &mut h, &tone(0, 3.0), 0);
+            e.configure(&mut d, &mut h, stream("b", FMT));
+            e.set_gain(0.4);
+            e.handle_discontinuity(&mut d, &mut h);
+            feed(&mut e, &mut d, &mut h, &tone(24_000, 3.0), 0);
+            d.samples()
+        };
+        let (chained, scaled) = (run(true), run(false));
+        let at = |s: &[i16], ms: usize| i32::from(s[RATE as usize * ms / 1000 * 2]);
+        // Lifting 24000 by 5 dB exceeds full scale. At a gain of 0.4 it fits.
+        // Check the next buffers too, as the last mixed buffer is already scaled.
+        for ms in [2999, 3001, 3100, 3500] {
+            assert!((at(&chained, ms) - at(&scaled, ms)).abs() <= 4, "at {ms} ms: {} for {}", at(&chained, ms), at(&scaled, ms));
+        }
+    }
+
+    #[test]
     fn release_a_late_cut_across_partial_writes_but_never_into_the_next_stream() {
         use crate::types::{FaderRide, Window};
 
@@ -4186,6 +4297,45 @@ mod tests {
             d.position = Some(w[1].0);
             assert_eq!(e.position_us(&mut d, &mut h, false), Some(w[1].0), "the position is the clock's");
         }
+    }
+
+    #[test]
+    fn an_early_end_during_a_wash_keeps_the_next_hit_and_the_room_on_time() {
+        use crate::types::{Reverb, TransitionKind, Window};
+        // A 9.223 s wash from playback. Only 3.869 s of the requested
+        // 4.723 s of outgoing audio survived decoding.
+        let run = |held_ms: i64, tick| {
+            let (mut e, mut d, mut h) = (TransitionEngine::new(), Down::default(), Host_::default());
+            let mut p = fade("b", 1_000_000);
+            let m = &mut p.mixer;
+            m.kind = TransitionKind::ReverbWash;
+            (m.duration_ms, m.out_fade_start_ms, m.out_fade_end_ms) = (9_223, 2_444, 4_723);
+            (m.in_delay_ms, m.in_fade_start_ms, m.in_fade_end_ms) = (2_424, 2_424, 2_444);
+            m.reverb = Some(Reverb {
+                send: Window { start_ms: 0, end_ms: 4_723 }, decay_s: 9.0, wet_db: 0.0, low_cut_hz: 250.0,
+                phrase_db: None, landing_db: None, freeze_ms: 0, fill_break: false,
+            });
+            h.plans.insert("a".into(), p);
+            e.configure(&mut d, &mut h, stream("a", FMT));
+            let end_us = (1_000 + held_ms) * 1_000;
+            feed(&mut e, &mut d, &mut h, &sine(440.0, RATE, end_us as f64 / 1e6, 0), 0);
+            e.configure(&mut d, &mut h, stream("b", FMT));
+            e.handle_discontinuity(&mut d, &mut h);
+            let mut next = tone(tick, 0.08);
+            next.resize(FMT.bytes(8_000_000), 0);
+            feed(&mut e, &mut d, &mut h, &next, end_us);
+            assert!(e.play_to_end_of_stream(&mut d, &mut h));
+            d.samples()
+        };
+        let reference = run(4_723, 6000);
+        let early = run(3_869, 6000);
+        let room = run(3_869, 0);
+        let at = |ms| ms * RATE as usize * 2 / 1_000;
+        assert_eq!(early.len(), reference.len());
+        assert!(early[..at(3_423)] == room[..at(3_423)], "the next deck must not come in early");
+        assert!(early[at(3_444)..at(3_490)] != room[at(3_444)..at(3_490)], "the attack is on time");
+        assert!(room[at(5_800)..at(6_200)].iter().any(|v| v.abs() > 40), "the last chord still rings");
+        assert!(run(2_000, 6000).len() < reference.len(), "a stop before the cue still needs a shorter mix");
     }
 
     /// A reverb rings on a second after the outgoing song's last frame, the incoming song silent: the mix runs past

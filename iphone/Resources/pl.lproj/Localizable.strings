@@ -13,6 +13,7 @@
 "%1$@ didn’t accept these cookies. Sign in again in a private window and copy them anew." = "%1$@ nie przyjął tych ciasteczek. Zaloguj się ponownie w prywatnym oknie i skopiuj je jeszcze raz.";
 "%1$@ didn’t accept this sign-in." = "%1$@ nie przyjął tego logowania.";
 "%1$@ from the web. Fetched again when needed." = "Z internetu · %1$@. W razie potrzeby teksty zostaną pobrane ponownie.";
+"%1$@ is blocking playback without an account." = "%1$@ blokuje odtwarzanie bez konta.";
 "%1$@ listened" = "%1$@ słuchania";
 "%1$@ signed you out. Sign in again to see your library and likes." = "%1$@ cię wylogował. Zaloguj się ponownie, aby zobaczyć bibliotekę i polubienia.";
 "%1$@ was installed from a file: install it again" = "%1$@ zainstalowano z pliku: zainstaluj ponownie";
@@ -1098,10 +1099,10 @@
 "Sideways" = "Poziomo";
 "Sign in" = "Zaloguj się";
 "Sign in again to download." = "Zaloguj się ponownie, aby pobrać.";
-"Sign in again." = "Zaloguj się ponownie.";
 "Sign in to %1$@" = "Zaloguj się do %1$@";
 "Sign in to %1$@?" = "Zalogować się do %1$@?";
 "Sign in to download your library." = "Zaloguj się, aby pobrać swoją bibliotekę.";
+"Sign in to play." = "Zaloguj się, aby odtwarzać.";
 "Sign in to see listening history across devices." = "Zaloguj się, aby zobaczyć historię słuchania ze wszystkich urządzeń.";
 "Sign in with a code" = "Zaloguj się kodem";
 "Sign out" = "Wyloguj się";
@@ -1109,6 +1110,7 @@
 "Signed out" = "Wylogowano";
 "Signed until" = "Podpis ważny do";
 "Signed, and thanks for sticking with us" = "Podpisane. Dzięki, że jesteś z nami";
+"Signing in through a plugin may be against %1$@’s terms." = "Logowanie przez wtyczkę może naruszać zasady %1$@.";
 "Signing in through a plugin may be against %1$@’s terms. Music still plays without signing in." = "Logowanie przez wtyczkę może naruszać zasady %1$@. Muzyka gra też bez logowania.";
 "Signing in…" = "Logowanie…";
 "Signs in once; only the session is kept" = "Loguje raz; zapisywana jest tylko sesja";

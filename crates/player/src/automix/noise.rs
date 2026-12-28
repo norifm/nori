@@ -31,6 +31,8 @@ pub(super) struct Noise {
 }
 
 impl Noise {
+    const SEED: u64 = 0x9e37_79b9_7f4a_7c15;
+
     pub(super) fn new(rate: f64, n: NoiseSweep, span: Span) -> Self {
         let top = rate * 0.45;
         Noise {
@@ -40,12 +42,21 @@ impl Noise {
             to_hz: (n.to_hz as f64).clamp(20.0, top),
             gain: db_to_gain((n.db as f64).min(0.0)),
             rate,
-            seed: 0x9e37_79b9_7f4a_7c15,
+            seed: Self::SEED,
             coef: Coef::default(),
             level: 0.0,
             state: [[0.0; 2]; MAX_CHANNELS],
             power: 0.0,
         }
+    }
+
+    /// A seek may land inside the rise, where power only increases.
+    /// Forget the previous passage and retune on the first new frame.
+    pub(super) fn clear(&mut self) {
+        self.seed = Self::SEED;
+        self.level = 0.0;
+        self.power = 0.0;
+        self.state = [[0.0; 2]; MAX_CHANNELS];
     }
 
     /// Heard until then.

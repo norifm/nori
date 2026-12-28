@@ -437,6 +437,7 @@
     <string name="provider_page_refused">%1$s 未接受此次登录。</string>
     <string name="try_again">重试</string>
     <string name="provider_offer_title">登录 %1$s？</string>
+    <string name="provider_blocked">%1$s 不允许未登录时播放音乐。</string>
     <string name="provider_offer_text">查看你的首页、音乐库和喜欢的内容。不登录也能播放音乐。</string>
     <string name="not_now">以后再说</string>
     <string name="dont_show_again">不再显示</string>
@@ -444,6 +445,7 @@
     <string name="provider_paste_guide">图文指南</string>
     <string name="signed_out">已退出登录</string>
     <string name="sign_in_action">登录</string>
+    <string name="provider_blocked_risk">通过插件登录可能违反 %1$s 的条款。</string>
     <string name="provider_account_risk">通过插件登录可能违反 %1$s 的条款。不登录也能播放音乐。</string>
     <string name="provider_no_session">这些不是已登录会话的 Cookie。请在登录状态下复制。</string>
     <string name="provider_refused">%1$s 未接受这些 Cookie。请在无痕窗口中重新登录并再次复制。</string>
@@ -650,7 +652,7 @@
     <string name="playback_error_source">服务器不发送这首歌</string>
     <string name="playback_error_audio">这首歌的音频不受支持或已损坏</string>
     <string name="playback_error_missing_file">歌曲文件丢失</string>
-    <string name="playback_error_sign_in">请重新登录</string>
+    <string name="playback_error_sign_in">登录后即可播放</string>
     <string name="playback_error_other">这首歌无法播放</string>
     <string name="up_next">下一首播放</string>
     <string name="sleep_end_of_track">睡眠 · 本曲结束</string>

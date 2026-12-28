@@ -32,14 +32,20 @@ pub(crate) struct Source {
     pub(crate) client: Arc<Client>,
 }
 
-/// Tells a group that a member's server refuses its login, or takes it again.
+/// Tells a group that a member's server refuses its login, or that its provider wants an account to play,
+/// and when neither is so any more.
 struct MemberRules(std::sync::Weak<Core>);
 
 impl crate::browse::RulesShown for MemberRules {
     fn rules(&self, _: crate::browse::ProfileRules) {
         let Some(group) = self.0.upgrade().filter(|g| g.is_group()) else { return };
-        let signed_out: Vec<String> = group.others().into_iter().flat_map(|(_, c)| c.core.rules().signed_out).collect();
-        group.set_rules(crate::browse::ProfileRules { signed_out, ..group.rules() });
+        let (mut signed_out, mut needs_account) = (Vec::new(), Vec::new());
+        for (_, member) in group.others() {
+            let rules = member.core.rules();
+            signed_out.extend(rules.signed_out);
+            needs_account.extend(rules.needs_account);
+        }
+        group.set_rules(crate::browse::ProfileRules { signed_out, needs_account, ..group.rules() });
     }
 }
 
@@ -454,7 +460,7 @@ impl Client {
         if stored.fresh {
             return Ok(stored.page);
         }
-        let answer = match self.read_refresh(read, stored.digest).await {
+        let answer = match self.read_stale(read, stored.digest).await {
             // Out of reach, the page kept of it stands.
             Err(e) if stored.page.is_some() && e.unserved() => None,
             answer => answer?,
@@ -596,7 +602,7 @@ impl Client {
             .enumerate()
             .filter(|(at, _)| !kept[*at].1)
             .map(|(at, (id, c))| {
-                let ask = c.read_refresh(read.clone(), kept[at].0);
+                let ask = c.read_stale(read.clone(), kept[at].0);
                 async move { (at, id, c, ask.await) }
             })
             .collect();
@@ -997,7 +1003,7 @@ impl Client {
         let c = self.in_source(&source)?;
         let read = Read::FolderById { id };
         let stored = c.read_stored_within(read.clone(), FOLDER_AHEAD_KEPT_MS)?;
-        let page = if stored.fresh { stored.page } else { c.read_refresh(read, stored.digest).await?.or(stored.page) };
+        let page = if stored.fresh { stored.page } else { c.read_stale(read, stored.digest).await?.or(stored.page) };
         Ok(match page.map(|p| match &source { Some(s) => stamped(p, s), None => p }) {
             Some(Page::DirectoryPage { v }) => Some(v),
             _ => None,

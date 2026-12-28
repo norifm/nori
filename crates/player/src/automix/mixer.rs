@@ -71,10 +71,9 @@ pub fn deck_gains(p: &TransitionPlan) -> impl Fn(f64) -> (f64, f64) + '_ {
 /// Pass zero trims when comparing bar levels already relative to each recording.
 pub(super) fn fader_gains(p: &TransitionPlan, out_gain_db: f32, in_gain_db: f32) -> impl Fn(f64) -> (f64, f64) + '_ {
     let len = p.duration_ms.max(0) as f64;
-    let out_fade = span_ms(p.out_fade_start_ms, p.out_fade_end_ms, len);
+    let out = outgoing_fader(p);
     let in_fade = span_ms(p.in_fade_start_ms, p.in_fade_end_ms, len);
     let out_gain = db_to_gain((out_gain_db as f64).clamp(-24.0, 12.0));
-    let tail = p.out_tail.map(|t| (db_to_gain(t.db as f64), (out_fade.1, (t.end_ms as f64).min(len)))).filter(|(_, s)| s.0 < s.1);
     let ride = fader_ride(p);
     let glide = trim_span(p);
     let gap = trim(glide.1 - glide.0, in_gain_db as f64);
@@ -82,10 +81,21 @@ pub(super) fn fader_gains(p: &TransitionPlan, out_gain_db: f32, in_gain_db: f32)
     move |t| {
         let base = trims(gap, progress(glide, t));
         let (trim_out, trim_in) = ride.map_or(base, |r| r.trims(base, |span| progress(span, t)));
-        let g_out = out_level(p.fade_curve, progress(out_fade, t), tail.map(|(floor, s)| (floor, progress(s, t)))) * out_gain * db_to_gain(trim_out);
+        let g_out = out(t) * out_gain * db_to_gain(trim_out);
         let inc = opening(p.fade_curve, progress(in_fade, t), p.opening);
         let g_in = incoming(p.opening, t, in_fade.0, inc, trim_in);
         (g_out, g_in)
+    }
+}
+
+/// Outgoing envelope before gain trims, including the quieter tail.
+pub(super) fn outgoing_fader(p: &TransitionPlan) -> impl Fn(f64) -> f64 + '_ {
+    let len = p.duration_ms.max(0) as f64;
+    let out_fade = span_ms(p.out_fade_start_ms, p.out_fade_end_ms, len);
+    let tail = p.out_tail.map(|t| (db_to_gain(t.db as f64), (out_fade.1, (t.end_ms as f64).min(len)))).filter(|(_, s)| s.0 < s.1);
+    move |t| {
+        let progress = |(start, end): (f64, f64)| if t <= start { 0.0 } else if t >= end { 1.0 } else { (t - start) / (end - start) };
+        out_level(p.fade_curve, progress(out_fade), tail.map(|(floor, s)| (floor, progress(s))))
     }
 }
 
@@ -165,6 +175,12 @@ pub(crate) struct MixRelease {
 }
 
 impl MixRelease {
+    /// Room reflections already include ReplayGain. A lift on 16-bit
+    /// samples needs the headroom from that gain before it can scale up.
+    pub(crate) fn needs_song_gain(&self, format: Format) -> bool {
+        self.ringing() || format.encoding == Encoding::Pcm16 && self.gain.as_ref().is_some_and(|g| g.db > 0.0)
+    }
+
     pub(crate) fn ringing(&self) -> bool {
         self.room_format.is_some()
     }
@@ -288,7 +304,7 @@ fn pickup(opening: Option<Opening>, at: f64, start: f64) -> f64 {
 }
 
 #[inline]
-fn fade(curve: FadeCurve, x: f64, down: bool) -> f64 {
+pub(super) fn fade(curve: FadeCurve, x: f64, down: bool) -> f64 {
     let x = if down { 1.0 - x } else { x };
     match curve {
         FadeCurve::EqualPower => (x * PI / 2.0).sin(),
@@ -310,7 +326,7 @@ fn out_level(curve: FadeCurve, x: f64, tail: Option<(f64, f64)>) -> f64 {
 
 /// 0 -> 1 raised cosine.
 #[inline]
-fn raised_cos(x: f64) -> f64 {
+pub(super) fn raised_cos(x: f64) -> f64 {
     0.5 - 0.5 * (x * PI).cos()
 }
 
@@ -361,6 +377,12 @@ const SWAP_KILL_DB: f64 = -48.0;
 /// A deck's fader under this (-20 dB) is too quiet to take or keep all of a bass swap's lows: the other deck keeps a
 /// share of them, all of them once the fader is down.
 pub(super) const SWAP_HEARD: f64 = 0.1;
+
+/// When one deck isn't audible, the other keeps the bass.
+pub(super) fn bass_shares(out: f64, inc: f64, swapped: f64) -> (f64, f64) {
+    let heard = |fader: f64| (fader / SWAP_HEARD).min(1.0);
+    (1.0 - swapped * heard(inc), 1.0 - (1.0 - swapped) * heard(out))
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Coef {
@@ -493,6 +515,7 @@ impl Meter {
 #[derive(Clone, Copy)]
 struct Balance {
     high: Coef,
+    pickup: bool,
     state: [[[f64; 2]; MAX_CHANNELS]; 2],
     /// Over a twentieth of a second, and held.
     power: [f64; 2],
@@ -502,9 +525,9 @@ struct Balance {
 }
 
 impl Balance {
-    fn new(rate: f64, cut: f64) -> Self {
+    fn new(rate: f64, cut: f64, pickup: bool) -> Self {
         let step = |s: f64| 1.0 - (-1.0 / (s * rate)).exp();
-        Balance { high: Coef::pass(rate, cut, false), state: [[[0.0; 2]; MAX_CHANNELS]; 2], power: [0.0; 2], held: [0.0; 2], k: step(BALANCE_S), falls: step(BALANCE_FALLS_S) }
+        Balance { high: Coef::pass(rate, cut, false), pickup, state: [[[0.0; 2]; MAX_CHANNELS]; 2], power: [0.0; 2], held: [0.0; 2], k: step(BALANCE_S), falls: step(BALANCE_FALLS_S) }
     }
 
     /// Feeds one frame of deck `d`.
@@ -523,12 +546,25 @@ impl Balance {
     fn shares(&self, trims: (f64, f64)) -> (f64, f64) {
         let (out, inc) = (self.held[0] * db_to_gain(trims.0).powi(2), self.held[1] * db_to_gain(trims.1).powi(2));
         let most = out.max(inc);
-        if most > 0.0 && most.is_finite() { (out / most, inc / most) } else { (1.0, 1.0) }
+        if most <= 0.0 || !most.is_finite() { return (1.0, 1.0); }
+        if self.pickup { (1.0, pickup_share(out, inc)) } else { (out / most, inc / most) }
     }
 }
 
 const BALANCE_S: f64 = 0.05;
 const BALANCE_FALLS_S: f64 = 2.0;
+
+pub(super) fn balance_pickup(p: &TransitionPlan) -> bool {
+    p.kind == crate::types::TransitionKind::ReverbWash && p.fade_curve == FadeCurve::SineSquared && p.bass_swap.is_some()
+        && p.in_fade_end_ms <= p.out_fade_end_ms && p.out_fade_start_ms.saturating_sub(p.in_delay_ms) >= 300
+}
+
+/// A quiet pickup needn't cost the band 3 dB. Allow the pickup 6 dB
+/// to grow into its first hit, easing back to full headroom as the
+/// decks come level. Never relax the reserve for the outgoing deck.
+pub(super) fn pickup_share(out: f64, inc: f64) -> f64 {
+    if inc < out { 4.0 * inc / (out + 3.0 * inc) } else { 1.0 }
+}
 
 /// How long the meter's power is smoothed over, s.
 const METER_S: f64 = 0.03;
@@ -1048,7 +1084,7 @@ impl Room {
 
     /// One frame of the mono send in, the two outputs.
     #[inline]
-    fn run(&mut self, fx: &ReverbFx, x: f64) -> (f64, f64) {
+    fn run(&mut self, fx: &ReverbFx, x: f64, held: bool) -> (f64, f64) {
         let mut x = fx.low_cut.run(&mut self.low_state, x);
         for a in &mut self.allpasses {
             let w = a.read();
@@ -1067,11 +1103,14 @@ impl Room {
         }
         self.glide_left -= 1;
         let (mut l, mut r) = (0.0, 0.0);
+        // Hold only while the send is closed, with a little loss on
+        // each pass. Release into this room's own decay and damping.
+        let (damp, feedback) = if held { (&[0.008; 8], &[0.998; 8]) } else { (&fx.damp, &fx.feedback) };
         for (k, c) in self.combs.iter_mut().enumerate() {
             let y = c.read();
-            let b = fx.damp[k];
+            let b = damp[k];
             self.damp[k] = y * (1.0 - b) + self.damp[k] * b;
-            c.write(x * fx.input[k] + self.damp[k] * fx.feedback[k]);
+            c.write(x * fx.input[k] + self.damp[k] * feedback[k]);
             l += y;
             r += if k % 2 == 0 { y } else { -y };
         }
@@ -1085,6 +1124,7 @@ struct Chop {
     start: u64,
     end: u64,
     beat: u64,
+    period: f64,
     incoming: bool,
 }
 
@@ -1096,13 +1136,13 @@ const ROLL_BEAT_MAX_MS: f64 = 2_000.0;
 /// The measured part of a deck heard at a given moment of the mix, before
 /// effect tails. A delayed entry and a stopped brake have no source audio.
 pub fn deck_source_ms(p: &TransitionPlan, incoming: bool, t: f64) -> Option<f64> {
-    let at = p.roll.filter(|r| r.incoming == incoming).map_or(t, |r| rolled_ms(r, t));
+    let at = if p.roll.is_some_and(|r| r.incoming == incoming && t >= r.start_ms as f64 && t < r.end_ms as f64) {
+        // Keep fractional milliseconds through the last eighth of a beat.
+        let chop = Chop::new(p, |ms| (ms as u64).saturating_mul(1000))?;
+        (chop.start + chop.read((t * 1000.0) as u64, CHOP_EDGE_MS * 1000.0).0 as u64) as f64 / 1000.0
+    } else { t };
     if incoming {
-        let start = p.in_delay_ms as f64;
-        if at < start { return None; }
-        let looped = p.in_loop.filter(|l| l.ms > 0 && at < start + l.ms as f64 + p.repeats_ms() as f64);
-        let pos = looped.map_or(at, |l| start + (at - start) % l.ms as f64);
-        return Some(p.in_start_ms as f64 + p.in_song_ms(pos));
+        return (at >= p.in_delay_ms as f64).then(|| p.in_start_ms as f64 + p.in_sample_ms(at));
     }
     let pos = if let Some(b) = p.brake.filter(|b| b.len_ms > 0 && at >= b.start_ms as f64) {
         let k = at - b.start_ms as f64;
@@ -1117,18 +1157,23 @@ fn brake_read(k: f64, len: f64) -> f64 {
     len / BRAKE_POWER * (1.0 - (1.0 - k / len).powf(BRAKE_POWER))
 }
 
-fn rolled_ms(roll: crate::types::Roll, t: f64) -> f64 {
-    if t < roll.start_ms as f64 || t >= roll.end_ms as f64 { return t; }
-    let chop = Chop {
-        start: 0,
-        end: (roll.end_ms - roll.start_ms) as u64,
-        beat: (roll.beat_ms.round() as u64).max(1),
-        incoming: roll.incoming,
-    };
-    roll.start_ms as f64 + chop.read((t - roll.start_ms as f64) as u64, CHOP_EDGE_MS).0 as f64
-}
-
 impl Chop {
+    fn new(p: &TransitionPlan, frames: impl Fn(i64) -> u64) -> Option<Self> {
+        let r = p.roll?;
+        if !(1.0..=ROLL_BEAT_MAX_MS).contains(&r.beat_ms) || r.start_ms < 0
+            || r.end_ms <= r.start_ms || r.end_ms > p.duration_ms || ((r.end_ms - r.start_ms) as f64) < 2.0 * r.beat_ms {
+            return None;
+        }
+        let start = frames(r.start_ms);
+        let end = frames(r.end_ms);
+        // The captured attack can be a few ms ahead of the grid.
+        // Fit whole slices to the actual span so the switch to halves,
+        // quarters and eighths never chops off a fresh retrigger.
+        let beats = ((r.end_ms - r.start_ms) as f64 / r.beat_ms).round();
+        let period = ((end - start) as f64 / beats).max(1.0);
+        Some(Chop { start, end, beat: period.ceil() as u64, period, incoming: r.incoming })
+    }
+
     /// Where in the kept beat frame `p` reads, and how loud: a whole beat for the first half of the roll, half a beat for
     /// the next quarter, then a quarter and an eighth, each slice from the beat's start.
     fn read(&self, p: u64, edge: f64) -> (usize, f64) {
@@ -1139,10 +1184,10 @@ impl Chop {
             left if left > 0.125 => (0.75, 0.25),
             _ => (0.875, 0.125),
         };
-        let len = (self.beat as f64 * slice).max(1.0);
+        let len = (self.period * slice).max(1.0);
         let k = (at - from * whole).max(0.0) % len;
         // The first beat plays as it is taken.
-        let gain = if at < self.beat as f64 - edge { 1.0 } else { raised_cos((3.0 * k / edge).min((len - k) / edge).clamp(0.0, 1.0)) };
+        let gain = if at < self.period - edge { 1.0 } else { raised_cos((3.0 * k / edge).min((len - k) / edge).clamp(0.0, 1.0)) };
         ((k as usize).min(self.beat as usize - 1), gain)
     }
 }
@@ -1282,9 +1327,14 @@ struct Holding {
 
 /// How far the incoming singer is turned down. One who should wait and was not taken out of the song before it came here
 /// ([`crate::apart`]) is turned down like any second voice.
-fn duck(p: &TransitionPlan) -> Option<VocalDuck> {
-    let waits = p.held_back.filter(|h| h.part == Part::Voice);
-    p.vocal_duck.or(waits.map(|h| VocalDuck { until_ms: h.at_ms, release_ms: VOCAL_RELEASE_MS.min(h.at_ms), db: SECOND_VOICE_DB, hz: VOCAL_DUCK_HZ }))
+fn duck(p: &TransitionPlan) -> Option<(i64, VocalDuck)> {
+    if let Some(d) = p.vocal_duck {
+        return Some((0, d));
+    }
+    let h = p.held_back.filter(|h| h.part == Part::Voice && h.db < 0.0 && h.at_ms > h.from_ms.max(0))?;
+    let from = h.from_ms.max(0);
+    let release_ms = VOCAL_RELEASE_MS.min(h.at_ms - from);
+    Some((from, VocalDuck { until_ms: h.at_ms, release_ms, db: SECOND_VOICE_DB, hz: VOCAL_DUCK_HZ }))
 }
 
 /// The outgoing singer who should be gone (`out_unsung_from_ms`) and is still in what is held is turned down from there on
@@ -1296,7 +1346,25 @@ pub(crate) fn sink_singer(p: &mut TransitionPlan) {
     eq.mid.get_or_insert(BandMove { window: Window { start_ms, end_ms: start_ms + VOCAL_RELEASE_MS }, db: SECOND_VOICE_DB });
 }
 
+/// One preallocated window of the offline mono render. The evaluator
+/// subtracts this deck from the output to hear everything else.
+#[cfg(any(test, feature = "synth"))]
+#[derive(Default)]
+pub(super) struct IncomingTap {
+    pub start: usize,
+    pub samples: Vec<f32>,
+}
+
+#[cfg(any(test, feature = "synth"))]
+impl IncomingTap {
+    fn at(&mut self, pos: u64) -> Option<&mut f32> {
+        self.samples.get_mut((pos as usize).checked_sub(self.start)?)
+    }
+}
+
 pub struct Mixer {
+    #[cfg(any(test, feature = "synth"))]
+    pub(super) incoming_tap: IncomingTap,
     rate: f64,
     pub ch: usize,
     pos: u64,
@@ -1338,6 +1406,8 @@ pub struct Mixer {
     from_dry: Option<Span>,
     /// The duck's release span and how much of the band-pass is subtracted before it.
     duck: Option<(Span, f64)>,
+    /// Where the duck comes in; from the start without it.
+    duck_in: Option<Span>,
     duck_coef: Coef,
     duck_state: [[f64; 2]; MAX_CHANNELS],
     mid_dip: Option<MidDip>,
@@ -1355,6 +1425,8 @@ pub struct Mixer {
     reverb: Option<ReverbFx>,
     room: Room,
     noise: Option<super::noise::Noise>,
+    /// First source frame available to the brake and roll since the last seek.
+    capture_from: u64,
     /// The brake's frames (start, length), and the outgoing audio it has taken, read back ever slower.
     brake: Option<(u64, u64)>,
     brake_buf: Vec<f64>,
@@ -1370,6 +1442,8 @@ pub struct Mixer {
 impl Mixer {
     pub fn new(rate: u32, channels: usize) -> Self {
         Mixer {
+            #[cfg(any(test, feature = "synth"))]
+            incoming_tap: IncomingTap::default(),
             rate: rate.max(1) as f64,
             ch: channels.clamp(1, MAX_CHANNELS),
             pos: 0,
@@ -1402,6 +1476,7 @@ impl Mixer {
             sweep_entry: 1,
             from_dry: None,
             duck: None,
+            duck_in: None,
             duck_coef: Coef::default(),
             duck_state: [[0.0; 2]; MAX_CHANNELS],
             mid_dip: None,
@@ -1417,6 +1492,7 @@ impl Mixer {
             room: Room::default(),
             noise: None,
             brake: None,
+            capture_from: 0,
             brake_buf: Vec::new(),
             roll: None,
             roll_buf: Vec::new(),
@@ -1427,6 +1503,10 @@ impl Mixer {
 
     fn frames(&self, ms: f64) -> u64 {
         (ms.max(0.0) * self.rate / 1000.0).round() as u64
+    }
+
+    fn chop(&self, p: &TransitionPlan) -> Option<Chop> {
+        Chop::new(p, |ms| self.frames(ms as f64))
     }
 
     /// An echo's delay in frames, capped at a second.
@@ -1463,8 +1543,8 @@ impl Mixer {
                 self.brake_buf.resize(need, 0.0);
             }
         }
-        if let Some(r) = p.roll {
-            let need = self.frames(r.beat_ms.clamp(1.0, ROLL_BEAT_MAX_MS)).max(1) as usize * self.ch;
+        if let Some(r) = self.chop(p) {
+            let need = r.beat as usize * self.ch;
             if self.roll_buf.len() < need {
                 self.roll_buf.resize(need, 0.0);
             }
@@ -1507,11 +1587,18 @@ impl Mixer {
             for (y, &x) in dry.iter_mut().zip(frame.iter()) {
                 *y = load(x);
             }
-            d.gain(&[0.0; MAX_CHANNELS][..ch], &dry[..ch]);
-            let (l, right) = self.room.run(r, 0.0);
-            let wet = l * l * ch.div_ceil(2) as f64 + right * right * (ch / 2) as f64;
-            let Some(fill) = r.fill.as_mut() else { return false };
-            let gain = fill.gain(d.outgoing + d.incoming, wet, full, fill.landing, 0.50 * fill.landing);
+            #[cfg(any(test, feature = "synth"))]
+            if let Some(sample) = self.incoming_tap.at(self.pos).filter(|_| ch == 1) {
+                *sample = dry[0] as f32;
+            }
+            let duck = d.gain(&[0.0; MAX_CHANNELS][..ch], &dry[..ch]);
+            let (l, right) = self.room.run(r, 0.0, false);
+            let gain = if let Some(fill) = r.fill.as_mut() {
+                let wet = l * l * ch.div_ceil(2) as f64 + right * right * (ch / 2) as f64;
+                fill.gain(d.outgoing + d.incoming, wet, full, fill.landing, 0.50 * fill.landing)
+            } else {
+                duck
+            };
             let level = (1.0 - raised_cos(r.tail.progress(self.pos))) * gain * if r.wash { 1.0 } else { r.wet };
             for (c, x) in frame.iter_mut().enumerate() {
                 let added = level * if c % 2 == 0 { l } else { right };
@@ -1546,11 +1633,9 @@ impl Mixer {
         self.fades = FadeRun::default();
         self.from_dry = None;
         self.len = len;
+        self.capture_from = 0;
         self.brake = p.brake.filter(|b| b.len_ms > 0).map(|b| (frames(b.start_ms as f64), frames(b.len_ms as f64).max(1)));
-        self.roll = p.roll.filter(|r| (1.0..=ROLL_BEAT_MAX_MS).contains(&r.beat_ms) && r.start_ms >= 0 && r.end_ms <= p.duration_ms && (r.end_ms - r.start_ms) as f64 >= 2.0 * r.beat_ms).map(|r| {
-            let (start, end) = (frames(r.start_ms as f64), frames(r.end_ms as f64));
-            Chop { start, end, beat: frames(r.beat_ms).max(1), incoming: r.incoming }
-        });
+        self.roll = self.chop(p);
         // It stops as the next song lands, and at the latest with the mix.
         self.noise = p.noise.filter(|n| n.window.end_ms > n.window.start_ms).map(|n| super::noise::Noise::new(rate, n, window(n.window.start_ms, n.window.end_ms)));
         self.curve = p.fade_curve;
@@ -1568,7 +1653,8 @@ impl Mixer {
         self.swap = p.bass_swap.map(|s| from(s.at_ms, s.len_ms));
         let cut = p.bass_swap.map_or(180.0, |s| s.cut_hz as f64);
         self.bass = self.swap.filter(|_| p.kind.beat_matched()).map(|swap| BassCorrelation::new(rate, cut, swap));
-        self.balance = p.kind.beat_matched().then(|| Balance::new(rate, cut));
+        let pickup = balance_pickup(p);
+        self.balance = (p.kind.beat_matched() || pickup).then(|| Balance::new(rate, cut, pickup));
         let closed = if self.bass.is_some() { db_to_gain(SWAP_KILL_DB).sqrt().cbrt() } else { 0.5 };
         (self.low_shelf, self.hold_shelf) = (Shelf::at(rate, cut * closed), Shelf::at(rate, cut));
         self.highs_in = p.highs_in.filter(|h| h.db < 0.0).map(|h| {
@@ -1589,7 +1675,12 @@ impl Mixer {
         self.in_high_pass = p.in_high_pass.map(|s| sweep(s, false).incoming(comes_in, len, entry));
         self.in_low_pass = p.in_low_pass.map(|s| sweep(s, true).incoming(comes_in, len, entry));
         self.sweep_entry = entry;
-        self.duck = duck(p).filter(|d| d.db < 0.0).map(|d| {
+        self.duck_in = None;
+        self.duck = duck(p).filter(|(_, d)| d.db < 0.0).map(|(from, d)| {
+            // Match the separated passage's fade just before the first held word.
+            if from > 0 {
+                self.duck_in = Some(window(from - crate::apart::OUT_MS as i64, from));
+            }
             let end = frames(d.until_ms as f64).min(len);
             let start = end.saturating_sub(frames(d.release_ms as f64));
             self.duck_coef = Coef::band_pass(rate, d.hz as f64, VOX_Q);
@@ -1626,10 +1717,6 @@ impl Mixer {
                 tail: Span { start: len.saturating_sub(delay as u64), end: len },
             })
         });
-        if let Some(e) = &self.echo {
-            self.echo_buf[..e.delay * self.ch].fill(0.0);
-            self.echo_pos = 0;
-        }
         let combs = self.room.comb_frames;
         self.reverb = p.reverb.map(|r| {
             let decay = (r.decay_s as f64).clamp(0.1, 20.0);
@@ -1655,7 +1742,7 @@ impl Mixer {
                 .then_some(send.end + hold);
             let tail = if let Some(until) = freeze_end {
                 Span { start: send.end + hold / 2, end: (until + frames(decay * 500.0)).min(len) }
-            } else if phrase.is_some() {
+            } else if phrase.is_some() || (!r.fill_break && p.room_tail_ms > 0) {
                 // Give a reflection that crosses the handoff a longer
                 // fade. The send still closes inside the overlap.
                 let extra = frames(p.room_tail_ms.clamp(0, ROOM_TAIL_MS) as f64);
@@ -1704,7 +1791,16 @@ impl Mixer {
                 low_cut: Coef::pass(rate, r.low_cut_hz as f64, false),
             }
         });
-        self.return_duck = (self.echo.is_some() || self.reverb.is_some()).then(|| ReturnDuck::new(rate));
+        self.clear_audio();
+    }
+
+    /// Discard delayed audio and filter memory without resizing the prepared buffers.
+    fn clear_audio(&mut self) {
+        self.return_duck = (self.echo.is_some() || self.reverb.is_some()).then(|| ReturnDuck::new(self.rate));
+        if let Some(e) = &self.echo {
+            self.echo_buf[..e.delay * self.ch].fill(0.0);
+            self.echo_pos = 0;
+        }
         if self.reverb.is_some() {
             self.room.clear();
         }
@@ -1723,7 +1819,26 @@ impl Mixer {
     /// Starts the clock `frames` into the transition, as if it had played up to there. Filters start clean;
     /// a sweep already running fades in from here, a brake under way takes what is left of its time.
     pub fn seek(&mut self, frames: u64) {
+        // The engine also seeks immediately after configure, when the
+        // delay lines have just been cleared and no frame has played.
+        if self.pos > 0 {
+            self.clear_audio();
+            if let Some(noise) = &mut self.noise { noise.clear(); }
+            if let Some(fill) = self.reverb.as_mut().and_then(|r| r.fill.as_mut()) {
+                *fill = BreakFill {
+                    phrase: fill.phrase, max_return: fill.max_return, landing: fill.landing,
+                    landing_frame: fill.landing_frame, replay_power: fill.replay_power, ..BreakFill::new(self.rate)
+                };
+            }
+            if let Some(m) = &mut self.meter {
+                *m = Meter { band: m.band, k: m.k, ..Meter::default() };
+            }
+            for eq in self.eq.iter_mut().flatten() {
+                eq.state = [[[[0.0; 2]; MAX_CHANNELS]; 2]; 2];
+            }
+        }
         self.pos = frames.min(self.len);
+        self.from_dry = None;
         self.fades = FadeRun::default();
         if let Some((h, hold)) = self.held_back.as_mut().zip(self.hold.as_mut()) {
             (h.from, h.read) = (self.pos, self.pos);
@@ -1738,24 +1853,22 @@ impl Mixer {
         }
         let (rate, pos) = (self.rate, self.pos);
         for f in [&mut self.low_pass, &mut self.high_pass, &mut self.in_low_pass, &mut self.in_high_pass].into_iter().flatten() {
-            if pos >= f.on_from {
-                f.retune(rate, pos);
-                f.entry_from = pos;
-            }
+            f.state = [[0.0; 2]; MAX_CHANNELS];
+            f.entry_from = pos.max(f.on_from);
+            f.retune(rate, pos);
         }
-        // A brake landed in slows the audio from here: what it had kept is another transition's.
-        if let Some((start, len)) = self.brake.filter(|(start, _)| pos > *start) {
-            self.brake = Some((pos, (start + len).saturating_sub(pos).max(1)));
-        }
-        // A roll landed in has not taken the beat it goes round.
-        self.roll = self.roll.filter(|r| pos <= r.start);
+        // Keep the original schedule for a rewind before either effect.
+        self.capture_from = pos;
     }
 
     /// [`Mixer::seek`] where the outgoing song played alone until now: the output crosses from it into the mix as a
     /// sweep fades in, so neither deck steps to its level there.
     pub fn enter(&mut self, frames: u64) {
         self.seek(frames);
-        self.from_dry = Some(Span { start: self.pos, end: self.pos + self.sweep_entry });
+        // The first unmixed frame is entirely the incoming song.
+        // Complete the crossfade even if only part of its ramp fits.
+        let end = self.pos + self.sweep_entry.min(self.len - self.pos);
+        self.from_dry = Some(Span { start: self.pos, end });
     }
 
     /// Both decks reach the mixer after ReplayGain. The quieter
@@ -2081,8 +2194,7 @@ impl Mixer {
                 let x = 2.0 * swapped - 1.0;
                 swapped = 0.5 + 0.5 * x / (x * x + width * width * (1.0 - x * x)).sqrt();
             }
-            let heard = |fader: f64| (fader / SWAP_HEARD).min(1.0);
-            let (own_out, own_in) = (1.0 - swapped * heard(inc), 1.0 - (1.0 - swapped) * heard(out));
+            let (own_out, own_in) = bass_shares(out, inc, swapped);
             let (lows_out, lows_in) = if self.bass.is_some() {
                 // Power of the sum (Fink, Holters & Zölzer, DAFx 2016). Identical
                 // kicks add at equal gain, independent bass lines at equal power.
@@ -2105,9 +2217,11 @@ impl Mixer {
             (self.swap_section(lows_out), self.swap_section(lows_in), self.hold_shelf.high(held))
         });
         let (low_out, low_in, shelf) = swap.unwrap_or_default();
-        // All of the incoming voice band is held down until the release, none after.
         let duck = match self.duck {
-            Some((span, depth)) if p < span.end => depth * (1.0 - raised_cos(span.progress(p))),
+            Some((span, depth)) if p < span.end => {
+                let attack = self.duck_in.map_or(1.0, |s| raised_cos(s.progress(p)));
+                depth * attack * (1.0 - raised_cos(span.progress(p)))
+            }
             _ => 0.0,
         };
         let dip = match &self.mid_dip {
@@ -2162,6 +2276,7 @@ impl Mixer {
     fn fade_run(&self, p: u64) -> FadeRun {
         let (o, i) = (self.out_fade, self.in_fade);
         let (s, d) = (self.swap.unwrap_or_default(), self.duck.map_or_else(Span::default, |d| d.0));
+        let di = self.duck_in.unwrap_or_default();
         let h = self.highs_in.map_or_else(Span::default, |h| h.0);
         let m = self.mid_dip.as_ref().map_or_else(Span::default, |d| d.span);
         let none = Span::default();
@@ -2173,7 +2288,7 @@ impl Mixer {
         let approach = self.ride.and_then(|r| r.approach).unwrap_or_default();
         let bends = [
             o.start, o.start + 1, o.end, i.start, i.start + 1, i.end, self.trim_span.start, ride.start, ride.end, approach.start, approach.end,
-            s.start, s.end, d.start, d.end, h.start, h.end, m.start, m.end, et.start, et.end, ed.start, ed.end, rt.start, rt.end,
+            s.start, s.end, di.start, di.end, d.start, d.end, h.start, h.end, m.start, m.end, et.start, et.end, ed.start, ed.end, rt.start, rt.end,
         ];
         let bands = self.eq.iter().flatten().flat_map(|e| e.bands.iter().flatten()).flat_map(|(s, _)| [s.start, s.end]);
         let end = bends.into_iter().chain(ramps(es)).chain(ramps(rs)).chain(bands).filter(|&b| b > p).fold((p + FADE_RUN).min(self.len), u64::min);
@@ -2215,9 +2330,14 @@ impl Mixer {
             let kept = at as usize * ch;
             self.roll_buf[kept..kept + ch].copy_from_slice(&o[..ch]);
         }
-        let (k, gain) = r.read(p, CHOP_EDGE_MS * self.rate / 1000.0);
+        let edge = CHOP_EDGE_MS * self.rate / 1000.0;
+        let (k, gain) = r.read(p, edge);
+        // Where this deck plays on, cross back to its live samples
+        // during the last slice's release. Keep the whole downbeat.
+        let resume = (r.incoming || r.end != self.out_fade.start) && ((r.end - p) as f64) < edge;
+        let live = if resume { 1.0 - gain } else { 0.0 };
         for (c, v) in o[..ch].iter_mut().enumerate() {
-            *v = self.roll_buf[k * ch + c] * gain;
+            *v = self.roll_buf[k * ch + c] * gain + *v * live;
         }
     }
 
@@ -2236,10 +2356,18 @@ impl Mixer {
         }
         let dry = self.from_dry.filter(|s| p < s.end).map(|s| (raised_cos(s.progress(p)), *o));
         if let Some((start, len)) = self.brake.filter(|(start, _)| p >= *start) {
-            self.brake_frame(p - start, len, o);
+            let from = start.max(self.capture_from);
+            self.brake_frame(p - from, len.saturating_sub(from - start), o);
         }
-        if let Some(r) = self.roll.filter(|r| (r.start..r.end).contains(&p)) {
-            self.roll_frame(r, p, if r.incoming { &mut *i } else { &mut *o });
+        // A seek into a roll skipped the beat we would have captured.
+        if let Some(r) = self.roll.filter(|r| p >= r.start && self.capture_from <= r.start) {
+            if p < r.end {
+                self.roll_frame(r, p, if r.incoming { &mut *i } else { &mut *o });
+            } else if !r.incoming && r.end == self.out_fade.start && p < self.out_fade.end {
+                // The last eighth already faded to silence. Don't bring
+                // the untouched beat back under the landing's short fade.
+                o[..ch].fill(0.0);
+            }
         }
         let t = self.fades.t(p);
         let (g_out, g_in, held) = (self.fades.get(t, |f| f.out), self.fades.get(t, |f| f.inc), self.fades.get(t, |f| f.held));
@@ -2315,6 +2443,8 @@ impl Mixer {
                 }
             };
         }
+        #[cfg(any(test, feature = "synth"))]
+        let incoming = o[0] - sent[0];
         let return_gain = self.return_duck.as_mut().map_or(1.0, |d| d.gain(&sent[..ch], &o[..ch]));
         // Until the send opens the delay line holds silence, so it need not run.
         if let Some(e) = self.echo.as_ref().filter(|e| p >= e.send.map_or(0, |s| s.start)) {
@@ -2349,18 +2479,8 @@ impl Mixer {
             // to return if the music stops before its planned accent.
             let source = if r.fill.is_some() { &o[..ch] } else { &sent[..ch] };
             let input = source.iter().sum::<f64>() / ch as f64;
-            if let Some(until) = r.freeze_end {
-                // Change feedback only with the input closed. A little
-                // loss on each pass keeps a sustained note bounded.
-                if p == r.send.end {
-                    r.damp.fill(0.008);
-                    r.feedback.fill(0.998);
-                } else if p == until {
-                    r.damp.fill(0.12);
-                    r.feedback.fill(0.89);
-                }
-            }
-            let (l, rr) = self.room.run(r, if r.wash { input } else { input * send });
+            let held = r.freeze_end.is_some_and(|until| (r.send.end..until).contains(&p));
+            let (l, rr) = self.room.run(r, if r.wash { input } else { input * send }, held);
             let gain = match (&mut r.fill, &self.return_duck) {
                 (Some(fill), Some(d)) => {
                     let wet = l * l * ch.div_ceil(2) as f64 + rr * rr * (ch / 2) as f64;
@@ -2384,8 +2504,16 @@ impl Mixer {
                 *x = d + (*x - d) * w;
             }
         }
+        #[cfg(any(test, feature = "synth"))]
+        let sum = o[0];
         for x in &mut o[..ch] {
             *x = limit(*x, full, per_full);
+        }
+        #[cfg(any(test, feature = "synth"))]
+        if let Some(sample) = self.incoming_tap.at(p).filter(|_| ch == 1) {
+            // A dry start blends from A alone. Share the limiter gain between both contributions.
+            let gain = if sum == 0.0 { 1.0 } else { o[0] / sum };
+            *sample = (incoming * dry.map_or(1.0, |(w, _)| w) * gain) as f32;
         }
     }
 }
@@ -2751,6 +2879,51 @@ mod tests {
     }
 
     #[test]
+    fn a_late_entry_reaches_the_live_deck_by_the_last_mixed_frame() {
+        for rate in [44_100, 48_000, 96_000] {
+            let mut mixer = Mixer::new(rate, 2);
+            mixer.configure(&plan());
+            mixer.enter(mixer.frames(983.0));
+            let left = (mixer.len - mixer.position()) as usize;
+            let mut audio = [0.4f32, -0.2].repeat(left + 32);
+            let live = [-0.4f32, 0.3].repeat(left + 32);
+            for (block, next) in audio.chunks_mut(2 * 257).zip(live.chunks(2 * 257)) {
+                mixer.process(block, next);
+            }
+            assert_eq!(audio[..2], [0.4, -0.2]);
+            assert_eq!(audio[2 * left..], live[2 * left..]);
+            let jump = audio.windows(3).map(|w| (w[2] - w[0]).abs()).fold(0f32, f32::max);
+            assert!(jump < 0.005, "step of {jump} at {rate} Hz");
+        }
+    }
+
+    #[test]
+    fn a_seek_leaves_no_sound_from_the_previous_position() {
+        for effect in ["echo", "room", "noise", "filter"] {
+            let mut p = outgoing_only(2000);
+            match effect {
+                "echo" => p.echo = echo(None, None, None),
+                "noise" => p.noise = Some(crate::types::NoiseSweep {
+                    window: Window { start_ms: 100, end_ms: 1500 }, from_hz: 600.0, to_hz: 6000.0, db: -12.0,
+                }),
+                "room" => p.reverb = reverb(Window { start_ms: 0, end_ms: 600 }, 2.0),
+                _ => p.high_pass = Some(Sweep { start_ms: 0, end_ms: 1500, from_hz: 20.0, to_hz: 400.0 }),
+            }
+            let mut mixer = Mixer::new(44_100, 2);
+            mixer.configure(&p);
+            let silence = vec![0f32; 2 * 22050];
+            let mut old = silence.clone();
+            old[silence.len() - 2] = 0.4;
+            mixer.process(&mut old, &silence);
+            mixer.seek(mixer.frames(900.0));
+            let mut heard = silence.clone();
+            mixer.process(&mut heard, &silence);
+            let peak = heard.iter().map(|x| x.abs()).fold(0f32, f32::max);
+            assert_eq!(peak, 0.0, "{effect} carried sound across a seek");
+        }
+    }
+
+    #[test]
     fn fades_follow_windows() {
         let mut p = plan();
         p.duration_ms = 4000;
@@ -2769,9 +2942,46 @@ mod tests {
         let mut p = TransitionPlan { vocal_duck: None, ..plan() };
         assert!(duck(&p).is_none());
         p.held_back = Some(HeldBack { part: Part::Voice, from_ms: 0, at_ms: 5_000, db: -60.0 });
-        assert_eq!(duck(&p).map(|d| (d.until_ms, d.db)), Some((5_000, SECOND_VOICE_DB)));
+        assert_eq!(duck(&p).map(|(_, d)| (d.until_ms, d.db)), Some((5_000, SECOND_VOICE_DB)));
         p.held_back = Some(HeldBack { part: Part::Drums, from_ms: 0, at_ms: 5_000, db: -24.0 });
         assert!(duck(&p).is_none());
+    }
+
+    #[test]
+    fn short_voice_holds_release_inside_the_hold_and_respect_an_explicit_duck() {
+        let voice = HeldBack { part: Part::Voice, from_ms: 500, at_ms: 650, db: -60.0 };
+        let mut p = TransitionPlan { held_back: Some(voice), vocal_duck: None, ..plan() };
+        assert_eq!(duck(&p).map(|(start, d)| (start, d.release_ms)), Some((500, 150)));
+        p.held_back = Some(HeldBack { at_ms: 400, ..voice });
+        assert!(duck(&p).is_none());
+        p.held_back = Some(voice);
+        p.vocal_duck = Some(VocalDuck { until_ms: 1_000, release_ms: 300, db: -3.0, hz: VOCAL_DUCK_HZ });
+        assert_eq!(duck(&p).map(|(start, d)| (start, d.until_ms, d.db)), Some((0, 1_000, -3.0)));
+    }
+
+    /// A line sung before the hold begins is left alone, as it is when the singer is taken out of the song.
+    #[test]
+    fn a_singer_turned_down_keeps_the_line_before_the_hold() {
+        // The incoming deck at full level throughout, so only the duck acts.
+        let p = TransitionPlan {
+            duration_ms: 4_000, out_fade_end_ms: 0, in_fade_end_ms: 0,
+            held_back: Some(HeldBack { part: Part::Voice, from_ms: 1_000, at_ms: 3_500, db: -60.0 }), ..plan()
+        };
+        let tone = sine(1000.0, 4 * 48_000);
+        let y = mix(&p, &vec![0f32; tone.len()], &tone);
+        let db = |y: &[f32], from: usize, to: usize| 20.0 * (rms(&y[from * 48..to * 48]) / rms(&tone)).log10();
+        assert!(db(&y, 100, 750).abs() < 0.2, "the line before: {:.1} dB", db(&y, 100, 750));
+        assert!((db(&y, 1_050, 2_250) - SECOND_VOICE_DB as f64).abs() < 0.3, "held: {:.1} dB", db(&y, 1_050, 2_250));
+        assert!(db(&y, 3_550, 3_950).abs() < 0.2, "back: {:.1} dB", db(&y, 3_550, 3_950));
+        let jump = y.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0f32, f32::max);
+        assert!(jump < 0.5 * 2.0 * std::f32::consts::PI * 1000.0 / 48000.0 * 1.1, "no clicks: {jump}");
+        // Entered inside the hold, the singer is down at once.
+        let mut m = Mixer::new(RATE as u32, 1);
+        m.configure(&p);
+        m.seek(1_500 * 48);
+        let mut late = vec![0f32; 48_000];
+        m.process(&mut late, &tone[..48_000]);
+        assert!((db(&late, 50, 700) - SECOND_VOICE_DB as f64).abs() < 0.3, "entered late: {:.1} dB", db(&late, 50, 700));
     }
 
     /// What holds a part back goes with the plan that needed it, but not while its mix still plays.
@@ -2966,10 +3176,123 @@ mod tests {
         assert!(y[1500 * 48..2000 * 48].iter().all(|v| *v == 0.0), "nothing after it");
     }
 
+    #[test]
+    fn the_dry_beat_does_not_reappear_at_the_end_of_a_roll() {
+        let mut p = outgoing_only(2_200);
+        p.roll = Some(crate::types::Roll { start_ms: 88, end_ms: 2_014, beat_ms: 480.0, incoming: false });
+        p.out_fade_start_ms = 2_014;
+        p.out_fade_end_ms = 2_034;
+        for rate in [44_100, 48_000] {
+            let mut mixer = Mixer::new(rate, 2);
+            mixer.prepare(&p);
+            mixer.configure(&p);
+            let frames = mixer.frames(2_200.0) as usize;
+            let drop = mixer.frames(2_014.0) as usize;
+            let mut audio = vec![0.4f32; frames * 2];
+            let silence = vec![0f32; 2 * 257];
+            for block in audio.chunks_mut(silence.len()) {
+                mixer.process(block, &silence[..block.len()]);
+            }
+            assert!(audio[..2 * drop].iter().any(|x| *x > 0.39));
+            let jump = audio.windows(3).map(|w| (w[2] - w[0]).abs()).fold(0f32, f32::max);
+            assert!(jump < 0.015, "a discontinuity of {jump} at {rate} Hz");
+            assert!(audio[2 * drop..].iter().all(|v| v.abs() < 1e-6));
+        }
+    }
+
+    #[test]
+    fn an_incoming_roll_rejoins_the_live_deck_before_the_downbeat() {
+        let mut p = outgoing_only(2_200);
+        (p.out_fade_start_ms, p.out_fade_end_ms, p.in_fade_start_ms, p.in_fade_end_ms) = (0, 20, 0, 20);
+        p.roll = Some(crate::types::Roll { start_ms: 88, end_ms: 2_014, beat_ms: 480.0, incoming: true });
+        for rate in [44_100, 48_000] {
+            let mut mixer = Mixer::new(rate, 1);
+            mixer.prepare(&p);
+            let kept = mixer.roll_buf.capacity();
+            mixer.configure(&p);
+            let drop = mixer.frames(2_014.0) as usize;
+            let mut live = vec![0.4f32; drop + 32];
+            live[drop / 2..].fill(-0.4);
+            let mut audio = vec![0.0; live.len()];
+            mixer.process(&mut audio, &live);
+            assert!(audio[drop - 500] > 0.39);
+            assert!(audio[drop - 1..].iter().all(|v| *v < -0.39));
+            let (at, jump) = audio.windows(2).map(|w| (w[1] - w[0]).abs()).enumerate().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
+            assert!(jump < 0.015, "a discontinuity of {jump} at {at} of {drop}, {rate} Hz");
+            assert_eq!(mixer.roll_buf.capacity(), kept);
+        }
+    }
+
+    #[test]
+    fn rewinding_before_a_roll_captures_a_fresh_stereo_beat() {
+        let mut p = outgoing_only(2_200);
+        p.roll = Some(crate::types::Roll { start_ms: 87, end_ms: 1_960, beat_ms: 467.41, incoming: false });
+        for rate in [44_100, 48_000, 96_000] {
+            let mut m = Mixer::new(rate, 2);
+            m.configure(&p);
+            let frames = m.frames(2_000.0) as usize;
+            let mut live = [0.3f32, -0.1].repeat(frames);
+            live[2 * m.frames(600.0) as usize..].fill(0.0);
+            let silence = vec![0f32; live.len()];
+            let mut first = live.clone();
+            m.process(&mut first, &silence);
+            let probe = 2 * m.frames(700.0) as usize;
+            assert_eq!(first[probe..probe + 2], [0.3, -0.1]);
+            m.seek(m.frames(700.0));
+            let mut middle = [0.0; 128];
+            m.process(&mut middle, &silence);
+            assert_eq!(middle, [0.0; 128], "stale beat after a seek");
+            m.seek(0);
+            for x in &mut live { *x = -*x; }
+            for block in live.chunks_mut(2 * 257) {
+                m.process(block, &silence[..block.len()]);
+            }
+            let error = live.iter().zip(first).map(|(x, y)| (x + y).abs()).fold(0f32, f32::max);
+            assert!(error < 1e-6, "roll changed by {error} after rewinding at {rate} Hz");
+        }
+    }
+
+    #[test]
+    fn roll_subdivisions_reach_the_drop_without_partial_retriggers() {
+        for rate in [44_100, 48_000] {
+            for beats in [4, 8] {
+                for (beat_ms, offset) in [(480.0, 6), (467.41, -17), (480.0, 29), (333.33, 41)] {
+                    let mut p = plan();
+                    let end = 1_000 + (beats as f64 * beat_ms).round() as i64 + offset;
+                    p.duration_ms = end + 100;
+                    p.roll = Some(crate::types::Roll { start_ms: 1_000, end_ms: end, beat_ms, incoming: false });
+                    let mut m = Mixer::new(rate, 2);
+                    m.configure(&p);
+                    let roll = m.roll.unwrap();
+                    let edge = CHOP_EDGE_MS * f64::from(rate) / 1000.0;
+                    let mut attacks = 1;
+                    let mut previous = (0, 1.0);
+                    for t in roll.start..roll.end {
+                        let (sample, gain) = roll.read(t, edge);
+                        assert!(sample * 2 + 1 < m.roll_buf.len());
+                        if sample < previous.0 {
+                            attacks += 1;
+                            assert!(previous.1 < 0.01 && gain < 0.01, "open retrigger at {t} for {offset} ms");
+                        }
+                        previous = (sample, gain);
+                    }
+                    // The waveform and the planner must follow the captured sample too.
+                    let t = end - 20;
+                    let sample = roll.read(m.frames(t as f64), edge).0;
+                    let pos = 1_000.0 + sample as f64 * 1000.0 / f64::from(rate);
+                    let source = p.out_start_ms as f64 + p.out_heard_ms(pos);
+                    assert!((deck_source_ms(&p, false, t as f64).unwrap() - source).abs() < 0.1);
+                    assert_eq!(attacks, 5 * beats / 2);
+                    assert!(previous.1 < 0.01);
+                }
+            }
+        }
+    }
+
     /// A roll takes a beat and halves it, right up to the drop.
     #[test]
     fn a_roll_halves_its_beat_into_the_drop() {
-        let chop = Chop { start: 1_000, end: 9_000, beat: 1_000, incoming: false };
+        let chop = Chop { start: 1_000, end: 9_000, beat: 1_000, period: 1_000.0, incoming: false };
         let at = |p: u64| chop.read(p, 10.0);
         // The first beat as it plays, whole beats for four of them, then halves, quarters and eighths from its start.
         assert_eq!((at(1_300), at(2_300).0, at(4_999).0), ((300, 1.0), 300, 999));
@@ -3009,6 +3332,13 @@ mod tests {
         m.process(&mut now, &zeros[..72000]);
         let loudest = now.iter().fold(0f32, |m, v| m.max(v.abs()));
         assert!((now[0] - 0.2).abs() < 1e-6 && loudest <= 0.2 + 1e-6, "from {} up to {loudest}", now[0]);
+
+        // Rewinding restores the full brake, including the first 500 ms.
+        m.seek(0);
+        let mut rewound = sine(440.0, 96000);
+        let expected = mix(&p, &rewound, &zeros);
+        m.process(&mut rewound, &zeros);
+        assert!(rewound == expected);
     }
 
     #[test]
@@ -3428,6 +3758,28 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_quiet_pickup_does_not_turn_the_band_down_before_the_hit() {
+        let mut p = plan();
+        p.kind = TransitionKind::ReverbWash;
+        p.fade_curve = FadeCurve::SineSquared;
+        (p.out_fade_start_ms, p.in_fade_end_ms) = (800, 300);
+        p.bass_swap = Some(BassSwap { at_ms: 750, len_ms: 100, cut_hz: 180.0 });
+        let plain = TransitionPlan { kind: TransitionKind::MixRampFade, ..p.clone() };
+        assert!(!plain.sounds_same(&p), "the wash engages pickup balancing");
+        let old = sine(1000.0, 48000);
+        let mut next = sine(1400.0, old.len());
+        let check = |x: &[f32]| {
+            let body = 19_200..33_600;
+            let heard = mix(&p, &old, x);
+            let db = 20.0 * (rms(&heard[body.clone()]) / rms(&old[body])).log10();
+            assert!(db.abs() < 0.3, "the two open faders changed the level by {db:.2} dB");
+        };
+        check(&next);
+        for sample in &mut next[..36_000] { *sample *= 0.08; }
+        check(&next);
+    }
+
     /// A deck too quiet to measure counts in full in either sample format: an incoming deck of a couple of 16-bit steps,
     /// low-passed, holds the outgoing song down as far in 16-bit samples as in float ones.
     #[test]
@@ -3751,6 +4103,22 @@ mod tests {
         assert_eq!(mix(&p, &later, &silence)[60_000..], held[60_000..], "only the captured beat can ring");
     }
 
+    #[test]
+    fn a_held_chord_returns_to_the_planned_decay() {
+        let mut p = outgoing_only(6_000);
+        p.reverb = reverb(Window { start_ms: 0, end_ms: 500 }, 6.0);
+        p.reverb.as_mut().unwrap().freeze_ms = 2_000;
+        let source = burst(sine(630.0, 288_000), 500);
+        let y = mix(&p, &source, &vec![0.0; source.len()]);
+        // Compare the release with the held note, independent of how
+        // much of the original chord the room caught.
+        let chord = rms(&y[105_600..120_000]);
+        let after = rms(&y[148_800..163_200]) / chord;
+        assert!((0.12..0.75).contains(&after), "750 ms into a 6 s decay: {after}");
+        assert!(rms(&y[220_800..235_200]) < chord * 0.06);
+        assert!(y[264_000..].iter().all(|&x| x == 0.0));
+    }
+
     fn reverb(send: Window, decay_s: f32) -> Option<Reverb> {
         Some(Reverb { send, decay_s, wet_db: 0.0, phrase_db: None, landing_db: None, freeze_ms: 0, fill_break: false, low_cut_hz: 100.0 })
     }
@@ -3864,6 +4232,34 @@ mod tests {
         }
         p.squeeze(4000);
         assert!(p.opening.is_none());
+    }
+
+    #[test]
+    fn chord_return_only_rings_from_the_old_deck_and_stops_on_time() {
+        let mut p = outgoing_only(2000);
+        p.room_tail_ms = 600;
+        p.reverb = reverb(Window { start_ms: 500, end_ms: 2000 }, 4.0);
+        p.in_fade_end_ms = 300;
+        p.in_fade_start_ms = 0;
+        let render = |old: bool, chunk| {
+            let mut mixer = Mixer::new(48000, 1);
+            mixer.configure(&p);
+            let format = Format { rate: 48000, channels: 1, encoding: Encoding::Float };
+            let mut out = if old { noise(96_000) } else { vec![0.0; 96_000] };
+            mixer.process(&mut out, &noise(96_000));
+            let mut release = mixer.release(format).unwrap();
+            let mut bytes = vec![0u8; 36_000 * 4];
+            for block in bytes.chunks_mut(chunk) {
+                if !release.apply(block, format, Some(&mut mixer)) { break; }
+            }
+            assert!(!release.ringing());
+            bytes.as_chunks().0.iter().map(|&x| f32::from_le_bytes(x)).collect::<Vec<_>>()
+        };
+        let whole = render(true, 36_000 * 4);
+        assert_eq!(whole, render(true, 113 * 4));
+        assert!(rms(&whole[..4_800]) > 0.001);
+        assert!(whole[28_800..].iter().all(|&x| x == 0.0));
+        assert!(render(false, 113 * 4).iter().all(|&x| x == 0.0));
     }
 
     #[test]

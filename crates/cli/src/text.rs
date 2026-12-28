@@ -1509,7 +1509,7 @@ pub fn playback_error(kind: nori_core::model::PlaybackError) -> &'static str {
         E::Source => tr("Could not read the song from its source. Check that you still have access."),
         E::Audio => tr("The audio is unsupported or damaged."),
         E::MissingFile => tr("The song file is missing."),
-        E::SignIn => tr("Sign in again."),
+        E::SignIn => tr("Sign in to play."),
         E::Other => tr("Playback failed. Try playing the song again."),
     }
 }
@@ -2318,6 +2318,10 @@ pub fn output_name(output: &str) -> String {
 /// The account's session ended at the source called `name`.
 pub fn signed_out_again(name: &str) -> String {
     tr("{name} signed you out. Sign in again to see your library and likes.").replace("{name}", name)
+}
+/// The source called `name` refuses to play without an account.
+pub fn account_needed(name: &str) -> String {
+    tr("{name} is blocking playback without an account.").replace("{name}", name)
 }
 pub fn sign_in_why() -> &'static str {
     tr("See your own Home, your library and your likes. Music plays without it too.")

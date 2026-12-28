@@ -399,7 +399,7 @@ fn pack_event(p: &mut Packed, e: &Event) {
         }
         // Listening along paused or played here, or the host did: the jam's controls are read again.
         Event::Following(_) => p.kind = REPORT_REMOTE,
-        Event::MixOut(_) => p.kind = REPORT_MIX_OUT,
+        Event::Mixes { .. } => p.kind = REPORT_MIX_OUT,
         Event::OutputPlaying { .. } | Event::LongPause | Event::Focus { .. } => {}
     }
 }

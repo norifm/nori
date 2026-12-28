@@ -61,7 +61,7 @@ class ProviderWords(val name: String, val hint: String, val add: String, val noU
 /** The words of a provider whose account signs in apart from its form (`ProviderInfo.sign_in`). */
 class AccountWords(
     val signInHint: String, val pageButton: String, val pageTitle: String, val pageRefused: String, val pasteInstead: String, val pasteSteps: List<String>,
-    val pasteGuide: String, val pasteLabel: String, val risk: String, val offerTitle: String, val offerText: String, val signedOutAgain: String, val noSession: String,
+    val pasteGuide: String, val pasteLabel: String, val risk: String, val offerTitle: String, val offerText: String, val signedOutAgain: String, val blocked: String, val blockedRisk: String, val noSession: String,
     val refused: String, val unreachable: String, val code: CodeWords,
 )
 
@@ -87,7 +87,7 @@ fun providerWords(r: Resources, kind: ServerKind, pluginName: String? = null, pl
         ),
         r.getString(R.string.provider_paste_guide), r.getString(R.string.provider_cookies),
         r.getString(R.string.provider_account_risk, name), r.getString(R.string.provider_offer_title, name), r.getString(R.string.provider_offer_text),
-        r.getString(R.string.provider_signed_out_again, name), r.getString(R.string.provider_no_session), r.getString(R.string.provider_refused, name),
+        r.getString(R.string.provider_signed_out_again, name), r.getString(R.string.provider_blocked, name), r.getString(R.string.provider_blocked_risk, name), r.getString(R.string.provider_no_session), r.getString(R.string.provider_refused, name),
         r.getString(R.string.provider_unreachable, name),
         CodeWords(
             r.getString(R.string.provider_code_button), r.getString(R.string.provider_code_how, name), r.getString(R.string.provider_code_asking),

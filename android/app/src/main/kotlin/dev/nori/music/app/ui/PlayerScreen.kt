@@ -2827,17 +2827,17 @@ internal fun SeekBar(vm: PlayerViewModel, playing: Boolean, durationMs: Long, se
     // (SeekDrawing), which repaints only them; held, or with a sleep timer counting down between the times,
     // they are drawn here, as they are while anything round them moves (HoldIslands).
     val drawing = remember(pace) { SeekDrawing(pace, vm, stepped) }
-    val mix = vm.mixOut.collectAsStateWithLifecycle()
-    val mark = remember { MixMark(mix.value) }
-    LaunchedEffect(mix.value) { mark.follow(mix.value) }
+    val mixes = vm.mixMarks.collectAsStateWithLifecycle()
+    val marks = remember { MovingMarks(mixes.value) }
+    LaunchedEffect(mixes.value) { marks.follow(mixes.value) }
     drawing.look = look
     drawing.length = length
-    drawing.mix = mark.settled
+    drawing.marks = marks.settled
     drawing.rate = if (playing) 1f else 0f
     drawing.glyphs = rememberTimeGlyphs(MaterialTheme.typography.labelSmall)
     drawing.density = androidx.compose.ui.platform.LocalDensity.current
     drawing.thickness = with(drawing.density) { SEEK_THICKNESS.dp.toPx() }
-    val slot = rememberIsland(drawing, wanted = free && live && !eink && !mark.moving && mark.settled == mix.value && state.sleep !is dev.nori.music.ffi.queue.Sleep.At, overPage = false, pace = IslandPace.PACES)
+    val slot = rememberIsland(drawing, wanted = free && live && !eink && !marks.moving && marks.settled == mixes.value && state.sleep !is dev.nori.music.ffi.queue.Sleep.At, overPage = false, pace = IslandPace.PACES)
     // Handed back, what the island stepped the pace to is shown here at once.
     val wasApart = remember { booleanArrayOf(false) }
     androidx.compose.runtime.SideEffect {
@@ -2983,8 +2983,10 @@ internal fun SeekBar(vm: PlayerViewModel, playing: Boolean, durationMs: Long, se
                         return@drawBehind
                     }
                     drawRoundRect(track, Offset(0f, y), Size(size.width, h), r)
-                    val markAlpha = mark.alpha.value
-                    if (markAlpha > 0f) drawRoundRect(look.color(CoverLook.ON_45), Offset(size.width * mark.from.value, y), Size(size.width * (mark.to.value - mark.from.value), h), r, alpha = markAlpha)
+                    val into = size.width * marks.into.value
+                    if (into > 0f) drawRoundRect(look.color(CoverLook.ON_45), Offset(0f, y), Size(into, h), r, alpha = marks.intoAlpha.value)
+                    val out = size.width * marks.out.value
+                    if (out < size.width) drawRoundRect(look.color(CoverLook.ON_45), Offset(out, y), Size(size.width - out, h), r, alpha = marks.outAlpha.value)
                     drawRoundRect(filled, Offset(0f, y), Size(size.width * f, h), r)
                     // The playhead is the accent: a dot at rest, bigger under the finger.
                     drawCircle(look.color(CoverLook.ACCENT), h * (0.7f + knob.value * 0.5f), Offset(size.width * f, size.height / 2f))
@@ -3770,22 +3772,24 @@ private val EINK_BLOCK_GAP = 3.dp
 /** The seek bar's thickness at rest, dp; under the finger it thickens (SeekBar). */
 private const val SEEK_THICKNESS = 7.3f
 
-/** The island draws the settled range. Compose moves its edges and opacity together,
- * including when a new plan arrives partway through retracting the old one. */
-private class MixMark(start: dev.nori.music.playback.MixOnBar?) {
-    val from = Animatable(start?.from ?: 1f)
-    val to = Animatable(start?.to ?: 1f)
-    val alpha = Animatable(if (start != null) 1f else 0f)
+/** The island draws the settled marks. Compose moves them, each growing from its end of the bar and going back
+ * there, including when a new mix arrives partway through the old one's going. */
+private class MovingMarks(start: dev.nori.music.playback.MixMarks) {
+    val into = Animatable(start.into)
+    val intoAlpha = Animatable(if (start.into > 0f) 1f else 0f)
+    val out = Animatable(start.out)
+    val outAlpha = Animatable(if (start.out < 1f) 1f else 0f)
     var moving by mutableStateOf(false)
     var settled by mutableStateOf(start)
 
-    suspend fun follow(target: dev.nori.music.playback.MixOnBar?) {
+    suspend fun follow(target: dev.nori.music.playback.MixMarks) {
         if (!moving && target == settled) return
         moving = true
         kotlinx.coroutines.coroutineScope {
-            launch { from.animateTo(target?.from ?: 1f, AppMotion.move()) }
-            launch { to.animateTo(target?.to ?: 1f, AppMotion.move()) }
-            alpha.animateTo(if (target != null) 1f else 0f, AppMotion.move())
+            launch { into.animateTo(target.into, AppMotion.move()) }
+            launch { intoAlpha.animateTo(if (target.into > 0f) 1f else 0f, AppMotion.move()) }
+            launch { out.animateTo(target.out, AppMotion.move()) }
+            launch { outAlpha.animateTo(if (target.out < 1f) 1f else 0f, AppMotion.move()) }
         }
         settled = target
         moving = false
@@ -3802,7 +3806,7 @@ private class SeekDrawing(private val pace: dev.nori.music.look.SeekPace, privat
     var look: Look = FixedLook(IntArray(CoverLook.LEN))
     var length = 0L
     var rate = 0f
-    var mix: dev.nori.music.playback.MixOnBar? = null
+    var marks = dev.nori.music.playback.MixMarks.NONE
     var glyphs: TimeGlyphs? = null
     var density: androidx.compose.ui.unit.Density = androidx.compose.ui.unit.Density(1f)
     var thickness = 0f
@@ -3832,10 +3836,9 @@ private class SeekDrawing(private val pace: dev.nori.music.look.SeekPace, privat
         val f = pace.bar
         paint.color = look.argb(CoverLook.ON_22)
         canvas.drawRoundRect(x, y, x + w, y + h, r, r, paint)
-        mix?.let {
-            paint.color = look.argb(CoverLook.ON_45)
-            canvas.drawRoundRect(x + w * it.from, y, x + w * it.to, y + h, r, r, paint)
-        }
+        paint.color = look.argb(CoverLook.ON_45)
+        if (marks.into > 0f) canvas.drawRoundRect(x, y, x + w * marks.into, y + h, r, r, paint)
+        if (marks.out < 1f) canvas.drawRoundRect(x + w * marks.out, y, x + w, y + h, r, r, paint)
         paint.color = look.argb(CoverLook.ON)
         canvas.drawRoundRect(x, y, x + w * f, y + h, r, r, paint)
         // The playhead is the accent, a dot at rest.

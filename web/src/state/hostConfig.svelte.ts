@@ -8,13 +8,6 @@ import { W } from "../words";
 
 // Only Nori's hosted player skips server discovery. The same files can be self-hosted.
 export const publicApp = ["https://app.nori.fm", "https://app.norifm.com"].includes(location.origin);
-export const publicRelay = "https://sync.nori.fm";
-
-// Invitations created before the move name the same relay on its old domain.
-export function matchesRelay(target: string | null, server: string): boolean {
-  const origin = target?.replace(/\/$/, "");
-  return origin === server || (publicApp && server === publicRelay && origin === "https://sync.norifm.com");
-}
 
 export type AutoLogin = {
   url?: string;

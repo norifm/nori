@@ -87,7 +87,8 @@ internal object RustPlayerJni {
     @JvmStatic @CriticalNative external fun look(h: Long)
     @JvmStatic @CriticalNative external fun mixing(h: Long): Boolean
     @JvmStatic @CriticalNative external fun mixClock(h: Long): Long
-    @JvmStatic @CriticalNative external fun mixOut(h: Long, index: Long, durationMs: Long): Long
+    @JvmStatic @CriticalNative external fun mixMarks(h: Long, index: Long, durationMs: Long): Long
+    @JvmStatic @CriticalNative external fun mixMarksOf(inMs: Long, outMs: Long, durationMs: Long): Long
     @JvmStatic @CriticalNative external fun placeRuns(h: Long): Boolean
     @JvmStatic @CriticalNative external fun waiting(h: Long): Boolean
     @JvmStatic @CriticalNative external fun networkBack(h: Long)
@@ -411,9 +412,8 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
     fun mixClock(): Pair<Int, Long>? = RustPlayerJni.mixClock(h).takeIf { it >= 0 }?.let {
         (it ushr 32).toInt() to (it and 0xffffffffL)
     }
-    /** The mix planned out of song [index] on a seek bar over its [durationMs]; null for none, and while the
-     *  engine still plays another song. */
-    fun mixOut(index: Int, durationMs: Long): MixOnBar? = RustPlayerJni.mixOut(h, index.toLong(), durationMs).takeIf { it >= 0 }?.let { MixOnBar(Float.fromBits((it ushr 32).toInt()), Float.fromBits(it.toInt())) }
+    /** The mixes of song [index] on a seek bar over its [durationMs]; none while the engine still plays another song. */
+    fun mixMarks(index: Int, durationMs: Long) = MixMarks(RustPlayerJni.mixMarks(h, index.toLong(), durationMs))
     /** A song the network would not bring is held, playing still, and tried again by the engine. */
     val waiting: Boolean get() = RustPlayerJni.waiting(h)
 
@@ -882,7 +882,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
                     EVENT_LOOPED -> { onLoop(arg, RustPlayerJni.eventJumps(h)); remoteChanged = true }
                     EVENT_TITLE -> onAnnounced(RustPlayerJni.eventText(h))
                     // A mix was planned, became audible or ended. Update local and remote observers.
-                    EVENT_MIXING, EVENT_MIX_OUT -> { remoteChanged = true; PlaybackService.onMixingChanged?.invoke() }
+                    EVENT_MIXING, EVENT_MIXES -> { remoteChanged = true; PlaybackService.onMixingChanged?.invoke() }
                     EVENT_PLACED -> { discontinuity = discontinuity.and(Discontinuity.PLACED); remoteChanged = true }
                     EVENT_FOLLOWING -> onFollowing(Followed.of(arg))
                     EVENT_WAITING -> remoteChanged = true
@@ -1323,7 +1323,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         const val EVENT_WAITING = 13
         const val EVENT_LONG_PAUSE = 14
         const val EVENT_FOCUS = 15
-        const val EVENT_MIX_OUT = 16
+        const val EVENT_MIXES = 16
         const val EVENT_OUTPUT_PLAYING = 17
 
         val ATTRIBUTES: AudioAttributes = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build()
@@ -1410,5 +1410,12 @@ private class QueueTimeline(private val items: List<MediaItem>, private val uids
     }
 }
 
-/** Where the mix out of a song sits on its seek bar: its start and end, 0 to 1. */
-data class MixOnBar(val from: Float, val to: Float)
+/** The mixes on a song's seek bar, 0 to 1 along it: in under one until [into] (0: none), out under one from [out] (1: none). */
+data class MixMarks(val into: Float, val out: Float) {
+    /** As the core packs them, two floats' bits. */
+    constructor(packed: Long) : this(Float.fromBits((packed ushr 32).toInt()), Float.fromBits(packed.toInt()))
+
+    companion object {
+        val NONE = MixMarks(0f, 1f)
+    }
+}

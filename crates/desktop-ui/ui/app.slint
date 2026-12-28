@@ -2164,19 +2164,18 @@ component Capsule inherits Rectangle {
     }
 }
 
-// Keep one mark across skips. A missing plan retracts to the end of the track, so a
-// new plan can reverse the motion from wherever the mark has reached.
+// A mix from its end of the track to `edge` (0 to 1). One mark is kept across skips: with no mix it retracts to
+// its end, so a new one can reverse the motion from wherever the mark has reached.
 component MixMark inherits Rectangle {
-    in property <float> start;
-    in property <float> end;
-    property <bool> marked: end > start;
-    property <float> left-edge: marked ? start : 1;
-    property <float> right-edge: marked ? end : 1;
-    opacity: marked ? 1 : 0;
-    animate left-edge, right-edge, opacity { duration: Motion.move; easing: ease-in-out; enabled: !Motion.reduced; }
+    // The mix the song goes out by, at the track's end; else the one it comes in by, at its start.
+    in property <bool> outgoing;
+    in property <float> edge;
+    property <float> reached: edge;
+    opacity: edge == (outgoing ? 1 : 0) ? 0 : 1;
+    animate reached, opacity { duration: Motion.move; easing: ease-in-out; enabled: !Motion.reduced; }
     in property <length> track-width;
-    x: track-width * left-edge;
-    width: track-width * max(0, right-edge - left-edge);
+    x: outgoing ? track-width * reached : 0px;
+    width: track-width * (outgoing ? 1 - reached : reached);
 }
 
 // A thin bar that can be dragged: the seek bar and the volume. `value` is 0 to 1; `done` says where it was
@@ -2203,9 +2202,10 @@ component Bar inherits Rectangle {
     in property <length> thick: 5px;
     in property <color> fill: Theme.text;
     in property <color> track: Theme.chosen;
-    // A part of the track drawn stronger, from `mark-from` to `mark-to` (0 to 1): the mix out of the song.
-    in property <float> mark-from;
-    in property <float> mark-to;
+    // The parts of the track drawn stronger: the mixes into the song, until `mix-in`, and out of it, from
+    // `mix-out` (0 to 1).
+    in property <float> mix-in;
+    in property <float> mix-out: 1;
     // The song's place: an accent dot at the end of the fill, larger under the pointer.
     in property <bool> playhead;
     // A setting's value: a white knob at the end of the fill, as Android's slider.
@@ -2237,8 +2237,13 @@ component Bar inherits Rectangle {
         clip: true;
         if root.progress: MixMark {
             track-width: parent.width;
-            start: root.mark-from;
-            end: root.mark-to;
+            edge: root.mix-in;
+            background: root.fill.with-alpha(0.45);
+        }
+        if root.progress: MixMark {
+            track-width: parent.width;
+            outgoing: true;
+            edge: root.mix-out;
             background: root.fill.with-alpha(0.45);
         }
         // Rounded as Android's: a plain rectangle is drawn without anti-aliasing, so its end would step whole pixels.
@@ -6614,9 +6619,9 @@ component PlayerControls inherits Rectangle {
     in property <bool> buffering;
     in property <int> position-ms;
     in property <int> duration-ms;
-    // The mix out of the song on the seek bar, 0 to 1; none while equal.
-    in property <float> mix-from;
-    in property <float> mix-to;
+    // The mixes into and out of the song on the seek bar, as `Bar` has them.
+    in property <float> mix-in;
+    in property <float> mix-out: 1;
     // A radio station or live stream plays: "Live" stands where the seek bar would.
     in property <bool> live;
     // What plays takes no seal: a station, or a song of a public link.
@@ -6900,8 +6905,8 @@ component PlayerControls inherits Rectangle {
                     playhead: true;
                     fill: Theme.text;
                     track: Theme.text.with-alpha(0.22);
-                    mark-from: root.mix-from;
-                    mark-to: root.mix-to;
+                    mix-in: root.mix-in;
+                    mix-out: root.mix-out;
                     moved(v) => {
                         if root.can-seek {
                             root.dragged = v * root.duration-ms;
@@ -13401,9 +13406,9 @@ export component AppWindow inherits Window {
     // The full player's seek bar width, which paces its steps.
     out property <length> full-seek-width;
     in property <int> duration-ms;
-    // The mix out of the song on the seek bar, 0 to 1; none while equal.
-    in property <float> mix-from;
-    in property <float> mix-to;
+    // The mixes into and out of the song on the seek bar, as `Bar` has them.
+    in property <float> mix-in;
+    in property <float> mix-out: 1;
     // A radio station or live stream plays: "Live" stands where the seek bar would.
     in property <bool> live;
     // What plays takes no seal: a station, or a song of a public link.
@@ -14101,6 +14106,8 @@ export component AppWindow inherits Window {
     callback sign-out();
     // The source ended the session: the sheet can be asked not to come back at start.
     in property <bool> signin-ended;
+    // The source refuses to play without an account.
+    in property <bool> signin-blocked;
     callback sign-in-quiet();
     // The sheet closed with its scrim or Close.
     callback signin-closed();
@@ -19584,8 +19591,8 @@ export component AppWindow inherits Window {
                         playhead: true;
                         fill: Theme.text;
                         track: Theme.text.with-alpha(0.22);
-                        mark-from: root.mix-from;
-                        mark-to: root.mix-to;
+                        mix-in: root.mix-in;
+                        mix-out: root.mix-out;
                         value: root.duration-ms > 0 ? (parent.dragged >= 0 ? parent.dragged : root.display-position-ms) / root.duration-ms : 0;
                         progress: true;
                         settling: 250ms;
@@ -22286,7 +22293,7 @@ export component AppWindow inherits Window {
                 }
             }
             if root.signin-user == "" && !root.signin-code-step: Text {
-                text: root.signin-busy ? L10n.t("Finish signing in in the window that opened.") : root.signin-ended ? L10n.f("{name} signed you out. Sign in again to see your library and likes.", root.signin-service) : L10n.t("See your own Home, your library and your likes. Music plays without it too.");
+                text: root.signin-busy ? L10n.t("Finish signing in in the window that opened.") : root.signin-ended ? L10n.f("{name} signed you out. Sign in again to see your library and likes.", root.signin-service) : root.signin-blocked ? L10n.f("{name} is blocking playback without an account.", root.signin-service) : L10n.t("See your own Home, your library and your likes. Music plays without it too.");
                 color: Theme.dim;
                 font-size: 13px;
                 wrap: word-wrap;
@@ -22942,9 +22949,9 @@ export component PlayerBar inherits Window {
     in property <bool> buffering;
     in property <int> position-ms;
     in property <int> duration-ms;
-    // The mix out of the song on the seek bar, 0 to 1; none while equal.
-    in property <float> mix-from;
-    in property <float> mix-to;
+    // The mixes into and out of the song on the seek bar, as `Bar` has them.
+    in property <float> mix-in;
+    in property <float> mix-out: 1;
     // A radio station or live stream plays: "Live" stands where the seek bar would.
     in property <bool> live;
     // What plays takes no seal: a station, or a song of a public link.
@@ -23007,8 +23014,8 @@ export component PlayerBar inherits Window {
         buffering: root.buffering;
         position-ms: root.position-ms;
         duration-ms: root.duration-ms;
-        mix-from: root.mix-from;
-        mix-to: root.mix-to;
+        mix-in: root.mix-in;
+        mix-out: root.mix-out;
         live: root.live;
         now-unsealed: root.now-unsealed;
         shuffle: root.shuffle;

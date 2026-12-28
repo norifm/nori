@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use nori_core::cache_policy::{Page, Read};
 use nori_core::client::Client;
 use nori_core::library::PageShown;
-use nori_core::providers::flow::SignInEvent;
+use nori_core::providers::flow::{SignInEvent, SignInWhy};
 use nori_core::settings::{SavedServer, ServerKind};
 use nori_core::settings_store::Settings;
 use nori_core::transport::{block_on, Exchange, Network, Transport, TransportError, TransportResponse};
@@ -250,7 +250,7 @@ fn the_offer_to_sign_in_again_never_waits_behind_a_read() {
     let (said, due) = channel();
     let asking = client.clone();
     std::thread::spawn(move || said.send(asking.sign_in_due(None)).unwrap());
-    assert_eq!(due.recv_timeout(WAIT).expect("answered while the read is held"), Some(SignInEvent::Offer { ended: true }));
+    assert_eq!(due.recv_timeout(WAIT).expect("answered while the read is held"), Some(SignInEvent::Offer { why: SignInWhy::Ended }));
     go.send(()).unwrap();
     go.send(()).unwrap();
     reading.join().unwrap().unwrap();

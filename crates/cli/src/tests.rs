@@ -4,6 +4,7 @@
 use nori_core::ItemKey;
 use std::time::{Duration, Instant};
 
+use nori_core::providers::flow::SignInWhy;
 use nori_core::providers::LibraryWait;
 use nori_core::settings::StoredPrefs;
 use nori_core::{Album, Artist, Song};
@@ -1896,9 +1897,9 @@ fn a_refused_login_asks_to_sign_in_again() {
     assert!(a.view == View::Login && a.login.typed.url == "http://music.test" && a.login.typed.user == "ann");
 }
 
-fn account(user: &str, ended: bool) -> Overlay {
+fn account(user: &str, why: SignInWhy) -> Overlay {
     let mut flow = nori_core::providers::flow::SignInFlow::default();
-    flow.on(nori_core::providers::flow::SignInEvent::Offer { ended });
+    flow.on(nori_core::providers::flow::SignInEvent::Offer { why });
     Overlay::Account { kind: nori_core::settings::ServerKind::Plugin { id: "dev.example.music".into() }, ways: Vec::new(), user: user.into(), pasting: false, text: String::new(), flow, no_window: None }
 }
 
@@ -1907,7 +1908,7 @@ fn account(user: &str, ended: bool) -> Overlay {
 #[test]
 fn the_account_sheet_signs_in_and_out() {
     let mut a = app();
-    a.overlay = Some(account("", true));
+    a.overlay = Some(account("", SignInWhy::Ended));
     let s = draw(&mut a, 100, 30);
     assert!(s.contains("Sign in to dev.example.music") && s.contains("dev.example.music signed you out") && s.contains("don't show again"), "{s}");
     key(&mut a, KeyCode::Enter);
@@ -1926,11 +1927,15 @@ fn the_account_sheet_signs_in_and_out() {
     a.handle(Msg::SignedIn(nori_core::providers::SignInResult::SignedIn { name: "Ann".into() }));
     assert!(a.overlay.is_none());
 
-    a.overlay = Some(account("", true));
+    a.overlay = Some(account("", SignInWhy::Blocked));
+    let s = draw(&mut a, 100, 30);
+    assert!(s.contains("dev.example.music is blocking playback without an account.") && !s.contains("don't show again"), "{s}");
+
+    a.overlay = Some(account("", SignInWhy::Ended));
     key(&mut a, KeyCode::Char('d'));
     assert!(matches!(a.cmds.last(), Some(Cmd::StopReminding)) && a.overlay.is_none());
 
-    a.overlay = Some(account("Ann", false));
+    a.overlay = Some(account("Ann", SignInWhy::Asked));
     assert!(draw(&mut a, 100, 30).contains("Signed in as Ann"));
     key(&mut a, KeyCode::Char('d'));
     assert!(a.overlay.is_some(), "only an ended session's sheet can be quieted");
@@ -1946,7 +1951,7 @@ fn the_account_sheet_signs_in_with_a_code() {
     use nori_core::providers::flow::SignInEvent;
     use nori_core::providers::SignIn;
     let mut a = app();
-    let Overlay::Account { kind, user, pasting, text, flow, no_window, .. } = account("", false) else { unreachable!() };
+    let Overlay::Account { kind, user, pasting, text, flow, no_window, .. } = account("", SignInWhy::Asked) else { unreachable!() };
     a.overlay = Some(Overlay::Account { kind, ways: vec![SignIn::Code, SignIn::WebPage { start_url: "https://a.example".into() }, SignIn::Paste], user, pasting, text, flow, no_window });
     assert!(draw(&mut a, 100, 30).contains("enter get a code · w sign-in window"));
     key(&mut a, KeyCode::Enter);
@@ -1980,7 +1985,7 @@ fn cookie_paste_keeps_the_link_when_the_window_fails() {
     use nori_core::providers::flow::SignInEvent;
     use nori_core::providers::SignIn;
     let mut a = app();
-    let mut sheet = account("", false);
+    let mut sheet = account("", SignInWhy::Asked);
     let Overlay::Account { ways, flow, .. } = &mut sheet else { unreachable!() };
     ways.push(SignIn::WebPage { start_url: "https://a.example/sign-in".into() });
     flow.on(SignInEvent::Open { start: Some("https://a.example/continue".into()) });
@@ -2655,7 +2660,7 @@ fn idle() {
     assert_eq!(a.next_wake(now), None, "idle: no timer at all");
     a.now.state = State::Paused;
     assert_eq!(a.next_wake(now), None, "paused: no timer at all");
-    a.now = crate::app::Now { state: State::Playing, position_ms: 12_300, at: now, fading_until: None, speed: 1.0, mixing: false, mix_out: None, buffering: false };
+    a.now = crate::app::Now { state: State::Playing, position_ms: 12_300, at: now, fading_until: None, speed: 1.0, mixing: false, mix_in_ms: None, mix_out: None, buffering: false };
     let wake = a.next_wake(now).unwrap();
     let ms = wake.duration_since(now).as_millis();
     assert!((690..=710).contains(&ms), "the next whole second of the song: {ms}");
@@ -2691,7 +2696,7 @@ fn idle() {
 fn clock_wakes_only_where_drawn() {
     let mut a = app();
     let now = moment();
-    a.now = crate::app::Now { state: State::Playing, position_ms: 12_300, at: now, fading_until: None, speed: 1.0, mixing: false, mix_out: None, buffering: false };
+    a.now = crate::app::Now { state: State::Playing, position_ms: 12_300, at: now, fading_until: None, speed: 1.0, mixing: false, mix_in_ms: None, mix_out: None, buffering: false };
     a.song = Some(Song { id: "s".into(), title: "Song".into(), duration: 200, ..Default::default() });
     // A still sketch leaves the clock as the only reason to wake.
     a.reduced_motion = true;
@@ -2715,7 +2720,7 @@ fn the_clock_alone_shows_what_a_whole_frame_would() {
     let start = moment();
     for (full, colors) in [(false, Colors::True), (false, Colors::Indexed), (true, Colors::True), (true, Colors::None)] {
         let mut a = app();
-        a.now = crate::app::Now { state: State::Playing, position_ms: 58_000, at: start, fading_until: None, speed: 1.0, mixing: false, mix_out: None, buffering: false };
+        a.now = crate::app::Now { state: State::Playing, position_ms: 58_000, at: start, fading_until: None, speed: 1.0, mixing: false, mix_in_ms: None, mix_out: None, buffering: false };
         a.song = Some(Song { id: "s".into(), title: "Song".into(), duration: 100, ..Default::default() });
         (a.colors, a.reduced_motion, a.home.offline) = (colors, true, true);
         if full {
@@ -3081,7 +3086,7 @@ fn devices_panel() {
 }
 
 #[test]
-fn seek_bar_marks_the_mix_out() {
+fn seek_bar_marks_the_mixes() {
     let mut a = app();
     a.heard(Some(song("s1", "First", 40)));
     let mix_out = Some(nori_engine::MixSpan { start_ms: 30_000, length_ms: 10_000 });
@@ -3094,6 +3099,12 @@ fn seek_bar_marks_the_mix_out() {
     assert!(fg[..quarter].iter().all(|&c| c == a.look.ink), "played in ink: {fg:?}");
     assert!(fg[quarter + 1..3 * quarter - 1].iter().all(|&c| c == a.look.hair), "to come on the hairline: {fg:?}");
     assert!(fg[3 * quarter + 1..].iter().all(|&c| c == a.look.quiet), "the mix in quiet ink: {fg:?}");
+    (a.now.mix_in_ms, a.now.mix_out) = (Some(20_000), None);
+    draw(&mut a, 160, 30);
+    let buf = LAST.with(|l| l.borrow().clone()).unwrap();
+    let fg: Vec<_> = (r.x..r.x + r.width).map(|x| buf[(x, r.y)].fg).collect();
+    assert!(fg[quarter + 1..2 * quarter - 1].iter().all(|&c| c == a.look.quiet), "still coming in, in quiet ink: {fg:?}");
+    assert!(fg[2 * quarter + 1..].iter().all(|&c| c == a.look.hair), "the rest on the hairline: {fg:?}");
 }
 
 #[test]
@@ -3715,7 +3726,7 @@ fn the_main_screens() {
         in_use(&mut a, "music.example");
         a.heard(Some(tracks[1].clone()));
         a.queue = Some(queued(tracks.clone(), vec![], 1));
-        a.now = crate::app::Now { state: State::Playing, position_ms: 95_000, at: moment(), fading_until: None, speed: 1.0, mixing: false, mix_out: None, buffering: false };
+        a.now = crate::app::Now { state: State::Playing, position_ms: 95_000, at: moment(), fading_until: None, speed: 1.0, mixing: false, mix_in_ms: None, mix_out: None, buffering: false };
         for (name, s) in screens(&mut a, w, h, mode) {
             let want = match name {
                 "home" => "Kind of Blue",
@@ -6825,7 +6836,7 @@ fn a_failed_playlist_load_closes_its_picker() {
 fn playback_errors_keep_their_cause_when_playback_stops() {
     use nori_core::model::PlaybackError as E;
     let mut a = app();
-    for (kind, cause) in [(E::Output, "audio output"), (E::Network, "music server"), (E::MissingFile, "file is missing"), (E::SignIn, "Sign in again"), (E::Audio, "unsupported or damaged")] {
+    for (kind, cause) in [(E::Output, "audio output"), (E::Network, "music server"), (E::MissingFile, "file is missing"), (E::SignIn, "Sign in to play"), (E::Audio, "unsupported or damaged")] {
         a.handle(Msg::Engine(nori_engine::Event::Error { id: None, kind, message: "decoder diagnostic".into() }));
         a.handle(Msg::Engine(nori_engine::Event::Stopped { plays: 1 }));
         assert!(a.note.as_ref().is_some_and(|n| n.1 && n.0.contains(cause) && !n.0.contains("diagnostic")), "{kind:?}: {:?}", a.note);

@@ -437,6 +437,7 @@
     <string name="provider_page_refused">%1$s 未接受此次登入。</string>
     <string name="try_again">再試一次</string>
     <string name="provider_offer_title">要登入 %1$s 嗎？</string>
+    <string name="provider_blocked">%1$s 不允許未登入時播放音樂。</string>
     <string name="provider_offer_text">查看你的首頁、音樂庫和喜歡的內容。不登入也能播放音樂。</string>
     <string name="not_now">以後再說</string>
     <string name="dont_show_again">不再顯示</string>
@@ -444,6 +445,7 @@
     <string name="provider_paste_guide">圖文指南</string>
     <string name="signed_out">已登出</string>
     <string name="sign_in_action">登入</string>
+    <string name="provider_blocked_risk">透過外掛登入可能違反 %1$s 的條款。</string>
     <string name="provider_account_risk">透過外掛登入可能違反 %1$s 的條款。不登入也能播放音樂。</string>
     <string name="provider_no_session">這些不是已登入工作階段的 Cookie。請在登入狀態下複製。</string>
     <string name="provider_refused">%1$s 未接受這些 Cookie。請在無痕視窗中重新登入並再次複製。</string>
@@ -650,7 +652,7 @@
     <string name="playback_error_source">伺服器不傳送這首歌</string>
     <string name="playback_error_audio">這首歌的音訊不受支援或已損毀</string>
     <string name="playback_error_missing_file">歌曲檔案遺失</string>
-    <string name="playback_error_sign_in">請重新登入</string>
+    <string name="playback_error_sign_in">登入後即可播放</string>
     <string name="playback_error_other">這首歌無法播放</string>
     <string name="up_next">下一首播放</string>
     <string name="sleep_end_of_track">睡眠 · 本曲結束</string>

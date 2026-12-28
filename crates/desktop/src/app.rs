@@ -39,7 +39,7 @@ use crate::i18n_gen::tr;
 use crate::song_rows::{self, Mark, Rows, SongRows, Songs};
 use crate::sung::Part;
 use crate::words;
-use nori_core::providers::flow::{AddDo, AddEvent, AddFlow, AddPage, SignInEvent, SignInFlow, SignInShown};
+use nori_core::providers::flow::{AddDo, AddEvent, AddFlow, AddPage, SignInEvent, SignInFlow, SignInShown, SignInWhy};
 use nori_core::providers::AfterAdding;
 
 use crate::{AppWindow, ArtistLink, CaptionBar, Card, CountedTab, Credits, Detail, DownloadLine, FilterChip, FilterChoice, FilterRow, FolderCrumb, FolderNode, FoundGroup, IdentityLine, LibraryTabs, LoginKind, LyricPiece, Motion, PageLayout, Panel, Pick, PlayerBar, PlaylistChoice, Shelf, ShelfShape, SketchArt, SketchKind, SketchPart, SongGo, SongPlace, SongRow, TopBar, View, WorkCard};
@@ -3691,6 +3691,7 @@ impl App {
                 ui.set_import_progress(-1.0);
                 library_waits_shown(&ui, s.core.library_waits());
                 self.facts.rules.signed_out.clear();
+                self.facts.rules.needs_account.clear();
                 self.session = Some(s);
                 self.narrowed();
                 // What the last profile's library had for the words typed is not this one's.
@@ -3719,12 +3720,12 @@ impl App {
                 match self.session.as_ref().and_then(|s| s.client.sign_in_due(added)) {
                     Some(offer @ SignInEvent::Offer { .. }) => self.offer_sign_in(offer),
                     Some(SignInEvent::Code) => {
-                        self.offer_sign_in(SignInEvent::Offer { ended: false });
+                        self.offer_sign_in(SignInEvent::Offer { why: SignInWhy::Asked });
                         self.sign_in_code();
                     }
                     Some(SignInEvent::Close) => {}
                     Some(_) => {
-                        self.offer_sign_in(SignInEvent::Offer { ended: false });
+                        self.offer_sign_in(SignInEvent::Offer { why: SignInWhy::Asked });
                         self.sign_in_window();
                     }
                     None => {}
@@ -3819,7 +3820,8 @@ impl App {
         let ui = self.ui();
         ui.set_signin_open(self.sign_in.shown != SignInShown::Closed);
         ui.set_signin_busy(self.sign_in.busy());
-        ui.set_signin_ended(self.sign_in.shown == SignInShown::Offered { ended: true });
+        ui.set_signin_ended(self.sign_in.shown == SignInShown::Offered { why: SignInWhy::Ended });
+        ui.set_signin_blocked(self.sign_in.shown == SignInShown::Offered { why: SignInWhy::Blocked });
         let (step, code, expired) = match &self.sign_in.shown {
             SignInShown::Code { code, expired } => (true, code.as_ref(), *expired),
             _ => (false, None, false),
@@ -8159,6 +8161,7 @@ impl App {
         ui.set_can_shuffle(rules.account);
         self.mirror();
         self.logins_shown(rules.signed_out);
+        self.accounts_needed(rules.needs_account);
         match offer {
             Some(SignInEvent::Close) => {
                 self.sign_in_on(SignInEvent::Close);
@@ -8186,6 +8189,21 @@ impl App {
         let Some(profile) = prefs.servers.iter().find(|s| &s.id == id) else { return };
         let name = words::server_called(profile, self.kinds());
         self.ask_sheet(&words::provider_sign_in(&name), &words::signed_you_out(&name), &format!("{}{id}", crate::settings::SIGN_IN_AGAIN), words::sign_in(), None, false);
+    }
+
+    /// A profile whose provider came to refuse to play without an account opens its account sheet, once.
+    fn accounts_needed(&mut self, needs: Vec<String>) {
+        let before = std::mem::replace(&mut self.facts.rules.needs_account, needs);
+        let Some(id) = self.facts.rules.needs_account.iter().find(|id| !before.contains(id)).cloned() else { return };
+        let prefs = self.root.app.settings.current().unwrap_or_default();
+        let Some(account) = self.session.as_ref().and_then(|s| s.sign_in_account(&id)) else { return };
+        let Some(saved) = prefs.servers.iter().find(|s| s.id == id).cloned() else { return };
+        if matches!(self.sign_in.shown, SignInShown::Page { .. } | SignInShown::Code { .. }) || self.sign_in.busy() {
+            return;
+        }
+        let offer = account.client().sign_in_offer();
+        self.apart = (prefs.active_server_id != id).then_some((account, saved));
+        self.offer_sign_in(offer);
     }
 
     /// The first screen: what a new profile plays from.
@@ -8907,8 +8925,9 @@ impl App {
     fn offer_sign_in(&mut self, offer: SignInEvent) {
         let Some(profile) = self.sheet_profile() else { return };
         self.sign_in_on(offer);
-        let ended = self.sign_in.shown == SignInShown::Offered { ended: true };
-        let user = if ended { String::new() } else { profile.user.clone() };
+        // Ended or refused, the name the profile keeps is no one signed in.
+        let out = matches!(self.sign_in.shown, SignInShown::Offered { why: SignInWhy::Ended | SignInWhy::Blocked });
+        let user = if out { String::new() } else { profile.user.clone() };
         let info = self.kinds().providers().into_iter().find(|i| i.kind == profile.kind);
         let service = words::provider_of(self.kinds(), &profile.kind).name;
         let ui = self.ui();
@@ -8923,7 +8942,7 @@ impl App {
         ui.set_signin_pasting(false);
         self.identities.clear();
         self.identities_shown();
-        if !ended && !profile.user.is_empty() && info.is_some_and(|i| i.identities.is_some()) {
+        if !out && !profile.user.is_empty() && info.is_some_and(|i| i.identities.is_some()) {
             self.read_identities();
         }
     }
@@ -9405,6 +9424,7 @@ impl App {
             Msg::Lyrics(now) => self.lyrics_now(now),
             Msg::Facts(f) => {
                 self.logins_shown(f.rules.signed_out.clone());
+                self.accounts_needed(f.rules.needs_account.clone());
                 // The folders shut, and the sync, are followed here.
                 let folders = if f.asked { f.folders } else { std::mem::take(&mut self.facts.folders) };
                 // A folder read can finish after the listener picked another output.
@@ -9911,7 +9931,7 @@ impl App {
                 let shown_on = self.sheet_profile().map(|p| p.id);
                 self.apart = (prefs.active_server_id != profile).then_some((account, saved));
                 if self.sign_in.shown == SignInShown::Closed || shown_on.as_deref() != Some(profile.as_str()) {
-                    self.offer_sign_in(SignInEvent::Offer { ended: false });
+                    self.offer_sign_in(SignInEvent::Offer { why: SignInWhy::Asked });
                 }
                 self.sign_in_page(nori_core::settings::ServerKind::Plugin { id: plugin }, Some(url));
             }
@@ -10103,8 +10123,8 @@ impl App {
             p.set_buffering(ui.get_buffering());
             p.set_position_ms(ui.get_position_ms());
             p.set_duration_ms(ui.get_duration_ms());
-            p.set_mix_from(ui.get_mix_from());
-            p.set_mix_to(ui.get_mix_to());
+            p.set_mix_in(ui.get_mix_in());
+            p.set_mix_out(ui.get_mix_out());
             p.set_live(ui.get_live());
             p.set_now_unsealed(ui.get_now_unsealed());
             p.set_shuffle(ui.get_shuffle());
@@ -12041,9 +12061,9 @@ impl App {
         let playing = now.playing;
         ui.set_playing(playing);
         ui.set_mixing(now.mixing && now.state == State::Playing);
-        let (mix_from, mix_to) = now.mix_on_bar().unwrap_or_default();
-        ui.set_mix_from(mix_from);
-        ui.set_mix_to(mix_to);
+        let marks = now.mix_marks();
+        ui.set_mix_in(marks.into);
+        ui.set_mix_out(marks.out);
         if self.shows() == View::Page {
             self.hero_shown();
         }
@@ -15706,7 +15726,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn both_players_animate_the_mix_mark_even_when_a_skip_interrupts_it() {
+    fn both_players_animate_the_mix_marks_even_when_a_skip_interrupts_them() {
         slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
             i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
         )))
@@ -15717,12 +15737,12 @@ pub(crate) mod tests {
         ui.set_now_title("Playing track".into());
         ui.set_duration_ms(200_000);
         bar.set_duration_ms(200_000);
-        let mark = |start: f32| {
-            let end = if start > 0.0 { 1.0 } else { 0.0 };
-            ui.set_mix_from(start);
-            ui.set_mix_to(end);
-            bar.set_mix_from(start);
-            bar.set_mix_to(end);
+        // As much of the bar at its start as at its end.
+        let mark = |share: f32| {
+            ui.set_mix_in(share);
+            ui.set_mix_out(1.0 - share);
+            bar.set_mix_in(share);
+            bar.set_mix_out(1.0 - share);
         };
         let frame = |ms| {
             i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(ms));
@@ -15730,12 +15750,13 @@ pub(crate) mod tests {
             ui.window().take_snapshot().unwrap();
             bar.window().take_snapshot().unwrap();
         };
-        mark(0.9);
+        mark(0.1);
         frame(0);
         frame(1000);
         use i_slint_backend_testing::ElementHandle;
-        let marks = [ElementHandle::find_by_element_type_name(&ui, "MixMark").next().unwrap(), ElementHandle::find_by_element_type_name(&bar, "MixMark").next().unwrap()];
-        let widths = || marks.each_ref().map(|m| m.size().width);
+        let marks: Vec<_> = ElementHandle::find_by_element_type_name(&ui, "MixMark").chain(ElementHandle::find_by_element_type_name(&bar, "MixMark")).collect();
+        assert_eq!(marks.len(), 4, "one at each end of both bars");
+        let widths = || marks.iter().map(|m| m.size().width).collect::<Vec<_>>();
         let initial = widths();
         mark(0.0);
         frame(0);
@@ -15745,7 +15766,7 @@ pub(crate) mod tests {
             assert!(m.computed_opacity() > 0.0 && m.computed_opacity() < 1.0);
             assert!(fading[i] > 0.0 && fading[i] < initial[i]);
         }
-        mark(0.8);
+        mark(0.2);
         frame(0);
         assert_eq!(widths(), fading);
         frame(1000);

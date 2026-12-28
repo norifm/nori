@@ -52,7 +52,9 @@ pub use nori_remote::NORI_SERVER;
 /// The sync server the settings choose; None when sync is off or its address is unusable.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn sync_server(on: bool, address: Option<String>) -> Option<String> {
-    on.then(|| address.unwrap_or_else(|| NORI_SERVER.into())).filter(|server| wire::server_url(server).is_some())
+    let mut server = on.then(|| address.unwrap_or_else(|| NORI_SERVER.into()))?;
+    nori_model::migrate_relay(&mut server);
+    wire::server_url(&server).map(|_| server)
 }
 
 /// Whether `text` is a pairing link, as a link opened from outside the app may be. One this nori cannot
@@ -76,8 +78,14 @@ mod tests {
     #[test]
     fn both_public_domains_reach_the_same_relay() {
         assert!(auth::same_server("https://sync.norifm.com/", NORI_SERVER));
-        assert!(!auth::same_server("https://sync.norifm.com/private", NORI_SERVER));
-        assert!(!auth::same_server("https://sync.nori.fm.example", NORI_SERVER));
+        assert_eq!(sync_server(true, Some("https://sync.norifm.com/".into())).as_deref(), Some(NORI_SERVER));
+        for other in ["https://sync.norifm.com/private/", "https://sync.norifm.com:8443", "https://sync.norifm.com.example", "https://sync.nori.fm.example"] {
+            assert!(!auth::same_server(other, NORI_SERVER));
+            assert_eq!(sync_server(true, Some(other.into())).as_deref(), Some(other));
+        }
+        for invalid in ["http://sync.norifm.com", "https://sync.norifm.com@other.example", "https://sync.norifm.com?other", "https://sync.norifm.com#other"] {
+            assert_eq!(sync_server(true, Some(invalid.into())), None);
+        }
     }
 
     #[test]
