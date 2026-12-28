@@ -91,13 +91,28 @@ fn webm_arrivals_keep_analysis_and_voice() {
         .args(["-c:a", "libopus", "-b:a", "128k"]).arg(&output).status().unwrap();
     assert!(made.success());
     let bytes = std::fs::read(output).unwrap();
-    let analyses = Analyses::new(move || Some(client.clone()));
+    let analyses = Analyses::of(client.clone());
+    let store = Store::open(dir.join("cache"), 16 << 20).unwrap();
+    let measurer = Measurer::new(analyses.clone(), store.clone());
     for song in &songs {
-        let mut listening = analyses.measure_as_it_comes(&nori_core::Keyed::key(song), None, true).expect("measuring the playback bytes");
+        let id = nori_core::Keyed::key(song);
+        let mut listening = analyses.measure_as_it_comes(&id, None, true).expect("measuring the playback bytes");
+        // The last cache event comes while the streaming analyzer is still busy. No further
+        // queue or cache event should be needed to read the beats of either side of the mix.
+        let (stored, notice) = std::sync::mpsc::channel();
+        measurer.update(core.session.measure(), Arc::new(move || { let _ = stored.send(()); }));
+        let key = client.resolve_now(&id).unwrap().key;
+        let mut writer = store.writer(&key).unwrap();
+        assert!(writer.write(0, &bytes));
+        assert!(writer.finish(bytes.len() as u64));
+        measurer.wait();
         for piece in bytes.chunks(256 << 10) { listening.take(piece); }
         listening.end(true);
-        analyses.wait_arrivals();
-        let found = core.analysis_get(ItemKey::own(song.id.clone())).unwrap().expect("a whole WebM song is analyzed");
+        notice.recv_timeout(std::time::Duration::from_secs(30)).expect("the stored analysis wakes the planner");
+        measurer.wait();
+        let found = core.analysis_get(id.clone()).unwrap().expect("a whole WebM song is analyzed");
+        #[cfg(feature = "neural-beats")]
+        assert!(core.analysis_neural_missing(vec![id]).unwrap().is_empty(), "the model read the cached song");
         assert!((found.duration_ms - 40_000).abs() < 100, "{} ms", found.duration_ms);
         assert!(nori_core::race::LyricsCache::voice(&*core, song).is_some(), "the same pass keeps the vocal curve for lyrics sync");
     }
@@ -106,6 +121,8 @@ fn webm_arrivals_keep_analysis_and_voice() {
     let plan = core.session.planner.plan_for(&ItemKey::own("yt-a"), seq).expect("a transition from the two analyses");
     assert_eq!(plan.incoming_id, ItemKey::own("yt-b"));
     assert!(plan.mixer.duration_ms > 0);
+    #[cfg(feature = "neural-beats")]
+    assert!(!plan.awaits_analysis, "both beat grids are ready before the transition");
 }
 
 /// One analysis a song: the one made as its bytes arrive, which ends in time to plan the song's way out,

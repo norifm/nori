@@ -1989,7 +1989,7 @@ impl Heard for AsItComes {
     }
 
     fn done(self: Box<Self>, whole: bool) {
-        let AsItComes { id, core, analyses, expected_ms, stream, ends, cpu_from, .. } = *self;
+        let AsItComes { id, core, analyses, expected_ms, stream, ends, cpu_from, keeps_ends } = *self;
         let stored = match stream {
             Some(stream) if whole => {
                 let finished = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| core.analysis_finish_whole(&id, stream, expected_ms).ok().flatten()));
@@ -2028,6 +2028,11 @@ impl Heard for AsItComes {
         analyses.kick();
         for m in measurers {
             if stored {
+                // The cache's last event may have found this song still streaming. Its
+                // analysis is ready now, but the native model still needs the two ends.
+                if !keeps_ends && beats_enabled(&core) && m.plan.lock().ids.iter().take(LISTEN_AHEAD).any(|song| song == &id) {
+                    m.arrived();
+                }
                 m.stored_elsewhere();
             } else {
                 // Not stored: the measurer may find it whole on disk.
