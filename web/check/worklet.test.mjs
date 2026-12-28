@@ -111,6 +111,43 @@ test("the worker is told twice a second what was played, and again when the musi
   assert.deepEqual(reports.slice(10), [paused + 128]);
 });
 
+test("a seek fades in the new music without bringing the old music back", () => {
+  let Out;
+  const scope = { sampleRate: rate, currentTime: 0, currentFrame: 0, AudioWorkletProcessor: class { port = {}; }, registerProcessor: (_, processor) => { Out = processor; } };
+  runInNewContext(worklet, scope);
+  const card = new Out();
+  const reports = [];
+  const worker = { postMessage: (data) => reports.push(data) };
+  card.port.onmessage({ data: worker });
+  const send = (data) => worker.onmessage({ data });
+  const render = (ms) => {
+    const heard = [];
+    for (let at = 0; at < ms * rate / 1000; at += 128) {
+      const out = [new Float32Array(128), new Float32Array(128)];
+      card.process([], [out]);
+      heard.push(...out[0]);
+      scope.currentFrame += 128;
+    }
+    return heard;
+  };
+  send({ do: "resume" });
+  send({ held: false });
+  send({ pcm: new Float32Array(rate).fill(1), channels: 1 });
+  assert.equal(render(100).at(-1), 1);
+  send({ do: "ramp", from: null, to: 0, ms: 150 });
+  assert.equal(render(150).at(-1), 0);
+
+  // At the bottom of the dip the engine sends the flush and the fade up together.
+  send({ do: "flush" });
+  send({ do: "ramp", from: null, to: 1, ms: 150 });
+  assert.equal(Math.max(...render(15)), 0, "the old music stays silent until dropped");
+  assert.ok(reports.at(-1).flushed.dropped > 0);
+  send({ pcm: new Float32Array(rate).fill(-1), channels: 1 });
+  const fresh = render(150);
+  assert.equal(fresh[rate * 0.075 - 1], -0.5);
+  assert.equal(fresh.at(-1), -1);
+});
+
 test("a steady block sounds as one whose fades have just ended", () => {
   let Out;
   runInNewContext(worklet, { sampleRate: rate, currentTime: 0, currentFrame: 0, AudioWorkletProcessor: class { port = {}; }, registerProcessor: (_, processor) => { Out = processor; } });

@@ -91,6 +91,8 @@ class Out extends AudioWorkletProcessor {
   private level = 1;
   private levelTo = 1;
   private levelStep = 0;
+  /** A ramp sent after a flush starts with the new music, once the old music has faded out. */
+  private rampAfterFlush = false;
   /** The listener's volume, and where it was set. */
   private volume = 1;
   private volumeTo = 1;
@@ -128,6 +130,7 @@ class Out extends AudioWorkletProcessor {
       this.edge = 0;
       this.level = this.levelTo = 1;
       this.levelStep = 0;
+      this.rampAfterFlush = false;
       this.worker.onmessage = (m: MessageEvent) => this.take(m.data as Message);
     };
   }
@@ -210,6 +213,7 @@ class Out extends AudioWorkletProcessor {
       if (m.from !== null) this.level = m.from;
       this.levelTo = m.to;
       this.levelStep = (m.to - this.level) / Math.max(1, (m.ms * sampleRate) / 1000);
+      this.rampAfterFlush = this.flushes > 0;
     }
   }
 
@@ -270,7 +274,7 @@ class Out extends AudioWorkletProcessor {
       for (; f < n; f++) {
         this.edge = closing ? Math.max(0, this.edge - EDGE_STEP) : Math.min(1, this.edge + EDGE_STEP);
         if (closing && this.edge === 0) break;
-        if (this.level !== this.levelTo) {
+        if (this.level !== this.levelTo && !this.rampAfterFlush) {
           this.level += this.levelStep;
           if ((this.levelStep >= 0 && this.level >= this.levelTo) || (this.levelStep < 0 && this.level <= this.levelTo)) this.level = this.levelTo;
         }
@@ -311,6 +315,7 @@ class Out extends AudioWorkletProcessor {
       this.edge = 0;
       d.fresh = this.measureSamples;
       this.flushes = 0;
+      this.rampAfterFlush = false;
       this.report(currentFrame + made, { dropped, flushes });
     } else if (this.played - this.reported >= REPORT || (made < frames && this.played > this.reported) || (played > 0 && this.silent)) {
       // Also as music starts: the worker counts on from the report until the next.
