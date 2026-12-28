@@ -691,6 +691,7 @@ struct HeadphonePresets: View {
                 }
                 .presentationDetents([.fraction(0.76)])
                 .presentationDragIndicator(.hidden)
+                .sheetDepth()
                 .presentationCornerRadius(Radius.sheet)
                 .presentationBackground(look.raised)
                 .environment(\.inSheet, true)

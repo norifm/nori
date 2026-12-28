@@ -668,6 +668,94 @@ struct Empty: View {
     }
 }
 
+/// Join UIKit's own interactive transition, including its reversal on a canceled swipe.
+/// Leave the presenter's transform to UIKit (it can move the entire card for tall detents).
+private struct SheetDepth: UIViewControllerRepresentable {
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    func makeUIViewController(context: Context) -> Observer { Observer() }
+    func updateUIViewController(_ observer: Observer, context: Context) {
+        observer.enabled = Theme.shared.moves && !reduced
+    }
+    static func dismantleUIViewController(_ observer: Observer, coordinator: ()) {
+        observer.restore()
+    }
+
+    final class Observer: UIViewController {
+        private weak var page: CALayer?
+        private var original = CATransform3DIdentity
+        private var visible = false
+        var enabled = false {
+            didSet { if enabled != oldValue && visible { apply() } }
+        }
+
+        override func viewIsAppearing(_ animated: Bool) {
+            super.viewIsAppearing(animated)
+            // UIKit sends appearance callbacks again during an interactive cancellation.
+            if host.transitionCoordinator?.viewController(forKey: .from) === host { return }
+            visible = true
+            follow(opening: true)
+        }
+
+        override func viewWillDisappear(_ animated: Bool) {
+            super.viewWillDisappear(animated)
+            guard host.isBeingDismissed else { return }
+            visible = false
+            follow(opening: false)
+        }
+
+        private var host: UIViewController {
+            var owner: UIViewController = self
+            while let parent = owner.parent { owner = parent }
+            return owner
+        }
+
+        private func follow(opening: Bool) {
+            guard let transition = host.transitionCoordinator,
+                  transition.viewController(forKey: opening ? .to : .from) === host,
+                  transition.animate(alongsideTransition: { [weak self] _ in
+                      self?.apply()
+                  }, completion: { [weak self] context in
+                      guard let self else { return }
+                      visible = opening != context.isCancelled
+                      apply()
+                  }) else { apply(); return }
+        }
+
+        override func viewDidLayoutSubviews() {
+            super.viewDidLayoutSubviews()
+            if visible && host.transitionCoordinator == nil { apply() }
+        }
+
+        private func apply() {
+            // Compact portrait sheets can have system margins. Test the presenting window's
+            // size class, since a centered sheet on a wide window is itself compact.
+            guard visible, enabled, let window = view.window,
+                  window.traitCollection.horizontalSizeClass == .compact,
+                  window.traitCollection.verticalSizeClass == .regular,
+                  host.sheetPresentationController != nil,
+                  let layer = host.presentingViewController?.view.layer else { restore(); return }
+            if page !== layer {
+                restore()
+                page = layer
+                original = layer.sublayerTransform
+            }
+            layer.sublayerTransform = CATransform3DScale(original, 0.98, 0.98, 1)
+        }
+
+        func restore() {
+            page?.sublayerTransform = original
+            page = nil
+        }
+    }
+}
+
+extension View {
+    func sheetDepth() -> some View {
+        background { SheetDepth().allowsHitTesting(false).accessibilityHidden(true) }
+    }
+}
+
 /// A sheet: a quiet bar for a handle, its name, then what it holds, at its content's height where that fits. It
 /// wears the season's own colors, whatever cover the page it was opened from wears.
 struct SheetPage<Content: View>: View {
@@ -700,6 +788,7 @@ struct SheetPage<Content: View>: View {
         // One stage, as tall as what it holds, and never over the clock.
         .presentationDetents([.height(min(height, (UIApplication.shared.window.map { $0.bounds.height - $0.safeAreaInsets.top } ?? 800) - 8))])
         .presentationDragIndicator(.hidden)
+        .sheetDepth()
         .presentationCornerRadius(Radius.sheet)
         .presentationBackground(look.raised)
         .environment(\.inSheet, true)

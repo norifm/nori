@@ -336,6 +336,7 @@ struct PlaybackSheet<Content: View>: View {
         .padding(.bottom, Space.tight)
         .presentationDetents([.height(420)])
         .presentationDragIndicator(.hidden)
+        .sheetDepth()
         .presentationCornerRadius(Radius.sheet)
         .presentationBackground(look.raised)
         .environment(\.inSheet, true)

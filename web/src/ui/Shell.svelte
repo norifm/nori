@@ -165,7 +165,8 @@
 {#if ui.lyricsInfo}{#await lyricsInfo() then m}<m.default />{/await}{/if}
 {#if ui.sharing}{#await shareSheet() then m}<m.default />{/await}{/if}
 {#if ui.jam && (remote.jam?.hosting || remote.jam?.guest)}{#await jamSheet() then m}<m.default />{/await}{/if}
-{#if ui.open}{#if ui.open.head && !ui.wide}<Sheet />{:else}<Popover />{/if}{/if}
+{#if !ui.wide}<Sheet />{/if}
+{#if ui.open && (ui.wide || !ui.open.head)}<Popover />{/if}
 {#if ui.prompt}<Prompt />{/if}
 {#if ui.confirming}<Confirm />{/if}
 {#if ui.joining}<JoinJam close={() => (ui.joining = false)} joined={() => ui.showQueue()} />{/if}
