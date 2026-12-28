@@ -65,6 +65,14 @@ impl ServerConfig {
     }
 }
 
+/// A queued star or unstar identifies the kind by the parameter name alone.
+const STAR_PARAMS: [(Starrable, &str); 3] = [(Starrable::Song, "id"), (Starrable::Album, "albumId"), (Starrable::Artist, "artistId")];
+
+fn queued_star_kind(endpoint: &str, params: &[(String, String)]) -> Option<Starrable> {
+    let ("star" | "unstar", [(key, _)]) = (endpoint, params) else { return None };
+    STAR_PARAMS.into_iter().find_map(|(kind, name)| (name == key.as_str()).then_some(kind))
+}
+
 /// The endpoint and parameters of a write; None for a saved playlist, which Subsonic doesn't keep (its
 /// playlists are the account's own or shared).
 pub(super) fn request(w: Write) -> Option<(&'static str, Vec<(String, String)>)> {
@@ -72,12 +80,7 @@ pub(super) fn request(w: Write) -> Option<(&'static str, Vec<(String, String)>)>
     let many = |k: &str, ids: Vec<String>| ids.into_iter().map(|v| (k.to_string(), v)).collect::<Vec<_>>();
     Some(match w {
         Write::Star { kind, id, on } => {
-            let param = match kind {
-                Starrable::Song => "id",
-                Starrable::Album => "albumId",
-                Starrable::Artist => "artistId",
-                Starrable::Playlist => return None,
-            };
+            let param = STAR_PARAMS.into_iter().find_map(|(item, key)| (item == kind).then_some(key))?;
             (if on { "star" } else { "unstar" }, one(param, id))
         }
         Write::CreatePlaylist { name, song_ids } => {
@@ -1290,6 +1293,12 @@ impl Client {
                     } else if applied == Some(true) {
                         crate::alog::info(&format!("pending: {} refused ({e}), dropped", p.endpoint));
                         self.dropped.fetch_add(1, Ordering::Relaxed);
+                    }
+                } else if !caller && applied == Some(true) {
+                    // A refresh while the write waited could have cached the old favorites again.
+                    // The caller's own write goes through Client::write_change on return.
+                    if let Some(kind) = queued_star_kind(&p.endpoint, &params) {
+                        self.star_moved(kind, None)?;
                     }
                 }
                 if applied.is_none() {
