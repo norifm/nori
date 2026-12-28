@@ -1206,8 +1206,6 @@ pub struct App {
     /// The equalizer page's AutoEQ search and what it found, and the saved sound profiles shown.
     autoeq_query: String,
     autoeq_hits: Vec<nori_core::AutoEqEntry>,
-    /// The output playing now, as the engine names it.
-    output: String,
     /// The token allowed on a scrobbling service's page for the account being added, once asked for.
     scrobbler_approved: Option<String>,
     /// The songs of Home's sections, by section (none for a section of albums or playlists).
@@ -2073,7 +2071,6 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             search_groups: Vec::new(),
             autoeq_query: String::new(),
             autoeq_hits: Vec::new(),
-            output: String::new(),
             scrobbler_approved: None,
             shelf_songs: Vec::new(),
             card_song: None,
@@ -9366,10 +9363,12 @@ impl App {
                             Some(Asked::Curve(_)) => self.note_done(),
                             asked => self.note_asks.set(asked),
                         }
-                        self.output = name.clone();
+                        self.facts.current_output.clone_from(name);
                         self.output_shown();
                         if self.ui().get_view() == View::Equalizer {
                             self.eq_extras();
+                        } else if self.ui().get_view() == View::Settings {
+                            self.settings_shown();
                         }
                     }
                     Event::Buffering(b) if matches!(self.playback, Playback::Here) => {
@@ -9410,7 +9409,11 @@ impl App {
                 let folders = if f.asked { f.folders } else { std::mem::take(&mut self.facts.folders) };
                 // A folder read can finish after the listener picked another output.
                 let device = session::own::text(&self.root.app.settings, session::own::DEVICE).unwrap_or_default();
-                self.facts = crate::settings::Facts { device, folders, folded: std::mem::take(&mut self.facts.folded), syncing: self.facts.syncing, library_progress: self.facts.library_progress, ..*f };
+                self.facts = crate::settings::Facts {
+                    device, folders, folded: std::mem::take(&mut self.facts.folded),
+                    advanced_output_open: self.facts.advanced_output_open, current_output: std::mem::take(&mut self.facts.current_output),
+                    syncing: self.facts.syncing, library_progress: self.facts.library_progress, ..*f
+                };
                 self.show_audio_outputs();
                 self.settings_shown();
             }
@@ -10399,7 +10402,7 @@ impl App {
 
     /// The controlled device this computer's output plays on.
     fn output_device(&self) -> Option<&nori_plugins::ControlledDevice> {
-        nori_plugins::output_device(&self.plugged.controlled, (!self.output.is_empty()).then_some(self.output.as_str()))
+        nori_plugins::output_device(&self.plugged.controlled, (!self.facts.current_output.is_empty()).then_some(self.facts.current_output.as_str()))
     }
 
     /// The headphones this computer plays on, when a plugin controls their noise and the music is this
@@ -10439,9 +10442,9 @@ impl App {
                 let d = self.output_device().expect("just found");
                 (false, 2, d.level.map_or_else(|| d.name.clone(), |l| words::with_level(&d.name, l)))
             }
-            _ if self.output.is_empty() => (false, 0, words::this_computer().to_string()),
+            _ if self.facts.current_output.is_empty() => (false, 0, words::this_computer().to_string()),
             _ => {
-                let look = output_look(self.output.clone());
+                let look = output_look(self.facts.current_output.clone());
                 let glyph = match look.glyph {
                     OutputGlyph::Phone => 0,
                     OutputGlyph::Headphones => 1,
@@ -11486,8 +11489,8 @@ impl App {
         // Nothing searched: the curves that may be the headphones playing now, best first.
         if self.autoeq_query.trim().is_empty() {
             ui.set_eq_autoeq_empty(false);
-            self.autoeq_hits = s.core.autoeq_for_output(self.output.clone(), 3);
-            ui.set_eq_autoeq_for(words::autoeq_for(&self.output).into());
+            self.autoeq_hits = s.core.autoeq_for_output(self.facts.current_output.clone(), 3);
+            ui.set_eq_autoeq_for(words::autoeq_for(&self.facts.current_output).into());
             self.show_autoeq_hits();
         }
     }
@@ -11783,6 +11786,10 @@ impl App {
 
     fn setting_action(&mut self, name: &str) {
         match Act::of(name) {
+            Some(Act::AdvancedOutput) => {
+                self.facts.advanced_output_open = !self.facts.advanced_output_open;
+                self.settings_shown();
+            }
             Some(Act::Equalizer(panel)) => {
                 self.ui().set_eq_panel(panel);
                 self.go(View::Equalizer);

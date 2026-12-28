@@ -1311,6 +1311,28 @@ fn settings_page() {
 }
 
 #[test]
+fn advanced_output_opens_and_returns_to_sound() {
+    let mut a = app_over(StoredPrefs { sound_bypass: true, ..StoredPrefs::default() });
+    a.go(View::Settings);
+    let sound = draw(&mut a, 136, 70);
+    assert!(sound.contains("EQ and effects bypassed") && !sound.contains("Sample rate limit"), "{sound}");
+    select_row(&mut a, |r| matches!(r, Row::Slider { target: Target::Level(_), .. }));
+    assert!(a.settings.step(true).is_empty(), "volume boost is bypassed");
+
+    select_row(&mut a, |r| matches!(r, Row::Link { title, .. } if title == "Advanced"));
+    let at = a.settings.row.at;
+    key(&mut a, KeyCode::Enter);
+    let advanced = draw(&mut a, 100, 25);
+    assert!(advanced.contains("Sample rate limit") && !advanced.contains("Target loudness"), "{advanced}");
+    select_row(&mut a, |r| matches!(r, Row::Toggle { switch: Switch::Setting(n), .. } if n == "soundBypass"));
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds.last(), Some(&Cmd::Setting("soundBypass".into(), "false".into())));
+    key(&mut a, KeyCode::Esc);
+    assert!(!a.settings.deep());
+    assert_eq!(a.settings.row.at, at);
+}
+
+#[test]
 fn load_error_shown() {
     let mut a = app();
     a.go(View::Albums);
@@ -2925,7 +2947,7 @@ fn devices_choose_local_sound_and_return_to_the_same_row() {
     key(&mut a, KeyCode::Char('C'));
     assert_eq!(a.devices.rows()[..2], [DeviceRow::Here, DeviceRow::Manage], "this computer is one row");
     let s = draw(&mut a, 100, 26);
-    assert!(s.contains("✓ This computer") && !s.contains("Audio output") && !s.contains("System default"), "{s}");
+    assert!(s.contains("✓ This computer") && !s.contains("Output device") && !s.contains("System default"), "{s}");
     let outputs = || Msg::Data(Req::Outputs, Ok(Data::Outputs(vec!["Studio DAC".into(), "Speakers".into()])));
     key(&mut a, KeyCode::Enter);
     assert_eq!(a.cmds.pop(), Some(Cmd::Load(Req::Outputs)));
@@ -4928,7 +4950,7 @@ fn a_plugins_rows_show_hint_unit_and_link() {
     assert_eq!((a.full, a.panel), (true, Panel::Devices), "the panel shows for a plugin's rows alone");
     let s = draw(&mut a, 160, 30);
     dump("devices-plugin", &s);
-    assert!(!s.contains("GAIN") && s.contains("Level row: 1.50 dB") && next("Level row: 1.50 dB").contains("Louder is closer") && !s.contains("Audio output"), "{s}");
+    assert!(!s.contains("GAIN") && s.contains("Level row: 1.50 dB") && next("Level row: 1.50 dB").contains("Louder is closer") && !s.contains("Output device"), "{s}");
     key(&mut a, KeyCode::Down);
     key(&mut a, KeyCode::Down);
     assert_eq!(a.devices.rows()[a.devices.sel.at], crate::app::DeviceRow::Plugin(0, 0));

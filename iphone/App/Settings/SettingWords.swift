@@ -16,15 +16,15 @@ enum SettingWords {
         case "offlineMode": return L("Offline mode")
         case "bridgeOffline": return L("Play downloads when offline")
         case "autoEqEnabled": return L("AutoEQ for headphones")
-        case "profilePerOutput": return L("Remember sound per device")
-        case "soundBypass": return L("No processing on this output")
+        case "profilePerOutput": return L("Separate settings for each device")
+        case "soundBypass": return L("Bypass EQ and effects")
         case "headphoneSound": return L("Headphone sound")
         case "compressor": return L("Compressor")
         case "replayGain": return L("Volume leveling")
-        case "loudnessLevel": return L("Level")
+        case "loudnessLevel": return L("Target loudness")
         case "volumeBoostDb": return L("Volume boost")
-        case "hiRes": return L("High quality output")
-        case "maxRate": return L("Highest sample rate")
+        case "hiRes": return L("High-precision audio")
+        case "maxRate": return L("Sample rate limit")
         case "season": return L("Season")
         case "theme": return L("Appearance")
         case "language": return L("Language")
@@ -83,14 +83,14 @@ enum SettingWords {
         case "bridgeOffline": return L("If the server drops, keep playing from downloads")
         case "autoEqEnabled": return detail(name)
         case "profilePerOutput": return L("Each device keeps its own equalizer settings")
-        case "soundBypass": return L("No equalizer or effects on this output; allows offload. Kept per device.")
+        case "soundBypass": return detail(name)
         case "headphoneSound": return L("Crossfeed, bs2b, virtualizer, spatial, surround, out of your head")
         case "compressor": return L("Evens out quiet and loud parts")
         case "replayGain": return L("ReplayGain, normalization, loudness. Quiet and loud songs play at the same level")
         case "loudnessLevel": return L("LUFS, loudness target, −23, −18, −14")
         case "volumeBoostDb": return L("Louder, gain, amplify, limiter")
         case "hiRes": return L("Plays 24-bit files in full, effects in floating point")
-        case "maxRate": return L("Songs above it are converted down, 88.2 kHz to 44.1, 96 kHz to 48. Kept per output device. Not while bit perfect is on")
+        case "maxRate": return L("Songs above the limit play at a lower sample rate.")
         case "season": return L("Theme colors: spring, summer, autumn, winter")
         case "hideStatusBar": return L("Full screen. Hides the clock and battery bar at the top")
         case "keepAwake": return L("Screen timeout. Stay awake while sideways or charging")
@@ -151,7 +151,7 @@ enum SettingWords {
         case "compressor": return [L("Off"), L("Light"), L("Car"), L("Night")]
         case "replayGain": return [L("Off"), L("Song"), L("Album"), L("Auto")]
         case "loudnessLevel": return [L("Quiet"), L("Normal"), L("Loud")]
-        case "maxRate": return [L("Each song's own"), L("48 kHz"), L("96 kHz"), L("192 kHz")]
+        case "maxRate": return [L("No limit"), L("48 kHz"), L("96 kHz"), L("192 kHz")]
         case "season": return [L("Follow the seasons"), L("Spring"), L("Summer"), L("Autumn"), L("Winter")]
         case "theme": return [L("System"), L("Day"), L("Night"), L("Midnight")]
         case "language": return [L("System"), "English", "Español", "Polski", "简体中文", "繁體中文"]
@@ -277,6 +277,14 @@ enum SettingWords {
         case "autoEqEnabled":
             if Setting.value("thirdPartyLookups") == "false" { return L("Turn on online lookups in Library.") }
             return Setting.value("autoEqAuto") == "true" ? L("Apply a preset when headphones connect.") : L("Suggest a preset when headphones connect.")
+        case "headphoneSound":
+            switch Setting.value(name) {
+            case "NATURAL": return L("Blends the left and right channels slightly.")
+            case "WIDE": return L("Makes the stereo image wider.")
+            default: return ""
+            }
+        case "hiRes": return L("Use floating point when supported.")
+        case "soundBypass": return L("Volume leveling and transitions still apply.")
         case "autoMix": return L("Uses more battery while songs are measured")
         case "similarListenBrainz": return L("Shares artist and song names")
         case "liveActivity": return L("The song on the Lock Screen and in the Dynamic Island")
@@ -313,7 +321,7 @@ enum SettingWords {
     static var sourcesNoteOff: String { L("Off while Find missing lyrics online is off.") }
     static var off: String { L("Off") }
     static var on: String { L("On") }
-    static var noProcessing: String { L("No processing") }
+    static var bypassed: String { L("EQ and effects bypassed") }
     static var follow: String { L("Follow the seasons") }
     static var plugins: String { L("Plugins") }
     static var pluginsLine: String { L("Music sources, sounds and more") }

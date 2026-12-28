@@ -8070,7 +8070,7 @@ impl App {
             Some(DeviceRow::JamEnd) => self.cmds.push(Cmd::JamEnd),
             Some(DeviceRow::Offline) => self.cmds.push(Cmd::Setting("offlineMode".into(), (!self.effective.offline_mode).to_string())),
             Some(DeviceRow::Here) if d.picks_output() => {
-                self.overlay = Some(Overlay::Picker { title: tr("Audio output").into(), options: Vec::new(), sel: Sel::default(), target: Target::Device });
+                self.overlay = Some(Overlay::Picker { title: tr("Output device").into(), options: Vec::new(), sel: Sel::default(), target: Target::Device });
                 self.cmds.push(Cmd::Load(Req::Outputs));
             }
             Some(DeviceRow::Here) if !d.local_audio() => {
@@ -8459,7 +8459,8 @@ impl App {
     }
 
     fn plugin_page(&mut self, page: crate::settings_view::PluginPage) {
-        let plugins = !matches!(page, crate::settings_view::PluginPage::HomeRows | crate::settings_view::PluginPage::YourDevices);
+        use crate::settings_view::PluginPage;
+        let plugins = !matches!(page, PluginPage::HomeRows | PluginPage::YourDevices | PluginPage::AdvancedOutput);
         self.settings.enter(page, &self.prefs);
         if plugins && matches!(self.settings.own.shelf, crate::settings_view::Shelf::Unasked) {
             self.cmds.push(Cmd::Plugin(PluginCmd::Look));
@@ -8482,6 +8483,7 @@ impl App {
         match self.view {
             View::Equalizer => Some(SoundPage::Equalizer),
             View::Settings => match self.settings.own.stack.last() {
+                Some((crate::settings_view::PluginPage::AdvancedOutput, _)) => Some(SoundPage::Sound),
                 Some((crate::settings_view::PluginPage::Plugin(_), _)) => Some(SoundPage::Plugin),
                 Some(_) => None,
                 None => (self.settings.alone == crate::settings_view::Alone::No).then_some(SoundPage::Sound),

@@ -39,7 +39,7 @@ export enum SongPlace { main, names, rest, title, note, glyphs }
 // The glyph a tile draws in place of an icon or letter: nori's own provider's server, or a profile's face.
 export enum MarkGlyph { none, server, files, group, plus, sing, surprise, talking, look-up, satisfied, think, computer, phone, terminal, guest, tv, browser, log-out }
 
-// A profile row on the profiles page: on its own, a group's folder open or shut, or a member under its group.
+// A profile's place in its group, or the state of an expandable settings link.
 export enum Fold { loose, open, shut, member }
 
 // A profile's circle: its plugin's icon in ink, else a letter, else a glyph.
@@ -409,7 +409,7 @@ export struct SettingRow {
     picture: image,
     // A flags row's options that are on.
     lit: [bool],
-    // A profile row's place in its folder.
+    // A profile row's place in its folder, or an expandable link's state.
     fold: Fold,
 }
 
@@ -9882,6 +9882,12 @@ component SettingLine inherits VerticalLayout {
         last: root.item.last;
         min-height: 54px;
         if root.item.kind == 11 || root.item.kind == 12 || (root.item.kind == 25 && root.item.enabled) || (root.item.kind == 26 && root.item.name != ""): TouchArea {
+            accessible-role: button;
+            accessible-label: root.item.title;
+            accessible-description: root.item.detail;
+            accessible-expandable: root.item.fold != Fold.loose;
+            accessible-expanded: root.item.fold == Fold.open;
+            accessible-action-default => { root.action(root.item.name); }
             clicked => { root.action(root.item.name); }
         }
         // An action row that opens something of its own besides its button (a repo's name).
@@ -9935,6 +9941,13 @@ component SettingLine inherits VerticalLayout {
                     y: (parent.height - self.height) / 2;
                     on: root.item.on;
                     enabled: root.item.enabled;
+                    accessible-role: checkbox;
+                    accessible-label: root.item.title;
+                    accessible-description: root.item.detail;
+                    accessible-enabled: self.enabled;
+                    accessible-checkable: true;
+                    accessible-checked: self.on;
+                    accessible-action-default => { if self.enabled { self.toggled(!self.on); } }
                     toggled(v) => { root.toggled(root.item.name, v); }
                 }
                 // A switch's, a fact's or a button's menu (a scrobbling account's Remove, a source's Move and Remove,
@@ -9978,7 +9991,7 @@ component SettingLine inherits VerticalLayout {
                     }
                     if root.item.kind != 5: Icon {
                         y: (parent.height - self.height) / 2;
-                        glyph: Icons.nav-arrow-right;
+                        glyph: root.item.fold == Fold.open ? Icons.nav-arrow-up : root.item.fold == Fold.shut ? Icons.nav-arrow-down : Icons.nav-arrow-right;
                         colour: Theme.dim;
                         width: 20px;
                         height: 20px;
@@ -10029,6 +10042,8 @@ component SettingLine inherits VerticalLayout {
                 }
             }
             if root.item.kind == 5: Bar {
+                interactive: root.item.enabled;
+                opacity: root.item.enabled ? 1 : 0.45;
                 thin: 4px;
                 thick: 6px;
                 knob: true;
@@ -18176,6 +18191,14 @@ export component AppWindow inherits Window {
                         mouse-drag-pan-enabled: false;
                         content-width: self.width;
                         content-height: prefs.preferred-height;
+                        // Advanced ends the Sound page. Reveal its controls once, after resizing the card.
+                        property <bool> reveal-end;
+                        changed content-height => {
+                            if self.reveal-end {
+                                self.reveal-end = false;
+                                self.content-y = min(0px, self.height - self.content-height);
+                            }
+                        }
                         property <int> page-seen: root.plugin-page-seen;
                         property <int> category: root.settings-tab;
                         property <string> query: root.settings-query;
@@ -18230,7 +18253,10 @@ export component AppWindow inherits Window {
                                 room: settings-page.column-w;
                                 toggled(name, on) => { root.setting-toggled(name, on); }
                                 chosen(name, i) => { root.setting-chosen(name, i); }
-                                action(name) => { root.setting-action(name); }
+                                action(name) => {
+                                    settings-flick.reveal-end = r.kind == 11 && r.fold != Fold.loose;
+                                    root.setting-action(name);
+                                }
                                 slid(name, v, last) => { root.setting-slid(name, v, last); }
                                 typed(name, text) => { root.setting-typed(name, text); }
                                 placed(id, by) => { root.row-placed(r.kind, id, by); }

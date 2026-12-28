@@ -354,7 +354,7 @@
     <string name="autoeq_credit_graphic">曲線來自 AutoEQ 專案（jaakkopasanen/AutoEq）。輕觸一條會讓圖形等化器的滑桿貼合它。</string>
     <string name="devices">裝置</string>
     <string name="other_devices">其他裝置</string>
-    <string name="devices_note">僅當「設定 › 聲音 › 依裝置記住音效」開啟時，裝置才會保留各自的音效。</string>
+    <string name="devices_note">在聲音中開啟「為每部裝置個別設定」以記住這些選擇。</string>
     <string name="flat">平直</string>
     <string name="flat_detail">此裝置關閉等化器</string>
     <string name="no_processing">無處理</string>
@@ -919,7 +919,7 @@
     <string name="preset_loudness">響度補償</string>
     <string name="preset_small_speakers">小喇叭</string>
     <string name="eq_bypass_bit_perfect">USB 位元完美輸出已啟用，此處設定不會影響音訊。</string>
-    <string name="eq_bypass_output">此輸出不做處理，此處設定不會改變聲音。可在下方「裝置」中為該裝置換用其他音效，或在「設定 › 聲音」中關閉。</string>
+    <string name="eq_bypass_output">已略過等化器和音效。可在設定 › 聲音 › 進階中關閉此選項。</string>
     <string name="profile_used_for">用於 %1$s</string>
     <string name="output_speaker">手機喇叭</string>
     <string name="output_wired">有線耳機</string>

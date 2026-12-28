@@ -88,6 +88,8 @@ pub enum SectionId {
     Effects,
     Volume,
     Output,
+    /// Collapsed on Sound until opened or reached through a search result.
+    AdvancedOutput,
     Theme,
     Home,
     /// Home's rows shown, in order.
@@ -328,11 +330,6 @@ impl Page<'_> {
         self.client == SettingsClient::Phone
     }
 
-    /// Phones and desktop: the clients with a window of their own.
-    fn windowed(&self) -> bool {
-        self.phone() || self.client == SettingsClient::Desktop
-    }
-
     /// Whether a Bluetooth device connecting can start playback: iOS wakes no app for one.
     fn plays_on_bluetooth(&self) -> bool {
         !self.web() && self.client != SettingsClient::Iphone
@@ -421,32 +418,40 @@ impl Page<'_> {
 
     fn sound(&self) -> Vec<(SectionId, Vec<SettingsRow>)> {
         let p = self.p;
+        let effects_available = !p.sound_bypass && !self.s.untouched;
         let volume = vec![
             self.chips("replayGain"),
             self.chips("loudnessLevel").under().enabled(p.replay_gain != GainMode::Off),
-            self.setting("volumeBoostDb"),
+            self.setting("volumeBoostDb").enabled(effects_available),
         ];
         let mut eq = vec![row(RowItem::Link { to: SettingsLink::Equalizer })];
         if self.web() {
-            let effects = vec![self.chips("compressor")];
+            let effects = vec![self.chips("compressor").enabled(effects_available)];
             return vec![(SectionId::Equalizer, eq), (SectionId::Effects, effects), (SectionId::Volume, volume)];
         }
-        eq.push(self.setting("autoEqEnabled").enabled(p.third_party_lookups));
+        // A guest has no Library page to follow the disabled row's instructions to.
+        if p.third_party_lookups || self.f.parts.contains(&SettingsPart::Library) {
+            eq.push(self.setting("autoEqEnabled").enabled(p.third_party_lookups));
+        }
         if self.android() {
             eq.push(row(RowItem::Link { to: SettingsLink::SystemEffects }));
         }
-        let mut effects = vec![self.chips("headphoneSound"), self.chips("compressor")];
+        let mut effects = vec![self.chips("headphoneSound").enabled(effects_available), self.chips("compressor").enabled(effects_available)];
         if self.phone() {
-            effects.push(row(RowItem::CompressionMeter).under().enabled(p.compressor.is_some()));
+            effects.push(row(RowItem::CompressionMeter).under().enabled(effects_available && p.compressor.is_some()));
         }
-        let mut output = vec![self.setting("hiRes"), self.setting("maxRate")];
+        let mut advanced = vec![self.setting("hiRes"), self.setting("maxRate")];
         if self.android() {
-            output.extend([self.setting("bitPerfect"), row(RowItem::Note { note: SettingsNote::Dac }), self.setting("offload")]);
+            advanced.extend([self.setting("bitPerfect"), row(RowItem::Note { note: SettingsNote::Dac }), self.setting("offload")]);
         }
-        if self.windowed() {
-            output.extend([self.setting("profilePerOutput"), self.setting("soundBypass")]);
-        }
-        vec![(SectionId::Equalizer, eq), (SectionId::Effects, effects), (SectionId::Volume, volume), (SectionId::Output, output)]
+        advanced.push(self.setting("soundBypass"));
+        vec![
+            (SectionId::Output, vec![self.setting("profilePerOutput")]),
+            (SectionId::Equalizer, eq),
+            (SectionId::Effects, effects),
+            (SectionId::Volume, volume),
+            (SectionId::AdvancedOutput, advanced),
+        ]
     }
 
     fn look(&self) -> Vec<(SectionId, Vec<SettingsRow>)> {
@@ -727,9 +732,6 @@ mod tests {
                 (SettingsPage::Data, "bridgeOffline"),
                 (SettingsPage::Sound, "profilePerOutput"),
             ] {
-                if client == SettingsClient::Terminal && key == "profilePerOutput" {
-                    continue;
-                }
                 assert!(on(pg).iter().any(|name| name == key), "{client:?} {pg:?} {key}");
                 assert_eq!(all.iter().filter(|name| *name == key).count(), 1);
             }
@@ -824,6 +826,26 @@ mod tests {
     }
 
     #[test]
+    fn sound_starts_with_the_output_and_keeps_bypassed_settings_visible() {
+        use SectionId::*;
+        let bypass = StoredPrefs { sound_bypass: true, ..StoredPrefs::default() };
+        for client in [SettingsClient::Phone, SettingsClient::Iphone, SettingsClient::Desktop, SettingsClient::Terminal] {
+            let sound = layout(SettingsPage::Sound, client, &facts());
+            assert_eq!(sound.iter().map(|(id, _)| *id).collect::<Vec<_>>(), [Output, Equalizer, Effects, Volume, AdvancedOutput]);
+            assert_eq!(sound[0].1, ["profilePerOutput"]);
+            let mut advanced = vec!["hiRes", "maxRate"];
+            if client == SettingsClient::Phone {
+                advanced.extend(["bitPerfect", "offload"]);
+            }
+            advanced.push("soundBypass");
+            assert_eq!(sound[4].1, advanced);
+            let rows = page(SettingsPage::Sound, client, &bypass, &state(&bypass, crate::settings_model::Output::default()), &facts());
+            let disabled: Vec<_> = rows.into_iter().flat_map(|s| s.rows).filter(|r| r.shown && !r.enabled).collect();
+            assert_eq!(names(&disabled, true), ["headphoneSound", "compressor", "volumeBoostDb"]);
+        }
+    }
+
+    #[test]
     fn a_switch_grays_the_rows_under_it_and_moves_none() {
         let d = StoredPrefs::default();
         let switched = [
@@ -871,10 +893,13 @@ mod tests {
             let rows: Vec<_> = sound.into_iter().flat_map(|s| s.rows).collect();
             let auto: Vec<_> = names(&rows, true).into_iter().filter(|n| n.starts_with("autoEq")).collect();
             assert_eq!(auto, ["autoEqEnabled"], "{client:?}");
-            assert!(!live(client, &StoredPrefs { third_party_lookups: false, ..d.clone() }, "autoEqEnabled"));
+            let blocked = StoredPrefs { third_party_lookups: false, ..d.clone() };
+            assert!(!live(client, &blocked, "autoEqEnabled"));
+            let guest = PageFacts { parts: vec![SettingsPart::Sound], ..facts() };
+            assert!(!names(&every_row(client, &blocked, &guest), true).iter().any(|name| name == "autoEqEnabled"));
         }
         let terminal = names(&every_row(SettingsClient::Terminal, &d, &facts()), false);
-        assert!(!terminal.iter().any(|n| n == "soundBypass" || n == "autoEqAuto"));
+        assert!(terminal.iter().any(|n| n == "soundBypass"));
         // The terminal paints its page in the season's colors, light, dark or black.
         assert!(["season", "theme"].iter().all(|n| terminal.iter().any(|t| t == n)));
         let desktop = names(&every_row(SettingsClient::Desktop, &d, &facts()), false);

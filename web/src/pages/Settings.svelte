@@ -492,9 +492,12 @@
     </div>
   {:else if r.item.kind === "link"}
     {@const devices = r.item.to === "devices"}
-    <a class="group-row" href={href(r.item.to)} data-link={r.item.to}
-      ><span class="words">{r.item.to === "home-rows" ? W.homeRowsPage : devices ? W.yourDevices : W.equalizer}</span>{#if devices && sync.view}<span class="value">{W.yourDevicesCount(sync.view.paired, sync.view.devices.length)}</span>{/if}<Icon name="nav-arrow-right" /></a
-    >
+    <a class="group-row" href={href(r.item.to)} data-link={r.item.to}>
+      <span class="words">{r.item.to === "home-rows" ? W.homeRowsPage : devices ? W.yourDevices : W.equalizer}</span>
+      {#if devices && sync.view}<span class="value">{W.yourDevicesCount(sync.view.paired, sync.view.devices.length)}</span>
+      {:else if r.item.eqStatus}<span class="value">{W.eqStatus[r.item.eqStatus]}</span>{/if}
+      <Icon name="nav-arrow-right" />
+    </a>
   {:else if r.item.kind === "setting"}
     {@const it = r.item}
     {#if it.type === "Switch"}

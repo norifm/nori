@@ -1285,7 +1285,8 @@ if (!only || only.includes("language")) {
   expect(await page.$eval("[data-setting=remoteControl] .words", (e) => e.innerText.trim() === "Zdalne sterowanie i sesje Jam"), "the Polish setting explains what it controls");
   await page.click(".rail .tab[data-page=Sound]");
   await page.waitForSelector("[data-link=equalizer]");
-  expect(await page.$eval("[data-link=equalizer]", (e) => e.innerText.trim() === "EQ" && !e.closest(".page").innerText.includes("EQUALIZER")), "Polish Sound shows EQ without an English heading");
+  expect(await page.$eval("[data-link=equalizer] .words", (e) => e.innerText.trim() === "EQ" && !e.closest(".page").innerText.includes("EQUALIZER")), "Polish Sound shows EQ without an English heading");
+  expect(await page.$eval("[data-link=equalizer] .value", (e) => ["Włączone", "Wyłączone"].includes(e.innerText.trim())), "Polish Sound shows the equalizer status in Polish");
   await page.click(".rail .tab[data-page=Playing]");
   await page.waitForSelector("[data-setting=crossfadeSec]:enabled");
   await page.click("[data-setting=crossfadeSec]");

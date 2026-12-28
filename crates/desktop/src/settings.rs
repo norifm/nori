@@ -126,6 +126,8 @@ pub struct Facts {
     pub folders: Vec<(String, String)>,
     pub devices: Vec<String>,
     pub device: String,
+    /// The output playing now, as the engine names it. The selected device can be the system default.
+    pub current_output: String,
     /// A sync of the library runs, and how far it is where it can say: followed by the app.
     pub syncing: bool,
     pub library_progress: Option<nori_core::providers::local::SyncProgress>,
@@ -135,6 +137,7 @@ pub struct Facts {
     pub rules: nori_core::browse::ProfileRules,
     /// The groups whose folders the viewer shut on the profiles page, by id.
     pub folded: Vec<String>,
+    pub advanced_output_open: bool,
     pub sync: SyncFacts,
 }
 
@@ -187,6 +190,7 @@ impl<'a> Target<'a> {
 }
 
 const EQUALIZER: &str = "equalizer";
+const ADVANCED_OUTPUT: &str = "advanced-output";
 /// The row opening Home's rows' page.
 const HOME_ROWS: &str = "home-rows";
 const COPY_REPORT: &str = "copy-report";
@@ -250,6 +254,7 @@ pub fn toggled(name: &str, on: bool) -> (&str, String) {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Act {
     Equalizer(crate::EqPanel),
+    AdvancedOutput,
     /// Home's rows' page: which it shows, in what order.
     HomeRows,
     /// About's facts copied, for a bug report.
@@ -344,6 +349,7 @@ impl Act {
         }
         match name {
             EQUALIZER => Some(Act::Equalizer(crate::EqPanel::Bands)),
+            ADVANCED_OUTPUT => Some(Act::AdvancedOutput),
             "eq-presets" => Some(Act::Equalizer(crate::EqPanel::Bands)),
             "eq-headphones" => Some(Act::Equalizer(crate::EqPanel::Headphones)),
             "eq-profiles" => Some(Act::Equalizer(crate::EqPanel::Profiles)),
@@ -433,7 +439,7 @@ struct Row {
     picture: slint::Image,
     /// A flags row's options that are on.
     lit: Vec<bool>,
-    /// A profile row's place in its folder.
+    /// A profile row's place in its folder, or an expandable link's state.
     fold: Fold,
 }
 
@@ -522,6 +528,7 @@ fn section_title(id: SectionId) -> &'static str {
         Effects => tr("Effects"),
         Volume => tr("Volume"),
         Output => tr("Output"),
+        AdvancedOutput => tr("Advanced"),
         Theme => tr("Theme"),
         Home => tr("Layout"),
         HomeRows => tr("Hold a row to move it"),
@@ -577,17 +584,24 @@ fn setting_words(name: &str, s: &SettingsState) -> (String, String) {
             };
             (tr("AutoEQ for headphones"), detail)
         }
-        "profilePerOutput" => (tr("Remember sound per device"), ""),
-        "soundBypass" => (tr("No processing on this output"), ""),
+        "profilePerOutput" => (tr("Separate settings for each device"), ""),
+        "soundBypass" => (tr("Bypass EQ and effects"), tr("Volume leveling and transitions still apply.")),
         "closeKeepsPlaying" => (tr("Keep playing when closed"), ""),
         "trayIcon" => (if cfg!(target_os = "macos") { tr("Show in the menu bar") } else { tr("Show in the tray") }, ""),
-        "headphoneSound" => (tr("Headphone sound"), ""),
+        "headphoneSound" => {
+            let detail = match s.values.get(name).map(String::as_str) {
+                Some("NATURAL") if s.eq_status != EqStatus::NoProcessing => tr("Blends the left and right channels slightly."),
+                Some("WIDE") if s.eq_status != EqStatus::NoProcessing => tr("Makes the stereo image wider."),
+                _ => "",
+            };
+            (tr("Headphone sound"), detail)
+        }
         "compressor" => (tr("Compressor"), ""),
         "replayGain" => (tr("Volume leveling"), ""),
-        "loudnessLevel" => (tr("Level"), ""),
+        "loudnessLevel" => (tr("Target loudness"), ""),
         "volumeBoostDb" => (tr("Volume boost"), ""),
-        "hiRes" => (tr("High quality output"), ""),
-        "maxRate" => (tr("Highest sample rate"), ""),
+        "hiRes" => (tr("High-precision audio"), tr("Use floating point when supported.")),
+        "maxRate" => (tr("Sample rate limit"), ""),
         "season" => (tr("Season"), ""),
         "language" => (tr("Language"), ""),
         "systemTitleBar" => (tr("System title bar"), ""),
@@ -648,10 +662,10 @@ fn option_words(name: &str, v: &str) -> String {
         ("replayGain", "TRACK") => tr("Song").into(),
         ("replayGain", "ALBUM") => tr("Album").into(),
         ("replayGain", "AUTO") => tr("Auto").into(),
-        ("loudnessLevel", "QUIET") => tr("Quiet ({value})").replace("{value}", &lufs(Level::Quiet)),
-        ("loudnessLevel", "NORMAL") => tr("Normal ({value})").replace("{value}", &lufs(Level::Normal)),
-        ("loudnessLevel", "LOUD") => tr("Loud ({value})").replace("{value}", &lufs(Level::Loud)),
-        ("maxRate", "AUTO") => tr("Each song's own").into(),
+        ("loudnessLevel", "QUIET") => tr("Quiet").into(),
+        ("loudnessLevel", "NORMAL") => tr("Normal").into(),
+        ("loudnessLevel", "LOUD") => tr("Loud").into(),
+        ("maxRate", "AUTO") => tr("No limit").into(),
         ("maxRate", "KHZ48") => tr("48 kHz").into(),
         ("maxRate", "KHZ96") => tr("96 kHz").into(),
         ("maxRate", "KHZ192") => tr("192 kHz").into(),
@@ -713,7 +727,10 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
     let enabled = r.enabled;
     Some(match r.item {
         RowItem::Setting { spec, value, chips } => {
-            let (title, detail) = setting_words(&spec.name, s);
+            let (title, mut detail) = setting_words(&spec.name, s);
+            if spec.name == "loudnessLevel" && enabled {
+                detail = lufs(p.level);
+            }
             let nested = r.depth > 0;
             match spec.kind {
                 SettingKind::Switch => Row { nested, kind: TOGGLE, name: spec.name, title, detail, on: value == "true", enabled, ..Default::default() },
@@ -727,7 +744,7 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
                 SettingKind::Level => {
                     let v: f32 = value.parse().unwrap_or(spec.min);
                     let shown = if v <= 0.0 { tr("Off").to_string() } else { format!("{} dB", crate::eq::signed(v)) };
-                    Row { kind: SLIDER, name: spec.name, title, button: shown, value: v.clamp(spec.min, spec.max), min: spec.min, max: spec.max, enabled: true, ..Default::default() }
+                    Row { kind: SLIDER, name: spec.name, title, button: shown, value: v.clamp(spec.min, spec.max), min: spec.min, max: spec.max, enabled, ..Default::default() }
                 }
                 // Drawn by `flag_rows`.
                 SettingKind::Flags => return None,
@@ -736,11 +753,13 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
         RowItem::Link { to: SettingsLink::Equalizer } => {
             let status = match s.eq_status {
                 EqStatus::BitPerfect => tr("Off now"),
-                EqStatus::NoProcessing => tr("No processing"),
+                EqStatus::NoProcessing => tr("EQ and effects bypassed"),
                 EqStatus::On => tr("On"),
                 EqStatus::Off => tr("Off"),
             };
-            Row { kind: LINK, name: EQUALIZER.into(), title: tr("Equalizer").into(), detail: status.into(), enabled: true, ..Default::default() }
+            // A longer status fits underneath even with the category rail visible.
+            let kind = if s.eq_status == EqStatus::NoProcessing { PAGE } else { LINK };
+            Row { kind, name: EQUALIZER.into(), title: tr("Equalizer").into(), detail: status.into(), enabled: true, ..Default::default() }
         }
         RowItem::Stored => {
             let bytes = |b: u64| numbers::bytes(b as i64, POINT);
@@ -1179,6 +1198,16 @@ fn groups(p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, page: Se
         }).collect();
         let mut rows = rows;
         match sec.id {
+            SectionId::Output if page == SettingsPage::Sound => rows.insert(0, Row {
+                kind: CHOICE, name: DEVICE.into(), title: tr("Output device").into(),
+                detail: if f.device.is_empty() && !f.current_output.is_empty() {
+                    let output = nori_core::outputs::output_look(f.current_output.clone());
+                    words::output_name(output.port, output.name)
+                } else {
+                    String::new()
+                },
+                options: audio_outputs(f), enabled: true, ..Default::default()
+            }),
             SectionId::Devices if page == SettingsPage::Devices => rows.insert(0, Row { kind: LINK, name: YOUR_DEVICES.into(), title: words::your_devices().into(), detail: words::your_devices_count(f.sync.paired, f.sync.devices.len()), enabled: true, ..Default::default() }),
             SectionId::Accounts => rows.extend(f.sync.offers.iter().filter_map(|o| merge_row(o, p, kinds))),
             _ => {}
@@ -1202,19 +1231,6 @@ fn groups(p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, page: Se
             _ if rows.is_empty() => {}
             _ => groups.push((title.into(), rows)),
         }
-    }
-    // The device played through opens Sound's Output group; the equalizer's output link closes it.
-    if page == SettingsPage::Sound {
-        let device = Row { kind: CHOICE, name: DEVICE.into(), title: tr("Audio output").into(), detail: tr("System default follows your computer. A named output stays selected for nori only.").into(), options: audio_outputs(f), enabled: true, ..Default::default() };
-        let eq_output = Row { kind: LINK, name: "eq-output".into(), title: [tr("Balance"), tr("Mono"), tr("Limiter")].join(" · "), enabled: true, ..Default::default() };
-        let output = section_title(SectionId::Output);
-        let at = groups.iter().position(|(t, _)| t == output).unwrap_or_else(|| {
-            groups.push((output.into(), Vec::new()));
-            groups.len() - 1
-        });
-        let rows = &mut groups[at].1;
-        rows.insert(0, device);
-        rows.push(eq_output);
     }
     if page == SettingsPage::About {
         return about(groups);
@@ -1304,7 +1320,19 @@ fn licence_text(file: &str) -> Option<&'static str> {
 
 /// Rows of settings tab `tab`: each group's heading, then its rows with first and last marked.
 pub fn rows(p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, tab: i32, today: Today) -> ModelRc<SettingRow> {
-    self::model(groups(p, f, kinds, plugged, tab_page(f, tab), today), p, f, today)
+    let page = tab_page(f, tab);
+    let mut groups = groups(p, f, kinds, plugged, page, today);
+    // Fold only the page. Search always shows matching controls directly.
+    if page == SettingsPage::Sound {
+        if let Some((title, rows)) = groups.iter_mut().find(|(t, _)| t == section_title(SectionId::AdvancedOutput)) {
+            if !f.advanced_output_open {
+                rows.clear();
+            }
+            let fold = if f.advanced_output_open { Fold::Open } else { Fold::Shut };
+            rows.insert(0, Row { kind: LINK, name: ADVANCED_OUTPUT.into(), title: title.clone(), fold, enabled: true, ..Default::default() });
+        }
+    }
+    self::model(groups, p, f, today)
 }
 
 /// Keep editor shortcuts on the same card as matching switches, including when
@@ -1315,7 +1343,7 @@ fn equalizer_shortcuts(find: &nori_core::pages::Find) -> Vec<Row> {
         ("eq-presets", tr("Presets"), &[]),
         ("eq-headphones", tr("Headphones"), &["AutoEQ"]),
         ("eq-profiles", tr("Profiles"), &[tr("Save")]),
-        ("eq-output", tr("Output"), &[tr("Auto pre-amp"), tr("Ceiling")]),
+        ("eq-output", tr("Output"), &[tr("Auto pre-amp"), tr("Balance"), tr("Mono"), tr("Limiter"), tr("Ceiling")]),
     ];
     shortcuts.into_iter().filter(|(_, title, terms)| find.keeps(&[title]) || find.keeps(terms)).map(|(key, title, _)| {
         Row { kind: LINK, name: key.into(), title: title.into(), enabled: true, ..Default::default() }
@@ -1325,6 +1353,12 @@ fn equalizer_shortcuts(find: &nori_core::pages::Find) -> Vec<Row> {
 /// A setting in full where its row in Settings keeps to a shorter line or none: a search finds it by these words too.
 fn search_hint(name: &str) -> &'static str {
     match name {
+        DEVICE => tr("Audio output"),
+        "hiRes" => tr("High quality output"),
+        "maxRate" => tr("Highest sample rate"),
+        "soundBypass" => tr("No processing on this output"),
+        "profilePerOutput" => tr("Remember sound per device"),
+        "loudnessLevel" => "LUFS",
         "castDevices" => tr("DLNA and Chromecast devices on your network"),
         "similarListenBrainz" => tr("Asks ListenBrainz for instant mixes and autoplay. Sends the artist and song name"),
         _ => "",
@@ -1439,7 +1473,11 @@ fn lines(groups: Vec<(String, Vec<Row>)>, p: &StoredPrefs, f: &Facts, today: Tod
     for (title, rows) in groups {
         let button = if rows.iter().any(|r| r.kind == RANKED) { tr("Details") } else { "" };
         // A page starts with no room for a heading it doesn't have.
-        if !(title.is_empty() && out.is_empty()) && !rows.first().is_some_and(|r| r.kind == LINK && r.title == title) {
+        if rows.first().is_some_and(|r| matches!(r.kind, LINK | PAGE) && r.title == title) {
+            if !out.is_empty() {
+                out.push(SettingRow { kind: SPACE, ..Default::default() });
+            }
+        } else if !title.is_empty() || !out.is_empty() {
             out.push(SettingRow { kind: HEADING, title: title.to_uppercase().into(), button: button.into(), ..Default::default() });
         }
         // Rows on a plate share it; the plate's corners round where a row without one (a note, the tiles,
@@ -2848,18 +2886,41 @@ mod tests {
         assert_eq!(switch(&p), (false, "Turn on online lookups in Library.".into()));
     }
 
-    /// The device played through is Sound's, first in its Output group so the rows after it read as its own, and nowhere on Appearance.
+    /// Routing stays on Sound. Search can open the equalizer's output controls directly.
     #[test]
     fn the_output_device_is_in_sounds_output_group() {
-        let facts = Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() };
+        let facts = Facts { rules: nori_core::browse::profile_rules(false), current_output: "USB: K3".into(), ..Default::default() };
         let page = |page| groups(&StoredPrefs::default(), &facts, &Kinds::builtin(), &Plugged::default(), page, OCTOBER);
         let sound = page(SettingsPage::Sound);
         let (_, output) = sound.iter().find(|(t, _)| t == "Output").expect("Sound's Output group");
         let names: Vec<&str> = output.iter().map(|r| r.name.as_str()).collect();
-        assert_eq!(names[0], DEVICE, "the device opens the group");
-        assert!(!output[0].detail.is_empty() && output.iter().all(|r| r.kind != NOTE), "its note is the row's second line, so the group stays one card");
-        assert_eq!(names.last().copied(), Some("eq-output"), "the equalizer's output link closes it");
-        assert!(page(SettingsPage::Look).iter().flat_map(|(_, rows)| rows).all(|r| r.name != DEVICE), "Appearance holds no device");
+        assert_eq!(names, [DEVICE, "profilePerOutput"]);
+        assert_eq!(output[0].detail, "K3", "name the device behind the system default");
+        assert!(!sound.iter().flat_map(|(_, rows)| rows).any(|r| r.name == "eq-output"));
+        for other in [SettingsPage::Look, SettingsPage::Devices] {
+            assert!(page(other).iter().flat_map(|(_, rows)| rows).all(|r| r.name != DEVICE), "{other:?} holds no output picker");
+        }
+    }
+
+    #[test]
+    fn advanced_sound_is_searchable_while_folded_and_can_restore_effects() {
+        let mut f = Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() };
+        let tab = tabs(&f.rules.settings).iter().position(|t| *t == Tab::Page(SettingsPage::Sound)).unwrap() as i32;
+        let p = StoredPrefs { sound_bypass: true, ..StoredPrefs::default() };
+        let page = |f: &Facts| rows(&p, f, &Kinds::builtin(), &Plugged::default(), tab, OCTOBER);
+        let closed = page(&f);
+        assert!(closed.iter().any(|r| r.name == ADVANCED_OUTPUT && r.fold == Fold::Shut));
+        assert!(!closed.iter().any(|r| r.name == "soundBypass"));
+        assert!(closed.iter().any(|r| r.name == EQUALIZER && r.detail == "EQ and effects bypassed"));
+        assert!(closed.iter().any(|r| r.name == "volumeBoostDb" && !r.enabled));
+        for (query, key) in [("sample rate", "maxRate"), ("High quality output", "hiRes"), ("No processing", "soundBypass")] {
+            let found = matching_groups(&p, &f, &Kinds::builtin(), &Plugged::default(), query, OCTOBER);
+            assert!(found.iter().any(|r| r.name == key && r.enabled));
+        }
+        f.advanced_output_open = true;
+        let open = page(&f);
+        assert!(open.iter().any(|r| r.name == ADVANCED_OUTPUT && r.fold == Fold::Open));
+        assert!(open.iter().any(|r| r.name == "soundBypass" && r.on && r.enabled));
     }
 
     /// The core's presentation reaches the page: a choice it shows as chips is drawn as chips (a longer one as

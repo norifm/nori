@@ -1443,7 +1443,7 @@ pub fn preset(kind: PresetKind) -> &'static str {
 pub fn eq_bypass(why: EqBypass) -> &'static str {
     match why {
         EqBypass::BitPerfect => tr("Bit-perfect USB output is active, so nothing here touches the audio."),
-        EqBypass::Output => tr("No processing on this output: nothing here changes the sound. Turn it off in Settings, under Sound."),
+        EqBypass::Output => tr("EQ and effects are bypassed. Turn off bypass in Settings › Sound › Advanced."),
     }
 }
 

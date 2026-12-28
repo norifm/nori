@@ -107,7 +107,7 @@ settings_groups! {
     (Gid::Core(SettingsPage::Playing), tr("Playback"), tr("Transitions, queue and autoplay")),
     (Gid::Core(SettingsPage::Sound), tr("Sound"), tr("Equalizer, effects and output")),
     (Gid::Core(SettingsPage::Look), tr("Appearance"), tr("Theme and layout")),
-    (Gid::Own, tr("Terminal"), tr("Mouse, covers, output device")),
+    (Gid::Own, tr("Terminal"), tr("Mouse, covers, background")),
     (Gid::Core(SettingsPage::Lyrics), tr("Lyrics"), tr("Display and sources")),
     (Gid::Core(SettingsPage::Library), tr("Library"), tr("History, lookups, playlists")),
     (Gid::Core(SettingsPage::Devices), tr("Devices"), tr("Remote control and Jams")),
@@ -194,7 +194,7 @@ pub enum Row {
     Action { title: String, detail: String, button: String, enabled: bool, action: Act },
     Info { title: String, detail: String },
     /// ← → move it by `step`.
-    Slider { target: Target, label: String, value: f32, min: f32, max: f32, step: f32, centred: bool },
+    Slider { target: Target, label: String, value: f32, min: f32, max: f32, step: f32, centred: bool, enabled: bool },
     /// A line of text: enter asks for a new one. A secret's is never shown.
     Text { title: String, shown: String, secret: bool, target: Target },
     /// An installed plugin: enter opens its page, ← → switch it, K J move it, d removes it.
@@ -453,9 +453,10 @@ impl Own {
     }
 }
 
-/// A page Settings opens over its groups: Your devices, one under Plugins, or Home's rows under Appearance.
+/// A page Settings opens over its groups.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PluginPage {
+    AdvancedOutput,
     /// Which rows Home shows, in what order.
     HomeRows,
     YourDevices,
@@ -511,6 +512,7 @@ impl SettingsView {
             let today = Day::now();
             let alone = self.alone != Alone::No;
             self.pages = Some(match self.own.stack.last() {
+                Some((PluginPage::AdvancedOutput, _)) => vec![Page { title: tr("Advanced").into(), summary: String::new(), sections: core_sections(SettingsPage::Sound, prefs, &state, &self.facts, &self.own, today) }],
                 Some((PluginPage::HomeRows, _)) => vec![Page { title: tr("Home rows").into(), summary: String::new(), sections: core_sections(SettingsPage::HomeRows, prefs, &state, &self.facts, &self.own, today) }],
                 Some((PluginPage::YourDevices, _)) => vec![Page { title: text::your_devices().into(), summary: String::new(), sections: your_devices(prefs, &self.own.sync) }],
                 Some((PluginPage::Browser, _)) => vec![Page { title: tr("Get plugins").into(), summary: String::new(), sections: browser(&self.own) }],
@@ -693,7 +695,7 @@ impl SettingsView {
             (Some((PluginPage::YourDevices, _)), _) => h::YOUR_DEVICES,
             (Some((PluginPage::Browser, _)), _) => h::PLUGIN_BROWSER,
             (Some((PluginPage::Plugin(_), _)), _) => h::PLUGIN_PAGE,
-            (Some((PluginPage::Device(_) | PluginPage::Sub { .. }, _)), _) => h::DEVICE_PAGE,
+            (Some((PluginPage::Device(_) | PluginPage::Sub { .. } | PluginPage::AdvancedOutput, _)), _) => h::DEVICE_PAGE,
             (Some(_), _) => h::PLUGIN_REPOS,
             (None, _) => h::SETTINGS,
         }
@@ -886,7 +888,7 @@ pub fn page(id: Gid, p: &StoredPrefs, s: &SettingsState, f: &Facts, own: &Own, t
     let title = localized_groups().iter().find(|g| g.id == id).map_or("", |g| g.title).to_string();
     let sections = match id {
         Gid::Own if !f.rules.settings.contains(&SettingsPart::Look) => Vec::new(),
-        Gid::Own => own_page(own, f),
+        Gid::Own => own_page(own),
         Gid::Plugins if !f.rules.settings.contains(&SettingsPart::Look) => Vec::new(),
         Gid::Plugins => plugins_page(own, p.plugins_off),
         Gid::About if !f.rules.settings.contains(&SettingsPart::About) => Vec::new(),
@@ -902,8 +904,21 @@ pub fn page(id: Gid, p: &StoredPrefs, s: &SettingsState, f: &Facts, own: &Own, t
 fn core_sections(page: SettingsPage, p: &StoredPrefs, s: &SettingsState, f: &Facts, own: &Own, today: Day) -> Vec<Section> {
     let facts = page_facts(f);
     let mut sections = Vec::new();
+    let advanced = page == SettingsPage::Sound && matches!(own.stack.last(), Some((PluginPage::AdvancedOutput, _)));
     for sec in settings_pages::page(page, SettingsClient::Terminal, p, s, &facts) {
+        if sec.id == SectionId::AdvancedOutput && !advanced {
+            sections.push(section("", vec![Row::Link { title: tr("Advanced").into(), status: String::new(), action: Act::Page(PluginPage::AdvancedOutput) }]));
+            continue;
+        }
+        if advanced && sec.id != SectionId::AdvancedOutput {
+            continue;
+        }
         let mut rows = Vec::new();
+        if page == SettingsPage::Sound && sec.id == SectionId::Output {
+            let options = output_options(&f.devices, &own.device);
+            let shown = options.iter().find(|d| d.1 == own.device).map_or_else(|| own.device.clone(), |d| d.0.clone());
+            rows.push(Row::Choice { target: Target::Device, title: tr("Output device").into(), options, shown, enabled: true, chips: false });
+        }
         for r in sec.rows.into_iter().filter(|r| r.shown) {
             // The seasons stand above their section, under a title of their own.
             if let Some(seasons) = season_rows(&r, p, own.dark, today) {
@@ -912,7 +927,16 @@ fn core_sections(page: SettingsPage, p: &StoredPrefs, s: &SettingsState, f: &Fac
             }
             let identities = identity_row(&r, p, f, &own.kinds);
             let sync = sync_row(&r, p, f, own);
+            let headphone = r.enabled && matches!(&r.item, RowItem::Setting { spec, .. } if spec.name == "headphoneSound");
             rows.extend(flag_rows(&r, s).unwrap_or_else(|| row_of(r, p, s, f, own).into_iter().collect()));
+            if headphone {
+                use nori_core::settings::HeadphoneSound;
+                match p.headphone {
+                    HeadphoneSound::Off => {}
+                    HeadphoneSound::Natural => rows.push(meaning(tr("Blends the left and right channels slightly."))),
+                    HeadphoneSound::Wide => rows.push(meaning(tr("Makes the stereo image wider."))),
+                }
+            }
             rows.extend(identities);
             rows.extend(sync);
         }
@@ -1085,15 +1109,12 @@ pub fn output_options(names: &[String], current: &str) -> Vec<(String, String)> 
 }
 
 /// The terminal's own group.
-fn own_page(o: &Own, f: &Facts) -> Vec<Section> {
+fn own_page(o: &Own) -> Vec<Section> {
     let toggle = |switch, title: &str, detail: &str, on, enabled| Row::Toggle { switch, title: title.into(), detail: detail.into(), on, enabled };
-    let devices = output_options(&f.devices, &o.device);
-    let shown = devices.iter().find(|d| d.1 == o.device).map_or_else(|| o.device.clone(), |d| d.0.clone());
     let rows = vec![
         toggle(Switch::Mouse, tr("Mouse"), tr("Off, the terminal selects text"), o.mouse, true),
         toggle(Switch::Images, tr("Covers"), tr("In the full player"), o.images, true),
         toggle(Switch::Transparent, tr("Transparent background"), "", !o.paint, true),
-        Row::Choice { target: Target::Device, title: tr("Audio output").into(), options: devices, shown, enabled: true, chips: false },
     ];
     vec![section("", rows)]
 }
@@ -1475,7 +1496,7 @@ pub fn step_row(row: Row, up: bool, sel: &mut Sel) -> Vec<Cmd> {
                 Switch::Transparent => vec![Cmd::Paint(!up)],
             }
         }
-        Row::Slider { target, value, min, max, step, .. } => {
+        Row::Slider { target, value, min, max, step, enabled: true, .. } => {
             let v = (value + if up { step } else { -step }).min(max).max(min);
             target.cmd(v.to_string()).into_iter().collect()
         }
@@ -1573,7 +1594,7 @@ pub fn plugin_row(plugin: &str, r: &PluginRow, device: Option<&str>) -> Row {
                 Some(Value::Level(v)) => v,
                 _ => min as f64,
             };
-            Row::Slider { target, label: format!("{title}: {}", text::level(value, r.decimals, r.unit.as_deref())), value: value as f32, min, max, step, centred: min < 0.0 && max > 0.0 }
+            Row::Slider { target, label: format!("{title}: {}", text::level(value, r.decimals, r.unit.as_deref())), value: value as f32, min, max, step, centred: min < 0.0 && max > 0.0, enabled: true }
         }
         RowKind::Text | RowKind::Secret => {
             let typed = match &r.value {
@@ -1618,6 +1639,7 @@ fn section_title(id: SectionId) -> &'static str {
         Effects => tr("Effects"),
         Volume => tr("Volume"),
         Output => tr("Output"),
+        AdvancedOutput => "",
         Theme => tr("Theme"),
         Home => tr("Layout"),
         // The page's title says it; ← → move a row.
@@ -1683,10 +1705,12 @@ fn setting_words(name: &str, s: &SettingsState) -> (String, String) {
         "headphoneSound" => tr("Headphone sound"),
         "compressor" => tr("Compressor"),
         "replayGain" => tr("Volume leveling"),
-        "loudnessLevel" => tr("Level"),
+        "loudnessLevel" => tr("Target loudness"),
         "volumeBoostDb" => tr("Volume boost"),
-        "hiRes" => tr("High quality output"),
-        "maxRate" => tr("Highest sample rate"),
+        "hiRes" => return (tr("High-precision audio").into(), tr("Use floating point when supported.").into()),
+        "maxRate" => tr("Sample rate limit"),
+        "profilePerOutput" => tr("Separate settings for each device"),
+        "soundBypass" => return (tr("Bypass EQ and effects").into(), tr("Volume leveling and transitions still apply.").into()),
         "season" => tr("Season"),
         "theme" => tr("Appearance"),
         "language" => tr("Language"),
@@ -1757,7 +1781,7 @@ fn option_words(name: &str, v: &str) -> String {
         ("loudnessLevel", "QUIET") => tr("Quiet").into(),
         ("loudnessLevel", "NORMAL") => tr("Normal").into(),
         ("loudnessLevel", "LOUD") => tr("Loud").into(),
-        ("maxRate", "AUTO") => tr("Each song's own").into(),
+        ("maxRate", "AUTO") => tr("No limit").into(),
         ("maxRate", "KHZ48") => tr("48 kHz").into(),
         ("maxRate", "KHZ96") => tr("96 kHz").into(),
         ("maxRate", "KHZ192") => tr("192 kHz").into(),
@@ -1865,7 +1889,7 @@ fn row_of(r: settings_pages::SettingsRow, p: &StoredPrefs, s: &SettingsState, f:
                     let v: f32 = value.parse().unwrap_or(spec.min);
                     let target = if spec.name == "volumeBoostDb" { Target::Level(EqLevel::VolumeBoost) } else { Target::Setting(spec.name) };
                     let label = format!("{title}: {}", if v > 0.0 { format!("{} dB", numbers::signed_db(v, POINT)) } else { tr("Off").into() });
-                    Row::Slider { target, label, value: v, min: spec.min, max: spec.max, step: slider_step(spec.min, spec.max), centred: false }
+                    Row::Slider { target, label, value: v, min: spec.min, max: spec.max, step: slider_step(spec.min, spec.max), centred: false, enabled }
                 }
                 // Drawn by `flag_rows`.
                 SettingKind::Flags => return None,
@@ -1874,7 +1898,7 @@ fn row_of(r: settings_pages::SettingsRow, p: &StoredPrefs, s: &SettingsState, f:
         RowItem::Link { to: SettingsLink::Equalizer } => {
             let status = match s.eq_status {
                 EqStatus::BitPerfect => tr("Off now"),
-                EqStatus::NoProcessing => tr("No processing"),
+                EqStatus::NoProcessing => tr("EQ and effects bypassed"),
                 EqStatus::On => tr("On"),
                 EqStatus::Off => tr("Off"),
             };
@@ -2116,7 +2140,7 @@ pub fn row_words(row: &Row) -> (String, String) {
 /// Whether the row is live; inactive settings are drawn dimmed.
 pub fn row_enabled(row: &Row) -> bool {
     match row {
-        Row::Toggle { enabled, .. } | Row::Choice { enabled, .. } | Row::Action { enabled, .. } | Row::Ranked { enabled, .. } | Row::Season { enabled, .. } | Row::Plugin { enabled, .. } => *enabled,
+        Row::Toggle { enabled, .. } | Row::Choice { enabled, .. } | Row::Slider { enabled, .. } | Row::Action { enabled, .. } | Row::Ranked { enabled, .. } | Row::Season { enabled, .. } | Row::Plugin { enabled, .. } => *enabled,
         _ => true,
     }
 }
@@ -2538,6 +2562,8 @@ mod tests {
         let prefs = everything_on();
         let rows = every_row(&prefs);
         assert!(rows.len() > 40, "rows: {}", rows.len());
+        let outputs = rows.iter().filter_map(|(group, row)| matches!(row, Row::Choice { target: Target::Device, .. }).then_some(*group));
+        assert_eq!(outputs.collect::<Vec<_>>(), ["Sound"]);
         for (group, row) in &rows {
             let mut v = SettingsView { pages: Some(vec![Page { title: group.to_string(), summary: String::new(), sections: vec![Section { title: String::new(), rows: vec![row.clone()] }] }]), ..Default::default() };
             v.row.at = 1;
@@ -2593,7 +2619,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        for phone in ["swipeLeft", "swipeRight", "tapAction", "offload", "bitPerfect", "lyricsKeepScreenOn", "motion", "soundBypass", "altMaxBitRate"] {
+        for phone in ["swipeLeft", "swipeRight", "tapAction", "offload", "bitPerfect", "lyricsKeepScreenOn", "motion", "altMaxBitRate"] {
             assert!(!names.iter().any(|n| n == phone), "{phone} offered in a terminal");
         }
     }

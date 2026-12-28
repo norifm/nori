@@ -220,12 +220,14 @@
 "Bitrate limit on the second address" = "Límite de bitrate en la segunda dirección";
 "Blends each song into the next, on the beat" = "Funde cada canción con la siguiente, al ritmo";
 "Blends songs matching the beat: smooth, or DJ mixes with loops, tempo bends, risers and double drops" = "Mezcla canciones al ritmo: suave, o mezclas de DJ con loops, cambios de tempo, risers y dobles drops";
+"Blends the left and right channels slightly." = "Mezcla ligeramente los canales izquierdo y derecho.";
 "Both channels summed, for one-earbud listening" = "Ambos canales sumados, para escuchar con un solo auricular";
 "Both sides" = "Ambos canales";
 "British Pound" = "Libra esterlina";
 "Buffering" = "Búfer";
 "Built in" = "Integrado";
 "Burn-in protection" = "Protección contra quemado";
+"Bypass EQ and effects" = "Omitir ecualizador y efectos";
 "Canadian Dollar" = "Dólar canadiense";
 "Cancel" = "Cancelar";
 "Car" = "Coche";
@@ -360,7 +362,6 @@
 "Detecting beats…" = "Detectando el ritmo…";
 "Device controls" = "Control de dispositivos";
 "Devices" = "Dispositivos";
-"Devices keep their sound only while Settings, then Sound, then Remember sound per device is on." = "Los dispositivos solo guardan su sonido con Ajustes › Sonido › Recordar el sonido por dispositivo activado.";
 "Dim when untouched" = "Atenuar si no se toca";
 "Dimming" = "Atenuación";
 "Disc" = "Disco";
@@ -404,8 +405,9 @@
 "Duration" = "Duración";
 "E-ink" = "E-ink";
 "EPs" = "EP";
+"EQ and effects are bypassed. Turn off bypass in Settings › Sound › Advanced." = "Se omiten el ecualizador y los efectos. Desactiva esta opción en Ajustes › Sonido › Avanzado.";
+"EQ and effects bypassed" = "Ecualizador y efectos omitidos";
 "Each device keeps its own equalizer settings" = "Cada dispositivo guarda su propio ecualizador";
-"Each song's own" = "La de cada canción";
 "Earlier" = "Antes";
 "Edit" = "Editar";
 "Edit picture" = "Editar imagen";
@@ -413,6 +415,7 @@
 "Effects" = "Efectos";
 "Empty for Libre.fm. Another GNU FM server: its API address" = "Vacío para Libre.fm. Otro servidor GNU FM: su dirección de API";
 "Empty for ListenBrainz. Maloja, Koito: their ListenBrainz API address" = "Vacío para ListenBrainz. Maloja, Koito: su dirección de API de ListenBrainz";
+"Enable Separate settings for each device in Sound to remember these choices." = "Para recordar tus elecciones, activa «Ajustes por dispositivo» en Sonido.";
 "End of track" = "Fin de la canción";
 "End the Jam" = "Terminar la Jam";
 "End-to-end encrypted" = "Cifrado de extremo a extremo";
@@ -513,6 +516,7 @@
 "High quality output" = "Salida de alta calidad";
 "High shelf" = "Shelf de agudos";
 "High shelf (slope)" = "Shelf de agudos (pendiente)";
+"High-precision audio" = "Audio de alta precisión";
 "Highest sample rate" = "Frecuencia máxima";
 "History" = "Historial";
 "Hold a row to move it" = "Mantén una fila para moverla";
@@ -664,6 +668,7 @@
 "Make admin" = "Hacer admin";
 "Make guest" = "Hacer invitado";
 "Make it yours" = "Hazlo tuyo";
+"Makes the stereo image wider." = "Amplía la imagen estéreo.";
 "Manage devices" = "Gestionar dispositivos";
 "Manage profiles" = "Gestionar perfiles";
 "Match all" = "Todas las reglas";
@@ -739,7 +744,6 @@
 "No downloads" = "Sin descargas";
 "No equalizer or AutoMix. The device must reach your server" = "Sin ecualizador ni AutoMix. El dispositivo debe llegar a tu servidor";
 "No equalizer or effects on this device" = "Sin ecualizador ni efectos en este dispositivo";
-"No equalizer or effects on this output; allows offload. Kept per device." = "Sin ecualizador ni efectos en esta salida; permite offload. Se guarda por dispositivo.";
 "No favorite songs yet. Tap the seal on a song and it will be here." = "Aún no hay canciones favoritas. Toca el sello de una canción y aparecerá aquí.";
 "No filters found in that text" = "No hay filtros en ese texto";
 "No folders" = "Sin carpetas";
@@ -760,7 +764,6 @@
 "No plugins found" = "No se encontraron plugins";
 "No processing" = "Sin procesamiento";
 "No processing on this output" = "Sin procesamiento en esta salida";
-"No processing on this output, so nothing here changes the sound. Give the device another sound under Devices below, or turn it off in Settings, under Sound." = "Esta salida no tiene procesamiento, así que nada de aquí cambia el sonido. Dale otro sonido al dispositivo en Dispositivos, más abajo, o desactívalo en Ajustes, en Sonido.";
 "No profile yet" = "Aún no hay perfil";
 "No profiles yet" = "Aún no hay perfiles";
 "No saved profiles" = "No hay perfiles guardados";
@@ -1029,6 +1032,7 @@
 "SQLite with full-text search through rusqlite%1$@ · the Rust core, built in" = "SQLite con búsqueda de texto completo mediante rusqlite%1$@ · el núcleo de Rust, integrado";
 "Same words on the other screen?" = "¿Las mismas palabras en la otra pantalla?";
 "Sample rate" = "Frecuencia de muestreo";
+"Sample rate limit" = "Límite de frecuencia de muestreo";
 "Saturdays" = "los sábados";
 "Save" = "Guardar";
 "Save M3U" = "Guardar M3U";
@@ -1065,6 +1069,7 @@
 "Self-hosted sync server, custom server, auth key" = "Servidor de sincronización propio, servidor personalizado, clave de acceso";
 "Self-signed certificate" = "Certificado autofirmado";
 "Sends the password instead of a token. Set automatically when the server requires it." = "Envía la contraseña en lugar de un token. Se activa solo cuando el servidor lo requiere.";
+"Separate settings for each device" = "Ajustes por dispositivo";
 "Server" = "Servidor";
 "Server URL" = "URL del servidor";
 "Server not found. Check the address." = "No se encontró el servidor. Revisa la dirección.";
@@ -1135,7 +1140,7 @@
 "Song actions" = "Acciones de canciones";
 "Song names kept on this device so search works without a connection" = "Nombres de canciones guardados en el dispositivo para buscar sin conexión";
 "Songs" = "Canciones";
-"Songs above it are converted down, 88.2 kHz to 44.1, 96 kHz to 48. Kept per output device. Not while bit perfect is on" = "Lo superior se convierte a menos: 88,2 kHz a 44,1, 96 kHz a 48. Se guarda por salida. No con bit-perfect activado";
+"Songs above the limit play at a lower sample rate." = "Las canciones que superan el límite se reproducen con una frecuencia de muestreo menor.";
 "Songs copied to nori" = "Canciones copiadas a nori";
 "Songs play whole, one after another" = "Las canciones suenan enteras, una tras otra";
 "Songs you download show here while they arrive, and for a while after." = "Las canciones que descargues salen aquí mientras llegan, y un rato después.";
@@ -1193,6 +1198,7 @@
 "Talking" = "Hablando";
 "Tap a band to edit it, or the curve to add one" = "Toca una banda para editarla, o la curva para añadir una";
 "Tap the curve to add a band" = "Toca la curva para añadir una banda";
+"Target loudness" = "Sonoridad objetivo";
 "Test versions of the next release. They may have bugs" = "Versiones de prueba de la próxima versión. Pueden tener errores";
 "Text size" = "Tamaño del texto";
 "Thank you" = "Gracias";
@@ -1382,6 +1388,7 @@
 "Updating…" = "Actualizando…";
 "Upright" = "En vertical";
 "Use a sync server" = "Usar un servidor de sincronización";
+"Use floating point when supported." = "Usa coma flotante si el dispositivo lo permite.";
 "Use the other" = "Usar la otra";
 "Use this address on all devices?" = "¿Usar esta dirección en todos los dispositivos?";
 "Use your own sync server" = "Usar tu propio servidor de sincronización";
@@ -1406,6 +1413,7 @@
 "Volume boost" = "Aumento de volumen";
 "Volume key step" = "Paso del volumen";
 "Volume leveling" = "Nivelación de volumen";
+"Volume leveling and transitions still apply." = "La normalización y las transiciones siguen activas.";
 "Waiting" = "En espera";
 "Waiting for %@" = "Esperando a %@";
 "Waiting for %@ to confirm…" = "Esperando a que %@ confirme…";

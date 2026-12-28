@@ -220,12 +220,14 @@
 "Bitrate limit on the second address" = "備用位址的位元率上限";
 "Blends each song into the next, on the beat" = "踩著節拍將每首歌銜接到下一首";
 "Blends songs matching the beat: smooth, or DJ mixes with loops, tempo bends, risers and double drops" = "依節拍銜接歌曲：平滑，或帶循環、變速、Riser 和雙 Drop 的 DJ 混音";
+"Blends the left and right channels slightly." = "稍微混合左右聲道。";
 "Both channels summed, for one-earbud listening" = "合併雙聲道，適合單耳收聽";
 "Both sides" = "雙聲道";
 "British Pound" = "英鎊";
 "Buffering" = "緩衝";
 "Built in" = "內建";
 "Burn-in protection" = "防烙印";
+"Bypass EQ and effects" = "略過等化器和音效";
 "Canadian Dollar" = "加幣";
 "Cancel" = "取消";
 "Car" = "車用";
@@ -360,7 +362,6 @@
 "Detecting beats…" = "正在偵測節拍…";
 "Device controls" = "裝置控制";
 "Devices" = "裝置";
-"Devices keep their sound only while Settings, then Sound, then Remember sound per device is on." = "僅當「設定 › 聲音 › 依裝置記住音效」開啟時，裝置才會保留各自的音效。";
 "Dim when untouched" = "閒置時調暗";
 "Dimming" = "調暗程度";
 "Disc" = "光碟";
@@ -404,8 +405,9 @@
 "Duration" = "長度";
 "E-ink" = "電子紙";
 "EPs" = "EP";
+"EQ and effects are bypassed. Turn off bypass in Settings › Sound › Advanced." = "已略過等化器和音效。可在設定 › 聲音 › 進階中關閉此選項。";
+"EQ and effects bypassed" = "已略過等化器和音效";
 "Each device keeps its own equalizer settings" = "每個裝置保留自己的等化器設定";
-"Each song's own" = "依照歌曲";
 "Earlier" = "提前";
 "Edit" = "編輯";
 "Edit picture" = "編輯圖片";
@@ -413,6 +415,7 @@
 "Effects" = "音效";
 "Empty for Libre.fm. Another GNU FM server: its API address" = "Libre.fm 留空。其他 GNU FM 伺服器：填其 API 位址";
 "Empty for ListenBrainz. Maloja, Koito: their ListenBrainz API address" = "ListenBrainz 留空。Maloja、Koito：填其 ListenBrainz API 位址";
+"Enable Separate settings for each device in Sound to remember these choices." = "在聲音中開啟「為每部裝置個別設定」以記住這些選擇。";
 "End of track" = "本曲結束時";
 "End the Jam" = "結束 Jam";
 "End-to-end encrypted" = "端對端加密";
@@ -513,6 +516,7 @@
 "High quality output" = "高品質輸出";
 "High shelf" = "高架";
 "High shelf (slope)" = "高架（斜率）";
+"High-precision audio" = "高精度音訊";
 "Highest sample rate" = "最高取樣率";
 "History" = "紀錄";
 "Hold a row to move it" = "長按一列即可移動";
@@ -664,6 +668,7 @@
 "Make admin" = "設為管理員";
 "Make guest" = "設為訪客";
 "Make it yours" = "個人化";
+"Makes the stereo image wider." = "拓寬立體聲音場。";
 "Manage devices" = "管理裝置";
 "Manage profiles" = "管理設定檔";
 "Match all" = "符合全部";
@@ -739,7 +744,6 @@
 "No downloads" = "沒有下載";
 "No equalizer or AutoMix. The device must reach your server" = "不使用等化器和 AutoMix。裝置必須能連到你的伺服器";
 "No equalizer or effects on this device" = "此裝置不用等化器和音效";
-"No equalizer or effects on this output; allows offload. Kept per device." = "此輸出不用等化器或音效，可啟用硬體卸載。依裝置儲存。";
 "No favorite songs yet. Tap the seal on a song and it will be here." = "還沒有收藏的歌曲。輕觸歌曲上的印章，它就會出現在這裡。";
 "No filters found in that text" = "該文字中找不到濾波器";
 "No folders" = "沒有資料夾";
@@ -760,7 +764,6 @@
 "No plugins found" = "找不到外掛";
 "No processing" = "無處理";
 "No processing on this output" = "此輸出不做處理";
-"No processing on this output, so nothing here changes the sound. Give the device another sound under Devices below, or turn it off in Settings, under Sound." = "此輸出不做處理，此處設定不會改變聲音。可在下方「裝置」中為該裝置換用其他音效，或在「設定 › 聲音」中關閉。";
 "No profile yet" = "尚無設定檔";
 "No profiles yet" = "尚無設定檔";
 "No saved profiles" = "沒有已儲存的設定檔";
@@ -1029,6 +1032,7 @@
 "SQLite with full-text search through rusqlite%1$@ · the Rust core, built in" = "SQLite 全文搜尋，透過 rusqlite%1$@ · 內建 Rust 核心";
 "Same words on the other screen?" = "另一個螢幕上的詞語相同嗎？";
 "Sample rate" = "取樣率";
+"Sample rate limit" = "取樣率上限";
 "Saturdays" = "週六";
 "Save" = "儲存";
 "Save M3U" = "儲存 M3U";
@@ -1065,6 +1069,7 @@
 "Self-hosted sync server, custom server, auth key" = "自托管同步伺服器、自訂伺服器、存取金鑰";
 "Self-signed certificate" = "自簽憑證";
 "Sends the password instead of a token. Set automatically when the server requires it." = "傳送密碼而非權杖。伺服器要求時自動設定。";
+"Separate settings for each device" = "為每部裝置個別設定";
 "Server" = "伺服器";
 "Server URL" = "伺服器網址";
 "Server not found. Check the address." = "找不到伺服器。請檢查位址。";
@@ -1135,7 +1140,7 @@
 "Song actions" = "歌曲操作";
 "Song names kept on this device so search works without a connection" = "在此裝置儲存歌名，無網路也能搜尋";
 "Songs" = "歌曲";
-"Songs above it are converted down, 88.2 kHz to 44.1, 96 kHz to 48. Kept per output device. Not while bit perfect is on" = "高於此值的歌曲會降頻：88.2 kHz 轉 44.1，96 kHz 轉 48。依輸出裝置儲存。位元完美開啟時無效";
+"Songs above the limit play at a lower sample rate." = "超過上限的歌曲會以較低的取樣率播放。";
 "Songs copied to nori" = "複製到 nori 的歌曲";
 "Songs play whole, one after another" = "歌曲完整播放，一首接一首";
 "Songs you download show here while they arrive, and for a while after." = "下載的歌曲會在下載時及之後一段時間顯示在這裡。";
@@ -1193,6 +1198,7 @@
 "Talking" = "說話";
 "Tap a band to edit it, or the curve to add one" = "輕觸頻段進行編輯，或輕觸曲線新增頻段";
 "Tap the curve to add a band" = "輕觸曲線新增頻段";
+"Target loudness" = "目標響度";
 "Test versions of the next release. They may have bugs" = "下個版本的測試版，可能有問題";
 "Text size" = "文字大小";
 "Thank you" = "謝謝";
@@ -1382,6 +1388,7 @@
 "Updating…" = "正在更新…";
 "Upright" = "直向時";
 "Use a sync server" = "使用同步伺服器";
+"Use floating point when supported." = "在支援的裝置上使用浮點音訊。";
 "Use the other" = "使用另一個版本";
 "Use this address on all devices?" = "在所有裝置上使用此位址？";
 "Use your own sync server" = "使用自己的同步伺服器";
@@ -1406,6 +1413,7 @@
 "Volume boost" = "音量增強";
 "Volume key step" = "音量鍵幅度";
 "Volume leveling" = "音量平衡";
+"Volume leveling and transitions still apply." = "音量平衡和歌曲轉場仍然有效。";
 "Waiting" = "等待中";
 "Waiting for %@" = "正在等待 %@";
 "Waiting for %@ to confirm…" = "正在等待 %@ 確認…";

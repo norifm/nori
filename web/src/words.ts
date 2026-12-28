@@ -754,7 +754,7 @@ export const W = localized({
     similarListenBrainz: "Similar music from ListenBrainz",
     compressor: "Compressor",
     replayGain: "Volume leveling",
-    loudnessLevel: "Level",
+    loudnessLevel: "Target loudness",
     volumeBoostDb: "Volume boost",
     headphoneSound: "Headphone sound",
     lyricsSweep: "Fill in words as they're sung",
@@ -801,6 +801,7 @@ export const W = localized({
   } as Record<string, string>,
   // The equalizer.
   equalizer: "Equalizer",
+  eqStatus: { On: "On", Off: "Off", NoProcessing: "EQ and effects bypassed" },
   supportTitle: "Support nori",
   supportLine: "nori is and always will be free.",
   supportAmount: "Amount",
@@ -902,7 +903,7 @@ export const W = localized({
     } as Record<string, string>,
     bypass: {
       BitPerfect: "Bit-perfect output plays the file untouched, so nothing here changes the sound.",
-      Output: "No processing on this output, so nothing here changes the sound.",
+      Output: "EQ and effects bypassed",
     } as Record<string, string>,
   },
   // The season.
