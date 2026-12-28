@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Build and verify desktop/CLI packages locally or on one native worker."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import os
 import platform
 import re
@@ -58,20 +60,29 @@ def macos_container(workspace, output, target_platform, jobs, package_only):
 def macos_cross_environment(target):
     """For Cargo on Linux, with macos-cc.sh on the PATH as macos-cc and macos-cxx and a macOS SDK in SDKROOT."""
     key = target.replace("-", "_")
+    ar = shutil.which("llvm-ar") or shutil.which("llvm-ar-20") or "llvm-ar"
     return {"NORI_MACOS_TARGET": target, f"CARGO_TARGET_{key.upper()}_LINKER": "macos-cc",
-            f"CC_{key}": "macos-cc", f"CXX_{key}": "macos-cxx", f"AR_{key}": "llvm-ar"}
+            f"CC_{key}": "macos-cc", f"CXX_{key}": "macos-cxx", f"AR_{key}": ar}
 
 
-def cross_macos(workspace, output, target_platform, jobs, package_only):
+def cross_macos(workspace, output, target_platform, jobs, package_only, target_dir=None, binaries=None, compile_into=None):
     arch = target_platform.split("-", 1)[1]
     target = f"{arch}-apple-darwin"
-    # The versions rustc targets on a Mac.
-    environment = dict(os.environ, RUSTC_WRAPPER="", MACOSX_DEPLOYMENT_TARGET="11.0" if arch == "aarch64" else "10.12",
+    # The versions rustc targets on a Mac. Preserve RUSTC_WRAPPER when set (e.g. tools/sccache.sh for -Zthreads=0
+    # on nori-desktop-ui).
+    environment = dict(os.environ, MACOSX_DEPLOYMENT_TARGET="11.0" if arch == "aarch64" else "10.12",
                        **macos_cross_environment(target))
-    binaries = Path(environment["CARGO_TARGET_DIR"]) / target / "dist"
+    resolved_target = Path(environment.get("CARGO_TARGET_DIR", target_dir or (workspace / "target"))).resolve()
+    environment["CARGO_TARGET_DIR"] = str(resolved_target)
+    built = resolved_target / target / "dist"
     if not package_only:
         run("cargo", "build", "--locked", "--profile", "dist", f"-j{jobs}", "--target", target,
             "-p", "nori-cli", "-p", "nori-desktop", cwd=workspace, env=environment)
+    if compile_into is not None:
+        for client in ("nori-cli", "nori-desktop"):
+            shutil.copy2(built / client, Path(compile_into) / client)
+        return
+    binaries = Path(binaries) if binaries else built
     version = re.search(r'^version = "([^"]+)"', (workspace / "Cargo.toml").read_text(), re.M).group(1)
     run(sys.executable, ROOT / "tools/host-release/package.py", "--binaries", binaries,
         "--version", version, "--system", "macos", "--arch", arch, "--output", output, env=environment)
@@ -80,8 +91,17 @@ def cross_macos(workspace, output, target_platform, jobs, package_only):
 
 def test_linux(workspace, jobs, environment):
     """The Mac's code is tested by the release's workspace tests; Linux's own (MPRIS, ALSA, X11) only here."""
-    run("cargo", "test", "--locked", f"-j{jobs}", "-p", "nori-cli", "-p", "nori-desktop", "-p", "nori-mpris",
-        "-p", "nori-output-cpal", "--", "--test-threads=1", cwd=workspace, env=environment)
+    extra = ["--config", environment["NORI_CARGO_CONFIG"]] if environment.get("NORI_CARGO_CONFIG") else []
+    if environment.get("NORI_SPLIT_DESKTOP_TEST") == "1":
+        # Test nori-desktop on its own first so its feature set matches checks.yml's desktop-test cache
+        # (unifying nori-cli features in the same invocation forces nori-desktop-ui and core crates to rebuild).
+        run("cargo", "test", "--locked", *extra, f"-j{jobs}", "-p", "nori-desktop", "--", "--test-threads=1",
+            cwd=workspace, env=environment)
+        run("cargo", "test", "--locked", *extra, f"-j{jobs}", "-p", "nori-cli", "-p", "nori-mpris",
+            "-p", "nori-output-cpal", "--", "--test-threads=1", cwd=workspace, env=environment)
+    else:
+        run("cargo", "test", "--locked", *extra, f"-j{jobs}", "-p", "nori-cli", "-p", "nori-desktop", "-p", "nori-mpris",
+            "-p", "nori-output-cpal", "--", "--test-threads=1", cwd=workspace, env=environment)
 
 
 def native(workspace, output, target_platform, jobs, test, package_only, target_dir, binaries=None, compile_into=None,
@@ -100,6 +120,12 @@ def native(workspace, output, target_platform, jobs, test, package_only, target_
         # Line tables in a PDB beside the executables, which ship without it: a hang's or a crash's minidump
         # from a user then names our functions (build/symbols, a CI artifact of its own).
         environment.update(CARGO_PROFILE_DIST_DEBUG="line-tables-only", CARGO_PROFILE_DIST_STRIP="none")
+    elif system == "linux" and not cross and shutil.which("ld.lld"):
+        triple_key = f"CARGO_TARGET_{arch.upper()}_UNKNOWN_LINUX_GNU_RUSTFLAGS"
+        existing = environment.get(triple_key, "").strip()
+        if "fuse-ld=" not in existing:
+            lld_flags = "-C link-arg=-fuse-ld=lld -C link-arg=-Wl,--icf=safe"
+            environment[triple_key] = f"{existing} {lld_flags}".strip()
     target_dir = Path(environment.get("CARGO_TARGET_DIR", target_dir)).resolve()
     environment["CARGO_TARGET_DIR"] = str(target_dir)
     target = None
@@ -113,19 +139,35 @@ def native(workspace, output, target_platform, jobs, test, package_only, target_
                             f"PKG_CONFIG_PATH_{variable}": f"/usr/lib/{gnu}/pkgconfig:/usr/share/pkgconfig"})
     cargo_target = ["--target", target] if target else []
     built = target_dir / target / "dist" if target else target_dir / "dist"
+    flatpak_prep = None
     if not package_only:
         if target and system == "macos":
             run("rustup", "target", "add", target)
         if test and system == "linux" and not cross:
             test_linux(workspace, jobs, environment)
-        # cargo-xwin brings Microsoft's SDK, and clang and lld in place of its compiler.
-        run("cargo", *(["xwin"] if windows_on_linux else []), "build", "--locked", "--profile", "dist", f"-j{jobs}", *cargo_target,
-            "-p", "nori-cli", "-p", "nori-desktop", cwd=workspace, env=environment)
+        # Overlap installing the Flatpak runtime with the Rust build.
+        if system == "linux" and compile_into is None and flatpak != "without" and shutil.which("flatpak"):
+            flatpak_prep = subprocess.Popen(
+                [sys.executable, str(ROOT / "tools/host-release/linux.py"), "--prepare-flatpak", "--arch", arch],
+                env=environment,
+            )
+        try:
+            # cargo-xwin brings Microsoft's SDK, and clang and lld in place of its compiler.
+            extra_config = ["--config", environment["NORI_CARGO_CONFIG"]] if environment.get("NORI_CARGO_CONFIG") else []
+            run("cargo", *(["xwin"] if windows_on_linux else []), "build", "--locked", *extra_config, "--profile", "dist", f"-j{jobs}", *cargo_target,
+                "-p", "nori-cli", "-p", "nori-desktop", cwd=workspace, env=environment)
+        except BaseException:
+            if flatpak_prep is not None:
+                flatpak_prep.terminate()
+                flatpak_prep.wait()
+            raise
         if system == "windows":
             symbols = Path(workspace) / "build" / "symbols"
             symbols.mkdir(parents=True, exist_ok=True)
             for client in ("nori-cli", "nori-desktop"):
                 shutil.copy2(built / (client.replace("-", "_") + ".pdb"), symbols)
+    if flatpak_prep is not None and flatpak_prep.wait() != 0:
+        raise subprocess.CalledProcessError(flatpak_prep.returncode, flatpak_prep.args)
     if compile_into is not None:
         for client in ("nori-cli", "nori-desktop"):
             name = client + (".exe" if system == "windows" else "")
@@ -138,10 +180,26 @@ def native(workspace, output, target_platform, jobs, test, package_only, target_
     if flatpak == "only":
         run(*linux, "--only", "flatpak", env=environment)
         return
-    run(sys.executable, ROOT / "tools/host-release/package.py", "--binaries", binaries,
-        "--version", version, "--arch", arch, "--output", output, env=environment)
-    if system == "linux":
-        run(*linux, *(["--only", "appimage"] if flatpak == "without" else []), env=environment)
+    if system == "linux" and flatpak == "with":
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            pkg_f = pool.submit(run, sys.executable, ROOT / "tools/host-release/package.py", "--binaries", binaries,
+                                "--version", version, "--arch", arch, "--output", output, env=environment)
+            app_f = pool.submit(run, *linux, "--only", "appimage", "--no-sums", env=environment)
+            fp_f = pool.submit(run, *linux, "--only", "flatpak", "--no-sums", env=environment)
+            for future in (pkg_f, app_f, fp_f):
+                future.result()
+        made = [output / f"nori-desktop-{version}-linux-{arch}.AppImage",
+                output / f"nori-desktop-{version}-linux-{arch}.flatpak"]
+        sums = output / f"SHA256SUMS-linux-{arch}"
+        existing = sums.read_text() if sums.exists() else ""
+        names = {p.name for p in made}
+        existing = "".join(line + "\n" for line in existing.splitlines() if line.split("  ", 1)[1] not in names)
+        sums.write_text(existing + "".join(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in made))
+    else:
+        run(sys.executable, ROOT / "tools/host-release/package.py", "--binaries", binaries,
+            "--version", version, "--arch", arch, "--output", output, env=environment)
+        if system == "linux":
+            run(*linux, "--only", "appimage", env=environment)
     run(sys.executable, ROOT / "tools/host-release/check.py", output, env=environment)
 
 
@@ -230,7 +288,8 @@ def main():
         for target_platform in selected:
             target_output = output / target_platform
             if args.cross_macos:
-                cross_macos(workspace, target_output, target_platform, args.jobs, args.package_only)
+                cross_macos(workspace, target_output, target_platform, args.jobs, args.package_only,
+                            target_dir, args.binaries, args.compile_into)
             elif target_platform in cross_platforms:
                 macos_container(workspace, target_output, target_platform, args.jobs, args.package_only)
             elif args.native or target_platform.startswith(("macos-", "windows-")):
