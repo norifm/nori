@@ -2156,6 +2156,8 @@ struct Inner {
     refused: HashMap<String, Refusal>,
     #[cfg(not(target_arch = "wasm32"))]
     door: Option<Door>,
+    /// What the platform is to announce of `door`: nothing while this device does not serve.
+    announced: Option<Announcement>,
     library: Vec<String>,
     catalogs: files::Catalogs,
     file_routes: HashMap<(String, Option<String>), i64>,
@@ -2950,6 +2952,10 @@ pub struct Remote {
     shelves: Mutex<shelves::Shelves>,
     /// Held through [`Remote::tell_readers`].
     telling: Mutex<()>,
+    /// Held through [`Remote::announce_door`].
+    announcing: Mutex<()>,
+    /// Whether the platform was last told to look for doors; held through [`Remote::browse_doors`].
+    browses: Mutex<bool>,
     /// Where the pollers, the time keeper and the sender run.
     tasks: Arc<dyn Tasks>,
     /// Wakes a door poller waiting to try again.
@@ -3296,21 +3302,38 @@ impl Remote {
     }
 
     fn set_serving(self: &Arc<Self>, on: bool) -> bool {
-        let (announce, browse) = {
+        {
             let mut i = self.inner.lock();
             if i.serving == on {
                 return false;
             }
-            let before = i.browsing();
             i.serving = on;
             i.unsaid = true;
-            (self.reopen_door(&mut i, on), (before != i.browsing()).then_some(i.browsing()))
-        };
-        if let Some(d) = &self.discovery {
-            d.announce(announce);
-            if let Some(on) = browse { d.browse(on); }
+            self.reopen_door(&mut i, on);
         }
+        self.announce_door();
+        self.browse_doors();
         true
+    }
+
+    /// Has the platform announce this device's door as it is now, or withdraw it. Read only once it is this
+    /// thread's turn: read before, a change made meanwhile could reach the platform first and be undone.
+    fn announce_door(&self) {
+        let Some(d) = &self.discovery else { return };
+        let _turn = self.announcing.lock();
+        let door = self.inner.lock().announced.clone();
+        d.announce(door);
+    }
+
+    /// Has the platform look for other doors, or stop, if it does not already; read in turn as
+    /// [`Self::announce_door`] does.
+    fn browse_doors(&self) {
+        let Some(d) = &self.discovery else { return };
+        let mut browses = self.browses.lock();
+        let on = self.inner.lock().browsing();
+        if std::mem::replace(&mut *browses, on) != on {
+            d.browse(on);
+        }
     }
 }
 
@@ -3355,22 +3378,17 @@ impl Remote {
     /// A device picker or jam screen is open: other devices' states, and nearby jams, are followed while
     /// on.
     pub fn watch(self: Arc<Self>, on: bool) {
-        let browse = {
+        {
             let mut i = self.inner.lock();
             if i.watching == on {
                 return;
             }
-            let before = i.browsing();
             i.watching = on;
-            let browse = i.browsing();
             if !i.watching && !i.active.discovering() {
                 i.end_peer_polls();
             }
-            (before != browse).then_some(browse)
-        };
-        if let (Some(d), Some(on)) = (&self.discovery, browse) {
-            d.browse(on);
         }
+        self.browse_doors();
         self.keep_polling();
     }
 
@@ -3383,21 +3401,17 @@ impl Remote {
 
     /// What shows the mirrored device here; [`Sight::Screen`] until said otherwise.
     pub fn sight(self: Arc<Self>, sight: Sight) {
-        let browse = {
+        {
             let mut i = self.inner.lock();
             if i.sight == sight {
                 return;
             }
-            let before = i.browsing();
             i.sight = sight;
-            (before != i.browsing()).then_some(i.browsing())
-        };
+        }
         if sight != Sight::Screen {
             self.clone().set_discovering(false);
         }
-        if let (Some(d), Some(on)) = (&self.discovery, browse) {
-            d.browse(on);
-        }
+        self.browse_doors();
         if self.me.kind == DeviceKind::Guest && self.inner.lock().guest.listen().is_none() {
             self.retime();
         } else {
@@ -4842,7 +4856,7 @@ impl Remote {
         });
         let profile = settings.with_prefs(|p| p.active_server_id.clone()).unwrap_or_default();
         let sends = Arc::new(Sends::default());
-        let remote = Arc::new(Remote { client, id, guest, id_lock: Mutex::new(id_lock), instance, me, player, shown, discovery, group, profile, room: Mutex::default(), inner: Mutex::new(Inner { next_id: instance.map_or(0, |n| n << 32), ..Inner::default() }), shelves: Mutex::default(), telling: Mutex::default(), tasks, retry: Notify::default(), library_ready: Notify::default(), timing: Notify::default(), cancel: Notify::default(), out: Mutex::new(Some(Outbox(sends.clone()))), #[cfg(not(target_arch = "wasm32"))] sends: sends.clone(), running: Arc::default(), follower: Mutex::default() });
+        let remote = Arc::new(Remote { client, id, guest, id_lock: Mutex::new(id_lock), instance, me, player, shown, discovery, group, profile, room: Mutex::default(), inner: Mutex::new(Inner { next_id: instance.map_or(0, |n| n << 32), ..Inner::default() }), shelves: Mutex::default(), telling: Mutex::default(), announcing: Mutex::default(), browses: Mutex::default(), tasks, retry: Notify::default(), library_ready: Notify::default(), timing: Notify::default(), cancel: Notify::default(), out: Mutex::new(Some(Outbox(sends.clone()))), #[cfg(not(target_arch = "wasm32"))] sends: sends.clone(), running: Arc::default(), follower: Mutex::default() });
         let me = Member { id: remote.id.clone(), name: remote.me.name.clone(), kind: remote.me.kind, state: None };
         let card = serde_json::to_value(&me).expect("a member serializes");
         let to = Outward { client: remote.client.clone(), group: remote.group.clone(), me, profile: remote.profile.clone(), tasks: remote.tasks.clone() };
@@ -5278,9 +5292,9 @@ impl Remote {
         Announcement { name: format!("nori-{}", self.id), port, txt: txt.into_iter().map(|(key, value)| Param { key, value }).collect() }
     }
 
-    /// Closes this device's door, and opens a new one while it serves; what is announced of it.
+    /// Closes this device's door, and opens a new one while it serves, for [`Self::announce_door`] to announce.
     #[cfg(not(target_arch = "wasm32"))]
-    fn reopen_door(self: &Arc<Self>, i: &mut Inner, serving: bool) -> Option<Announcement> {
+    fn reopen_door(self: &Arc<Self>, i: &mut Inner, serving: bool) {
         let hosting = i.hosted().is_some_and(|h| h.jam.room == LAN_JAM || h.door.is_some());
         if !hosting || i.door.is_none() {
             i.door = None;
@@ -5297,14 +5311,12 @@ impl Remote {
         if let Some(door) = i.door.as_ref().filter(|_| !i.catalogs.offered.is_empty()) {
             i.library = door_ips().into_iter().map(|ip| std::net::SocketAddr::new(ip, door.port()).to_string()).collect();
         }
-        i.door.as_ref().filter(|_| serving).map(|d| self.announcement(d.port()))
+        i.announced = i.door.as_ref().filter(|_| serving).map(|d| self.announcement(d.port()));
     }
 
     /// A browser opens no door.
     #[cfg(target_arch = "wasm32")]
-    fn reopen_door(self: &Arc<Self>, _: &mut Inner, _: bool) -> Option<Announcement> {
-        None
-    }
+    fn reopen_door(self: &Arc<Self>, _: &mut Inner, _: bool) {}
 
     #[cfg(not(target_arch = "wasm32"))]
     fn open_lan_jam(self: &Arc<Self>) -> Result<Option<String>, JamError> {
@@ -5765,34 +5777,29 @@ impl Remote {
     }
 
     fn set_discovering(self: Arc<Self>, on: bool) {
-        let browse = {
+        {
             let mut i = self.inner.lock();
             let on = on && self.me.kind != DeviceKind::Guest && !i.stopped && i.sight == Sight::Screen && matches!(i.active, Active::Here { .. }) && !i.playing.playing && !i.jams();
             if i.active.discovering() == on {
                 return;
             }
-            let before = i.browsing();
             i.active = Active::Here { discovering: on };
             if on {
                 i.end_door_poll();
                 self.cancel.notify();
             }
-            let browse = i.browsing();
             if !i.watching && !i.active.discovering() {
                 i.end_peer_polls();
             }
-            (before != browse).then_some(browse)
-        };
-        if let (Some(d), Some(on)) = (&self.discovery, browse) {
-            d.browse(on);
         }
+        self.browse_doors();
         self.follow_active();
         self.keep_polling();
     }
 
     /// Makes `to` the active device (None: this one), and follows it while it is another.
     fn set_active(self: &Arc<Self>, to: Option<String>, how: Becomes) {
-        let browse = {
+        {
             let mut i = self.inner.lock();
             i.handed_at_rev = None;
             if to.is_none() {
@@ -5806,7 +5813,6 @@ impl Remote {
             }
             let handed = !matches!(how, Becomes::Followed);
             let handed_at = to.as_deref().filter(|_| handed).and_then(|id| i.state_of(id)).map(|(s, _)| (s.instance, s.seq));
-            let before = i.browsing();
             let mirror = to.map(|id| {
                 let mut m = Mirrored { handed_at, ..i.mirror_of(id, self.now()) };
                 if let Becomes::HandedAs { id, mut state, at, by } = how {
@@ -5832,11 +5838,8 @@ impl Remote {
                 m
             });
             i.active.set_mirror(mirror);
-            (before != i.browsing()).then_some(i.browsing())
-        };
-        if let (Some(d), Some(on)) = (&self.discovery, browse) {
-            d.browse(on);
         }
+        self.browse_doors();
         self.retime();
         self.follow_active();
         self.keep_polling();
@@ -5958,19 +5961,17 @@ impl Remote {
             } else {
                 None
             };
-            to.map(|id| {
-                let before = i.browsing();
+            let discovered = to.is_some();
+            if let Some(id) = to {
                 i.active = Active::There(i.mirror_of(id, self.now()));
                 if !i.watching {
                     i.end_peer_polls();
                 }
-                (before != i.browsing()).then_some(i.browsing())
-            })
-        };
-        if let Some(browse) = discovered {
-            if let (Some(d), Some(on)) = (&self.discovery, browse) {
-                d.browse(on);
             }
+            discovered
+        };
+        if discovered {
+            self.browse_doors();
             self.retime();
             self.keep_polling();
         }
@@ -7082,7 +7083,7 @@ impl Remote {
     fn group_keyed(self: &Arc<Self>) {
         #[cfg(not(target_arch = "wasm32"))]
         self.reopen_access();
-        let (announce, lost) = {
+        let lost = {
             let mut i = self.inner.lock();
             // The profile can be unpaired while a LAN poll is asleep. Retire the
             // old doors now, keeping any already discovered under the new tag.
@@ -7094,17 +7095,15 @@ impl Remote {
                 i.file_routes.clear();
             }
             let serving = i.serving;
-            let announce = self.reopen_door(&mut i, serving);
+            self.reopen_door(&mut i, serving);
             #[cfg(not(target_arch = "wasm32"))]
             if let (Some(door), Some((state, _))) = (&i.door, &i.published) {
                 let state = DeviceState { library: i.library.clone(), ..state.clone() };
                 door.publish(i.catalogs.at_door(self.published_state(state)));
             }
-            (announce, lost)
+            lost
         };
-        if let Some(d) = &self.discovery {
-            d.announce(announce);
-        }
+        self.announce_door();
         self.tell_readers();
         if lost {
             self.library_ready.notify();
@@ -8109,6 +8108,67 @@ mod tests {
     pub(super) fn guest() -> Arc<Remote> {
         let (client, _) = crate::client::tests::client(crate::client::NetProfile { url: "http://test".into(), ..Default::default() });
         Remote::new(client, RemoteMe { name: "Guest".into(), kind: DeviceKind::Guest }, Arc::new(Quiet), Arc::new(Quiet), None, None)
+    }
+
+    /// What a platform announces and whether it looks. The next time it is told anything, another thread
+    /// changes it back before the platform is done with the first.
+    #[derive(Default)]
+    struct Overtaken {
+        announces: Mutex<Option<Announcement>>,
+        looks: Mutex<bool>,
+        change_back: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+        changing: Mutex<Option<std::thread::JoinHandle<()>>>,
+    }
+
+    impl Overtaken {
+        fn overtake(&self) {
+            let Some(change) = self.change_back.lock().take() else { return };
+            let (done, changed) = std::sync::mpsc::channel();
+            *self.changing.lock() = Some(std::thread::spawn(move || {
+                change();
+                let _ = done.send(());
+            }));
+            // One made to wait for this one's turn to end never answers here.
+            let _ = changed.recv_timeout(Duration::from_millis(200));
+        }
+    }
+
+    impl Discovery for Overtaken {
+        fn announce(&self, door: Option<Announcement>) {
+            self.overtake();
+            *self.announces.lock() = door;
+        }
+
+        fn browse(&self, on: bool) {
+            self.overtake();
+            *self.looks.lock() = on;
+        }
+    }
+
+    /// Two threads change this device at once: what the platform is told last is how it ends up. A phone
+    /// that began to serve while its group's key changed had its open door withdrawn.
+    #[test]
+    fn the_platform_is_told_the_latest_of_two_changes_last() {
+        let (client, _) = crate::client::tests::client(crate::client::NetProfile { url: "http://test".into(), ..Default::default() });
+        let sim = Arc::new(nori_tasks::Native::simulated("remote-discovery", 0).unwrap());
+        let platform = Arc::new(Overtaken::default());
+        let remote = Remote::with_tasks(client, RemoteMe { name: "Phone".into(), kind: DeviceKind::Phone }, Arc::new(Quiet), Arc::new(Quiet), Some(platform.clone()), None, sim);
+        remote.clone().sight(Sight::Nothing);
+        let after = |change: fn(Arc<Remote>), back: fn(Arc<Remote>)| {
+            let other = remote.clone();
+            *platform.change_back.lock() = Some(Box::new(move || back(other)));
+            change(remote.clone());
+            let changing = platform.changing.lock().take();
+            changing.expect("the platform was told").join().unwrap();
+            let port = platform.announces.lock().as_ref().map(|a| a.port);
+            assert_eq!(port, remote.inner.lock().door.as_ref().map(Door::port), "what is announced is the door that is open");
+            (port.is_some(), *platform.looks.lock())
+        };
+        assert_eq!(after(|r| r.group_keyed(), |r| r.serve(true)), (true, false), "it serves");
+        assert_eq!(after(|r| r.group_keyed(), |r| r.group_keyed()), (true, false), "its door opened anew twice");
+        assert_eq!(after(|r| r.group_keyed(), |r| r.serve(false)), (false, false), "it serves no more");
+        assert_eq!(after(|r| r.watch(true), |r| r.watch(false)), (false, false), "nothing asks for other devices");
+        remote.stop();
     }
 
     #[test]
