@@ -200,4 +200,4 @@ if __name__ == "__main__":
         raise SystemExit
     if not args.version:
         parser.error("--version is needed")
-    build(args.workspace, args.output, args.version, args.build, args.profile, args.library, args.objects)
+    build(args.workspace, args.output.resolve(), args.version, args.build, args.profile, args.library, args.objects)
