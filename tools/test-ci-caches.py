@@ -70,6 +70,16 @@ class CacheRetention(unittest.TestCase):
         keep = [entry(f"{kind}{age}", age) for kind in ("gradle-wrapper-zips-v2-", "apt-tree-ubuntu26-X64-a-2026121") for age in (1, 2, 3)]
         self.assertCountEqual(stale(sum(groups, []) + keep, now), [group[2] for group in groups])
 
+    def test_gradle_keeps_dependencies_for_core_debug_and_release_per_ref(self):
+        now = datetime.now(timezone.utc)
+        entries = []
+        for ref in ("refs/heads/master", "refs/heads/candidate/a"):
+            for age in range(4):
+                created = (now - timedelta(minutes=age)).isoformat()
+                entries.append(dict(ref=ref, key=f"gradle-dependencies-v2-{age}",
+                                    createdAt=created, lastAccessedAt=created))
+        self.assertCountEqual(stale(entries, now), [entries[3], entries[7]])
+
     def test_close_reclaims_only_that_pr_including_caches_managed_by_other_actions(self):
         now = datetime.now(timezone.utc)
         branch = "refs/pull/42/merge"
