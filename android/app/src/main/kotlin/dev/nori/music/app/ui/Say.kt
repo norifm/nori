@@ -315,6 +315,27 @@ class Say(private val r: Resources) {
         else -> r.getString(R.string.playlist_has_some, holds, asked)
     }
     val details: String = r.getString(R.string.details)
+    val seeMix = r.getString(R.string.mix_see)
+    val fullMix = r.getString(R.string.mix_full)
+    val zoomMix = r.getString(R.string.mix_zoom)
+    val followMix = r.getString(R.string.mix_follow)
+    val mixVolume = r.getString(R.string.settings_section_volume)
+    val mixBass = r.getString(R.string.mix_bass)
+    fun mixMove(move: dev.nori.music.ffi.queue.MixMove): Pair<String, String> {
+        val (title, info) = when (move) {
+            dev.nori.music.ffi.queue.MixMove.BLEND -> R.string.mix_blend to R.string.mix_blend_info
+            dev.nori.music.ffi.queue.MixMove.ROLL -> R.string.mix_roll to R.string.mix_roll_info
+            dev.nori.music.ffi.queue.MixMove.FILTER -> R.string.filter to R.string.mix_filter_info
+            dev.nori.music.ffi.queue.MixMove.ROLL_FILTER -> R.string.mix_roll_filter to R.string.mix_roll_filter_info
+            dev.nori.music.ffi.queue.MixMove.BASS_SWAP -> R.string.mix_swap to R.string.mix_swap_info
+            dev.nori.music.ffi.queue.MixMove.HANDOFF -> R.string.mix_handoff to R.string.mix_handoff_info
+            dev.nori.music.ffi.queue.MixMove.ECHO -> R.string.mix_echo to R.string.mix_echo_info
+            dev.nori.music.ffi.queue.MixMove.REVERB -> R.string.mix_reverb to R.string.mix_reverb_info
+            dev.nori.music.ffi.queue.MixMove.BRAKE -> R.string.mix_brake to R.string.mix_brake_info
+            dev.nori.music.ffi.queue.MixMove.LOOP -> R.string.mix_loop to R.string.mix_loop_info
+        }
+        return r.getString(title) to r.getString(info)
+    }
     val playlist: String = r.getString(R.string.playlist)
     val clearSelection: String = r.getString(R.string.clear_selection)
     val addedByYou: String = r.getString(R.string.added_by_you)

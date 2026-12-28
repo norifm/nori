@@ -59,6 +59,7 @@ pub(crate) static CLASS: Class = Class {
         native!(c"shownMs", c"(JI)J", shown_ms),
         native!(c"look", c"(J)V", look),
         native!(c"mixing", c"(J)Z", mixing),
+        native!(c"mixClock", c"(J)J", mix_clock),
         native!(c"mixOut", c"(JJJ)J", mix_out),
         native!(c"placeRuns", c"(J)Z", place_runs),
         native!(c"waiting", c"(J)Z", waiting),
@@ -1877,6 +1878,14 @@ extern "system" fn network_back(h: jlong) {
 extern "system" fn mixing(h: jlong) -> jboolean {
     nori_core::door::door_or(0, || {
         player(h).is_some_and(|p| p.engine.status_with(|s| s.mixing)) as jboolean
+    })
+}
+
+/// Outgoing queue index and song position in ms. A single status read across takeover.
+extern "system" fn mix_clock(h: jlong) -> jlong {
+    nori_core::door::door_or(-1, || {
+        let clock = player(h).and_then(|p| p.engine.status_with(nori_engine::Status::mix_clock));
+        clock.map_or(-1, |(index, ms)| ((index as jlong) << 32) | (ms.max(0) as u32 as jlong))
     })
 }
 

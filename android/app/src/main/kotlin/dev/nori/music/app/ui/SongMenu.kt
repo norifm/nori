@@ -34,6 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -602,10 +603,30 @@ private val PICKED_COVER = 40.dp
 @Composable
 fun TrackInfo(song: Song, actions: ActionsViewModel) {
     // Which rows there are, in what order and how each reads is nori-core's (`fmt::track_info`).
+    val state by actions.mixPlayer.collectAsStateWithLifecycle()
+    val mixing by actions.mixing.collectAsStateWithLifecycle()
+    val planned by actions.plannedMix.collectAsStateWithLifecycle()
+    var mix by remember(song.key) { mutableStateOf<ActionsViewModel.SongMix?>(null) }
+    var viewing by remember(song.key) { mutableStateOf(false) }
+    LaunchedEffect(song.key, state.index, state.queue, state.playingOn, state.jamGuest, mixing, planned) {
+        mix = actions.mixView(song)
+        if (mix == null) viewing = false
+    }
+    val shown = mix
+    if (viewing && shown != null) {
+        val back = { viewing = false }
+        androidx.activity.compose.BackHandler(onBack = back)
+        MixSheet(shown.view, actions, shown.live, state.advancing && !state.buffering, back)
+        return
+    }
     val rows = remember(song, say) { say.trackInfo(song) }
     val groups by produceState(emptyList<dev.nori.music.ffi.plugins.InfoGroup>(), song) { value = actions.pluginSongInfo(song) }
     val uri = androidx.compose.ui.platform.LocalUriHandler.current
-    DetailsSheet(rows) {
+    DetailsSheet(rows, before = {
+        if (shown != null) SheetGroup {
+            GroupRow(say.seeMix, { viewing = true }, icon = Iconoir.SineWave, chevron = true, divider = false)
+        }
+    }) {
         // Asked as the sheet opens: the plugins' lines come in under nori's own, never in place of them.
         AnimatedVisibility(groups.isNotEmpty(), enter = AppMotion.grow(), exit = ExitTransition.None) {
             Column {
@@ -624,9 +645,10 @@ fun TrackInfo(song: Song, actions: ActionsViewModel) {
 }
 
 @Composable
-internal fun DetailsSheet(rows: List<Pair<String, String>>, extra: @Composable () -> Unit = {}) {
+internal fun DetailsSheet(rows: List<Pair<String, String>>, before: @Composable () -> Unit = {}, extra: @Composable () -> Unit = {}) {
     Column(Modifier.nestedScroll(KeepUpwardDrags).verticalScroll(rememberScrollState(), overscrollEffect = null).windowInsetsPadding(gestureBarRoom)) {
         SheetTitle(say.details)
+        before()
         androidx.compose.foundation.text.selection.SelectionContainer {
             SheetGroup { rows.forEachIndexed { n, (label, value) -> InfoLine(label, value, divider = n < rows.lastIndex) } }
         }

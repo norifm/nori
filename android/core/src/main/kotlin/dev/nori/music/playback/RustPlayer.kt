@@ -86,6 +86,7 @@ internal object RustPlayerJni {
     /** The engine reads its output once, now. */
     @JvmStatic @CriticalNative external fun look(h: Long)
     @JvmStatic @CriticalNative external fun mixing(h: Long): Boolean
+    @JvmStatic @CriticalNative external fun mixClock(h: Long): Long
     @JvmStatic @CriticalNative external fun mixOut(h: Long, index: Long, durationMs: Long): Long
     @JvmStatic @CriticalNative external fun placeRuns(h: Long): Boolean
     @JvmStatic @CriticalNative external fun waiting(h: Long): Boolean
@@ -406,6 +407,10 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
     /** A song was measured: the mix out of this one is planned again, unless it is about to begin. */
     fun measured() = RustPlayerJni.measured(h)
     val mixing: Boolean get() = RustPlayerJni.mixing(h)
+    /** Outgoing queue index and its audible position in milliseconds, even after takeover. */
+    fun mixClock(): Pair<Int, Long>? = RustPlayerJni.mixClock(h).takeIf { it >= 0 }?.let {
+        (it ushr 32).toInt() to (it and 0xffffffffL)
+    }
     /** The mix planned out of song [index] on a seek bar over its [durationMs]; null for none, and while the
      *  engine still plays another song. */
     fun mixOut(index: Int, durationMs: Long): MixOnBar? = RustPlayerJni.mixOut(h, index.toLong(), durationMs).takeIf { it >= 0 }?.let { MixOnBar(Float.fromBits((it ushr 32).toInt()), Float.fromBits(it.toInt())) }

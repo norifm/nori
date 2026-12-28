@@ -1376,7 +1376,10 @@ pub struct App {
     /// The plugins' menu actions by `Card::kind` ([`MENU_KINDS`]).
     plugin_menus: [Vec<nori_plugins::MenuEntry>; 4],
     /// The song whose details are shown, for the plugins' lines that come after.
-    details_song: Option<String>,
+    details_song: Option<nori_core::ItemKey>,
+    mix_request: u64,
+    mix_source: Option<(usize, u64, bool, Option<nori_engine::MixSpan>)>,
+    mix_start: i64,
     /// The plugin's still sleeve being fetched for the song playing.
     sleeve: Option<Ticket>,
     /// The song playing's moving cover.
@@ -2166,6 +2169,9 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             setup: None,
             plugin_menus: Default::default(),
             details_song: None,
+            mix_request: 0,
+            mix_source: None,
+            mix_start: 0,
             sleeve: None,
             moving: None,
             full_seen: false,
@@ -7074,7 +7080,11 @@ impl App {
                 let rows = words::details(&one).into_iter().map(|(label, value)| Detail { label: label.into(), value: value.into(), link: SharedString::default() });
                 ui.set_details(ModelRc::new(VecModel::from(rows.collect::<Vec<_>>())));
                 ui.set_details_open(true);
-                self.details_song = Some(one.id.clone());
+                self.details_song = Some(nori_core::Keyed::key(&one));
+                self.mix_source = None;
+                ui.set_mix_open(false);
+                ui.set_mix_length(0);
+                self.mix_details();
                 if self.plugins_fill(nori_plugins::Place::SongInfo) {
                     let (host, tx) = (self.plugin_host().clone(), self.tx.clone());
                     nori_host::spawn("nori-plugin-info", move || tx.send(Msg::SongInfo { song: one.id.clone(), groups: nori_core::transport::block_on(host.song_info(one, crate::i18n_gen::language().into())) }));
@@ -7856,6 +7866,40 @@ impl App {
         self.mark_playing();
     }
 
+    /// Rebuild only when the local pair or its plan changes. Ignore a late
+    /// result after the sheet has opened on a different song.
+    fn mix_details(&mut self) {
+        let ui = self.ui();
+        if !ui.get_details_open() { return; }
+        let source = self.session.as_ref().filter(|_| matches!(self.playback, Playback::Here)).and_then(|s| {
+            let (index, live, span) = s.engine.status_with(|st| {
+                if let Some((i, _)) = st.mix_clock() { (Some(i), true, None) }
+                else { (st.index.filter(|_| st.mix_out.is_some()), false, st.mix_out) }
+            });
+            Some((index?, s.core.session.playlist(|p| p.rev()), live, span))
+        });
+        if source == self.mix_source { return; }
+        self.mix_source = source;
+        self.mix_request += 1;
+        let (Some((index, _, live, _)), Some(s), Some(song)) = (source, &self.session, self.details_song.clone()) else {
+            ui.set_mix_open(false);
+            ui.set_mix_length(0);
+            ui.set_mix_picture(Image::default());
+            return;
+        };
+        let (session, request, tx) = (s.core.session.clone(), self.mix_request, self.tx.clone());
+        nori_host::spawn("nori-mix-picture", move || {
+            let picture = session.mix_view(index as u32, song, live).and_then(crate::mix_view::Picture::draw).map(Box::new);
+            tx.send(Msg::MixPicture { request, picture });
+        });
+    }
+
+    fn mix_cursor(&self, ui: &AppWindow) {
+        let position = self.session.as_ref().and_then(|s| s.engine.status_with(nori_engine::Status::mix_clock));
+        let at = position.filter(|(i, _)| self.mix_source.is_some_and(|(from, ..)| from == *i));
+        ui.set_mix_live(at.map_or(-1, |(_, ms)| (ms - self.mix_start).clamp(0, ui.get_mix_length() as i64) as i32));
+    }
+
     /// Moves the seek bar on, and again when it next moves a step on screen or its labels a second, as
     /// Android's does (`nori_look::motion`).
     fn seek_step(&mut self) {
@@ -7868,6 +7912,10 @@ impl App {
         };
         let step = nori_look::motion::step_px(ui.global::<Motion>().get_reduced(), scale);
         let Some(wait) = nori_look::motion::wait_ms(at, ui.get_duration_ms() as i64, width * scale, self.pace, step) else { return };
+        let wait = if ui.get_details_open() && ui.get_mix_open() && ui.get_mixing() {
+            self.mix_cursor(&ui);
+            wait.min(if ui.global::<Motion>().get_reduced() { 200 } else { 33 })
+        } else { wait };
         let me = self.me.clone();
         self.tick.start(TimerMode::SingleShot, Duration::from_millis(wait as u64), move || me.with(|a| a.seek_step()));
     }
@@ -9589,9 +9637,22 @@ impl App {
                 self.plugins_shown();
                 self.say(&words::plugin_refused(&e), true);
             }
+            Msg::MixPicture { request, picture } => {
+                let ui = self.ui();
+                if request != self.mix_request || self.mix_source.is_none() || !ui.get_details_open() { return; }
+                if let Some(picture) = picture {
+                    self.mix_start = picture.view.start_ms;
+                    picture.show(&ui);
+                    self.mix_cursor(&ui);
+                } else {
+                    ui.set_mix_open(false);
+                    ui.set_mix_length(0);
+                    ui.set_mix_picture(Image::default());
+                }
+            }
             Msg::SongInfo { song, groups } => {
                 let ui = self.ui();
-                if !ui.get_details_open() || self.details_song.as_ref() != Some(&song) {
+                if !ui.get_details_open() || self.details_song.as_ref().map(|k| &k.id) != Some(&song) {
                     return;
                 }
                 let mut rows: Vec<Detail> = ui.get_details().iter().collect();
@@ -11961,6 +12022,10 @@ impl App {
         // A mirror can show Play while its stream is still opening. Both the
         // seek bar and lyrics wait for the first advancing clock.
         self.pace = now.pace;
+        if ui.get_details_open() {
+            self.mix_details();
+            self.mix_cursor(&ui);
+        }
         let ticks = !self.hidden && self.place_runs();
         if ticks && !self.tick.running() {
             self.seek_step();
@@ -20097,6 +20162,46 @@ pub(crate) mod tests {
         ui.global::<crate::PairSheet>().set_open(false);
         draw_frames(&ui);
         assert_eq!(pixel(&ui, plate.0, plate.1), ink(ui.global::<crate::Theme>().get_panel()), "and the page's plates the night's surface");
+    }
+
+    #[test]
+    fn see_mix_inspects_a_cue_and_can_follow_again_after_reopening() {
+        use i_slint_backend_testing::ElementHandle;
+        use nori_core::mix_view::{MixCue, MixLane, MixMove, MixView};
+        let ui = testing_window();
+        ui.show().unwrap();
+        ui.set_details_open(true);
+        let lane = |id: &str| MixLane {
+            song: Song::only_id(id.into()), bpm: 0, wave: vec![], upper: vec![],
+            volume: vec![0, 200], bass: vec![], filter: vec![],
+        };
+        let view = MixView {
+            outgoing: lane("a"), incoming: lane("b"), from_index: 0, from_seq: 1, to_seq: 2,
+            start_ms: 10_000, duration_ms: 14_000, beats_ms: vec![],
+            cues: vec![MixCue { at_ms: 7_000, action: MixMove::Handoff }],
+        };
+        let find = |name| ElementHandle::find_by_accessible_label(&ui, name).last();
+        let click = |name| click_middle(&ui, &find(name).unwrap_or_else(|| panic!("missing {name}")));
+        settled(&ui);
+        assert!(find("See mix").is_none());
+        crate::mix_view::Picture::draw(view).unwrap().show(&ui);
+        ui.set_mix_live(1000);
+        settled(&ui);
+        click("See mix");
+        assert!(ui.get_mix_open());
+        click("Handoff");
+        click("Follow mix");
+        assert!(find("Follow mix").is_none());
+        click("Full mix");
+        click("Zoom in");
+        click("Back");
+        assert!(ui.get_details_open() && !ui.get_mix_open());
+        click("See mix");
+        assert!(find("Handoff").is_some());
+        ui.set_details_open(false);
+        settled(&ui);
+        assert!(!ui.get_mix_open());
+        assert_eq!(ui.get_mix_picture().size().width, 0);
     }
 
     /// Saves the window as `name`.raw (its size, then RGBA) under NORI_DESKTOP_SHOTS, when set.
