@@ -642,9 +642,13 @@ pub fn voice_pick(ask: &VoiceAsk, found: &SearchResult, playlists: &[Playlist]) 
         VoiceFocus::Artist => artist_named().or_else(|| artists.first().map(|a| artist_folder_id(a))).map(VoicePick::Artist).unwrap_or(VoicePick::Nothing),
         VoiceFocus::Album => album_named().or_else(|| albums.first().map(|a| album_folder_id(a))).map(VoicePick::Album).unwrap_or(VoicePick::Nothing),
         VoiceFocus::Song => {
-            // The song named exactly first, the others found after it.
+            // The song named exactly first; among songs sharing that title, the one by the artist asked for
+            // (a title can belong to several artists — "Shine" by Collective Soul, Meat Puppets, Ugly Kid Joe).
             let (named, rest): (Vec<Song>, Vec<Song>) = songs.into_iter().partition(|s| same(&s.title, &term));
-            songs_found(named.into_iter().chain(rest).collect())
+            let (by_artist, titled): (Vec<Song>, Vec<Song>) = named
+                .into_iter()
+                .partition(|s| ask.artist.as_ref().is_some_and(|a| same(&s.artist, a)));
+            songs_found(by_artist.into_iter().chain(titled).chain(rest).collect())
         }
         VoiceFocus::Any => {
             if let Some(p) = playlist_named() {
@@ -769,6 +773,36 @@ mod tests {
         assert_eq!((q.songs.len(), q.index), (2, 1), "the picked entry moves up when a provider song is skipped");
         let albums = [Album { id: "1".into(), ..Default::default() }, Album { id: "2".into(), is_external: true, ..Default::default() }];
         assert_eq!(album_folders(&albums, None, 10).len(), 1);
+    }
+
+    #[test]
+    fn voice_song_takes_the_named_artist_when_titles_collide() {
+        let found = SearchResult {
+            songs: vec![
+                Song { id: "mp".into(), title: "Shine".into(), artist: "Meat Puppets".into(), ..Default::default() },
+                Song { id: "ukj".into(), title: "Shine".into(), artist: "Ugly Kid Joe".into(), ..Default::default() },
+                Song { id: "cs".into(), title: "Shine".into(), artist: "Collective Soul".into(), ..Default::default() },
+                song("other", "Other"),
+            ],
+            ..Default::default()
+        };
+        let ask = |artist: Option<&str>| VoiceAsk {
+            query: "Shine".into(),
+            focus: VoiceFocus::Song,
+            title: Some("Shine".into()),
+            artist: artist.map(str::to_string),
+            ..Default::default()
+        };
+        let VoicePick::Songs(songs) = voice_pick(&ask(Some("Collective Soul")), &found, &[]) else {
+            panic!("expected the songs found");
+        };
+        assert_eq!(songs[0].id, "cs", "the same title by the asked artist goes first");
+        assert_eq!(songs.len(), 4);
+        assert_eq!(songs[1].id, "mp", "the other same-titled songs follow in the server's order");
+        // With no artist named, the server's order is kept.
+        assert!(matches!(voice_pick(&ask(None), &found, &[]), VoicePick::Songs(s) if s[0].id == "mp"));
+        // An artist the results do not hold by that title changes nothing.
+        assert!(matches!(voice_pick(&ask(Some("Someone Else")), &found, &[]), VoicePick::Songs(s) if s[0].id == "mp"));
     }
 
     #[test]
