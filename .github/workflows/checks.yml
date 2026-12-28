@@ -86,7 +86,10 @@ jobs:
         # `tests` only names the job. A name of its own shows as its formula whenever the job is skipped.
         include: >-
           ${{ fromJSON((needs.changes.outputs.tests == '' || contains(needs.changes.outputs.tests, 'package(nori-engine)'))
-              && '[{"shard": 1, "tests": "engine"}, {"shard": 2, "tests": "binaries, integration, doctests"}, {"shard": 3, "tests": "library"}]'
+              && format('[{{"shard": 1, "tests": "engine"}},
+                          {{"shard": 2, "tests": "binaries, integration, doctests"}},
+                          {{"shard": 3, "tests": "library"}}{0}]',
+                  github.event_name != 'pull_request' && ', {"shard": 4, "tests": "workspace cache"}' || '')
               || '[{"shard": 1, "tests": "focused"}]') }}
     timeout-minutes: 45
     runs-on: ubuntu-26.04
@@ -108,12 +111,14 @@ jobs:
       - uses: ./.github/actions/cargo-cache
         with:
           name: workspace-test
-      - uses: taiki-e/install-action@v2
+      - if: matrix.shard != 4
+        uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
       - if: env.NORI_APT_PENDING == 'true'
         run: .github/actions/background.sh wait apt
       - id: producers
+        if: matrix.shard != 4
         env:
           SHARD: ${{ matrix.shard }}
           PLUGIN_INPUTS: &plugin-inputs ${{ hashFiles('crates/plugins/fixture/**', 'crates/plugins/src/testing.rs', 'crates/plugin-sdk/**', 'wit/**', '.cargo/**') }}
@@ -128,7 +133,7 @@ jobs:
           echo "plugins=plugin-fixture-rust-$target-$rust-$PLUGIN_INPUTS." >> "$GITHUB_OUTPUT"
       # Only integration tests generate audio samples.
       - id: audio
-        if: matrix.shard != 3
+        if: matrix.shard < 3
         uses: actions/cache/restore@v6
         with:
           path: target/test-fixtures/ffmpeg
@@ -136,6 +141,7 @@ jobs:
       # The plugin has its own lockfile. Reuse its wasm across workspace lockfile
       # changes. The test host checks Wasmtime compatibility before using compiled copies.
       - id: plugins
+        if: matrix.shard != 4
         uses: actions/cache/restore@v6
         with:
           path: |
@@ -145,7 +151,7 @@ jobs:
           restore-keys: ${{ steps.producers.outputs.plugins }}
       # Most programs come out the same as master's or this pull request's last ones, whose tests passed. A pull
       # request skips those. Master runs every test, and records what passed.
-      - if: strategy.job-total == 3 && github.event_name == 'pull_request'
+      - if: strategy.job-total > 1 && github.event_name == 'pull_request'
         uses: actions/cache/restore@v6
         with:
           path: ~/tested.json
@@ -160,12 +166,17 @@ jobs:
           SHARDS: ${{ strategy.job-total }}
         run: |
           workspace=(--workspace --exclude nori-desktop --exclude nori-desktop-ui)
+          # A full cache includes the other runners' tests. Build it alongside them on pushes.
+          if [[ $SHARD == 4 ]]; then
+            cargo test "${workspace[@]}" --no-run
+            exit 0
+          fi
           targets=()
           # --lib overrides test = false on the wasm-only library.
-          if [[ $SHARDS == 3 ]]; then export NORI_TESTED="$HOME/tested.json"; fi
+          if [[ $SHARDS -gt 1 ]]; then export NORI_TESTED="$HOME/tested.json"; fi
           if [[ $SHARD == 3 ]]; then
             targets=(--lib --exclude nori-web)
-          elif [[ $SHARDS == 3 ]]; then
+          elif [[ $SHARDS -gt 1 ]]; then
             targets=(--test engine)
             if [[ $SHARD == 2 ]]; then
               targets=(--bins)
@@ -176,32 +187,30 @@ jobs:
             fi
           fi
           TMPDIR=/dev/shm .github/actions/nextest.sh "${workspace[@]}" "${targets[@]}" --no-tests=pass ${TESTS:+-E "$TESTS"}
-          # The second runner handles the extra builds.
-          if [[ $SHARDS == 3 && $SHARD != 2 ]]; then exit 0; fi
-          # The default build also checks examples. Cache writers need all test binaries too.
-          if [[ $SHARDS == 3 && $GITHUB_EVENT_NAME == pull_request ]]; then
+          # Focused checks and the second runner also run doctests.
+          if [[ $SHARDS -gt 1 && $SHARD != 2 ]]; then exit 0; fi
+          # On pushes the cache build covers examples too.
+          if [[ $SHARDS -gt 1 && $GITHUB_EVENT_NAME == pull_request ]]; then
             cargo build "${workspace[@]}" --profile test --examples
-          elif [[ $SHARDS == 3 ]]; then
-            cargo test "${workspace[@]}" --no-run
           fi
           cargo test "${workspace[@]}" --doc
-      - if: "!cancelled() && strategy.job-total == 3"
+      - if: "!cancelled() && strategy.job-total > 1 && matrix.shard != 4"
         uses: actions/cache/save@v6
         with:
           path: ~/tested.json
           key: tested-rust${{ matrix.shard }}-${{ github.sha }}
-      - if: strategy.job-total == 1 || matrix.shard == 2
+      - if: strategy.job-total == 1 || matrix.shard == 4
         uses: ./.github/actions/cargo-cache-save
         with:
           # A focused run builds a part of the workspace.
-          complete: ${{ strategy.job-total == 3 }}
+          complete: ${{ strategy.job-total > 1 }}
       # A focused run would leave a partial, immutable cache for later full runs.
       - if: matrix.shard == 1 && needs.changes.outputs.tests == '' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/')) && steps.audio.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: target/test-fixtures/ffmpeg
           key: ${{ steps.audio.outputs.cache-primary-key }}
-      - if: needs.changes.outputs.tests == '' && steps.plugins.outputs.cache-hit != 'true' && (github.event_name == 'pull_request' || github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/'))
+      - if: matrix.shard != 4 && needs.changes.outputs.tests == '' && steps.plugins.outputs.cache-hit != 'true' && (github.event_name == 'pull_request' || github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/'))
         uses: actions/cache/save@v6
         with:
           path: |
