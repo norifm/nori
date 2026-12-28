@@ -1001,11 +1001,12 @@ impl TransitionPlan {
         self.duration_ms = to_ms;
     }
 
-    /// Whether both plans mix the same audio: equal but for `kind`, `reason`, `takeover_ms` and `tempo_ramp_beats`
-    /// (`tempo_ramp_ms` is what runs).
+    /// Only log text, display timing and the beat count of a ramp are
+    /// incidental. The kind also selects processing such as pickup
+    /// balancing, and the ramp runs for `tempo_ramp_ms`.
     pub fn sounds_same(&self, o: &TransitionPlan) -> bool {
         let TransitionPlan {
-            kind: _,
+            kind,
             reason: _,
             tempo_ramp_beats: _,
             takeover_ms: _,
@@ -1054,6 +1055,7 @@ impl TransitionPlan {
         } = self;
         (*out_start_ms, *in_start_ms, *duration_ms, *tempo_ramp_ms, *out_fade_start_ms, *out_fade_end_ms, *in_fade_start_ms, *in_fade_end_ms, *out_loop)
             == (o.out_start_ms, o.in_start_ms, o.duration_ms, o.tempo_ramp_ms, o.out_fade_start_ms, o.out_fade_end_ms, o.in_fade_start_ms, o.in_fade_end_ms, o.out_loop)
+            && *kind == o.kind
             && (*tempo_ratio, *keep_pitch, *fade_curve, *out_gain_db, *in_gain_db) == (o.tempo_ratio, o.keep_pitch, o.fade_curve, o.out_gain_db, o.in_gain_db)
             && *opening == o.opening
             && *fader_ride == o.fader_ride && *room_tail_ms == o.room_tail_ms
@@ -1146,6 +1148,20 @@ impl TransitionPlan {
     pub(crate) fn in_clocked_ms(&self) -> i64 {
         let before = self.repeats_ms() as f64 * self.tempo_ratio - self.in_start_ms as f64;
         if before <= 0.0 { 0 } else { self.wall_of_tempo(before, self.in_delay_ms.max(0) as f64).ceil() as i64 + 1 }
+    }
+
+    /// Source of the sound at `t_ms`, relative to the incoming cue. The
+    /// player repeats the first pass after stretching it. Song progress
+    /// stays put during each replay, but the sound starts over.
+    #[cfg(feature = "std")]
+    pub(crate) fn in_sample_ms(&self, t_ms: f64) -> f64 {
+        let Some(l) = self.in_loop else { return self.in_played_ms(t_ms) };
+        let delay = self.in_delay_ms.max(0) as f64;
+        let (elapsed, span) = (t_ms - delay, l.ms as f64);
+        if span > 0.0 && elapsed >= span && elapsed < span * (l.repeats as f64 + 1.0) {
+            return self.in_played_ms(delay + elapsed % span);
+        }
+        self.in_song_ms(t_ms)
     }
 
     /// The transition time at which the incoming song's `song_ms` past `in_start_ms` is heard; a moment of the
