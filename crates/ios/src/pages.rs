@@ -2131,7 +2131,7 @@ fn queue_json(s: &nori_host::session::Session) -> Value {
     }
     for section in v["sections"].as_array_mut().into_iter().flatten() {
         for row in section["items"].as_array_mut().into_iter().flatten() {
-            if row["i"].as_u64().is_some_and(|i| q.view.queued.contains(&(i as u32))) {
+            if row["i"].as_u64().is_some_and(|i| q.view.queued.binary_search(&(i as u32)).is_ok()) {
                 row["hand"] = json!(true);
             }
             if let Some(by) = row["i"].as_u64().and_then(|i| q.by.get(&(i as u32))) {
@@ -2710,11 +2710,11 @@ pub unsafe extern "C" fn nori_ios_mix_refresh(id: *const c_char) {
     })
 }
 
-/// Plays a random album (`albums` 1), or random songs. Blocks. The action's value is true when it
-/// plays, false when the request succeeded with no songs.
+/// Plays a random album (`albums` 1), or random songs. Blocks. The action's value is true when
+/// the library returned songs.
 #[no_mangle]
 pub extern "C" fn nori_ios_shuffle_library(albums: i32) -> *mut c_char {
-    nori_core::door::door(|| play_shuffled(|client| nori_core::transport::block_on(client.shuffle_library(albums != 0))))
+    nori_core::door::door(|| play_shuffled((albums == 0).then(Default::default)))
 }
 
 /// Plays random songs of those the Songs page's filter keeps. Blocks; answers as
@@ -2723,20 +2723,13 @@ pub extern "C" fn nori_ios_shuffle_library(albums: i32) -> *mut c_char {
 pub extern "C" fn nori_ios_shuffle_listed() -> *mut c_char {
     nori_core::door::door(|| {
         let only = narrowed(false);
-        play_shuffled(|client| nori_core::transport::block_on(client.shuffle_listed(only.favorites, only.filter)).map(|s| (s.songs, s.from)))
+        play_shuffled(Some((only.favorites, only.filter)))
     })
 }
 
-fn play_shuffled(draw: impl FnOnce(&nori_core::client::Client) -> nori_core::client::NetResult<(Vec<Song>, PageOrigin)>) -> *mut c_char {
-    let Some((client, _)) = server() else { return std::ptr::null_mut() };
-    match draw(&client) {
-        Ok((songs, _)) if songs.is_empty() => action(Ok(false)),
-        Ok((songs, from)) => with_session(|s| {
-            s.play(songs, 0, false, Some(from));
-            action(Ok(true))
-        }).unwrap_or(std::ptr::null_mut()),
-        Err(error) => action(Err::<bool, _>(error)),
-    }
+fn play_shuffled(listed: Option<(bool, nori_core::browse::LibraryFilter)>) -> *mut c_char {
+    let Some(play) = with_session(|s| s.pending_play()) else { return std::ptr::null_mut() };
+    action(nori_core::transport::block_on(play.shuffle(listed)).map(|n| n > 0))
 }
 
 /// Runs download entry `act` on list `list` ([`act_on`]).
