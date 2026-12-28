@@ -383,6 +383,21 @@ pub fn shared_link(id: &str) -> Option<&str> {
     id.strip_prefix(SHARED_PREFIX).filter(|link| !link.contains('#'))
 }
 
+/// The public sync relay, also named in settings, pairing codes and Jam invites.
+pub const NORI_SERVER: &str = "https://sync.nori.fm";
+
+/// Only the old HTTPS root is an alias. Paths, ports and other servers keep their own identity.
+pub fn current_relay(server: &str) -> &str {
+    if server.trim_end_matches('/') == "https://sync.norifm.com" { NORI_SERVER } else { server }
+}
+
+/// Upgrade a stored relay address without changing a self-hosted address.
+pub fn migrate_relay(server: &mut String) {
+    if current_relay(server) != server {
+        *server = NORI_SERVER.into();
+    }
+}
+
 /// The API key of a visitor's profile, of no source: it plays a public link where no profile is in use, and
 /// gives way to any that is saved.
 pub const VISITOR_KEY: &str = "nori-share";

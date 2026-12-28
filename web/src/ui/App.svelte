@@ -12,7 +12,8 @@
   import { untrack } from "svelte";
   import { ask, playerUp, boot, endWhenLeft, facts, lastCrash, onMovedAway, onPlayerUp, onRestart, onUnopened, takeOver } from "../rpc";
   import { folder, pick } from "../state/folder.svelte";
-  import { hostConfig, matchesRelay, publicApp, publicRelay } from "../state/hostConfig.svelte";
+  import { hostConfig, publicApp } from "../state/hostConfig.svelte";
+  import { jamForHost, nativeJam, publicRelay } from "../state/jamLinks";
   import { handOver } from "../state/handover";
   import { i18n, refreshLanguage } from "../state/i18n.svelte";
   import { readMotion } from "./motion";
@@ -325,14 +326,12 @@
         await sync.act("sync_cancel");
       }
     }
-    const params = new URLSearchParams(link.slice(link.indexOf("#") + 1));
-    const [target, extra] = params.getAll("s");
-    if (extra !== undefined || !matchesRelay(target, server) || !params.get("k") || !params.get("h")) {
+    if (!jamForHost(link, server, publicApp)) {
       failed = W.jamFailed({ kind: "invalidInvite" }, true);
     } else {
       try {
         // The installed app joins in this page's place; this page joins when the app did not take the link.
-        if (publicApp) await handOver("nori://jam?" + link.slice(link.indexOf("#") + 1));
+        if (publicApp) await handOver(nativeJam(link));
         const result = await remote.join(link, "");
         if (result === "joined") return showGuest();
         failed = result === "own" ? W.jamOwn : W.jamEnded;

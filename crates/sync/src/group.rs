@@ -64,6 +64,13 @@ pub(crate) mod key_text {
     }
 }
 
+/// Addresses saved before the move can also arrive from a device still on an older release.
+pub(crate) fn relay_address<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let mut server = String::deserialize(d)?;
+    nori_model::migrate_relay(&mut server);
+    Ok(server)
+}
+
 /// The group and this device's place in it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Group {
@@ -78,6 +85,7 @@ pub(crate) struct Group {
     #[serde(default)]
     pub departed: std::collections::BTreeSet<String>,
     /// The sync server every device of the group uses.
+    #[serde(deserialize_with = "crate::group::relay_address")]
     pub server: String,
     /// This device's id in the group, and its name.
     pub device: String,

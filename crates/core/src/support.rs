@@ -15,6 +15,14 @@ const SERVICE_URL: Option<&str> = option_env!("NORI_SUPPORT_URL");
 const PUBLISHABLE_KEY: Option<&str> = option_env!("NORI_STRIPE_KEY");
 const TIMEOUT_MS: u32 = 20_000;
 
+/// Older build configurations can still name the same live Worker at its previous address.
+fn service_base(url: &str) -> &str {
+    match url.trim_end_matches('/') {
+        "https://support.norifm.com" => "https://support.nori.fm",
+        other => other,
+    }
+}
+
 /// One payment or one payment a month.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
@@ -398,7 +406,7 @@ impl Client {
 
     async fn support_call<T: serde::de::DeserializeOwned>(&self, path: &str, body: serde_json::Value) -> NetResult<T> {
         let base = SERVICE_URL.filter(|u| !u.is_empty()).ok_or_else(|| NetError::Parse { reason: "this build has no support service".into() })?;
-        let request = Exchange { url: format!("{}/{path}", base.trim_end_matches('/')), json: Some(body.to_string()), timeout_ms: TIMEOUT_MS, ..Default::default() };
+        let request = Exchange { url: format!("{}/{path}", service_base(base)), json: Some(body.to_string()), timeout_ms: TIMEOUT_MS, ..Default::default() };
         let r = self.transport.send(request).await?;
         if !(200..300).contains(&r.status) {
             return Err(NetError::Http { status: r.status });
@@ -410,6 +418,14 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_old_public_support_service_moves() {
+        assert_eq!(service_base("https://support.norifm.com/"), "https://support.nori.fm");
+        for base in ["https://support.norifm.com/testing", "https://support.norifm.com.example", "http://localhost:8787"] {
+            assert_eq!(service_base(base), base);
+        }
+    }
 
     #[test]
     fn typed_amounts() {

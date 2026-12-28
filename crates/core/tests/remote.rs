@@ -2757,13 +2757,13 @@ fn a_jam_takes_requests_through_its_host() {
     assert_eq!(host.remote.jam_start(), JamStart::Hosting);
     assert_eq!(host.sim.run("started again", host.remote.clone().jam_open()).unwrap(), None, "one jam at a time");
 
-    let guest_of = |name: &str| {
-        let d = Device::guest(&relay, link.clone(), name);
+    let guest_of = |name: &str, invite: String| {
+        let d = Device::guest(&relay, invite, name);
         d.remote.clone().watch(true);
         d
     };
-    let gus = guest_of("Gus");
-    let dee = guest_of("Dee");
+    let gus = guest_of("Gus", link.replace("nori.fm", "norifm.com"));
+    let dee = guest_of("Dee", link.clone());
 
     let view = gus.until("the host's queue", |r| r.jam_view().filter(|v| v.queue.is_some() && v.members.len() == 3));
     assert!(!view.hosting);

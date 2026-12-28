@@ -462,5 +462,13 @@ fn a_backup_never_holds_the_pairing_and_a_restore_says_so() {
     assert!(!nori_sync::paired(&b.settings));
     assert!(!b.restore(&plain, "pw").unwrap().pairing_not_restored, "a device that was not paired");
     pair(b.settings.clone());
-    assert!(!b.restore(&paired, "pw").unwrap().pairing_not_restored, "this device's own pairing stays");
+    let own = b.settings.app_value("syncGroup").unwrap();
+    let mut legacy: Contents = serde_json::from_str(&contents).unwrap();
+    legacy.settings.insert("syncServer".into(), serde_json::json!({ "s": "https://sync.norifm.com/" }));
+    let file = seal::seal(&serde_json::to_vec(&legacy).unwrap(), "pw", CHEAP).unwrap();
+    let restored = b.restore(&file, "pw").unwrap();
+    assert!(!restored.pairing_not_restored, "this device's own pairing stays");
+    assert_eq!(b.settings.app_value("syncGroup").unwrap(), own);
+    assert_eq!(restored.settings.prefs.sync_server.as_deref(), Some(nori_sync::NORI_SERVER));
+    assert_eq!(b.settings.backed_up()["syncServer"]["s"], nori_sync::NORI_SERVER);
 }

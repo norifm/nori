@@ -53,12 +53,12 @@ pub fn is_passing_key(api_key: &str) -> bool {
 /// The app's own invite link, which Android opens nori with; the invite page hands the invite over as one.
 const APP_INVITE: &str = "nori://jam";
 
-/// The public service hosts the player and the relay at separate origins.
-pub const NORI_SERVER: &str = "https://sync.nori.fm";
+pub use nori_model::NORI_SERVER;
+use nori_model::current_relay;
 
 /// The old and current domains reach the same rooms, including for previously paired devices.
 pub fn is_public_server(server: &str) -> bool {
-    matches!(server.trim_end_matches('/'), NORI_SERVER | "https://sync.norifm.com")
+    current_relay(server).trim_end_matches('/') == NORI_SERVER
 }
 
 const NORI_APP: &str = "https://app.nori.fm";
@@ -108,7 +108,7 @@ pub enum Invite {
 /// server, the jam's key and the host's public key in the fragment, which a browser keeps out of
 /// requests and so out of access logs.
 pub fn invite_link(server: &str, key: &str, host: &str) -> String {
-    format!("{}{INVITE_PAGE}#s={}&k={}&h={}", link_pages(server), encode(server), encode(key), encode(host))
+    format!("{}{INVITE_PAGE}#s={}&k={}&h={}", link_pages(server), encode(current_relay(server)), encode(key), encode(host))
 }
 
 /// Where the pages a link opens are served for sync server `server`: nori's player for nori's own server,
@@ -120,7 +120,7 @@ pub fn link_pages(server: &str) -> &str {
 
 /// The same invite as the app's own link, which opens nori where the page cannot.
 pub fn app_invite(server: &str, key: &str, host: &str) -> String {
-    format!("{APP_INVITE}?s={}&k={}&h={}", encode(server), encode(key), encode(host))
+    format!("{APP_INVITE}?s={}&k={}&h={}", encode(current_relay(server)), encode(key), encode(host))
 }
 
 /// An app invitation for a LAN host without a web landing page: its door at each of `servers`, an older
@@ -144,7 +144,7 @@ pub fn parse_invite(link: &str) -> Option<Invite> {
         }
     };
     let all = |key: &'static str| query.split('&').filter_map(|kv| kv.split_once('=')).filter(move |(k, _)| *k == key).map(|(_, v)| decode(v));
-    let servers = all("s").collect::<Option<Vec<String>>>()?;
+    let mut servers = all("s").collect::<Option<Vec<String>>>()?;
     let key = all("k").next()??;
     let host = match all("h").next() {
         Some(host) => Some(host?),
@@ -154,7 +154,11 @@ pub fn parse_invite(link: &str) -> Option<Invite> {
         return None;
     }
     Some(match host {
-        Some(host) if !host.is_empty() && servers.len() == 1 => Invite::Sync { server: servers.into_iter().next()?, key, host },
+        Some(host) if !host.is_empty() && servers.len() == 1 => {
+            let mut server = servers.pop()?;
+            nori_model::migrate_relay(&mut server);
+            Invite::Sync { server, key, host }
+        }
         Some(_) => return None,
         None if key.starts_with("lan-") => Invite::Lan { doors: servers, invite: key },
         None => Invite::Relay,
@@ -300,7 +304,7 @@ mod tests {
         for (server, page) in [
             ("https://sync.nori.fm", "https://app.nori.fm"),
             ("https://sync.nori.fm/", "https://app.nori.fm"),
-            ("https://sync.norifm.com", "https://app.nori.fm"),
+            ("https://sync.norifm.com/private/", "https://sync.norifm.com/private"),
             ("https://example.com/nori/sync/", "https://example.com/nori/sync"),
             ("http://10.0.2.2:8080", "http://10.0.2.2:8080"),
         ] {
@@ -312,6 +316,16 @@ mod tests {
         }
         assert!(is_guest_key(&guest_key("abc")) && !is_guest_key("abc"));
         assert_ne!(new_id(), new_id());
+    }
+
+    #[test]
+    fn legacy_jam_links_use_the_current_relay_in_both_forms() {
+        let expected = Some(Invite::Sync { server: NORI_SERVER.into(), key: "K".into(), host: "H".into() });
+        let old = "https://sync.norifm.com/";
+        for (page, link) in [("https://app.nori.fm/jam#", invite_link(old, "K", "H")), ("nori://jam?", app_invite(old, "K", "H"))] {
+            assert_eq!(link, format!("{page}s=https%3A%2F%2Fsync.nori.fm&k=K&h=H"));
+            assert_eq!(parse_invite(&link.replace("nori.fm", "norifm.com")), expected);
+        }
     }
 
     #[test]

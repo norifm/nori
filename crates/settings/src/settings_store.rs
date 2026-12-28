@@ -216,6 +216,12 @@ impl SettingsStore {
                 db::rows_grouped(&tx, &crate::settings::server_db_id(&from), &crate::settings::server_db_id(&crate::settings::group_of_merged(&from)))?;
             }
             tx.commit()?;
+        } else if let Some(old @ PrefValue::Text { v }) = raw.get("syncServer") {
+            // Change only this row, and only if another client hasn't changed it since we read it.
+            if nori_model::current_relay(v.trim()) != v.trim() {
+                let current = PrefValue::Text { v: nori_model::NORI_SERVER.into() };
+                c.execute("UPDATE settings SET value=?1 WHERE key='syncServer' AND value=?2", params![to_json(&current), to_json(old)])?;
+            }
         }
         if legacy {
             migrate_profiles(&c)?;
@@ -227,7 +233,10 @@ impl SettingsStore {
     /// Replaces the settings with what `make` makes of them and queues the write. Returns the effect
     /// bits, or None when nothing changed.
     fn edit(&mut self, make: impl FnOnce(&StoredPrefs) -> StoredPrefs) -> Option<u32> {
-        let prefs = make(&self.prefs);
+        let mut prefs = make(&self.prefs);
+        if let Some(server) = &mut prefs.sync_server {
+            nori_model::migrate_relay(server);
+        }
         if prefs == self.prefs {
             return None;
         }
@@ -1142,6 +1151,17 @@ mod tests {
         write(&mut s.db.lock(), &StoredPrefs { crossfade_sec: 4, ..s.prefs.clone() }).unwrap();
         drop(s);
         assert_eq!(open(&dir).prefs.crossfade_sec, 4);
+    }
+
+    #[test]
+    fn legacy_relay_is_migrated_on_open() {
+        let old = "https://sync.norifm.com/";
+        let current = "https://sync.nori.fm";
+        let mut raw = save(&StoredPrefs::default());
+        raw.insert("syncServer".into(), PrefValue::Text { v: old.into() });
+        let (prefs, saved) = open_old("settings-relay", &raw);
+        assert_eq!(prefs.sync_server.as_deref(), Some(current));
+        assert_eq!(saved["syncServer"], PrefValue::Text { v: current.into() });
     }
 
     #[test]
