@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Build nori's macOS WidgetKit extension (NoriWidgets.appex) and WidgetCenter reload bridge."""
+"""Build nori's macOS WidgetKit extension (NoriWidgets.appex) and WidgetCenter reload bridge.
+
+With Xcode on a Mac, or on Linux in the image of tools/host-release/Dockerfile.macos."""
 import argparse
 import os
 import platform
@@ -7,6 +9,7 @@ import plistlib
 import runpy
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -19,9 +22,28 @@ HOST_DIR = HERE / "Host"
 HOST_SRC = HOST_DIR / "WidgetHost.swift"
 ICON_SRC = ROOT / "docs" / "brand" / "nori-macos.png"
 FONTS_DIR = ROOT / "android" / "app" / "src" / "main" / "res" / "font"
+METADATA = HERE / "Metadata.appintents"
+LINUX = platform.system() == "Linux"
+
+sys.path.insert(0, str(ROOT / "tools/host-release"))
+import apple  # noqa: E402
+
+
+def swiftc() -> list[str]:
+    return apple.swiftc() if LINUX else ["xcrun", "swiftc"]
+
+
+def sign(path: Path, entitlements: Path | None = None) -> None:
+    if LINUX:
+        apple.sign(path, entitlements)
+        return
+    extra = ["--entitlements", str(entitlements)] if entitlements else []
+    subprocess.run(["codesign", "--force", "--sign", "-", *extra, str(path)], check=True)
 
 
 def find_developer_dir() -> Path:
+    if LINUX:
+        return Path("/")
     env = os.environ.get("DEVELOPER_DIR")
     if env and (Path(env) / "Platforms/MacOSX.platform").exists():
         return Path(env)
@@ -33,6 +55,8 @@ def find_developer_dir() -> Path:
 
 
 def macos_sdk(dev_dir: Path) -> Path:
+    if LINUX:
+        return Path(os.environ["SDKROOT"])
     env = {**os.environ, "DEVELOPER_DIR": str(dev_dir)}
     out = subprocess.check_output(["xcrun", "--sdk", "macosx", "--show-sdk-path"], text=True, env=env).strip()
     return Path(out)
@@ -57,7 +81,7 @@ def build_bridge(dev_dir: Path, sdk: Path, arch: str, output_dir: Path) -> Path:
     out_dylib.parent.mkdir(parents=True, exist_ok=True)
     target = f"{arch}-apple-macos14.0"
     subprocess.run([
-        "xcrun", "swiftc",
+        *swiftc(),
         "-emit-library",
         "-parse-as-library",
         "-O",
@@ -70,12 +94,17 @@ def build_bridge(dev_dir: Path, sdk: Path, arch: str, output_dir: Path) -> Path:
         str(BRIDGE_SRC), str(SOURCES_DIR / "WidgetCommand.swift"),
         "-o", str(out_dylib),
     ], check=True, env=env)
-    subprocess.run(["codesign", "--force", "--sign", "-", str(out_dylib)], check=True)
+    sign(out_dylib)
     return out_dylib
 
 
 def build_icon(dest: Path) -> None:
-    """Build nori.icns from the macOS brand PNG using sips and iconutil."""
+    """Build nori.icns from the macOS brand PNG using sips and iconutil, or Pillow on Linux."""
+    if LINUX:
+        from PIL import Image
+        with Image.open(ICON_SRC) as image:
+            image.save(dest, format="ICNS")
+        return
     with tempfile.TemporaryDirectory(prefix="nori-widget-icon-") as tmp:
         iconset = Path(tmp) / "nori.iconset"
         iconset.mkdir()
@@ -107,7 +136,7 @@ def build_host(dev_dir: Path, sdk: Path, arch: str, version: str, output_dir: Pa
     target = f"{arch}-apple-macos14.0"
     binary = macos_dir / "NoriWidgetHost"
     subprocess.run([
-        "xcrun", "swiftc",
+        *swiftc(),
         "-parse-as-library",
         "-O",
         "-target", target,
@@ -135,14 +164,15 @@ def build_host(dev_dir: Path, sdk: Path, arch: str, version: str, output_dir: Pa
     # Build and sign the WidgetKit extension inside PlugIns before signing the host app.
     build_appex(dev_dir, sdk, arch, version, plugins_dir)
 
-    subprocess.run(["codesign", "--force", "--sign", "-", str(host)], check=True)
+    sign(host)
     return host
 
 
 def verify_extension_entrypoint(binary: Path, arch: str, env: dict[str, str]) -> None:
     """Ensure LC_MAIN points at Foundation's _NSExtensionMain stub, not Swift's _main."""
+    otool = ["llvm-otool-20"] if LINUX else ["xcrun", "otool"]
     load_cmds = subprocess.check_output(
-        ["xcrun", "otool", "-l", "-arch", arch, str(binary)], text=True, env=env
+        [*otool, "-l", "-arch", arch, str(binary)], text=True, env=env
     )
     in_main = False
     entryoff = None
@@ -155,7 +185,7 @@ def verify_extension_entrypoint(binary: Path, arch: str, env: dict[str, str]) ->
     assert entryoff is not None, f"missing LC_MAIN in {binary}"
     entry_addr = f"0x{0x100000000 + entryoff:016x}"
     stubs = subprocess.check_output(
-        ["xcrun", "otool", "-Iv", "-arch", arch, str(binary)], text=True, env=env
+        [*otool, "-Iv", "-arch", arch, str(binary)], text=True, env=env
     )
     matched = [line.strip() for line in stubs.splitlines() if entry_addr in line]
     assert any("_NSExtensionMain" in line for line in matched), (
@@ -200,7 +230,7 @@ def build_appex(dev_dir: Path, sdk: Path, arch: str, version: str, output_dir: P
         ]))
 
         subprocess.run([
-            "xcrun", "swiftc",
+            *swiftc(),
             "-module-name", "NoriWidgets",
             "-parse-as-library",
             "-whole-module-optimization",
@@ -224,6 +254,7 @@ def build_appex(dev_dir: Path, sdk: Path, arch: str, version: str, output_dir: P
             "-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks",
             "-Xlinker", "-rpath", "-Xlinker", "@executable_path/../../../../Frameworks",
             *[str(s) for s in sources],
+            *([str(apple.runtime(target, sdk, tmp_path))] if LINUX else []),
             "-o", str(binary),
         ], check=True, env=env)
         verify_extension_entrypoint(binary, arch, env)
@@ -252,6 +283,11 @@ def build_appex(dev_dir: Path, sdk: Path, arch: str, version: str, output_dir: P
                 "--no-app-shortcuts-localization",
             ], check=True, env=env)
             assert (resources_dir / "Metadata.appintents").is_dir(), "missing Metadata.appintents"
+        else:
+            shutil.copytree(METADATA, resources_dir / "Metadata.appintents")
+        if "NORI_WRITE_INTENTS" in os.environ:  # tools/iphone.sh compiled
+            shutil.copytree(resources_dir / "Metadata.appintents", METADATA, dirs_exist_ok=True)
+        apple.check_intents(const_path, METADATA)
 
     # Copy Nori Seasons fonts (Literata + Inter).
     for font_name in ("literata.ttf", "inter.ttf"):
@@ -265,11 +301,7 @@ def build_appex(dev_dir: Path, sdk: Path, arch: str, version: str, output_dir: P
     (appex / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
 
     # Sign the extension with App Sandbox entitlement (works with ad-hoc or Developer ID).
-    subprocess.run([
-        "codesign", "--force", "--sign", "-",
-        "--entitlements", str(HERE / "NoriWidgets.entitlements"),
-        str(appex),
-    ], check=True)
+    sign(appex, HERE / "NoriWidgets.entitlements")
     return appex
 
 

@@ -104,9 +104,11 @@ struct LyricsPanel: View {
     }
 }
 
+private struct CoverFliesKey: EnvironmentKey { static var defaultValue: Bool { false } }
+
 extension EnvironmentValues {
     /// The cover is on its way between the sleeve and the lyrics' small one.
-    @Entry var coverFlies = false
+    var coverFlies: Bool { get { self[CoverFliesKey.self] } set { self[CoverFliesKey.self] = newValue } }
 }
 
 /// The lyrics found for a song, as the library gives them.

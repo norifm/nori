@@ -2,7 +2,9 @@
 # Builds the iPhone app (iphone/, docs/developers/iphone.md) with Xcode and XcodeGen.
 #
 #   tools/iphone.sh sim           # nori.app for a simulator; prints its path
-#   tools/iphone.sh ipa           # build/iphone/nori-iphone-<version>.ipa, which AltStore signs again
+#   tools/iphone.sh ipa           # build/iphone/nori-iphone-<version>.ipa, which AltStore signs again;
+#                                 # on Linux, or with NORI_IPHONE_DOCKER=1, without Xcode, in Docker
+#   tools/iphone.sh compiled      # iphone/Compiled and the Mac widgets' intents, which only Xcode makes, for Linux
 #   tools/iphone.sh source        # build/iphone/altstore.json, the AltStore source for that .ipa
 #   tools/iphone.sh lib sim|ios   # the Rust library alone
 #   tools/iphone.sh swift sim|ios # the app alone, over the library built last
@@ -16,6 +18,15 @@ export NORI_BUILD="${NORI_BUILD:-$(git rev-list --count HEAD)}"
 # What About says the app is made of, by version: "symphonia=0.6.1 rusqlite=0.40.2 …".
 NORI_LIBRARIES=$(awk -F'"' '/^name = "(symphonia|rusqlite|rustfft)"$/ { name = $2; getline; printf "%s=%s ", name, $2 }' Cargo.lock)
 export NORI_LIBRARIES
+if [ "${1:-}" = ipa ] && { [ "$(uname)" != Darwin ] || [ -n "${NORI_IPHONE_DOCKER:-}" ]; }; then
+  mkdir -p "$out"
+  docker build --build-arg "NORI_UID=$(id -u)" --build-arg "NORI_GID=$(id -g)" \
+    -f tools/host-release/Dockerfile.macos -t nori-macos-build tools/host-release
+  exec docker run --rm --init -v "$PWD:/workspace:ro" -v "$PWD/$out:/output" -v nori-macos-cache:/cache \
+    --env CARGO_HOME=/cache/cargo --env CARGO_TARGET_DIR=/cache/target --env NORI_SUPPORT_URL --env NORI_STRIPE_KEY \
+    --workdir /workspace nori-macos-build python3 tools/host-release/iphone.py --workspace /workspace --output /output \
+    --version "$NORI_VERSION" --build "$NORI_BUILD" --profile "${NORI_IPHONE_PROFILE:-dist}"
+fi
 # Xcode's own command line, wherever xcode-select points.
 if ! xcodebuild -version > /dev/null 2>&1; then export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer; fi
 command -v xcodegen > /dev/null || { echo "iphone: needs XcodeGen (brew install xcodegen)" >&2; exit 1; }
@@ -78,10 +89,23 @@ ipa() {
   echo "$file"
 }
 
+# What the builds on Linux take from Xcode: the asset catalog and the intents' metadata.
+compiled() {
+  local app into=iphone/Compiled widgets
+  app=$(product ios)
+  cp "$app/Assets.car" "$app"/AppIcon*.png "$into/"
+  cp "$app"/Metadata.appintents/* "$into/app/Metadata.appintents/"
+  cp "$app"/PlugIns/noriWidgets.appex/Metadata.appintents/* "$into/widgets/Metadata.appintents/"
+  python3 tools/host-release/iphone.py --stamp
+  widgets=$(mktemp -d "${TMPDIR:-/tmp}/nori-widgets.XXXXXX")
+  NORI_WRITE_INTENTS=1 python3 macos/Widgets/build.py --output "$widgets"
+}
+
 case "${1:-}" in
   sim) lib sim; swift sim ;;
   ipa) lib ios; swift ios; ipa ;;
+  compiled) lib ios; swift ios; compiled ;;
   source) python3 tools/altstore.py "$out/nori-iphone-$NORI_VERSION.ipa" "$out/altstore.json" ;;
   lib | swift) "$1" "${2:-sim}" ;;
-  *) sed -n '2,9s/^# \{0,1\}//p' "$0"; exit 2 ;;
+  *) sed -n '2,11s/^# \{0,1\}//p' "$0"; exit 2 ;;
 esac

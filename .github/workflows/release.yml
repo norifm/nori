@@ -14,10 +14,6 @@ on:
         description: Leave the release as a draft
         type: boolean
         default: true
-      macos_on_linux:
-        description: Build Mac packages in Docker on Linux (Mac execution tests skipped)
-        type: boolean
-        default: false
 permissions:
   contents: read
 env:
@@ -64,7 +60,6 @@ jobs:
     secrets: inherit
     with:
       source: ${{ needs.resolve.outputs.sha }}
-      macos_on_linux: ${{ inputs.macos_on_linux }}
       sign: ${{ inputs.publish }}
   # The core for each ABI on its own runner, side by side: each is a whole-program optimized build of its own.
   android-rust:
@@ -189,27 +184,13 @@ jobs:
           if-no-files-found: ignore
   iphone:
     needs: resolve
-    timeout-minutes: 45
-    runs-on: macos-26
-    env:
-      RUSTC_WRAPPER: ''
-      CARGO_INCREMENTAL: '0'
+    timeout-minutes: 60
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.resolve.outputs.sha }}
           fetch-depth: 0
-      - name: Install Rust and XcodeGen
-        run: |
-          rustup update stable --no-self-update
-          rustup default stable
-          rustup target add aarch64-apple-ios
-          brew install --quiet xcodegen
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: iphone-ios
-          cache-bin: false
-          save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: Build iPhone app and AltStore source
         env:
           GH_TOKEN: ${{ github.token }}

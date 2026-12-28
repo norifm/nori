@@ -65,8 +65,9 @@ if __name__ == "__main__":
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--version", required=True)
+    parser.add_argument("--arch", choices=("aarch64", "x86_64"), help="the binary's, if not this machine's")
     args = parser.parse_args()
-    arch = {"arm64": "aarch64", "x86_64": "x86_64"}[platform.machine()]
+    arch = args.arch or {"arm64": "aarch64", "aarch64": "aarch64", "x86_64": "x86_64"}[platform.machine()]
     artifact = package(args.binary, args.output, args.version, arch)
     sums = args.output / f"SHA256SUMS-macos-{arch}"
     existing = sums.read_text() if sums.exists() else ""

@@ -3,6 +3,7 @@
 import argparse
 from datetime import datetime, timezone
 import hashlib
+import os
 import platform
 import plistlib
 import shutil
@@ -17,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 def verify_signature(binary, app=None):
     data = binary.read_bytes()
     magic, cpu, _, kind, commands = struct.unpack_from("<5I", data)
-    assert magic == 0xFEEDFACF and cpu in (0x1000007, 0x100000C) and kind == 2, "macOS executable"
+    assert magic == 0xFEEDFACF and cpu in (0x1000007, 0x100000C) and kind in (2, 6), "macOS executable or library"
     at = 32
     signature = None
     for _ in range(commands):
@@ -55,7 +56,7 @@ def verify_signature(binary, app=None):
 
 
 def sign(path):
-    command = ["codesign", "--force", "--sign", "-"] if platform.system() == "Darwin" else ["rcodesign", "sign"]
+    command = ["codesign", "--force", "--sign", "-"] if platform.system() == "Darwin" else ["rcodesign", "sign", *(["--shallow"] if path.is_dir() else [])]
     subprocess.run([*command, str(path)], check=True)
     if platform.system() != "Darwin":
         binary = path / "Contents/MacOS/nori" if path.is_dir() else path
@@ -131,13 +132,12 @@ def bundle(binary, directory, version, arch=None):
         "LSMinimumSystemVersion": "11.0",
         "LSApplicationCategoryType": "public.app-category.music", "NSHighResolutionCapable": True,
         "NSBluetoothAlwaysUsageDescription": "Plugins control the Bluetooth devices they are made for, such as headphones.",
-    }
-    if platform.system() == "Darwin":
         # Pairing codes and jam invitations: crates/desktop/src/macos_links.rs takes them.
-        info["CFBundleURLTypes"] = [{"CFBundleURLName": "dev.nori.desktop.links", "CFBundleURLSchemes": ["nori"]}]
+        "CFBundleURLTypes": [{"CFBundleURLName": "dev.nori.desktop.links", "CFBundleURLSchemes": ["nori"]}],
+    }
     (app / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
     shutil.copy2(ROOT / "LICENSE", resources / "LICENSE")
-    if platform.system() == "Darwin":
+    if platform.system() == "Darwin" or "NORI_SWIFT_RESOURCES" in os.environ:
         widget_builder = ROOT / "macos/Widgets/build.py"
         if widget_builder.is_file():
             import tempfile

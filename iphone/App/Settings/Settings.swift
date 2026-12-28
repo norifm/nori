@@ -110,9 +110,11 @@ struct SettingsScroll<Content: View>: View {
     }
 }
 
+private struct SoughtKey: EnvironmentKey { static var defaultValue: String { "" } }
+
 extension EnvironmentValues {
     /// The title of the setting searched for, which its page goes to and shows.
-    @Entry var sought = ""
+    var sought: String { get { self[SoughtKey.self] } set { self[SoughtKey.self] = newValue } }
 }
 
 /// The wash over the setting searched for, going once it was seen.

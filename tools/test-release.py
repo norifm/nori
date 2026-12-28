@@ -753,6 +753,17 @@ class MacosWidgetPackaging(unittest.TestCase):
             self.assertEqual(app["widget_arch"](arm), "arm64")
             self.assertEqual(app["widget_arch"](x64), "x86_64")
 
+    def test_compiled_iphone_catalog_is_current(self):
+        with patch.object(sys, "path", [str(ROOT / "tools/host-release"), *sys.path]):
+            iphone = runpy.run_path(str(ROOT / "tools/host-release/iphone.py"))
+        self.assertEqual((ROOT / "iphone/Compiled/catalog.sha256").read_text(), iphone["catalog"](ROOT),
+                         "Assets.xcassets changed: run tools/iphone.sh compiled on a Mac")
+
+    def test_swift_needs_no_macros_of_xcodes(self):
+        for folder in ("iphone", "macos/Widgets/Sources"):
+            for path in (ROOT / folder).rglob("*.swift"):
+                self.assertNotRegex(path.read_text(), r"@Entry\b|#Preview\b", f"{path}: Linux builds this without Xcode")
+
     def test_widget_builder_finds_bundled_fonts_and_icons(self):
         builder = runpy.run_path(str(ROOT / "macos/Widgets/build.py"))
         self.assertTrue((builder["FONTS_DIR"] / "literata.ttf").is_file())

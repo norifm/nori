@@ -641,7 +641,7 @@ several pointer frames at once to check that a slow redraw preserves their timin
 The rendering tests need a GPU:
 
 ```sh
-cargo test -p nori-desktop compositor::tests:: -- --nocapture                         # macOS, Metal
+tools/check.sh rust -p nori-desktop compositor                                       # macOS, Metal
 DISPLAY=:0 cargo test -p nori-desktop layers_resize_without_losing_pixels_or_blur -- --ignored  # Linux
 DISPLAY=:0 cargo test -p nori-desktop a_queue_glide_redraws_every_frame -- --ignored          # Linux
 ```
