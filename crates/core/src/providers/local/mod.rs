@@ -498,6 +498,23 @@ mod tests {
     }
 
     #[test]
+    fn a_local_genre_lists_albums_tagged_by_their_songs() {
+        let dir = TempDir::new("local-genre-albums");
+        put(&dir, "Hits/01.flac", &flac(660.0, &["TITLE=Up", "ARTIST=Cy", "ALBUM=Hits", "GENRE=Jazz; Fusion"], None));
+        put(&dir, "Hits/02.flac", &flac(770.0, &["TITLE=Down", "ARTIST=Di", "ALBUM=Hits", "GENRE=Jazz; fusion"], None));
+        put(&dir, "First/01.flac", &flac(440.0, &["TITLE=Opening", "ARTIST=Ann", "ALBUM=First", "GENRE=Jazz"], None));
+        let c = opened(&dir, Arc::new(nori_local::Disk::folders()));
+        block(c.sync_library()).unwrap();
+
+        let genres = block(c.browse_children("genres".into(), 0, 100));
+        let fusion = genres.folders.into_iter().find(|f| f.title.eq_ignore_ascii_case("Fusion")).unwrap();
+        assert_eq!(fusion.songs, Some(2));
+        let albums = |id: String| block(c.browse_children(id, 0, 100)).folders.into_iter().map(|f| f.title).collect::<Vec<_>>();
+        assert_eq!(albums(fusion.id), ["Hits"]);
+        assert_eq!(albums("genre:Jazz".into()), ["First", "Hits"]);
+    }
+
+    #[test]
     fn a_folder_reads_as_a_library() {
         let dir = TempDir::new("local-library");
         library(&dir);
