@@ -157,11 +157,9 @@
   }
   /* The desktop's Home: the first row 22 px under the title, or 40 under the card to carry on. */
   @media (min-width: 720px) {
-    :global(.page-head) + :global(.reads) + .shelf > :global(.section-title) {
-      padding-top: 6px;
-    }
+    :global(.page-head) + :global(.reads) + .shelf > :global(.section-title),
     :global(.offer) + .shelf > :global(.section-title) {
-      padding-top: 14px;
+      padding-top: 6px;
     }
   }
 </style>

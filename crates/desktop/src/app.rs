@@ -1934,6 +1934,7 @@ fn wear_stage(ui: &AppWindow) {
     let motion = ui.global::<Motion>();
     motion.set_move(stage.move_ms.into());
     motion.set_fade_in(stage.fade_ms.into());
+    motion.set_fade_out(stage.fade_out_ms.into());
     motion.set_page(stage.page_ms.into());
     motion.set_page_shift(stage.page_shift);
 }
@@ -14606,6 +14607,72 @@ pub(crate) mod tests {
         }
         assert_eq!(ui.get_support_thanked(), -1, "the thanks ended");
         assert!(ui.get_support_landed(), "the seal was carried to its place");
+    }
+
+    #[test]
+    fn continue_finishes_its_exit_before_the_shelf_rises_and_returns_centered() {
+        use slint::platform::{PointerEventButton::Left, WindowEvent::*};
+        i_slint_backend_testing::init_no_event_loop();
+        let (ui, _) = home_section(960.0, ShelfShape::Cards, Some(3));
+        let weak = ui.as_weak();
+        ui.on_dismiss_offer(move || weak.unwrap().set_offer_shown(false));
+        let shelf = || items(&ui, ShelfShape::Cards)[0].1;
+        let center = || {
+            let plate = i_slint_backend_testing::ElementHandle::find_by_element_id(&ui, "AppWindow::plate").next().unwrap();
+            let (at, size) = (plate.absolute_position(), plate.size());
+            (at.x + size.width / 2.0, at.y + size.height / 2.0)
+        };
+        let top = shelf();
+        ui.set_offer_shown(true);
+        settle_home();
+        let below = shelf();
+        let start = center();
+        assert!(below > top);
+        let stage = nori_core::stage::stage();
+        let advance = |ms: i32| {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(ms as u64));
+            slint::platform::update_timers_and_animations();
+        };
+        // A short drag returns. A longer one continues in the same direction after release.
+        for dx in [32.0, 210.0, -210.0, 0.0] {
+            ui.set_offer_shown(true);
+            settle_home();
+            assert_eq!(center(), start);
+            if dx == 0.0 {
+                ui.set_offer_shown(false);
+            } else {
+                let position = slint::LogicalPosition::new(start.0, start.1);
+                ui.window().dispatch_event(PointerPressed { position, button: Left });
+                let position = slint::LogicalPosition::new(position.x + dx, position.y);
+                ui.window().dispatch_event(PointerMoved { position });
+                assert!((center().0 - start.0 - dx).abs() < 1.0);
+                ui.window().dispatch_event(PointerReleased { position, button: Left });
+                if dx == 32.0 {
+                    settle_home();
+                    assert!(ui.get_offer_shown());
+                    assert_eq!(center(), start);
+                    continue;
+                }
+            }
+            advance(0);
+            assert_eq!(shelf(), below);
+            advance(stage.fade_out_ms / 2);
+            assert_eq!(shelf(), below);
+            if dx == 0.0 {
+                assert_eq!(center(), start);
+            } else {
+                assert!((center().0 - start.0) * dx.signum() > dx.abs());
+            }
+            advance(stage.move_ms / 2);
+            assert!(top < shelf() && shelf() < below);
+            settle_home();
+            assert_eq!(shelf(), top);
+        }
+        ui.global::<Motion>().set_reduced(true);
+        ui.set_offer_shown(true);
+        assert_eq!(center(), start);
+        ui.set_offer_shown(false);
+        assert_eq!(shelf(), top);
     }
 
     #[test]

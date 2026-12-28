@@ -9,6 +9,7 @@
   import { W } from "../words";
   import Cover from "./Cover.svelte";
   import Icon from "./Icon.svelte";
+  import { foldAfterFade, go } from "./motion";
 
   type Offer = { songs: Song[]; index: number; positionMs: number };
   let offer = $state.raw<Offer | null>(null);
@@ -60,9 +61,9 @@
 
 {#if offer && song}
   {@const o = offer}
-  <div class="offer">
+  <div class="offer" out:foldAfterFade>
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div class="continue" onclick={() => void take(o)} id="continue">
+  <div class="continue" out:go onclick={() => void take(o)} id="continue">
     <div class="art"><Cover src={song.cover} radius="0px" /></div>
     <div class="words">
       <span class="label">{W.continueLabel}</span>
@@ -192,7 +193,8 @@
       display: grid;
       grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
       column-gap: var(--grid-gap);
-      margin-bottom: 24px;
+      /* Include the extra space above the first shelf in the collapsing slot. */
+      margin-bottom: 32px;
       padding-top: 5px;
     }
     .continue {
