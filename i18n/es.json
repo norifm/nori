@@ -3231,6 +3231,10 @@
     "Only recent account history is available. Time is estimated from known song lengths.": "Solo está disponible el historial reciente de la cuenta. El tiempo se estima con la duración conocida de las canciones.",
     "Sign in to download your library.": "Inicia sesión para descargar tu biblioteca.",
     "Sign in to see listening history across devices.": "Inicia sesión para ver el historial de todos tus dispositivos.",
-    "This source doesn’t share listening history across devices.": "Esta fuente no comparte el historial de escucha entre dispositivos."
+    "This source doesn’t share listening history across devices.": "Esta fuente no comparte el historial de escucha entre dispositivos.",
+    "All devices in both groups, including offline devices, will get access to synced profiles and shared sign-ins.": "Todos los dispositivos de ambos grupos, incluso los que estén sin conexión, tendrán acceso a los perfiles sincronizados y a los datos de inicio de sesión compartidos.",
+    "Merge device groups with %1$s?": "¿Unir los grupos de dispositivos con %1$s?",
+    "Merge device groups with %@?": "¿Unir los grupos de dispositivos con %@?",
+    "enter merge · esc cancel": "intro unir · esc cancelar"
   }
 }

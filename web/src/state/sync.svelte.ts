@@ -29,7 +29,7 @@ export type SyncView = {
   code?: string;
   /** The code to type beside `code`'s QR, as `K7M-2QX-9HD`. */
   short?: string | null;
-  join?: { name: string; words: string[] };
+  join?: { name: string; words: string[]; merge?: boolean };
   waiting?: string;
   confirm?: { name: string; profiles: number; leaves: number | null; words: string[]; asksKeepCopy: boolean };
   reason?: string;

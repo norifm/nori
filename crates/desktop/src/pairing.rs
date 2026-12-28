@@ -88,6 +88,13 @@ impl Sheet {
     pub fn shown(&mut self, view: &PairingView) -> Shown {
         let waiting = |line: &str| Shown { stage: WAITING, line: line.into(), ..Shown::default() };
         match (self.role, view) {
+            (_, PairingView::Merge { name, words: said, .. }) => Shown {
+                stage: JOIN,
+                question: words::merge_groups(name),
+                leaves: words::merge_groups_detail().into(),
+                code_words: said.join(" "),
+                ..Shown::default()
+            },
             (_, PairingView::Confirm { confirmation: c }) => {
                 Shown {
                     stage: CONFIRM,
@@ -127,6 +134,7 @@ impl Sheet {
             Role::Show => 0,
             Role::Take => 1,
         });
+        g.set_merge_action(if matches!(view, PairingView::Merge { .. }) { words::merge().into() } else { Default::default() });
         g.set_stage(shown.stage);
         g.set_qr(self.qr.1.clone());
         g.set_link(shown.link.into());

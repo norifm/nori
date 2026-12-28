@@ -1073,6 +1073,8 @@ export global PairSheet {
     callback copy();
     callback take(string);
     callback nearby-picked(int);
+    in property <string> merge-action;
+    callback merge-groups(string);
     callback confirm(bool);
     callback join();
     callback restart();
@@ -22398,7 +22400,7 @@ export component AppWindow inherits Window {
                 horizontal-alignment: center;
             }
             // The confirmation on the device with the profiles: whom it leaves, under the question.
-            if PairSheet.stage == 3 && PairSheet.leaves != "": Wrapped {
+            if PairSheet.leaves != "": Wrapped {
                 text: PairSheet.leaves;
                 color: Theme.dim;
                 font-size: 13px;
@@ -22539,8 +22541,11 @@ export component AppWindow inherits Window {
                     clicked => { PairSheet.confirm(PairSheet.keep); }
                 }
                 if PairSheet.stage == 6: Capsule {
-                    text: PairSheet.words.join;
-                    clicked => { PairSheet.join(); }
+                    text: PairSheet.merge-action != "" ? PairSheet.merge-action : PairSheet.words.join;
+                    clicked => {
+                        if (PairSheet.merge-action != "") { PairSheet.merge-groups(PairSheet.code-words); }
+                        else { PairSheet.join(); }
+                    }
                 }
                 if PairSheet.stage == 4 || PairSheet.stage == 5: Capsule {
                     text: PairSheet.words.done;

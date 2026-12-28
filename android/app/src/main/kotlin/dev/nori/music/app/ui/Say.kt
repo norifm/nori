@@ -1579,6 +1579,8 @@ class Say(private val r: Resources) {
     val syncSectionNearby: String get() = r.getString(R.string.sync_section_nearby)
     val syncStarting: String get() = r.getString(R.string.sync_starting)
     val syncConfirmWords: String get() = r.getString(R.string.sync_confirm_words)
+    fun syncMergeGroupsTitle(name: String): String = r.getString(R.string.sync_merge_groups_title, name)
+    val syncMergeGroupsDetail: String get() = r.getString(R.string.sync_merge_groups_detail)
     fun syncJoinTitle(name: String): String = r.getString(R.string.sync_join_title, name)
     val syncJoinAction: String get() = r.getString(R.string.sync_join_action)
     fun syncWaitingFor(name: String): String = r.getString(R.string.sync_waiting_for, name)

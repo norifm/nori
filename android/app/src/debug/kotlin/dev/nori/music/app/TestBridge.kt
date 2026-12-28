@@ -187,6 +187,7 @@ private fun syncCheck(nori: dev.nori.music.Nori, arg: String, value: String, con
         "take" -> "take ${sync.pairTake(value, dev.nori.music.ffi.sync.Came.LINK, name)}"
         "confirm" -> { sync.pairConfirm(value == "keep"); pairing() }
         "join" -> { sync.pairJoin(); pairing() }
+        "merge-groups" -> { sync.pairMerge(value); pairing() }
         "state" -> "state ${sync.state()}"
         "devices" -> "devices " + sync.devices().joinToString(",") { "${it.name}:${if (it.online) "online" else "offline"}" }
         "profiles" -> "profiles " + nori.settings.value.servers.joinToString(",") { it.name }

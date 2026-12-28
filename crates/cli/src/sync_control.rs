@@ -108,6 +108,10 @@ fn run(data: &Path, name: String, reach: Reach) -> Result<(), String> {
                 syncing.pair_confirm(rest.first() == Some(&"keep"));
                 pairing(&syncing.pairing())
             }
+            ["merge-groups", a, b, c] => {
+                syncing.pair_merge(format!("{a} {b} {c}"));
+                pairing(&syncing.pairing())
+            }
             ["join"] => {
                 syncing.pair_join();
                 pairing(&syncing.pairing())
@@ -586,6 +590,7 @@ fn pairing(view: &PairingView) -> String {
     match view {
         PairingView::Code { link, short: Some(short) } => format!("pairing Code {link} {short}"),
         PairingView::Code { link, short: None } => format!("pairing Code {link}"),
+        PairingView::Merge { name, words, .. } => format!("pairing Merge {} {name}", words.join(" ")),
         PairingView::Join { name, words } => format!("pairing Join {} {name}", words.join(" ")),
         other => format!("pairing {other:?}"),
     }

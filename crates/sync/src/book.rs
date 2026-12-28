@@ -326,8 +326,28 @@ impl Book {
                 }
             }
         }
-        self.removed.clear();
+        self.enter_group();
         self
+    }
+
+    /// Deletions and ordering decisions belong only to the group that made them.
+    fn enter_group(&mut self) {
+        self.removed.clear();
+        self.order = None;
+    }
+
+    /// The two groups chose to combine their current profiles. A profile still in this
+    /// group explicitly supersedes a deletion the other group made while they were apart.
+    pub(crate) fn merge_group(&mut self, deleted: &std::collections::BTreeMap<String, Stamp>, by: &str) {
+        self.enter_group();
+        for (id, stamp) in deleted {
+            let Some(i) = self.records.iter().position(|r| !r.off && r.shared.id == *id) else { continue };
+            self.seen(stamp);
+            let restored = self.next(by);
+            let profile = &mut self.records[i].shared;
+            profile.base = bases([stamp.clone()].into_iter().chain(profile.as_base()));
+            profile.stamp = restored;
+        }
     }
 
     /// [`Book::notice`] as sync starts. Settings a repair lost, or that no longer decode, hold none of the

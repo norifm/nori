@@ -219,8 +219,14 @@ struct PairPage: View {
             PushedTitle(Say.syncPair)
             VStack(alignment: .leading, spacing: 16) {
                 if let c = p["confirm"] as? [String: Any] { confirm(c) } else if let j = p["join"] as? [String: Any] {
-                    question(Say.syncJoinTitle(j["name"] as? String ?? ""), j["words"] as? [String] ?? [])
-                    Pill(title: Say.syncJoinAction, wide: true) { nori_ios_sync_join() }
+                    let name = j["name"] as? String ?? ""
+                    let words = j["words"] as? [String] ?? []
+                    let merge = j["merge"] as? Bool == true
+                    question(merge ? Say.syncMergeGroupsTitle(name) : Say.syncJoinTitle(name), words)
+                    if merge { Text(Say.syncMergeGroupsDetail).type(15) }
+                    Pill(title: merge ? Say.syncMerge : Say.syncJoinAction, wide: true) {
+                        if merge { nori_ios_sync_merge_groups(words.joined(separator: " ")) } else { nori_ios_sync_join() }
+                    }
                     Pill(title: Say.cancel, filled: false, wide: true) { nori_ios_sync_cancel(); dismiss() }
                 } else if let w = p["waiting"] as? String { HStack(spacing: 12) { ProgressView(); Text(Say.syncWaitingFor(w)).type(16) } } else {
                     if s.gives {

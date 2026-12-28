@@ -168,6 +168,8 @@ enum Say {
         profiles == 0 ? "\(syncPair) · \(name)" : profiles == 1 ? LF("Give %@ your sign-ins for 1 profile?", name) : LF("Give %@ your sign-ins for %lld profiles?", name, profiles)
     }
     static var syncConfirmWords: String { L("Same words on the other screen?") }
+    static func syncMergeGroupsTitle(_ name: String) -> String { LF("Merge device groups with %@?", name) }
+    static var syncMergeGroupsDetail: String { L("All devices in both groups, including offline devices, will get access to synced profiles and shared sign-ins.") }
     static func syncJoinTitle(_ name: String) -> String { LF("Join %@’s devices?", name) }
     static var syncJoinAction: String { L("Join") }
     static func syncWaitingFor(_ name: String) -> String { LF("Waiting for %@ to confirm…", name) }

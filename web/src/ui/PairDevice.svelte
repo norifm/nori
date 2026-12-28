@@ -140,12 +140,14 @@
           <button type="button" class="pill small" id="pair-confirm" onclick={() => void sync.act("sync_confirm", keep)}>{W.syncPairAction}</button>
         </div>
       {:else if v?.pairing === "Join" && v.join}
-        <h3 id="pair-join-title">{W.syncJoinTitle(v.join.name)}</h3>
-        <p class="words" id="pair-words">{v.join.words.join("  ")}</p>
+        {@const j = v.join}
+        <h3 id="pair-join-title">{j.merge ? W.syncMergeGroupsTitle(j.name) : W.syncJoinTitle(j.name)}</h3>
+        {#if j.merge}<p>{W.syncMergeGroupsDetail}</p>{/if}
+        <p class="words" id="pair-words">{j.words.join("  ")}</p>
         <p class="sub check">{W.syncConfirmWords}</p>
         <div class="buttons">
           <button type="button" class="pill small quiet" onclick={close}>{W.cancel}</button>
-          <button type="button" class="pill small" id="pair-join" onclick={() => void sync.act("sync_join")}>{W.syncJoinAction}</button>
+          <button type="button" class="pill small" id="pair-join" onclick={() => j.merge ? void sync.act("sync_merge_groups", j.words.join(" ")) : void sync.act("sync_join")}>{j.merge ? W.syncMerge : W.syncJoinAction}</button>
         </div>
       {:else if v?.pairing === "Waiting" && v.waiting}
         <p class="sub" id="pair-waiting">{W.syncWaitingFor(v.waiting)}</p>

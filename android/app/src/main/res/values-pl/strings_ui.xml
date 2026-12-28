@@ -1366,6 +1366,8 @@
         <item quantity="many">Przekazać „%1$s” dane logowania do %2$d profili?</item>
         <item quantity="other">Przekazać „%1$s” dane logowania do %2$d profili?</item>
     </plurals>
+    <string name="sync_merge_groups_title">Połączyć grupy urządzeń z %1$s?</string>
+    <string name="sync_merge_groups_detail">Wszystkie urządzenia z obu grup, także te offline, uzyskają dostęp do synchronizowanych profili i udostępnionych danych logowania.</string>
     <string name="sync_join_title">Dołączyć do urządzeń: %1$s?</string>
     <string name="sync_join_action">Dołącz</string>
     <string name="sync_waiting_for">Czekam, aż %1$s potwierdzi…</string>

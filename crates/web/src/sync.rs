@@ -250,6 +250,10 @@ pub(crate) fn state(sync: &Syncing, settings: &Settings, kinds: nori_core::remot
             v["code"] = link.into();
             v["short"] = short.into();
         }
+        PairingView::Merge { name, words, .. } => {
+            v["pairing"] = "Join".into();
+            v["join"] = json!({ "name": name, "words": words, "merge": true });
+        }
         PairingView::Join { name, words } => {
             v["pairing"] = "Join".into();
             v["join"] = json!({ "name": name, "words": words });

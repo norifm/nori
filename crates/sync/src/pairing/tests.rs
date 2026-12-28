@@ -128,7 +128,7 @@ fn a_reveal_of_another_key_than_the_one_committed_to_is_refused() {
         _ => None,
     }) else { panic!("a nonce") };
     let nonce = crate::keys::bytes32(&nonce).unwrap();
-    let swapped = serde_json::to_vec(&Revealed { key: Lock::new().key().text(), name: "Pixel".into() }).unwrap();
+    let swapped = serde_json::to_vec(&Revealed { merge: false, key: Lock::new().key().text(), name: "Pixel".into() }).unwrap();
     let sealed = code.lock.seal(&swapped, &reveal_info(&code.meeting, &code.lock, &nonce), None).unwrap();
     pixel.send(&code.meeting, To::Everyone, Meet::Reveal { sealed: b64(&sealed) }.bytes());
     assert!(matches!(&join_steps(&mac, &mut joining, Duration::ZERO)[..], [JoinStep::Refused(PairingRefused::Tampered)]));

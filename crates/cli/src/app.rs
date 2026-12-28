@@ -358,6 +358,7 @@ pub enum SyncCmd {
     Confirm { keep: bool },
     /// Yes to joining the group of the device that took this computer's code.
     Join,
+    MergeGroups(String),
     /// Stops the pairing under way, or forgets how the last one ended.
     Cancel,
     /// A pairing sheet opened or closed: devices waiting nearby are looked for while it is open.
@@ -8331,8 +8332,9 @@ impl App {
                 self.cmds.push(Cmd::Sync(SyncCmd::Confirm { keep }));
             }
             (Stage::Confirm { asks_keep: true, .. }, KeyCode::Char(' ')) => *keep = !*keep,
+            (Stage::Merge { words, .. }, KeyCode::Enter) => self.cmds.push(Cmd::Sync(SyncCmd::MergeGroups(words))),
             (Stage::Join { .. }, KeyCode::Enter) => self.cmds.push(Cmd::Sync(SyncCmd::Join)),
-            (Stage::Confirm { .. } | Stage::Join { .. } | Stage::Asked(_), _) => self.dirty = false,
+            (Stage::Confirm { .. } | Stage::Join { .. } | Stage::Merge { .. } | Stage::Asked(_), _) => self.dirty = false,
             (_, KeyCode::Tab | KeyCode::BackTab) => {
                 let to = if *role == Role::Show { Role::Take } else { Role::Show };
                 self.pair_role(to);

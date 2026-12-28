@@ -2614,6 +2614,14 @@ pub fn give_sign_ins(name: &str, profiles: u32) -> String {
     }
 }
 
+pub fn merge_groups(name: &str) -> String {
+    tr("Merge device groups with %1$s?").replace("%1$s", name)
+}
+
+pub fn merge_groups_detail() -> &'static str {
+    tr("All devices in both groups, including offline devices, will get access to synced profiles and shared sign-ins.")
+}
+
 /// The new device asks before it joins the devices of `name`, which took its code.
 pub fn join_devices(name: &str) -> String {
     tr("Join %1$s’s devices?").replace("%1$s", name)

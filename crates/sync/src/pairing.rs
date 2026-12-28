@@ -1,7 +1,7 @@
-//! Pairing a new device into a group. The new device shows a code: the server's address, a meeting
-//! room, its one-time lock and its name, nothing secret, so a photographed or forwarded code is
-//! useless. A device of the group takes the code and meets the new device in the meeting room, or
-//! through its LAN door when it was picked from the nearby list. There the two exchange one-time keys:
+//! Either device can show its code. An unpaired scanner returns its own offer in the same meeting
+//! when the display has a group. The member then admits the new device, regardless of who scanned.
+//! A code contains only a server address, meeting room, one-time public lock and device details.
+//! Over the relay or the display's LAN door the two exchange one-time keys:
 //!
 //! 1. The device with the profiles makes a lock of its own and commits to its key and name (`Commit`).
 //! 2. The new device answers with a random nonce (`Nonce`).
@@ -104,6 +104,8 @@ const KINDS: [(DeviceKind, &str); 5] = [(DeviceKind::Phone, "p"), (DeviceKind::D
 /// A pairing code, as the new device shows it.
 #[derive(Debug, Clone, PartialEq)]
 struct Code {
+    /// This meeting is on the group's own relay.
+    can_merge: bool,
     server: String,
     meeting: RoomName,
     lock: LockKey,
@@ -129,6 +131,7 @@ impl Code {
         let mut link = format!("{LINK}v={version}&s={}&r={}&l={}&n={}&k={kind}&p={plays}&e={}", b64(self.server.as_bytes()), self.meeting.as_str(), self.lock.text(), b64(self.name.as_bytes()), self.expires_ms);
         if let Some((others, tag)) = &self.group {
             link.push_str(&format!("&g={others}&t={tag}"));
+            if self.can_merge { link.push_str("&m=1"); }
         }
         link
     }
@@ -161,6 +164,7 @@ impl Code {
             return Err(PairingRefused::Older);
         }
         Ok(Code {
+            can_merge: field("m") == Some("1"),
             server,
             meeting: field("r").and_then(RoomName::parse).ok_or(NotACode)?,
             lock: field("l").and_then(LockKey::from_text).ok_or(NotACode)?,
@@ -213,6 +217,8 @@ struct Welcome {
 /// The device with the profiles: its one-time key and its name, as revealed.
 #[derive(Serialize, Deserialize)]
 struct Revealed {
+    #[serde(default)]
+    merge: bool,
     key: String,
     name: String,
 }
@@ -304,6 +310,8 @@ enum Met {
 
 /// The new device's side: it makes its lock, picks a meeting room, shows its code and waits there.
 pub struct Joining {
+    can_merge: bool,
+    pub(crate) merge: bool,
     seed: GroupKey,
     lock: Lock,
     meeting: RoomName,
@@ -337,6 +345,8 @@ impl Joining {
         let group = previous.map(|s| (s.devices().len() as u32, s.key().tag(lock.key())));
         let unix_offset_ms = unix_ms - now.as_millis() as i64;
         let mut joining = Joining {
+            can_merge: previous.is_some_and(|s| !s.alone() && crate::auth::same_server(s.server(), &server)),
+            merge: false,
             seed: GroupKey::new(),
             lock,
             meeting: RoomName::random(),
@@ -413,7 +423,7 @@ impl Joining {
     }
 
     fn offer(&self, expires_ms: i64) -> String {
-        Code { server: self.server.clone(), meeting: self.meeting.clone(), lock: self.lock.key().clone(), name: self.name.clone(), kind: self.kind, plays: self.plays, expires_ms, group: self.group.clone() }.link()
+        Code { can_merge: self.can_merge, server: self.server.clone(), meeting: self.meeting.clone(), lock: self.lock.key().clone(), name: self.name.clone(), kind: self.kind, plays: self.plays, expires_ms, group: self.group.clone() }.link()
     }
 
     /// The code again when its short code changed on screen.
@@ -476,6 +486,10 @@ impl Joining {
                     self.met = Met::Waiting;
                     return Some(JoinStep::Refused(PairingRefused::Tampered));
                 };
+                if revealed.merge && !self.can_merge {
+                    return Some(JoinStep::Refused(PairingRefused::Gone));
+                }
+                self.merge = revealed.merge;
                 let shake = Handshake { meeting: self.meeting.clone(), lock: self.lock.key().clone(), new_name: self.name.clone(), key, name: revealed.name, nonce };
                 let step = JoinStep::Confirm { name: shake.name.clone(), words: shake.words() };
                 // A device took the code: no other is let in, so none needs a short code.
@@ -526,7 +540,9 @@ impl Joining {
         let Met::Revealed { from, shake, accepted: accepted @ false } = &mut self.met else {
             return false;
         };
-        let Some(sealed) = shake.key.seal(self.seed.device_lock().key().bytes(), &shake.info("accept"), Some(&self.lock)) else {
+        let lock = self.seed.device_lock();
+        let yes: &[u8] = if self.merge { b"merge groups" } else { lock.key().bytes() };
+        let Some(sealed) = shake.key.seal(yes, &shake.info("accept"), Some(&self.lock)) else {
             return false;
         };
         relay.send(&self.meeting, To::Member(*from), Meet::Accept { sealed: b64(&sealed) }.bytes());
@@ -549,6 +565,14 @@ impl Welcomed {
         let Copied { profiles, keep, pins, seen, departed } = copied.unwrap_or_default();
         let group = Group { departed, seed: GroupKey::new(), pins, key, server, device: new_device_id(), name, seen, keep, unpaired_by: None };
         Welcomed { group: Box::new(group), profiles, auth: None }
+    }
+
+    pub(crate) fn deleted(&self) -> BTreeMap<String, crate::profile::Stamp> {
+        self.profiles.removed.iter().filter(|m| m.into.is_none()).map(|m| (m.id.clone(), m.stamp.clone())).collect()
+    }
+
+    pub(crate) fn destination(&self) -> &Group {
+        &self.group
     }
 
     /// The auth key of the group's server, that server, and this device's name.
@@ -619,6 +643,7 @@ enum AdmitState {
 /// The side of the device with the profiles: it takes a code, meets the new device in its meeting room
 /// or through its LAN door, waits there while both users confirm, and sends the key.
 pub struct Admitting {
+    pub(crate) merge: bool,
     /// The scanner's offer, sent only after checking presence and expiration.
     request: Option<Box<Joining>>,
     public: Option<String>,
@@ -647,12 +672,14 @@ impl Admitting {
             }
         }
         let name = own.map_or(name, |s| s.group().name.clone());
-        Ok(Admitting { request: None, public: None, code, name, lock: Lock::new(), state: AdmitState::Checking, present: false, shake: None, accepted: false, auth: None })
+        Ok(Admitting { merge: false, request: None, public: None, code, name, lock: Lock::new(), state: AdmitState::Checking, present: false, shake: None, accepted: false, auth: None })
     }
 
     pub(crate) fn scan(text: &str, name: String, own: Option<&Session>, here: &Here, at: Duration) -> Result<Self, PairingRefused> {
         let mut scanner = Self::read(text, name, own)?;
-        if own.is_none() && scanner.code.group.is_some() {
+        let established = scanner.code.group.as_ref().is_some_and(|(others, _)| *others > 0);
+        scanner.merge = scanner.code.can_merge && established && own.is_some_and(|s| !s.alone() && crate::auth::same_server(s.server(), scanner.server()));
+        if scanner.code.group.is_some() && own.is_none_or(|s| s.alone() && established) {
             let code = &scanner.code;
             let mut joining = Joining::start(None, code.server.clone(), scanner.name.clone(), here, None, at, 0);
             joining.meeting = code.meeting.clone();
@@ -786,7 +813,7 @@ impl Admitting {
         match (Meet::read(payload)?, self.state) {
             (Meet::Nonce { nonce }, AdmitState::Committed) => {
                 let nonce = crate::keys::bytes32(&nonce)?;
-                let revealed = serde_json::to_vec(&Revealed { key: self.lock.key().text(), name: self.name.clone() }).expect("a reveal serializes");
+                let revealed = serde_json::to_vec(&Revealed { merge: self.merge, key: self.lock.key().text(), name: self.name.clone() }).expect("a reveal serializes");
                 // A lock no key seals to (a low-order point) was never a new device's.
                 let Some(sealed) = self.code.lock.seal(&revealed, &reveal_info(&self.code.meeting, &self.code.lock, &nonce), None) else {
                     return Some(self.end(relay, PairingRefused::NotACode));
@@ -801,9 +828,9 @@ impl Admitting {
             (Meet::Accept { sealed }, AdmitState::Asking) if !self.accepted => {
                 let shake = self.shake.as_ref()?;
                 let accept = unb64(&sealed).and_then(|s| self.lock.open(&s, &shake.info("accept"), Some(&shake.lock)))?;
-                self.public = match accept.as_slice() {
-                    b"yes" => None,
-                    bytes if bytes.len() == 32 => Some(b64(bytes)),
+                self.public = match (self.merge, accept.as_slice()) {
+                    (true, b"merge groups") | (false, b"yes") => None,
+                    (false, bytes) if bytes.len() == 32 => Some(b64(bytes)),
                     _ => return None,
                 };
                 self.accepted = true;
@@ -831,6 +858,14 @@ impl Admitting {
         let seen = group.seen.iter().cloned().chain([me]).collect();
         let device = new_device_id();
         let mut welcome = Welcome { pins: group.roster(), v: VERSION, device: device.clone(), key: group.key.text(), server: group.server.clone(), keep: group.keep.clone(), seen, profiles: own_profiles.with_pictures(0), auth: self.auth.as_ref().map(AuthKey::text) };
+        if self.merge {
+            // The group exchanges profiles once the relay commits. Until then only the
+            // destination's deletions matter, so live copies from the other group survive.
+            welcome.profiles.profiles.clear();
+            welcome.profiles.removed.retain(|m| m.into.is_none());
+            for marker in &mut welcome.profiles.removed { marker.base.clear(); }
+            welcome.auth = None;
+        }
         let seal = |welcome: &Welcome| {
             let plain = serde_json::to_vec(welcome).expect("a welcome serializes");
             let sealed = shake.lock.seal(&plain, &shake.info("welcome"), Some(&self.lock)).expect("the lock sealed the reveal");
@@ -839,6 +874,7 @@ impl Admitting {
         let mut said = seal(&welcome);
         // Profiles too large for one frame come through sync instead, as every picture does.
         if said.len() > WELCOME_BYTES {
+            if self.merge { return Err(PairingRefused::Server { reason: Refusal::Limit }) }
             welcome.profiles = Changes::default();
             said = seal(&welcome);
         }
@@ -863,7 +899,11 @@ impl Admitting {
         let profiles = own.profiles(servers, here, now_ms);
         Some(match self.send(relay, own.group(), here.kind, profiles, now_ms) {
             Ok(device) => {
-                own.admitted(&device, &self.code.name, self.code.kind, self.public.as_deref(), now_ms);
+                // Merging devices announce their new IDs once the relay commits the
+                // handoff. No temporary member belongs in the roster.
+                if !self.merge {
+                    own.admitted(&device, &self.code.name, self.code.kind, self.public.as_deref(), now_ms);
+                }
                 AdmitStep::Sent
             }
             Err(refused) => AdmitStep::Refused(refused),

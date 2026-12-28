@@ -200,6 +200,131 @@ fn short_code(d: &Device) -> String {
 }
 
 #[test]
+fn two_groups_that_signed_into_the_same_plugin_keep_their_own_logins() {
+    use crate::profile::tests::youtube;
+    let hub = Hub::new(NOW);
+    let mac = Device::new(&hub, Reach::Computer, vec![]);
+    let stable = Device::new(&hub, Reach::Computer, vec![youtube("stable")]);
+    let pc = Device::new(&hub, Reach::Computer, vec![]);
+    let nightly = Device::new(&hub, Reach::Computer, vec![youtube("nightly")]);
+    let all = [&mac, &stable, &pc, &nightly];
+    pair(&stable, &mac);
+    pair(&nightly, &pc);
+    let ids = all.map(|d| d.settings.current().unwrap().active_server_id);
+    for (d, id) in all.iter().zip(&ids) {
+        assert_eq!(d.syncing.signed_in(id.clone(), Some("account".into()), Some("Filip".into())), SignInCheck::Accepted);
+    }
+    settle(&all);
+    mac.syncing.pair_show("Mac".into());
+    settle(&all);
+    let PairingView::Code { link, .. } = mac.syncing.pairing() else { panic!("code") };
+    pc.syncing.pair_take(link, Came::Camera, "PC".into());
+    settle(&all);
+    let PairingView::Merge { words, .. } = pc.syncing.pairing() else { panic!("merge") };
+    pc.syncing.pair_merge(words.join(" "));
+    mac.syncing.pair_merge(words.join(" "));
+    settle(&all);
+    for (d, id) in all.iter().zip(&ids) {
+        let prefs = d.settings.current().unwrap();
+        assert_eq!(prefs.active_server_id, *id);
+        assert_eq!(prefs.servers.len(), 1);
+        assert_eq!(prefs.servers[0].user, "Filip");
+        assert!(!prefs.servers[0].sync_off);
+        assert_eq!(d.syncing.devices().len(), 3);
+    }
+}
+
+#[test]
+fn reuniting_a_split_group_preserves_the_surviving_profile_in_either_direction() {
+    for pc_scans in [true, false] {
+        let hub = Hub::new(NOW);
+        let mac = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
+        let stable = Device::new(&hub, Reach::Computer, vec![]);
+        let pc = Device::new(&hub, Reach::Computer, vec![]);
+        let nightly = Device::new(&hub, Reach::Computer, vec![]);
+        let all = [&mac, &stable, &pc, &nightly];
+        pair(&pc, &mac);
+        pc.told.events.lock().unwrap().clear();
+        pair(&pc, &stable);
+        settle(&all);
+        pc.syncing.reset();
+        settle(&all);
+        pc.told.events.lock().unwrap().clear();
+        pair(&pc, &nightly);
+        nightly.settings.put(StoredPrefs { servers: vec![], active_server_id: String::new(), ..nightly.settings.current().unwrap() });
+        settle(&all);
+        assert!(pc.names().is_empty());
+        assert_eq!(mac.names(), ["Home"]);
+        let (reader, display) = if pc_scans { (&pc, &mac) } else { (&mac, &pc) };
+        display.syncing.pair_show("Display".into());
+        settle(&all);
+        let PairingView::Code { link, .. } = display.syncing.pairing() else { panic!("code") };
+        reader.syncing.pair_take(link, Came::Camera, "Reader".into());
+        settle(&all);
+        let PairingView::Merge { words, .. } = reader.syncing.pairing() else { panic!("merge") };
+        reader.syncing.pair_merge(words.join(" "));
+        display.syncing.pair_merge(words.join(" "));
+        settle(&all);
+        for d in all {
+            assert_eq!(d.names(), ["Home"], "PC scanned: {pc_scans}");
+            assert_eq!(d.syncing.devices().iter().filter(|d| d.online).count(), 3, "PC scanned: {pc_scans}");
+        }
+    }
+}
+
+#[test]
+fn merging_two_groups_requires_both_approvals_and_includes_offline_members() {
+    let hub = Hub::new(NOW);
+    let pc = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
+    let nightly = Device::new(&hub, Reach::Computer, vec![]);
+    let mac = Device::new(&hub, Reach::Computer, vec![SavedServer { name: "Work".into(), ..navidrome("b", "https://work.example") }]);
+    let stable = Device::new(&hub, Reach::Computer, vec![]);
+    let all = [&mac, &stable, &pc, &nightly];
+    pair(&pc, &nightly);
+    pair(&mac, &stable);
+    nightly.set_sync(false);
+    settle(&all);
+    let meet = || {
+        pc.syncing.pair_show("PC".into());
+        settle(&all);
+        let PairingView::Code { link, .. } = pc.syncing.pairing() else { panic!("a code") };
+        assert_eq!(mac.syncing.pair_take(link, Came::Camera, "Mac".into()), None);
+        settle(&all);
+        let PairingView::Merge { words, side: PairSide::Take, .. } = mac.syncing.pairing() else { panic!("merge offer") };
+        assert!(matches!(pc.syncing.pairing(), PairingView::Merge { words: w, side: PairSide::Show, .. } if w == words));
+        words.join(" ")
+    };
+    let stale = meet();
+    mac.syncing.pair_merge(stale.clone());
+    pc.syncing.pair_join();
+    pc.syncing.pair_cancel();
+    settle(&all);
+    assert_eq!(mac.names(), ["Work"]);
+    assert_eq!(pc.names(), ["Home"]);
+    let words = meet();
+    pc.syncing.pair_merge(words.clone());
+    mac.syncing.pair_merge(stale);
+    mac.syncing.pair_confirm(true);
+    settle(&all);
+    assert_eq!(mac.syncing.devices().len(), 1);
+    assert_eq!(pc.names(), ["Home"]);
+    mac.syncing.pair_merge(words);
+    settle(&all);
+    assert_eq!(pc.syncing.pairing(), PairingView::Paired);
+    assert_eq!(mac.syncing.devices().len(), 3);
+    nightly.set_sync(true);
+    settle(&all);
+    for d in all {
+        assert_eq!(d.syncing.devices().iter().filter(|d| d.online).count(), 3);
+        assert_eq!(d.names(), mac.names());
+        assert_eq!(d.names().len(), 2);
+    }
+    nightly.rename("After merge");
+    settle(&all);
+    assert!(all.iter().all(|d| d.names()[0] == "After merge"));
+}
+
+#[test]
 fn an_unpaired_scanner_joins_the_group_that_showed_the_code() {
     for came in [Came::Camera, Came::Link, Came::Nearby] {
         let hub = Hub::new(NOW);

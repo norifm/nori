@@ -142,6 +142,7 @@
 "Albums" = "专辑";
 "All" = "全部";
 "All devices" = "所有设备";
+"All devices in both groups, including offline devices, will get access to synced profiles and shared sign-ins." = "两个组中的所有设备（包括离线设备）都能访问同步的档案和共享的登录信息。";
 "All pass" = "全通";
 "All plugins" = "所有插件";
 "All time" = "全部时间";
@@ -668,6 +669,7 @@
 "Matched against the synced library: sync it in Settings so every song can be found." = "基于已同步的音乐库匹配：请在设置中同步，以便找到每首歌。";
 "Medium" = "中";
 "Merge" = "合并";
+"Merge device groups with %@?" = "要与 %@ 合并设备组吗？";
 "Midnight" = "午夜";
 "Missing lyrics and the AutoEQ headphone list. Third-party lookups" = "缺失的歌词和 AutoEQ 耳机列表。第三方查询";
 "Mixing" = "混音中";

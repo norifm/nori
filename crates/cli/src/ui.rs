@@ -3490,7 +3490,7 @@ fn pair_sheet(f: &mut Frame, area: Rect, hits: &mut Vec<(Rect, Hit)>, sync: &cra
     let fits = qr_w + 4 <= area.width && qr.len() as u16 + 17 <= area.height;
     let mut lines: Vec<Line> = Vec::new();
     let said = |lines: &mut Vec<Line>, words: &str, style: Style| lines.extend(wrap(words, iw).into_iter().map(|l| Line::from(Span::styled(l, style))));
-    let tabs = gives && !matches!(now, Stage::Confirm { .. } | Stage::Join { .. } | Stage::Asked(_));
+    let tabs = gives && !matches!(now, Stage::Confirm { .. } | Stage::Join { .. } | Stage::Merge { .. } | Stage::Asked(_));
     if tabs {
         lines.push(Line::from(""));
     }
@@ -3513,13 +3513,18 @@ fn pair_sheet(f: &mut Frame, area: Rect, hits: &mut Vec<(Rect, Hit)>, sync: &cra
             }
             crate::text::pair_confirm_keys()
         }
-        Stage::Join { question, words } => {
+        Stage::Join { question, words } | Stage::Merge { question, words } => {
             lines.push(Line::from(Span::styled(question.clone(), bold().fg(t.ink))));
             lines.push(Line::from(""));
             lines.push(Line::from(Span::styled(words.clone(), bold().fg(t.accent))).alignment(Alignment::Center));
             said(&mut lines, crate::text::check_words(), t.dim());
             lines.push(Line::from(""));
-            crate::text::pair_join_keys()
+            if matches!(now, Stage::Merge { .. }) {
+                said(&mut lines, crate::text::merge_groups_detail(), ink);
+                crate::text::pair_merge_keys()
+            } else {
+                crate::text::pair_join_keys()
+            }
         }
         Stage::Asked(waiting) => {
             said(&mut lines, waiting, t.dim());

@@ -34,6 +34,7 @@ class SyncScreensTest {
             PairingView.Starting to PairStep.Starting,
             code to PairStep.Code(code.link, "K7M-2QX-9HD"),
             PairingView.Code("nori://pair#v=1", null) to PairStep.Code("nori://pair#v=1"),
+            PairingView.Merge("MacBook", listOf("a", "b", "c"), PairSide.TAKE) to PairStep.Join("MacBook", listOf("a", "b", "c"), mergeGroups = true),
             PairingView.Join("MacBook", listOf("a", "b", "c")) to PairStep.Join("MacBook", listOf("a", "b", "c")),
             PairingView.Waiting("MacBook", PairSide.SHOW) to PairStep.Waiting("MacBook"),
             PairingView.Confirm(c) to PairStep.Confirm(c),

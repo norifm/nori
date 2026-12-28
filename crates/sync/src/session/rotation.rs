@@ -2,12 +2,36 @@
 //! group key lets a device read the transition, but not any other device's box.
 use super::*;
 use crate::keys::{b64, unb64, LockKey};
+use crate::profile::Stamp;
+
+/// Keep the original string on the wire for removals. A merge assigns fresh member IDs
+/// because the destination can remember a previous departure under the same ID.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum Transition {
+    Remove(String),
+    Merge { devices: BTreeMap<String, String>, deleted: BTreeMap<String, Stamp> },
+}
+
+impl Transition {
+    fn removes(&self, id: &str) -> bool {
+        matches!(self, Self::Remove(removed) if id == removed)
+    }
+
+    fn member(&self, id: &str) -> String {
+        match self {
+            Self::Remove(_) => id.to_owned(),
+            Self::Merge { devices, .. } => devices[id].clone(),
+        }
+    }
+}
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Rotation {
     keep: KeepCopy,
     sender: String,
-    removed: String,
+    #[serde(rename = "removed")]
+    change: Transition,
     keys: BTreeMap<String, String>,
     names: BTreeMap<String, String>,
     boxes: BTreeMap<String, String>,
@@ -15,7 +39,7 @@ pub(super) struct Rotation {
 
 impl Rotation {
     fn info(&self, room: &RoomName, recipient: &str) -> Vec<u8> {
-        serde_json::to_vec(&("nori rotate 1", room.as_str(), &self.keep, &self.sender, &self.removed, &self.keys, &self.names, recipient)).expect("rotation context serializes")
+        serde_json::to_vec(&("nori rotate 1", room.as_str(), &self.keep, &self.sender, &self.change, &self.keys, &self.names, recipient)).expect("rotation context serializes")
     }
 
     pub(super) fn seal(group: &Group, removed: &str, keep: bool) -> Option<Vec<u8>> {
@@ -30,23 +54,26 @@ impl Rotation {
         if keys.keys().ne(names.keys()) || keys.values().any(|key| Some(key) == excluded.as_ref()) {
             return None;
         }
-        let mut rotation = Rotation {
+        let rotation = Rotation {
             keep: KeepCopy { on: keep, stamp: group.keep.stamp.clone(), replaces: None },
             sender: group.device.clone(),
-            removed: removed.to_owned(),
+            change: Transition::Remove(removed.to_owned()),
             keys,
             names,
             boxes: BTreeMap::new(),
         };
-        let next = GroupKey::new();
+        rotation.boxes_for(group, &GroupKey::new())
+    }
+
+    fn boxes_for(mut self, group: &Group, next: &GroupKey) -> Option<Vec<u8>> {
         let lock = group.seed.device_lock();
         let room = group.key.room();
-        for (device, key) in &rotation.keys {
+        for (device, key) in &self.keys {
             let public = LockKey::from_text(key)?;
-            let sealed = public.seal(next.text().as_bytes(), &rotation.info(&room, device), Some(&lock))?;
-            rotation.boxes.insert(device.clone(), b64(&sealed));
+            let sealed = public.seal(next.text().as_bytes(), &self.info(&room, device), Some(&lock))?;
+            self.boxes.insert(device.clone(), b64(&sealed));
         }
-        let blob = group.key.seal(Sealed::Rotation, &serde_json::to_vec(&rotation).ok()?);
+        let blob = group.key.seal(Sealed::Rotation, &serde_json::to_vec(&self).ok()?);
         (blob.len() <= PAYLOAD_MOST).then_some(blob)
     }
 
@@ -61,7 +88,8 @@ impl Rotation {
         if self.keys.keys().ne(self.names.keys())
             || self.keys.keys().ne(self.boxes.keys())
             || self.keys.get(me)? != &lock.key().text()
-            || self.keys.contains_key(&self.removed)
+            || self.keys.keys().any(|id| self.change.removes(id))
+            || matches!(&self.change, Transition::Merge { devices, .. } if devices.keys().ne(self.keys.keys()))
             || pins.iter().any(|(id, key)| self.keys.get(id).is_some_and(|k| k != key))
         {
             return None;
@@ -74,12 +102,40 @@ impl Rotation {
 
 /// The key the group with `key` went on under, from the handoff `blob` in its old room: for its device `me`
 /// with `seed`, if that one is still counted in.
-pub(crate) fn rotated(key: &GroupKey, me: &str, seed: &GroupKey, pins: &BTreeMap<String, String>, blob: &[u8]) -> Option<GroupKey> {
+pub(crate) fn rotated(key: &GroupKey, me: &str, seed: &GroupKey, pins: &BTreeMap<String, String>, blob: &[u8]) -> Option<(GroupKey, String)> {
     let rotation: Rotation = serde_json::from_slice(&key.open(Sealed::Rotation, blob)?).ok()?;
-    rotation.open_as(key, me, seed, pins)
+    Some((rotation.open_as(key, me, seed, pins)?, rotation.change.member(me)))
 }
 
 impl Session {
+    pub(crate) fn can_merge_group(&self) -> bool {
+        let group = self.group();
+        !self.removing() && group.seen.len() == group.pins.len() && group.seen.iter().all(|d| group.pins.contains_key(&d.device))
+    }
+
+    /// Move every member of this room, including currently offline ones. Only pinned devices
+    /// get a box. A stale roster must never silently evict an installation without a key.
+    pub(crate) fn merge_group(&self, relay: &dyn Relay, destination: &Group, deleted: BTreeMap<String, Stamp>) -> bool {
+        let group = self.group();
+        if !self.can_merge_group() || !crate::auth::same_server(self.server(), &destination.server) || group.key == destination.key {
+            return false;
+        }
+        let keys = group.roster();
+        let mut names: BTreeMap<_, _> = group.seen.iter().map(|d| (d.device.clone(), d.name.clone())).collect();
+        names.insert(group.device.clone(), group.name.clone());
+        if keys.values().any(|key| destination.pins.values().any(|other| other == key)) {
+            return false;
+        }
+        let devices = keys.keys().map(|id| (id.clone(), crate::group::new_device_id())).collect();
+        let change = Transition::Merge { devices, deleted };
+        let rotation = Rotation { keep: destination.keep.clone(), sender: group.device.clone(), change, keys, names, boxes: BTreeMap::new() };
+        let Some(blob) = rotation.boxes_for(group, &destination.key) else { return false };
+        relay.probe(&self.room());
+        // Retiring the old room never enables backups in it.
+        relay.swap_copy(&self.room(), self.key().copy_secret(), Replaces::Retire { keep: false }, blob);
+        true
+    }
+
     pub(crate) fn remove_device(&mut self, relay: &dyn Relay, removed: &str) -> bool {
         if self.removing.is_some() {
             return false;
@@ -100,7 +156,7 @@ impl Session {
         };
         let me = self.group().device.clone();
         let next = rotation.open(self.group());
-        if next.is_none() && rotation.removed != me && rotation.boxes.contains_key(&me) {
+        if next.is_none() && !rotation.change.removes(&me) && rotation.boxes.contains_key(&me) {
             return out;
         }
         self.leave_rooms(relay);
@@ -111,17 +167,27 @@ impl Session {
         }
         if let Some(key) = next {
             rotation.keys.remove(&me);
+            if let Transition::Merge { devices, deleted } = &rotation.change {
+                group.device = devices[&me].clone();
+                self.kept.book.merge_group(deleted, &group.device);
+                self.new = true;
+            }
             group.key = key;
             group.keep = rotation.keep;
-            group.pins = rotation.keys;
-            group.seen.retain(|d| {
-                if d.device == rotation.removed {
+            group.pins = rotation.keys.into_iter().map(|(id, key)| (rotation.change.member(&id), key)).collect();
+            group.seen.retain_mut(|d| {
+                if rotation.change.removes(&d.device) {
                     out.events.push(SyncEvent::DeviceLeft { name: d.name.clone() });
+                }
+                if let Transition::Merge { devices, .. } = &rotation.change {
+                    let Some(id) = devices.get(&d.device) else { return false };
+                    d.device.clone_from(id);
                 }
                 group.pins.contains_key(&d.device)
             });
             for (id, name) in rotation.names {
-                if id != me && !group.seen.iter().any(|known| known.device == id) {
+                let id = rotation.change.member(&id);
+                if id != group.device && !group.seen.iter().any(|known| known.device == id) {
                     group.saw(&id, &name, DeviceKind::default(), now_ms);
                 }
             }
@@ -132,7 +198,7 @@ impl Session {
             let name = rotation.names.remove(&rotation.sender).unwrap_or_default();
             self.kept.unpaired = true;
             self.kept.home = None;
-            self.left_out = rotation.removed != me;
+            self.left_out = !rotation.change.removes(&me);
             group.alone();
             group.unpaired_by = Some(name.clone());
             out.events.push(SyncEvent::Unpaired { name });
@@ -170,7 +236,7 @@ mod tests {
         let public = sender.seed.device_lock();
         assert!(removed.seed.device_lock().open(&ciphertext, &info, Some(public.key())).is_none());
         assert!(!String::from_utf8(plain).unwrap().contains(&next.text()));
-        change.removed = "other".into();
+        change.change = Transition::Remove("other".into());
         assert!(change.open(sender).is_none());
         blob[0] ^= 1;
         assert!(sender.key.open(Sealed::Rotation, &blob).is_none());

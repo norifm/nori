@@ -340,7 +340,7 @@ fun PairDevice(done: () -> Unit = LocalNav.current::back) {
         }
     }
     (step as? PairStep.Confirm)?.let { c -> PairConfirmation(c.confirmation, vm.view.value.keepsCopy, { vm.confirm(c.confirmation, it) }, vm::cancelPairing) }
-    (step as? PairStep.Join)?.let { j -> JoinQuestion(j, vm::join, vm::cancelPairing) }
+    (step as? PairStep.Join)?.let { j -> JoinQuestion(j, { if (j.mergeGroups) vm.mergeGroups(j.words) else vm.join() }, vm::cancelPairing) }
     val refused = (step as? PairStep.Refused)?.reason?.takeIf { role == PairRole.TAKES }
     // This side said yes: another way to pair would drop the one the other device is asked about.
     val agreed = step is PairStep.Waiting
@@ -441,14 +441,15 @@ private fun CodeCard(step: PairStep, onNew: () -> Unit) {
 private fun JoinQuestion(j: PairStep.Join, onJoin: () -> Unit, onCancel: () -> Unit) {
     NoriDialog(j, onCancel) {
         AlertCard(
-            title = { Text(say.syncJoinTitle(j.name), Modifier.testTag("pair-join-title")) },
+            title = { Text(if (j.mergeGroups) say.syncMergeGroupsTitle(j.name) else say.syncJoinTitle(j.name), Modifier.testTag("pair-join-title")) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (j.mergeGroups) Text(say.syncMergeGroupsDetail)
                     Words(j.words, Modifier.fillMaxWidth())
                     Text(say.syncConfirmWords, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             },
-            confirmButton = { TextAction(say.syncJoinAction, onJoin, Modifier.testTag("pair-join")) },
+            confirmButton = { TextAction(if (j.mergeGroups) say.syncMerge else say.syncJoinAction, onJoin, Modifier.testTag("pair-join")) },
             dismissButton = { TextAction(say.cancel, onCancel) },
         )
     }

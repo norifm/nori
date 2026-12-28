@@ -1294,6 +1294,8 @@
     <plurals name="sync_confirm_title">
         <item quantity="other">要向「%1$s」提供 %2$d 個設定檔的登入資訊嗎？</item>
     </plurals>
+    <string name="sync_merge_groups_title">要和 %1$s 合併裝置組嗎？</string>
+    <string name="sync_merge_groups_detail">兩組中的所有裝置（包括離線裝置）都能存取同步的設定檔和共用的登入資訊。</string>
     <string name="sync_join_title">要加入 %1$s 的裝置組嗎？</string>
     <string name="sync_join_action">加入</string>
     <string name="sync_waiting_for">正在等待 %1$s 確認…</string>

@@ -112,6 +112,7 @@ pub enum Stage {
     Confirm { question: String, words: String, leaves: Option<String>, asks_keep: bool },
     /// The question on the new device: whether to join the other device's group.
     Join { question: String, words: String },
+    Merge { question: String, words: String },
     /// This side said yes: waiting for the other device's user, whose question this is.
     Asked(String),
     /// Over: the sheet closes.
@@ -132,6 +133,7 @@ pub fn stage(role: Role, view: &PairingView, shown: Option<&ShownCode>) -> Stage
             leaves: c.leaves.map(|n| crate::text::leaves_group(&c.name, n)),
             asks_keep: c.asks_keep_copy,
         },
+        (_, PairingView::Merge { name, words, .. }) => Stage::Merge { question: crate::text::merge_groups(name), words: words.join(" ") },
         (_, PairingView::Join { name, words }) => Stage::Join { question: crate::text::join_devices(name), words: words.join(" ") },
         (_, PairingView::Waiting { name, .. }) => Stage::Asked(crate::text::waiting_for(name)),
         (_, PairingView::Sent | PairingView::Paired) => Stage::Done,

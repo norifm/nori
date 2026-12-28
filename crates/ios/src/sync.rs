@@ -147,6 +147,7 @@ fn state(sync: &Syncing) -> String {
     });
     match sync.pairing() {
         PairingView::Code { link, short } => v["pairing"] = json!({ "code": link, "short": short }),
+        PairingView::Merge { name, words, .. } => v["pairing"] = json!({ "join": { "name": name, "words": words, "merge": true } }),
         PairingView::Join { name, words } => v["pairing"] = json!({ "join": { "name": name, "words": words } }),
         PairingView::Waiting { name, .. } => v["pairing"] = json!({ "waiting": name }),
         PairingView::Confirm { confirmation: c } => v["pairing"] = json!({ "confirm": { "name": c.name, "profiles": c.profiles, "leaves": c.leaves, "words": c.words, "asksKeepCopy": c.asks_keep_copy } }),
@@ -384,6 +385,16 @@ pub unsafe extern "C" fn nori_ios_sync_use_other(id: *const c_char) {
     nori_core::door::door(|| {
         if let Some(s) = SYNC.get() {
             s.use_other(c_text(id));
+        }
+    })
+}
+
+/// Approves the displayed group merge on this device.
+#[no_mangle]
+pub unsafe extern "C" fn nori_ios_sync_merge_groups(words: *const c_char) {
+    nori_core::door::door(|| {
+        if let Some(s) = SYNC.get() {
+            s.pair_merge(c_text(words));
         }
     })
 }

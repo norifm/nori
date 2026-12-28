@@ -1318,6 +1318,8 @@
         <item quantity="one">¿Dar a «%1$s» tus inicios de sesión de %2$d perfil?</item>
         <item quantity="other">¿Dar a «%1$s» tus inicios de sesión de %2$d perfiles?</item>
     </plurals>
+    <string name="sync_merge_groups_title">¿Unir los grupos de dispositivos con %1$s?</string>
+    <string name="sync_merge_groups_detail">Todos los dispositivos de ambos grupos, incluso los que estén sin conexión, tendrán acceso a los perfiles sincronizados y a los datos de inicio de sesión compartidos.</string>
     <string name="sync_join_title">¿Unirte a los dispositivos de %1$s?</string>
     <string name="sync_join_action">Unirse</string>
     <string name="sync_waiting_for">Esperando a que %1$s confirme…</string>

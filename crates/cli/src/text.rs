@@ -2933,6 +2933,14 @@ pub fn check_words() -> &'static str {
     tr("Same words on the other screen?")
 }
 
+pub fn merge_groups(name: &str) -> String {
+    tr("Merge device groups with %1$s?").replace("%1$s", name)
+}
+
+pub fn merge_groups_detail() -> &'static str {
+    tr("All devices in both groups, including offline devices, will get access to synced profiles and shared sign-ins.")
+}
+
 /// The new device's question: whether to join the group of `name`, the device that took its code.
 pub fn join_devices(name: &str) -> String {
     tr("Join %1$s’s devices?").replace("%1$s", name)
@@ -2983,6 +2991,10 @@ pub fn pair_take_keys() -> &'static str {
 
 pub fn pair_confirm_keys() -> &'static str {
     tr("enter pair · space switch the copy · esc cancel")
+}
+
+pub fn pair_merge_keys() -> &'static str {
+    tr("enter merge · esc cancel")
 }
 
 pub fn pair_join_keys() -> &'static str {

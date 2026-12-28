@@ -2900,6 +2900,10 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
         a.sync.pair_confirm(keep);
         a.pair_shown();
     });
+    on!(sheet.on_merge_groups, h, |a, words| {
+        a.sync.pair_merge(words.to_string());
+        a.pair_shown();
+    });
     on!(sheet.on_join, h, |a| {
         a.sync.pair_join();
         a.pair_shown();
@@ -19892,6 +19896,17 @@ pub(crate) mod tests {
         click(&ui, "Pair");
         click(&ui, "Cancel");
         assert_eq!(*heard.borrow(), ["confirm true", "confirm false", "close"], "keeping a copy is chosen first, and can be turned off");
+        let yes = heard.clone();
+        sheet.on_merge_groups(move |words| yes.borrow_mut().push(format!("merge {words}")));
+        heard.borrow_mut().clear();
+        pair.fill(&ui, &PairingView::Merge { name: "Pixel 8".into(), words: ["acorn", "bison", "cedar"].map(String::from).to_vec(), side: nori_core::sync::PairSide::Take }, true);
+        assert!(shown(&ui, "Merge device groups with Pixel 8?") && shown(&ui, words::merge_groups_detail()));
+        assert!(!shown(&ui, "Keep an encrypted copy"));
+        ui.window().dispatch_event(slint::platform::WindowEvent::PointerExited);
+        shot(&ui, "pair-merge");
+        click(&ui, "Merge");
+        click(&ui, "Cancel");
+        assert_eq!(*heard.borrow(), ["merge acorn bison cedar", "close"]);
         // Opened again, as pair_open makes it.
         let mut pair = crate::pairing::Sheet::new(crate::pairing::Role::Take);
         pair.fill(&ui, &ask(None, false), true);

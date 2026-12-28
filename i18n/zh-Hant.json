@@ -3177,6 +3177,10 @@
     "Only recent account history is available. Time is estimated from known song lengths.": "僅顯示此帳號最近的播放紀錄。收聽時間根據已知的歌曲長度估算。",
     "Sign in to download your library.": "登入後即可下載你的音樂庫。",
     "Sign in to see listening history across devices.": "請登入以查看所有裝置的播放紀錄。",
-    "This source doesn’t share listening history across devices.": "此來源不支援跨裝置共享播放紀錄。"
+    "This source doesn’t share listening history across devices.": "此來源不支援跨裝置共享播放紀錄。",
+    "All devices in both groups, including offline devices, will get access to synced profiles and shared sign-ins.": "兩組中的所有裝置（包括離線裝置）都能存取同步的設定檔和共用的登入資訊。",
+    "Merge device groups with %1$s?": "要和 %1$s 合併裝置組嗎？",
+    "Merge device groups with %@?": "要和 %@ 合併裝置組嗎？",
+    "enter merge · esc cancel": "回車合併 · esc 取消"
   }
 }

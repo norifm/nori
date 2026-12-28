@@ -102,6 +102,7 @@ enum SyncAsk {
     Confirm(bool),
     /// Yes to joining the group whose device took this computer's code.
     Join,
+    MergeGroups(String),
     Cancel,
     Reset,
 }
@@ -117,6 +118,7 @@ fn sync_answer(sync: &nori_core::sync::Syncing, ask: SyncAsk) -> serde_json::Val
         }
         SyncAsk::Confirm(keep) => sync.pair_confirm(keep),
         SyncAsk::Join => sync.pair_join(),
+        SyncAsk::MergeGroups(words) => sync.pair_merge(words),
         SyncAsk::Cancel => sync.pair_cancel(),
         SyncAsk::Reset => sync.reset(),
     }

@@ -142,6 +142,7 @@
 "Albums" = "Álbumes";
 "All" = "Todo";
 "All devices" = "Todos los dispositivos";
+"All devices in both groups, including offline devices, will get access to synced profiles and shared sign-ins." = "Todos los dispositivos de ambos grupos, incluso los que estén sin conexión, tendrán acceso a los perfiles sincronizados y a los datos de inicio de sesión compartidos.";
 "All pass" = "Todo paso";
 "All plugins" = "Todos los plugins";
 "All time" = "Siempre";
@@ -668,6 +669,7 @@
 "Matched against the synced library: sync it in Settings so every song can be found." = "Se compara con la biblioteca sincronizada: sincronízala en Ajustes para encontrar todas las canciones.";
 "Medium" = "Media";
 "Merge" = "Unir";
+"Merge device groups with %@?" = "¿Unir los grupos de dispositivos con %@?";
 "Midnight" = "Medianoche";
 "Missing lyrics and the AutoEQ headphone list. Third-party lookups" = "Letras que faltan y la lista de auriculares de AutoEQ. Consultas a terceros";
 "Mixing" = "Mezclando";

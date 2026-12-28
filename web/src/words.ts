@@ -1146,6 +1146,8 @@ export const W = localized({
   syncStarting: "Reaching the sync server…",
   syncConfirmTitle: (name: string, profiles: number) => tp("sync_confirm_title", profiles, "Give %1$s your sign-ins for %2$d profile?", "Give %1$s your sign-ins for %2$d profiles?").replaceAll("%1$s", name).replaceAll("%2$d", String(profiles)),
   syncConfirmWords: "Same words on the other screen?",
+  syncMergeGroupsTitle: (name: string) => tf("Merge device groups with %1$s?", name),
+  syncMergeGroupsDetail: "All devices in both groups, including offline devices, will get access to synced profiles and shared sign-ins.",
   syncJoinTitle: (name: string) => tf("Join %1$s’s devices?", name),
   syncJoinAction: "Join",
   syncWaitingFor: (name: string) => tf("Waiting for %1$s to confirm…", name),
