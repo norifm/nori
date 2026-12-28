@@ -1,6 +1,6 @@
 <script lang="ts">
   // Pair a device, as Android's and the desktop's: in no group, this browser's code shows at once (the QR
-  // code, how long it works, Copy link, a new one once it ran out); with profiles to give,
+  // code, how long it works, Copy link, a new one once it ran out); on the other tab,
   // it scans or takes another device’s code. The other device's yes comes here as a question: who and how many
   // sign-ins, the three words, the group it leaves and, at a first pairing, the encrypted copy; the new
   // device is asked to join that device's group, with the same words. A browser has

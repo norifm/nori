@@ -107,8 +107,11 @@ try {
   await desk.ask(`add Home ${url.replace(/\/$/, "")} admin admin`);
   await page.click("#welcome-pair");
   check(await until(() => document.querySelector("#pair-code")), "the welcome shows this browser's code");
+  await page.click("#paste-link");
+  check(await until(() => document.querySelector("#pair-link")), "a browser with no profile can also take a code");
+  await page.click("#show-code");
+  check(await until(() => document.querySelector("#pair-code")), "switching back opens a new code");
   const shown = await sync();
-  check(shown.pairing === "Code" && !(await page.$("#paste-link")), "a browser with no profile only shows its code");
   check(await until(() => /^[2-9A-HJKMNP-Z]{3}-[2-9A-HJKMNP-Z]{3}-[2-9A-HJKMNP-Z]{3}$/.test(document.querySelector("#pair-short")?.textContent ?? "")), "and the short code to type beside it");
   await shot("pair-code-day");
   await desk.ask(`take ${shown.code}`);
