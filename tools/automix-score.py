@@ -628,6 +628,21 @@ def ranking_check(ranked, compare=False):
     return text
 
 
+def listener_check(ranked, compare):
+    """Count FIRE only when both listeners agree. Keep every BAD warning."""
+    paired = [r for r in ranked if r.get("rating") and r.get("second_rating")]
+    if len(paired) != len(ranked):
+        return f"{len(paired)}/{len(ranked)} rated twice, incomplete ratings"
+    grades = [(r["rating"], r["second_rating"]) for r in paired]
+    exact = sum(a == b for a, b in grades)
+    both = sum(a == b == "FIRE" for a, b in grades)
+    split = sum((a == "FIRE") != (b == "FIRE") for a, b in grades)
+    bad = sum("BAD" in pair for pair in grades)
+    floor = [dict(r, rating=min(pair, key=RATINGS.index)) for r, pair in zip(paired, grades)]
+    return (f"{exact}/{len(paired)} exact, {both} shared FIRE, {split} split FIRE, {bad} BAD from either"
+            f" | Lower grade — {ranking_check(floor, compare)}")
+
+
 def queue_quality(ranked, compare=False):
     """Distinguish a poor choice from a queue with no good option."""
     groups = choices(ranked)
@@ -984,6 +999,11 @@ def main():
                             raise ValueError(f"missing or previously seen {role} song ID {song!r}")
                 if row.get("rating") and row["rating"] not in RATINGS:
                     raise ValueError("unknown rating")
+                if "second_rating" in row:
+                    if args.variants:
+                        raise ValueError("use second_rating for individual grades only")
+                    if row["second_rating"] and row["second_rating"] not in RATINGS:
+                        raise ValueError("unknown second_rating")
                 if "panel" in row:
                     panel = (row["panel"] or "").strip()
                     for song in (row["outgoing"].strip(), row["incoming"].strip()):
@@ -1071,6 +1091,8 @@ def main():
     if compare:
         print(ranking_check(ranked, True), file=sys.stderr)
         print(compare_choices(ranked), file=sys.stderr)
+    if "second_rating" in ranked[0]:
+        print(listener_check(ranked, compare), file=sys.stderr)
     if "panel" in ranked[0]:
         panels = defaultdict(list)
         for row in ranked:

@@ -345,6 +345,17 @@ class ListeningQueue(unittest.TestCase):
                     score["main"]()
                 self.assertIn("one panel across both roles", errors.getvalue())
 
+    def test_second_listener_catches_a_false_alarm_without_relabeling_the_first(self):
+        rows = [dict(score=i, candidate_score=-i, rating=a, second_rating=b)
+                for i, (a, b) in enumerate([("FIRE", "FIRE"), ("GOOD", "FIRE"), ("FIRE", "BAD")])]
+        report = score["listener_check"](rows, True)
+        self.assertIn("1/3 exact, 1 shared FIRE, 2 split FIRE, 1 BAD from either", report)
+        self.assertIn("top 1 found 0 FIRE and 1 BAD", report)
+        self.assertIn("top 1 found 1 FIRE and 0 BAD", report)
+        self.assertEqual(rows[-1]["rating"], "FIRE")
+        rows[-1]["second_rating"] = ""
+        self.assertEqual(score["listener_check"](rows, True), "2/3 rated twice, incomplete ratings")
+
     def test_independent_repeats_are_not_adjacent_or_extra_votes(self):
         for size in range(2, 10):
             rows = [dict(outgoing=str(i), incoming="b") for i in range(size)]

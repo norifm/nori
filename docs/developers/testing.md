@@ -450,6 +450,13 @@ FIRE threshold. Only first presentations count toward quality metrics. If the ma
 includes a frozen `candidate_score`, the key preserves it for a comparison
 against the audio score on the same standalone grades.
 
+To check whether two listeners hear the same standouts, have them grade
+the same clips separately. Add the other listener's grades in a
+`second_rating` column. The extra report counts agreement and reruns the
+ranking with the lower grade for each clip. Both listeners must give FIRE
+for a hit and either can flag BAD. Missing grades suppress this comparison.
+The original results still use the first listener's grades.
+
 The independent panel includes every clip, takes one alternative per
 outgoing song in each round and adds six hidden repeats in this example.
 Use separate listeners for alternatives when possible. Keep these grades
