@@ -272,10 +272,17 @@ pub fn bare_title(title: &str) -> String {
     if words_of(&bare).is_empty() { title.trim().to_string() } else { bare }
 }
 
-/// What to search for an entry's song: its bare title and artist.
+/// What a title adds that names a remix: "Boris Brejcha Remix" of "In This World - Boris Brejcha Remix".
+fn remix(title: &str) -> Option<&str> {
+    let added = title.split_once(" - ").map(|(_, after)| after).or_else(|| title.split_once(['(', '[']).map(|(_, after)| after.trim_end_matches([')', ']'])))?;
+    words_of(added).split(' ').any(|w| w == "remix").then_some(added)
+}
+
+/// What to search for an entry's song: its artist and bare title, and the remix it is, if one. The artist
+/// first: YouTube Music finds a rare name more surely so.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn import_query(entry: M3uEntry) -> String {
-    format!("{} {}", bare_title(&entry.title), entry.artist).trim().to_string()
+    format!("{} {} {}", entry.artist, bare_title(&entry.title), remix(&entry.title).unwrap_or_default()).trim().to_string()
 }
 
 /// How a song's length may differ from an entry's for it to name it by an artist spelled another way
@@ -500,7 +507,14 @@ mod tests {
         assert_eq!(pick(vec![joint], &entry("Why", "Annie Lennox", None)).map(|s| s.id).as_deref(), Some("joint"), "one artist of several");
         let order: Vec<String> = ranked(found.clone(), &entry("Rio - 2009 Remaster", "Duran Duran", Some(333))).into_iter().map(|s| s.id).collect();
         assert_eq!(order, ["lib", "long", "ext", "live", "other"], "named ones best first, then the rest as searched");
-        assert_eq!(import_query(entry("Rio - 2009 Remaster", "Duran Duran", None)), "Rio Duran Duran");
+        for (title, artist, query) in [
+            ("Rio - 2009 Remaster", "Duran Duran", "Duran Duran Rio"),
+            ("In This World - Boris Brejcha Remix", "Moby", "Moby In This World Boris Brejcha Remix"),
+            ("Phobos (Pan-Pot Remix)", "Stephan Bodzin", "Stephan Bodzin Phobos Pan-Pot Remix"),
+            ("Rio", "", "Rio"),
+        ] {
+            assert_eq!(import_query(entry(title, artist, None)), query);
+        }
 
         // A library names a song with what the store leaves out, and the other way round.
         for (title, artist, duration, library_title, library_artist) in [
