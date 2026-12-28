@@ -29,9 +29,15 @@ jobs:
       - uses: ./.github/actions/android-toolchain
         with:
           targets: x86_64-linux-android
+      # Let Gradle configure the projects during the download. Only the help task
+      # runs before Cargo's artifacts and source timestamps have been restored.
+      - &prepare-gradle
+        name: Prepare Gradle while restoring Cargo
+        run: .github/actions/background.sh start gradle tools/with-resource.py build ./gradlew help -PrustTargets=x86_64
       - uses: ./.github/actions/cargo-cache
         with:
           name: android-debug
+      - run: .github/actions/background.sh wait gradle
       # The app job generates the same bindings from this cache.
       - name: Build the core and the binding generator
         run: tools/with-resource.py build ./gradlew :core:cargoNdkBuild :core:uniffiBindgen -PrustTargets=x86_64
@@ -66,6 +72,7 @@ jobs:
               tools/with-resource.py build tools/ui-dump.sh --build
             fi
           '
+      - *prepare-gradle
       - uses: ./.github/actions/cargo-cache
         with:
           name: android-debug
@@ -83,6 +90,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          .github/actions/background.sh wait gradle
           tools/dev-server.sh &
           server=$!
           mkdir -p "$RUNNER_TEMP/core"
