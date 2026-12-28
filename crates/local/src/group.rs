@@ -219,10 +219,11 @@ pub fn group(entries: &[Entry], pictures: &[String], root: &str, found: &dyn Fn(
             Some(by) => (by.clone(), Some(credit(&mut artists, by).id), songs.iter().any(|e| e.tags.compilation)),
             None => {
                 let mut credited: Vec<&str> = Vec::new();
-                let mut seen: HashSet<&str> = HashSet::new();
+                let mut seen = HashSet::new();
                 for e in &songs {
                     for a in &e.tags.artists {
-                        if seen.insert(a.as_str()) {
+                        // Match artist_id while keeping the first credit's spelling.
+                        if seen.insert(a.to_lowercase()) {
                             credited.push(a.as_str());
                         }
                     }
@@ -437,6 +438,24 @@ mod tests {
         assert_eq!(ann.album_count, Some(1));
         let comp = lib.albums.iter().find(|a| a.is_compilation && a.name == "Hits").unwrap();
         assert_eq!(comp.artist_id, None, "a compilation is no one artist's");
+    }
+
+    #[test]
+    fn artist_case_variants_do_not_make_a_compilation() {
+        let lib = group(
+            &[
+                entry(2, "/m/First/02.flac", "Two", &["ZOË"], Some("First"), None, 2),
+                entry(1, "/m/First/01.flac", "One", &["Zoë"], Some("First"), None, 1),
+            ],
+            &[],
+            "",
+            &|_| None,
+        );
+        assert_eq!(albums(&lib), [("First".into(), "Zoë".into(), 2, false)]);
+        assert_eq!(lib.artists.len(), 1);
+        assert_eq!(lib.albums[0].artist_id.as_ref(), Some(&lib.artists[0].id));
+        assert_eq!(lib.artists[0].album_count, Some(1));
+        assert_eq!(lib.songs[1].artist, "ZOË");
     }
 
     #[test]
