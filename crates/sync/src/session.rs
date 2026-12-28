@@ -512,13 +512,12 @@ impl Session {
         self.kept.book.pictures_unsent()
     }
 
-    /// This device's profiles, `servers`, as a device that knows nothing would need them: with the
-    /// changes made here while sync was off or away.
-    pub(crate) fn profiles(&mut self, servers: &[SavedServer], here: &Here, now_ms: i64) -> Changes {
+    /// Include local edits made while sync was away before preparing a welcome or handoff.
+    pub(crate) fn for_pairing(&mut self, servers: &[SavedServer], here: &Here, now_ms: i64) -> &Kept {
         let by = self.group().device.clone();
         self.kept.book.notice(servers, here, &by, now_ms);
         self.save();
-        self.kept.book.state()
+        &self.kept
     }
 
     pub(crate) fn save(&self) {

@@ -335,8 +335,8 @@ fun PairDevice(done: () -> Unit = LocalNav.current::back) {
             else -> {}
         }
     }
-    (step as? PairStep.Confirm)?.let { c -> PairConfirmation(c.confirmation, vm.view.value.keepsCopy, { vm.confirm(c.confirmation, it) }, vm::cancelPairing) }
-    (step as? PairStep.Join)?.let { j -> JoinQuestion(j, { if (j.mergeGroups) vm.mergeGroups(j.words) else vm.join() }, vm::cancelPairing) }
+    (step as? PairStep.Confirm)?.let { c -> PairConfirmation(c.confirmation, vm.view.value.keepsCopy, { vm.confirm(c.confirmation, it) }, vm::cancelQuestion) }
+    (step as? PairStep.Join)?.let { j -> JoinQuestion(j, { if (j.mergeGroups) vm.mergeGroups(j.words) else vm.join() }, vm::cancelQuestion) }
     val refused = (step as? PairStep.Refused)?.reason?.takeIf { role == PairRole.TAKES }
     // This side said yes: another way to pair would drop the one the other device is asked about.
     val agreed = step is PairStep.Waiting || step == PairStep.Merging

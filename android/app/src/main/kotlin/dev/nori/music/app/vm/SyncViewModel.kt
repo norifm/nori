@@ -308,6 +308,13 @@ class SyncViewModel(app: Application) : NoriViewModel(app) {
 
     fun mergeGroups(words: List<String>) = act { it.pairMerge(words.joinToString(" ")) }
 
+    /** Return to the tab that opened the question. A canceled code cannot be reused. */
+    fun cancelQuestion() {
+        if (_role.value != PairRole.SHOWS) return cancelPairing()
+        shown = null
+        act { it.pairCancel(); it.pairShow(name) }
+    }
+
     /** Stops the pairing under way, or forgets how the last one ended. */
     fun cancelPairing() {
         _role.value = PairRole.TAKES

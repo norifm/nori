@@ -65,13 +65,26 @@ pub(crate) struct Destination {
     deleted: BTreeMap<String, Stamp>,
 }
 
-impl Destination {
-    pub(crate) fn from_changes(changes: Changes) -> Self {
-        Self {
-            live: changes.profiles.into_iter().map(|p| p.id).collect(),
-            deleted: changes.removed.into_iter().filter(|m| m.into.is_none()).map(|m| (m.id, m.stamp)).collect(),
+/// A redirect is a deletion too if its final profile is gone. Keep each redirect's
+/// own stamp so the surviving profile supersedes the marker for its original ID.
+fn deletions<'a>(markers: impl Iterator<Item = &'a Marker> + Clone) -> BTreeMap<String, Stamp> {
+    let mut deleted = BTreeMap::new();
+    loop {
+        let before = deleted.len();
+        for m in markers.clone() {
+            if m.into.as_ref().is_none_or(|target| deleted.contains_key(target)) {
+                deleted.insert(m.id.clone(), m.stamp.clone());
+            }
         }
+        if deleted.len() == before { return deleted }
     }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Restoration {
+    before: Stamp,
+    base: Vec<Stamp>,
+    after: Stamp,
 }
 
 /// Every member sees the same removal history and restores the same version under
@@ -80,7 +93,7 @@ impl Destination {
 pub(crate) struct GroupMerge {
     destination: Destination,
     removed: Vec<Marker>,
-    restored: BTreeMap<String, (Stamp, Stamp)>,
+    restored: BTreeMap<String, Restoration>,
 }
 
 /// What a merge did that the user is to hear of.
@@ -358,12 +371,24 @@ impl Book {
         self
     }
 
+    /// A locally hidden or pending identity may still be in use elsewhere in the group.
+    /// No name, sign-in or other profile data goes in the handoff.
+    pub(crate) fn destination(&self) -> Destination {
+        let deleted = deletions(self.removed.iter());
+        let live = self.records.iter().map(|r| r.shared.id.clone()).filter(|id| !deleted.contains_key(id)).collect();
+        Destination { live, deleted }
+    }
+
     pub(crate) fn group_merge(&mut self, destination: Destination, by: &str) -> GroupMerge {
         let mut restored = BTreeMap::new();
         for (id, stamp) in &destination.deleted {
             self.seen(stamp);
             if let Some(record) = self.records.iter().find(|r| !r.off && r.shared.id == *id) {
-                restored.insert(id.clone(), (record.shared.stamp.clone(), self.next(by)));
+                restored.insert(id.clone(), Restoration {
+                    before: record.shared.stamp.clone(),
+                    base: record.shared.base.clone(),
+                    after: self.next(by),
+                });
             }
         }
         GroupMerge { destination, removed: self.removed.clone(), restored }
@@ -374,7 +399,8 @@ impl Book {
         let mut changed = false;
         // A deletion on one side of a split cannot erase a surviving profile on the
         // other. Keep every other deletion, including ones made while offline.
-        let keep = |m: &Marker| m.into.is_some() || !merge.destination.live.contains(&m.id);
+        let deleted = deletions(self.removed.iter().chain(&merge.removed));
+        let keep = |m: &Marker| !deleted.contains_key(&m.id) || !merge.destination.live.contains(&m.id);
         self.removed.retain(keep);
         for m in &merge.removed {
             if keep(m) && now_ms - m.at_ms < MARKER_MS {
@@ -385,7 +411,14 @@ impl Book {
             let Some(i) = self.records.iter().position(|r| !r.off && r.shared.id == *id) else { continue };
             self.seen(stamp);
             let restored = match merge.restored.get(id) {
-                Some((before, after)) if self.records[i].shared.stamp == *before => after.clone(),
+                Some(r) if self.records[i].shared.stamp == r.before => r.after.clone(),
+                // This member missed an edit before the handoff. Its old stamp is already
+                // in the restored profile's history. Never restamp stale content as new.
+                Some(r) if r.base.contains(&self.records[i].shared.stamp) => {
+                    let profile = &mut self.records[i].shared;
+                    profile.base = bases([stamp.clone()].into_iter().chain(profile.base.iter().cloned()));
+                    continue;
+                }
                 // A genuinely independent edit, or a profile only this member had.
                 _ => self.next(by),
             };
@@ -402,7 +435,9 @@ impl Book {
     /// records go instead, and the others or the copy bring the profiles back.
     pub(crate) fn resume(&mut self, servers: &mut Vec<SavedServer>, here: &Here, by: &str, now_ms: i64) {
         if !self.records.iter().any(|r| !r.off && servers.iter().any(|s| s.id == r.local)) {
-            self.records.clear();
+            // The last shared profile may just have been disabled here. Keep the
+            // identity of every local copy still present, even across a restart.
+            self.records.retain(|r| r.off && servers.iter().any(|s| s.id == r.local));
         }
         self.notice(servers, here, by, now_ms);
         for r in &mut self.records {

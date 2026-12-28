@@ -275,49 +275,98 @@ fn group_handoff_respects_deletions_and_redirects_even_when_one_member_is_away()
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Split { Deleted, RedirectDeleted, Hidden, Renamed }
+
+fn reunite_split(edit: Split, pc_scans: bool) {
+    let hub = Hub::new(NOW);
+    let mac = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
+    let stable = Device::new(&hub, Reach::Computer, vec![]);
+    let pc = Device::new(&hub, Reach::Computer, vec![]);
+    let nightly = Device::new(&hub, Reach::Computer, vec![]);
+    let all = [&mac, &stable, &pc, &nightly];
+    pair(&pc, &mac);
+    pc.told.events.lock().unwrap().clear();
+    pair(&pc, &stable);
+    settle(&all);
+    pc.syncing.reset();
+    settle(&all);
+    pc.told.events.lock().unwrap().clear();
+    pair(&pc, &nightly);
+    if edit == Split::RedirectDeleted {
+        let work = SavedServer { name: "Work".into(), ..navidrome("work", "http://192.168.1.5:4533") };
+        pc.settings.update(|p| {
+            p.active_server_id = work.id.clone();
+            p.servers.push(work);
+        });
+        settle(&all);
+        pc.syncing.merge(MergeOffer { a: "work".into(), b: pc.settings.current().unwrap().servers[0].id.clone() });
+        settle(&all);
+        assert_eq!(nightly.names(), ["Work"]);
+    }
+    nightly.settings.put(StoredPrefs { servers: vec![], active_server_id: String::new(), ..nightly.settings.current().unwrap() });
+    settle(&all);
+    assert!(pc.names().is_empty());
+    assert_eq!(mac.names(), ["Home"]);
+    stable.set_sync(false);
+    settle(&all);
+    if edit == Split::Renamed {
+        mac.rename("Renamed");
+    } else if edit == Split::Hidden {
+        mac.syncing.sync_off("a".into(), false);
+        mac.settings.update(|p| p.servers[0].sync_off = true);
+        settle(&all);
+        mac.syncing.shutdown();
+        settle(&all);
+        mac.syncing.settings_changed();
+    }
+    settle(&all);
+    let (reader, display) = if pc_scans { (&pc, &mac) } else { (&mac, &pc) };
+    display.syncing.pair_show("Display".into());
+    settle(&all);
+    let PairingView::Code { link, .. } = display.syncing.pairing() else { panic!("code") };
+    reader.syncing.pair_take(link, Came::Camera, "Reader".into());
+    settle(&all);
+    let PairingView::Merge { words, .. } = reader.syncing.pairing() else { panic!("merge") };
+    reader.syncing.pair_merge(words.join(" "));
+    display.syncing.pair_merge(words.join(" "));
+    settle(&all);
+    if edit == Split::Deleted {
+        mac.rename("Renamed");
+        settle(&all);
+    }
+    stable.set_sync(true);
+    settle(&all);
+    for d in all {
+        let expected = if matches!(edit, Split::Renamed | Split::Deleted) { "Renamed" } else { "Home" };
+        assert_eq!(d.names(), [expected], "PC scanned: {pc_scans}");
+        assert!(!d.told.events.lock().unwrap().iter().any(|e| matches!(e, SyncEvent::Conflict { .. })));
+        assert_eq!(d.syncing.devices().iter().filter(|d| d.online).count(), 3, "PC scanned: {pc_scans}");
+    }
+}
+
 #[test]
 fn reuniting_a_split_group_preserves_the_surviving_profile_in_either_direction() {
     for pc_scans in [true, false] {
-        let hub = Hub::new(NOW);
-        let mac = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
-        let stable = Device::new(&hub, Reach::Computer, vec![]);
-        let pc = Device::new(&hub, Reach::Computer, vec![]);
-        let nightly = Device::new(&hub, Reach::Computer, vec![]);
-        let all = [&mac, &stable, &pc, &nightly];
-        pair(&pc, &mac);
-        pc.told.events.lock().unwrap().clear();
-        pair(&pc, &stable);
-        settle(&all);
-        pc.syncing.reset();
-        settle(&all);
-        pc.told.events.lock().unwrap().clear();
-        pair(&pc, &nightly);
-        nightly.settings.put(StoredPrefs { servers: vec![], active_server_id: String::new(), ..nightly.settings.current().unwrap() });
-        settle(&all);
-        assert!(pc.names().is_empty());
-        assert_eq!(mac.names(), ["Home"]);
-        stable.set_sync(false);
-        settle(&all);
-        let (reader, display) = if pc_scans { (&pc, &mac) } else { (&mac, &pc) };
-        display.syncing.pair_show("Display".into());
-        settle(&all);
-        let PairingView::Code { link, .. } = display.syncing.pairing() else { panic!("code") };
-        reader.syncing.pair_take(link, Came::Camera, "Reader".into());
-        settle(&all);
-        let PairingView::Merge { words, .. } = reader.syncing.pairing() else { panic!("merge") };
-        reader.syncing.pair_merge(words.join(" "));
-        display.syncing.pair_merge(words.join(" "));
-        settle(&all);
-        mac.rename("Renamed");
-        settle(&all);
-        stable.set_sync(true);
-        settle(&all);
-        for d in all {
-            assert_eq!(d.names(), ["Renamed"], "PC scanned: {pc_scans}");
-            assert!(!d.told.events.lock().unwrap().iter().any(|e| matches!(e, SyncEvent::Conflict { .. })));
-            assert_eq!(d.syncing.devices().iter().filter(|d| d.online).count(), 3, "PC scanned: {pc_scans}");
-        }
+        reunite_split(Split::Deleted, pc_scans);
     }
+}
+
+#[test]
+fn a_redirect_to_a_deleted_profile_cannot_erase_a_survivor_in_either_group() {
+    for pc_scans in [true, false] {
+        reunite_split(Split::RedirectDeleted, pc_scans);
+    }
+}
+
+#[test]
+fn the_scanner_protects_a_profile_switched_off_only_here() {
+    reunite_split(Split::Hidden, false);
+}
+
+#[test]
+fn a_late_member_cannot_undo_a_rename_made_before_reuniting() {
+    reunite_split(Split::Renamed, true);
 }
 
 #[test]
@@ -631,6 +680,30 @@ fn a_code_taken_with_no_server_in_reach_says_so_soon() {
         pixel.tasks.settle();
     }
     assert_eq!(pixel.syncing.pairing(), PairingView::Refused { reason: PairingRefused::Server { reason: Refusal::Unavailable } });
+}
+
+#[test]
+fn a_scanner_joining_an_existing_group_does_not_wait_on_a_missing_display() {
+    for cancel in [true, false] {
+        let hub = Hub::new(NOW);
+        let display = Device::new(&hub, Reach::Computer, vec![]);
+        let peer = Device::new(&hub, Reach::Computer, vec![]);
+        let scanner = Device::new(&hub, Reach::Computer, vec![]);
+        pair(&display, &peer);
+        display.syncing.pair_show("Display".into());
+        settle(&[&display]);
+        let PairingView::Code { link, .. } = display.syncing.pairing() else { panic!("code") };
+        scanner.syncing.pair_take(link, Came::Camera, "Scanner".into());
+        settle(&[&scanner]);
+        assert_eq!(scanner.syncing.pairing(), PairingView::Starting);
+        if cancel {
+            display.syncing.pair_cancel();
+        } else {
+            scanner.tasks.pass(20 * S);
+        }
+        settle(&[&scanner]);
+        assert_eq!(scanner.syncing.pairing(), PairingView::Refused { reason: PairingRefused::Gone });
+    }
 }
 
 /// Both users may take their time once they are asked.

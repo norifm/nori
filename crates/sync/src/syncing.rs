@@ -336,7 +336,7 @@ enum Pair {
     Receiving { expires: i64, device: String },
     /// The new device: in the meeting room on the server unless sync is off, and for devices nearby
     /// through its pairing door, whose next answer `outbox` waits for.
-    Joining { expires: i64, joining: Box<Joining>, via: Via },
+    Joining { expires: i64, meet_by: i64, joining: Box<Joining>, via: Via },
     /// The device with the profiles; `approved` once its user said yes, with whether to keep a copy.
     /// `nearby` names the service and doors of a new device picked from the nearby list: met on the
     /// server while sync is on, and through its pairing door when sync is off or the server is out of
@@ -371,6 +371,7 @@ const NEARBY_POLL_US: i64 = 1_000_000;
 impl Pair {
     fn expires(&self) -> i64 {
         match self {
+            Self::Joining { expires, meet_by, joining, via: Via::Server(_), .. } if !joining.asking() => *expires.min(meet_by),
             Self::Admitting { expires, meet_by, admitting, via: Via::Server(_), .. } if !admitting.asking() => *expires.min(meet_by),
             Self::Joining { expires, .. } | Self::Admitting { expires, .. } | Self::Seeking { expires, .. } | Self::Merging { expires, .. } | Self::Receiving { expires, .. } => *expires,
         }
@@ -382,6 +383,10 @@ impl Pair {
             // Nobody answered in the room, or the room was never reached.
             Self::Seeking { seeking, link, .. } => match link.room(seeking.room()) {
                 Some(RoomState::Open) => seeking.unanswered(),
+                _ => PairingRefused::Server { reason: Refusal::Unavailable },
+            },
+            Self::Joining { joining, via: Via::Server(link), .. } if !joining.asking() => match link.room(joining.meeting()) {
+                Some(RoomState::Open) => PairingRefused::Gone,
                 _ => PairingRefused::Server { reason: Refusal::Unavailable },
             },
             Self::Admitting { admitting, via: Via::Server(link), .. } if !admitting.asking() => match link.room(admitting.meeting()) {
@@ -415,10 +420,10 @@ impl Pair {
 
     /// The scanner has checked the code and sent its own offer.
     fn requested(&mut self) {
-        if let Self::Admitting { admitting, via, expires, .. } = self {
+        if let Self::Admitting { admitting, via, expires, meet_by, .. } = self {
             if let Some(joining) = admitting.requested() {
                 let via = std::mem::replace(via, Via::Door { link: None, outbox: Vec::new() });
-                *self = Self::Joining { expires: *expires, joining, via };
+                *self = Self::Joining { expires: *expires, meet_by: *meet_by, joining, via };
             }
         }
     }
@@ -1548,6 +1553,13 @@ impl Syncing {
         let servers = self.servers();
         let Running { paired, pair, unix_offset, .. } = &mut *running;
         match pair.as_mut() {
+            // The scanner already checked the display was there before requesting
+            // admission. It may leave before sending its first commitment.
+            Some(Pair::Joining { joining, via: Via::Server(_), .. })
+                if joining.waiting().is_some() && matches!(&heard, Heard::Left { room, .. } if room == joining.meeting()) =>
+            {
+                self.join_step(running, presence, view, JoinStep::Refused(PairingRefused::Gone), now, tells);
+            }
             Some(Pair::Joining { joining, via: Via::Door { link: Some(link), .. } | Via::Server(link), .. }) => {
                 if let Some(step) = joining.heard(link, heard, Duration::from_micros(now.max(0) as u64)) {
                     self.join_step(running, presence, view, step, now, tells);
@@ -2329,7 +2341,7 @@ impl Syncing {
             let previous = running.paired.as_ref().map(|p| &p.session);
             let at = Duration::from_micros(now.max(0) as u64);
             let joining = Joining::start(link.as_ref().map(|l| l as &dyn Relay), server, name, &here, previous, at, (now + running.unix_offset) / 1000);
-            Some(Pair::Joining { expires: now + crate::CODE_MS * 1000, joining: Box::new(joining), via: Via::Door { link, outbox: Vec::new() } })
+            Some(Pair::Joining { expires: now + crate::CODE_MS * 1000, meet_by: now + MEET_US, joining: Box::new(joining), via: Via::Door { link, outbox: Vec::new() } })
         });
         // Without the server the code shows at once.
         let mut tells = Vec::new();

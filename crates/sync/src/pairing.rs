@@ -449,6 +449,10 @@ impl Joining {
         matches!(self.met, Met::Waiting).then_some((&self.name, &self.server))
     }
 
+    pub(crate) fn asking(&self) -> bool {
+        matches!(self.met, Met::Revealed { .. })
+    }
+
     /// The device that committed to its key in this meeting.
     fn admitter(&self) -> Option<Member> {
         match self.met {
@@ -853,21 +857,21 @@ impl Admitting {
         Ok(())
     }
 
-    /// Seals `group`'s key to the new device's lock and sends it, if the device is still there, from this
-    /// `kind` of device; the id
-    /// the new device has in the group.
-    fn send(&mut self, relay: &dyn Relay, group: &Group, kind: DeviceKind, own_profiles: Changes, now_ms: i64) -> Result<String, PairingRefused> {
+    /// Seal the welcome for the new device and return its assigned ID.
+    fn send(&mut self, relay: &dyn Relay, kept: &Kept, kind: DeviceKind, now_ms: i64) -> Result<String, PairingRefused> {
+        let group = &kept.group;
         self.require_present(relay)?;
         let shake = self.shake.as_ref().expect("asked after the reveal");
         let me = Seen { device: group.device.clone(), name: group.name.clone(), kind, last_ms: now_ms, online: false };
         let seen = group.seen.iter().cloned().chain([me]).collect();
         let device = new_device_id();
-        let mut welcome = Welcome { pins: group.roster(), v: VERSION, device: device.clone(), key: group.key.text(), server: group.server.clone(), keep: group.keep.clone(), seen, profiles: own_profiles.with_pictures(0), destination: None, auth: self.auth.as_ref().map(AuthKey::text) };
-        if self.merge {
-            // The groups exchange actual profiles only after the relay commits.
-            welcome.destination = Some(Destination::from_changes(std::mem::take(&mut welcome.profiles)));
-            welcome.auth = None;
-        }
+        // A merge exchanges actual profiles only after the relay commits.
+        let (profiles, destination, auth) = if self.merge {
+            (Changes::default(), Some(kept.book.destination()), None)
+        } else {
+            (kept.book.state().with_pictures(0), None, self.auth.as_ref().map(AuthKey::text))
+        };
+        let mut welcome = Welcome { pins: group.roster(), v: VERSION, device: device.clone(), key: group.key.text(), server: group.server.clone(), keep: group.keep.clone(), seen, profiles, destination, auth };
         let seal = |welcome: &Welcome| {
             let plain = serde_json::to_vec(welcome).expect("a welcome serializes");
             let sealed = shake.lock.seal(&plain, &shake.info("welcome"), Some(&self.lock)).expect("the lock sealed the reveal");
@@ -898,8 +902,8 @@ impl Admitting {
         if !self.ready() {
             return None;
         }
-        let profiles = own.profiles(servers, here, now_ms);
-        Some(match self.send(relay, own.group(), here.kind, profiles, now_ms) {
+        let kept = own.for_pairing(servers, here, now_ms);
+        Some(match self.send(relay, kept, here.kind, now_ms) {
             Ok(device) => {
                 // Merging devices announce their new IDs once the relay commits the
                 // handoff. No temporary member belongs in the roster.
@@ -935,7 +939,7 @@ impl Admitting {
         // Do not restore group membership on a pairing that cannot complete.
         self.require_present(relay)?;
         let (mut kept, out) = alone(GroupKey::new(), self.group_server(&store), self.name.clone(), keep_copy, &store, servers, here, now_ms).ok_or(PairingRefused::SyncOff)?;
-        let new = self.send(relay, &kept.group, here.kind, kept.book.state(), now_ms)?;
+        let new = self.send(relay, &kept, here.kind, now_ms)?;
         let group = &mut kept.group;
         if let Some(public) = &self.public {
             group.pin(&new, public);
