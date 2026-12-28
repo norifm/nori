@@ -648,6 +648,25 @@ impl Clone for Stages {
 }
 
 impl Stages {
+    /// A biquad's state belongs to its coefficients and channel routing. A replacement starts
+    /// clean while the old filter runs on through the fade.
+    fn set_filters(&mut self, filters: impl Iterator<Item = Biquad>) {
+        let mut len = 0;
+        for (i, filter) in filters.enumerate() {
+            match self.filters.get_mut(i) {
+                Some(old) if *old != filter => {
+                    *old = filter;
+                    self.state[i] = Default::default();
+                }
+                Some(_) => {}
+                None => self.filters.push(filter),
+            }
+            len = i + 1;
+        }
+        self.filters.truncate(len);
+        self.state.resize(len, Default::default());
+    }
+
     fn is_identity(&self) -> bool {
         self.filters.is_empty()
             && self.compressor.is_none()
@@ -961,15 +980,14 @@ impl Equalizer {
     /// `crossfeed_db` 0 turns crossfeed off; typical values are 3 to 6.
     pub fn configure(&mut self, bands: &[Band], preamp_db: f64, crossfeed_db: f64) {
         self.change(|s, rate| {
-            s.filters.clear();
-            for b in bands {
+            let channels = s.channels;
+            let active = bands.iter().filter(|b| {
                 // Side bands need two channels.
-                let routable = b.channel == CH_BOTH || (s.channels >= 2 && (b.channel == CH_LEFT || b.channel == CH_RIGHT));
+                let routable = b.channel == CH_BOTH || (channels >= 2 && (b.channel == CH_LEFT || b.channel == CH_RIGHT));
                 let shaped = !b.kind.uses_gain() || b.gain_db.abs() >= 0.05;
-                if routable && shaped && b.freq > 0.0 && b.freq < rate / 2.0 && b.q.is_finite() {
-                    s.filters.push(Biquad::new(rate, &Band { gain_db: b.gain_db.clamp(-24.0, 24.0), ..*b }));
-                }
-            }
+                routable && shaped && b.freq > 0.0 && b.freq < rate / 2.0 && b.q.is_finite()
+            });
+            s.set_filters(active.map(|b| Biquad::new(rate, &Band { gain_db: b.gain_db.clamp(-24.0, 24.0), ..*b })));
             Self::rest(s, rate, preamp_db, crossfeed_db);
         });
     }
@@ -977,15 +995,13 @@ impl Equalizer {
     /// The graphic equalizer instead of the parametric one (`sliders` per `graphic::LAYOUTS`).
     pub fn configure_graphic(&mut self, sliders: &[f64], preamp_db: f64, crossfeed_db: f64) {
         self.change(|s, rate| {
-            s.filters.clear();
             // Not clamped to ±24 dB: the design needs larger opposing gains and bounds them itself.
-            s.filters.extend(crate::graphic::design(rate, sliders).iter().map(|b| Biquad::new(rate, b)));
+            s.set_filters(crate::graphic::design(rate, sliders).iter().map(|b| Biquad::new(rate, b)));
             Self::rest(s, rate, preamp_db, crossfeed_db);
         });
     }
 
     fn rest(s: &mut Stages, rate: f64, preamp_db: f64, crossfeed_db: f64) {
-        s.state.resize(s.filters.len(), [[0.0; 2]; MAX_CHANNELS]);
         s.preamp = 10f64.powf(finite(preamp_db, 0.0).clamp(-30.0, 12.0) / 20.0);
         s.crossfeed = (crossfeed_db > 0.0 && s.channels == 2).then(|| Crossfeed::new(rate, crossfeed_db));
     }
@@ -1872,6 +1888,21 @@ mod tests {
                 assert!(g.is_finite() && g < 3.5, "{:?} is {g} dB at {f} Hz", p.kind);
             }
         }
+    }
+
+    #[test]
+    fn switching_presets_does_not_spike() {
+        let presets = eq_presets();
+        let mut eq = Equalizer::new(48000, 1);
+        let x = tone_at(6000.0, 0.5);
+        let mut y = vec![0f32; x.len()];
+        for kind in [PresetKind::TrebleCut, PresetKind::BassBoost] {
+            let p = presets.iter().find(|p| p.kind == kind).unwrap();
+            let bands: Vec<_> = p.bands.iter().map(Band::from).collect();
+            eq.configure(&bands, p.preamp_db as f64, 0.0);
+            eq.process_f32(&x, &mut y);
+        }
+        assert!(peak(&y) <= peak(&x), "both presets cut 6 kHz, but the switch peaked at {}", peak(&y));
     }
 
     #[test]
