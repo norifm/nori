@@ -80,26 +80,23 @@
     });
   }
 
-  /** Looks for a new build on every start: one that arrives takes over and the page loads again, so
-   * nothing old ever runs beside what is new. True then. */
-  async function updated(): Promise<boolean> {
-    if (!("serviceWorker" in navigator)) return false;
+  function registerWorker() {
     // Refused for a certificate the browser was told to accept, or a proxy's sign-in page in its place:
     // nori runs without it.
-    const registering = navigator.serviceWorker
+    return navigator.serviceWorker
       .register("sw.js", { updateViaCache: "none" })
       .then((reg) => ((facts.serviceWorker = true), reg))
       .catch((e) => void console.warn("No service worker", e));
+  }
+
+  /** Looks for a new build on every controlled start: one that arrives takes over and the page loads again, so
+   * nothing old ever runs beside what is new. True then. */
+  async function updated(): Promise<boolean> {
     // One limit over registering and the check: registering waits behind the last start's own check, which a
     // host that does not answer holds for a minute.
     const late = new Promise<void>((r) => setTimeout(r, UPDATE_CHECK_MS));
-    const reg = await (navigator.serviceWorker.controller ? Promise.race([registering, late]) : registering);
+    const reg = await Promise.race([registerWorker(), late]);
     if (!reg) return false;
-    // No build runs the page (a first visit, a forced reload): none to replace, so nothing to wait for.
-    if (!navigator.serviceWorker.controller) {
-      void reg.update().catch(() => {});
-      return false;
-    }
     // Offline the running build goes on, and on a network that drops the check: a build found later takes over
     // at the next start.
     if (!reg.waiting) await Promise.race([reg.update().catch(() => {}), late]);
@@ -396,7 +393,8 @@
     // Asked beside the check for a new build, so a host that does not answer is waited for once, not twice.
     const configReady = hostConfig.load();
     const configLate = new Promise<boolean>((r) => setTimeout(r, UPDATE_CHECK_MS, false));
-    if (await updated()) return;
+    const controller = navigator.serviceWorker?.controller;
+    if (controller && await updated()) return;
     player.listen();
     remote.follow();
     sync.follow((open) => void synced(open).catch(() => {}));
@@ -405,7 +403,16 @@
       facts.movedAway = true;
       phase = "elsewhere";
     });
-    if (!(await boot())) {
+    // On a first visit or forced reload there's no running build to replace. Let the core download
+    // before installing the offline copy, which fetches the same files and the entire player.
+    const started = await boot().finally(() => {
+      if (!controller && "serviceWorker" in navigator) {
+        void registerWorker().then((reg) => {
+          if (reg?.active && !reg.installing && !reg.waiting) void reg.update().catch(() => {});
+        });
+      }
+    });
+    if (!started) {
       facts.elsewhere = true;
       phase = "elsewhere";
       return;

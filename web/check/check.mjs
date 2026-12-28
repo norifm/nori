@@ -2333,8 +2333,15 @@ if (!only || only.includes("visitor")) {
     await guest.setViewport({ width: 1280, height: 800 });
     // Chrome on macOS and Windows would ask to open the link in an installed nori, over the page.
     await guest.setUserAgent({ userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36" });
+    // A first visit must reach the songs even if the host hasn't answered the service worker request.
+    await guest.evaluateOnNewDocument(() => {
+      const register = navigator.serviceWorker.register.bind(navigator.serviceWorker);
+      const waiting = new Promise((resume) => (window.installOffline = resume));
+      navigator.serviceWorker.register = (...args) => waiting.then(() => register(...args));
+    });
     await guest.goto(new URL(`share#t=a&i=${encodeURIComponent(id)}&n=Second%20Wind&u=${encodeURIComponent(share.url)}`, url), { waitUntil: "load" });
     await guest.waitForSelector(".songs li .play", { timeout: 30000 });
+    await guest.evaluate(() => window.installOffline());
     const shown = await guest.evaluate(() => ({ title: document.querySelector("main h1")?.textContent.trim(), songs: document.querySelectorAll(".songs li .play").length }));
     const t0 = Date.now();
     await guest.click(".hero [data-key-play]");
