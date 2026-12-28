@@ -1022,12 +1022,11 @@ impl Client {
         })
     }
 
-    /// Draws mix `id` from random server songs; false when they could not be read, so it is drawn again
-    /// next time.
+    /// True when random server songs supplied a new draw. Keep the last draw if the songs or
+    /// the exclusions could not be read.
     async fn mix_fallback(&self, id: String, day: i64, again: bool) -> bool {
         let Ok(random) = self.songs(Read::RandomSongs { size: MIX_FALLBACK_SONGS, genre: None }).await else { return false };
-        self.core.mix_draw(id, day, again, Some(random));
-        true
+        self.core.mix_draw(id, day, again, Some(random)) == MixDraw::Drawn
     }
 }
 
