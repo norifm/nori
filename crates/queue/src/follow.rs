@@ -129,7 +129,7 @@ impl Session {
             return None;
         }
         self.register(rest.clone());
-        let after = q.list.play_order().last().map(|at| q.list.seqs()[at]);
+        let after = q.list.play_order().next_back().map(|at| q.list.seqs()[at]);
         let at = q.list.extend(rest.iter().map(Keyed::key).collect(), crate::playlist::seed());
         let shuffled = q.list.shuffle_order().is_some();
         Some(Followed { edit: QueueEdit { remove: Vec::new(), at: at as u32, songs: rest, seek: None, shuffled }, after })
@@ -222,6 +222,26 @@ mod tests {
         assert_eq!(list(&s), ["a"]);
         s.follow_dropped(&s.follows().unwrap());
         assert!(s.follows().is_none(), "a page that could not be read whole: the queue keeps what it has");
+    }
+
+    #[test]
+    fn a_cleared_queue_does_not_take_a_late_page() {
+        let s = Session::default();
+        s.page_listed(page(), Listed::Partly);
+        let start = || {
+            s.set(ids(&["a", "b"]), Some(0), false, Some(page()));
+            s.follows().unwrap()
+        };
+        let cleared = start();
+        assert_eq!(s.clear_upcoming(), [1]);
+        assert!(s.follow_joined(&cleared, songs(&["c"])).is_none());
+        assert_eq!(list(&s), ["a"]);
+
+        let removed = start();
+        assert!(s.remove(1, 2).follows, "removing one song leaves the rest on their way");
+        assert!(!s.remove(0, 1).follows);
+        assert!(s.follow_joined(&removed, songs(&["c"])).is_none());
+        assert!(list(&s).is_empty());
     }
 
     #[test]

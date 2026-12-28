@@ -2596,10 +2596,11 @@ impl Handle {
 
     /// Appends autofill songs; a next pressed while fetching is applied when they land.
     fn refill(&self) {
+        let end = self.core.session.queue_end();
         let me = self.clone();
         self.run(async move {
             let fresh = me.client.autofill().await;
-            me.filled(fresh);
+            me.filled(end, fresh);
         });
     }
 
@@ -2652,19 +2653,13 @@ impl Handle {
         }
     }
 
-    fn filled(&self, fresh: nori_core::autofill::Refill) {
-        let ids: Vec<ItemKey> = self.client.autofill_arrived(fresh).iter().map(Keyed::key).collect();
-        if ids.is_empty() {
-            return;
-        }
-        let q = &self.core.session;
-        let (len, end) = q.playlist(|p| (p.len(), p.play_order().last().map(|at| p.seqs()[at])));
-        let n = ids.len();
-        q.take(len as u32, ids, vec![Hand::Auto; n]);
+    fn filled(&self, end: nori_core::autofill::QueueEnd, fresh: Arc<nori_core::autofill::Refill>) {
+        let after = end.after;
+        let Some(added) = self.client.autofill_arrived(end, fresh) else { return };
         self.edited();
-        if q.autofill_landed() {
+        if added.skip {
             self.engine.next();
-        } else if let Some(end) = end {
+        } else if let Some(end) = after {
             self.engine.resume_after_refill(end);
         }
     }

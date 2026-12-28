@@ -2868,7 +2868,7 @@ pub(crate) mod tests {
         let seed = crate::Song { id: "seed".into(), title: "Seed".into(), genre: Some("Fakery".into()), source: Some("b".into()), ..Default::default() };
         g.core.session.register(vec![seed.clone()]);
         g.core.session.set(vec![seed.key()], Some(0), false, None);
-        let mut filled = block(g.autofill()).songs;
+        let mut filled = std::sync::Arc::unwrap_or_clone(block(g.autofill())).songs;
         filled.sort_by(|x, y| x.id.cmp(&y.id));
         assert_eq!(ids(&filled), theirs, "autofill");
 

@@ -24,6 +24,8 @@ pub(crate) struct Queue {
     pub(crate) origin: Option<PageOrigin>,
     /// Bumped by each new queue, so pages re-check [`playlist_from`] only then.
     pub(crate) origin_gen: u32,
+    /// Pending autoplay and Next belong to this queue, even when a new one keeps its current entry.
+    pub(crate) refill: nori_player::queue::Refill,
     /// When the song an undo would put back was taken out, ms (`undo.rs`).
     pub(crate) taken_at: Option<i64>,
     /// The page the queue waits on for the rest of its songs (`follow.rs`).
@@ -72,6 +74,7 @@ impl Queue {
     /// are still coming.
     fn set_origin(&mut self, origin: Option<PageOrigin>, ids: &[ItemKey]) {
         self.origin_gen = self.origin_gen.wrapping_add(1);
+        self.refill = Default::default();
         self.follows = self.pages.follow(origin.as_ref(), ids, self.origin_gen);
         self.from_list = self.pages.list(origin.as_ref(), ids);
         self.origin = origin;
@@ -161,7 +164,7 @@ pub struct PlaylistView {
     pub list_rev: u64,
     /// List indexes in play order.
     pub order: Vec<u32>,
-    /// Indexes of songs added by hand.
+    /// Indexes of songs added by hand, sorted by list index even under shuffle.
     pub queued: Vec<u32>,
     /// Current list index; -1 for none.
     pub index: i32,

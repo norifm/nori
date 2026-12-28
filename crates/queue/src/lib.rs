@@ -38,7 +38,6 @@ pub struct Session {
     /// Taken inside the queue's lock, never around it.
     store: Mutex<queue::Store>,
     controls: Mutex<rules::Controls>,
-    refill: Mutex<nori_player::queue::Refill>,
     scrobbler: Mutex<scrobble::Scrobbler>,
     /// Where plugins decide; None for nori alone.
     deciders: Mutex<Option<Arc<dyn nori_model::deciders::Deciders>>>,
@@ -74,7 +73,7 @@ impl Session {
         let db = Arc::new(nori_db::Profile::default());
         let read = settings.clone();
         let planner = Planner::new(db.clone(), Box::new(move || read.transition_prefs()));
-        Session { settings, db, planner, queue: Default::default(), store: Default::default(), controls: Default::default(), refill: Default::default(), scrobbler: Default::default(), deciders: Default::default(), decided: Default::default(), scrobbles: Default::default(), along: AtomicBool::new(false), running: Mutex::default(), clock }
+        Session { settings, db, planner, queue: Default::default(), store: Default::default(), controls: Default::default(), scrobbler: Default::default(), deciders: Default::default(), decided: Default::default(), scrobbles: Default::default(), along: AtomicBool::new(false), running: Mutex::default(), clock }
     }
 
     /// Guests play in step with this device: its player says its place to the ms.

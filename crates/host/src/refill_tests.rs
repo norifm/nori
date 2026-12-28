@@ -74,7 +74,8 @@ fn late_autofill_respects_playback_and_new_queues() {
         time.clock.settle();
         // The session's own request, which this test answers itself (`filled`) once the queue has moved on.
         assert!(asked.recv_timeout(nori_testdir::STUCK).is_ok(), "the album begins its autofill request");
-        let previous_end = s.core.session.playlist(|p| p.seqs()[1]);
+        let end = s.core.session.queue_end();
+        let previous_end = end.after.unwrap();
         if action == "repeat" {
             s.repeat(nori_core::rules::REPEAT_ALL);
         } else if action == "paused" {
@@ -123,7 +124,7 @@ fn late_autofill_respects_playback_and_new_queues() {
         }
         caught_up(&s);
         let before = card.heard.lock().len();
-        s.filled(nori_core::autofill::Refill { songs: vec![songs[2].clone()], after: Some(previous_end), ..Default::default() });
+        s.filled(end, Arc::new(nori_core::autofill::Refill { songs: vec![songs[2].clone()], ..Default::default() }));
         time.run(Duration::from_secs(2));
         let heard = card.heard.lock().len() - before;
         let ids = s.core.session.playlist(|p| p.ids().to_vec());

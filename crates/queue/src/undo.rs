@@ -40,6 +40,9 @@ impl Session {
     pub(crate) fn remove_at(&self, from: u32, to: u32, now: i64) -> QueueChange {
         let mut q = self.queue.lock();
         q.list.remove_undoably(from as usize, to as usize);
+        if q.list.is_empty() {
+            q.follows = None;
+        }
         let taken = q.list.undoable().next().is_some();
         q.taken_at = taken.then_some(now);
         let at = q.list.current();
@@ -48,6 +51,8 @@ impl Session {
 
     pub(crate) fn clear_upcoming_at(&self, now: i64) -> Vec<u32> {
         let mut q = self.queue.lock();
+        // Clear includes the rest of the page still on its way.
+        q.follows = None;
         let gone = q.list.clear_upcoming();
         let taken = q.list.undoable().next().is_some();
         q.taken_at = taken.then_some(now);
