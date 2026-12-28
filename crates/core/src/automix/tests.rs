@@ -81,10 +81,15 @@ fn what_the_model_read_stays() {
     // Measured again as it plays, the song is still what the model made of it.
     assert_eq!(measured(&id).track, read);
     // Replacing a file in place can keep its id. Both paths must ask to measure the new recording.
-    core.session.register(vec![crate::Song { id: id.id.clone(), duration: 60, ..Default::default() }]);
-    core.session.set(vec![id.clone()], Some(0), false, None);
-    core.session.window();
+    let requeue = |duration| {
+        core.session.register(vec![crate::Song { id: id.id.clone(), duration, ..Default::default() }]);
+        core.session.set(vec![id.clone()], Some(0), false, None);
+        core.session.window()
+    };
     core.analysis_store(TrackAnalysis { duration_ms: 90_000, ..read.clone() }).unwrap();
+    assert!(requeue(90));
+    assert_eq!(core.session.planner.wants_analysis(&id), None);
+    assert!(requeue(60));
     assert!(core.session.planner.analysis(&id).is_none());
     assert_eq!(core.analysis_missing(vec![id.clone()]).unwrap(), keys(&["s"]), "measure ahead");
     assert_eq!(core.session.planner.wants_analysis(&id), Some(60_000), "measure during playback");
