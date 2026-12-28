@@ -146,8 +146,8 @@ struct AccountPart: View {
             if !failure.isEmpty { Text(failure).type(14).foregroundStyle(Color.wrong).padding(.horizontal, Space.gutter).padding(.top, 8) }
         }
         .task(id: nori.changes) { await read() }
-        .onDisappear { Ask(name: "accountLeft").go(); Nori.shared.signingIn = false }
-        .onChange(of: open || page != nil || code != nil || pasting) { _, now in Nori.shared.signingIn = now }
+        .onDisappear { Ask(name: "accountLeft").go(); Nori.shared.accountSheet = false }
+        .onChange(of: open || page != nil || code != nil || pasting) { _, now in Nori.shared.accountSheet = now }
         .sheet(isPresented: $open, onDismiss: go) { if signed { account } else { ways(words) } }
         .sheet(item: $page) { SignInPage(ask: $0) }
         .sheet(item: $code) { CodeSheet(ask: $0) }

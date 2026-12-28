@@ -104,7 +104,7 @@ final class Nori {
     /// Signing in offered for the open profile, and its code step.
     var signInOffer: SignInOffer?
     /// A profile's page shows a sheet of its account.
-    @ObservationIgnored var signingIn = false
+    @ObservationIgnored var accountSheet = false
     var codeSignIn: SignInAsk?
     /// A profile just signed in to another account than it syncs with, which signed it out again: that one's name.
     var otherAccount: [String: String] = [:]
@@ -323,7 +323,7 @@ final class Nori {
         rules = (takenJSON(nori_ios_rules()) as? [String: Any]).map(Rules.init) ?? Rules()
         askSignIn(before.signedOut)
         // A provider that came to refuse to play without an account offers its sign-in, once.
-        if let id = rules.needsAccount.first(where: { !before.needsAccount.contains($0) }), signIn == nil, codeSignIn == nil, !signingIn, let p = Profile.all().first(where: { $0.id == id }) {
+        if let id = rules.needsAccount.first(where: { !before.needsAccount.contains($0) }), signIn == nil, codeSignIn == nil, !accountSheet, let p = Profile.all().first(where: { $0.id == id }) {
             signInOffer = SignInOffer(profile: id, kind: p.kind, why: "Blocked")
         }
     }
