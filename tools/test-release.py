@@ -10,6 +10,7 @@ import plistlib
 import re
 import runpy
 import sys
+import tarfile
 from pathlib import Path
 import shutil
 import subprocess
@@ -645,10 +646,40 @@ class NixPackaging(unittest.TestCase):
             (root / "a.txt").chmod(0o755)
             self.assertNotEqual(self.nix["nar_sri_hash"](root), base)
 
+    def test_skia_vendor_hash_uses_the_published_crates_lockfile(self):
+        dependency = b"dependency"
+        lock = (
+            '[[package]]\nname = "skia-bindings"\nversion = "0.1.0"\n'
+            '[[package]]\nname = "cc"\nversion = "1.0.0"\n'
+            f'source = "{flatpak.CRATES_IO}"\nchecksum = "{hashlib.sha256(dependency).hexdigest()}"\n'
+        ).encode()
+        payload = io.BytesIO()
+        with tarfile.open(fileobj=payload, mode="w:gz") as archive:
+            info = tarfile.TarInfo("skia-bindings-0.1.0/Cargo.lock")
+            info.size = len(lock)
+            archive.addfile(info, io.BytesIO(lock))
+        crate = {
+            "name": "skia-bindings",
+            "version": "0.1.0",
+            "checksum": hashlib.sha256(payload.getvalue()).hexdigest(),
+        }
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "Cargo.lock").write_bytes(lock)
+            (root / "tarballs").mkdir()
+            (root / "tarballs/cc-1.0.0.tar.gz").write_bytes(dependency)
+            expected = self.nix["nar_sri_hash"](root)
+        with patch("urllib.request.urlopen", side_effect=[io.BytesIO(payload.getvalue()), io.BytesIO(dependency)]):
+            self.assertEqual(self.nix["skia_cargo_hash"](crate), expected)
+        with patch("urllib.request.urlopen", side_effect=[io.BytesIO(payload.getvalue()), io.BytesIO(b"corrupt")]):
+            with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+                self.nix["skia_cargo_hash"](crate)
+
     def test_check_sources_catches_drift(self):
         with tempfile.TemporaryDirectory(prefix="nori-nix-check-") as temporary:
             root = Path(temporary)
             lock = root / "Cargo.lock"
+            checksum = "00" * 32
             lock.write_text(
                 '[[package]]\n'
                 'name = "uniffi"\n'
@@ -657,9 +688,10 @@ class NixPackaging(unittest.TestCase):
                 '[[package]]\n'
                 'name = "skia-bindings"\n'
                 'version = "0.153.3"\n'
+                f'checksum = "{checksum}"\n'
             )
             sources = root / "sources.json"
-            sri = self.nix["hex_to_sri"]("00" * 32)
+            sri = self.nix["hex_to_sri"](checksum)
             sources.write_text(
                 '{\n'
                 '  "cargoGit": {\n'
@@ -667,14 +699,30 @@ class NixPackaging(unittest.TestCase):
                 '  },\n'
                 '  "skia": {\n'
                 '    "version": "0.153.2",\n'
-                '    "binaries": {}\n'
+                '    "darwinBinaries": {}\n'
                 '  }\n'
                 '}\n'
             )
             errors = self.nix["check_sources"](lock, sources)
             self.assertTrue(any("not in Cargo.lock" in e for e in errors), errors)
             self.assertTrue(any("skia.version" in e for e in errors), errors)
-            self.assertTrue(any("x86_64-linux" in e for e in errors), errors)
+            self.assertTrue(any("aarch64-darwin" in e for e in errors), errors)
+
+    def test_linux_skia_pins_follow_the_crate_and_flatpak_sources(self):
+        data = json.loads(self.nix["SOURCES"].read_text())
+        skia = data["skia"]
+        skia["crateHash"] = self.nix["hex_to_sri"]("00" * 32)
+        skia["cargoHash"] = "invalid"
+        skia["sources"]["skia"]["rev"] = "0" * 40
+        del skia["sources"]["wuffs"]
+        skia["sources"]["vulkanmemoryallocator"]["hash"] = "invalid"
+        skia["darwinBinaries"]["x86_64-linux"] = {}
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "sources.json"
+            path.write_text(json.dumps(data))
+            errors = self.nix["check_sources"](ROOT / "Cargo.lock", path)
+        for field in ("crateHash", "cargoHash", "sources.skia", "wuffs", "vulkanmemoryallocator", "darwinBinaries"):
+            self.assertTrue(any(field in e for e in errors), errors)
 
     def test_repo_nix_sources_and_files_stay_in_sync(self):
         errors = self.nix["check_sources"](

@@ -947,9 +947,17 @@ Both packages read the workspace version directly from `Cargo.toml` and crates.i
 Each includes the workspace crates its client can use, including optional dependencies. Cargo also
 needs the manifests and crate roots of the other members to resolve the workspace.
 
-`packaging/nix/sources.json` pins the two inputs Nix cannot infer from `Cargo.lock` alone: the NAR hash of git
-dependencies in `Cargo.lock` (`uniffi-rs`) and the prebuilt `rust-skia/skia-binaries` tarballs supplied through
-`SKIA_BINARIES_URL`.
+On Linux, `nix build .#nori-desktop.skia` builds Skia and its bindings separately. The
+[Skia derivation](../../packaging/nix/skia.nix) uses the published `skia-bindings` crate's own
+`Cargo.lock` and the same Skia, VulkanMemoryAllocator and Wuffs commits as the Flatpak.
+The desktop build reads the resulting local archive through `SKIA_BINARIES_URL`. Changes to Nori's
+source, version or unrelated dependencies leave that archive reusable. Darwin still uses upstream
+binary archives.
+
+After changing `skia-bindings`, update the [Flatpak pins](../../packaging/flatpak/)
+first, then regenerate `packaging/nix/sources.json`. This also refreshes the hashes for Cargo Git
+dependencies. If the Linux renderer features change, update the Skia derivation's Cargo features
+and archive key together.
 
 ```sh
 python3 tools/nix.py --check                     # verify sources.json matches Cargo.lock and Flatpak pins

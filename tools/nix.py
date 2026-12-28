@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Maintain and validate nori's Nix flake source pins (packaging/nix/sources.json).
 
-  tools/nix.py --check    verify packaging/nix/sources.json matches Cargo.lock
-  tools/nix.py --update   refresh Cargo git NAR hashes and Skia binary hashes from Cargo.lock
+  tools/nix.py --check    compare the pins with Cargo.lock and the Flatpak manifest
+  tools/nix.py --update   refresh source hashes and Darwin Skia binary hashes
 """
 from __future__ import annotations
 
@@ -20,8 +20,11 @@ import tarfile
 import tempfile
 import tomllib
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import urlsplit
+
+import flatpak
 
 APP_ID = "com.norifm.nori"
 ROOT = Path(__file__).resolve().parent.parent
@@ -30,9 +33,7 @@ SOURCES = ROOT / "packaging/nix/sources.json"
 COMMON_NIX = ROOT / "packaging/nix/common.nix"
 DESKTOP_NIX = ROOT / "packaging/nix/desktop.nix"
 
-SKIA_TARGETS = {
-    "x86_64-linux": ("x86_64-unknown-linux-gnu", "ganesh-gl-jpegd-jpege-pdf-vulkan"),
-    "aarch64-linux": ("aarch64-unknown-linux-gnu", "ganesh-gl-jpegd-jpege-pdf-vulkan"),
+DARWIN_TARGETS = {
     "x86_64-darwin": ("x86_64-apple-darwin", "ganesh-gl-jpegd-jpege-metal-pdf"),
     "aarch64-darwin": ("aarch64-apple-darwin", "ganesh-gl-jpegd-jpege-metal-pdf"),
 }
@@ -119,12 +120,29 @@ def lock_git_repos(lockfile: Path) -> dict[str, tuple[str, list[str]]]:
     return {rev: (url, sorted(set(idents))) for rev, (url, idents) in by_rev.items()}
 
 
-def lock_skia_version(lockfile: Path) -> str:
+def lock_skia(lockfile: Path) -> dict:
     lock = tomllib.loads(lockfile.read_text(encoding="utf-8"))
     for pkg in lock.get("package", []):
         if pkg.get("name") == "skia-bindings":
-            return pkg["version"]
+            return pkg
     raise ValueError("skia-bindings not found in Cargo.lock")
+
+
+def skia_sources(lockfile: Path) -> dict[str, dict[str, str]]:
+    """Use the GitHub origins of the Flatpak manifest's pinned Git checkouts."""
+    manifest = flatpak.MANIFEST.read_text(encoding="utf-8")
+    flatpak.check_skia_tag(manifest, lockfile)
+    sources = {}
+    for owner, repo, rev, dest in re.findall(
+        r" +url: https://(?:\S+\.googlesource\.com/external/)?github\.com/([^/\s]+)/(\S+)\n(?: +tag: \S+\n)?"
+        r" +commit: ([a-f0-9]{40})\n +dest: (skia(?:/third_party/externals/\S+)?)\n",
+        manifest,
+    ):
+        sources[Path(dest).name] = {"owner": owner, "repo": repo.removesuffix(".git"), "rev": rev}
+    for name in ("skia", "vulkanmemoryallocator", "wuffs"):
+        if name not in sources:
+            raise ValueError(f"missing {name} commit in the Flatpak manifest")
+    return sources
 
 
 def check_sources(lockfile: Path, sources_path: Path) -> list[str]:
@@ -154,24 +172,45 @@ def check_sources(lockfile: Path, sources_path: Path) -> list[str]:
         if rev not in covered_revs:
             errors.append(f"Cargo.lock git repo {url}@{rev} ({idents[0]}) missing from cargoGit")
 
-    # 2. Skia version and per-system entries.
+    # 2. Linux builds from the same sources as Flatpak. Only Darwin downloads binaries.
     skia = data.get("skia", {})
-    want_skia = lock_skia_version(lockfile)
-    if skia.get("version") != want_skia:
-        errors.append(f"skia.version is {skia.get('version')!r}, Cargo.lock has {want_skia!r}")
-    binaries = skia.get("binaries", {})
-    for system, (triple, features) in SKIA_TARGETS.items():
+    crate = lock_skia(lockfile)
+    if skia.get("version") != crate["version"]:
+        errors.append(f"skia.version is {skia.get('version')!r}, Cargo.lock has {crate['version']!r}")
+    if skia.get("crateHash") != hex_to_sri(crate["checksum"]):
+        errors.append("skia.crateHash differs from Cargo.lock")
+    try:
+        sri_to_hex(skia.get("cargoHash", ""))
+    except ValueError as err:
+        errors.append(f"skia.cargoHash: {err}")
+    try:
+        expected = skia_sources(lockfile)
+    except ValueError as err:
+        errors.append(str(err))
+    else:
+        for name, source in expected.items():
+            entry = skia.get("sources", {}).get(name, {})
+            if any(entry.get(key) != value for key, value in source.items()):
+                errors.append(f"skia.sources.{name} differs from the Flatpak manifest")
+            try:
+                sri_to_hex(entry.get("hash", ""))
+            except ValueError as err:
+                errors.append(f"skia.sources.{name}: {err}")
+    binaries = skia.get("darwinBinaries", {})
+    if binaries.keys() - DARWIN_TARGETS.keys():
+        errors.append("unexpected Skia binary target in skia.darwinBinaries")
+    for system, (triple, features) in DARWIN_TARGETS.items():
         entry = binaries.get(system)
         if not entry:
-            errors.append(f"skia.binaries.{system} missing")
+            errors.append(f"skia.darwinBinaries.{system} missing")
             continue
         key = entry.get("key", "")
         if not key.endswith(f"-{triple}-{features}"):
-            errors.append(f"skia.binaries.{system}.key {key!r} does not end with -{triple}-{features}")
+            errors.append(f"skia.darwinBinaries.{system}.key {key!r} does not end with -{triple}-{features}")
         try:
             sri_to_hex(entry.get("hash", ""))
         except ValueError as err:
-            errors.append(f"skia.binaries.{system}: {err}")
+            errors.append(f"skia.darwinBinaries.{system}: {err}")
 
     return errors
 
@@ -207,6 +246,37 @@ def _github_archive_nar_sri(repo_url: str, rev: str) -> str:
         return nar_sri_hash(extracted)
 
 
+def _download_crate(crate: dict) -> bytes:
+    url = f"https://static.crates.io/crates/{crate['name']}/{crate['version']}/download"
+    with urllib.request.urlopen(url) as resp:
+        data = resp.read()
+    if hashlib.sha256(data).hexdigest() != crate["checksum"]:
+        raise ValueError(f"checksum mismatch for {url}")
+    return data
+
+
+def skia_cargo_hash(crate: dict) -> str:
+    """Hash fetchCargoVendor's staging tree for skia-bindings' own crates.io-only lockfile."""
+    with tarfile.open(fileobj=io.BytesIO(_download_crate(crate)), mode="r:gz") as archive:
+        lock = archive.extractfile(f"skia-bindings-{crate['version']}/Cargo.lock").read()
+    with tempfile.TemporaryDirectory(prefix="nori-nix-skia-") as tmp:
+        root = Path(tmp)
+        (root / "Cargo.lock").write_bytes(lock)
+        (root / "tarballs").mkdir()
+
+        def vendor(pkg: dict) -> None:
+            if "source" not in pkg:
+                return
+            if pkg["source"] != flatpak.CRATES_IO:
+                raise ValueError(f"unexpected skia-bindings dependency source: {pkg['source']}")
+            path = root / "tarballs" / f"{pkg['name']}-{pkg['version']}.tar.gz"
+            path.write_bytes(_download_crate(pkg))
+
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            list(pool.map(vendor, tomllib.loads(lock.decode())["package"]))
+        return nar_sri_hash(root)
+
+
 def update_sources(lockfile: Path, sources_path: Path) -> dict:
     existing = json.loads(sources_path.read_text(encoding="utf-8")) if sources_path.exists() else {}
     old_git_by_rev = {
@@ -224,11 +294,17 @@ def update_sources(lockfile: Path, sources_path: Path) -> dict:
             sri = _github_archive_nar_sri(repo_url, rev)
         cargo_git[ident] = {"rev": rev, "hash": sri}
 
-    skia_version = lock_skia_version(lockfile)
+    crate = lock_skia(lockfile)
+    skia_version = crate["version"]
+    sources = skia_sources(lockfile)
+    for source in sources.values():
+        url = f"https://github.com/{source['owner']}/{source['repo']}"
+        source["hash"] = _github_archive_nar_sri(url, source["rev"])
+
     release = _fetch_json(f"https://api.github.com/repos/rust-skia/skia-binaries/releases/tags/{skia_version}")
     assets = release.get("assets", [])
     skia_binaries: dict[str, dict[str, str]] = {}
-    for system, (triple, features) in SKIA_TARGETS.items():
+    for system, (triple, features) in DARWIN_TARGETS.items():
         suffix = f"-{triple}-{features}.tar.gz"
         matches = [a for a in assets if a["name"].startswith("skia-binaries-") and a["name"].endswith(suffix)]
         if len(matches) != 1:
@@ -247,7 +323,10 @@ def update_sources(lockfile: Path, sources_path: Path) -> dict:
         "cargoGit": cargo_git,
         "skia": {
             "version": skia_version,
-            "binaries": skia_binaries,
+            "crateHash": hex_to_sri(crate["checksum"]),
+            "cargoHash": skia_cargo_hash(crate),
+            "sources": sources,
+            "darwinBinaries": skia_binaries,
         },
     }
     sources_path.write_text(json.dumps(updated, indent=2) + "\n", encoding="utf-8")
