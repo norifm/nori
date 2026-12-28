@@ -4562,10 +4562,11 @@ impl App {
         self.library_timer.stop();
         self.failure_over();
         self.mirror();
-        let about = match &ask {
-            PageAsk::Artist(id, source) => Some(PageAsk::ArtistAbout(id.clone(), source.clone())),
-            _ => None,
-        };
+        // Asked before the page: a provider answers both from one read of the artist, and the page then opens
+        // with it in place.
+        if let PageAsk::Artist(id, source) = &ask {
+            self.load(Req::Page(PageAsk::ArtistAbout(id.clone(), source.clone())));
+        }
         // A genre's or a decade's page with an offline index opens as it will stand, rather than under an album's
         // head until its answer.
         match self.session.as_ref().filter(|s| s.rules().indexed).and_then(|_| Scope::opening(ask.clone())) {
@@ -4574,10 +4575,6 @@ impl App {
                 self.request(Req::Page(ask));
             }
             None => self.load(Req::Page(ask)),
-        }
-        // After the page: a provider answers both from one read of the artist.
-        if let Some(about) = about {
-            self.load(Req::Page(about));
         }
     }
 

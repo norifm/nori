@@ -3670,11 +3670,12 @@ impl App {
 
     pub(crate) fn open_page(&mut self, page: Page) {
         self.end_sketch();
-        self.cmds.extend(page.req().map(Cmd::Load));
-        // After the page: a provider answers both from one read of the artist.
+        // Asked before the page: a provider answers both from one read of the artist, and the page then opens
+        // with it in place.
         if let Page::Artist { id, source, .. } = &page {
             self.cmds.push(Cmd::Load(Req::ArtistAbout(id.clone(), source.clone())));
         }
+        self.cmds.extend(page.req().map(Cmd::Load));
         self.pages.push(page);
         self.focus = Focus::Main;
         self.full = false;

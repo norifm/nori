@@ -41,12 +41,12 @@ pub struct SongList {
 /// Songs lists remembered: a screen or two of them, each perhaps listed again since.
 const LISTS: usize = 8;
 
-/// The page a queue was started from while its songs were still coming: the queue was given the first
-/// `given` of them and waits for the rest.
+/// The page a queue was started from while its songs were still coming: the queue was `given` the
+/// first of them and waits for the rest.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Follow {
     pub origin: PageOrigin,
-    given: usize,
+    pub given: Vec<ItemKey>,
     /// The queue it belongs to (its `origin_gen`): a queue started since follows nothing of it.
     queue: u32,
     /// The songs list it was started from, when it is one: songs from all of it join the shuffled queue.
@@ -64,13 +64,13 @@ pub(crate) struct Pages {
 impl Pages {
     /// What a queue of `given` songs, numbered `queue`, follows of page `origin`: the page as shown lists
     /// only its first songs, or fewer than came since (Play pressed as the rest arrived).
-    pub(crate) fn follow(&self, origin: Option<&PageOrigin>, given: usize, queue: u32) -> Option<Follow> {
+    pub(crate) fn follow(&self, origin: Option<&PageOrigin>, given: &[ItemKey], queue: u32) -> Option<Follow> {
         let origin = origin?;
         let more = match self.listed.get(origin)? {
             Listed::Partly => true,
-            Listed::Whole(n) => given < *n,
+            Listed::Whole(n) => given.len() < *n,
         };
-        more.then(|| Follow { origin: origin.clone(), given, queue, list: None })
+        more.then(|| Follow { origin: origin.clone(), given: given.to_vec(), queue, list: None })
     }
 
     /// The songs list a queue of `ids`, from page `origin`, holds the first rows of.
@@ -115,7 +115,7 @@ impl Session {
     /// order, or shuffled in among the songs not played yet), unless another queue started meanwhile. None
     /// when nothing joined.
     pub fn follow_landed(&self, follow: &Follow, songs: Vec<Song>) -> Option<Followed> {
-        self.follow_joined(follow, songs.into_iter().skip(follow.given).collect())
+        self.follow_joined(follow, songs.into_iter().skip(follow.given.len()).collect())
     }
 
     /// [`Session::follow_landed`] with only the songs to join, `rest`.
@@ -156,7 +156,7 @@ impl crate::playlist::Queue {
             return;
         }
         if let (Some(list), Some(origin)) = (self.from_list.take(), self.origin.clone()) {
-            self.follows = Some(Follow { origin, given: 0, queue: self.origin_gen, list: Some(list) });
+            self.follows = Some(Follow { origin, given: Vec::new(), queue: self.origin_gen, list: Some(list) });
         }
     }
 }
