@@ -67,8 +67,8 @@ jobs:
         with:
           targets: ''
           ndk: false
-      - &bindings
-        name: Prepare resources while waiting for Kotlin bindings
+      - name: Prepare resources while waiting for Kotlin bindings
+        id: bindings
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -78,9 +78,7 @@ jobs:
           .github/actions/wait-artifacts.sh "$bindings" '(^|/ )core$' android-bindings-debug &
           generated=$!
           # External dex files do not depend on Kotlin. Build them during the wait on a cold cache.
-          tasks=(:app:processDebugResources)
-          if [[ "$GITHUB_JOB" == apk ]]; then tasks+=(:app:mergeExtDexDebug); fi
-          tools/with-resource.py build ./gradlew -x :core:uniffiBindgen -PrustTargets=x86_64 -PrustJniLibs="$RUNNER_TEMP/core" "${tasks[@]}"
+          tools/with-resource.py build ./gradlew -x :core:uniffiBindgen -PrustTargets=x86_64 -PrustJniLibs="$RUNNER_TEMP/core" :app:processDebugResources :app:mergeExtDexDebug
           wait "$generated"
       - name: Compile the app while waiting for the native library
         shell: bash
@@ -104,35 +102,19 @@ jobs:
           if-no-files-found: error
           overwrite: true
           retention-days: 1
-      - &build-log
-        uses: actions/upload-artifact@v7
+      # Reuse the compiled Kotlin after handing the APK to the emulator.
+      - name: Run the core and app unit tests
+        if: "!cancelled() && steps.bindings.outcome == 'success'"
+        shell: bash
+        run: |
+          tools/with-resource.py build ./gradlew -x :core:uniffiBindgen -PrustTargets=x86_64 -PrustJniLibs="$RUNNER_TEMP/core" \
+            :core:testDebugUnitTest :app:testDebugUnitTest 2>&1 | tee -a "$RUNNER_TEMP/nori-android-build.log"
+      - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: android-${{ github.job }}-build-log
           path: ${{ runner.temp }}/nori-android-build.log
           if-no-files-found: ignore
-  units:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 55
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.source }}
-          persist-credentials: false
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: '21'
-      - uses: gradle/actions/setup-gradle@v6
-        with:
-          cache-read-only: true
-      - *bindings
-      - name: Run the core and app unit tests
-        shell: bash
-        run: |
-          tools/with-resource.py build ./gradlew -x :core:uniffiBindgen -PrustTargets=x86_64 -PrustJniLibs="$RUNNER_TEMP/core" \
-            :core:testDebugUnitTest :app:testDebugUnitTest 2>&1 | tee "$RUNNER_TEMP/nori-android-build.log"
-      - *build-log
   emulator:
     runs-on: ubuntu-24.04
     timeout-minutes: 55
