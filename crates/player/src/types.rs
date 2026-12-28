@@ -722,15 +722,31 @@ pub struct MixSpan {
     pub length_ms: i64,
 }
 
-impl MixSpan {
-    /// Where it sits on a seek bar over a song of `duration_ms`: its start and end, 0 to 1. It runs to the
-    /// bar's end: a mix that ends early cuts the rest of the song, so all of it from the mix on is the mix.
-    pub fn on_bar(&self, duration_ms: i64) -> Option<(f32, f32)> {
+/// The mixes on a song's seek bar, 0 to 1 along it: it comes in under one until `into` (0: none) and goes out
+/// under one from `out` (1: none).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MixMarks {
+    pub into: f32,
+    pub out: f32,
+}
+
+impl MixMarks {
+    pub const NONE: MixMarks = MixMarks { into: 0.0, out: 1.0 };
+
+    /// Of a song of `duration_ms` mixed in until `mix_in_ms` and out over `mix_out`. Each runs to its end of the
+    /// bar: what a mix cuts off the song counts to it.
+    pub fn of(mix_in_ms: Option<i64>, mix_out: Option<MixSpan>, duration_ms: i64) -> MixMarks {
         if duration_ms <= 0 {
-            return None;
+            return Self::NONE;
         }
-        let from = (self.start_ms as f32 / duration_ms as f32).clamp(0.0, 1.0);
-        (from < 1.0).then_some((from, 1.0))
+        let on_bar = |ms: i64| (ms as f32 / duration_ms as f32).clamp(0.0, 1.0);
+        let out = mix_out.map_or(1.0, |m| on_bar(m.start_ms));
+        MixMarks { into: mix_in_ms.map_or(0.0, on_bar).min(out), out }
+    }
+
+    /// Both as f32 bits, `into` in the high half, for a call that hands over a long.
+    pub fn packed(self) -> i64 {
+        (self.into.to_bits() as i64) << 32 | self.out.to_bits() as i64
     }
 }
 
@@ -1120,6 +1136,18 @@ impl TransitionPlan {
         self.in_played_ms(t_ms) - looped * self.tempo_ratio
     }
 
+    /// What the output's clock reads of the incoming song `t_ms` into the transition, ms past `in_start_ms`: a loop's
+    /// repeats are taken off from the start, so it runs evenly and reads the song's own time from the last round on.
+    pub(crate) fn in_clock_ms(&self, t_ms: f64) -> f64 {
+        self.in_played_ms(t_ms) - self.repeats_ms() as f64 * self.tempo_ratio
+    }
+
+    /// From when on [`TransitionPlan::in_clock_ms`] is within the incoming song, ms into the transition.
+    pub(crate) fn in_clocked_ms(&self) -> i64 {
+        let before = self.repeats_ms() as f64 * self.tempo_ratio - self.in_start_ms as f64;
+        if before <= 0.0 { 0 } else { self.wall_of_tempo(before, self.in_delay_ms.max(0) as f64).ceil() as i64 + 1 }
+    }
+
     /// The transition time at which the incoming song's `song_ms` past `in_start_ms` is heard; a moment of the
     /// loop, the first time ([`TransitionPlan::in_song_ms`] inverted).
     pub fn wall_of_in_song(&self, song_ms: f64) -> f64 {
@@ -1294,19 +1322,23 @@ fn time_played(rates: &[Rate], song_ms: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use super::MixSpan;
+    use super::{MixMarks, MixSpan};
 
     #[test]
-    fn mix_span_on_bar() {
+    fn mixes_on_the_seek_bar() {
+        let span = |start_ms, length_ms| Some(MixSpan { start_ms, length_ms });
         let cases = [
-            ((30_000, 10_000), 40_000, Some((0.75, 1.0))),
-            ((30_000, 20_000), 40_000, Some((0.75, 1.0))),
-            ((20_000, 5_000), 40_000, Some((0.5, 1.0))),
-            ((10_000, 5_000), 0, None),
-            ((50_000, 5_000), 40_000, None),
+            (None, span(30_000, 10_000), 40_000, (0.0, 0.75)),
+            (None, span(30_000, 20_000), 40_000, (0.0, 0.75)),
+            (None, span(20_000, 5_000), 40_000, (0.0, 0.5)),
+            (Some(10_000), None, 40_000, (0.25, 1.0)),
+            (Some(10_000), span(30_000, 10_000), 40_000, (0.25, 0.75)),
+            (Some(25_000), span(20_000, 5_000), 40_000, (0.5, 0.5)),
+            (Some(10_000), span(10_000, 5_000), 0, (0.0, 1.0)),
+            (Some(-5), span(50_000, 5_000), 40_000, (0.0, 1.0)),
         ];
-        for ((start_ms, length_ms), duration_ms, bar) in cases {
-            assert_eq!(MixSpan { start_ms, length_ms }.on_bar(duration_ms), bar, "{start_ms}+{length_ms} of {duration_ms}");
+        for (mix_in, mix_out, duration_ms, (into, out)) in cases {
+            assert_eq!(MixMarks::of(mix_in, mix_out, duration_ms), MixMarks { into, out }, "{mix_in:?} {mix_out:?} of {duration_ms}");
         }
     }
 }

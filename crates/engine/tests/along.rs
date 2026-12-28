@@ -975,11 +975,11 @@ fn guests_keep_their_own_equalizers() {
 fn guests_play_the_host_mix() {
     let (a, b) = (song(30.0, 1, None), song(40.0, 2, None));
     for (what, plan) in [("crossfade", mix(20_000, 4.0, 1.0, 0.0)), ("beat-matched", mix(20_000, 3.0, 1.04, 4.0))] {
-        let mut jam = Jam::joined(&[("a", &a), ("b", &b)], Some(plan), Settings::default(), &two_ways(), 12_000);
+        let mut jam = Jam::joined(&[("a", &a), ("b", &b)], Some(plan), Settings::default(), &two_ways(), 10_000);
         in_step(&mut jam, 2_000, 4_000, 2.5, 5.0);
         // Through the mix each guest's card plays what the host's does, read off the music itself.
         let mut through = [Vec::new(), Vec::new()];
-        for _ in 0..50 {
+        for _ in 0..70 {
             jam.run(100);
             let ns = jam.now_ns();
             if jam.host.engine.status().mixing {

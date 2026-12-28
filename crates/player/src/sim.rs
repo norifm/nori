@@ -16,7 +16,7 @@ use crate::pcm::{Encoding, Format};
 use crate::pipeline::{self, Reading as _, Remake, Sink, Songs};
 use crate::playlist::Playlist;
 use crate::transitions::{engine_plan, pick, whole_song, Parting, Skip, TransitionPrefs, WindowSong};
-use crate::types::{AutoMixSettings, HeldBack, TrackAnalysis, TransitionKind, TransitionPlan};
+use crate::types::{AutoMixSettings, HeldBack, InLoop, TrackAnalysis, TransitionKind, TransitionPlan};
 
 pub use crate::pipeline::Sound;
 
@@ -731,6 +731,8 @@ pub struct App {
     none: Option<(u64, Option<Skip>)>,
     /// The next song's singer waits in every mix.
     pub held_back: Option<HeldBack>,
+    /// The next song comes in on this loop in every mix.
+    pub in_loop: Option<InLoop>,
     /// A mix that begins at the first ms of the song and has it without its singer from the second on is the better one.
     pub parts: Option<(i64, i64)>,
     /// What the player said of the endings, in order.
@@ -780,6 +782,7 @@ impl App {
             now_ms: 0,
             none: None,
             held_back: None,
+            in_loop: None,
             parts: None,
             partings: Vec::new(),
             ends_by: Vec::new(),
@@ -843,6 +846,7 @@ impl Host for App {
         let settings = AutoMixSettings { gapless, previous: self.kinds_into.get(&seq).copied(), ..chosen.settings };
         let mut t = plan::plan(a, b, o.duration_ms, n.duration_ms, &settings);
         t.held_back = self.held_back.or(t.held_back);
+        t.in_loop = self.in_loop.or(t.in_loop);
         self.kinds_into.insert(self.seqs[chosen.next], t.kind);
         let mut p = engine_plan(&t, &n.id);
         let parting = self.partings.iter().rev().find(|(s, _)| *s == seq).map_or(Parting::Open, |(_, parting)| *parting);

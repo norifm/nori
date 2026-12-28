@@ -39,7 +39,7 @@ struct Rig {
     engine: common::Running,
     core: Arc<Core>,
     time: Stepper<Pull>,
-    /// The mixes out said by [`Event::MixOut`], in order.
+    /// The mixes out said by [`Event::Mixes`], in order.
     mix_outs: Arc<Mutex<Vec<Option<MixSpan>>>>,
     /// Each queued song's length in seconds.
     secs: Vec<usize>,
@@ -87,7 +87,7 @@ impl Rig {
         let mix_outs = Arc::new(Mutex::new(Vec::new()));
         let said = mix_outs.clone();
         let tell = move |e: Event| {
-            if let Event::MixOut(m) = e {
+            if let Event::Mixes { out: m, .. } = e {
                 said.lock().unwrap().push(m);
             }
         };
@@ -227,14 +227,15 @@ fn automix_on_before_play_mixes() {
 }
 
 /// The status shows the mix planned out of the audible song through to its end, as the planner made it,
-/// and says it as it comes; none for a gapless ending.
+/// and says it as it comes, then under the next song where that mix ends; none for a gapless ending.
 #[test]
-fn the_status_shows_the_mix_out() {
+fn the_status_shows_the_mixes() {
     for (one_album, mixes) in [(false, true), (true, false)] {
         let rig = Rig::new("replan-span", &["h1", "h2"], one_album).measured(&["h1", "h2"]);
         rig.engine.play_at(0, SECS as i64 * 1000 - 20_000);
         let mut spans = Vec::new();
         let mut seen = [false; 2];
+        let (mut into, mut mixed_in) = (Vec::new(), 0);
         assert!(rig.until(SECS as u64, |r| {
             let s = r.engine.status();
             if let Some((from, at)) = s.mix_clock() {
@@ -253,8 +254,13 @@ fn the_status_shows_the_mix_out() {
             }
             if s.index == Some(0) {
                 spans.push(s.mix_out);
+                assert_eq!(s.mix_in_ms, None, "{s:?}");
+            } else {
+                assert_eq!(s.mix_in_ms.is_some(), s.mixing, "{s:?}");
+                into.extend(s.mix_in_ms);
+                mixed_in = s.position_ms;
             }
-            s.index == Some(1)
+            s.index == Some(1) && !s.mixing
         }), "the second song comes: {:?}", rig.engine.status());
         let planned = rig.core.session.planner.transition_note(&ItemKey::own("h1")).expect("h1's ending was planned");
         let last = spans.last().copied().flatten();
@@ -267,9 +273,11 @@ fn the_status_shows_the_mix_out() {
             let span = last.expect("the mix out shows until the song is gone");
             assert_eq!((span.start_ms, span.length_ms), (planned.start_ms, planned.duration_ms), "{spans:?}");
             assert_eq!(rig.mix_outs.lock().unwrap().first(), Some(&Some(span)), "said as it came");
+            into.dedup();
+            assert!(matches!(into[..], [end] if (end - mixed_in).abs() < 100), "one place, where the mix ends: {into:?}, over at {mixed_in}");
         } else {
             assert!(spans.iter().all(Option::is_none), "{spans:?}");
-            assert!(rig.mix_outs.lock().unwrap().is_empty(), "nothing said");
+            assert!(rig.mix_outs.lock().unwrap().is_empty() && into.is_empty(), "nothing said");
         }
     }
 }
@@ -406,22 +414,49 @@ fn a_mix_out_shows_once_its_songs_are_analysed() {
     }
 }
 
-/// An ending made before its songs are analysed mixes by a fallback, which never shows: it is not the mix
-/// their analyses would plan.
+/// Regression: a mix made before its songs are analysed played with nothing on the seek bar. Until it is heard an
+/// analysis can still make another one of it, so it shows from then on.
 #[test]
-fn a_fallback_mix_plays_unshown() {
+fn a_mix_heard_shows_even_when_made_without_the_analyses() {
     let rig = Rig::new("replan-fallback", &["f1", "f2"], false);
     rig.engine.play_at(0, SECS as i64 * 1000 - 20_000);
     let (mut shown, mut mixed) = (Vec::new(), false);
     assert!(rig.until(SECS as u64, |r| {
         let s = r.engine.status();
-        shown.extend(s.mix_out);
-        mixed |= s.mixing;
+        if s.index == Some(0) {
+            assert_eq!(s.mix_out.is_some(), s.mixing, "{s:?}");
+            shown.extend(s.mix_out);
+            mixed |= s.mixing;
+        }
         s.index == Some(1) && s.position_ms > 2_000
     }), "the second song comes: {:?}", rig.engine.status());
     assert!(mixed, "the fallback mixes");
-    assert!(shown.is_empty(), "{shown:?}");
-    assert!(rig.mix_outs.lock().unwrap().is_empty(), "nothing said");
+    shown.dedup();
+    assert_eq!(shown, [planned_span(&rig, "f1").expect("f1's ending was planned")], "one mix out, the one heard");
+}
+
+/// The mark of the mix a song came in by lasts as long as that mix is heard: back at its start the song plays alone.
+#[test]
+fn going_back_in_a_song_shows_no_mix_into_it() {
+    for during in [true, false] {
+        let rig = Rig::new("replan-back", &["n1", "n2"], false).measured(&["n1", "n2"]);
+        rig.engine.play_at(0, SECS as i64 * 1000 - 20_000);
+        assert!(rig.until(SECS as u64, |r| {
+            let s = r.engine.status();
+            s.index == Some(1) && s.mixing == during && s.mix_in_ms.is_some() == during
+        }), "into the second song: {:?}", rig.engine.status());
+        rig.engine.seek(0);
+        assert!(rig.until(5, |r| {
+            let s = r.engine.status();
+            s.pace > 0.0 && !s.mixing
+        }), "it plays from its start: {:?}", rig.engine.status());
+        rig.until(3, |r| {
+            let s = r.engine.status();
+            assert_eq!((s.index, s.mixing, s.mix_in_ms), (Some(1), false, None), "during: {during}");
+            false
+        });
+        assert!(rig.engine.status().position_ms < 10_000, "{:?}", rig.engine.status());
+    }
 }
 
 /// A pending skip clears the old mix out. During the fade the status can describe the old song again.

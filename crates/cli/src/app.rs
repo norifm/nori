@@ -2051,13 +2051,14 @@ pub struct Now {
     pub fading_until: Option<Instant>,
     pub speed: f32,
     pub mixing: bool,
+    pub mix_in_ms: Option<i64>,
     pub mix_out: Option<nori_engine::MixSpan>,
     pub buffering: bool,
 }
 
 impl Default for Now {
     fn default() -> Self {
-        Now { state: State::Idle, position_ms: 0, at: Instant::now(), fading_until: None, speed: 1.0, mixing: false, mix_out: None, buffering: false }
+        Now { state: State::Idle, position_ms: 0, at: Instant::now(), fading_until: None, speed: 1.0, mixing: false, mix_in_ms: None, mix_out: None, buffering: false }
     }
 }
 
@@ -4442,7 +4443,7 @@ impl App {
                 });
             }
             Event::Mixing(on) => self.now.mixing = on,
-            Event::MixOut(m) => self.now.mix_out = m,
+            Event::Mixes { in_ms, out } => (self.now.mix_in_ms, self.now.mix_out) = (in_ms, out),
             Event::Waiting(true) => self.say(crate::text::waiting_for_server(), true),
             // Why playback stopped is the error before it, kept on screen; bridging shows with the queue.
             // How a jam's host is followed is the core's jam controls' to show.

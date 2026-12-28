@@ -26,7 +26,7 @@ use nori_engine::arriving::Listening;
 use nori_core::client::CurrentClient;
 use nori_core::queue::is_radio;
 use nori_engine::core::{ahead_songs, checked_stream, key_bit_rate, key_format, measuring_ahead, resolving, settings, Analyses, CoreApp, CoreQueue};
-use nori_engine::{Body, ByteSource, Cancel, Coded, Coding, Config, Device, Engine, Event, Library, Located, OffloadOutput, OpenError, OutputFacts, OutputFormat, Source, State, Support};
+use nori_engine::{Body, ByteSource, Cancel, Coded, Coding, Config, Device, Engine, Event, Library, Located, MixMarks, OffloadOutput, OpenError, OutputFacts, OutputFormat, Source, State, Support};
 use nori_player::focus::{Focus, Hold};
 use nori_player::transitions::WindowSong;
 use parking_lot::Mutex;
@@ -60,7 +60,8 @@ pub(crate) static CLASS: Class = Class {
         native!(c"look", c"(J)V", look),
         native!(c"mixing", c"(J)Z", mixing),
         native!(c"mixClock", c"(J)J", mix_clock),
-        native!(c"mixOut", c"(JJJ)J", mix_out),
+        native!(c"mixMarks", c"(JJJ)J", mix_marks),
+        native!(c"mixMarksOf", c"(JJJ)J", mix_marks_of),
         native!(c"placeRuns", c"(J)Z", place_runs),
         native!(c"waiting", c"(J)Z", waiting),
         native!(c"networkBack", c"(J)V", network_back),
@@ -1436,7 +1437,7 @@ const EVENT_FOLLOWING: i32 = 12;
 const EVENT_WAITING: i32 = 13;
 const EVENT_LONG_PAUSE: i32 = 14;
 const EVENT_FOCUS: i32 = 15;
-const EVENT_MIX_OUT: i32 = 16;
+const EVENT_MIXES: i32 = 16;
 const EVENT_OUTPUT_PLAYING: i32 = 17;
 
 impl Events {
@@ -1488,8 +1489,8 @@ impl Events {
             // A seek or jump landed (Android asks for no periodic positions).
             Event::Position { index, .. } => (EVENT_LANDED, index as i32, String::new()),
             Event::Awake(_) => return,
-            // Kotlin reads it from the status (`mix_out`).
-            Event::MixOut(_) => (EVENT_MIX_OUT, -1, String::new()),
+            // Kotlin reads them from the status (`mix_marks`).
+            Event::Mixes { .. } => (EVENT_MIXES, -1, String::new()),
             Event::Waiting(on) => (EVENT_WAITING, on as i32, String::new()),
             // -1: not following; else bit 0 the music plays there, bit 1 held here.
             Event::Following(f) => (EVENT_FOLLOWING, f.map_or(-1, |f| f.playing as i32 | (f.held as i32) << 1), String::new()),
@@ -1889,14 +1890,21 @@ extern "system" fn mix_clock(h: jlong) -> jlong {
     })
 }
 
-/// The mix planned out of song `index` on a seek bar over its `duration_ms`: its start's and end's f32 bits
-/// (0 to 1) in the high and low halves; -1 for none, and while the engine still shows another song (a
-/// switch's fade still heard).
-extern "system" fn mix_out(h: jlong, index: jlong, duration_ms: jlong) -> jlong {
-    nori_core::door::door_or(-1, || {
-        let shown = |s: &nori_engine::Status| s.mix_out.filter(|_| s.index.is_some_and(|i| i as jlong == index));
-        let span = player(h).and_then(|p| p.engine.status_with(shown)).and_then(|m| m.on_bar(duration_ms));
-        span.map_or(-1, |(from, to)| (from.to_bits() as jlong) << 32 | to.to_bits() as jlong)
+/// The mixes on song `index`'s seek bar over its `duration_ms` ([`MixMarks::packed`]); none while the engine still
+/// shows another song (a switch's fade still heard).
+extern "system" fn mix_marks(h: jlong, index: jlong, duration_ms: jlong) -> jlong {
+    nori_core::door::door_or(MixMarks::NONE.packed(), || {
+        let shown = |s: &nori_engine::Status| s.index.is_some_and(|i| i as jlong == index).then_some((s.mix_in_ms, s.mix_out));
+        let (mix_in, mix_out) = player(h).and_then(|p| p.engine.status_with(shown)).unwrap_or_default();
+        MixMarks::of(mix_in, mix_out, duration_ms).packed()
+    })
+}
+
+/// [`mix_marks`] of another device's song: mixed in until `in_ms` and out from `out_ms`, each -1 for none.
+extern "system" fn mix_marks_of(in_ms: jlong, out_ms: jlong, duration_ms: jlong) -> jlong {
+    nori_core::door::door_or(MixMarks::NONE.packed(), || {
+        let ms = |ms: jlong| (ms >= 0).then_some(ms);
+        MixMarks::of(ms(in_ms), ms(out_ms).map(|start_ms| nori_engine::MixSpan { start_ms, length_ms: 0 }), duration_ms).packed()
     })
 }
 

@@ -155,7 +155,7 @@ fn a_late_phone_report_does_not_pull_the_seekbar_back() {
         // The changing mix mark proves each report reached the Mac even if the playhead stays put.
         let report = |position_ms, mix_out| {
             phone.clone().played(Playing { playing: true, index: Some(0), position_ms, mix_out, ..Default::default() });
-            while mac.now().mix_on_bar().is_some() != mix_out.is_some() {
+            while mac.now().mix_out.is_some() != mix_out.is_some() {
                 heard.recv_timeout(until.saturating_duration_since(Instant::now())).expect("Mac receives the phone's report");
             }
         };
@@ -328,14 +328,15 @@ fn wheel_seeks_reach_the_phones_audio_and_keep_its_automix_on_the_desktop() {
     let mac = desk("Mac", DeviceKind::Desktop, devices.next().unwrap(), &["old"], &files);
     let mut shown = Vec::new();
     mac.follow(&phone, &mut shown);
-    assert_eq!(mac.s.now().mix_on_bar(), None);
+    assert_eq!(mac.s.now().mix_out, None);
 
     // Only the phone enables AutoMix. A change of plan alone must reach the controller.
     phone.s.setting("autoMix", "SMOOTH").unwrap();
     phone.time.clock.settle();
     let span = phone.s.now().mix_out.expect("the phone plans a into b");
-    let mark = span.on_bar(30_000).expect("a visible mix");
-    mac.until("the phone's plan reaches the Mac", &mut shown, |m| m.s.now().mix_on_bar() == Some(mark));
+    let marks = nori_engine::MixMarks::of(None, Some(span), 30_000);
+    assert!(marks.out < 1.0, "a visible mix: {marks:?}");
+    mac.until("the phone's plan reaches the Mac", &mut shown, |m| m.s.now().mix_marks() == marks);
 
     let mut playback = mac.s.playback();
     for (steps, hz) in [(&[1, 1, 1][..], 550.0), (&[-1, -1], 330.0)] {
@@ -347,7 +348,7 @@ fn wheel_seeks_reach_the_phones_audio_and_keep_its_automix_on_the_desktop() {
         }
         let now = mac.s.now();
         assert!((target..target + 1000).contains(&now.position_now()));
-        assert_eq!(now.mix_on_bar(), Some(mark));
+        assert_eq!(now.mix_marks(), marks);
 
         // Delivery runs on the LAN's clock. Hold audio time until the last seek arrives.
         let engine = phone.s.engine.clone();
@@ -362,7 +363,7 @@ fn wheel_seeks_reach_the_phones_audio_and_keep_its_automix_on_the_desktop() {
     phone.s.next();
     phone.time.run(Duration::from_secs(2));
     mac.until("the Mac follows the phone to b", &mut shown, |m| m.s.now().index == Some(1));
-    assert_eq!(mac.s.now().mix_on_bar(), None, "the last song has no outgoing mix");
+    assert_eq!(mac.s.now().mix_out, None, "the last song has no outgoing mix");
     assert_eq!(mac.secs(), 0.0, "the controller stays silent");
     mac.s.close();
     phone.s.close();

@@ -704,7 +704,7 @@ extension Now {
         fadingMs = d["fadingMs"] as? Int ?? 0
         pace = d["pace"] as? Double ?? 1
         mixing = d["mixing"] as? Bool ?? false
-        if let m = d["mixOut"] as? [Double], m.count == 2 { mixOut = (m[0], m[1]) }
+        if let m = d["mixMarks"] as? [Double], m.count == 2 { mixMarks = (m[0], m[1]) }
         repeatMode = d["repeat"] as? Int ?? 0
         shuffle = d["shuffle"] as? Bool ?? false
         length = d["len"] as? Int ?? 0
