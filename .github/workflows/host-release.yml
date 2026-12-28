@@ -351,14 +351,149 @@ jobs:
           overwrite: true
           path: build/host-release/windows-x86_64/*
           if-no-files-found: error
+  # ARM64 runners have 4 physical cores and consistently beat GitHub's x86_64 pool by 1.5-2x.
+  # Cross-compile Linux x86_64 against Ubuntu 22.04 (jammy, glibc 2.35) amd64 libraries, then
+  # package and verify natively on ubuntu-22.04 below.
+  linux-x86_64-compile:
+    timeout-minutes: 60
+    runs-on: ubuntu-22.04-arm
+    env:
+      RUSTC_WRAPPER: ''
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - name: The Support page's service is set
+        run: |
+          lscpu | grep -E 'Architecture|Model name|CPU\(s\):' || true
+          test -n "$NORI_SUPPORT_URL" && test -n "$NORI_STRIPE_KEY" ||
+            { echo "::error::Set the repository variables NORI_SUPPORT_URL and NORI_STRIPE_KEY: without them the apps have no Support page"; exit 1; }
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.source }}
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: release-tooling
+      - name: Install Ubuntu 22.04 amd64 cross-toolchain and sysroot libraries
+        run: |
+          printf 'Acquire::Retries "5";\nAcquire::http::Timeout "30";\n' | sudo tee /etc/apt/apt.conf.d/80-retries >/dev/null
+          for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.list; do
+            [ -f "$f" ] && sudo sed -i '/^deb \[arch=/! s/^deb /deb [arch=arm64] /' "$f"
+          done
+          sudo tee /etc/apt/sources.list.d/amd64.list >/dev/null <<'EOF'
+          deb [arch=amd64] http://archive.ubuntu.com/ubuntu jammy main universe
+          deb [arch=amd64] http://archive.ubuntu.com/ubuntu jammy-updates main universe
+          deb [arch=amd64] http://archive.ubuntu.com/ubuntu jammy-security main universe
+          EOF
+          sudo dpkg --add-architecture amd64
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            pkg-config zstd gcc-x86-64-linux-gnu g++-x86-64-linux-gnu libc6-dev-amd64-cross \
+            libasound2-dev:amd64 libfontconfig1-dev:amd64 libfreetype6-dev:amd64 \
+            libegl1-mesa-dev:amd64 libgl1-mesa-dev:amd64 libwayland-dev:amd64 \
+            libxkbcommon-dev:amd64 libx11-dev:amd64 \
+            libgtk-3-dev:amd64 libwebkit2gtk-4.1-dev:amd64 libsoup-3.0-dev:amd64
+      - name: Install Rust
+        run: |
+          rustup update stable --no-self-update && rustup default stable
+          rustup target add x86_64-unknown-linux-gnu
+          echo "RUSTC_WRAPPER=$PWD/release-tooling/tools/sccache.sh" >> "$GITHUB_ENV"
+          echo "NORI_DIST_PREFIX=cargo-dist-linux-x86_64-$RUNNER_OS-$RUNNER_ARCH-$(rustc -vV | sha256sum | cut -c1-16)" >> "$GITHUB_ENV"
+      - uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: registry-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: registry-${{ runner.arch }}-
+      - uses: actions/cache/restore@v6
+        with:
+          path: |
+            ${{ runner.temp }}/nori-dist-target.tar.zst
+            ~/.cache/nori-ci-mtimes
+          key: ${{ env.NORI_DIST_PREFIX }}-${{ github.sha }}
+          restore-keys: ${{ env.NORI_DIST_PREFIX }}-
+      - name: Restore compiled dist dependencies
+        run: release-tooling/tools/host-release/dist-cache.sh restore
+      - name: Stamp the version
+        if: inputs.version != ''
+        run: tools/bump-version.sh "${{ inputs.version }}"
+      - name: Cross-compile Linux x86_64 clients
+        run: |
+          mkdir -p build/compiled
+          export NORI_CARGO_CONFIG='target.x86_64-unknown-linux-gnu.fontconfig.rustc-link-lib = ["fontconfig", "freetype"]'
+          release-tooling/tools/host-release.sh --native --no-test --workspace "$PWD" --platform linux-x86_64 --compile-into "$PWD/build/compiled"
+          for bin in build/compiled/nori-desktop build/compiled/nori-cli; do
+            max_glibc=$(x86_64-linux-gnu-objdump -T "$bin" | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)
+            echo "$bin highest glibc: $max_glibc ($(stat -c%s "$bin") bytes)"
+            printf '%s\nGLIBC_2.35\n' "$max_glibc" | sort -VC || { echo "::error::$bin requires $max_glibc > GLIBC_2.35"; exit 1; }
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: unsigned-linux-x86_64
+          overwrite: true
+          path: build/compiled/*
+          if-no-files-found: error
+      - name: Pack dist dependency cache
+        if: github.ref == 'refs/heads/master' && (inputs.source == 'master' || inputs.source == github.sha)
+        id: pack-cache
+        run: |
+          release-tooling/tools/host-release/dist-cache.sh save
+          if [ -f "$RUNNER_TEMP/nori-dist-target.tar.zst" ]; then echo "save=true" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/cache/save@v6
+        if: steps.pack-cache.outputs.save == 'true'
+        with:
+          path: |
+            ${{ runner.temp }}/nori-dist-target.tar.zst
+            ~/.cache/nori-ci-mtimes
+          key: ${{ env.NORI_DIST_PREFIX }}-${{ github.sha }}
+  linux-x86_64:
+    timeout-minutes: 60
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Runner CPU
+        run: lscpu | grep -E 'Architecture|Model name|CPU\(s\):' || true
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.source }}
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: release-tooling
+      - uses: ./release-tooling/.github/actions/apt
+        with:
+          packages: dpkg-dev file squashfs-tools zstd flatpak ostree librsvg2-bin imagemagick libasound2 libasound2-plugins libfontconfig1 libfreetype6 libegl1 libgl1 libwayland-client0 libwayland-cursor0 libwayland-egl1 libxkbcommon0 libx11-6 libx11-xcb1 libxrandr2 libxi6 libxcursor1 libwebkit2gtk-4.1-0 libgtk-3-0 libsoup-3.0-0
+      - name: Install appimagetool
+        run: sudo release-tooling/tools/host-release/appimagetool.sh
+      - name: Stamp the version
+        if: inputs.version != ''
+        run: tools/bump-version.sh "${{ inputs.version }}"
+      - name: Package and verify Linux x86_64 clients
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p build/compiled
+          python3 release-tooling/tools/host-release/linux.py --prepare-flatpak --arch x86_64 &
+          fp_prep=$!
+          release-tooling/.github/actions/wait-artifacts.sh build/compiled '^linux-x86_64-compile$' unsigned-linux-x86_64
+          wait "$fp_prep"
+          chmod +x build/compiled/nori-desktop build/compiled/nori-cli
+          release-tooling/tools/host-release.sh --native --no-test --package-only --workspace "$PWD" --platform linux-x86_64 --binaries "$PWD/build/compiled" --output build/host-release
+      - uses: actions/upload-artifact@v7
+        with:
+          name: host-linux-x86_64
+          overwrite: true
+          path: build/host-release/linux-x86_64/*
+          if-no-files-found: error
   build:
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         include:
-          - runner: ubuntu-22.04
-            platform: linux-x86_64
           - runner: ubuntu-22.04-arm
             platform: linux-aarch64
     runs-on: ${{ matrix.runner }}
@@ -380,7 +515,7 @@ jobs:
           path: release-tooling
       - uses: ./release-tooling/.github/actions/apt
         with:
-          packages: libasound2-dev libasound2-plugins libfontconfig1-dev libfreetype6-dev libegl1-mesa-dev libgl1-mesa-dev libwayland-dev libxkbcommon-dev libx11-dev libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev dpkg-dev file squashfs-tools zstd flatpak librsvg2-bin imagemagick lld
+          packages: libasound2-dev libasound2-plugins libfontconfig1-dev libfreetype6-dev libegl1-mesa-dev libgl1-mesa-dev libwayland-dev libxkbcommon-dev libx11-dev libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev dpkg-dev file squashfs-tools zstd flatpak ostree librsvg2-bin imagemagick
       - name: Install appimagetool
         run: sudo release-tooling/tools/host-release/appimagetool.sh
       - name: Install Rust
@@ -422,9 +557,8 @@ jobs:
           overwrite: true
           path: build/host-release/${{ matrix.platform }}/*
           if-no-files-found: error
-      # Keep total release caches within the ~2.5 GB budget by saving linux-x86_64 (the slower Linux build).
       - name: Pack dist dependency cache
-        if: github.ref == 'refs/heads/master' && (inputs.source == 'master' || inputs.source == github.sha) && matrix.platform == 'linux-x86_64'
+        if: github.ref == 'refs/heads/master' && (inputs.source == 'master' || inputs.source == github.sha)
         id: pack-cache
         run: |
           release-tooling/tools/host-release/dist-cache.sh save
@@ -506,7 +640,7 @@ jobs:
           fi
           release-tooling/tools/host-release.sh --native --workspace "$PWD" --platform "${{ matrix.platform }}" --test-only
   publish:
-    needs: [macos-widgets, macos, windows, build, test]
+    needs: [macos-widgets, macos, windows, linux-x86_64, build, test]
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.release != '' }}
     runs-on: ubuntu-22.04
     permissions:

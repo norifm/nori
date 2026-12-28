@@ -123,6 +123,10 @@ def flatpak(binaries, output, version, arch, work, icon, desktop, metainfo):
     shutil.copy2(ROOT / "LICENSE", licenses / "LICENSE")
     run("flatpak", "build-finish", "--command=nori-desktop", "--share=network", "--share=ipc", "--socket=wayland", "--socket=fallback-x11", "--socket=pulseaudio", "--device=dri", "--filesystem=xdg-music:ro", "--system-talk-name=org.bluez", bundle)
     repo = work / "repo"
+    # Skip throwaway zlib compression on the temporary export repo; build-bundle still compresses the .flatpak.
+    if shutil.which("ostree"):
+        run("ostree", "init", "--mode=archive", f"--repo={repo}")
+        run("ostree", "config", f"--repo={repo}", "set", "core.zlib-compression-level", "0")
     branch = next((kind for kind in ("beta", "nightly") if f"-{kind}." in version), "stable")
     run("flatpak", "build-export", f"--arch={arch}", repo, bundle, branch)
     artifact = output / f"nori-desktop-{version}-linux-{arch}.flatpak"

@@ -104,6 +104,20 @@ def test_linux(workspace, jobs, environment):
             "-p", "nori-output-cpal", "--", "--test-threads=1", cwd=workspace, env=environment)
 
 
+def rust_lld_dir():
+    """Directory holding Rust's bundled `ld.lld` (newer than Ubuntu 22.04's lld 14), if present."""
+    try:
+        sysroot = Path(subprocess.check_output(["rustc", "--print", "sysroot"], text=True).strip())
+        info = subprocess.check_output(["rustc", "-vV"], text=True)
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    match = re.search(r"^host:\s*(\S+)", info, re.M)
+    if not match:
+        return None
+    candidate = sysroot / "lib/rustlib" / match.group(1) / "bin/gcc-ld"
+    return candidate if (candidate / "ld.lld").is_file() else None
+
+
 def native(workspace, output, target_platform, jobs, test, package_only, target_dir, binaries=None, compile_into=None,
            flatpak="with"):
     """Builds and packages `target_platform` on this worker. `compile_into`: only compiles, cross-compiling a
@@ -120,12 +134,17 @@ def native(workspace, output, target_platform, jobs, test, package_only, target_
         # Line tables in a PDB beside the executables, which ship without it: a hang's or a crash's minidump
         # from a user then names our functions (build/symbols, a CI artifact of its own).
         environment.update(CARGO_PROFILE_DIST_DEBUG="line-tables-only", CARGO_PROFILE_DIST_STRIP="none")
-    elif system == "linux" and not cross and shutil.which("ld.lld"):
+    elif system == "linux" and not package_only:
         triple_key = f"CARGO_TARGET_{arch.upper()}_UNKNOWN_LINUX_GNU_RUSTFLAGS"
         existing = environment.get(triple_key, "").strip()
         if "fuse-ld=" not in existing:
-            lld_flags = "-C link-arg=-fuse-ld=lld -C link-arg=-Wl,--icf=safe"
-            environment[triple_key] = f"{existing} {lld_flags}".strip()
+            bundled = rust_lld_dir()
+            if bundled is not None:
+                lld_flags = f"-C link-arg=-B{bundled} -C link-arg=-fuse-ld=lld -C link-arg=-Wl,--icf=safe"
+                environment[triple_key] = f"{existing} {lld_flags}".strip()
+            elif shutil.which("ld.lld"):
+                lld_flags = "-C link-arg=-fuse-ld=lld -C link-arg=-Wl,--icf=safe"
+                environment[triple_key] = f"{existing} {lld_flags}".strip()
     target_dir = Path(environment.get("CARGO_TARGET_DIR", target_dir)).resolve()
     environment["CARGO_TARGET_DIR"] = str(target_dir)
     target = None
