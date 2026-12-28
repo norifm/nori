@@ -20,6 +20,9 @@ uniffi-bindgen-kotlin-jni-runtime = { git = "https://github.com/mozilla/uniffi-r
 [profile.dev]
 debug = false
 incremental = true
+# Optimized crates' codegen units are not optimized across each other a second time: a test build is up to a
+# quarter faster. The AutoMix networks run slower, which costs the tests less than it saves.
+lto = "off"
 
 [profile.dev.package."*"]
 incremental = false
@@ -79,8 +82,9 @@ opt-level = 2
 [profile.dev.package.nori-lyrics]
 opt-level = 2
 
+# Its generated bindings take most of a minute at 2, and its few tests a second longer at 1.
 [profile.dev.package.nori-android]
-opt-level = 2
+opt-level = 1
 
 [profile.dev.package.signalsmith-stretch]
 opt-level = 2
@@ -265,6 +269,8 @@ opt-level = 1
 [profile.android-dev]
 inherits = "dev"
 debug = false
+# A phone runs the AutoMix networks in real time.
+lto = false
 
 [profile.android-dev.package.nori-android]
 opt-level = 0

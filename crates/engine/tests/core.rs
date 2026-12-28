@@ -84,13 +84,7 @@ fn webm_arrivals_keep_analysis_and_voice() {
     let songs: Vec<Song> = ["yt-a", "yt-b"].map(|id| Song { id: id.into(), duration: 40, ..Default::default() }).into();
     core.session.register(songs.clone());
     core.session.set(songs.iter().map(nori_core::Keyed::key).collect(), Some(0), false, None);
-    let input = dir.join("beat.wav");
-    let output = dir.join("beat.webm");
-    std::fs::write(&input, beat_wav()).unwrap();
-    let made = std::process::Command::new("ffmpeg").args(["-hide_banner", "-loglevel", "error", "-y", "-i"]).arg(input)
-        .args(["-c:a", "libopus", "-b:a", "128k"]).arg(&output).status().unwrap();
-    assert!(made.success());
-    let bytes = std::fs::read(output).unwrap();
+    let bytes = common::ffmpeg_cached("webm", &["-i"], Some(&beat_wav()), &["-c:a", "libopus", "-b:a", "128k"]).expect("ffmpeg made the song");
     let analyses = Analyses::of(client.clone());
     let store = Store::open(dir.join("cache"), 16 << 20).unwrap();
     let measurer = Measurer::new(analyses.clone(), store.clone());

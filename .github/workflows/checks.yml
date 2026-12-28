@@ -140,7 +140,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: target/test-fixtures/ffmpeg
-          key: rust-fixtures-${{ steps.producers.outputs.ffmpeg }}-${{ hashFiles('crates/engine/tests/common/mod.rs', 'crates/engine/tests/decoders.rs', 'crates/engine/tests/estimated.rs', 'crates/engine/tests/fixtures.rs', 'crates/engine/tests/paths.rs', 'crates/engine/tests/pushed.rs', 'crates/engine/tests/transcode.rs') }}
+          key: rust-fixtures-${{ steps.producers.outputs.ffmpeg }}-${{ hashFiles('crates/engine/tests/common/mod.rs', 'crates/engine/tests/apart.rs', 'crates/engine/tests/core.rs', 'crates/engine/tests/decoders.rs', 'crates/engine/tests/entered.rs', 'crates/engine/tests/estimated.rs', 'crates/engine/tests/fixtures.rs', 'crates/engine/tests/later.rs', 'crates/engine/tests/mp4.rs', 'crates/engine/tests/paths.rs', 'crates/engine/tests/pushed.rs', 'crates/engine/tests/radio.rs', 'crates/engine/tests/surround.rs', 'crates/engine/tests/transcode.rs') }}
       # The plugin has its own lockfile. Reuse its wasm across workspace lockfile
       # changes. The test host checks Wasmtime compatibility before using compiled copies.
       - id: plugins

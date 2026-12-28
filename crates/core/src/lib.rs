@@ -1,6 +1,22 @@
 //! nori music core: the `Core` a platform opens per server profile (database, server address, response
 //! parsing into the index) and the domain calls over it. Re-exports the domain crates.
 
+/// Lets `$t` cross threads, settled here once. Left to the compiler, every async provider method proves it again
+/// through the whole loop of Core, Remote and Client, which took half of this crate's compile time.
+macro_rules! crosses_threads {
+    ($t:ident { $($(#[$on:meta])* $field:ident),* $(,)? }) => {
+        // SAFETY: what the compiler would find by itself: every field is `Send` and `Sync`. The function below fails to
+        // compile when one is not, or ("pattern requires `..`") when a new field is missing from the list: add it there.
+        unsafe impl Send for $t {}
+        unsafe impl Sync for $t {}
+        const _: fn(&$t) = |whole| {
+            fn crosses<T: Send + Sync>(_: &T) {}
+            let $t { $($(#[$on])* $field),* } = whole;
+            $($(#[$on])* crosses($field);)*
+        };
+    };
+}
+
 pub mod automix;
 pub mod transfers;
 pub mod queue;
@@ -307,6 +323,15 @@ pub struct Core {
     /// Lyrics that wait for the times of their words (words.rs).
     words: words::Words,
 }
+
+crosses_threads!(Core {
+    id, db, server, downloads, kept_sync, cached, aired, output, pending_outputs, board, drawing, stars, listed,
+    artists_starred, here, playlists_here, ratings, remote, starring, cache_revision, library_commit,
+    account_revision, draws_renewed_ms, kept, asking, home, shelves_answered, session, account, lan_jam, visitor, rules,
+    rules_shown, provider, sources, recent, first_songs, import_files, album_lists, mixed, unread_lists,
+    artist_twins, imports_updating, kinds, saved_queue, server_said, lyrics_here, words,
+    #[cfg(not(target_arch = "wasm32"))] favorites_version,
+});
 
 impl Core {
     /// An answer said what the server is; one naming no server says nothing of it.

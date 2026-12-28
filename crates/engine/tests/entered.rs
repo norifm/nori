@@ -36,12 +36,10 @@ fn playlist(sound: &str) -> Files {
 
 /// [`playlist`] with these encoder options and segments of `secs`; None when this ffmpeg can't.
 fn playlist_as(sound: &str, codec: &[&str], secs: i64) -> Option<Files> {
-    let dir = nori_testdir::TempDir::new("entered-hls");
-    let args = ["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", sound, "-ac", "2"];
+    let input = ["-f", "lavfi", "-i", sound, "-ac", "2"];
     let secs = secs.to_string();
     let hls = ["-strict", "-2", "-f", "hls", "-hls_time", &secs, "-hls_segment_type", "fmp4", "-hls_playlist_type", "vod", "-hls_segment_filename", "s%d.m4s", "list.m3u8"];
-    let made = std::process::Command::new("ffmpeg").current_dir(&*dir).args(args).args(codec).args(hls).status().is_ok_and(|s| s.success());
-    made.then(|| std::fs::read_dir(&*dir).unwrap().map(|f| f.unwrap()).map(|f| (f.file_name().into_string().unwrap(), std::fs::read(f.path()).unwrap())).collect())
+    crate::common::ffmpeg_files_cached(&[&input[..], codec, &hls].concat())
 }
 
 /// A tone that rises all through the song, so every place sounds its own.
@@ -635,12 +633,9 @@ fn a_song_cut_anew_while_entered_plays_on() {
 fn listed() -> &'static [u8] {
     static MADE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
     MADE.get_or_init(|| {
-        let dir = nori_testdir::TempDir::new("entered-sidx");
         let sound = format!("aevalsrc=0.4*sin(2*PI*(300+20*t)*t):s=44100:d={SECS}");
-        let args = ["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", &sound, "-ac", "2", "-c:a", "aac", "-aac_pns", "0", "-b:a", "96k"];
-        let mp4 = ["-movflags", "+dash+global_sidx", "-frag_duration", "2000000", "a.mp4"];
-        assert!(std::process::Command::new("ffmpeg").current_dir(&*dir).args(args).args(mp4).status().is_ok_and(|s| s.success()), "ffmpeg made the song");
-        let song = std::fs::read(dir.join("a.mp4")).unwrap();
+        let args = ["-f", "lavfi", "-i", &sound, "-ac", "2", "-c:a", "aac", "-aac_pns", "0", "-b:a", "96k", "-movflags", "+dash+global_sidx", "-frag_duration", "2000000"];
+        let song = crate::common::ffmpeg_cached("mp4", &[], None, &args).expect("ffmpeg made the song");
         assert!(places(&song, b"moof").len() > 20 && places(&song, b"sidx").len() == 1);
         song
     })
@@ -955,12 +950,10 @@ fn every_codec_behind_an_index_is_entered_as_it_is_walked() {
         &["alac"],
     ];
     crate::common::par_each(&codecs, |codec| {
-        let dir = nori_testdir::TempDir::new("entered-codec");
         let made = |flags: &str| {
-            let args = ["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", &sound, "-ac", "2", "-strict", "-2", "-c:a"];
-            let mp4 = ["-movflags", flags, "-frag_duration", "2000000", "a.mp4"];
-            let ok = std::process::Command::new("ffmpeg").current_dir(&*dir).args(args).args(*codec).args(mp4).status().is_ok_and(|s| s.success());
-            ok.then(|| std::fs::read(dir.join("a.mp4")).unwrap())
+            let input = ["-f", "lavfi", "-i", &sound, "-ac", "2", "-strict", "-2", "-c:a"];
+            let mp4 = ["-movflags", flags, "-frag_duration", "2000000"];
+            crate::common::ffmpeg_cached("mp4", &[], None, &[&input[..], codec, &mp4].concat())
         };
         // Apple's encoder is a Mac's.
         let Some(song) = made("+dash+global_sidx") else { return assert_eq!(codec[0], "aac_at") };

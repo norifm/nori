@@ -8,7 +8,6 @@ use crate::common;
 use std::collections::VecDeque;
 use std::io::{Cursor, Read};
 use std::path::Path;
-use std::process::Command;
 use std::sync::Arc;
 use std::thread::Thread;
 use std::time::Duration;
@@ -3796,7 +3795,7 @@ fn place_after_mix() {
 fn mixed_into_b_its_place_is_what_was_played(silent_s: u32) {
     let Some(d) = encoder() else { return };
     let a = mp3(&d, "a", 40, 440);
-    let b = if silent_s == 0 { mp3(&d, "b", 30, 660) } else { quiet_start(&d, "b", silent_s, 30, 660) };
+    let b = if silent_s == 0 { mp3(&d, "b", 30, 660) } else { quiet_start("b", silent_s, 30, 660) };
     let server = Arc::new(Server::default());
     serve(&server, &[("a", &a), ("b", &b)]);
     let app = Watched::automix();
@@ -3830,16 +3829,9 @@ fn mixed_into_b_its_place_is_what_was_played(silent_s: u32) {
 }
 
 /// MP3: `silent` s of silence, then a tone of `hz`, `secs` in all.
-fn quiet_start(dir: &Path, name: &str, silent: u32, secs: u32, hz: u32) -> Vec<u8> {
-    let out = dir.join(format!("{name}.mp3"));
+fn quiet_start(name: &str, silent: u32, secs: u32, hz: u32) -> Vec<u8> {
     let filter = format!("sine=frequency={hz}:sample_rate=44100:duration={},adelay={}:all=1", secs - silent, silent * 1000);
-    let ok = Command::new("ffmpeg")
-        .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", &filter, "-ac", "2", "-t", &secs.to_string()])
-        .arg(&out)
-        .status()
-        .is_ok_and(|s| s.success());
-    assert!(ok, "ffmpeg made {name}");
-    std::fs::read(out).unwrap()
+    common::ffmpeg_cached("mp3", &[], None, &["-f", "lavfi", "-i", &filter, "-ac", "2", "-t", &secs.to_string()]).unwrap_or_else(|| panic!("ffmpeg made {name}"))
 }
 
 // ---- small track grants ----

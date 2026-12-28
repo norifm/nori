@@ -35,18 +35,9 @@ fn dir() -> nori_testdir::TempDir {
 
 /// A tone encoded by ffmpeg as a station sends it (no Xing/LAME header).
 fn tone(hz: u32, secs: f64, rate: u32, channels: u32, codec: &[&str], format: &str) -> Vec<u8> {
-    let d = dir();
-    let out = d.join(format!("tone.{format}"));
-    let ok = Command::new("ffmpeg")
-        .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", &format!("sine=frequency={hz}:sample_rate={rate}:duration={secs}")])
-        .args(["-ac", &channels.to_string()])
-        .args(codec)
-        .args(["-f", format])
-        .arg(&out)
-        .status()
-        .is_ok_and(|s| s.success());
-    assert!(ok, "ffmpeg made a {format} tone");
-    std::fs::read(&out).unwrap()
+    let (input, channels) = (format!("sine=frequency={hz}:sample_rate={rate}:duration={secs}"), channels.to_string());
+    let args = [&["-f", "lavfi", "-i", &input, "-ac", &channels][..], codec, &["-f", format]].concat();
+    common::ffmpeg_cached(format, &[], None, &args).unwrap_or_else(|| panic!("ffmpeg made a {format} tone"))
 }
 
 fn mp3(hz: u32, secs: f64, rate: u32, channels: u32) -> Vec<u8> {

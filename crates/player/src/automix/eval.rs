@@ -260,58 +260,89 @@ struct Mix {
     rate: f64,
     /// Nothing sounds past this sample (the music's end).
     end: usize,
+    /// What every note of a kind works out alike at each sample from its start, made once a song: a decay by its
+    /// seconds, the voice's vibrato as a factor of its pitch, and the drums' tones.
+    decays: Vec<(f64, Vec<f64>)>,
+    vibrato: Vec<f64>,
+    kick: Vec<f64>,
+    snare: Vec<(f64, f64)>,
+    hat: Vec<f64>,
 }
 
+/// The voice's vibrato: rate Hz, depth cents.
+const VIBRATO: (f64, f64) = (5.5, 35.0);
+
 impl Mix {
-    /// A pitched note from `table`: `env(tau)` shapes it, `vib` = (rate Hz, depth cents) wobbles it after 150 ms.
-    #[allow(clippy::too_many_arguments, reason = "a note's every parameter, spelled out at each call")]
-    fn tone(&mut self, at: f64, len: f64, freq: f64, table: &Table, amp: f64, env: impl Fn(f64) -> f64, vib: Option<(f64, f64)>) {
-        let s = (at * self.rate).round().max(0.0) as usize;
-        let n = (len * self.rate) as usize;
+    fn new(total: usize, rate: f64, end: usize) -> Mix {
+        let taus = |s: f64| (0..(s * rate) as usize).map(move |i| i as f64 / rate);
         let mut phase = 0.0;
-        for i in 0..n {
-            let k = s + i;
-            if k >= self.end {
-                break;
-            }
-            let tau = i as f64 / self.rate;
-            let f = match vib {
-                Some((r, c)) => freq * 2f64.powf(c / 1200.0 * (2.0 * PI * r * tau).sin() * (tau / 0.15).min(1.0)),
-                None => freq,
-            };
-            phase += f / self.rate;
-            self.x[k] += (amp * env(tau)) as f32 * table.at(phase);
+        let kick = taus(0.45).map(|tau| {
+            phase += (48.0 + 110.0 * (-tau / 0.035).exp()) / rate;
+            0.9 * (-tau / 0.2).exp() * (2.0 * PI * phase).sin()
+        });
+        let snare = taus(0.3).map(|tau| ((-tau / 0.09).exp(), 0.4 * (2.0 * PI * 190.0 * tau).sin() * (-tau / 0.05).exp()));
+        let hat = taus(0.1).map(|tau| (-tau / 0.025).exp());
+        let (kick, snare, hat) = (kick.collect(), snare.collect(), hat.collect());
+        Mix { x: vec![0f32; total], rate, end, decays: Vec::new(), vibrato: Vec::new(), kick, snare, hat }
+    }
+
+    /// A pitched note from `table`: `env(tau, decay)` shapes it, given the fall over `decay_s` (1 without), and
+    /// [`VIBRATO`] wobbles a sung one after 150 ms.
+    #[allow(clippy::too_many_arguments, reason = "a note's every parameter, spelled out at each call")]
+    fn tone(&mut self, at: f64, len: f64, freq: f64, table: &Table, amp: f64, decay_s: Option<f64>, env: impl Fn(f64, f64) -> f64, sung: bool) {
+        let s = (at * self.rate).round().max(0.0) as usize;
+        let n = ((len * self.rate) as usize).min(self.end.saturating_sub(s));
+        let rate = self.rate;
+        let falls = decay_s.map(|over| {
+            let known = self.decays.iter().position(|d| d.0 == over).unwrap_or_else(|| {
+                self.decays.push((over, Vec::new()));
+                self.decays.len() - 1
+            });
+            let falls = &mut self.decays[known].1;
+            falls.extend((falls.len()..n).map(|i| (-(i as f64 / rate) / over).exp()));
+            &falls[..]
+        });
+        if sung {
+            let (r, c) = VIBRATO;
+            self.vibrato.extend((self.vibrato.len()..n).map(|i| {
+                let tau = i as f64 / rate;
+                2f64.powf(c / 1200.0 * (2.0 * PI * r * tau).sin() * (tau / 0.15).min(1.0))
+            }));
+        }
+        let mut phase = 0.0;
+        for (i, x) in self.x.iter_mut().skip(s).take(n).enumerate() {
+            let tau = i as f64 / rate;
+            let f = if sung { freq * self.vibrato[i] } else { freq };
+            phase += f / rate;
+            *x += (amp * env(tau, falls.map_or(1.0, |f| f[i]))) as f32 * table.at(phase);
         }
     }
 
     fn kick(&mut self, at: f64, vel: f64, rng: &mut Rng) {
         let s = (at * self.rate).round().max(0.0) as usize;
-        let mut phase = 0.0;
-        for i in 0..(0.45 * self.rate) as usize {
+        for (i, tone) in self.kick.iter().enumerate() {
             let k = s + i;
             if k >= self.end {
                 break;
             }
             let tau = i as f64 / self.rate;
-            phase += (48.0 + 110.0 * (-tau / 0.035).exp()) / self.rate;
             let click = if tau < 0.002 { 0.3 * rng.signed() } else { 0.0 };
-            self.x[k] += (vel * (0.9 * (-tau / 0.2).exp() * (2.0 * PI * phase).sin() + click)) as f32;
+            self.x[k] += (vel * (tone + click)) as f32;
         }
     }
 
     fn snare(&mut self, at: f64, vel: f64, rng: &mut Rng) {
         let s = (at * self.rate).round().max(0.0) as usize;
         let mut prev = 0.0;
-        for i in 0..(0.3 * self.rate) as usize {
+        for (i, (fall, tone)) in self.snare.iter().enumerate() {
             let k = s + i;
             if k >= self.end {
                 break;
             }
-            let tau = i as f64 / self.rate;
             let n = rng.signed();
             let hp = n - prev;
             prev = n;
-            let v = 0.35 * hp * (-tau / 0.09).exp() + 0.4 * (2.0 * PI * 190.0 * tau).sin() * (-tau / 0.05).exp();
+            let v = 0.35 * hp * fall + tone;
             self.x[k] += (vel * v) as f32;
         }
     }
@@ -319,17 +350,16 @@ impl Mix {
     fn hat(&mut self, at: f64, vel: f64, rng: &mut Rng) {
         let s = (at * self.rate).round().max(0.0) as usize;
         let (mut p1, mut p2) = (0.0, 0.0);
-        for i in 0..(0.1 * self.rate) as usize {
+        for (i, fall) in self.hat.iter().enumerate() {
             let k = s + i;
             if k >= self.end {
                 break;
             }
-            let tau = i as f64 / self.rate;
             let n = rng.signed();
             let d1 = n - p1;
             let d2 = d1 - p2;
             (p1, p2) = (n, d1);
-            self.x[k] += (vel * 0.12 * d2 * (-tau / 0.025).exp()) as f32;
+            self.x[k] += (vel * 0.12 * d2 * fall) as f32;
         }
     }
 }
@@ -480,7 +510,7 @@ impl Song {
         let music_end = *all.last().unwrap();
         let beats = &all[..all.len() - 1];
         let total = ((music_end + self.tail_silence) * rate) as usize;
-        let mut m = Mix { x: vec![0f32; total], rate, end: (music_end * rate) as usize };
+        let mut m = Mix::new(total, rate, (music_end * rate) as usize);
         let mut rng = Rng(self.seed);
         let mut hits = Rng(self.seed ^ 0xA5A5_A5A5);
         let p = pattern(self.style);
@@ -515,7 +545,7 @@ impl Song {
             for (j, iv) in [0, if mi { 3 } else { 4 }, 7, 12].iter().enumerate() {
                 let f = midi_hz((48 + self.tonic + root + iv + if j > 0 { 12 } else { 0 }) as f64, self.cents);
                 let swell = self.ambient_s;
-                m.tone(start, len, f, &pad, 0.07, |tau| (tau / (0.4 * swell)).min(1.0) * (0.75 + 0.25 * (2.0 * PI * tau / 7.3).sin()), None);
+                m.tone(start, len, f, &pad, 0.07, None, |tau, _| (tau / (0.4 * swell)).min(1.0) * (0.75 + 0.25 * (2.0 * PI * tau / 7.3).sin()), false);
             }
         }
 
@@ -545,7 +575,7 @@ impl Song {
                         let t = at(b0, swing(pos)) + jitter * hits.gauss();
                         let dur = len * bar_len / meter;
                         let f = midi_hz((36 + root_pc) as f64, self.cents);
-                        m.tone(t, dur, f, &bass, 0.28, |tau| (tau / 0.005).min(1.0) * (-tau / 0.6).exp() * ((dur - tau) / 0.03).clamp(0.0, 1.0), None);
+                        m.tone(t, dur, f, &bass, 0.28, Some(0.6), |tau, fall| (tau / 0.005).min(1.0) * fall * ((dur - tau) / 0.03).clamp(0.0, 1.0), false);
                     }
                 }
                 if layers.chords {
@@ -558,11 +588,11 @@ impl Song {
                         for &n in &notes {
                             let f = midi_hz(n as f64, self.cents);
                             if p.piano {
-                                m.tone(t, dur, f, &piano, 0.06, |tau| (tau / 0.003).min(1.0) * (-tau / 0.9).exp(), None);
+                                m.tone(t, dur, f, &piano, 0.06, Some(0.9), |tau, fall| (tau / 0.003).min(1.0) * fall, false);
                             } else if pad_bar {
-                                m.tone(t, dur, f, &pad, 0.045, |tau| (tau / 0.04).min(1.0) * ((dur - tau) / 0.06).clamp(0.0, 1.0), None);
+                                m.tone(t, dur, f, &pad, 0.045, None, |tau, _| (tau / 0.04).min(1.0) * ((dur - tau) / 0.06).clamp(0.0, 1.0), false);
                             } else {
-                                m.tone(t, dur, f, &pad, 0.07, |tau| (tau / 0.004).min(1.0) * (-tau / 0.12).exp(), None);
+                                m.tone(t, dur, f, &pad, 0.07, Some(0.12), |tau, fall| (tau / 0.004).min(1.0) * fall, false);
                             }
                         }
                     }
@@ -581,7 +611,7 @@ impl Song {
                         let table = Table::new(&harm);
                         let t = at(b0, pos) + 0.02;
                         let dur = len * bar_len / meter - 0.04;
-                        m.tone(t, dur, f0, &table, 0.12, |tau| (tau / 0.06).min(1.0) * ((dur - tau) / 0.08).clamp(0.0, 1.0), Some((5.5, 35.0)));
+                        m.tone(t, dur, f0, &table, 0.12, None, |tau, _| (tau / 0.06).min(1.0) * ((dur - tau) / 0.08).clamp(0.0, 1.0), true);
                         voice.push((t, t + dur));
                         pos += len;
                     }
@@ -1042,35 +1072,49 @@ fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> 
 }
 
 struct Recording {
-    name: &'static str,
     result: (Analysis, Truth),
     audio: Option<Vec<f32>>,
 }
 
+/// Every harness song, each rendered and analyzed when first asked for: a test of one song waits for no other.
 fn recording(name: &str) -> &'static Recording {
-    static ALL: std::sync::OnceLock<Vec<Recording>> = std::sync::OnceLock::new();
-    let all = ALL.get_or_init(|| {
-        let pairs = mix_pairs();
-        // Render the corpus first so we can free most samples before keeping the mix tracks.
-        let songs: Vec<Song> = corpus_all().into_iter().chain(mix_songs()).collect();
-        par_map(&songs, |song| {
-            let name = song.name;
-            let (x, truth) = song.render();
-            let result = (analyse(name, &x, song.rate), truth);
-            let audio = pairs.iter().any(|&(a, b)| a == name || b == name).then_some(x);
-            Recording { name, result, audio }
-        })
-    });
-    all.iter().find(|r| r.name == name).unwrap_or_else(|| panic!("no song {name}"))
+    type All = Vec<(Song, std::sync::OnceLock<Recording>)>;
+    static ALL: std::sync::OnceLock<All> = std::sync::OnceLock::new();
+    let all = ALL.get_or_init(|| harness_songs().into_iter().map(|song| (song, Default::default())).collect());
+    let (song, made) = all.iter().find(|(song, _)| song.name == name).unwrap_or_else(|| panic!("no song {name}"));
+    made.get_or_init(|| {
+        let (x, truth) = song.render();
+        let result = (analyse(song.name, &x, song.rate), truth);
+        let audio = mix_pairs().iter().any(|&(a, b)| a == name || b == name).then_some(x);
+        Recording { result, audio }
+    })
 }
 
-/// Every harness song (the corpus and [`mix_songs`]) rendered and analyzed once per process.
+/// The corpus first, so most samples are freed before those of the mixed songs are kept.
+fn harness_songs() -> Vec<Song> {
+    corpus_all().into_iter().chain(mix_songs()).collect()
+}
+
+/// Analyzes the songs called `names` side by side, before a test reads them one by one.
+fn analyse_ahead(names: impl IntoIterator<Item = &'static str>) {
+    par_map(&names.into_iter().collect::<Vec<_>>(), |name| {
+        recording(name);
+    });
+}
+
+#[cfg(test)]
+fn analyse_all_ahead() {
+    analyse_ahead(harness_songs().iter().map(|song| song.name));
+}
+
+/// A harness song (of the corpus or [`mix_songs`]), rendered and analyzed once per process.
 pub fn analysed(name: &str) -> &'static (Analysis, Truth) {
     &recording(name).result
 }
 
 /// Scores `songs`.
 pub fn run_corpus(songs: &[Song]) -> Vec<SongScore> {
+    analyse_ahead(songs.iter().map(|song| song.name));
     songs
         .iter()
         .map(|song| {
@@ -1494,6 +1538,7 @@ pub fn mix_totals(scores: &[MixScore]) -> MixTotals {
 
 /// Plans every pair in `style`, at its length and tempo limits, and scores the plans.
 pub fn run_mixes(style: crate::types::MixStyle) -> Vec<MixScore> {
+    analyse_ahead(mix_pairs().into_iter().flat_map(|(a, b)| [a, b]));
     let deck = |name: &str| {
         let track = recording(name);
         let audio = track.audio.as_deref().expect("each song in mix_pairs keeps its samples");
@@ -1511,6 +1556,7 @@ pub fn run_mixes(style: crate::types::MixStyle) -> Vec<MixScore> {
 /// once per test run rather than once per nextest process.
 #[test]
 fn analysis_landmarks_and_transitions_hold_their_scores() {
+    analyse_all_ahead();
     let t = totals(&run_corpus(&corpus()));
     let n = t.songs as f64;
     assert!(t.tracked_f / n >= 0.95 && t.grid_f / n >= 0.83, "beat F {:.3}, grid F {:.3}", t.tracked_f / n, t.grid_f / n);
@@ -1650,7 +1696,9 @@ fn end_bars_read_what_plays() {
 /// swells peak after the beat.
 #[test]
 fn end_beats_sit_on_the_beat() {
-    for name in ["long-coda-124", "band-drift-118", "house-outro-124", "breakdown-124"] {
+    let names = ["long-coda-124", "band-drift-118", "house-outro-124", "breakdown-124"];
+    analyse_ahead(names);
+    for name in names {
         let (a, truth) = analysed(name);
         let jitter = mix_songs().into_iter().chain(corpus_all()).find(|s| s.name == name).expect("a harness song").jitter_ms / 1000.0;
         let tol = 0.010f64.max(2.5 * jitter);
@@ -1756,6 +1804,7 @@ pub fn mix_error(p: &crate::types::TransitionPlan, ta: &Truth, tb: &Truth) -> Op
 /// other through every beat-matched mix, in both styles.
 #[test]
 fn beats_and_mixes_are_accurate() {
+    analyse_all_ahead();
     let songs: Vec<Song> = mix_songs().into_iter().chain(corpus_all()).collect();
     let ends: Vec<EndAccuracy> = songs
         .iter()
@@ -1792,6 +1841,7 @@ fn beats_and_mixes_are_accurate() {
 /// octaves over the cut: closer, the band left between the two is heard as a tone.
 #[test]
 fn no_lone_band_after_the_bass_goes() {
+    analyse_ahead(mix_pairs().into_iter().flat_map(|(a, b)| [a, b]));
     for style in [crate::types::MixStyle::Smooth, crate::types::MixStyle::Dj] {
         for previous in [None, Some(crate::types::TransitionKind::FilterRide), Some(crate::types::TransitionKind::BeatMatched)] {
             let settings = crate::types::AutoMixSettings { max_transition_s: style.longest_s() as f32, max_tempo_change_pct: style.tempo_pct(), style, previous, ..Default::default() };
