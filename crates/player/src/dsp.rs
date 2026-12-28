@@ -648,13 +648,23 @@ impl Clone for Stages {
 }
 
 impl Stages {
-    /// Each filter feeds the next. Only the unchanged prefix still has the right history.
+    /// Each filter feeds the next on its channels. After a retune, their downstream
+    /// history belongs to the old signal, even where the coefficients did not change.
     fn set_filters(&mut self, filters: impl Iterator<Item = Biquad>) {
+        let mut changed = 0;
         let mut len = 0;
         for (i, filter) in filters.enumerate() {
-            if self.filters.get(i) != Some(&filter) {
-                self.filters.truncate(i);
-                self.state.truncate(i);
+            if let Some(old) = self.filters.get_mut(i) {
+                if *old != filter {
+                    changed |= old.chans | filter.chans;
+                    *old = filter;
+                }
+                for (ch, state) in self.state[i].iter_mut().enumerate() {
+                    if changed & (1 << ch) != 0 {
+                        *state = [0.0; 2];
+                    }
+                }
+            } else {
                 self.filters.push(filter);
             }
             len = i + 1;
@@ -903,13 +913,15 @@ pub struct Equalizer {
 /// `clone_from` reuses the processing buffers.
 impl Clone for Equalizer {
     fn clone(&self) -> Self {
-        Equalizer { now: self.now.clone(), was: self.was.clone(), spare: self.spare.clone(), planar: Vec::new(), ..*self }
+        Equalizer { now: self.now.clone(), was: self.was.clone(), spare: if self.queued { self.spare.clone() } else { None }, planar: Vec::new(), ..*self }
     }
 
     fn clone_from(&mut self, o: &Self) {
         self.now.clone_from(&o.now);
         self.was.clone_from(&o.was);
-        self.spare.clone_from(&o.spare);
+        if o.queued {
+            self.spare.clone_from(&o.spare);
+        }
         self.queued = o.queued;
         let Equalizer { rate, channels, now: _, was: _, spare: _, queued: _, fade, fade_len, live, dither, planar: _ } = *o;
         (self.rate, self.channels, self.fade, self.fade_len, self.live, self.dither) = (rate, channels, fade, fade_len, live, dither);
@@ -960,14 +972,16 @@ impl Equalizer {
 
     /// Replacing the incoming filters while they are already audible would cut their history
     /// mid-wave. Finish this fade before fading to the latest retune, at most 10 ms later.
-    fn change_eq(&mut self, apply: impl FnOnce(&mut Stages, f64)) {
-        if self.queued || self.fade.is_none_or(|at| at <= 0) {
+    fn change_eq(&mut self, apply: impl Fn(&mut Stages, f64)) {
+        if !self.queued && self.fade.is_none_or(|at| at <= 0) {
             self.change(apply);
             return;
         }
         let next = match self.spare.as_deref_mut() {
             Some(s) => {
-                s.clone_from(&self.now);
+                if !self.queued {
+                    s.clone_from(&self.now);
+                }
                 s
             }
             None => self.spare.insert(Box::new(self.now.clone())).as_mut(),
@@ -976,10 +990,10 @@ impl Equalizer {
         self.queued = !next.sounds_like(&self.now);
     }
 
-    fn change(&mut self, apply: impl FnOnce(&mut Stages, f64)) {
+    fn change(&mut self, apply: impl Fn(&mut Stages, f64)) {
+        // Keep output routing, effects and limiter timing in sync across both destinations.
         if self.queued {
             apply(self.spare.as_mut().unwrap(), self.rate);
-            return;
         }
         if !self.live {
             apply(&mut self.now, self.rate);
@@ -1110,6 +1124,15 @@ impl Equalizer {
         }
         if let Some(c) = self.now.compressor.as_mut() {
             c.meter_db = 0.0;
+        }
+        if self.queued {
+            let next = self.spare.as_mut().unwrap();
+            if let Some(l) = next.limiter.as_mut() {
+                l.meter = 1.0;
+            }
+            if let Some(c) = next.compressor.as_mut() {
+                c.meter_db = 0.0;
+            }
         }
         if self.fade.is_none() {
             let frames = len / n;
@@ -1942,6 +1965,21 @@ mod tests {
     }
 
     #[test]
+    fn retuning_the_left_channel_keeps_the_right_channels_history() {
+        let mut eq = Equalizer::new(48000, 2);
+        let x: Vec<_> = tone_at(40.0, 0.75).into_iter().flat_map(|v| [v, v]).collect();
+        let mut y = vec![0f32; x.len()];
+        let right = Band { channel: CH_RIGHT, ..b(EqKind::Peaking, 40.0, -12.0, 10.0) };
+        let left = |gain| Band { channel: CH_LEFT, ..b(EqKind::Peaking, 90.0, gain, 3.0) };
+        eq.configure(&[left(-1.0), right], 0.0, 0.0);
+        eq.process_f32(&x, &mut y);
+        eq.configure(&[left(-2.0), right], 0.0, 0.0);
+        eq.process_f32(&x, &mut y);
+        let loudest = y.iter().skip(1).step_by(2).map(|v| v.abs()).fold(0.0f32, f32::max);
+        assert!(loudest < 0.2, "right channel peaked at {loudest}");
+    }
+
+    #[test]
     fn retuning_during_a_fade_keeps_the_wave_continuous() {
         let mut eq = Equalizer::new(48000, 1);
         let x = tone_at(90.0, 0.5);
@@ -1952,6 +1990,8 @@ mod tests {
         tune(&mut eq, -11.5);
         eq.process_f32(&x[..400], &mut y[..400]);
         tune(&mut eq, -10.0);
+        tune(&mut eq, -11.5);
+        assert!(!eq.queued, "returning to the incoming setting cancels the retune");
         tune(&mut eq, -11.0);
         let mut reset = eq.clone();
         reset.reset();
