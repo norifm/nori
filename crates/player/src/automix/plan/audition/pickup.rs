@@ -249,7 +249,21 @@ fn after_line(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, room: Ro
         if up && now { last = Some((i + 1) * STEP); }
         up = now;
     }
-    let shift = last? + 2 * STEP;
+    let end = last?;
+    let hit = m.out_start_ms + m.in_delay_ms;
+    let shift = if at < hit {
+        // The fill must start after the line and still land on the
+        // outgoing beat. Prefer a measured hit to extrapolating tempo.
+        let earliest = (end + STEP).max(a.vocal_end_ms - at);
+        if let Some(beat) = a.outro_beats.iter().find(|beat| beat.sure && beat.at_ms >= hit + earliest) {
+            beat.at_ms - hit
+        } else {
+            if !(50.0..=250.0).contains(&a.outro_bpm) || a.outro_bpm_confidence < super::super::MIN_BPM_CONFIDENCE
+                || a.outro_stability < super::super::MIN_STABILITY { return None; }
+            let period = 60_000.0 / a.outro_bpm;
+            ((earliest as f64 / period).ceil() * period).round() as i64
+        }
+    } else { end + 2 * STEP };
     let release = at + shift;
     if shift > 2_600 || release > a.silence_end_ms || m.out_start_ms + m.duration_ms + shift > room.out_dur.min(a.duration_ms)
         || voice.db(release, 4)? > a.lufs - 18.0 || Levels::outro(a)?.db(release - 3 * STEP, 3)? < a.lufs - 16.0 {

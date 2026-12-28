@@ -1607,9 +1607,15 @@ mod tests {
         let mut sung = a.clone();
         sung.vocal_end_ms = 42_200;
         sung.tail.as_mut().unwrap().parts[VOICE * n + 196..VOICE * n + 211].fill(32);
+        assert_eq!(fill(&sung, &b, room).unwrap().out_start_ms, m.out_start_ms, "no reliable pulse");
+        sung.outro_bpm_confidence = 0.9;
+        sung.outro_stability = 0.9;
         let delayed = fill(&sung, &b, room).unwrap();
         assert!(delayed.out_start_ms + delayed.in_delay_ms >= sung.vocal_end_ms);
+        assert_eq!(delayed.out_start_ms - m.out_start_ms, 5 * 500, "preserve the outgoing beat");
         assert_eq!(delayed.in_start_ms, next.in_start_ms);
+        sung.outro_beats.push(crate::types::Beat { at_ms: 44_430, downbeat: true, sure: true });
+        assert_eq!(fill(&sung, &b, room).unwrap().out_start_ms + m.in_delay_ms, 44_430);
         let parts = &mut b.head.as_mut().unwrap().parts;
         parts[VOICE * n + 47] = 30;
         assert!(fill(&a, &b, room).is_none());
