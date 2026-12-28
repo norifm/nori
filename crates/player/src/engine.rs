@@ -1228,11 +1228,10 @@ impl TransitionEngine {
         let native = self.native(out);
         let gain = if native.encoding == crate::pcm::Encoding::Float { self.gain } else { self.gain.min(1.0) };
         // Passed straight on, the output's sound chain applies the gain as it runs.
-        // A ringing return was fed at the song's gain. Keep the dry
-        // signal in the same units until the last reflection.
-        let ringing = self.flight.release.as_ref().is_some_and(MixRelease::ringing);
+        // Apply the song gain here if the mixer still needs it before the output chain.
+        let releasing = self.flight.release.as_ref().is_some_and(|r| r.needs_song_gain(out));
         let unsung = self.goes_unsung(pts_us, buffer.len(), native);
-        let chained = gain != 1.0 && !unsung && !ringing && self.flight.phase == Phase::Pass && self.flight.stretch.is_none() && !self.converting() && down.applies_gain();
+        let chained = gain != 1.0 && !unsung && !releasing && self.flight.phase == Phase::Pass && self.flight.stretch.is_none() && !self.converting() && down.applies_gain();
         let scaled = (unsung || gain != 1.0 && !chained).then(|| {
             let mut b = self.copy_of(buffer);
             if gain != 1.0 {
@@ -2840,6 +2839,8 @@ mod tests {
     /// A fake output: records what it takes; the test sets its position.
     #[derive(Default)]
     struct Down {
+        /// Some when simulating an active output chain that applies ReplayGain.
+        chain_gain: Option<f32>,
         taken: Vec<(Vec<u8>, i64)>,
         configured: Vec<Format>,
         discontinuities: usize,
@@ -2853,6 +2854,14 @@ mod tests {
     }
 
     impl Downstream for Down {
+        fn applies_gain(&self) -> bool {
+            self.chain_gain.is_some()
+        }
+        fn song_gain(&mut self, gain: f32) {
+            if let Some(g) = &mut self.chain_gain {
+                *g = gain;
+            }
+        }
         fn configure(&mut self, f: Format) {
             self.configured.push(f);
         }
@@ -2866,7 +2875,11 @@ mod tests {
                 return (false, 0);
             }
             let n = self.take_only.take().unwrap_or(usize::MAX).min(data.len() - from);
-            self.taken.push((data[from..from + n].to_vec(), pts_us));
+            let mut chunk = data[from..from + n].to_vec();
+            if let Some(gain) = self.chain_gain {
+                crate::pcm::scale(&mut chunk, self.configured.last().unwrap().encoding, gain);
+            }
+            self.taken.push((chunk, pts_us));
             let all = from + n == data.len();
             self.owed = if all { None } else { Some(key - n) };
             (all, n)
@@ -3979,6 +3992,33 @@ mod tests {
         assert_eq!(audio.len(), 9 * RATE as usize);
         assert!(audio[6 * RATE as usize..7 * RATE as usize].iter().any(|&v| v.abs() > 100));
         assert!(audio[7 * RATE as usize..].iter().all(|&v| v == 0));
+    }
+
+    #[test]
+    fn a_lift_released_alone_keeps_the_room_replaygain_made() {
+        use crate::types::{FaderRide, Window};
+
+        let run = |chains: bool| {
+            let (mut e, mut h) = (TransitionEngine::new(), Host_::default());
+            let mut d = Down { chain_gain: chains.then_some(1.0), ..Default::default() };
+            let mut p = fade("b", 1_000_000);
+            p.mixer.fader_ride = Some(FaderRide { outgoing: false, approach: None, window: Window { start_ms: 2000, end_ms: 8000 }, db: 5.0 });
+            h.plans.insert("a".into(), p);
+            e.configure(&mut d, &mut h, stream("a", FMT));
+            feed(&mut e, &mut d, &mut h, &tone(0, 3.0), 0);
+            e.configure(&mut d, &mut h, stream("b", FMT));
+            e.set_gain(0.4);
+            e.handle_discontinuity(&mut d, &mut h);
+            feed(&mut e, &mut d, &mut h, &tone(24_000, 3.0), 0);
+            d.samples()
+        };
+        let (chained, scaled) = (run(true), run(false));
+        let at = |s: &[i16], ms: usize| i32::from(s[RATE as usize * ms / 1000 * 2]);
+        // Lifting 24000 by 5 dB exceeds full scale. At a gain of 0.4 it fits.
+        // Check the next buffers too, as the last mixed buffer is already scaled.
+        for ms in [2999, 3001, 3100, 3500] {
+            assert!((at(&chained, ms) - at(&scaled, ms)).abs() <= 4, "at {ms} ms: {} for {}", at(&chained, ms), at(&scaled, ms));
+        }
     }
 
     #[test]

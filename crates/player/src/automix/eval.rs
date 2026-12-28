@@ -1237,19 +1237,22 @@ pub fn vocal_overlap(p: &crate::types::TransitionPlan, both: impl Fn(f64) -> boo
     (clash as f64 * 0.05, sung as f64 * 0.05)
 }
 
-/// K-weighted power per 100 ms. For dips compare only complete blocks on all three clocks.
-fn power_blocks(x: &[f32], rate: f64, include_tail: bool) -> Vec<f32> {
+/// K-weighted power per 100 ms, keeping the filter running across a cue.
+/// For dips and entries compare only complete blocks on all three clocks.
+fn power_blocks(parts: &[&[f32]], rate: f64, include_tail: bool) -> Vec<f32> {
     let mut m = loudness::Meter::new(rate, 0);
-    m.feed(x);
+    for part in parts {
+        m.feed(part);
+    }
     if include_tail {
         m.finish();
     }
     m.blocks_k
 }
 
-/// Short-term loudness (EBU R128: 3 s windows, K-weighted, LUFS), one window every 100 ms, of mono `x` at `rate`.
-fn short_term(x: &[f32], rate: f64) -> Vec<f64> {
-    power_blocks(x, rate, true).windows(30).map(|w| -0.691 + 10.0 * (w.iter().map(|v| *v as f64).sum::<f64>() / 30.0).max(1e-12).log10()).collect()
+/// Short-term loudness (EBU R128: 3 s windows, K-weighted, LUFS), one window every 100 ms, across consecutive mono slices.
+fn short_term(parts: &[&[f32]], rate: f64) -> Vec<f64> {
+    power_blocks(parts, rate, true).windows(30).map(|w| -0.691 + 10.0 * (w.iter().map(|v| *v as f64).sum::<f64>() / 30.0).max(1e-12).log10()).collect()
 }
 
 /// Worst fall from the preceding 400 ms, in LU. Give either recording credit for all the power it
@@ -1264,7 +1267,8 @@ fn mix_loss(a: &[f32], b: &[f32], mix: &[f32], blocks: usize) -> f64 {
             // Require music in both halves. A rest followed by a loud return can average out.
             (before, (before - mean(first).min(mean(last))).max(0.0))
         };
-        let (old, lost_old) = source(a);
+        // Across the handoff only B has a complete dry reference. Ending A is not a recorded rest.
+        let (old, lost_old) = if i + w.len() <= a.len() { source(a) } else { (0.0, 0.0) };
         let (new, lost_new) = source(b);
         // Coming down from a summed peak to one deck's level is not a hole.
         let expected = mean(&w[..4]).min(old.max(new)) - lost_old - lost_new;
@@ -1275,17 +1279,145 @@ fn mix_loss(a: &[f32], b: &[f32], mix: &[f32], blocks: usize) -> f64 {
     worst
 }
 
+/// Median K power in the 300 ms before the fader opens and in each of the next two
+/// 300 ms windows. Align to the opening, even when it falls between the dip meter's blocks.
+/// Reach back into the recording where the deck had not started yet, never into delay silence.
+fn entry_levels(history: &[f32], deck: &[f32], opening: usize, rate: f64) -> Option<[f64; 3]> {
+    let frames = |ms: f64| (ms * rate / 1000.0).round() as usize;
+    let lead = frames(300.0);
+    let missing = lead.saturating_sub(opening);
+    let before = history.get(history.len().checked_sub(missing)?..)?;
+    let played = deck.get(opening.saturating_sub(lead)..opening + (frames(900.0) - lead))?;
+    let power = power_blocks(&[before, played], rate, false);
+    let blocks = power.get(..9)?;
+    Some(std::array::from_fn(|i| {
+        let j = 3 * i;
+        median(&mut [blocks[j] as f64, blocks[j + 1] as f64, blocks[j + 2] as f64])
+    }))
+}
+
+/// The rise heard in both 300 ms windows, beyond either recording's own rise.
+/// Credit each source independently so a fading song cannot hide the other's accent.
+fn mix_entry(a: [f64; 3], b: [f64; 3], mix: [f64; 3]) -> f64 {
+    if mix[0] < 1e-7 || b[1].min(b[2]) < 1e-7 {
+        return 0.0;
+    }
+    let excess = |i: usize| {
+        let rise = |x: [f64; 3]| loudness::db(x[i]) - loudness::db(x[0]);
+        rise(mix) - rise(a).max(rise(b)).max(0.0)
+    };
+    excess(1).min(excess(2)).max(0.0)
+}
+
 #[derive(Debug, Default)]
 struct MixLoudness {
     bump_lu: f64,
     drop_400ms_lu: f64,
     hole_1s_lu: f64,
+    entry_lu: f64,
+    first_phrase_mask_db: Option<f64>,
+}
+
+/// Only the first onset counts. A later note cannot stand in for one the cue
+/// skipped or the plan deliberately kept instrumental.
+fn phrase_start(p: &crate::types::TransitionPlan, voice: &[(f64, f64)], rate: f64) -> Option<usize> {
+    let &(first, end) = voice.first()?;
+    let offset = (first - p.in_start_ms as f64 / 1000.0) * 1000.0;
+    if !offset.is_finite() || offset < 0.0 || !end.is_finite() || end <= first {
+        return None;
+    }
+    // mix_release reads B at its recorded speed, even when the plan has a tempo ramp.
+    let handoff = p.in_song_ms(p.duration_ms as f64);
+    let wall = if offset >= handoff {
+        p.duration_ms as f64 + (offset - handoff)
+    } else {
+        p.wall_of_in_song(offset).max(p.in_delay_ms as f64)
+    };
+    let hold = p.held_back.filter(|h| h.part == crate::types::Part::Voice).map_or(0, |h| h.at_ms);
+    let until = p.duration_ms + p.room_tail_ms.clamp(0, mixer::ROOM_TAIL_MS);
+    (wall >= p.in_heard_ms().max(hold) as f64 && wall < until as f64).then(|| (wall * rate / 1000.0).round() as usize)
+}
+
+/// Compare the incoming deck with the rest of the output, including returns.
+/// Keep the same band-pass running on the dry reference through rests. Gate
+/// on that recording, so a fader closing over an active note cannot hide it.
+fn phrase_mask<'a>(
+    p: &crate::types::TransitionPlan, voice: &[(f64, f64)], rate: f64, m: &mixer::Mixer,
+    dry: impl Iterator<Item = &'a f32>, heard: impl Iterator<Item = &'a f32>,
+) -> Option<f64> {
+    let tap = &m.incoming_tap;
+    let frames = (m.position() as usize).saturating_sub(tap.start).min(tap.samples.len());
+    let block = (rate / 20.0).round() as usize;
+    if block == 0 || frames < 4 * block {
+        return None;
+    }
+    let band = mixer::Coef::band_pass(rate, 1100.0, 0.5);
+    let mut state = [[0.0; 2]; 3];
+    let mut power = [0.0; 3];
+    let mut blocks = Vec::new();
+    let mut audio = dry.skip(tap.start).zip(heard.skip(tap.start));
+    for (i, &incoming) in tap.samples[..frames].iter().enumerate() {
+        let (&source, &mix) = audio.next()?;
+        for (j, x) in [source, incoming, mix - incoming].into_iter().enumerate() {
+            power[j] += band.run(&mut state[j], x as f64).powi(2) / block as f64;
+        }
+        if (i + 1) % block == 0 {
+            let wall = (tap.start + i + 1 - block / 2) as f64 * 1000.0 / rate;
+            // After handoff mix_release reads the unwarped recording.
+            let elapsed = if wall < p.duration_ms as f64 {
+                p.in_sample_ms(wall)
+            } else {
+                p.in_song_ms(p.duration_ms as f64) + wall - p.duration_ms as f64
+            };
+            let song = (p.in_start_ms as f64 + elapsed) / 1000.0;
+            if voice.iter().any(|&(a, b)| a <= song && song < b) {
+                blocks.push(power);
+            }
+            power = [0.0; 3];
+        }
+    }
+    // Ignore pauses and notes over 20 dB below the strongest sung block.
+    let gate = blocks.iter().map(|b| b[0] * 0.01).fold(1e-7, f64::max);
+    let mut ratios: Vec<_> = blocks.into_iter()
+        .filter(|&[source, incoming, other]| source >= gate && incoming.max(other) >= 1e-7)
+        .map(|[_, incoming, other]| loudness::db(other.max(1e-7)) - loudness::db(incoming.max(1e-7)))
+        .collect();
+    (ratios.len() >= 4).then(|| median(&mut ratios))
+}
+
+/// Follow playback into B, stopping at the end of the gain ride and room return or the recording.
+fn mix_release(m: &mut mixer::Mixer, after: &[f32], rate: u32) -> Vec<f32> {
+    use crate::pcm::{self, Encoding, Format};
+
+    let format = Format { rate, channels: 1, encoding: Encoding::Float };
+    let Some(mut release) = m.release(format) else { return Vec::new() };
+    let mut heard = Vec::new();
+    let chunk = (rate as usize / 100).max(1);
+    let mut bytes = vec![0; chunk * format.frame_bytes()];
+    for samples in after.chunks(chunk) {
+        let data = &mut bytes[..samples.len() * format.frame_bytes()];
+        pcm::from_f32(samples, format.encoding, data);
+        let more = release.apply(data, format, Some(m));
+        pcm::to_f32(data, format.encoding, &mut heard);
+        if !more {
+            break;
+        }
+    }
+    heard
+}
+
+#[cfg(test)]
+fn mix_loudness(p: &crate::types::TransitionPlan, xa: &[f32], xb: &[f32], rate: f64) -> MixLoudness {
+    mix_levels(p, xa, xb, rate, &[])
 }
 
 /// Render once, measuring the dry decks at the very same song times the mixer gets.
-fn mix_loudness(p: &crate::types::TransitionPlan, xa: &[f32], xb: &[f32], rate: f64) -> MixLoudness {
+fn mix_levels(p: &crate::types::TransitionPlan, xa: &[f32], xb: &[f32], rate: f64, voice: &[(f64, f64)]) -> MixLoudness {
     let at = |ms: i64| (ms.max(0) as f64 * rate / 1000.0) as usize;
     let (o0, i0, n) = (at(p.out_start_ms), at(p.in_start_ms), at(p.duration_ms));
+    if o0 >= xa.len() && i0 >= xb.len() {
+        return MixLoudness::default();
+    }
     let sample = |x: &[f32], t: f64| {
         let j = t.floor() as usize;
         let f = (t - j as f64) as f32;
@@ -1296,35 +1428,57 @@ fn mix_loudness(p: &crate::types::TransitionPlan, xa: &[f32], xb: &[f32], rate: 
     let wall_ms = |k: usize| k as f64 * 1000.0 / rate;
     let seg_a: Vec<f32> = (0..n).map(|k| sample(xa, o0 as f64 + p.out_heard_ms(wall_ms(k)) * rate / 1000.0)).collect();
     // Nothing of the incoming song before its delay.
-    let seg_b: Vec<f32> = (0..n).map(|k| if wall_ms(k) < p.in_delay_ms as f64 { 0.0 } else { sample(xb, i0 as f64 + p.in_song_ms(wall_ms(k)) * rate / 1000.0) }).collect();
+    let seg_b: Vec<f32> = (0..n).map(|k| if wall_ms(k) < p.in_delay_ms as f64 { 0.0 } else { sample(xb, i0 as f64 + p.in_sample_ms(wall_ms(k)) * rate / 1000.0) }).collect();
     let mut m = mixer::Mixer::new(rate as u32, 1);
     m.configure(p);
     let mut levels = MixLoudness::default();
-    // A cut deliberately stops one deck on the beat. It need not sustain the previous level.
-    let dry = (n >= at(800) && p.kind != crate::types::TransitionKind::Cut)
-        .then(|| (power_blocks(&seg_a, rate, false), power_blocks(&seg_b, rate, false)));
+    // A cut deliberately changes level on the beat.
+    let opening = at(p.in_heard_ms());
+    let delay = at(p.in_delay_ms).min(n);
+    let before_a = &xa[..o0.min(xa.len())];
+    let before_b = &xb[..i0.min(xb.len())];
+    let check_loss = p.kind != crate::types::TransitionKind::Cut;
+    let dry = (check_loss && n >= at(800)).then(|| {
+        let entry = entry_levels(before_a, &seg_a, opening, rate).zip(entry_levels(before_b, &seg_b[delay..], opening - delay, rate));
+        (power_blocks(&[&seg_a], rate, false), entry)
+    });
+    // A missing outgoing recording would look like perfect separation.
+    if let Some(start) = phrase_start(p, voice, rate).filter(|_| o0 + (p.out_held_ms() * rate / 1000.0) as usize <= xa.len()) {
+        m.incoming_tap = mixer::IncomingTap { start, samples: vec![0.0; rate as usize] };
+    }
     let mut mixed = seg_a;
     m.process(&mut mixed, &seg_b);
-    if let Some((a, b)) = dry {
-        let power = power_blocks(&mixed, rate, false);
+    let b_end = i0 + (p.in_song_ms(p.duration_ms as f64) * rate / 1000.0) as usize;
+    let after = &xb[b_end.min(xb.len())..];
+    let solo = mix_release(&mut m, after, rate as u32);
+    levels.first_phrase_mask_db = phrase_mask(p, voice, rate, &m, seg_b.iter().chain(after), mixed.iter().chain(&solo));
+    if check_loss && n + solo.len() >= at(800) {
+        // A shorter overlap has no complete loss window on A, but B can still have one.
+        let (a, entry) = dry.unwrap_or_default();
+        if let Some((old, new)) = entry {
+            levels.entry_lu = entry_levels(before_a, &mixed, opening, rate).map_or(0.0, |heard| mix_entry(old, new, heard));
+        }
+        let b = power_blocks(&[&seg_b, &after[..solo.len()]], rate, false);
+        let power = power_blocks(&[&mixed, &solo], rate, false);
         levels.drop_400ms_lu = mix_loss(&a, &b, &power, 4);
         levels.hole_1s_lu = mix_loss(&a, &b, &power, 10);
     }
     // Loudest 3 s window against the louder median of the 8 s before and after.
     let pre = at(8_000);
     let before = &xa[o0.saturating_sub(pre).min(xa.len())..o0.min(xa.len())];
-    let b_end = i0 + (p.in_song_ms(p.duration_ms as f64) * rate / 1000.0) as usize;
-    let after = &xb[b_end.min(xb.len())..(b_end + pre).min(xb.len())];
-    let heard = [before, &mixed, after].concat();
-    let st = short_term(&heard, rate);
+    let reference_b = &after[..pre.min(after.len())];
+    // Keep the usual 1.5 s after handoff, extending through longer releases.
+    let post = solo.len().max(at(1_500));
+    let rest = &after[solo.len()..post.min(after.len())];
+    let st = short_term(&[before, &mixed, &solo, rest], rate);
     let median = |x: &[f32]| {
-        let mut v = short_term(x, rate);
+        let mut v = short_term(&[x], rate);
         v.sort_by(|a, b| a.total_cmp(b));
         v.get(v.len() / 2).copied().unwrap_or(-70.0)
     };
-    let reference = median(before).max(median(after));
-    // Windows (every 100 ms, 3 s long) that end inside the mix or up to 1.5 s after it.
-    let (w0, w1) = ((before.len() as f64 / rate * 10.0) as usize, ((before.len() + n) as f64 / rate * 10.0 + 15.0) as usize);
+    let reference = median(before).max(median(reference_b));
+    let end = before.len() + n + post;
+    let (w0, w1) = ((before.len() as f64 / rate * 10.0) as usize, (end as f64 / rate * 10.0) as usize);
     let peak = (w0.saturating_sub(30)..w1.saturating_sub(30).min(st.len())).map(|j| st[j]).fold(f64::MIN, f64::max);
     levels.bump_lu = if peak == f64::MIN { 0.0 } else { peak - reference };
     levels
@@ -1380,6 +1534,204 @@ fn mix_loss_distinguishes_a_late_fader_from_a_rest() {
     assert!(rest.drop_400ms_lu < 0.1 && rest.hole_1s_lu < 0.1, "{rest:?}");
 }
 
+#[test]
+fn loudness_follows_the_incoming_fader_after_handoff() {
+    use crate::types::{FadeCurve, FaderRide, TransitionKind, TransitionPlan, Window};
+
+    const RATE: usize = 16_000;
+    let tone = (0..20 * RATE).map(|k| (0.1 * (2.0 * PI * 500.0 * k as f64 / RATE as f64).sin()) as f32).collect::<Vec<_>>();
+    let mut p = TransitionPlan {
+        kind: TransitionKind::ReverbWash,
+        fade_curve: FadeCurve::SineSquared,
+        duration_ms: 1_500,
+        out_start_ms: 4_000,
+        in_start_ms: 0,
+        in_delay_ms: 1_400,
+        out_fade_start_ms: 1_400,
+        out_fade_end_ms: 1_500,
+        in_fade_start_ms: 1_400,
+        in_fade_end_ms: 1_500,
+        ..plan::plan(None, None, 60_000, 60_000, &Default::default())
+    };
+    let measure = |p: &TransitionPlan, b: &[f32]| mix_loudness(p, &tone, b, RATE as f64);
+    let plain = measure(&p, &tone);
+    assert!(plain.bump_lu.abs() < 0.1 && plain.drop_400ms_lu < 0.1 && plain.hole_1s_lu < 0.1, "{plain:?}");
+
+    // B only plays for 100 ms in the overlap. Its first solo 3 s are still nearly 8 dB up.
+    p.fader_ride = Some(FaderRide {
+        outgoing: false, db: 8.0, approach: None, window: Window { start_ms: 1_500, end_ms: 17_500 },
+    });
+    let lift = measure(&p, &tone);
+    assert!((7.0..8.0).contains(&lift.bump_lu), "{lift:?}");
+
+    p.fader_ride = Some(FaderRide {
+        outgoing: false, db: 1.0, approach: None, window: Window { start_ms: 1_500, end_ms: 2_000 },
+    });
+    let gentle = measure(&p, &tone);
+    assert!(gentle.bump_lu.abs() < 0.2 && gentle.drop_400ms_lu < 0.1 && gentle.hole_1s_lu < 0.1, "{gentle:?}");
+
+    p.in_delay_ms = 0;
+    p.fader_ride = Some(FaderRide {
+        outgoing: false, db: -12.0, approach: Some(Window { start_ms: 1_400, end_ms: 1_500 }),
+        window: Window { start_ms: 1_500, end_ms: 4_300 },
+    });
+    let dip = measure(&p, &tone);
+    assert!(dip.drop_400ms_lu > 9.0 && dip.hole_1s_lu > 7.0, "{dip:?}");
+    // If B ends at handoff there is no solo window to grade.
+    let ended = measure(&p, &tone[..3 * RATE / 2]);
+    assert!(ended.drop_400ms_lu < 1.0 && ended.hole_1s_lu < 1.0, "{ended:?}");
+}
+
+#[test]
+fn loudness_hears_the_room_over_a_rest_but_does_not_invent_one() {
+    use crate::types::{Reverb, TransitionKind, TransitionPlan, Window};
+
+    const RATE: usize = 16_000;
+    let p = TransitionPlan {
+        kind: TransitionKind::ReverbWash,
+        duration_ms: 1_500,
+        out_start_ms: 4_000,
+        out_fade_start_ms: 1_300,
+        out_fade_end_ms: 1_500,
+        in_start_ms: 0,
+        room_tail_ms: 1_200,
+        reverb: Some(Reverb {
+            send: Window { start_ms: 0, end_ms: 1_500 }, decay_s: 6.0, wet_db: 0.0, low_cut_hz: 180.0,
+            freeze_ms: 0, fill_break: true, phrase_db: Some(-18.0), landing_db: Some(-18.0),
+        }),
+        ..plan::plan(None, None, 60_000, 60_000, &Default::default())
+    };
+    let a = (0..11 * RATE / 2).map(|k| {
+        let amp = if k < 4 * RATE { 0.01 } else { 0.1 };
+        (amp * (2.0 * PI * 500.0 * k as f64 / RATE as f64).sin()) as f32
+    }).collect::<Vec<_>>();
+    let b = vec![0.0; 3 * RATE];
+    let ended = mix_loudness(&p, &a, &b[..3 * RATE / 2], RATE as f64);
+    let rest = mix_loudness(&p, &a, &b, RATE as f64);
+    assert!(rest.bump_lu > ended.bump_lu + 0.1, "{rest:?} vs {ended:?}");
+    // Only the overlap has dry music. The decaying room must add no further loss.
+    assert_eq!((rest.drop_400ms_lu, rest.hole_1s_lu), (ended.drop_400ms_lu, ended.hole_1s_lu));
+
+    // The dry outgoing deck is gone, but its room still covers the first sung note.
+    let note = &a[..b.len()];
+    let mask = |p: &TransitionPlan| mix_levels(p, &a, note, RATE as f64, &[(1.5, 2.5)]).first_phrase_mask_db;
+    let wet = mask(&p).unwrap();
+    assert!(wet > 0.0, "{wet}");
+    let ramp = TransitionPlan { tempo_ratio: 1.25, tempo_ramp_ms: 2_000, ..p.clone() };
+    assert_eq!(phrase_start(&ramp, &[(2.375, 2.7)], RATE as f64), Some(2 * RATE));
+    assert_eq!(mask(&TransitionPlan { room_tail_ms: 0, ..p }), None);
+}
+
+#[test]
+fn entry_distinguishes_a_fast_fader_from_a_recorded_rise() {
+    use crate::types::{FadeCurve, TransitionKind, TransitionPlan};
+
+    const RATE: usize = 16_000;
+    let tone = |hz: f64, amp: f64| (0..4 * RATE).map(|k| (amp * (2.0 * PI * hz * k as f64 / RATE as f64).sin()) as f32).collect::<Vec<_>>();
+    let (a, b) = (tone(500.0, 0.1), tone(800.0, 0.2));
+    let p = TransitionPlan {
+        kind: TransitionKind::ReverbWash,
+        fade_curve: FadeCurve::SineSquared,
+        duration_ms: 2_500,
+        out_start_ms: 500,
+        in_start_ms: 750,
+        in_delay_ms: 875,
+        out_fade_start_ms: 875,
+        out_fade_end_ms: 895,
+        in_fade_start_ms: 875,
+        in_fade_end_ms: 895,
+        ..plan::plan(None, None, 60_000, 60_000, &Default::default())
+    };
+    let entry = |p: &TransitionPlan, a: &[f32], b: &[f32]| mix_loudness(p, a, b, RATE as f64).entry_lu;
+    let step = entry(&p, &a, &b);
+    assert!((5.0..7.0).contains(&step), "{step}");
+    let at_start = TransitionPlan { in_delay_ms: 0, out_fade_start_ms: 0, out_fade_end_ms: 20, in_fade_start_ms: 0, in_fade_end_ms: 20, ..p.clone() };
+    assert!((entry(&at_start, &a, &b) - step).abs() < 0.1);
+    assert_eq!(entry(&TransitionPlan { kind: TransitionKind::Cut, ..p.clone() }, &a, &b), 0.0);
+    let slow = TransitionPlan { in_fade_end_ms: 2_375, out_fade_end_ms: 2_375, ..p.clone() };
+    assert!(entry(&slow, &a, &b) < 0.5);
+    assert_eq!(entry(&p, &[], &b), 0.0);
+
+    // Identical render, but B itself steps up at the delayed cue.
+    let cue = 3 * RATE / 4;
+    let mut rising = b.clone();
+    for x in &mut rising[..cue] {
+        *x *= 0.5;
+    }
+    assert!(entry(&p, &a, &rising) < 0.5);
+
+    // Only the first hit is loud. The rest of the phrase matches A.
+    let mut hit = b.clone();
+    for x in &mut hit[cue + RATE / 4..] {
+        *x *= 0.5;
+    }
+    assert!(entry(&p, &a, &hit) < 0.5);
+
+    // A gets louder as the new deck opens quietly underneath it.
+    let mut old = a.clone();
+    for x in &mut old[11 * RATE / 8..] {
+        *x *= 2.0;
+    }
+    let overlap = TransitionPlan { out_fade_start_ms: 2_000, out_fade_end_ms: 2_500, ..p };
+    assert!(entry(&overlap, &old, &tone(800.0, 0.02)) < 0.5);
+}
+
+#[test]
+fn first_phrase_hears_the_other_deck_even_at_the_same_total_level() {
+    use crate::types::{Sweep, TransitionKind, TransitionPlan};
+
+    const RATE: usize = 16_000;
+    let tone = |hz: f64, amp: f64| (0..2 * RATE).map(|k| (amp * (2.0 * PI * hz * k as f64 / RATE as f64).sin()) as f32).collect::<Vec<_>>();
+    let p = TransitionPlan {
+        kind: TransitionKind::ReverbWash, duration_ms: 2_000, out_start_ms: 0, in_start_ms: 0,
+        out_fade_start_ms: 1_800, out_fade_end_ms: 2_000, in_fade_start_ms: 0, in_fade_end_ms: 100,
+        ..plan::plan(None, None, 60_000, 60_000, &Default::default())
+    };
+    let (a, b) = (tone(1100.0, 0.2), tone(1100.0, 0.05));
+    let mask = |p: &TransitionPlan, a: &[f32], b: &[f32]| mix_levels(p, a, b, RATE as f64, &[(0.5, 1.5)]).first_phrase_mask_db;
+    let covered = mask(&p, &a, &b).unwrap();
+    assert!((covered - 12.04).abs() < 0.1, "{covered}");
+    assert!((mask(&p, &b, &a).unwrap() + covered).abs() < 0.1);
+    assert!((mask(&p, &tone(1100.0, 0.02), &tone(1100.0, 0.005)).unwrap() - covered).abs() < 0.1);
+    assert!(mask(&p, &tone(50.0, 0.2), &b).unwrap() < 0.0);
+    // Measure what got through the filter, not what the fader alone would have passed.
+    let filtered = TransitionPlan { in_low_pass: Some(Sweep { start_ms: 0, end_ms: 2_000, from_hz: 200.0, to_hz: 200.0 }), ..p.clone() };
+    assert!(mask(&filtered, &b, &a).unwrap() > 0.0);
+
+    let mut rest = a.clone();
+    rest[RATE * 3 / 4..].fill(0.0);
+    assert!((mask(&p, &b, &rest).unwrap() + covered).abs() < 0.1);
+    assert_eq!(mask(&p, &a, &rest[..RATE / 2]), None);
+    assert_eq!(mask(&p, &[], &b), None);
+}
+
+#[test]
+fn first_phrase_follows_the_recording_past_a_repeated_pickup() {
+    use crate::types::{HeldBack, InLoop, Part, TransitionKind, TransitionPlan};
+
+    const RATE: usize = 16_000;
+    let p = TransitionPlan {
+        kind: TransitionKind::ReverbWash, duration_ms: 2_500, out_start_ms: 0, in_start_ms: 500,
+        in_delay_ms: 250, tempo_ratio: 1.25, in_loop: Some(InLoop { ms: 250, repeats: 2 }),
+        out_fade_start_ms: 2_300, out_fade_end_ms: 2_500, in_fade_start_ms: 250, in_fade_end_ms: 350,
+        ..plan::plan(None, None, 60_000, 60_000, &Default::default())
+    };
+    // 625 ms after the cue takes 500 ms to play, plus 250 ms delay and two 250 ms repeats.
+    let b: Vec<_> = (0..4 * RATE).map(|k| (0.05 * (2.0 * PI * 800.0 * k as f64 / RATE as f64).sin()) as f32).collect();
+    let mut a = vec![0.0; 3 * RATE];
+    for k in 5 * RATE / 4..3 * RATE / 2 {
+        a[k] = b[k] * 4.0;
+    }
+    let mask = |p: &TransitionPlan, notes: &[(f64, f64)]| mix_levels(p, &a, &b, RATE as f64, notes).first_phrase_mask_db;
+    let notes = [(1.125, 1.4375)];
+    assert!(mask(&p, &notes).unwrap() > 10.0);
+    assert_eq!(mask(&p, &[]), None);
+    assert_eq!(mask(&p, &[(0.1, 0.3), notes[0]]), None);
+    assert_eq!(mask(&p, &[(1.125, 1.25)]), None);
+    let hold = HeldBack { part: Part::Voice, from_ms: 0, at_ms: 1_500, db: -60.0 };
+    assert_eq!(mask(&TransitionPlan { held_back: Some(hold), ..p }, &notes), None);
+}
+
 /// How one planned transition came out.
 #[derive(Debug, Clone)]
 pub struct MixScore {
@@ -1423,12 +1775,20 @@ pub struct MixScore {
     pub sung_lost_s: f64,
     /// The outgoing song's ending looped.
     pub out_looped: bool,
-    /// How much louder than either song the mix gets, LU.
+    /// How much louder than either song the mix gets, including any solo release, LU.
     pub bump_lu: f64,
-    /// Largest fall beyond the recordings' own between adjacent 400 ms windows, LU.
+    /// Largest fall beyond the recordings' own between adjacent 400 ms windows through release, LU.
     pub drop_400ms_lu: f64,
     /// Largest such fall from 400 ms into the following second, LU.
     pub hole_1s_lu: f64,
+    /// Sustained rise at the incoming fader beyond either song's own rise, LU.
+    /// Zero for cuts or without 300 ms of history and 600 ms of mixed audio from entry.
+    pub entry_lu: f64,
+    /// Median background over incoming deck in dB (1.1 kHz band-pass, Q 0.5) on active
+    /// sung 50 ms blocks in the first second of the phrase during overlap or room release.
+    /// Positive means the background dominates. This measures whole decks, not isolated vocals.
+    /// None for a skipped or held onset or fewer than 200 ms of usable evidence.
+    pub first_phrase_mask_db: Option<f64>,
 }
 
 /// Scores `p`, the plan from `a` (outgoing) into `b`, against both songs' truth.
@@ -1439,7 +1799,7 @@ pub fn score_mix(p: &crate::types::TransitionPlan, a: &Truth, b: &Truth, audio: 
     let (out_start, in_start) = (ms(p.out_start_ms), ms(p.in_start_ms));
     // The outgoing and incoming songs' own time `t` s into the mix (under a bend and a loop it is not the wall's).
     let out_at = |t: f64| out_start + p.out_heard_ms(t * 1000.0) / 1000.0;
-    let in_at = |t: f64| in_start + p.in_song_ms(t * 1000.0) / 1000.0;
+    let in_at = |t: f64| in_start + p.in_sample_ms(t * 1000.0) / 1000.0;
     let heard_end = out_start + p.out_held_ms() / 1000.0;
     // Where the mix stops hearing the outgoing song, s into it: a reverb may ring on after.
     let heard_until = p.out_heard_until_ms() / 1000.0;
@@ -1529,7 +1889,7 @@ pub fn score_mix(p: &crate::types::TransitionPlan, a: &Truth, b: &Truth, audio: 
         bare.high_pass = None;
     }
     let (clash_bare_s, _) = if bare != *p { competing(&bare) } else { (clash_s, both_sung_s) };
-    let levels = mix_loudness(p, audio.0, audio.1, audio.2);
+    let levels = mix_levels(p, audio.0, audio.1, audio.2, &b.voice);
     MixScore {
         kind: p.kind,
         duration_s: dur,
@@ -1559,6 +1919,8 @@ pub fn score_mix(p: &crate::types::TransitionPlan, a: &Truth, b: &Truth, audio: 
         bump_lu: levels.bump_lu,
         drop_400ms_lu: levels.drop_400ms_lu,
         hole_1s_lu: levels.hole_1s_lu,
+        entry_lu: levels.entry_lu,
+        first_phrase_mask_db: levels.first_phrase_mask_db,
     }
 }
 
@@ -1597,6 +1959,7 @@ pub struct MixTotals {
     pub bump_max_lu: f64,
     pub drop_400ms_max_lu: f64,
     pub hole_1s_max_lu: f64,
+    pub entry_max_lu: f64,
 }
 
 pub fn mix_totals(scores: &[MixScore]) -> MixTotals {
@@ -1640,6 +2003,7 @@ pub fn mix_totals(scores: &[MixScore]) -> MixTotals {
         t.bump_max_lu = t.bump_max_lu.max(s.bump_lu);
         t.drop_400ms_max_lu = t.drop_400ms_max_lu.max(s.drop_400ms_lu);
         t.hole_1s_max_lu = t.hole_1s_max_lu.max(s.hole_1s_lu);
+        t.entry_max_lu = t.entry_max_lu.max(s.entry_lu);
     }
     t
 }
