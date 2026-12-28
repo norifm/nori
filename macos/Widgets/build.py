@@ -3,6 +3,7 @@
 
 With Xcode on a Mac, or on Linux in the image of tools/host-release/Dockerfile.macos."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import os
 import platform
 import plistlib
@@ -29,8 +30,14 @@ sys.path.insert(0, str(ROOT / "tools/host-release"))
 import apple  # noqa: E402
 
 
-def swiftc() -> list[str]:
-    return apple.swiftc() if LINUX else ["xcrun", "swiftc"]
+def swiftc(module_cache: Path | None = None) -> list[str]:
+    if not LINUX:
+        return ["xcrun", "swiftc"]
+    cmd = apple.swiftc()
+    cache = module_cache or (Path(os.environ["NORI_SWIFT_MODULE_CACHE"]) if "NORI_SWIFT_MODULE_CACHE" in os.environ else None)
+    if cache is not None:
+        cmd.extend(["-module-cache-path", str(cache)])
+    return cmd
 
 
 def sign(path: Path, entitlements: Path | None = None) -> None:
@@ -315,8 +322,13 @@ def main():
 
     dev_dir = find_developer_dir()
     sdk = macos_sdk(dev_dir)
-    host = build_host(dev_dir, sdk, args.arch, args.version, args.output, icon=args.icon)
-    bridge = build_bridge(dev_dir, sdk, args.arch, args.output)
+    with tempfile.TemporaryDirectory(prefix="nori-swift-modules-") as cache:
+        if LINUX and "NORI_SWIFT_MODULE_CACHE" not in os.environ:
+            os.environ["NORI_SWIFT_MODULE_CACHE"] = cache
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            host_f = pool.submit(build_host, dev_dir, sdk, args.arch, args.version, args.output, args.icon)
+            bridge_f = pool.submit(build_bridge, dev_dir, sdk, args.arch, args.output)
+            host, bridge = host_f.result(), bridge_f.result()
     print(f"Built {host}")
     print(f"Built {bridge}")
 

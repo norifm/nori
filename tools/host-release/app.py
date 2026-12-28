@@ -137,7 +137,16 @@ def bundle(binary, directory, version, arch=None):
     }
     (app / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
     shutil.copy2(ROOT / "LICENSE", resources / "LICENSE")
-    if platform.system() == "Darwin" or "NORI_SWIFT_RESOURCES" in os.environ:
+    prebuilt = os.environ.get("NORI_PREBUILT_WIDGETS")
+    if prebuilt:
+        wout = Path(prebuilt)
+        helpers = app / "Contents/Helpers"
+        frameworks = app / "Contents/Frameworks"
+        helpers.mkdir(exist_ok=True)
+        frameworks.mkdir(exist_ok=True)
+        shutil.copytree(wout / "NoriWidgetHost.app", helpers / "nori.app")
+        shutil.copy2(wout / "libNoriWidgetBridge.dylib", frameworks / "libNoriWidgetBridge.dylib")
+    elif platform.system() == "Darwin" or "NORI_SWIFT_RESOURCES" in os.environ:
         widget_builder = ROOT / "macos/Widgets/build.py"
         if widget_builder.is_file():
             import tempfile

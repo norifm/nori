@@ -30,7 +30,19 @@ def appimage_executable(image, directory):
     return executable
 
 
-def package(binaries, output, version, arch, parts):
+def ensure_runtime(arch):
+    run("flatpak", "remote-add", "--user", "--if-not-exists", "flathub", "https://dl.flathub.org/repo/flathub.flatpakrepo")
+    # Prebuilt binaries never invoke `flatpak build`, so org.gnome.Sdk and related locales/codecs (~75 s)
+    # are not needed; only org.gnome.Platform is needed for `flatpak run` verification.
+    installed = subprocess.run(
+        ["flatpak", "info", "--user", f"org.gnome.Platform/{arch}/{RUNTIME}"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    ).returncode == 0
+    if not installed:
+        run("flatpak", "install", "--user", "--noninteractive", "--no-related", f"--arch={arch}", "flathub", f"org.gnome.Platform//{RUNTIME}")
+
+
+def package(binaries, output, version, arch, parts, write_sums=True):
     """Builds `parts` of the desktop's Linux packages for `arch`: the AppImage (this machine's architecture
     only, as it is run to check it) and the Flatpak (any architecture: Flatpak builds for another one, and
     runs it in its own sandbox under binfmt emulation, which bwrap cannot set up when it is emulated itself)."""
@@ -46,11 +58,13 @@ def package(binaries, output, version, arch, parts):
             made.append(appimage(binaries, output, version, arch, work, icon, desktop, metainfo))
         if "flatpak" in parts:
             made.append(flatpak(binaries, output, version, arch, work, icon, desktop, metainfo))
-        sums = output / f"SHA256SUMS-linux-{arch}"
-        existing = sums.read_text() if sums.exists() else ""
-        names = {p.name for p in made}
-        existing = "".join(line + "\n" for line in existing.splitlines() if line.split("  ", 1)[1] not in names)
-        sums.write_text(existing + "".join(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in made))
+        if write_sums:
+            sums = output / f"SHA256SUMS-linux-{arch}"
+            existing = sums.read_text() if sums.exists() else ""
+            names = {p.name for p in made}
+            existing = "".join(line + "\n" for line in existing.splitlines() if line.split("  ", 1)[1] not in names)
+            sums.write_text(existing + "".join(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in made))
+    return made
 
 
 def appimage(binaries, output, version, arch, work, icon, desktop, metainfo):
@@ -84,12 +98,15 @@ def flatpak(binaries, output, version, arch, work, icon, desktop, metainfo):
     # goes without the syscall filter Flatpak makes for the app's architecture.
     if arch != platform.machine():
         os.environ["FLATPAK_BWRAP"] = str(ROOT / "tools/host-release/emulated-bwrap.py")
-    run("flatpak", "remote-add", "--user", "--if-not-exists", "flathub", "https://dl.flathub.org/repo/flathub.flatpakrepo")
-    run("flatpak", "install", "--user", "--noninteractive", f"--arch={arch}", "flathub", f"org.gnome.Platform//{RUNTIME}", f"org.gnome.Sdk//{RUNTIME}")
+    ensure_runtime(arch)
     bundle = work / "flatpak"
-    run("flatpak", "build-init", f"--arch={arch}", bundle, APP_ID, "org.gnome.Sdk", "org.gnome.Platform", RUNTIME)
     files = bundle / "files"
-    (files / "bin").mkdir()
+    (files / "bin").mkdir(parents=True)
+    (bundle / "var").mkdir(parents=True)
+    # Write the same metadata `flatpak build-init` writes without requiring org.gnome.Sdk locally.
+    (bundle / "metadata").write_text(
+        f"[Application]\nname={APP_ID}\nruntime=org.gnome.Platform/{arch}/{RUNTIME}\nsdk=org.gnome.Sdk/{arch}/{RUNTIME}\n"
+    )
     for client in ("desktop", "cli"):
         shutil.copy2(binaries / f"nori-{client}", files / "bin" / f"nori-{client}")
     applications = files / "share/applications"
@@ -106,11 +123,15 @@ def flatpak(binaries, output, version, arch, work, icon, desktop, metainfo):
     shutil.copy2(ROOT / "LICENSE", licenses / "LICENSE")
     run("flatpak", "build-finish", "--command=nori-desktop", "--share=network", "--share=ipc", "--socket=wayland", "--socket=fallback-x11", "--socket=pulseaudio", "--device=dri", "--filesystem=xdg-music:ro", "--system-talk-name=org.bluez", bundle)
     repo = work / "repo"
+    # Skip throwaway zlib compression on the temporary export repo; build-bundle still compresses the .flatpak.
+    if shutil.which("ostree"):
+        run("ostree", "init", "--mode=archive", f"--repo={repo}")
+        run("ostree", "config", f"--repo={repo}", "set", "core.zlib-compression-level", "0")
     branch = next((kind for kind in ("beta", "nightly") if f"-{kind}." in version), "stable")
     run("flatpak", "build-export", f"--arch={arch}", repo, bundle, branch)
     artifact = output / f"nori-desktop-{version}-linux-{arch}.flatpak"
     run("flatpak", "build-bundle", f"--arch={arch}", "--runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo", repo, artifact, APP_ID, branch)
-    run("flatpak", "install", "--user", "--noninteractive", artifact)
+    run("flatpak", "install", "--user", "--noninteractive", "--no-related", artifact)
     result = subprocess.run(["flatpak", "run", f"--arch={arch}", "--command=nori-cli", APP_ID, "--help"], capture_output=True, text=True)
     assert "usage: nori-cli" in result.stdout + result.stderr, result.stderr
     result = subprocess.run(["flatpak", "run", f"--arch={arch}", APP_ID, "--help"], capture_output=True, text=True)
@@ -120,10 +141,18 @@ def flatpak(binaries, output, version, arch, work, icon, desktop, metainfo):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--binaries", type=Path, required=True)
-    parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--version", required=True)
+    parser.add_argument("--binaries", type=Path)
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--version")
     parser.add_argument("--arch", choices=("x86_64", "aarch64"), default=platform.machine())
     parser.add_argument("--only", choices=("appimage", "flatpak"))
+    parser.add_argument("--no-sums", action="store_true")
+    parser.add_argument("--prepare-flatpak", action="store_true", help="only install the Flatpak runtime")
     args = parser.parse_args()
-    package(args.binaries.resolve(), args.output, args.version, args.arch, [args.only] if args.only else ["appimage", "flatpak"])
+    if args.prepare_flatpak:
+        ensure_runtime(args.arch)
+    else:
+        if not (args.binaries and args.output and args.version):
+            parser.error("--binaries, --output, and --version are required")
+        package(args.binaries.resolve(), args.output, args.version, args.arch,
+                [args.only] if args.only else ["appimage", "flatpak"], write_sums=not args.no_sums)

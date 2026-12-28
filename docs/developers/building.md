@@ -1012,8 +1012,9 @@ so it stays first.
 ### Mac builds
 
 GitHub often has no free Mac, so Linux runners build and package the Mac apps, their widgets and the iPhone app.
-They use Linux Swift and Apple's SDKs in one image (`tools/host-release/Dockerfile.macos`). The macOS 26 SDK
-enables Liquid Glass window controls. The build checks each app's files, architecture and signature, but Linux
+Releases compile the Rust code on the runner with the tools and SDKs `tools/host-release/apple-tools.sh` installs,
+and the Swift code in Swift's own image at the same time. Checks and local builds use one image with all of it
+(`tools/host-release/Dockerfile.macos`). A new SDK or tool version goes into both files. The macOS 26 SDK enables Liquid Glass window controls. The build checks each app's files, architecture and signature, but Linux
 can't start the apps or draw with Metal. Before a release, try them on a Mac and in a simulator, and run the
 [Metal tests](testing.md#test-the-desktop-app).
 To make the Linux builds on a Mac, use `--docker-macos` for the Mac apps and
@@ -1032,11 +1033,20 @@ SwiftUI's own macros, such as `@Entry` and `#Preview`, also come only with Xcode
 Microsoft's SDK, with clang and lld in place of Microsoft's compiler and linker. A Windows runner then makes the
 installer, checks the packages and starts both apps.
 
+### Linux builds
+
+GitHub's ARM runners compile faster than its x86_64 ones, so `linux-x86_64-compile` cross-compiles there against
+Ubuntu 22.04's amd64 libraries. It stops if an app needs a newer glibc than 22.04's. An x86_64 runner then makes
+the packages and runs them.
+
 ### Caches
 
 The Checks jobs use `.github/actions/cargo-cache` to restore `target/` and Cargo's downloads. Each
 job takes the latest available cache for its platform and Rust version. When the job compiles anything,
-`cargo-cache-save` saves the result under the commit SHA. The release test job reads the same cache.
+`cargo-cache-save` saves the result under the commit SHA. The release test jobs read the same caches.
+
+Release and nightly builds of the Mac, Windows, x86_64 Linux and iPhone apps keep their compiled dependencies with
+`tools/host-release/dist-cache.sh`. Only runs on master save them.
 
 `tools/ci-mtime.py` records Git blob and tree IDs alongside the cache. It restores timestamps for
 unchanged files and directories so Cargo can reuse build scripts that watch a whole directory.
