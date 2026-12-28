@@ -234,15 +234,21 @@ pub struct UsbFilter {
     /// How each report that changes what the device plays starts. nori sends one only within
     /// `onboard-eq.write`, in a save the user confirmed. Empty: the plugin only reads.
     pub writes: &'static [&'static str],
-    /// How the report that has the device store what it plays starts. nori sends one per save, within
-    /// `onboard-eq.store`, once the device was read back as it should be.
+    /// Alternative storage commands. With `sequence`, nori allows up to four ordered starts,
+    /// each at most once in `onboard-eq.store`. Empty for hardware that commits writes immediately.
     pub stores: &'static [&'static str],
+    /// Extra queries for the device's settings.
+    pub queries: &'static [&'static str],
+    /// Commands allowed only on a tap of the plugin's `usb_apply` action row.
+    pub controls: &'static [&'static str],
+    /// The listed stores form an ordered sequence instead of alternative ways to store.
+    pub sequence: bool,
 }
 
 impl UsbFilter {
     /// A device to read alone.
     pub const fn new(vendor: u16, product: u16, interface: u8, reads: &'static [&'static str]) -> UsbFilter {
-        UsbFilter { vendor, product, interface, reads, writes: &[], stores: &[] }
+        UsbFilter { vendor, product, interface, reads, writes: &[], stores: &[], queries: &[], controls: &[], sequence: false }
     }
 
     /// One nori may also save to.
@@ -619,8 +625,27 @@ const fn write<const N: usize>(m: &Manifest, version: &str, points: u32) -> Out<
         o = o.str(e.id).str(e.name).byte(e.port as u8).strs(e.outputs);
         k += 1;
     }
-    // Its shelves on Home, and whether it fills Search.
-    o.strs(m.shelves).byte((searches > 0) as u8)
+    // Older hosts stop after the shelves. Store the extra commands in filter order.
+    o = o.strs(m.shelves).byte((searches > 0) as u8);
+    k = 0;
+    while k < m.usb.len() {
+        let u = &m.usb[k];
+        if u.sequence || !u.queries.is_empty() || !u.controls.is_empty() {
+            break;
+        }
+        k += 1;
+    }
+    if k == m.usb.len() {
+        return o;
+    }
+    o = o.u16(m.usb.len());
+    k = 0;
+    while k < m.usb.len() {
+        let u = &m.usb[k];
+        o = o.strs(u.queries).strs(u.controls).byte(u.sequence as u8);
+        k += 1;
+    }
+    o
 }
 
 /// The section's bytes (`N` from [`encoded_len`]).

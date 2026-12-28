@@ -32,7 +32,7 @@ private const val SEND_MS = 500
 class PluginUsb(private val context: Context) : UsbHid {
     private val usb = context.getSystemService(UsbManager::class.java)
 
-    private class Open(val connection: UsbDeviceConnection, val hid: UsbInterface, val input: UsbEndpoint, val out: UsbEndpoint?)
+    private class Open(val connection: UsbDeviceConnection, val hid: UsbInterface, val input: UsbEndpoint?, val out: UsbEndpoint?, var reportBytes: Int = 0)
 
     @Volatile private var open: Open? = null
 
@@ -80,7 +80,7 @@ class PluginUsb(private val context: Context) : UsbHid {
         val audio = interfaces(d).any { it.interfaceClass == UsbConstants.USB_CLASS_AUDIO }
         if (!audio || hid.interfaceSubclass == UsbConstants.USB_INTERFACE_SUBCLASS_BOOT || !usb.hasPermission(d)) throw UsbFailure.Refused()
         val ends = (0 until hid.endpointCount).map(hid::getEndpoint).filter { it.type == UsbConstants.USB_ENDPOINT_XFER_INT }
-        val input = ends.firstOrNull { it.direction == UsbConstants.USB_DIR_IN } ?: throw UsbFailure.NotFound()
+        val input = ends.firstOrNull { it.direction == UsbConstants.USB_DIR_IN }
         val connection = usb.openDevice(d) ?: throw UsbFailure.Failed("not opened")
         if (!connection.claimInterface(hid, true)) {
             connection.close()
@@ -97,14 +97,25 @@ class PluginUsb(private val context: Context) : UsbHid {
         val bytes = if (id == 0) report.copyOfRange(1, report.size) else report
         val sent = if (o.out != null) o.connection.bulkTransfer(o.out, bytes, bytes.size, SEND_MS)
         else o.connection.controlTransfer(0x21, 0x09, 0x0200 or id, o.hid.id, bytes, bytes.size, SEND_MS)
+        o.reportBytes = bytes.size
         if (sent != bytes.size) throw UsbFailure.Failed("$sent of ${bytes.size} bytes went")
     }
 
-    /** One packet: a transfer asking for more than a packet would wait for the next report. */
+    /** A full-sized reply can span multiple packets on a small interrupt endpoint. */
     override fun receive(timeoutMs: UInt): ByteArray {
         val o = open ?: throw UsbFailure.NotFound()
-        val report = ByteArray(o.input.maxPacketSize)
-        val n = o.connection.bulkTransfer(o.input, report, report.size, timeoutMs.toInt())
+        val input = o.input ?: throw UsbFailure.Unsupported()
+        val report = ByteArray(maxOf(input.maxPacketSize, o.reportBytes))
+        val n = o.connection.bulkTransfer(input, report, report.size, timeoutMs.toInt())
+        if (n <= 0) throw UsbFailure.Timeout()
+        return report.copyOf(n)
+    }
+
+    override fun getReport(feature: Boolean, id: UByte, size: UShort): ByteArray {
+        val o = open ?: throw UsbFailure.NotFound()
+        val report = ByteArray(size.toInt())
+        val kind = if (feature) 0x0300 else 0x0100
+        val n = o.connection.controlTransfer(0xa1, 0x01, kind or id.toInt(), o.hid.id, report, report.size, SEND_MS)
         if (n <= 0) throw UsbFailure.Timeout()
         return report.copyOf(n)
     }

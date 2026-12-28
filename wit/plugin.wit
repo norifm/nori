@@ -758,6 +758,7 @@ world plugin {
     import cast;
     import bluetooth;
     import usb-hid;
+    import usb-reports;
     import parts;
     import home-filters;
 
@@ -818,6 +819,7 @@ world current {
     import cast;
     import bluetooth;
     import usb-hid;
+    import usb-reports;
     import parts;
     import home-filters;
 

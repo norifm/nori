@@ -74,6 +74,9 @@ pub struct Usb {
     /// plugin built before them.
     pub writes: Vec<String>,
     pub stores: Vec<String>,
+    pub queries: Vec<String>,
+    pub controls: Vec<String>,
+    pub sequence: bool,
 }
 
 /// A device whose own equalizer it speaks for, as written.
@@ -274,7 +277,9 @@ impl Section {
         let mut usb = if i.0.is_empty() {
             Vec::new()
         } else {
-            (0..i.u16()?).map(|_| Some(Usb { vendor: i.u16()?, product: i.u16()?, interface: i.byte()?, reads: i.strs()?, writes: Vec::new(), stores: Vec::new() })).collect::<Option<Vec<_>>>()?
+            (0..i.u16()?)
+                .map(|_| Some(Usb { vendor: i.u16()?, product: i.u16()?, interface: i.byte()?, reads: i.strs()?, writes: Vec::new(), stores: Vec::new(), queries: Vec::new(), controls: Vec::new(), sequence: false }))
+                .collect::<Option<Vec<_>>>()?
         };
         // Each USB filter's writes and stores, in its order, then the equalizers.
         let mut equalizers = Vec::new();
@@ -286,6 +291,13 @@ impl Section {
             equalizers = (0..i.u16()?).map(|_| Some(Equalizer { id: i.str()?, name: i.str()?, port: i.byte()?, outputs: i.strs()? })).collect::<Option<Vec<_>>>()?;
         }
         let (shelves, search) = if i.0.is_empty() { (Vec::new(), false) } else { (i.strs()?, i.byte()? != 0) };
+        // The optional USB extensions follow all fields known to the original HID host.
+        if !i.0.is_empty() {
+            (i.u16()? as usize == usb.len()).then_some(())?;
+            for filter in &mut usb {
+                (filter.queries, filter.controls, filter.sequence) = (i.strs()?, i.strs()?, i.byte()? != 0);
+            }
+        }
         Some(Section { id, version, api, bits, stage, net, signin, overrides, rows, menu, places, devices, later, cover_sizes, pipes, song_link, travel, usb, equalizers, shelves, search })
     }
 

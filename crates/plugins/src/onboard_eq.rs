@@ -114,7 +114,7 @@ impl Equalizers for Speaking {
             Purpose::Save { unit } => (true, unit),
         };
         let bus = plugins.usb.hold(&device.plugin, saves, unit, wanted.clone())?;
-        Some(Box::new(Speech { to: self, device: device.clone(), bus, wanted, wrote: Default::default() }))
+        Some(Box::new(Speech { to: self, device: device.clone(), bus: Arc::new(bus), wanted, wrote: Default::default() }))
     }
 
     fn waits(&self, device: &EqDevice) -> bool {
@@ -137,7 +137,7 @@ impl Equalizers for Speaking {
 struct Speech<'a> {
     to: &'a Speaking,
     device: EqDevice,
-    bus: crate::usb::Session,
+    bus: Arc<crate::usb::Session>,
     wanted: Wanted,
     /// A plugin's `write` ran. Over Bluetooth nori doesn't see what it sent.
     wrote: AtomicBool,
@@ -154,10 +154,19 @@ impl Speech<'_> {
         if !(self.wanted)() {
             return None;
         }
-        self.bus.step(step);
-        let r = self.to.call(&self.device.plugin, f);
-        self.bus.step(Step::Read);
-        r
+        // Other callbacks can be ahead of this call on the worker. Only the EQ export gets
+        // the grant, and a call that timed out in the queue must not revive the session.
+        let bus = Arc::downgrade(&self.bus);
+        self.to.call(&self.device.plugin, move |export, store| {
+            let session = bus.upgrade().ok_or_else(|| wasmtime::Error::msg("USB session ended"))?;
+            session.step(step);
+            drop(session);
+            let result = f(export, store);
+            if let Some(session) = bus.upgrade() {
+                session.step(Step::Read);
+            }
+            result
+        })
     }
 }
 

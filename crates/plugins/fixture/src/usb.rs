@@ -4,7 +4,7 @@
 use nori_plugin_sdk::notices::{show, Tone};
 use nori_plugin_sdk::types::Error;
 use nori_plugin_sdk::usb_hid::{connected, Connection};
-use nori_plugin_sdk::{Lifecycle, Manifest, UsbFilter};
+use nori_plugin_sdk::{usb_reports, Lifecycle, Manifest, Row, RowKind, UsbFilter};
 
 #[derive(Default)]
 pub struct Usb {
@@ -35,6 +35,20 @@ impl Lifecycle for Usb {
                 let answer = open().and_then(|c| c.send(&[7, 1, 2]).and_then(|()| c.receive(500)));
                 said("ask", &[told(answer)]);
             }
+            "control" => {
+                let r = open().map(|c| {
+                    let before = told(usb_reports::get_report(&c, true, 7, 4));
+                    c.send(&[7, 1, 2]).unwrap();
+                    usb_reports::wait(&c, 5).unwrap();
+                    [before, told(usb_reports::get_report(&c, true, 7, 4)), told(usb_reports::get_report(&c, false, 8, 4)), told(usb_reports::get_report(&c, false, 7, 1025)), told(usb_reports::wait(&c, 1001))]
+                });
+                said("control", &r.unwrap());
+            }
+            "usb_apply" | "other" => {
+                let c = open().unwrap();
+                let count = (0..5).filter(|n| c.send(&[7, 9, *n]).is_ok()).count();
+                said(&id, &[count.to_string(), told(c.send(&[7, 2, 1]))]);
+            }
             // A device its manifest doesn't name, by the id the platform has for it.
             "stranger" => said("stranger", &[told(Connection::open("keyboard").map(|_| ()))]),
             "write" => {
@@ -64,4 +78,9 @@ impl Lifecycle for Usb {
     }
 }
 
-pub const MANIFEST: Manifest = Manifest { usb: &[UsbFilter::new(0x1209, 1, 3, &["07 01"])], ..Manifest::new("fm.nori.test.usb") };
+pub const MANIFEST: Manifest = Manifest {
+    usb: &[UsbFilter { controls: &["07 09"], ..UsbFilter::new(0x1209, 1, 3, &["07 01"]) }],
+    commands: &["usb_apply"],
+    rows: &[Row::new("usb_apply", RowKind::Action), Row::new("other", RowKind::Action)],
+    ..Manifest::new("fm.nori.test.usb")
+};
