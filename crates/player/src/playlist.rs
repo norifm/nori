@@ -86,6 +86,8 @@ pub struct Playlist {
     /// What the user's last removal took out, for undo, in the order taken: one song, or what a clear
     /// took. Forgotten with a new list.
     taken: Vec<Taken>,
+    /// The parked entry's original list index in this undo, while its bridge is still active.
+    taken_parked: Option<usize>,
 }
 
 /// Moves `v[from..to]` to start at `at` (an index once they are taken out).
@@ -148,6 +150,7 @@ impl Playlist {
             hand: self.hand.clone(),
             order: self.order.clone(),
             taken: Vec::new(),
+            taken_parked: None,
             ..*self
         }
     }
@@ -294,6 +297,7 @@ impl Playlist {
         after.sort_unstable_by(|a, b| b.cmp(a));
         let Some(cur) = self.cur.filter(|_| !after.is_empty()) else {
             self.taken.clear();
+            self.taken_parked = None;
             return after;
         };
         // Each song's turn as it goes, those after it in the list gone already.
@@ -335,7 +339,9 @@ impl Playlist {
         }
         self.cur = Some(now[cur]);
         // A cleared parked song has no successor left in play order.
-        self.parked = self.parked.filter(|&h| stays[h] && self.bridging()).map(|h| now[h]);
+        let parked = self.parked.filter(|_| self.bridging());
+        self.taken_parked = parked.filter(|&h| !stays[h]);
+        self.parked = parked.filter(|&h| stays[h]).map(|h| now[h]);
         self.list_rev += 1;
         self.rev += 1;
         after
@@ -354,6 +360,7 @@ impl Playlist {
         self.seqs = Arc::new(seqs);
         self.list_rev += 1;
         self.taken.clear();
+        self.taken_parked = None;
         self.hand = vec![Hand::No; n];
         self.parked = None;
         self.lit = shuffling;
@@ -525,7 +532,10 @@ impl Playlist {
             }
         }
         // Parked only while the bridge's songs are in.
-        self.parked = self.parked.filter(|_| self.bridging());
+        if (self.parked.is_some() || self.taken_parked.is_some()) && !self.bridging() {
+            self.parked = None;
+            self.taken_parked = None;
+        }
         if self.ids.is_empty() {
             self.cur = None;
             self.order = None;
@@ -536,6 +546,7 @@ impl Playlist {
     /// [`Playlist::remove`] by the user; a single song is remembered for [`Playlist::restore_taken`].
     pub fn remove_undoably(&mut self, from: usize, to: usize) {
         self.taken = if to == from + 1 { self.taken(from).into_iter().collect() } else { Vec::new() };
+        self.taken_parked = self.parked.filter(|&h| h == from && !self.taken.is_empty());
         self.remove(from, to);
     }
 
@@ -563,6 +574,7 @@ impl Playlist {
         }
         let (had, count) = (self.ids.len(), back.len());
         let at: Vec<usize> = back.iter().enumerate().map(|(k, t)| t.at.min(had + k)).collect();
+        let parked = self.taken_parked.take().and_then(|h| back.iter().position(|t| t.at == h)).map(|k| at[k]);
         // Their turns, each counted with those before it back and those after it not.
         let turns: Option<Vec<usize>> = self.order.is_some().then(|| {
             let mut free = Tally::new(had + count);
@@ -603,7 +615,7 @@ impl Playlist {
             *order = whole;
         }
         self.cur = self.cur.map(|c| now[c]);
-        self.parked = self.parked.map(|h| now[h]);
+        self.parked = parked.or_else(|| self.parked.map(|h| now[h]));
         self.list_rev += 1;
         self.rev += 1;
         at
@@ -621,6 +633,10 @@ impl Playlist {
         let at = t.at.min(self.ids.len());
         let was_empty = self.ids.is_empty();
         self.splice(at, vec![t.id.clone()], t.hand);
+        if self.taken_parked == Some(t.at) {
+            self.parked = Some(at);
+            self.taken_parked = None;
+        }
         if let Some(order) = self.order.as_mut() {
             for o in order.iter_mut() {
                 if *o >= at {
@@ -737,6 +753,7 @@ impl Playlist {
             order.splice(pos..pos, before..before + count);
         }
         if starting {
+            self.taken_parked = None;
             self.parked = Some(before + count);
             self.cur = Some(before);
         }
@@ -997,7 +1014,7 @@ mod tests {
             (s % n as u64) as usize
         };
         let same = |a: &Playlist, b: &Playlist, what: &str| {
-            let of = |p: &Playlist| (p.ids.clone(), p.hand.clone(), p.order.clone(), p.cur, p.parked, p.taken.clone());
+            let of = |p: &Playlist| (p.ids.clone(), p.hand.clone(), p.order.clone(), p.cur, p.parked, p.taken.clone(), p.taken_parked);
             assert_eq!(of(a), of(b), "{what}");
             assert_eq!(a.seqs.len(), a.ids.len());
         };
@@ -1014,6 +1031,8 @@ mod tests {
             }
             let mut slow = p.clone();
             let gone = p.clear_upcoming();
+            // Remember the original parked entry before individual removals advance it.
+            slow.taken_parked = slow.parked.filter(|h| gone.contains(h));
             let taken: Vec<Taken> = gone
                 .iter()
                 .map(|&i| {
@@ -1325,12 +1344,40 @@ mod tests {
         cleared.clear_upcoming();
         assert_eq!(parked(&cleared), None, "only history and the download remain");
         cleared.restore_all_taken();
+        assert_eq!(parked(&cleared), Some("failed"));
+        assert!(cleared.next_is_parked());
         assert_eq!(cleared.unbridge().and_then(|s| s.seek), Some(0), "undo resumes the failed song");
 
         p.remove_undoably(1, 2);
         assert!(p.next_is_parked());
         assert_eq!(p.unbridge().and_then(|s| s.seek), Some(1));
         assert_eq!(p.current(), p.index_of(next), "the second copy of a");
+    }
+
+    #[test]
+    fn undo_parks_the_restored_song_only_for_the_same_bridge() {
+        let mut p = Playlist::default();
+        p.set_in_order(ids(&["a", "failed"]), 1, vec![1, 0], 0);
+        p.bridge(ids(&["download"]));
+        p.remove_undoably(2, 3);
+        assert_eq!(parked(&p), Some("a"));
+
+        for all in [false, true] {
+            let mut undo = p.clone();
+            if all {
+                assert_eq!(undo.restore_all_taken(), [2]);
+            } else {
+                assert_eq!(undo.restore_taken(&ItemKey::own("failed")), Some(2));
+            }
+            assert_eq!(parked(&undo), Some("failed"));
+            assert!(undo.next_is_parked());
+            assert_eq!(undo.unbridge().and_then(|s| s.seek), Some(1));
+        }
+
+        p.unbridge();
+        p.bridge(ids(&["other"]));
+        p.restore_all_taken();
+        assert_eq!(parked(&p), Some("a"), "an old undo cannot redirect a new bridge");
     }
 
     #[test]
