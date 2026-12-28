@@ -951,8 +951,8 @@ On Linux, `nix build .#nori-desktop.skia` builds Skia and its bindings separatel
 [Skia derivation](../../packaging/nix/skia.nix) uses the published `skia-bindings` crate's own
 `Cargo.lock` and the same Skia, VulkanMemoryAllocator and Wuffs commits as the Flatpak.
 The desktop build reads the resulting local archive through `SKIA_BINARIES_URL`. Changes to Nori's
-source, version or unrelated dependencies leave that archive reusable. Darwin still uses upstream
-binary archives.
+source, version or unrelated dependencies leave that archive reusable. The Linux desktop CI job
+caches the archive by its Nix store path. Darwin still uses upstream binary archives.
 
 After changing `skia-bindings`, update the [Flatpak pins](../../packaging/flatpak/)
 first, then regenerate `packaging/nix/sources.json`. This also refreshes the hashes for Cargo Git

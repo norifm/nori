@@ -48,12 +48,31 @@ jobs:
         with:
           path: .nix-cache
           key: ${{ steps.package.outputs.key }}
-      # Keep only nori in Actions. Nix can fetch its runtime libraries from the public binary cache.
+      # Nix can fetch the desktop and CLI runtime libraries from the public binary cache.
       - name: Restore the package and its runtime dependencies
         if: steps.cache.outputs.cache-hit == 'true'
         run: |
           if ! (xargs -r nix-store --realise < .nix-cache/references && nix-store --import < .nix-cache/package); then
             echo "::warning::Could not restore the Nix package. Building it locally."
+          fi
+      # The runner starts with an empty store. Keep Skia across Nori-only changes.
+      - id: skia
+        if: matrix.check == 'nori-desktop' && steps.cache.outputs.cache-hit != 'true'
+        run: |
+          out=$(nix eval --raw "$CHECK.skia.outPath")
+          name=${out##*/}
+          echo "key=nix-skia-${name%%-*}" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v6
+        if: steps.skia.outputs.key
+        with:
+          path: .nix-skia
+          key: ${{ steps.skia.outputs.key }}
+      - name: Restore or build Skia
+        if: steps.skia.outputs.key
+        run: |
+          if ! (test -f .nix-skia && nix-store --import < .nix-skia); then
+            out=$(nix build -L --no-link --print-out-paths "$CHECK.skia")
+            nix-store --export "$out" > .nix-skia
           fi
       - run: nix build -L --no-link "$CHECK"
       - name: Export the checked package
