@@ -2,7 +2,6 @@ package dev.nori.music.app.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.Box
 import androidx.compose.ui.draw.clip
 import dev.nori.music.ffi.PlaceInput
@@ -10,6 +9,7 @@ import dev.nori.music.ffi.PlaceList
 import dev.nori.music.ffi.PlaceKind
 import dev.nori.music.ffi.PlaceDetail
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Column
@@ -26,7 +26,6 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.ui.text.style.TextOverflow
@@ -55,7 +54,6 @@ import dev.nori.music.app.R
 import dev.nori.music.app.vm.RemoteViewModel
 import dev.nori.music.ffi.remote.DeviceKind
 import dev.nori.music.ffi.remote.Refusal
-import kotlinx.coroutines.launch
 
 /** A device's glyph. */
 internal fun kindIcon(kind: DeviceKind): ImageVector = when (kind) {
@@ -173,23 +171,15 @@ fun DevicesSheet(open: Boolean, onJam: Boolean, onDismiss: () -> Unit, onOutput:
         // only the first.
         val waits = jam?.asked.orEmpty()
         if (showing == RoomPage.Jam) LaunchedEffect(waits) { if (waits.isNotEmpty()) vm.jamSeen() }
-        // Reserve the list's room once per opening. Discoveries and page changes must not move
-        // the handle, the pairing row, or the actions at the foot of the sheet.
         val density = androidx.compose.ui.platform.LocalDensity.current
         val window = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.height
         val tallest = with(density) { (window - statusBarRoom.getTop(density) - gestureBarRoom.getBottom(density)).toDp() } - SHEET_ROOM
-        val height = remember {
-            when {
-                onJam || devices.isNotEmpty() || account.paired || targets.isNotEmpty() || cast != null || reached.isNotEmpty() || here != null -> 390.dp
-                // Keep room for one discovery next to the local row and the fixed actions.
-                !jams && jam == null -> 216.dp
-                else -> 270.dp
-            }
-        }
         val paper = MaterialTheme.colorScheme.surfaceContainer
         androidx.compose.animation.AnimatedContent(
-            showing, Modifier.windowInsetsPadding(gestureBarRoom).height(height.coerceAtMost(tallest.coerceAtLeast(0.dp))),
-            transitionSpec = { (AppMotion.appear() togetherWith AppMotion.vanish()).using(null) },
+            showing, Modifier.windowInsetsPadding(gestureBarRoom).heightIn(max = tallest.coerceIn(0.dp, 390.dp)),
+            transitionSpec = {
+                (AppMotion.appear() togetherWith AppMotion.vanish()).using(SizeTransform { _, _ -> AppMotion.move() })
+            },
             label = "devices page",
         ) { p ->
             // Leaving because its device went, the page keeps drawing the device while it fades.
@@ -212,14 +202,10 @@ fun DevicesSheet(open: Boolean, onJam: Boolean, onDismiss: () -> Unit, onOutput:
                 Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (p != first) GlyphButton(Iconoir.ArrowLeft, say.setupBack, Modifier.padding(start = SHEET_SIDE), onClick = back)
                     Box(Modifier.weight(1f).padding(top = 8.dp)) { SheetTitle(title) }
-                    val scope = rememberCoroutineScope()
-                    if (p == RoomPage.Main && !compact && scroll.canScrollForward) {
-                        TextAction(say.more, {
-                            scope.launch { scroll.animateScrollBy(scroll.viewportSize * 0.8f, AppMotion.settle()) }
-                        }, Modifier.padding(end = SHEET_SIDE))
-                    }
                 }
-                Column((if (compact) Modifier else Modifier.weight(1f).then(scrolling)).padding(horizontal = if (p == RoomPage.Main) SHEET_SIDE else 0.dp)) {
+                // Let the list grow with discovery. Only scroll once the title and footer leave no more room.
+                val body = if (compact) Modifier else Modifier.weight(1f, fill = p != RoomPage.Main).then(scrolling)
+                Column(body.padding(horizontal = if (p == RoomPage.Main) SHEET_SIDE else 0.dp)) {
                     if (shownDevice != null) {
                         ControlledDevicePage(plugins, shownDevice)
                     } else if (p == RoomPage.Invite) {
