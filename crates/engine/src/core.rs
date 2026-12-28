@@ -947,13 +947,10 @@ impl Downloader {
         w.returning.clear();
         w.slots = slots.max(1);
         // Failed rows are unfinished too. Marking them queued would erase their failure reasons.
-        pending.retain(|id| !w.failed.contains(id));
         let now = nori_core::db::now_ms();
-        for id in pending.iter().filter(|id| !w.busy.contains(*id)) {
-            self.core().transfers().with(|t| t.followed(id, transfers::QUEUED, now));
-        }
+        self.core().transfers().with(|t| t.follow_pending(&pending, |id| !w.failed.contains(id) && !w.busy.contains(id), now));
         // The progress also covers songs waiting for Wi-Fi, including after a profile opens.
-        pending.retain(|id| w.allowed(id));
+        pending.retain(|id| !w.failed.contains(id) && w.allowed(id));
         self.go(w, pending);
     }
 
