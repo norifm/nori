@@ -1072,9 +1072,8 @@ class PlaybackService : MediaLibraryService() {
 
         override fun removeMediaItem(index: Int) = removeMediaItems(index, index + 1)
         override fun removeMediaItems(fromIndex: Int, toIndex: Int) {
-            // The player drops removed songs from its play order and keeps the rest as it was, as the core does.
-            nori.session.playlistRemove(fromIndex.toUInt(), toIndex.toUInt())
-            super.removeMediaItems(fromIndex, toIndex)
+            val change = nori.session.playlistRemove(fromIndex.toUInt(), toIndex.toUInt())
+            player.removeFromQueue(fromIndex, toIndex, change.at?.toInt())
         }
         override fun moveMediaItem(currentIndex: Int, newIndex: Int) = moveMediaItems(currentIndex, currentIndex + 1, newIndex)
         override fun moveMediaItems(fromIndex: Int, toIndex: Int, newIndex: Int) {

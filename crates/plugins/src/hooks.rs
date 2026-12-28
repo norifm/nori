@@ -235,9 +235,9 @@ impl Plugins {
     /// nori's queue moved, played or paused during a cast whose device plays the songs (a press here, a
     /// plugin's `session`): its plugin hears it as the media buttons `jump:<list index>`,
     /// `seek:<ms>`, `play` and `pause`; not what only repeats what the device said itself.
-    fn tell_cast(&self, c: &crate::Cast, now: &Moment, was: &Moment, ran: u64) {
+    fn tell_cast(&self, c: &crate::Cast, now: &Moment, was: &Moment, ran: u64, song_changed: bool) {
         let mut heard = Vec::new();
-        if now.index != was.index {
+        if song_changed {
             heard.extend(now.index.map(|i| format!("jump:{i}")));
         } else if now.position_ms.abs_diff(ran) >= ON_COURSE_MS && now.position_ms.abs_diff(c.position_ms) >= ON_COURSE_MS {
             heard.push(format!("seek:{}", now.position_ms));
@@ -284,8 +284,10 @@ impl Plugins {
             let kept = *self.live.queue_rev.lock().unwrap_or_else(PoisonError::into_inner);
             !self.hears(Hook::QueueChanged) || (kept.is_some() && kept == self.library().map(|l| l.queue_rev()))
         };
+        // Removing the playing song can put a different song at the same queue index.
+        let song_changed = moment.index != was.index || moment.song != was.song;
         if let Some(c) = self.lan.cast().filter(|c| c.kind == crate::CastKind::Target) {
-            self.tell_cast(&c, &moment, &was, ran);
+            self.tell_cast(&c, &moment, &was, ran, song_changed);
         }
         if on_course && queue_same() {
             return;
@@ -295,7 +297,7 @@ impl Plugins {
         if moment.playing != was.playing {
             self.tell(if moment.playing { Hook::PlaybackStarted } else { Hook::PlaybackPaused }, || if moment.playing { Event::PlaybackStarted } else { Event::PlaybackPaused });
         }
-        if (moment.song.as_ref(), moment.index) != (was.song.as_ref(), was.index) {
+        if song_changed {
             let library = self.library();
             self.tell(Hook::SongChanged, || {
                 let song = moment.song.as_ref().zip(library).and_then(|(id, l)| l.queued(id));

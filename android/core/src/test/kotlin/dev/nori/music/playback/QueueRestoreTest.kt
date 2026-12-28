@@ -5,6 +5,18 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class QueueRestoreTest {
+    @Test fun `removing the playing song and undoing it keeps the copy chosen in shuffle order`() {
+        val items = arrayListOf("x", "playing", "x", "y")
+        val uids = arrayListOf(5L, 6L, 7L, 8L)
+        // Play order 3, 1, 0, 2. The first x plays next even though the second x moves into slot 1.
+        val next = removeQueueEntries(items, uids, current = 1, from = 1, to = 2, next = 0)
+        assertEquals(5L, uids[next])
+        assertEquals(listOf("x", "x", "y"), items)
+        val restored = restoreQueueEntries(items, uids, next, 9L, listOf(1 to "playing"))
+        assertEquals(5L, uids[restored])
+        assertEquals(listOf(5L, 9L, 7L, 8L), uids)
+    }
+
     @Test fun `undo matches sequential insertion even with duplicate songs and intervening edits`() {
         val random = Random(17)
         repeat(500) { trial ->
