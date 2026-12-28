@@ -5,6 +5,7 @@
   // it (the core's `playlist_editable`). Deleting asks first. Its head shows at once from what the card that
   // opened it knew (`known`).
   import { onDestroy, untrack } from "svelte";
+  import { filterIndex } from "../state/find.svelte";
   import { ask, readShowing } from "../rpc";
   import { hostConfig } from "../state/hostConfig.svelte";
   import { worn } from "../state/theme.svelte";
@@ -115,15 +116,16 @@
   $effect(() => {
     void ask<boolean>("filter_offered", songs.length, filter.trim() !== "").then((o) => (offered = o));
   });
+  const filtering = $derived(!!filter.trim());
   $effect(() => {
     const all = shownSongs;
-    const f = filter;
-    if (!f.trim()) return void (kept = undefined);
-    let gone = false;
-    void ask<string>("filter_rows", JSON.stringify(all.map((s) => [s.title, s.artist])), f).then((r) => !gone && (kept = { of: all, rows: JSON.parse(r) as number[] }));
-    return () => {
-      gone = true;
-    };
+    if (!filtering) return void (kept = undefined);
+    const search = filterIndex(all.map((s) => [s.title, s.artist]));
+    $effect(() => {
+      let gone = false;
+      void search(filter).then((rows) => !gone && (kept = { of: all, rows }));
+      return () => { gone = true; };
+    });
   });
 
   /** Where the playlist shown is kept, which its changes go to. */

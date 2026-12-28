@@ -4,7 +4,8 @@
   // section, which keeps its own order; Find keeps what is typed in each of them. Random is shuffled once per opening of the page: a heart or a
   // refresh leaves it in place. Genres are tiles as in Search, in two rows that scroll
   // sideways together as Home's songs; an item with no picture of its own shows the core's mosaic.
-  import { ask, readShowing } from "../rpc";
+  import { filterIndex } from "../state/find.svelte";
+  import { readShowing } from "../rpc";
   import { keyAt } from "../state/keys";
   import { collections } from "../state/library.svelte";
   import type { Album, Artist, Decade, Genre, Playlist, Song } from "../state/types";
@@ -50,17 +51,20 @@
   }
   /** The shelves with what Find keeps of each (the core's `filter_rows`), those left with nothing gone. */
   let kept = $state.raw<LibraryShelf[]>([]);
+  const filtering = $derived(!!find.trim());
   $effect(() => {
-    const [all, query] = [page.data ?? [], find];
-    if (!query.trim()) return void (kept = all);
-    let gone = false;
-    void Promise.all(all.map(async (s) => {
-      const rows = JSON.parse(await ask<string>("filter_rows", JSON.stringify(words(s)), query)) as number[];
-      return { ...s, items: rows.map((i) => s.items[i]), covers: rows.map((i) => s.covers[i]) } as LibraryShelf;
-    })).then((v) => !gone && (kept = v.filter((s) => s.items.length)));
-    return () => {
-      gone = true;
-    };
+    const all = page.data ?? [];
+    if (!filtering) return void (kept = all);
+    const searches = all.map((s) => filterIndex(words(s)));
+    $effect(() => {
+      const query = find;
+      let gone = false;
+      void Promise.all(all.map(async (s, at) => {
+        const rows = await searches[at](query);
+        return { ...s, items: rows.map((i) => s.items[i]), covers: rows.map((i) => s.covers[i]) } as LibraryShelf;
+      })).then((v) => !gone && (kept = v.filter((s) => s.items.length)));
+      return () => { gone = true; };
+    });
   });
 </script>
 
