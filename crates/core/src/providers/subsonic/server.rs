@@ -604,6 +604,7 @@ impl Client {
     pub(crate) async fn subsonic_sync(&self, songs: Option<u32>, progress: &(dyn Fn(Option<SyncProgress>) + Sync)) -> NetResult<IngestStats> {
         // How many songs it listed, of those the server said it has. The server counts its whole library,
         // with no count for each music folder: reading only some, there's no count to read toward.
+        let revision = self.folder_revision.load(Ordering::Acquire);
         let of = songs.filter(|_| self.profile.read().music_folder_ids.is_empty());
         let read = |n: u32| Some(SyncProgress { read: of.map_or(n, |of| n.min(of)), of, unit: SyncUnit::Songs });
         progress(read(0));
@@ -623,7 +624,12 @@ impl Client {
                 ("artistCount", n.clone()),
                 ("artistOffset", o),
             ]);
-            let (seen, rows) = self.core.ingest_search(self.fetch_page("search3", p, offset > 0, &mut PAGE_WAITS.into_iter()).await?)?;
+            let page_body = self.fetch_page("search3", p, offset > 0, &mut PAGE_WAITS.into_iter()).await?;
+            // sync_source will restart at page zero. Never prune from two different libraries.
+            if revision != self.folder_revision.load(Ordering::Acquire) {
+                return Ok(total);
+            }
+            let (seen, rows) = self.core.ingest_search(page_body)?;
             if seen.songs == 0 && seen.albums == 0 && seen.artists == 0 {
                 self.core.prune_index(&kept)?;
                 return Ok(total);
@@ -2965,6 +2971,29 @@ mod tests {
         assert!(!listed());
         library_now(&fake, "al1");
         assert!(block(c.sync_due()), "nothing changed on the server, but what the index is of did");
+    }
+
+    #[test]
+    fn changing_music_folders_during_a_sync_reads_the_new_selection_from_the_start() {
+        use std::future::Future;
+
+        let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+        fake.route("getPlaylists", r#"{"subsonic-response":{"status":"ok","playlists":{}}}"#);
+        fake.route("getScanStatus", r#"{"subsonic-response":{"status":"ok","scanStatus":{"scanning":false,"count":2}}}"#);
+        fake.route("getAlbumList2", r#"{"subsonic-response":{"status":"ok","albumList2":{}}}"#);
+        fake.route("songOffset=500", EMPTY_PAGE);
+        fake.route("musicFolderId=2", r#"{"subsonic-response":{"status":"ok","searchResult3":{"song":[{"id":"b","title":"B"}]}}}"#);
+        fake.route("search3", r#"{"subsonic-response":{"status":"ok","searchResult3":{"song":[{"id":"a","title":"A"},{"id":"b","title":"B"}]}}}"#);
+        *fake.held_route.lock() = Some("search3".into());
+        let mut sync = std::pin::pin!(c.sync_library());
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(sync.as_mut().poll(&mut cx).is_pending());
+        c.set_profile(NetProfile { url: "h".into(), music_folder_ids: vec!["2".into()], ..Default::default() });
+        assert!(!block(c.sync_due()), "do not start a parallel sync");
+        fake.release();
+        assert_eq!(block(sync).unwrap().songs, 1);
+        assert_eq!(c.core.index_size().unwrap().songs, 1);
+        assert!(c.index_current());
     }
 
     /// A sync says how many songs it listed of those the server said it has, page by page; of none where

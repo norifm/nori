@@ -1569,7 +1569,20 @@ impl Client {
     /// [`Provider::sync`] of this client's own source; the library's state read before it is kept once it
     /// succeeds, for [`Client::sync_due`] to compare with. Reads only what changed where the source can
     /// tell, unless `whole`.
-    async fn sync_source(&self, whole: bool) -> NetResult<crate::IngestStats> {
+    async fn sync_source(&self, mut whole: bool) -> NetResult<crate::IngestStats> {
+        // sync_due skips a running sync. If the selection changed meanwhile, finish the job
+        // here, even if the user switched back to the original folders between pages.
+        loop {
+            let revision = self.folder_revision.load(std::sync::atomic::Ordering::Acquire);
+            let result = self.sync_selection(whole, revision).await;
+            if revision == self.folder_revision.load(std::sync::atomic::Ordering::Acquire) {
+                return result;
+            }
+            whole = true;
+        }
+    }
+
+    async fn sync_selection(&self, whole: bool, revision: u32) -> NetResult<crate::IngestStats> {
         let provider = self.core.provider();
         let before = provider.library_state(self).await.ok().flatten();
         let folders = self.folders_named();
@@ -1594,6 +1607,9 @@ impl Client {
                 return Err(error);
             }
         };
+        if revision != self.folder_revision.load(std::sync::atomic::Ordering::Acquire) {
+            return Ok(synced);
+        }
         if let Some(state) = before.as_ref().and_then(LibraryState::text) {
             self.core.kv_put(SYNCED_STATE, &state);
             self.core.kv_put(SYNCED_FOLDERS, &folders);
