@@ -32,7 +32,7 @@ use nori_core::lyrics_follow::LyricsNow;
 use nori_core::search::SearchShown;
 use nori_covers::loader::Ticket;
 use nori_engine::State;
-use nori_host::session::{read_pages, read_pages_in};
+use nori_host::session::read_pages;
 use nori_host::pages::{HomePart, PageAsk, PageFailed, PageGot, ShelfItems};
 use nori_host::Fetch;
 use nori_core::settings::HomeRow;
@@ -2001,38 +2001,62 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
         PAGE_ALBUM => album(&client, token, ItemRef::taken(&arg)),
         PAGE_ARTIST => {
             let it = ItemRef::taken(&arg);
-            let last = Mutex::new(None);
-            pages_from(token, &mut |got| nori_core::transport::block_on(client.clone().read_each_artist(it.source.clone(), it.id.clone(), got)), &|p| match p {
-                Page::ArtistPage { v } => {
-                    let page = artist_page(token, &v, None, &[]);
-                    *lock(&last) = Some(v);
-                    Some(page)
+            let page = Mutex::new((None, Vec::new(), None));
+            let shown = || {
+                let page = lock(&page);
+                let (v, top, about) = &*page;
+                Some(artist_page(token, v.as_ref()?, about.as_ref(), top))
+            };
+            let again = || shown().into_iter().for_each(|v| send(token, &v));
+            // Asked before the page: a provider answers both from one read of the artist, and the page then
+            // opens with it in place.
+            let about = async {
+                let read = Read::ArtistAbout { id: it.id.clone() };
+                let mut said = None;
+                let _ = client.clone().read_each_in(it.source.clone(), read, |p| if let Page::About { v } = p { said = Some(nori_core::pages::ArtistAbout::of(v)) }).await;
+                // A page without it is still the page.
+                if let Some(a) = said.filter(|a| !a.is_empty()) {
+                    lock(&page).2 = Some(a);
+                    again();
                 }
-                _ => None,
-            });
-            // After the page, which comes again with each: a provider answers both the page and what is about the
-            // artist from one read of them. A page without them is still the page.
-            let Some(v) = last.into_inner().unwrap_or_else(|e| e.into_inner()) else { return };
-            let mut top = Vec::new();
-            if let Some(read) = nori_core::library::artist_top_songs(v.artist.clone(), !v.songs.is_empty()) {
-                let _ = read_pages_in(&client, it.source.clone(), read, |p| {
-                    if let Page::Songs { v: songs } = p {
-                        top = songs;
-                    }
-                });
-                if !top.is_empty() {
-                    send(token, &artist_page(token, &v, None, &top));
-                }
-            }
-            let mut about = None;
-            let _ = read_pages_in(&client, it.source.clone(), Read::ArtistAbout { id: it.id.clone() }, |p| {
-                if let Page::About { v } = p {
-                    about = Some(nori_core::pages::ArtistAbout::of(v));
-                }
-            });
-            if let Some(a) = about.filter(|a| !a.is_empty()) {
-                send(token, &artist_page(token, &v, Some(&a), &top));
-            }
+            };
+            let mut about = Some(about);
+            pages_from(
+                token,
+                &mut |got| {
+                    let reading = async {
+                        client.clone().read_each_artist(it.source.clone(), it.id.clone(), got).await?;
+                        let read = lock(&page).0.as_ref().and_then(|v: &nori_core::ArtistDetail| nori_core::library::artist_top_songs(v.artist.clone(), !v.songs.is_empty()));
+                        let Some(read) = read else { return Ok(()) };
+                        let mut top = Vec::new();
+                        let _ = client.clone().read_each_in(it.source.clone(), read, |p| if let Page::Songs { v } = p { top = v }).await;
+                        if !top.is_empty() {
+                            lock(&page).1 = top;
+                            again();
+                        }
+                        Ok(())
+                    };
+                    let about = async { if let Some(about) = about.take() { about.await } };
+                    // A page that failed says so at once.
+                    nori_core::transport::block_on(async {
+                        use futures_util::future::Either;
+                        match futures_util::future::select(std::pin::pin!(about), std::pin::pin!(reading)).await {
+                            Either::Left(((), reading)) => reading.await,
+                            Either::Right((read, about)) => {
+                                if read.is_ok() {
+                                    about.await;
+                                }
+                                read
+                            }
+                        }
+                    })
+                },
+                &|p| {
+                    let Page::ArtistPage { v } = p else { return None };
+                    lock(&page).0 = Some(v);
+                    shown()
+                },
+            );
         }
         PAGE_PLAYLIST => {
             let it = ItemRef::taken(&arg);

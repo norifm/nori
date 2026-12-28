@@ -1425,6 +1425,10 @@ impl Client {
     /// The file on this device song `id` plays from, its source's or its local copy's
     /// ([`crate::copies`]); None for a song that streams.
     pub fn file_of(&self, id: &crate::ItemKey) -> Option<local::SongFile> {
+        // A paired library offers a file opener for every id. Public links stream directly.
+        if nori_model::is_shared(&id.id) {
+            return None;
+        }
         self.source_file(id).or_else(|| self.copy_file(id))
     }
 

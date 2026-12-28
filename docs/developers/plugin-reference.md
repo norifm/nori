@@ -503,9 +503,10 @@ independent requests together with `join_all` to run them concurrently.
 | Request | What to send early | What happens when `provider.read` returns |
 | --- | --- | --- |
 | Search | Call `parts.show-search` with playable or navigable matches, including IDs. | The full result replaces early matches. Changing the query discards them. |
+| Artist | Call `parts.show-search` with the artist alone in `artists`, their releases and the first of their songs. Older versions of nori ignore it. | The full page replaces the preview. The songs already shown must keep their places. |
 | Playlist | Call `parts.show-playlist` before each subsequent request. Include **all** tracks loaded so far, in order. | The full playlist replaces the preview and completes any queue started from it. |
 
-nori shows a playlist preview only when there's no cached page. It never caches partial
+nori shows an artist or playlist preview only when there's no cached page. It never caches partial
 results. Always return the complete result, including items you already sent.
 
 ## Permissions

@@ -749,12 +749,14 @@ pub trait PageShown: Send + Sync {
     fn show(&self, page: Page);
 }
 
-/// The page a queue started from `read`'s songs comes from, while they may still be coming.
-fn listed_origin(read: &Read, source: Option<&str>) -> Option<crate::PageOrigin> {
-    match read {
-        Read::PlaylistById { id } => Some(crate::PageOrigin::of(crate::OriginKind::Playlist, id.clone(), source.map(String::from))),
-        _ => None,
+/// Marks `page` as one whose rest is still coming; false for a page never shown in part.
+fn fills_in(page: &mut Page) -> bool {
+    match page {
+        Page::PlaylistPage { v } => v.filling = true,
+        Page::ArtistPage { v } => v.filling = true,
+        _ => return false,
     }
+    true
 }
 
 /// Told whenever this session's star marks move ([`Client::star`], [`Client::star_in`]), and once
@@ -824,6 +826,18 @@ impl Client {
         self.read_each_for(read, &self.core.session, None, each).await
     }
 
+    /// The pages a queue started from `read`'s songs can come from, while they may still be coming.
+    fn listed_origins<'a>(&self, read: &'a Read, source: Option<&'a str>) -> impl Iterator<Item = crate::PageOrigin> + 'a {
+        use crate::OriginKind::{Artist, ArtistTop, Playlist};
+        let (kinds, id): (&[crate::OriginKind], &str) = match read {
+            Read::PlaylistById { id } => (&[Playlist], id),
+            // Elsewhere an artist's queue is its albums' songs, not the page's.
+            Read::ArtistById { id } if self.core.provider().artist_pages_list_top_songs() => (&[Artist, ArtistTop], id),
+            _ => (&[], ""),
+        };
+        kinds.iter().map(move |kind| crate::PageOrigin::of(*kind, id, source.map(String::from)))
+    }
+
     /// [`Client::read_each`] of a page queues of `plays` start from: what of it came so far is told to
     /// that queue, the page named as `source`'s (a group's member's).
     pub(crate) async fn read_each_for(&self, read: Read, plays: &nori_queue::Session, source: Option<&str>, mut each: impl FnMut(Page)) -> NetResult<()> {
@@ -853,9 +867,8 @@ impl Client {
             match futures_util::future::select(refresh.as_mut(), came.next()).await {
                 Either::Left((answer, _)) => break answer,
                 Either::Right((Some(mut part), _)) => {
-                    if let (Some(origin), Page::PlaylistPage { v }) = (listed_origin(&read, source), &mut part) {
-                        v.filling = true;
-                        plays.page_listed(origin, Listed::Partly);
+                    if fills_in(&mut part) {
+                        self.listed_origins(&read, source).for_each(|o| plays.page_listed(o, Listed::Partly));
                         parted = true;
                     }
                     each(self.overlaid(&read, part))
@@ -863,8 +876,8 @@ impl Client {
                 Either::Right((None, _)) => break refresh.await,
             }
         };
-        if let (true, Some(origin), Ok(Some(Page::PlaylistPage { v }))) = (parted, listed_origin(&read, source), &answer) {
-            plays.page_listed(origin, Listed::Whole(v.songs.len()));
+        if let (true, Ok(Some(Page::PlaylistPage { v: crate::PlaylistDetail { songs, .. } } | Page::ArtistPage { v: crate::ArtistDetail { songs, .. } }))) = (parted, &answer) {
+            self.listed_origins(&read, source).for_each(|o| plays.page_listed(o, Listed::Whole(songs.len())));
         }
         let answer = match answer {
             // No answer came, and nothing kept was shown: all the offline index holds of it.

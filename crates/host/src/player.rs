@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use nori_core::destination::Destination;
-use nori_core::playlist::PlaylistView;
+use nori_core::playlist::{PlaylistView, SharedView};
 use nori_core::settings_model::QueueModes;
 use nori_core::stage::QueueRows;
 use nori_core::Song;
@@ -189,6 +189,8 @@ pub struct QueueShown {
     pub view: PlaylistView,
     /// Each song at its list index, shared with the queue shown before while they have not changed.
     pub songs: Arc<[Arc<Song>]>,
+    /// Entry numbers by list index, for following rows through edits.
+    pub seqs: Arc<Vec<u64>>,
     /// Its rows in play order around the song heard: what has played, that song, what plays next
     /// (`Core::queue_rows`).
     pub rows: QueueRows,
@@ -247,12 +249,35 @@ impl QueueShown {
     fn mirrored(e: &Elsewhere, jam: bool, by: HashMap<u32, String>, before: Option<&QueueShown>) -> QueueShown {
         let view = e.view_without_songs();
         let now = e.mirror.at.map_or(-1, |a| a as i32);
-        let songs: Arc<[Arc<Song>]> = match before.filter(|q| q.rows_rev != 0 && q.rows_rev == e.mirror.rows_rev) {
-            Some(q) => q.songs.clone(),
-            None => e.rows.iter().map(|r| Arc::new(r.song.clone())).collect(),
+        let (songs, seqs) = match before.filter(|q| q.rows_rev != 0 && q.rows_rev == e.mirror.rows_rev) {
+            Some(q) => (q.songs.clone(), Some(q.seqs.clone())),
+            None => {
+                let songs = e.rows.iter().map(|r| Arc::new(r.song.clone())).collect();
+                let seqs = e.rows.iter().map(|r| r.sequence).collect::<Option<Vec<_>>>().map(Arc::new);
+                (songs, seqs)
+            }
         };
         let rows = QueueRows { order: view.order.clone(), reorderable: false, kept: view.order.clone(), now, from: None, next_songs: 0, next_seconds: 0, listable: 0 }.from_songs(|i| songs.get(i as usize).map(|s| &**s));
-        QueueShown { view, songs, rows, by, mirrored: true, jam, rows_rev: e.mirror.rows_rev }
+        let mut queue = QueueShown { view, songs, seqs: Arc::default(), rows, by, mirrored: true, jam, rows_rev: e.mirror.rows_rev };
+        queue.seqs = seqs.unwrap_or_else(|| queue.legacy_sequences(before));
+        queue
+    }
+
+    /// Older players send positions alone. Keep the two unchanged ends in play order
+    /// and give each row in the changed block its own number for display only.
+    fn legacy_sequences(&self, before: Option<&QueueShown>) -> Arc<Vec<u64>> {
+        let len = self.songs.len();
+        let Some(old) = before else { return Arc::new((0..len as u64).collect()) };
+        let (start, end) = self.rows_shared(old);
+        if start + end == len && len == old.seqs.len() {
+            return old.seqs.clone();
+        }
+        let fresh = old.seqs.iter().copied().max().unwrap_or_default().wrapping_add(1);
+        let mut seqs = Vec::with_capacity(len);
+        seqs.extend_from_slice(&old.seqs[..start]);
+        seqs.extend((0..len - start - end).map(|i| fresh.wrapping_add(i as u64)));
+        seqs.extend_from_slice(&old.seqs[old.seqs.len() - end..]);
+        Arc::new(seqs)
     }
 }
 
@@ -333,13 +358,13 @@ impl Handle {
             Playback::Jam(Some(e)) => QueueShown::mirrored(&e, true, by, there),
             Playback::Jam(None) => {
                 let view = PlaylistView { songs: Vec::new(), held_start: 0, held_end: 0, len: 0, list_rev: 0, order: Vec::new(), queued: Vec::new(), index: -1, shuffle: false, repeat: 0, bridging: false, rev: 0 };
-                QueueShown { view, songs: Arc::default(), rows: nori_core::stage::mirrored_queue_rows(Vec::new(), -1), by, mirrored: true, jam: true, rows_rev: 0 }
+                QueueShown { view, songs: Arc::default(), seqs: Arc::default(), rows: nori_core::stage::mirrored_queue_rows(Vec::new(), -1), by, mirrored: true, jam: true, rows_rev: 0 }
             }
             Playback::Here => {
-                let (view, songs) = self.core.session.view_shared(before.map_or(u64::MAX, |q| q.view.list_rev));
+                let SharedView { view, songs, seqs } = self.core.session.view_shared(before.map_or(u64::MAX, |q| q.view.list_rev));
                 let songs = songs.map(Arc::from).or(before.map(|q| q.songs.clone())).unwrap_or_default();
                 let rows = nori_core::stage::rows_of_view(&view, &songs, self.heard_index(view.index));
-                QueueShown { view, songs, rows, by, mirrored: false, jam: false, rows_rev: 0 }
+                QueueShown { view, songs, seqs, rows, by, mirrored: false, jam: false, rows_rev: 0 }
             }
         }
     }
@@ -473,11 +498,40 @@ mod tests {
         let mut e = crate::remote::tests::desk();
         let q = QueueShown::mirrored(&e, false, HashMap::new(), None);
         let upcoming: Vec<(u32, &str)> = q.upcoming().map(|(i, s)| (i, s.id.as_str())).collect();
+        assert_eq!(q.seqs.as_slice(), &[12, 10, 11]);
         assert_eq!((q.heard(), upcoming), (Some(1), vec![(2, "c")]));
         assert_eq!((q.rows.order.clone(), q.rows.kept.clone(), q.rows.reorderable), (vec![0, 1, 2], vec![0, 1, 2], false));
         e.mirror.at = None;
         let q = QueueShown::mirrored(&e, false, HashMap::new(), None);
         assert_eq!((q.heard(), q.upcoming().count()), (None, 3));
+    }
+
+    #[test]
+    fn a_mirrored_removal_preserves_the_surviving_rows_on_old_and_new_players() {
+        for legacy in [false, true] {
+            let mut e = crate::remote::tests::desk();
+            let mut rows = e.rows.to_vec();
+            if legacy {
+                rows.iter_mut().for_each(|r| r.sequence = None);
+            } else {
+                rows[2].song = rows[1].song.clone();
+            }
+            e.rows = rows.clone().into();
+            let before = QueueShown::mirrored(&e, false, HashMap::new(), None);
+            let removed = rows.remove(1);
+            rows.iter_mut().for_each(|r| r.index -= 1);
+            e.rows = rows.clone().into();
+            e.mirror.rows_rev += 1;
+            let after = QueueShown::mirrored(&e, false, HashMap::new(), Some(&before));
+            assert_eq!(after.seqs.as_slice(), &[before.seqs[0], before.seqs[2]]);
+            rows.iter_mut().for_each(|r| r.index += 1);
+            rows.insert(1, removed);
+            e.rows = rows.into();
+            e.mirror.rows_rev += 1;
+            let undo = QueueShown::mirrored(&e, false, HashMap::new(), Some(&after));
+            assert_eq!([undo.seqs[0], undo.seqs[2]], [before.seqs[0], before.seqs[2]]);
+            assert!(!after.seqs.contains(&undo.seqs[1]));
+        }
     }
 
     /// Only the rows that changed are new to a reader: around a song put in or taken out, whatever that did

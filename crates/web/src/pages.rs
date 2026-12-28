@@ -46,7 +46,7 @@ pub enum Ask {
         #[serde(default)]
         source: Option<String>,
     },
-    /// An artist page's about part (`pages::ArtistAbout`), read after its page.
+    /// An artist page's about part (`pages::ArtistAbout`), asked beside its page.
     ArtistAbout {
         id: String,
         #[serde(default)]

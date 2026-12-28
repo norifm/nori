@@ -309,6 +309,11 @@ fn page(read: &Read, p: w::Page, cover_sizes: &[u32]) -> Option<Page> {
             al.duration = songs.iter().fold(0, |n, s| s.duration.saturating_add(n));
             Page::AlbumPage { v: AlbumDetail::new(al, songs, Vec::new()) }
         }
+        // An artist's page so far, shown as search shows its matches: every plugin host has that call.
+        (Read::ArtistById { .. }, w::Page::Found(mut f)) => {
+            let shown = (!f.artists.is_empty()).then(|| f.artists.swap_remove(0))?;
+            return page(read, w::Page::Artist(w::ArtistPage { artist: shown, albums: f.albums, top_songs: f.songs }), cover_sizes);
+        }
         (_, w::Page::Artist(a)) => {
             let albums: Vec<Album> = a.albums.into_iter().map(album).collect();
             let mut ar = artist(a.artist);
@@ -674,7 +679,7 @@ impl PluginProvider {
         let parts = parts.map(|parts| -> nori_plugins::Parts {
             let (shown, sizes) = (read.clone(), self.cover_sizes.clone());
             Box::new(move |p: w::Page| {
-                if !matches!((&shown, &p), (Read::Search { .. }, w::Page::Found(_)) | (Read::PlaylistById { .. } | Read::PlaylistSongs { .. }, w::Page::Playlist(_))) {
+                if !matches!((&shown, &p), (Read::Search { .. } | Read::ArtistById { .. }, w::Page::Found(_)) | (Read::PlaylistById { .. } | Read::PlaylistSongs { .. }, w::Page::Playlist(_))) {
                     return;
                 }
                 if let Some(page) = page(&shown, p, &sizes) {

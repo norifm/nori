@@ -21,7 +21,8 @@ pub fn digest<'a>(rows: impl IntoIterator<Item = &'a Entry>) -> u64 {
 impl Digest {
     pub fn add(&mut self, e: &Entry) {
         // Each field named, so a new one is thought of here too.
-        let Entry { index, turn, id, title, artist, album, album_id, artist_id, artists, cover_art, duration, starred, external, by, source } = e;
+        // Keep the content digest compatible with peers that do not send entry sequences.
+        let Entry { sequence: _, index, turn, id, title, artist, album, album_id, artist_id, artists, cover_art, duration, starred, external, by, source } = e;
         let of = self.sources.iter().position(|s| s.as_deref() == source.as_deref()).unwrap_or_else(|| {
             self.sources.push(source.clone());
             self.sources.len() - 1

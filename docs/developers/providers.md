@@ -202,11 +202,11 @@ playlists whose `changed_ms` moved (all of them when the server doesn't say), an
 of playlists no longer listed. Keeping a playlist downloaded never uses this copy: when the
 server can't be read, its downloads stay as they are.
 
-### A playlist shown in parts
+### A playlist or an artist shown in parts
 
 A provider can stream partial results through `Provider::read_in_parts`
-(`parts.show-playlist` for plugins). `Client::read_each` marks them with `PlaylistDetail::filling`
-and reports progress through `queue::Session::page_listed`. Never cache partial results.
+(`parts.show-playlist` for plugins, `parts.show-search` for an artist). `Client::read_each` marks them
+with `PlaylistDetail::filling` or `ArtistDetail::filling` and reports progress through `queue::Session::page_listed`. Never cache partial results.
 
 If playback starts before loading finishes, `QueueChange::follows` defers autofill.
 Call `Client::queue_follow` to wait for the pending request (`Client::turn`) or fetch the

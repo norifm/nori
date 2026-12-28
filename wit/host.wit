@@ -115,7 +115,8 @@ interface home-filters {
 interface parts {
     use types.{playlist-page, found};
 
-    /// Playable matches for the current search. The complete answer replaces them.
+    /// Playable matches for the current search. The complete answer replaces them. In an artist's read, the
+    /// artist's page as far as it is known: the artist alone in `artists`, their releases and first songs.
     show-search: func(matches: found);
 
     /// The playlist read now, as far as it is known. Outside a playlist's read it is not shown.

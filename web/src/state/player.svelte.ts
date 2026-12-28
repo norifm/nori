@@ -7,7 +7,7 @@ import { ask, facts, unlessElsewhere } from "../rpc";
 import { type Failure } from "../errors";
 import workletUrl from "../worklet.ts?worker&url";
 import { bound, library } from "./library.svelte";
-import { held, heldPicture } from "./heldCover";
+import { held, heldPicture, sharePicture } from "./heldCover";
 import { oneAtATime, PlaybackReads } from "./playback";
 import { href } from "./route.svelte";
 import { ui } from "./ui.svelte";
@@ -399,7 +399,7 @@ class Player {
   private songChanged() {
     const s = this.now?.system ? this.song : null;
     if ("mediaSession" in navigator) {
-      // MediaMetadata only accepts web URLs: a cover the worker holds gets one once it is read.
+      // Give the system a URL for the same bytes the player shows so it need not fetch the share again.
       const show = (src?: string) => (navigator.mediaSession.metadata = s && new MediaMetadata({ title: s.title, artist: s.artist, album: s.album, artwork: src ? [{ src, sizes: "300x300" }] : [] }));
       const was = this.artwork;
       this.artwork = undefined;
@@ -407,8 +407,13 @@ class Player {
       else {
         // Returning to this song can reuse the same pending picture. Only update this visit's metadata.
         const pending = show();
-        void heldPicture(s.cover).then((blob) => {
-          if (!blob || navigator.mediaSession.metadata !== pending) return;
+        const cover = s.cover;
+        void heldPicture(cover).then((blob) => {
+          if (navigator.mediaSession.metadata !== pending) return;
+          if (!blob) {
+            if (sharePicture(cover)) show(cover);
+            return;
+          }
           this.artwork = URL.createObjectURL(blob);
           show(this.artwork);
         });
