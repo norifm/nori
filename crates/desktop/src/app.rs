@@ -5073,14 +5073,14 @@ impl App {
                 ui.set_downloads_allowed(allowed);
                 ui.set_downloads_explanation(explanation.into());
                 ui.set_downloads_automatic(automatic);
-                self.download_keys = download_sections_shown(&ui, &d.sections, &failures);
+                self.download_keys = download_sections_shown(&ui, &d.sections, &failures, &self.download_keys);
                 self.downloads_finished = Some(d.sections.finished_count());
                 self.downloads_stored = Some(d.stored);
                 self.show_downloads();
             }
             Data::DownloadProgress(s, failures, automatic) if ui.get_view() == View::Downloads => {
                 ui.set_downloads_automatic(automatic);
-                self.download_keys = download_sections_shown(&ui, &s, &failures);
+                self.download_keys = download_sections_shown(&ui, &s, &failures, &self.download_keys);
             }
             Data::Page(PageGot::Genre { songs, summary }) if shown => {
                 let Req::Page(PageAsk::Genre(name)) = req else { return };
@@ -5367,7 +5367,10 @@ impl App {
     /// `songs` as the page's own; where each stood in the songs the page showed, when they are its newer
     /// answer (`pages::newer_places`); none for the page's first.
     fn newer_songs(&mut self, songs: Vec<Song>) -> Vec<Option<u32>> {
-        let ids = |v: &[Song]| v.iter().map(|s| s.id.clone()).collect();
+        let ids = |v: &[Song]| v.iter().map(|s| match &s.source {
+            None => s.id.clone(),
+            Some(_) => nori_core::Keyed::key(s).text().into_owned(),
+        }).collect();
         let places = if self.page_songs.is_empty() { Vec::new() } else { nori_core::pages::newer_places(ids(&self.page_songs), ids(&songs)) };
         let ui = self.ui();
         ui.set_playlist_revision(ui.get_playlist_revision().wrapping_add(1));
@@ -5569,10 +5572,7 @@ impl App {
     fn show_search_songs(&self) {
         let ui = self.ui();
         let rows = self.rows(&self.search_songs);
-        match ui.get_search_songs().as_any().downcast_ref::<SongRows>() {
-            Some(m) => m.put(rows),
-            None => ui.set_search_songs(SongRows::new(rows).into()),
-        }
+        show_songs_in(ui.get_search_songs(), rows, |m| ui.set_search_songs(m));
         for (g, shown) in self.search_groups.iter().zip(ui.get_search_groups().iter()) {
             if let Some(m) = shown.songs.as_any().downcast_ref::<SongRows>() {
                 m.put(self.rows(&g.songs));
@@ -5728,7 +5728,7 @@ impl App {
         }
         if on(View::All) {
             let shelves: Vec<Shelf> = self.library.iter().map(|s| library_shelf(s, &find)).filter(|s| s.cards.row_count() > 0).collect();
-            ui.set_library_shelves(ModelRc::new(VecModel::from(shelves)));
+            newer_shelves(ui.get_library_shelves(), shelves, |m| ui.set_library_shelves(m));
         }
         if on(View::Favorites) {
             self.show_favorites();
@@ -6654,9 +6654,9 @@ impl App {
         ui.set_downloads_chips(ModelRc::new(VecModel::from(chips)));
         ui.set_downloads_chip(chip);
         ui.set_downloads_picked(picked);
-        ui.set_downloaded_albums(cards(stored.albums.iter().map(album_card)));
-        ui.set_downloaded_artists(cards(stored.artists.iter().map(artist_card)));
-        ui.set_downloaded_playlists(cards(stored.playlists.iter().map(playlist_card)));
+        put_cards(ui.get_downloaded_albums(), stored.albums.iter().map(album_card).collect(), |m| ui.set_downloaded_albums(m));
+        put_cards(ui.get_downloaded_artists(), stored.artists.iter().map(artist_card).collect(), |m| ui.set_downloaded_artists(m));
+        put_cards(ui.get_downloaded_playlists(), stored.playlists.iter().map(playlist_card).collect(), |m| ui.set_downloaded_playlists(m));
         self.songs = Rc::new(match self.downloads_kind {
             Some(DownloadKind::Songs) => stored.all_songs.clone(),
             None => stored.songs.clone(),
@@ -12111,14 +12111,38 @@ impl App {
 }
 
 /// The Downloads page's line and queue, as the downloads stand; the songs of its lines, in order.
-fn download_sections_shown(ui: &AppWindow, s: &nori_core::transfers::DownloadSections, failures: &[Option<nori_core::transfers::DownloadFailure>]) -> Vec<nori_core::ItemKey> {
+fn download_sections_shown(
+    ui: &AppWindow,
+    s: &nori_core::transfers::DownloadSections,
+    failures: &[Option<nori_core::transfers::DownloadFailure>],
+    previous: &[nori_core::ItemKey],
+) -> Vec<nori_core::ItemKey> {
     let failed = s.failed.len() + s.failed_more as usize;
     ui.set_downloads_line(words::download_queue(s.unfinished() as usize - failed, failed).into());
     ui.set_downloads_unfinished(s.unfinished() > 0);
     ui.set_downloads_waiting(s.unfinished() as usize > failed);
     ui.set_downloads_failed(failed > 0);
-    let (lines, keys) = download_lines(s, failures);
-    ui.set_download_lines(ModelRc::new(VecModel::from(lines)));
+    let (mut lines, keys) = download_lines(s, failures);
+    let shown = ui.get_download_lines();
+    // A section can lose its heading with its last song. Compare actual heights,
+    // including the count below a section, instead of assuming every row is a song.
+    let same = |was: usize, at: usize| {
+        let b = &lines[at];
+        shown.row_data(was).is_some_and(|a| a.kind == b.kind && match a.kind {
+            1 => previous.get(a.at as usize) == keys.get(b.at as usize),
+            _ => a.phase == b.phase,
+        })
+    };
+    if let Some(gone) = song_rows::removed(shown.row_count(), lines.len(), same) {
+        let shift = gone.clone().filter_map(|i| shown.row_data(i)).map(|l| l.height).sum();
+        for line in &mut lines[gone.start..] {
+            line.shift = shift;
+        }
+    }
+    match shown.as_any().downcast_ref::<VecModel<DownloadLine>>() {
+        Some(m) => put_rows(m, lines),
+        None => ui.set_download_lines(ModelRc::new(VecModel::from(lines))),
+    }
     keys
 }
 
@@ -12133,14 +12157,14 @@ fn download_lines(s: &nori_core::transfers::DownloadSections, failures: &[Option
         if songs.is_empty() {
             continue;
         }
-        lines.push(DownloadLine { kind: 0, title: title.into(), ..Default::default() });
+        lines.push(DownloadLine { kind: 0, height: 34, phase, title: title.into(), ..Default::default() });
         for (i, song) in songs.iter().enumerate() {
             let line = if phase == 2 { words::download_failure(failures.get(i).copied().flatten()).to_string() } else { song.artist.clone() };
-            lines.push(DownloadLine { kind: 1, title: song.title.clone().into(), line: line.into(), phase: phase_of(phase, i), at: keys.len() as i32 });
+            lines.push(DownloadLine { kind: 1, height: 44, title: song.title.clone().into(), line: line.into(), phase: phase_of(phase, i), at: keys.len() as i32, shift: 0 });
             keys.push(nori_core::Keyed::key(song));
         }
         if more > 0 {
-            lines.push(DownloadLine { kind: 2, title: words::downloads_more(more).into(), ..Default::default() });
+            lines.push(DownloadLine { kind: 2, height: 26, phase, title: words::downloads_more(more).into(), ..Default::default() });
         }
     }
     (lines, keys)
@@ -12211,7 +12235,16 @@ fn kept_cards(find: &nori_core::pages::Find, v: &[Card]) -> Vec<Card> {
 
 /// Puts `fresh` in the cards `shown` draws, row by row, so the cards that stay keep their covers and only
 /// the ones that changed are drawn anew; a list not drawn from a model of its own is set (`set`).
-fn put_cards(shown: ModelRc<Card>, fresh: Vec<Card>, set: impl FnOnce(ModelRc<Card>)) {
+fn put_cards(shown: ModelRc<Card>, mut fresh: Vec<Card>, set: impl FnOnce(ModelRc<Card>)) {
+    let same = |was: usize, at: usize| {
+        let b = &fresh[at];
+        shown.row_data(was).is_some_and(|a| a.kind == b.kind && a.source == b.source && a.id == b.id && a.mixed == b.mixed)
+    };
+    if let Some(gone) = song_rows::removed(shown.row_count(), fresh.len(), same) {
+        for card in &mut fresh[gone.start..] {
+            card.shift = gone.len() as i32;
+        }
+    }
     match shown.as_any().downcast_ref::<VecModel<Card>>() {
         Some(m) => put_rows(m, fresh),
         None => set(ModelRc::new(VecModel::from(fresh))),
@@ -12839,7 +12872,7 @@ fn devices_set(ui: &AppWindow, rows: Vec<crate::DeviceRow>) {
 /// Shows `rows` in the song list `shown`, the rows that look the same kept as they are.
 fn show_songs_in(shown: ModelRc<SongRow>, rows: Rows, set: impl FnOnce(ModelRc<SongRow>)) {
     match shown.as_any().downcast_ref::<SongRows>() {
-        Some(m) => m.renew(rows),
+        Some(m) => m.put(rows),
         None => set(SongRows::new(rows).into()),
     }
 }
@@ -20936,6 +20969,108 @@ pub(crate) mod tests {
         assert_eq!(ui.get_rename_name(), "Road trip");
         click(&ui, "Cancel");
         assert!(!ui.get_rename_open());
+    }
+
+    fn show_tracks(ui: &AppWindow, skip: std::ops::Range<usize>, playing: bool) {
+        let songs: Vec<_> = (0..60).filter(|i| !skip.contains(i)).map(|i| Song {
+            id: i.to_string(), title: format!("Track {i}"), ..Default::default()
+        }).collect();
+        let marks = (0..songs.len()).map(|i| Mark { index: i as u32, playing: playing && i == 1, ..Default::default() }).collect();
+        let rows = Rows { songs: Songs::Listed(Rc::new(songs)), marks };
+        if ui.get_view() == View::Page {
+            show_songs_in(ui.get_page_songs(), rows, |m| ui.set_page_songs(m));
+        } else {
+            show_songs_in(ui.get_songs(), rows, |m| ui.set_songs(m));
+        }
+    }
+
+    #[test]
+    fn removing_songs_keeps_the_rows_moving_through_a_refresh() {
+        let ui = testing_window();
+        ui.set_page_kind(PageLayout::List);
+        ui.show().unwrap();
+        // ListView, recycled slots, and a playlist share the same movement.
+        for view in [View::Songs, View::Favorites, View::Page] {
+            ui.set_view(view);
+            let show = |removed: usize, playing| show_tracks(&ui, 1..1 + removed, playing);
+            show(0, false);
+            settled(&ui);
+            let y = || middle(&ui, "Track 4").unwrap().1;
+            let second = middle(&ui, "Track 1").unwrap().1;
+            let third = middle(&ui, "Track 2").unwrap().1;
+            slide(&ui, y, || show(1, false), 4);
+            // A status update is not another move. Removing the next song before
+            // the first slide finishes must continue from its current position.
+            slide(&ui, y, || show(1, true), 4);
+            slide(&ui, y, || show(2, false), 4);
+            settled(&ui);
+            assert_eq!(y(), third, "{view:?}");
+            ui.global::<Motion>().set_reduced(true);
+            show(3, false);
+            slint::platform::update_timers_and_animations();
+            ui.window().take_snapshot().unwrap();
+            assert_eq!(y(), second, "{view:?}");
+            ui.global::<Motion>().set_reduced(false);
+        }
+    }
+
+    // When the viewport is already at its limit the surviving tail is stationary.
+    // The rows above the removal slide down to fill the gap.
+    #[test]
+    fn removing_at_the_end_moves_only_the_rows_above_the_gap() {
+        let ui = testing_window();
+        ui.show().unwrap();
+        for view in [View::Songs, View::Favorites] {
+            ui.set_view(view);
+            show_tracks(&ui, 0..0, false);
+            settled(&ui);
+            let position = slint::LogicalPosition::new(600., 400.);
+            ui.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled { position, delta_x: 0., delta_y: -16000. });
+            settled(&ui);
+            let below = || middle(&ui, "Track 55").unwrap().1;
+            let at = below();
+            let above = || {
+                assert!((below() - at).abs() < 0.1, "{view:?} moved the tail");
+                middle(&ui, "Track 53").unwrap().1
+            };
+            let target = middle(&ui, "Track 54").unwrap().1;
+            slide(&ui, above, || show_tracks(&ui, 54..55, false), 4);
+            settled(&ui);
+            assert_eq!(above(), target);
+        }
+    }
+
+    #[test]
+    fn cards_and_downloads_slide_from_their_previous_places() {
+        let ui = testing_window();
+        ui.set_view(View::Playlists);
+        ui.show().unwrap();
+        let show = |from| {
+            let cards = (from..10).map(|i| Card { id: i.to_string().into(), title: format!("List {i}").into(), kind: 2, ..Default::default() });
+            put_cards(ui.get_playlists(), cards.collect(), |m| ui.set_playlists(m));
+        };
+        show(0);
+        settled(&ui);
+        let x = || middle(&ui, "List 1").unwrap().0;
+        let first = middle(&ui, "List 0").unwrap().0;
+        slide(&ui, x, || show(1), 4);
+        settled(&ui);
+        assert_eq!(x(), first);
+
+        ui.set_view(View::Downloads);
+        ui.set_downloads_picked(-1);
+        let song = |id: &str| Song { id: id.into(), title: id.into(), ..Default::default() };
+        let mut sections = nori_core::transfers::DownloadSections {
+            active: vec![song("Current")], queued: vec![song("Last waiting")], failed: vec![song("Retry me")], ..Default::default()
+        };
+        let keys = download_sections_shown(&ui, &sections, &[], &[]);
+        settled(&ui);
+        let y = || middle(&ui, "Retry me").unwrap().1;
+        let target = middle(&ui, "Last waiting").unwrap().1;
+        sections.queued.clear();
+        slide(&ui, y, || { download_sections_shown(&ui, &sections, &[], &keys); }, 4);
+        settled(&ui);
+        assert_eq!(y(), target);
     }
 
     #[test]

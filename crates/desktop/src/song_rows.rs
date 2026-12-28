@@ -132,6 +132,17 @@ fn looks_as(a: &Song, b: &Song) -> bool {
 /// change of its own, and adding 20,000 songs or clearing them held the window for seconds.
 pub const MANY: usize = 50;
 
+/// A short run of rows removed, with everything else still in order. Don't slide
+/// unrelated results into place on a sort, a new search or a bulk replacement.
+pub fn removed(had: usize, has: usize, same: impl Fn(usize, usize) -> bool) -> Option<std::ops::Range<usize>> {
+    let count = had.checked_sub(has)?;
+    if !(1..=3).contains(&count) {
+        return None;
+    }
+    let at = (0..has).find(|&i| !same(i, i))?;
+    (at..has).all(|i| same(i + count, i)).then_some(at..at + count)
+}
+
 /// The model of such a list.
 #[derive(Default)]
 pub struct SongRows {
@@ -173,24 +184,34 @@ impl SongRows {
         Ref::map(self.rows.borrow(), |r| &r.marks[..])
     }
 
-    /// Shows `rows`, telling only of the rows that look different when there are as many.
-    pub fn renew(&self, rows: Rows) {
-        let old = self.rows.replace(rows);
-        let now = self.rows.borrow();
-        if old.marks.len() != now.marks.len() {
-            drop(now);
-            return self.notify.reset();
+    /// Reuse the displayed slots when rows move. The queue handles removals separately
+    /// by folding the departing entries before it changes the indexes.
+    pub fn put(&self, mut rows: Rows) {
+        if let Songs::Listed(songs) = &rows.songs {
+            let old = self.rows.borrow();
+            let same_list = matches!(&old.songs, Songs::Listed(was) if Rc::ptr_eq(was, songs));
+            let same = |was: usize, at: usize| {
+                if same_list {
+                    old.marks[was].index == rows.marks[at].index
+                } else {
+                    old.song(was).zip(rows.song(at)).is_some_and(|(a, b)| a.id == b.id && a.source == b.source)
+                }
+            };
+            if let Some(gone) = removed(old.marks.len(), rows.marks.len(), same) {
+                for mark in &mut rows.marks[gone.start..] {
+                    mark.shift = gone.len() as i32;
+                }
+            }
         }
-        let changed: Vec<usize> = (0..now.marks.len()).filter(|&i| !now.same(i, &old, i)).collect();
-        drop(now);
-        changed.into_iter().for_each(|i| self.notify.row_changed(i));
-    }
-
-    /// Shows `rows`, the rows both lists have kept as they are drawn and the rest added or dropped at the end.
-    pub fn put(&self, rows: Rows) {
         let old = self.rows.replace(rows);
         let now = self.rows.borrow();
         let (had, has) = (old.marks.len(), now.marks.len());
+        // A whole library can arrive at once, or disappear when Find narrows it.
+        // Don't make a change notification for every item in a bulk replacement.
+        if (had == 0 && has > MANY) || had > has + MANY {
+            drop(now);
+            return self.notify.reset();
+        }
         let changed: Vec<usize> = (0..had.min(has)).filter(|&i| !now.same(i, &old, i)).collect();
         drop(now);
         changed.into_iter().for_each(|i| self.notify.row_changed(i));
@@ -243,7 +264,7 @@ impl SongRows {
             // destination, and animating at creation would replay the shuffle as the list scrolls.
             if gone.is_empty() && come == 0 && rows.marks.iter().any(|r| r.shift != 0) {
                 self.rows.replace(old);
-                return self.renew(rows);
+                return self.put(rows);
             }
             return whole(rows);
         }
@@ -354,6 +375,24 @@ mod tests {
         session.restore_all();
         queue.settle(rows());
         assert_eq!(queue.marks().iter().filter(|m| m.fresh).map(|m| m.index).collect::<Vec<_>>(), [index]);
+    }
+
+    #[test]
+    fn a_removal_matches_the_surviving_suffix_including_repeated_ids() {
+        let rows = |songs: &[(&str, &str)]| {
+            let marks = (0..songs.len()).map(|i| Mark { index: i as u32, ..Default::default() }).collect();
+            let songs = songs.iter().map(|&(source, id)| Song { source: Some(source.into()), id: id.into(), ..Default::default() });
+            Rows { songs: Songs::Listed(Rc::new(songs.collect())), marks }
+        };
+        let (a, b, other) = (("one", "a"), ("one", "b"), ("two", "a"));
+        let shown = SongRows::new(rows(&[other, a, b, a]));
+        let shifts = || shown.marks().iter().map(|m| m.shift).collect::<Vec<_>>();
+        shown.put(rows(&[other, b, a]));
+        assert_eq!(shifts(), [0, 1, 1]);
+        shown.put(rows(&[other, b, a]));
+        assert_eq!(shifts(), [0, 0, 0]);
+        shown.put(rows(&[a, b]));
+        assert_eq!(shifts(), [0, 0], "a replacement is not a removal");
     }
 
     /// A page added to the list shown moves no song already in it: each keeps its words where they are.
