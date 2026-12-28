@@ -20,7 +20,7 @@
 //! [`Paint`] decides the output: RGBA rows ([`Rgba`]) or a platform picture (Android Bitmaps).
 
 use std::collections::hash_map::Entry;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::future::Future;
 use std::panic::{self, AssertUnwindSafe};
@@ -314,14 +314,14 @@ enum FlightState {
     /// A fetch thread took it.
     Fetching,
     /// Fetched, in the queue for a worker to decode (counted in [`Jobs::fetched`]).
-    Fetched { bytes: Vec<u8> },
+    Fetched { bytes: Vec<u8>, previous: bool },
 }
 
 /// What a worker does with a flight it took.
 enum Work {
     /// Reads the kept file at `url`, or hands the flight to a fetch thread.
     Look(String),
-    Decode(Vec<u8>),
+    Decode { bytes: Vec<u8>, previous: bool },
 }
 
 /// Whether workers wait for more covers.
@@ -670,18 +670,38 @@ impl<P: Paint> Loader<P> {
         rx.recv().unwrap_or(Err(Error::Closed))
     }
 
-    /// Reads the raw cover file into `out` on this thread (from disk, or fetched and kept).
+    /// Reads the raw cover file into `out` on this thread. An older download can stand in offline.
     pub fn read(&self, url: &str, out: &mut Vec<u8>) -> Result<(), Error> {
+        match self.read_exact(self.key(url), url, out) {
+            Err(e) if e.unserved() && self.inner.previous(url, out) => Ok(()),
+            result => result,
+        }
+    }
+
+    fn read_exact(&self, key: Key, url: &str, out: &mut Vec<u8>) -> Result<(), Error> {
         let waker = Waker::from(Arc::new(Unpark(thread::current())));
-        self.inner.bytes(Key::of(&self.inner.net, url), url, out, Some(&waker))
+        self.inner.bytes(key, url, out, Some(&waker))
     }
 
     /// Makes the covers at `urls` the ones `owner` (a profile) keeps for its downloads: the others go, and
     /// each not kept yet is, fetched if it is not on this device. On this thread.
     pub fn keep_only(&self, owner: &str, urls: &[String]) {
         let Some(kept) = &self.inner.kept else { return };
-        kept.keep_only(owner, &urls.iter().map(|u| self.key(u)).collect());
-        let missing: Vec<&String> = urls.iter().filter(|url| !is_provider_cover(url) && nori_core::local::cover_path(url).is_none() && !kept.contains(owner, self.key(url))).collect();
+        let missing: Vec<_> = urls.iter().map(String::as_str).filter(|url| !is_provider_cover(url) && nori_core::local::cover_path(url).is_none() && !kept.contains(owner, self.key(url))).collect();
+        self.keep_missing(kept, owner, &missing);
+        // Several versions may have shared a file. Keep it until every replacement is safely written.
+        let mut keys: HashSet<_> = urls.iter().map(|u| self.key(u)).collect();
+        for url in missing {
+            if let Some(old) = Key::previous(&self.inner.net, url) {
+                if !kept.contains(owner, self.key(url)) {
+                    keys.insert(old);
+                }
+            }
+        }
+        kept.keep_only(owner, &keys);
+    }
+
+    fn keep_missing(&self, kept: &KeptCovers, owner: &str, missing: &[&str]) {
         if missing.is_empty() {
             return;
         }
@@ -725,7 +745,7 @@ impl<P: Paint> Loader<P> {
     fn keep(&self, kept: &KeptCovers, owner: &str, url: &str) -> Result<(), Error> {
         let key = self.key(url);
         let mut bytes = Vec::new();
-        self.read(url, &mut bytes)?;
+        self.read_exact(key, url, &mut bytes)?;
         if decode::format(&bytes).is_none() {
             return Err(Error::Decode(decode::Error::Unknown));
         }
@@ -733,13 +753,13 @@ impl<P: Paint> Loader<P> {
     }
 
     /// Reads the raw cover file into `out` from what this device keeps only, for a thread that must not
-    /// wait on the network; on a miss it is warmed for next time and this returns false.
+    /// wait on the network. On a miss, warm it for next time and try an older download.
     pub fn kept(&self, url: &str, out: &mut Vec<u8>) -> bool {
-        let kept = self.inner.bytes(self.key(url), url, out, None).is_ok();
-        if !kept {
-            self.warm(url);
+        if self.inner.bytes(self.key(url), url, out, None).is_ok() {
+            return true;
         }
-        kept
+        self.warm(url);
+        self.inner.previous(url, out)
     }
 
     pub fn paint(&self) -> &P {
@@ -1072,10 +1092,10 @@ impl<P: Paint> Inner<P> {
                         if let Some(f) = jobs.flights.get_mut(&job) {
                             match std::mem::replace(&mut f.state, FlightState::Running) {
                                 FlightState::Queued { url } => break (job, Work::Look(url)),
-                                FlightState::Fetched { bytes } => {
+                                FlightState::Fetched { bytes, previous } => {
                                     jobs.fetched -= 1;
                                     self.room.notify_one();
-                                    break (job, Work::Decode(bytes));
+                                    break (job, Work::Decode { bytes, previous });
                                 }
                                 other => f.state = other,
                             }
@@ -1115,11 +1135,11 @@ impl<P: Paint> Inner<P> {
                     self.warm(key, url, returning);
                     None
                 }
-                (Job::Disk(_), Work::Decode(_)) => None,
+                (Job::Disk(_), Work::Decode { .. }) => None,
                 (Job::Picture(sized) | Job::Kept(sized) | Job::StandIn(sized), Work::Look(url)) => self.look(job, &sized, url, &mut w, returning),
-                (Job::Picture(sized) | Job::Kept(sized) | Job::StandIn(sized), Work::Decode(bytes)) => {
+                (Job::Picture(sized) | Job::Kept(sized) | Job::StandIn(sized), Work::Decode { bytes, previous }) => {
                     w.bytes = bytes;
-                    self.decode(job, &sized, &mut w, None)
+                    self.decode(job, &sized, &mut w, None, previous)
                 }
             }));
             let result = match made {
@@ -1233,6 +1253,8 @@ impl<P: Paint> Inner<P> {
                 }
             };
             let fetched = panic::catch_unwind(AssertUnwindSafe(|| self.fetch(job.key(), &url, &waker))).unwrap_or_else(|p| Err(Error::Panicked(panic_message(&*p))));
+            let mut fallback = Vec::new();
+            let previous = matches!(job, Job::Picture(_)) && fetched.as_ref().is_err_and(Error::unserved) && self.previous(&url, &mut fallback);
             let mut jobs = self.jobs.lock();
             let Some(f) = jobs.flights.get_mut(&job) else { continue };
             let fetched = match fetched {
@@ -1245,6 +1267,7 @@ impl<P: Paint> Inner<P> {
                     continue;
                 }
                 Ok(None) => Err(Error::NoThread),
+                Err(_) if previous => Ok(fallback),
                 Err(e) => Err(e),
             };
             let Some(f) = jobs.flights.get_mut(&job) else { continue };
@@ -1262,7 +1285,7 @@ impl<P: Paint> Inner<P> {
                     let queued = self.enqueue(&mut jobs, job, true);
                     if queued {
                         jobs.fetched += 1;
-                        jobs.flights.get_mut(&job).expect("held under the lock").state = FlightState::Fetched { bytes };
+                        jobs.flights.get_mut(&job).expect("held under the lock").state = FlightState::Fetched { bytes, previous };
                     }
                     drop(jobs);
                     #[cfg(test)]
@@ -1343,8 +1366,9 @@ impl<P: Paint> Inner<P> {
             return Some(Ok(picture));
         }
         match self.bytes(key.key, &url, &mut w.bytes, None) {
-            Ok(()) => self.decode(job, key, w, copy),
+            Ok(()) => self.decode(job, key, w, copy, false),
             Err(Error::NotKept) if matches!(job, Job::Picture(_)) => self.to_fetch(job, url, returning).err().map(Err),
+            Err(Error::NotKept) if self.previous(&url, &mut w.bytes) => self.decode(job, key, w, None, true),
             Err(e) => Some(Err(e)),
         }
     }
@@ -1359,7 +1383,7 @@ impl<P: Paint> Inner<P> {
 
     /// Decodes `w.bytes` for `key`, its tile left in `w` for `copy` to keep where it is worth one. None when
     /// every waiter left, in which case the flight is already ended.
-    fn decode(&self, job: Job, key: &Sized, w: &mut Worker, copy: Option<Key>) -> Option<Result<P::Picture, Error>> {
+    fn decode(&self, job: Job, key: &Sized, w: &mut Worker, copy: Option<Key>, previous: bool) -> Option<Result<P::Picture, Error>> {
         {
             let mut jobs = self.jobs.lock();
             if jobs.flights.get(&job).is_none_or(|f| f.waiters.is_empty()) {
@@ -1376,6 +1400,10 @@ impl<P: Paint> Inner<P> {
             return Some(Ok(picture));
         }
         let key = smaller.as_ref().unwrap_or(key);
+        // A previous download can stand in offline, but must never fill this version's cache entry.
+        if previous {
+            return Some(self.paint.paint(&mut w.decoder, &w.bytes, key.width, key.height).map_err(Error::Decode));
+        }
         let copy = copy.filter(|_| Self::worth_a_copy(&w.bytes, key));
         let painted = match copy {
             Some(copy) => self.paint.paint_tile(&mut w.decoder, &w.bytes, key.width, key.height).map(|(picture, tile)| {
@@ -1398,6 +1426,11 @@ impl<P: Paint> Inner<P> {
                 Err(Error::Decode(e))
             }
         })
+    }
+
+    /// Only download artwork survives under the old, ambiguous key. Never migrate it as an exact match.
+    fn previous(&self, url: &str, out: &mut Vec<u8>) -> bool {
+        self.kept.as_ref().is_some_and(|kept| !is_provider_cover(url) && Key::previous(&self.net, url).is_some_and(|old| kept.read(old, out)))
     }
 
     /// Reads the cover file into `out` from disk (provider covers: memory), or, with a waker to fetch on,

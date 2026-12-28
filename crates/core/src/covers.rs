@@ -346,8 +346,23 @@ impl CoverNet {
 
     /// Feeds the primary host, path and query to `part` without allocating. Only Subsonic covers omit
     /// [`SIGNATURE`] since other sites can use those parameters for the image's version or size.
-    pub fn key_parts(&self, url: &str, mut part: impl FnMut(&[u8])) {
+    pub fn key_parts(&self, url: &str, part: impl FnMut(&[u8])) {
+        self.cover_key(url, false, part);
+    }
+
+    /// Older downloads omitted Subsonic's parameters on every site. Returns true only when that
+    /// key differs from the current one. It can stand in for several versions of a picture.
+    pub fn previous_key_parts(&self, url: &str, part: impl FnMut(&[u8])) -> bool {
+        self.cover_key(url, true, part)
+    }
+
+    fn cover_key(&self, url: &str, previous: bool, mut part: impl FnMut(&[u8])) -> bool {
         let (head, query) = url.split_once('?').unwrap_or((url, ""));
+        let subsonic = head.ends_with("/rest/getCoverArt") || head.ends_with("/rest/getCoverArt.view");
+        let signature = |pair: &str| SIGNATURE.contains(&pair.split_once('=').map_or(pair, |(k, _)| k));
+        if previous && (subsonic || query.is_empty() || !query.split('&').any(signature)) {
+            return false;
+        }
         let (base, path) = match head.find("/rest/") {
             Some(i) => (&head[..i], &head[i..]),
             // Another site's image (a provider's own): its path names it.
@@ -362,14 +377,14 @@ impl CoverNet {
             part(alike.iter().find(|(a, _)| a == host).map_or(host, |(_, p)| p.as_str()).as_bytes());
         }
         part(path.as_bytes());
-        let subsonic = path.ends_with("/rest/getCoverArt") || path.ends_with("/rest/getCoverArt.view");
         for pair in query.split('&').filter(|p| !p.is_empty()) {
-            let name = pair.split_once('=').map_or(pair, |(k, _)| k);
-            if !subsonic || !SIGNATURE.contains(&name) {
-                part(b"&");
-                part(pair.as_bytes());
+            if (subsonic || previous) && signature(pair) {
+                continue;
             }
+            part(b"&");
+            part(pair.as_bytes());
         }
+        true
     }
 
     /// The transport, waiting up to [`TRANSPORT_WAIT`] for [`CoverNet::set_transport`].

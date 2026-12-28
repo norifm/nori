@@ -789,6 +789,47 @@ fn a_downloads_cover_outlives_the_cache_and_the_server() {
     assert!(!loader.kept(PHOTO, &mut bytes), "let go once no download has it");
 }
 
+#[test]
+fn an_old_download_cover_stands_in_until_each_version_is_kept() {
+    let d = dir("keep-versions");
+    let kept = crate::kept::KeptCovers::new(d.path());
+    let urls = [4, 5].map(|v| format!("https://img.example/album.jpg?v={v}&w=1"));
+    // The old key dropped v but kept w.
+    let old = Key::of_address("img.example/album.jpg&w=1");
+    let original = noise(8, 1, false);
+    kept.put("p1", old, &original).unwrap();
+
+    let net = CoverNet::over(Server::new(0));
+    let loader = Loader::new(Config { kept_dir: Some(d.to_path_buf()), ..config(None, 1) }, net.clone());
+    loader.keep_only("p1", &urls);
+    let mut bytes = Vec::new();
+    assert!(loader.kept(&urls[0], &mut bytes));
+    assert_eq!(bytes, original);
+    loader.read(&urls[1], &mut bytes).unwrap();
+    assert_eq!(bytes, original);
+    let shown = loader.load(&urls[0], 8, 8).unwrap();
+    assert_eq!(*shown.pixels, *whole(&original, 8));
+    assert!(!kept.contains("p1", loader.key(&urls[0])));
+
+    // One replacement alone cannot retire the shared file.
+    let other = noise(8, 3, false);
+    kept.put("p1", loader.key(&urls[1]), &other).unwrap();
+    loader.keep_only("p1", &urls);
+    assert!(kept.contains("p1", old));
+    let online = Server::new(200);
+    net.set_transport(online.clone());
+    loader.keep_only("p1", &urls);
+    assert_eq!(online.asked.lock().as_slice(), &urls[..1]);
+    assert!(!kept.contains("p1", old));
+
+    net.set_transport(Server::new(0));
+    assert_eq!(*loader.load(&urls[0], 8, 8).unwrap().pixels, *whole(&online.body.lock(), 8));
+    assert!(loader.kept(&urls[0], &mut bytes));
+    assert_eq!(bytes, *online.body.lock());
+    assert!(loader.kept(&urls[1], &mut bytes));
+    assert_eq!(bytes, other);
+}
+
 /// Painter that panics at width 13.
 struct Fragile;
 
