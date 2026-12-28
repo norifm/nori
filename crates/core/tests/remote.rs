@@ -3339,6 +3339,11 @@ fn a_mirrored_queue_is_cleared_and_put_back_in_its_place() {
     desk.remote.clone().send(phone_id.clone(), Op::Remove { index: 2, rev: m.rev });
     assert_eq!(phone.told(), Op::Remove { index: 2, rev: m.rev });
     phone.core.session.remove(2, 3);
+    let say = || phone.remote.clone().played(Playing { playing: true, position_ms: 5_000, index: None, volume: Some(40), ..Default::default() });
+    say();
+    let shorter = desk.until("the removal", |r| r.active().filter(|m| m.rows.len() == 4));
+    assert!(m.rows[3].sequence.is_some());
+    assert_eq!(shorter.rows[2].sequence, m.rows[3].sequence);
     assert!(!desk.remote.clone().put_back(phone_id.clone(), ItemKey::own("s4")), "only a song taken out from here");
     assert!(!desk.remote.clone().put_back(phone_id.clone(), ItemKey { source: Some("acct2".into()), id: "s3".into() }), "another source's song of the same id");
     assert!(desk.remote.clone().put_back(phone_id.clone(), ItemKey::own("s3")));
@@ -3349,6 +3354,9 @@ fn a_mirrored_queue_is_cleared_and_put_back_in_its_place() {
         }
         op => panic!("{op:?}"),
     }
+    say();
+    let restored = desk.until("the undo", |r| r.active().filter(|m| m.rows.len() == 5));
+    assert_eq!(restored.rows[3].sequence, m.rows[3].sequence);
     assert_eq!(phone.core.session.playlist(|p| p.ids().iter().map(|k| k.id.clone()).collect::<Vec<_>>()), ["s1", "s2", "s3", "s4", "s5"]);
     assert!(!desk.remote.clone().put_back(phone_id.clone(), ItemKey::own("s3")), "put back once");
 
@@ -4372,10 +4380,10 @@ fn an_edit_of_a_mirrored_queue_is_told_alone() {
         let desk_id = desk.remote.id();
         phone.until("the desk", |r| r.devices().into_iter().find(|d| d.id == desk_id && d.nearby == at_door).and_then(|d| d.state));
         phone.remote.clone().pick(Some(desk_id.clone()));
-        let there = || desk.core.session.playlist(|p| (p.rev(), p.play_order().map(|i| (i as u32, p.ids()[i].id.clone(), p.ids()[i].source.clone())).collect::<Vec<_>>()));
+        let there = || desk.core.session.playlist(|p| (p.rev(), p.play_order().map(|i| (i as u32, p.ids()[i].id.clone(), p.ids()[i].source.clone(), Some(p.seqs()[i]))).collect::<Vec<_>>()));
         let same = |what: &str| {
             let (rev, rows) = there();
-            phone.until(what, |r| r.active().filter(|m| m.rev == rev && m.rows.iter().map(|r| (r.index, r.song.id.clone(), r.song.source.clone())).eq(rows.iter().cloned())));
+            phone.until(what, |r| r.active().filter(|m| m.rev == rev && m.rows.iter().map(|r| (r.index, r.song.id.clone(), r.song.source.clone(), r.sequence)).eq(rows.iter().cloned())));
             relay.sim.settle();
         };
         same("the whole queue");

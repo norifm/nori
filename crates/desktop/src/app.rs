@@ -2820,7 +2820,11 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
         a.follow();
     });
     on!(ui.on_lyric_tapped, h, |a, line| a.lyric_tapped(line));
-    on!(ui.on_jump, h, |a, i| a.on_session(|s| s.jump(i.max(0) as usize)));
+    on!(ui.on_jump, h, |a, i| {
+        if let Some(index) = a.queue_index(i) {
+            a.on_session(|s| s.jump(index));
+        }
+    });
     on!(ui.on_seek_by, h, |a, ms| {
         if a.session.is_some() {
             a.seek_to((a.position_now() + ms as i64).max(0));
@@ -3189,10 +3193,16 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_downloads_retry_all, h, |a| a.on_session(|s| s.downloads_retry_failed()));
     on!(ui.on_download_line_act, h, |a, at, retry| a.download_line_act(at, retry));
     on!(ui.on_share_made, h, |a| a.share_made());
-    on!(ui.on_remove_queued, h, |a, i| a.remove_queued(i.max(0) as usize));
+    on!(ui.on_remove_queued, h, |a, i| {
+        if let Some(index) = a.queue_index(i) {
+            a.remove_queued(index);
+        }
+    });
     on!(ui.on_move_queued, h, |a, from, to| {
-        a.on_session(|s| s.move_song(from.max(0) as usize, to.max(0) as usize));
-        a.follow();
+        if let (Some(from), Some(to)) = (a.queue_index(from), a.queue_index(to)) {
+            a.on_session(|s| s.move_song(from, to));
+            a.follow();
+        }
     });
     on!(ui.on_undo_removed, h, |a| {
         match a.taken.take() {
@@ -10201,20 +10211,21 @@ impl App {
 
     /// Shows `rows` in the queue: leaving rows fold away first, then the list settles.
     fn queue_shown(&mut self, rows: Rows) {
-        if let Some(next) = self.queue_next.take() {
-            self.queue_settle(next);
-        }
-        self.queue_timer.stop();
-        let keep: HashSet<u32> = rows.marks.iter().map(|r| r.index).collect();
         let shown = self.queue_rows.row_count();
-        let gone: Vec<usize> = self.queue_rows.marks().iter().enumerate().filter(|(_, r)| !keep.contains(&r.index)).map(|(i, _)| i).collect();
+        let gone = self.queue_rows.leaving(&rows);
         // Many going at once go without folding: marking each as leaving is a change of its own.
         if gone.is_empty() || gone.len() == shown || gone.len() > song_rows::MANY {
+            self.queue_timer.stop();
+            self.queue_next = None;
             self.queue_settle(rows);
             return;
         }
-        self.queue_rows.leave(&gone);
         self.queue_next = Some(rows);
+        // A refresh during a fold should neither cut it short nor restart its timer.
+        if self.queue_timer.running() && gone.iter().all(|&at| self.queue_rows.marks()[at].leaving) {
+            return;
+        }
+        self.queue_rows.leave(&gone);
         let me = self.me.clone();
         self.queue_timer.start(TimerMode::SingleShot, Duration::from_millis(QUEUE_FOLD_MS), move || {
             me.with(|a| {
@@ -10234,14 +10245,25 @@ impl App {
         self.ui().set_queue_playing(playing.map_or(-1, |i| i as i32));
     }
 
+    /// During a fold the list still sends indexes from the previous snapshot.
+    fn queue_index(&self, shown: i32) -> Option<usize> {
+        let index = usize::try_from(shown).ok()?;
+        match &self.queue_next {
+            Some(next) => self.queue_rows.index_after(index, next),
+            None => Some(index),
+        }
+    }
+
     /// Takes the song at list index `index` out of the queue shown (here, or on the device playing), and
     /// offers its undo for a few seconds.
     fn remove_queued(&mut self, index: usize) {
-        let song = self.queue.as_ref().and_then(|q| q.songs.get(index).cloned());
-        let Some(song) = song else { return };
-        // It starts folding away at the click, not once the queue is read again.
-        let at = self.queue_rows.marks().iter().position(|r| r.index as usize == index);
-        self.queue_rows.leave(at.as_slice());
+        let Some(queue) = &self.queue else { return };
+        let Some(song) = queue.songs.get(index).cloned() else { return };
+        // A remote edit can be delayed or refused. Fold only when the player confirms it.
+        if !queue.mirrored && self.queue_next.is_none() {
+            let at = self.queue_rows.marks().iter().position(|r| r.index as usize == index);
+            self.queue_rows.leave(at.as_slice());
+        }
         self.on_session(|s| s.remove(index));
         self.offer_undo(words::removed(&song.title), Taken::Song(nori_core::Keyed::key(&*song)));
     }
@@ -12056,7 +12078,7 @@ impl App {
                 let by = q.by.get(&i).map(SharedString::from).or_else(|| self.unplayable.contains(&s.id).then(|| words::skipped_here().into())).unwrap_or_default();
                 Some(Mark { index: i, playing: at == now, played: at < now, shift, by, ..Default::default() })
             }).collect();
-            let rows = Rows { songs: Songs::Queued(q.songs.clone()), marks };
+            let rows = Rows { songs: Songs::Queued(q.songs.clone(), q.seqs.clone()), marks };
             self.queue_shown(rows);
             let offers = nori_core::menus::queue_actions(q.rows.listable, q.upcoming().count() as u32, self.session.as_ref().is_some_and(|s| s.rules().playlists), ui.global::<crate::Jam>().get_guest());
             ui.set_queue_clearable(offers.contains(&nori_core::menus::QueueAction::Clear));
@@ -17069,6 +17091,46 @@ pub(crate) mod tests {
         assert!(to < 85, "the song should pass the initial viewport, got {to}");
     }
 
+    #[test]
+    fn a_removed_queue_row_stays_folded_when_indexes_change() {
+        let ui = testing_window();
+        ui.set_picks_loaded(true);
+        ui.set_has_song(true);
+        ui.set_inspector(Panel::Queue);
+        let rows = |seqs: Vec<u64>| {
+            let songs = seqs.iter().map(|n| Arc::new(Song { title: format!("Song {n}"), ..Default::default() })).collect();
+            let marks = seqs.iter().enumerate().map(|(i, &seq)| Mark { index: i as u32, playing: seq == 20, played: seq < 20, ..Default::default() }).collect();
+            Rows { songs: Songs::Queued(songs, Arc::new(seqs)), marks }
+        };
+        let queue = SongRows::new(rows((1..=26).collect()));
+        ui.set_queue(ModelRc::from(queue.clone()));
+        ui.set_queue_playing(19);
+        ui.show().unwrap();
+        settled(&ui);
+        settled(&ui);
+        // Scroll back into history, with the current song outside the viewport.
+        let position = slint::LogicalPosition::new(1100.0, 400.0);
+        ui.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled { position, delta_x: 0.0, delta_y: 30_000.0 });
+        settled(&ui);
+        settled(&ui);
+
+        // The click starts the fold. The next snapshot confirms which row left.
+        let next = rows((1..=26).filter(|&n| n != 5).collect());
+        queue.leave(&[4]);
+        queue.leave(&queue.leaving(&next));
+        let frame = |ms| {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(ms));
+            slint::platform::update_timers_and_animations();
+            ui.window().take_snapshot().unwrap()
+        };
+        frame(15);
+        frame(QUEUE_FOLD_MS);
+        queue.settle(next);
+        ui.set_queue_playing(18);
+        let landed = frame(15);
+        assert!(landed.as_bytes() == settled(&ui).as_bytes(), "the next row must not reopen in the removed row's place");
+    }
+
     /// A queue song dragged two rows down glides into its slot, then is moved once; on the frame the list
     /// takes its new order, the rows are already where they end, with nothing sliding back.
     #[test]
@@ -17094,9 +17156,11 @@ pub(crate) mod tests {
         ui.set_shuffle(shuffle);
         // The rows of the songs in `order`: a shuffled queue's keep their list indexes, a list's take their new ones.
         let rows = move |order: Vec<u32>| {
-            let songs = (0..6).map(|i| if shuffle { i } else { order[i as usize] }).map(|n| Song { title: format!("Song {n}"), ..Default::default() }).collect();
+            let list = (0..6).map(|i| if shuffle { i } else { order[i as usize] });
+            let songs = list.clone().map(|n| Arc::new(Song { title: format!("Song {n}"), ..Default::default() })).collect();
             let marks = order.iter().enumerate().map(|(at, &n)| if shuffle { n } else { at as u32 }).map(|index| Mark { index, playing: index == 0, ..Default::default() }).collect();
-            Rows { songs: Songs::Listed(Rc::new(songs)), marks }
+            let seqs = list.map(|n| 1 + u64::from(n)).collect();
+            Rows { songs: Songs::Queued(songs, Arc::new(seqs)), marks }
         };
         let queue = SongRows::new(rows((0..6).collect()));
         ui.set_queue(ModelRc::from(queue.clone()));

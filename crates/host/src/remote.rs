@@ -879,7 +879,7 @@ pub(crate) mod tests {
         let client = nori_core::client::Client::new(core, Arc::new(crate::session::Offline), Default::default());
         let me = nori_core::remote::RemoteMe { name: "Mac".into(), kind: nori_remote::wire::DeviceKind::Desktop };
         let remote = Remote::new(client, me, Arc::new(Nothing), Arc::new(Nothing), None, None);
-        let row = |index: u32, id: &str| MirrorRow { index, song: Song { id: id.into(), duration: 200, ..Default::default() } };
+        let row = |index: u32, id: &str| MirrorRow { index, sequence: Some(10 + u64::from(index)), song: Song { id: id.into(), duration: 200, ..Default::default() } };
         let mirror = Mirror {
             id: "desk".into(),
             name: "Desk".into(),
@@ -942,7 +942,7 @@ pub(crate) mod tests {
         assert_eq!((hearts.len(), hearts[&(None, "c")], hearts[&(None, "a")]), (3, true, false), "the same for a whole list");
         e.rows = {
             let mut rows = e.rows.to_vec();
-            rows.push(MirrorRow { index: 3, song: Song { id: "c".into(), ..Default::default() } });
+            rows.push(MirrorRow { index: 3, sequence: Some(13), song: Song { id: "c".into(), ..Default::default() } });
             rows.into()
         };
         assert_eq!((e.starred(&ItemKey::own("c")), e.hearts()[&(None, "c")]), (Some(true), true), "queued twice, its first row says");

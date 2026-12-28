@@ -16,7 +16,7 @@ use crate::SongRow;
 #[derive(Clone)]
 pub enum Songs {
     Listed(Rc<Vec<Song>>),
-    Queued(Arc<[Arc<Song>]>),
+    Queued(Arc<[Arc<Song>]>, Arc<Vec<u64>>),
 }
 
 impl Default for Songs {
@@ -26,10 +26,18 @@ impl Default for Songs {
 }
 
 impl Songs {
+    // Removing a song renumbers every later index, including in shuffled play order.
+    fn entry(&self, mark: &Mark) -> Entry {
+        if let Songs::Queued(_, seqs) = self {
+            return Entry::Sequence(seqs[mark.index as usize]);
+        }
+        Entry::Index(mark.index)
+    }
+
     fn get(&self, i: usize) -> Option<&Song> {
         match self {
             Songs::Listed(s) => s.get(i),
-            Songs::Queued(s) => s.get(i).map(|s| &**s),
+            Songs::Queued(s, _) => s.get(i).map(|s| &**s),
         }
     }
 }
@@ -58,7 +66,21 @@ pub struct Rows {
     pub marks: Vec<Mark>,
 }
 
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+enum Entry {
+    Sequence(u64),
+    Index(u32),
+}
+
 impl Rows {
+    fn entries(&self) -> impl Iterator<Item = Entry> + '_ {
+        self.marks.iter().map(|m| self.songs.entry(m))
+    }
+
+    fn gone(&self, keep: &HashSet<Entry>) -> Vec<usize> {
+        self.entries().enumerate().filter_map(|(i, entry)| (!keep.contains(&entry)).then_some(i)).collect()
+    }
+
     /// The song of the row at `at`.
     fn song(&self, at: usize) -> Option<&Song> {
         self.songs.get(self.marks.get(at)?.index as usize)
@@ -179,22 +201,35 @@ impl SongRows {
         }
     }
 
+    /// The UI can still show the old indexes while a removal folds.
+    pub fn index_after(&self, index: usize, next: &Rows) -> Option<usize> {
+        let old = self.rows.borrow();
+        let Songs::Queued(_, previous) = &old.songs else { return None };
+        let Songs::Queued(_, current) = &next.songs else { return None };
+        let sequence = previous.get(index)?;
+        current.iter().position(|s| s == sequence)
+    }
+
+    pub fn leaving(&self, next: &Rows) -> Vec<usize> {
+        self.rows.borrow().gone(&next.entries().collect())
+    }
+
     /// Shows `rows` in the list's place: the rows of songs not in it go, new ones come in marked fresh (they
     /// animate open) and the rest stay. A reorder, or more than [`MANY`] rows coming or going, replaces the
     /// whole list.
     pub fn settle(&self, mut rows: Rows) {
         let old = self.rows.take();
-        let keep: HashSet<u32> = rows.marks.iter().map(|r| r.index).collect();
-        let shown: HashMap<u32, usize> = old.marks.iter().enumerate().map(|(at, r)| (r.index, at)).collect();
-        let gone: Vec<usize> = (0..old.marks.len()).filter(|&i| !keep.contains(&old.marks[i].index)).collect();
-        let come = rows.marks.iter().filter(|r| !shown.contains_key(&r.index)).count();
+        let keep = rows.entries().collect();
+        let shown: HashMap<_, _> = old.entries().enumerate().map(|(at, entry)| (entry, at)).collect();
+        let gone = old.gone(&keep);
+        let come = rows.entries().filter(|entry| !shown.contains_key(entry)).count();
         let whole = |rows: Rows| {
             self.rows.replace(rows);
             self.notify.reset();
         };
         if gone.len() + come > MANY {
             for r in &mut rows.marks {
-                r.fresh = shown.get(&r.index).is_some_and(|&at| old.marks[at].fresh);
+                r.fresh = shown.get(&rows.songs.entry(r)).is_some_and(|&at| old.marks[at].fresh);
             }
             return whole(rows);
         }
@@ -202,8 +237,8 @@ impl SongRows {
             return whole(rows);
         }
         // The rows both have, as they stood and as they are to stand.
-        let stayed = old.marks.iter().map(|r| r.index).filter(|i| keep.contains(i));
-        if !stayed.eq(rows.marks.iter().map(|r| r.index).filter(|i| shown.contains_key(i))) {
+        let stayed = old.entries().filter(|i| keep.contains(i));
+        if !stayed.eq(rows.entries().filter(|i| shown.contains_key(i))) {
             // Keep visible delegates alive for a shuffle. A model reset recreates them at their
             // destination, and animating at creation would replay the shuffle as the list scrolls.
             if gone.is_empty() && come == 0 && rows.marks.iter().any(|r| r.shift != 0) {
@@ -215,7 +250,7 @@ impl SongRows {
         let mut changed = Vec::new();
         let mut added = Vec::new();
         for at in 0..rows.marks.len() {
-            match shown.get(&rows.marks[at].index) {
+            match shown.get(&rows.songs.entry(&rows.marks[at])) {
                 Some(&was) => {
                     rows.marks[at].fresh = old.marks[was].fresh;
                     if !rows.same(at, &old, was) {
@@ -294,6 +329,32 @@ impl Model for SongRows {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_removed_copy_folds_and_reopens_in_a_shuffled_queue() {
+        let session = nori_core::queue::Session::default();
+        session.set(vec![nori_core::ItemKey::own("same"); 8], Some(0), true, None);
+        let rows = || {
+            let snapshot = session.view_shared(u64::MAX);
+            let marks = snapshot.view.order.into_iter().map(|index| Mark { index, ..Default::default() }).collect();
+            Rows { songs: Songs::Queued(snapshot.songs.unwrap().into(), snapshot.seqs), marks }
+        };
+        let queue = SongRows::new(rows());
+        let index = queue.marks()[3].index;
+        session.remove(index, index + 1);
+        let next = rows();
+        assert_eq!(queue.leaving(&next), [3]);
+        queue.leave(&[3]);
+        assert_eq!(queue.index_after(index as usize, &next), None);
+        let following = queue.marks()[4].index;
+        assert_eq!(queue.index_after(following as usize, &next), Some(next.marks[3].index as usize));
+        queue.settle(next);
+        assert!(queue.marks().iter().all(|m| !m.leaving && !m.fresh));
+
+        session.restore_all();
+        queue.settle(rows());
+        assert_eq!(queue.marks().iter().filter(|m| m.fresh).map(|m| m.index).collect::<Vec<_>>(), [index]);
+    }
 
     /// A page added to the list shown moves no song already in it: each keeps its words where they are.
     #[test]
