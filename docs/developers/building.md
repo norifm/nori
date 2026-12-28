@@ -28,7 +28,7 @@ Each client needs more. Install only what you build:
 | Desktop and terminal, Windows | The MSVC build tools (Visual Studio's C++ workload) |
 | Desktop and terminal, Linux | The packages below |
 | Web client | The tools in [Build the web client](#build-the-web-client) |
-| iPhone app | macOS, Xcode and XcodeGen (`brew install xcodegen`) |
+| iPhone app | macOS, Xcode and XcodeGen (`brew install xcodegen`), or Docker on Linux |
 | Linux release packages | Docker |
 
 For Android, add the targets and `cargo-ndk`:
@@ -534,7 +534,7 @@ detects the server that `NORI_NAVIDROME_URL` proxies on the page's origin.
 
 ## Build the iPhone app
 
-You need a Mac with Xcode, [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`) and
+On Linux, `tools/iphone.sh ipa` needs only Docker. On a Mac you need Xcode, [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`) and
 the Rust targets `aarch64-apple-ios` and `aarch64-apple-ios-sim`.
 
 ```sh
@@ -996,7 +996,6 @@ The workflows are in `.github/workflows/`:
 | Full release (`release.yml`) | By hand or from Prepare release | Every platform from a chosen revision, published or as an artifact |
 | Nightly (`nightly.yml`) | 02:00 UTC, when master moved | Replaces the `nightly` prerelease with new builds |
 | Desktop and CLI release (`host-release.yml`) | By hand, or from another workflow | The desktop and terminal packages |
-| macOS rendering checks (`macos-render.yml`) | By hand | The desktop's Metal pixel tests, on a Mac runner |
 | Web image (`web.yml`) | Changes to web build inputs on master, or a manual run | The [web image](#web-image) and, on master, the [public player](#publish-the-public-web-player) |
 | Nix (`nix.yml`) | From Checks for flake or Nix packaging changes, or by hand | Evaluates the flake and builds the desktop (without optimizations) and CLI packages in parallel |
 | Caches (`caches.yml`) | After builds of master and `candidate/*`, and every six hours | Removes superseded and unused caches, and prepares the system packages for Checks |
@@ -1013,11 +1012,19 @@ so it stays first.
 
 ### Mac builds
 
-Linux runners compile the Mac clients against the macOS 26 SDK (`tools/host-release/macos-cross.sh`), which
-enables Liquid Glass window controls. One `macos-26` runner then builds the widgets, packages both apps,
-checks them, and runs the Apple Silicon ones. A Mac runner has 7 GB of memory and took twice as long to
-compile them. The `macos_on_linux` option also packages on Linux and uses an older SDK, so those builds
-retain the older window controls.
+GitHub often has no free Mac, so Linux runners build and package the Mac apps, their widgets and the iPhone app.
+They use Linux Swift and Apple's SDKs in one image (`tools/host-release/Dockerfile.macos`). The macOS 26 SDK
+enables Liquid Glass window controls. The build checks each app's files, architecture and signature, but Linux
+can't start the apps or draw with Metal. Before a release, try them on a Mac and in a simulator, and run the
+[Metal tests](testing.md#test-the-desktop-app).
+To make the Linux builds on a Mac, use `--docker-macos` for the Mac apps and
+`NORI_IPHONE_DOCKER=1 tools/iphone.sh ipa` for the iPhone app.
+
+Only Xcode compiles the asset catalog and describes the app's intents to Shortcuts and widgets, so
+`iphone/Compiled` and `macos/Widgets/Metadata.appintents` hold its output. After changing `Assets.xcassets` or an
+intent's name, title or parameters, run `tools/iphone.sh compiled` on a Mac and commit the result. The Linux build
+stops when the intents are out of date.
+SwiftUI's own macros, such as `@Entry` and `#Preview`, also come only with Xcode. Don't use them.
 
 ### Caches
 
@@ -1032,8 +1039,8 @@ each change to a manifest or `Cargo.lock` would otherwise leave another copy of 
 Linux and Windows jobs pack the target directory with a 2 GiB zstd window, so copies of Rust metadata and
 code shared by test executables compress together.
 
-GitHub has few Macs, so pushes and pull requests don't run the `iphone` job. The nightly and release builds
-build the iPhone app; start Checks by hand on a branch to build it there. The `macos-widgets` job leaves a record
+The `iphone` job is slow, so pushes and pull requests don't run it. Start Checks by hand on a branch to run it
+there. The `macos-widgets` job leaves a record
 named after the contents of every file that selects it (`tools/ci_checks.py`). A push or pull request with the same
 files skips the job for a week, so a merge doesn't repeat what its pull request built. Checks started by hand run
 every job.

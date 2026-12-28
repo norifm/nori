@@ -94,6 +94,7 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) launchRoute.value = routeOf(intent)
         if (savedInstanceState == null) linkOpened(intent)
         val islands = dev.nori.music.app.ui.Islands(this)
+        val depth = dev.nori.music.app.ui.SheetDepth(requireNotNull(findViewById(android.R.id.content)))
         // Whether this is a TV, once for the activity's life: the screens adapt to it (LocalTv).
         val tv = dev.nori.music.isTv(this)
         setContent(recomposer) {
@@ -113,6 +114,7 @@ class MainActivity : ComponentActivity() {
                 androidx.compose.ui.platform.LocalResources provides localized.resources,
                 androidx.compose.ui.platform.LocalConfiguration provides localized.resources.configuration,
                 dev.nori.music.app.ui.LocalIslands provides islands,
+                dev.nori.music.app.ui.LocalSheetDepth provides depth,
                 dev.nori.music.app.ui.LocalFirstFrame provides first,
                 dev.nori.music.app.ui.LocalTv provides tv,
             ) {

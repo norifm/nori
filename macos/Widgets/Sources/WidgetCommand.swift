@@ -1,4 +1,8 @@
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+import Crypto
+#endif
 import Foundation
 
 /// Shared by the extension and the desktop's WidgetKit bridge.
@@ -91,6 +95,7 @@ enum WidgetCommand {
         }
     }
 
+#if canImport(Darwin)  // The links' test also runs on Linux, which has other socket types.
     /// Sends a single JSON line command to the running nori desktop app over the container socket.
     @discardableResult
     static func sendCommand(_ payload: [String: Any]) -> Bool {
@@ -137,4 +142,5 @@ enum WidgetCommand {
         let readCount = Darwin.recv(fd, &reply, reply.count, 0)
         return readCount > 0
     }
+#endif
 }

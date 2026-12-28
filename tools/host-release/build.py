@@ -65,7 +65,9 @@ def macos_cross_environment(target):
 def cross_macos(workspace, output, target_platform, jobs, package_only):
     arch = target_platform.split("-", 1)[1]
     target = f"{arch}-apple-darwin"
-    environment = dict(os.environ, RUSTC_WRAPPER="", **macos_cross_environment(target))
+    # The versions rustc targets on a Mac.
+    environment = dict(os.environ, RUSTC_WRAPPER="", MACOSX_DEPLOYMENT_TARGET="11.0" if arch == "aarch64" else "10.12",
+                       **macos_cross_environment(target))
     binaries = Path(environment["CARGO_TARGET_DIR"]) / target / "dist"
     if not package_only:
         run("cargo", "build", "--locked", "--profile", "dist", f"-j{jobs}", "--target", target,
@@ -85,13 +87,12 @@ def test_linux(workspace, jobs, environment):
 def native(workspace, output, target_platform, jobs, test, package_only, target_dir, binaries=None, compile_into=None,
            flatpak="with"):
     """Builds and packages `target_platform` on this worker. `compile_into`: only compiles, cross-compiling a
-    Linux of another architecture or a Mac from Linux, and leaves the binaries there; `binaries`: packages those instead.
+    Linux of another architecture, and leaves the binaries there; `binaries`: packages those instead.
     `flatpak`: "with" the other packages, "without" it, or "only" it (for another architecture too)."""
     system, arch = target_platform.split("-", 1)
     current = {"Darwin": "macos", "Linux": "linux", "Windows": "windows"}[platform.system()]
-    macos_on_linux = system == "macos" and current == "linux" and compile_into is not None
-    cross = macos_on_linux or arch != ARCHES[platform.machine()]
-    if system != current and not macos_on_linux or (system == "linux" and cross and compile_into is None and flatpak != "only"):
+    cross = arch != ARCHES[platform.machine()]
+    if system != current or (system == "linux" and cross and compile_into is None and flatpak != "only"):
         raise SystemExit(f"{target_platform} requires a matching native worker")
     environment = dict(os.environ)
     if system == "windows":
@@ -109,10 +110,6 @@ def native(workspace, output, target_platform, jobs, test, package_only, target_
         environment.update({f"CARGO_TARGET_{variable.upper()}_LINKER": f"{gnu}-gcc", f"CC_{variable}": f"{gnu}-gcc",
                             f"CXX_{variable}": f"{gnu}-g++", "PKG_CONFIG_ALLOW_CROSS": "1",
                             f"PKG_CONFIG_PATH_{variable}": f"/usr/lib/{gnu}/pkgconfig:/usr/share/pkgconfig"})
-    if macos_on_linux:
-        # The versions rustc targets on a Mac.
-        environment.update(macos_cross_environment(target),
-                           MACOSX_DEPLOYMENT_TARGET="11.0" if arch == "aarch64" else "10.12")
     cargo_target = ["--target", target] if target else []
     built = target_dir / target / "dist" if target else target_dir / "dist"
     if not package_only:

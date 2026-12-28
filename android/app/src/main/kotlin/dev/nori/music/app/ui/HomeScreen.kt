@@ -1,5 +1,11 @@
 package dev.nori.music.app.ui
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.ui.zIndex
@@ -32,6 +38,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import kotlinx.coroutines.launch
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -275,6 +282,49 @@ private fun androidx.compose.foundation.layout.BoxScope.RefreshMark(state: PullT
     }
 }
 
+private data class AlbumPrint(val album: Album, val cover: CoverImage)
+
+/** Fade a complete new print over the old one. Fading both layers exposes the page halfway through. */
+@Composable
+private fun HomeAlbumSlot(
+    album: Album,
+    vm: dev.nori.music.app.vm.NoriViewModel,
+    size: androidx.compose.ui.unit.Dp,
+    content: @Composable (Album, String?, Boolean) -> Unit,
+) {
+    val url = vm.cover(album.coverArt, CoverSize.CARD)
+    if (AppMotion.reduce) {
+        content(album, url, true)
+        return
+    }
+    // Own the normal cover request here. A replacement waits for a picture or a missing
+    // result instead of fading through a loading plate. The initial print never waits.
+    val px = with(androidx.compose.ui.platform.LocalDensity.current) { size.roundToPx() }
+    val cover = rememberCover(url, px)
+    val next = remember(album, cover) { AlbumPrint(album, cover) }
+    var last by remember { mutableStateOf(next) }
+    val target = if (cover.image == null && cover.state == CoverImage.LOADING) last else next
+    androidx.compose.runtime.SideEffect { last = target }
+    AnimatedContent(
+        targetState = target,
+        // A play count or a new timestamp alone doesn't change the print.
+        contentKey = { (a, image) -> listOf(a.rowKey, image.url, a.name, a.subtitle, a.isExternal) },
+        transitionSpec = {
+            (fadeIn(tween(220, easing = LinearEasing)) togetherWith ExitTransition.KeepUntilTransitionsFinished).using(null)
+        },
+        label = "Home album",
+    ) { shown ->
+        val current = shown == target
+        // An opaque background replaces the old lettering as well as the cover. Only the new
+        // album takes input, appears in accessibility, or lends its cover to a page transition.
+        Box(Modifier.background(MaterialTheme.colorScheme.background).then(if (current) Modifier else Modifier.clearAndSetSemantics {})) {
+            androidx.compose.runtime.CompositionLocalProvider(LocalShelfCover provides shown.cover) {
+                content(shown.album, shown.cover.url, current)
+            }
+        }
+    }
+}
+
 /** A shelf of album prints under its [title], which opens the whole row ([more], else Home's row [route]). */
 internal fun androidx.compose.foundation.lazy.LazyListScope.shelf(
     title: String,
@@ -289,8 +339,20 @@ internal fun androidx.compose.foundation.lazy.LazyListScope.shelf(
         val nav = LocalNav.current
         Column(itemMotion()) {
             SectionTitle(title, onMore = more ?: { nav.homeRow(route, (vm as? HomeViewModel)?.filteredShelf(route)) }, first = first)
-            LazyRow(Modifier.remoteRestores().bleedsToEdges(), rememberShelfState(albums.firstOrNull()?.id), contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                items(albums, key = { it.rowKey }, contentType = { "album" }) { a -> AlbumCard(a, vm.cover(a.coverArt, CoverSize.CARD), PRINT, { nav.album(a.id, a) }, itemMotion()) }
+            val home = vm is HomeViewModel
+            val state = if (home) rememberLazyListState() else rememberShelfState(albums.firstOrNull()?.id)
+            LazyRow(Modifier.remoteRestores().bleedsToEdges(), state, contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (home) {
+                    // Index keys keep the viewport and each print in place when a new album leads.
+                    items(albums.size, contentType = { "album" }) { index ->
+                        HomeAlbumSlot(albums[index], vm, PRINT) { a, url, current ->
+                            AlbumCard(a, url, PRINT, { nav.album(a.id, a) },
+                                enabled = current, opens = if (current) "album/${a.id}" else null)
+                        }
+                    }
+                } else {
+                    items(albums, key = { it.rowKey }, contentType = { "album" }) { a -> AlbumCard(a, vm.cover(a.coverArt, CoverSize.CARD), PRINT, { nav.album(a.id, a) }, itemMotion()) }
+                }
             }
         }
     }
@@ -473,19 +535,21 @@ private fun androidx.compose.foundation.lazy.LazyListScope.tileShelf(title: Stri
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                gridItems(albums, key = { it.rowKey }, contentType = { "album-tile" }) { a ->
-                    Row(
-                        Modifier.width(220.dp).height(TILE).clip(TILE_SHAPE)
-                            .background(MaterialTheme.colorScheme.surfaceContainer)
-                            .border(hairlineBorder(), TILE_SHAPE)
-                            .combinedClickable(onClick = { nav.album(a.id, a) }, onLongClick = { open(dev.nori.music.app.vm.CardItem.OfAlbum(a)) }),
-                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-                    ) {
-                        // The tile's corners are its cover's and the inset round it.
-                        Cover(vm.cover(a.coverArt, CoverSize.CARD), TILE - TILE_PAD * 2, Modifier.padding(start = TILE_PAD).opensFrom("album/${a.id}", Radius.cover), radius = Radius.cover, mark = a.source)
-                        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                            RemoteLine(a.name, a.isExternal && a.subtitle.isBlank(), color = androidx.compose.ui.graphics.Color.Unspecified, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium))
-                            RemoteLine(a.subtitle, a.isExternal, MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp))
+                items(albums.size, contentType = { "album-tile" }) { index ->
+                    HomeAlbumSlot(albums[index], vm, TILE - TILE_PAD * 2) { a, url, current ->
+                        Row(
+                            Modifier.width(220.dp).height(TILE).clip(TILE_SHAPE)
+                                .background(MaterialTheme.colorScheme.surfaceContainer)
+                                .border(hairlineBorder(), TILE_SHAPE)
+                                .combinedClickable(enabled = current, onClick = { nav.album(a.id, a) }, onLongClick = { open(dev.nori.music.app.vm.CardItem.OfAlbum(a)) }),
+                            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                        ) {
+                            // The tile's corners are its cover's and the inset round it.
+                            Cover(url, TILE - TILE_PAD * 2, Modifier.padding(start = TILE_PAD).opensFrom(if (current) "album/${a.id}" else null, Radius.cover), radius = Radius.cover, mark = a.source)
+                            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                                RemoteLine(a.name, a.isExternal && a.subtitle.isBlank(), color = androidx.compose.ui.graphics.Color.Unspecified, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium))
+                                RemoteLine(a.subtitle, a.isExternal, MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp))
+                            }
                         }
                     }
                 }

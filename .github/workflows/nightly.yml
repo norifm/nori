@@ -1,6 +1,7 @@
 name: Nightly
 # Each night master has moved, one rolling prerelease tagged `nightly` is replaced: the "nori nightly" APK
-# (beside the real app; it updates itself from here), the desktop and terminal packages and the iPhone app.
+# (beside the real app; it updates itself from here), the desktop and terminal packages and the iPhone app. GitHub
+# often has no free Mac, so Linux builds them all (docs/developers/building.md, Mac builds).
 # Its title carries the version nori nightly's updater compares (crates/core/src/update.rs). It stays the
 # first release listed: once another is published, it is made again over the same commit and files.
 on:
@@ -86,27 +87,14 @@ jobs:
           path: nightly/*.apk
           if-no-files-found: error
   iphone:
-    timeout-minutes: 45
+    timeout-minutes: 60
     needs: stamp
     if: needs.stamp.outputs.changed == 'true'
-    runs-on: macos-26
-    env:
-      CARGO_INCREMENTAL: '0'
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - name: Install Rust and XcodeGen
-        run: |
-          rustup update stable --no-self-update
-          rustup default stable
-          rustup target add aarch64-apple-ios
-          brew install --quiet xcodegen
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: iphone-ios
-          cache-bin: false
-          save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: Build the nightly iPhone IPA
         run: |
           tools/bump-version.sh "${{ needs.stamp.outputs.version }}"

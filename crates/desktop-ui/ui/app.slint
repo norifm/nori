@@ -151,10 +151,6 @@ export struct Card {
     playlist-note: string,
     // A playlist of nori's own, kept on this device, its songs from any source.
     mixed: bool,
-    // On a shelf's newer answer: how many places it moved (it slides there from the old one), or that it
-    // is new (it fades in).
-    shift: int,
-    new: bool,
     // A provider's, not in the library yet: the cloud leads its line, as Android's.
     remote: bool,
     // Where it has no picture of its own (a genre, a decade, a playlist without a cover), its albums' covers,
@@ -3320,38 +3316,11 @@ component ResultFace inherits Rectangle {
     if root.dimmed: TouchArea {}
 }
 
-// An item of a Home section that a newer answer moves (`Card::shift`, `Card::new`): one it kept slides from
-// its old place to `at`, its new one, in a section of `rows` to a column, columns `step` apart and rows `drop`
-// apart; a new one fades in. A scroll, which changes `at`, moves nothing. Placed elsewhere (no `at`), it stays.
-component Moving inherits ResultFace {
+component ShelfItem inherits ResultFace {
     in property <Card> card;
+    in property <image> picture;
     in property <int> at: -1;
-    in property <int> rows: 1;
-    in property <length> step;
-    in property <length> drop;
-    // How far it is from where it was.
-    out property <length> dx: (floor(root.from / root.rows) - floor(root.at / root.rows)) * root.step * (1 - root.moved);
-    out property <length> dy: (mod(root.from, root.rows) - mod(root.at, root.rows)) * root.drop * (1 - root.moved);
-    property <int> from: root.at + root.card.shift;
-    property <int> seen: -1;
-    property <float> moved: 1;
-    property <float> shown: 1;
-    property <bool> jump;
-    animate moved { duration: self.jump || Motion.reduced ? 0ms : Motion.move; easing: Curves.move; }
-    animate shown { duration: self.jump || Motion.reduced ? 0ms : Motion.fade-in; easing: Curves.fade-in; }
-    opacity: root.shown * root.strength;
-    changed card => {
-        if root.at >= 0 && root.at == root.seen && (root.card.shift != 0 || root.card.new) {
-            root.jump = true;
-            root.moved = 0;
-            root.shown = root.card.new ? 0 : 1;
-            root.jump = false;
-            root.moved = 1;
-            root.shown = 1;
-        }
-        root.seen = root.at;
-    }
-    init => { root.seen = root.at; }
+    in property <bool> passive;
 }
 
 // Which rows of a long list are drawn, of `length` rows `step` high in a page that scrolls: those between `from`
@@ -3439,8 +3408,7 @@ component SlidingRow inherits Rectangle {
 // it. The pointer over it brings a play button onto the artwork, as Music does. As a `tile` (Home's recent
 // items, as Spotify's) it is a small plate a step above the page: the artwork inset at its start, the words
 // beside it, and the play button at its end.
-component CardView inherits Moving {
-    in property <image> picture;
+component CardView inherits ShelfItem {
     // Chosen with the keys: ringed in the accent.
     in property <bool> picked;
     // The keys' choice is the selected item, for screen readers and the shared checks of every list.
@@ -3499,6 +3467,7 @@ component CardView inherits Moving {
     }
     // A click opens it; a right press opens its menu where it was pressed.
     touch := TouchArea {
+        enabled: !root.passive;
         clicked => { root.open(); }
         pointer-event(e) => {
             if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
@@ -3520,7 +3489,7 @@ component CardView inherits Moving {
         y: root.tile ? 30px : root.side + 26px;
         width: root.words-w - (root.marked && !root.mark-title ? root.mark-space : 0);
         text: root.card.sub;
-        artist: root.card.sub-artist;
+        artist: root.passive ? "" : root.card.sub-artist;
         source: root.card.source;
         color: Theme.dim;
         font-size: 12.5px;
@@ -3553,7 +3522,7 @@ component CardView inherits Moving {
         }
         play-touch := TouchArea {
             mouse-cursor: pointer;
-            enabled: parent.opacity > 0.5;
+            enabled: !root.passive && parent.opacity > 0.5;
             clicked => { root.play(); }
             changed has-hover => { root.on-play = self.has-hover; }
             Tooltip { Hint { label: L10n.t("Play"); } }
@@ -5980,8 +5949,7 @@ component TopResult inherits ResultFace {
 // A song in one of Home's columns, as YouTube Music's quick picks: its artwork, title and artist. A click plays
 // it with the section's songs after it; the pointer over it raises the row and brings a play glyph onto the
 // artwork; a right press opens the song's menu.
-component ShelfSong inherits Moving {
-    in property <image> picture;
+component ShelfSong inherits ShelfItem {
     // Its length at the row's end (none: ""), and that it is the song playing (its title in the accent).
     in property <string> time;
     in property <bool> playing;
@@ -6017,6 +5985,7 @@ component ShelfSong inherits Moving {
         animate background { duration: Motion.reduced || touch.pressed ? 0ms : 140ms; enabled: !Motion.reduced; easing: ease-out; }
     }
     touch := TouchArea {
+        enabled: !root.passive;
         mouse-cursor: pointer;
         clicked => { root.play(); }
         pointer-event(e) => {
@@ -6075,7 +6044,7 @@ component ShelfSong inherits Moving {
         y: 29px;
         width: min(self.preferred-width, root.words-end - self.x);
         text: root.card.sub;
-        artist: root.card.sub-artist;
+        artist: root.passive ? "" : root.card.sub-artist;
         color: Theme.dim;
         font-size: 12.5px;
         overflow: elide;
@@ -6104,6 +6073,59 @@ component ShelfSong inherits Moving {
         play => { root.play(); }
         menu => { return root.menu(); }
         act(kind, id) => { root.act(kind, id); }
+    }
+}
+
+// Fade the old, opaque face over the live one. Fading both independently would let the
+// page show through halfway. Keep the image already drawn, without asking for it again.
+struct ShelfFrame { at: int, card: Card, picture: image }
+component ShelfChange inherits Rectangle {
+    in property <ShelfFrame> frame;
+    in property <ShelfShape> shape;
+    property <ShelfFrame> last;
+    property <ShelfFrame> outgoing;
+    property <float> remaining;
+    property <bool> reset;
+    animate remaining { duration: root.reset || Motion.reduced ? 0ms : 220ms; easing: linear; }
+    init => { root.last = root.frame; }
+    changed frame => {
+        // A column reused by scrolling has a new index. Artwork and metadata can
+        // change without replacing the item, including while a fade is running.
+        if root.last.at != root.frame.at || Motion.reduced {
+            root.reset = true;
+            root.remaining = 0;
+        } else if root.last.card.id != "" && root.frame.card.id != "" &&
+            (root.last.card.id != root.frame.card.id || root.last.card.source != root.frame.card.source || root.last.card.kind != root.frame.card.kind) {
+            root.outgoing = root.last;
+            root.reset = true;
+            root.remaining = 1;
+            root.reset = false;
+            root.remaining = 0;
+        }
+        root.last = root.frame;
+    }
+    property <bool> fading: root.remaining > 0 && !Motion.reduced;
+    changed fading => {
+        if !root.fading { root.outgoing = { at: -1, card: {}, picture: @image-url("") }; }
+    }
+    if root.fading: Rectangle {
+        opacity: root.remaining;
+        background: Theme.ground;
+        if root.shape != ShelfShape.songs: CardView {
+            accessible-role: none;
+            passive: true;
+            side: root.width;
+            tile: root.shape == ShelfShape.tiles;
+            card: root.outgoing.card;
+            round: self.card.kind == 1;
+            picture: root.outgoing.picture;
+        }
+        if root.shape == ShelfShape.songs: ShelfSong {
+            accessible-role: none;
+            passive: true;
+            card: root.outgoing.card;
+            picture: root.outgoing.picture;
+        }
     }
 }
 
@@ -15021,11 +15043,7 @@ export component AppWindow inherits Window {
                                             height: section.band;
                                             for r in self.held: CardView {
                                                 at: cards-column.column * section.rows + r;
-                                                rows: section.rows;
-                                                step: section.step;
-                                                drop: section.drop;
-                                                x: self.dx;
-                                                y: r * section.drop + self.dy;
+                                                y: r * section.drop;
                                                 side: section.side;
                                                 tile: shelf.shape == ShelfShape.tiles;
                                                 card: shelf.cards[self.at];
@@ -15060,6 +15078,10 @@ export component AppWindow inherits Window {
                                                         root.play-album(self.card.id, self.card.source);
                                                     }
                                                 }
+                                                ShelfChange {
+                                                    frame: { at: parent.at, card: parent.card, picture: parent.picture };
+                                                    shape: shelf.shape;
+                                                }
                                             }
                                         }
                                     }
@@ -15076,11 +15098,7 @@ export component AppWindow inherits Window {
                                             height: section.band;
                                             for r in self.held: ShelfSong {
                                                 at: songs-column.column * section.rows + r;
-                                                rows: section.rows;
-                                                step: section.step;
-                                                drop: section.drop;
-                                                x: self.dx;
-                                                y: r * section.drop + self.dy;
+                                                y: r * section.drop;
                                                 width: songs-column.width;
                                                 card: shelf.cards[self.at];
                                                 picture: root.art(self.card.art, 0, root.covers-rev);
@@ -15088,6 +15106,10 @@ export component AppWindow inherits Window {
                                                 play => { root.home-song(index, self.at, -1); }
                                                 menu => { return root.home-song-menu(index, self.at); }
                                                 act(kind, id) => { root.home-song(index, self.at, kind); }
+                                                ShelfChange {
+                                                    frame: { at: parent.at, card: parent.card, picture: parent.picture };
+                                                    shape: shelf.shape;
+                                                }
                                             }
                                         }
                                     }
@@ -15902,11 +15924,7 @@ export component AppWindow inherits Window {
                                             height: all-shelf.band;
                                             for r in self.count: ShelfSong {
                                                 at: all-songs.column * all-shelf.rows + r;
-                                                rows: all-shelf.rows;
-                                                step: all-shelf.step;
-                                                drop: all-shelf.drop;
-                                                x: self.dx;
-                                                y: r * all-shelf.drop + self.dy;
+                                                y: r * all-shelf.drop;
                                                 width: all-songs.width;
                                                 card: shelf.cards[self.at];
                                                 picture: root.art(self.card.art, 0, root.covers-rev);

@@ -1,8 +1,10 @@
 import SwiftUI
 
+private struct SheenRunsKey: EnvironmentKey { static var defaultValue: Bool { false } }
+
 extension EnvironmentValues {
     /// Whether a sketch's plates shimmer.
-    @Entry var sheenRuns = false
+    var sheenRuns: Bool { get { self[SheenRunsKey.self] } set { self[SheenRunsKey.self] = newValue } }
 }
 
 /// Plates where a slow page's items will stand, as the core sketches it (`nori_ios_sketch`), so that nothing moves as

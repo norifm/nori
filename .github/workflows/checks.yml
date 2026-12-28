@@ -400,29 +400,20 @@ jobs:
     needs: changes
     if: contains(fromJSON(needs.changes.outputs.jobs), 'iphone')
     timeout-minutes: 40
-    runs-on: macos-26
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Install Rust and XcodeGen
+      - name: Build the iPhone app and its widgets
+        env:
+          NORI_IPHONE_PROFILE: dev
         run: |
-          rustup update stable --no-self-update
-          rustup default stable
-          rustup target add aarch64-apple-ios-sim
-          brew install --quiet xcodegen
-      - uses: ./.github/actions/cargo-cache
-        with:
-          name: iphone-sim
-      - name: Build iPhone app and widgets for the simulator
-        run: |
-          app=$(tools/iphone.sh sim)
-          test -f "$app/nori"
-          test -f "$app/PlugIns/noriWidgets.appex/noriWidgets"
-      - uses: ./.github/actions/cargo-cache-save
-        with:
-          complete: true
-      # The changes job looks for this before it asks for a Mac again (tools/ci_checks.py).
+          tools/iphone.sh ipa
+          unzip -l build/iphone/*.ipa > contents
+          grep -q ' Payload/nori.app/nori$' contents
+          grep -q ' Payload/nori.app/PlugIns/noriWidgets.appex/noriWidgets$' contents
+      # The changes job looks for this before it runs the job again (tools/ci_checks.py).
       - uses: actions/upload-artifact@v7
         continue-on-error: true
         with:
@@ -434,32 +425,17 @@ jobs:
   macos-widgets:
     needs: changes
     if: contains(fromJSON(needs.changes.outputs.jobs), 'macos-widgets')
-    timeout-minutes: 10
-    runs-on: macos-26
+    timeout-minutes: 20
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Check widget links
+      - name: Check widget links, then build and verify the Mac widgets for arm64 and x86_64
         run: |
-          xcrun swiftc macos/Widgets/{Sources/WidgetCommand,Tests/WidgetLinks}.swift -o "$RUNNER_TEMP/widget-links"
-          "$RUNNER_TEMP/widget-links"
-      - name: Build and verify macOS widgets for arm64 and x86_64
-        run: |
-          for arch in arm64 x86_64; do
-            out="$RUNNER_TEMP/widgets-$arch"
-            python3 macos/Widgets/build.py --output "$out" --version 1.3.5 --arch "$arch"
-            codesign --verify --deep --strict "$out/NoriWidgetHost.app"
-            codesign --verify --strict "$out/libNoriWidgetBridge.dylib"
-            test "$(lipo -archs "$out/NoriWidgetHost.app/Contents/MacOS/NoriWidgetHost")" = "$arch"
-            test "$(lipo -archs "$out/NoriWidgetHost.app/Contents/PlugIns/NoriWidgets.appex/Contents/MacOS/NoriWidgets")" = "$arch"
-            test "$(lipo -archs "$out/libNoriWidgetBridge.dylib")" = "$arch"
-            test -f "$out/NoriWidgetHost.app/Contents/Resources/nori.icns"
-            test -f "$out/NoriWidgetHost.app/Contents/PlugIns/NoriWidgets.appex/Contents/Resources/Fonts/literata.ttf"
-            test -f "$out/NoriWidgetHost.app/Contents/PlugIns/NoriWidgets.appex/Contents/Resources/Fonts/inter.ttf"
-            test -d "$out/NoriWidgetHost.app/Contents/PlugIns/NoriWidgets.appex/Contents/Resources/Metadata.appintents"
-          done
-      # The changes job looks for this before it asks for a Mac again (tools/ci_checks.py).
+          docker build -f tools/host-release/Dockerfile.macos -t nori-macos-build tools/host-release
+          docker run --rm -v "$PWD:/workspace:ro" --workdir /workspace --env HOME=/tmp nori-macos-build macos/Widgets/Tests/check.sh
+      # The changes job looks for this before it runs the job again (tools/ci_checks.py).
       - uses: actions/upload-artifact@v7
         continue-on-error: true
         with:

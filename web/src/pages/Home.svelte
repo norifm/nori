@@ -130,13 +130,13 @@
     {#if s && (s.albums.length || s.playlists.length || s.songs.length)}
       <section class="shelf" data-row={s.row}>
         <SectionTitle title={W.homeRows[s.row] ?? s.row} href={href("row", s.row)} />
-        {#if s.songs.length}<SongShelf songs={s.songs} />{:else}<Cards albums={s.albums} playlists={s.playlists} row />{/if}
+        {#if s.songs.length}<SongShelf songs={s.songs} />{:else}<Cards albums={s.albums} playlists={s.playlists} row stationary />{/if}
       </section>
     {:else if f}
       <section class="shelf" data-feed={at}>
         <SectionTitle title={f.title} href={href("row", `feed-${at}`)} />
         {#if f.songs.length}<SongShelf songs={f.songs} />{/if}
-        {#if f.albums.length || f.artists.length || f.playlists.length}<Cards albums={f.albums} artists={f.artists} playlists={f.playlists} row />{/if}
+        {#if f.albums.length || f.artists.length || f.playlists.length}<Cards albums={f.albums} artists={f.artists} playlists={f.playlists} row stationary />{/if}
       </section>
     {/if}
   {/each}

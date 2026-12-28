@@ -44,10 +44,12 @@ import androidx.compose.material3.SheetValue
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -56,7 +58,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
 import kotlin.math.roundToInt
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -264,6 +268,46 @@ fun AlertCard(
     }
 }
 
+// The activity content holds both Compose and the playback islands. Move their existing parent
+// together. A menu and its replacement can briefly own separate Material windows.
+internal class SheetDepth(private val page: android.view.View) {
+    private val visible = mutableMapOf<Any, Float>()
+
+    fun update(sheet: Any, progress: Float) {
+        if (progress > 0f) visible[sheet] = progress else visible.remove(sheet)
+        val scale = 1f - 0.02f * (visible.values.maxOrNull() ?: 0f)
+        page.scaleX = scale
+        page.scaleY = scale
+    }
+}
+
+internal val LocalSheetDepth = staticCompositionLocalOf<SheetDepth?> { null }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun sheetDepth(state: androidx.compose.material3.SheetState): Modifier {
+    val depth = LocalSheetDepth.current ?: return Modifier
+    if (AppMotion.reduce) return Modifier
+    var bottom by remember(state) { mutableIntStateOf(0) }
+    var travel by remember(state) { mutableIntStateOf(0) }
+    DisposableEffect(depth, state) { onDispose { depth.update(state, 0f) } }
+    // Read the offset only after placement, when Material has installed its anchors.
+    LaunchedEffect(depth, state) {
+        androidx.compose.runtime.snapshotFlow {
+            if (travel == 0) 0f else ((bottom - state.requireOffset()) / travel).coerceIn(0f, 1f)
+        }.collect { depth.update(state, it) }
+    }
+    return Modifier.onGloballyPositioned { sheet ->
+        val window = sheet.findRootCoordinates().size
+        bottom = window.height
+        travel = when {
+            sheet.size.width < window.width -> 0
+            state.hasPartiallyExpandedState -> minOf(sheet.size.height, window.height / 2)
+            else -> sheet.size.height
+        }
+    }
+}
+
 /**
  * A bottom sheet showing [value] while it is not null and its page is on top ([LocalPageOnTop]). Material's
  * sheet slides itself in, and out when it is swiped or its scrim tapped; a sheet whose caller simply stops composing it (a menu item that
@@ -285,6 +329,7 @@ fun <T : Any> NoriSheet(
     SideEffect { if (asked != null && held !== asked) held = asked }
     val shown = asked ?: held ?: return
     val state = rememberModalBottomSheetState(skipPartiallyExpanded)
+    val depth = sheetDepth(state)
     val open = asked != null
     LaunchedEffect(open) {
         withContext(AppMotion) {
@@ -309,7 +354,7 @@ fun <T : Any> NoriSheet(
         // No stretch at a scroller's edge: pulling a sheet closed moves the sheet, not its contents as well.
         CompositionLocalProvider(LocalLook provides look, LocalInSheet provides true, androidx.compose.foundation.LocalOverscrollFactory provides null) {
             ModalBottomSheet(
-                onDismissRequest = { if (live) dismiss() }, sheetState = state,
+                onDismissRequest = { if (live) dismiss() }, sheetState = state, modifier = depth,
                 // A drag while it goes down could pull it back up with nothing to say it is still there.
                 sheetGesturesEnabled = open,
                 shape = SheetShape, containerColor = scheme.surfaceContainer, contentColor = scheme.onSurface,

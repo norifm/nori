@@ -9,9 +9,9 @@ from affected import ALWAYS, CHECKS, READ_BY, affected, workspace
 
 CLIENT_JOBS = {"rust", "clippy", "desktop", "web", "android", "iphone", "windows"}
 ALL = CLIENT_JOBS | {"macos-widgets", "nix"}
-# Macs are scarce: a job whose files all passed before is not run on them again.
+# The Apple apps build slowly: a job whose files all passed before is not run again.
 MAC_JOBS = ("iphone", "macos-widgets")
-# The iPhone app is built nightly and for a release. Pushes and PRs don't wait for a Mac to build it.
+# The iPhone app is built nightly and for a release. Pushes and PRs don't wait for it.
 BY_HAND = {"iphone"}
 
 
@@ -42,7 +42,8 @@ def select(paths, dirs, users):
     if touches("flake.nix", "flake.lock", "packaging/nix/", ".github/workflows/nix.yml", "tools/nix.py"):
         jobs.add("nix")
     fonts = "android/app/src/main/res/font/"
-    if touches("macos/Widgets/", "iphone/Shared/Iconoir.swift", fonts):
+    apple_image = ("tools/host-release/Dockerfile.macos", "tools/host-release/apple")
+    if touches("macos/Widgets/", "iphone/Shared/Iconoir.swift", fonts, *apple_image):
         jobs.add("macos-widgets")
 
     tests = affected(paths, dirs, users)
@@ -78,7 +79,8 @@ def select(paths, dirs, users):
     ):
         jobs.add("android")
     if "nori-ios" in builds or touches(
-        "iphone/", "tools/iphone.sh", "tools/altstore.py", "android/app/src/main/assets/licences/", fonts, *build_tools,
+        "iphone/", "tools/iphone.sh", "tools/altstore.py", "tools/host-release/availability.c",
+        "tools/host-release/iphone", "android/app/src/main/assets/licences/", fonts, *apple_image, *build_tools,
     ):
         jobs.add("iphone")
     return jobs, tests

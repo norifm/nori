@@ -706,6 +706,43 @@ class MacosWidgetPackaging(unittest.TestCase):
             self.assertTrue((bundle / "Contents/Resources/Assets.car").is_file())
             self.assertTrue((bundle / "Contents/Helpers/nori.app/Contents/MacOS/NoriWidgetHost").is_file())
 
+    # The widget builder selects its toolchain when run_path loads it.
+    @patch("platform.system", return_value="Darwin")
+    def test_widget_archives_have_distinct_numeric_bundle_versions(self, _system):
+        app = runpy.run_path(str(ROOT / "tools/host-release/app.py"))
+        widgets = runpy.run_path(str(ROOT / "macos/Widgets/build.py"))
+
+        # Exercise the actual plist writers without compiling or registering an app.
+        def build(args, **kwargs):
+            if args[0] == sys.executable:
+                output = Path(args[args.index("--output") + 1])
+                version = args[args.index("--version") + 1]
+                widgets["build_host"](output, output, "arm64", version, output)
+                (output / "libNoriWidgetBridge.dylib").touch()
+
+        with tempfile.TemporaryDirectory() as temporary, \
+                patch("subprocess.run", side_effect=build), \
+                patch.object(widgets["apple"], "check_intents"), \
+                patch.dict(widgets["build_appex"].__globals__, verify_extension_entrypoint=lambda *_: None):
+            for versions in (("1.4.0-beta.2", "1.4.0-beta.3", "1.4.0", "1.4.1-beta.1"),
+                             ("1.4.0-nightly.202612280200", "1.4.0-nightly.202612290200")):
+                previous = ()
+                for version in versions:
+                    with self.subTest(version=version):
+                        bundle = app["bundle"](Path(sys.executable), Path(temporary), version, "arm64")
+                        host = bundle / "Contents/Helpers/nori.app"
+                        extension = host / "Contents/PlugIns/NoriWidgets.appex"
+                        infos = [plistlib.loads((path / "Contents/Info.plist").read_bytes())
+                                 for path in (bundle, host, extension)]
+                        build_version = infos[0]["CFBundleVersion"]
+                        for info in infos:
+                            self.assertEqual(info["CFBundleShortVersionString"], version.split("-")[0])
+                            self.assertEqual(info["CFBundleVersion"], build_version)
+                        self.assertRegex(build_version, r"^[0-9]{1,4}(?:[.][0-9]{1,2}){0,2}$")
+                        current = tuple(map(int, build_version.split(".")))
+                        self.assertGreater(current, previous)
+                        previous = current
+
     def test_widget_arch_maps_target_and_detects_macho_header(self):
         import struct
         app = runpy.run_path(str(ROOT / "tools/host-release/app.py"))
@@ -718,6 +755,17 @@ class MacosWidgetPackaging(unittest.TestCase):
             self.assertEqual(app["widget_arch"](x64, "x86_64"), "x86_64")
             self.assertEqual(app["widget_arch"](arm), "arm64")
             self.assertEqual(app["widget_arch"](x64), "x86_64")
+
+    def test_compiled_iphone_catalog_is_current(self):
+        with patch.object(sys, "path", [str(ROOT / "tools/host-release"), *sys.path]):
+            iphone = runpy.run_path(str(ROOT / "tools/host-release/iphone.py"))
+        self.assertEqual((ROOT / "iphone/Compiled/catalog.sha256").read_text(), iphone["catalog"](ROOT),
+                         "Assets.xcassets changed: run tools/iphone.sh compiled on a Mac")
+
+    def test_swift_needs_no_macros_of_xcodes(self):
+        for folder in ("iphone", "macos/Widgets/Sources"):
+            for path in (ROOT / folder).rglob("*.swift"):
+                self.assertNotRegex(path.read_text(), r"@Entry\b|#Preview\b", f"{path}: Linux builds this without Xcode")
 
     def test_widget_builder_finds_bundled_fonts_and_icons(self):
         builder = runpy.run_path(str(ROOT / "macos/Widgets/build.py"))

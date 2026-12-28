@@ -27,6 +27,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.graphics.graphicsLayer
@@ -123,19 +124,23 @@ class PageChange(
     /** Started running by itself; a change is run once. */
     internal var ran = false
 
-    /** [over] between the cover it was opened from, on [under], and the whole screen; null when it has none in sight. */
+    /** [over] between the cover it was opened from, on [under], and the whole screen; a detail without artwork starts slightly smaller. */
     internal var zoom by mutableStateOf<PageZoom?>(null)
     /** Whether that cover was looked for: once, when [under] is laid out. */
     internal var sought = false
     /** A swipe on the page holds it, so the page keeps its touches. */
     internal var swiped = false
+    /** A quick second back may start before the page underneath has been placed. */
+    internal var down: Offset? = null
+    internal var pendingFinger = Offset.Unspecified
     /** The page on top is going, whatever is still to be shown of it. */
     internal var gone = false
 }
 
 /**
  * The pages: a page opened from a cover grows out of it and goes back into it, a card held under the finger on the
- * way back ([PageZoom]). Any other page fades in over the one that opened it, as a tab tapped does, with nothing
+ * way back ([PageZoom]). A detail without a visible cover grows as it fades in and follows the same drag back.
+ * Other pages fade in over the one that opened them, as a tab tapped does, with nothing
  * moving, and going back, the two pages cross-fade, each shifting a little the same way (stage.pageShift), neither
  * crossing the screen: run from rest by the back button or key, or held under the finger by a swipe on the page or
  * Android's back gesture from either edge, and, let go, finished or put back. A tab tapped from deep in a stack
@@ -194,8 +199,16 @@ class Pages(private val controller: NavHostController, val navigator: PageNaviga
         c.sought = true
         if (AppMotion.reduce || c.tabbed) return
         val address = c.over.address ?: return
-        val source = on.find(address, if (c.pop) openedAt[c.over.id] else pressed) ?: return
-        c.zoom = PageZoom(on, source, address, size, coversOf(c.over), opening = !c.pop).also { if (!c.pop) openedAt[c.over.id] = it.at }
+        val source = on.find(address, if (c.pop) openedAt[c.over.id] else pressed)
+        val own = coversOf(c.over)
+        if (source == null && !own.bleeds) return
+        c.zoom = PageZoom(on, source, address, size, own, opening = !c.pop).also {
+            if (!c.pop && source != null) openedAt[c.over.id] = it.at
+            c.down?.let { down ->
+                it.take(down, c.side)
+                if (c.pendingFinger.isSpecified) it.follow(c.pendingFinger)
+            }
+        }
     }
 
     /** Held by a finger (a swipe or the back gesture) rather than run by itself. */
@@ -297,10 +310,14 @@ class Pages(private val controller: NavHostController, val navigator: PageNaviga
         }
         navigator.prepare(under)
         held = true
-        val c = PageChange(over = stack.last(), under = under, pop = true, fade = false, start = 0f, side = side)
+        val c = PageChange(over = stack.last(), under = under, pop = true, fade = AppMotion.reduce, start = 0f, side = side)
         c.swiped = !edge
-        if (zoom != null) { c.zoom = zoom; c.sought = true } else seek(c)
-        c.zoom?.take(at, side)
+        c.down = at
+        if (zoom != null) {
+            c.zoom = zoom
+            c.sought = true
+            zoom.take(at, side)
+        } else seek(c)
         changing = c
         shownVersion++
         return true
@@ -311,8 +328,10 @@ class Pages(private val controller: NavHostController, val navigator: PageNaviga
         val c = changing?.takeIf { held } ?: return
         c.offset = x.coerceIn(0f, width)
         // The page under was laid out only now.
-        if (!c.sought) { seek(c); c.zoom?.take(at, c.side) }
-        c.zoom?.follow(at)
+        if (c.sought) c.zoom?.follow(at) else {
+            c.pendingFinger = at
+            seek(c)
+        }
     }
 
     /**
@@ -326,7 +345,6 @@ class Pages(private val controller: NavHostController, val navigator: PageNaviga
         val along = if (flung) maxOf(velocity, FLICK * 2f) else velocity
         val back = commit ?: (along > FLICK || c.offset > width * COMMIT && along > -FLICK)
         c.gone = back
-        c.zoom?.letGo(speed)
         if (c.swiped) { c.swiped = false; shownVersion++ }
         if (back) controller.popBackStack()
         running?.cancel()
@@ -335,6 +353,7 @@ class Pages(private val controller: NavHostController, val navigator: PageNaviga
             if (!c.sought) { withFrameNanos {}; seek(c) }
             val zoom = c.zoom
             if (zoom != null) {
+                zoom.letGo(speed)
                 zoom.fly(into = back)
                 if (changing === c) settle(if (back) c.under else c.over)
             } else if (back) {

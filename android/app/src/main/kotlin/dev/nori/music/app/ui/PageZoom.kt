@@ -53,6 +53,12 @@ internal data class CardPose(val left: Float, val top: Float, val width: Float, 
         abs(melt - other.melt) * 256f,
     )
 
+    /** Without artwork, scale around the card center and let melt fade the whole card. */
+    fun faded(scale: Float): CardPose {
+        val inset = (1f - scale) / 2f
+        return CardPose(left + width * inset, top + height * inset, width * scale, height * scale, 1f)
+    }
+
     companion object {
         val STILL = CardPose(0f, 0f, 0f, 0f, 0f)
     }
@@ -184,19 +190,19 @@ internal class ZoomSource(var address: String, var radius: Dp) : Modifier.Node()
  */
 @Stable
 internal class PageZoom(
-    private val sources: ZoomSources, private var source: ZoomSource, private val address: String, private val page: Size,
+    private val sources: ZoomSources, private var source: ZoomSource?, private val address: String, private val page: Size,
     /** The page's own. */
     private val own: ZoomSources,
     private val opening: Boolean,
 ) {
     private val tall = page.height >= page.width
     private val whole = CardPose(0f, 0f, page.width, page.height, 0f)
-    private var cover: CardPose = coverPose() ?: whole
-    private var corner = source.corner()
+    private var cover: CardPose = coverPose() ?: whole.faded(stage.zoom.under)
+    private var corner = source?.corner() ?: 0f
     private var speed = CardPose.STILL
 
     /** The cover's own picture, drawn over the page by [picture]. */
-    var lent: GraphicsLayer? by mutableStateOf(source.lend())
+    var lent: GraphicsLayer? by mutableStateOf(source?.lend())
         private set
 
     var pose by mutableStateOf(if (opening) cover else whole)
@@ -210,13 +216,13 @@ internal class PageZoom(
     private var finger = Offset.Zero
     private var side = 1f
 
-    private fun coverPose() = sources.page?.let(source::bounds)?.let { CardPose(it, 1f) }
+    private fun coverPose() = sources.page?.let { source?.bounds(it) }?.let { CardPose(it, 1f) }
 
     /** The cover as it is now: its row may have been laid out anew while the page was up. */
     private fun seekCover() {
         coverPose()?.let { cover = it; return }
         val other = sources.find(address, at) ?: return
-        lent?.let(source::giveBack)
+        lent?.let { source?.giveBack(it) }
         source = other
         lent = other.lend()
         corner = other.corner()
@@ -237,7 +243,9 @@ internal class PageZoom(
 
     /** The rest of the way by itself, [into] the cover or back to the whole screen. */
     suspend fun fly(into: Boolean) {
-        val spring = CardSpring(pose, speed, stage.zoom.stiffness, tall, if (into) AHEAD else 1f)
+        val landing = into && source != null
+        val endPose = if (into && !landing) pose.faded(stage.zoom.under) else whole
+        val spring = CardSpring(pose, speed, stage.zoom.stiffness, tall, if (landing) AHEAD else 1f)
         // A page opened is drawn for the first time in this frame and the next, however long they take.
         if (opening && !into) withFrameNanos {}
         var last = withFrameNanos { it }
@@ -247,8 +255,8 @@ internal class PageZoom(
                 // No frame counts for longer than two, so a slow one slows the page down instead of skipping it.
                 t += ((now - last) / 1e9f).coerceIn(0f, 1f / 30)
                 last = now
-                seekCover()
-                val end = if (into) cover else whole
+                if (source != null) seekCover()
+                val end = if (landing) cover else endPose
                 val next = spring.at(end, t)
                 speed = spring.speedAt(end, t)
                 val done = next.off(end) < 1f && speed.off(CardPose.STILL) < 60f
@@ -261,7 +269,7 @@ internal class PageZoom(
 
     /** The cover shows itself again. */
     fun end() {
-        lent?.let(source::giveBack)
+        lent?.let { source?.giveBack(it) }
         lent = null
     }
 
@@ -279,7 +287,8 @@ internal class PageZoom(
         translationX = p.left
         translationY = p.top
         val lifted = smooth((page.width - p.width) / page.width, 0f, 0.06f)
-        val melt = p.melt.coerceIn(0f, 1f)
+        val melt = if (source == null) 0f else p.melt.coerceIn(0f, 1f)
+        if (source == null) alpha = 1f - smooth(p.melt, 0f, 1f)
         val round = stage.zoom.corner.dp.toPx() * lifted * (1f - melt) + corner * melt
         clip = true
         // Never less of the page than the cover's own shape, nor more than there is of it.
@@ -304,7 +313,7 @@ internal class PageZoom(
 
     /** Draws the page under the card: a little smaller while the card covers it, whole once the card is in its cover. */
     fun under(layer: GraphicsLayerScope) {
-        if (sources.bleeds) return
+        if (source == null || sources.bleeds) return
         val scale = stage.zoom.under + (1f - stage.zoom.under) * away()
         layer.scaleX = scale
         layer.scaleY = scale

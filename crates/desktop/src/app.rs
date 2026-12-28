@@ -371,20 +371,10 @@ fn release_shelves(d: &nori_core::ArtistDetail) -> Vec<Shelf> {
     d.groups.iter().map(|g| Shelf { title: words::release_shelf(g).into(), cards: cards(g.albums.iter().filter_map(|&i| d.albums.get(i as usize)).map(card)), loaded: true, ..Default::default() }).collect()
 }
 
-/// `fresh` shelves in `shown`, a page's: as the shelves' newer answer, their cards slide to their places
-/// and the new ones fade in ([`moved`]); `set` takes the page's first.
+/// Update the existing model so each shelf retains its horizontal scroll.
 fn newer_shelves(shown: ModelRc<Shelf>, fresh: Vec<Shelf>, set: impl FnOnce(ModelRc<Shelf>)) {
     match shown.as_any().downcast_ref::<VecModel<Shelf>>().filter(|m| m.row_count() > 0) {
-        Some(m) => {
-            let fresh = fresh
-                .into_iter()
-                .map(|s| {
-                    let old = m.iter().find(|o| o.title == s.title);
-                    Shelf { cards: cards(moved(old.as_ref(), s.cards.iter().collect()).into_iter()), ..s }
-                })
-                .collect();
-            put_shelves(m, fresh);
-        }
+        Some(m) => put_shelves(m, fresh),
         None => set(ModelRc::new(VecModel::from(fresh))),
     }
 }
@@ -1856,8 +1846,8 @@ struct HomeShown {
 
 /// Home's sections in the order woven (`HomeShelves::places`) from `parts`, whose rows are `rows`: a
 /// row's shelf, or a source's own Home shelf as it lists it ([`feed_sections`]). An empty shelf of a
-/// source's own is left out. `shown(at)` is the section shown at `at` now, whose cards stay in place.
-fn home_shown(parts: &HomeParts, rows: &[nori_core::settings::HomeRow], notes: bool, shown: impl Fn(usize) -> Option<Shelf>) -> HomeShown {
+/// source's own is left out.
+fn home_shown(parts: &HomeParts, rows: &[nori_core::settings::HomeRow], notes: bool) -> HomeShown {
     let (row_shelves, feed, places) = parts;
     let mut out = HomeShown { shelves: Vec::new(), songs: Vec::new(), rows: Vec::new() };
     for place in places {
@@ -1871,8 +1861,7 @@ fn home_shown(parts: &HomeParts, rows: &[nori_core::settings::HomeRow], notes: b
             HomePlace::Feed { at } => {
                 let Some(f) = feed.get(at as usize).filter(|f| !(f.songs.is_empty() && f.albums.is_empty() && f.playlists.is_empty() && f.artists.is_empty())) else { continue };
                 for (section, songs, fresh) in feed_sections(f.clone(), notes) {
-                    let old = shown(out.shelves.len()).filter(|o| same_shelf(o, &section));
-                    out.shelves.push(Shelf { cards: cards(moved(old.as_ref(), fresh).into_iter()), ..section });
+                    out.shelves.push(Shelf { cards: cards(fresh.into_iter()), ..section });
                     out.songs.push(songs);
                     out.rows.push(None);
                 }
@@ -4307,7 +4296,7 @@ impl App {
                 songs: vec![Vec::new()],
                 rows: vec![None],
             },
-            (_, parts) => home_shown(parts.as_ref().unwrap_or(&self.home_parts), &self.home_rows, self.root.app.settings.in_effect(|p| p.playlist_notes), |at| self.shelves.row_data(at)),
+            (_, parts) => home_shown(parts.as_ref().unwrap_or(&self.home_parts), &self.home_rows, self.root.app.settings.in_effect(|p| p.playlist_notes)),
         };
         let places = self.shelves.iter().zip(&self.shelf_rows).map(|(s, row)| shown.shelves.iter().zip(&shown.rows).position(|(n, r)| r == row && same_shelf(n, &s))).collect();
         put_shelves(&self.shelves, shown.shelves);
@@ -4794,12 +4783,12 @@ impl App {
                 for ((shelf, row_songs), items) in self.home_parts.0.iter_mut().zip(home.rows) {
                     let Some(items) = items else { continue };
                     let (fresh, songs) = match items {
-                        ShelfItems::Albums { v } => (v.iter().map(album_card).collect(), Vec::new()),
-                        ShelfItems::Playlists { v } => (v.iter().map(|p| playlist_row(p, notes, false)).collect(), Vec::new()),
-                        ShelfItems::Songs { v } => (v.iter().map(song_card).collect(), v),
+                        ShelfItems::Albums { v } => (cards(v.iter().map(album_card)), Vec::new()),
+                        ShelfItems::Playlists { v } => (cards(v.iter().map(|p| playlist_row(p, notes, false))), Vec::new()),
+                        ShelfItems::Songs { v } => (cards(v.iter().map(song_card)), v),
                     };
-                    let old = shelf.clone();
-                    *shelf = Shelf { cards: cards(moved(Some(&old), fresh).into_iter()), loaded: true, ..old };
+                    shelf.cards = fresh;
+                    shelf.loaded = true;
                     *row_songs = songs;
                 }
                 (self.home_parts.1, self.home_parts.2) = (home.feed, home.places);
@@ -12105,23 +12094,6 @@ fn position_shown(ui: &AppWindow, player: Option<&PlayerBar>, position_ms: i32) 
     if let Some(player) = player.filter(|_| !ui.get_full_player()) { player.set_position_ms(position_ms); }
 }
 
-/// `fresh` as shelf `old`'s newer answer: each card's move from its old place and whether it is new, so
-/// the cards it kept slide to their places and the others fade in. A first fill moves nothing.
-fn moved(old: Option<&Shelf>, fresh: Vec<Card>) -> Vec<Card> {
-    let Some(old) = old.filter(|o| o.loaded && o.cards.row_count() > 0) else { return fresh };
-    let key = |c: &Card| format!("{}:{}", c.kind, c.id);
-    let places = nori_core::pages::newer_places(old.cards.iter().map(|c| key(&c)).collect(), fresh.iter().map(key).collect());
-    fresh
-        .into_iter()
-        .zip(places)
-        .enumerate()
-        .map(|(i, (c, from))| match from {
-            Some(from) => Card { shift: from as i32 - i as i32, new: false, ..c },
-            None => Card { shift: 0, new: true, ..c },
-        })
-        .collect()
-}
-
 /// `rows` as a page's newer answer: each song listed before (`places`, by song) slides from where it stood,
 /// each new one fades in.
 fn slid(rows: &mut [Mark], places: &[Option<u32>]) {
@@ -12139,8 +12111,7 @@ fn same_shelf(a: &Shelf, b: &Shelf) -> bool {
     a.title == b.title && a.shape == b.shape
 }
 
-/// Puts `fresh` in `model` row by row, so the shelves already drawn stay and their cards can move; one that
-/// comes or goes between them leaves the others as they are drawn.
+/// Insert or remove shelves without rebuilding neighboring sections.
 fn put_shelves(model: &VecModel<Shelf>, fresh: Vec<Shelf>) {
     let n = fresh.len();
     for (i, shelf) in fresh.iter().enumerate() {
@@ -18892,7 +18863,7 @@ pub(crate) mod tests {
         let rows = [HomeRow::Newest, HomeRow::Recent];
         let feed = nori_core::FeedShelf { title: "Picked".into(), albums: vec![nori_core::Album { id: "a".into(), ..Default::default() }], ..Default::default() };
         let parts: HomeParts = (home_shelves(&rows).into_iter().map(|s| (s, Vec::new())).collect(), vec![feed], vec![HomePlace::Feed { at: 0 }, HomePlace::Row { at: 1 }, HomePlace::Row { at: 0 }]);
-        let shown = home_shown(&parts, &rows, true, |_| None);
+        let shown = home_shown(&parts, &rows, true);
         assert_eq!(shown.rows, [None, Some(HomeRow::Recent), Some(HomeRow::Newest)]);
         assert_eq!(shown.shelves.len(), shown.songs.len());
     }
@@ -19310,44 +19281,93 @@ pub(crate) mod tests {
         assert_eq!(*opened.borrow(), ["0"]);
     }
 
-    /// A shelf's newer answer slides the cards it kept from their old places to their new ones.
     #[test]
-    fn a_shelfs_newer_answer_slides_its_cards_to_their_places() {
-        i_slint_backend_testing::init_no_event_loop();
-        let ui = window();
-        ui.window().set_size(slint::LogicalSize::new(1280.0, 820.0));
+    fn home_shelf_replacements_blend_in_place_and_open_the_new_card() {
+        let ui = shown_window(960.0, 720.0);
         ui.set_view(View::Home);
         ui.set_picks_loaded(true);
-        let shelf = |ids: &[&str], old: Option<&Shelf>| Shelf {
-            loaded: true,
-            cards: cards(moved(old, ids.iter().map(|&id| Card { id: id.into(), ..Default::default() }).collect()).into_iter()),
-            ..Default::default()
-        };
-        let first = shelf(&["a", "b", "c"], None);
-        let shelves = Rc::new(VecModel::from(vec![first.clone()]));
-        ui.set_shelves(ModelRc::from(shelves.clone()));
+        ui.on_art(|id, _, _| {
+            let red = if id == "old" { 220 } else { 20 };
+            let mut pixels = SharedPixelBuffer::<Rgba8Pixel>::new(8, 8);
+            pixels.make_mut_slice().fill(Rgba8Pixel { r: red, g: 80, b: 240 - red, a: 255 });
+            Image::from_rgba8(pixels)
+        });
         let opened = Rc::new(RefCell::new(Vec::new()));
         let seen = opened.clone();
-        ui.on_open_album(move |c| seen.borrow_mut().push(c.id.to_string()));
+        ui.on_open_album(move |card| seen.borrow_mut().push(card.id.to_string()));
+        let seen = opened.clone();
+        ui.on_home_song(move |_, i, _| seen.borrow_mut().push(i.to_string()));
+        let shelves = Rc::new(VecModel::<Shelf>::default());
+        ui.set_shelves(ModelRc::from(shelves.clone()));
         ui.show().unwrap();
-        let wait = |ms| {
+        let advance = |ms| {
             i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(ms));
             slint::platform::update_timers_and_animations();
         };
-        wait(1000);
-        let click = || {
-            let at = slint::LogicalPosition::new(100.0, 250.0);
-            let button = slint::platform::PointerEventButton::Left;
-            ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: at });
-            ui.window().dispatch_event(slint::platform::WindowEvent::PointerPressed { position: at, button });
-            ui.window().dispatch_event(slint::platform::WindowEvent::PointerReleased { position: at, button });
+        for shape in [ShelfShape::Cards, ShelfShape::Tiles, ShelfShape::Songs] {
+            let replace = |id: &str| {
+                let cards = cards([id, "old", "old"].into_iter().map(|name| Card { id: name.into(), art: name.into(), ..Default::default() }));
+                put_shelves(&shelves, vec![Shelf { shape, cards, loaded: true, ..Default::default() }]);
+                advance(0);
+            };
+            ui.global::<Motion>().set_reduced(false);
+            replace("old");
+            settle_home();
+            let positions = items(&ui, shape);
+            let (x, y, _, _) = positions[0];
+            let sample = || pixel(&ui, x + 24.0, y + 24.0);
+            assert_eq!(sample().r, 220);
+            replace("new");
+            assert_eq!(sample().r, 220);
+            advance(50);
+            // A repeated answer during the transition must not restart it.
+            replace("new");
+            advance(60);
+            let mid = sample();
+            assert!(mid.r.abs_diff(120) <= 2 && mid.b.abs_diff(120) <= 2 && mid.g.abs_diff(80) <= 2, "{shape:?}: {mid:?}");
+            let (sx, sy, _, _) = positions[1];
+            assert_eq!(pixel(&ui, sx + 24.0, sy + 24.0).r, 220);
+            press(ui.window(), x + 24.0, y + 24.0, slint::platform::PointerEventButton::Left);
+            let want = if shape == ShelfShape::Songs { "0" } else { "new" };
+            assert_eq!(opened.borrow_mut().pop().as_deref(), Some(want));
+            ui.window().dispatch_event(slint::platform::WindowEvent::PointerExited);
+            settle_home();
+            assert_eq!(sample().r, 20);
+            assert_eq!(items(&ui, shape), positions);
+            ui.global::<Motion>().set_reduced(true);
+            replace("old");
+            assert_eq!(sample().r, 220);
+        }
+    }
+
+    #[test]
+    fn a_scrolled_shelf_keeps_its_keyboard_slot_across_refreshes() {
+        i_slint_backend_testing::init_no_event_loop();
+        let (ui, shelves) = home_section(1024.0, ShelfShape::Cards, Some(12));
+        let pick = ui.global::<crate::KeyPick>();
+        pick.set_section(1);
+        pick.set_at(8);
+        slint::platform::update_timers_and_animations();
+        settle_home();
+        let selected = || {
+            i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "CardView")
+                .find(|e| e.accessible_item_selected() == Some(true))
+                .expect("the selected card scrolled into view")
+                .absolute_position()
         };
-        shelves.set_row_data(0, shelf(&["x", "b", "a"], Some(&first)));
-        wait(16);
-        click();
-        wait(1000);
-        click();
-        assert_eq!(*opened.borrow(), ["a", "x"]);
+        let before = selected();
+        assert!((0.0..1024.0).contains(&before.x));
+        let first = shelves.row_data(0).unwrap();
+        let fresh = cards(first.cards.iter().collect::<Vec<_>>().into_iter().rev());
+        for shelf in [Shelf { cards: fresh, ..first.clone() }, first] {
+            put_shelves(&shelves, vec![shelf]);
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(100));
+            slint::platform::update_timers_and_animations();
+            assert_eq!(selected(), before);
+            settle_home();
+            assert_eq!(pick.get_at(), 8);
+            assert_eq!(selected(), before);
+        }
     }
 
     /// A feed's shelf is its songs, then the rest of it under their one title; an empty part is no section.
@@ -19645,58 +19665,6 @@ pub(crate) mod tests {
         let mut first: Vec<Mark> = (0..2).map(row).collect();
         slid(&mut first, &[]);
         assert!(first.iter().all(|r| r.shift == 0 && !r.new), "a first answer moves nothing");
-    }
-
-    #[test]
-    fn a_sections_newer_answer_slides_cards_tiles_and_songs_to_their_places() {
-        i_slint_backend_testing::init_no_event_loop();
-        for shape in [ShelfShape::Cards, ShelfShape::Tiles, ShelfShape::Songs] {
-            let (ui, shelves) = home_section(1280.0, shape, Some(3));
-            let kind = if shape == ShelfShape::Songs { 3 } else { 0 };
-            let first = shelves.row_data(0).unwrap();
-            let fresh = moved(Some(&first), ["2", "1", "0"].iter().map(|&id| Card { id: id.into(), kind, ..Default::default() }).collect());
-            let seen = Rc::new(RefCell::new(Vec::new()));
-            let s = seen.clone();
-            ui.on_open_album(move |c| s.borrow_mut().push(c.id.to_string()));
-            let s = seen.clone();
-            ui.on_home_song(move |_, i, _| s.borrow_mut().push(i.to_string()));
-            let v = items(&ui, shape);
-            let at = slint::LogicalPosition::new(v[0].0 + v[0].2 - 8.0, v[0].1 + v[0].3 / 2.0);
-            let click = || {
-                let button = slint::platform::PointerEventButton::Left;
-                ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: at });
-                ui.window().dispatch_event(slint::platform::WindowEvent::PointerPressed { position: at, button });
-                ui.window().dispatch_event(slint::platform::WindowEvent::PointerReleased { position: at, button });
-            };
-            // Follow the item now first, from its old slot across columns or up the song list.
-            let name = if shape == ShelfShape::Songs { "ShelfSong" } else { "CardView" };
-            let position = || {
-                let p = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, name).next().unwrap().absolute_position();
-                if shape == ShelfShape::Songs { p.y } else { p.x }
-            };
-            let target = position();
-            shelves.set_row_data(0, Shelf { cards: cards(fresh.into_iter()), ..first });
-            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(16));
-            slint::platform::update_timers_and_animations();
-            click();
-            let mut path = vec![position()];
-            for _ in 0..nori_core::stage::stage().move_ms / 16 + 2 {
-                i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(16));
-                slint::platform::update_timers_and_animations();
-                path.push(position());
-            }
-            settle_home();
-            path.push(position());
-            assert!(path[0] > path[4] && path[4] > target, "{shape:?} {path:?}");
-            let max_step = (path[0] - target) / 3.0;
-            assert!(path.windows(2).all(|p| (-0.01..max_step).contains(&(p[0] - p[1]))), "{shape:?} {path:?}");
-            assert_eq!(path.last(), Some(&target), "{shape:?} {path:?}");
-            click();
-            // The first place holds the old first item as it leaves, then the new one: the album "0" and then
-            // "2", or the song now third (index 2) and then the first.
-            let want = if shape == ShelfShape::Songs { ["2", "0"] } else { ["0", "2"] };
-            assert_eq!(*seen.borrow(), want, "{shape:?}");
-        }
     }
 
     #[test]
