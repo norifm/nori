@@ -1782,6 +1782,7 @@ pub struct Analyses {
 /// A song measured as it came whose ends are read elsewhere.
 struct Reading {
     id: ItemKey,
+    request: u64,
     core: Arc<Core>,
     measured: Measured,
     intro: Option<beats::EndRead>,
@@ -1791,8 +1792,11 @@ struct Reading {
 /// Songs being read elsewhere kept at once, each about a megabyte. One dropped is listened to again.
 const READING_KEPT: usize = 4;
 
-/// Given the ends of a song the rhythm model is to read; it answers with [`Analyses::end_read`].
-pub type EndsReader = Box<dyn Fn(&ItemKey, Vec<beats::Cut>) + Send + Sync>;
+/// The web worker can outlive the profile, and the same song can be handed over again.
+static NEXT_READING: AtomicU64 = AtomicU64::new(0);
+
+/// Given the song, request number and cuts. Answer each cut with its request number in [`Analyses::end_read`].
+pub type EndsReader = Box<dyn Fn(&ItemKey, u64, Vec<beats::Cut>) + Send + Sync>;
 
 impl Analyses {
     /// Over the profile `client` gives at each use (a profile switch replaces it).
@@ -1843,10 +1847,10 @@ impl Analyses {
         self.reader.get().is_some() && !self.no_reader.load(Ordering::Relaxed) && core.session.settings.with_effective(|p| p.auto_mix.on()).unwrap_or(false)
     }
 
-    /// What the reader ([`Analyses::read_ends_by`]) found at `end` of `id`; stored once it has read both.
-    pub fn end_read(&self, id: &ItemKey, end: MixEnd, read: beats::EndRead) {
+    /// What the reader ([`Analyses::read_ends_by`]) found at one end. Store once it has read both.
+    pub fn end_read(&self, request: u64, end: MixEnd, read: beats::EndRead) {
         let mut reading = self.reading.lock();
-        let Some(at) = reading.iter().position(|r| r.id == *id) else { return };
+        let Some(at) = reading.iter().position(|r| r.request == request) else { return };
         match end {
             MixEnd::Intro => reading[at].intro = Some(read),
             MixEnd::Outro => reading[at].outro = Some(read),
@@ -1854,9 +1858,9 @@ impl Analyses {
         if reading[at].intro.is_none() || reading[at].outro.is_none() {
             return;
         }
-        let Reading { core, measured, intro, outro, .. } = reading.remove(at);
+        let Reading { id, core, measured, intro, outro, .. } = reading.remove(at);
         drop(reading);
-        if core.analysis_read(id, measured, &intro.unwrap_or_default(), &outro.unwrap_or_default()).is_ok() {
+        if let Ok(Some(_)) = core.analysis_read(&id, measured, &intro.unwrap_or_default(), &outro.unwrap_or_default()) {
             self.read.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -1876,13 +1880,14 @@ impl Analyses {
         if reading.len() == READING_KEPT {
             reading.remove(0);
         }
-        reading.push(Reading { id: id.clone(), core: core.clone(), intro: short(MixEnd::Intro), outro: short(MixEnd::Outro), measured });
+        let request = NEXT_READING.fetch_add(1, Ordering::Relaxed);
+        reading.push(Reading { id: id.clone(), request, core: core.clone(), intro: short(MixEnd::Intro), outro: short(MixEnd::Outro), measured });
         drop(reading);
         if cuts.is_empty() {
             // Stored as it is, or the song would come for its ends at every play.
-            self.end_read(id, MixEnd::Intro, beats::EndRead::default());
+            self.end_read(request, MixEnd::Intro, beats::EndRead::default());
         } else {
-            read(id, cuts);
+            read(id, request, cuts);
         }
     }
 

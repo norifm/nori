@@ -208,8 +208,15 @@ impl Core {
 
     /// [`Core::analysis_finish`], for a song whose ends the rhythm model reads next.
     pub fn analysis_measure(&self, song_id: &ItemKey, a: Analyzer) -> Result<Option<Measured>> {
-        let expected_ms = self.session.store(|s| s.song(song_id).map_or(0, |song| song.duration as i64 * 1000));
-        self.store_measurement(song_id, a, expected_ms)
+        self.store_measurement(song_id, a, 0)
+    }
+
+    /// Check under the database lock, after any slow analysis or model work. A replacement
+    /// measured in the meantime must keep its row and vocal curve.
+    fn recording_length(&self, id: &ItemKey, measured_ms: i64, fallback_ms: i64) -> Option<i64> {
+        let current = self.session.store(|s| s.song(id).map(|song| song.duration as i64 * 1000));
+        let expected = current.filter(|&ms| ms > 0).unwrap_or(fallback_ms);
+        plan::matches_duration(measured_ms, expected).then_some(expected)
     }
 
     fn store_measurement(&self, song_id: &ItemKey, mut a: Analyzer, expected_ms: i64) -> Result<Option<Measured>> {
@@ -220,7 +227,11 @@ impl Core {
         let features = a.take_features();
         let (track, curve) = measure(&song_id.id, &features);
         let track = self.session.planner.refined(song_id, track);
-        let track = put_finished(&db.lock(), track, &curve, expected_ms)?;
+        let track = {
+            let c = db.lock();
+            let Some(ms) = self.recording_length(song_id, track.duration_ms, expected_ms) else { return Ok(None) };
+            put_finished(&c, track, &curve, ms)?
+        };
         self.session.planner.analyses_changed();
         Ok(Some(Measured { track, features }))
     }
@@ -255,12 +266,18 @@ impl Core {
     }
 
     /// Stores the analysis of a song just measured by what the rhythm model read of its ends, which a plan waits for even
-    /// where the model was sure of nothing. Returns it as stored; None without the song's database.
+    /// where the model was sure of nothing. None if the database is gone or the recording changed.
     pub fn analysis_read(&self, song_id: &ItemKey, measured: Measured, intro: &EndRead, outro: &EndRead) -> Result<Option<TrackAnalysis>> {
         let Some(db) = self.rows(&song_id.source) else { return Ok(None) };
         let track = nori_automix::finish_read(&song_id.id, measured.features, intro, outro);
         let track = self.session.planner.refined(song_id, track);
-        put(&db.lock(), &track)?;
+        {
+            let c = db.lock();
+            if self.recording_length(song_id, track.duration_ms, 0).is_none() {
+                return Ok(None);
+            }
+            put(&c, &track)?;
+        }
         self.session.planner.analyses_changed();
         Ok(Some(track))
     }

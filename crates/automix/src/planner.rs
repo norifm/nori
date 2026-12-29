@@ -500,7 +500,15 @@ impl Planner {
         };
         let (track, curve) = super::store::measure(&f.song_id.id, &features);
         let track = self.refined(&f.song_id, track);
-        let stored = super::store::put_finished(&db.lock(), track, &curve, expected_ms);
+        let stored = {
+            let c = db.lock();
+            // The queue may have replaced this recording while the measurement was finishing.
+            let current_ms = self.state.lock().duration_of(&f.song_id);
+            if !matches_duration(track.duration_ms, current_ms) {
+                return;
+            }
+            super::store::put_finished(&c, track, &curve, if current_ms > 0 { current_ms } else { expected_ms })
+        };
         let a = match stored {
             Ok(a) => a,
             Err(e) => {

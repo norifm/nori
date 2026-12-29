@@ -103,6 +103,34 @@ fn what_the_model_read_stays() {
 }
 
 #[test]
+fn delayed_analysis_cannot_replace_a_shorter_recording() {
+    let core = Core::new(String::new(), "t".into(), Default::default()).unwrap();
+    let id = ItemKey::own("s");
+    let song = Synth::new(120.0);
+    let samples = song.render();
+    let stream = |seconds: u32| {
+        let mut stream = AnalysisStream::new(song.rate, 1, seconds as u64 * 1000);
+        stream.feed_f32(&samples[..(seconds * song.rate) as usize]);
+        stream
+    };
+    let requeue = |duration| {
+        core.session.register(vec![crate::Song { id: id.id.clone(), duration, ..Default::default() }]);
+        core.session.set(vec![id.clone()], Some(0), false, None);
+        assert!(core.session.window());
+    };
+    requeue(60);
+    let old = core.analysis_finish_whole(&id, stream(60), 60_000).unwrap().unwrap();
+    let arriving = stream(60);
+    requeue(32);
+    let new = core.analysis_finish_whole(&id, stream(32), 32_000).unwrap().unwrap();
+    assert!(core.analysis_read(&id, old, &EndRead::default(), &EndRead::default()).unwrap().is_none());
+    assert!(core.analysis_finish_whole(&id, arriving, 60_000).unwrap().is_none());
+    assert_eq!(core.analysis_get(id.clone()).unwrap(), Some(new.track));
+    assert!((core.analysis_voice(&id).unwrap().unwrap().seconds() - 32.0).abs() < 0.5);
+    assert_eq!(core.session.planner.wants_analysis(&id), None);
+}
+
+#[test]
 fn downloads_are_offered_an_analysis_when_automix_turns_on_and_once_per_version() {
     use crate::settings::AutoMixMode::{Dj, Off, Smooth};
     let dir = nori_testdir::TempDir::new("analysis-offer");
