@@ -2,6 +2,8 @@
 //! around them (nori-library's `mixes::radio`). The profile's source says what is like a seed, and
 //! with the `similarListenBrainz` switch ListenBrainz does too, from what people listen to together.
 
+mod up_next;
+
 use std::collections::{HashMap, HashSet};
 
 use futures_util::future::{join, join_all};
@@ -40,9 +42,10 @@ pub(crate) enum Seed {
 
 /// Discover learns artists. Radio and autofill also draw from similar songs.
 #[derive(Clone, Copy)]
-enum Similarity {
+enum Similarity<'a> {
     ArtistsOnly,
     ArtistsAndSongs,
+    UpNext { count: usize, left_out: &'a HashSet<ItemKey> },
 }
 
 /// What the sources said is like one seed.
@@ -55,7 +58,7 @@ struct Said {
     failed: Option<NetError>,
     /// ListenBrainz's artists, by name, with its score.
     heard_artists: Vec<(String, f64)>,
-    heard_songs: Vec<Recording>,
+    heard_songs: Vec<HeardRecording>,
 }
 
 /// A match `acr-lookup` found for an artist and title.
@@ -77,6 +80,7 @@ struct HeardRecording {
     recording_mbid: String,
     recording_name: String,
     artist_credit_name: String,
+    score: Option<f64>,
 }
 
 impl Client {
@@ -84,8 +88,15 @@ impl Client {
     /// songs, the latest last) not so soon again; only songs `allowed`. A source's failure
     /// only when nothing could be drawn.
     pub(crate) async fn near(&self, seeds: &[Seed], count: usize, left_out: &HashSet<ItemKey>, tail: &[Song], allowed: impl Fn(&Song) -> bool) -> NetResult<Vec<Song>> {
-        let listenbrainz = self.settings().in_effect(|p| p.similar_listenbrainz && p.third_party_lookups);
-        let said = join_all(seeds.iter().map(|s| self.like(s, Similarity::ArtistsAndSongs, listenbrainz))).await;
+        let (listenbrainz, taste) = self.settings().in_effect(|p| (p.similar_listenbrainz && p.third_party_lookups, p.taste_model));
+        // Artist radio and mixed sources still need the library's artist neighborhood.
+        let ordered = !seeds.is_empty() && seeds.iter().all(|seed| {
+            let (Seed::Song(song) | Seed::Queued(song)) = seed else { return false };
+            let source = self.other_source(&song.key()).ok().flatten();
+            source.as_deref().unwrap_or(self).core.kind().id() == "fm.nori.youtube-music"
+        });
+        let scope = if ordered { Similarity::UpNext { count, left_out } } else { Similarity::ArtistsAndSongs };
+        let mut said = join_all(seeds.iter().map(|s| self.like(s, scope, listenbrainz))).await;
         let mut n = Neighborhood::default();
         for seed in seeds {
             match seed {
@@ -101,12 +112,24 @@ impl Client {
         }
         let mut failed = None;
         let c = self.core.db.lock();
+        let now = db::now_ms();
+        let mut ranked = Vec::new();
+        if ordered {
+            for answer in &mut said {
+                answer.songs.retain(|s| allowed(s) && !left_out.contains(&s.key()));
+            }
+            ranked = up_next::rank(&c, &mut said, count, tail, taste, now)?;
+            if ranked.len() == count { return Ok(ranked); }
+        }
+        // Only a short Up Next queue needs the index. Other providers use the usual draw.
         let library = match said.iter().any(|s| !s.heard_artists.is_empty()) {
             true => Some(LibraryArtists::read(&c)?),
             false => None,
         };
-        let heard: Vec<&[Recording]> = said.iter().map(|s| &s.heard_songs[..]).collect();
-        let heard = songs_of(&c, &heard)?;
+        let lists: Vec<Vec<_>> = said.iter_mut().map(|s| std::mem::take(&mut s.heard_songs).into_iter().map(|r| Recording {
+            music_brainz_id: r.recording_mbid, artist: r.artist_credit_name, title: r.recording_name,
+        }).collect()).collect();
+        let heard = songs_of(&c, &lists.iter().map(Vec::as_slice).collect::<Vec<_>>())?;
         for (said, heard) in said.into_iter().zip(heard) {
             n.similar_artists(said.artists);
             n.similar_songs(said.songs.into_iter().filter(|s| allowed(s)).collect());
@@ -116,7 +139,12 @@ impl Client {
             n.similar_songs(heard);
             failed = failed.or(said.failed);
         }
-        let drawn = n.draw(&c, Draw { count, left_out, allowed: &allowed, tail, seed: seed_now(), now_ms: db::now_ms() })?;
+        let drawn = n.draw(&c, Draw { count, left_out, allowed: &allowed, tail, seed: seed_now(), now_ms: now })?;
+        if !ranked.is_empty() {
+            let mut seen: HashSet<_> = ranked.iter().map(Keyed::key).collect();
+            ranked.extend(drawn.into_iter().filter(|s| seen.insert(s.key())).take(count - ranked.len()));
+            return Ok(ranked);
+        }
         match failed {
             Some(e) if drawn.is_empty() => Err(e),
             _ => Ok(drawn),
@@ -155,7 +183,7 @@ impl Client {
     }
 
     /// What the seed's source, and with `listenbrainz` ListenBrainz, say is like it.
-    async fn like(&self, seed: &Seed, scope: Similarity, listenbrainz: bool) -> Said {
+    async fn like(&self, seed: &Seed, scope: Similarity<'_>, listenbrainz: bool) -> Said {
         let heard = async {
             if !listenbrainz {
                 return Said::default();
@@ -177,7 +205,7 @@ impl Client {
     }
 
     /// What the seed's source says is like it.
-    async fn source_like(&self, seed: &Seed, scope: Similarity) -> Said {
+    async fn source_like(&self, seed: &Seed, scope: Similarity<'_>) -> Said {
         let (key, artist) = match seed {
             Seed::Song(s) | Seed::Queued(s) => (s.key(), s.artist_id.clone().filter(|a| !a.is_empty())),
             Seed::Artist(id) => (ItemKey::own(id), Some(id.clone())),
@@ -185,20 +213,34 @@ impl Client {
         let source = self.other_source(&key).ok().flatten();
         let client: &Client = source.as_deref().unwrap_or(self);
         let artists = async {
+            if matches!(scope, Similarity::UpNext { .. }) { return Ok(None) }
             match artist {
                 Some(id) => client.cached_or_fetched(Read::SimilarArtists { id }).await,
                 None => Ok(None),
             }
         };
         let songs = async {
-            if matches!(scope, Similarity::ArtistsOnly) {
-                return Ok(Vec::new());
+            if matches!(scope, Similarity::ArtistsOnly) { return Ok(Vec::new()) }
+            let mut asked = ASKED;
+            let mut rows = Vec::new();
+            loop {
+                let read = match seed {
+                    Seed::Song(s) | Seed::Queued(s) => Read::SimilarSongs { id: s.id.clone(), count: asked },
+                    Seed::Artist(id) => Read::SimilarToArtist { id: id.clone(), count: asked },
+                };
+                match self.first_in_source(&key, read).await {
+                    Ok(page) => rows = page.songs(),
+                    Err(NetError::Transport { .. } | NetError::Http { status: 500..=599 }) if !rows.is_empty() => break,
+                    Err(e) => return Err(e),
+                }
+                // A refill sees the same chosen seeds again. Only request a longer prefix
+                // when the queue has consumed the previous one.
+                let Similarity::UpNext { count, left_out } = scope else { break };
+                if rows.len() < asked as usize || asked >= 250 { break }
+                if rows.iter().filter(|s| !left_out.contains(&s.key())).take(count).count() >= count { break }
+                asked = (asked * 2).min(250);
             }
-            let read = match seed {
-                Seed::Song(s) | Seed::Queued(s) => Read::SimilarSongs { id: s.id.clone(), count: ASKED },
-                Seed::Artist(id) => Read::SimilarToArtist { id: id.clone(), count: ASKED },
-            };
-            self.first_in_source(&key, read).await.map(Page::songs)
+            Ok(rows)
         };
         let (artists, songs) = join(artists, songs).await;
         let mut failed = None;
@@ -228,8 +270,15 @@ impl Client {
 
     /// What ListenBrainz says is like `seed`, found by its artist and title (and its own MusicBrainz id
     /// where it has one): the artists like its artist and, when requested, the recordings like it.
-    async fn heard_like(&self, seed: &Song, scope: Similarity) -> NetResult<Said> {
-        let found: Vec<Found> = self.labs("acr-lookup", &[("artist_credit_name", &seed.artist), ("recording_name", &seed.title)]).await?;
+    async fn heard_like(&self, seed: &Song, scope: Similarity<'_>) -> NetResult<Said> {
+        let mut found: Vec<Found> = self.labs("acr-lookup", &[("artist_credit_name", &seed.artist), ("recording_name", &seed.title)]).await?;
+        // YouTube often appends a featured credit or remaster year to the title.
+        // Retry only an empty lookup, preserving live, remix and other version labels.
+        if found.is_empty() && matches!(scope, Similarity::UpNext { .. }) {
+            if let Some(title) = up_next::base_title(&seed.title) {
+                found = self.labs("acr-lookup", &[("artist_credit_name", &seed.artist), ("recording_name", title)]).await?;
+            }
+        }
         let Some(found) = found.into_iter().next() else { return Ok(Said::default()) };
         let artists = async {
             match found.artist_mbids.first() {
@@ -247,9 +296,16 @@ impl Client {
             }
         };
         let (artists, recordings) = join(artists, recordings).await;
+        // The two Labs endpoints can fail independently. Keep a usable answer from either one.
+        let (artists, recordings) = match (artists, recordings) {
+            (Ok(a), Ok(r)) => (a, r),
+            (Ok(a), Err(_)) if matches!(scope, Similarity::UpNext { .. }) && !a.is_empty() => (a, Vec::new()),
+            (Err(_), Ok(r)) if matches!(scope, Similarity::UpNext { .. }) && !r.is_empty() => (Vec::new(), r),
+            (Err(e), _) | (_, Err(e)) => return Err(e),
+        };
         Ok(Said {
-            heard_artists: artists?.into_iter().map(|a| (a.name, a.score)).collect(),
-            heard_songs: recordings?.into_iter().map(|r| Recording { music_brainz_id: r.recording_mbid, artist: r.artist_credit_name, title: r.recording_name }).collect(),
+            heard_artists: artists.into_iter().map(|a| (a.name, a.score)).collect(),
+            heard_songs: recordings,
             ..Said::default()
         })
     }
@@ -336,6 +392,78 @@ mod tests {
 
     fn autofill(c: &Client) -> Vec<String> {
         block(c.autofill_as(Some(AutoFillKind::Songs), AutoFillBasis::Similar, false)).songs.into_iter().map(|s| s.id).collect()
+    }
+
+    #[test]
+    fn youtube_autofill_ranks_unindexed_up_next_songs_without_inserting_local_picks() {
+        let (c, fake) = heard_library();
+        c.core.install(crate::settings::ServerKind::Plugin { id: "fm.nori.youtube-music".into() }, c.core.provider());
+        fake.unroute("getSimilarSongs?");
+        fake.unroute("similar-recordings");
+        fake.route("similar-recordings", r#"[{"recording_mbid":"new","recording_name":"Jóga","artist_credit_name":"Björk"}]"#);
+        let mut songs: Vec<_> = (0..20).map(|i| serde_json::json!({"id":format!("s{i}"),"title":format!("Track {i}")})).collect();
+        songs[2] = serde_json::json!({"id":"artist","title":"A new song","artist":"Aphex Twin"});
+        songs[5] = serde_json::json!({"id":"wrong","title":"Joga","artist":"Someone Else"});
+        songs[6] = serde_json::json!({"id":"recording","title":"Joga","artist":"Bjork"});
+        fake.route("getSimilarSongs?", &serde_json::json!({"subsonic-response":{"status":"ok","similarSongs":{"song":songs}}}).to_string());
+        assert!(c.core.indexed_song("recording").is_none());
+        let got = autofill(&c);
+        assert_eq!(&got[..4], ["recording", "artist", "s0", "s1"]);
+        assert_eq!(&got[4..7], ["s3", "s4", "wrong"]);
+        assert!(got.iter().all(|id| !matches!(id.as_str(), "xtal" | "flim" | "angel")));
+        assert!(!labs_asked(&fake).is_empty());
+        assert!(!fake.asked().iter().any(|u| u.contains("getArtistInfo2")));
+    }
+
+    #[test]
+    fn youtube_keeps_artist_evidence_when_the_recording_service_fails() {
+        let (c, fake) = heard_library();
+        c.core.install(crate::settings::ServerKind::Plugin { id: "fm.nori.youtube-music".into() }, c.core.provider());
+        fake.unroute("getSimilarSongs?");
+        fake.unroute("similar-recordings");
+        fake.route("similar-recordings", "unavailable");
+        let mut songs: Vec<_> = (0..16).map(|i| serde_json::json!({"id":format!("s{i}"),"title":format!("Track {i}")})).collect();
+        songs[2]["artist"] = serde_json::json!("Aphex Twin");
+        fake.route("getSimilarSongs?", &serde_json::json!({"subsonic-response":{"status":"ok","similarSongs":{"song":songs}}}).to_string());
+        assert_eq!(&autofill(&c)[..4], ["s2", "s0", "s1", "s3"]);
+        assert_eq!(labs_asked(&fake).len(), 3, "no lookup per candidate");
+    }
+
+    #[test]
+    fn youtube_retries_an_empty_lookup_without_the_remaster_year() {
+        let (c, fake) = heard_library();
+        c.core.install(crate::settings::ServerKind::Plugin { id: "fm.nori.youtube-music".into() }, c.core.provider());
+        fake.unroute("acr-lookup");
+        fake.route("2004", "[]");
+        fake.route("acr-lookup", r#"[{"recording_mbid":"mb-roygbiv","artist_mbids":["mb-boc"]}]"#);
+        let mut song = c.core.indexed_song("roygbiv").unwrap();
+        song.title = "Roygbiv (2004 Remaster)".into();
+        let excluded = HashSet::new();
+        let got = block(c.heard_like(&song, Similarity::UpNext { count: 15, left_out: &excluded })).unwrap();
+        assert_eq!(got.heard_songs.len(), 1);
+        let asked = labs_asked(&fake);
+        assert!(asked[0].contains("2004"));
+        assert!(asked[1].ends_with("recording_name=Roygbiv"));
+    }
+
+    #[test]
+    fn youtube_radio_keeps_up_next_order_and_pages_past_the_queue() {
+        let (c, fake) = heard_library();
+        c.core.install(crate::settings::ServerKind::Plugin { id: "fm.nori.youtube-music".into() }, c.core.provider());
+        let dir = nori_testdir::TempDir::new("yt-radio");
+        set(&c, &dir, "similarListenBrainz", "false");
+        let rows = |count| {
+            let songs: Vec<_> = (0..count).map(|i| serde_json::json!({"id":format!("s{i}"),"title":format!("Track {i}"),"artistId":"same","artist":"Same"})).collect();
+            serde_json::json!({"subsonic-response":{"status":"ok","similarSongs":{"song":songs}}}).to_string()
+        };
+        fake.unroute("getSimilarSongs?");
+        fake.route("count=100", &rows(100));
+        fake.route("count=50", &rows(50));
+        let seed = Seed::Queued(Box::new(c.core.indexed_song("roygbiv").unwrap()));
+        let excluded = (0..48).map(|i| ItemKey::own(format!("s{i}"))).collect();
+        let got = block(c.near(&[seed], 5, &excluded, &[], |s| s.id != "s49")).unwrap();
+        assert_eq!(got.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["s48", "s50", "s51", "s52", "s53"]);
+        assert!(labs_asked(&fake).is_empty());
     }
 
     #[test]
