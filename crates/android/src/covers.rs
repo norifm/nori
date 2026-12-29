@@ -615,7 +615,7 @@ extern "system" fn colours(env: JNIEnv, _: JClass, h: jlong, url: JString, side:
         let mut c = loader.paint().colours.lock().pop().unwrap_or_default();
         // Unwinding out of a JNI native aborts the app.
         let answer = panic::catch_unwind(AssertUnwindSafe(|| {
-            let read = with_str(&env, &url, |url| if kept != 0 { loader.kept(url, &mut c.bytes) } else { loader.read(url, &mut c.bytes).is_ok() });
+            let read = with_str(&env, &url, |url| loader.read_for_cache(url, &mut c.bytes, kept != 0));
             if read != Some(true) {
                 return 0;
             }

@@ -827,6 +827,23 @@ impl Art {
         }
     }
 
+    /// Keep a visible request alive and retry it after a failure or reconnect.
+    fn want(&mut self, k: CoverKey, app: &AppHandle) {
+        self.missing.insert(k.clone(), Instant::now());
+        if self.failed.get(&k).is_some_and(|at| at.elapsed() >= FAILED_REST) {
+            self.failed.remove(&k);
+            self.asked.remove(&k);
+        }
+        if self.asked.insert(k.clone()) {
+            if self.wanted.is_empty() {
+                // Requested after this frame is drawn, not from inside it.
+                let app = app.clone();
+                Timer::single_shot(Duration::ZERO, move || app.with(App::ask_covers));
+            }
+            self.wanted.push(k);
+        }
+    }
+
     /// Requests the covers found missing with `request`, which gives no ticket when none can be fetched
     /// now: those are forgotten, to be asked again when next drawn. Requests for covers off screen since
     /// `now - GONE` are cancelled.
@@ -956,29 +973,19 @@ fn cover_image(art: &RefCell<Art>, app: &AppHandle, id: SharedString, size: i32)
     }
     let k = CoverKey { id: id.to_string(), size: cover_size(size) };
     let mut a = art.borrow_mut();
-    if let Some((i, drawn)) = a.images.get_mut(&k) {
+    let image = if let Some((i, drawn)) = a.images.get_mut(&k) {
         *drawn = Instant::now();
         let i = i.clone();
-        // Still on screen: its own picture stays asked for.
-        if a.standing.contains(&k) {
-            a.missing.insert(k, Instant::now());
+        if !a.standing.contains(&k) {
+            return i;
         }
-        return i;
-    }
-    a.missing.insert(k.clone(), Instant::now());
-    if a.failed.get(&k).is_some_and(|at| at.elapsed() >= FAILED_REST) {
-        a.failed.remove(&k);
-        a.asked.remove(&k);
-    }
-    if a.asked.insert(k.clone()) {
-        if a.wanted.is_empty() {
-            // Requested after this frame is drawn, not from inside it.
-            let app = app.clone();
-            Timer::single_shot(Duration::ZERO, move || app.with(App::ask_covers));
-        }
-        a.wanted.push(k);
-    }
-    Image::default()
+        // Keep drawing the stand-in while the requested picture is retried on reconnect.
+        i
+    } else {
+        Image::default()
+    };
+    a.want(k, app);
+    image
 }
 
 /// Drops the mosaics no tile in `tiles` shows; those still shown stay drawn.
@@ -997,8 +1004,13 @@ fn pick_image(art: &RefCell<Art>, app: &AppHandle, covers: ModelRc<SharedString>
             let image = image.clone();
             let now = Instant::now();
             for id in &ids {
-                if let Some((_, drawn)) = cache.images.get_mut(&CoverKey { id: id.clone(), size: CoverSize::Card }) {
+                let key = CoverKey { id: id.clone(), size: CoverSize::Card };
+                if let Some((_, drawn)) = cache.images.get_mut(&key) {
                     *drawn = now;
+                }
+                // A quadrant can be an older download. Its own arrival invalidates the mosaic.
+                if cache.standing.contains(&key) {
+                    cache.want(key, app);
                 }
             }
             return image;
@@ -15392,6 +15404,11 @@ pub(crate) mod tests {
         let a = art.borrow();
         assert!(a.colours.contains_key("al") && a.missing.contains_key(&head) && a.asked.contains(&head), "its own still asked for");
         drop(a);
+        art.borrow_mut().wanted.clear();
+        art.borrow_mut().failed(head.clone(), Instant::now());
+        assert!(art.borrow_mut().try_failed());
+        assert_eq!(cover_image(&art, &app, "al".into(), 2).size().width, SMALL_PX);
+        assert_eq!(art.borrow().wanted, std::slice::from_ref(&head), "asked again on reconnect");
         art.borrow_mut().insert(head.clone(), Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::new(HERO_PX, HERO_PX)), None, Instant::now());
         assert_eq!(cover_image(&art, &app, "al".into(), 2).size().width, HERO_PX);
         assert!(!art.borrow().missing.contains_key(&head) && art.borrow().standing.is_empty());
@@ -15404,6 +15421,32 @@ pub(crate) mod tests {
         let info = skia_safe::ImageInfo::new((image.width(), image.height()), skia_safe::ColorType::RGBA8888, skia_safe::AlphaType::Unpremul, None);
         assert!(image.read_pixels(&info, pixels.make_mut_bytes(), image.width() as usize * 4, (0, 0), skia_safe::image::CachingHint::Disallow));
         pixels
+    }
+
+    #[test]
+    fn a_mosaic_retries_its_stand_in_without_recomposing_until_the_cover_arrives() {
+        let art = RefCell::new(Art::default());
+        let now = Instant::now();
+        let app = AppHandle(Weak::new());
+        let covers = ModelRc::new(VecModel::from((0..4).map(|i| SharedString::from(i.to_string())).collect::<Vec<_>>()));
+        let key = |i: usize| CoverKey { id: i.to_string(), size: CoverSize::Card };
+        let image = |side| Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::new(side, side));
+        for i in 1..4 {
+            art.borrow_mut().insert(key(i), image(16), None, now);
+        }
+        let first = |images: &[Image]| Some(images[0].clone());
+        cover_image(&art, &app, "0".into(), 0);
+        art.borrow_mut().wanted.clear();
+        art.borrow_mut().stand_in(key(0), image(8), None, now);
+        art.borrow_mut().failed(key(0), now);
+        assert_eq!(pick_image(&art, &app, covers.clone(), first).size().width, 8);
+        assert!(art.borrow().wanted.is_empty());
+        assert!(art.borrow_mut().try_failed());
+        let shown = pick_image(&art, &app, covers.clone(), |_| panic!("reuse the mosaic while fetching"));
+        assert_eq!(shown.size().width, 8);
+        assert_eq!(art.borrow().wanted, [key(0)]);
+        art.borrow_mut().insert(key(0), image(16), None, Instant::now());
+        assert_eq!(pick_image(&art, &app, covers, first).size().width, 16);
     }
 
     #[test]
