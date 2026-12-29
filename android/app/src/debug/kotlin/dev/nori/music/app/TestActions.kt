@@ -248,6 +248,7 @@ object TestActions {
             )
             "pause" -> player.toggle()
             "resume" -> player.toggle()
+            "remoteplay" -> nori.remotes.service?.apply(dev.nori.music.ffi.remote.Op.Play)
             "next" -> player.next()
             "previous" -> player.previous()
             "enqueue" -> actions.enqueue(songs)

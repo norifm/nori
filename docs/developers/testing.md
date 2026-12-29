@@ -695,6 +695,7 @@ with that reason.
 | --- | --- | --- |
 | `play` | Playback starts | A real AudioTrack |
 | `transport` | Media keys pause and resume, also in the background and with the screen off | Media key routing, background limits |
+| `empty` | Remote Play with an empty queue, playback after replacement and clearing while playing | Android's CPU wake lock |
 | `coldkey` | A play key with no process resumes a saved queue | The system's media-button routing |
 | `processing` | Offload and the equalizer switched while playing | The platform's output |
 | `crossfade` | The next song continues after the crossfade | The real track |

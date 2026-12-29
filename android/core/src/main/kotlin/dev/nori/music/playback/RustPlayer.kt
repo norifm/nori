@@ -659,13 +659,13 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
     private fun parkPlayback() {
         want = want.withoutReplay()
         RustPlayerJni.pause(h)
+        follow()
     }
 
     /** Stopped: the engine pauses and keeps its place, to start from after the next prepare. */
     override fun handleStop(): ListenableFuture<*> {
-        parkPlayback()
         prepared = false
-        follow()
+        parkPlayback()
         return done()
     }
 
@@ -709,6 +709,8 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         if (audible()) {
             goTo(at, ms)
             start()
+            // Play may have arrived before the first item, with no CPU lock taken then.
+            if (was == null) follow()
         } else {
             // A normal jump resumes an ended queue. A paused replacement must wait.
             current = at
@@ -1118,7 +1120,9 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
      * thread by itself. Released, nothing is wanted: a late word of the engine as it stops changes nothing.
      */
     private fun follow() {
-        val comes = h != 0L && prepared && error == null && engineState != EngineState.ENDED
+        // Play on an empty queue sends nothing to the engine, so no event will release a lock.
+        // A jam can already be playing before its queue reaches media3.
+        val comes = h != 0L && prepared && error == null && engineState != EngineState.ENDED && (items.isNotEmpty() || following)
         val wanted = comes && want.playWhenReady
         if (wanted) outputHeld = true
         val listen = h != 0L && outputHeld
