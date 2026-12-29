@@ -43,6 +43,8 @@ enum Hang {
 struct Server {
     clock: Virtual,
     files: Vec<(String, Arc<Vec<u8>>)>,
+    /// A whole copy at mobile quality, available after leaving Wi-Fi.
+    mobile: Mutex<Option<std::path::PathBuf>>,
     hang: Hang,
     /// Requests holding a slot.
     running: Mutex<usize>,
@@ -178,7 +180,11 @@ impl Library for Songs {
     fn locate(&mut self, id_key: &ItemKey) -> Result<Located, String> {
         let id = id_key.id.as_str();
         let bytes: Arc<dyn ByteSource> = Arc::new(Net(self.server.clone()));
-        Ok(Located { source: Source::Url { url: id.to_string(), bytes }, hint: Some("wav".into()), duration_ms: Some(SECS as i64 * 1000), estimated: false, from_second: None })
+        let source = match self.server.mobile.lock().as_ref().filter(|_| Server::hangs(id)) {
+            Some(path) => Source::CachedFiles { url: format!("{id}-mobile"), bytes, files: vec![path.clone()] },
+            None => Source::Url { url: id.to_string(), bytes },
+        };
+        Ok(Located { source, hint: Some("wav".into()), duration_ms: Some(SECS as i64 * 1000), estimated: false, from_second: None })
     }
 
     fn about(&self, id_key: &ItemKey) -> WindowSong {
@@ -208,7 +214,7 @@ fn rig(clock: Virtual, hang: Hang, hung: usize, fine: usize, provider: bool) -> 
     let album: Vec<String> = (0..hung).map(|k| format!("ext-{k}")).collect();
     let playlist: Vec<String> = (0..fine).map(|k| format!("n{k}")).collect();
     let files = album.iter().chain(&playlist).enumerate().map(|(k, id)| (id.clone(), wav(220.0 + 40.0 * k as f64))).collect();
-    let server = Arc::new(Server { clock: clock.clone(), files, hang, running: Mutex::new(0), hung: AtomicU64::new(0), cancelled: AtomicU64::new(0), called_off: AtomicU64::new(0) });
+    let server = Arc::new(Server { clock: clock.clone(), files, mobile: Mutex::new(None), hang, running: Mutex::new(0), hung: AtomicU64::new(0), cancelled: AtomicU64::new(0), called_off: AtomicU64::new(0) });
     let queue = SharedQueue::default();
     queue.0.lock().set(album.iter().map(ItemKey::own).collect(), Some(0), false, 0);
     let card = Card::new();
@@ -308,6 +314,26 @@ fn a_hung_provider_song_gives_way_to_the_next() {
             assert!(!r.heard_since(0, "n0"), "{hang:?}: and holds the queue: {}", r.state());
         }
     }
+}
+
+#[test]
+fn switching_to_cached_mobile_audio_cancels_the_wifi_prefetch() {
+    let dir = nori_testdir::TempDir::new("cached-mobile");
+    let path = dir.join("mobile.wav");
+    std::fs::write(&path, wav(440.0).as_slice()).unwrap();
+    let r = rig(Virtual::default(), Hang::Headers, 1, 1, false);
+    r.queue.0.lock().set(vec![ItemKey::own("n0"), ItemKey::own("ext-0")], Some(0), false, 0);
+    r.engine.queue_changed();
+    r.engine.play_at(0, 0);
+    assert!(r.time.until(Duration::from_secs(3), || r.card.secs() >= 0.25 && r.server.hung.load(Ordering::Relaxed) == 1), "{}", r.state());
+
+    // Next now opens Android's cached files while the Wi-Fi request is still waiting.
+    *r.server.mobile.lock() = Some(path);
+    r.card.heard.lock().clear();
+    r.engine.next();
+    r.album_let_go();
+    assert!(r.time.until(Duration::from_secs(3), || r.heard_since(0, "ext-0") && r.card.secs() >= 2.0), "{}", r.state());
+    assert!((r.card.last_second_hz() - 440.0).abs() < 2.0);
 }
 
 #[test]
