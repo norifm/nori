@@ -60,6 +60,11 @@ internal sealed class Want {
 internal enum class EngineState {
     IDLE, PLAYING, PAUSED, ENDED;
 
+    // A receiver or jam can start before Media3 has its queue. A Play request
+    // by itself on an empty local queue will never produce a wake or a stop.
+    fun hasWork(hasItems: Boolean, following: Boolean): Boolean =
+        this != ENDED && (hasItems || following || this == PLAYING)
+
     companion object {
         private val all = entries.toTypedArray()
         fun of(code: Int): EngineState = all.getOrElse(code) { IDLE }

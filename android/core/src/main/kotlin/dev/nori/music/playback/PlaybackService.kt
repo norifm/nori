@@ -430,6 +430,7 @@ class PlaybackService : MediaLibraryService() {
      * it shows included. Music playing here goes on.
      */
     override fun onTaskRemoved(rootIntent: android.content.Intent?) {
+        if (shown === controls && player.playingBeforeQueue) return
         // Stop and an output failure can both leave playWhenReady set on an idle player.
         val state = shown.playbackState
         if (shown !== elsewhere && shown.playWhenReady && shown.mediaItemCount > 0 &&

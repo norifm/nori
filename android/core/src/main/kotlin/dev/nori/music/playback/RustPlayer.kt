@@ -522,6 +522,9 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         return QueueTimeline(ArrayList(items), uids.toLongArray(), order).also { timeline = it; timelineAt = at }
     }
 
+    internal val playingBeforeQueue: Boolean
+        get() = items.isEmpty() && prepared && error == null && engineState == EngineState.PLAYING && want.playWhenReady
+
     private fun playbackState(): Int = when {
         !prepared || error != null -> Player.STATE_IDLE
         items.isEmpty() || engineState == EngineState.ENDED -> Player.STATE_ENDED
@@ -1120,9 +1123,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
      * thread by itself. Released, nothing is wanted: a late word of the engine as it stops changes nothing.
      */
     private fun follow() {
-        // Play on an empty queue sends nothing to the engine, so no event will release a lock.
-        // A jam can already be playing before its queue reaches media3.
-        val comes = h != 0L && prepared && error == null && engineState != EngineState.ENDED && (items.isNotEmpty() || following)
+        val comes = h != 0L && prepared && error == null && engineState.hasWork(items.isNotEmpty(), following)
         val wanted = comes && want.playWhenReady
         if (wanted) outputHeld = true
         val listen = h != 0L && outputHeld
