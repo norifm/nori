@@ -15,11 +15,35 @@ use nori_player::playlist::Playlist;
 use nori_queue::playlist::Hand;
 
 impl Core {
+    /// Save the audible entry (list index and sequence) and its position. During a crossfade
+    /// the queue can already be on the next song. Without a reading, use the queue's current entry.
+    pub fn playlist_save_heard(&self, heard: Option<(usize, u64)>, position_ms: u64) -> crate::Result<()> {
+        let (queue, position) = self.queue_taken_at(self.stored_queue_at(), heard, position_ms);
+        self.queue_save(&queue, position)
+    }
+
+    pub(crate) fn stored_queue_at(&self) -> Option<QueueAt> {
+        // Android takes its snapshot on the main thread. If a save holds the lock through its
+        // transaction, capture the whole queue now and let the writer check its revision later.
+        self.saved_queue.try_lock().and_then(|saved| saved.as_ref().map(|s| s.at))
+    }
+
     /// The queue as it is now. Its songs are copied only when it is not the one `stored`: a song ending, a
     /// pause or a seek then saves the place alone, however long the queue.
     pub(crate) fn queue_taken(&self, stored: Option<QueueAt>) -> QueueTaken {
+        self.queue_taken_at(stored, None, 0).0
+    }
+
+    fn queue_taken_at(&self, stored: Option<QueueAt>, heard: Option<(usize, u64)>, position_ms: u64) -> (QueueTaken, u64) {
         self.session.playing_from(|p, origin, list| {
-            let (at, index) = (QueueAt::of(p), p.current().unwrap_or(0) as u32);
+            let at = QueueAt::of(p);
+            let current = p.current().unwrap_or(0);
+            let (index, position) = match heard {
+                None => (current, position_ms),
+                Some((i, seq)) if p.seqs().get(i) == Some(&seq) => (i, position_ms),
+                // An edit moved the entry or removed it. A replacement starts at zero.
+                Some((_, seq)) => p.index_of(seq).map_or((current, 0), |i| (i, position_ms)),
+            };
             let whole = (stored != Some(at)).then(|| QueueWhole {
                 songs: self.session.store(|s| p.ids().iter().map(|id| s.song(id).filter(|_| !is_radio(&id.id)).cloned()).collect()),
                 order: p.shuffle_order().map(|o| o.iter().map(|&i| i as u32).collect()),
@@ -27,7 +51,7 @@ impl Core {
                 origin: origin.cloned(),
                 list: list.cloned(),
             });
-            QueueTaken { at, index, whole }
+            (QueueTaken { at, index: index as u32, whole }, position)
         })
     }
 

@@ -86,6 +86,7 @@ fn ramp(frames: usize, bits: u32, seed: i64) -> Vec<i32> {
 
 #[derive(Default)]
 struct Server {
+    playback_copy: Option<Located>,
     download: Mutex<Option<std::path::PathBuf>>,
     /// Switch b to this download just after its first reader selects the Wi-Fi URL.
     switch: Mutex<Option<(std::path::PathBuf, bool)>>,
@@ -178,6 +179,10 @@ impl Read for Breaks {
 struct Songs(Arc<Server>, Vec<(String, String, i64)>, Vec<(String, String, i32)>);
 
 impl Library for Songs {
+    fn playback_copy(&mut self, _id: &ItemKey) -> Option<Located> {
+        self.0.playback_copy.clone()
+    }
+
     fn locate(&mut self, id_key: &ItemKey) -> Result<Located, String> {
         let id = id_key.id.as_str();
         let (_, hint, ms) = self.1.iter().find(|(i, _, _)| i == id).cloned().ok_or("no such song")?;
@@ -1842,6 +1847,67 @@ fn a_damaged_song_fails_alike_offloaded_or_not() {
     }
 }
 
+/// The alternate delivers all its bytes and plays a few hundred milliseconds before
+/// the damaged block. Only the remainder of the original should follow those frames.
+#[test]
+fn a_damaged_playback_copy_continues_on_the_original() {
+    let mut damaged = include_bytes!("../testdata/tone440.webm").to_vec();
+    damaged[5417..5421].fill(0xFF);
+    let dir = dir();
+    let path = dir.join("copy.webm");
+    std::fs::write(&path, &damaged).unwrap();
+    let other = Arc::new(Server::default());
+    serve(&other, &[("copy", &damaged)]);
+    let stream = Source::Url { url: "copy".into(), bytes: other };
+    let original = common::wav(48_000, &vec![16_384; 96_000]);
+    for (source, offloaded, ms, sleep) in [
+        (stream.clone(), false, 0, false),
+        (stream.clone(), false, 0, true),
+        (stream, true, 0, false),
+        (Source::File(vec![path]), false, 100, false),
+    ] {
+        let copy = Located { source, hint: Some("webm".into()), duration_ms: Some(1000), estimated: false, from_second: None };
+        let server = Arc::new(Server { playback_copy: Some(copy), ..Default::default() });
+        serve(&server, &[("a", &original)]);
+        let fake = Fake::new(&[(Coding::Opus, Support::Gapless)]);
+        fake.phone(true, false);
+        let settings = if offloaded { offload() } else { Settings::default() };
+        let mut songs = vec![("a".into(), "wav".into(), 1000)];
+        if sleep {
+            songs.push(("b".into(), "wav".into(), 1000));
+        }
+        let rig = Rig::new(server.clone(), songs, app(), offloaded.then(|| fake.clone()), settings);
+        if ms > 0 {
+            rig.engine.park_at(0, 0);
+            rig.engine.seek(ms);
+            rig.engine.play();
+        } else {
+            rig.engine.play_at(0, 0);
+        }
+        if sleep {
+            assert!(rig.wait(5, |r| !r.card.heard.lock().is_empty()));
+            rig.engine.pause_at_end(true);
+            assert!(rig.wait(5, |r| {
+                let s = r.engine.status();
+                s.state == State::Paused && s.index == Some(1) && s.position_ms == 0
+            }), "{:?}", rig.events.lock());
+        } else {
+            assert!(rig.wait(5, |r| r.engine.status().state == State::Ended), "{:?}", rig.events.lock());
+        }
+        assert!(!rig.events.lock().iter().any(|e| matches!(e, Event::Error { .. })));
+        assert_eq!(server.asked("a"), 1);
+        let heard = rig.card.heard.lock();
+        let chip = fake.0.lock().played as usize;
+        assert_eq!(chip > 0, offloaded);
+        assert!(chip > 0 || left_cycles(&heard[..9_600]) > 10, "the alternate played first");
+        assert!(heard.ends_with(&[0.5; 9_600]), "the original finished the song");
+        let frames = chip + heard.len() / 2;
+        assert!(frames.abs_diff(48_000 - ms as usize * 48) <= 48, "heard {frames} frames from {ms} ms");
+        drop(heard);
+        rig.engine.stop();
+    }
+}
+
 #[test]
 fn offload_opus_in_ogg_pages() {
     let Some(d) = encoder() else { return };
@@ -2126,9 +2192,18 @@ fn an_announced_title_follows_only_its_queue_entry() {
     time.run(Duration::from_secs(2));
     assert_eq!(engine.status().index, Some(1));
     assert_eq!(engine.status().announced, title, "the current stream kept playing");
-    engine.play_at(0, 0);
+    // Its replacement at the same index is silent until the controller's jump.
+    {
+        let mut list = queue.0.lock();
+        list.insert(2, vec![ItemKey::own("radio:1")], nori_player::playlist::Hand::No);
+        list.remove(1, 2);
+    }
+    engine.queue_changed();
+    time.clock.settle();
+    assert_eq!(engine.status().announced, title, "the original stream is still audible");
+    engine.play_at(1, 0);
     time.run(Duration::from_secs(5));
-    assert_eq!(engine.status().index, Some(0));
+    assert_eq!(engine.status().index, Some(1));
     assert_eq!(engine.status().announced, None, "the new stream never announced a title");
 }
 

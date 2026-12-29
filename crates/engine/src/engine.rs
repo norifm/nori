@@ -13,7 +13,7 @@
 use nori_player::key::ItemKey;
 use std::borrow::Cow;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -238,6 +238,8 @@ pub struct Status {
     /// The audible song: queue index and id, and the position in it at `at`, ms.
     pub index: Option<usize>,
     pub id: Option<ItemKey>,
+    /// The entry that owns this position, until a jump requests a new one.
+    pub seq: Option<u64>,
     pub position_ms: i64,
     /// On the clock music plays by: the place runs on through the device's sleep, as the music does.
     pub at: Moment,
@@ -290,6 +292,7 @@ impl Default for Status {
             state: State::Idle,
             index: None,
             id: None,
+            seq: None,
             position_ms: 0,
             at: Moment::now(),
             fading_until: None,
@@ -547,6 +550,7 @@ struct Dip {
 
 /// The handle: every call sends a command, wakes the engine's thread and returns at once.
 pub struct Engine {
+    next_cancelled: Option<Arc<AtomicBool>>,
     tx: Sender<Command>,
     /// The thread, and what tells its end: its sender goes with the thread, unwound too.
     join: Mutex<Option<(JoinHandle<()>, Receiver<()>)>>,
@@ -610,6 +614,7 @@ impl Engine {
         E: FnMut(Event) + Send + 'static,
         C: Clock + Sync,
     {
+        let next_cancelled = queue.next_cancelled();
         let (tx, rx) = channel();
         let status = Arc::new(Mutex::new(Status::default()));
         let pressed = Arc::new(AtomicU32::new(0));
@@ -624,7 +629,7 @@ impl Engine {
         });
         let thread = join.thread().clone();
         let wake = Arc::new(move || hook.wake(&thread));
-        Engine { tx, join: Mutex::new(Some((join, ended))), status, pressed, jumps: AtomicU64::new(0), plays: AtomicU64::new(0), wake, fetching, now_us: Box::new(move || timer.now_us()) }
+        Engine { next_cancelled, tx, join: Mutex::new(Some((join, ended))), status, pressed, jumps: AtomicU64::new(0), plays: AtomicU64::new(0), wake, fetching, now_us: Box::new(move || timer.now_us()) }
     }
 
     /// The engine on the caller's thread, for a platform without threads (the web): the caller runs
@@ -638,6 +643,7 @@ impl Engine {
         E: FnMut(Event) + Send + 'static,
         C: Clock + Sync,
     {
+        let next_cancelled = queue.next_cancelled();
         let (tx, rx) = channel();
         let status = Arc::new(Mutex::new(Status::default()));
         let pressed = Arc::new(AtomicU32::new(0));
@@ -645,11 +651,18 @@ impl Engine {
         let timer = clock.clone();
         let mut w = worker(library, app, queue, output, None, config, clock, rx, tx.clone(), Box::new(wake.clone()), events, (status.clone(), pressed.clone()), fetching.clone());
         w.p.tracks.turns = Some(Default::default());
-        let engine = Engine { tx, join: Mutex::new(None), status, pressed, jumps: AtomicU64::new(0), plays: AtomicU64::new(0), wake: Arc::new(wake), fetching, now_us: Box::new(move || timer.now_us()) };
+        let engine = Engine { next_cancelled, tx, join: Mutex::new(None), status, pressed, jumps: AtomicU64::new(0), plays: AtomicU64::new(0), wake: Arc::new(wake), fetching, now_us: Box::new(move || timer.now_us()) };
         (engine, Driven(w))
     }
 
     fn send(&self, c: Command) {
+        // The refill can land before the worker takes Pause. Cancel here, once, so a
+        // subsequent Next is honored even when both presses precede the same turn.
+        if matches!(c, Command::Pause(_) | Command::ParkAt(..) | Command::Release | Command::PauseAtEnd(true)) {
+            if let Some(cancelled) = &self.next_cancelled {
+                cancelled.store(true, Ordering::Relaxed);
+            }
+        }
         if self.tx.send(c).is_ok() {
             (self.wake)();
         }
@@ -687,6 +700,7 @@ impl Engine {
                 s.file_quality = None;
             }
             s.index = Some(index);
+            s.seq = None;
             s.position_ms = ms.max(0);
             s.at = Moment::now();
             // Where it lands stands: a pause's fade still heard is of the music before it.
@@ -1063,10 +1077,10 @@ struct OffloadRecord {
 struct Told {
     /// The song, by index and id (a new queue can put another song at the same index).
     heard: Option<(usize, ItemKey)>,
+    /// The entry last reported, even if a duplicate took its index during an edit.
+    heard_seq: Option<u64>,
     /// The audible song whose [`Status::file_quality`] has already been published (avoids cloning per burst).
     quality_for: Option<(usize, ItemKey)>,
-    /// [`Worker::taken`] when the queue last changed.
-    edited: u64,
     loops: u32,
     stalled: bool,
     /// Since when (engine ms) a stall has gone on, and whether it was logged ([`Worker::say_waits`]).
@@ -1320,8 +1334,8 @@ struct Worker<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> {
     restarted: Option<ItemKey>,
     /// A jump under way: a panic during it restarts there.
     jumping: Option<(usize, i64)>,
-    /// Jumps taken ([`Worker::jump_with`]), the engine's own too.
-    taken: u64,
+    /// Entry opened by a jump but not reported yet. A queue refresh may arrive in between.
+    jumped_to: Option<u64>,
     /// Why the song plays on the CPU, in words: kept to compare with the status's without allocating.
     why: String,
     /// Another device's playback followed, and its speed and pitch.
@@ -1383,7 +1397,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             stall: None,
             restarted: None,
             jumping: None,
-            taken: 0,
+            jumped_to: None,
             why: String::new(),
             following: None,
             card: Card::Own,
@@ -1647,7 +1661,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
 
     /// [`Worker::jump`], the song's server waited for as `patience` says.
     fn jump_with(&mut self, i: usize, ms: i64, patience: Patience) {
-        self.taken += 1;
+        self.jumped_to = self.seqs.get(i).copied();
         self.jumping = Some((i, ms));
         self.told.title = None;
         self.told.quality_for = None;
@@ -1708,7 +1722,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         let (index, ms, refused, download) = match off.turn(now, &mut p.tracks, &p.queue, &mut |q, i| app.gain(q, i).min(max)) {
             Step::Fine => return,
             Step::ToPcm { index, ms, refused, download } => (index, ms, refused, download),
-            Step::Failed { index, ms, kind, why } => return self.failed_offloaded(index, ms, kind, why, false),
+            Step::Failed { index, ms, kind, why, alternate } => return self.failed_offloaded(index, ms, kind, why, false, alternate),
         };
         if refused {
             self.record.tear_downs += 1;
@@ -1728,10 +1742,14 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
 
     /// Offloaded song `i` failed for its bytes at `ms`: the CPU takes the place and the failure rules
     /// decide; nothing follows it when `last`.
-    fn failed_offloaded(&mut self, i: usize, ms: i64, kind: PlaybackError, why: String, last: bool) {
+    fn failed_offloaded(&mut self, i: usize, ms: i64, kind: PlaybackError, why: String, last: bool, alternate: Option<String>) {
         let playing = self.going();
         self.leave_offload();
-        self.p.give_up(i, ms, kind, why, last);
+        let retry = alternate.is_some() && !last;
+        self.p.give_up(i, ms, kind, why, last, alternate);
+        if retry {
+            self.restore_sleep_timer();
+        }
         self.told.placed = true;
         if playing {
             self.p.resume();
@@ -1967,7 +1985,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         if self.restarted.as_ref() == Some(&id) {
             self.restarted = None;
             self.p.app.log(&format!("{id} made no music again ({why}): it counts as a song that would not play"));
-            self.p.give_up(i, ms, PlaybackError::Other, format!("no music came of it ({why})"), false);
+            self.p.give_up(i, ms, PlaybackError::Other, format!("no music came of it ({why})"), false, None);
         } else {
             self.restarted = Some(id.clone());
             self.p.app.log(&format!("{id} is opened again from scratch at {ms} ms ({why})"));
@@ -2104,7 +2122,10 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             Command::Play | Command::Toggle if (matches!(c, Command::Play) || self.toggles_to_play()) && !self.focus_play() => return,
             Command::Pause(_) | Command::Release => self.focus_paused(),
             Command::ParkAt(..) if self.led().is_none() => self.focus_paused(),
-            Command::Toggle if !self.toggles_to_play() => self.focus_paused(),
+            Command::Toggle if !self.toggles_to_play() => {
+                self.p.queue.live.cancel_waiting_next();
+                self.focus_paused();
+            }
             _ => {}
         }
         // Following another device, its place rules: this one's own skips and seeks do nothing (counted
@@ -2805,7 +2826,6 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     /// The queue changed: the song heard follows its entry, and the offload path finds its songs again,
     /// restarting where the ear is when a song it already wrote no longer follows.
     fn follow_queue(&mut self) {
-        self.told.edited = self.taken;
         let old = std::mem::replace(&mut self.seqs, self.p.queue.read(|q| q.seqs().clone()));
         if let Some((i, _)) = self.told.heard.as_mut() {
             *i = crate::offload::follow(&old, &self.seqs, *i);
@@ -3486,6 +3506,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     /// Played to the end of song `i`, where the sleep timer stops: paused on the next song's start
     /// (fetched on play), or ended.
     fn stopped_after(&mut self, i: usize) {
+        self.p.queue.live.cancel_waiting_next();
         let next = self.p.queue.read(|q| q.next_of(i, q.repeat()));
         if let Some(n) = next {
             self.parked = Some(Parked::chosen(n, 0, self.p.id_at(n)));
@@ -3506,11 +3527,11 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         let stop_after = off.stop_after;
         let heard = off.heard();
         match tail {
-            Tail::Failed { index, kind, why } => self.failed_offloaded(index, 0, kind, why, false),
-            Tail::Cut { kind, why } => {
+            Tail::Failed { index, kind, why } => self.failed_offloaded(index, 0, kind, why, false, None),
+            Tail::Cut { kind, why, alternate } => {
                 let (i, ms, _) = heard.expect("a song cut short was placed");
                 // The sleep timer's song ends there: nothing follows it.
-                self.failed_offloaded(i, ms, kind, why, stop_after == Some(i));
+                self.failed_offloaded(i, ms, kind, why, stop_after == Some(i), alternate);
             }
             Tail::Then(n, patience) => {
                 self.jump_with(n, 0, patience);
@@ -3534,7 +3555,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     fn announce(&mut self, now: i64) {
         if let Some((t, _, i)) = self.told.title.take_if(|t| now >= t.1) {
             if self.told.heard.as_ref().is_some_and(|h| h.0 == i) {
-                self.told.announced_for = self.seqs.get(i).copied();
+                self.told.announced_for = self.told.heard_seq;
                 self.status.lock().announced = Some(t.clone());
                 (self.events)(Event::Title(t));
             } else if self.p.reading_index() == Some(i) {
@@ -3628,14 +3649,21 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         }
     }
 
-    /// Whether song `i` (with `id`) is another than the one last reported. A new queue can put another
-    /// song at the same index: it is that song once a jump was taken since, not while the one heard plays
-    /// on (a queue about to be left with a jump, or one whose song left it).
+    /// Keep the sequence with the audio. An edit may reuse its index before the next jump lands.
+    fn note_song(&mut self, i: usize, id: ItemKey) {
+        self.told.heard = Some((i, id));
+        self.told.heard_seq = self.seqs.get(i).copied();
+    }
+
+    /// An edit can put another entry of the same song at the same index. The old one
+    /// plays on until we jump to the replacement or park there while paused.
     fn other(&self, i: usize, id: Option<&ItemKey>) -> bool {
+        let replaced = || self.told.heard_seq != self.seqs.get(i).copied();
         match &self.told.heard {
             Some((h, heard_id)) if *h == i => match id {
-                Some(id) => id != heard_id,
-                None => self.taken != self.told.edited && self.p.queue.read(|q| q.ids().get(i).is_none_or(|s| s != heard_id)),
+                Some(id) => replaced() || id != heard_id,
+                None => self.jumped_to.is_some_and(|seq| self.seqs.get(i) == Some(&seq))
+                    && (replaced() || self.p.queue.read(|q| q.ids().get(i) != Some(heard_id))),
             },
             _ => true,
         }
@@ -3693,7 +3721,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             // place runs on as it plays there.
             let other = another.is_some();
             if let Some(id) = another {
-                self.told.heard = Some((i, id));
+                self.note_song(i, id);
             }
             let there = self.away.as_ref().map(|a| (a.playing, ms + if a.playing { now - a.since } else { 0 }));
             self.told.output_playing = there.is_some_and(|(playing, _)| playing);
@@ -3751,7 +3779,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         let ms = if seen.index.is_some() { seen.ms } else { self.p.position_ms() };
         let other = self.other(i, None);
         if other {
-            self.told.heard = Some((i, self.p.id_at(i)));
+            self.note_song(i, self.p.id_at(i));
         }
         let looped = !other && self.p.loops != self.told.loops;
         self.told.loops = self.p.loops;
@@ -3839,7 +3867,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         let looped = !other && seq != self.record.seq && self.record.seq != 0;
         self.record.seq = seq;
         if other {
-            self.told.heard = Some((i, self.p.id_at(i)));
+            self.note_song(i, self.p.id_at(i));
             self.p.queue.moved_to(i);
             if let Some(n) = self.p.queue.prefetch_after(i, self.chip().and_then(|o| o.stop_after)) {
                 let next = self.p.id_at(n);
@@ -3894,6 +3922,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     /// Writes the song, place (as of `at`), state and releases into the status, then `more`; returns
     /// whether a mix was audible before.
     fn write_status(&mut self, i: usize, ms: i64, at: Moment, more: impl FnOnce(&mut Status)) -> bool {
+        self.jumped_to = None;
         let id = self.told.heard.as_ref().map(|h| &h.1);
         let mut s = self.status.lock();
         let was = s.mixing;
@@ -3902,7 +3931,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         let pressed = self.pressed.load(Ordering::Acquire) != 0;
         if !pressed {
             s.state = self.state();
-            if s.announced.is_some() && (s.id.as_ref() != id || self.told.announced_for.is_none_or(|seq| self.seqs.get(i) != Some(&seq))) {
+            if s.announced.is_some() && (s.id.as_ref() != id || self.told.announced_for != self.told.heard_seq) {
                 s.announced = None;
                 self.told.announced_for = None;
             }
@@ -3911,6 +3940,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                 s.id = id.cloned();
                 s.file_quality = None;
             }
+            s.seq = self.told.heard_seq;
             s.position_ms = ms;
             s.at = at;
             // The pause was announced at the start of the fade. Remotes need the final position too.
@@ -3940,7 +3970,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     }
 
     fn say_song(&mut self, i: usize, looped: bool) {
-        let (id, jumps, seq) = (self.told.heard.as_ref().map(|h| h.1.clone()).unwrap_or_default(), self.made(), self.seqs.get(i).copied());
+        let (id, jumps, seq) = (self.told.heard.as_ref().map(|h| h.1.clone()).unwrap_or_default(), self.made(), self.told.heard_seq);
         (self.events)(if looped { Event::Looped { index: i, seq, id, jumps } } else { Event::Song { index: i, seq, id, jumps } });
     }
 

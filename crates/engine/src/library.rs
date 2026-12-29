@@ -136,8 +136,7 @@ const KEPT: usize = 2;
 
 #[derive(PartialEq)]
 enum Recording {
-    Original,
-    Alternate,
+    Requested,
     /// Keep a buffered original through handoff and seeks after the alternate failed.
     Fallback,
 }
@@ -245,7 +244,7 @@ impl<L: Library> Sources<L> {
         });
         let stream = stream.to_string();
         let loader = Loader::start_with(&self.fetching, bytes.clone(), url.to_string(), self.load, duration_ms, keep, budget, taker(), self.waits, patience.unwrap_or_default(), self.library.is_provider(id), fail_fast);
-        self.keep(Held { recording: Recording::Original, song: id.clone(), from_second: None, stream }, Kept::Song(loader.clone()));
+        self.keep(Held { recording: Recording::Requested, song: id.clone(), from_second: None, stream }, Kept::Song(loader.clone()));
         loader
     }
 
@@ -253,7 +252,7 @@ impl<L: Library> Sources<L> {
     fn live(&mut self, id: &ItemKey, url: &str, bytes: &Arc<dyn ByteSource>) -> Arc<Loader> {
         self.loaders.retain(|(i, _)| !i.is(id));
         let loader = Loader::live(&self.fetching, bytes.clone(), url.to_string(), self.waits);
-        self.keep(Held { recording: Recording::Original, song: id.clone(), from_second: None, stream: url.to_string() }, Kept::Live(Arc::downgrade(&loader)));
+        self.keep(Held { recording: Recording::Requested, song: id.clone(), from_second: None, stream: url.to_string() }, Kept::Live(Arc::downgrade(&loader)));
         loader
     }
 
@@ -299,11 +298,9 @@ impl<L: Library> Sources<L> {
         if self.pending_copy.as_ref().is_some_and(|(key, _)| key == id) { self.pending_copy = None; }
         let preferred = self.preferred(id);
         if let Some(copy) = &preferred {
-            if let Ok(open) = self.open_located(id, copy, from_ms, packets, Patience::Short) {
+            if let Ok(mut open) = self.open_located(id, copy, from_ms, packets, Patience::Short) {
                 self.library.recording_opened(id, true);
-                if let Some((held, _)) = self.loaders.last_mut().filter(|(h, _)| h.is(id) && h.stream == copy.source.copy()) {
-                    held.recording = Recording::Alternate;
-                }
+                open.alternate = Some(copy.source.copy());
                 return Ok(open);
             }
         }
@@ -379,7 +376,7 @@ impl<L: Library> Sources<L> {
                 let duration_ms = at.duration_ms.map(|d| d - secs * 1000);
                 let url = format!("{}&timeOffset={secs}", f.url);
                 let loader = Loader::start_with(&self.fetching, f.bytes.clone(), url.clone(), self.load, duration_ms, None, None, None, self.waits, patience, self.library.is_provider(id), fallback.is_some());
-                self.keep(Held { recording: Recording::Original, song: id.clone(), from_second: Some(secs), stream: url }, Kept::Song(loader.clone()));
+                self.keep(Held { recording: Recording::Requested, song: id.clone(), from_second: Some(secs), stream: url }, Kept::Song(loader.clone()));
                 return Ok(Demuxed::load_from_with_kbps(loader, engine, at.hint.as_deref(), from_ms, secs * 1000, at.duration_ms, at.estimated, encoding, platform, target_kbps, fallback));
             }
         }
@@ -572,17 +569,12 @@ impl<L: Library> Songs for Sources<L> {
         self.open_as(id, from_ms, None, patience)
     }
 
-    fn original(&mut self, id: &ItemKey, ms: i64) -> Option<Demuxed> {
-        // A loader can fail after open_as returned. Retry only if it was the preferred
-        // stream. Remove it first, so even a failed original cannot send us back here.
-        let (held, loader) = self.loaders.iter().rev().find(|(held, _)| held.is(id))?;
-        loader.loader()?.error()?;
-        let stream = held.stream.clone();
-        if held.recording != Recording::Alternate { return None }
+    fn original(&mut self, id: &ItemKey, ms: i64, alternate: &str) -> Option<Demuxed> {
+        // The entire alternate can arrive successfully and still fail to decode.
         self.library.recording_opened(id, false);
-        self.loaders.retain(|(held, _)| !held.is(id));
+        self.loaders.retain(|(held, _)| held.song != *id);
         let at = self.library.locate(id).ok()?;
-        if at.source.copy() == stream { return None }
+        if at.source.copy() == alternate { return None }
         let open = self.open_located(id, &at, ms, None, Patience::Full).ok()?;
         self.keep_original(id);
         Some(open)

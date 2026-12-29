@@ -24,10 +24,7 @@ impl Core {
     /// The queue as it is now, in one look at the session and with no database: saved later on another
     /// thread ([`Core::queue_keep`]), it is this queue whatever the session holds by then.
     pub fn queue_now(&self) -> Arc<crate::queue::QueueTaken> {
-        // Android takes this snapshot on the main thread. If a save holds the lock through its
-        // transaction, capture the whole queue now and let the writer check its revision later.
-        let stored = self.saved_queue.try_lock().and_then(|saved| saved.as_ref().map(|s| s.at));
-        Arc::new(self.queue_taken(stored))
+        Arc::new(self.queue_taken(self.stored_queue_at()))
     }
 
     /// Saves `queue`, taken by [`Core::queue_now`], as this profile's queue for the next start, at
@@ -204,6 +201,25 @@ pub(crate) mod tests {
         assert_eq!(saved(2300), (1, 2300, Some(vec![1, 0])));
         core.session.moved_to(3);
         assert_eq!(saved(91_000), (1, 0, Some(vec![1, 0])));
+    }
+
+    #[test]
+    fn a_saved_position_follows_the_audible_copy_through_edits() {
+        let core = core(&["first", "a", "a"], 2);
+        let session = &core.session;
+        session.register(["first", "a"].map(|id| crate::Song::only_id(id.into())).to_vec());
+        let heard = session.playlist(|p| (1, p.seqs()[1]));
+        let saved = |ms| {
+            core.playlist_save_heard(Some(heard), ms).unwrap();
+            let q = core.load_queue().unwrap();
+            (q.index, q.position_ms)
+        };
+        assert_eq!(saved(14_000), (1, 14_000));
+        assert_eq!(saved(15_000), (1, 15_000), "a place-only save");
+        session.remove(0, 1);
+        assert_eq!(saved(16_000), (0, 16_000), "the first copy moved");
+        session.remove(0, 1);
+        assert_eq!(saved(17_000), (0, 0), "the remaining copy starts at zero");
     }
 
     #[test]

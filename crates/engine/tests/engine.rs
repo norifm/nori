@@ -1914,6 +1914,42 @@ fn new_queue_at_same_index_says_song() {
     }
 }
 
+#[test]
+fn removing_the_current_entry_announces_its_duplicate_once() {
+    let a = music(12.0, 61);
+    for paused in [false, true] {
+        let rig = Rig::new(&[("a", &a)], prefs_off(), Settings::default());
+        rig.queue.lock().set(vec![ItemKey::own("a"); 2], Some(0), false, 0);
+        let entries = rig.queue.lock().seqs().clone();
+        rig.engine.queue_changed();
+        rig.engine.play_at(0, 0);
+        assert!(rig.wait_for(5, |r| r.heard.lock().len() >= RATE as usize * 2 * 3));
+        if paused {
+            rig.engine.pause_now();
+            rig.time.clock.settle();
+        }
+
+        // The edit alone leaves the old audio in place until the controller's jump.
+        rig.queue.lock().remove(0, 1);
+        rig.engine.queue_changed();
+        rig.time.clock.settle();
+        assert_eq!(song_events(&rig), [0]);
+        assert_eq!(rig.engine.status().seq, Some(entries[0]), "the old position still belongs to the first copy");
+        let jump = if paused { rig.engine.go_to(0, 0) } else { rig.engine.play_at(0, 0) };
+        assert!(rig.wait_for(5, |r| r.events.lock().iter().any(|e| matches!(e,
+            Event::Song { index: 0, seq: Some(seq), jumps, .. } if *seq == entries[1] && *jumps == jump
+        ))), "paused {paused}: {:?}", rig.events.lock());
+        assert_eq!(rig.engine.status().seq, Some(entries[1]));
+        if paused {
+            rig.engine.play();
+        }
+        rig.run(2_000);
+        let heard = heard_in(&rig, &Placed::new(&a)).unwrap();
+        assert!((1_000..3_000).contains(&heard), "the second copy restarted at the beginning: {heard} ms");
+        assert_eq!(song_events(&rig), [0, 0]);
+    }
+}
+
 /// A new queue says only the song it starts with, the edit taken in a turn before the start, wherever
 /// the song heard went: kept at a lower or higher index, or gone, its index in the new queue or past it.
 #[test]
@@ -2902,14 +2938,17 @@ fn play_original_restarts_the_same_entry_without_the_playback_copy() {
 #[test]
 fn refused_playback_copy_falls_back_to_the_selected_song() {
     let a = music(4.0, 19);
-    for ms in [0, 1000] {
+    for (ms, refused) in [(0, "refused"), (1000, "refused"), (1500, "refused&timeOffset=1")] {
         let extra = Extra::default();
         *extra.server.playback_copy.lock() = Some(("a".into(), "refused".into()));
-        extra.server.forbidden.lock().push("refused".into());
+        if refused.contains("timeOffset") {
+            extra.server.transcodes.lock().push("refused".into());
+        }
+        extra.server.forbidden.lock().push(refused.into());
         let rig = Rig::build(files(&[("a", &a)]), sim::App::new(), Settings::default(), extra);
         rig.engine.play_at(0, ms);
         assert!(rig.wait_for(30, Rig::ended), "{:?}", rig.events.lock());
-        assert!(!rig.server.refused_at("refused").is_empty());
+        assert!(!rig.server.refused_at(refused).is_empty());
         assert_eq!(song_events(&rig), [0]);
         assert!(*rig.heard.lock() == a[(ms as usize * 2 * RATE as usize / 1000)..]);
     }

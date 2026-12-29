@@ -111,6 +111,33 @@ fn a_driven_engine_plays_songs_as_their_bytes_come() {
     assert!(turn > 1 && held == wav_a, "whole, from turn {turn} on");
 }
 
+/// A queue refresh behind a jump in the same turn must not hide a replacement at the same index.
+#[test]
+fn an_edit_after_a_jump_still_reports_the_new_entry() {
+    let queue = SharedQueue::default();
+    queue.0.lock().set(vec![ItemKey::own("a"); 2], Some(0), false, 0);
+    let seqs = queue.0.lock().seqs().clone();
+    let songs = Songs { bytes: Arc::default() };
+    let said = Arc::new(Mutex::new(Vec::new()));
+    let heard = said.clone();
+    let (engine, mut driven) = Engine::driven(songs, sim::App::new(), queue.clone(), Box::new(Card::new()), Config::default(), Virtual::default(), || {}, move |event| {
+        if let nori_engine::Event::Song { seq, .. } = event {
+            heard.lock().push(seq);
+        }
+    });
+    engine.play_at(0, 0);
+    driven.turn();
+    assert_eq!(engine.status().seq, Some(seqs[0]));
+    queue.0.lock().remove(0, 1);
+    engine.queue_changed();
+    // A skip with no fade lands immediately, before the next refresh in the same turn.
+    engine.skip_to(0, 0);
+    engine.queue_changed();
+    driven.turn();
+    assert_eq!(engine.status().seq, Some(seqs[1]));
+    assert_eq!(*said.lock(), [Some(seqs[0]), Some(seqs[1])]);
+}
+
 /// A press shows in the status before the engine takes it: read at once (a device answering a
 /// transfer right after it was handed the music), the status says what was asked, not what was.
 #[test]
@@ -175,4 +202,46 @@ fn played_and_moved_at_once_after_a_faded_pause_is_heard() {
     let heard = card.heard.lock()[from..].to_vec();
     let loudest = heard.iter().fold(0.0f32, |m, v| m.max(v.abs()));
     assert!(heard.len() > RATE as usize / 4 && loudest > 0.1, "{} samples heard, the loudest {loudest}", heard.len());
+}
+
+/// A refill can land between a press and the worker's next turn. Only a newer Next may play it.
+#[cfg(feature = "core")]
+#[test]
+fn only_a_newer_next_can_skip_after_an_interruption() {
+    use nori_core::{autofill::FillNext, queue::Session, Song};
+    use nori_player::focus::Focus;
+    let mut skipped = Vec::new();
+    for action in ["pause", "again", "sleep", "call", "loss", "duck"] {
+        let session = Arc::new(Session::default());
+        session.set(vec![ItemKey::own("last")], Some(0), false, None);
+        let queue = nori_engine::core::CoreQueue(session.clone());
+        let songs = Songs { bytes: Arc::default() };
+        let (engine, mut driven) = Engine::driven(songs, sim::App::new(), queue, Box::new(Card::new()), Config::default(), Virtual::default(), || {}, |_| {});
+        engine.play_at(0, 0);
+        driven.turn();
+        if matches!(action, "call" | "loss" | "duck") {
+            engine.pause_now();
+            driven.turn();
+        }
+        assert_eq!(session.autofill_next(), FillNext::Fetch);
+        let end = session.queue_end();
+        match action {
+            "pause" => engine.pause(),
+            "again" => {
+                engine.pause_now();
+                assert_eq!(session.autofill_next(), FillNext::Wait);
+                driven.turn();
+            }
+            "sleep" => engine.pause_at_end(true),
+            _ => {
+                engine.focus(match action { "call" => Focus::LostTransient, "loss" => Focus::Lost, _ => Focus::Duck });
+                driven.turn();
+            }
+        }
+        let mut fresh = vec![Song::only_key(ItemKey::own("new"))];
+        if session.append_refill(&end, &mut fresh, None).unwrap().1 {
+            skipped.push(action);
+        }
+    }
+    assert_eq!(skipped, ["again", "duck"]);
 }
