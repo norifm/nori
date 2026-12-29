@@ -562,6 +562,16 @@ impl Provider for PluginProvider {
         self.write_change(client, c, None).await
     }
 
+    async fn edit_playlist_row(&self, client: &Client, id: &str, order: &[String], from: u32, to: Option<u32>) -> NetResult<bool> {
+        let (id, order) = (id.to_owned(), order.to_vec());
+        let reply = self.calls(client).while_current().call(move |s, x| {
+            x.playlist_rows().map(|rows| rows.call_edit_row(s, &id, &order, from, to)).transpose()
+        }).await.ok_or_else(stopped)?;
+        let Some(said) = reply else { return Ok(false) };
+        self.heard(client, said).await?;
+        Ok(true)
+    }
+
     async fn write_star(&self, client: &Client, c: Write, ticket: Arc<()>) -> NetResult<()> {
         self.write_change(client, c, Some(ticket)).await
     }
@@ -1004,6 +1014,43 @@ mod tests {
         block_on(client.read_now(Read::SongById { id: "who".into() })).unwrap();
         assert!(!client.core.rules().stars_here);
         (client, plugins.worker(FIXTURE).unwrap())
+    }
+
+    #[test]
+    fn a_partial_service_list_cannot_discard_a_downloaded_playlist() {
+        use nori_transfers::kept::{keep, KeptCheck};
+        let dir = nori_testdir::TempDir::new("plugin-kept");
+        let (client, _) = favorite_account(dir.path());
+        let id = "unlisted";
+        let ids = ["saved".to_string()];
+        {
+            let mut db = client.core.db.lock();
+            nori_transfers::transfers::queue_rows(&mut db, [Song { id: ids[0].clone(), ..Default::default() }], None).unwrap();
+            keep(&mut db, id, &ids, &ids).unwrap();
+        }
+        let change = block_on(client.kept_playlists_sync(KeptCheck::Opened)).unwrap();
+        assert!(change.gone.is_empty());
+        let removed = block_on(client.kept_playlist_written(Write::DeletePlaylist { id: id.into() })).unwrap();
+        assert_eq!(removed.gone, [crate::ItemKey::own("saved")]);
+    }
+
+    #[test]
+    fn playlist_edits_reach_the_plugin_with_the_original_occurrence() {
+        use crate::sources::PlaylistChange;
+        let dir = nori_testdir::TempDir::new("plugin-playlist-row");
+        let (client, _) = favorite_account(dir.path());
+        let list = crate::Playlist { id: "test-repeat".into(), ..Default::default() };
+        let songs = vec!["a".into(), "b".into(), "a".into()];
+        let change = |from, to| block_on(client.clone().playlist_change(list.clone(), PlaylistChange::Move { songs: songs.clone(), from, to }));
+        change(2, 0).unwrap();
+        assert!(change(0, 2).is_err(), "the fixture refuses the wrong occurrence");
+
+        let (new, _) = crate::client::tests::client(Default::default());
+        new.core.use_kinds(client.core.kinds.read().clone());
+        new.core.configure_profile(favorite_profile("another")).unwrap();
+        block_on(new.read_now(Read::SongById { id: "who".into() })).unwrap();
+        assert!(block_on(client.core.provider().edit_playlist_row(&client, &list.id, &songs, 2, None)).is_err(),
+            "a retired opening must not fall through to a legacy removal");
     }
 
     #[test]

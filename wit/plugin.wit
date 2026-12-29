@@ -830,6 +830,19 @@ world indexed-library {
     export library-index;
 }
 
+/// Optional edits for providers that identify playlist occurrences separately from songs.
+interface playlist-rows {
+    use types.{error};
+
+    /// Check the visible song IDs in order before editing. A destination is
+    /// the row's final index. None removes the row.
+    edit-row: func(list-id: string, order: list<string>, index: u32, destination: option<u32>) -> result<_, error>;
+}
+
+world playlist-edits {
+    export playlist-rows;
+}
+
 /// What a plugin built with this SDK is: every host interface it may import and every extension
 /// point it may export, in the order of their bits in its manifest: `plugin`'s, then those added since.
 /// The SDK answers each export it doesn't implement with nori's own answer.
@@ -876,4 +889,5 @@ world current {
     export onboard-eq;
     export listening;
     export library-index;
+    export playlist-rows;
 }
