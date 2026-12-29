@@ -92,7 +92,7 @@ fun SignInFlow(vm: SettingsViewModel, open: ServerKind) {
                             dev.nori.music.ffi.SignInWhy.BLOCKED -> words.blocked
                         },
                     )
-                    Text(if (blocked) words.blockedRisk else words.risk, style = MaterialTheme.typography.bodySmall)
+                    if (kind is ServerKind.Plugin) Text(if (blocked) words.blockedRisk else words.risk, style = MaterialTheme.typography.bodySmall)
                 }
             },
         )

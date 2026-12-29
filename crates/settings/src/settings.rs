@@ -600,6 +600,8 @@ pub enum ServerKind {
     /// A Subsonic server (Navidrome, octo-fiesta).
     #[default]
     Subsonic,
+    /// A music library on a Jellyfin server.
+    Jellyfin,
     /// A plugin's provider, by the plugin's id (reverse DNS).
     Plugin { id: String },
     /// Music files on this device.
@@ -614,6 +616,7 @@ impl ServerKind {
     pub fn id(&self) -> &str {
         match self {
             ServerKind::Subsonic => "subsonic",
+            ServerKind::Jellyfin => "jellyfin",
             ServerKind::Plugin { id } => id,
             ServerKind::Local => "local",
             ServerKind::Group => "group",
@@ -624,6 +627,7 @@ impl ServerKind {
     pub fn from_id(id: &str) -> Option<ServerKind> {
         match id {
             "subsonic" => Some(ServerKind::Subsonic),
+            "jellyfin" => Some(ServerKind::Jellyfin),
             "local" => Some(ServerKind::Local),
             "group" => Some(ServerKind::Group),
             BUILT_IN_YOUTUBE_MUSIC => Some(ServerKind::Plugin { id: YOUTUBE_MUSIC_PLUGIN.into() }),
@@ -3877,7 +3881,7 @@ mod tests {
     /// is a server's.
     #[test]
     fn kinds_are_stored_by_name() {
-        for kind in [ServerKind::Subsonic, ServerKind::Plugin { id: "fm.nori.youtube-music".into() }, ServerKind::Local] {
+        for kind in [ServerKind::Subsonic, ServerKind::Jellyfin, ServerKind::Plugin { id: "fm.nori.youtube-music".into() }, ServerKind::Local] {
             let p = SavedServer { id: "p".into(), kind, user: "u".into(), folders: vec!["/m/a".into(), "/m/b".into()], ..SavedServer::default() };
             assert_eq!(server_from(&server_json(&p)), Some(p));
         }
@@ -3906,7 +3910,7 @@ mod tests {
             assert_eq!(server_form_restored(server_form_kept(p.clone())), Some(p));
         }
         assert_eq!(server_form_restored("not a form".into()), None);
-        for kind in [ServerKind::Subsonic, ServerKind::Local, ServerKind::Group, ServerKind::Plugin { id: "fm.nori.x".into() }] {
+        for kind in [ServerKind::Subsonic, ServerKind::Jellyfin, ServerKind::Local, ServerKind::Group, ServerKind::Plugin { id: "fm.nori.x".into() }] {
             assert_eq!(server_kind_restored(server_kind_kept(kind.clone())), Some(kind));
         }
     }

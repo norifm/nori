@@ -152,7 +152,7 @@ private struct SourceLine<End: View>: View {
     @Environment(\.look) private var look
 
     var body: some View {
-        let own = ["subsonic", "local"].contains(id), words = Sources.words(id)
+        let own = Sources.builtIn(id), words = Sources.words(id)
         Button(action: open) {
             HStack(spacing: 12) {
                 PluginMark(id: own ? "" : id, name: name ?? words.name, glyph: own ? Sources.glyph(id) : nil)

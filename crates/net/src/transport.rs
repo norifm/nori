@@ -233,6 +233,10 @@ pub struct Exchange {
     /// answer comes back with an empty one. A browser has no files and fails the request.
     #[cfg_attr(feature = "ffi", uniffi(default))]
     pub to_file: Option<String>,
+    /// Never redirect this request to a different scheme, host or port, or retry it through
+    /// a third-party relay. Transports that cannot inspect redirects must refuse them.
+    #[cfg_attr(feature = "ffi", uniffi(default = false))]
+    pub same_origin_only: bool,
 }
 
 /// The platform's HTTP client.

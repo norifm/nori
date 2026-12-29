@@ -40,7 +40,7 @@ pub struct Options {
     pub mouse: Option<bool>,
     /// (url, user, password) of a server to add and use.
     pub login: Option<(String, String, String)>,
-    /// Add (or find) the profile of this kind, which needs no server, and use it.
+    /// The server kind, or a provider whose saved profile to use.
     pub provider: Option<nori_core::settings::ServerKind>,
     /// A `.noriplugin` package or plugin folder to install (or update) and turn on before starting.
     pub install_plugin: Option<PathBuf>,
@@ -58,12 +58,12 @@ pub struct Options {
 fn usage() -> ! {
     eprintln!(
         "usage: nori-cli [--data DIR] [--device NAME | --silent-output] [--no-images] [--no-mouse] [--no-paint] [--no-mpris] [--offline] [--debug]\n\
-         \x20               [--url URL --user USER --password PASSWORD | --provider KIND] [--install-plugin FILE]\n\
+         \x20               [--provider KIND] [--url URL --user USER --password PASSWORD] [--install-plugin FILE]\n\
          \x20      nori-cli --script ... (the non-interactive player; nori-cli --script --help)\n\
          \x20      nori-cli --devices\n\
          \x20      nori-cli --sync [--data DIR] [--name NAME] [--phone] (pairing and sync; commands on stdin)\n\
          The url, user and password may also come from NORI_URL, NORI_USER and NORI_PASSWORD.\n\
-         KIND is a profile kind that needs no server, as the settings store it (a plugin's id).\n\
+         KIND is subsonic (default), jellyfin, or a plugin’s id.\n\
          --install-plugin installs (or updates) a .noriplugin package or plugin folder and turns it on.\n\
          --silent-output plays into nothing at real time and opens no sound card (a device test's peer).\n\
          --no-paint leaves the terminal's own background and text colors; NO_COLOR shows no colors at all.\n\
@@ -143,6 +143,10 @@ fn run() {
             "--install-plugin" => o.install_plugin = Some(v().into()),
             _ => usage(),
         }
+    }
+    if o.provider == Some(nori_core::settings::ServerKind::Jellyfin) && (url.is_some() || user.is_some() || password.is_some())
+        && (url.as_deref().is_none_or(|v| v.trim().is_empty()) || user.as_deref().is_none_or(|v| v.trim().is_empty())) {
+        usage();
     }
     if let (Some(u), Some(n)) = (url, user) {
         o.login = Some((u, n, password.unwrap_or_default()));

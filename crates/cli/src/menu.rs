@@ -140,7 +140,7 @@ impl App {
     fn plugin_lines(&self, kind: ItemKind, items: &Items, rating: u8) -> Vec<MenuLine> {
         self.slots
             .menu_of(kind)
-            .filter(|e| nori_plugins::menu_entry_shown(e, items, self.rules.account))
+            .filter(|e| nori_plugins::menu_entry_shown(e, items, self.rules.subsonic))
             .cloned()
             .map(|e| {
                 let v = if e.scale > 0 { rating.min(e.scale) } else { 0 };

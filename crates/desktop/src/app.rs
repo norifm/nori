@@ -3730,7 +3730,7 @@ impl App {
                     }
                     None => {}
                 }
-                if !self.account() {
+                if self.guest() {
                     // A jam guest's: the host's library, and the jam in the queue panel.
                     ui.set_inspector(Panel::Queue);
                 }
@@ -6935,7 +6935,7 @@ impl App {
             SongGo { title: words::song_action(&m.action).into(), kind, id: id.into(), place, enabled: m.enabled, filled, ..Default::default() }
         });
         let rating = s.core.rating(&song_id, listed_rating) as i32;
-        let plugins = self.plugin_menus[3].iter().enumerate().filter(|(_, e)| nori_plugins::menu_entry_shown(e, &shown_on, account)).map(|(i, e)| SongGo {
+        let plugins = self.plugin_menus[3].iter().enumerate().filter(|(_, e)| nori_plugins::menu_entry_shown(e, &shown_on, s.rules().subsonic)).map(|(i, e)| SongGo {
             title: e.label.as_str().into(),
             kind: PLUGIN_MENU + i as i32,
             id: SharedString::default(),
@@ -8424,8 +8424,8 @@ impl App {
 
     /// The plugins' actions on the menu of card `items` (`Card::kind` `kind`).
     fn card_plugin_entries<'a>(&'a self, kind: i32, items: &'a nori_plugins::Items) -> impl Iterator<Item = &'a nori_plugins::MenuEntry> {
-        let account = self.session.as_ref().is_some_and(|s| s.rules().account);
-        self.plugin_menus.get(kind as usize).into_iter().flatten().filter(move |e| nori_plugins::menu_entry_shown(e, items, account))
+        let subsonic = self.session.as_ref().is_some_and(|s| s.rules().subsonic);
+        self.plugin_menus.get(kind as usize).into_iter().flatten().filter(move |e| nori_plugins::menu_entry_shown(e, items, subsonic))
     }
 
     /// The lines of card `id`'s menu (`Card::kind` `kind`) that plugins add.
@@ -8936,8 +8936,13 @@ impl App {
         ui.set_signin_link_note("".into());
         ui.set_signin_code_first(info.as_ref().is_some_and(|i| i.sign_in.first() == Some(&nori_core::providers::SignIn::Code)));
         ui.set_signin_window_too(info.as_ref().is_some_and(|i| i.page().is_some()));
-        ui.set_signin_code_words(words::code_words(&service));
-        ui.set_signin_paste_steps(words::paste_steps(&service).into());
+        let mut code = words::code_words(&service);
+        if profile.kind == nori_core::settings::ServerKind::Jellyfin {
+            code.how = crate::i18n_gen::tr("In Jellyfin, open Quick Connect and enter this code.").into();
+        }
+        ui.set_signin_code_words(code);
+        let paste = info.as_ref().is_some_and(|i| i.sign_in.contains(&nori_core::providers::SignIn::Paste));
+        ui.set_signin_paste_steps(if paste { words::paste_steps(&service).into() } else { Default::default() });
         ui.set_signin_service(service.into());
         ui.set_signin_pasting(false);
         self.identities.clear();

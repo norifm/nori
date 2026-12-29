@@ -533,8 +533,11 @@ class Player {
       } else if (s.kind === "settings") ui.settingsRev++;
       else if (s.kind === "reachable" && !s.ok) ui.say(W.offline);
       else if (s.kind === "signedOut") {
-        const named = async (id: string) => (JSON.parse(await ask<string>("profile", id)) as Profile).server || W.subsonic;
-        void ui.loginsRefused(s.profiles as string[], named).then((id) => id && (location.hash = `${href("settings", "Servers")}/${encodeURIComponent(id)}`)).catch(unlessElsewhere);
+        const named = async (id: string) => {
+          const profile = JSON.parse(await ask<string>("profile", id)) as Profile;
+          return profile.server || W.provider(profile.kind);
+        };
+        void ui.loginsRefused(s.profiles as string[], named, s.needsAccount as string[]).then((id) => id && (location.hash = `${href("settings", "Servers")}/${encodeURIComponent(id)}`)).catch(unlessElsewhere);
       }
     });
     // What the sound card heard, asked for when read (the headless check's), so nothing is sent while playing.

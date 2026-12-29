@@ -22,6 +22,7 @@ download on the server. Never index these songs or open their streams during a l
 | Provider | Module | Purpose |
 |---|---|---|
 | `Subsonic` | `providers/subsonic/` | Server requests on every platform |
+| `Jellyfin` | `providers/jellyfin/` | Jellyfin music libraries on every platform |
 | `Local` | `providers/local/` | Music from [device storage](#where-the-files-come-from) |
 | `PluginProvider` | `providers/plugin.rs` | Plugin sources on Android, iPhone, desktop and terminal |
 | `HostedProvider` | `providers/hosted.rs` | Remote access to a LAN jam host's library |
@@ -32,16 +33,28 @@ In the opposite direction, `providers/plugged.rs` exposes the active queue, libr
 Subsonic API to plugins through `Kinds::open_client`.
 
 For a LAN jam, `HostedProvider` forwards guest queries and stream lookups to the host.
-The host resolves the request with its own provider. The guest fetches the returned stream
-URL directly and doesn't need the host's account or plugin.
+The host resolves the request with its own provider. For a stream URL that carries the
+host's account, including Jellyfin's, the host relays the audio. The guest never needs the
+host's access token.
 
 ## The kinds a client offers
 
 Share one `Kinds` instance across the client's open profiles. `Kinds::builtin` starts with
-Subsonic. Call `set_files` (or `set_device_music` in Kotlin) to register local storage.
+Subsonic and Jellyfin. Call `set_files` (or `set_device_music` in Kotlin) to register local storage.
 `Kinds::with_plugins` adds running plugins that export `provider`.
 
 Render `Kinds::providers` in the order returned. Use `Kinds::plugin_name` for plugin labels.
+
+### Connect a Jellyfin server
+
+Select **Jellyfin** and enter the server address, including any base path. Enter a username
+and password, or leave both blank for Quick Connect and approve the code in another signed-in
+Jellyfin client. The profile keeps the device session in its private credentials. Each synced
+device signs in separately. The server and user IDs identify the library across session renewals.
+
+Jellyfin accounts support favorites, playlists and playback reporting. Check the profile rules
+before offering downloads or playlist cover uploads. Use `rules.subsonic` for operations that
+require the Subsonic protocol, including server queue sync.
 
 <a id="a-profile-whose-plugin-does-not-run-here"></a>
 
@@ -160,6 +173,11 @@ last full sync. Skip checks during sync and on metered networks. Check at most o
 except after a playback failure (`Session::index_doubted`), while no full sync has finished, and
 when the user pulls to refresh (`Client::sync_asked`). If the server is scanning,
 retry later. A sync during a scan doesn't save a state snapshot.
+
+Jellyfin checks the song count and the newest song's ID and ETag in each selected music
+library. A full sync once a day or on a manual refresh catches edits to older tracks. It pages through
+artists, albums and songs in all selected libraries before pruning missing entries. Indexing
+reads metadata only. An interrupted or inconsistent page leaves the previous entries in place.
 
 Subsonic combines `getScanStatus` with the newest album from `getAlbumList2`. Navidrome
 provides a scan timestamp, which moves with every scheduled scan. When only that moved, the
@@ -527,7 +545,7 @@ page background behind it and keep it inside circular artwork.
 2. Feed each `AddEvent` to `providers::flow::AddFlow`. Render the resulting `AddPage` and run
    the requested `AddDo`. Install or enable a plugin if needed. `FirstStep` selects a form,
    an account sign-in or immediate creation (`AddNow`). Process one addition at a time.
-3. `providers::log_in` calls `Kinds::login_profile` and `Kinds::check_profile`. Save with
+3. `providers::log_in` calls `Kinds::login_profile` and `Kinds::check_login`. Save with
    `settings::servers_signed_in`. A new profile becomes active. Editing a profile or adding a
    group member preserves the active selection. Signing in to an existing address and username
    reuses the saved profile.

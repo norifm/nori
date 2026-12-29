@@ -71,7 +71,7 @@ struct Args {
 
 fn usage() -> ! {
     eprintln!(
-        "usage: nori-cli --script --url URL --user USER --password PASSWORD [--search|--play QUERY] [--songs N] [--start SECONDS]\n\
+        "usage: nori-cli --script [--provider KIND] --url URL --user USER --password PASSWORD [--search|--play QUERY] [--songs N] [--start SECONDS]\n\
          \x20               [--crossfade SECONDS] [--automix smooth|dj] [--mix-albums] [--replay-gain off|track|album|auto] [--hi-res]\n\
          \x20               [--download] [--offline] [--mpris]\n\
          \x20               [--wav OUT.wav [--pace X]] [--device NAME] [--devices]\n\
@@ -79,7 +79,7 @@ fn usage() -> ! {
          \x20               [--data DIR] [--install-plugin FILE]\n\
          \x20      nori-cli --script [the server or provider] --data DIR --radio QUERY\n\
          The url, user and password may also come from NORI_URL, NORI_USER and NORI_PASSWORD.\n\
-         KIND is a profile kind as the settings store it (a plugin's id). --install-plugin installs (or\n\
+         KIND is subsonic (default), jellyfin, or a plugin’s id. --install-plugin installs (or\n\
          updates) a .noriplugin package or plugin folder into DIR and turns it on first. --radio prints the\n\
          radio of the first song QUERY finds, drawn from the library index and settings in DIR (a folder\n\
          nori-cli has synced) as autoplay draws it."
@@ -167,7 +167,7 @@ fn args(argv: Vec<String>) -> (Args, Root, nori_host::desktop::folder::Opened) {
             std::process::exit(1)
         });
     }
-    if !root.plugins().kinds.server_ready(a.profile()) {
+    if (a.kind == ServerKind::Jellyfin && !a.offline && a.user.trim().is_empty()) || !root.plugins().kinds.server_ready(a.profile()) {
         usage();
     }
     (a, root, held)

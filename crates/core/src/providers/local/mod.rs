@@ -158,6 +158,7 @@ fn rules() -> ProfileRules {
     ProfileRules {
         asks: false,
         account: false,
+        subsonic: false,
         playlists: true,
         downloads: false,
         library_download: crate::settings_pages::LibraryDownload::Unsupported,

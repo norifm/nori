@@ -22,6 +22,7 @@ type RawHostConfig = {
   skipWelcome?: boolean;
   syncServer?: true | string;
   server?: string;
+  serverKind?: string;
   settings?: string;
 };
 
@@ -43,6 +44,7 @@ class HostConfig {
   syncServer: string | null = null;
   /** The server NORI_SERVER_URL has the sign-in use, its address not asked for. */
   server: string | null = null;
+  serverKind = $state<"subsonic" | "jellyfin">("subsonic");
   /** The settings NORI_SETTINGS (`name=value,…`) sets in a browser's first run, by name as Settings has them. */
   settings: [string, string][] = [];
   private loaded: Promise<void> | null = null;
@@ -65,6 +67,7 @@ class HostConfig {
           const address = new URL(raw.syncServer);
           if (address.protocol === "https:" && !address.username && !address.password && address.pathname === "/" && !address.search && !address.hash) this.syncServer = address.origin;
         }
+        if (raw.serverKind === "jellyfin") this.serverKind = "jellyfin";
         if (typeof raw.server === "string" && raw.server) this.server = raw.server;
         if (typeof raw.settings === "string") {
           this.settings = raw.settings

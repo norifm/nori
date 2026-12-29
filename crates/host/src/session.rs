@@ -766,7 +766,15 @@ impl Session {
         #[cfg(feature = "desktop")]
         let media = o.mpris.map(|m| crate::remote::Media::new(m, covers.clone(), core.clone()));
         let pictured = o.out.clone();
-        let account = crate::account::Account::new(client.clone(), core.session.settings.clone(), o.profile.id.clone(), Box::new(move || pictured(Said::Pictured)));
+        let active = heard.clone();
+        let account = crate::account::Account::new(client.clone(), core.session.settings.clone(), o.profile.id.clone(),
+            Box::new(move || pictured(Said::Pictured)),
+            Box::new(move || {
+                if let Some(parts) = active.get().and_then(std::sync::Weak::upgrade) {
+                    Handle(parts).sync_when_due();
+                }
+            }),
+        );
         core.watch_rules(Some(Arc::new(Ruled(o.out.clone()))));
         let parts = Parts {
             account,
@@ -1178,7 +1186,7 @@ impl Handle {
         } else {
             save(&self.core, &self.engine);
         }
-        if k.push && self.rules().account {
+        if k.push && self.rules().subsonic {
             let (client, st) = (self.client.clone(), self.engine.status());
             self.run(async move {
                 let _ = client.playlist_push(st.id.clone(), st.position_now().max(0)).await;
@@ -2382,7 +2390,12 @@ impl Handle {
         }
         let member = self.client.in_source(&Some(profile.into())).ok()?;
         let out = self.out.clone();
-        Some(crate::account::Account::new(member, settings.clone(), profile.into(), Box::new(move || out(Said::Pictured))))
+        let active = self.weak();
+        Some(crate::account::Account::new(member, settings.clone(), profile.into(), Box::new(move || out(Said::Pictured)), Box::new(move || {
+            if let Some(parts) = active.upgrade() {
+                Handle(parts).sync_when_due();
+            }
+        })))
     }
 
     /// What the app offers over the profile (a guest's: the host's library, read only), as the core
@@ -2530,7 +2543,7 @@ impl Handle {
             }
             _ => None,
         };
-        if let Some(send) = send.filter(|s| s.counted.is_some() || s.playing.is_some()) {
+        if let Some(send) = send.filter(|s| s.counted.is_some() || s.playing.is_some() || s.skipped.is_some()) {
             let client = self.client.clone();
             self.run(async move { client.scrobble(send).await });
         }

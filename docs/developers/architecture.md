@@ -48,8 +48,8 @@ and jams, and updates system media controls. Clients send commands through `Hand
 ### The core: nori-core and the domain crates
 
 `nori-core` (`crates/core`) pairs each profile's `Core` with a `Client` that accesses its
-[provider](providers.md). A provider might read local files, call a Subsonic server or use a
-plugin. A [profile group](providers.md#a-group-of-profiles) combines several sources into one
+[provider](providers.md). A provider might read local files, call a Jellyfin or Subsonic server,
+or use a plugin. A [profile group](providers.md#a-group-of-profiles) combines several sources into one
 library while retaining the source of each item.
 
 `nori-core` re-exports the domain crates, so a client can depend on it alone:

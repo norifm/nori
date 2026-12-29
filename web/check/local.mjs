@@ -96,6 +96,18 @@ const mediaCoverMatches = async (song) => {
 
 await page.goto(url, { waitUntil: "load" });
 await until(() => document.querySelector("#welcome"));
+// A server can be chosen and left without adding a profile. No credentials from
+// the default server form should be suggested to a different provider.
+expect(await page.$eval("#welcome [data-kind=jellyfin] use", (icon) => icon.getAttribute("href") === "#i-jellyfin" && icon.getBBox().width > 0), "Jellyfin has its own visible source icon");
+await page.click("#welcome [data-kind=jellyfin]");
+await until(() => document.querySelector("#welcome-continue:enabled"));
+await page.click("#welcome-continue");
+await until(() => document.querySelector("#login"));
+expect(await page.$eval("#login", (f) => f.innerText.includes("Quick Connect") && [...f.querySelectorAll("input")].every((field) => !field.value)), "Jellyfin offers Quick Connect with blank credentials");
+await page.click("#login button[type=button]");
+await until(() => document.querySelector("#welcome [data-kind=jellyfin]"));
+await page.click("#welcome [data-kind=jellyfin]");
+await until(() => document.querySelector("#welcome-continue:disabled"));
 // The folder the picker gives, filled with the music.
 for (const rel of files) {
   const bytes = fs.readFileSync(path.join(music, rel)).toString("base64");

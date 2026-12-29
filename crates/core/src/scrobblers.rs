@@ -7,8 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use rusqlite::params;
 use serde_json::{json, Value};
 
-use crate::cache_policy::Read;
-use crate::client::{Client, NetResult, Write};
+use crate::client::{Client, NetResult};
 use crate::settings::{new_server_id, SavedScrobbler, ScrobblerKind};
 use crate::transport::{Exchange, NetError};
 use crate::{Core, Song};
@@ -405,10 +404,12 @@ impl Client {
     /// now waits in its queue of writes; one an account can't, in `scrobbles_waiting`.
     pub async fn scrobble(&self, send: ScrobbleSend) {
         if let Some(s) = &send.counted {
-            self.tell_source(s, Some(send.counted_at)).await;
+            self.tell_source(s.source.as_deref(), &s.id, send.sequence.wrapping_sub(1), Listen::Stopped { heard_ms: send.heard_ms, counted_at: Some(send.counted_at) }).await;
+        } else if let Some(s) = &send.skipped {
+            self.tell_source(s.source.as_deref(), &s.id, send.sequence.wrapping_sub(1), Listen::Stopped { heard_ms: send.heard_ms, counted_at: None }).await;
         }
         if let Some(s) = &send.playing {
-            self.tell_source(s, None).await;
+            self.tell_source(s.source.as_deref(), &s.id, send.sequence, Listen::Playing).await;
         }
         self.scrobble_accounts(send).await;
     }
@@ -465,7 +466,7 @@ impl Client {
             "SELECT EXISTS(SELECT 1 FROM scrobbles_waiting WHERE server=sid())", [], |row| row.get(0),
         )?;
         if waiting {
-            self.scrobble_accounts(ScrobbleSend { counted: None, counted_at: 0, playing: None }).await;
+            self.scrobble_accounts(ScrobbleSend::default()).await;
         }
         Ok(())
     }
@@ -561,18 +562,20 @@ impl Client {
     }
 }
 
+enum Listen {
+    Playing,
+    Stopped { heard_ms: u64, counted_at: Option<i64> },
+}
+
 impl Client {
-    /// Tells the source `song` comes from that it was heard at `counted_at`, or plays now (None), when
-    /// that source's profile tells it what plays and its rules let it count plays. A song of a source the
-    /// profile no longer has is told nowhere.
-    async fn tell_source(&self, song: &Song, counted_at: Option<i64>) {
-        let source = song.source.as_deref();
+    /// Report a listen to its own source when its profile and rules allow it.
+    async fn tell_source(&self, source: Option<&str>, song: &str, sequence: u64, listen: Listen) {
         let matched = match source {
-            Some(id) if self.core.source(id).is_some_and(|c| c.core.holds() == nori_library::merged::SourceKind::Device) => self.server_of_file(id, &song.id),
+            Some(id) if self.core.source(id).is_some_and(|c| c.core.holds() == nori_library::merged::SourceKind::Device) => self.server_of_file(id, song),
             _ => None,
         };
         let target = matched.as_ref().and_then(|key| key.source.as_deref()).or(source);
-        let id = matched.as_ref().map_or(&song.id, |key| &key.id);
+        let id = matched.as_ref().map_or(song, |key| &key.id);
         let other = match target {
             None => None,
             Some(id) => match self.core.source(id) {
@@ -588,15 +591,15 @@ impl Client {
         if off || !client.core.rules().scrobbles {
             return;
         }
-        match counted_at {
-            Some(at) => {
-                if let Err(e) = client.write(Write::Scrobble { id: id.clone(), submission: true, time_ms: Some(at) }).await {
+        match listen {
+            Listen::Stopped { heard_ms, counted_at } => {
+                if let Err(e) = client.core.provider().playback_stopped(client, id, sequence, heard_ms, counted_at).await {
                     crate::alog::info(&format!("scrobble: {e}"));
                 }
             }
             // Asked, not queued: replayed later it would no longer be true.
-            None => {
-                match client.read_now(Read::NowPlaying { id: id.clone() }).await {
+            Listen::Playing => {
+                match client.core.provider().playback_started(client, id, sequence).await {
                     Err(e) => crate::alog::info(&format!("now playing: {e}")),
                     // The server is reachable again, even if the previous track was skipped.
                     Ok(_) => {
@@ -639,7 +642,7 @@ mod tests {
     }
 
     fn played(counted: Option<&str>, at: i64, playing: Option<&str>) -> ScrobbleSend {
-        ScrobbleSend { counted: counted.map(song), counted_at: at, playing: playing.map(song) }
+        ScrobbleSend { counted: counted.map(song), counted_at: at, playing: playing.map(song), ..Default::default() }
     }
 
     fn fields(e: &Exchange) -> Vec<(String, String)> {
@@ -874,7 +877,7 @@ mod tests {
         }
         block(c.scrobble(played(Some("a"), now - OLDEST_MS - 1, None)));
         block(c.scrobble(played(Some("b"), now, None)));
-        block(c.scrobble(ScrobbleSend { counted: Some(Song { artist: String::new(), ..song("radio") }), counted_at: now, playing: None }));
+        block(c.scrobble(ScrobbleSend { counted: Some(Song { artist: String::new(), ..song("radio") }), counted_at: now, ..Default::default() }));
         profile(&c, vec![lastfm()], false);
         block(c.scrobble(played(None, 0, None)));
         let left: Vec<(String, String)> = c.core.db.lock().prepare("SELECT account, title FROM scrobbles_waiting").unwrap()
@@ -973,7 +976,7 @@ mod tests {
         let group = SavedServer { id: c.core.id.clone(), kind: crate::settings::ServerKind::Group, members: vec!["m1".into(), "m2".into()], ..Default::default() };
         c.core.session.settings.put(StoredPrefs { servers: vec![group, member("m1", lastfm()), member("m2", listenbrainz())], active_server_id: c.core.id.clone(), ..Default::default() });
         let theirs = Song { source: Some("m1".into()), ..song("1") };
-        block(c.scrobble(ScrobbleSend { counted: Some(theirs), counted_at: 1_000, playing: None }));
+        block(c.scrobble(ScrobbleSend { counted: Some(theirs), counted_at: 1_000, ..Default::default() }));
         let kept = |account: &str| c.core.db.lock().query_row("SELECT count(*) FROM scrobbles_waiting WHERE account=?1", [account], |r| r.get::<_, u32>(0)).unwrap();
         assert_eq!((kept("fm"), kept("lb")), (1, 0), "m1's account alone");
     }

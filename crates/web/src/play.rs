@@ -470,6 +470,7 @@ impl Nori {
         if let Some(o) = self.live.open.borrow_mut().take() {
             how(&o.host);
         }
+        self.indexing.replace(Default::default());
         // One profile's answers are not another's.
         self.search.typed(String::new());
     }

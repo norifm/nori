@@ -205,6 +205,12 @@ pub fn imported_files(settings: &Settings, local: &str) -> bool {
     Kept::load(settings).is_some_and(|k| k.book.imported(local))
 }
 
+/// Check a candidate before replacing a stored login or opening its library. Sign-in
+/// can run before the sync connection starts, including on an offline device.
+pub fn accepts_account(settings: &Settings, local: &str, account: &str) -> bool {
+    Kept::load(settings).is_none_or(|k| k.unpaired || k.book.check_account(local, Some(account)) == crate::SignInCheck::Accepted)
+}
+
 /// Whether this device belongs to a group.
 pub fn paired(settings: &Settings) -> bool {
     Kept::load(settings).is_some_and(|k| !k.unpaired)
