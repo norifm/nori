@@ -34,10 +34,10 @@
   {/if}
   {#if audio}
     <span class="here">
-    <button class="glyph main jam-audio" data-audio={audio} title={label} aria-label={label} disabled={audio === "HostPaused"} onclick={() => void remote.toggleGuestAudio()}>
-      <Icon name={audio === "Muted" ? "sound-off" : audio === "Listening" ? "pause-solid" : "play-solid"} />
-    </button>
-    {#if (ends || big) && (audio === "Muted" || audio === "Paused")}<span class="says" in:come out:go>{audio === "Muted" ? W.jamListenHere : label}</span>{/if}
+      <button class="glyph main jam-audio" data-audio={audio} title={label} aria-label={label} disabled={audio === "HostPaused"} onclick={() => void remote.toggleGuestAudio()}>
+        <Icon name={audio === "Muted" ? "sound-off" : audio === "Listening" ? "pause-solid" : "play-solid"} />
+      </button>
+      {#if big && (audio === "Muted" || audio === "Paused")}<span class="says" in:come out:go>{audio === "Muted" ? W.jamListenHere : label}</span>{/if}
     </span>
   {:else if remote.can("playPause")}
     <button class="glyph main" title={playing ? W.pause : W.play} aria-label={playing ? W.pause : W.play} onclick={() => void player.control("toggle")}>
@@ -88,8 +88,6 @@
     width: 26px;
     height: 26px;
   }
-  /* A guest's own button, with what it does beside it; under it in the full player. The words take no
-     width, so the button stays where it is as they come and go. */
   .here {
     position: relative;
     display: flex;
@@ -97,12 +95,9 @@
   }
   .says {
     position: absolute;
-    left: calc(100% + 6px);
     font-size: 13px;
     font-weight: 600;
     white-space: nowrap;
-  }
-  .big .says {
     top: calc(100% + 2px);
     left: 50%;
     translate: -50%;

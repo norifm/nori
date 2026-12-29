@@ -7055,17 +7055,6 @@ component PlayerControls inherits Rectangle {
                 }
                 if Jam.local-button: GuestTransport {
                     y: (parent.height - self.height) / 2;
-                    // It takes no width, so the button stays where it is as it goes.
-                    Text {
-                        x: parent.width + 6px;
-                        y: (parent.height - self.height) / 2;
-                        text: L10n.t("Listen here");
-                        color: Theme.text;
-                        font-size: 13px;
-                        font-weight: 600;
-                        opacity: Jam.audio == GuestAudio.muted ? 1 : 0;
-                        animate opacity { duration: Motion.reduced ? 0ms : 140ms; enabled: !Motion.reduced; easing: ease-out; }
-                    }
                 }
                 if root.can-play && !Jam.local-button: PlayPause {
                     y: (parent.height - self.height) / 2;
