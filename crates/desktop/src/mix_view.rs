@@ -1,7 +1,7 @@
 //! Draw the static score once. Scrolling and the live cursor only move Slint layers.
 use crate::i18n_gen::tr;
-use crate::{AppWindow, MixPoint, MixTrack, MixValue};
-use nori_core::mix_view::{MixLane, MixMove, MixScreen, MixView};
+use crate::{AppWindow, MixFact, MixPoint, MixTrack, MixValue};
+use nori_core::mix_view::{MixAnalysis, MixKey, MixLane, MixMove, MixScreen, MixView};
 use skia_safe::{paint::Style, AlphaType, Color, ColorType, ImageInfo, Paint, PathBuilder};
 use slint::{Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
 
@@ -22,6 +22,56 @@ fn marker(marks: &[f32], index: usize, span: f32, start: f32, width: f32) -> f32
         if i <= index { left = x.max(left + 26.); } else { right -= 26.; }
     }
     left.min(right)
+}
+
+fn key_label(key: &MixKey) -> String {
+    format!("{} · {}{}", key.note, key.camelot, if key.tentative { "?" } else { "" })
+}
+
+fn analysis_rows(screen: &MixScreen) -> ModelRc<MixFact> {
+    let (a, b) = match &screen.mix {
+        Some(view) => (view.outgoing.analysis.as_ref(), view.incoming.analysis.as_ref()),
+        None => (screen.analysis.as_ref(), None),
+    };
+    let mut rows = Vec::new();
+    let mut row = |label: &str, first: Option<String>, second: Option<String>, emphasis, bars: (Option<i32>, Option<i32>)| {
+        if first.is_none() && second.is_none() { return; }
+        rows.push(MixFact {
+            label: label.into(), first: first.as_deref().unwrap_or("—").into(), second: second.as_deref().unwrap_or("—").into(),
+            emphasis, first_percent: bars.0.unwrap_or(-1), second_percent: bars.1.unwrap_or(-1),
+        });
+    };
+    let key = |facts: &MixAnalysis| facts.key.as_ref().map(key_label);
+    let confidence = |facts: &MixAnalysis| facts.key.as_ref().map(|k| k.confidence);
+    let percent = |n: i32| format!("{n}%");
+    let tempo = |facts: &MixAnalysis| facts.bpm.map(|v| format!("{v:.1} BPM"));
+    let meter = |facts: &MixAnalysis| facts.beats_per_bar.map(|v| v.to_string());
+    let loudness = |facts: &MixAnalysis| facts.lufs.map(|v| format!("{v:.1} LUFS"));
+    let no_bars = (None, None);
+    row(tr("Musical key"), a.and_then(key), b.and_then(key), true, no_bars);
+    if let Some(shifted) = b.and_then(|m| m.shifted_key.as_ref()) {
+        row(tr("Key in mix"), a.and_then(key), Some(key_label(shifted)), true, no_bars);
+    }
+    let bars = (a.and_then(confidence), b.and_then(confidence));
+    row(tr("Key confidence"), bars.0.map(percent), bars.1.map(percent), false, bars);
+    row(tr("Tempo"), a.and_then(tempo), b.and_then(tempo), false, no_bars);
+    let bars = (a.and_then(|m| m.tempo_confidence), b.and_then(|m| m.tempo_confidence));
+    row(tr("Tempo confidence"), bars.0.map(percent), bars.1.map(percent), false, bars);
+    row(tr("Beats per bar"), a.and_then(meter), b.and_then(meter), false, no_bars);
+    row(tr("Integrated loudness"), a.and_then(loudness), b.and_then(loudness), false, no_bars);
+    let stamp = |ms: i32| {
+        let v = (i64::from(ms) + 50) / 100;
+        format!("{}:{:02}.{}", v / 600, v / 10 % 60, v % 10)
+    };
+    let mut time = |label: &str, read: fn(&MixAnalysis) -> Option<i32>| {
+        row(label, a.and_then(read).map(stamp), b.and_then(read).map(stamp), false, no_bars);
+    };
+    time(tr("Intro ends"), |m| m.intro_end_ms);
+    time(tr("Drop"), |m| m.drop_ms);
+    time(tr("First vocal"), |m| m.first_vocal_ms);
+    time(tr("Last vocal"), |m| m.last_vocal_ms);
+    time(tr("Outro starts"), |m| m.outro_start_ms);
+    ModelRc::new(VecModel::from(rows))
 }
 
 impl Picture {
@@ -108,13 +158,17 @@ impl Picture {
     }
 
     pub fn show(self, ui: &AppWindow) {
-        let track = |song: &nori_core::Song, bpm, readings| MixTrack {
+        let track = |song: &nori_core::mix_view::MixSong, bpm, key: Option<&MixKey>, readings| MixTrack {
             title: song.title.as_str().into(),
             artist: song.artist.as_str().into(),
             art: song.cover_art.as_deref().unwrap_or_default().into(),
+            key: key.map(key_label).unwrap_or_default().into(),
             bpm, readings,
         };
-        ui.set_mix_current(track(&self.screen.song, self.screen.bpm, Default::default()));
+        ui.set_mix_facts(analysis_rows(&self.screen));
+        let current = self.screen.analysis.as_ref();
+        let bpm = current.and_then(|a| a.bpm).map_or(0, |v| v.round() as i32);
+        ui.set_mix_current(track(&self.screen.song, bpm, current.and_then(|a| a.key.as_ref()), Default::default()));
         ui.set_mix_wave(self.waveform.map(Image::from_rgba8_premultiplied).unwrap_or_default());
         ui.set_mix_picture(self.pixels.map(Image::from_rgba8_premultiplied).unwrap_or_default());
         ui.set_mix_ready(true);
@@ -128,7 +182,8 @@ impl Picture {
                 time: r.song_ms.unwrap_or(-1),
                 gain: r.gain_db.map_or_else(|| "−∞ dB".into(), |db| format!("{db} dB").into()),
             }).collect::<Vec<_>>();
-            track(&lane.song, lane.bpm, ModelRc::new(VecModel::from(values)))
+            let key = lane.analysis.as_ref().and_then(|a| a.shifted_key.as_ref().or(a.key.as_ref()));
+            track(&lane.song, lane.bpm, key, ModelRc::new(VecModel::from(values)))
         };
         ui.set_mix_before(deck(&v.outgoing));
         ui.set_mix_after(deck(&v.incoming));

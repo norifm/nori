@@ -20891,8 +20891,12 @@ pub(crate) mod tests {
         let seeks = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let sent = seeks.clone();
         ui.on_seek(move |f| sent.borrow_mut().push(f));
+        let analysis = nori_core::mix_view::MixAnalysis {
+            key: Some(nori_core::mix_view::MixKey { note: "Am".into(), camelot: "8A".into(), confidence: 92, tentative: false }),
+            bpm: Some(120.), lufs: Some(-11.5), ..Default::default()
+        };
         let lane = |id: &str| MixLane {
-            song: Song::only_id(id.into()), bpm: 0, readings: vec![], source: vec![], wave: vec![], upper: vec![],
+            song: Song::only_id(id.into()).into(), bpm: 120, analysis: Some(analysis.clone()), readings: vec![], source: vec![], wave: vec![], upper: vec![],
             volume: vec![0, 200], bass: vec![], filter: vec![],
         };
         let view = MixView {
@@ -20900,7 +20904,7 @@ pub(crate) mod tests {
             start_ms: 180_000, duration_ms: 14_000, beats_ms: vec![],
             cues: vec![MixCue { at_ms: 7_000, action: MixMove::Handoff, end_ms: 7_000, from_hz: None, to_hz: None }],
         };
-        let mut screen = MixScreen { song: view.outgoing.song.clone(), seq: 1, bpm: 120, waveform: vec![128; 1024], mix: Some(view) };
+        let mut screen = MixScreen { song: view.outgoing.song.clone(), seq: 1, analysis: Some(analysis), waveform: vec![128; 1024], mix: Some(view) };
         let find = |name| ElementHandle::find_by_accessible_label(&ui, name).last();
         let click = |name| click_middle(&ui, &find(name).unwrap_or_else(|| panic!("missing {name}")));
         settled(&ui);
@@ -20910,11 +20914,19 @@ pub(crate) mod tests {
         settled(&ui);
         click("See mix");
         assert!(ui.get_mix_open());
+        assert_eq!(ui.get_mix_current().key, "Am · 8A");
+        click("Analysis");
+        assert!(find("Handoff").is_none());
+        assert_eq!(ui.get_mix_facts().row_data(0).unwrap().first, "Am · 8A");
+        click("See mix");
         click("Handoff");
         click("Follow mix");
         assert!(find("Follow mix").is_none());
         click("Full mix");
         click("Zoom in");
+        click("Analysis");
+        click("See mix");
+        assert!(find("Full mix").is_some());
         assert!(seeks.borrow().is_empty());
         click("Playback");
         assert!((seeks.borrow()[0] - 0.5).abs() < 0.01);
@@ -20928,7 +20940,8 @@ pub(crate) mod tests {
         crate::mix_view::Picture::draw(screen).show(&ui);
         settled(&ui);
         click("See mix");
-        assert!(find("Handoff").is_none());
+        assert!(find("Handoff").is_none() && find("Analysis").is_none());
+        assert_eq!(ui.get_mix_facts().row_count(), 4);
         click("Playback");
         assert_eq!(seeks.borrow().len(), 2);
         click("Close");

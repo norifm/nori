@@ -2549,7 +2549,8 @@ component DialogGroup inherits Rectangle {
 }
 
 export struct MixValue { time: int, gain: string }
-export struct MixTrack { title: string, artist: string, bpm: int, art: string, readings: [MixValue] }
+export struct MixFact { label: string, first: string, second: string, emphasis: bool, first-percent: int, second-percent: int }
+export struct MixTrack { title: string, artist: string, key: string, bpm: int, art: string, readings: [MixValue] }
 export struct MixPoint { at: int, end: int, highlight-until: int, name: string, info: string, letter: string, ink: color }
 
 component MixSong inherits HorizontalLayout {
@@ -2569,11 +2570,21 @@ component MixSong inherits HorizontalLayout {
         Text { text: root.track.title; color: root.tint; font-size: 16px; font-weight: 600; overflow: elide; }
         Text { text: root.track.artist; color: Theme.dim; font-size: 13px; overflow: elide; }
     }
-    if root.track.bpm > 0: Text {
-        text: root.track.bpm + " BPM";
-        color: Theme.dim;
-        vertical-alignment: center;
-        font-size: 13px;
+    VerticalLayout {
+        alignment: center;
+        if root.track.key != "": Text {
+            text: root.track.key;
+            color: Theme.text;
+            horizontal-alignment: right;
+            font-size: 15px;
+            font-weight: 600;
+        }
+        if root.track.bpm > 0: Text {
+            text: root.track.bpm + " BPM";
+            color: Theme.dim;
+            horizontal-alignment: right;
+            font-size: 13px;
+        }
     }
 }
 
@@ -2587,6 +2598,14 @@ component MixDeck inherits HorizontalLayout {
     spacing: 12px;
     height: 36px;
     Text { text: root.track.title; color: root.tint; font-size: 15px; font-weight: 600; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+    if root.track.key != "": Rectangle {
+        width: code.preferred-width + 14px;
+        height: 22px;
+        y: (parent.height - self.height) / 2;
+        border-radius: 11px;
+        background: root.tint.with-alpha(0.14);
+        code := Text { text: root.track.key; color: root.tint; font-size: 12px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+    }
     if root.track.bpm > 0: Text { text: root.track.bpm + " BPM"; color: #bfbfc8; font-size: 12px; vertical-alignment: center; }
     Text { text: root.gain; color: root.tint; font-size: 12px; vertical-alignment: center; horizontal-alignment: right; width: 48px; }
     Text { width: 54px; horizontal-alignment: right; text: root.stamp; color: #f2f4ff; font-size: 12px; vertical-alignment: center; }
@@ -2669,6 +2688,78 @@ component MixSeek inherits VerticalLayout {
     }
 }
 
+component MixReadingCell inherits VerticalLayout {
+    in property <string> value;
+    in property <color> tint;
+    in property <bool> emphasis;
+    in property <int> percent;
+    in property <bool> align-right;
+    alignment: center;
+    spacing: 3px;
+    Text {
+        text: root.value;
+        color: root.emphasis ? root.tint : #f2f4ff;
+        font-size: root.emphasis ? 17px : 13px;
+        font-weight: root.emphasis ? 600 : 500;
+        horizontal-alignment: root.align-right ? right : left;
+    }
+    if root.percent >= 0: Rectangle {
+        height: 3px; border-radius: 2px;
+        background: root.tint.with-alpha(0.16);
+        Rectangle {
+            x: root.align-right ? parent.width - self.width : 0px;
+            width: parent.width * root.percent / 100;
+            background: root.tint;
+            border-radius: 2px;
+        }
+    }
+}
+
+component MixAnalysisTable inherits Rectangle {
+    in property <[MixFact]> facts;
+    in property <bool> pair;
+    in property <string> before;
+    in property <string> after;
+    background: #18181b;
+    border-radius: MenuShape.radius;
+    height: rows.preferred-height;
+    rows := VerticalLayout {
+        padding-left: 14px; padding-right: 14px;
+        padding-top: 8px; padding-bottom: 8px;
+        if root.pair: HorizontalLayout {
+            height: 36px;
+            spacing: 12px;
+            Text { text: root.before; color: #ff98af; font-size: 15px; font-weight: 600; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+            Text { text: root.after; color: #79d8ec; font-size: 15px; font-weight: 600; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; horizontal-alignment: right; }
+        }
+        for item in root.facts: HorizontalLayout {
+            spacing: 8px;
+            height: max(34px, description.preferred-height + 10px);
+            if root.pair: MixReadingCell {
+                width: 27%;
+                value: item.first; tint: #ff98af; emphasis: item.emphasis; percent: item.first-percent;
+            }
+            description := Text {
+                text: item.label;
+                color: #bfbfc8;
+                font-size: 13px;
+                horizontal-stretch: 1;
+                wrap: word-wrap;
+                vertical-alignment: center;
+                horizontal-alignment: root.pair ? center : left;
+            }
+            MixReadingCell {
+                width: 27%;
+                value: root.pair ? item.second : item.first;
+                tint: #79d8ec;
+                emphasis: item.emphasis;
+                percent: root.pair ? item.second-percent : item.first-percent;
+                align-right: true;
+            }
+        }
+    }
+}
+
 component MixPanel inherits VerticalLayout {
     in property <image> graph;
     in property <MixTrack> before;
@@ -2685,7 +2776,7 @@ component MixPanel inherits VerticalLayout {
     pure function reading(track: MixTrack) -> MixValue {
         return track.readings.length == 0 ? { time: -1, gain: "" } : track.readings[round(root.position * (track.readings.length - 1))];
     }
-    property <bool> detail;
+    in-out property <bool> detail;
     property <float> zoom: detail ? clamp(duration / 8800, 1, 10) : 1;
     animate zoom { duration: Motion.reduced ? 0ms : 200ms; easing: ease-in-out; }
     pure function stamp(ms: int) -> string {
@@ -13990,6 +14081,7 @@ export component AppWindow inherits Window {
     in-out property <bool> mix-open;
     in-out property <bool> mix-ready;
     in property <MixTrack> mix-current;
+    in property <[MixFact]> mix-facts;
     in-out property <image> mix-wave;
     property <int> mix-inspection: -1;
     changed mix-open => { root.mix-inspection = -1; }
@@ -21161,13 +21253,35 @@ export component AppWindow inherits Window {
             }
         }
 
-        if root.details-open && root.mix-open: Dialog {
-            title: L10n.t("AutoMix");
+        if root.details-open && root.mix-open: mix-dialog := Dialog {
+            property <bool> comparing;
+            property <bool> zoomed;
+            property <bool> has-pair: root.mix-length > 0 && root.mix-facts.length > 0;
+            changed has-pair => { self.comparing = false; }
             sheet-width: 660px;
             clear: 40px;
-            close-button: true;
             dismissed => { root.details-open = false; }
-            Flickable {
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    horizontal-stretch: 1; vertical-alignment: center;
+                    text: mix-dialog.comparing ? L10n.t("Analysis") : L10n.t("AutoMix");
+                    color: Theme.text; font-size: 17px; font-weight: 600;
+                }
+                if mix-dialog.has-pair: TextButton {
+                    accessible-role: button;
+                    accessible-label: self.text;
+                    text: mix-dialog.comparing ? L10n.t("See mix") : L10n.t("Analysis");
+                    clicked => { mix-dialog.comparing = !mix-dialog.comparing; mix-scroll.content-y = 0px; }
+                }
+                IconButton {
+                    accessible-label: L10n.t("Close");
+                    glyph: Icons.xmark;
+                    quiet: true;
+                    clicked => { mix-dialog.dismissed(); }
+                }
+            }
+            mix-scroll := Flickable {
                 content-width: self.width;
                 vertical-stretch: 1;
                 min-height: min(body.preferred-height, 120px);
@@ -21194,7 +21308,13 @@ export component AppWindow inherits Window {
                         horizontal-alignment: center;
                         height: 40px;
                     }
-                    if root.mix-length > 0: MixPanel {
+                    if root.mix-facts.length > 0 && (root.mix-length <= 0 || mix-dialog.comparing): MixAnalysisTable {
+                        facts: root.mix-facts;
+                        pair: root.mix-length > 0;
+                        before: root.mix-before.title;
+                        after: root.mix-after.title;
+                    }
+                    if root.mix-length > 0 && !mix-dialog.comparing: MixPanel {
                         graph: root.mix-picture;
                         before: root.mix-before;
                         after: root.mix-after;
@@ -21204,6 +21324,7 @@ export component AppWindow inherits Window {
                         live: root.mix-live;
                         bass: root.mix-bass;
                         filter: root.mix-filter;
+                        detail <=> mix-dialog.zoomed;
                         inspection <=> root.mix-inspection;
                     }
                 }

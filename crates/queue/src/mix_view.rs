@@ -3,6 +3,8 @@
 use crate::Session;
 use nori_model::{ItemKey, Song};
 use nori_player::automix::mixer::{crossover_ms, deck_gains, deck_source_ms};
+use nori_player::automix::plan::KEY_MIN_CONFIDENCE;
+use nori_player::automix::structure::{camelot_name, key_notation, transposed_key};
 use nori_player::types::{Edge, Sweep, TrackAnalysis, TransitionPlan};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,14 +33,86 @@ pub struct MixReading {
     pub gain_db: Option<i32>,
 }
 
+/// Keep the bridge compact. Android flattens the current song and both decks
+/// into a single call, which exceeds the DEX argument limit with three Songs.
+#[derive(Clone, Debug)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct MixSong {
+    pub id: String,
+    pub source: Option<String>,
+    pub title: String,
+    pub artist: String,
+    pub cover_art: Option<String>,
+}
+
+impl From<Song> for MixSong {
+    fn from(song: Song) -> Self {
+        Self { id: song.id, source: song.source, title: song.title, artist: song.artist, cover_art: song.cover_art }
+    }
+}
+
+#[derive(Clone, Debug)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct MixKey {
+    pub note: String,
+    pub camelot: String,
+    pub confidence: i32,
+    pub tentative: bool,
+}
+
+/// Compact facts for the song comparison. Times are in the original recording,
+/// independent of the transition clock and any loops or tempo changes.
+#[derive(Clone, Debug, Default)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct MixAnalysis {
+    pub key: Option<MixKey>,
+    pub shifted_key: Option<MixKey>,
+    pub bpm: Option<f64>,
+    pub tempo_confidence: Option<i32>,
+    pub beats_per_bar: Option<i32>,
+    pub lufs: Option<f32>,
+    pub intro_end_ms: Option<i32>,
+    pub drop_ms: Option<i32>,
+    pub first_vocal_ms: Option<i32>,
+    pub last_vocal_ms: Option<i32>,
+    pub outro_start_ms: Option<i32>,
+}
+
+fn analysis(track: &TrackAnalysis, shift: Option<i32>) -> Option<MixAnalysis> {
+    let percent = |c: f32| (c * 100.).round() as i32;
+    let key = |code| Some(MixKey {
+        note: key_notation(code)?.into(), camelot: camelot_name(code),
+        confidence: percent(track.key_confidence), tentative: track.key_confidence < KEY_MIN_CONFIDENCE,
+    });
+    let measured = key(track.key).filter(|_| track.key_confidence > 0. && track.key_confidence <= 1.);
+    let shifted_key = shift.filter(|_| measured.is_some()).and_then(|steps| key(transposed_key(track.key, steps)));
+    let bpm = (track.bpm.is_finite() && track.bpm > 0.).then_some(track.bpm);
+    let time = |ms: i64| i32::try_from(ms).ok().filter(|_| ms > 0 && ms < track.duration_ms);
+    let singing = track.vocal_start_ms >= 0 && track.vocal_start_ms < track.vocal_end_ms && track.vocal_end_ms <= track.duration_ms;
+    let facts = MixAnalysis {
+        key: measured, shifted_key, bpm,
+        tempo_confidence: bpm.filter(|_| (0.0..=1.0).contains(&track.bpm_confidence)).map(|_| percent(track.bpm_confidence)),
+        beats_per_bar: bpm.filter(|_| (2..=4).contains(&track.beats_per_bar)).map(|_| track.beats_per_bar),
+        lufs: (track.lufs.is_finite() && track.lufs > -70. && track.lufs != 0.).then_some(track.lufs),
+        intro_end_ms: time(track.intro_end_ms).filter(|_| track.intro_end_ms > track.silence_start_ms),
+        drop_ms: time(track.drop_ms),
+        first_vocal_ms: i32::try_from(track.vocal_start_ms).ok().filter(|_| singing),
+        last_vocal_ms: i32::try_from(track.vocal_end_ms).ok().filter(|_| singing),
+        outro_start_ms: time(track.outro_start_ms).filter(|_| track.silence_end_ms == 0 || track.outro_start_ms < track.silence_end_ms),
+    };
+    (facts.key.is_some() || bpm.is_some() || facts.lufs.is_some() || facts.intro_end_ms.is_some() || facts.drop_ms.is_some()
+        || facts.first_vocal_ms.is_some() || facts.outro_start_ms.is_some()).then_some(facts)
+}
+
 /// Equally spaced samples including both endpoints. The two envelopes are
 /// the whole sound and the part above the bass, after the planned fader.
 /// Control curves use 0..255, except that zero on a filter means inactive.
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct MixLane {
-    pub song: Song,
+    pub song: MixSong,
     pub bpm: i32,
+    pub analysis: Option<MixAnalysis>,
     /// Lower resolution than the graph, for the two clocks printed beside it.
     pub readings: Vec<MixReading>,
     /// Source before the fader, on the same scale as both decks' faded sound.
@@ -68,9 +142,9 @@ pub struct MixView {
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct MixScreen {
-    pub song: Song,
+    pub song: MixSong,
     pub seq: u64,
-    pub bpm: i32,
+    pub analysis: Option<MixAnalysis>,
     pub waveform: Vec<u8>,
     pub mix: Option<MixView>,
 }
@@ -92,9 +166,9 @@ impl Session {
                 .filter(|m| m.from_seq == seq || m.to_seq == seq)
         } else { None };
         if mix.is_none() && id != song { return None; }
-        let bpm = track.as_ref().map_or(0, |a| a.bpm.round() as i32);
+        let analysis = track.as_ref().and_then(|a| analysis(a, None));
         let waveform = track.map(overview).unwrap_or_default();
-        Some(MixScreen { song: current, seq, bpm, waveform, mix })
+        Some(MixScreen { song: current.into(), seq, analysis, waveform, mix })
     }
 }
 
@@ -222,11 +296,23 @@ fn filter(sweeps: [Option<Sweep>; 2], t: f64) -> u8 {
     0
 }
 
+/// The planner can add fine tuning to a key change. Even an 80-cent
+/// adjustment can be tuning alone, so rounding the total would mislabel it.
+fn key_change(p: &TransitionPlan, out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>) -> Option<i32> {
+    let mut shift = p.in_key?.semitones;
+    if shift.fract() != 0. {
+        shift -= out?.tail.as_ref()?.tuning - inc?.head.as_ref()?.tuning;
+    }
+    let steps = shift.round();
+    (steps != 0. && (shift - steps).abs() < 0.001).then_some(steps as i32)
+}
+
 fn lanes(p: &TransitionPlan, out: (Song, Option<&TrackAnalysis>), inc: (Song, Option<&TrackAnalysis>)) -> (MixLane, MixLane, Vec<i32>) {
     let len = p.duration_ms as f64;
     let n = (p.duration_ms as usize / 10).clamp(256, 8192);
     let gains = deck_gains(p);
     let shares = nori_player::automix::mixer::deck_bass(p);
+    let shift = key_change(p, out.1, inc.1);
     let mut beats = Vec::new();
     let mut peak = 0.01f64;
     let mut lane = |(song, track): (Song, Option<&TrackAnalysis>), incoming: bool| {
@@ -266,7 +352,8 @@ fn lanes(p: &TransitionPlan, out: (Song, Option<&TrackAnalysis>), inc: (Song, Op
             let gain_db = (song_ms.is_some() && gain > 0.00001).then(|| (20. * gain.log10()).round() as i32);
             MixReading { song_ms, gain_db }
         }).collect();
-        let mut lane = MixLane { song, readings, source: vec![], bpm: bpm.round() as i32, wave: vec![], upper: vec![], volume: vec![], bass: vec![], filter: vec![] };
+        let analysis = track.and_then(|a| analysis(a, if incoming { shift } else { None }));
+        let mut lane = MixLane { song: song.into(), analysis, readings, source: vec![], bpm: bpm.round() as i32, wave: vec![], upper: vec![], volume: vec![], bass: vec![], filter: vec![] };
         let mut sound = Vec::with_capacity(n + 1);
         for i in 0..=n {
             let t = i as f64 * len / n as f64;
@@ -306,7 +393,56 @@ fn lanes(p: &TransitionPlan, out: (Song, Option<&TrackAnalysis>), inc: (Song, Op
 mod tests {
     use super::*;
     use nori_player::automix::plan::plan;
-    use nori_player::types::{BassSwap, Roll};
+    use nori_player::types::{BassSwap, KeyShift, Roll};
+
+    #[test]
+    fn tuning_between_recordings_does_not_change_the_key_name() {
+        let a = TrackAnalysis { tail: Some(Edge { tuning: 0.4, ..Default::default() }), ..Default::default() };
+        let b = TrackAnalysis { head: Some(Edge { tuning: -0.4, ..Default::default() }), ..Default::default() };
+        let mut p = plan(None, None, 200_000, 200_000, &Default::default());
+        p.in_key = Some(KeyShift { semitones: 0.8, ramp_ms: 2_000 });
+        assert_eq!(key_change(&p, Some(&a), Some(&b)), None);
+        p.in_key = Some(KeyShift { semitones: -0.2, ramp_ms: 2_000 });
+        assert_eq!(key_change(&p, Some(&a), Some(&b)), Some(-1));
+        assert_eq!(key_change(&p, None, Some(&b)), None);
+    }
+
+    #[test]
+    fn only_the_incoming_deck_uses_the_planned_key_shift() {
+        let mut p = plan(None, None, 200_000, 200_000, &Default::default());
+        p.in_key = Some(KeyShift { semitones: 2., ramp_ms: 2_000 });
+        let a = TrackAnalysis {
+            duration_ms: 200_000, key: 8, key_confidence: 0.87, bpm: 121.7, intro_bpm: 120.,
+            bpm_confidence: 0.96, beats_per_bar: 4, lufs: -11.2, intro_end_ms: 15_000, drop_ms: 32_000,
+            vocal_start_ms: 0, vocal_end_ms: 190_000, outro_start_ms: 184_000, ..Default::default()
+        };
+        let (left, right, _) = lanes(&p, (Song::default(), Some(&a)), (Song::default(), Some(&a)));
+        assert!(left.analysis.unwrap().shifted_key.is_none());
+        let facts = right.analysis.unwrap();
+        let k = facts.key.unwrap();
+        assert_eq!((k.note.as_str(), k.camelot.as_str(), k.confidence, k.tentative), ("Am", "8A", 87, false));
+        let shifted = facts.shifted_key.unwrap();
+        assert_eq!((shifted.note.as_str(), shifted.camelot.as_str()), ("Bm", "10A"));
+        assert_eq!((right.bpm, facts.bpm, facts.tempo_confidence), (120, Some(121.7), Some(96)));
+        assert_eq!((facts.beats_per_bar, facts.lufs), (Some(4), Some(-11.2)));
+        assert_eq!((facts.first_vocal_ms, facts.last_vocal_ms), (Some(0), Some(190_000)));
+        assert_eq!((facts.intro_end_ms, facts.drop_ms, facts.outro_start_ms), (Some(15_000), Some(32_000), Some(184_000)));
+    }
+
+    #[test]
+    fn missing_measurements_are_omitted_and_uncertain_keys_are_marked() {
+        let mut a = TrackAnalysis {
+            duration_ms: 60_000, bpm: f64::NAN, key: 42, key_confidence: 1., lufs: -70.,
+            silence_start_ms: 100, intro_end_ms: 100, drop_ms: 80_000, vocal_start_ms: 45_000,
+            vocal_end_ms: 20_000, outro_start_ms: 60_000, ..Default::default()
+        };
+        assert!(analysis(&a, None).is_none());
+        a.key = 20;
+        a.key_confidence = 0.2;
+        assert!(analysis(&a, None).unwrap().key.unwrap().tentative);
+        a.key_confidence = 0.;
+        assert!(analysis(&a, None).is_none());
+    }
 
     #[test]
     fn roll_and_sweep_share_a_marker_but_the_bass_has_its_own_clock() {

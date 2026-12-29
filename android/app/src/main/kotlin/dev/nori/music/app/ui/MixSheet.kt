@@ -15,6 +15,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -26,16 +27,21 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.nori.music.app.vm.ActionsViewModel
+import dev.nori.music.ffi.queue.MixAnalysis
+import dev.nori.music.ffi.queue.MixKey
 import dev.nori.music.ffi.queue.MixLane
 import dev.nori.music.ffi.queue.MixMove
 import dev.nori.music.ffi.queue.MixView
 import kotlinx.coroutines.flow.take
 import kotlin.math.roundToInt
 
+private val outgoingInk = Color(0xffff98af)
+private val incomingInk = Color(0xff79d8ec)
 private val volumeInk = Color(0xfff2f4ff)
 private val bassInk = Color(0xffffca59)
 private val filterInk = Color(0xff85e3b2)
@@ -59,14 +65,21 @@ internal fun MixSheet(
     val screen = shown.screen
     val view = screen.mix
     val scheme = MaterialTheme.colorScheme
+    val canCompare = view != null && (view.outgoing.analysis != null || view.incoming.analysis != null)
+    var comparing by remember(view?.fromSeq, view?.toSeq, canCompare) { mutableStateOf(false) }
+    val scroll = rememberScrollState()
+    val zoomed = remember(view?.fromSeq, view?.toSeq, view?.durationMs) { mutableStateOf(false) }
     val player: dev.nori.music.app.vm.PlayerViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
     var inspect by remember(view?.fromSeq, view?.toSeq, view?.durationMs) { mutableStateOf<Int?>(null) }
     Column(Modifier.windowInsetsPadding(gestureBarRoom)) {
         Row(Modifier.fillMaxWidth().padding(horizontal = Space.gutter), verticalAlignment = Alignment.CenterVertically) {
-            Text(say.automix, Modifier.weight(1f), style = titled(MaterialTheme.typography.titleLarge), fontWeight = FontWeight.SemiBold)
+            Text(if (comparing) say.mixAnalysis else say.automix, Modifier.weight(1f),
+                style = titled(MaterialTheme.typography.titleLarge), fontWeight = FontWeight.SemiBold)
+            if (canCompare) TextAction(if (comparing) say.seeMix else say.mixAnalysis, { comparing = !comparing })
             IconButton(onClick = close) { Icon(Iconoir.Xmark, say.close, Modifier.size(22.dp)) }
         }
-        Column(Modifier.nestedScroll(KeepUpwardDrags).verticalScroll(rememberScrollState(), overscrollEffect = null)) {
+        LaunchedEffect(comparing) { scroll.scrollTo(0) }
+        Column(Modifier.nestedScroll(KeepUpwardDrags).verticalScroll(scroll, overscrollEffect = null)) {
             Row(Modifier.fillMaxWidth().padding(horizontal = Space.gutter, vertical = Space.tight),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.row)) {
                 Cover(actions.cover(screen.song.coverArt, CoverSize.ROW), 44.dp, mark = screen.song.source)
@@ -76,7 +89,10 @@ internal fun MixSheet(
                     Text(screen.song.artist, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                if (screen.bpm > 0) Text("${screen.bpm} BPM", style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
+                Column(horizontalAlignment = Alignment.End) {
+                    screen.analysis?.key?.let { Text(it.label(), style = MaterialTheme.typography.titleSmall, color = scheme.onSurface) }
+                    screen.analysis?.bpm?.let { Text("${it.roundToInt()} BPM", style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant) }
+                }
             }
             key(screen.seq) {
                 val here = state.index == shown.index && state.playingOn == null && !state.jamGuest && state.onAir == null
@@ -87,17 +103,86 @@ internal fun MixSheet(
                 style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
             if (view == null) {
                 Text(say.noTransition, Modifier.padding(Space.gutter), style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
+                screen.analysis?.let { AnalysisTable(it, null) }
+            } else if (comparing) {
+                Spacer(Modifier.height(Space.row))
+                AnalysisTable(view.outgoing.analysis, view)
             } else key(view.fromSeq, view.toSeq) {
-                Transition(view, shown.live, state.advancing && !state.buffering, actions, inspect) { inspect = it }
+                Transition(view, shown.live, state.advancing && !state.buffering, actions, zoomed, inspect) { inspect = it }
             }
             Spacer(Modifier.height(Space.row))
         }
     }
 }
 
+private fun MixKey.label() = "$note · $camelot" + if (tentative) "?" else ""
+
 @Composable
-private fun Transition(view: MixView, mixing: Boolean, advancing: Boolean, actions: ActionsViewModel, inspect: Int?, select: (Int?) -> Unit) {
-    var detail by remember { mutableStateOf(false) }
+private fun AnalysisTable(first: MixAnalysis?, view: MixView?) {
+    val second = view?.incoming?.analysis
+    val pair = view != null
+    val locale = androidx.compose.ui.platform.LocalConfiguration.current.locales[0]
+    fun decimal(n: Number) = String.format(locale, "%.1f", n.toDouble())
+
+    @Composable
+    fun fact(label: String, a: String?, b: String?, barA: Int? = null, barB: Int? = null, key: Boolean = false) {
+        if (a == null && b == null) return
+        Row(Modifier.fillMaxWidth().padding(horizontal = GROUP_INSET, vertical = Space.tight),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.tight)) {
+            @Composable
+            fun value(text: String?, percent: Int?, color: Color, right: Boolean) {
+                val align = if (right) TextAlign.End else TextAlign.Start
+                Column(Modifier.weight(1f)) {
+                    Text(text ?: "—", Modifier.fillMaxWidth(), textAlign = align,
+                        style = if (key) MaterialTheme.typography.titleMedium else MaterialTheme.typography.labelLarge,
+                        color = if (key) color else volumeInk)
+                    if (percent != null) Spacer(Modifier.fillMaxWidth().padding(top = 3.dp).height(3.dp).clip(PillShape).drawBehind {
+                        drawRect(color.copy(alpha = .16f))
+                        val w = size.width * percent / 100f
+                        drawRect(color, Offset(if (right) size.width - w else 0f, 0f), size.copy(width = w))
+                    })
+                }
+            }
+            if (pair) value(a, barA, outgoingInk, false)
+            Text(label, Modifier.weight(if (pair) 1.65f else 1.5f),
+                textAlign = if (pair) TextAlign.Center else TextAlign.Start,
+                color = volumeInk.copy(alpha = .75f), style = MaterialTheme.typography.bodySmall)
+            if (pair) value(b, barB, incomingInk, true) else value(a, barA, incomingInk, true)
+        }
+    }
+
+    Column(Modifier.padding(horizontal = SHEET_SIDE).clip(TileShape).background(chartPaper).padding(vertical = Space.tight)) {
+        if (view != null) Row(Modifier.fillMaxWidth().padding(horizontal = GROUP_INSET, vertical = Space.tight),
+            horizontalArrangement = Arrangement.spacedBy(Space.row)) {
+            Text(view.outgoing.song.title, Modifier.weight(1f), color = outgoingInk, style = MaterialTheme.typography.titleSmall,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(view.incoming.song.title, Modifier.weight(1f), color = incomingInk, style = MaterialTheme.typography.titleSmall,
+                maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.End)
+        }
+        fact(say.mixMusicalKey, first?.key?.label(), second?.key?.label(), key = true)
+        if (second?.shiftedKey != null) fact(say.mixShiftedKey, first?.key?.label(), second.shiftedKey?.label(), key = true)
+        fun percent(n: Int?) = n?.let { "$it%" }
+        fact(say.mixKeyConfidence, percent(first?.key?.confidence), percent(second?.key?.confidence),
+            first?.key?.confidence, second?.key?.confidence)
+        fact(say.mixTempo, first?.bpm?.let { "${decimal(it)} BPM" }, second?.bpm?.let { "${decimal(it)} BPM" })
+        fact(say.mixTempoConfidence, percent(first?.tempoConfidence), percent(second?.tempoConfidence),
+            first?.tempoConfidence, second?.tempoConfidence)
+        fact(say.mixMeter, first?.beatsPerBar?.toString(), second?.beatsPerBar?.toString())
+        fact(say.mixIntegrated, first?.lufs?.let { "${decimal(it)} LUFS" }, second?.lufs?.let { "${decimal(it)} LUFS" })
+        fact(say.mixIntroEnd, first?.introEndMs?.let(::mixTime), second?.introEndMs?.let(::mixTime))
+        fact(say.mixDrop, first?.dropMs?.let(::mixTime), second?.dropMs?.let(::mixTime))
+        fact(say.mixFirstVocal, first?.firstVocalMs?.let(::mixTime), second?.firstVocalMs?.let(::mixTime))
+        fact(say.mixLastVocal, first?.lastVocalMs?.let(::mixTime), second?.lastVocalMs?.let(::mixTime))
+        fact(say.mixOutroStart, first?.outroStartMs?.let(::mixTime), second?.outroStartMs?.let(::mixTime))
+    }
+}
+
+@Composable
+private fun Transition(
+    view: MixView, mixing: Boolean, advancing: Boolean, actions: ActionsViewModel,
+    zoomed: MutableState<Boolean>, inspect: Int?, select: (Int?) -> Unit,
+) {
+    var detail by zoomed
     val follow = inspect == null && mixing
     val reduced = AppMotion.reduce
     val clock = remember(view, follow, advancing, reduced) {
@@ -127,9 +212,9 @@ private fun Transition(view: MixView, mixing: Boolean, advancing: Boolean, actio
         }
     }
     Column(Modifier.padding(horizontal = SHEET_SIDE).clip(TileShape).background(chartPaper)) {
-        Deck(view.outgoing, Color(0xffff98af), at, view.durationMs)
+        Deck(view.outgoing, outgoingInk, at, view.durationMs)
         MixGraph(view, zoom, at, follow || inspect != null) { ms, cue -> select(ms); if (cue) detail = true }
-        Deck(view.incoming, Color(0xff79d8ec), at, view.durationMs)
+        Deck(view.incoming, incomingInk, at, view.durationMs)
         Row(Modifier.fillMaxWidth().background(Color.White.copy(alpha = .05f)).padding(vertical = Space.tight),
             horizontalArrangement = Arrangement.spacedBy(Space.row, Alignment.CenterHorizontally)) {
             Legend(say.mixVolume, volumeInk)
@@ -183,11 +268,15 @@ private fun Deck(lane: MixLane, tint: Color, at: () -> Int, length: Int) {
     Row(Modifier.fillMaxWidth().padding(horizontal = GROUP_INSET, vertical = Space.tight),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.tight)) {
         Text(lane.song.title, Modifier.weight(1f), color = tint, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        (lane.analysis?.shiftedKey ?: lane.analysis?.key)?.let { key ->
+            Text(key.label(), Modifier.background(tint.copy(alpha = .14f), PillShape).padding(horizontal = 6.dp, vertical = 2.dp),
+                color = tint, style = MaterialTheme.typography.labelMedium)
+        }
         if (lane.bpm > 0) Text("${lane.bpm} BPM", color = volumeInk.copy(alpha = .75f), style = MaterialTheme.typography.labelMedium)
         Text(reading?.gainDb?.let { "$it dB" } ?: "−∞ dB", Modifier.width(46.dp),
-            textAlign = androidx.compose.ui.text.style.TextAlign.End, color = tint, style = MaterialTheme.typography.labelMedium)
+            textAlign = TextAlign.End, color = tint, style = MaterialTheme.typography.labelMedium)
         Text(reading?.songMs?.let(::mixTime) ?: "—", Modifier.widthIn(min = 46.dp),
-            textAlign = androidx.compose.ui.text.style.TextAlign.End, color = volumeInk, style = MaterialTheme.typography.labelMedium)
+            textAlign = TextAlign.End, color = volumeInk, style = MaterialTheme.typography.labelMedium)
     }
 }
 
@@ -244,8 +333,8 @@ private fun MixGraph(view: MixView, zoom: Float, at: () -> Int, showHead: Boolea
                 path(lane.bass, bassInk, .38f, .19f)
                 path(lane.filter, filterInk, .32f, .14f)
             }
-            drawLane(view.outgoing, .24f, Color(0xffc24764), Color(0xffff98af))
-            drawLane(view.incoming, .76f, Color(0xff248caa), Color(0xff79d8ec))
+            drawLane(view.outgoing, .24f, Color(0xffc24764), outgoingInk)
+            drawLane(view.incoming, .76f, Color(0xff248caa), incomingInk)
             val text = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
                 textSize = 12.dp.toPx(); textAlign = android.graphics.Paint.Align.CENTER
                 typeface = android.graphics.Typeface.DEFAULT_BOLD

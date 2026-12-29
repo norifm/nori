@@ -166,6 +166,19 @@
         <item quantity="other">Has all %d</item>
     </plurals>
     <string name="playlist_has_some">Has %1$d of %2$d</string>
+    <string name="mix_analysis">Analysis</string>
+    <string name="mix_musical_key">Musical key</string>
+    <string name="mix_shifted_key">Key in mix</string>
+    <string name="mix_key_confidence">Key confidence</string>
+    <string name="mix_tempo">Tempo</string>
+    <string name="mix_tempo_confidence">Tempo confidence</string>
+    <string name="mix_meter">Beats per bar</string>
+    <string name="mix_integrated">Integrated loudness</string>
+    <string name="mix_intro_end">Intro ends</string>
+    <string name="mix_drop">Drop</string>
+    <string name="mix_first_vocal">First vocal</string>
+    <string name="mix_last_vocal">Last vocal</string>
+    <string name="mix_outro_start">Outro starts</string>
     <string name="mix_preview">Preview</string>
     <string name="mix_no_transition">No transition planned</string>
     <string name="mix_no_waveform">Waveform unavailable</string>

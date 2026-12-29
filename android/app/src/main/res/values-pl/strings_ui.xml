@@ -166,6 +166,19 @@
         <item quantity="other">Ma wszystkie %d</item>
     </plurals>
     <string name="playlist_has_some">Ma %1$d z %2$d</string>
+    <string name="mix_analysis">Analiza</string>
+    <string name="mix_musical_key">Tonacja</string>
+    <string name="mix_shifted_key">Tonacja w miksie</string>
+    <string name="mix_key_confidence">Pewność tonacji</string>
+    <string name="mix_tempo">Tempo</string>
+    <string name="mix_tempo_confidence">Pewność tempa</string>
+    <string name="mix_meter">Uderzenia na takt</string>
+    <string name="mix_integrated">Głośność całkowita</string>
+    <string name="mix_intro_end">Koniec wstępu</string>
+    <string name="mix_drop">Drop</string>
+    <string name="mix_first_vocal">Początek wokalu</string>
+    <string name="mix_last_vocal">Koniec wokalu</string>
+    <string name="mix_outro_start">Początek zakończenia</string>
     <string name="mix_preview">Podgląd</string>
     <string name="mix_no_transition">Brak zaplanowanego przejścia</string>
     <string name="mix_no_waveform">Brak wykresu fali</string>

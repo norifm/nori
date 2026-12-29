@@ -776,7 +776,7 @@ struct Verdict {
 }
 
 /// Key confidence a key is trusted at.
-const KEY_MIN_CONFIDENCE: f32 = 0.4;
+pub const KEY_MIN_CONFIDENCE: f32 = 0.4;
 /// Confident keys this far apart on the Camelot wheel do not blend.
 const KEY_FAR: i32 = 4;
 const KEYS_FAR: &str = "keys far apart";
