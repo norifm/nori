@@ -54,6 +54,10 @@ impl Queue for CoreQueue {
         self.0.moved_to(index as i32);
     }
 
+    fn cancel_waiting_next(&self) {
+        self.0.cancel_waiting_next();
+    }
+
     /// An explicit song with "skip explicit songs" on.
     fn skips(&self, list: &Playlist, index: usize) -> bool {
         self.0.skips(list, index)

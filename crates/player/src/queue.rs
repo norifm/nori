@@ -258,6 +258,11 @@ impl Refill {
         false
     }
 
+    /// A pause supersedes the press, but its songs can still join the queue.
+    pub fn cancel_next(&mut self) {
+        self.next_from = None;
+    }
+
     /// The fetch for the songs after entry `after` returned `count`: whether to insert them (they follow
     /// the queue's end, `end`). An answer for an older end is dropped and the newer fetch still awaited;
     /// any other drop ends the fetch and a waiting next.

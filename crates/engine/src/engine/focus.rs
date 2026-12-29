@@ -61,6 +61,8 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
 
     /// A late refill must not undo a pause or retry a play the platform refused.
     fn cancel_continuation(&mut self) {
+        // A waiting Next would otherwise arrive as a fresh skip, which plays even while paused.
+        self.p.queue.live.cancel_waiting_next();
         if self.playback == Playback::Exhausted {
             self.set(Playback::StoppedAtEnd);
         }
@@ -75,6 +77,9 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         let app = &mut self.p.app;
         let step = self.focus.state.changed(change, wants_play, |f, nori| app.audio_focus(f, nori));
         self.p.app.log(&format!("audio focus {change:?}: {step:?}, {:?}", self.focus.state.hold));
+        if step == Step::Pause {
+            self.cancel_continuation();
+        }
         match step {
             Step::Pause => match self.following.as_mut() {
                 Some(f) => {

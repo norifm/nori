@@ -3442,6 +3442,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     /// Played to the end of song `i`, where the sleep timer stops: paused on the next song's start
     /// (fetched on play), or ended.
     fn stopped_after(&mut self, i: usize) {
+        self.p.queue.live.cancel_waiting_next();
         let next = self.p.queue.read(|q| q.next_of(i, q.repeat()));
         if let Some(n) = next {
             self.parked = Some(Parked::chosen(n, 0, self.p.id_at(n)));

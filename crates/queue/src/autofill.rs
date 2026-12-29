@@ -118,6 +118,11 @@ impl Session {
         self.queue.lock().start_refill(auto)
     }
 
+    /// Leave the refill in flight so another Next can still use it.
+    pub fn cancel_waiting_next(&self) {
+        self.queue.lock().refill.cancel_next();
+    }
+
     fn autofill_next_at(&self, now_ms: i64) -> FillNext {
         let auto = self.settings.in_effect(|p| p.auto_fill.is_some());
         let mut q = self.queue.lock();
@@ -585,6 +590,20 @@ mod tests {
         let played = s.queue_end();
         assert_eq!(append(&s, &restored, &["old"], 0), None, "the restored queue's songs stay out");
         assert_eq!(append(&s, &played, &["new"], 0), Some(false));
+    }
+
+    #[test]
+    fn a_pause_cancels_only_the_next_already_waiting() {
+        for press_again in [false, true] {
+            let s = crate::playlist::tests::session(&["last"], 0);
+            assert_eq!(s.autofill_next_at(1_000), FillNext::Fetch);
+            let end = s.queue_end();
+            s.cancel_waiting_next();
+            if press_again {
+                assert_eq!(s.autofill_next_at(1_200), FillNext::Wait, "reuse the request");
+            }
+            assert_eq!(append(&s, &end, &["new"], 1_500), Some(press_again));
+        }
     }
 
     #[test]

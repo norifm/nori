@@ -196,6 +196,8 @@ pub trait Queue {
     fn read<R>(&self, f: impl FnOnce(&Playlist) -> R) -> R;
     /// The player moved to `index` by itself.
     fn moved_to(&mut self, index: usize);
+    /// A pause cancels a Next waiting on the queue's refill.
+    fn cancel_waiting_next(&self) {}
     /// Arriving on index `index` of `list` would skip it (explicit song, skip setting on).
     fn skips(&self, _list: &Playlist, _index: usize) -> bool {
         false
