@@ -368,14 +368,25 @@ impl Client {
     /// loses the id and can turn a missing playlist into an empty one.
     pub(crate) async fn playlist_songs_answered(&self, id: &str, save_page: bool) -> NetResult<Vec<Song>> {
         let read = Read::PlaylistById { id: id.into() };
+        let incomplete = || crate::transport::NetError::Parse { reason: "the source did not return the complete playlist".into() };
+        let check = |page: &Page| {
+            let Page::PlaylistPage { v } = page else { return Err(incomplete()) };
+            // Subsonic returns the whole list. Other providers may count unavailable tracks.
+            if id.is_empty() || v.playlist.id != id || v.filling || v.downloaded
+                || (self.core.provider().subsonic_api() && v.songs.len() < v.total as usize)
+                || v.songs.iter().any(|song| song.id.is_empty()) {
+                return Err(incomplete());
+            }
+            Ok(())
+        };
         let page = if save_page {
-            self.read_fetch(read, None, None).await?
+            self.fetch_page_checked(read, None, None, check).await?
         } else {
-            Some(self.read_now_parts(read, None).await?)
+            Some(self.read_now_checked(read, None, check).await?)
         };
         match page {
-            Some(Page::PlaylistPage { v }) if !id.is_empty() && v.playlist.id == id => Ok(v.songs),
-            _ => Err(crate::transport::NetError::Parse { reason: "the source did not answer with the playlist".into() }),
+            Some(Page::PlaylistPage { v }) => Ok(v.songs),
+            _ => Err(incomplete()),
         }
     }
 }
@@ -1607,6 +1618,9 @@ pub(crate) mod tests {
         for bad in [
             r#"{"subsonic-response":{"status":"ok","playlist":{}}}"#,
             r#"{"subsonic-response":{"status":"ok","playlist":{"id":"p","entry":[{"id":"other","title":"Other"}]}}}"#,
+            r#"{"subsonic-response":{"status":"ok","playlist":{"id":"q","songCount":2}}}"#,
+            r#"{"subsonic-response":{"status":"ok","playlist":{"id":"q","songCount":2,"entry":[{"id":"q","title":"q"}]}}}"#,
+            r#"{"subsonic-response":{"status":"ok","playlist":{"id":"q","entry":[{}]}}}"#,
         ] {
             wire.answer(bad);
             assert_eq!(sync(), Default::default(), "{bad}");
@@ -1785,14 +1799,25 @@ pub(crate) mod tests {
         wire.answer(r#"{"subsonic-response":{"status":"ok","playlist":{}}}"#);
         assert!(block(c.kept_playlist_written(written.clone())).is_err());
         assert_eq!(shown(), ["one"], "the empty answer is not kept");
-        wire.answer(r#"{"subsonic-response":{"status":"ok","playlist":{"id":"other","entry":[{"id":"wrong","title":"Wrong"}]}}}"#);
-        assert!(block(c.kept_playlist_written(written.clone())).is_err());
-        assert_eq!(shown(), ["one"], "another playlist must not replace the saved page");
+        for bad in [
+            r#"{"subsonic-response":{"status":"ok","playlist":{"id":"other","entry":[{"id":"wrong","title":"Wrong"}]}}}"#,
+            r#"{"subsonic-response":{"status":"ok","playlist":{"id":"p1","songCount":2,"entry":[{"id":"two","title":"Two"}]}}}"#,
+        ] {
+            wire.answer(bad);
+            assert!(block(c.kept_playlist_written(written.clone())).is_err(), "{bad}");
+            assert_eq!(shown(), ["one"], "a mismatched or incomplete playlist must not replace the saved page");
+        }
         // A change still waiting to be sent: the answer does not have it, and is not the page's.
         holds(&["one", "two", "three"]);
         c.core.pending_add("updatePlaylist", &[("playlistId".into(), "p1".into()), ("songIdToAdd".into(), "four".into())]).unwrap();
         block(c.kept_playlist_written(written.clone())).unwrap();
         assert_eq!(shown(), ["one"]);
+        // Applying a queued removal locally recalculates the count and can hide a short reply.
+        let edit = crate::providers::RowEdit::new(&["one".into(), "two".into(), "three".into()], 1, None).unwrap();
+        c.core.pending_add(crate::providers::subsonic::rows::ROW, &[("playlistId".into(), "p1".into()), ("row".into(), serde_json::to_string(&edit).unwrap())]).unwrap();
+        wire.unroute("id=p1");
+        wire.answer(r#"{"subsonic-response":{"status":"ok","playlist":{"id":"p1","songCount":3,"entry":[{"id":"two","title":"Two"}]}}}"#);
+        assert!(block(c.kept_playlist_written(written.clone())).is_err(), "check the count before applying the removal");
         c.core.db.lock().execute("DELETE FROM pending", []).unwrap();
         wire.unroute("id=p1");
         wire.fail(FailureKind::Connect);
