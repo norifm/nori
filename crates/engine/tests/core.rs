@@ -598,6 +598,8 @@ enum Answer {
     FromStartBreaksAt(u64),
     /// Ignores the range and answers successfully with no bytes.
     Empty(Option<u64>),
+    /// Claims to resume at the requested offset but sends no bytes or total.
+    EmptyRange,
     Refused,
     Status(u16),
 }
@@ -628,6 +630,7 @@ impl ByteSource for Flaky {
         match self.plan.lock().pop_front() {
             Some(Answer::Refused) => Err("the network is gone".into()),
             Some(Answer::Status(status)) => Err(nori_engine::OpenError::Status(status)),
+            Some(Answer::EmptyRange) => Ok(Body { start: from, len: None, reader: Box::new(std::io::empty()) }),
             Some(Answer::Empty(len)) => Ok(Body { start: 0, len, reader: Box::new(std::io::empty()) }),
             Some(Answer::BreaksAt(at)) => Ok(Body { start: from, len: Some(LEN as u64), reader: Box::new(Breaks(c, at)) }),
             Some(Answer::FromStartBreaksAt(at)) => Ok(Body { start: 0, len: Some(LEN as u64), reader: Box::new(Breaks(Cursor::new(bytes_of(url)), at)) }),
@@ -691,8 +694,17 @@ fn an_empty_restart_keeps_the_partial_download_and_cached_stream() {
     assert!(store.downloaded(&name).is_none());
     assert_eq!(std::fs::read(store.peek(cache).unwrap()).unwrap(), b"cached");
 
+    let retry = DownloadQueued { again: vec![id.clone()], fresh: Vec::new() };
+    net.answer(&[Answer::Empty(Some(LEN as u64 + 1)), Answer::EmptyRange, Answer::EmptyRange]);
+    d.start_queued(1, &retry, MobileData::Unapproved);
+    d.wait();
+    assert!(core.download_failed_song(&id).unwrap().is_some());
+    assert_eq!(net.requests.lock().iter().map(|r| r.1).collect::<Vec<_>>(), [half; 3]);
+    assert!(store.downloaded(&name).is_none());
+    assert_eq!(std::fs::read(store.peek(cache).unwrap()).unwrap(), b"cached");
+
     net.answer(&[]);
-    d.start_queued(1, &DownloadQueued { again: vec![id], fresh: Vec::new() }, MobileData::Unapproved);
+    d.start_queued(1, &retry, MobileData::Unapproved);
     d.wait();
     let requests = net.requests.lock();
     assert_eq!(requests.len(), 1);

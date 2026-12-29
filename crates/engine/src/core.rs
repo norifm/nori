@@ -1262,8 +1262,9 @@ impl Downloader {
             furthest = have.max(furthest);
             check_network()?;
             let body = match open_watched(&*self.bytes, &url, None, have, &request) {
-                // Another file than the one begun (tagged anew, replaced): nothing of that one is kept.
-                Ok(b) if have > 0 && idle < DOWNLOAD_TRIES && part.len.zip(b.len).is_some_and(|(then, now)| now > 0 && then != now) => {
+                // A range from another version cannot be appended. A full response can
+                // replace the part directly once the first bytes arrive.
+                Ok(b) if have > 0 && b.start != 0 && idle < DOWNLOAD_TRIES && part.len.zip(b.len).is_some_and(|(then, now)| now > 0 && then != now) => {
                     drop(b);
                     part.anew(None);
                     (taker, idle, furthest) = (None, idle + 1, 0);
@@ -1308,7 +1309,8 @@ impl Downloader {
                 std::fs::OpenOptions::new().create(true).write(true).append(append).truncate(!append).open(&part.path).map_err(storage)
             };
             let mut file = None;
-            let (mut at, mut reader) = (if append { have } else { 0 }, body.reader);
+            let start = if append { have } else { 0 };
+            let (mut at, mut reader) = (start, body.reader);
             let read_error = loop {
                 check_network()?;
                 match reader.read(&mut chunk) {
@@ -1336,7 +1338,7 @@ impl Downloader {
                     Err(e) => break Some(e),
                 }
             };
-            if at > 0 && read_error.is_none() && body.len.is_none_or(|l| at == l) {
+            if at > start && read_error.is_none() && body.len.is_none_or(|l| at == l) {
                 if let Some(mut file) = file {
                     file.flush().map_err(storage)?;
                 }
