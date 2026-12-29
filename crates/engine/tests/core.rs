@@ -1421,6 +1421,7 @@ fn a_local_song_plays_from_its_file() {
 /// stream cache holds them: AutoMix measures them ahead from their files.
 #[test]
 fn local_songs_are_measured_ahead_from_their_files() {
+    use nori_player::pipeline::App;
     let dir = nori_testdir::TempDir::new("local-measure");
     let music = dir.join("music");
     std::fs::create_dir_all(&music).unwrap();
@@ -1437,9 +1438,11 @@ fn local_songs_are_measured_ahead_from_their_files() {
     let songs = core.songs_page("title".into(), false, false, 0, 0, 0).unwrap().songs;
     assert_eq!(songs.len(), 2);
     let ids: Vec<ItemKey> = songs.iter().map(nori_core::Keyed::key).collect();
+    let one = nori_core::Keyed::key(songs.iter().find(|s| s.title == "one").unwrap());
     core.session.register(songs);
-    let analyses = Analyses::new(move || Some(client.clone()));
-    let measurer = Measurer::new(analyses, Store::open(dir.join("cache"), 64 << 20).unwrap());
+    let analyses = Analyses::of(client.clone());
+    let measurer = Measurer::new(analyses.clone(), Store::open(dir.join("cache"), 64 << 20).unwrap());
+    let mut app = nori_engine::core::CoreApp::new(core.session.clone(), analyses).measuring(measurer.clone());
     measurer.ask(ids.clone());
     measurer.wait();
     for id in &ids {
@@ -1448,6 +1451,48 @@ fn local_songs_are_measured_ahead_from_their_files() {
     measurer.arrived();
     measurer.wait();
     assert_eq!(measurer.decoded(), 2, "each once");
+
+    // Requeue the current file after shortening it in place. Its id and queue entry both survive.
+    let queue_one = || {
+        core.session.set(vec![one.clone()], Some(0), false, None);
+        core.session.playlist(|p| p.seqs()[0])
+    };
+    let seq = queue_one();
+    assert!(core.session.window());
+    measurer.ask(core.session.measure());
+    measurer.wait();
+    assert_eq!(measurer.decoded(), 2);
+    std::fs::write(music.join("one.wav"), common::wav(44_100, &common::sine(44_100, 440.0, 32.0, 8_000.0))).unwrap();
+    nori_core::transport::block_on(client.sync_library()).unwrap();
+    let songs = core.songs_page("title".into(), false, false, 0, 0, 0).unwrap().songs;
+    assert!(songs.iter().any(|s| nori_core::Keyed::key(s) == one && s.duration == 32));
+    core.session.register(songs);
+    assert_eq!(queue_one(), seq);
+    app.window(&nori_player::sim::Tracks::default(), std::slice::from_ref(&one), &[seq], false);
+    measurer.wait();
+    assert_eq!(measurer.decoded(), 3, "the smaller file is measured again");
+    let found = core.session.planner.analysis(&one).unwrap();
+    assert!((found.duration_ms - 32_000).abs() < 100, "{} ms", found.duration_ms);
+    assert!(!core.session.window());
+    measurer.ask(core.session.measure());
+    assert!(!measurer.busy());
+
+    // Metadata for the other song arrives first. Trying the old file must not suppress the new one.
+    let two = ids.iter().find(|id| **id != one).unwrap();
+    let mut shorter = core.session.song(two).unwrap();
+    shorter.duration = 32;
+    core.session.register(vec![shorter]);
+    measurer.ask(vec![two.clone()]);
+    measurer.wait();
+    assert_eq!(measurer.decoded(), 4);
+    std::fs::copy(music.join("one.wav"), music.join("two.wav")).unwrap();
+    measurer.arrived();
+    measurer.wait();
+    assert_eq!(measurer.decoded(), 5, "the newer whole file can be smaller");
+    assert!(core.analysis_get(two.clone()).unwrap().unwrap().duration_ms.abs_diff(32_000) < 100);
+    measurer.arrived();
+    measurer.wait();
+    assert_eq!(measurer.decoded(), 5, "no repeat decode for unchanged bytes");
 }
 
 /// A downloaded song transcoded by the server records the saved file's actual format, bitrate,

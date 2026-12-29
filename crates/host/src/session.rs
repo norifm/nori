@@ -185,8 +185,8 @@ impl Driven {
     }
 
     /// What the reader found ([`Analyses::end_read`]).
-    pub fn end_read(&self, id: &nori_core::ItemKey, end: MixEnd, read: EndRead) {
-        self.analyses.end_read(id, end, read);
+    pub fn end_read(&self, request: u64, end: MixEnd, read: EndRead) {
+        self.analyses.end_read(request, end, read);
     }
 
     /// Has `worker` place the words of the lyrics shown whose words have no times (`nori_engine::words_elsewhere`); `wake`

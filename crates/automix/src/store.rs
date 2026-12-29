@@ -5,6 +5,7 @@ use nori_player::automix::vocal::VocalCurve;
 use rusqlite::{params, Connection, OptionalExtension};
 
 use super::analysis::Analyzer;
+use super::plan::matches_duration;
 use super::{VocalPhrases, ANALYSIS_VERSION};
 
 /// The `track_analysis` columns in [`TrackAnalysis`] field order; `or` gives what a column that does not read as
@@ -256,14 +257,15 @@ fn repeated_ending(levels: &[u8], parts: &[u8], duration: i64, stop: i64) -> boo
     })
 }
 
-/// Keep what the model heard of the same file (lengths within a second)
-/// unless an update can fill in a part of the song it missed.
-pub fn put_measured(c: &Connection, a: TrackAnalysis) -> rusqlite::Result<TrackAnalysis> {
+/// Keep what the model heard of the same file (measurements within a second)
+/// if it still fits the queued song and an update cannot fill in a part it missed.
+pub fn put_measured(c: &Connection, a: TrackAnalysis, expected_ms: i64) -> rusqlite::Result<TrackAnalysis> {
     let read = |old: &TrackAnalysis| old.analysis_version >= COMPATIBLE_FROM
+        && matches_duration(old.duration_ms, expected_ms)
         && !super::beats::needs_model(old.intro_grid_source, old.outro_grid_source)
         && (old.analysis_version >= ANALYSIS_VERSION || !old.tail.as_ref().is_some_and(|t|
             repeated_ending(&t.levels, &t.parts, old.duration_ms, old.silence_end_ms)));
-    if let Some(old) = get(c, &a.song_id)?.filter(|old| read(old) && (old.duration_ms - a.duration_ms).abs() <= 1000) {
+    if let Some(old) = get(c, &a.song_id)?.filter(|old| read(old) && old.duration_ms.abs_diff(a.duration_ms) <= 1000) {
         return Ok(old);
     }
     put(c, &a)?;
@@ -276,9 +278,9 @@ pub fn measure(song_id: &str, features: &crate::analysis::Features) -> (TrackAna
 }
 
 /// Stores a measured song: its analysis ([`put_measured`]) and vocal curve.
-pub fn put_finished(c: &Connection, track: TrackAnalysis, curve: &VocalCurve) -> rusqlite::Result<TrackAnalysis> {
+pub fn put_finished(c: &Connection, track: TrackAnalysis, curve: &VocalCurve, expected_ms: i64) -> rusqlite::Result<TrackAnalysis> {
     let song_id = track.song_id.clone();
-    let stored = put_measured(c, track)?;
+    let stored = put_measured(c, track, expected_ms)?;
     put_voice(c, &song_id, curve)?;
     Ok(stored)
 }
@@ -345,17 +347,17 @@ fn sung_key(song_id: &str) -> String {
     format!("sung|{song_id}")
 }
 
-/// Which of `ids`, in order, have a current analysis the beat model has not yet looked at. Songs without a
-/// current analysis are not among them.
-pub fn neural_missing(c: &Connection, ids: &[&str]) -> rusqlite::Result<Vec<bool>> {
+/// Which songs (id, expected ms or 0) have a current analysis the beat model has not yet looked at.
+pub fn neural_missing(c: &Connection, songs: &[(&str, i64)]) -> rusqlite::Result<Vec<bool>> {
     let mut st = c.prepare_cached(
-        "SELECT analysis_version, intro_grid_source, outro_grid_source FROM track_analysis WHERE server=sid() AND song_id=?1",
+        "SELECT analysis_version, intro_grid_source, outro_grid_source, duration_ms FROM track_analysis WHERE server=sid() AND song_id=?1",
     )?;
-    let to_read = |r: &rusqlite::Row| {
+    let to_read = |r: &rusqlite::Row, expected_ms| {
         let version: i32 = r.get(0)?;
-        Ok(version >= COMPATIBLE_FROM && super::beats::needs_model(r.get(1).unwrap_or(0), r.get(2).unwrap_or(0)))
+        Ok(version >= COMPATIBLE_FROM && matches_duration(r.get(3)?, expected_ms)
+            && super::beats::needs_model(r.get(1).unwrap_or(0), r.get(2).unwrap_or(0)))
     };
-    ids.iter().map(|id| Ok(st.query_row([id], to_read).optional()?.unwrap_or(false))).collect()
+    songs.iter().map(|&(id, ms)| Ok(st.query_row([id], |r| to_read(r, ms)).optional()?.unwrap_or(false))).collect()
 }
 
 /// Only ask for the extra curves on rows that may have an unread ending.
@@ -364,19 +366,20 @@ const ROWS_AND_CURVES: &str = "SELECT t.analysis_version, v.curve, t.duration_ms
     LEFT JOIN vocal_curve v ON v.server=t.server AND v.song_id=t.song_id WHERE t.server=sid()";
 
 /// A row this version plans from, with a vocal curve it reads.
-fn current(r: &rusqlite::Row) -> rusqlite::Result<bool> {
+fn current(r: &rusqlite::Row, expected_ms: i64) -> rusqlite::Result<bool> {
     let version: i32 = r.get(0)?;
     if version < COMPATIBLE_FROM || !r.get_ref(1)?.as_blob().is_ok_and(VocalCurve::reads) { return Ok(false); }
+    let duration_ms = r.get(2)?;
+    if !matches_duration(duration_ms, expected_ms) { return Ok(false); }
     if version >= ANALYSIS_VERSION { return Ok(true); }
     let curves = Curves::read(r.get_ref(4)?.as_blob().unwrap_or_default());
-    Ok(!repeated_ending(curves.levels[1], curves.parts[1], r.get(2)?, r.get(3)?))
+    Ok(!repeated_ending(curves.levels[1], curves.parts[1], duration_ms, r.get(3)?))
 }
 
-/// Which of `ids`, in order, have no row, a row from an older analysis version, or no vocal curve this
-/// version reads.
-pub fn missing(c: &Connection, ids: &[&str]) -> rusqlite::Result<Vec<bool>> {
+/// Which songs (id, expected ms or 0) lack a current analysis or a readable vocal curve.
+pub fn missing(c: &Connection, songs: &[(&str, i64)]) -> rusqlite::Result<Vec<bool>> {
     let mut st = c.prepare_cached(&format!("{ROWS_AND_CURVES} AND t.song_id=?1"))?;
-    ids.iter().map(|id| Ok(!st.query_row(params![id, ANALYSIS_VERSION], current).optional()?.unwrap_or(false))).collect()
+    songs.iter().map(|&(id, ms)| Ok(!st.query_row(params![id, ANALYSIS_VERSION], |r| current(r, ms)).optional()?.unwrap_or(false))).collect()
 }
 
 /// A song measured as it is decoded, fed buffer by buffer.
@@ -547,11 +550,30 @@ mod tests {
     fn an_unreadable_curve_is_measured_again() {
         let c = nori_db::open("", "s").unwrap();
         put(&c, &TrackAnalysis { song_id: "a".into(), analysis_version: ANALYSIS_VERSION, ..Default::default() }).unwrap();
-        assert_eq!(missing(&c, &["a"]).unwrap(), [true], "no curve");
+        let songs = [("a", 0)];
+        assert_eq!(missing(&c, &songs).unwrap(), [true], "no curve");
         c.execute("INSERT INTO vocal_curve(server, song_id, curve) VALUES('s', 'a', ?1)", [vec![0u8; 16]]).unwrap();
-        assert_eq!(missing(&c, &["a"]).unwrap(), [true], "a curve of an older format");
+        assert_eq!(missing(&c, &songs).unwrap(), [true], "a curve of an older format");
         put_voice(&c, "a", &VocalCurve { fps: 10.0, t0: 0.0, level: vec![1, 2, 3], loudness: vec![4, 5, 6] }).unwrap();
-        assert_eq!(missing(&c, &["a"]).unwrap(), [false]);
+        assert_eq!(missing(&c, &songs).unwrap(), [false]);
+    }
+
+    #[test]
+    fn a_different_recording_needs_measuring_before_its_beats_are_read() {
+        let c = nori_db::open("", "s").unwrap();
+        let track = TrackAnalysis { song_id: "a".into(), analysis_version: ANALYSIS_VERSION, duration_ms: 90_000, ..Default::default() };
+        let curve = VocalCurve { fps: 10.0, t0: 0.0, level: vec![1, 2, 3], loudness: vec![4, 5, 6] };
+        put_finished(&c, track.clone(), &curve, 0).unwrap();
+        let songs = [("a", 0), ("a", 87_000), ("a", 86_999), ("a", 93_001)];
+        assert_eq!(missing(&c, &songs).unwrap(), [false, false, true, true]);
+        assert_eq!(neural_missing(&c, &songs).unwrap(), [true, true, false, false]);
+
+        // The two measurements are a second apart. Only the new one fits the queue.
+        let checked = crate::beats::GRID_CHECKED;
+        put(&c, &TrackAnalysis { intro_grid_source: checked, outro_grid_source: checked, ..track.clone() }).unwrap();
+        let fresh = TrackAnalysis { duration_ms: 91_000, ..track };
+        assert_eq!(put_measured(&c, fresh.clone(), 94_000).unwrap(), fresh);
+        assert_eq!(missing(&c, &[("a", 94_000)]).unwrap(), [false]);
     }
 
     #[test]
@@ -572,14 +594,15 @@ mod tests {
         put(&c, &old).unwrap();
         put_voice(&c, "s", &curve).unwrap();
         let fresh = TrackAnalysis { song_id: "s".into(), analysis_version: ANALYSIS_VERSION, duration_ms: old.duration_ms, ..Default::default() };
-        assert_eq!(missing(&c, &["s"]).unwrap(), [true]);
-        assert_eq!(put_measured(&c, fresh.clone()).unwrap(), fresh);
-        assert_eq!(missing(&c, &["s"]).unwrap(), [false]);
-        assert_eq!(neural_missing(&c, &["s"]).unwrap(), [true]);
+        let songs = [("s", old.duration_ms)];
+        assert_eq!(missing(&c, &songs).unwrap(), [true]);
+        assert_eq!(put_measured(&c, fresh.clone(), old.duration_ms).unwrap(), fresh);
+        assert_eq!(missing(&c, &songs).unwrap(), [false]);
+        assert_eq!(neural_missing(&c, &songs).unwrap(), [true]);
         old.tail.as_mut().unwrap().parts[3 * 8 + 4] -= 1;
         put(&c, &old).unwrap();
-        assert_eq!(missing(&c, &["s"]).unwrap(), [false]);
-        assert_eq!(put_measured(&c, fresh).unwrap(), old);
+        assert_eq!(missing(&c, &songs).unwrap(), [false]);
+        assert_eq!(put_measured(&c, fresh, old.duration_ms).unwrap(), old);
     }
 
     #[test]
@@ -592,6 +615,6 @@ mod tests {
                 put_voice(&c, id, &curve).unwrap();
             }
         }
-        assert_eq!(missing(&c, &["now", "old", "mute", "none"]).unwrap(), [false, true, true, true]);
+        assert_eq!(missing(&c, &[("now", 0), ("old", 0), ("mute", 0), ("none", 0)]).unwrap(), [false, true, true, true]);
     }
 }

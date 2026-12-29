@@ -216,13 +216,14 @@ impl Js {
         let _ = self.0.call1(&JsValue::NULL, &JsValue::from_str(&v.to_string()));
     }
 
-    /// Hands the ends of song `id` to the page's worker for the rhythm model.
-    fn hand_ends(&self, id: &nori_core::ItemKey, ends: Vec<Cut>) {
+    /// The worker echoes the request key with each end, even after the song was replaced.
+    fn hand_ends(&self, request: u64, ends: Vec<Cut>) {
+        let key = JsValue::from_str(&request.to_string());
         for cut in ends {
             let end = js_sys::Object::new();
             let x = js_sys::Float32Array::from(&cut.x[..]);
             let fields: [(&str, JsValue); 6] = [
-                ("key", id.text().as_ref().into()), ("intro", (cut.end == MixEnd::Intro).into()),
+                ("key", key.clone()), ("intro", (cut.end == MixEnd::Intro).into()),
                 ("from", (cut.from_ms as f64).into()), ("rate", cut.rate.into()),
                 ("coda", (cut.coda as f64).into()), ("x", x.into()),
             ];
@@ -419,7 +420,7 @@ impl Nori {
         let wake = live.wake.clone();
         let (host, mut driven) = Session::open_driven(open, move || wake.call()).map_err(|e| crate::unopened(&profile, e.unopened(), e))?;
         let hear = live.hear.clone();
-        driven.read_ends_by(Box::new(move |id, ends| hear.hand_ends(id, ends)));
+        driven.read_ends_by(Box::new(move |_, request, ends| hear.hand_ends(request, ends)));
         if !live.wordless.get() {
             let (spell, wake) = (live.spell.clone(), live.wake.clone());
             driven.place_words_by(Box::new(move |song, part| spell.hand_song(song, part)), move || wake.call());
@@ -979,10 +980,11 @@ impl Nori {
 
     /// What the rhythm model read of an end handed to `hear`: a `beats::EndRead` as JSON, empty where it broke on it.
     pub fn end_read(&self, key: &str, intro: bool, read: &str) {
+        let Ok(request) = key.parse() else { return };
         let read = if read.is_empty() { Ok(Default::default()) } else { serde_json::from_str(read) };
         let Ok(read) = read else { return };
         if let Some(o) = self.live.open.borrow().as_ref() {
-            o.driven.borrow().end_read(&nori_core::ItemKey::from_text(key), if intro { MixEnd::Intro } else { MixEnd::Outro }, read);
+            o.driven.borrow().end_read(request, if intro { MixEnd::Intro } else { MixEnd::Outro }, read);
         }
     }
 

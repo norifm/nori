@@ -113,7 +113,7 @@ impl HeardClock {
         let rev = self.session.rev();
         if self.rev != rev {
             self.rev = rev;
-            self.t.set_queue(self.session.playlist(|p| self.session.durations(p.ids())));
+            self.t.set_queue(self.session.playlist(|p| self.session.durations(p.ids().iter().cloned())));
         }
         self.t.at(&NOTHING, PlayerNow { now_ms, playing, on: None, position_ms }, &|_| None)
     }
