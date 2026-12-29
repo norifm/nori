@@ -250,6 +250,11 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
         }
     }.flowOn(Dispatchers.Default)
 
+    suspend fun recordingInfo(song: Song) = withContext(Dispatchers.IO) {
+        val client = nori.clientNow
+        runCatching { client?.recordingInfo(song.key) }.getOrNull().takeIf { client === nori.clientNow }
+    }
+
     /** The lines plugins add to [song]'s info; none when they could not be asked. */
     suspend fun pluginSongInfo(song: Song): List<dev.nori.music.ffi.plugins.InfoGroup> = runCatching {
         val current = song.copy(userRating = nori.core.itemRating(song.id, song.userRating))

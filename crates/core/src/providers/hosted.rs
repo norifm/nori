@@ -642,6 +642,13 @@ pub(crate) fn remote_art(core: &Core, source: &Option<String>, kind: crate::db::
     if art.is_none() { return }
     if source.as_deref().map_or_else(|| core.owns_local_files(), |s| core.source(s).is_some_and(|c| c.core.owns_local_files())) {
         *art = Some(guest_id(picture_id(kind, id), source));
+    } else if let Some(cover) = art.as_ref().filter(|c| c.starts_with("https://") && c.contains("{size}")) {
+        // Only the sending device knows the provider's supported renditions.
+        // Resolve its template before the group source is renamed in transit.
+        let key = guest_id(nori_model::cover_id(cover), source);
+        if let Some(url) = core.cover_address(key, crate::covers::FULL) {
+            *art = Some(guest_id(url, source));
+        }
     }
 }
 

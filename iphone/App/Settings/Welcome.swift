@@ -12,6 +12,7 @@ struct Welcome: View {
     @State private var preview: Preview?
     @State private var fetching = ""
     @State private var state = Flow.State()
+    @State private var needsLibrary: Profile?
     @Environment(\.look) private var look
 
     private enum Step: Hashable { case form(String), signIns, pair }
@@ -57,9 +58,10 @@ struct Welcome: View {
 
     /// Where the music is: nori's own and the plugins' sources, and those a repo offers, on an equal footing.
     private var sources: some View {
-        let kinds = Sources.kinds, more = offers.filter { ($0["points"] as? [String] ?? []).contains("provider") && !kinds.contains($0["id"] as? String ?? "") }
+        let kinds = Sources.kinds.filter { $0 != needsLibrary?.kind }
+        let more = offers.filter { ($0["points"] as? [String] ?? []).contains("provider") && !Sources.kinds.contains($0["id"] as? String ?? "") }
         return ActionPage {
-            head(Say.welcomeTitle)
+            head(needsLibrary.map { LF("%@ needs a library", $0.called) } ?? Say.welcomeTitle)
             Group(title: Say.welcomeWhere) {
                 ForEach(kinds, id: \.self) { k in
                     let on = state.picked.contains(k)
@@ -118,6 +120,15 @@ struct Welcome: View {
 
     private func finish(_ next: Int32) {
         guard next == NORI_WELCOME_QUESTIONS else { return }
+        // A playback provider has no library to open. Stay on the source picker until one is added.
+        if let id = Nori.shared.pairLater, PairSheet.targets(id).isEmpty,
+           let provider = Profile.all().first(where: { $0.id == id && $0.pairs }) {
+            needsLibrary = provider
+            flow = Flow()
+            state = Flow.State()
+            path = []
+            return
+        }
         Nori.shared.asksSetup = true
         Nori.shared.signingIn = false
     }

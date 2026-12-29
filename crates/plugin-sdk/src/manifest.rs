@@ -13,7 +13,8 @@ pub enum Category {
     Service,
     /// Headphones, speakers and other devices.
     Device,
-    /// How music plays and sounds.
+    /// How music plays and sounds. A provider in this category supplies
+    /// playback for a group and has no browsable library of its own.
     Playback,
     Other,
 }

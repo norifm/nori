@@ -536,7 +536,7 @@
     <string name="scrobbling">收聽記錄</string>
     <string name="new_group">新增群組</string>
     <string name="new_group_about">多個設定檔合為一個音樂庫</string>
-    <string name="new_group_how">群組會合併其中設定檔的音樂庫。要新增設定檔，請在「設定檔」中將其拖到群組上。</string>
+    <string name="new_group_how">開啟群組以加入設定檔，或在設定中將設定檔拖曳到群組上。</string>
     <string name="group_name_example">全部</string>
     <string name="create_group">建立群組</string>
     <string name="move_to_group">移到群組</string>
@@ -560,9 +560,12 @@
     <string name="add_scrobbler_account">新增記錄服務</string>
     <string name="add_scrobbler_title">新增記錄服務</string>
     <string name="scrobbler_built_in">內建</string>
-    <string name="show_sources">顯示來源</string>
+    <string name="show_sources">顯示來源標記</string>
+    <string name="source_badges_detail">在封面上標示每首歌曲所屬的個人檔案。</string>
+    <string name="library_playback">資料庫和播放</string>
+    <string name="include_in_library">加入資料庫</string>
     <string name="playback_only">僅用於播放</string>
-    <string name="playback_only_detail">使用這些來源播放相符的歌曲，不在首頁、音樂庫或搜尋結果中顯示這些來源。</string>
+    <string name="playback_only_detail">選擇在首頁、資料庫和搜尋中顯示的個人檔案。僅播放的個人檔案可以播放相符的歌曲。請保留至少一個資料庫。</string>
     <string name="edit_picture">編輯圖片</string>
     <string name="lastfm_cost">需要 Last.fm Pro</string>
     <string name="lastfm_help">取得 API 金鑰</string>

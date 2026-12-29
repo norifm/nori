@@ -115,12 +115,13 @@ const MARK_PX: u32 = 72;
 /// its provider, null when they are its name and for any other row. `guest` marks a joined jam's. `elsewhere` marks a local library held by another device. `wait` is what a waiting one waits for (`ProfileWait`), null for one that opens. `listed`: it stands
 /// on its own or is a group, not a group's member (`profiles_listed`). `noUser` that no one signs in to a member, whose line says so.
 /// `alt` that it has a second address. `provider` is what its plugin is called where it isn't installed, null
-/// for nori's own kinds.
+/// for nori's own kinds. `pairs`: it only plays for other profiles and is in no group yet.
 pub(crate) fn servers(dir: &Path) -> Result<Vec<serde_json::Value>, String> {
     let prefs = prefs(dir)?;
     let find = |id: &str| prefs.servers.iter().find(|s| s.id == id);
     let rows = nori_core::settings::profile_rows(&prefs.servers, &[]);
-    let listed = nori_core::settings::profiles_listed(prefs.servers.clone());
+    let roles = crate::kinds().profile_roles(prefs.servers.clone());
+    let listed = nori_core::settings::library_profiles(roles.clone());
     let elsewhere = crate::sync::syncing().map(|s| s.libraries_elsewhere()).unwrap_or_default();
     Ok(rows
         .iter()
@@ -141,7 +142,7 @@ pub(crate) fn servers(dir: &Path) -> Result<Vec<serde_json::Value>, String> {
             let group = r.group.as_deref().and_then(find);
             let members = group.map(|g| nori_core::settings::group_members(prefs.servers.clone(), g.clone()));
             let line = s.is_group().then(|| nori_core::settings::group_line(prefs.servers.clone(), s.clone())).flatten().map(|line| line.iter().map(|m| serde_json::json!([member_label(&line, m), m.kind.id(), nori_core::settings::plugin_called(m.clone())])).collect::<Vec<_>>());
-            let playback = s.is_group().then(|| nori_core::settings::group_playback_choices(prefs.servers.clone(), s.clone())
+            let playback = s.is_group().then(|| nori_core::settings::group_playback_choices(roles.clone(), s.clone())
                 .into_iter().map(|m| serde_json::json!({ "id": m.id, "label": m.label, "kind": m.kind.id(), "on": m.on, "enabled": m.enabled }))
                 .collect::<Vec<_>>());
             let (called, url) = match &members {
@@ -160,8 +161,8 @@ pub(crate) fn servers(dir: &Path) -> Result<Vec<serde_json::Value>, String> {
                 None => (label(s), s.url.clone()),
             };
             Some(serde_json::json!({ "id": s.id, "label": called, "server": nori_core::settings::server_called(s.clone()), "name": s.name, "url": url, "active": s.id == prefs.active_server_id, "kind": s.kind.id(),
-                "waits": wait.is_some(), "wait": wait.map(|w| format!("{w:?}")), "listed": listed.iter().any(|l| l.id == s.id), "noUser": no_user, "wifiOnly": s.wifi_only, "alt": !s.alt_url.trim().is_empty(), "elsewhere": elsewhere.contains(&s.id), "icon": s.icon.id(), "letter": letter, "picture": picture, "own": s.own_picture.is_some(), "drops": drops,
-                "group": r.group.clone().unwrap_or_default(), "user": s.user, "provider": nori_core::settings::plugin_called(s.clone()), "hidesSources": s.hides_sources, "playback": playback, "syncOff": s.sync_off, "members": line, "guest": nori_core::remote::is_guest_key(&s.api_key) }))
+                "moves": !nori_core::providers::profile_places(prefs.servers.clone(), s.id.clone()).is_empty(), "waits": wait.is_some(), "wait": wait.map(|w| format!("{w:?}")), "listed": listed.iter().any(|l| l.id == s.id), "noUser": no_user, "wifiOnly": s.wifi_only, "alt": !s.alt_url.trim().is_empty(), "elsewhere": elsewhere.contains(&s.id), "icon": s.icon.id(), "letter": letter, "picture": picture, "own": s.own_picture.is_some(), "drops": drops,
+                "group": r.group.clone().unwrap_or_default(), "user": s.user, "provider": nori_core::settings::plugin_called(s.clone()), "hidesSources": s.hides_sources, "playback": playback, "pairs": r.group.is_none() && roles.iter().any(|p| p.id == s.id && p.playback_provider), "syncOff": s.sync_off, "members": line, "guest": nori_core::remote::is_guest_key(&s.api_key) }))
         })
         .collect())
 }
@@ -256,7 +257,6 @@ pub(crate) fn slot(dir: &Path, id: &str, folded: &[String], above: u32, under: b
 /// after it. Whether the profile open must open again (`settings::in_use_after`): one joining the group in
 /// use is taken in place.
 pub(crate) fn place(dir: &Path, id: &str, group: &str, before: &str, agreed: &[String]) -> Result<bool, String> {
-    use nori_core::settings::InUseAfter;
     let settings = settings(dir)?;
     let before = (!before.is_empty()).then(|| before.to_string());
     let to = match group.is_empty() {
@@ -266,11 +266,40 @@ pub(crate) fn place(dir: &Path, id: &str, group: &str, before: &str, agreed: &[S
     // Forgotten only once the move is written.
     let Some(after) = nori_host::profile_placed(&settings, id, to, agreed).map_err(|e| e.to_string())? else { return Ok(false) };
     agreed.iter().for_each(|g| forget(dir, g, settings.clone()));
-    Ok(match after {
+    Ok(reopens(after, id))
+}
+
+/// Whether the profile open must open again after `id` moved: one joining it is taken in place.
+fn reopens(after: nori_core::settings::InUseAfter, id: &str) -> bool {
+    use nori_core::settings::InUseAfter;
+    match after {
         InUseAfter::Same => false,
         InUseAfter::Joined => crate::session::with_session(|s| s.profile_saved(id)) != Some(true),
         InUseAfter::Reopens | InUseAfter::Went => true,
-    })
+    }
+}
+
+/// The libraries and groups playback-only profile `id`, in no group, can play for, the one in use first
+/// (`providers::playback_targets`): their ids.
+fn pair_targets(dir: &Path, id: &str) -> Result<Vec<String>, String> {
+    let prefs = prefs(dir)?;
+    let roles = crate::kinds().profile_roles(prefs.servers);
+    Ok(nori_core::providers::playback_targets(roles, id.to_string(), prefs.active_server_id).into_iter().map(|s| s.id).collect())
+}
+
+/// Playback-only profile `id` playing for `target`, called `name` here (`nori_host::playback_paired`):
+/// whether the profile open must open again, None when nothing changed.
+fn paired(dir: &Path, id: &str, target: &str, name: &str) -> Result<Option<bool>, String> {
+    let settings = settings(dir)?;
+    crate::session::with_session(|s| s.keep_before_pairing(target));
+    let after = nori_host::playback_paired(&settings, id, target, name).map_err(|e| e.to_string())?;
+    Ok(after.map(|after| reopens(after, id)))
+}
+
+/// The saved profiles that can be added to group `group` (`providers::group_candidates`): their ids.
+fn candidates(dir: &Path, group: &str) -> Result<Vec<String>, String> {
+    let roles = crate::kinds().profile_roles(prefs(dir)?.servers);
+    Ok(nori_core::providers::group_candidates(roles, group.to_string()).into_iter().map(|s| s.id).collect())
 }
 
 /// Saved server `id` renamed; blank, it is called after its provider again. An unknown id changes nothing.
@@ -366,7 +395,7 @@ pub(crate) struct Form {
     pub proxy_password: String,
     pub own_address: bool,
     pub sync_off: bool,
-    /// The form of a profile saved already, which is renamed from its menu.
+    /// Editing an existing profile.
     pub saved: bool,
 }
 
@@ -695,7 +724,7 @@ pub(crate) fn login(dir: &Path, form: &Form) -> (i32, Option<String>) {
         Ok(p) => {
             settings.writer.flush();
             let taken = kept && crate::session::with_session(|s| s.profile_saved(&p.id)).is_some();
-            (if taken { LOGIN_KEPT } else { LOGIN_OK }, None)
+            (if taken || p.playback_provider { LOGIN_KEPT } else { LOGIN_OK }, None)
         }
         Err(e) => fail(e),
     }
@@ -915,6 +944,50 @@ pub unsafe extern "C" fn nori_ios_group_playback_only(data_dir: *const c_char, g
                 -1
             }
         }
+    })
+}
+
+/// The profiles playback-only profile `id`, in no group, can play for, the one in use first, as JSON to
+/// free: their ids. NULL for an unreadable path.
+///
+/// # Safety
+/// The strings are NUL-terminated UTF-8, or NULL.
+#[no_mangle]
+pub unsafe extern "C" fn nori_ios_playback_targets(data_dir: *const c_char, id: *const c_char) -> *mut c_char {
+    nori_core::door::door(|| match pair_targets(Path::new(&text(data_dir)), &text(id)) {
+        Ok(ids) => owned(&serde_json::Value::from(ids).to_string()).into_raw(),
+        Err(_) => std::ptr::null_mut(),
+    })
+}
+
+/// Has playback-only profile `id` play for `target`, `name` being what that one is called here. 1 when the
+/// profile open must open again (nori_ios_reopen), 2 when it plays on, 0 when nothing changed, -1 when it
+/// couldn't be saved.
+///
+/// # Safety
+/// The strings are NUL-terminated UTF-8, or NULL.
+#[no_mangle]
+pub unsafe extern "C" fn nori_ios_playback_paired(data_dir: *const c_char, id: *const c_char, target: *const c_char, name: *const c_char) -> i32 {
+    nori_core::door::door(|| match paired(Path::new(&text(data_dir)), &text(id), &text(target), &text(name)) {
+        Ok(Some(reopen)) => if reopen { 1 } else { 2 },
+        Ok(None) => 0,
+        Err(e) => {
+            nori_core::alog::info(&format!("pairing a playback-only profile: {e}"));
+            -1
+        }
+    })
+}
+
+/// The saved profiles that can be added to group `group`, as JSON to free: their ids. NULL for an
+/// unreadable path.
+///
+/// # Safety
+/// The strings are NUL-terminated UTF-8, or NULL.
+#[no_mangle]
+pub unsafe extern "C" fn nori_ios_group_candidates(data_dir: *const c_char, group: *const c_char) -> *mut c_char {
+    nori_core::door::door(|| match candidates(Path::new(&text(data_dir)), &text(group)) {
+        Ok(ids) => owned(&serde_json::Value::from(ids).to_string()).into_raw(),
+        Err(_) => std::ptr::null_mut(),
     })
 }
 
@@ -1374,7 +1447,10 @@ mod tests {
         let group = group_made(dir.path(), "Home").unwrap();
         let choices = || servers(dir.path()).unwrap().into_iter().find(|r| r["id"] == group).unwrap()["playback"].clone();
         place(dir.path(), "one", &group, "", &[]).unwrap();
-        assert_eq!(choices(), serde_json::json!([]));
+        let only = choices();
+        assert_eq!(only[0]["id"], "one");
+        assert_eq!(only[0]["on"], false);
+        assert_eq!(only[0]["enabled"], false);
         place(dir.path(), "two", &group, "", &[]).unwrap();
         pick(dir.path(), &group).unwrap();
         assert!(playback_only(dir.path(), &group, "two", true).unwrap());
@@ -1385,6 +1461,52 @@ mod tests {
         assert_eq!(choices(), shown);
         assert!(playback_only(dir.path(), &group, "two", false).unwrap());
         assert_eq!(choices()[0]["enabled"], true);
+    }
+
+    fn player(id: &str) -> SavedServer {
+        SavedServer { id: id.into(), name: id.into(), kind: ServerKind::Plugin { id: "tunes".into() }, playback_provider: true, ..SavedServer::default() }
+    }
+
+    #[test]
+    fn a_playback_profile_pairs_with_the_library_in_use_as_a_group() {
+        let _turn = no_session();
+        let dir = nori_testdir::TempDir::new("ios-pair");
+        keep(dir.path(), profile("one", "ada")).unwrap();
+        keep(dir.path(), player("p")).unwrap();
+        let row = |id: &str| servers(dir.path()).unwrap().into_iter().find(|r| r["id"] == id).unwrap();
+        assert_eq!((&row("p")["pairs"], &row("one")["pairs"]), (&true.into(), &false.into()));
+        assert_eq!(pair_targets(dir.path(), "p").unwrap(), ["one"]);
+        assert_eq!(paired(dir.path(), "p", "one", "Ada").unwrap(), Some(true));
+        let group = row("p")["group"].as_str().unwrap().to_string();
+        assert_eq!((row("one")["group"].as_str().unwrap(), &row("p")["pairs"]), (group.as_str(), &false.into()));
+        let made = row(&group);
+        assert_eq!((&made["active"], &made["label"]), (&true.into(), &"Ada".into()));
+        let locked = made["playback"].as_array().unwrap().iter().find(|m| m["id"] == "p").unwrap().clone();
+        assert_eq!((&locked["on"], &locked["enabled"]), (&true.into(), &false.into()));
+        assert!(pair_targets(dir.path(), "p").unwrap().is_empty());
+    }
+
+    #[test]
+    fn pairing_with_another_library_leaves_the_one_in_use_open() {
+        let _turn = no_session();
+        let dir = nori_testdir::TempDir::new("ios-pair-elsewhere");
+        keep(dir.path(), profile("one", "ada")).unwrap();
+        keep(dir.path(), profile("two", "bob")).unwrap();
+        keep(dir.path(), player("p")).unwrap();
+        assert_eq!(pair_targets(dir.path(), "p").unwrap(), ["two", "one"]);
+        assert_eq!(paired(dir.path(), "p", "one", "Ada").unwrap(), Some(false));
+        assert!(servers(dir.path()).unwrap().iter().any(|r| r["id"] == "two" && r["active"] == true));
+    }
+
+    #[test]
+    fn a_group_offers_the_profiles_it_lacks() {
+        let _turn = no_session();
+        let dir = nori_testdir::TempDir::new("ios-candidates");
+        keep(dir.path(), profile("one", "ada")).unwrap();
+        keep(dir.path(), profile("two", "bob")).unwrap();
+        let group = group_made(dir.path(), "Home").unwrap();
+        place(dir.path(), "two", &group, "", &[]).unwrap();
+        assert_eq!(candidates(dir.path(), &group).unwrap(), ["one"]);
     }
 
     /// A member is listed under its group; Move to group offers the groups a profile is not in, and No group

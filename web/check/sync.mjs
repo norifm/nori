@@ -133,8 +133,8 @@ try {
     await desk.ask(`files Rehearsals ${music}`);
     check(await until(async () => JSON.parse(await window.ask("profiles")).list.some((p) => p.label === "Rehearsals")), "the desk's local library is available");
     const openProfile = async (label) => {
-      await page.evaluate(() => (location.hash = "#/settings/Servers"));
-      const button = await page.waitForFunction((name) => [...document.querySelectorAll("#profiles .opens")].find((b) => b.innerText.includes(name) && !b.disabled), {}, label);
+      await page.click("#profile-mark");
+      const button = await page.waitForFunction((name) => [...document.querySelectorAll(".popover .popover-item.profile")].find((b) => b.innerText.includes(name)), {}, label);
       await button.asElement().click();
       await button.dispose();
       await until(() => window.nori.page === "home");

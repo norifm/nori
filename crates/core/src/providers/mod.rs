@@ -698,8 +698,8 @@ pub fn paste_guide() -> String {
 }
 
 /// The fields of `info`'s form on `platform`, in its order, as they show for `profile` as typed: those the
-/// platform honors; a user and password step aside while an API key is given; a saved profile (`adding`
-/// false) is renamed from its menu, not on its form, and only its form changes a local profile's folders.
+/// platform honors. A saved profile always has its name first, even if its provider
+/// asks for no other fields. A user and password step aside while a key is given.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn form_fields(info: &ProviderInfo, platform: Platform, profile: &SavedServer, adding: bool) -> Vec<FieldSpec> {
     let keyed = field_set(FormField::ApiKey, profile) && info.asks(FormField::ApiKey);
@@ -708,7 +708,8 @@ pub fn form_fields(info: &ProviderInfo, platform: Platform, profile: &SavedServe
         FormField::Name => adding,
         what => what.asked_adding() || !adding,
     };
-    info.fields.iter().copied().filter(|f| platform.honors(f.what) && shown(f.what)).collect()
+    let name = (!adding).then_some(FieldSpec { what: FormField::Name, advanced: false });
+    name.into_iter().chain(info.fields.iter().copied().filter(|f| platform.honors(f.what) && shown(f.what))).collect()
 }
 
 /// `fields` ([`form_fields`]) in their parts: the main ones, then the advanced; each by group, its fields in
@@ -1081,11 +1082,32 @@ impl Kinds {
         None
     }
 
+    /// Playback plugins that implement the provider interface supply audio for
+    /// another library. Read installed manifests too, for older saved profiles.
+    pub fn profile_roles(&self, servers: Vec<SavedServer>) -> Vec<SavedServer> {
+        #[cfg(feature = "plugins")]
+        let mut servers = servers;
+        #[cfg(feature = "plugins")]
+        if let Some(plugins) = &self.plugins {
+            nori_plugins::Installed::apply_profile_roles(&plugins.installed(), &mut servers);
+        }
+        servers
+    }
+
     /// Checks `profile` before it is kept (a server is asked, through its second address too); the
     /// profile to keep.
     pub async fn check_profile(&self, transport: Arc<dyn Transport>, profile: SavedServer) -> NetResult<SavedServer> {
         match self.provider(&profile.kind) {
-            Some(p) => p.check(transport, profile).await,
+            Some(p) => {
+                let profile = p.check(transport, profile).await?;
+                #[cfg(feature = "plugins")]
+                if let (ServerKind::Plugin { .. }, Some(plugins)) = (&profile.kind, &self.plugins) {
+                    let mut profile = profile;
+                    nori_plugins::Installed::apply_profile_roles(&plugins.installed(), std::slice::from_mut(&mut profile));
+                    return Ok(profile);
+                }
+                Ok(profile)
+            }
             None => Err(nowhere("provider for this kind")),
         }
     }
@@ -1204,7 +1226,7 @@ pub fn profile_activated(mut prefs: crate::settings::StoredPrefs, profile: Saved
 }
 
 fn save_login(prefs: &mut crate::settings::StoredPrefs, profile: SavedServer, how: crate::settings::SignIn) {
-    if how == crate::settings::SignIn::Added {
+    if how == crate::settings::SignIn::Added && !profile.playback_provider {
         prefs.servers.retain(|s| s.id == profile.id || !nori_remote::is_passing_key(&s.api_key));
     }
     let list = ServerList { servers: std::mem::take(&mut prefs.servers), active_server_id: std::mem::take(&mut prefs.active_server_id) };
@@ -1215,6 +1237,53 @@ fn save_login(prefs: &mut crate::settings::StoredPrefs, profile: SavedServer, ho
 /// Whether saved profile `id` can join a group: it is a profile, not a group nor a jam's guest.
 fn groupable(servers: &[SavedServer], id: &str) -> bool {
     servers.iter().any(|s| s.id == id && !s.is_group() && !nori_remote::is_guest_key(&s.api_key))
+}
+
+/// Only unattached, permanent profiles may be added from inside a group.
+/// Moving a profile out of another group requires the separate confirmation flow.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn group_candidates(servers: Vec<SavedServer>, group: String) -> Vec<SavedServer> {
+    if !servers.iter().any(|g| g.id == group && g.is_group() && !nori_remote::is_passing_key(&g.api_key)) {
+        return Vec::new();
+    }
+    crate::settings::profiles_listed(servers).into_iter().filter(|s| !s.is_group() && !nori_remote::is_passing_key(&s.api_key)).collect()
+}
+
+/// Where an unused playback provider can supply audio. Keep the current library
+/// first and the user's order after it. Don't offer a jam or a second audio-only source.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn playback_targets(servers: Vec<SavedServer>, id: String, active: String) -> Vec<SavedServer> {
+    let unattached = servers.iter().any(|s| s.id == id && s.playback_provider && !s.is_group() && !nori_remote::is_passing_key(&s.api_key))
+        && !servers.iter().any(|g| g.is_group() && g.members.contains(&id));
+    if !unattached {
+        return Vec::new();
+    }
+    let mut targets = crate::settings::library_profiles(servers);
+    targets.retain(|p| !nori_remote::is_passing_key(&p.api_key));
+    targets.sort_by_key(|p| p.id != active);
+    targets
+}
+
+/// Recheck both choices at the time of the write. A target that was moved
+/// while the sheet was open must not be pulled out of its new group.
+fn servers_paired(list: ServerList, id: String, target: String, name: String) -> Option<ServerList> {
+    let library = playback_targets(list.servers.clone(), id.clone(), list.active_server_id.clone()).into_iter().find(|p| p.id == target)?;
+    if library.is_group() {
+        return crate::settings::servers_profile_placed(list, id, ProfilePlace::Group { group: target, before: None }, Vec::new());
+    }
+    let active = list.active_server_id == target;
+    let at = list.servers.iter().position(|p| p.id == target)?;
+    let mut paired = crate::settings::servers_grouped(list, target, id, name.trim().to_string());
+    if active {
+        paired.active_server_id.clone_from(&paired.servers[at].id);
+    }
+    Some(paired)
+}
+
+/// Attach an unused playback provider to a library, creating a group when needed.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn pair_playback(settings: &crate::settings_store::Settings, id: String, target: String, name: String) -> crate::Result<Option<crate::settings_store::ProfilesChanged>> {
+    settings.profiles_change(|list| servers_paired(list, id, target, name))
 }
 
 /// What dropping one saved profile on another in a profile list does.
@@ -2181,7 +2250,7 @@ mod tests {
     }
 
     /// A server's form on each platform: Wi-Fi only only where a metered network can be kept off, a user
-    /// and password only without an API key, a name only on a profile being added.
+    /// and password only without an API key, a name up front when editing.
     #[test]
     fn a_form_shows_what_its_platform_honors() {
         use FormField::*;
@@ -2196,7 +2265,8 @@ mod tests {
             (Platform::Computer, keyed, false, without(&[User, Password, Name, WifiOnly])),
             (Platform::Phone, SavedServer::default(), false, without(&[Name])),
         ] {
-            let shown: Vec<FormField> = form_fields(&server, platform, &profile, adding).iter().map(|f| f.what).collect();
+            let mut shown: Vec<FormField> = form_fields(&server, platform, &profile, adding).iter().map(|f| f.what).collect();
+            if !adding { assert_eq!(shown.remove(0), Name); }
             assert_eq!(shown, want, "{platform:?}, adding {adding}");
         }
         let unasked = info(vec![FieldSpec { what: User, advanced: false }], Vec::new());
@@ -2223,8 +2293,8 @@ mod tests {
         };
         let fields = form_fields(&subsonic::Subsonic::default().info(), Platform::Computer, &typed, false);
         let kept = form_taken(saved.clone(), &typed, &fields);
-        let want = SavedServer { name: saved.name.clone(), wifi_only: true, user: saved.user.clone(), password: saved.password.clone(), id: "p1".into(), alt_max_bit_rate: 128, ..typed.clone() };
-        assert_eq!(kept, want, "Name, Wi-Fi only, user and password aren't on this form");
+        let want = SavedServer { wifi_only: true, user: saved.user.clone(), password: saved.password.clone(), id: "p1".into(), alt_max_bit_rate: 128, ..typed.clone() };
+        assert_eq!(kept, want, "Wi-Fi only, user and password aren't on this form");
         assert_eq!(form_taken(saved.clone(), &typed, &[]), saved);
     }
 
@@ -2237,7 +2307,7 @@ mod tests {
         assert!(shown(&SavedServer { allow_self_signed: true, ..Default::default() }, Platform::Computer));
         assert!(shown(&SavedServer { wifi_only: true, ..Default::default() }, Platform::Phone));
         assert!(!shown(&SavedServer { wifi_only: true, ..Default::default() }, Platform::Computer), "Wi-Fi only isn't shown there");
-        assert!(!shown(&SavedServer { name: "Home".into(), ..Default::default() }, Platform::Phone), "a saved profile's name is renamed from its menu");
+        assert!(!shown(&SavedServer { name: "Home".into(), ..Default::default() }, Platform::Phone), "the name is in the main form");
     }
 
     #[test]
@@ -2397,6 +2467,56 @@ mod tests {
         let group = |id: &str, members: &[&str]| SavedServer { id: id.into(), kind: ServerKind::Group, members: members.iter().map(|s| s.to_string()).collect(), ..Default::default() };
         let guest = SavedServer { api_key: nori_remote::guest_key("k"), ..profile("guest") };
         vec![group("g", &["a"]), profile("a"), profile("b"), group("h", &["c"]), profile("c"), profile("d"), guest]
+    }
+
+    #[test]
+    fn playback_pairing_offers_only_free_profiles_and_never_steals_a_member() {
+        let audio = SavedServer { id: "audio".into(), playback_provider: true, ..Default::default() };
+        let mut servers = grouping();
+        servers.push(audio);
+        servers.push(SavedServer { id: "missing".into(), kind: ServerKind::Group, ..Default::default() });
+        let ids = |rows: Vec<SavedServer>| rows.into_iter().map(|p| p.id).collect::<Vec<_>>();
+        assert_eq!(ids(playback_targets(servers.clone(), "audio".into(), "d".into())), ["d", "g", "b", "h"]);
+        assert_eq!(ids(group_candidates(servers.clone(), "g".into())), ["b", "d", "audio"]);
+        assert!(group_candidates(servers.clone(), "a".into()).is_empty());
+        let list = ServerList { servers, active_server_id: "g".into() };
+        let pair = |list, target: &str| servers_paired(list, "audio".into(), target.into(), "New".into());
+        assert!(pair(list.clone(), "a").is_none());
+        let elsewhere = pair(list.clone(), "d").unwrap();
+        assert_eq!(elsewhere.active_server_id, "g");
+        assert!(pair(elsewhere, "b").is_none());
+        let active = pair(list.clone(), "g").unwrap();
+        assert_eq!(active.servers[0].members, ["a", "audio"]);
+        assert_eq!(crate::settings::in_use_after(list, active, "audio".into(), vec![]), crate::settings::InUseAfter::Joined);
+    }
+
+    #[test]
+    fn playback_pairing_keeps_the_library_queue_and_position_in_both_profiles() {
+        let dir = nori_testdir::TempDir::new("pair-library");
+        let path = dir.path().join("nori.db").to_string_lossy().into_owned();
+        let settings = crate::settings_store::Settings::new();
+        settings.open(&path).unwrap();
+        settings.update(|p| {
+            p.servers = vec![SavedServer { id: "music".into(), ..Default::default() },
+                SavedServer { id: "audio".into(), playback_provider: true, ..Default::default() }];
+            p.active_server_id = "music".into();
+        });
+        let library = Core::new(path.clone(), "music".into(), Default::default()).unwrap();
+        let song = crate::Song { id: "song".into(), cover_art: Some("art".into()), ..Default::default() };
+        library.save_queue(crate::PlayQueue { songs: vec![song.clone(), song.clone()], index: 1, position_ms: 12345,
+            queued: vec![1], order: Some(vec![1, 0]), ..Default::default() }).unwrap();
+        let change = pair_playback(&settings, "audio".into(), "music".into(), "Music".into()).unwrap().unwrap();
+        let group = change.change.prefs.active_server().unwrap().clone();
+        assert_eq!(group.members, ["music", "audio"]);
+        let session = Arc::new(nori_queue::Session::new(settings));
+        let new = Core::new(path, group.id.clone(), session).unwrap();
+        new.configure_profile(group).unwrap();
+        let q = new.load_queue().unwrap();
+        assert_eq!((q.index, q.position_ms, q.queued, q.order), (1, 12345, vec![1], Some(vec![1, 0])));
+        assert_eq!(q.songs.len(), 2);
+        let art = crate::ItemKey { source: Some("music".into()), id: "art".into() }.text().into_owned();
+        assert!(q.songs.iter().all(|s| s.source.as_deref() == Some("music") && s.cover_art.as_ref() == Some(&art)));
+        assert_eq!(library.load_queue().unwrap().songs, [song.clone(), song]);
     }
 
     /// A profile dropped on a group joins it; on a profile in no group, itself in none, the two make a

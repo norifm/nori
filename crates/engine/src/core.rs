@@ -538,6 +538,12 @@ impl ByteSource for Resolving {
         opened
     }
 
+    // A group can sit beneath a playback resolver. The URL of a part is
+    // already resolved, and the default open_cancellable would drop its end.
+    fn open_part(&self, url: &str, key: Option<&str>, from: u64, end: u64, cancel: &Cancel) -> Result<crate::source::Body, OpenError> {
+        self.bytes.open_part(url, key, from, end, cancel)
+    }
+
     fn open_live(&self, url: &str, cancel: &Cancel) -> Result<(crate::source::Body, Option<usize>), String> {
         match self.resolver.live(url) {
             Some(reader) => Ok((crate::source::Body { start: 0, len: None, reader }, None)),
@@ -721,10 +727,15 @@ impl Resolving {
     fn open_parts(&self, address: &str, served: &str, key: Option<&str>, from: u64, parts: StreamParts, cancel: &crate::source::Cancel) -> Result<crate::source::Body, OpenError> {
         let end = parts.len.min(from + parts.most);
         let first = self.bytes.open_part(served, key, from, end, cancel)?;
-        // A server that ignored the range sends the whole stream: read as it comes.
-        if first.start != from {
-            return Ok(first);
-        }
+        // A server ignoring the range may send the whole stream. Check the
+        // advertised length even then: a repeated first chunk also starts at 0.
+        let end = if first.start == from {
+            end
+        } else if first.start == 0 && first.len.is_none_or(|len| len == parts.len) {
+            parts.len
+        } else {
+            return Err(OpenError::Refused(format!("a part asked from byte {from} came from {}", first.start)));
+        };
         let reader = Parts {
             bytes: self.bytes.clone(),
             resolver: self.resolver.clone(),
@@ -733,11 +744,11 @@ impl Resolving {
             key: key.map(str::to_string),
             cancel: cancel.clone(),
             parts,
-            at: from,
+            at: first.start,
             end,
             body: first.reader,
         };
-        Ok(crate::source::Body { start: from, len: Some(parts.len), reader: Box::new(reader) })
+        Ok(crate::source::Body { start: first.start, len: Some(parts.len), reader: Box::new(reader) })
     }
 }
 
@@ -760,6 +771,9 @@ struct Parts {
 
 impl std::io::Read for Parts {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
         if self.at == self.end {
             if self.at >= self.parts.len {
                 return Ok(0);
@@ -773,14 +787,18 @@ impl std::io::Read for Parts {
                 std::io::Error::other(e.to_string())
             })?;
             if next.start != self.at {
+                refused_reading(&*self.resolver, &self.moved, &self.address);
                 return Err(std::io::Error::other(format!("a part asked from byte {} came from {}", self.at, next.start)));
             }
             (self.body, self.end) = (next.reader, end);
         }
         let want = buf.len().min((self.end - self.at) as usize);
         let n = self.body.read(&mut buf[..want])?;
-        // A part that ends early is asked again from there by the loader.
+        // Let the provider replace a mirror that stopped making progress.
         if n == 0 {
+            if !self.cancel.cancelled() {
+                refused_reading(&*self.resolver, &self.moved, &self.address);
+            }
             return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, format!("a part ended at byte {} of {}", self.at, self.end)));
         }
         self.at += n as u64;

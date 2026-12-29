@@ -9791,16 +9791,13 @@ component SettingLine inherits VerticalLayout {
             toggled(v) => { root.toggled("homeRow:" + root.item.name, v); }
         }
     }
-    // A saved profile: a click switches to it, the one in use checked in the accent where it stands. Where
-    // it has a menu (Rename, Edit, Remove), its icon is its to change and it is dragged to another place in the list.
-    // A profile or a group's folder, a member under it one step in.
+    // The row edits even the active profile. Only the picker switches libraries.
     if root.item.kind == 8: RankPlate {
         item: root.item;
         inset: root.item.fold == Fold.member ? 28px : 0;
         movable: root.item.options.length > 0;
-        // A profile this computer can't play is grayed and opens nothing.
-        clickable: !root.item.on && root.item.enabled;
-        clicked => { root.action("server:" + root.item.name); }
+        clickable: root.item.options.length > 0;
+        clicked => { root.action("edit:" + root.item.name); }
         placed(id, by) => { root.placed(id, by); }
         dropped(id, onto) => { root.dropped(id, onto); }
         ProfileCircle {
@@ -9823,14 +9820,12 @@ component SettingLine inherits VerticalLayout {
                 font-size: 12px;
             }
         }
-        if root.item.on: VerticalLayout {
-            alignment: center;
-            Icon {
-                glyph: Icons.check;
-                colour: Theme.accent;
-                width: 18px;
-                height: 18px;
-            }
+        // In words: a check would read as something the row picks.
+        if root.item.on: Text {
+            text: L10n.t("In use");
+            color: Theme.accent;
+            font-size: 12px;
+            vertical-alignment: center;
         }
         if root.item.fold == Fold.open || root.item.fold == Fold.shut: IconButton {
             y: (parent.height - self.height) / 2;
@@ -9840,11 +9835,12 @@ component SettingLine inherits VerticalLayout {
             accessible-label: root.item.fold == Fold.shut ? L10n.t("Show profiles") : L10n.t("Hide profiles");
             clicked => { root.action("fold:" + root.item.name); }
         }
-        if root.item.options.length > 0: RowMenu {
+        if root.item.options.length > 0: IconButton {
             y: (parent.height - self.height) / 2;
-            options: root.item.options;
-            values: root.item.values;
-            chosen(v) => { root.action(v); }
+            glyph: Icons.trash;
+            quiet: true;
+            accessible-label: L10n.t("Remove") + " " + root.item.title;
+            clicked => { root.action("remove:" + root.item.name); }
         }
     }
     // A group's heading: small capitals over its card (settings.rs gives the words in capitals).
@@ -10126,7 +10122,10 @@ component SettingLine inherits VerticalLayout {
             clicked => { root.action(root.item.name); }
         }
         // An action row that opens something of its own besides its button (a repo's name).
-        if root.item.kind == 3 && root.item.control != "": TouchArea {
+        if (root.item.kind == 3 || root.item.kind == 4) && root.item.control != "": TouchArea {
+            accessible-role: button;
+            accessible-label: root.item.title;
+            accessible-action-default => { root.action(root.item.control); }
             clicked => { root.action(root.item.control); }
         }
         // 11 px over and under: a choice's 32 px value then fits the 54 px a switch's row has, one height for both.
@@ -10191,6 +10190,8 @@ component SettingLine inherits VerticalLayout {
                     y: (parent.height - self.height) / 2;
                     options: root.item.options;
                     values: root.item.values;
+                    // A group's member: its role where that can change, its Edit page, the way out.
+                    icons: root.item.kind != 4 || root.item.name == "" ? [] : root.item.options.length == 3 ? [Icons.music-note, Icons.settings, Icons.log-out] : [Icons.settings, Icons.log-out];
                     chosen(v) => { root.action(v); }
                 }
                 if root.item.kind == 2: Chooser {
@@ -14108,7 +14109,7 @@ export component AppWindow inherits Window {
     }
     // A dialog is over the page: the lyrics' focus blur is not drawn over it, and the page's keys wait. Every
     // `Dialog` below is named here.
-    out property <bool> dialog-open: root.sound-picker-open || root.eq-paste-open || root.eq-reset-open || root.update-open || root.ask-open || root.analysis-open || root.download-location-open || root.download-location-moving || root.key-open || root.lyrics-sheet-open || root.details-open || root.picker-open || root.rename-open || root.import-naming || root.profile-renaming != "" || root.scrobbler-step > 0 || root.share-open || root.licence-open || (root.support-monthly-open && root.support-monthly-value != "") || root.move-open || root.delete-open || root.station-open || root.import-open || root.link-import-open || root.import-lists.length > 0 || root.stand-in-open || root.join-open || root.jam-invite-open || root.jam-open || root.jam-start-open || root.signin-open || PairSheet.open || YourDevices.upgrade-open || root.device-open || root.login-proxy-open || root.login-cert-open || root.login-folders-open || root.meta-filter-open || root.shortcuts-open;
+    out property <bool> dialog-open: root.sound-picker-open || root.eq-paste-open || root.eq-reset-open || root.update-open || root.ask-open || root.analysis-open || root.download-location-open || root.download-location-moving || root.key-open || root.lyrics-sheet-open || root.details-open || root.picker-open || root.rename-open || root.import-naming || root.scrobbler-step > 0 || root.share-open || root.licence-open || (root.support-monthly-open && root.support-monthly-value != "") || root.move-open || root.delete-open || root.station-open || root.import-open || root.link-import-open || root.import-lists.length > 0 || root.stand-in-open || root.join-open || root.jam-invite-open || root.jam-open || root.jam-start-open || root.signin-open || PairSheet.open || YourDevices.upgrade-open || root.device-open || root.login-proxy-open || root.login-cert-open || root.login-folders-open || root.meta-filter-open || root.shortcuts-open;
     // Closes every dialog but the two app.rs keeps state for (a device's, the sign-in), which it closes itself.
     public function close-dialogs() {
         root.eq-picker = EqPanel.bands;
@@ -14125,7 +14126,6 @@ export component AppWindow inherits Window {
         root.picker-open = false;
         root.rename-open = false;
         root.import-naming = false;
-        root.profile-renaming = "";
         root.scrobbler-step = 0;
         root.share-open = false;
         root.licence-open = false;
@@ -14232,10 +14232,7 @@ export component AppWindow inherits Window {
     }
     // The profile being renamed (its id; empty while none is), its name as typed, and the name it has when
     // left blank (its provider's).
-    in-out property <string> profile-renaming;
-    in-out property <string> profile-rename-name;
-    in property <string> profile-rename-blank;
-    callback rename-profile(string, string);
+
     // Adding a scrobbling account to the profile the Edit page shows: the dialog's step (0 closed, 1 the
     // kinds to add, 2 the kind `scrobbler-adding`'s form); the form: the fields that kind asks (the key's
     // label, empty when not asked; the address folded under Advanced), the help link's words (empty for
@@ -14270,6 +14267,8 @@ export component AppWindow inherits Window {
     // Move to group: where profile `moving` can go (`place-…` names, sent back through `setting-action`).
     in-out property <bool> move-open;
     in property <string> move-title;
+    // Its button that changes nothing; empty: Cancel.
+    in property <string> move-dismiss;
     in property <[ProfileItem]> move-places;
     // Deleting a playlist, asked first.
     in-out property <bool> delete-open;
@@ -14908,7 +14907,8 @@ export component AppWindow inherits Window {
                                     }
                                 }
                             }
-                            Text {
+                            // A saved profile's name is its field below.
+                            if !(root.login-editing && root.login-form.asks-name): Text {
                                 text: root.login-form.name;
                                 color: Theme.text;
                                 font-family: Type.title;
@@ -14925,9 +14925,20 @@ export component AppWindow inherits Window {
                                 height: 10px;
                             }
                             if root.login-form.asks-name: Field {
-                                icon: Icons.user;
-                                placeholder: L10n.t("Name (optional)");
+                                property <bool> alone: root.login-editing && root.login-form.add == "";
+                                placeholder: root.login-editing ? root.login-form.name : L10n.t("Name (optional)");
                                 text <=> root.login-name;
+                                // With no Save under it, the name is kept on Enter and as the keys go elsewhere.
+                                accepted => {
+                                    if self.alone {
+                                        root.setting-typed("profile-name", self.text);
+                                    }
+                                }
+                                changed typing => {
+                                    if self.alone && !self.typing {
+                                        root.setting-typed("profile-name", self.text);
+                                    }
+                                }
                             }
                             if root.login-form.asks-address: Field {
                                 icon: Icons.server;
@@ -21759,34 +21770,6 @@ export component AppWindow inherits Window {
             }
         }
 
-        if root.profile-renaming != "": Dialog {
-            title: L10n.t("Rename profile");
-            dismissed => { root.profile-renaming = ""; }
-            Field {
-                height: 34px;
-                border-radius: 8px;
-                clip: true;
-                icon: Icons.edit-pencil;
-                placeholder: root.profile-rename-blank;
-                text <=> root.profile-rename-name;
-                init => { self.take-focus(); }
-                accepted => { root.rename-profile(root.profile-renaming, root.profile-rename-name); }
-            }
-            HorizontalLayout {
-                alignment: end;
-                spacing: 8px;
-                SmallButton {
-                    y: (parent.height - self.height) / 2;
-                    text: L10n.t("Cancel");
-                    clicked => { root.profile-renaming = ""; }
-                }
-                Capsule {
-                    text: L10n.t("Save");
-                    clicked => { root.rename-profile(root.profile-renaming, root.profile-rename-name); }
-                }
-            }
-        }
-
         if root.move-open: Dialog {
             title: root.move-title;
             sheet-width: 460px;
@@ -21798,6 +21781,10 @@ export component AppWindow inherits Window {
                         height: 52px;
                         border-radius: MenuShape.inner;
                         background: Theme.wash(place-ta.has-hover, place-ta.pressed, transparent);
+                        accessible-role: button;
+                        accessible-label: o.title;
+                        accessible-description: o.detail;
+                        accessible-action-default => { place-ta.clicked(); }
                         place-ta := TouchArea {
                             mouse-cursor: pointer;
                             clicked => {
@@ -21837,7 +21824,7 @@ export component AppWindow inherits Window {
                 HorizontalLayout {
                     alignment: end;
                     SmallButton {
-                        text: L10n.t("Cancel");
+                        text: root.move-dismiss == "" ? L10n.t("Cancel") : root.move-dismiss;
                         clicked => { root.move-open = false; }
                     }
                 }

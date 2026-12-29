@@ -162,6 +162,10 @@ impl Core {
         if let Some(source) = &key.source {
             match self.source(source) {
                 Some(member) => return member.core.cover_address(key.id, size),
+                // A paired player may have no copy of this group member.
+                // HTTPS artwork is self-contained. Never treat a foreign file
+                // path or an opaque server id as an address on this device.
+                None if key.id.starts_with("https://") => return own_address(&key.id, size),
                 // A member of the host's group, which the host finds by the whole name.
                 None if hosted => {}
                 None => return None,
@@ -538,6 +542,11 @@ mod tests {
         // A plugin's cover is its own address on any profile (a YouTube song on a device this one controls).
         assert_eq!(core.cover_address("https://yt.example/c=w{size}-h{size}".into(), 320).unwrap(), "https://yt.example/c=w320-h320");
         assert_eq!(core.cover_urls(vec!["https://yt.example/plain.jpg".into()]), ["https://yt.example/plain.jpg"], "one address, whatever the size");
+
+        let foreign = |id: &str| crate::ItemKey { id: id.into(), source: Some("other-device".into()) }.text().into_owned();
+        assert_eq!(core.cover_address(foreign("https://yt.example/c=w{size}"), 320).as_deref(), Some("https://yt.example/c=w320"));
+        assert_eq!(core.cover_address(foreign("file:///private/cover.jpg"), 320), None);
+        assert_eq!(core.cover_address(foreign("album-42"), 320), None);
 
         // Cover key ignores signature and address.
         let core = crate::Core::new(String::new(), "t".into(), Default::default()).unwrap();

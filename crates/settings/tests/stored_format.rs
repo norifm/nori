@@ -60,6 +60,7 @@ fn sample() -> StoredPrefs {
             sync_off: true,
             own_address: true,
             provider_name: Some("YouTube Music".into()),
+            playback_provider: false,
         }, SavedServer {
             id: "b2".into(),
             kind: ServerKind::Local,

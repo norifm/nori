@@ -1168,6 +1168,48 @@ pub fn clear_library(c: &Connection) -> rusqlite::Result<()> {
     tx.commit()
 }
 
+fn source_group_song(from: &str, song: &mut serde_json::Value) {
+    let Some(song) = song.as_object_mut().filter(|s| !s.contains_key("source")) else { return };
+    song.insert("source".into(), from.into());
+    if let Some(serde_json::Value::String(cover)) = song.get_mut("coverArt") {
+        *cover = ItemKey { source: Some(from.into()), id: std::mem::take(cover) }.text().into_owned();
+    }
+}
+
+fn group_song_text(from: &str, song: String) -> String {
+    serde_json::from_str::<serde_json::Value>(&song).map_or(song, |mut v| {
+        source_group_song(from, &mut v);
+        v.to_string()
+    })
+}
+
+/// Copy the library's saved queue into a newly active group. Keep row ids,
+/// including separate occurrences of the same track, and the matching position.
+pub fn copy_group_queue(tx: &Connection, from: &str, group: &str) -> rusqlite::Result<()> {
+    // An app which has only added profiles has no library tables yet.
+    if !has_table(tx, "kv")? { return Ok(()) }
+    let queue: Option<String> = tx.query_row("SELECT value FROM kv WHERE server=?1 AND key='queue'", [from], |r| r.get(0)).optional()?;
+    if let Some(queue) = queue {
+        let mut v = serde_json::from_str::<serde_json::Value>(&queue).unwrap_or_default();
+        if let Some(songs) = v.get_mut("songs").and_then(serde_json::Value::as_array_mut) {
+            songs.iter_mut().for_each(|s| source_group_song(from, s));
+        }
+        tx.execute("INSERT OR REPLACE INTO kv(server, key, value) VALUES(?1, 'queue', ?2)", params![group, v.to_string()])?;
+    }
+    tx.execute("INSERT OR REPLACE INTO kv(server, key, value) SELECT ?2, key, value FROM kv WHERE server=?1 AND key='queue_place'", params![from, group])?;
+    let queued: Vec<(i64, String)> = {
+        let mut st = tx.prepare("SELECT id, song FROM queue_songs WHERE server=?1")?;
+        let rows = st.query_map([from], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        decoded(rows, "the queue's songs")?
+    };
+    tx.execute("DELETE FROM queue_songs WHERE server=?1", [group])?;
+    for (id, song) in queued {
+        tx.execute("INSERT INTO queue_songs(server, id, song) VALUES(?1, ?2, ?3)", params![group, id, group_song_text(from, song)])?;
+    }
+    tx.execute("INSERT OR REPLACE INTO kv(server, key, value) VALUES(?1, 'server', ?2)", params![group, format!("group:{group}")])?;
+    Ok(())
+}
+
 /// What a profile that merged others in as its sources (1.2.1) kept of listening, moved to the group it
 /// became (`settings::grouped`), which reads them under its own id: its saved queue and place, the
 /// playlists of nori's own and the smart ones, the plays waiting for its scrobbling accounts; its
@@ -1177,39 +1219,9 @@ pub fn clear_library(c: &Connection) -> rusqlite::Result<()> {
 /// caller's transaction, the one that stores the profile as a group.
 pub fn rows_grouped(tx: &Connection, from: &str, group: &str) -> rusqlite::Result<()> {
     tx.execute_batch(SCHEMA)?;
-    let sourced = |song: &mut serde_json::Value| {
-        let Some(song) = song.as_object_mut().filter(|s| !s.contains_key("source")) else { return };
-        song.insert("source".into(), from.into());
-        if let Some(serde_json::Value::String(cover)) = song.get_mut("coverArt") {
-            *cover = ItemKey { source: Some(from.into()), id: std::mem::take(cover) }.text().into_owned();
-        }
-    };
-    let sourced_text = |song: String| {
-        serde_json::from_str::<serde_json::Value>(&song).map_or(song, |mut v| {
-            sourced(&mut v);
-            v.to_string()
-        })
-    };
-    let queue: Option<String> = tx.query_row("SELECT value FROM kv WHERE server=?1 AND key='queue'", [from], |r| r.get(0)).optional()?;
-    if let Some(queue) = queue {
-        let mut v = serde_json::from_str::<serde_json::Value>(&queue).unwrap_or_default();
-        if let Some(songs) = v.get_mut("songs").and_then(serde_json::Value::as_array_mut) {
-            songs.iter_mut().for_each(sourced);
-        }
-        tx.execute("INSERT OR REPLACE INTO kv(server, key, value) VALUES(?1, 'queue', ?2)", params![group, v.to_string()])?;
-    }
-    tx.execute("INSERT OR REPLACE INTO kv(server, key, value) SELECT ?2, key, value FROM kv WHERE server=?1 AND key='queue_place'", params![from, group])?;
+    copy_group_queue(tx, from, group)?;
     tx.execute("DELETE FROM kv WHERE server=?1 AND key IN ('queue', 'queue_place')", [from])?;
-    let queued: Vec<(i64, String)> = {
-        let mut st = tx.prepare("SELECT id, song FROM queue_songs WHERE server=?1")?;
-        let rows = st.query_map([from], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        decoded(rows, "the queue's songs")?
-    };
-    tx.execute("DELETE FROM queue_songs WHERE server IN (?1, ?2)", [from, group])?;
-    for (id, song) in queued {
-        tx.execute("INSERT INTO queue_songs(server, id, song) VALUES(?1, ?2, ?3)", params![group, id, sourced_text(song)])?;
-    }
-    tx.execute("INSERT OR REPLACE INTO kv(server, key, value) VALUES(?1, 'server', ?2)", params![group, format!("group:{group}")])?;
+    tx.execute("DELETE FROM queue_songs WHERE server=?1", [from])?;
     tx.execute("UPDATE OR REPLACE mixed_playlists SET server=?2 WHERE server=?1", params![from, group])?;
     let songs: Vec<(String, i64, String)> = {
         let mut st = tx.prepare("SELECT playlist, at, song FROM mixed_playlist_songs WHERE server=?1")?;
@@ -1218,7 +1230,7 @@ pub fn rows_grouped(tx: &Connection, from: &str, group: &str) -> rusqlite::Resul
     };
     tx.execute("DELETE FROM mixed_playlist_songs WHERE server=?1", [from])?;
     for (playlist, at, song) in songs {
-        tx.execute("INSERT OR REPLACE INTO mixed_playlist_songs(server, playlist, at, song) VALUES(?1, ?2, ?3, ?4)", params![group, playlist, at, sourced_text(song)])?;
+        tx.execute("INSERT OR REPLACE INTO mixed_playlist_songs(server, playlist, at, song) VALUES(?1, ?2, ?3, ?4)", params![group, playlist, at, group_song_text(from, song)])?;
     }
     tx.execute("UPDATE OR REPLACE smart_playlists SET server=?2 WHERE server=?1", params![from, group])?;
     tx.execute("UPDATE scrobbles_waiting SET server=?2 WHERE server=?1", params![from, group])?;

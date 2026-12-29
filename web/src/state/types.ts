@@ -271,7 +271,7 @@ export type Profiles = { picks: boolean; playlists: boolean; icons: ProfileIcon[
  * move to; a member's `group` the group it is under, `called` what it is called there (the core's
  * `member_label`; "" its provider's name), `under` the line under that, `noUser` when that line is its
  * provider's words for no account (the core's `member_under`). */
-export type ProfileRow = Profile & { moves: boolean; group?: string; called?: string; under?: string; noUser?: boolean };
+export type ProfileRow = Profile & { listed: boolean; moves: boolean; group?: string; called?: string; under?: string; noUser?: boolean };
 /** Where a profile is put: among group `group`'s members, or the listed (null), before `before` (null: last). */
 export type Place = { group: string | null; before: string | null };
 /** A place the Move to group dialog offers (`profile_places`): a group, its row, or no group (null). */

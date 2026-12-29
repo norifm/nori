@@ -550,7 +550,7 @@
     <string name="scrobbling">Scrobbling</string>
     <string name="new_group">New group</string>
     <string name="new_group_about">Several profiles as one library</string>
-    <string name="new_group_how">A group combines the libraries of the profiles in it. To add a profile, drag it onto the group in Profiles.</string>
+    <string name="new_group_how">Open the group to add profiles, or drag them onto it in Settings.</string>
     <string name="group_name_example">Everything</string>
     <string name="create_group">Create group</string>
     <string name="move_to_group">Move to group</string>
@@ -574,9 +574,12 @@
     <string name="add_scrobbler_account">Add scrobbler</string>
     <string name="add_scrobbler_title">Add a scrobbler</string>
     <string name="scrobbler_built_in">Built in</string>
-    <string name="show_sources">Show sources</string>
+    <string name="show_sources">Show source badges</string>
+    <string name="source_badges_detail">Mark covers with the profile each song comes from.</string>
+    <string name="library_playback">Library and playback</string>
+    <string name="include_in_library">Include in library</string>
     <string name="playback_only">Playback only</string>
-    <string name="playback_only_detail">Play matching songs from these sources without showing them in Home, Library or Search.</string>
+    <string name="playback_only_detail">Choose which profiles appear in Home, Library and Search. Playback-only profiles can play matching songs. Keep at least one library.</string>
     <string name="edit_picture">Edit picture</string>
     <string name="lastfm_cost">Needs Last.fm Pro</string>
     <string name="lastfm_help">Get an API key</string>

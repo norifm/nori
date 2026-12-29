@@ -297,6 +297,7 @@ pub enum Cmd {
     /// Group `0`'s items showing the member each comes from, or not.
     SourcesShown(String, bool),
     PlaybackOnly { group: String, member: String, on: bool },
+    PairPlayback { id: String, target: String },
     /// Saved profile `0`'s mark shows the picture in the file at `1`, made square and kept.
     ProfilePicture(String, String),
     /// Saved profile `id` moved into a group or out of every group; `emptied`: the group its move empties,
@@ -2736,6 +2737,8 @@ pub enum Target {
     PictureFile(String),
     /// Where saved profile `0` moves: a group's id, or none for no group ([`crate::settings_view::place_menu`]).
     ProfilePlace(String),
+    AddMember(String),
+    PairPlayback(String),
     /// The kind of scrobbling account to add to saved profile `0`.
     ScrobblerKind(String),
     /// The next field of a scrobbling account being added to `profile`: `step` of
@@ -2847,6 +2850,9 @@ impl Target {
             }
             Target::PictureFile(id) => Some(value.trim().to_string()).filter(|path| !path.is_empty()).map(|path| Cmd::ProfilePicture(id, path)),
             Target::ProfilePlace(_) => None,
+            Target::PairPlayback(id) => Some(Cmd::PairPlayback { id, target: value }),
+            Target::AddMember(group) => Some(Cmd::PlaceProfile { id: value, to: nori_core::settings::ProfilePlace::Group { group, before: None }, emptied: vec![] }),
+            Target::Scrobbling(_) if value == "account" => Some(Cmd::OfferSignIn),
             Target::Scrobbling(profile) => {
                 let (what, id) = value.split_once(':')?;
                 let change = match what {
@@ -5265,7 +5271,7 @@ impl App {
     /// (`form_fields`).
     pub fn login_fields(&self) -> Vec<nori_core::providers::FieldSpec> {
         let Some(info) = self.login_info() else { return Vec::new() };
-        nori_core::providers::form_fields(&info, nori_core::providers::Platform::Computer, &self.login.typed, true)
+        nori_core::providers::form_fields(&info, nori_core::providers::Platform::Computer, &self.login.typed, self.login.editing.is_none())
     }
 
     /// The form's lines in order: its plain fields on a page that is the form, then, where the kind has
@@ -5645,7 +5651,8 @@ impl App {
     /// A key on the first screen.
     fn provider_key(&mut self, k: KeyEvent) {
         let providers = self.provider_lines().len();
-        let profiles = self.prefs.servers.len();
+        let listed = nori_core::settings::library_profiles(self.settings.own.kinds.profile_roles(self.prefs.servers.clone()));
+        let profiles = listed.len();
         let l = &mut self.login;
         match k.code {
             KeyCode::Up | KeyCode::Char('k') if l.on_list => l.sel.by(-1, profiles),
@@ -5658,7 +5665,7 @@ impl App {
             KeyCode::Esc | KeyCode::Char('q') => self.quit = true,
             KeyCode::Char('p') => self.plugins_alone(Alone::Plugins),
             KeyCode::Enter if l.on_list => {
-                if let Some(s) = self.prefs.servers.get(l.sel.at) {
+                if let Some(s) = listed.get(l.sel.at) {
                     self.cmds.push(Cmd::SwitchServer(s.id.clone()));
                 }
             }
@@ -6066,6 +6073,8 @@ impl App {
                                     self.filter_value_picked(of, field, &value);
                                     None
                                 }
+                                Target::Sources(_) if value == "rename" => self.settings.key(),
+                                Target::Sources(id) if value == "add" => self.settings.add_member_menu(&self.prefs, id),
                                 Target::Sources(id) if value == "playback" => self.settings.playback_menu(&self.prefs, id),
                                 Target::Scrobbling(profile) if value == "add" => Some(crate::text::scrobbler_kinds(profile)),
                                 Target::Scrobbling(profile) if value == "edit" => {
@@ -8444,6 +8453,10 @@ impl App {
     // ---- the settings and the equalizer ----
 
     fn settings_open(&mut self) {
+        if let Some(menu) = self.settings.group_menu(&self.prefs) {
+            self.overlay = Some(menu);
+            return;
+        }
         match self.settings.open() {
             Some(Opened::Cmds(c)) => self.cmds.extend(c),
             Some(Opened::Overlay(o)) => self.overlay = Some(o),

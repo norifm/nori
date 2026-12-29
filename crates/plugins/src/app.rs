@@ -7,7 +7,7 @@ use std::sync::{Arc, OnceLock, Weak};
 use nori_settings::settings_model::value_of;
 use nori_settings::settings_store::Settings;
 
-use nori_settings::settings::StoredPrefs;
+use nori_settings::settings::{library_profiles, SavedServer, ServerKind, StoredPrefs};
 
 use crate::host::{Side, Value};
 use crate::{AssetState, Command, Control, Hook, Plugins, WakeEvent};
@@ -202,6 +202,23 @@ impl Side for App {
     }
 }
 
+impl crate::Installed {
+    fn playback_provider(&self) -> bool {
+        self.manifest.category == crate::Category::Playback && self.manifest.extends("provider")
+    }
+
+    /// The manifest owns this role. Keep the saved value on devices without the plugin.
+    pub fn apply_profile_roles(installed: &[Self], servers: &mut [SavedServer]) {
+        for profile in servers {
+            if let ServerKind::Plugin { id } = &profile.kind {
+                if let Some(plugin) = installed.iter().find(|p| p.manifest.id == *id) {
+                    profile.playback_provider = plugin.playback_provider();
+                }
+            }
+        }
+    }
+}
+
 /// The plugin host for the app, for a client over uniffi ([`open`]).
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn open_plugins(dir: String, settings: Arc<Settings>, client: Arc<dyn Client>) -> Arc<Plugins> {
@@ -214,7 +231,18 @@ pub fn open(dir: PathBuf, settings: Arc<Settings>, client: Arc<dyn Client>) -> A
     let app = Arc::new(App { settings, client, plugins: Arc::default() });
     let plugins = Plugins::open(dir, app.clone());
     let _ = app.plugins.set(Arc::downgrade(&plugins));
-    if plugins.installed().iter().any(|i| i.enabled) {
+    let installed = plugins.installed();
+    if installed.iter().any(crate::Installed::playback_provider) {
+        // Older profiles lack this flag. Persist it so removals, moves and
+        // restored sessions honor the same roles as the picker.
+        app.settings.update(|prefs| {
+            crate::Installed::apply_profile_roles(&installed, &mut prefs.servers);
+            if prefs.active_server().is_some_and(|s| s.playback_provider) {
+                prefs.active_server_id = library_profiles(prefs.servers.clone()).into_iter().next().map(|s| s.id).unwrap_or_default();
+            }
+        });
+    }
+    if installed.iter().any(|i| i.enabled) {
         app.laid("");
     }
     plugins

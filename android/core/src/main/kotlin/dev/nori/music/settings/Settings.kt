@@ -268,6 +268,10 @@ class Settings(private val context: Context) {
     fun profilePlaced(id: String, to: dev.nori.music.ffi.settings.ProfilePlace, agreed: List<String>): ServerList? =
         core.profilePlace(id, to, agreed)?.let { took(it.change); it.before }
 
+    /** Playback-only profile [id] paired with library or group [target] (the core's `pair_playback`), as [profilePlaced] writes a move. */
+    fun playbackPaired(id: String, target: String, name: String): ServerList? =
+        dev.nori.music.ffi.pairPlayback(core, id, target, name)?.let { took(it.change); it.before }
+
     /** Saved profile [id] removed (`Settings::profile_remove`), as [profilePlaced] writes a move. */
     fun profileRemoved(id: String): ServerList? = core.profileRemove(id)?.let { took(it.change); it.before }
 

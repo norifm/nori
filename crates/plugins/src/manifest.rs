@@ -14,6 +14,7 @@ pub struct Manifest {
     pub version: String,
     /// The `nori:plugin` major version it was built for.
     pub api: u32,
+    pub category: Category,
     /// Its extension points: only these of its exports are called.
     pub points: Vec<&'static str>,
     pub stage: Option<Slot>,
@@ -638,7 +639,8 @@ impl Manifest {
             .collect::<Option<Vec<_>>>()?;
         const PORTS: [nori_player::outputs::OutputPort; 2] = [nori_player::outputs::OutputPort::Usb, nori_player::outputs::OutputPort::Bluetooth];
         let equalizers = w.equalizers.into_iter().map(|e| Some(Equalizer { id: e.id, name: e.name, port: *PORTS.get(e.port as usize)?, outputs: e.outputs })).collect::<Option<Vec<_>>>()?;
-        let mut m = Manifest { points, stage, rows, menu, places, shelves: w.shelves, devices, id: w.id, version: w.version, api: w.api, net: w.net, signin: w.signin, overrides: w.overrides, permissions: Vec::new(), hooks: Vec::new(), wake: Vec::new(), commands: Vec::new(), cache_bytes: 0, assets: Vec::new(), cover_sizes: w.cover_sizes, pipes: w.pipes.iter().map(|p| PipeGrant::read(p)).collect(), song_link: w.song_link.map(|(ids, url)| SongLink { ids, url }), sign_in_copy, guest_streams, usb, equalizers };
+        let category = w.category.and_then(|c| Category::ALL.get(c as usize).copied()).unwrap_or(Category::Other);
+        let mut m = Manifest { category, points, stage, rows, menu, places, shelves: w.shelves, devices, id: w.id, version: w.version, api: w.api, net: w.net, signin: w.signin, overrides: w.overrides, permissions: Vec::new(), hooks: Vec::new(), wake: Vec::new(), commands: Vec::new(), cache_bytes: 0, assets: Vec::new(), cover_sizes: w.cover_sizes, pipes: w.pipes.iter().map(|p| PipeGrant::read(p)).collect(), song_link: w.song_link.map(|(ids, url)| SongLink { ids, url }), sign_in_copy, guest_streams, usb, equalizers };
         let Some(later) = w.later else { return Some(m) };
         const PERMISSIONS: [Permission; 6] = [Permission::PlaybackRead, Permission::PlaybackControl, Permission::LibraryRead, Permission::LibraryWrite, Permission::Subsonic, Permission::Schedule];
         // Kinds a newer SDK adds are skipped.
@@ -824,6 +826,7 @@ mod tests {
             let m = sdk::Manifest { category: said, cover_sizes: &[226, 544], ..sdk::Manifest::new("fm.nori.c") };
             let bytes: [u8; 256] = sdk::encode::<256>(&m, "1.2.3", 0);
             let at = bytes[sdk::encoded_len(&m, "1.2.3") - 3 - 4 - 2 - 2 - 2 - (2 + 2) - 2 - 2 - 2 * 4 - 1] as usize;
+            assert_eq!(Manifest::decode(&bytes[..sdk::encoded_len(&m, "1.2.3")]).unwrap().category, read);
             assert_eq!(Category::named(nori_plugin_index::section::CATEGORIES.get(at).copied()), read);
         }
         assert_eq!((Category::named(Some("lyrics")), Category::named(None)), (Category::Other, Category::Other), "one this nori doesn't know, or none");

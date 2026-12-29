@@ -41,8 +41,8 @@ struct LoginPage: View {
     /// A synced profile's new address: every device's, or this one's alone.
     @State private var asked = false
     @State private var picking = false
+    @State private var moving = false
     @State private var saved: Profile?
-    @State private var savingRole = false
     @State private var sync = SyncState.read()
     /// What choosing its kind leads to: its form, or signing in or going on as a guest.
     @State private var step = ""
@@ -53,7 +53,6 @@ struct LoginPage: View {
         (self.kind, self.editing, self.added) = (kind, editing, added)
         let saved = editing.flatMap { takenJSON(nori_ios_profile_form(dataDirectory.path, $0)) as? [String: Any] }
         var form = saved.map(LoginForm.init) ?? LoginForm(id: taken(nori_ios_new_id()) ?? "", kind: kind)
-        // A saved one is renamed from its menu.
         form.switches["saved"] = editing != nil
         _form = State(initialValue: form)
         _step = State(initialValue: editing == nil ? LoginPage.step(kind) : "Form")
@@ -76,7 +75,7 @@ struct LoginPage: View {
                 ForEach(LoginPage.parts(accounts ? [] : all.filter { $0["advanced"] as? Bool != true }), id: \.0) { group, whats in
                     Group(title: Say.formGroup(group)) { ForEach(whats, id: \.self) { row($0) } }
                 }
-                if saved?.guest != true {
+                if saved?.guest != true && saved?.isGroup != true {
                     Group {
                         GroupRow(title: Say.advanced, action: { withAnimation(Theme.shared.motion) { advanced.toggle() } }) {
                             Glyph(Iconoir.navArrowDown, 20).foregroundStyle(look.soft).rotationEffect(.degrees(advanced ? 180 : 0))
@@ -101,13 +100,13 @@ struct LoginPage: View {
         .modifier(UnderClock())
         // What the form does stands at the foot; what scrolls fades out above it.
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            // A saved profile with nothing to edit here has no button: it is renamed from its menu.
-            if editing == nil || !all.isEmpty { VStack(alignment: .leading, spacing: 10) {
+            // Everything but the name applies at once where there is no sign-in to check.
+            if editing == nil || saved.map({ !all.isEmpty || form["name"].trimmingCharacters(in: .whitespaces) != $0.name }) == true { VStack(alignment: .leading, spacing: 10) {
                 if !failure.isEmpty { Text(failure).type(14).foregroundStyle(Color.wrong).padding(.horizontal, Space.groupInset) }
                 if accounts {
                     Pill(title: busy ? Say.connecting : AccountWords(kind: form["kind"]).signIn, wide: true) { submit("signIn") }.disabled(busy || !ready)
                     Pill(title: L("Continue as guest"), filled: false, wide: true) { submit("guest") }.disabled(busy || !ready)
-                } else { Pill(title: busy ? Say.connecting : editing == nil ? words.add : Say.save, wide: true) { submit() }.disabled(busy || savingRole || !ready) }
+                } else { Pill(title: busy ? Say.connecting : editing == nil ? words.add : all.isEmpty ? L("Save name") : Say.save, wide: true) { submit() }.disabled(busy || !ready) }
             }
             .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 12)
             .background(alignment: .top) { LinearGradient(colors: [look.paper.opacity(0), look.paper], startPoint: .top, endPoint: .bottom).frame(height: 18).offset(y: -18) }
@@ -117,6 +116,7 @@ struct LoginPage: View {
         .background(look.paper.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
         .onChange(of: Nori.shared.changes, initial: true) { read() }
+        .sheet(isPresented: $moving) { if let saved { ProfileDestinations(profile: saved) } }
         .sheet(isPresented: $picking) { if let editing { ProfileIcons(profile: editing) } }
         .sheet(isPresented: $headers) { HeadersSheet(text: $form["headers"]) }
         .sheet(isPresented: $proxy) { ProxySheet(form: $form) }
@@ -135,7 +135,10 @@ struct LoginPage: View {
 
     private func read() {
         guard let editing else { return }
+        let was = saved
         (saved, sync) = (Profile.all().first { $0.id == editing }, SyncState.read())
+        // A group goes with its last member.
+        if was != nil, saved == nil { dismiss() }
     }
 
     /// A saved profile's circle, a tap picking what it shows; then a group's own switch, or a provider's account.
@@ -150,38 +153,23 @@ struct LoginPage: View {
         .buttonStyle(Pressed())
         .frame(maxWidth: .infinity)
         .padding(.top, 12)
+        if fields.isEmpty { Group { row("name") } }
+        if p.isGroup { GroupMembers(group: p.id) }
+        if p.pairs {
+            Group { GroupRow(L("Use with a library"), arrow: true) { Nori.shared.pairing = p } }.padding(.top, 8)
+        } else if p.moves {
+            Group { GroupRow(Say.moveToGroup, arrow: true) { moving = true } }.padding(.top, 8)
+        }
         if p.isGroup {
             Group {
-                SwitchRow(title: Say.showSources, on: !p.hidesSources) {
+                SwitchRow(title: Say.showSources, detail: L("Mark covers with the profile each song comes from."), on: !p.hidesSources) {
                     nori_ios_sources_shown(dataDirectory.path, p.id, $0)
                     Nori.shared.profilesChanged()
                 }
             }
             .padding(.top, 8)
-            let choices = p.playback
-            if !choices.isEmpty {
-                Group(title: L("Playback only"), note: L("Play matching songs from these sources without showing them in Home, Library or Search.")) {
-                    ForEach(choices) { member in
-                        SwitchRow(title: member.label, on: member.on) { playbackOnly($0, group: p.id, member: member.id) }
-                            .disabled(!member.enabled || savingRole || busy)
-                    }
-                }
-            }
         } else if !["subsonic", "local"].contains(p.kind) {
             AccountPart(profile: p)
-        }
-    }
-
-    private func playbackOnly(_ on: Bool, group: String, member: String) {
-        let dir = dataDirectory.path
-        savingRole = true
-        off({ nori_ios_group_playback_only(dir, group, member, on) }) { result in
-            savingRole = false
-            switch result {
-            case 1: Nori.shared.reopen()
-            case -1: Nori.shared.say(Say.profilesUnsaved)
-            default: Nori.shared.profilesChanged()
-            }
         }
     }
 
@@ -267,6 +255,12 @@ struct LoginPage: View {
     private func submit(_ as_: String = "remind") {
         guard !busy, ready else { return }
         UIApplication.shared.window?.endEditing(true)
+        if let editing, fields.isEmpty {
+            nori_ios_rename_server(dataDirectory.path, editing, form["name"])
+            Nori.shared.profilesChanged()
+            dismiss()
+            return
+        }
         guard editing == nil || nori_ios_address_asked(form.json) == 0 else { return asked = true }
         keep(as_)
     }
@@ -293,7 +287,16 @@ struct LoginPage: View {
         }) { code, detail in
             guard code == NORI_LOGIN_OK || code == NORI_LOGIN_KEPT else { return done(Say.failure(code, detail)) }
             Haptics.done()
-            if code == NORI_LOGIN_OK { Nori.shared.addedAs = added; Nori.shared.reopen() } else { Nori.shared.profilesChanged() }
+            if code == NORI_LOGIN_OK {
+                let nori = Nori.shared
+                nori.addedAs = added
+                nori.reopen {
+                    if added != nil, !nori.asksSetup, !nori.signingIn { nori.offerLatePairing() }
+                }
+            } else {
+                Nori.shared.profilesChanged()
+                if added != nil { Nori.shared.offerPairing(form["id"]) }
+            }
             done(nil)
         }
     }
@@ -440,7 +443,7 @@ private struct NewGroup: View {
     var body: some View {
         SheetPage(title: Say.newGroup) {
             Group { GroupField(title: Say.name, text: $name, hint: L("Everything"), capitals: .words, done: create) }
-            Text(L("A group combines the libraries of the profiles in it. To add a profile, drag it onto the group in Profiles.")).type(13).foregroundStyle(look.soft).padding(.horizontal, Space.gutter).padding(.top, 10)
+            Text(L("Open the group to add profiles, or drag them onto it in Settings.")).type(13).foregroundStyle(look.soft).padding(.horizontal, Space.gutter).padding(.top, 10)
             Pill(title: L("Create group"), wide: true, action: create).disabled(typed.isEmpty).padding(.horizontal, 16).padding(.top, 14)
         }
     }

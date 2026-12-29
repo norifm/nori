@@ -60,7 +60,7 @@ pub mod providers;
 pub mod scrobblers;
 pub mod sources;
 mod copies;
-pub use copies::PlaybackSource;
+pub use copies::{PlaybackSource, RecordingFallback, RecordingInfo};
 pub mod mixed_playlists;
 pub mod imported;
 mod favorites;

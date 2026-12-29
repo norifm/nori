@@ -253,6 +253,14 @@ char *nori_ios_profile_form(const char *data_dir, const char *id);
 void nori_ios_sources_shown(const char *data_dir, const char *id, bool on);
 /// Set a member's playback role. 1 reopens the active group, -1 signals a failed save.
 int32_t nori_ios_group_playback_only(const char *data_dir, const char *group, const char *member, bool on);
+/// The profiles playback-only profile `id`, in no group, can play for, the one in use first, as JSON to free:
+/// [id].
+char *nori_ios_playback_targets(const char *data_dir, const char *id);
+/// Has playback-only profile `id` play for `target`, called `name` here. 1 when the profile open must open
+/// again (nori_ios_reopen), 2 when it plays on, 0 when nothing changed, -1 when it couldn't be saved.
+int32_t nori_ios_playback_paired(const char *data_dir, const char *id, const char *target, const char *name);
+/// The saved profiles that can be added to group `group`, as JSON to free: [id].
+char *nori_ios_group_candidates(const char *data_dir, const char *group);
 /// Renames saved server `id`; blank, it is called after its provider again.
 void nori_ios_rename_server(const char *data_dir, const char *id, const char *name);
 /// Server `id`'s scrobbling accounts as JSON to free: [{id, kind, user, host, on}], `kind` "listenbrainz",

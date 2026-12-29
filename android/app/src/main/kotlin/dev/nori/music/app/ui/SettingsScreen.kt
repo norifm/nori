@@ -851,17 +851,15 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
                     val sync: dev.nori.music.app.vm.SyncViewModel = viewModel()
                     val synced = row.id in sync.view.collectAsStateWithLifecycle().value.synced
                     var picking by remember(row.id) { mutableStateOf(false) }
-                    var renaming by remember(row.id) { mutableStateOf(false) }
-                    var moving by remember(row.id) { mutableStateOf(false) }
                     ProfileIconPicker(vm, profile.takeIf { picking }) { picking = false }
-                    ProfilePlaces(vm, profile.takeIf { moving }) { moving = false }
-                    val moves = remember(p.servers, profile.id) { vm.profilePlaces(profile.id).isNotEmpty() }
-                    NoriDialog(renaming, { renaming = false }) { RenameDialog(profile.name, profileLabel(vm, profile), { renaming = false }) { renaming = false; vm.renameProfile(profile, it) } }
                     NoriDialog(removing, { removing = false }) {
                         AlertCard(
                             title = { Text(say.removeProfileTitle(row.label)) },
                             // A profile that syncs goes from every paired device.
-                            text = { Text(if (synced) say.syncRemoveEverywhere else say.removeProfileText) },
+                            text = {
+                                val group = profile.kind == dev.nori.music.ffi.settings.ServerKind.Group
+                                Text(listOfNotNull(say.syncRemoveEverywhere.takeIf { synced }, if (group) say.removeGroupText else say.removeProfileText.takeIf { !synced }).joinToString(" "))
+                            },
                             confirmButton = { TextAction(say.remove, { removing = false; vm.removeServer(row.id) }, destructive = true) },
                             dismissButton = { TextAction(say.cancel, { removing = false }) },
                         )
@@ -881,14 +879,9 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
                                         Modifier.testTag("fold-${row.id}"), quiet = true, iconSize = 20.dp,
                                     ) { vm.foldGroup(row.id) }
                                 }
-                                if (options) MoreButton(listOf(
-                                    say.rename to { renaming = true },
-                                    say.edit to { editing = profile.also(vm::openLogin) },
-                                    (say.moveToGroup to { moving = true }).takeIf { moves },
-                                    say.remove to { removing = true },
-                                ).filterNotNull())
+                                if (options) GlyphButton(Iconoir.Trash, say.removeProfileTitle(row.label), Modifier.testTag("remove-${row.id}"), quiet = true, iconSize = 20.dp) { removing = true }
                             },
-                            onClick = if (row.active) null else ({ vm.switchServer(profile) }),
+                            onClick = if (options) ({ editing = profile.also(vm::openLogin) }) else null,
                         )
                         // The server's own libraries, under it: which of them the app shows.
                         if (row.libraries.isNotEmpty()) Column(Modifier.fillMaxWidth().padding(start = GROUP_INSET + inset, end = GROUP_INSET, bottom = 12.dp)) {

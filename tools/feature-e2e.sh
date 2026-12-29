@@ -2243,11 +2243,11 @@ sync_checks() {
   app_profiles() { "$app" sync profiles; }
   app_has() { [[ ",$(app_profiles | sed 's/^profiles //')," == *",$1,"* ]]; }
   devices_page() { "$app" open home >/dev/null; "$app" open settings/your-devices >/dev/null; wait_until 10 on_screen 'text="Your devices"'; }
-  # The editor of saved profile $1, from the Profiles page: its More button is its place in the list.
   edit_profile() {
-    local at; at=$(app_profiles | sed 's/^profiles //' | tr ',' '\n' | grep -nx -- "$1" | cut -d: -f1)
     "$app" open settings/servers >/dev/null
-    wait_until 10 on_screen "text=\"$1\"" && tapnode content-desc More "$at" && tapnode text "${2:-Edit}"
+    wait_until 10 on_screen "text=\"$1\"" || return 1
+    if [ "${2:-}" = Remove ]; then tapnode content-desc "Remove $1?"
+    else tapnode text "$1"; fi
   }
   tap_or_scroll() {
     tapnode_now text "$1" && return 0

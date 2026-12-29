@@ -540,7 +540,7 @@
     <string name="scrobbling">Scrobbling</string>
     <string name="new_group">Nuevo grupo</string>
     <string name="new_group_about">Varios perfiles como una biblioteca</string>
-    <string name="new_group_how">Un grupo combina las bibliotecas de sus perfiles. Para añadir un perfil, arrástralo al grupo en Perfiles.</string>
+    <string name="new_group_how">Abre el grupo para añadir perfiles o arrástralos al grupo en Ajustes.</string>
     <string name="group_name_example">Todo</string>
     <string name="create_group">Crear grupo</string>
     <string name="move_to_group">Mover a un grupo</string>
@@ -564,9 +564,12 @@
     <string name="add_scrobbler_account">Añadir scrobbler</string>
     <string name="add_scrobbler_title">Añadir un scrobbler</string>
     <string name="scrobbler_built_in">Integrado</string>
-    <string name="show_sources">Mostrar fuentes</string>
+    <string name="show_sources">Mostrar insignias de origen</string>
+    <string name="source_badges_detail">Muestra en cada portada el perfil de origen de la canción.</string>
+    <string name="library_playback">Biblioteca y reproducción</string>
+    <string name="include_in_library">Incluir en la biblioteca</string>
     <string name="playback_only">Solo reproducción</string>
-    <string name="playback_only_detail">Reproduce las canciones que coincidan en estas fuentes sin mostrarlas en Inicio, Biblioteca ni en los resultados de búsqueda.</string>
+    <string name="playback_only_detail">Elige qué perfiles aparecen en Inicio, Biblioteca y Buscar. Los perfiles de solo reproducción pueden reproducir canciones coincidentes. Mantén al menos una biblioteca.</string>
     <string name="edit_picture">Editar imagen</string>
     <string name="lastfm_cost">Requiere Last.fm Pro</string>
     <string name="lastfm_help">Obtener una clave de API</string>

@@ -1260,6 +1260,11 @@ mod tests {
         let cover_key = crate::ItemKey { source: Some("yt".into()), id: "https://lh3.googleusercontent.com/abc=w{size}-h{size}".into() }.text().into_owned();
         assert_eq!(group.cover_url(&cover_key, 600).as_deref(), Some("https://lh3.googleusercontent.com/abc=w1200-h1200"));
 
+        let mut sent = Some(cover_key);
+        crate::providers::hosted::remote_art(&group.core, &Some("yt".into()), crate::db::ItemKind::Song, "f-1", &mut sent);
+        let (peer, _) = crate::client::tests::client(crate::client::NetProfile::default());
+        assert_eq!(peer.cover_url(&sent.unwrap(), 320).as_deref(), Some("https://lh3.googleusercontent.com/abc=w1200-h1200"));
+
         // HLS playlists (.m3u8) are played as segments by nori's engine, never relayed as a file.
         let hls_key = crate::ItemKey { source: Some("yt".into()), id: "stream.m3u8?token=1".into() }.text().into_owned();
         assert!(group.resolve_stream(&hls_key).is_none());

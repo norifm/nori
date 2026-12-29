@@ -71,7 +71,7 @@
     startOver();
   }
   function open(e: MouseEvent) {
-    const list = profiles?.list ?? [];
+    const list = profiles?.list.filter((p) => p.listed && !p.unavailable) ?? [];
     const switches = list.map((p) => ({
       label: named(p),
       line: line(p),

@@ -138,6 +138,7 @@ pub struct Section {
     pub places: Vec<u8>,
     pub devices: Vec<Device>,
     pub later: Option<Later>,
+    pub category: Option<u8>,
     /// The sizes its cover addresses' image server keeps ready; empty from a plugin built before them.
     pub cover_sizes: Vec<u32>,
     /// The pipes it may open, a trailing `*` taking in any ending; empty from a plugin built before them.
@@ -252,7 +253,8 @@ impl Section {
             }
         }
         // Its category, which a client reads from the index (`Listed::category`), then the cover sizes.
-        let cover_sizes = match i.byte() {
+        let category = i.byte();
+        let cover_sizes = match category {
             Some(_) if !i.0.is_empty() => (0..i.u16()?).map(|_| i.u32()).collect::<Option<Vec<_>>>()?,
             _ => Vec::new(),
         };
@@ -298,7 +300,7 @@ impl Section {
                 (filter.queries, filter.controls, filter.sequence) = (i.strs()?, i.strs()?, i.byte()? != 0);
             }
         }
-        Some(Section { id, version, api, bits, stage, net, signin, overrides, rows, menu, places, devices, later, cover_sizes, pipes, song_link, travel, usb, equalizers, shelves, search })
+        Some(Section { id, version, api, bits, stage, net, signin, overrides, rows, menu, places, devices, later, category, cover_sizes, pipes, song_link, travel, usb, equalizers, shelves, search })
     }
 
     /// Its extension points, by name.

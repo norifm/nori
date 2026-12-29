@@ -276,9 +276,21 @@ Preserve the `source` on every item, even if there's only one member at the mome
 ### Membership and display
 
 `ServerKind::Group` stores ordered members in `SavedServer::members`. A profile can belong to
-one group at most. Groups cannot nest. Use `settings::profiles_listed` for switchers and
-`settings::profile_rows` for the editable folder view. Keep the folder's expanded state in
-the view. Members retain their own sign-in, settings, icon and menu.
+one group at most. Groups cannot nest. For the picker, pass the saved profiles through
+`Kinds::profile_roles` and then `settings::library_profiles`. Use `settings::profile_rows` for
+the editable folder view and keep its expanded state in the view. Members retain their own
+sign-in, settings and icon.
+
+A provider in the plugin manifest’s `Playback` category supplies matching audio only. It stays
+editable in Settings and cannot be selected as a library. A group needs at least one library
+to appear in the picker. In the group editor, list members under **Playback only** when
+`PlaybackChoice::on` is true and under **Library** otherwise. Offer a role change only when
+`PlaybackChoice::enabled` is true.
+
+When adding a playback provider, offer the libraries from `providers::playback_targets`.
+Call `providers::pair_playback` with the selected library. It adds the provider to an existing
+group or creates one. Before pairing with the current library, save its queue and position
+so the new group can start with the same songs and place.
 
 Use `member_label` to distinguish accounts. It prefers a name, then an account (qualified by
 host for duplicates), then a server address. Fall back to the provider label.
@@ -287,7 +299,7 @@ host for duplicates), then a server address. Fall back to the provider label.
 - **Create or remove.** **New group** (`SettingsAction::NewGroup`) calls `settings::group_new`
   with the chosen name. Creating an empty group leaves playback alone. Removing a group releases
   its members. Removing a member updates the group through `settings::servers_removed`.
-- **Move.** Use `providers::profile_places` for the menu, `profile_drop` for a drop on a row and
+- **Move.** Use `providers::profile_places` in the profile editor, `profile_drop` for a drop on a row and
   `profile_slot` for a drop between rows. Dropping one ungrouped profile on another creates a
   group through `settings::servers_grouped`. Dropping inside a folder sets membership and order.
   Dropping below the list removes membership. Move groups with their members. The terminal uses

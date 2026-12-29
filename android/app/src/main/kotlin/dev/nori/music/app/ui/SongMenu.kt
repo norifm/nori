@@ -627,7 +627,10 @@ fun TrackInfo(song: Song, actions: ActionsViewModel, close: () -> Unit) {
         MixSheet(shown, actions, state, close)
         return
     }
-    val rows = remember(song, say) { say.trackInfo(song) }
+    val recording by produceState<dev.nori.music.ffi.RecordingInfo?>(null, song.key, state.index, state.playingOn, state.jamGuest) {
+        value = if (state.playingOn == null && !state.jamGuest && state.current?.key == song.key) actions.recordingInfo(song) else null
+    }
+    val rows = remember(song, say, recording) { say.trackInfo(song, recording) }
     val groups by produceState(emptyList<dev.nori.music.ffi.plugins.InfoGroup>(), song) { value = actions.pluginSongInfo(song) }
     val uri = androidx.compose.ui.platform.LocalUriHandler.current
     DetailsSheet(rows, before = {

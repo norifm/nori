@@ -1036,7 +1036,7 @@ pub fn scrobbler_name(a: &nori_core::settings::SavedScrobbler) -> String {
 /// The profile's server's line, first in its scrobbling list: picking it switches it.
 /// A group's line saying whether its items show the member each comes from: picking it switches it.
 pub fn sources_line(on: bool) -> String {
-    format!("{} · {}", tr("Show sources"), if on { tr("on") } else { tr("off") })
+    format!("{} · {}", tr("Show source badges"), if on { tr("on") } else { tr("off") })
 }
 
 pub fn scrobbler_itself_line(name: &str, on: bool) -> String {
@@ -1706,8 +1706,8 @@ pub mod hints {
     pub const PLUGIN_REPOS: Hints = &[("enter", "add"), ("e", "rename"), ("d", "remove"), ("esc", "back"), ("?", "keys")];
     pub const YOUR_DEVICES: Hints = &[("enter", "switch or open"), ("← →", "change"), ("esc", "back"), ("?", "keys")];
     pub const SETTINGS: Hints = &[("enter", "switch"), ("← →", "change"), ("[ ]", "group"), ("?", "keys")];
-    pub const PROFILE_ROW: Hints = &[("enter", "switch"), ("e", "rename"), ("i", "icon"), ("a", "to a group"), ("m", "menu"), ("d", "remove"), ("K J", "move"), ("[ ]", "group"), ("?", "keys")];
-    pub const GROUP_ROW: Hints = &[("enter", "switch"), ("← →", "shut, open"), ("e", "rename"), ("i", "icon"), ("m", "menu"), ("d", "remove"), ("K J", "move"), ("[ ]", "group"), ("?", "keys")];
+    pub const PROFILE_ROW: Hints = &[("enter", "edit"), ("e", "rename"), ("i", "icon"), ("a", "to a group"), ("m", "menu"), ("d", "remove"), ("K J", "move"), ("[ ]", "group"), ("?", "keys")];
+    pub const GROUP_ROW: Hints = &[("enter", "menu"), ("← →", "shut, open"), ("e", "rename"), ("i", "icon"), ("m", "menu"), ("d", "remove"), ("K J", "move"), ("[ ]", "group"), ("?", "keys")];
     pub const SUPPORT: Hints = &[("↑ ↓", "choose"), ("← →", "change"), ("enter", "type, pick or give"), ("R", "ask again"), ("esc", "back"), ("?", "keys")];
     pub const EQUALIZER: Hints = &[("← →", "choose"), ("↑ ↓", "change"), ("enter", "switch"), ("d", "remove a band"), ("?", "keys")];
     pub const DOWNLOADS: Hints = &[("enter", "play"), ("d", "remove"), ("esc", "back"), ("?", "keys")];
@@ -1837,7 +1837,7 @@ pub fn save_as_playlist() -> &'static str {
 }
 /// What a group is, under its name as it is asked.
 pub fn new_group_how() -> &'static str {
-    tr("A group combines the libraries of the profiles in it. To add a profile, choose Move to group on it in Profiles.")
+    tr("Open the group and choose Add profile.")
 }
 
 /// What a part of a profile's form is called.

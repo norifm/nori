@@ -1234,11 +1234,16 @@ impl Runner {
                 };
                 // A saved profile's form saved: what is in use stays in use, taking the change where it
                 // reaches it, and the settings again.
-                if app.login.editing.take().is_some() {
+                let edited = app.login.editing.take().is_some();
+                if edited || p.playback_provider {
                     prefs_changed(app);
                     self.profile_saved(app, &p.id);
                     if self.session.is_some() {
                         app.go(View::Settings);
+                    }
+                    if !edited && p.playback_provider {
+                        app.overlay = crate::settings_view::place_menu(&app.prefs, &app.settings.own.kinds, &p.id);
+                        if app.overlay.is_none() { app.say(crate::i18n_gen::tr("Add a library first."), false); }
                     }
                     return;
                 }
@@ -1692,9 +1697,20 @@ impl Runner {
                 }
                 return;
             }
-            Cmd::PlaceProfile { id, to, emptied } => {
+            change @ (Cmd::PlaceProfile { .. } | Cmd::PairPlayback { .. }) => {
                 use nori_core::settings::InUseAfter;
-                let after = match nori_host::profile_placed(&self.root.app.settings, &id, to, &emptied) {
+                let settings = &self.root.app.settings;
+                let (result, id, emptied) = match change {
+                    Cmd::PlaceProfile { id, to, emptied } => (nori_host::profile_placed(settings, &id, to, &emptied), id, emptied),
+                    Cmd::PairPlayback { id, target } => {
+                        let Some(p) = app.prefs.servers.iter().find(|p| p.id == target) else { return prefs_changed(app) };
+                        let name = crate::text::profile_label(p, &app.settings.own.kinds);
+                        if let Some(session) = &self.session { session.keep_before_pairing(&target); }
+                        (nori_host::playback_paired(settings, &id, &target, &name), id, Vec::new())
+                    }
+                    _ => unreachable!(),
+                };
+                let after = match result {
                     Ok(Some(after)) => after,
                     Ok(None) => return prefs_changed(app),
                     Err(e) => {
@@ -2128,7 +2144,7 @@ impl Runner {
                     }
                 }
             }
-            Cmd::Quit | Cmd::AskAnyHost(_) | Cmd::Keep(_) | Cmd::Mouse(_) | Cmd::Images(_) | Cmd::Paint(_) | Cmd::Device(_) | Cmd::Login(_) | Cmd::SaveProfile { .. } | Cmd::ImportCert { .. } | Cmd::SwitchServer(_) | Cmd::RenameProfile(..) | Cmd::Scrobbler { .. } | Cmd::NewGroup(_) | Cmd::Grouped { .. } | Cmd::ProfileIcon(..) | Cmd::SourcesShown(..) | Cmd::PlaybackOnly { .. } | Cmd::ProfilePicture(..) | Cmd::PlaceProfile { .. } | Cmd::RemoveProfile(_) | Cmd::EditProfile(_) | Cmd::ReportCrash(_) | Cmd::ChooseIdentity(_) | Cmd::Setting(..) | Cmd::QueueSetting(..) | Cmd::CheckDownloadLocation(_) | Cmd::SetDownloadLocation { .. } | Cmd::JoinJam(_) | Cmd::OpenShared(_) | Cmd::OfferSignIn | Cmd::SignInWindow | Cmd::SignIn(_) | Cmd::SignInCode | Cmd::SignOut | Cmd::StopReminding | Cmd::RepairSaid | Cmd::Plugin(_) | Cmd::Backup { .. } | Cmd::Sync(_) => {}
+            Cmd::Quit | Cmd::AskAnyHost(_) | Cmd::Keep(_) | Cmd::Mouse(_) | Cmd::Images(_) | Cmd::Paint(_) | Cmd::Device(_) | Cmd::Login(_) | Cmd::SaveProfile { .. } | Cmd::ImportCert { .. } | Cmd::SwitchServer(_) | Cmd::RenameProfile(..) | Cmd::Scrobbler { .. } | Cmd::NewGroup(_) | Cmd::Grouped { .. } | Cmd::ProfileIcon(..) | Cmd::SourcesShown(..) | Cmd::PlaybackOnly { .. } | Cmd::ProfilePicture(..) | Cmd::PlaceProfile { .. } | Cmd::PairPlayback { .. } | Cmd::RemoveProfile(_) | Cmd::EditProfile(_) | Cmd::ReportCrash(_) | Cmd::ChooseIdentity(_) | Cmd::Setting(..) | Cmd::QueueSetting(..) | Cmd::CheckDownloadLocation(_) | Cmd::SetDownloadLocation { .. } | Cmd::JoinJam(_) | Cmd::OpenShared(_) | Cmd::OfferSignIn | Cmd::SignInWindow | Cmd::SignIn(_) | Cmd::SignInCode | Cmd::SignOut | Cmd::StopReminding | Cmd::RepairSaid | Cmd::Plugin(_) | Cmd::Backup { .. } | Cmd::Sync(_) => {}
         }
     }
 }

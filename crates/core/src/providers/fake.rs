@@ -436,9 +436,18 @@ mod tests {
         assert!(resolver.resolve(&address).unwrap().is_err(), "a retry reuses the same miss");
         assert!(c.recording_queries.lock().is_empty());
         assert!(g.playback_source(&key).is_none());
+        assert_eq!(g.recording_info(key.clone()), None, "a search is not an opened stream");
+        g.recording_opened(&key, false);
+        let info = g.recording_info(key.clone()).unwrap();
+        assert_eq!((info.label.as_str(), info.fallback), ("A", Some(crate::RecordingFallback::NoMatch)));
         *wire.offline.lock() = false;
         let (address, resolver) = lookup();
         assert_eq!(resolver.resolve(&address).unwrap().unwrap(), "https://fake.example/f-3");
+        assert_eq!(g.recording_info(key.clone()).unwrap(), info, "a retry has not yet changed what plays");
+        g.recording_opened(&key, true);
+        let info = g.recording_info(key.clone()).unwrap();
+        assert_eq!((info.label.as_str(), info.fallback), ("C", None));
+        assert_eq!(g.recording_info(upcoming.clone()), None);
         assert_eq!(*c.recording_queries.lock(), ["three fay"]);
         assert_eq!(*b.recording_queries.lock(), ["three fay"]);
 

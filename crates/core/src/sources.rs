@@ -79,8 +79,7 @@ impl Core {
         let again = self.sources.read().iter().any(|s| s.id == id);
         let playback_only = self.is_group() && self.session.settings.with_prefs(|p| {
             let Some(group) = p.servers.iter().find(|s| crate::settings::server_db_id(&s.id) == self.id) else { return false };
-            if !group.playback_only.contains(&id) { return false }
-            let members = crate::settings::group_members(p.servers.clone(), group.clone());
+            let members = self.kinds.read().profile_roles(crate::settings::group_members(p.servers.clone(), group.clone()));
             crate::settings::playback_members(&members, group).contains(&id)
         }).unwrap_or(false);
         if !playback_only {

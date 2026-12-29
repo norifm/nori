@@ -106,6 +106,10 @@ final class Nori {
     /// A profile's page shows a sheet of its account.
     @ObservationIgnored var accountSheet = false
     var codeSignIn: SignInAsk?
+    /// A playback-only profile being asked which library it plays for.
+    var pairing: Profile?
+    /// A playback provider waiting for the first library or the end of setup.
+    @ObservationIgnored var pairLater: String?
     /// A profile just signed in to another account than it syncs with, which signed it out again: that one's name.
     var otherAccount: [String: String] = [:]
     /// How the profile opening now was just added, for what follows about its account.

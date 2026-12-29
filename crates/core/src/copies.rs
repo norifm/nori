@@ -15,7 +15,7 @@
 mod mirror;
 mod recordings;
 pub(crate) use recordings::Recordings;
-pub use recordings::PlaybackSource;
+pub use recordings::{PlaybackSource, RecordingFallback, RecordingInfo};
 mod import;
 pub(crate) use import::{capture, ImportFiles};
 
@@ -104,7 +104,10 @@ impl Client {
                 if !local && (self.offline() || self.offline_mode() || (self.metered() && client.wifi_only())) { continue }
                 let Some(copy) = client.indexed_copy(&song, &title) else { continue };
                 let key = ItemKey { source: Some(member.clone()), id: copy };
-                if !local || self.source_file(&key).is_some_and(|file| file.available()) { return Some(PlaybackSource::Indexed(key)) }
+                if !local || self.source_file(&key).is_some_and(|file| file.available()) {
+                    if let Some(seq) = self.requested_entry(id) { self.attempted(seq, Ok(member.clone())); }
+                    return Some(PlaybackSource::Indexed(key));
+                }
             }
         }
         self.plugin_lookup(song, plugins)

@@ -797,6 +797,8 @@ class Say(private val r: Resources) {
     val inUse: String get() = r.getString(R.string.profile_in_use)
     fun removeProfileTitle(name: String): String = r.getString(R.string.remove_profile_title, name)
     val removeProfileText: String get() = r.getString(R.string.remove_profile_text)
+    /** What removing a group takes with it, and that its profiles stay. */
+    val removeGroupText: String get() = r.getString(R.string.remove_group_text)
     val profilesUnsaved: String get() = r.getString(R.string.profiles_unsaved)
     val providerGuest: String get() = r.getString(R.string.provider_guest)
     val providerJellyfinAbout: String get() = r.getString(R.string.provider_jellyfin_about)
@@ -953,7 +955,16 @@ class Say(private val r: Resources) {
     val scrobblerBuiltIn: String = r.getString(R.string.scrobbler_built_in)
     val showSources: String = r.getString(R.string.show_sources)
     val playbackOnly: String = r.getString(R.string.playback_only)
-    val playbackOnlyDetail: String = r.getString(R.string.playback_only_detail)
+    val showInLibrary: String get() = r.getString(R.string.group_show_in_library)
+    val useForPlayback: String get() = r.getString(R.string.group_use_for_playback)
+    val moveOutOfGroup: String get() = r.getString(R.string.group_move_out)
+    val addProfiles: String get() = r.getString(R.string.group_add_profiles)
+    val groupNoLibrary: String get() = r.getString(R.string.group_no_library)
+    /** Which library the new playback provider should play for. */
+    fun pairTitle(name: String): String = r.getString(R.string.pair_title, name)
+    val pairNoLibrary: String get() = r.getString(R.string.pair_no_library)
+    val pairOpen: String get() = r.getString(R.string.pair_open)
+    val sourceBadgesDetail: String = r.getString(R.string.source_badges_detail)
     val editPicture: String = r.getString(R.string.edit_picture)
     val addScrobblerTitle: String = r.getString(R.string.add_scrobbler_title)
     /** What a [k] account costs, where it does. */
@@ -1086,7 +1097,7 @@ class Say(private val r: Resources) {
     fun songLine(artist: String, album: String): String = if (album.isEmpty()) artist else "$artist · $album"
 
     /** Everything the server said about one file, in the order the details sheet shows it, blanks left out. */
-    fun trackInfo(s: Song): List<Pair<String, String>> {
+    fun trackInfo(s: Song, recording: dev.nori.music.ffi.RecordingInfo? = null): List<Pair<String, String>> {
         val artists = s.artists.joinToString(", ") { it.name }
         val gain = s.replayGain?.let { g ->
             listOfNotNull(
@@ -1096,6 +1107,13 @@ class Say(private val r: Resources) {
             ).joinToString(" · ")
         }
         val rows = listOf(
+            R.string.info_playing_from to recording?.let { it.label.ifEmpty { provider(it.kind).name } },
+            R.string.info_why_original to when (recording?.fallback) {
+                dev.nori.music.ffi.RecordingFallback.NO_MATCH -> r.getString(R.string.info_no_match)
+                dev.nori.music.ffi.RecordingFallback.TIMED_OUT -> r.getString(R.string.info_source_timeout)
+                dev.nori.music.ffi.RecordingFallback.UNAVAILABLE -> r.getString(R.string.info_source_unavailable)
+                null -> null
+            },
             R.string.info_title to s.title,
             R.string.info_artist to artists.ifEmpty { s.artist },
             R.string.info_album to s.album,
