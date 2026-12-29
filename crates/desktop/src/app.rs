@@ -15401,7 +15401,7 @@ pub(crate) mod tests {
         art.borrow_mut().failed(head.clone(), Instant::now());
         assert!(art.borrow_mut().try_failed());
         assert_eq!(cover_image(&art, &app, "al".into(), 2).size().width, SMALL_PX);
-        assert_eq!(art.borrow().wanted, [head.clone()], "asked again on reconnect");
+        assert_eq!(art.borrow().wanted, std::slice::from_ref(&head), "asked again on reconnect");
         art.borrow_mut().insert(head.clone(), Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::new(HERO_PX, HERO_PX)), None, Instant::now());
         assert_eq!(cover_image(&art, &app, "al".into(), 2).size().width, HERO_PX);
         assert!(!art.borrow().missing.contains_key(&head) && art.borrow().standing.is_empty());
