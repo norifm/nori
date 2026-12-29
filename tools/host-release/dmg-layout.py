@@ -8,6 +8,7 @@ import hashlib
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
+from PIL.TiffImagePlugin import AppendingTiffWriter
 from ds_store import DSStore
 
 
@@ -43,14 +44,17 @@ def background(path):
     draw.line([(width - 72, arrow_y), (width + 72, arrow_y)], fill="#eeeeee", width=5)
     draw.line([(width + 50, arrow_y - 22), (width + 72, arrow_y), (width + 50, arrow_y + 22)],
               fill="#eeeeee", width=5, joint="curve")
-    image.save(path.with_name("background@2x.png"))
-    image.resize(WINDOW_SIZE, Image.Resampling.LANCZOS).save(path)
+    # Finder reads both scales from one TIFF, including on Linux-built images.
+    with AppendingTiffWriter(str(path), new=True) as tiff:
+        for frame, dpi in ((image.resize(WINDOW_SIZE, Image.Resampling.LANCZOS), 72), (image, 144)):
+            frame.save(tiff, format="TIFF", compression="tiff_lzw", dpi=(dpi, dpi))
+            tiff.newFrame()
 
 
 def build(stage, artifact):
     import dmgbuild
 
-    backdrop = stage.parent / "background.png"
+    backdrop = stage.parent / "background.tiff"
     background(backdrop)
     dmgbuild.build_dmg(str(artifact), "nori", settings={
         # LZMA, which macOS 10.15 and later open: a third smaller than zlib.
@@ -78,8 +82,10 @@ def verify(artifact):
         try:
             root = Path(mount)
             with DSStore.open(str(root / ".DS_Store"), "r") as store:
-                assert store["."]["icvp"]["iconSize"] == ICON_SIZE
-                assert store["."]["icvp"]["backgroundType"] == 2
+                options = store["."]["icvp"]
+                assert options["iconSize"] == ICON_SIZE
+                assert options["backgroundType"] == 2
+                assert all("backgroundColor" + channel in options for channel in ("Red", "Green", "Blue"))
                 for name, position in ICON_LOCATIONS.items():
                     assert store[name]["Iloc"] == position
                 assert store["."]["bwsp"]["WindowBounds"] == WINDOW_BOUNDS
@@ -92,20 +98,22 @@ def verify(artifact):
 def build_linux(stage, artifact):
     from mac_alias import Alias, VolumeInfo, TargetInfo
 
-    backdrop = stage / ".background/background.png"
+    backdrop = stage / ".background/background.tiff"
     backdrop.parent.mkdir()
     background(backdrop)
     now = datetime.datetime.now(datetime.timezone.utc)
     alias = Alias(volume=VolumeInfo("nori", now, b"H+", 5, 0, b"\0\0", posix_path="/Volumes/nori"),
-                  target=TargetInfo(0, "background.png", 0, 0, now, b"\0" * 4, b"\0" * 4,
-                                    folder_name=".background", posix_path="/.background/background.png"))
+                  target=TargetInfo(0, "background.tiff", 0, 0, now, b"\0" * 4, b"\0" * 4,
+                                    folder_name=".background", posix_path="/.background/background.tiff"))
     with DSStore.open(str(stage / ".DS_Store"), "w+") as store:
         store["."]["vSrn"] = ("long", 1)
         store["."]["icvl"] = ("type", b"icnv")
         store["."]["bwsp"] = {"WindowBounds": WINDOW_BOUNDS, "ShowSidebar": False,
                                "ShowToolbar": False, "ShowStatusBar": False, "ShowPathbar": False,
                                "ShowTabView": False}
+        # Without the RGB fields Finder ignores the entire icon view, including the image.
         store["."]["icvp"] = {"viewOptionsVersion": 1, "backgroundType": 2,
+                               "backgroundColorRed": 1.0, "backgroundColorGreen": 1.0, "backgroundColorBlue": 1.0,
                                "backgroundImageAlias": alias.to_bytes(), "iconSize": float(ICON_SIZE),
                                "textSize": 16.0, "arrangeBy": "none", "gridSpacing": 100.0,
                                "gridOffsetX": 0.0, "gridOffsetY": 0.0, "labelOnBottom": True,
