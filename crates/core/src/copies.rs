@@ -623,8 +623,15 @@ mod tests {
         assert_eq!(g.playback_copy(&id), Some(ItemKey { source: Some("nd".into()), id: "owned".into() }));
         g.core.session.playlist(|p| assert_eq!(p.ids(), std::slice::from_ref(&id)));
 
+        g.recording_opened(&id, true);
+        assert!(!g.original_available(id.clone()));
+        assert_eq!(g.play_original(id.clone()), None, "a stale menu cannot disable the only playable copy");
+        assert!(g.playback_copy(&id).is_some());
+
         std::fs::rename(dir.join("away"), &music).unwrap();
+        assert!(g.original_available(id.clone()));
         assert!(g.playback_source(&id).is_none(), "the file is back even before the next scan");
+        assert_eq!(g.play_original(id), Some(0));
     }
 
     /// A server's song plays from its file in the group's local profile and is not fetched ahead; the
