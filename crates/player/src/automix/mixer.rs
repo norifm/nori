@@ -510,13 +510,22 @@ struct Meter {
     /// Outgoing before and after, incoming before and after.
     state: [[[f64; 2]; MAX_CHANNELS]; 4],
     power: [f64; 4],
+    /// In a long beat mix, reserve room across the gaps between hits.
+    held: [f64; 4],
+    release: f64,
     /// The smoothing's step per frame.
     k: f64,
 }
 
 impl Meter {
-    fn new(rate: f64, cut: Option<f64>) -> Self {
-        Meter { band: cut.map(|hz| Coef::pass(rate, hz, false)), state: [[[0.0; 2]; MAX_CHANNELS]; 4], power: [0.0; 4], k: 1.0 - (-1.0 / (METER_S * rate)).exp() }
+    fn new(rate: f64, cut: Option<f64>, hold: bool) -> Self {
+        let step = |seconds: f64| 1.0 - (-1.0 / (seconds * rate)).exp();
+        Meter {
+            band: cut.map(|hz| Coef::pass(rate, hz, false)),
+            k: step(METER_S),
+            release: if hold { step(BALANCE_FALLS_S) } else { 0.0 },
+            ..Meter::default()
+        }
     }
 
     /// Feeds one frame of one deck, before (`at` 0 outgoing, 2 incoming) or after (1, 3) its processing, in samples
@@ -532,12 +541,17 @@ impl Meter {
         }
         let power = energy * per_full * per_full / x.len() as f64;
         self.power[at] += self.k * (power - self.power[at]);
+        if self.release > 0.0 {
+            let peak = &mut self.held[at];
+            *peak = if self.power[at] > *peak { self.power[at] } else { *peak + self.release * (self.power[at] - *peak) };
+        }
     }
 
     /// The share of each deck's power heard, (outgoing, incoming); all of it while too quiet to tell.
     fn shares(&self) -> (f64, f64) {
         let share = |before: f64, after: f64| if before > METER_FLOOR { (after / before).min(1.0) } else { 1.0 };
-        (share(self.power[0], self.power[1]), share(self.power[2], self.power[3]))
+        let power = if self.release > 0.0 { self.held } else { self.power };
+        (share(power[0], power[1]), share(power[2], power[3]))
     }
 }
 
@@ -1235,6 +1249,14 @@ impl Chop {
         let k = (at - from * whole).max(0.0) % len;
         // The first beat plays as it is taken.
         let gain = if at < self.period - edge { 1.0 } else { raised_cos((3.0 * k / edge).min((len - k) / edge).clamp(0.0, 1.0)) };
+        // Accents stay on the grid. Give the intervening taps a shorter,
+        // lighter tail as the roll speeds up. Never move a retrigger.
+        let gain = if self.solo_finish && slice < 1.0 {
+            let tap = ((at - from * whole) / len).floor() as u32;
+            let accent = if tap % 2 == 1 { 1.0 - 0.065 / slice } else if tap % 4 == 2 { 0.88 } else { 1.0 };
+            let decay = 1.0 - (0.25 - 0.5 * slice).max(0.0) * 2.0 * (k / len).powi(2);
+            gain * accent * decay
+        } else { gain };
         ((k as usize).min(self.beat as usize - 1), gain)
     }
 }
@@ -1774,7 +1796,10 @@ impl Mixer {
         };
         self.eq = [p.out_eq.and_then(|e| Equalizer::new(e, p.in_eq, false, |w| window(w.start_ms, w.end_ms))), p.in_eq.and_then(|e| Equalizer::new(e, p.out_eq, true, back))];
         let processed = [&self.high_pass, &self.low_pass, &self.in_high_pass, &self.in_low_pass].iter().any(|f| f.is_some()) || self.highs_in.is_some() || self.duck.is_some() || self.mid_dip.is_some() || self.eq.iter().any(Option::is_some);
-        self.meter = processed.then(|| Meter::new(rate, p.bass_swap.map(|_| cut)));
+        // Long, locked overlaps need a stable reference across drum hits.
+        // On a short handoff the meter must still follow a fast filter move.
+        let hold = p.kind.beat_matched() && p.duration_ms.saturating_sub(p.in_delay_ms) >= 4_000;
+        self.meter = processed.then(|| Meter::new(rate, p.bass_swap.map(|_| cut), hold));
         self.send_ramp = frames(SEND_RAMP_MS).max(1);
         self.echo = p.echo.and_then(|e| {
             let delay = self.echo_delay(e.delay_ms)?;
@@ -1906,7 +1931,7 @@ impl Mixer {
                 };
             }
             if let Some(m) = &mut self.meter {
-                *m = Meter { band: m.band, k: m.k, ..Meter::default() };
+                *m = Meter { band: m.band, k: m.k, release: m.release, ..Meter::default() };
             }
             for eq in self.eq.iter_mut().flatten() {
                 eq.state = [[[[0.0; 2]; MAX_CHANNELS]; 2]; 2];
@@ -3299,6 +3324,34 @@ mod tests {
     }
 
     #[test]
+    fn alternating_hats_do_not_pump_a_steady_second_deck() {
+        let mut p = plan();
+        p.kind = TransitionKind::BeatMatched;
+        p.duration_ms = 5_000;
+        p.out_fade_start_ms = p.duration_ms;
+        p.out_fade_end_ms = p.duration_ms;
+        p.in_fade_end_ms = 0;
+        p.low_pass = Some(Sweep { start_ms: 0, end_ms: 5_000, from_hz: 2_500.0, to_hz: 2_500.0 });
+        // Hard pan to measure only the steady deck. The other alternates
+        // equal-power notes above and below the filter every half beat.
+        let mut mixer = Mixer::new(48_000, 2);
+        mixer.configure(&p);
+        let mut left = vec![0f32; 2 * 240_000];
+        let mut right = left.clone();
+        for i in 0..240_000 {
+            let t = 2.0 * PI * i as f64 / RATE;
+            let hz = if i / 12_000 % 2 == 0 { 900.0 } else { 10_000.0 };
+            left[2 * i] = (0.25 * (t * hz).sin()) as f32;
+            right[2 * i + 1] = (0.25 * (t * 800.0).sin()) as f32;
+        }
+        mixer.process(&mut left, &right);
+        let steady: Vec<_> = left[2 * 96_000 + 1..].iter().step_by(2).copied().collect();
+        let levels = steady.as_chunks::<2_400>().0.iter().map(|block| rms(block));
+        let span = 20.0 * (levels.clone().fold(0.0, f64::max) / levels.fold(f64::INFINITY, f64::min)).log10();
+        assert!(span < 0.6, "steady deck moved {span:.2} dB");
+    }
+
+    #[test]
     fn a_solo_roll_removes_the_fill_but_keeps_the_downbeat() {
         let mut p = plan();
         p.duration_ms = 2_300;
@@ -3443,6 +3496,16 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn short_roll_taps_follow_the_accent_without_moving_it() {
+        let r = Chop { start: 0, end: 4_000, beat: 500, period: 500.0, incoming: false, solo_finish: true };
+        let (first, accent) = r.read(3_510, 6.0);
+        let (second, light) = r.read(3_573, 6.0);
+        assert!(second.abs_diff(first) <= 1);
+        assert!(accent > 0.95 && (0.4..0.55).contains(&light));
+        assert!(r.read(3_550, 6.0).1 < accent);
     }
 
     /// A roll takes a beat and halves it, right up to the drop.

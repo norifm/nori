@@ -321,6 +321,13 @@ fn attack(beats: &[crate::types::Beat], at: f64) -> Option<f64> {
 /// eighth, the filter closing it in ([`super::RISER_BARS`]), and the next song hits without a pause, alone: the outgoing one
 /// is gone. Of beats with a kick that nobody sings over, on either side. False where there are none.
 pub(super) fn roll(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, beat: f64, again: bool) -> bool {
+    try_roll(m, a, b, beat, again, RollRoom::Blend)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum RollRoom { Blend, Solo }
+
+pub(super) fn try_roll(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, beat: f64, again: bool, room: RollRoom) -> bool {
     let at = m.out_fade_start_ms as f64;
     let beat = beat / m.out_ratio_at(at).max(0.1);
     // Dance music's own trick, between two tracks at one tempo: chopped up into anything else it is a fault.
@@ -340,17 +347,26 @@ pub(super) fn roll(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis,
         && camelot_dist(a, b).is_none_or(|d| d < KEY_FAR) {
         return false;
     }
+    // A recorded buildup already has its own rhythm. Only the dedicated
+    // solo exit can remove a verified percussion-only pickup.
+    let old = m.out_start_ms + m.out_heard_ms(at).round() as i64;
+    let new = m.in_start_ms + m.in_sample_ms(at).round() as i64;
+    if arrival::drum_finish(a, old) == Some(true)
+        || room == RollRoom::Blend && arrival::recorded_build(b, new) == Some(true) { return false; }
+    let busy = arrival::busy_pickup(m, b, true, at, beat);
     // Two bars where the mix has them, not twice in a row; else one.
-    if roll_out(m, a, beat, if !again && at >= 24.0 * beat { &[8.0, 4.0] } else { &[4.0] }) {
+    if (room == RollRoom::Solo || !busy) && roll_out(m, a, beat, if !again && at >= 24.0 * beat { &[8.0, 4.0] } else { &[4.0] }) {
         return true;
     }
+    if room == RollRoom::Solo || busy || arrival::busy_pickup(m, a, false, at, beat) { return false; }
     // The outgoing song sings to the last: the next one's own bar before its drop, a drum roll under the last words.
     let start = at - 4.0 * beat;
     let song = m.in_start_ms as f64 + m.in_song_ms(start);
     let Some(hit) = attack(&b.intro_beats, song).filter(|_| b.stability >= ROLL_STABILITY && start >= 4.0 * beat && start >= m.in_heard_ms() as f64 && m.in_loop.is_none()) else { return false };
     let from = m.wall_of_in_song(hit - m.in_start_ms as f64) - ROLL_AHEAD_MS;
     let clear = bar_at(&b.intro_bars, song + 0.5 * beat).is_some_and(|x| x.pulse >= KICK_PULSE && x.voice < 0.3 && x.level_db >= EFFECT_SOURCE_DB);
-    if !clear || (from + ROLL_AHEAD_MS - start).abs() > 35.0 {
+    if !clear || (from + ROLL_AHEAD_MS - start).abs() > 35.0
+        || !arrival::roll_source(b, true, hit, m.in_sample_ms(from + beat) - m.in_sample_ms(from)) {
         return false;
     }
     m.roll = Some(Roll { start_ms: from.round() as i64, end_ms: at.round() as i64, beat_ms: beat, incoming: true, solo_finish: false });
@@ -375,7 +391,8 @@ fn roll_out(m: &mut TransitionPlan, a: &TrackAnalysis, beat: f64, lengths: &[f64
         // On its attack, whose first moments go round with it.
         let Some(hit) = attack(&a.outro_beats, song).filter(|_| clear && start >= 2.0 * beat && bar_at(&a.outro_bars, song).is_some_and(kick)) else { continue };
         let from = m.wall_of_out_heard(hit - m.out_start_ms as f64) - ROLL_AHEAD_MS;
-        if (from + ROLL_AHEAD_MS - start).abs() > 35.0 || vocal_release(a) as f64 > hit {
+        if (from + ROLL_AHEAD_MS - start).abs() > 35.0 || vocal_release(a) as f64 > hit
+            || !arrival::roll_source(a, false, hit, m.out_song_ms(from + beat) - m.out_song_ms(from)) {
             continue;
         }
         m.roll = Some(Roll { start_ms: from.round() as i64, end_ms: at.round() as i64, beat_ms: beat, incoming: false, solo_finish: false });

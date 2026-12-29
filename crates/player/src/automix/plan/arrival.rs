@@ -234,6 +234,67 @@ fn percussion_fill(b: &TrackAnalysis, from: i64, down: i64) -> Option<bool> {
     Some(true)
 }
 
+/// The pickup may already be carrying the build. Inspect both decks
+/// on their own clocks, including loops and tempo changes. A single
+/// kick or cymbal is not a second sustained rhythm.
+pub(super) fn busy_pickup(m: &TransitionPlan, song: &TrackAnalysis, incoming: bool, hit: f64, beat: f64) -> bool {
+    let edge = if incoming { &song.head } else { &song.tail };
+    let Some(edge) = edge else { return false };
+    let levels = |data| if incoming { Levels::starting(data) } else { Levels::ending(song, data) };
+    let drums = levels(edge.part(DRUMS));
+    let highs = levels(&edge.highs);
+    let voice = levels(edge.part(VOICE));
+    let mut busy = 0;
+    for i in 0..4 {
+        let t = hit - (0.25 + 0.5 * i as f64) * beat;
+        let at = if incoming {
+            if t < m.in_heard_ms() as f64 { continue; }
+            m.in_start_ms + m.in_sample_ms(t).round() as i64
+        } else {
+            m.out_start_ms + m.out_heard_ms(t).round() as i64
+        };
+        let loud = |band: &Levels<'_>, db| band.db(at - STEP / 2, 1).is_some_and(|x| x >= song.lufs - db);
+        if loud(&voice, 10.0) { return true; }
+        if loud(&drums, 7.0) || loud(&highs, 14.0) { busy += 1; }
+    }
+    busy >= 3
+}
+
+/// A kick by itself leaves room for a noise sweep. Listen to the
+/// treble in the last second, where the sweep would be brightest.
+pub(super) fn bright_finish(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, hit: i64) -> bool {
+    let old = m.out_start_ms + m.out_heard_ms(hit as f64).round() as i64;
+    let new = m.in_start_ms + m.in_sample_ms(hit as f64).round() as i64;
+    let bright = |highs: Levels<'_>, at, lufs| {
+        highs.db(at - 5 * STEP, 5).is_some_and(|db| db > lufs - 11.0)
+    };
+    recorded_build(b, new) == Some(true)
+        || a.tail.as_ref().is_some_and(|e| bright(Levels::ending(a, &e.highs), old, a.lufs))
+        || b.head.as_ref().is_some_and(|e| bright(Levels::starting(&e.highs), new, b.lufs))
+}
+
+/// A bar can have a strong pulse while the beat about to be repeated
+/// is actually a vocal, a chord, or just a bass note.
+pub(super) fn roll_source(song: &TrackAnalysis, incoming: bool, attack: f64, length: f64) -> bool {
+    let edge = if incoming { &song.head } else { &song.tail };
+    let Some(edge) = edge else { return true };
+    if edge.parts.is_empty() { return true; }
+    let power = |part, t| {
+        let data = edge.part(part);
+        let band = if incoming { Levels::starting(data) } else { Levels::ending(song, data) };
+        band.power(t)
+    };
+    let sample = |t| (attack + length * t) as i64;
+    let Some(drum) = power(DRUMS, sample(0.15)) else { return false };
+    if drum < 10f64.powf(f64::from(song.lufs - 12.0) / 10.0) { return false; }
+    for t in [sample(0.15), sample(0.5), sample(0.85)] {
+        let Some(vocal) = power(VOICE, t) else { return false };
+        let Some(band) = power(BAND, t) else { return false };
+        if vocal * 16.0 > drum || band * 2.0 > drum { return false; }
+    }
+    true
+}
+
 /// Give the roll the space occupied by the incoming percussion.
 fn roll_into_fill(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, hit: i64, again: bool) -> Option<()> {
     if m.out_fade_start_ms != hit || m.high_pass.is_some() || m.noise.is_some()
@@ -253,7 +314,7 @@ fn roll_into_fill(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, 
     let from = m.in_start_ms + m.in_sample_ms(hit as f64 - 3.0 * beat).floor() as i64;
     if !percussion_fill(b, from, down)? { return None; }
     let mut next = m.clone();
-    if !moves::roll(&mut next, a, b, beat, again) { return None; }
+    if !moves::try_roll(&mut next, a, b, beat, again, moves::RollRoom::Solo) { return None; }
     let roll = next.roll.as_mut().filter(|r| !r.incoming)?;
     roll.solo_finish = true;
     // Keep weight in the roll until its final two beats.
@@ -328,6 +389,40 @@ mod tests {
     }
 
     #[test]
+    fn the_drop_path_leaves_a_recorded_fill_alone() {
+        let (mut m, mut a, mut b) = pair();
+        a.bpm = 120.0;
+        a.outro_bpm = 120.0;
+        a.stability = 1.0;
+        b.bpm = 120.0;
+        b.stability = 1.0;
+        a.outro_beats.push(Beat { at_ms: 48_000, downbeat: true, sure: true });
+        a.outro_bars = (0..5).map(|i| BarProfile {
+            start_ms: 42_000 + i * 2_000, pulse: 1.0, ..Default::default()
+        }).collect();
+        a.tail.as_mut().unwrap().parts[240..243].fill(28);
+        assert!(moves::roll(&mut m.clone(), &a, &b, 500.0, false));
+        assert!(!bright_finish(&m, &a, &b, 10_000));
+        // A singer or chord in the first beat would be repeated too.
+        for part in [BAND, VOICE] {
+            let mut sung = a.clone();
+            sung.tail.as_mut().unwrap().parts[part * Edge::LEVELS + 241] = 28;
+            assert!(!moves::roll(&mut m.clone(), &sung, &b, 500.0, false));
+        }
+        m.in_start_ms = 2_000;
+        m.in_delay_ms = 1_000;
+        b.head.as_mut().unwrap().parts[50..55].fill(28);
+        let clean = m.clone();
+        assert!(!moves::roll(&mut m, &a, &b, 500.0, false));
+        assert_eq!(m, clean, "no early cut after rejecting the roll");
+        b.head.as_mut().unwrap().parts[50..55].fill(160);
+        assert!(!bright_finish(&m, &a, &b, 10_000));
+        b.head.as_mut().unwrap().highs[51..55].fill(42);
+        assert!(bright_finish(&m, &a, &b, 10_000));
+        assert!(!moves::roll(&mut m, &a, &b, 500.0, false));
+    }
+
+    #[test]
     fn a_roll_can_replace_only_an_isolated_percussion_fill() {
         let (mut m, mut a, mut b) = pair();
         a.bpm = 120.0;
@@ -344,6 +439,7 @@ mod tests {
         head.levels[46..50].fill(44);
         head.mids[46..50].fill(80);
         head.parts[42..50].fill(44);
+        a.tail.as_mut().unwrap().parts[240..243].fill(28);
         for part in [BAND, BASS, VOICE] {
             let mut busy = b.clone();
             busy.head.as_mut().unwrap().parts[part * Edge::LEVELS + 48] = 40;

@@ -4463,7 +4463,7 @@ fn finish_beat_matched(a: &TrackAnalysis, b: &TrackAnalysis, s: &AutoMixSettings
     if apart {
         bits.push("voices kept apart".to_string());
     }
-    if riser {
+    if riser && p.high_pass.is_some_and(|h| !arrival::bright_finish(&p, a, b, h.end_ms)) {
         // With the sweep, wherever locking the beats has moved it.
         p.noise = p.high_pass.map(|h| {
             let window = crate::types::Window { start_ms: h.start_ms, end_ms: h.end_ms };
