@@ -54,8 +54,9 @@ pub(crate) fn named<'a>(saved: &str, sinks: &'a [Sink]) -> Option<Named<'a>> {
         return Some(Named::SystemDefault);
     }
     let (card, device) = saved.split_once(", ")?;
-    // "USB Audio" and the like name no one device: a sink is only taken where it is the one that fits.
-    [device, card].into_iter().find_map(|part| {
+    // ALSA calls unrelated devices "USB Audio". Only the card name can identify the saved output then.
+    let device = (device != "USB Audio").then_some(device);
+    device.into_iter().chain([card]).find_map(|part| {
         let mut fits = sinks.iter().filter(|s| !part.is_empty() && full(s).contains(part));
         fits.next().filter(|_| fits.next().is_none()).map(Named::Sink)
     })
@@ -131,6 +132,15 @@ mod tests {
         assert_eq!(named("Gone", &sinks), None);
         let two = [sink("a", "HECATE G30 S Analog Stereo"), sink("b", "HECATE G30 S Mono")];
         assert_eq!(named("HECATE G30 S, USB Audio", &two), None, "never a guess between two");
+    }
+
+    #[test]
+    fn a_saved_usb_headset_does_not_move_to_another_usb_card() {
+        let mut sinks = desk();
+        sinks.push(sink("speakers", "USB Audio Device Analog Stereo"));
+        let saved = "HECATE G30 S, USB Audio";
+        assert_eq!(named(saved, &sinks), Some(Named::Sink(&sinks[0])));
+        assert_eq!(named(saved, &sinks[1..]), None, "the headset was unplugged");
     }
 
     #[test]

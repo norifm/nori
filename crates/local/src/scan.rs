@@ -68,7 +68,9 @@ pub fn plan(known: Vec<Known>, found: &[FoundFile]) -> Plan {
         }
     }
     let mut gone: Vec<Known> = kept.into_values().cloned().collect();
-    gone.sort_by(|a, b| a.path.cmp(&b.path));
+    // When copies share a fingerprint, prefer the one that disappeared this scan.
+    // An older missing copy may still be on an unplugged drive.
+    gone.sort_by(|a, b| a.gone.cmp(&b.gone).then_with(|| a.path.cmp(&b.path)));
     plan.gone = gone;
     plan
 }

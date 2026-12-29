@@ -534,7 +534,7 @@ pub(crate) mod tests {
     use std::sync::mpsc::{channel, Sender};
 
     /// Counts samples and reports how decoding ended.
-    struct Count(u64, Sender<(u64, bool)>);
+    pub(crate) struct Count(pub u64, pub Sender<(u64, bool)>);
 
     impl Heard for Count {
         fn samples(&mut self, _rate: u32, _channels: usize, samples: &[f32]) {

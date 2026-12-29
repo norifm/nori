@@ -73,7 +73,8 @@ pub(crate) fn page(core: &Core, read: Read, folders: &[String]) -> Result<Option
         }
         Read::AlbumSongs { id } => Page::Songs { v: album_songs(c, &id)? },
         Read::ArtistById { id } => {
-            let Some((artist, own)) = artist_albums(c, &id)? else { return Ok(None) };
+            if id.is_empty() || nori_model::is_provider_id(&id) { return Ok(None) }
+            let own = artist_albums(c, &id)?;
             // Songs on others' albums: a compilation's, or as a guest. `artists` packs each as its id and
             // name after a record separator (30) and before a unit separator (31): match the whole id.
             let elsewhere = songs(
@@ -82,6 +83,7 @@ pub(crate) fn page(core: &Core, read: Read, folders: &[String]) -> Result<Option
                  ORDER BY album_key, disc_number, track",
                 [&id],
             )?;
+            let Some(artist) = artist_by_id(c, &id)?.or_else(|| credited_artist(&id, &own, &elsewhere)) else { return Ok(None) };
             Page::ArtistPage { v: ArtistDetail::new(artist, own, elsewhere) }
         }
         Read::StarredItems => {
@@ -146,15 +148,29 @@ pub(crate) fn page(core: &Core, read: Read, folders: &[String]) -> Result<Option
     Ok(Some(page))
 }
 
-/// Artist `id` and the albums of their own.
-fn artist_albums(c: &Connection, id: &str) -> rusqlite::Result<Option<(Artist, Vec<Album>)>> {
-    let Some(artist) = artists(c, "AND id=?1", [id])?.pop() else { return Ok(None) };
-    Ok(Some((artist, albums(c, "AND artist_id=?1 ORDER BY year, name_key", [id])?)))
+fn artist_by_id(c: &Connection, id: &str) -> rusqlite::Result<Option<Artist>> {
+    Ok(artists(c, "AND id=?1", [id])?.pop())
+}
+
+fn artist_albums(c: &Connection, id: &str) -> rusqlite::Result<Vec<Album>> {
+    albums(c, "AND artist_id=?1 ORDER BY year, name_key", [id])
+}
+
+/// Opening an album indexes its songs and their credits, even before the artist list arrives.
+/// A guest may never be on that list. Prefer their own name to a song's combined artist line.
+fn credited_artist(id: &str, own: &[Album], elsewhere: &[Song]) -> Option<Artist> {
+    let name = elsewhere.iter().flat_map(|s| &s.artists).filter(|a| a.id == id).map(|a| &a.name)
+        .chain(own.iter().map(|a| &a.artist))
+        .chain(elsewhere.iter().filter(|s| s.artist_id.as_deref() == Some(id)).map(|s| &s.artist))
+        .find(|name| !name.trim().is_empty())?;
+    Some(Artist { id: id.into(), name: name.clone(), ..Default::default() })
 }
 
 /// Artist `id`'s page without their songs on others' albums, which only a look at every song finds.
 pub(crate) fn artist_releases(core: &Core, id: &str) -> Result<Option<ArtistDetail>> {
-    Ok(artist_albums(&core.db.lock(), id)?.map(|(artist, own)| ArtistDetail::new(artist, own, Vec::new())))
+    let c = core.db.lock();
+    let Some(artist) = artist_by_id(&c, id)? else { return Ok(None) };
+    Ok(Some(ArtistDetail::new(artist, artist_albums(&c, id)?, Vec::new())))
 }
 
 pub(crate) fn genres(c: &Connection, rows: &str) -> rusqlite::Result<Vec<Genre>> {

@@ -8,7 +8,7 @@ use crate::client::{Client, NetResult};
 use crate::{Core, ItemKey, Lyrics, Song};
 
 pub use nori_lyrics::race::*;
-use nori_settings::lyrics_sources::{lyrics_lookup, LyricsLookup};
+use nori_settings::lyrics_sources::{lyrics_lookup, LyricsLookup, LyricsOrigin};
 
 impl LyricsCache for Core {
     fn get(&self, key: &str) -> Option<Vec<u8>> {
@@ -111,6 +111,13 @@ impl Screen {
 impl LyricsShown for Screen {
     fn show(&self, mut pick: LyricsPick) {
         if self.sent.load(Ordering::Relaxed) {
+            return;
+        }
+        // A server refresh can supply words after the cache check but before a service answers.
+        if !pick.lyrics.synced
+            && pick.origin != LyricsOrigin::Server
+            && self.last.lock().as_ref().is_some_and(|p| p.origin == LyricsOrigin::Server && !p.lyrics.lines.is_empty())
+        {
             return;
         }
         if let Some(Some(placed)) = self.core.words_kept(&self.song_id, &pick.lyrics) {
@@ -445,7 +452,7 @@ impl Client {
                         lyrics.timing = nori_lyrics::sync::timing_against(&lyrics, &voice);
                     }
                 }
-                screen.show(LyricsPick { lyrics, origin: nori_settings::lyrics_sources::LyricsOrigin::Server });
+                screen.show(LyricsPick { lyrics, origin: LyricsOrigin::Server });
             }
         };
         let stored = self.read_stored(read()).ok();
@@ -612,7 +619,6 @@ pub(crate) mod tests {
     use crate::client::NetProfile;
     use crate::transport::FailureKind;
     use nori_settings::lyrics_sources::LyricsService;
-    use nori_settings::lyrics_sources::LyricsOrigin;
     use nori_model::LyricsTiming;
     use parking_lot::Mutex;
 
@@ -644,6 +650,7 @@ pub(crate) mod tests {
     }
 
     const SYNCED: &str = r#"{"subsonic-response":{"status":"ok","lyricsList":{"structuredLyrics":[{"synced":true,"line":[{"start":1500,"value":"timed"}]}]}}}"#;
+    const PLAIN: &str = r#"{"subsonic-response":{"status":"ok","lyricsList":{"structuredLyrics":[{"synced":false,"line":[{"value":"plain words"}]}]}}}"#;
     const NONE: &str = r#"{"subsonic-response":{"status":"ok","lyricsList":{}}}"#;
 
     #[test]
@@ -890,11 +897,35 @@ pub(crate) mod tests {
         assert_eq!(fake.asked().len(), before + 1);
     }
 
+    #[test]
+    fn plain_server_lyrics_win_in_either_order() {
+        use std::future::Future;
+        use std::task::{Context, Waker};
+
+        for (slow, first) in [("lrclib.net", LyricsOrigin::Server), ("getLyricsBySongId", LyricsOrigin::Lrclib)] {
+            let (c, fake) = setup();
+            c.core.session.register(vec![Song { id: "plain".into(), title: "Low Water".into(), artist: "The Lanterns".into(), duration: 200, ..Default::default() }]);
+            fake.route("getLyricsBySongId", PLAIN);
+            fake.route("lrclib.net/api/get", r#"{"plainLyrics":"line one\nline two\nline three\nline four\nline five\nline six"}"#);
+            fake.route("lrclib.net/api/search", "[]");
+            *fake.held_route.lock() = Some(slow.into());
+            let shown = Arc::new(Screen::default());
+            let asked = lrclib();
+            let mut view = std::pin::pin!(c.lyrics_found(ItemKey::own("plain"), &asked, shown.clone()));
+            assert!(view.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
+            assert_eq!(shown.0.lock().last().unwrap().origin, first);
+            fake.release();
+            block(view).unwrap();
+            let picks = shown.0.lock();
+            let last = picks.last().unwrap();
+            assert_eq!((&last.origin, last.lyrics.lines[0].text.as_str()), (&LyricsOrigin::Server, "plain words"));
+        }
+    }
+
     /// Back to a song (a quick next and previous): its timed words come first, and the server's plain
     /// ones they replaced never flash up in between.
     #[test]
     fn a_song_looked_up_again_shows_its_timed_words_only() {
-        const PLAIN: &str = r#"{"subsonic-response":{"status":"ok","lyricsList":{"structuredLyrics":[{"synced":false,"line":[{"value":"plain words"}]}]}}}"#;
         let (c, fake) = setup();
         let s = Song { id: "back-again".into(), title: "Back Again".into(), ..song() };
         c.core.session.register(vec![s.clone()]);
