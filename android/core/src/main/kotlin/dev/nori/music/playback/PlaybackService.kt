@@ -899,14 +899,16 @@ class PlaybackService : MediaLibraryService() {
     private fun announce() {
         pluginMoment()
         remoteState()
-        if (!nori.widgets.any) return
+        val providers = nori.widgets.providers
+        if (providers.isEmpty()) return
         val m = player.currentMediaItem?.mediaMetadata
         val key = player.currentMediaItem?.takeUnless { it.isRadio }?.key
-        sendBroadcast(android.content.Intent(ACTION_STATE).setPackage(packageName)
+        val state = android.content.Intent(ACTION_STATE)
             .putExtra(EXTRA_TITLE, m?.title?.toString()).putExtra(EXTRA_ARTIST, m?.artist?.toString()).putExtra(EXTRA_PLAYING, player.isPlaying)
             .putExtra(EXTRA_SOURCE, key?.source).putExtra(EXTRA_ID, key?.id ?: player.currentMediaItem?.mediaId).putExtra(EXTRA_COVER, m?.artworkUri?.let { a -> CarArt.coverOf(a)?.let { (id, size) -> nori.library.coverUrl(id, size) } ?: a.toString() })
             .putExtra(EXTRA_POSITION, player.currentPosition).putExtra(EXTRA_AT, android.os.SystemClock.elapsedRealtime())
-            .putExtra(EXTRA_SPEED, player.playbackParameters.speed))
+            .putExtra(EXTRA_SPEED, player.playbackParameters.speed)
+        for (provider in providers) sendBroadcast(state.setClassName(this, provider))
     }
 
     /**

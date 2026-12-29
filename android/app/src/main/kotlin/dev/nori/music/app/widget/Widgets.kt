@@ -34,9 +34,9 @@ import kotlin.coroutines.resume
 
 /** Every home-screen widget: it keeps the service's [PlacedWidgets] right as widgets are placed and removed. */
 abstract class NoriWidget : AppWidgetProvider() {
-    override fun onEnabled(context: Context) = Widgets.placed(context)
+    override fun onEnabled(context: Context) = Widgets.placed(context, javaClass.name)
 
-    override fun onDisabled(context: Context) = Nori.get(context).widgets.disabled()
+    override fun onDisabled(context: Context) = Nori.get(context).widgets.disabled(javaClass.name)
 }
 
 /** What the playback service last announced (PlaybackService.announce): the song, and where it was when. */
@@ -70,9 +70,9 @@ object Widgets {
      * A kind of widget was placed for the first time. The service announces only while one is
      * (PlacedWidgets), so the last announcement may be old: it is dropped and the service asked for one.
      */
-    fun placed(context: Context) {
+    fun placed(context: Context, provider: String) {
         playing = Playing()
-        Nori.get(context).widgets.enabled()
+        Nori.get(context).widgets.enabled(provider)
     }
 
     /** Takes in [intent], an announcement. Main thread. */
