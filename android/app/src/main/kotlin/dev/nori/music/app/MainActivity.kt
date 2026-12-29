@@ -21,6 +21,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import androidx.lifecycle.repeatOnLifecycle
 import dev.nori.music.app.ui.App
+import dev.nori.music.app.ui.LaunchMotion
+import dev.nori.music.app.ui.DriverSide
 import dev.nori.music.settings.loggedIn
 
 /** What the activity was asked for from outside (the download notification, a launcher shortcut, a widget); App carries it out. */
@@ -51,7 +53,11 @@ sealed interface LaunchRoute {
 class MainActivity : ComponentActivity() {
     /** What holds the first frame until the page it opens on is whole. */
     private val first = dev.nori.music.app.ui.FirstFrame()
+    private var launchMotion: LaunchMotion? = null
     companion object {
+        // A service can keep the process alive after the last activity is finished.
+        private var firstActivity = true
+
         /** A home-screen widget's tap: [EXTRA_ROUTE] is where it goes (App's launch routes), none for the app as it was. */
         const val ACTION_WIDGET = "dev.nori.music.WIDGET"
         const val EXTRA_ROUTE = "route"
@@ -75,6 +81,8 @@ class MainActivity : ComponentActivity() {
             startActivity(Intent(intent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP))
             return
         }
+        val cold = firstActivity
+        firstActivity = false
         enableEdgeToEdge()
         // A turn of the phone dissolves the old layout into the new one rather than spinning a picture of the
         // whole screen round, bar and all. Seamless, as this
@@ -97,6 +105,10 @@ class MainActivity : ComponentActivity() {
         val depth = dev.nori.music.app.ui.SheetDepth(requireNotNull(findViewById(android.R.id.content)))
         // Whether this is a TV, once for the activity's life: the screens adapt to it (LocalTv).
         val tv = dev.nori.music.isTv(this)
+        if (cold && savedInstanceState == null && intent.action == Intent.ACTION_MAIN &&
+            intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0 && !DriverSide.isCar(this)) {
+            launchMotion = LaunchMotion(this, tv).also { it.prepare() }
+        }
         setContent(recomposer) {
             val prefs by Nori.get(this).settings.prefs.collectAsState()
             // Compose's own, a new one on every change the activity takes itself (a turn): what the localized
@@ -128,6 +140,7 @@ class MainActivity : ComponentActivity() {
             override fun onPreDraw(): Boolean {
                 if (!first.open) return false
                 window.decorView.viewTreeObserver.removeOnPreDrawListener(this)
+                launchMotion?.firstFrame()
                 return true
             }
         })
@@ -260,6 +273,8 @@ class MainActivity : ComponentActivity() {
     private fun updatePlugins() = lifecycleScope.launch(dev.nori.music.caught) { runCatching { Nori.get(this@MainActivity).plugins.updateIfDue() } }
 
     override fun onStop() {
+        launchMotion?.stop()
+        launchMotion = null
         super.onStop()
         started = false
         Nori.get(this).remotes.appShown(false)

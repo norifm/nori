@@ -68,6 +68,7 @@ final class Nori {
         case unopened(name: String, reason: String)
     }
 
+    var showingLaunch = true
     private(set) var stage = Stage.starting
     private(set) var now = Now()
     private(set) var rules = Rules()
@@ -176,6 +177,9 @@ final class Nori {
             let active = takenJSON(nori_ios_active(dir)) as? [String: Any]
             return (active, repaired)
         }) { active, repaired in
+            // Even a foreground launch starts in .background before iOS connects its scene.
+            // A widget can finish startup without a window. Don't play the reveal on a later open.
+            if UIApplication.shared.connectedScenes.isEmpty { self.showingLaunch = false }
             self.readLanguage()
             if let repaired { self.say(repaired: repaired) }
             guard let active, !active.isEmpty else {

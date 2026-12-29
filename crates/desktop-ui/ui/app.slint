@@ -13285,6 +13285,15 @@ component TopContent inherits Rectangle {
 }
 
 
+export struct LaunchFrame {
+    paper: string,
+    record: string,
+    letters: float,
+    ink: float,
+    shade: float,
+    offset: float,
+}
+
 export component AppWindow inherits Window {
     // The window's corner holds macOS's traffic lights.
     in property <bool> traffic-lights;
@@ -23352,6 +23361,86 @@ export component AppWindow inherits Window {
             interval: 500ms;
             running: root.pill-hint != "" && !pill-tip.due;
             triggered => { pill-tip.due = true; }
+        }
+    }
+
+    // Only the profile opened by app::start sets launch-pending. Never wait for
+    // the mark to finish a turn, or start one over an already open window.
+    in-out property <bool> launch-pending;
+    property <bool> launch-shown;
+    property <duration> mark-start;
+    property <duration> spin-start;
+    property <duration> spin-time: 720ms;
+    pure callback launch-frame(float, float, float, float) -> LaunchFrame;
+    out property <bool> launch-cover: (root.launch-pending || root.launch-shown)
+        && !Motion.reduced && !root.playing && !root.dialog-open;
+    changed launch-cover => {
+        if !root.launch-cover { root.dismiss-launch(); }
+        root.page-moved();
+    }
+    public function dismiss-launch() {
+        root.launch-shown = false;
+        root.launch-pending = false;
+    }
+    Timer {
+        interval: 200ms;
+        running: root.launch-pending && root.launch-cover && !root.launch-shown;
+        triggered => {
+            root.mark-start = animation-tick();
+            root.launch-shown = true;
+        }
+    }
+    changed launch-pending => {
+        if !root.launch-cover { root.dismiss-launch(); }
+        else if !root.launch-pending && root.launch-shown { root.spin-start = animation-tick(); }
+    }
+    Timer {
+        interval: root.spin-time;
+        running: root.launch-shown && !root.launch-pending;
+        triggered => { root.launch-shown = false; }
+    }
+    if root.launch-cover: Rectangle {
+        width: 100%;
+        height: 100%;
+        clip: true;
+        if !root.launch-shown: Rectangle { background: Theme.ground; }
+        if root.launch-shown: launch := Rectangle {
+            property <LaunchFrame> frame: root.launch-frame(root.width / 1px, root.height / 1px,
+                (animation-tick() - root.mark-start) / 1ms,
+                root.launch-pending ? 0 : clamp((animation-tick() - root.spin-start) / root.spin-time, 0, 1));
+            // The outer sheet has a round cutout. Its center fades off the page first.
+            Path {
+                width: 100%; height: 100%;
+                viewbox-width: root.width / 1px;
+                viewbox-height: root.height / 1px;
+                commands: launch.frame.paper;
+                fill-rule: evenodd;
+                fill: Theme.ground;
+            }
+            if launch.frame.shade > 0: Rectangle {
+                background: Theme.ground.transparentize(1 - launch.frame.shade);
+            }
+            if launch.frame.letters > 0: Path {
+                x: (root.width - self.width) / 2;
+                y: (root.height - self.height) / 2 + launch.frame.offset * 1px;
+                width: 220px;
+                height: 220px * 156 / 332;
+                viewbox-x: -5;
+                viewbox-y: -51;
+                viewbox-width: 332;
+                viewbox-height: 156;
+                // The n, r and i from docs/brand/nori-wordmark.svg.
+                commands: "M0 44C0 17.32 20.58 -2 49 -2 77.42 -2 98 17.32 98 44V96q0 4 -4 4h-22q-4 0 -4 -4V44C68 32.76 59.735 24.1 49 24.1 38.265 24.1 30 32.76 30 44V96q0 4 -4 4h-22q-4 0 -4 -4Z M219 37Q219 0 256 0H275q4 0 4 4V22.1q0 4 -4 4H258Q249 26.1 249 39V96q0 4 -4 4h-22q-4 0 -4 -4Z M290 4q0 -4 4 -4h22q4 0 4 4v92q0 4 -4 4h-22q-4 0 -4 -4Z M288 -29a17 17 0 1 1 34 0a17 17 0 1 1 -34 0Z";
+                fill: Theme.text;
+                opacity: launch.frame.letters * launch.frame.ink;
+            }
+            Path {
+                width: 100%; height: 100%;
+                viewbox-width: root.width / 1px;
+                viewbox-height: root.height / 1px;
+                commands: launch.frame.record;
+                fill: Theme.text.transparentize(1 - launch.frame.ink);
+            }
         }
     }
 }

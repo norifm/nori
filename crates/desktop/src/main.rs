@@ -14,6 +14,7 @@ mod import;
 mod jam;
 mod keyed;
 mod keys;
+mod launch;
 #[cfg(unix)]
 mod local_api;
 #[cfg(test)]

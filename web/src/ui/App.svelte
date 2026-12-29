@@ -39,8 +39,10 @@
   import Icon from "./Icon.svelte";
   import QuickConnect from "./QuickConnect.svelte";
   import Welcome, { sourceWords } from "./Welcome.svelte";
+  import Launch from "./Launch.svelte";
   import wordmark from "../../../docs/brand/nori-wordmark.svg?raw";
 
+  let launching = $state(true);
   let phase = $state<"starting" | "login" | "elsewhere" | "in" | "inviteError" | "shared">("starting");
   /** What a nori link opened here names, when no library open here holds it: its name, the public link it
    * carries, the app's own link to it, and whether a profile is open (which then is said not to hold it). */
@@ -624,13 +626,16 @@
     <h1>{W.elsewhere}</h1>
     <button class="pill" id="use-here" onclick={() => void takeOver()}>{W.useHere}</button>
   </div>
-{:else}
+{:else if !launching || failed}
   <div class="starting" role="status">
     <div class="wordmark">
       {@html wordmark}
       {#if failed}<p class="error">{failed}</p>{/if}
     </div>
   </div>
+{/if}
+{#if launching}
+  <Launch ready={phase !== "starting" || !!failed} done={() => (launching = false)} />
 {/if}
 {#if repaired}
   <div class="standing" bind:offsetHeight={noticeHeight} class:under-bar={phase === "in"} role="status">

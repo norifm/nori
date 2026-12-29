@@ -2325,6 +2325,9 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
         let me = a.me.clone();
         a.compositor.on_shown(move |shown| me.with(|a| {
             a.hidden = !shown;
+            if !shown {
+                a.ui().invoke_dismiss_launch();
+            }
             a.tidy_memory();
             if let Some(s) = &a.session {
                 s.in_sight(shown);
@@ -2380,7 +2383,14 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
         a.root.visit_over();
         let prefs = a.root.app.settings.current().unwrap_or_default();
         match prefs.active_server().cloned() {
-            Some(p) => a.open(p, None),
+            Some(p) => {
+                a.open(p, None);
+                if a.opening.is_some() {
+                    a.repaint();
+                    ui.on_launch_frame(crate::launch::frame);
+                    ui.set_launch_pending(true);
+                }
+            }
             None => {
                 a.choose_provider();
                 a.update_plugins();
@@ -3662,10 +3672,15 @@ impl App {
         self.show_standing();
     }
 
+    fn cancel_opening(&mut self) {
+        self.opening = None;
+        self.ui().invoke_dismiss_launch();
+    }
+
     /// Opens `profile` on a thread of its own ([`Msg::Opened`]); `added` says what follows when it was just
     /// added.
     fn open(&mut self, profile: SavedServer, added: Option<AfterAdding>) {
-        self.opening = None;
+        self.cancel_opening();
         if let Some(s) = self.session.take() {
             self.keep_volume(&s);
             s.close_for(Some(&profile));
@@ -3708,6 +3723,7 @@ impl App {
         };
         let (id, added) = (then.profile, then.added);
         let ui = self.ui();
+        ui.set_launch_pending(false);
         match opened {
             Ok(s) => {
                 self.art.borrow_mut().of_profile(&id);
@@ -8391,7 +8407,7 @@ impl App {
     fn remove_profile(&mut self, id: &str) {
         let active = self.root.app.settings.current().and_then(|p| p.active_server().cloned()).filter(|p| p.id == id);
         if active.is_some() {
-            self.opening = None;
+            self.cancel_opening();
             if let Some(s) = self.session.take() {
                 s.close_for(None);
             }
@@ -9655,7 +9671,7 @@ impl App {
         match back {
             Some(p) => self.open(p, None),
             None => {
-                self.opening = None;
+                self.cancel_opening();
                 if let Some(s) = self.session.take() {
                     s.close_for(None);
                 }
@@ -10454,7 +10470,7 @@ impl App {
     fn place_player(&self) {
         let ui = self.ui();
         ui.set_traffic_lights(self.compositor.traffic_lights());
-        let shown = !ui.get_full_player() && ui.get_view() != View::Login && self.setup.is_none() && !ui.get_welcome_signing();
+        let shown = !ui.get_launch_cover() && !ui.get_full_player() && ui.get_view() != View::Login && self.setup.is_none() && !ui.get_welcome_signing();
         self.compositor.show_pills(shown && self.top.is_some(), shown && self.player.is_some(), !ui.global::<Motion>().get_reduced());
         self.compositor.set_sidebar(ui.get_dock_w(), !ui.global::<Motion>().get_reduced());
         let chrome = ui.global::<crate::Chrome>();
@@ -12096,7 +12112,7 @@ impl App {
     fn in_use_moved(&mut self, id: &str, after: InUseAfter, gone: &[String]) {
         // The session open on a group that goes closes before its rows do.
         if after == InUseAfter::Went {
-            self.opening = None;
+            self.cancel_opening();
             if let Some(s) = self.session.take() {
                 s.close_for(None);
             }
@@ -16851,6 +16867,52 @@ pub(crate) mod tests {
         let ui = window();
         ui.window().set_size(slint::PhysicalSize::new(1280, 820));
         ui
+    }
+
+    #[test]
+    fn only_a_slow_profile_open_spins_out() {
+        let ui = testing_window();
+        ui.on_launch_frame(crate::launch::frame);
+        ui.show().unwrap();
+        let advance = |ms| {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(ms));
+            slint::platform::update_timers_and_animations();
+            ui.window().take_snapshot().unwrap()
+        };
+        ui.set_launch_pending(true);
+        advance(0);
+        advance(100);
+        ui.set_launch_pending(false);
+        advance(0);
+        assert!(!ui.get_launch_cover(), "a fast open goes straight to the page");
+        ui.set_launch_pending(true);
+        advance(0);
+        let blank = advance(150);
+        advance(60);
+        let mark = advance(270);
+        assert!(blank.as_bytes() != mark.as_bytes(), "a delayed open shows the wordmark");
+        ui.set_launch_pending(false);
+        advance(0);
+        assert!(ui.get_launch_cover());
+        let spin = advance(400);
+        assert!(mark.as_bytes() != spin.as_bytes(), "the wordmark opened into the page");
+        advance(350);
+        assert!(!ui.get_launch_cover(), "the animation released the page");
+        ui.set_launch_pending(true);
+        advance(0);
+        ui.set_playing(true);
+        advance(250);
+        assert!(!ui.get_launch_cover());
+        ui.set_playing(false);
+        advance(0);
+        assert!(!ui.get_launch_cover(), "a pause must not restart it");
+        ui.global::<Motion>().set_reduced(true);
+        ui.set_launch_pending(true);
+        advance(300);
+        assert!(!ui.get_launch_cover(), "reduced motion goes straight to the page");
+        ui.global::<Motion>().set_reduced(false);
+        advance(0);
+        assert!(!ui.get_launch_cover(), "changing preferences must not replay launch");
     }
 
     fn settled(ui: &AppWindow) -> slint::SharedPixelBuffer<slint::Rgba8Pixel> {
