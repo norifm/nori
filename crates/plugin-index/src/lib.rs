@@ -165,7 +165,7 @@ pub fn web_blocks<'a>(points: &[String], net: &[String], imports: impl Iterator<
     for point in points {
         match point.as_str() {
             "device-control" => add(DeviceControl),
-            "provider" => add(Provider),
+            "provider" | "receiver" => add(Provider),
             p if !WEB_POINTS.contains(&p) => add(NotYet),
             _ => {}
         }
@@ -343,6 +343,7 @@ mod tests {
             (vec!["sound-stage"], vec![], vec!["log", "store"], false, vec![]),
             (vec!["lifecycle"], vec!["lan"], vec!["sockets", "discovery", "cast", "audio-out"], false, vec![LocalNetwork, Sockets, Discovery, Casting]),
             (vec!["device-control"], vec![], vec!["bluetooth"], false, vec![DeviceControl, Bluetooth]),
+            (vec!["provider", "receiver"], vec!["server"], vec![], false, vec![Provider]),
             (vec!["provider"], vec!["music.youtube.com"], vec!["http", "sign-in", "wake"], true, vec![Provider, SignIn, Wake]),
             (vec!["lifecycle"], vec!["lan"], vec!["http"], false, vec![LocalNetwork]),
             (vec!["lifecycle"], vec![], vec!["cast", "audio-out", "media"], false, vec![Casting]),

@@ -843,6 +843,94 @@ world playlist-edits {
     export playlist-rows;
 }
 
+/// An active provider that owns its playback queue. The host opens sockets
+/// against this profile only and routes timed binary audio without entering
+/// WebAssembly. Events and actions are ordered within one profile session.
+interface receiver {
+    use types.{song};
+
+    record connection {
+        profile-id: string,
+        account-id: string,
+        address: string,
+        user: string,
+        api-key: string,
+        device-id: string,
+        device-name: string,
+    }
+
+    variant control {
+        play, pause, toggle, next, previous, stop,
+        seek(u64),
+        play-at(tuple<u32, u64>),
+        replace(tuple<list<string>, u32, bool>),
+        enqueue(tuple<list<string>, bool>),
+        remove(u32),
+        move(tuple<u32, u32>),
+        clear,
+        shuffle(bool),
+        /// 0 off, 1 one, 2 all.
+        repeat(u8),
+        volume(u8),
+    }
+
+    variant event {
+        open(connection),
+        opened(u8),
+        text(tuple<u8, string>),
+        closed(u8),
+        wake,
+        command(control),
+        close,
+    }
+
+    record queue {
+        songs: list<song>,
+        index: option<u32>,
+        shuffle: bool,
+        repeat: u8,
+    }
+
+    record position {
+        playing: bool,
+        index: option<u32>,
+        position-ms: u64,
+        /// The queue occurrence changed, even when the song did not.
+        changed: bool,
+    }
+
+    /// S16LE stereo, 48 kHz. A one-byte tag, a signed big-endian timestamp
+    /// in microseconds, then whole PCM frames. Add offset-us to the timestamp
+    /// to obtain host time. Passing none stops accepting packets.
+    record framing {
+        channel: u8,
+        tag: u8,
+        offset-us: s64,
+    }
+
+    variant action {
+        /// Channel (0 or 1) and a path relative to the provider base.
+        connect(tuple<u8, string>),
+        send(tuple<u8, string>),
+        disconnect,
+        /// Replace the previous one-shot wake, in milliseconds.
+        wake-after(u32),
+        audio(option<framing>),
+        clear,
+        end,
+        replace(queue),
+        state(position),
+        failure(string),
+    }
+
+    /// now-us uses the same monotonic clock as audio playout.
+    receive: func(input: event, now-us: s64) -> list<action>;
+}
+
+world received-audio {
+    export receiver;
+}
+
 /// What a plugin built with this SDK is: every host interface it may import and every extension
 /// point it may export, in the order of their bits in its manifest: `plugin`'s, then those added since.
 /// The SDK answers each export it doesn't implement with nori's own answer.
@@ -890,4 +978,5 @@ world current {
     export listening;
     export library-index;
     export playlist-rows;
+    export receiver;
 }

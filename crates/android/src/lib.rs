@@ -56,7 +56,7 @@ macro_rules! native {
 }
 pub(crate) use native;
 
-static CLASSES: [&Class; 16] = [
+static CLASSES: [&Class; 17] = [
     &covers::CLASS,
     &dsp::CLASS,
     &heard::HEARD,
@@ -65,6 +65,7 @@ static CLASSES: [&Class; 16] = [
     &look::LYRICS,
     &measure::CLASS,
     &player::CLASS,
+    &player::receiver::CLASS,
     &playlist::CLASS,
     &scan::CLASS,
     &settings::EQ_BANDS,

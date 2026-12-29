@@ -574,6 +574,8 @@ pub struct Parts {
     /// The plugin host the session's kinds come with, told what plays.
     #[cfg(feature = "plugins")]
     pub(crate) plugins: Option<Arc<nori_plugins::Plugins>>,
+    #[cfg(feature = "plugins")]
+    receiver: Option<crate::receiver::Receiver>,
     /// The output the engine last said it plays on, for the plugins.
     #[cfg(feature = "plugins")]
     pub(crate) output: parking_lot::Mutex<String>,
@@ -826,6 +828,9 @@ impl Session {
         );
         core.watch_rules(Some(Arc::new(Ruled(o.out.clone()))));
         let parts = Parts {
+            #[cfg(feature = "plugins")]
+            receiver: o.kinds.plugins().filter(|_| !guest && !o.offline)
+                .and_then(|plugins| crate::receiver::Receiver::open_on(plugins, &o.profile, &device.name, &core, &engine, o.profile.wifi_only && client.metered())),
             account,
             core,
             client,
@@ -913,6 +918,10 @@ impl Session {
     /// Saves the queue and stops the engine and the remote, which sends what it still has meanwhile.
     fn end(&self) {
         self.plays.lock().closed = true;
+        #[cfg(feature = "plugins")]
+        if let Some(receiver) = &self.receiver {
+            receiver.close();
+        }
         self.core.close_output();
         self.curve.lock().take();
         #[cfg(feature = "desktop")]
@@ -1190,6 +1199,10 @@ impl Handle {
     /// this one's).
     /// A queue the last run ended while opening is set aside: this one starts empty.
     fn restore(&self) {
+        #[cfg(feature = "plugins")]
+        if self.receiver.is_some() {
+            return;
+        }
         use nori_core::alog::{self, CrashEvent};
         let session = &self.core.session;
         let Some(_running) = nori_core::recovery::restoring_queue(self.profile_id.clone()) else {
@@ -1227,6 +1240,10 @@ impl Handle {
 
     /// Saves the queue and pushes it to the server as `rules::queue_keep` says for `moment`.
     pub fn keep(&self, moment: QueueMoment) {
+        #[cfg(feature = "plugins")]
+        if self.receiver.is_some() {
+            return;
+        }
         let k = queue_keep(moment);
         if k.save_after_ms > 0 {
             self.keeper.later(k.save_after_ms);
@@ -1258,6 +1275,11 @@ impl Handle {
     }
 
     fn play_around(&self, songs: Vec<Song>, at: usize, from: Option<PageOrigin>) -> bool {
+        #[cfg(feature = "plugins")]
+        if self.local_receiver().is_some() {
+            self.play_kept(songs, at, false, from, false);
+            return false;
+        }
         let playing = match self.elsewhere().filter(|_| !self.guest) {
             Some(e) => e.song().map(Keyed::key),
             // The last song stays visible after the queue ends, but there is nothing to resume.
@@ -1413,6 +1435,11 @@ impl Handle {
         Some(jump)
     }
 
+    #[cfg(feature = "plugins")]
+    pub(crate) fn local_receiver(&self) -> Option<&crate::receiver::Receiver> {
+        self.receiver.as_ref().filter(|r| r.local())
+    }
+
     /// Sends `press` to the active device while it is another one; false while this one plays. A jam
     /// guest's go by its role ([`nori_core::remote::Remote::jam_press`]): to the host, carried out here
     /// (false), or nowhere; its volume is its own.
@@ -1430,7 +1457,13 @@ impl Handle {
                 return true;
             }
         }
-        let Some(e) = self.elsewhere() else { return self.remote().is_some_and(|r| r.pressed_here(press)) };
+        let Some(e) = self.elsewhere() else {
+            #[cfg(feature = "plugins")]
+            if let Some(receiver) = self.local_receiver() {
+                return receiver.press(press);
+            }
+            return self.remote().is_some_and(|r| r.pressed_here(press));
+        };
         if let Some(op) = e.op(press) {
             e.send(op);
         }
@@ -1511,6 +1544,10 @@ impl Handle {
 
     /// The network may cost another than it did: what plugins wait to fetch for free is looked at.
     pub fn network_cost_changed(&self) {
+        #[cfg(feature = "plugins")]
+        if let Some(receiver) = &self.receiver {
+            receiver.metered(self.client.metered());
+        }
         #[cfg(feature = "plugins")]
         if let Some(plugins) = &self.plugins {
             plugins.network_changed();
@@ -2404,7 +2441,14 @@ impl Handle {
         }
         (r.retake)(&open, &prefs.servers);
         let opened = if id == self.profile_id {
-            self.core.configure_profile(saved.clone()).map(|()| self.client.set_profile(net(&saved)))
+            self.core.configure_profile(saved.clone()).map(|()| {
+                self.client.set_profile(net(&saved));
+                #[cfg(feature = "plugins")]
+                if let Some(receiver) = &self.receiver {
+                    receiver.metered(self.client.metered());
+                    receiver.reconfigure(&saved);
+                }
+            })
         } else {
             let door = (r.member_net)(id).filter(|_| !self.offline).unwrap_or_else(|| r.transport.clone());
             self.core.clone().open_source(self.db.to_string_lossy().into_owned(), saved.clone(), door, r.cover_net.clone()).map(|_| {
@@ -2594,6 +2638,12 @@ impl Handle {
 
     /// Feeds an engine event to the core: scrobbling, queue saves and refills, the offline bridge.
     fn followed(&self, e: &Event) {
+        // The server owns arrival, refill and play history on this timeline.
+        #[cfg(feature = "plugins")]
+        if self.receiver.is_some() && !matches!(e, Event::Output { .. }) {
+            self.report_playback(e);
+            return;
+        }
         use nori_core::scrobble::TrackChange;
         let q = &self.core.session;
         let (now, wall) = (monotonic_ms(), nori_core::db::now_ms());
@@ -2623,6 +2673,10 @@ impl Handle {
             Event::Error { .. } => self.sync_when_due(),
             _ => {}
         }
+        self.report_playback(e);
+    }
+
+    fn report_playback(&self, e: &Event) {
         if matches!(e, Event::Song { .. } | Event::Looped { .. } | Event::State(_) | Event::Position { .. } | Event::Placed { .. } | Event::Mixing(_) | Event::Mixes { .. }
                 | Event::Buffering(_) | Event::Following(_) | Event::Waiting(_)) {
             self.remotes.played(&self.engine);
@@ -2692,6 +2746,11 @@ impl Handle {
         if self.there(Press::Next) {
             return;
         }
+        #[cfg(feature = "plugins")]
+        if self.local_receiver().is_some() {
+            self.engine.next();
+            return;
+        }
         if self.core.session.playlist(|p| p.next().is_some()) {
             self.engine.next();
             return;
@@ -2757,6 +2816,9 @@ impl Handle {
     /// A cast started, changed or ended: the client's volume is the one its steps move.
     #[cfg(feature = "plugins")]
     pub fn cast_changed(&self, cast: Option<&nori_plugins::Cast>) {
+        if let Some(receiver) = &self.receiver {
+            receiver.casting(cast.is_some_and(|c| c.kind == nori_plugins::CastKind::Target));
+        }
         (self.out)(Said::Volume(shown_level(cast, self.level.get())));
         self.remotes.cast_volume(cast.and_then(|c| c.volume), &self.engine);
         self.outputs_changed();
@@ -2988,6 +3050,10 @@ impl Handle {
         if let Some(e) = self.remotes.elsewhere() {
             return e.play(songs, start, shuffle, from, keep);
         }
+        #[cfg(feature = "plugins")]
+        if let Some(receiver) = self.local_receiver() {
+            return receiver.play(songs.into_iter().map(|s| s.id).collect(), start, shuffle);
+        }
         if from.as_ref().is_some_and(|o| o.kind == nori_core::OriginKind::Album) {
             nori_core::alog::crash(nori_core::alog::CrashEvent::AlbumPlaybackStarting);
         }
@@ -3064,6 +3130,10 @@ impl Handle {
         let songs = queueable(songs);
         if songs.is_empty() {
             return;
+        }
+        #[cfg(feature = "plugins")]
+        if let Some(receiver) = self.local_receiver() {
+            return receiver.enqueue(songs.into_iter().map(|s| s.id).collect(), next);
         }
         let n = songs.len();
         let q = &self.core.session;

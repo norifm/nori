@@ -66,6 +66,8 @@ pub(crate) enum Caller {
     Stage,
     /// Its instance preparing songs, on a thread of its own.
     Preparation,
+    /// A provider's receiver, isolated from its library queries.
+    Receiver,
 }
 
 /// What the run before left.

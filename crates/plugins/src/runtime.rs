@@ -55,6 +55,16 @@ mod playlists {
     });
 }
 
+mod receiving {
+    wasmtime::component::bindgen!({
+        world: "nori:plugin/received-audio",
+        path: "../../wit",
+        with: { "nori:plugin/types": super::types },
+    });
+}
+pub use receiving::exports::nori::plugin::receiver;
+pub(crate) use receiving::ReceivedAudio;
+
 mod history {
     wasmtime::component::bindgen!({
         world: "nori:plugin/account-reads",
@@ -430,7 +440,7 @@ fn u64_random() -> wasmtime::Result<u64> {
 /// What a Rust plugin's std takes of WASI, at the versions `component` imports: randomness, the
 /// clocks, an empty environment. Its other WASI imports (files, sockets, stdio) trap: a plugin speaks
 /// through nori's `log` and its other imports.
-fn wasi(l: &mut Linker<Host>, component: &Component) -> wasmtime::Result<()> {
+pub(crate) fn wasi<T: 'static>(l: &mut Linker<T>, component: &Component) -> wasmtime::Result<()> {
     let names: Vec<String> = component.component_type().imports(engine()).map(|(n, _)| n.to_string()).filter(|n| n.starts_with("wasi:")).collect();
     for name in names {
         let iface = name.split('@').next().unwrap_or_default();

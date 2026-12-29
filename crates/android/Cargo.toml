@@ -37,6 +37,7 @@ nori-sync = { path = "../sync", features = ["ffi"] }
 nori-covers = { path = "../covers", features = ["ffi"] }
 async-trait = "0.1"
 nori-engine = { path = "../engine", features = ["core", "plugins"] }
+nori-host = { path = "../host", default-features = false, features = ["plugins"] }
 libc = "0.2"
 jni = { version = "0.21", default-features = false }
 parking_lot = "0.13"

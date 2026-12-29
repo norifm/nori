@@ -592,18 +592,22 @@ impl Starts {
     }
 }
 
-/// The plugin at `dir` compiled and linked, and the install it was compiled from, while its package is still
+/// The plugin at `dir` compiled, and the install it was compiled from, while its package is still
 /// the one `manifest` was read from: one installed since (a worker outlives its stop while a caller holds it)
 /// never runs with this manifest's reach.
-fn compile(dir: &std::path::Path, manifest: &Manifest) -> Result<(Component, Linker<Host>, crate::package::Code), Refusal> {
+pub(crate) fn load(dir: &std::path::Path, manifest: &Manifest) -> Result<(Component, crate::package::Code), Refusal> {
     let root = dir.parent().unwrap_or(dir);
-    let (component, code) = crate::package::holding(root, || {
+    crate::package::holding(root, || {
         let section = std::fs::read(dir.join(crate::package::MANIFEST)).map_err(|e| Refusal::Unreadable(format!("Could not read the plugin manifest: {e}")))?;
         if Manifest::of_section(&section)? != *manifest {
             return Err(Refusal::Unreadable("The plugin was replaced since its worker was made".into()));
         }
         runtime::component(dir)
-    })??;
+    })?
+}
+
+fn compile(dir: &std::path::Path, manifest: &Manifest) -> Result<(Component, Linker<Host>, crate::package::Code), Refusal> {
+    let (component, code) = load(dir, manifest)?;
     let linker = runtime::linker(&component)?;
     Ok((component, linker, code))
 }

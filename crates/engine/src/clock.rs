@@ -14,6 +14,11 @@ pub trait Clock: Clone + Send + 'static {
     fn now_us(&self) -> i64 {
         self.now_ms() * 1000
     }
+    /// Presentation timestamps for an external stream. Test clocks use their own epoch.
+    #[cfg(feature = "plugins")]
+    fn music_us(&self) -> i64 {
+        self.now_us()
+    }
     /// Sleeps until unparked or `ms` passed (`None`: until unparked).
     fn sleep(&self, ms: Option<u64>);
     /// The thread woke and is about to take its commands.
@@ -66,6 +71,11 @@ impl Clock for Monotonic {
 
     fn now_us(&self) -> i64 {
         nori_time::music_us() - self.0
+    }
+
+    #[cfg(feature = "plugins")]
+    fn music_us(&self) -> i64 {
+        nori_time::music_us()
     }
 
     #[inline]

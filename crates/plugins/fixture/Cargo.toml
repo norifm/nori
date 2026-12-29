@@ -23,6 +23,8 @@ equalizer = []
 home = []
 # A provider with an optional, paginated account library.
 library = []
+# An active provider with its own playback queue.
+receiver = []
 # Shelves on Home and a group in Search.
 companion = []
 # Its stage in the song slot.

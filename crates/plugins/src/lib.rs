@@ -30,6 +30,7 @@ mod package;
 mod pipes;
 mod prepare;
 mod readme;
+mod receiver;
 mod repo;
 mod sink;
 mod scrobbler;
@@ -57,6 +58,7 @@ pub use bluetooth::{Bluetooth, BtDevice, BtFailure};
 pub use devices::{controlled_on_output, next_noise, output_device, Battery, ControlledDevice, Noise};
 pub use safe::{LastExit, SafeStart, Stopped};
 pub use readme::ReadmeBlock;
+pub use receiver::Receiver;
 pub use repo::{offer_for, offer_of, offers_found, offers_to_update, plugin_display_name, provider_offers, repo_called, updates_waiting, AddedRepos, Looked, Offer, OfferState, Offers, Repo, RepoAdd, RepoFailure, RepoProblem, Updated, Version, OFFICIAL};
 pub use slots::{menu_entry_shown, Artwork, InfoGroup, InfoLine, Items, MenuEntry, MenuError};
 pub use view::{categories_shown, page_rows, pages_standing, row_on_device_page, PluginCard, PluginPreview, PluginRow};
@@ -87,7 +89,7 @@ pub type CallResult<T> = wasmtime::Result<T>;
 /// The plugin API's generated types and calls, for the core's side of an extension point.
 pub mod wit {
     pub use crate::runtime::points::{lifecycle, provider};
-    pub use crate::runtime::{library_index, types, Exports};
+    pub use crate::runtime::{library_index, receiver, types, Exports};
 }
 
 use nori_player::stage::StageSpec;
@@ -197,6 +199,8 @@ pub struct Plugins {
     stages: Mutex<Option<Arc<[Made]>>>,
     /// The enabled plugins' own instances, each made at its first call.
     workers: Arc<lan::Workers>,
+    /// The open profile's receiver, revoked together with the provider's other workers.
+    receiver: Mutex<std::sync::Weak<receiver::Active>>,
     /// What they hold on the LAN.
     lan: Arc<lan::Lan>,
     /// The pipes they hold open.
@@ -331,6 +335,7 @@ impl Plugins {
             installed: Mutex::new(installed),
             stages: Mutex::new(None),
             workers,
+            receiver: Default::default(),
             lan,
             pipes: Arc::default(),
             transport: Arc::default(),
@@ -686,9 +691,13 @@ impl Plugins {
         let mut workers = held(&self.workers);
         let changed = change();
         workers.remove(id);
+        let stopped = self.stop_receiver(id);
         self.radio.forget_plugin(id);
         let at = self.pipes.stop(id);
         drop(workers);
+        if let Some(stop) = stopped {
+            stop();
+        }
         self.lan.forget(id);
         self.usb.let_go(id);
         self.pipes.close(id, at);

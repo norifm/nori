@@ -429,6 +429,78 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
     fun follow(remote: dev.nori.music.ffi.Remote) = RustPlayerJni.follow(h, remote.uniffiCloneHandle())
     /** Sync's keep-alive rides on the engine's wakes, or no more (null). */
     fun syncWakes(sync: dev.nori.music.ffi.sync.Syncing?) = RustPlayerJni.syncWakes(h, sync?.uniffiCloneHandle() ?: 0L)
+    /** A provider sends its own queue and playback state. Target casts use the ordinary controls. */
+    internal var receiving = false
+        private set
+    private var receivedRev = -1L
+    private var receivedIndex: Int? = null
+    private var detachedReceiver = false
+    private var readingQueue: Job? = null
+
+    internal fun receiving(on: Boolean) {
+        if (receiving == on) return
+        receiving = on
+        readingQueue?.cancel()
+        receivedRev = -1L
+        receivedIndex = null
+        if (on) {
+            detachedReceiver = false
+            prepared = false
+            want = Want.PAUSED
+            clearError()
+            replaceItems(emptyList())
+            current = 0
+            shuffle = false
+            repeat = Player.REPEAT_MODE_OFF
+            follow()
+            invalidateState()
+            receiveQueue()
+        } else {
+            // Detach reports Idle asynchronously, even after the next queue has been installed.
+            detachedReceiver = true
+        }
+    }
+
+    /** The server may change the list without moving the playhead. Read it once per revision,
+     * off the main thread. A later song event can move the index while the items are being made. */
+    private fun receiveQueue() {
+        val rev = PlaylistJni.rev(nori.sessionHandle)
+        if (rev == receivedRev) return
+        receivedRev = rev
+        receivedIndex = null
+        readingQueue?.cancel()
+        readingQueue = scope.launch {
+            val (view, entries, made) = kotlinx.coroutines.withContext(Dispatchers.Default) {
+                val entries = ReceiverJni.sequences(h) ?: return@withContext null
+                val view = nori.session.playlistViewFor(ULong.MAX_VALUE, entries.size.toUInt()) ?: return@withContext null
+                if (view.rev.toLong() != rev) return@withContext null
+                val made = view.songs.heldMediaItems { CarArt.cover(context, it.coverArt, NOTIFICATION_ART)?.toString() }
+                Triple(view, entries, made)
+            } ?: return@launch
+            if (rev != PlaylistJni.rev(nori.sessionHandle)) return@launch
+            items.clear()
+            items.addAll(made)
+            uids.clear()
+            for (entry in entries) uids.add(entry)
+            timeline = null
+            current = (receivedIndex ?: view.index).coerceIn(0, items.lastIndex.coerceAtLeast(0))
+            shuffle = view.shuffle
+            repeat = view.repeat.toInt()
+            invalidateState()
+            PlaybackService.onQueueSet?.invoke()
+        }
+    }
+
+    internal fun playReceived(songs: List<Song>, start: Int, shuffle: Boolean) {
+        // A provider profile has only its own songs. Their media IDs are already their native IDs.
+        if (songs.isEmpty() || songs.any { it.source != null }) return
+        ReceiverJni.play(h, Array(songs.size) { songs[it].id }, start.coerceIn(0, songs.lastIndex), shuffle)
+    }
+
+    internal fun receiverSkip(next: Boolean) {
+        arrivals.sent(ReceiverJni.skip(h, next))
+    }
+
     /** Shows the queue and place the engine set while following a jam. */
     fun showFollowingQueue(mediaItems: List<MediaItem>, index: Int) {
         replaceItems(mediaItems)
@@ -585,7 +657,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
 
     /** The engine plays on from where it is, or from where the list or a seek left it (which it held). */
     private fun start() {
-        if (items.isEmpty() || h == 0L) return
+        if ((!receiving && items.isEmpty()) || h == 0L) return
         RustPlayerJni.play(h)
     }
 
@@ -824,6 +896,10 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
      */
     override fun handleSeek(mediaItemIndex: Int, positionMs: Long, seekCommand: Int): ListenableFuture<*> {
         if (items.isEmpty()) return done()
+        if (receiving && (mediaItemIndex == current || mediaItemIndex == C.INDEX_UNSET) && positionMs != C.TIME_UNSET) {
+            ReceiverJni.seek(h, positionMs)
+            return done()
+        }
         val target = if (mediaItemIndex == C.INDEX_UNSET) current else mediaItemIndex.coerceIn(0, items.size - 1)
         val skip = when (seekCommand) {
             Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
@@ -904,6 +980,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
                 }
             }
         }
+        if (receiving) receiveQueue()
         dev.nori.music.surviving("following the engine failed", ::follow)
         invalidateState()
         if (outputPlayingChanged || outputPlaying != wasPlaying) {
@@ -927,6 +1004,20 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
     }
 
     private fun onState(state: EngineState) {
+        if (receiving) {
+            engineState = state
+            prepared = state != EngineState.IDLE
+            want = if (state == EngineState.PLAYING) Want.PLAYING else Want.PAUSED
+            whyPlayWhenReady = Player.PLAY_WHEN_READY_CHANGE_REASON_REMOTE
+            clearError()
+            return
+        }
+        if (detachedReceiver && state == EngineState.IDLE) {
+            detachedReceiver = false
+            engineState = state
+            return
+        }
+        detachedReceiver = false
         updateReplay(want.afterState(engineState, state))
         engineState = state
         when (state) {
@@ -1018,7 +1109,12 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
     private fun onSong(i: Int, jumps: Long) {
         val said = arrivals.song(jumps)
         // Said before the engine made the last jump sent: the page is already where that jump goes.
-        if (said == Arrivals.Song.STALE || i !in items.indices) return
+        if (said == Arrivals.Song.STALE) return
+        if (receiving) {
+            receivedIndex = i.takeIf { it >= 0 }
+            if (readingQueue?.isActive == true || receivedRev != PlaylistJni.rev(nori.sessionHandle)) return
+        }
+        if (i !in items.indices) return
         if (i != current) { current = i; onAnnounced(null) }
         if (said == Arrivals.Song.JUMPED) return
         // A song ending into the next one.

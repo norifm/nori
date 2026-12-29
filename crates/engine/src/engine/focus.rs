@@ -17,7 +17,7 @@ pub trait FocusRequest: Send {
 /// The focus state, the platform's door to it (none: always granted), and the hold last said.
 #[derive(Default)]
 pub(super) struct Focused {
-    state: FocusState,
+    pub(super) state: FocusState,
     request: Option<Box<dyn FocusRequest>>,
     said: Hold,
 }
@@ -104,7 +104,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         self.say_hold();
     }
 
-    fn say_hold(&mut self) {
+    pub(super) fn say_hold(&mut self) {
         let hold = self.focus.state.hold;
         if hold != self.focus.said {
             self.focus.said = hold;

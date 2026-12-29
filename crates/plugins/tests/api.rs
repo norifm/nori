@@ -11,7 +11,7 @@ use nori_plugins::{GuestStreams, Plugins, SignInCopy};
 use sha2::{Digest, Sha256};
 
 /// The API and its WIT's fingerprint.
-const PINNED: (u32, &str) = (10, "e9087e6aa16db05351083fdd8532ba7e7686b001ee0d5ecdf54d06f21289f39a");
+const PINNED: (u32, &str) = (10, "852bb9de28fc056d9c37955327b369fc0f8cdf1e6d77744639aae820bbc1ba6e");
 
 /// `wit/`'s files as the interfaces they declare: comments and blank lines left out, each line trimmed.
 fn fingerprint() -> String {
@@ -55,6 +55,7 @@ fn a_plugin_built_before_an_addition_runs_with_its_defaults() {
         let plugins = Plugins::open(dir.path().to_path_buf(), Arc::new(common::Noted::default()));
         let manifest = plugins.install(&from).unwrap();
         plugins.turn(FIXTURE.into(), true);
+        assert!(plugins.receiver(FIXTURE, || {}).is_none(), "a provider without a receiver stays on ordinary playback");
         let worker = plugins.worker(FIXTURE).expect("it runs");
         let profile = Profile { id: "p".into(), name: "ended".into(), address: String::new(), user: String::new(), password: String::new(), api_key: String::new() };
         let result = nori_tasks::block_on(worker.call(move |s, x| {
@@ -69,4 +70,47 @@ fn a_plugin_built_before_an_addition_runs_with_its_defaults() {
         let (account, plays) = result.expect("its calls went through");
         assert_eq!((manifest.sign_in_copy, manifest.guest_streams, account, plays), said, "{from:?}");
     }
+}
+
+#[test]
+fn the_receiver_is_isolated_and_stops_with_its_provider() {
+    use nori_plugins::wit::receiver::{Action, Control, Event};
+    use nori_tasks::block_on;
+    use std::sync::mpsc;
+
+    let dir = nori_testdir::TempDir::new("plugin-receiver");
+    let (plugins, _) = common::plugged(&dir, "receiver");
+    let (tx, rx) = mpsc::channel();
+    let open = |n| {
+        let tx = tx.clone();
+        plugins.receiver(FIXTURE, move || tx.send(n).unwrap()).unwrap()
+    };
+    let mut first = open(1);
+    block_on(first.receive(Event::Text((1, "one".into())), 0)).unwrap();
+    let actions = block_on(first.receive(Event::Wake, 23)).unwrap();
+    assert!(matches!(actions.as_slice(), [Action::Send((1, text))] if text == "one@23"));
+    let mut second = open(2);
+    assert_eq!(rx.try_recv(), Ok(1));
+    assert!(!first.active());
+    assert!(block_on(first.receive(Event::Wake, 24)).is_none());
+    let actions = block_on(second.receive(Event::Wake, 25)).unwrap();
+    assert!(matches!(actions.as_slice(), [Action::Send((1, text))] if text == "@25"));
+    plugins.turn(FIXTURE.into(), false);
+    assert_eq!(rx.try_recv(), Ok(2));
+    assert!(!second.active());
+    assert!(plugins.receiver(FIXTURE, || {}).is_none());
+    plugins.turn(FIXTURE.into(), true);
+    let mut third = open(3);
+    assert!(block_on(third.receive(Event::Command(Control::Next), 26)).is_none());
+    assert!(third.active(), "a guest trap is distinct from revoking the receiver");
+    assert!(block_on(third.receive(Event::Wake, 27)).is_none(), "a trap ends the session");
+    drop(third);
+    let fourth = open(4);
+    plugins.install(&nori_plugins::testing::fixture("receiver")).unwrap();
+    assert!(!fourth.active());
+    assert_eq!(rx.try_recv(), Ok(4));
+    let fifth = open(5);
+    plugins.uninstall(FIXTURE.into());
+    assert!(!fifth.active());
+    assert_eq!(rx.try_recv(), Ok(5));
 }
