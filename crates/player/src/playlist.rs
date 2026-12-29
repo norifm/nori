@@ -75,6 +75,8 @@ pub struct Playlist {
     /// Each entry's sequence number: who it is across edits, whatever song it holds. Shared as `ids`.
     seqs: Arc<Vec<u64>>,
     last_seq: u64,
+    /// Entries queued into an empty list. They shuffle as list songs but can still carry Jam requests.
+    first_batch: std::ops::Range<u64>,
     hand: Vec<Hand>,
     /// The play order while shuffling (list indexes, each once); `None`: list order.
     order: Option<Vec<usize>>,
@@ -154,6 +156,7 @@ impl Playlist {
         Playlist {
             ids: self.ids.clone(),
             seqs: self.seqs.clone(),
+            first_batch: self.first_batch.clone(),
             hand: self.hand.clone(),
             order: self.order.clone(),
             taken: Vec::new(),
@@ -221,6 +224,11 @@ impl Playlist {
     }
     pub fn by_hand(&self) -> impl Iterator<Item = usize> + '_ {
         self.hand.iter().enumerate().filter(|(_, h)| h.by_user()).map(|(i, _)| i)
+    }
+
+    /// Entries added with Play next or Add to queue, including the batch that started the list.
+    pub fn queued_by_user(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.len()).filter(|&i| self.hand[i].by_user() || self.first_batch.contains(&self.seqs[i]))
     }
 
     /// The play order when shuffling.
@@ -425,6 +433,9 @@ impl Playlist {
             let at = self.ids.len();
             // The first batch is the list. A second pick can arrive before the engine reports track one.
             self.insert(at, ids, if at == 0 { Hand::No } else { hand });
+            if at == 0 && hand.by_user() && count > 0 {
+                self.first_batch = self.seqs[0]..self.last_seq + 1;
+            }
             self.moved_to(0);
             return at;
         };

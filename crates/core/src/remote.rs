@@ -1013,7 +1013,7 @@ impl Hosted {
             c.bound = true;
         }
         if let Some((after, _, _)) = c.pending.first() {
-            let mut fresh: Vec<_> = p.by_hand().filter(|&i| p.seqs()[i] > *after).collect();
+            let mut fresh: Vec<_> = p.queued_by_user().filter(|&i| p.seqs()[i] > *after).collect();
             fresh.sort_unstable_by_key(|&i| p.seqs()[i]);
             for i in fresh {
                 let seq = p.seqs()[i];
