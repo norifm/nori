@@ -1,7 +1,7 @@
 //! Run against a disposable Music Assistant server with two distinct 60-second tracks.
-//! Set MA_URL, MA_TOKEN and MA_PLUGIN (absolute path to the packed .noriplugin), then run
+//! Set NORI_MA_URL, NORI_MA_TOKEN and NORI_MA_PLUGIN (absolute path to the packed .noriplugin), then run
 //! cargo test -p nori-host --test host receiver::music_assistant_plays_here -- --ignored --nocapture
-//! Set MA_PLAYER to the name of a disposable speaker to run the switching test too.
+//! Set NORI_MA_PLAYER to the name of a disposable speaker to run the switching test too.
 
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -32,7 +32,7 @@ fn finalized(path: &Path) -> bool {
 }
 
 #[test]
-#[ignore = "requires MA_URL, MA_TOKEN and MA_PLUGIN for a disposable Music Assistant fixture"]
+#[ignore = "requires NORI_MA_URL, NORI_MA_TOKEN and NORI_MA_PLUGIN for a disposable Music Assistant fixture"]
 fn music_assistant_plays_here() {
     let dir = TempDir::new("ma-receiver");
     let (root, profile, id) = fixture(dir.path());
@@ -147,8 +147,8 @@ fn music_assistant_plays_here() {
 }
 
 fn fixture(data: &Path) -> (Root, SavedServer, String) {
-    let package = PathBuf::from(std::env::var_os("MA_PLUGIN").expect("MA_PLUGIN"));
-    assert!(package.is_file(), "MA_PLUGIN must be a packed plugin");
+    let package = PathBuf::from(std::env::var_os("NORI_MA_PLUGIN").expect("NORI_MA_PLUGIN"));
+    assert!(package.is_file(), "NORI_MA_PLUGIN must be a packed plugin");
     let root = Root::new(data);
     let prefs = root.open_settings().unwrap();
     let plugins = root.plugins();
@@ -157,8 +157,8 @@ fn fixture(data: &Path) -> (Root, SavedServer, String) {
     let profile = SavedServer {
         id: "ma-fixture".into(),
         kind: ServerKind::Plugin { id: id.clone() },
-        url: std::env::var("MA_URL").expect("MA_URL"),
-        api_key: std::env::var("MA_TOKEN").expect("MA_TOKEN"),
+        url: std::env::var("NORI_MA_URL").expect("NORI_MA_URL"),
+        api_key: std::env::var("NORI_MA_TOKEN").expect("NORI_MA_TOKEN"),
         ..Default::default()
     };
     let profile = block_on(plugins.kinds.check_profile(root.http(), profile)).expect("check Music Assistant profile");
@@ -168,11 +168,11 @@ fn fixture(data: &Path) -> (Root, SavedServer, String) {
 }
 
 #[test]
-#[ignore = "requires MA_URL, MA_TOKEN, MA_PLUGIN and MA_PLAYER, a disposable Music Assistant speaker"]
+#[ignore = "requires NORI_MA_URL, NORI_MA_TOKEN, NORI_MA_PLUGIN and NORI_MA_PLAYER, a disposable Music Assistant speaker"]
 fn switching_to_a_speaker_and_back_restores_local_playback() {
     use nori_host::desktop::{open, DesktopOpen, Output};
 
-    let speaker = std::env::var("MA_PLAYER").expect("MA_PLAYER");
+    let speaker = std::env::var("NORI_MA_PLAYER").expect("NORI_MA_PLAYER");
     let dir = TempDir::new("ma-switch");
     let (root, profile, id) = fixture(dir.path());
     let host = &root.plugins().host;
