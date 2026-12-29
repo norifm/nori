@@ -786,6 +786,7 @@
     <string name="note_no_lyrics">Brak tekstu</string>
     <string name="note_could_not_load">Nie udało się wczytać</string>
     <string name="note_load_try_again">Spróbuj ponownie.</string>
+    <string name="follow_lyrics">Śledź tekst</string>
     <string name="note_lyrics_failed">Nie udało się wczytać tekstu</string>
     <string name="note_could_not_evaluate">Nie udało się obliczyć</string>
     <string name="delete_named">Usuń %1$s</string>

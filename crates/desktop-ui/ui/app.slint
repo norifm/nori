@@ -4216,28 +4216,68 @@ component HeldGlow inherits Rectangle {
     background: @radial-gradient(ellipse reach-x reach-y, Theme.text.with-alpha(self.piece.swell * 0.22) 0%, Theme.text.with-alpha(self.piece.swell * 0.13) 35%, Theme.text.with-alpha(self.piece.swell * 0.035) 70%, Theme.text.with-alpha(0) 100%);
 }
 
-component LyricScroll inherits Flickable {
+component LyricScroll inherits Rectangle {
     in property <bool> waiting;
-    in property <int> active;
+    in property <bool> synced;
+    in property <string> song;
+    in property <duration> reading-time;
     in property <duration> glide;
+    in property <length> content-height;
+    in property <length> foot;
+    out property <length> content-y: page.content-y;
+    out property <bool> browsing;
     property <int> last-line: -1;
     property <bool> tracking;
-    // Initial placement and subsequent wrapping of that line must agree, even on a slow frame.
+    property <length> target-y;
+    // Keep measuring the sung line while the listener reads elsewhere, even when paused or resized.
     public function follow(line: int, offset: length) {
         if !self.waiting && self.visible {
             if self.last-line >= 0 && self.last-line != line { self.tracking = true; }
             self.last-line = line;
         }
-        self.content-y = offset;
+        self.target-y = offset;
+        if !self.browsing { page.content-y = offset; }
     }
-    changed visible => {
-        if !self.visible { self.tracking = false; self.last-line = -1; }
+    public function resume() {
+        self.browsing = false;
+        page.content-y = self.target-y;
     }
-    changed waiting => {
-        if self.waiting { self.tracking = false; self.last-line = -1; }
-        else if root.active < 0 { self.content-y = 0; }
+    function reset() {
+        self.tracking = false;
+        self.last-line = -1;
+        self.browsing = false;
     }
-    animate content-y { duration: root.glide; enabled: self.tracking && !Motion.reduced; easing: Curves.lyric; }
+    changed visible => { if !self.visible { self.reset(); } }
+    changed waiting => { if self.waiting { self.reset(); } }
+    changed song => {
+        self.reset();
+        page.content-y = self.target-y;
+    }
+    reading := Timer {
+        interval: root.reading-time;
+        running: root.synced && root.browsing;
+        triggered => { root.resume(); }
+    }
+    page := Flickable {
+        content-width: self.width;
+        content-height: root.content-height;
+        flicked => {
+            if root.synced && root.browsing { reading.restart(); }
+            root.browsing = true;
+        }
+        animate content-y { duration: root.glide; enabled: root.tracking && !root.browsing && !Motion.reduced; easing: Curves.lyric; }
+        @children
+    }
+    if root.browsing && root.synced && !root.waiting: Capsule {
+        x: (parent.width - self.width) / 2;
+        y: parent.height - root.foot - self.height - 8px;
+        size: 34px;
+        text: L10n.t("Follow lyrics");
+        accessible-role: button;
+        accessible-label: self.text;
+        accessible-action-default => { root.resume(); }
+        clicked => { root.resume(); }
+    }
 }
 
 // A page's scroll that Back returns to: it starts at `Scroll.want` once its content reaches that far (pages
@@ -13480,7 +13520,7 @@ export component AppWindow inherits Window {
     out property <length> full-lyric-top: root.stacked-player ? 64px + full-screen.panel-height * 0.36 : root.height * 0.36;
     out property <length> full-lyrics-width: full-lyrics.width;
     out property <length> full-lyrics-height: full-lyrics.height;
-    out property <bool> full-lyrics-browsed;
+    out property <bool> full-lyrics-browsed: full-lyrics.browsing;
     // The page's area moved (the window was resized), or what the player window mirrors changed.
     callback page-moved();
     callback player-changed();
@@ -13529,6 +13569,8 @@ export component AppWindow inherits Window {
     in property <[LyricPiece]> lyric-backing-pieces-side;
     in property <[LyricPiece]> lyric-backing-pieces-full;
     in property <bool> lyrics-synced;
+    in property <string> lyrics-song;
+    in property <duration> lyrics-reading-time;
     in property <string> lyrics-note;
     // The song's lyrics are being looked for; their words come only if that takes a while
     // (`lyrics-slow`), so a song whose lyrics are at hand changes without a flash of them.
@@ -18897,14 +18939,16 @@ export component AppWindow inherits Window {
                     init => { self.came = true; }
                     y: sheet.content-y;
                     height: parent.height - sheet.content-y;
-                    content-width: self.width;
+                    foot: sheet.foot;
                     // As tall as where the last line ends, as laid out: the layout's own sum counts a wrapped line
                     // as one row, and long lyrics stopped scrolling before their end.
                     property <length> end;
                     content-height: max(sung.preferred-height, self.end + self.height * 2 / 3);
                     // Place the first active line without animating across the preceding verses.
                     waiting: root.lyrics-waiting;
-                    active: root.lyrics-active;
+                    synced: root.lyrics-synced;
+                    song: root.lyrics-song;
+                    reading-time: root.lyrics-reading-time;
                     glide: root.lyric-glide;
                     // The line being sung rests a third of the way down, as on Android: the words start there and can
                     // run on until the last line is there too, clear of the fades at either edge.
@@ -18935,25 +18979,17 @@ export component AppWindow inherits Window {
                             // runs whether or not the line is drawn just then), so a line sung fades from white.
                             property <float> level;
                             animate level { duration: root.lyric-glide; enabled: !Motion.reduced; easing: Curves.lyric; }
-                            // Scrolled to when lit, and when the lyrics come in with this line already sung.
-                            changed lit => {
-                                self.level = self.lit ? 1 : 0;
-                                if self.lit {
-                                    lyric-flick.follow(i, -max(0, self.y - lyric-flick.height / 3));
-                                }
+                            property <bool> aimed: i == clamp(root.lyrics-active, 0, root.lyrics-lines.length - 1);
+                            function aim() {
+                                if self.aimed { lyric-flick.follow(i, -max(0, self.y - lyric-flick.height / 3)); }
                             }
+                            changed lit => { self.level = self.lit ? 1 : 0; }
+                            changed aimed => { self.aim(); }
                             init => {
                                 self.level = self.lit ? 1 : 0;
-                                if self.lit {
-                                    lyric-flick.follow(i, -max(0, self.y - lyric-flick.height / 3));
-                                }
+                                self.aim();
                             }
-                            // Laid out after init when the panel opens, and again when a resize wraps the lines.
-                            changed y => {
-                                if self.lit {
-                                    lyric-flick.follow(i, -max(0, self.y - lyric-flick.height / 3));
-                                }
-                            }
+                            changed y => { self.aim(); }
                             // As Now Playing's: gone over the last 48 px before either edge, unsung lines the ink at 36 %.
                             property <length> shown-at: self.y + lyric-flick.content-y;
                             property <float> shown: clamp(self.shown-at / 48px, 0, 1) * clamp((lyric-flick.height - self.shown-at - self.height) / 48px, 0, 1);
@@ -18999,8 +19035,9 @@ export component AppWindow inherits Window {
                                     }
                                 }
                                 TouchArea {
+                                    enabled: root.lyrics-synced && Jam.can-seek;
                                     mouse-cursor: pointer;
-                                    clicked => { root.lyric-tapped(i); }
+                                    clicked => { lyric-flick.resume(); root.lyric-tapped(i); }
                                 }
                             }
                             // Backing vocals sung over the line: smaller and under it, lit as they are sung, as on Android.
@@ -19751,14 +19788,14 @@ export component AppWindow inherits Window {
                 opacity: root.lyrics-waiting ? 0 : 1;
                 animate opacity { duration: Motion.reduced ? 0ms : 200ms; enabled: !Motion.reduced; easing: ease-out; }
                 waiting: root.lyrics-waiting;
-                active: root.lyrics-active;
+                synced: root.lyrics-synced;
+                song: root.lyrics-song;
+                reading-time: root.lyrics-reading-time;
                 glide: root.lyric-glide;
-                flicked => { root.full-lyrics-browsed = true; }
                 x: full-screen.panel-x;
                 width: root.stacked-player ? root.width - 48px : root.width / 2 - 140px;
                 y: root.stacked-player ? 64px : 48px;
                 height: root.stacked-player ? full-screen.panel-height : root.height - 48px - 56px;
-                content-width: self.width;
                 content-height: full-sung.preferred-height;
                 full-sung := VerticalLayout {
                     width: parent.width;
@@ -19780,21 +19817,8 @@ export component AppWindow inherits Window {
                             full-lyrics.follow(i, -(self.y - full-sung.padding-top));
                             root.full-lyric-h = self.height;
                         }
-                        // A line sung or aimed at takes the lyrics back from a hand's scroll; the first line,
-                        // aimed at all through the intro, does so when it is sung.
-                        changed lit => {
-                            self.level = self.lit ? 1 : 0;
-                            if self.lit {
-                                self.aim();
-                                root.full-lyrics-browsed = false;
-                            }
-                        }
-                        changed aimed => {
-                            if self.aimed {
-                                self.aim();
-                                root.full-lyrics-browsed = false;
-                            }
-                        }
+                        changed lit => { self.level = self.lit ? 1 : 0; }
+                        changed aimed => { if self.aimed { self.aim(); } }
                         init => {
                             self.level = self.lit ? 1 : 0;
                             if self.aimed {
@@ -19851,8 +19875,9 @@ export component AppWindow inherits Window {
                                 }
                             }
                             TouchArea {
+                                enabled: root.lyrics-synced && Jam.can-seek;
                                 mouse-cursor: pointer;
-                                clicked => { root.lyric-tapped(i); }
+                                clicked => { full-lyrics.resume(); root.lyric-tapped(i); }
                             }
                         }
                         // Backing vocals sung over the line: smaller and under it, lit as they are sung, as on Android.

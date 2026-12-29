@@ -2947,6 +2947,7 @@ pub enum Button {
     /// The queue's setting at this place (`App::queue_settings`).
     QueueSetting(usize),
     Panel(Panel),
+    FollowLyrics,
     Full,
     PlayAll,
     ShuffleAll,
@@ -3127,7 +3128,8 @@ pub struct App {
     /// The first run's questions while they show.
     pub setup: Option<Setup>,
     pub lyrics: Words,
-    pub lyrics_sel: Option<usize>,
+    /// Line selected by hand and the last time the listener moved it.
+    pub lyrics_sel: Option<(usize, Instant)>,
     pub lyrics_wake: Option<Instant>,
     pub overlay: Option<Overlay>,
     pub(crate) download_location_work: Option<DownloadLocationWork>,
@@ -4073,7 +4075,7 @@ impl App {
         self.lyrics_wake = Some(Instant::now());
         // Better words of the song may have fewer lines than those scrolled through.
         let lines = self.lyrics.found().map_or(0, |l| l.pick.lyrics.lines.len());
-        self.lyrics_sel = self.lyrics_sel.filter(|_| lines > 0).map(|at| at.min(lines - 1));
+        self.lyrics_sel = self.lyrics_sel.filter(|_| lines > 0).map(|(at, since)| (at.min(lines - 1), since));
     }
 
     // ---- what comes in ----
@@ -4783,6 +4785,9 @@ impl App {
         if let Some(t) = self.lyrics_wake.filter(|_| self.in_sight && self.lyrics_shown() && self.now.runs(now)) {
             sooner(t);
         }
+        if let Some(t) = self.lyrics_return().filter(|_| self.in_sight && self.lyrics_shown()) {
+            sooner(t);
+        }
         if let Some(t) = self.search.ask_at {
             sooner(t);
         }
@@ -4836,6 +4841,9 @@ impl App {
     /// Runs whatever is due at `now`.
     pub fn tick(&mut self, now: Instant) {
         self.dirty = true;
+        if self.lyrics_return().is_some_and(|t| t <= now) {
+            self.lyrics_sel = None;
+        }
         if self.search.ask_at.is_some_and(|t| t <= now) {
             self.search.ask_at = None;
             self.cmds.push(Cmd::SearchServer(self.search.text.trim().to_string()));
@@ -8275,20 +8283,25 @@ impl App {
 
     // ---- lyrics ----
 
+    fn lyrics_return(&self) -> Option<Instant> {
+        let (_, since) = self.lyrics_sel?;
+        self.lyrics.found()?.pick.lyrics.synced.then(|| since + Duration::from_millis(nori_look::lyrics::READING_MS as u64))
+    }
+
     fn lyrics_action(&mut self, a: Action) {
         let Some(l) = self.lyrics.found() else { return };
         let len = l.pick.lyrics.lines.len();
         // `active` is past the end after the last line.
         let active = (l.clock.shown().active.max(0) as usize).min(len.saturating_sub(1));
-        let at = self.lyrics_sel.unwrap_or(active);
+        let at = self.lyrics_sel.map_or(active, |(i, _)| i);
+        let now = Instant::now();
         match a {
-            Action::Up => self.lyrics_sel = Some(at.saturating_sub(1)),
-            Action::Down => self.lyrics_sel = Some((at + 1).min(len.saturating_sub(1))),
-            Action::Top => self.lyrics_sel = Some(0),
-            Action::Bottom => self.lyrics_sel = Some(len.saturating_sub(1)),
+            Action::Up => self.lyrics_sel = Some((at.saturating_sub(1), now)),
+            Action::Down => self.lyrics_sel = Some(((at + 1).min(len.saturating_sub(1)), now)),
+            Action::Top => self.lyrics_sel = Some((0, now)),
+            Action::Bottom => self.lyrics_sel = Some((len.saturating_sub(1), now)),
             Action::Open if l.pick.lyrics.synced => {
                 let to = l.clock.tap(at);
-                let now = Instant::now();
                 self.lyrics_sel = None;
                 self.sought(to, now);
                 self.lyrics_wake = Some(now);
@@ -8692,8 +8705,8 @@ impl App {
             }
             ListRef::Lyrics => {
                 let len = self.lyrics.found().map_or(0, |l| l.pick.lyrics.lines.len());
-                let at = self.lyrics_sel.unwrap_or_else(|| self.lyrics.found().map_or(0, |l| l.clock.shown().active.max(0) as usize));
-                self.lyrics_sel = Some((at as isize + d * 3).clamp(0, len.saturating_sub(1) as isize) as usize);
+                let at = self.lyrics_sel.map(|(i, _)| i).unwrap_or_else(|| self.lyrics.found().map_or(0, |l| l.clock.shown().active.max(0) as usize));
+                self.lyrics_sel = Some(((at as isize + d * 3).clamp(0, len.saturating_sub(1) as isize) as usize, Instant::now()));
             }
             ListRef::Picker => {
                 if let Some(Overlay::Picker { sel, options, target, .. }) = &mut self.overlay {
@@ -8842,6 +8855,7 @@ impl App {
             Button::Keep => self.keep_queue(),
             Button::QueueSetting(i) => self.queue_setting(i),
             Button::Panel(p) => self.set_panel(p),
+            Button::FollowLyrics => self.lyrics_sel = None,
             Button::Full => self.toggle_full(),
             Button::PlayAll => self.play_all(false),
             Button::ShuffleAll => self.play_all(true),
@@ -8911,7 +8925,7 @@ impl App {
                 return;
             }
             ListRef::Lyrics => {
-                self.lyrics_sel = Some(i);
+                self.lyrics_sel = Some((i, Instant::now()));
                 if again {
                     self.lyrics_action(Action::Open);
                 }

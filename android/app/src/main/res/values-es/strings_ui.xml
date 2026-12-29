@@ -754,6 +754,7 @@
     <string name="note_no_lyrics">Sin letra</string>
     <string name="note_could_not_load">No se pudo cargar</string>
     <string name="note_load_try_again">Inténtalo de nuevo.</string>
+    <string name="follow_lyrics">Seguir letra</string>
     <string name="note_lyrics_failed">No se pudo cargar la letra</string>
     <string name="note_could_not_evaluate">No se pudo evaluar</string>
     <string name="delete_named">Eliminar %1$s</string>

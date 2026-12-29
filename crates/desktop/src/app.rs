@@ -1925,6 +1925,7 @@ fn feed_sections(f: nori_core::FeedShelf, notes: bool) -> Vec<(Shelf, Vec<Song>,
 /// The core's times and curves (`stage`) for the window's placeholders and its motion.
 fn wear_stage(ui: &AppWindow) {
     let stage = nori_core::stage::stage();
+    ui.set_lyrics_reading_time(stage.lyrics_reading_ms);
     let sketch = ui.global::<crate::Sketch>();
     sketch.set_after(stage.quick_load_ms);
     sketch.set_pass(stage.sheen_ms.into());
@@ -7188,7 +7189,8 @@ impl App {
         }
         let ui = self.ui();
         match now {
-            LyricsNow::Shown { pick, .. } => {
+            LyricsNow::Shown { song, pick } => {
+                ui.set_lyrics_song(song.text().as_ref().into());
                 let l = crate::lyrics::SongLyrics::new(pick, self.position_now(), self.lyric_faces.clone());
                 ui.set_lyrics_lines(l.lines());
                 ui.set_lyrics_lane(l.lane());
@@ -15579,6 +15581,61 @@ pub(crate) mod tests {
             assert!((forward.last().unwrap() - target).abs() < 1.0, "{view} {forward:?}");
             settled(&ui);
             assert!((line("Line 1") - target).abs() < 1.0, "{view}");
+        }
+    }
+
+    #[test]
+    fn scrolled_lyrics_return_on_request_or_after_reading_in_both_players() {
+        let ui = testing_window();
+        ui.set_lyrics_lines(ModelRc::new(VecModel::from((0..30).map(|i| crate::SungLine { text: format!("Verse {i}").into(), ..Default::default() }).collect::<Vec<_>>())));
+        ui.set_full_panel(Panel::Lyrics);
+        ui.show().unwrap();
+        for (inspector, full) in [(Panel::Lyrics, false), (Panel::None, true)] {
+            ui.set_inspector(inspector);
+            ui.set_full_player(full);
+            ui.set_lyrics_synced(true);
+            ui.set_lyrics_active(1);
+            settled(&ui);
+            settled(&ui);
+            let line = |i| middle(&ui, &format!("Verse {i}")).unwrap();
+            let (x, y) = line(1);
+            let scroll = || {
+                ui.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+                    position: slint::LogicalPosition::new(x, y), delta_x: 0.0, delta_y: -180.0,
+                });
+                settled(&ui);
+            };
+            scroll();
+            let read = line(3).1;
+            ui.set_lyrics_active(5);
+            settled(&ui);
+            assert_eq!(line(3).1, read);
+            click(&ui, "Follow lyrics");
+            settled(&ui);
+            assert!((line(5).1 - y).abs() < 1.);
+            assert!(middle(&ui, "Follow lyrics").is_none());
+            scroll();
+            let reading = Duration::from_millis(nori_look::lyrics::READING_MS as u64);
+            i_slint_backend_testing::mock_elapsed_time(reading / 2);
+            scroll();
+            i_slint_backend_testing::mock_elapsed_time(reading / 2);
+            settled(&ui);
+            assert!(middle(&ui, "Follow lyrics").is_some());
+            i_slint_backend_testing::mock_elapsed_time(reading / 2);
+            settled(&ui);
+            settled(&ui);
+            assert!(middle(&ui, "Follow lyrics").is_none());
+            assert!((line(5).1 - y).abs() < 1.);
+            scroll();
+            ui.set_lyrics_song(format!("next-{full}").into());
+            ui.set_lyrics_synced(false);
+            ui.set_lyrics_active(-1);
+            settled(&ui);
+            assert!((line(0).1 - y).abs() < 1.);
+            scroll();
+            i_slint_backend_testing::mock_elapsed_time(reading);
+            settled(&ui);
+            assert!(line(0).1 < y && middle(&ui, "Follow lyrics").is_none());
         }
     }
 

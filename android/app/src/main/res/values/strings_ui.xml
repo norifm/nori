@@ -784,6 +784,7 @@
     <string name="note_no_lyrics">No lyrics</string>
     <string name="note_could_not_load">Could not load</string>
     <string name="note_load_try_again">Try again.</string>
+    <string name="follow_lyrics">Follow lyrics</string>
     <string name="note_lyrics_failed">Could not load lyrics</string>
     <string name="note_could_not_evaluate">Could not evaluate</string>
     <string name="delete_named">Delete %1$s</string>

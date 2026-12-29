@@ -900,16 +900,27 @@ if (!only || only.includes("lyrics")) {
   await playAlbum(album("Long Album", "Nori E2E"), 4);
   await pane("lyrics");
   await page.waitForFunction(() => window.nori.lyrics, { timeout: 30000 });
-  // The lines lit as the song plays, until two have been.
-  await page.waitForFunction(() => {
-    const lit = (window.litLines ??= new Set());
-    // -1 until a line is lit: `null >= 0` is true.
-    lit.add(window.nori.lyricLine ?? -1);
-    return [...lit].filter((l) => l >= 0).length >= 2;
-  }, { timeout: 30000, polling: 100 }).catch(() => {});
-  const lit = await page.evaluate(() => [...window.litLines]);
+  // The clock keeps highlighting lines while the listener reads ahead.
+  await page.waitForSelector("#side #lyrics .line.on");
+  const first = (await facts()).lyricLine;
+  await page.hover("#side #lyrics");
+  await page.mouse.wheel({ deltaY: 400 });
+  await page.waitForSelector("#side #lyrics .follow");
+  const place = () => page.$eval("#side #lyrics .lines", (e) => e.getBoundingClientRect().top);
+  const held = await place();
+  await page.waitForFunction((line) => window.nori.lyricLine > line, { timeout: 15000 }, first);
+  const lit = [first, (await facts()).lyricLine];
   report.lyrics = { lyrics: (await facts()).lyrics, lit };
-  expect(report.lyrics.lit.filter((l) => l >= 0).length >= 2, "synced lyrics move on line by line");
+  expect((await place()) === held, "the next line leaves the lyrics where they were scrolled");
+  const position = (await now()).positionMs;
+  await page.click("#side #lyrics .follow");
+  await page.waitForFunction(() => {
+    const view = document.querySelector("#side #lyrics");
+    const line = view.querySelector(".line.on");
+    return !view.querySelector(".follow") && line && Math.abs(line.getBoundingClientRect().top - view.getBoundingClientRect().top - view.clientHeight / 3) < 2;
+  });
+  const returned = (await now()).positionMs;
+  expect(returned >= position && returned - position < 2000, "following lyrics leaves playback alone");
   // A later line clicked lights at once and plays from where it is sung (the lyrics' timing applied);
   // Enter on a focused line does the same.
   const lines = report.lyrics.lyrics.lines;
