@@ -1091,6 +1091,8 @@ struct Told {
     next_position: i64,
     /// A live stream's title, when playback reaches it, and the stream's queue index.
     title: Option<(Announced, i64, usize)>,
+    /// The queue entry whose title is visible. Two entries can play the same station.
+    announced_for: Option<u64>,
     /// While playing, the place last said (song, ms, engine ms when, the pace said), which clients run on.
     said: Option<(usize, i64, i64, f64)>,
     /// When the music written takes the place heard [`PLACE_DUE_MS`] or [`PLACE_NEAR_MS`] from the one
@@ -3456,8 +3458,9 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     fn announce(&mut self, now: i64) {
         if let Some((t, _, i)) = self.told.title.take_if(|t| now >= t.1) {
             if self.told.heard.as_ref().is_some_and(|h| h.0 == i) {
+                self.told.announced_for = self.seqs.get(i).copied();
                 self.status.lock().announced = Some(t.clone());
-            (self.events)(Event::Title(t));
+                (self.events)(Event::Title(t));
             } else if self.p.reading_index() == Some(i) {
                 // Its stream is not the one heard yet.
                 self.told.title = Some((t, now + TITLE_AGAIN_MS, i));
@@ -3823,11 +3826,14 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         let pressed = self.pressed.load(Ordering::Acquire) != 0;
         if !pressed {
             s.state = self.state();
+            if s.announced.is_some() && (s.id.as_ref() != id || self.told.announced_for.is_none_or(|seq| self.seqs.get(i) != Some(&seq))) {
+                s.announced = None;
+                self.told.announced_for = None;
+            }
             if s.index != Some(i) || s.id.as_ref() != id {
                 s.index = Some(i);
                 s.id = id.cloned();
                 s.file_quality = None;
-                s.announced = None;
             }
             s.position_ms = ms;
             s.at = at;

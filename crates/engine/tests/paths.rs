@@ -2017,6 +2017,29 @@ fn a_buffered_title_stays_with_its_station() {
 }
 
 #[test]
+fn an_announced_title_follows_only_its_queue_entry() {
+    let queue = SharedQueue::default();
+    queue.0.lock().set(vec![ItemKey::own("radio:1")], Some(0), false, 0);
+    let card = Card::new();
+    let clock = Virtual::default();
+    let time = Stepper::new(clock.clone(), card.pull.clone());
+    let engine = common::Running(Engine::start_on(Radio::default(), app(), queue.clone(), Box::new(card.clone()), None, Config::default(), clock, |_| {}));
+    engine.play_at(0, 0);
+    assert!(time.until(Duration::from_secs(20), || engine.status().announced.is_some()));
+    let title = engine.status().announced;
+    // The playing entry moves behind another copy of the same station.
+    queue.0.lock().set(vec![ItemKey::own("radio:1"), ItemKey::own("radio:1")], Some(1), false, 0);
+    engine.queue_changed();
+    time.run(Duration::from_secs(2));
+    assert_eq!(engine.status().index, Some(1));
+    assert_eq!(engine.status().announced, title, "the current stream kept playing");
+    engine.play_at(0, 0);
+    time.run(Duration::from_secs(5));
+    assert_eq!(engine.status().index, Some(0));
+    assert_eq!(engine.status().announced, None, "the new stream never announced a title");
+}
+
+#[test]
 fn stream_titles() {
     let on = |title: &str, picture: Option<&str>| nori_engine::source::Announced { title: title.into(), picture: picture.map(String::from) };
     let queue = SharedQueue::default();
