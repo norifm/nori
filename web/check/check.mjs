@@ -943,6 +943,16 @@ if (!only || only.includes("lyrics")) {
   report.lyrics.tap = { line: later, litMs, heardMs: Math.round((tapHeard - tapped.t) * 1000), soughtMs: sought, placeMs: Math.round(landed - (sought + (at - tapHeard) * 1000)), enterLit: (await facts()).lyricLine === enter };
   const tap = report.lyrics.tap;
   expect(tap.litMs < 100 && tap.heardMs >= 0 && tap.heardMs < FADE_MS + 100 && Math.abs(tap.placeMs) < 100 && tap.enterLit, "a lyric line clicked or entered lights at once and is heard from where it is sung");
+  // Pausing replaces the song object, but the listener is still reading the same song.
+  await page.hover("#side #lyrics");
+  await page.mouse.wheel({ deltaY: -400 });
+  await page.waitForSelector("#side #lyrics .follow");
+  const back = await place();
+  await page.click("#bar [aria-label=Pause]");
+  await page.waitForSelector("#bar [aria-label=Play]");
+  expect((await place()) === back && !!(await page.$("#side #lyrics .follow")), "pausing the same song keeps the reading position");
+  await page.click("#bar [aria-label=Play]");
+  await page.waitForSelector("#bar [aria-label=Pause]");
   await page.click("#bar [data-pane=lyrics]");
 }
 

@@ -2,7 +2,8 @@
   // The lyrics, as the desktop draws them: the sung line lit (and in it the words sung so far, where the
   // lyrics time their words) by the core's lyric clock, asked again only when the clock says the next
   // change comes; nothing runs while the song holds or the page is hidden. The lines glide to keep the
-  // sung one in place, by a transform the browser draws; a wheel or a drag pauses following while the listener reads. In the full player the lines away from the sung one go soft. A click on a line plays from it.
+  // sung one in place. A wheel or drag pauses following while the listener reads. In the full player
+  // the lines away from the sung one go soft. A click on a line plays from it.
   import { untrack } from "svelte";
   import { pieces } from "../lyricwords";
   import { unlessElsewhere } from "../rpc";
@@ -16,8 +17,10 @@
   let visibility = $state<DocumentVisibilityState>();
   let box = $state<HTMLDivElement>();
   let height = $state(0);
-  const shown = $derived(player.shown && player.shown.song === player.song?.key ? player.shown : null);
-  const failed = $derived(player.lyrics?.state === "failed" && player.lyrics.song === player.song?.key);
+  // Play and pause can replace the whole song object. Only a different song resets the scroll.
+  const songKey = $derived(player.song?.key);
+  const shown = $derived(player.shown && player.shown.song === songKey ? player.shown : null);
+  const failed = $derived(player.lyrics?.state === "failed" && player.lyrics.song === songKey);
   const synced = $derived(!!shown?.lyrics.synced);
   /** Lines play from where they are sung on a click, unless this jam guest may not seek. */
   const taps = $derived(synced && remote.can("seek"));
@@ -30,8 +33,8 @@
   });
 
   $effect(() => {
-    void player.song?.key;
-    player.lyricsHeard();
+    void songKey;
+    untrack(() => player.lyricsHeard());
   });
 
   $effect(() => {
@@ -66,7 +69,7 @@
   /** Moved by hand from where the sung line puts them; null while they follow it. */
   let browsed = $state<number | null>(null);
   $effect(() => {
-    void player.song?.key;
+    void songKey;
     browsed = null;
     dragFrom = null;
   });
@@ -98,9 +101,10 @@
   }
 
   let dragFrom = $state.raw<{ y: number; at: number } | null>(null);
+  const readingMs = $derived(synced ? shown?.readingMs : undefined);
   $effect(() => {
-    if (!synced || !shown || browsed === null || dragFrom || visibility !== "visible") return;
-    const timer = setTimeout(() => (browsed = null), shown.readingMs);
+    if (!readingMs || browsed === null || dragFrom || visibility !== "visible") return;
+    const timer = setTimeout(() => (browsed = null), readingMs);
     return () => clearTimeout(timer);
   });
 
