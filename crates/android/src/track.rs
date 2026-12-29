@@ -6,8 +6,8 @@
 //! and wakes the engine for its next burst: about one wake each every ten seconds, and no engine timer
 //! (`AudioOutput::bursts`). Other wakes: engine commands (unpark), filling after start/flush (every
 //! [`FILL_TICK_MS`], backing off while starved), fades (every `FADE_TICK_MS`; fades run at the track
-//! volume since seconds sit in the track), two clock readings after a start ([`SETTLE_MS`]), and the end
-//! of the music.
+//! volume since seconds sit in the track), two clock readings after a start ([`SETTLE_MS`]), and the first
+//! write after the queue grows past its old end ([`AudioOutput::wrote`]).
 //!
 //! While a sound page is tuned (`AudioOutput::shallow`) the same track holds a fraction of a second, sized for
 //! the route ([`shallow_marks`]: latency, min buffer, wake lateness) and grown when the writer sees more
@@ -25,7 +25,7 @@
 //! No JNI here: the AudioTrack is a [`Sink`] (player.rs has the real one), so the tests run on a
 //! simulated track and virtual clock.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread::{JoinHandle, Thread};
 use std::time::Duration;
@@ -806,25 +806,13 @@ impl<R: Ring> Writer<R> {
         }
     }
 
-    /// The next look while the last of the music plays: at its low mark, as when steady, so music the
-    /// queue grows by goes in after it before it runs out; then once it has played; then none.
-    fn played_out_wake(&self, now_ns: i64) -> Option<u64> {
-        let ms = |frames: u64| frames * 1000 / self.rate.max(1) as u64 + 1;
-        let fill = self.clock.in_track(now_ns);
-        if fill > self.low {
-            return Some(ms(fill - self.low));
-        }
-        let left = self.clock.latency_frames(now_ns);
-        (left > 0).then(|| ms(left))
-    }
-
     /// Tops the track up when due; returns ms until the next look.
     fn fill(&mut self, now_ns: i64) -> Option<u64> {
         let ms = |frames: u64, rate: u32| frames * 1000 / rate.max(1) as u64;
         // Timed by what the track holds, not by what was pulled: staged leftovers can't play.
         let fill = self.clock.in_track(now_ns);
         match self.fill {
-            Fill::PlayedOut if self.ring.available() == 0 => return self.played_out_wake(now_ns),
+            Fill::PlayedOut if self.ring.available() == 0 => return None,
             // Music came after the end was written (the queue grew): it goes after the last of it, the
             // track its size again, filled as after a start (a resume waits for that much).
             Fill::PlayedOut => {
@@ -884,7 +872,7 @@ impl<R: Ring> Writer<R> {
             // plays out whatever it is told.
             self.size_to(1);
             self.fill = Fill::PlayedOut;
-            return self.played_out_wake(now_ns);
+            return None;
         }
         // The ring ran out before the track filled: between bursts the track has plenty; otherwise poll
         // with back-off.
@@ -1076,6 +1064,8 @@ pub(crate) struct Reopen {
 pub(crate) struct Shared {
     control: Mutex<Control>,
     writer: Mutex<Option<Thread>>,
+    /// Once the last music is in the track, wake on the first write past that end.
+    waiting_for_more: AtomicBool,
     pub clock: Arc<Clock>,
     /// Bytes written since creation, for the test bridge.
     pub bytes: Arc<AtomicU64>,
@@ -1183,6 +1173,7 @@ impl AudioOutput for TrackOutput {
         self.start_latency_us = opened.sink.route_latency_us().unwrap_or_default();
         self.depth_us = (opened.frames * 1_000_000 / format.rate as u64) as i64;
         *self.shared.control.lock() = Control { shallow, ..Control::default() };
+        self.shared.waiting_for_more.store(false, Ordering::Release);
         *self.shared.failure.lock() = None;
         let reopen = Reopen { opener: self.opener.clone(), frames, failure: self.shared.failure.clone() };
         let writer = Writer::new(feed, opened, reopen, format, self.float, self.shared.clock.clone(), self.shared.bytes.clone());
@@ -1265,6 +1256,12 @@ impl AudioOutput for TrackOutput {
 
     fn bursts(&self) -> bool {
         true
+    }
+
+    fn wrote(&mut self) {
+        if self.shared.waiting_for_more.swap(false, Ordering::AcqRel) {
+            self.shared.tell(|_| {});
+        }
     }
 
     fn failed(&mut self) -> Option<String> {
@@ -1376,7 +1373,14 @@ fn turn<R: Ring>(w: &mut Writer<R>, shared: &Shared) -> Option<Option<u64>> {
         w.release();
         return None;
     }
-    Some(w.step(shared.now_ns(), &mut c))
+    let wake = w.step(shared.now_ns(), &mut c);
+    // Pair with wrote() before checking again: either its write is visible here or it wakes us.
+    let waiting = w.playing && w.fill == Fill::PlayedOut;
+    let _ = shared.waiting_for_more.swap(waiting, Ordering::AcqRel);
+    if waiting && w.ring.available() > 0 {
+        return Some(Some(0));
+    }
+    Some(wake)
 }
 
 #[cfg(test)]
@@ -2329,12 +2333,13 @@ mod tests {
             s.run(3_000);
             assert_eq!(s.writer.fill, Fill::PlayedOut, "starts_full {starts_full}: all of it is in the track");
             let (flushes, underruns) = { let t = s.track.lock(); (t.flushes, t.underruns) };
-            // The engine writes it without waking the writer: taken at its next look.
+            // The engine writes it and wakes the writer through TrackOutput::wrote.
             {
                 let mut r = s.ring.lock();
                 r.left = 60 * RATE as u64;
                 r.refill();
             }
+            s.wake();
             s.run(15_000);
             let t = s.track.lock();
             assert_eq!((t.flushes, t.underruns), (flushes, underruns), "starts_full {starts_full}: nothing flushed, never ran dry");
@@ -3094,6 +3099,41 @@ mod tests {
         assert!(l.played() + RATE as u64 / 10 >= l.written.len() as u64 / 2, "{} of {} frames heard at the end", l.played(), l.written.len() / 2);
         drop(l);
         engine.stop();
+    }
+
+    /// Add to queue before and after the writer's old low-mark check. The new song must reach the
+    /// AudioTrack while the first is still playing, even with no other commands to wake the writer.
+    #[test]
+    fn extending_the_queue_wakes_the_writer_before_the_track_runs_dry() {
+        let (a, b) = (tone(4, 440.0), tone(3, 660.0));
+        let wavs = Arc::new(Wavs(vec![("a".into(), Arc::new(wav(&a))), ("b".into(), Arc::new(wav(&b)))]));
+        for at_ms in [3_500, 1_500] {
+            let queue = nori_engine::SharedQueue::default();
+            queue.0.lock().set(vec![ItemKey::own("a")], Some(0), false, 0);
+            let mut app = nori_player::sim::App::new();
+            app.prefs = nori_player::sim::prefs_off();
+            let (engine, time, live) = on_a_phone(Songs(wavs.clone()), app, queue.clone(), nori_engine::Config::default(), Live::new);
+            engine.queue_changed();
+            engine.play_at(0, 0);
+            assert!(time.until(Duration::from_secs(5), || live.lock().since.is_some()));
+            time.run(Duration::from_millis(at_ms));
+            assert_eq!(live.lock().written.len(), a.len());
+
+            queue.0.lock().insert(1, vec![ItemKey::own("b")], nori_player::playlist::Hand::Last);
+            engine.queue_changed();
+            time.run(Duration::from_millis(3_750 - at_ms));
+            {
+                let l = live.lock();
+                assert!(l.played() * 2 < a.len() as u64);
+                assert!(l.written.get(a.len()..).is_some_and(|tail| tail.starts_with(&b[..1024])), "added at {at_ms} ms: the next song is already buffered");
+            }
+            let turns = time.device.lock().turns;
+            time.run(Duration::from_secs(3));
+            assert_eq!(time.device.lock().turns, turns, "the writer sleeps through the new tail");
+            assert!(time.until(Duration::from_secs(3), || engine.status().state == nori_engine::State::Ended));
+            assert_eq!(live.lock().played() * 2, (a.len() + b.len()) as u64);
+            engine.stop();
+        }
     }
 
     /// Paused and played again before the writer took the pause: the track never stopped, and plays on.
