@@ -5807,6 +5807,12 @@ fn a_cast_playing_the_songs_moves_the_queue_and_comes_back_where_it_was() {
     assert_eq!((st.index, st.state), (Some(1), State::Playing), "the queue moved for the device");
     assert!((32_000..34_000).contains(&st.position_ms), "and runs on as it plays there: {}", st.position_ms);
 
+    rig.engine.play_elsewhere(Some(false), Some(39_000));
+    rig.run(100);
+    let paused = rig.engine.status();
+    assert_eq!(paused.state, State::Paused);
+    assert_eq!(paused.positions_at(paused.at + Duration::from_secs(1), paused.buffering).0, 39_000);
+
     rig.engine.play_elsewhere(Some(true), Some(40_000));
     rig.run(100);
     let st = rig.engine.status();
