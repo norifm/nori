@@ -5,8 +5,7 @@
   // opens on its own. A page has its sections as small-caps labels over grouped cards, each row drawn by
   // its kind and worded here. A row says only what is not obvious from its name. Appearance is the look
   // the top bar's menu has too. Servers lists the saved profiles as Android does: the one in use checked,
-  // another opened with a click, each with its icon picked from its circle and a menu to rename it, edit it
-  // (its page, `#/settings/Servers/<id>`, with its scrobbling), move it to a group or remove it; then adding
+  // a click editing the profile, with separate actions to move or remove it, then adding
   // one. A group is a folder, its members under it, one step in, shut or opened by its chevron. A profile
   // dragged onto a group goes into it, onto another profile makes a group of the two; let go between rows,
   // it goes where the core says they put it (`profile_slot`): into a folder, out of one, or among the listed. Plugins come
@@ -166,10 +165,11 @@
   async function place(p: Profile, to: Place) {
     const at = JSON.stringify({ group: to.group, before: to.before });
     const emptied = JSON.parse(await ask<string>("profile_place_empties", p.id, at)) as Profile[];
-    if (emptied.length && !(await ui.confirm(W.removeProfileTitle(emptied.map(named).join(", ")), W.removeProfileLine, W.remove))) return;
+    if (emptied.length && !(await ui.confirm(W.removeProfileTitle(emptied.map(named).join(", ")), W.removeGroupLine, W.remove))) return;
     let left = "";
     if (!(await profilesSaved(() => ui.opening(async () => (left = await ask<string>("profile_place", p.id, at, emptied.map((g) => g.id))))))) return;
     if (left === "Unmoved") return;
+    if (emptied.some((group) => group.id === route.sub) && left === "Same") history.back();
     if (left === "None") return signedOut();
     if (left === "Opened") opened();
     else reopened();
@@ -275,13 +275,11 @@
     reopened();
     startOver();
   }
-  async function open(p: Profile) {
-    if (await ui.opening(() => ask("profile_open", p.id))) opened();
-  }
   async function remove(p: Profile) {
     // A profile that syncs goes from every paired device.
     const everywhere = !!sync.view?.paired && sync.view.synced.includes(p.id);
-    if (!(await ui.confirm(W.removeProfileTitle(named(p)), everywhere ? W.removeProfileEverywhere : W.removeProfileLine, W.remove))) return;
+    const line = p.kind === "group" ? W.removeGroupLine : W.removeProfileLine;
+    if (!(await ui.confirm(W.removeProfileTitle(named(p)), everywhere ? [line, W.removeProfileEverywhere].join(" ") : line, W.remove))) return;
     // None left: the next start signs in. A profile opened by the removal (the next one, or the group
     // open without the member removed) is another library.
     let left = "";
@@ -290,22 +288,6 @@
     if (left === "Opened") opened();
     else ui.profilesRev++;
   }
-  const menu = (e: MouseEvent, p: ProfileRow) =>
-    ui.drop(e, [
-      {
-        label: W.rename,
-        run: async () => {
-          const name = await ui.ask(W.rename, named(p));
-          if (name === null) return;
-          await ask("profile_rename", p.id, name);
-          ui.profilesRev++;
-        },
-      },
-      { label: W.edit, run: () => (location.hash = `${href("settings", "Servers")}/${encodeURIComponent(p.id)}`) },
-      ...(p.moves ? [{ label: W.moveToGroup, run: () => openPlaces(p) }] : []),
-      { label: W.remove, run: () => remove(p) },
-    ]);
-
   async function signOut() {
     await ask("logout");
     signedOut();
@@ -351,10 +333,21 @@
   </div>
 {/snippet}
 
+  {#if picking && profiles}{@const p = picking}<ProfileIconPicker profile={p} icons={profiles.icons} pick={(icon) => void pickIcon(p, icon)} picked={(file) => void pickPicture(p, file)} close={() => (picking = null)} />{/if}
+  {#if placing}{@const pl = placing}<ProfilePlaces profile={pl.profile} places={pl.places} pick={(to) => void place(pl.profile, to)} close={() => (placing = null)} />{/if}
+
 {#if name === "Plugins" && (route.sub || !ui.wide)}
   <Plugins />
 {:else if name === "Servers" && route.sub}
-  <ProfileEdit id={route.sub} pick={(p) => (picking = p)} />
+  {@const editing = profiles?.list.find((p) => p.id === route.sub)}
+  {#key route.sub}
+    <ProfileEdit id={route.sub} pick={(p) => (picking = p)} move={editing?.moves ? () => void openPlaces(editing) : undefined}
+      editMember={(id) => (location.hash = `${href("settings", "Servers")}/${encodeURIComponent(id)}`)}
+      moveMember={(id, group) => {
+        const member = profiles?.saved.find((p) => p.id === id);
+        if (member) void place(member, { group, before: null });
+      }} />
+  {/key}
 {:else if name === "About" && route.sub}
   <Licences />
 {:else if ui.wide}
@@ -426,13 +419,15 @@
         {:else}
           <ProfileMark icon={p.icon} letter={p.letter} kind={p.kind} picture={p.picture} />
         {/if}
-        <button class="opens" disabled={p.on || p.unavailable} onclick={() => void open(p)}><span class="words"><span>{p.called || named(p)}</span>{#if p.unavailable}<span class="sub">{W.profileUnavailable}</span>{:else if detail(p)}<span class="sub">{detail(p)}</span>{/if}</span></button>
-        {#if p.on}<span class="in-use" title={W.inUse} aria-label={W.inUse}><Icon name="check" /></span>{/if}
+        <button class="opens" disabled={!profiles?.picks} onclick={() => (location.hash = `${href("settings", "Servers")}/${encodeURIComponent(p.id)}`)}><span class="words"><span>{p.called || named(p)}</span>{#if p.unavailable}<span class="sub">{W.profileUnavailable}</span>{:else if detail(p)}<span class="sub">{detail(p)}</span>{/if}</span></button>
+        {#if p.on}<span class="in-use">{W.inUse}</span>{/if}
         {#if isGroup(p)}
           {@const shut = folded.includes(p.id)}
           <button class="glyph fold" aria-label={shut ? W.showProfiles : W.hideProfiles} title={shut ? W.showProfiles : W.hideProfiles} aria-expanded={!shut} onclick={() => fold(p.id)}><Icon name={shut ? "nav-arrow-right" : "nav-arrow-down"} /></button>
         {/if}
-        {#if profiles?.picks}<button class="glyph" aria-label={W.more} title={W.more} onclick={(e) => menu(e, p)}><Icon name="more-horiz" /></button>{/if}
+        {#if profiles?.picks}
+          <button class="glyph" aria-label="{W.remove} · {named(p)}" title={W.remove} onclick={() => void remove(p)}><Icon name="trash" /></button>
+        {/if}
       </div>
     {/each}
     {#if profiles?.picks}<button class="group-row" id="add-profile-row" onclick={() => (adding = true)}><Icon name="plus" /><span class="words">{W.addProfile}</span></button>{/if}
@@ -473,8 +468,6 @@
     {/if}
   {/each}
   {#if adding}<AddProfile close={() => (adding = false)} added={() => ((adding = false), opened())} grouped={() => ((adding = false), ui.profilesRev++)} />{/if}
-  {#if picking && profiles}{@const p = picking}<ProfileIconPicker profile={p} icons={profiles.icons} pick={(icon) => void pickIcon(p, icon)} picked={(file) => void pickPicture(p, file)} close={() => (picking = null)} />{/if}
-  {#if placing}{@const pl = placing}<ProfilePlaces profile={pl.profile} places={pl.places} pick={(to) => void place(pl.profile, to)} close={() => (placing = null)} />{/if}
 {/snippet}
 
 {#snippet settingsPage()}
@@ -698,7 +691,7 @@
     margin-top: var(--gap-tight);
     scroll-margin-bottom: calc(var(--bar-h) + var(--gap-section) + env(safe-area-inset-bottom));
   }
-  /* A profile's row: its mark, its words, the check on the one in use and its menu; the hairline from where
+  /* A profile's row: its mark, its words, the check on the one in use and its trash button; the hairline from where
      its words start. A click anywhere else on it opens it. */
   .profile {
     padding-top: 10px;
@@ -720,7 +713,7 @@
     display: flex;
     text-align: left;
   }
-  /* The one in use opens nothing, and stays in ink. */
+  /* A guest can see these profiles but cannot edit them. */
   .opens:disabled {
     opacity: 1;
   }
@@ -778,12 +771,8 @@
     border-radius: 50%;
   }
   .in-use {
-    display: grid;
+    font-size: 13px;
     color: var(--accent);
-  }
-  .in-use :global(.icon) {
-    width: 20px;
-    height: 20px;
   }
   .off {
     opacity: 0.38;

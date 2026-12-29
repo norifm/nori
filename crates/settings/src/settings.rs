@@ -791,6 +791,9 @@ pub struct SavedServer {
     /// the profile is called where the plugin isn't ([`plugin_called`]).
     #[cfg_attr(feature = "ffi", uniffi(default))]
     pub provider_name: Option<String>,
+    /// A playback provider has no library of its own, even outside a group.
+    #[cfg_attr(feature = "ffi", uniffi(default))]
+    pub playback_provider: bool,
 }
 
 impl SavedServer {
@@ -1766,6 +1769,7 @@ pub fn server_from(v: &Value) -> Option<SavedServer> {
         hides_sources: kind == Some("group") && opt_bool(o, "hidesSources"),
         sync_off: opt_bool(o, "syncOff"),
         own_address: opt_bool(o, "ownAddress"),
+        playback_provider: opt_bool(o, "playbackProvider"),
         provider_name: o.get("providerName").and_then(Value::as_str).filter(|n| !n.is_empty()).map(String::from),
     })
 }
@@ -1790,10 +1794,10 @@ fn proxy_json(p: &SavedProxy) -> Value {
 }
 
 /// Every key [`server_from`] reads.
-pub const SERVER_KEYS: [&str; 30] = [
+pub const SERVER_KEYS: [&str; 31] = [
     "id", "kind", "name", "url", "altUrl", "user", "password", "apiKey", "legacyAuth", "headers", "allowSelfSigned", "clientCert", "clientCertPassword",
     "wifiOnly", "musicFolderIds", "musicFolderId", "altMaxBitRate", "icon", "picture", "ownPicture", "scrobbleOff", "scrobblers", "proxy", "folders",
-    "members", "playbackOnly", "hidesSources", "syncOff", "ownAddress", "providerName",
+    "members", "playbackOnly", "hidesSources", "syncOff", "ownAddress", "providerName", "playbackProvider",
 ];
 
 /// How the letter is stored for local files without a name, chosen over their folder.
@@ -1837,6 +1841,7 @@ pub fn server_json(s: &SavedServer) -> Value {
     if s.kind == ServerKind::Local && s.name.trim().is_empty() && s.icon == ProfileIcon::Letter {
         v["icon"] = CHOSEN_LETTER.into();
     }
+    if s.playback_provider { v["playbackProvider"] = true.into(); }
     if let Some(n) = &s.provider_name {
         v["providerName"] = n.as_str().into();
     }
@@ -2686,7 +2691,7 @@ pub struct ServerList {
 /// `profile` made active: it replaces the saved one with its id where that one stands, or is appended.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn servers_activated(list: ServerList, profile: SavedServer) -> ServerList {
-    let active_server_id = profile.id.clone();
+    let active_server_id = if profile.playback_provider { list.active_server_id } else { profile.id.clone() };
     let mut servers = list.servers;
     match servers.iter_mut().find(|s| s.id == profile.id) {
         Some(saved) => *saved = profile,
@@ -2712,14 +2717,21 @@ pub fn servers_updated(list: ServerList, profile: SavedServer) -> ServerList {
     ServerList { servers, ..list }
 }
 
-/// A profile or group removed, and from every group's members. Removing the active one activates the
-/// first one listed ([`profiles_listed`]), or none.
+/// Removing a profile can also leave the active group without a library.
+/// Preserve its settings and queue, but switch to the first available library.
+fn with_library(mut list: ServerList) -> ServerList {
+    if !list.servers.iter().any(|s| s.id == list.active_server_id && has_library(s, &list.servers)) {
+        list.active_server_id = library_profiles(list.servers.clone()).into_iter().next().map(|s| s.id).unwrap_or_default();
+    }
+    list
+}
+
+/// A profile or group removed, and from every group's members.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn servers_removed(list: ServerList, id: String) -> ServerList {
-    let was_active = list.active_server_id == id;
-    let servers: Vec<SavedServer> = list.servers.into_iter().filter(|s| s.id != id).map(|s| group_member_removed(s, id.clone())).collect();
-    let active_server_id = if was_active { profiles_listed(servers.clone()).first().map(|s| s.id.clone()).unwrap_or_default() } else { list.active_server_id };
-    ServerList { servers, active_server_id }
+    let servers = list.servers.into_iter().filter(|s| s.id != id).map(|s| group_member_removed(s, id.clone())).collect();
+    let after = ServerList { servers, ..list };
+    if after.active_server_id.is_empty() { after } else { with_library(after) }
 }
 
 /// Whether the profile in use plays from other profiles once the saved ones are `after`, not `before`:
@@ -2752,9 +2764,11 @@ pub fn group_members(servers: Vec<SavedServer>, group: SavedServer) -> Vec<Saved
 /// A group must always have a library, even when a member was deleted or has not synced here yet.
 pub fn playback_members(members: &[SavedServer], group: &SavedServer) -> Vec<String> {
     let mut ids = members.iter().filter(|m| !m.is_group()
-        && group.playback_only.contains(&m.id)).map(|m| m.id.clone()).collect::<Vec<_>>();
-    if !ids.is_empty() && ids.len() == members.len() {
-        ids.remove(0);
+        && (m.playback_provider || group.playback_only.contains(&m.id))).map(|m| m.id.clone()).collect::<Vec<_>>();
+    if ids.len() == members.len() {
+        if let Some(library) = members.iter().find(|m| !m.playback_provider) {
+            ids.retain(|id| id != &library.id);
+        }
     }
     ids
 }
@@ -2774,7 +2788,6 @@ pub struct PlaybackChoice {
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn group_playback_choices(servers: Vec<SavedServer>, group: SavedServer) -> Vec<PlaybackChoice> {
     let members = group_members(servers, group.clone());
-    if members.len() < 2 { return Vec::new() }
     let ids = playback_members(&members, &group);
     members.iter().map(|m| {
         let on = ids.contains(&m.id);
@@ -2782,7 +2795,7 @@ pub fn group_playback_choices(servers: Vec<SavedServer>, group: SavedServer) -> 
         let label = if label.is_empty() { plugin_called(m.clone()).unwrap_or_default() } else { label };
         PlaybackChoice {
             id: m.id.clone(), label, kind: m.kind.clone(), on,
-            enabled: on || members.len() > ids.len() + 1,
+            enabled: !m.playback_provider && (on || members.len() > ids.len() + 1),
         }
     }).collect()
 }
@@ -2892,7 +2905,7 @@ pub enum InUseAfter {
 /// removed, does to the profile open.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn in_use_after(before: ServerList, after: ServerList, id: String, gone: Vec<String>) -> InUseAfter {
-    if gone.contains(&before.active_server_id) {
+    if before.active_server_id != after.active_server_id || gone.contains(&before.active_server_id) {
         InUseAfter::Went
     } else if !in_use_remade(before.clone(), after) {
         InUseAfter::Same
@@ -2915,6 +2928,19 @@ pub fn group_member_removed(mut group: SavedServer, id: String) -> SavedServer {
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn profiles_listed(servers: Vec<SavedServer>) -> Vec<SavedServer> {
     servers.iter().filter(|s| s.is_group() || groups_of(&servers, &s.id).next().is_none()).cloned().collect()
+}
+
+/// The picker lists only profiles with a library. Settings keeps every row,
+/// including unattached playback providers and groups still being assembled.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn library_profiles(servers: Vec<SavedServer>) -> Vec<SavedServer> {
+    profiles_listed(servers.clone()).into_iter().filter(|s| has_library(s, &servers)).collect()
+}
+
+fn has_library(profile: &SavedServer, servers: &[SavedServer]) -> bool {
+    // A guest browses the host's library without local group members.
+    !profile.playback_provider && (!profile.is_group() || profile.api_key == nori_model::VISITOR_KEY
+        || servers.iter().any(|m| !m.is_group() && !m.playback_provider && profile.members.contains(&m.id)))
 }
 
 /// The group saved profile `id` is listed inside; None for a profile in no group, and for a group.
@@ -3011,7 +3037,8 @@ pub fn servers_profile_placed(list: ServerList, id: String, to: ProfilePlace, ag
     if set(empties) != set(agreed.clone()) {
         return None;
     }
-    Some(agreed.into_iter().fold(profile_moved(&list, &id, &to)?, servers_removed))
+    let after = agreed.into_iter().fold(profile_moved(&list, &id, &to)?, servers_removed);
+    Some(if after.active_server_id.is_empty() { after } else { with_library(after) })
 }
 
 /// `list` with a new group called `name` in saved profile `onto`'s place, holding `onto` and then `id`.
@@ -3080,8 +3107,11 @@ pub fn servers_restored(mut here: ServerList, mut backed: ServerList) -> ServerL
         servers[at].playback_only.retain(|m| kept.contains(m));
         servers[at].members = kept;
     }
-    let active_server_id = if servers.iter().any(|s| s.id == active_server_id) { active_server_id } else { profiles_listed(servers.clone()).first().map(|s| s.id.clone()).unwrap_or_default() };
-    ServerList { servers, active_server_id }
+    // Restore the selected group's session even if its members have yet to sync.
+    if servers.iter().any(|s| s.id == active_server_id && s.is_group() && s.members.is_empty()) {
+        return ServerList { servers, active_server_id };
+    }
+    with_library(ServerList { servers, active_server_id })
 }
 
 /// The id a backup's profile `id` has once restored beside the profiles `here`: that of the one here
@@ -3432,7 +3462,7 @@ mod tests {
             client_cert: "c".into(), client_cert_password: "d".into(), wifi_only: true, music_folder_ids: vec!["1".into()], alt_max_bit_rate: 96,
             proxy: Some(crate::proxy::SavedProxy { host: "proxy.lan".into(), port: 1081, login: Some(crate::proxy::ProxyLogin { user: "me".into(), password: "pw".into() }) }),
             icon: ProfileIcon::Think, picture: Some("p".into()), own_picture: None, scrobble_off: true, scrobblers: vec![SavedScrobbler { id: "s".into(), ..Default::default() }],
-            folders: vec!["/music".into()], members: Vec::new(), playback_only: Vec::new(), hides_sources: false, sync_off: true, own_address: true, provider_name: Some("Example".into()),
+            folders: vec!["/music".into()], members: Vec::new(), playback_only: Vec::new(), hides_sources: false, sync_off: true, own_address: true, provider_name: Some("Example".into()), playback_provider: true,
         };
         let group = SavedServer { id: "g".into(), kind: ServerKind::Group, icon: ProfileIcon::Picture, own_picture: Some("g-1.png".into()), members: vec!["a".into(), "b".into()], playback_only: vec!["b".into()], hides_sources: true, ..SavedServer::default() };
         let mut written: Vec<String> = Vec::new();
@@ -4009,6 +4039,36 @@ mod tests {
     }
 
     #[test]
+    fn a_playback_provider_can_be_managed_but_never_becomes_a_library() {
+        let music = profile("music");
+        let audio = SavedServer { playback_provider: true, ..profile("audio") };
+        let list = servers_signed_in(ServerList { servers: vec![music.clone()], active_server_id: "music".into() }, audio.clone(), SignIn::Added);
+        assert_eq!(list.active_server_id, "music");
+        assert_eq!(library_profiles(list.servers.clone()), std::slice::from_ref(&music));
+        assert_eq!(profile_rows(&list.servers, &[]).len(), 2);
+        let mut g = group("g", &["audio", "music"]);
+        g.playback_only.push(music.id.clone());
+        let all = vec![audio.clone(), music, g.clone()];
+        assert_eq!(library_profiles(all.clone()), std::slice::from_ref(&g));
+        let choices = group_playback_choices(all, g.clone());
+        assert_eq!(choices.iter().map(|c| (c.on, c.enabled)).collect::<Vec<_>>(), [(true, false), (false, false)]);
+        assert!(library_profiles(vec![g, audio]).is_empty());
+    }
+
+    #[test]
+    fn a_group_left_with_only_a_playback_provider_stays_editable_but_leaves_the_picker() {
+        let audio = SavedServer { playback_provider: true, ..profile("audio") };
+        let list = ServerList { active_server_id: "g".into(), servers: vec![group("g", &["audio", "music"]), audio, profile("music")] };
+        let placed = servers_profile_placed(list.clone(), "music".into(), ProfilePlace::Alone { before: None }, vec![]).unwrap();
+        assert_eq!(placed.active_server_id, "music");
+        assert_eq!(in_use_after(list.clone(), placed, "music".into(), vec![]), InUseAfter::Went);
+        let removed = servers_removed(list, "music".into());
+        assert_eq!(removed.active_server_id, "");
+        assert_eq!(removed.servers[0].members, ["audio"]);
+        assert!(library_profiles(removed.servers).is_empty());
+    }
+
+    #[test]
     fn playback_only_is_scoped_to_the_group_and_always_leaves_a_library() {
         let local = SavedServer { kind: ServerKind::Local, ..profile("files") };
         let list = ServerList { active_server_id: "g".into(), servers: vec![group("g", &["n", "files"]), profile("n"), local] };
@@ -4027,6 +4087,9 @@ mod tests {
         assert_eq!(servers_playback_only(changed.clone(), "g".into(), "files".into(), false), Some(list));
         let one = servers_removed(changed, "n".into());
         assert!(playback_members(&one.servers[1..], &one.servers[0]).is_empty());
+        let choices = group_playback_choices(one.servers.clone(), one.servers[0].clone());
+        assert_eq!(choices.len(), 1);
+        assert!(!choices[0].on && !choices[0].enabled);
     }
 
     /// `server` reaches the open profile's addresses, and for a group its members', none left empty.

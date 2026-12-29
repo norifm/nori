@@ -5801,10 +5801,10 @@ fn a_group_menu_switches_its_sources() {
     a.go(View::Settings);
     a.settings.set_facts(crate::settings_view::Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() });
     select_row(&mut a, |r| matches!(r, Row::Server { id, .. } if id == "g"));
-    key(&mut a, KeyCode::Char('m'));
+    key(&mut a, KeyCode::Enter);
     let s = draw(&mut a, 140, 40);
     dump("group", &s);
-    assert!(s.contains("Show sources · off"), "{s}");
+    assert!(s.contains("Show source badges · off"), "{s}");
     a.cmds.clear();
     pick(&mut a, "on");
     assert_eq!(a.cmds.pop(), Some(Cmd::SourcesShown("g".into(), true)));
@@ -5812,7 +5812,7 @@ fn a_group_menu_switches_its_sources() {
     pick(&mut a, "playback");
     let s = draw(&mut a, 140, 40);
     dump("playback-only", &s);
-    assert!(s.contains("Local Music · off") && s.contains("Playback only"), "{s}");
+    assert!(s.contains("Local Music · Library and playback") && s.contains("Profile roles"), "{s}");
     pick(&mut a, "on:b");
     assert_eq!(a.cmds.pop(), Some(Cmd::PlaybackOnly { group: "g".into(), member: "b".into(), on: true }));
     a.prefs.servers[0].playback_only.push("b".into());

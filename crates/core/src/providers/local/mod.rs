@@ -1354,7 +1354,7 @@ mod tests {
         assert!(!kinds.providers().iter().any(|p| p.kind == ServerKind::Local));
         let new = SavedServer { kind: ServerKind::Local, ..Default::default() };
         assert!(!kinds.server_ready(new.clone()));
-        for (files, saved_form) in [(Arc::new(Computer) as Arc<dyn Files>, vec![FormField::Folders]), (Arc::new(nori_local::Disk::device("/m".into())), vec![])] {
+        for (files, saved_form) in [(Arc::new(Computer) as Arc<dyn Files>, vec![FormField::Name, FormField::Folders]), (Arc::new(nori_local::Disk::device("/m".into())), vec![FormField::Name])] {
             let kinds = Kinds::builtin();
             kinds.set_files(files);
             let info = kinds.providers().into_iter().find(|p| p.kind == ServerKind::Local).unwrap();

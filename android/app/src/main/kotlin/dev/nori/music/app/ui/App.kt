@@ -911,6 +911,7 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
             LaunchedEffect(settings) { settings.profilesUnsaved.collect { actions.tell(it) } }
         }
         }
+        PairingHost(settings)
         StandingNotice(settings, noticeRoom)
     }
 }

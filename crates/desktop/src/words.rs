@@ -207,7 +207,7 @@ pub fn allow() -> &'static str {
 // A profile's Edit page, under its form: its account, and where its plays go.
 /// What a group is, under its name's field.
 pub fn new_group_how() -> &'static str {
-    tr("A group combines the libraries of the profiles in it. To add a profile, drag it onto the group in Profiles.")
+    tr("Open the group to add profiles, or drag them onto it in Settings.")
 }
 
 pub fn create_group() -> &'static str {
@@ -493,6 +493,30 @@ pub fn picture_error(e: nori_covers::PictureError) -> &'static str {
 pub fn remove_profile(name: &str, synced: bool) -> (String, &'static str) {
     let note = if synced { tr("It’s removed from all your devices.") } else { tr("What nori keeps for it on this computer goes with it.") };
     (tr("Remove {name}?").replace("{name}", name), note)
+}
+
+/// Asks before group `name` is removed; its members are kept.
+pub fn remove_group(name: &str, synced: bool) -> (String, &'static str) {
+    let note = if synced { tr("This group will be removed from all your devices. Its profiles will stay in nori.") } else { tr("The profiles will stay in nori. The group’s queue and mixes will be deleted.") };
+    (tr("Remove {name}?").replace("{name}", name), note)
+}
+
+/// The dialog asking which library playback-only profile `name` plays for.
+pub fn use_with(name: &str) -> String {
+    tr("Use {name} with").replace("{name}", name)
+}
+
+/// Playback-only profile `name` has no library here to play for.
+pub fn needs_library(name: &str) -> String {
+    tr("Add a library to use {name}").replace("{name}", name)
+}
+
+pub fn add_profile() -> &'static str {
+    tr("Add profile")
+}
+
+pub fn not_now() -> &'static str {
+    tr("Not now")
 }
 
 /// Asks before removing `name`.
@@ -1559,8 +1583,22 @@ pub fn playlist_failed(e: &str) -> String {
     tr("The playlist could not be changed: {e}").replace("{e}", e)
 }
 
-/// Everything the server said about one file, in the order the details sheet shows it, blanks left out
-/// (as Android's `Say.trackInfo`).
+pub fn recording_details(info: nori_core::RecordingInfo, kinds: &nori_core::providers::Kinds) -> Vec<(&'static str, String)> {
+    use nori_core::RecordingFallback;
+    let label = if info.label.is_empty() { provider_of(kinds, &info.kind).name } else { info.label };
+    let mut rows = vec![(tr("Playing from"), label)];
+    if let Some(reason) = info.fallback {
+        let why = match reason {
+            RecordingFallback::NoMatch => tr("No matching recording"),
+            RecordingFallback::TimedOut => tr("Search timed out"),
+            RecordingFallback::Unavailable => tr("Playback source unavailable"),
+        };
+        rows.push((tr("Why the original?"), why.into()));
+    }
+    rows
+}
+
+/// The file details shown by Android's `Say.trackInfo`, leaving out empty fields.
 pub fn details(s: &nori_core::Song) -> Vec<(&'static str, String)> {
     use nori_core::numbers::{fixed, megabytes};
     let join = |parts: Vec<String>, by: &str| parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(by);
@@ -2966,6 +3004,7 @@ mod tests {
         assert_eq!(leaves_group("Pixel 8", 2), "Pixel 8 will stop syncing with its 2 other devices.");
         assert_eq!(sync_event(&nori_core::sync::SyncEvent::NewDevice { name: "Pixel 8".into() }), "New device paired: Pixel 8");
         assert_eq!(other_account(Some("Ann")), "This profile syncs with Ann. Sign in to that account.");
+        assert_eq!(remove_group("Home", false).1, "The profiles will stay in nori. The group’s queue and mixes will be deleted.");
         assert_eq!(remove_profile("Home", false).1, "What nori keeps for it on this computer goes with it.");
     }
 

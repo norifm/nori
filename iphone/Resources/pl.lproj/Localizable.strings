@@ -35,6 +35,7 @@
 "%@ is on %@, so it takes only songs from there" = "%@ jest na %@, więc przyjmuje tylko utwory stamtąd";
 "%@ key" = "Klucz %@";
 "%@ left" = "Zostało %@";
+"%@ needs a library" = "%@ wymaga biblioteki";
 "%@ s" = "%@ s";
 "%@ stopped syncing with this iPhone." = "%@ przestało synchronizować się z tym iPhone’em.";
 "%@ unpaired this iPhone." = "%@ odłączyło tego iPhone’a.";
@@ -76,7 +77,6 @@
 "96 kHz" = "96 kHz";
 "A day" = "Dzień";
 "A few albums from your library, shuffled when you want." = "Kilka albumów z biblioteki, przetasowanych na życzenie.";
-"A group combines the libraries of the profiles in it. To add a profile, drag it onto the group in Profiles." = "Grupa łączy biblioteki profili w niej. Aby dodać profil, przeciągnij go na grupę w Profilach.";
 "A guest needs this library’s plugin to listen" = "Gość potrzebuje wtyczki tej biblioteki, aby słuchać";
 "A jam on your own network can’t move to another device." = "Sesji Jam w twojej sieci nie można przenieść na inne urządzenie.";
 "A month" = "Miesiąc";
@@ -112,6 +112,7 @@
 "Add a scrobbler" = "Dodaj scrobbler";
 "Add albums" = "Dodaj albumy";
 "Add band" = "Dodaj pasmo";
+"Add existing profile" = "Dodaj istniejący profil";
 "Add group" = "Dodaj grupę";
 "Add key" = "Dodaj klucz";
 "Add one in Settings → Profiles." = "Dodaj go w Ustawienia → Profile.";
@@ -578,6 +579,7 @@
 "Keep" = "Zachowaj";
 "Keep albums gapless" = "Albumy bez przerw";
 "Keep an encrypted copy" = "Przechowuj zaszyfrowaną kopię";
+"Keep at least one library" = "Grupa musi mieć co najmniej jedną bibliotekę";
 "Keep both" = "Zachowaj oba";
 "Keep editing" = "Edytuj dalej";
 "Keep going" = "Kontynuuj";
@@ -675,6 +677,7 @@
 "Makes the stereo image wider." = "Poszerza panoramę stereo.";
 "Manage devices" = "Zarządzaj urządzeniami";
 "Manage profiles" = "Zarządzaj profilami";
+"Mark covers with the profile each song comes from." = "Oznaczaj okładki ikoną profilu, z którego pochodzi utwór.";
 "Match all" = "Wszystkie";
 "Match any" = "Dowolny";
 "Matched against the synced library: sync it in Settings so every song can be found." = "Dopasowywane do zsynchronizowanej biblioteki: zsynchronizuj ją w Ustawieniach, by znaleźć każdy utwór.";
@@ -701,6 +704,7 @@
 "Most plays on %1$@" = "Najwięcej słuchasz %1$@";
 "Motion" = "Ruch";
 "Move down" = "W dół";
+"Move out of group" = "Przenieś poza grupę";
 "Move to group" = "Przenieś do grupy";
 "Move up" = "W górę";
 "Music on your Jellyfin server" = "Muzyka z Twojego serwera Jellyfin";
@@ -754,10 +758,12 @@
 "No folders" = "Brak folderów";
 "No genres" = "Brak gatunków";
 "No group" = "Bez grupy";
+"No library yet" = "Brak biblioteki";
 "No license text to reproduce." = "Brak tekstu licencji do pokazania.";
 "No limit" = "Bez limitu";
 "No lyrics" = "Brak tekstu";
 "No lyrics for this song" = "Brak tekstu dla tego utworu";
+"No matching recording" = "Nie znaleziono pasującego nagrania";
 "No mixing" = "Bez miksowania";
 "No mixing between songs of the same album" = "Bez miksowania utworów z tego samego albumu";
 "No new songs to download." = "Brak nowych utworów do pobrania.";
@@ -790,6 +796,7 @@
 "Not compressing now" = "Teraz bez kompresji";
 "Not found" = "Nie znaleziono";
 "Not found on %@. Use the same server on both." = "Nie znaleziono na %@. Użyj tego samego serwera na obu.";
+"Not now" = "Nie teraz";
 "Not over mobile data." = "Nie przez sieć komórkową.";
 "Not paired" = "Nie sparowano";
 "Not playing here" = "Bez dźwięku na tym urządzeniu";
@@ -851,6 +858,7 @@
 "Open source" = "Otwarty kod źródłowy";
 "Open source libraries, fonts and data, and their terms" = "Biblioteki open source, czcionki i dane oraz ich licencje";
 "Open the developer tools: press F12, or right-click the page and choose Inspect. Then open the Network tab." = "Otwórz narzędzia deweloperskie: naciśnij F12 albo kliknij stronę prawym przyciskiem i wybierz Zbadaj. Potem otwórz kartę Sieć.";
+"Open the group to add profiles, or drag them onto it in Settings." = "Otwórz grupę, aby dodać profile, lub przeciągnij je na grupę w ustawieniach.";
 "Open the page in a browser where you’re signed in to %1$@, check the code, and allow nori." = "Otwórz stronę w przeglądarce, w której jesteś zalogowany do %1$@, sprawdź kod i zezwól nori.";
 "Open this Jam in the nori app" = "Otwórz ten Jam w aplikacji nori";
 "Open, written and timed by listeners. Many songs word by word." = "Otwarte, pisane i synchronizowane przez słuchaczy. Wiele utworów słowo po słowie.";
@@ -896,7 +904,6 @@
 "Play" = "Odtwórz";
 "Play downloads when offline" = "Odtwarzaj pobrane utwory offline";
 "Play from search" = "Znajdź i odtwórz";
-"Play matching songs from these sources without showing them in Home, Library or Search." = "Odtwarzaj pasujące utwory z tych źródeł, nie pokazując ich na ekranie głównym, w bibliotece ani w wynikach wyszukiwania.";
 "Play music as a music source" = "Udostępnianie muzyki do odtwarzania";
 "Play next" = "Odtwórz następny";
 "Play on" = "Odtwarzaj na";
@@ -904,11 +911,13 @@
 "Play original" = "Odtwórz oryginał";
 "Playback" = "Odtwarzanie";
 "Playback only" = "Tylko odtwarzanie";
+"Playback source unavailable" = "Źródło odtwarzania jest niedostępne";
 "Played" = "Odtwarzane";
 "Player" = "Odtwarzacz";
 "Playing %@" = "Gra %@";
 "Playing Here" = "Gra tutaj";
 "Playing downloads until you’re online" = "Gra z pobranych do powrotu sieci";
+"Playing from" = "Źródło odtwarzania";
 "Playing next" = "Zagra jako następny";
 "Playing now" = "Teraz gra";
 "Playing on" = "Gra na";
@@ -927,6 +936,7 @@
 "Plays go to each one that’s on, whatever this profile plays from" = "Odtworzenia trafiają do każdego włączonego, niezależnie od źródła profilu";
 "Plays go to each one that’s on, whatever this profile plays from." = "Odtworzenia trafiają do każdego włączonego, niezależnie od źródła profilu.";
 "Plays it next" = "Gra jako następny";
+"Plays matching songs without adding them to your library." = "Odtwarza pasujące utwory bez dodawania ich do biblioteki.";
 "Plays on the server" = "Odtworzenia na serwerze";
 "Plays only that song" = "Odtwarza tylko ten utwór";
 "Plays or pauses the music in nori." = "Odtwarza lub wstrzymuje muzykę w nori.";
@@ -1047,6 +1057,7 @@
 "Save as playlist" = "Zapisz jako playlistę";
 "Save current settings as a profile" = "Zapisz jako profil";
 "Save data" = "Oszczędzaj dane";
+"Save name" = "Zapisz nazwę";
 "Save these settings" = "Zapisz te ustawienia";
 "Saved profile" = "Zapisany profil";
 "Scan a code" = "Zeskanuj kod";
@@ -1060,6 +1071,7 @@
 "Search %lld headphones" = "Szukaj wśród %lld słuchawek";
 "Search plugins" = "Szukaj wtyczek";
 "Search settings" = "Szukaj w ustawieniach";
+"Search timed out" = "Upłynął czas wyszukiwania";
 "Search your library" = "Przeszukiwać bibliotekę";
 "Searches your library in nori and plays the best match." = "Przeszukuje bibliotekę w nori i odtwarza najlepszy wynik.";
 "Season" = "Pora roku";
@@ -1096,9 +1108,10 @@
 "Shares the app's log of the last day, what is playing and the settings you changed, to attach to an issue" = "Udostępnia dziennik aplikacji z ostatniego dnia, to, co gra, i zmienione ustawienia, do dołączenia do zgłoszenia";
 "Show all" = "Pokaż wszystko";
 "Show current song" = "Pokaż bieżący utwór";
+"Show in library" = "Pokaż w bibliotece";
 "Show less" = "Pokaż mniej";
 "Show profiles" = "Pokaż profile";
-"Show sources" = "Pokaż źródła";
+"Show source badges" = "Pokaż ikony źródeł";
 "Show to people nearby" = "Pokaż osobom w pobliżu";
 "Show translations" = "Pokazuj tłumaczenia";
 "Shuffle" = "Losowo";
@@ -1257,6 +1270,7 @@
 "The plugin could not complete the action." = "Wtyczka nie mogła wykonać akcji.";
 "The plugin is unavailable." = "Wtyczka jest niedostępna.";
 "The plugin’s signature doesn’t match its author’s." = "Podpis wtyczki nie zgadza się z podpisem autora.";
+"The profiles will stay in nori. The group’s queue and mixes will be deleted." = "Profile pozostaną w nori. Kolejka i miksy grupy zostaną usunięte.";
 "The proxy could not reach the server. Check the server's address." = "Proxy nie mogło połączyć się z serwerem. Sprawdź adres serwera.";
 "The proxy did not accept the login. Check its user and password." = "Proxy nie przyjęło logowania. Sprawdź użytkownika i hasło.";
 "The proxy is host:port, SOCKS5 only. Its login goes in its user and password fields." = "Proxy to host:port, tylko SOCKS5. Login wpisz w pola użytkownika i hasła.";
@@ -1398,10 +1412,13 @@
 "Updates waiting in Settings › Plugins: %1$@" = "Aktualizacje czekają w Ustawienia → Wtyczki: %1$@";
 "Updating…" = "Aktualizowanie…";
 "Upright" = "Pionowo";
+"Use %@ with" = "Połącz %@ z";
 "Use a sync server" = "Użyj serwera synchronizacji";
 "Use floating point when supported." = "Używaj liczb zmiennoprzecinkowych, jeśli urządzenie je obsługuje.";
+"Use for playback only" = "Używaj tylko do odtwarzania";
 "Use the other" = "Użyj drugiej";
 "Use this address on all devices?" = "Używać tego adresu na wszystkich urządzeniach?";
+"Use with a library" = "Połącz z biblioteką";
 "Use your own sync server" = "Użyj własnego serwera synchronizacji";
 "Use your server's API as you" = "Używać API serwera w twoim imieniu";
 "Used for %1$@" = "Używany dla: %1$@";
@@ -1411,6 +1428,7 @@
 "User token" = "Token użytkownika";
 "Uses a matching AutoEQ curve when one is known" = "Używa pasującej krzywej AutoEQ, gdy jest znana";
 "Uses more battery while songs are measured" = "Zużywa więcej baterii podczas analizy utworów";
+"Using %1$@ with %2$@" = "Połączono %1$@ z %2$@";
 "Using AutoEQ for %1$@" = "Włączono AutoEQ dla %1$@";
 "Value" = "Wartość";
 "Version" = "Wersja";
@@ -1453,6 +1471,7 @@
 "While lyrics are shown and music plays" = "Gdy widać tekst i gra muzyka";
 "Who can join" = "Kto może dołączyć";
 "Whole-library downloads are unavailable for this profile." = "Na tym profilu nie można pobrać całej biblioteki.";
+"Why the original?" = "Dlaczego oryginał?";
 "Wi-Fi only" = "Tylko Wi-Fi";
 "Wide" = "Szeroki";
 "Wider" = "Szersze";

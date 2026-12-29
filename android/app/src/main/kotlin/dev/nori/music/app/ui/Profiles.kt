@@ -48,7 +48,6 @@ import dev.nori.music.ffi.settings.ProfilePlace
 import dev.nori.music.ffi.settings.profileIcons
 import dev.nori.music.ffi.settings.profileLetter
 import dev.nori.music.ffi.settings.profileWithIcon
-import dev.nori.music.ffi.settings.profilesListed
 import dev.nori.music.ffi.profilePicture
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
@@ -229,7 +228,7 @@ private fun ProfileSwitcher(vm: SettingsViewModel, open: Boolean, onDismiss: () 
             SheetTitle(say.profiles)
             GroupCard {
                 // The groups and the profiles in no group; a group's members are listed on the profiles page.
-                val shown = remember(prefs.servers) { profilesListed(prefs.servers) }
+                val shown by vm.libraryProfiles.collectAsStateWithLifecycle(emptyList())
                 shown.forEachIndexed { i, profile ->
                     val active = profile.id == prefs.activeServerId
                     ProfileLine(vm, profile, active, divider = i < shown.lastIndex, Modifier.testTag("profile-${profile.id}")) {
@@ -298,6 +297,114 @@ fun ProfileLine(
 private val PROFILE_MARK = 40.dp
 
 /**
+ * The library or group a playback-only profile plays for, asked in a sheet once it is added and again from its
+ * page: one tap pairs it. With no library saved it leads to adding one, then offers it.
+ */
+@Composable
+fun PairingHost(vm: SettingsViewModel) {
+    val pairing by vm.pairing.collectAsStateWithLifecycle()
+    val welcome by vm.welcome.collectAsStateWithLifecycle()
+    var adding by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    NoriDialog(adding, { adding = false }, DialogStyle.Page) { LoginScreen(vm) { adding = false } }
+    // The welcome has other sources to sign in to first: one of them may be the library.
+    val busy = welcome.page == dev.nori.music.ffi.WelcomePage.SigningIn && dev.nori.music.ffi.welcomeOne(welcome) == null
+    NoriSheet(pairing.takeUnless { adding || busy }, { vm.askPairing(null) }) { (profile, targets) ->
+        Column(Modifier.windowInsetsPadding(gestureBarRoom).verticalScroll(rememberScrollState()).testTag("pairing")) {
+            SheetTitle(say.pairTitle(profileLabel(vm, profile)))
+            if (targets.isEmpty()) Text(
+                say.pairNoLibrary, Modifier.padding(horizontal = Space.gutter).padding(bottom = 10.dp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            GroupCard {
+                targets.forEachIndexed { i, target ->
+                    val name = profileLabel(vm, target)
+                    ProfileLine(vm, target, active = false, divider = i < targets.lastIndex, Modifier.testTag("pair-${target.id}")) { vm.pair(profile.id, target.id, name) }
+                }
+                if (targets.isEmpty()) GroupRow(say.addProfile, { vm.openLogin(null); adding = true }, Modifier.testTag("pair-add-library"), icon = Iconoir.Plus, divider = false)
+            }
+            GroupCard(Modifier.padding(top = 8.dp)) {
+                GroupRow(say.notNow, { vm.askPairing(null) }, Modifier.testTag("pair-skip"), divider = false)
+            }
+        }
+    }
+}
+
+/**
+ * The profiles in group [group]: those whose music it shows, then those that only play it, each with what can
+ * be changed about it behind its ⋯ (or a tap), then adding saved ones. Every change is kept at once.
+ */
+@Composable
+fun GroupProfiles(vm: SettingsViewModel, group: String) {
+    val prefs by vm.prefs.collectAsStateWithLifecycle()
+    val choices by remember(vm, group) { vm.playbackChoices(group) }.collectAsStateWithLifecycle(null)
+    val candidates by remember(vm, group) { vm.groupCandidates(group) }.collectAsStateWithLifecycle(emptyList())
+    var asking by remember { mutableStateOf<ProfileMove?>(null) }
+    ProfileMoveAsk(vm, asking) { asking = it }
+    var adding by remember { mutableStateOf(false) }
+    NoriSheet(adding && candidates.isNotEmpty(), { adding = false }) {
+        Column(Modifier.windowInsetsPadding(gestureBarRoom).verticalScroll(rememberScrollState())) {
+            SheetTitle(say.addProfiles)
+            GroupCard {
+                candidates.forEachIndexed { i, profile ->
+                    androidx.compose.runtime.key(profile.id) {
+                        ProfileLine(
+                            vm, profile, active = false, divider = i < candidates.lastIndex, Modifier.testTag("group-add-${profile.id}"),
+                            trailing = { Icon(Iconoir.Plus, null, Modifier.padding(horizontal = 10.dp).size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+                        ) {
+                            // The last one added has nothing left to choose.
+                            if (candidates.size == 1) adding = false
+                            asking = profileMove(vm, profile.id, ProfilePlace.Group(group, null))
+                        }
+                    }
+                }
+            }
+        }
+    }
+    val (playing, library) = (choices ?: return).partition { it.on }
+    val members = remember(prefs.servers, group) {
+        prefs.servers.firstOrNull { it.id == group }?.let { dev.nori.music.ffi.settings.groupMembers(prefs.servers, it) }.orEmpty()
+    }
+    @Composable
+    fun Members(shown: List<dev.nori.music.ffi.settings.PlaybackChoice>) = shown.forEachIndexed { i, choice ->
+        val profile = members.firstOrNull { it.id == choice.id } ?: return@forEachIndexed
+        androidx.compose.runtime.key(choice.id) {
+            var open by remember { mutableStateOf(false) }
+            val out = remember(prefs.servers, choice.id) { vm.profilePlaces(choice.id).firstOrNull { it is ProfilePlace.Alone } }
+            val under = remember(members, profile) { dev.nori.music.ffi.settings.memberUnder(members, profile) }
+            ProfileLine(
+                vm, profile, active = false, divider = i < shown.lastIndex, Modifier.testTag("member-${choice.id}"),
+                called = choice.label.ifBlank { providerWords(vm, profile).name },
+                detail = when (under) {
+                    is dev.nori.music.ffi.settings.MemberUnder.Text -> under.text
+                    dev.nori.music.ffi.settings.MemberUnder.Nothing -> ""
+                    dev.nori.music.ffi.settings.MemberUnder.NoUser -> null
+                },
+                trailing = {
+                    Box {
+                        GlyphButton(Iconoir.MoreHoriz, say.more, Modifier.testTag("member-more-${choice.id}"), quiet = true) { open = true }
+                        NoriPopover(open, { open = false }) {
+                            if (choice.enabled) PopoverItem(if (choice.on) say.showInLibrary else say.useForPlayback) { open = false; vm.playbackOnly(group, choice.id, !choice.on) }
+                            if (out != null) PopoverItem(say.moveOutOfGroup) { open = false; asking = profileMove(vm, choice.id, out) }
+                        }
+                    }
+                },
+            ) { open = true }
+        }
+    }
+    GroupLabel(say.library)
+    GroupCard(Modifier.testTag("group-library")) {
+        if (library.isEmpty()) GroupRow(say.groupNoLibrary, divider = false) else Members(library)
+    }
+    if (playing.isNotEmpty()) {
+        GroupLabel(say.playbackOnly)
+        GroupCard(Modifier.testTag("group-playback")) { Members(playing) }
+    }
+    if (candidates.isNotEmpty()) GroupCard(Modifier.padding(top = 12.dp)) {
+        GroupRow(say.addProfiles, { adding = true }, Modifier.testTag("group-add"), icon = Iconoir.Plus, divider = false)
+    }
+}
+
+/**
  * Where saved profile [profile] can move, in a sheet (the core's `profile_places`): each group it is not in,
  * then No group while it is in one. A move that leaves a group without members asks first to remove it
  * ([ProfileMoveAsk]).
@@ -350,7 +457,7 @@ fun ProfileMoveAsk(vm: SettingsViewModel, move: ProfileMove?, onAsk: (ProfileMov
     NoriDialog(move, { onAsk(null) }) { m ->
         AlertCard(
             title = { Text(say.removeProfileTitle(m.emptied.map { profileLabel(vm, it) }.joinToString(", "))) },
-            text = { Text(say.removeProfileText) },
+            text = { Text(say.removeGroupText) },
             confirmButton = {
                 TextAction(say.remove, {
                     onAsk(null)

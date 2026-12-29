@@ -862,14 +862,15 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
                 if (addOn(dev.nori.music.ffi.AddEvent.Send(ready, afterAdding.takeIf { adds })) !is dev.nori.music.ffi.AddDo.Send) return@launch
                 // A saved profile's form is saved over it.
                 val how = if (editingSaved) dev.nori.music.ffi.settings.SignIn.EDITED else dev.nori.music.ffi.settings.SignIn.ADDED
-                nori.login(profile, how)
+                val accepted = nori.login(profile, how)
                 val opened = addOn(dev.nori.music.ffi.AddEvent.Accepted) as? dev.nori.music.ffi.AddDo.Open
-                val added = opened?.added
+                val added = opened?.added?.takeUnless { accepted.playbackProvider }
                 // A new profile, in use now: the account shown so far was the last one's.
                 if (added != null) _account.value = AccountUi()
                 nori.signInDue(added)?.let(::signInOn)
                 if (_welcome.value.page == dev.nori.music.ffi.WelcomePage.SigningIn) welcomeOn(dev.nori.music.ffi.WelcomeEvent.Added(profile.kind))
                 _added.tryEmit(Unit)
+                if (adds && accepted.playbackProvider) _pairing.value = accepted.id
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -898,6 +899,36 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     /** Saved profile or group [id] put at [to] when it empties the groups [agreed] ([placeEmpties]), which are removed; [unmoved] when nothing moved. */
     fun placeProfile(id: String, to: ProfilePlace, agreed: List<String>, unmoved: () -> Unit = {}) = profilesChange {
         if (!nori.profilePlaced(id, to, agreed)) unmoved()
+    }
+
+    /** The saved profiles that can join group [group] (the core's `group_candidates`). */
+    fun groupCandidates(group: String) = prefs.map { it.servers }.distinctUntilChanged().map {
+        dev.nori.music.ffi.groupCandidates(nori.plugins.kinds.profileRoles(it), group)
+    }.flowOn(Dispatchers.IO)
+
+    /** Whether saved profile [id] only plays and is in no group: it can be paired with a library. */
+    fun unpaired(id: String) = prefs.map { it.servers }.distinctUntilChanged().map { servers ->
+        servers.none { id in it.members } && nori.plugins.kinds.profileRoles(servers).any { it.id == id && it.playbackProvider }
+    }.distinctUntilChanged().flowOn(Dispatchers.IO)
+
+    /** A playback-only profile and the libraries and groups it can play for, the one in use first; none until one is added. */
+    data class Pairing(val profile: SavedServer, val targets: List<SavedServer>)
+
+    private val _pairing = MutableStateFlow<String?>(null)
+    /** The profile asked about ([askPairing]), until it is paired or put off. */
+    val pairing: StateFlow<Pairing?> = combine(_pairing, prefs.map { it.serverList() }.distinctUntilChanged()) { id, list ->
+        val profile = id?.let { list.servers.firstOrNull { s -> s.id == id } } ?: return@combine null
+        Pairing(profile, dev.nori.music.ffi.playbackTargets(nori.plugins.kinds.profileRoles(list.servers), id, list.activeServerId))
+    }.flowOn(Dispatchers.IO).stateIn(viewModelScope, SharingStarted.WhileSubscribed(), null)
+
+    /** Asks which library playback-only profile [id] plays for; null stops asking. */
+    fun askPairing(id: String?) { _pairing.value = id }
+
+    /** Profile [id] paired with [target], a new group called [name] when that is a library in none. */
+    fun pair(id: String, target: String, name: String) {
+        // Closed at once: a second tap must not pair it again.
+        askPairing(null)
+        profilesChange { if (!nori.playbackPaired(id, target, name)) askPairing(id) }
     }
 
     private val _profilesUnsaved = kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 1)
@@ -1025,9 +1056,13 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     /** Group [profile]'s items showing the member each comes from, or not. */
     fun showSources(profile: SavedServer, on: Boolean) = nori.showSources(profile, on)
 
+    val libraryProfiles = prefs.map { it.servers }.distinctUntilChanged().map {
+        dev.nori.music.ffi.settings.libraryProfiles(nori.plugins.kinds.profileRoles(it))
+    }.flowOn(Dispatchers.IO)
+
     fun playbackChoices(group: String) = prefs.map { it.servers }.distinctUntilChanged().map { servers ->
         val saved = servers.firstOrNull { it.id == group }
-        if (saved == null) emptyList() else dev.nori.music.ffi.settings.groupPlaybackChoices(servers, saved)
+        if (saved == null) emptyList() else dev.nori.music.ffi.settings.groupPlaybackChoices(nori.plugins.kinds.profileRoles(servers), saved)
     }.flowOn(Dispatchers.Default)
 
     fun playbackOnly(group: String, member: String, on: Boolean) = nori.sourcesChanged { list ->

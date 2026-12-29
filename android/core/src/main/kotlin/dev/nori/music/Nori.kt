@@ -495,7 +495,7 @@ class Nori private constructor(private val context: Context) {
             http.configure(old)
             throw e
         }
-        if (how == dev.nori.music.ffi.settings.SignIn.ADDED) {
+        if (how == dev.nori.music.ffi.settings.SignIn.ADDED && !checked.playbackProvider) {
             val accepted = dev.nori.music.ffi.settings.checkedProfileLooks(settings.value.servers, checked)
             activateProfile(accepted, save = true)
             return@withContext accepted
@@ -586,14 +586,31 @@ class Nori private constructor(private val context: Context) {
     }
 
     /**
-     * The saved profiles [gone] went from [before], written: the session open on one closes, what they kept
-     * is forgotten, and the profile in use opens again where it plays from other profiles now.
+     * Playback-only profile [id] plays for library or group [target] from now on; a library in no group gets
+     * a new one called [name], in use at once where the library was. Whether it was paired; throws the core's
+     * CoreException when it couldn't be saved.
+     */
+    suspend fun playbackPaired(id: String, target: String, name: String): Boolean {
+        withContext(Dispatchers.Main.immediate) {
+            if (settings.value.server?.kind != ServerKind.Group) {
+                dev.nori.music.playback.PlaybackService.keepBeforePairing?.invoke(target)
+            }
+        }
+        val before = withContext(Dispatchers.IO) { settings.playbackPaired(id, target, name) } ?: return false
+        profilesGone(before, emptyList())
+        return true
+    }
+
+    /**
+     * The saved profiles changed from [before], written, and [gone] went: the session open closes when
+     * another profile is in use now (its own went, lost its last library, or was grouped), what those gone
+     * kept is forgotten, and the profile in use opens again where it plays from other profiles now.
      */
     private fun profilesGone(before: dev.nori.music.ffi.settings.ServerList, gone: List<String>) {
-        val wasActive = before.activeServerId in gone
-        if (wasActive) { downloads.switching(); synchronized(lock) { opened = null; _unopened.value = null } }
+        val switched = before.activeServerId != settings.value.activeServerId || before.activeServerId in gone
+        if (switched) { downloads.switching(); synchronized(lock) { opened = null; _unopened.value = null } }
         gone.forEach(::forgetServer)
-        if (wasActive) {
+        if (switched) {
             http.configure(settings.value.server)
             library.onServerChanged()
             library.onProfileChanged()

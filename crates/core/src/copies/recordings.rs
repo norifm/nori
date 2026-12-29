@@ -11,21 +11,67 @@ use crate::client::{Client, NetResult};
 use crate::providers::{nowhere, Answer, ResolveStream, StreamParts};
 use crate::{ItemKey, Keyed, Song};
 
+/// Why the player returned to the library recording after trying another source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum RecordingFallback {
+    NoMatch,
+    TimedOut,
+    Unavailable,
+}
+
+/// The source actually opened for this queue entry, independent of the catalog metadata.
+#[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct RecordingInfo {
+    pub label: String,
+    pub kind: crate::settings::ServerKind,
+    pub fallback: Option<RecordingFallback>,
+}
+
+struct Attempt {
+    seq: u64,
+    member: Result<String, RecordingFallback>,
+    // A retry can find a different member before the player switches streams.
+    opened: Option<Result<String, RecordingFallback>>,
+}
+
 #[derive(Default)]
 pub(crate) struct Recordings {
     /// Choices last only for this open group. A menu from an earlier profile cannot change it.
     pub(super) originals: HashSet<ItemKey>,
     playing: VecDeque<ItemKey>,
+    attempts: VecDeque<Attempt>,
     found: VecDeque<(Track, String)>,
     // Like a hit, a miss belongs to the plugin client that answered. Keep it for this entry only.
     missed: VecDeque<(Track, u64)>,
 }
 
 impl Client {
+    // A lookup can finish for the next track while the current one is playing.
+    // The engine, not the lookup, confirms which recording actually opened.
+    pub(super) fn attempted(&self, seq: u64, member: Result<String, RecordingFallback>) {
+        let mut state = self.recordings.lock();
+        if let Some(a) = state.attempts.iter_mut().find(|a| a.seq == seq) {
+            a.member = member;
+        } else {
+            if state.attempts.len() >= 8 { state.attempts.pop_front(); }
+            state.attempts.push_back(Attempt { seq, member, opened: None });
+        }
+    }
+
     /// A player opened an alternate, or went back to the original after a failure.
     pub fn recording_opened(&self, id: &ItemKey, alternate: bool) {
         if id.source.is_none() { return }
+        let seq = self.requested_entry(id);
         let mut state = self.recordings.lock();
+        if let Some(a) = state.attempts.iter_mut().find(|a| Some(a.seq) == seq) {
+            a.opened = if alternate {
+                a.member.as_ref().ok().cloned().map(Ok)
+            } else {
+                Some(Err(a.member.as_ref().err().copied().unwrap_or(RecordingFallback::Unavailable)))
+            };
+        }
         state.playing.retain(|key| key != id);
         if alternate && !state.originals.contains(id) {
             state.playing.push_back(id.clone());
@@ -49,6 +95,33 @@ impl Client {
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Client {
+    /// Group playback details for the current queue occurrence. Omit a source
+    /// while still searching, or when no alternate was attempted.
+    pub fn recording_info(&self, id: ItemKey) -> Option<RecordingInfo> {
+        let library = id.source.as_ref()?;
+        let seq = self.core.session.playlist(|p| {
+            let at = p.current()?;
+            (p.ids().get(at) == Some(&id)).then_some(p.seqs()[at])
+        })?;
+        let (source, fallback) = {
+            let state = self.recordings.lock();
+            let a = state.attempts.iter().find(|a| a.seq == seq)?;
+            if state.originals.contains(&id) {
+                (library.clone(), None)
+            } else {
+                match a.opened.as_ref()? {
+                    Ok(member) => (member.clone(), None),
+                    Err(reason) => (library.clone(), Some(*reason)),
+                }
+            }
+        };
+        self.core.session.settings.with_prefs(|p| {
+            let group = p.active_server()?.clone();
+            let member = crate::settings::group_playback_choices(p.servers.clone(), group).into_iter().find(|m| m.id == source)?;
+            Some(RecordingInfo { label: member.label, kind: member.kind, fallback })
+        }).flatten()
+    }
+
     /// Only the currently playing item can offer this action.
     pub fn original_available(&self, id: ItemKey) -> bool {
         if !self.recordings.lock().playing.contains(&id) { return false }
@@ -146,7 +219,7 @@ impl Client {
             && self.core.source(member).is_some_and(|open| Arc::ptr_eq(&open, client))
     }
 
-    fn requested_entry(&self, id: &ItemKey) -> Option<u64> {
+    pub(super) fn requested_entry(&self, id: &ItemKey) -> Option<u64> {
         self.core.session.playlist(|p| {
             let i = p.current()?;
             if p.ids().get(i) == Some(id) { return Some(p.seqs()[i]) }
@@ -235,8 +308,15 @@ impl Lookup {
         let search = Box::pin(self.choose(&group, seq));
         let deadline = Box::pin(crate::sources::after(nori_time::Duration::from_millis(850)));
         let futures_util::future::Either::Left((answer, _)) =
-            crate::transport::block_on(futures_util::future::select(search, deadline)) else { return Err(missing()) };
-        let (member, client, id) = answer?;
+            crate::transport::block_on(futures_util::future::select(search, deadline)) else {
+                group.attempted(seq, Err(RecordingFallback::TimedOut));
+                return Err(missing());
+            };
+        let (member, client, id) = answer.inspect_err(|_| {
+            let missed = self.members.iter().all(|(_, c)| c.missed_recording(&self.track, seq));
+            group.attempted(seq, Err(if missed { RecordingFallback::NoMatch } else { RecordingFallback::Unavailable }));
+        })?;
+        group.attempted(seq, Ok(member.clone()));
         let provider = client.core.provider();
         let resolver = provider.resolver(&client).ok_or_else(missing)?;
         let address = provider.stream(&client, id.clone(), client.streaming_quality(group.metered())).url;

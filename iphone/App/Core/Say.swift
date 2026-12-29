@@ -607,7 +607,7 @@ enum Say {
     static var moveToGroup: String { L("Move to group") }
     static var noGroup: String { L("No group") }
     static var showProfiles: String { L("Show profiles") }
-    static var showSources: String { L("Show sources") }
+    static var showSources: String { L("Show source badges") }
     static var hideSources: String { L("Hide sources") }
     static var hideProfiles: String { L("Hide profiles") }
     static var edit: String { L("Edit") }
@@ -1084,7 +1084,17 @@ enum Say {
         let quality = [number("kbps").map { "\($0) kbps" }, khz.map { "\($0) kHz" }, number("bits").map { "\($0) bit" }, number("channels").map { "\($0) ch" }].compactMap { $0 }.joined(separator: " · ")
         let gain = [fixed("trackGain", 2, true).map { LF("track %@ dB", $0) }, fixed("albumGain", 2, true).map { LF("album %@ dB", $0) },
                     fixed("peak", 3, false).map { LF("peak %@", $0) }].compactMap { $0 }.joined(separator: " · ")
+        let source = text("playingFrom") ?? text("playingKind").map { provider($0).name }
+        let reason: String?
+        switch text("fallback") {
+        case "NoMatch": reason = L("No matching recording")
+        case "TimedOut": reason = L("Search timed out")
+        case "Unavailable": reason = L("Playback source unavailable")
+        default: reason = nil
+        }
         let rows: [(String, String?)] = [
+            (L("Playing from"), source),
+            (L("Why the original?"), reason),
             (L("Title"), text("title")),
             (L("Artist"), artists.isEmpty ? text("artist") : artists),
             (L("Album"), text("album")),

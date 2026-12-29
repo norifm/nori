@@ -279,7 +279,7 @@ pub fn server_given(settings: &Settings, given: &GivenServer) -> Option<SavedSer
 pub fn profile_picked(settings: &Settings, id: &str) -> Option<SavedServer> {
     let mut picked = None;
     profiles_kept(settings, |list| {
-        let profile = list.servers.iter().find(|s| s.id == id).cloned()?;
+        let profile = list.servers.iter().find(|s| s.id == id && !s.playback_provider).cloned()?;
         picked = Some(profile.clone());
         let prefs = nori_core::providers::profile_activated(nori_core::settings::StoredPrefs { servers: list.servers, active_server_id: list.active_server_id, ..Default::default() }, profile);
         Some(ServerList { servers: prefs.servers, active_server_id: prefs.active_server_id })
@@ -377,6 +377,15 @@ pub fn profile_placed(settings: &Settings, id: &str, to: ProfilePlace, agreed: &
 /// profile in use plays from other profiles now (`in_use_remade`).
 pub fn profiles_grouped(settings: &Settings, onto: &str, id: &str, name: &str) -> bool {
     profiles_kept(settings, |list| Some(nori_core::settings::servers_grouped(list, onto.to_string(), id.to_string(), name.trim().to_string())))
+}
+
+/// Pair a playback provider, preserving the current session when another library was selected.
+pub fn playback_paired(settings: &Settings, id: &str, target: &str, name: &str) -> Result<Option<nori_core::settings::InUseAfter>, nori_core::CoreError> {
+    let changed = nori_core::providers::pair_playback(settings, id.into(), target.into(), name.into())?;
+    Ok(changed.map(|c| {
+        let after = ServerList { servers: c.change.prefs.servers, active_server_id: c.change.prefs.active_server_id };
+        nori_core::settings::in_use_after(c.before, after, id.into(), vec![])
+    }))
 }
 
 /// Saved profile `id` showing picture `name` on its circle, kept by nori-covers' `profile_picture_kept`.

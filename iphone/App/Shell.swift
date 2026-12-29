@@ -46,9 +46,10 @@ struct Root: View {
         .id(nori.language)
         .overlay { ThanksOverlay() }
         .overlay(alignment: .top) { VStack(spacing: 0) { Toast(); JamCalls() } }
-        .fullScreenCover(isPresented: $nori.asksSetup) { SetupPages() }
+        .fullScreenCover(isPresented: $nori.asksSetup, onDismiss: nori.offerLatePairing) { SetupPages() }
         .sheet(isPresented: $nori.asksToPair) { SyncUpgrade { nori.wanted = .pair("") } }
         .sheet(item: $nori.signIn) { SignInPage(ask: $0) }
+        .sheet(item: $nori.pairing) { PairSheet(profile: $0) }
         .sheet(item: $nori.codeSignIn) { CodeSheet(ask: $0) }
         .modifier(SignInOffered())
         .alert(nori.question?.title ?? "", isPresented: Binding(get: { nori.question != nil }, set: { if !$0 { nori.question = nil } }), presenting: nori.question) { q in

@@ -203,7 +203,16 @@ pub extern "C" fn nori_ios_song_menu(list: u64, index: i32, starred: i32, player
             } else {
                 MenuFrom::Page(page)
             };
-            owned(&menu_json(&song, starred != 0, excluded, s.download_state(&song.key()), &s.rules(), from))
+            let mut menu = menu_json(&song, starred != 0, excluded, s.download_state(&song.key()), &s.rules(), from);
+            if let Some(info) = s.client.recording_info(song.key()).filter(|_| plays_here(s)) {
+                let details = &mut menu["details"];
+                details["playingFrom"] = info.label.into();
+                details["playingKind"] = info.kind.id().into();
+                if let Some(reason) = info.fallback {
+                    details["fallback"] = format!("{reason:?}").into();
+                }
+            }
+            owned(&menu)
         })
             .unwrap_or(std::ptr::null_mut())
     })

@@ -134,6 +134,8 @@ class PlaybackService : MediaLibraryService() {
          * song by song, on the main thread, which a long queue is spared. Null with no service. Main thread.
          */
         internal var near: (() -> Player)? = null
+        /** Snapshot the library while it still owns the queue, before pairing writes the new group. */
+        internal var keepBeforePairing: (suspend (String) -> Unit)? = null
             private set
         /** Takes a skip button's press as the session does; null with no service. Main thread. */
         internal var skips: ((android.content.Intent, android.view.KeyEvent) -> Unit)? = null
@@ -352,6 +354,11 @@ class PlaybackService : MediaLibraryService() {
         controls = Controls(player)
         sessionPlayer = controls
         near = { shown }
+        keepBeforePairing = { target ->
+            if (holder?.key == target && receiverCore == null) {
+                persistQueue(push = false)?.join()
+            }
+        }
         skips = { intent, key ->
             val s = session
             if (!callback.pressed(s, packageName, android.os.Process.myUid(), intent) && key.action == android.view.KeyEvent.ACTION_DOWN) {
@@ -608,6 +615,7 @@ class PlaybackService : MediaLibraryService() {
         sessionPlayer = null
         skips = null
         near = null
+        keepBeforePairing = null
         rustPlayer = null
         track = null
         observer?.service(false)
@@ -1330,11 +1338,11 @@ class PlaybackService : MediaLibraryService() {
         main.postDelayed(saveQueue, afterMs)
     }
 
-    private fun persistQueue(push: Boolean) {
+    private fun persistQueue(push: Boolean): kotlinx.coroutines.Job? {
         main.removeCallbacks(saveQueue)
-        if (receiverCore != null) return
-        val h = holder ?: return
-        val core = h.core ?: return
+        if (receiverCore != null) return null
+        val h = holder ?: return null
+        val core = h.core ?: return null
         // The queue is the core's (crates/queue/src/playlist.rs), taken now in one look, in the step that
         // reads whose it is: saved on the disk's lane, it is this profile's queue whatever the session holds
         // by then. Only the place in the song is the player's.
@@ -1343,7 +1351,7 @@ class PlaybackService : MediaLibraryService() {
         val position = player.currentPosition.coerceAtLeast(0)
         // Not a child of the service's scope: the save made as the service closes runs after the scope is
         // cancelled, and was lost with it, leaving the queue where it was saved before.
-        scope.launch(saves + NonCancellable) {
+        return scope.launch(saves + NonCancellable) {
             dev.nori.music.logged("queue save") { if (saved(h.key)) core.queueKeep(now, position.toULong()) }
             // What the server is handed (only with scrobbling on, radio left out) is the core's too, read there.
             dev.nori.music.logged("queue push") { if (push && nori.rules.subsonic) nori.library.pushQueue(current, position) }

@@ -591,7 +591,7 @@ mod tests {
         let local = kinds.providers().into_iter().find(|i| i.kind == ServerKind::Local).unwrap();
         let saved = SavedServer { id: "l1".into(), kind: ServerKind::Local, folders: vec!["/home/ann/Music".into()], ..Default::default() };
         let s = Shown::new(local, saved.clone(), false, data.path());
-        assert_eq!((s.boxes(), s.lines(), s.value("Music folders")), (0, vec!["Music folders".to_string()], "Music".to_string()));
+        assert_eq!((s.boxes(), s.lines(), s.value("Music folders")), (1, vec!["Music folders".to_string()], "Music".to_string()));
         s.press_on(&s.line("Music folders"));
         assert!(s.ui.get_login_folders_open() && s.said("Remove Music"), "its sheet lists the folder");
         s.form.borrow_mut().folder_added(&s.ui, "/mnt/rips".into());
@@ -603,7 +603,7 @@ mod tests {
     }
 
     /// A saved profile's Edit page opens Advanced settings on a value set there, its values in their lines
-    /// (its name is renamed from its menu); Save keeps what the page doesn't show, and the password when
+    /// and its name up front. Save keeps what the page doesn't show, and the password when
     /// none is typed.
     #[test]
     fn a_saved_profile_opens_on_what_it_has_set() {
@@ -623,8 +623,9 @@ mod tests {
             ..Default::default()
         };
         let s = Shown::new(subsonic(), saved.clone(), false, data.path());
-        assert_eq!(s.lines(), SUBSONIC_ADVANCED[1..], "open, without the name");
+        assert_eq!(s.lines(), SUBSONIC_ADVANCED[1..], "the name is in the main form");
         assert_eq!((s.text("Second address"), s.value("Proxy")), ("http://10.0.0.2".to_string(), "proxy.lan:1080".to_string()));
+        s.ui.set_login_name(saved.name.as_str().into());
         s.ui.set_login_url(saved.url.as_str().into());
         s.ui.set_login_user(saved.user.as_str().into());
         s.toggle("Legacy authentication");

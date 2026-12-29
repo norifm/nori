@@ -1460,6 +1460,8 @@ pub struct App {
     picker_serial: u64,
     /// The profile whose Move to group dialog is open.
     placing: Option<String>,
+    /// The name of the group being edited as last saved: its page keeps a new one as its field is left.
+    name_kept: String,
     /// Two profiles in no group dropped on each other, waiting for their new group's name: the one dropped
     /// on, then the one dropped.
     grouping: Option<(String, String)>,
@@ -2241,6 +2243,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             picking: Vec::new(),
             picker_serial: 0,
             placing: None,
+            name_kept: String::new(),
             grouping: None,
             emptying: None,
             removing: Vec::new(),
@@ -2992,7 +2995,6 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_sign_in_window, h, |a| a.sign_in_window());
     on!(ui.on_sign_out, h, |a| a.sign_out());
     on!(ui.on_choose_identity, h, |a, i| a.choose_identity(i));
-    on!(ui.on_rename_profile, h, |a, id, name| a.rename_profile(&id, &name));
     on!(ui.on_scrobbler_add, h, |a, i| a.scrobbler_add(i as usize));
     on!(ui.on_scrobbler_help_opened, h, |a| {
         let kind = nori_core::scrobblers::scrobbler_kinds().get(a.ui().get_scrobbler_adding() as usize).copied();
@@ -3338,6 +3340,8 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
             }
         }
         _ if name == words::STOP_ALL => a.on_session(|s| s.downloads_stop_all()),
+        _ if name == crate::settings::PROFILE_NAME => a.keep_name(),
+        _ if name == crate::settings::ADD_SERVER => a.setting_action(&name),
         _ if name == crate::settings::GROUP_NAME => a.group_made(&text),
         _ if name == crate::settings::GROUPING_NAME => a.profiles_grouped(&text),
         _ if name == crate::settings::EMPTYING_GROUP => a.group_emptied(),
@@ -3810,12 +3814,27 @@ impl App {
     /// who uses it: `own`, the answer, is true for this device only.
     fn save_form(&mut self, after: AfterAdding, own: Option<bool>) {
         let ui = self.ui();
-        let Some(form) = &self.form else { return };
+        let Some(form) = &self.form else {
+            if self.editing.is_some() {
+                self.edited();
+                self.go(View::Settings);
+            }
+            return;
+        };
         let boxes = [ui.get_login_name(), ui.get_login_url(), ui.get_login_user(), ui.get_login_password()].map(|t| t.to_string());
         let prefs = self.root.app.settings.current().unwrap_or_default();
         // The profile as saved now: its scrobbling and account may have changed on the page since it opened.
         let saved = self.editing.as_ref().and_then(|id| prefs.servers.iter().find(|s| &s.id == id)).cloned();
-        let mut draft = form.draft(boxes, saved);
+        let mut draft = form.draft(boxes, saved.clone());
+        if let Some(mut original) = saved.filter(|p| p.name != draft.name) {
+            original.name.clone_from(&draft.name);
+            if original == draft {
+                nori_host::profile_renamed(&self.root.app.settings, &draft.id, &draft.name);
+                self.edited();
+                self.profiles_shown();
+                return self.go(View::Settings);
+            }
+        }
         match own {
             Some(own) => draft.own_address = own,
             None if self.sync.asks_address(draft.clone()) => {
@@ -7224,8 +7243,12 @@ impl App {
                     None => one,
                 };
                 let ui = self.ui();
-                let rows = words::details(&one).into_iter().map(|(label, value)| Detail { label: label.into(), value: value.into(), link: SharedString::default() });
-                ui.set_details(ModelRc::new(VecModel::from(rows.collect::<Vec<_>>())));
+                let mut rows = words::details(&one);
+                if let Some(info) = self.session.as_ref().and_then(|s| s.client.recording_info(nori_core::Keyed::key(&one))) {
+                    rows.splice(0..0, words::recording_details(info, self.kinds()));
+                }
+                let details = rows.into_iter().map(|(label, value)| Detail { label: label.into(), value: value.into(), link: SharedString::default() });
+                ui.set_details(ModelRc::new(VecModel::from(details.collect::<Vec<_>>())));
                 ui.set_details_open(true);
                 self.details_song = Some(nori_core::Keyed::key(&one));
                 self.mix_source = None;
@@ -8205,6 +8228,7 @@ impl App {
     /// A server row's Edit: the profile's page, as Android's: the fields its provider asks, saved over it,
     /// then its account where the provider signs in to one, then where its plays go.
     fn edit_profile(&mut self, id: String) {
+        self.keep_name();
         let prefs = self.root.app.settings.current().unwrap_or_default();
         let Some(profile) = prefs.servers.iter().find(|s| s.id == id).cloned() else { return };
         let providers = self.kinds().providers();
@@ -8216,16 +8240,7 @@ impl App {
         let label = words::profile_label(&profile, self.kinds());
         ui.set_login_profile(profile.id.as_str().into());
         ui.set_login_mark(crate::settings::profile_mark(&self.plugged, &profile, &label));
-        if profile.is_group() {
-            // A group has no form: its page holds its picture and its switches.
-            ui.set_login_form(LoginKind { name: label.into(), ..Default::default() });
-            ui.set_login_plain(ModelRc::default());
-            ui.set_login_advanced(ModelRc::default());
-            ui.set_login_error("".into());
-            self.form = None;
-        } else if let Some(info) = providers.iter().find(|i| i.kind == profile.kind).or(providers.first()) {
-            // A saved profile is renamed from its menu (its form doesn't show its name); with nothing else
-            // to ask, nothing is saved here.
+        if let Some(info) = providers.iter().find(|i| i.kind == profile.kind).filter(|_| !profile.is_group()) {
             let words = login_form(self.kinds(), info, None, nori_core::providers::FirstStep::Form);
             ui.set_login_form(LoginKind { name: words::profile_label(&profile, self.kinds()).into(), note: SharedString::default(), ..words });
             let form = crate::form::Form::open(&ui, info.clone(), nori_core::providers::FirstStep::Form, profile.clone(), false);
@@ -8234,6 +8249,14 @@ impl App {
             ui.set_login_form(kind);
             self.form = Some(form);
             self.add_on(AddEvent::Edit { kind: info.kind.clone() });
+        } else {
+            // Groups and unavailable providers still have a local name.
+            ui.set_login_form(LoginKind { name: label.into(), asks_name: true, ..Default::default() });
+            self.name_kept.clone_from(&profile.name);
+            ui.set_login_plain(ModelRc::default());
+            ui.set_login_advanced(ModelRc::default());
+            ui.set_login_error("".into());
+            self.form = None;
         }
         ui.set_login_adding(false);
         ui.set_login_editing(true);
@@ -8250,8 +8273,26 @@ impl App {
 
     /// The Edit page is left: the form adds again.
     fn edited(&mut self) {
+        self.keep_name();
         self.editing = None;
         self.ui().set_login_editing(false);
+    }
+
+    /// Keeps the name typed on an Edit page without a Save (a group's, an unavailable provider's), whose
+    /// other rows act at once too. A group left without a name has its last one back.
+    fn keep_name(&mut self) {
+        let Some(id) = self.editing.clone().filter(|_| self.form.is_none()) else { return };
+        let ui = self.ui();
+        let name = ui.get_login_name().trim().to_string();
+        if name == self.name_kept { return }
+        let Some(group) = self.root.app.settings.prefs(|p| p.servers.iter().find(|s| s.id == id).map(|s| s.is_group())) else { return };
+        if name.is_empty() && group {
+            return ui.set_login_name(self.name_kept.as_str().into());
+        }
+        nori_host::profile_renamed(&self.root.app.settings, &id, &name);
+        self.name_kept = name;
+        self.profiles_shown();
+        self.profile_looks_shown();
     }
 
     /// What a row of the Edit page under its form does: `on` is a switch's new state.
@@ -8273,13 +8314,24 @@ impl App {
                 nori_host::sources_shown(settings, &id, on);
                 self.profiles_shown();
             }
-            ProfilePart::PlaybackOnly(member) => {
-                match nori_host::group_playback_only(settings, &id, &member, on) {
+            ProfilePart::PlaybackOnly(ref member) | ProfilePart::InLibrary(ref member) => {
+                match nori_host::group_playback_only(settings, &id, member, matches!(part, ProfilePart::PlaybackOnly(_))) {
                     Ok(Some(true)) => self.reopen(),
                     Ok(_) => {}
                     Err(e) => self.profiles_unsaved(e),
                 }
                 self.profiles_shown();
+            }
+            ProfilePart::Leaves(member) => {
+                let servers = settings.prefs(|p| p.servers.clone());
+                let alone = nori_core::providers::profile_places(servers, member.clone()).into_iter().find(|to| matches!(to, ProfilePlace::Alone { .. }));
+                if let Some(to) = alone { self.profile_moving(&member, to); }
+                return;
+            }
+            ProfilePart::AddMember => {
+                let prefs = settings.current().unwrap_or_default();
+                let places = crate::settings::member_places(&self.plugged, &prefs, self.kinds(), &id);
+                return self.ask_place(words::add_profile(), places, "");
             }
             ProfilePart::Sync if on => nori_host::profile_look(settings, &id, |p| p.sync_off = false),
             // A profile the other devices have: asked whether they keep it.
@@ -9300,17 +9352,19 @@ impl App {
         }
     }
 
-    /// Saved profile `id` renamed; blank, it is called after its provider again.
     /// The Edit page's account and scrobbling rows, as the settings keep the profile now.
     fn profile_parts_shown(&mut self) {
         let prefs = self.root.app.settings.current().unwrap_or_default();
         let Some(profile) = self.editing.as_ref().and_then(|id| prefs.servers.iter().find(|s| &s.id == id)).cloned() else { return };
         // The open profile's rules as its session has them; another's as the core reads the saved profile.
-        let (itself, signed_out) = match &self.session {
-            Some(s) if prefs.active_server_id == profile.id => (s.rules().scrobbles, s.client.account() == nori_core::providers::AccountState::SignedOut),
-            _ => (self.kinds().rules_of(profile.clone(), false).scrobbles, false),
+        let account = match &self.session {
+            Some(s) if prefs.active_server_id == profile.id => crate::settings::ProfileAccount {
+                scrobbles: s.rules().scrobbles,
+                signed_out: s.client.account() == nori_core::providers::AccountState::SignedOut,
+            },
+            _ => crate::settings::ProfileAccount { scrobbles: self.kinds().rules_of(profile.clone(), false).scrobbles, signed_out: false },
         };
-        let rows = crate::settings::profile_rows(self.kinds(), &profile, itself, signed_out, &prefs, &self.facts, crate::look::Today::now());
+        let rows = crate::settings::profile_rows(&self.plugged, self.kinds(), &profile, account, &prefs, &self.facts, crate::look::Today::now());
         self.ui().set_profile_rows(rows);
     }
 
@@ -9393,13 +9447,6 @@ impl App {
         if self.ui().get_view() == View::Login {
             self.go(View::Settings);
         }
-        self.profiles_shown();
-        self.settings_shown();
-    }
-
-    fn rename_profile(&mut self, id: &str, name: &str) {
-        nori_host::profile_renamed(&self.root.app.settings, id, name);
-        self.ui().set_profile_renaming("".into());
         self.profiles_shown();
         self.settings_shown();
     }
@@ -10241,10 +10288,12 @@ impl App {
                     self.ui().set_login_password("".into());
                     // A saved profile's form saved: what is in use stays in use, taking the change where it
                     // reaches it, and the page it came from again.
-                    if edited {
+                    if edited || p.playback_provider {
                         self.profile_saved(&p.id);
                         self.profiles_shown();
-                        return self.go(View::Settings);
+                        self.go(View::Settings);
+                        if !edited { self.ask_use_with(&p.id); }
+                        return;
                     }
                     let kind = p.kind.clone();
                     self.open(p, added);
@@ -11954,7 +12003,7 @@ impl App {
             return self.profile_placed(id, to, Vec::new());
         }
         let named = groups.iter().map(|g| words::profile_label(g, self.kinds())).collect::<Vec<_>>().join(", ");
-        let (title, note) = words::remove_profile(&named, false);
+        let (title, note) = words::remove_group(&named, false);
         self.emptying = Some((id.to_string(), to, groups.into_iter().map(|g| g.id).collect()));
         self.ask_sheet(&title, note, crate::settings::EMPTYING_GROUP, crate::words::remove(), None, false);
     }
@@ -11963,30 +12012,82 @@ impl App {
     /// move leaves it (`settings::in_use_after`).
     fn profile_placed(&mut self, id: &str, to: ProfilePlace, agreed: Vec<String>) {
         match nori_host::profile_placed(&self.root.app.settings, id, to, &agreed) {
-            Ok(Some(after)) => {
-                // The session open on a group that goes closes before its rows do.
-                if after == InUseAfter::Went {
-                    self.opening = None;
-                    if let Some(s) = self.session.take() {
-                        s.close_for(None);
-                    }
-                }
-                self.root.groups_removed(&agreed);
-                match after {
-                    InUseAfter::Same => {}
-                    InUseAfter::Joined => self.profile_saved(id),
-                    InUseAfter::Reopens => self.reopen(),
-                    InUseAfter::Went => match self.root.app.settings.current().and_then(|p| p.active_server().cloned()) {
-                        Some(next) => self.open(next, None),
-                        None => self.choose_provider(),
-                    },
-                }
-            }
+            Ok(Some(after)) => self.in_use_moved(id, after, &agreed),
             Ok(None) => {}
             Err(e) => self.profiles_unsaved(e),
         }
+        self.profiles_moved();
+    }
+
+    /// Saved profile `id` moved and the groups `gone` went with it: the profile open as that leaves it.
+    fn in_use_moved(&mut self, id: &str, after: InUseAfter, gone: &[String]) {
+        // The session open on a group that goes closes before its rows do.
+        if after == InUseAfter::Went {
+            self.opening = None;
+            if let Some(s) = self.session.take() {
+                s.close_for(None);
+            }
+        }
+        self.root.groups_removed(gone);
+        match after {
+            InUseAfter::Same => {}
+            InUseAfter::Joined => self.profile_saved(id),
+            InUseAfter::Reopens => self.reopen(),
+            InUseAfter::Went => match self.root.app.settings.current().and_then(|p| p.active_server().cloned()) {
+                Some(next) => self.open(next, None),
+                None => self.choose_provider(),
+            },
+        }
+    }
+
+    /// The profiles drawn after a move; the Edit page of a group that went with it is left.
+    fn profiles_moved(&mut self) {
         self.profiles_shown();
         self.settings_shown();
+        let Some(id) = &self.editing else { return };
+        if self.root.app.settings.prefs(|p| p.servers.iter().any(|s| s.id == *id)) {
+            return self.profile_parts_shown();
+        }
+        self.edited();
+        if self.ui().get_view() == View::Login && !self.ui().get_login_choosing() {
+            self.go(View::Settings);
+        }
+    }
+
+    /// Playback-only profile `id` plays for `library`, a group or a profile that gets one named after it.
+    fn playback_paired(&mut self, id: &str, library: &str) {
+        let name = self.root.app.settings.prefs(|p| p.servers.iter().find(|s| s.id == library).cloned()).map(|p| words::profile_label(&p, self.kinds()));
+        let Some(name) = name else { return };
+        if let Some(session) = &self.session { session.keep_before_pairing(library); }
+        match nori_host::playback_paired(&self.root.app.settings, id, library, &name) {
+            Ok(Some(after)) => self.in_use_moved(id, after, &[]),
+            Ok(None) => {}
+            Err(e) => self.profiles_unsaved(e),
+        }
+        self.profiles_moved();
+    }
+
+    /// Asks which library playback-only profile `id` plays for; with none here, asks to add one. One a
+    /// group already uses has nothing to answer.
+    fn ask_use_with(&self, id: &str) {
+        let prefs = self.root.app.settings.current().unwrap_or_default();
+        let Some(profile) = prefs.servers.iter().find(|s| s.id == id) else { return };
+        if !crate::settings::unused_playback(self.kinds(), &prefs, profile) { return }
+        let name = words::profile_label(profile, self.kinds());
+        let places = crate::settings::use_with_places(&self.plugged, &prefs, self.kinds(), id);
+        if places.is_empty() {
+            return self.ask_sheet(&words::needs_library(&name), "", crate::settings::ADD_SERVER, words::add_profile(), None, false);
+        }
+        self.ask_place(&words::use_with(&name), places, words::not_now());
+    }
+
+    /// The dialog choosing one of `places`, each line doing its own name; `dismiss` on its button, else Cancel.
+    fn ask_place(&self, title: &str, places: Vec<crate::ProfileItem>, dismiss: &str) {
+        let ui = self.ui();
+        ui.set_move_title(title.into());
+        ui.set_move_dismiss(dismiss.into());
+        ui.set_move_places(ModelRc::new(VecModel::from(places)));
+        ui.set_move_open(true);
     }
 
     /// A change to the saved profiles that couldn't be written, so nothing changed: said.
@@ -12064,12 +12165,12 @@ impl App {
             Some(Act::Move(id)) => {
                 let prefs = self.root.app.settings.current().unwrap_or_default();
                 let places = crate::settings::move_places(&self.plugged, &prefs, self.kinds(), &id);
-                let ui = self.ui();
-                ui.set_move_title(crate::i18n_gen::tr("Move to group").into());
-                ui.set_move_places(ModelRc::new(VecModel::from(places)));
-                ui.set_move_open(true);
+                self.ask_place(crate::i18n_gen::tr("Move to group"), places, "");
                 self.placing = Some(id);
             }
+            Some(Act::UseWith(id)) => self.ask_use_with(&id),
+            Some(Act::PairPlayback(id, library)) => self.playback_paired(&id, &library),
+            Some(Act::JoinGroup(id, group)) => self.profile_moving(&id, ProfilePlace::Group { group, before: None }),
             Some(Act::Place(at)) => {
                 let Some(id) = self.placing.take() else { return };
                 let servers = self.root.app.settings.prefs(|p| p.servers.clone());
@@ -12080,16 +12181,9 @@ impl App {
             Some(Act::Remove(id)) => {
                 let prefs = self.root.app.settings.current().unwrap_or_default();
                 let Some(p) = prefs.servers.iter().find(|s| s.id == id) else { return };
-                let (title, note) = words::remove_profile(&words::profile_label(p, self.kinds()), self.sync.synced(id.clone()));
+                let (name, synced) = (words::profile_label(p, self.kinds()), self.sync.synced(id.clone()));
+                let (title, note) = if p.is_group() { words::remove_group(&name, synced) } else { words::remove_profile(&name, synced) };
                 self.ask_sheet(&title, note, &format!("{}{id}", crate::settings::REMOVE_PROFILE), crate::words::remove(), None, false);
-            }
-            Some(Act::Rename(id)) => {
-                let prefs = self.root.app.settings.current().unwrap_or_default();
-                let Some(p) = prefs.servers.iter().find(|s| s.id == id) else { return };
-                let ui = self.ui();
-                ui.set_profile_rename_name(p.name.as_str().into());
-                ui.set_profile_rename_blank(words::profile_label(&SavedServer { name: String::new(), ..p.clone() }, self.kinds()).into());
-                ui.set_profile_renaming(id.as_str().into());
             }
             Some(Act::Backup { restore }) => self.ask_field(words::backup_path(restore), name, false),
             Some(Act::BackupPassword { .. }) => {}
@@ -15084,7 +15178,7 @@ pub(crate) mod tests {
         bar
     }
 
-    /// Each entry of a row's menu sends what it stands for: a profile's, and a switch's (a scrobbling account's).
+    /// An active profile edits directly and has its own removal target. Scrobblers keep their menu.
     #[test]
     fn a_rows_menu_sends_each_entry() {
         slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
@@ -15112,10 +15206,10 @@ pub(crate) mod tests {
         };
         let strings = |list: &[&str]| ModelRc::new(VecModel::from(list.iter().map(|s| SharedString::from(*s)).collect::<Vec<_>>()));
         for (kind, labels, values) in [
-            (crate::settings::SERVER, ["Rename", "Edit", "Remove"].as_slice(), ["rename:7", "edit:7", "remove:7"].as_slice()),
+            (crate::settings::SERVER, ["Remove"].as_slice(), ["remove:7"].as_slice()),
             (1, ["Remove"].as_slice(), ["scrobbler-remove:a"].as_slice()),
         ] {
-            let row = crate::SettingRow { kind, name: "7".into(), title: "Home".into(), enabled: true, first: true, last: true, options: strings(labels), values: strings(values), ..Default::default() };
+            let row = crate::SettingRow { kind, name: "7".into(), title: "Home".into(), on: true, enabled: true, first: true, last: true, options: strings(labels), values: strings(values), ..Default::default() };
             ui.set_settings(ModelRc::new(VecModel::from(vec![crate::SettingRow { kind: 0, title: "ACCOUNTS".into(), ..Default::default() }, row])));
             did.borrow_mut().clear();
             // The row's "…" at the column's end (the pill's), then each entry of the menu under it, opened again
@@ -15123,6 +15217,13 @@ pub(crate) mod tests {
             ui.window().take_snapshot().unwrap();
             let row = i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, "Home").next().expect("the row");
             let y = row.absolute_position().y + row.size().height / 2.0;
+            if kind == crate::settings::SERVER {
+                click_middle(&ui, &row);
+                let trash = i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, "Remove Home").next().unwrap();
+                click_middle(&ui, &trash);
+                assert_eq!(*did.borrow(), ["edit:7", "remove:7"]);
+                continue;
+            }
             for at in 0..labels.len() {
                 click(1129.0, y);
                 click(1039.0, y + 42.0 + 32.0 * at as f32);
@@ -21973,7 +22074,6 @@ pub(crate) mod tests {
         ui.set_details_open(true);
         ui.set_picker_open(true);
         ui.set_rename_open(true);
-        ui.set_profile_renaming("p".into());
         ui.set_scrobbler_step(1);
         ui.set_delete_open(true);
         ui.set_join_open(true);
@@ -22929,20 +23029,52 @@ pub(crate) mod tests {
         ui.set_view(View::Login);
         ui.set_login_choosing(false);
         ui.set_login_editing(true);
-        ui.set_login_form(LoginKind { name: "Everything".into(), ..Default::default() });
+        ui.set_login_name("Everything".into());
+        ui.set_login_form(LoginKind { name: "Everything".into(), asks_name: true, ..Default::default() });
+        ui.set_login_mark(crate::settings::profile_mark(&plugged, &prefs.servers[0], "Everything"));
         let facts = crate::settings::Facts::default();
-        ui.set_profile_rows(crate::settings::profile_rows(&kinds, &prefs.servers[0], false, false, &prefs, &facts, today));
+        ui.set_profile_rows(crate::settings::profile_rows(&plugged, &kinds, &prefs.servers[0], Default::default(), &prefs, &facts, today));
         keep_shot(&settled(&ui), "group-editor");
-        let choices = |ui: &AppWindow| ui.get_profile_rows().iter().filter_map(|row| match crate::settings::ProfilePart::of(&row.name) {
-            Some(crate::settings::ProfilePart::PlaybackOnly(id)) => Some((id, row.on, row.enabled)),
-            _ => None,
-        }).collect::<Vec<_>>();
-        assert_eq!(choices(&ui), [("nd".into(), false, true), ("local".into(), false, true)]);
+        let roles = |ui: &AppWindow| ui.get_profile_rows().iter().flat_map(|row| row.values.iter().collect::<Vec<_>>()).filter_map(|v| crate::settings::ProfilePart::of(&v)).filter(|part| !matches!(part, crate::settings::ProfilePart::Leaves(_))).collect::<Vec<_>>();
+        use crate::settings::ProfilePart::{InLibrary, PlaybackOnly};
+        assert_eq!(roles(&ui), [PlaybackOnly("nd".into()), PlaybackOnly("local".into())]);
+        assert!(middle(&ui, "Save").is_none(), "every change is kept at once");
+        // The name is kept as its field is left.
+        let typed = Rc::new(RefCell::new(Vec::new()));
+        let seen = typed.clone();
+        ui.on_setting_typed(move |name, text| seen.borrow_mut().push((name.to_string(), text.to_string())));
+        let field = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "Field").next().expect("the name's field");
+        click_middle(&ui, &field);
+        ui.window().dispatch_event(slint::platform::WindowEvent::KeyPressed { text: slint::platform::Key::Return.into() });
+        ui.window().dispatch_event(slint::platform::WindowEvent::KeyReleased { text: slint::platform::Key::Return.into() });
+        assert_eq!(typed.borrow().first(), Some(&(crate::settings::PROFILE_NAME.to_string(), "Everything".to_string())));
         let mut copy = prefs.servers[0].clone();
         copy.playback_only.push("local".into());
-        ui.set_profile_rows(crate::settings::profile_rows(&kinds, &copy, false, false, &prefs, &facts, today));
+        ui.set_profile_rows(crate::settings::profile_rows(&plugged, &kinds, &copy, Default::default(), &prefs, &facts, today));
         keep_shot(&settled(&ui), "group-editor-local");
-        assert_eq!(choices(&ui), [("nd".into(), false, false), ("local".into(), true, true)]);
+        assert_eq!(roles(&ui), [InLibrary("local".into())], "the last library has no other role");
+        // What a playback-only profile can be used with.
+        let studio = SavedServer { id: "studio".into(), name: "Studio".into(), kind: nori_core::settings::ServerKind::Plugin { id: "studio".into() }, playback_provider: true, ..Default::default() };
+        let mut prefs = prefs;
+        prefs.servers.push(studio);
+        ui.set_view(View::Settings);
+        ui.set_settings(crate::settings::rows(&prefs, &crate::settings::Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() }, &kinds, &plugged, 0, today));
+        ui.set_move_title(words::use_with("Studio").into());
+        ui.set_move_dismiss(words::not_now().into());
+        ui.set_move_places(ModelRc::new(VecModel::from(crate::settings::use_with_places(&plugged, &prefs, &kinds, "studio"))));
+        ui.set_move_open(true);
+        keep_shot(&settled(&ui), "playback-use-with");
+        let picked = Rc::new(RefCell::new(Vec::new()));
+        let seen = picked.clone();
+        ui.on_setting_action(move |name| seen.borrow_mut().push(name.to_string()));
+        let dismiss = middle(&ui, "Not now").expect("a way out");
+        press(ui.window(), dismiss.0, dismiss.1, slint::platform::PointerEventButton::Left);
+        assert!(!ui.get_move_open() && picked.borrow().is_empty());
+        ui.set_move_open(true);
+        settled(&ui);
+        let line = i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, "Everything").last().unwrap();
+        click_middle(&ui, &line);
+        assert_eq!(*picked.borrow(), ["pair-playback:studio|home"]);
     }
 
     #[test]

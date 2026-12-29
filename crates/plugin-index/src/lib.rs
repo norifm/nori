@@ -413,6 +413,7 @@ mod tests {
         assert_eq!((r.id.as_str(), section::ROW_KINDS[r.kind as usize], r.min, r.step, r.default), ("gain", "Level", Some(-1.0), None, Some(0.5)));
         assert_eq!((r.hint.clone(), r.unit.as_deref()), (None, Some("db")));
         assert_eq!(s.later, None, "written before those fields");
+        assert_eq!(s.category, None);
         assert_eq!(section::Section::read(&b[..9]), None);
     }
 
@@ -445,6 +446,7 @@ mod tests {
             places: vec![],
             devices: vec![],
             later: None,
+            category: None,
             cover_sizes: vec![],
             pipes: vec![],
             song_link: None,

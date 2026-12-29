@@ -35,6 +35,7 @@
 "%@ is on %@, so it takes only songs from there" = "%@ 位於 %@，因此只接受來自那裡的歌曲";
 "%@ key" = "%@ 金鑰";
 "%@ left" = "剩餘 %@";
+"%@ needs a library" = "%@ 需要音樂庫";
 "%@ s" = "%@ 秒";
 "%@ stopped syncing with this iPhone." = "%@ 已停止與此 iPhone 同步。";
 "%@ unpaired this iPhone." = "%@ 已取消與此 iPhone 的配對。";
@@ -76,7 +77,6 @@
 "96 kHz" = "96 kHz";
 "A day" = "一天";
 "A few albums from your library, shuffled when you want." = "音樂庫中的幾張專輯，可隨時打亂。";
-"A group combines the libraries of the profiles in it. To add a profile, drag it onto the group in Profiles." = "群組會合併其中設定檔的音樂庫。要新增設定檔，請在「設定檔」中將其拖到群組上。";
 "A guest needs this library’s plugin to listen" = "客人需要此音樂庫的外掛才能收聽";
 "A jam on your own network can’t move to another device." = "區域網路上的 Jam 無法移到其他裝置。";
 "A month" = "一個月";
@@ -112,6 +112,7 @@
 "Add a scrobbler" = "新增記錄服務";
 "Add albums" = "加入專輯";
 "Add band" = "新增頻段";
+"Add existing profile" = "加入現有的設定檔";
 "Add group" = "新增群組";
 "Add key" = "新增金鑰";
 "Add one in Settings → Profiles." = "請在「設定 → 設定檔」中新增。";
@@ -578,6 +579,7 @@
 "Keep" = "保留";
 "Keep albums gapless" = "專輯無縫播放";
 "Keep an encrypted copy" = "保留加密副本";
+"Keep at least one library" = "至少保留一個音樂庫";
 "Keep both" = "都保留";
 "Keep editing" = "繼續編輯";
 "Keep going" = "繼續支持";
@@ -675,6 +677,7 @@
 "Makes the stereo image wider." = "拓寬立體聲音場。";
 "Manage devices" = "管理裝置";
 "Manage profiles" = "管理設定檔";
+"Mark covers with the profile each song comes from." = "在封面上標示每首歌曲所屬的個人檔案。";
 "Match all" = "符合全部";
 "Match any" = "符合任一";
 "Matched against the synced library: sync it in Settings so every song can be found." = "依已同步的音樂庫比對：請在設定中同步，以便找到每首歌。";
@@ -701,6 +704,7 @@
 "Most plays on %1$@" = "%1$@聽歌最多";
 "Motion" = "動畫";
 "Move down" = "下移";
+"Move out of group" = "移出群組";
 "Move to group" = "移到群組";
 "Move up" = "上移";
 "Music on your Jellyfin server" = "Jellyfin 伺服器上的音樂";
@@ -754,10 +758,12 @@
 "No folders" = "沒有資料夾";
 "No genres" = "沒有曲風";
 "No group" = "不分組";
+"No library yet" = "尚無音樂庫";
 "No license text to reproduce." = "沒有需要顯示的授權文字。";
 "No limit" = "不限";
 "No lyrics" = "暫無歌詞";
 "No lyrics for this song" = "這首歌沒有歌詞";
+"No matching recording" = "找不到相符的錄音";
 "No mixing" = "不混音";
 "No mixing between songs of the same album" = "同一專輯的歌曲之間不混音";
 "No new songs to download." = "沒有可下載的新歌曲。";
@@ -790,6 +796,7 @@
 "Not compressing now" = "目前未壓縮";
 "Not found" = "找不到";
 "Not found on %@. Use the same server on both." = "在 %@ 上找不到。請在兩台裝置上使用同一伺服器。";
+"Not now" = "以後再說";
 "Not over mobile data." = "不使用行動數據。";
 "Not paired" = "未配對";
 "Not playing here" = "未在此播放";
@@ -851,6 +858,7 @@
 "Open source" = "開源";
 "Open source libraries, fonts and data, and their terms" = "開源程式庫、字型和資料及其條款";
 "Open the developer tools: press F12, or right-click the page and choose Inspect. Then open the Network tab." = "開啟開發人員工具：按 F12，或在頁面上按右鍵並選擇「檢查」。然後開啟「網路」分頁。";
+"Open the group to add profiles, or drag them onto it in Settings." = "開啟群組以加入設定檔，或在設定中將設定檔拖曳到群組上。";
 "Open the page in a browser where you’re signed in to %1$@, check the code, and allow nori." = "在已登入 %1$@ 的瀏覽器中開啟頁面，核對代碼，然後允許 nori。";
 "Open this Jam in the nori app" = "請在 nori App 中開啟此 Jam";
 "Open, written and timed by listeners. Many songs word by word." = "開放，由聽眾撰寫和對時。許多歌曲為逐字。";
@@ -896,7 +904,6 @@
 "Play" = "播放";
 "Play downloads when offline" = "離線時播放已下載";
 "Play from search" = "搜尋並播放";
-"Play matching songs from these sources without showing them in Home, Library or Search." = "使用這些來源播放相符的歌曲，不在首頁、音樂庫或搜尋結果中顯示這些來源。";
 "Play music as a music source" = "作為音樂來源播放音樂";
 "Play next" = "下一首播放";
 "Play on" = "播放裝置";
@@ -904,11 +911,13 @@
 "Play original" = "播放原版";
 "Playback" = "播放";
 "Playback only" = "僅用於播放";
+"Playback source unavailable" = "播放來源無法使用";
 "Played" = "播放";
 "Player" = "播放器";
 "Playing %@" = "正在播放 %@";
 "Playing Here" = "正在此處播放";
 "Playing downloads until you’re online" = "連線前先播放已下載的歌曲";
+"Playing from" = "播放來源";
 "Playing next" = "下一首播放";
 "Playing now" = "正在播放";
 "Playing on" = "播放裝置";
@@ -927,6 +936,7 @@
 "Plays go to each one that’s on, whatever this profile plays from" = "播放記錄會傳送到每個已開啟的服務，無論此設定檔從哪裡播放";
 "Plays go to each one that’s on, whatever this profile plays from." = "播放記錄會傳送到每個已開啟的服務，無論此設定檔從哪裡播放。";
 "Plays it next" = "下一首播放";
+"Plays matching songs without adding them to your library." = "播放相符的歌曲，不會將其加入音樂庫。";
 "Plays on the server" = "伺服器播放次數";
 "Plays only that song" = "只播放這首歌";
 "Plays or pauses the music in nori." = "播放或暫停 nori 中的音樂。";
@@ -1047,6 +1057,7 @@
 "Save as playlist" = "儲存為播放清單";
 "Save current settings as a profile" = "另存為設定檔";
 "Save data" = "節省數據用量";
+"Save name" = "儲存名稱";
 "Save these settings" = "儲存這些設定";
 "Saved profile" = "已儲存的設定檔";
 "Scan a code" = "掃碼";
@@ -1060,6 +1071,7 @@
 "Search %lld headphones" = "搜尋 %lld 款耳機";
 "Search plugins" = "搜尋外掛";
 "Search settings" = "搜尋設定";
+"Search timed out" = "搜尋逾時";
 "Search your library" = "搜尋你的音樂庫";
 "Searches your library in nori and plays the best match." = "搜尋 nori 中的音樂庫並播放最佳結果。";
 "Season" = "季節";
@@ -1096,9 +1108,10 @@
 "Shares the app's log of the last day, what is playing and the settings you changed, to attach to an issue" = "分享應用程式最近一天的記錄、正在播放的內容和你變更過的設定，以附到問題回報中";
 "Show all" = "顯示全部";
 "Show current song" = "顯示目前歌曲";
+"Show in library" = "顯示於音樂庫";
 "Show less" = "收合";
 "Show profiles" = "顯示設定檔";
-"Show sources" = "顯示來源";
+"Show source badges" = "顯示來源標記";
 "Show to people nearby" = "向附近的人顯示";
 "Show translations" = "顯示翻譯";
 "Shuffle" = "隨機播放";
@@ -1257,6 +1270,7 @@
 "The plugin could not complete the action." = "外掛無法完成此動作。";
 "The plugin is unavailable." = "外掛無法使用。";
 "The plugin’s signature doesn’t match its author’s." = "外掛簽章與作者不符。";
+"The profiles will stay in nori. The group’s queue and mixes will be deleted." = "設定檔會保留在 nori 中。群組的佇列和混音將會刪除。";
 "The proxy could not reach the server. Check the server's address." = "Proxy 無法連線到伺服器。請檢查伺服器位址。";
 "The proxy did not accept the login. Check its user and password." = "Proxy 未接受登入。請檢查其使用者名稱和密碼。";
 "The proxy is host:port, SOCKS5 only. Its login goes in its user and password fields." = "Proxy 格式為 主機:連接埠，僅支援 SOCKS5。登入資訊填在其使用者名稱和密碼欄位中。";
@@ -1398,10 +1412,13 @@
 "Updates waiting in Settings › Plugins: %1$@" = "「設定 › 外掛」中有待更新：%1$@";
 "Updating…" = "正在更新…";
 "Upright" = "直向時";
+"Use %@ with" = "將 %@ 與以下音樂庫搭配使用";
 "Use a sync server" = "使用同步伺服器";
 "Use floating point when supported." = "在支援的裝置上使用浮點音訊。";
+"Use for playback only" = "僅用於播放";
 "Use the other" = "使用另一個版本";
 "Use this address on all devices?" = "在所有裝置上使用此位址？";
+"Use with a library" = "與音樂庫搭配使用";
 "Use your own sync server" = "使用自己的同步伺服器";
 "Use your server's API as you" = "以你的身分使用伺服器 API";
 "Used for %1$@" = "用於 %1$@";
@@ -1411,6 +1428,7 @@
 "User token" = "使用者權杖";
 "Uses a matching AutoEQ curve when one is known" = "已知相符的 AutoEQ 曲線時使用它";
 "Uses more battery while songs are measured" = "分析歌曲時較耗電";
+"Using %1$@ with %2$@" = "正在搭配使用 %1$@ 和 %2$@";
 "Using AutoEQ for %1$@" = "正在為 %1$@ 使用 AutoEQ";
 "Value" = "值";
 "Version" = "版本";
@@ -1453,6 +1471,7 @@
 "While lyrics are shown and music plays" = "顯示歌詞且播放音樂時";
 "Who can join" = "誰能加入";
 "Whole-library downloads are unavailable for this profile." = "此設定檔不支援下載整個音樂庫。";
+"Why the original?" = "為什麼播放原曲？";
 "Wi-Fi only" = "僅限 Wi-Fi";
 "Wide" = "寬廣";
 "Wider" = "更寬";

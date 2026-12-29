@@ -288,8 +288,7 @@ fun LoginScreen(vm: SettingsViewModel, initial: SavedServer? = null, kind: Serve
     val providers by vm.providers.collectAsStateWithLifecycle()
     val info = providers.firstOrNull { it.kind == p.kind }
     val words = providerWords(vm, p)
-    // The fields the form shows, the core's: an API key typed takes the user and password away, and a saved
-    // profile is renamed from its menu.
+    // An API key typed takes the user and password away.
     val shown = remember(info, p.apiKey, adding) { info?.let { dev.nori.music.ffi.formFields(it, dev.nori.music.ffi.Platform.PHONE, p, adding) }.orEmpty() }
     // A saved profile with a value under Advanced opens with it shown.
     var advanced by remember(info != null) { mutableStateOf(!adding && dev.nori.music.ffi.advancedShown(shown, p)) }
@@ -398,8 +397,14 @@ fun LoginScreen(vm: SettingsViewModel, initial: SavedServer? = null, kind: Serve
     val step = (page as? dev.nori.music.ffi.AddPage.Provider)?.step ?: dev.nori.music.ffi.FirstStep.FORM
     val asksNothing = step != dev.nori.music.ffi.FirstStep.FORM
     val signsIn = step == dev.nori.music.ffi.FirstStep.ACCOUNT
-    // A saved profile with nothing to edit here has no button: it is renamed from its menu.
-    val saves = adding || shown.isNotEmpty()
+    val nameOnly = !adding && info == null
+    // A group's members and switches are kept as they change: Save stands for its name alone, once it is another.
+    val kept by vm.prefs.collectAsStateWithLifecycle()
+    val group = !adding && p.kind == ServerKind.Group
+    val named = kept.servers.firstOrNull { it.id == p.id }?.name
+    val saves = if (group) named != null && p.name.trim() != named.trim() else adding || nameOnly || shown.isNotEmpty()
+    // Its last member moved out, the group went.
+    LaunchedEffect(group && named == null) { if (group && named == null) onClose?.invoke() }
     val failed = (add.send as? dev.nori.music.ffi.AddSend.Failed)?.why
     val sections = remember(shown) { dev.nori.music.ffi.formSections(shown) }
     val paper = MaterialTheme.colorScheme.surface
@@ -408,25 +413,38 @@ fun LoginScreen(vm: SettingsViewModel, initial: SavedServer? = null, kind: Serve
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                 LargeTitle(
                     if (adding) words.name else p.label.ifBlank { words.name }, Modifier.padding(top = 16.dp),
-                    trailing = onClose?.let { close -> { GlyphButton(Iconoir.Xmark, say.cancel, Modifier.testTag("close"), onClick = close) } },
+                    trailing = onClose?.let { close -> { GlyphButton(Iconoir.Xmark, if (group && !saves) say.done else say.cancel, Modifier.testTag("close"), onClick = close) } },
                 )
                 if (adding && words.hint.isNotEmpty()) Text(words.hint, Modifier.padding(horizontal = Space.gutter, vertical = 4.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 val saved = vm.prefs.collectAsStateWithLifecycle().value.servers.firstOrNull { it.id == p.id }?.takeIf { !adding }
-                if (saved != null) ProfileHead(vm, saved)
+                if (saved != null) {
+                    ProfileHead(vm, saved)
+                    val unpaired by remember(vm, saved.id) { vm.unpaired(saved.id) }.collectAsStateWithLifecycle(false)
+                    if (unpaired) GroupCard(Modifier.padding(top = 8.dp)) {
+                        GroupRow(say.pairOpen, { vm.askPairing(saved.id) }, Modifier.testTag("pair-open"), chevron = true, divider = false)
+                    } else if (vm.profilePlaces(saved.id).isNotEmpty()) {
+                        var moving by remember(saved.id) { mutableStateOf(false) }
+                        ProfilePlaces(vm, saved.takeIf { moving }) { moving = false }
+                        GroupCard(Modifier.padding(top = 8.dp)) {
+                            GroupRow(say.moveToGroup, { moving = true }, Modifier.testTag("move-${saved.id}"), chevron = true, divider = false)
+                        }
+                    }
+                }
+                if (nameOnly) GroupCard(Modifier.padding(top = 8.dp)) { Option(Field.NAME, false) }
                 if (saved != null && saved.kind == ServerKind.Group) {
+                    GroupProfiles(vm, saved.id)
                     GroupCard(Modifier.padding(top = 8.dp)) {
-                        GroupRow(say.showSources, { vm.showSources(saved, saved.hidesSources) }, Modifier.testTag("show-sources"), divider = false) {
+                        GroupRow(say.showSources, { vm.showSources(saved, saved.hidesSources) }, Modifier.testTag("show-sources"), subtitle = say.sourceBadgesDetail, divider = false) {
                             Spacer(Modifier.width(12.dp))
                             NoriSwitch(!saved.hidesSources, { on -> vm.showSources(saved, on) })
                         }
                     }
-                    PlaybackSources(vm, saved.id)
                 }
                 if (info != null && info.signIn.isNotEmpty() && !adding) AccountPart(vm, info, p.id) { name -> p = p.copy(user = name) }
                 if (!asksNothing) sections.filter { !it.advanced }.forEach { Section(it) }
                 val folded = sections.filter { it.advanced }
-                // The provider's advanced fields, and Sync this profile.
-                run {
+                // Groups sync with their members and have no connection fields.
+                if (p.kind != ServerKind.Group) {
                     GroupCard(Modifier.padding(top = 20.dp)) {
                         GroupRow(say.advanced, { advanced = !advanced }, Modifier.testTag("advanced"), divider = false) {
                             val turned by animateFloatAsState(if (advanced) 180f else 0f, AppMotion.move(), label = "advanced")
@@ -471,10 +489,13 @@ fun LoginScreen(vm: SettingsViewModel, initial: SavedServer? = null, kind: Serve
                     if (busy) say.connecting else if (adding) words.add else say.save, null,
                     {
                         val form = dev.nori.music.ffi.settings.serverFromForm(p, headers)
-                        if (sync == null) vm.login(form) else sync.addressed(form, { addressAsked = it }, { vm.login(it) })
+                        if (nameOnly && initial != null) {
+                            vm.renameProfile(initial, p.name.trim())
+                            onClose?.invoke()
+                        } else if (sync == null) vm.login(form) else sync.addressed(form, { addressAsked = it }, { vm.login(it) })
                     },
                     Modifier.fillMaxWidth().testTag("connect"), prominent = true,
-                    enabled = !busy && ready,
+                    enabled = !busy && (nameOnly || ready),
                 )
             }
         }
@@ -569,30 +590,6 @@ private fun ProxySheet(proxy: dev.nori.music.ffi.settings.SavedProxy?, close: ()
             TextAction(say.save, save, Modifier.testTag("proxy-save"))
         }
     }
-}
-
-@Composable
-private fun PlaybackSources(vm: SettingsViewModel, group: String) {
-    val choices by remember(vm, group) { vm.playbackChoices(group) }.collectAsStateWithLifecycle(emptyList())
-    if (choices.isEmpty()) return
-    GroupLabel(say.playbackOnly)
-    GroupCard {
-        choices.forEachIndexed { index, choice ->
-            val toggle = { vm.playbackOnly(group, choice.id, !choice.on) }
-            GroupRow(
-                choice.label.ifBlank { say.provider(choice.kind).name },
-                if (choice.enabled) toggle else null, Modifier.testTag("playback-only-${choice.id}"),
-                divider = index != choices.lastIndex,
-            ) {
-                Spacer(Modifier.width(12.dp))
-                NoriSwitch(choice.on, { vm.playbackOnly(group, choice.id, it) }, enabled = choice.enabled)
-            }
-        }
-    }
-    Text(
-        say.playbackOnlyDetail, Modifier.padding(horizontal = GROUP_MARGIN + GROUP_INSET).padding(top = Space.tight),
-        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
 }
 
 /**
@@ -762,14 +759,13 @@ fun UnopenedProfile(vm: SettingsViewModel, message: String) {
  */
 @Composable
 private fun OtherProfiles(vm: SettingsViewModel, profile: SavedServer) {
-    val prefs by vm.prefs.collectAsStateWithLifecycle()
     var adding by rememberSaveable { mutableStateOf(false) }
     var removing by remember(profile.id) { mutableStateOf(false) }
     NoriDialog(adding, { adding = false }, DialogStyle.Page) { LoginScreen(vm) { adding = false } }
     NoriDialog(removing, { removing = false }) {
         AlertCard(
             title = { Text(say.removeProfileTitle(profileLabel(vm, profile))) },
-            text = { Text(say.removeProfileText) },
+            text = { Text(if (profile.kind == ServerKind.Group) say.removeGroupText else say.removeProfileText) },
             confirmButton = { TextAction(say.remove, { removing = false; vm.removeServer(profile.id) }, Modifier.testTag("profile-remove-confirm"), destructive = true) },
             dismissButton = { TextAction(say.cancel, { removing = false }) },
         )
@@ -777,7 +773,7 @@ private fun OtherProfiles(vm: SettingsViewModel, profile: SavedServer) {
     GroupLabel(say.profiles)
     GroupCard {
         // The one that doesn't open is listed even as a group's member: it is the one to remove.
-        val listed = remember(prefs.servers) { dev.nori.music.ffi.settings.profilesListed(prefs.servers) }
+        val listed by vm.libraryProfiles.collectAsStateWithLifecycle(emptyList())
         val shown = if (listed.any { it.id == profile.id }) listed else listOf(profile) + listed
         shown.forEach { saved ->
             val active = saved.id == profile.id

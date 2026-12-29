@@ -536,7 +536,7 @@
     <string name="scrobbling">收听记录</string>
     <string name="new_group">新建群组</string>
     <string name="new_group_about">多个档案合为一个音乐库</string>
-    <string name="new_group_how">群组会合并其中档案的音乐库。要添加档案，请在“档案”中将其拖到群组上。</string>
+    <string name="new_group_how">打开群组添加配置文件，或在设置中将配置文件拖到群组上。</string>
     <string name="group_name_example">全部</string>
     <string name="create_group">创建群组</string>
     <string name="move_to_group">移到群组</string>
@@ -560,9 +560,12 @@
     <string name="add_scrobbler_account">添加记录服务</string>
     <string name="add_scrobbler_title">添加记录服务</string>
     <string name="scrobbler_built_in">内置</string>
-    <string name="show_sources">显示来源</string>
+    <string name="show_sources">显示来源标记</string>
+    <string name="source_badges_detail">在封面上标出每首歌曲所属的个人资料。</string>
+    <string name="library_playback">资料库和播放</string>
+    <string name="include_in_library">加入资料库</string>
     <string name="playback_only">仅用于播放</string>
-    <string name="playback_only_detail">使用这些来源播放匹配的歌曲，不在首页、音乐库或搜索结果中显示这些来源。</string>
+    <string name="playback_only_detail">选择在首页、资料库和搜索中显示的个人资料。仅播放的个人资料可以播放匹配的歌曲。请保留至少一个资料库。</string>
     <string name="edit_picture">编辑图片</string>
     <string name="lastfm_cost">需要 Last.fm Pro</string>
     <string name="lastfm_help">获取 API 密钥</string>

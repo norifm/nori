@@ -48,6 +48,9 @@ struct Profile: Identifiable {
     /// What it waits for before it opens here, by the core's name; nil for one that opens.
     var wait: String? { d["wait"] as? String }
     /// Not a group's member, or a group itself.
+    var moves: Bool { d["moves"] as? Bool ?? false }
+    /// It only plays for other profiles, and has none to play for yet.
+    var pairs: Bool { d["pairs"] as? Bool ?? false }
     var listed: Bool { d["listed"] as? Bool ?? true }
 
     /// Why it can't be used, whose it is, or what a group or a folder of files is made of; and that its server refuses its login.
@@ -66,7 +69,7 @@ struct Profile: Identifiable {
     @MainActor func detail(open: Bool) -> String {
         if wait != nil || !group.isEmpty { return who }
         if isGroup, open, !(d["members"] as? [[Any]] ?? []).isEmpty { return "" }
-        return [who, d["wifiOnly"] as? Bool == true ? L("Wi-Fi only") : "", d["alt"] as? Bool == true ? L("second address") : ""].filter { !$0.isEmpty }.joined(separator: " · ")
+        return [who, pairs ? L("Playback only") : "", d["wifiOnly"] as? Bool == true ? L("Wi-Fi only") : "", d["alt"] as? Bool == true ? L("second address") : ""].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
     @MainActor private var members: String {
@@ -114,6 +117,19 @@ extension Nori {
     /// The saved profiles changed without another opening.
     func profilesChanged() { settingsChanged() }
 
+    /// Playback-only profile `id` was just added: which library it plays for, asked after the first run's questions.
+    func offerPairing(_ id: String) {
+        if stage == .welcome || signingIn { return pairLater = id }
+        pairing = Profile.all().first { $0.id == id && $0.pairs }
+    }
+
+    /// The first run is over: what was added in it is offered once a library is in.
+    func offerLatePairing() {
+        guard let id = pairLater else { return }
+        pairLater = nil
+        if !PairSheet.targets(id).isEmpty { offerPairing(id) }
+    }
+
     func pick(_ profile: Profile) {
         guard !profile.active, nori_ios_pick_server(dataDirectory.path, profile.id) == 1 else { return }
         Haptics.tap()
@@ -125,7 +141,6 @@ extension Nori {
 struct ProfilesPage: View {
     @State private var rows: [Profile] = []
     @State private var folded: Set<String> = []
-    @State private var menu: Profile?
     @State private var picking: Profile?
     @Environment(\.push) private var push
     @Environment(\.look) private var look
@@ -148,7 +163,6 @@ struct ProfilesPage: View {
         .onAppear(perform: read)
         .onChange(of: Nori.shared.changes, read)
         .sheet(item: $picking) { ProfileIcons(profile: $0.id) }
-        .sheet(item: $menu) { ProfileMenu(profile: $0, changed: read) { push($0) } }
     }
 
     private func read() {
@@ -173,11 +187,11 @@ struct ProfilesPage: View {
             .frame(maxHeight: .infinity)
             .contentShape(Rectangle())
             // No button: one would keep the finger from the hold that moves its row.
-            .onTapGesture { Nori.shared.pick(p) }
+            .onTapGesture { if options { push(.editProfile(p.id, p.kind)) } }
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isButton)
             if p.isGroup { GlyphButton(glyph: folded.contains(p.id) ? Iconoir.navArrowRight : Iconoir.navArrowDown, label: folded.contains(p.id) ? Say.showProfiles : Say.hideProfiles, size: 20, side: 40, quiet: true) { withAnimation(Theme.shared.motion) { if folded.remove(p.id) == nil { folded.insert(p.id) } } } }
-            if options { GlyphButton(glyph: Iconoir.moreHoriz, label: Say.more, size: 20, quiet: true) { menu = p } }
+            if options { GlyphButton(glyph: Iconoir.trash, label: Say.remove, size: 20, side: 40, quiet: true) { ProfileMoves.forget(p) } }
         }
         .padding(.leading, Space.groupInset + inset).padding(.trailing, 4).padding(.vertical, 8)
         .opacity(p.waits ? 0.5 : 1)
@@ -346,6 +360,8 @@ private struct MergeOffers: View {
 struct ProfileLine<End: View>: View {
     let profile: Profile
     var tap: (() -> Void)?
+    /// Whether the one in use has its check: not where a tap does something other than switch.
+    var checks = true
     @ViewBuilder var end: End
     @Environment(\.look) private var look
 
@@ -359,7 +375,7 @@ struct ProfileLine<End: View>: View {
                         if !profile.who.isEmpty { Text(profile.who).type(13).foregroundStyle(look.soft) }
                     }
                     .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-                    if profile.active { Glyph(Iconoir.check, 20).foregroundStyle(look.lit) }
+                    if profile.active, checks { Glyph(Iconoir.check, 20).foregroundStyle(look.lit) }
                 }
                 .contentShape(Rectangle())
             }
@@ -368,13 +384,13 @@ struct ProfileLine<End: View>: View {
         }
         .padding(.horizontal, Space.groupInset).padding(.vertical, 10)
         .opacity(profile.waits ? 0.5 : 1)
-        .accessibilityAddTraits(profile.active ? .isSelected : [])
+        .accessibilityAddTraits(profile.active && checks ? .isSelected : [])
         ._trait(RowInset.self, Space.groupInset + 52)
     }
 }
 
 extension ProfileLine where End == EmptyView {
-    init(profile: Profile, tap: (() -> Void)? = nil) { self.init(profile: profile, tap: tap) { EmptyView() } }
+    init(profile: Profile, tap: (() -> Void)? = nil, checks: Bool = true) { self.init(profile: profile, tap: tap, checks: checks) { EmptyView() } }
 }
 
 /// The profile in use didn't open: why, and the step that opens it (its plugin installed, updated or turned on, or
@@ -451,7 +467,7 @@ struct UnopenedPage: View {
             }
         }
         guard let empties = p["empties"] as? String, !empties.isEmpty else { return move() }
-        Nori.shared.question = Question(title: LF("Remove %1$@?", empties), text: L("What nori keeps for it on this device goes with it."), yes: Say.remove, no: Say.cancel, destructive: true, accepted: move)
+        Nori.shared.question = Question(title: LF("Remove %1$@?", empties), text: L("The profiles will stay in nori. The group’s queue and mixes will be deleted."), yes: Say.remove, no: Say.cancel, destructive: true, accepted: move)
     }
 }
 
@@ -477,58 +493,166 @@ private struct Libraries: View {
 }
 
 /// What can be done with one profile.
-private struct ProfileMenu: View {
+struct ProfileDestinations: View {
     let profile: Profile
-    let changed: () -> Void
-    let push: (Route) -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var naming = false
-    @State private var moving = false
-    @State private var name = ""
 
     var body: some View {
-        let dir = dataDirectory.path, places = takenJSON(nori_ios_profile_places(dir, profile.id)) as? [[String: Any]] ?? []
-        SheetPage(title: moving ? Say.moveToGroup : profile.called, detail: moving ? "" : profile.url) {
-            if moving {
-                Group {
-                    ForEach(places.indices, id: \.self) { i in
-                        let p = places[i], group = p["group"] as? String ?? ""
-                        SheetRow(title: group.isEmpty ? Say.noGroup : p["label"] as? String ?? "", glyph: group.isEmpty ? Iconoir.user : Iconoir.community) { place(p) }
+        let places = takenJSON(nori_ios_profile_places(dataDirectory.path, profile.id)) as? [[String: Any]] ?? []
+        SheetPage(title: Say.moveToGroup, detail: profile.called) {
+            Group {
+                ForEach(places.indices, id: \.self) { i in
+                    let p = places[i], group = p["group"] as? String ?? ""
+                    SheetRow(title: group.isEmpty ? Say.noGroup : p["label"] as? String ?? "", glyph: group.isEmpty ? Iconoir.user : Iconoir.community) {
+                        dismiss()
+                        ProfileMoves.place(profile.id, p)
                     }
-                }
-            } else {
-                Group {
-                    SheetRow(title: Say.rename, glyph: Iconoir.editPencil) { name = profile.name; naming = true }
-                    SheetRow(title: Say.edit, glyph: Iconoir.settings) { go(.editProfile(profile.id, profile.kind)) }
-                    if !places.isEmpty { SheetRow(title: Say.moveToGroup, glyph: Iconoir.folder) { moving = true } }
-                    SheetRow(title: Say.remove, glyph: Iconoir.trash, destructive: true, action: forget)
                 }
             }
         }
-        .alert(Say.rename, isPresented: $naming) {
-            TextField(Say.name, text: $name)
-            Button(Say.cancel, role: .cancel) {}
-            Button(Say.save) { nori_ios_rename_server(dir, profile.id, name); Nori.shared.profilesChanged(); dismiss() }
-        }
     }
-
-    private func go(_ r: Route) { dismiss(); push(r) }
-
-    private func place(_ p: [String: Any]) {
-        dismiss()
-        ProfileMoves.place(profile.id, p)
-    }
-
-    private func forget() { dismiss(); ProfileMoves.forget(profile) }
 }
 
 extension ProfileMoves {
-    /// Removes a saved profile, asked first.
+    /// Saved profile `id` into group `group`, or out of the one it is in (empty).
+    static func move(_ id: String, into group: String) {
+        let places = takenJSON(nori_ios_profile_places(dataDirectory.path, id)) as? [[String: Any]] ?? []
+        if let to = places.first(where: { $0["group"] as? String == group }) { place(id, to) }
+    }
+
+    /// Removes a saved profile, asked first; a group's profiles stay.
     static func forget(_ profile: Profile) {
         let dir = dataDirectory.path, id = profile.id, synced = SyncState.read().synced.contains(id)
-        Nori.shared.question = Question(title: LF("Remove %1$@?", profile.called), text: synced ? Say.syncRemoveEverywhere : L("What nori keeps for it on this device goes with it."), yes: Say.remove, no: Say.cancel, destructive: true) {
+        let text = profile.isGroup ? [L("The profiles will stay in nori. The group’s queue and mixes will be deleted."), synced ? Say.syncRemoveEverywhere : ""].filter { !$0.isEmpty }.joined(separator: "\n")
+            : synced ? Say.syncRemoveEverywhere : L("What nori keeps for it on this device goes with it.")
+        Nori.shared.question = Question(title: LF("Remove %1$@?", profile.called), text: text, yes: Say.remove, no: Say.cancel, destructive: true) {
             switch nori_ios_remove_server(dir, id) {
             case 1: Nori.shared.reopen()
+            case -1: Nori.shared.say(Say.profilesUnsaved)
+            default: Nori.shared.profilesChanged()
+            }
+        }
+    }
+}
+
+/// A group's profiles by what they are in it for: its library, or playback only; each with a menu changing that or
+/// taking it out, then a row adding saved ones. All of it applies at once.
+struct GroupMembers: View {
+    let group: String
+    @State private var members: [Profile] = []
+    @State private var roles: [Profile.PlaybackChoice] = []
+    @State private var others: [Profile] = []
+    @State private var busy = false
+    @State private var adding = false
+    /// Added once the sheet is gone: it may ask first.
+    @State private var picked: String?
+    @Environment(\.push) private var push
+    @Environment(\.look) private var look
+
+    var body: some View {
+        let library = roles.filter { !$0.on }, playback = roles.filter(\.on)
+        VStack(alignment: .leading, spacing: 0) {
+            Group(title: L("Library")) {
+                if library.isEmpty { GroupRow(roles.isEmpty ? Say.groupEmpty : L("No library yet")) }
+                ForEach(library, content: row)
+            }
+            if !playback.isEmpty {
+                Group(title: L("Playback only"), note: L("Plays matching songs without adding them to your library.")) { ForEach(playback, content: row) }
+            }
+            if !others.isEmpty { Group { GroupRow(L("Add existing profile"), glyph: Iconoir.plus) { adding = true } } }
+        }
+        .disabled(busy)
+        .onChange(of: Nori.shared.changes, initial: true) { read() }
+        .sheet(isPresented: $adding, onDismiss: { if let id = picked { picked = nil; ProfileMoves.move(id, into: group) } }) {
+            SheetPage(title: L("Add existing profile")) {
+                Group { ForEach(others) { p in ProfileLine(profile: p, tap: { picked = p.id; adding = false }, checks: false) } }
+            }
+        }
+    }
+
+    private func read() {
+        let all = Profile.all(), can = Set(takenJSON(nori_ios_group_candidates(dataDirectory.path, group)) as? [String] ?? [])
+        members = all.filter { $0.group == group }
+        roles = all.first { $0.id == group }?.playback ?? []
+        others = all.filter { can.contains($0.id) }
+    }
+
+    @ViewBuilder private func row(_ role: Profile.PlaybackChoice) -> some View {
+        if let p = members.first(where: { $0.id == role.id }) {
+            ProfileLine(profile: p, tap: { push(.editProfile(p.id, p.kind)) }) {
+                Menu { actions(role) } label: { Glyph(Iconoir.moreHoriz, 20).foregroundStyle(look.soft).frame(width: 40, height: 44).contentShape(Rectangle()) }.accessibilityLabel(Say.more)
+            }
+            .contextMenu { actions(role) }
+        }
+    }
+
+    @ViewBuilder private func actions(_ role: Profile.PlaybackChoice) -> some View {
+        if role.enabled {
+            Button(role.on ? L("Show in library") : L("Use for playback only")) { playbackOnly(!role.on, role.id) }
+        } else if !role.on {
+            // A group always has a library. A provider that only plays has no other role to offer.
+            Button {} label: { Text(L("Use for playback only")); Text(L("Keep at least one library")) }.disabled(true)
+        }
+        Button(L("Move out of group")) { ProfileMoves.move(role.id, into: "") }
+    }
+
+    private func playbackOnly(_ on: Bool, _ member: String) {
+        let (dir, group) = (dataDirectory.path, group)
+        busy = true
+        off({ nori_ios_group_playback_only(dir, group, member, on) }) { result in
+            busy = false
+            switch result {
+            case 1: Nori.shared.reopen()
+            case -1: Nori.shared.say(Say.profilesUnsaved)
+            default: Nori.shared.profilesChanged()
+            }
+        }
+    }
+}
+
+/// Which library or group a playback-only profile plays for, the one in use first; with none, the way to add one.
+struct PairSheet: View {
+    let profile: Profile
+    @State private var targets: [Profile]
+    @State private var busy = false
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.look) private var look
+
+    init(profile: Profile) {
+        self.profile = profile
+        _targets = State(initialValue: PairSheet.targets(profile.id))
+    }
+
+    static func targets(_ id: String) -> [Profile] {
+        let ids = takenJSON(nori_ios_playback_targets(dataDirectory.path, id)) as? [String] ?? [], all = Profile.all()
+        return ids.compactMap { id in all.first { $0.id == id } }
+    }
+
+    var body: some View {
+        SheetPage(title: targets.isEmpty ? LF("%@ needs a library", profile.called) : LF("Use %@ with", profile.called), detail: L("Plays matching songs without adding them to your library.")) {
+            if targets.isEmpty {
+                Pill(title: Say.addServer, wide: true) {
+                    Nori.shared.pairLater = profile.id
+                    dismiss()
+                    Nori.shared.wanted = .providers
+                }.padding(.horizontal, 16).padding(.top, 8)
+            } else {
+                Group { ForEach(targets) { t in ProfileLine(profile: t, tap: { pair(t) }, checks: false) } }.disabled(busy)
+            }
+            WordButton(title: L("Not now")) { dismiss() }.frame(maxWidth: .infinity).padding(.top, 6).disabled(busy)
+        }
+        .interactiveDismissDisabled(busy)
+    }
+
+    private func pair(_ target: Profile) {
+        let (dir, id, to, name) = (dataDirectory.path, profile.id, target.id, target.called)
+        let done = LF("Using %1$@ with %2$@", profile.called, name)
+        busy = true
+        off({ nori_ios_playback_paired(dir, id, to, name) }) { result in
+            dismiss()
+            switch result {
+            case 1: Haptics.done(); Nori.shared.reopen(saying: done)
+            case 2: Haptics.done(); Nori.shared.profilesChanged(); Nori.shared.say(done)
             case -1: Nori.shared.say(Say.profilesUnsaved)
             default: Nori.shared.profilesChanged()
             }

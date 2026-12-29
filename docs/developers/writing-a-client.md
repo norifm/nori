@@ -169,7 +169,8 @@ Render `form_fields(info, platform, profile, adding)` in order. It reads
 - Hide Wi-Fi only on `Platform::Computer`. Desktop and terminal treat
   every network as unmetered.
 - Hide the user and password while an API key is present.
-- Hide the name when editing an existing profile. Use the profile menu to rename it.
+- Show the name first when editing. In Settings, a row edits its profile or group.
+  The profile picker switches libraries. Keep removal separate and ask before deleting.
 
 Open **Advanced** when `advanced_shown` indicates an existing value. On save, use
 `form_taken` to update only the visible fields. Preserve values hidden by the form.

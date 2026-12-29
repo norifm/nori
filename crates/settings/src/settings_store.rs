@@ -283,7 +283,16 @@ impl SettingsStore {
         let before = ServerList { servers: self.prefs.servers.clone(), active_server_id: self.prefs.active_server_id.clone() };
         let Some(after) = change(before.clone()) else { return Ok(None) };
         let prefs = StoredPrefs { servers: after.servers, active_server_id: after.active_server_id, ..self.prefs.clone() };
-        let change = self.write_now(prefs, |_| Ok(()))?;
+        // Pairing a library in use creates and enters a group in one edit.
+        // Never overwrite an existing group's own listening session.
+        let creating = prefs.active_server().filter(|g| g.is_group() && g.members.contains(&before.active_server_id)
+            && !before.servers.iter().any(|s| s.id == g.id)).map(|g| g.id.clone());
+        let change = self.write_now(prefs, |tx| {
+            if let Some(group) = creating {
+                db::copy_group_queue(tx, &before.active_server_id, &group)?;
+            }
+            Ok(())
+        })?;
         Ok(Some(ProfilesChanged { before, change }))
     }
 

@@ -406,6 +406,22 @@
     <string name="profile_in_use">In use</string>
     <string name="remove_profile_title">Remove %1$s?</string>
     <string name="remove_profile_text">What nori keeps for it on this device goes with it.</string>
+    <string name="remove_group_text">The profiles will stay in nori. The group’s queue and mixes will be deleted.</string>
+    <!-- A group's page: the profiles whose music it shows, then those that only play it. -->
+    <string name="group_show_in_library">Show in library</string>
+    <string name="group_use_for_playback">Use for playback only</string>
+    <string name="group_move_out">Move out of group</string>
+    <string name="group_add_profiles">Add profiles</string>
+    <string name="group_no_library">No library yet</string>
+    <!-- A profile that only plays (a provider's name) and the library it plays for. -->
+    <string name="pair_title">Use %1$s with</string>
+    <string name="pair_no_library">Add a library first.</string>
+    <string name="info_playing_from">Playing from</string>
+    <string name="info_why_original">Why the original?</string>
+    <string name="info_no_match">No matching recording</string>
+    <string name="info_source_timeout">Search timed out</string>
+    <string name="info_source_unavailable">Playback source unavailable</string>
+    <string name="pair_open">Use with a library</string>
     <string name="profiles_unsaved">Could not save the profiles.</string>
     <string name="settings_music_folder_detail">Libraries shown in nori. Tap one to hide it.</string>
     <string name="settings_alt_bitrate">Bitrate limit on the second address</string>

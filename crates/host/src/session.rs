@@ -1238,6 +1238,14 @@ impl Handle {
         }
     }
 
+    /// A new group takes a copy of this library's queue in the pairing
+    /// transaction. Flush a recent seek or edit before the old session closes.
+    pub fn keep_before_pairing(&self, library: &str) {
+        if self.profile_id == library && self.core.kind() != nori_core::settings::ServerKind::Group {
+            self.keep(QueueMoment::Closing);
+        }
+    }
+
     /// Saves the queue and pushes it to the server as `rules::queue_keep` says for `moment`.
     pub fn keep(&self, moment: QueueMoment) {
         #[cfg(feature = "plugins")]

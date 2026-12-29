@@ -259,6 +259,14 @@ pub fn icons_of(sv: &SavedServer, label: &str, provider: &str) -> Icons {
 pub fn place_menu(p: &StoredPrefs, kinds: &Kinds, id: &str) -> Option<Overlay> {
     use nori_core::providers::{profile_drop, ProfileDrop};
     let sv = p.servers.iter().find(|s| s.id == id)?;
+    if sv.playback_provider && nori_core::settings::profile_group(p.servers.clone(), id.into()).is_none() {
+        let options: Vec<_> = nori_core::providers::playback_targets(p.servers.clone(), id.into(), p.active_server_id.clone())
+            .into_iter().map(|t| (text::profile_label(&t, kinds), t.id)).collect();
+        return (!options.is_empty()).then(|| Overlay::Picker {
+            title: tr("Use {name} with").replace("{name}", &text::profile_label(sv, kinds)),
+            options, sel: Sel::default(), target: Target::PairPlayback(id.into()),
+        });
+    }
     let places = nori_core::providers::profile_places(p.servers.clone(), id.to_string());
     let groups = places.iter().filter_map(|to| match to {
         ProfilePlace::Group { group, .. } => p.servers.iter().find(|s| &s.id == group).map(|g| (text::profile_label(g, kinds), group.clone())),
@@ -801,39 +809,55 @@ impl SettingsView {
     /// The selected profile's menu: its Edit form, then its scrobbling list: its server first, where it takes
     /// plays, then its accounts; picking one switches it, then each account removes one, then adding one.
     pub fn scrobbling_menu(&self) -> Option<Overlay> {
-        let Some(Row::Server { id, label, scrobbling: Some(Scrobbling { itself, accounts }), .. }) = self.selected() else { return None };
+        let Some(Row::Server { id, label, active, scrobbling: Some(Scrobbling { itself, accounts }), .. }) = self.selected() else { return None };
         let switch = |on: bool| if on { "off" } else { "on" };
         let mut options: Vec<(String, String)> = vec![(tr("Edit").to_string(), "edit".to_string())];
         options.extend(itself.iter().map(|(name, on)| (text::scrobbler_itself_line(name, *on), format!("{}:", switch(*on)))));
         options.extend(accounts.iter().map(|a| (text::scrobbler_line(a), format!("{}:{}", switch(a.on), a.id))));
         options.extend(accounts.iter().map(|a| (tr("Remove {name}").replace("{name}", &(text::scrobbler_name(a)).to_string()), format!("remove:{}", a.id))));
         options.push((tr("Add scrobbler").to_string(), "add".to_string()));
+        if *active && self.facts.rules.account {
+            options.push((tr("Account").into(), "account".into()));
+        }
         Some(Overlay::Picker { title: label.clone(), options, sel: Sel::default(), target: Target::Scrobbling(id.clone()) })
     }
 
     /// The selected group's menu. Show playback roles only for groups with a choice.
     pub fn group_menu(&self, prefs: &StoredPrefs) -> Option<Overlay> {
         let Some(Row::Server { id, label, sources: Some(on), .. }) = self.selected() else { return None };
-        let mut options = vec![(text::sources_line(*on), if *on { "off" } else { "on" }.to_string())];
+        let mut options = Vec::new();
         let group = prefs.servers.iter().find(|p| p.id == *id)?;
-        let choices = nori_core::settings::group_playback_choices(prefs.servers.clone(), group.clone());
+        let choices = nori_core::settings::group_playback_choices(self.own.kinds.profile_roles(prefs.servers.clone()), group.clone());
         if !choices.is_empty() {
-            options.push((tr("Playback only").into(), "playback".into()));
+            options.push((tr("Profile roles").into(), "playback".into()));
         }
+        if self.add_member_menu(prefs, id.clone()).is_some() {
+            options.push((tr("Add profile").into(), "add".into()));
+        }
+        options.push((tr("Name").into(), "rename".into()));
+        options.push((text::sources_line(*on), if *on { "off" } else { "on" }.to_string()));
         Some(Overlay::Picker { title: label.clone(), options, sel: Sel::default(), target: Target::Sources(id.clone()) })
+    }
+
+    pub fn add_member_menu(&self, prefs: &StoredPrefs, id: String) -> Option<Overlay> {
+        let options: Vec<_> = nori_core::providers::group_candidates(prefs.servers.clone(), id.clone())
+            .into_iter().map(|p| (text::profile_label(&p, &self.own.kinds), p.id)).collect();
+        (!options.is_empty()).then(|| Overlay::Picker { title: tr("Add profile").into(), options, sel: Sel::default(), target: Target::AddMember(id) })
     }
 
     pub fn playback_menu(&self, prefs: &StoredPrefs, id: String) -> Option<Overlay> {
         let group = prefs.servers.iter().find(|p| p.id == id)?;
-        let choices = nori_core::settings::group_playback_choices(prefs.servers.clone(), group.clone());
+        let choices = nori_core::settings::group_playback_choices(self.own.kinds.profile_roles(prefs.servers.clone()), group.clone());
         if choices.is_empty() { return None }
+        let mut choices = choices;
+        choices.sort_by_key(|c| c.on);
         let options = choices.into_iter().map(|choice| {
             let label = if choice.label.is_empty() { text::provider_of(&self.own.kinds, &choice.kind).name } else { choice.label };
-            let state = if choice.on { tr("on") } else { tr("off") };
+            let state = if choice.on { tr("Playback only") } else { tr("Library and playback") };
             let value = if choice.enabled { format!("{}:{}", if choice.on { "off" } else { "on" }, choice.id) } else { String::new() };
             (format!("{label} · {state}"), value)
         }).collect();
-        Some(Overlay::Picker { title: tr("Playback only").into(), options, sel: Sel::default(), target: Target::PlaybackOnly(id) })
+        Some(Overlay::Picker { title: tr("Profile roles").into(), options, sel: Sel::default(), target: Target::PlaybackOnly(id) })
     }
 
     pub fn plugin_menu(&self) -> Option<Overlay> {
@@ -1446,9 +1470,8 @@ pub fn open_row(row: Row, across: usize) -> Option<Opened> {
         Row::Text { title, shown, target: Target::PluginSearch, .. } => Opened::Overlay(Overlay::Input { title, text: shown, secret: false, target: Target::PluginSearch }),
         Row::Text { title, secret, target, .. } => Opened::Overlay(Overlay::Input { title, text: String::new(), secret, target }),
         Row::Plugin { id, .. } | Row::Offer { id, .. } => Opened::Plugins(PluginPage::Plugin(id)),
-        // The profile in use: its account, where its provider signs in to one.
-        Row::Server { active: true, .. } => Opened::Cmds(vec![Cmd::OfferSignIn]),
-        Row::Server { id, .. } => Opened::Cmds(vec![Cmd::SwitchServer(id)]),
+        Row::Server { id, name: Some(_), .. } => Opened::Cmds(vec![Cmd::EditProfile(id)]),
+        Row::Server { .. } => return None,
         Row::Ranked { enabled: false, .. } => return None,
         Row::Ranked { id, title, asks_key: true, on: false, .. } => key_input(&id, &title),
         Row::Ranked { name, on, .. } => Opened::Cmds(vec![Cmd::Setting(name, (!on).to_string())]),

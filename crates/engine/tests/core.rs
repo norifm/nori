@@ -1339,6 +1339,7 @@ impl nori_core::providers::ResolveStream for InParts {
 struct Ranged {
     ends: bool,
     refuse: Option<u64>,
+    repeat_first: bool,
     asked: Mutex<Vec<(u64, Option<u64>)>>,
 }
 
@@ -1362,6 +1363,7 @@ impl ByteSource for Ranged {
             return self.open_cancellable(url, key, from, cancel);
         }
         self.asked.lock().push((from, Some(end)));
+        if self.repeat_first { return Ok(Ranged::body(0, 1000)); }
         Ok(Ranged::body(from, end))
     }
 }
@@ -1381,6 +1383,37 @@ fn a_stream_in_parts_reads_as_one_body() {
         let want: Vec<(u64, Option<u64>)> = [(700, 1700), (1700, 2500)].iter().map(|&(f, e)| (f, ends.then_some(e))).collect();
         assert_eq!(*bytes.asked.lock(), want);
     }
+}
+
+/// A playback-only resolver wraps the group resolver. The CDN URL has already
+/// been resolved when it reaches the inner layer.
+#[test]
+fn playback_only_preserves_the_end_of_each_range() {
+    use nori_engine::core::Resolving;
+    let bytes = Arc::new(Ranged { ends: true, ..Default::default() });
+    let group = Arc::new(Resolving::new(bytes.clone(), Arc::new(InParts::default())));
+    let lookup = Resolving::new(group, Arc::new(InParts::default()));
+    let mut body = lookup.open("parts:song", 0).unwrap();
+    let mut got = Vec::new();
+    body.reader.read_to_end(&mut got).unwrap();
+    assert_eq!(got, (0..2500u64).map(|i| (i % 251) as u8).collect::<Vec<_>>());
+    assert_eq!(*bytes.asked.lock(), [(0, Some(1000)), (1000, Some(2000)), (2000, Some(2500))]);
+}
+
+#[test]
+fn repeated_first_part_retires_the_mirror() {
+    let bytes = Arc::new(Ranged { ends: true, repeat_first: true, ..Default::default() });
+    let resolver = Arc::new(InParts::default());
+    let resolving = nori_engine::core::Resolving::new(bytes, resolver.clone());
+    let mut body = resolving.open("parts:song", 0).unwrap();
+    let mut got = Vec::new();
+    assert!(body.reader.read_to_end(&mut got).is_err());
+    assert_eq!(got.len(), 1000);
+    assert_eq!(*resolver.refused.lock(), ["parts:song"]);
+    let mut resumed = resolving.open("parts:song", 1000).unwrap();
+    let err = resumed.reader.read_to_end(&mut Vec::new()).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::UnexpectedEof);
+    assert_eq!(resolver.refused.lock().len(), 2);
 }
 
 /// A part refused on the way is an error of the body, and the address is reported refused, so the

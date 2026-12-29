@@ -482,11 +482,13 @@ impl Nori {
             }
             row
         };
+        let libraries = nori_core::settings::library_profiles(prefs.servers.clone());
         let list: Vec<Value> = nori_core::settings::profile_rows(&prefs.servers, &[])
             .iter()
             .filter_map(|r| {
                 let p = find(&r.id)?;
                 let mut row = row_of(p);
+                row["listed"] = Value::Bool(libraries.iter().any(|s| s.id == p.id));
                 row["moves"] = Value::Bool(!nori_core::providers::profile_places(prefs.servers.clone(), p.id.clone()).is_empty());
                 row["members"] = group_line(prefs.servers.clone(), p.clone())
                     .map(|line| line.iter().map(|m| json!({ "label": Some(member_label(line.clone(), m.clone())).filter(|l| !l.is_empty()).or_else(|| plugin_called(m.clone())).unwrap_or_default(), "kind": m.kind.id() })).collect::<Vec<_>>())
@@ -518,6 +520,9 @@ impl Nori {
             // The browser cannot open native provider plugins. A synced one cannot count
             // as the group's last usable library here.
             let choices = self.app.settings.prefs(|p| {
+                let candidates = nori_core::providers::group_candidates(p.servers.clone(), id.clone());
+                row["candidates"] = json!(candidates.iter().filter(|s| !matches!(s.kind, nori_core::settings::ServerKind::Plugin { .. }))
+                    .map(|s| profile_row(s, &p.active_server_id)).collect::<Vec<_>>());
                 let available = p.servers.iter().filter(|s| !matches!(s.kind, nori_core::settings::ServerKind::Plugin { .. })).cloned().collect();
                 nori_core::settings::group_playback_choices(available, profile)
             });
@@ -739,18 +744,22 @@ impl Nori {
         self.enter(profile)
     }
 
-    /// What saved profile `id`'s form shows to edit: `{ url, user, password }`.
+    /// What saved profile `id`'s form shows to edit: `{ name, url, user, password }`.
     pub fn profile_form(&self, id: String) -> Result<String, JsValue> {
         let p = self.saved(&id)?;
-        Ok(json!({ "url": p.url, "user": p.user, "password": p.password }).to_string())
+        Ok(json!({ "name": p.name, "url": p.url, "user": p.user, "password": p.password }).to_string())
     }
 
     /// Signs in to saved profile `id` with its address, user and password changed and keeps it
     /// (`providers::log_in`): what is in use stays in use, taking the change where it reaches it.
     /// An address the other devices do not have (`sync_asks_address`) is only this browser's with `own_address`.
-    pub async fn profile_edit(&self, id: String, url: String, user: String, password: String, own_address: bool) -> Result<(), JsValue> {
+    pub async fn profile_edit(&self, id: String, name: String, url: String, user: String, password: String, own_address: bool) -> Result<(), JsValue> {
         self.may_change()?;
-        let form = SavedServer { url, user, password, own_address, ..self.saved(&id)? };
+        let saved = self.saved(&id)?;
+        if saved.url == url && saved.user == user && saved.password == password && saved.name != name {
+            return self.profile_rename(id, name);
+        }
+        let form = SavedServer { name, url, user, password, own_address, ..saved };
         let profile = nori_core::providers::log_in(&self.kinds(), Arc::new(Fetch(())), &self.app.settings, form, nori_core::settings::SignIn::Edited).await.map_err(net_error)?;
         self.profile_saved(&profile.id)
     }
@@ -765,7 +774,7 @@ impl Nori {
         // Written before what it kept is forgotten; a failed write removes nothing.
         let Some(changed) = self.app.settings.profile_remove(id.clone()).map_err(error)? else { return Ok("Same".into()) };
         let (before, prefs) = (changed.before, changed.change.prefs);
-        let was_open = before.active_server_id == id;
+        let was_open = before.active_server_id != prefs.active_server_id;
         let remade = in_use_remade(before, ServerList { servers: prefs.servers.clone(), active_server_id: prefs.active_server_id.clone() });
         let next = prefs.active_server().cloned();
         if was_open {
