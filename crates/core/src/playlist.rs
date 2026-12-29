@@ -215,7 +215,7 @@ pub(crate) mod tests {
         core.session.take(6, vec![ItemKey::own("o2")], vec![Hand::Auto]);
         core.playlist_save(0).unwrap();
         let q = core.load_queue().unwrap();
-        assert_eq!((q.queued, q.auto), (vec![4], vec![5]));
+        assert_eq!((q.queued, q.auto), (vec![2], vec![5]));
 
         // Shuffle or repeat changed alone, the songs the same: saved too.
         core.session.shuffle(false);
