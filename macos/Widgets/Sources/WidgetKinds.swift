@@ -51,10 +51,12 @@ struct NowPlayingSnapshot: Codable, Sendable {
     let favorite: Bool
     let remoteDevice: String?
     let coverLook: LookSnapshot?
+    // Older snapshots only have the local play button state.
+    var clockRunning: Bool? = nil
 
     // Anchor the bar to the playback clock so copies refreshed at different times agree.
     var progressInterval: ClosedRange<Date>? {
-        guard playing, !buffering, durationMs > 0, speed > 0 else { return nil }
+        guard clockRunning ?? playing, !buffering, durationMs > 0, speed > 0 else { return nil }
         let at = Date(timeIntervalSince1970: Double(positionAtMs) / 1000)
         let msPerSecond = 1000 * Double(speed)
         let position = min(max(positionMs, 0), durationMs)

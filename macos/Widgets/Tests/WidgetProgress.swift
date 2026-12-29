@@ -11,6 +11,11 @@ struct WidgetProgressTest {
         precondition(later.progressInterval == earlier.progressInterval)
 
         let paused = snapshot(playing: false)
+        // A muted guest sees the host's playhead, but the button still offers Play.
+        var json = try! JSONSerialization.jsonObject(with: JSONEncoder().encode(paused)) as! [String: Any]
+        json["clockRunning"] = true
+        let muted = try! JSONDecoder().decode(NowPlayingSnapshot.self, from: JSONSerialization.data(withJSONObject: json))
+        precondition(!muted.playing && muted.progressInterval == earlier.progressInterval)
         precondition(paused.progressInterval == nil && paused.progressFraction == 0.5)
         precondition(snapshot(buffering: true).progressInterval == nil)
         precondition(snapshot(speed: 0).progressInterval == nil)

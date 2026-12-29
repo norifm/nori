@@ -92,6 +92,8 @@ pub struct NowPlayingSnapshot {
     pub source: Option<String>,
     pub cover_file: Option<String>,
     pub playing: bool,
+    /// The Jam can keep playing while a guest's own listening is paused.
+    pub clock_running: Option<bool>,
     pub buffering: bool,
     pub duration_ms: i64,
     pub position_ms: i64,
@@ -268,6 +270,7 @@ impl Drop for Bridge {
                 snap.updated_at_ms = now_ms();
                 if let Some(np) = snap.now_playing.as_mut() {
                     np.playing = false;
+                    np.clock_running = Some(false);
                     np.buffering = false;
                 }
                 let _ = write_snapshot(&self.inner.dir, &snap);
@@ -416,6 +419,7 @@ impl Inner {
                 source: song.source.clone(),
                 cover_file,
                 playing: now.playing,
+                clock_running: Some(now.state == nori_engine::State::Playing),
                 buffering: now.buffering,
                 duration_ms: song.duration as i64 * 1000,
                 position_ms: now.position_now().max(0),
