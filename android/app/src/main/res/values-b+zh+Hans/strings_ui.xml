@@ -742,6 +742,7 @@
     <string name="note_no_lyrics">暂无歌词</string>
     <string name="note_could_not_load">无法加载</string>
     <string name="note_load_try_again">请重试。</string>
+    <string name="follow_lyrics">跟随歌词</string>
     <string name="note_lyrics_failed">无法加载歌词</string>
     <string name="note_could_not_evaluate">无法计算</string>
     <string name="delete_named">删除 %1$s</string>
