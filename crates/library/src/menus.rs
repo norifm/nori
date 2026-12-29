@@ -30,6 +30,7 @@ pub enum SongAction {
     ExcludeFromMixes { on: bool },
     Share,
     Details,
+    PlayOriginal,
 }
 
 /// Where a sheet that lays the song menu out draws an item.
@@ -144,13 +145,21 @@ pub fn song_menu(song: Song, starred: bool, excluded: bool, download: SongDownlo
     out
 }
 
+/// Add the escape hatch only to the playing song's menu when another recording is in use.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn offer_original(mut items: Vec<SongMenuItem>) -> Vec<SongMenuItem> {
+    let at = items.iter().position(|i| i.more).unwrap_or(items.len());
+    items.insert(at, SongMenuItem { action: SongAction::PlayOriginal, place: SongMenuPlace::Line, more: false, enabled: true });
+    items
+}
+
 fn place_of(action: &SongAction) -> SongMenuPlace {
     use SongAction::*;
     match action {
         Favourite { .. } | Details => SongMenuPlace::Title,
         GoToAlbum { .. } | GoToArtist { .. } => SongMenuPlace::Names,
         RemoveDownload | StopDownload | Download | Share => SongMenuPlace::Glyphs,
-        PlayNext | AddToQueue | AddToPlaylist | AddToLibrary | Radio | ExcludeFromMixes { .. } | Lyrics | SleepTimer => SongMenuPlace::Line,
+        PlayNext | AddToQueue | AddToPlaylist | AddToLibrary | Radio | ExcludeFromMixes { .. } | Lyrics | SleepTimer | PlayOriginal => SongMenuPlace::Line,
     }
 }
 

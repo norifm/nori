@@ -330,7 +330,7 @@ class Player {
 
   /** One of the session's controls (`toggle`, `next`, `seek`, ...). */
   async control(call: string, ...args: unknown[]) {
-    const starts = (call === "toggle" && !this.playing) || call === "play_on" || call === "jump" || call === "next" || call === "previous";
+    const starts = (call === "toggle" && !this.playing) || call === "play_on" || call === "play_original" || call === "jump" || call === "next" || call === "previous";
     // Gone after a crash, the player comes back with the press that starts music.
     if (!rpc.player && !(starts && this.sound)) return;
     await this.command(call, args, starts && (!rpc.player || (!this.elsewhere && !this.now?.jam)));

@@ -901,6 +901,7 @@
     <string name="about_report">%1$s (%2$s)\nPlayback: %3$s\nLibrary: %4$s\nAutoMix: %5$s\nInterface: %6$s</string>
 
     <!-- The song menu's lines, by the action the core offers (menus::song_menu). -->
+    <string name="menu_play_original">Play original</string>
     <string name="menu_play_next">Play next</string>
     <string name="menu_add_to_playlist">Add to playlist</string>
     <string name="menu_remove_download">Remove download</string>

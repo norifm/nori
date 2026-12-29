@@ -181,6 +181,7 @@ struct SongMenu: View {
         case 13: return Iconoir.prohibition
         case 14: return Iconoir.shareIos
         case 19: return Iconoir.quoteMessage
+        case 20: return Iconoir.play
         default: return Iconoir.infoCircle
         }
     }

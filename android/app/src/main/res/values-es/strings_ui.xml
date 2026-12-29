@@ -861,6 +861,7 @@
     <string name="about_automix">Análisis de ritmo y tonalidad en el dispositivo con RustFFT%1$s  ·  cambios de tempo con Signalsmith Stretch, portado a Rust</string>
     <string name="about_ui">Jetpack Compose y Material 3 (BOM%1$s)  ·  portadas obtenidas, guardadas y decodificadas por el núcleo de Rust</string>
     <string name="about_report">%1$s (%2$s)\nReproducción: %3$s\nBiblioteca: %4$s\nAutoMix: %5$s\nInterfaz: %6$s</string>
+    <string name="menu_play_original">Reproducir original</string>
     <string name="menu_play_next">Reproducir siguiente</string>
     <string name="menu_add_to_playlist">Añadir a playlist</string>
     <string name="menu_remove_download">Quitar descarga</string>

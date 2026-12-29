@@ -238,6 +238,8 @@ function item(a: MenuAction, s: Song): Item | null {
       return { label: W.lyricsTimingMenu, icon: "quote-message", run: () => (ui.lyricsInfo = true) };
     case "Radio":
       return { label: W.radio, icon: "sparks", run: () => player.radio(s) };
+    case "PlayOriginal":
+      return { label: W.playOriginal, icon: "play", run: () => player.control("play_original", s.key) };
     case "SleepTimer":
       return { label: W.sleepTimer, icon: "half-moon", run: sleepMenu };
     case "Share":

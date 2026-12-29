@@ -175,6 +175,12 @@ impl Core {
         self.sources.read().iter().filter(|s| !s.playback_only).map(|s| (s.id.clone(), s.client.clone())).collect()
     }
 
+    /// Playback-only plugins are queried for a song, never scanned for their library.
+    pub(crate) fn scan_sources(&self) -> Vec<(String, Arc<Client>)> {
+        self.sources.read().iter().filter(|s| !s.playback_only || !matches!(s.client.core.kind(), crate::settings::ServerKind::Plugin { .. }))
+            .map(|s| (s.id.clone(), s.client.clone())).collect()
+    }
+
     /// Playback-only members keep their own index and transport, outside the merged library.
     pub(crate) fn all_sources(&self) -> Vec<(String, Arc<Client>)> {
         self.sources.read().iter().map(|s| (s.id.clone(), s.client.clone())).collect()
@@ -247,7 +253,7 @@ impl Core {
             let r = c.rules();
             r.indexed && !r.rescans && !c.has_indexed_song().unwrap_or(false)
         };
-        (!self.is_group() && empty(self)) || self.all_sources().into_iter().any(|(_, c)| empty(&c.core))
+        (!self.is_group() && empty(self)) || self.scan_sources().into_iter().any(|(_, c)| empty(&c.core))
     }
 }
 
@@ -255,7 +261,7 @@ impl Core {
 impl Core {
     /// Whether the profile or any of its other sources rescans files on open and resume.
     pub fn any_rescans(&self) -> bool {
-        (!self.is_group() && self.rules().rescans) || self.all_sources().into_iter().any(|(_, c)| c.core.rules().rescans)
+        (!self.is_group() && self.rules().rescans) || self.scan_sources().into_iter().any(|(_, c)| c.core.rules().rescans)
     }
 
     /// [`Core::starred`] for an item of `source`: that source's mark over its record. An item of a source

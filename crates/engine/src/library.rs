@@ -69,9 +69,10 @@ pub struct FromSecond {
 pub trait Library: Send + 'static {
     fn locate(&mut self, id: &ItemKey) -> Result<Located, String>;
     /// An alternative recording to open while the queue continues to refer to the selected song.
-    fn playback_copy(&self, _id: &ItemKey) -> Option<ItemKey> {
+    fn playback_copy(&mut self, _id: &ItemKey) -> Option<Located> {
         None
     }
+    fn recording_opened(&self, _id: &ItemKey, _alternate: bool) {}
     /// A matched server song's own source if its local copy failed to open or decode.
     fn after_file_error(&mut self, _id: &ItemKey) -> Option<Located> {
         None
@@ -133,9 +134,18 @@ impl Source {
 /// keeping it cost a whole song of memory for a rarely pressed button.
 const KEPT: usize = 2;
 
+#[derive(PartialEq)]
+enum Recording {
+    Original,
+    Alternate,
+    /// Keep a buffered original through handoff and seeks after the alternate failed.
+    Fallback,
+}
+
 /// What a kept loader holds: a song's bytes from its start, or from a whole second on (a transcode
 /// opened mid-way, [`FromSecond`]), kept apart from them.
 struct Held {
+    recording: Recording,
     song: ItemKey,
     from_second: Option<i64>,
     /// Which stream of the song: its cache key, else its address. Another quality chosen is another.
@@ -184,6 +194,8 @@ pub struct Sources<L: Library> {
     waits: Waits,
     engine: Thread,
     loaders: Vec<(Held, Kept)>,
+    /// Watch an alternate only until its first bytes arrive or it fails to open.
+    pending_copy: Option<(ItemKey, Weak<Loader>)>,
     fetching: Arc<Fetching>,
     /// The song last opened and its [`Source::copy`]; and the passages asked for, with those of their songs.
     opened: Option<(ItemKey, String)>,
@@ -196,7 +208,7 @@ impl<L: Library> Sources<L> {
     /// `load` from `nori_player::transport::load_control`; `engine` is woken when awaited bytes arrive;
     /// the loaders' requests are `fetching`'s.
     pub fn new(library: L, load: [i64; 5], platform: Platform, waits: Waits, engine: Thread, fetching: Arc<Fetching>) -> Sources<L> {
-        Sources { library, encoding: Encoding::Pcm16, platform, load, waits, engine, loaders: Vec::new(), fetching, opened: None, apart: Vec::new(), turns: None }
+        Sources { library, encoding: Encoding::Pcm16, platform, load, waits, engine, loaders: Vec::new(), pending_copy: None, fetching, opened: None, apart: Vec::new(), turns: None }
     }
 
     /// Reuse only the same stream of a song. A failure gets another try when the network returns.
@@ -233,7 +245,7 @@ impl<L: Library> Sources<L> {
         });
         let stream = stream.to_string();
         let loader = Loader::start_with(&self.fetching, bytes.clone(), url.to_string(), self.load, duration_ms, keep, budget, taker(), self.waits, patience.unwrap_or_default(), self.library.is_provider(id), fail_fast);
-        self.keep(Held { song: id.clone(), from_second: None, stream }, Kept::Song(loader.clone()));
+        self.keep(Held { recording: Recording::Original, song: id.clone(), from_second: None, stream }, Kept::Song(loader.clone()));
         loader
     }
 
@@ -241,7 +253,7 @@ impl<L: Library> Sources<L> {
     fn live(&mut self, id: &ItemKey, url: &str, bytes: &Arc<dyn ByteSource>) -> Arc<Loader> {
         self.loaders.retain(|(i, _)| !i.is(id));
         let loader = Loader::live(&self.fetching, bytes.clone(), url.to_string(), self.waits);
-        self.keep(Held { song: id.clone(), from_second: None, stream: url.to_string() }, Kept::Live(Arc::downgrade(&loader)));
+        self.keep(Held { recording: Recording::Original, song: id.clone(), from_second: None, stream: url.to_string() }, Kept::Live(Arc::downgrade(&loader)));
         loader
     }
 
@@ -267,8 +279,13 @@ impl<L: Library> Sources<L> {
     }
 
     fn preferred(&mut self, id: &ItemKey) -> Option<Located> {
-        let copy = self.library.playback_copy(id)?;
-        let mut at = self.library.locate(&copy).ok()?;
+        // Even a temporary failure can leave a playable original in memory.
+        // Retry the alternate once the loader is retired or the original fails.
+        if self.loaders.iter().any(|(held, loader)| held.is(id) && held.recording == Recording::Fallback
+            && loader.loader().is_some_and(|l| l.error().is_none())) {
+            return None;
+        }
+        let mut at = self.library.playback_copy(id)?;
         // A playback-only copy has no queue record of its own.
         if at.duration_ms.is_none() {
             let duration = self.library.about(id).duration_ms;
@@ -279,13 +296,21 @@ impl<L: Library> Sources<L> {
 
     /// Song `id` from `from_ms`, decoded, or as packets (`Some(ahead)`, see [`Sources::open_packets`]).
     fn open_as(&mut self, id: &ItemKey, from_ms: i64, packets: Option<bool>, patience: Patience) -> OpenResult {
-        if let Some(copy) = self.preferred(id) {
-            if let Ok(open) = self.open_located(id, &copy, from_ms, packets, Patience::Short) {
+        if self.pending_copy.as_ref().is_some_and(|(key, _)| key == id) { self.pending_copy = None; }
+        let preferred = self.preferred(id);
+        if let Some(copy) = &preferred {
+            if let Ok(open) = self.open_located(id, copy, from_ms, packets, Patience::Short) {
+                self.library.recording_opened(id, true);
+                if let Some((held, _)) = self.loaders.last_mut().filter(|(h, _)| h.is(id) && h.stream == copy.source.copy()) {
+                    held.recording = Recording::Alternate;
+                }
                 return Ok(open);
             }
         }
+        self.library.recording_opened(id, false);
         let at = self.library.locate(id).map_err(|e| (PlaybackError::Source, e))?;
         let result = self.open_located(id, &at, from_ms, packets, patience);
+        if preferred.is_some() && result.is_ok() { self.keep_original(id); }
         // A browser File can outlive the file on disk. Only its first read reveals the loss.
         if result.is_err() && matches!(at.source, Source::Opened(_)) {
             if let Some(server) = self.library.after_file_error(id) {
@@ -354,7 +379,7 @@ impl<L: Library> Sources<L> {
                 let duration_ms = at.duration_ms.map(|d| d - secs * 1000);
                 let url = format!("{}&timeOffset={secs}", f.url);
                 let loader = Loader::start_with(&self.fetching, f.bytes.clone(), url.clone(), self.load, duration_ms, None, None, None, self.waits, patience, self.library.is_provider(id), fallback.is_some());
-                self.keep(Held { song: id.clone(), from_second: Some(secs), stream: url }, Kept::Song(loader.clone()));
+                self.keep(Held { recording: Recording::Original, song: id.clone(), from_second: Some(secs), stream: url }, Kept::Song(loader.clone()));
                 return Ok(Demuxed::load_from_with_kbps(loader, engine, at.hint.as_deref(), from_ms, secs * 1000, at.duration_ms, at.estimated, encoding, platform, target_kbps, fallback));
             }
         }
@@ -481,6 +506,51 @@ impl<L: Library> Sources<L> {
         })
     }
 
+    /// A failed lookup must not consume the only opportunity to buffer the next
+    /// song. Use the loader's existing wake, and ignore retired prefetches.
+    pub(crate) fn failed_prefetch(&mut self) -> Option<ItemKey> {
+        let (id, weak) = self.pending_copy.as_ref()?;
+        if let Some(loader) = self.whole(id).filter(|l| std::ptr::eq(Arc::as_ptr(l), weak.as_ptr())) {
+            if !loader.ready_from_or_wake(0, &self.engine) { return None }
+            if loader.error().is_some() { return self.pending_copy.take().map(|(key, _)| key); }
+        }
+        self.pending_copy = None;
+        None
+    }
+
+    fn keep_original(&mut self, id: &ItemKey) {
+        if let Some((held, _)) = self.loaders.last_mut().filter(|(h, _)| h.is(id)) {
+            held.recording = Recording::Fallback;
+        }
+    }
+
+    pub(crate) fn prefetch_original(&mut self, id: &ItemKey) {
+        self.prefetch(id, None);
+        self.keep_original(id);
+    }
+
+    fn prefetch(&mut self, id: &ItemKey, preferred: Option<Located>) {
+        let alternate = preferred.is_some();
+        let loader = match preferred.map(Ok).unwrap_or_else(|| self.library.locate(id)) {
+            Ok(Located { source: Source::Url { url, bytes }, duration_ms, hint, .. }) => {
+                let budget = self.left_for(id);
+                let fail_fast = self.library.fallback(id).is_some();
+                let taker = self.taker(id, hint.as_deref());
+                self.loader(id, &url, &bytes, duration_ms, None, Some(budget), None, fail_fast, || taker)
+            }
+            Ok(Located { source: Source::Cached { url, bytes, store, key }, duration_ms, hint, .. }) if store.cached(&key).is_none() => {
+                let budget = self.left_for(id);
+                let fail_fast = self.library.fallback(id).is_some();
+                let taker = self.taker(id, hint.as_deref());
+                self.loader(id, &url, &bytes, duration_ms, Some((&store, &key)), Some(budget), None, fail_fast, || taker)
+            }
+            _ => return,
+        };
+        if alternate {
+            self.pending_copy = Some((id.clone(), Arc::downgrade(&loader)));
+        }
+    }
+
     /// The library's taker for `id`, asked only when a new loader starts.
     fn taker(&self, id: &ItemKey, hint: Option<&str>) -> Option<Listening> {
         self.whole(id).is_none().then(|| self.library.taker(id, hint)).flatten()
@@ -502,17 +572,20 @@ impl<L: Library> Songs for Sources<L> {
         self.open_as(id, from_ms, None, patience)
     }
 
-    fn original(&mut self, id: &ItemKey) -> Option<Demuxed> {
+    fn original(&mut self, id: &ItemKey, ms: i64) -> Option<Demuxed> {
         // A loader can fail after open_as returned. Retry only if it was the preferred
         // stream. Remove it first, so even a failed original cannot send us back here.
         let (held, loader) = self.loaders.iter().rev().find(|(held, _)| held.is(id))?;
         loader.loader()?.error()?;
         let stream = held.stream.clone();
-        if self.preferred(id)?.source.copy() != stream { return None }
+        if held.recording != Recording::Alternate { return None }
+        self.library.recording_opened(id, false);
         self.loaders.retain(|(held, _)| !held.is(id));
         let at = self.library.locate(id).ok()?;
         if at.source.copy() == stream { return None }
-        self.open_located(id, &at, 0, None, Patience::Full).ok()
+        let open = self.open_located(id, &at, ms, None, Patience::Full).ok()?;
+        self.keep_original(id);
+        Some(open)
     }
 
     fn about(&self, id: &ItemKey) -> WindowSong {
@@ -536,20 +609,8 @@ impl<L: Library> Songs for Sources<L> {
 
     fn upcoming(&mut self, id: &ItemKey) {
         self.library.ahead(id);
-        match self.preferred(id).map(Ok).unwrap_or_else(|| self.library.locate(id)) {
-            Ok(Located { source: Source::Url { url, bytes }, duration_ms, hint, .. }) => {
-                let budget = self.left_for(id);
-                let fail_fast = self.library.fallback(id).is_some();
-                let taker = self.taker(id, hint.as_deref());
-                self.loader(id, &url, &bytes, duration_ms, None, Some(budget), None, fail_fast, || taker);
-            }
-            Ok(Located { source: Source::Cached { url, bytes, store, key }, duration_ms, hint, .. }) if store.cached(&key).is_none() => {
-                let budget = self.left_for(id);
-                let fail_fast = self.library.fallback(id).is_some();
-                let taker = self.taker(id, hint.as_deref());
-                self.loader(id, &url, &bytes, duration_ms, Some((&store, &key)), Some(budget), None, fail_fast, || taker);
-            }
-            _ => {}
-        }
+        self.pending_copy = None;
+        let preferred = self.preferred(id);
+        self.prefetch(id, preferred);
     }
 }

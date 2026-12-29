@@ -355,10 +355,14 @@ struct Songs {
 }
 
 impl Library for Songs {
-    fn playback_copy(&self, id: &ItemKey) -> Option<ItemKey> {
-        let copy = self.server.playback_copy.lock();
-        let (original, other) = copy.as_ref()?;
-        (*original == id.id).then(|| ItemKey { source: None, id: other.clone() })
+    fn playback_copy(&mut self, id: &ItemKey) -> Option<Located> {
+        let (original, other) = self.server.playback_copy.lock().clone()?;
+        if original != id.id { return None }
+        #[cfg(feature = "core")]
+        if let Some(resolver) = &self.resolver {
+            return Some(nori_engine::core::lookup_stream(self.server.clone(), other, resolver.clone()));
+        }
+        self.locate(&ItemKey::own(other)).ok()
     }
 
     fn locate(&mut self, id_key: &ItemKey) -> Result<Located, String> {
@@ -2808,18 +2812,103 @@ fn playback_copy_changes_audio_but_keeps_both_queue_positions() {
     }
 }
 
+#[cfg(feature = "core")]
+#[test]
+fn plugin_playback_copy_opens_only_the_resolved_song_or_the_original_on_a_miss() {
+    struct Lookup(bool);
+    impl nori_core::providers::ResolveStream for Lookup {
+        fn resolve(&self, address: &str) -> Option<nori_core::client::NetResult<String>> {
+            (address == "nori-recording:1").then(|| if self.0 { Ok("b".into()) } else { Err(nori_core::providers::nowhere("unique recording")) })
+        }
+
+        fn refused(&self, _: &str) -> bool { false }
+    }
+
+    let (a, b) = (music(4.0, 19), music(4.0, 20));
+    for hit in [true, false] {
+        let extra = Extra { resolver: Some(Arc::new(Lookup(hit))), ..Extra::default() };
+        *extra.server.playback_copy.lock() = Some(("a".into(), "nori-recording:1".into()));
+        let rig = Rig::build(files(&[("a", &a), ("b", &b)]), sim::App::new(), Settings::default(), extra);
+        rig.engine.play_at(0, 0);
+        assert!(rig.wait_for(30, Rig::ended), "{:?}", rig.events.lock());
+        let first = if hit { &b } else { &a };
+        assert!(rig.heard.lock().as_slice() == [first.as_slice(), b.as_slice()].concat());
+        assert_eq!(song_events(&rig), [0, 1]);
+        assert!(rig.server.requests.lock().iter().all(|(url, _)| url == "b" || (!hit && url == "a")));
+    }
+}
+
+#[cfg(feature = "core")]
+#[test]
+fn a_playback_copy_miss_prefetches_the_original_for_gapless_mix_and_seek() {
+    struct Miss(std::sync::Weak<Server>, bool);
+    impl nori_core::providers::ResolveStream for Miss {
+        fn resolve(&self, address: &str) -> Option<nori_core::client::NetResult<String>> {
+            if address != "nori-recording:miss" { return None }
+            // The core remembers a definitive miss for this entry.
+            if self.1 { self.0.upgrade()?.playback_copy.lock().take(); }
+            Some(Err(nori_core::providers::nowhere("unique recording")))
+        }
+        fn refused(&self, _: &str) -> bool { false }
+    }
+    let (a, b) = (music(46.0, 31), music(20.0, 32));
+    let songs = [("a", a.as_slice()), ("b", b.as_slice())];
+    for (fade, seek, definitive) in [(0, false, true), (4, false, true), (0, true, true), (4, false, false), (0, true, false)] {
+        let mut extra = Extra::default();
+        extra.resolver = Some(Arc::new(Miss(Arc::downgrade(&extra.server), definitive)));
+        *extra.server.playback_copy.lock() = Some(("b".into(), "nori-recording:miss".into()));
+        let mut app = sim::App::new();
+        app.prefs = crossfade(fade);
+        let rig = Rig::build(files(&songs), app, Settings { crossfade_s: fade, ..Settings::default() }, extra);
+        rig.engine.play_at(0, 0);
+        rig.run(32_000);
+        let requests = || rig.server.requests.lock().iter().filter(|(url, _)| url == "b").count();
+        assert_eq!(requests(), 1, "the original must be buffering before handoff");
+        if seek {
+            assert!(rig.wait_for(10, |r| song_events(r).contains(&1)));
+            rig.engine.go_to(1, 10_000);
+        }
+        assert!(rig.wait_for(30, Rig::ended));
+        assert_eq!(requests(), 1, "reuse the buffered original");
+        if seek {
+            assert!(rig.heard.lock().ends_with(&b[RATE as usize * 2 * 11..]));
+        } else {
+            assert!(rig.heard.lock().as_slice() == simulated(&songs, crossfade(fade)));
+        }
+    }
+}
+
+#[test]
+fn play_original_restarts_the_same_entry_without_the_playback_copy() {
+    let (a, b) = (music(6.0, 19), music(6.0, 20));
+    let extra = Extra { on_disk: true, ..Extra::default() };
+    *extra.server.playback_copy.lock() = Some(("a".into(), "b".into()));
+    let rig = Rig::build(files(&[("a", &a), ("b", &b)]), sim::App::new(), Settings::default(), extra);
+    rig.engine.play_at(0, 0);
+    assert!(rig.wait_for(10, |r| r.heard.lock().len() > RATE as usize));
+    assert!(rig.heard.lock().starts_with(&b[..RATE as usize]));
+    *rig.server.playback_copy.lock() = None;
+    rig.engine.go_to(0, 0);
+    assert!(rig.wait_for(30, Rig::ended));
+    // Allow the short volume ramp at the switch. The rest of the original and the
+    // following song must reach the card sample for sample in their original order.
+    assert!(rig.heard.lock().ends_with(&[&a[2 * RATE as usize..], &b[..]].concat()));
+}
+
 #[test]
 fn refused_playback_copy_falls_back_to_the_selected_song() {
     let a = music(4.0, 19);
-    let extra = Extra::default();
-    *extra.server.playback_copy.lock() = Some(("a".into(), "refused".into()));
-    extra.server.forbidden.lock().push("refused".into());
-    let rig = Rig::build(files(&[("a", &a)]), sim::App::new(), Settings::default(), extra);
-    rig.engine.play_at(0, 0);
-    assert!(rig.wait_for(30, Rig::ended), "{:?}", rig.events.lock());
-    assert!(!rig.server.refused_at("refused").is_empty());
-    assert_eq!(song_events(&rig), [0]);
-    assert!(*rig.heard.lock() == a);
+    for ms in [0, 1000] {
+        let extra = Extra::default();
+        *extra.server.playback_copy.lock() = Some(("a".into(), "refused".into()));
+        extra.server.forbidden.lock().push("refused".into());
+        let rig = Rig::build(files(&[("a", &a)]), sim::App::new(), Settings::default(), extra);
+        rig.engine.play_at(0, ms);
+        assert!(rig.wait_for(30, Rig::ended), "{:?}", rig.events.lock());
+        assert!(!rig.server.refused_at("refused").is_empty());
+        assert_eq!(song_events(&rig), [0]);
+        assert!(*rig.heard.lock() == a[(ms as usize * 2 * RATE as usize / 1000)..]);
+    }
 }
 
 #[test]

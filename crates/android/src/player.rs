@@ -1346,8 +1346,19 @@ impl Library for AndroidLibrary {
         self.locate_song(id, self.current.get().ok_or("no server to play from")?, true)
     }
 
-    fn playback_copy(&self, id: &ItemKey) -> Option<ItemKey> {
-        self.current.get()?.playback_copy(id)
+    fn playback_copy(&mut self, id: &ItemKey) -> Option<Located> {
+        let client = self.current.get()?;
+        match client.playback_source(id)? {
+            nori_core::PlaybackSource::Indexed(copy) => self.locate_song(&copy, client, true).ok(),
+            nori_core::PlaybackSource::Lookup { address, resolver } => {
+                let bytes = Arc::new(JavaBytes { bridge: self.bridge.clone(), key: String::new(), ahead: self.ahead.clone() });
+                Some(nori_engine::core::lookup_stream(bytes, address, resolver))
+            }
+        }
+    }
+
+    fn recording_opened(&self, id: &ItemKey, alternate: bool) {
+        if let Some(client) = self.current.get() { client.recording_opened(id, alternate); }
     }
 
     fn after_file_error(&mut self, id: &ItemKey) -> Option<Located> {

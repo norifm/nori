@@ -710,10 +710,9 @@ private fun Rankings(
     val limit = if (expanded) Int.MAX_VALUE else TOP_PREVIEW
     val nav = LocalNav.current
     val count = if (selected == Ranking.SONGS) {
-        val songs = remember(stats) { stats.topSongs.map { it.song } }
         val state = rememberSongListState(actions)
         val sheet = LocalPlayerSheet.current
-        val artwork = songs.any { it.coverArt != null }
+        val artwork = stats.topSongs.any { it.song.coverArt != null }
         stats.topSongs.take(limit).forEachIndexed { index, top ->
             val song = top.song
             val current = song.key == state.playing
@@ -723,11 +722,12 @@ private fun Rankings(
                     RankNumber(index)
                     if (artwork) Cover(vm.cover(song.coverArt, CoverSize.ROW), 40.dp, mark = song.source)
                 },
-                onClick = { if (actions.tap(songs, index, playing = current)) sheet.open() },
+                // A ranking can include hidden provider tracks. A tap requests only this song.
+                onClick = { if (actions.tap(listOf(song), 0, playing = current)) sheet.open() },
                 onLongClick = { state.menu(song) },
             )
         }
-        songs.size
+        stats.topSongs.size
     } else {
         val rows = when (selected) {
             Ranking.ARTISTS -> stats.topArtists

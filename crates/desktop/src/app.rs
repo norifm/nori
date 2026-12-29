@@ -442,6 +442,7 @@ const MENU_KINDS: [nori_plugins::ItemKind; 4] = [nori_plugins::ItemKind::Album, 
 /// A song menu line's kind (`SongGo::kind`) for plugin action 0; the next ones follow.
 const PLUGIN_MENU: i32 = 100;
 const PLUGIN_SCALE: i32 = 1000;
+const PLAY_ORIGINAL: i32 = 22;
 
 /// Library lists as loaded, before the find filter.
 #[derive(Default)]
@@ -2773,7 +2774,7 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
         menu.with(|a| lines = a.player_menu());
         lines
     });
-    on!(ui.on_player_act, h, |a, kind, _id| a.player_act(kind));
+    on!(ui.on_player_act, h, |a, kind, id| a.player_act(kind, &id));
     on!(ui.on_sleep, h, |a, i| a.sleep(i as usize));
     on!(ui.on_lyrics_nudge, h, |a, dir| a.lyrics_nudge(dir));
     on!(ui.on_pick_album_playlist, h, |a, id, source| a.pick_playlist(PlaylistInput::Album(id.into(), source_of(&source))));
@@ -6958,19 +6959,42 @@ impl App {
     /// then its glyphs (`SongPlace`); `player`: opened from the player, `page` the album or artist page it is
     /// opened on.
     fn menu_lines(&self, one: Song, player: bool, page: Option<nori_core::PageOrigin>) -> Vec<SongGo> {
-        use nori_core::menus::{song_menu, SongAction as A, SongDownload, SongMenuPlace};
+        use nori_core::menus::{song_menu, SongDownload};
         let Some(s) = self.session.as_ref() else { return Vec::new() };
         let one = s.song_shown(one);
         let starred = self.heart(&one);
-        let download = if s.rules().downloads { s.download_state(&nori_core::Keyed::key(&one)) } else { SongDownload::None };
+        let key = nori_core::Keyed::key(&one);
+        let download = if s.rules().downloads { s.download_state(&key) } else { SongDownload::None };
         let lyrics = player && self.lyrics.as_ref().is_some_and(|l| !l.is_empty());
-        let excluded = s.core.mix_excluded_songs().is_ok_and(|keys| keys.contains(&nori_core::Keyed::key(&one)));
+        let excluded = s.core.mix_excluded_songs().is_ok_and(|keys| keys.contains(&key));
         let quality = words::quality(&one);
         let song_id = one.id.clone();
         let listed_rating = one.user_rating;
         let shown_on = nori_plugins::Items::Songs(vec![one.clone()]);
         let account = s.rules().account;
         let items = song_menu(one, starred.unwrap_or_default(), excluded, download, player, lyrics, starred.is_some(), account, s.rules().shares, s.rules().playlists, s.rules().downloads, s.rules().radio, s.rules().asks, page);
+        let items = if player && self.plays_here(s) && s.client.original_available(key.clone()) {
+            nori_core::menus::offer_original(items)
+        } else {
+            items
+        };
+        let rating = s.core.rating(&song_id, listed_rating) as i32;
+        let plugins = self.plugin_menus[3].iter().enumerate().filter(|(_, e)| nori_plugins::menu_entry_shown(e, &shown_on, s.rules().subsonic)).map(|(i, e)| SongGo {
+            title: e.label.as_str().into(),
+            kind: PLUGIN_MENU + i as i32,
+            id: SharedString::default(),
+            place: SongPlace::Rest,
+            enabled: true,
+            filled: false,
+            scale: e.scale as i32,
+            value: if e.scale > 0 { rating } else { 0 },
+        });
+        let note = quality.map(|q| SongGo { title: q.into(), place: SongPlace::Note, ..Default::default() });
+        Self::song_lines(items, &key, plugins.chain(note))
+    }
+
+    fn song_lines(items: Vec<nori_core::menus::SongMenuItem>, key: &nori_core::ItemKey, extra: impl Iterator<Item = SongGo>) -> Vec<SongGo> {
+        use nori_core::menus::{SongAction as A, SongMenuPlace};
         let lines = items.into_iter().map(|m| {
             let (kind, id) = match &m.action {
                 A::Favourite { .. } => (0, String::new()),
@@ -6979,6 +7003,7 @@ impl App {
                 A::Download => (3, String::new()),
                 A::Radio => (4, String::new()),
                 A::PlayNext => (5, String::new()),
+                A::PlayOriginal => (PLAY_ORIGINAL, key.text().into_owned()),
                 A::AddToQueue => (6, String::new()),
                 A::AddToPlaylist => (7, String::new()),
                 A::RemoveDownload => (8, String::new()),
@@ -7000,19 +7025,7 @@ impl App {
             };
             SongGo { title: words::song_action(&m.action).into(), kind, id: id.into(), place, enabled: m.enabled, filled, ..Default::default() }
         });
-        let rating = s.core.rating(&song_id, listed_rating) as i32;
-        let plugins = self.plugin_menus[3].iter().enumerate().filter(|(_, e)| nori_plugins::menu_entry_shown(e, &shown_on, s.rules().subsonic)).map(|(i, e)| SongGo {
-            title: e.label.as_str().into(),
-            kind: PLUGIN_MENU + i as i32,
-            id: SharedString::default(),
-            place: SongPlace::Rest,
-            enabled: true,
-            filled: false,
-            scale: e.scale as i32,
-            value: if e.scale > 0 { rating } else { 0 },
-        });
-        let note = quality.map(|q| SongGo { title: q.into(), place: SongPlace::Note, ..Default::default() });
-        let mut lines: Vec<SongGo> = lines.chain(plugins).chain(note).collect();
+        let mut lines: Vec<SongGo> = lines.chain(extra).collect();
         lines.sort_by_key(|l| [SongPlace::Main, SongPlace::Names, SongPlace::Rest, SongPlace::Title, SongPlace::Note, SongPlace::Glyphs].iter().position(|p| *p == l.place));
         lines
     }
@@ -7148,9 +7161,20 @@ impl App {
         }
     }
 
+    fn plays_here(&self, s: &Session) -> bool {
+        matches!(self.playback, Playback::Here) && matches!(s.playback(), Playback::Here) && self.cast().is_none()
+    }
+
     /// The player's menu line `how` (`SongGo::kind`), for the song playing.
-    fn player_act(&mut self, how: i32) {
+    fn player_act(&mut self, how: i32, id: &str) {
         match how {
+            PLAY_ORIGINAL => {
+                // A track change while the menu is up must not restart a different song.
+                let Some(s) = self.session.as_ref().filter(|s| self.plays_here(s)) else { return };
+                if let Some(index) = s.client.play_original(nori_core::ItemKey::from_text(id)) {
+                    s.jump(index as usize);
+                }
+            }
             16 => self.lyrics_sheet(true),
             17 => {
                 let (running, elsewhere) = self.session.as_ref().map(|s| (s.sleep() != nori_core::sleep::Sleep::Off, s.elsewhere().is_some())).unwrap_or_default();
@@ -16928,10 +16952,23 @@ pub(crate) mod tests {
             i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
         ))).unwrap();
         let (ui, bar) = window_and_pill();
-        ui.on_player_menu(|| ModelRc::new(VecModel::from(vec![crate::SongGo { kind: 17, title: "Sleep timer".into(), enabled: true, ..Default::default() }])));
+        ui.set_full_player(true);
+        ui.set_now_title("Glass Harbour".into());
+        ui.set_now_artist("Alpha Waves".into());
+        let original = nori_core::ItemKey { id: "1".into(), source: Some("library".into()) };
+        let item = original.clone();
+        let alternate = Rc::new(std::cell::Cell::new(false));
+        let offered = alternate.clone();
+        ui.on_player_menu(move || {
+            let song = Song { id: item.id.clone(), source: item.source.clone(), ..Default::default() };
+            let rows = nori_core::menus::song_menu(song, false, false, nori_core::menus::SongDownload::None, true, true, true, true, true, true, true, false, false, None);
+            let rows = if offered.get() { nori_core::menus::offer_original(rows) } else { rows };
+            let rows = App::song_lines(rows, &item, std::iter::empty());
+            ModelRc::new(VecModel::from(rows))
+        });
         let did = Rc::new(RefCell::new(Vec::new()));
         let seen = did.clone();
-        ui.on_player_act(move |kind, _| seen.borrow_mut().push(kind));
+        ui.on_player_act(move |kind, id| seen.borrow_mut().push((kind, nori_core::ItemKey::from_text(&id))));
         let settle = || {
             i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
             slint::platform::update_timers_and_animations();
@@ -16942,10 +16979,20 @@ pub(crate) mod tests {
         use slint::platform::PointerEventButton::{Left, Right};
         press(bar.window(), 75.0, 24.0, Right);
         settle();
-        // The menu's one line, its foot on the pill's room, beside where the pill was pressed.
-        press(ui.window(), 140.0 + 75.0 + 60.0, 820.0 - 96.0 - 6.0 - 16.0, Left);
+        keep_shot(&settled(&ui), "original-before");
+        // The menu's last line, its foot on the pill's room, beside where the pill was pressed.
+        let pick = |above: f32| press(ui.window(), 140.0 + 75.0 + 60.0, 820.0 - 96.0 - 6.0 - 16.0 - above, Left);
+        pick(0.0);
         settle();
-        assert_eq!(*did.borrow(), [17]);
+        assert_eq!(did.borrow()[0].0, 17);
+        alternate.set(true);
+        press(bar.window(), 75.0, 24.0, Right);
+        settle();
+        keep_shot(&settled(&ui), "original-after");
+        // Play original is above Instant mix, the divider and three secondary rows.
+        pick(4.0 * 32.0 + 7.0);
+        settle();
+        assert_eq!(did.borrow()[1], (PLAY_ORIGINAL, original));
     }
 
     #[test]

@@ -1054,6 +1054,7 @@ enum Say {
         case 13: return item["on"] as? Bool ?? true ? L("Exclude from mixes") : L("Include in mixes")
         case 14: return L("Share link")
         case 19: return L("Lyrics timing")
+        case 20: return L("Play original")
         default: return detailsTitle
         }
     }

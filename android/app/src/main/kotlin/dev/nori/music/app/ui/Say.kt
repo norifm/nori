@@ -1198,6 +1198,7 @@ class Say(private val r: Resources) {
     /** A line of the song menu, by what it does (`menus::song_menu`). */
     fun songAction(a: SongAction): String = when (a) {
         is SongAction.Favourite -> if (a.on) addToFavourites else removeFromFavourites
+        SongAction.PlayOriginal -> r.getString(R.string.menu_play_original)
         SongAction.PlayNext -> menuPlayNext
         SongAction.AddToQueue -> addToQueue
         SongAction.AddToPlaylist -> menuAddToPlaylist

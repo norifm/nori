@@ -903,6 +903,7 @@
     <string name="about_automix">Analiza rytmu i tonacji na urządzeniu przez RustFFT%1$s  ·  zmiany tempa przez Signalsmith Stretch, przeniesiony do Rust</string>
     <string name="about_ui">Jetpack Compose i Material 3 (BOM%1$s)  ·  okładki pobiera, przechowuje i dekoduje rdzeń Rust</string>
     <string name="about_report">%1$s (%2$s)\nOdtwarzanie: %3$s\nBiblioteka: %4$s\nAutoMix: %5$s\nInterfejs: %6$s</string>
+    <string name="menu_play_original">Odtwórz oryginał</string>
     <string name="menu_play_next">Odtwórz następny</string>
     <string name="menu_add_to_playlist">Dodaj do playlisty</string>
     <string name="menu_remove_download">Usuń pobrany</string>

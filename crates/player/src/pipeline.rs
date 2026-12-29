@@ -97,8 +97,8 @@ pub trait Songs {
     /// Opens `id` from `from_ms`, its server waited for as `patience` says. An error is a song that will
     /// not play.
     fn open(&mut self, id: &ItemKey, from_ms: i64, patience: Patience) -> Result<Self::Reading, (PlaybackError, String)>;
-    /// An alternative stream failed before playback began. A library may still have the original.
-    fn original(&mut self, _id: &ItemKey) -> Option<Self::Reading> {
+    /// An alternative stream failed. The original can take over at the same position.
+    fn original(&mut self, _id: &ItemKey, _ms: i64) -> Option<Self::Reading> {
         None
     }
     /// Length as tagged, album and track number, for the planner and seek bar.
@@ -253,18 +253,7 @@ impl<Q: Queue> Known<Q> {
     /// `i`, or the first song after it that is not skipped on arrival. Repeat One applies
     /// to the song we actually play, so it must not trap the search on a skipped song.
     pub fn playable(&self, i: usize) -> usize {
-        let mut at = i;
-        for _ in 0..self.list.len() {
-            if !self.skips(at) {
-                return at;
-            }
-            match self.list.next_of(at, self.list.walk_repeat()) {
-                Some(n) if n != i => at = n,
-                Some(_) => return i, // All skipped. Keep Repeat One on the original entry.
-                None => return at,
-            }
-        }
-        at
+        self.list.playable_from(i, |at| self.skips(at))
     }
 }
 
@@ -1305,9 +1294,9 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
     /// nothing follows it when `last` (the sleep timer stops after it).
     pub fn give_up(&mut self, i: usize, ms: i64, kind: PlaybackError, why: String, last: bool) {
         let id = self.id_at(i);
-        if ms == 0 && !last && kind != PlaybackError::Output {
-            if let Some(original) = self.tracks.original(&id) {
-                self.jump_opened(i, 0, Some((id, original, 0)), Patience::Short);
+        if !last && kind != PlaybackError::Output {
+            if let Some(original) = self.tracks.original(&id, ms) {
+                self.jump_opened(i, ms, Some((id, original, ms)), Patience::Short);
                 return;
             }
         }

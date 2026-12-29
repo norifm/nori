@@ -1577,7 +1577,7 @@ impl Client {
         }
         let metered = !asked && network == crate::transport::Network::Metered;
         let now = self.core.session.index_doubted() || asked;
-        let others = self.core.all_sources();
+        let others = self.core.scan_sources();
         let own = std::iter::once(self).filter(|_| !self.core.is_group());
         let mut indexed = Vec::new();
         for c in own.chain(others.iter().map(|(_, c)| &**c)) {
@@ -1627,7 +1627,7 @@ impl Client {
         }
         self.syncing.store(true, std::sync::atomic::Ordering::Release);
         let _syncing = Syncing(self);
-        let others = self.core.all_sources();
+        let others = self.core.scan_sources();
         if others.is_empty() {
             return self.sync_source(scan == Scan::All).await;
         }

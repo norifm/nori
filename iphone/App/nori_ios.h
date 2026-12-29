@@ -632,7 +632,8 @@ char *nori_ios_autoeq_apply(const char *name, const char *source, const char *fo
 /// a one-song list first (nori_ios_keep_now: its list, 0 when none plays). Doors marked "blocks" are called off the main thread.
 /// Menu line codes `a`: 0 favorite (`on`), 1 play next, 2 add to queue, 3 add to playlist, 4 remove
 /// download, 5 stop download, 6 download, 7 album (`id`), 8 artist (`id`, `name`, `named`), 9 add to
-/// library, 10 sleep timer, 11 radio (Instant mix), 13 exclude from mixes, 14 share, 15 details.
+/// library, 10 sleep timer, 11 radio (Instant mix), 13 exclude from mixes, 14 share, 15 details,
+/// 19 lyrics timing, 20 play original.
 uint64_t nori_ios_keep_now(uint64_t token);
 /// JSON to free: {items: [{a, more, on?, id?, name?, named?}], details}.
 char *nori_ios_song_menu(uint64_t list, int32_t index, int32_t starred, int32_t player);

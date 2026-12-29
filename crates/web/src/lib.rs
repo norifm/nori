@@ -515,7 +515,12 @@ impl Nori {
         let profile = self.saved(&id)?;
         let mut row = profile_row(&profile, "");
         if profile.kind == nori_core::settings::ServerKind::Group {
-            let choices = self.app.settings.prefs(|p| nori_core::settings::group_playback_choices(p.servers.clone(), profile));
+            // The browser cannot open native provider plugins. A synced one cannot count
+            // as the group's last usable library here.
+            let choices = self.app.settings.prefs(|p| {
+                let available = p.servers.iter().filter(|s| !matches!(s.kind, nori_core::settings::ServerKind::Plugin { .. })).cloned().collect();
+                nori_core::settings::group_playback_choices(available, profile)
+            });
             row["playback"] = Value::Array(choices.into_iter().map(|m| json!({
                 "id": m.id, "label": m.label, "kind": m.kind.id(), "on": m.on, "enabled": m.enabled
             })).collect());
@@ -2162,8 +2167,12 @@ impl Nori {
             "artist" => Some(PageOrigin::new(OriginKind::Artist, id)),
             _ => None,
         };
-        let items: Vec<Value> = song_menu(song.clone(), song.starred, false, SongDownload::None, player, lyrics, rules.stars, rules.account, rules.shares, rules.playlists, false, rules.radio, self.guest(), on)
-            .into_iter()
+        let items = song_menu(song.clone(), song.starred, false, SongDownload::None, player, lyrics, rules.stars, rules.account, rules.shares, rules.playlists, false, rules.radio, self.guest(), on);
+        #[cfg(feature = "engine")]
+        let items = if player && self.with(|h| !h.guest && h.elsewhere().is_none() && h.client.original_available(nori_core::Keyed::key(&song))).unwrap_or(false) {
+            nori_core::menus::offer_original(items)
+        } else { items };
+        let items: Vec<Value> = items.into_iter()
             .map(|m| {
                 let place = format!("{:?}", m.place);
                 let mut v = json!({ "place": place, "more": m.more, "enabled": m.enabled });
