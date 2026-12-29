@@ -574,7 +574,7 @@ pub struct DeviceState {
     /// A transition is audible at the host.
     #[serde(skip_serializing_if = "unset")]
     pub mixing: bool,
-    /// While the song still comes in under a mix: where in it that ends. Absent on older devices.
+    /// Where the mix into this play of the song ends. Absent on older devices.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mix_in_ms: Option<i64>,
     /// Shown on the seek bar before the mix is audible. Absent on older devices.

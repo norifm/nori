@@ -288,6 +288,8 @@ struct Period {
     duration_us: i64,
     gain: f32,
     serial: u64,
+    // The entrance belongs to this play, even after the outgoing stream is gone.
+    mix_in_ms: Option<i64>,
 }
 
 impl Period {
@@ -729,7 +731,7 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         // A seek within the same song keeps its stream's identity.
         let serial = self.serial_at(i).unwrap_or_else(|| self.new_serial());
         self.periods.clear();
-        self.periods.push(Period { index: i, seq: self.seq_at(i), offset_us, duration_us: 0, gain: 1.0, serial });
+        self.periods.push(Period { index: i, seq: self.seq_at(i), offset_us, duration_us: 0, gain: 1.0, serial, mix_in_ms: None });
         self.on_serial = Some(serial);
         self.facts.clear();
         self.file_qualities.clear();
@@ -1653,10 +1655,16 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         self.engine.mix_out(self.serial_at(index)?)
     }
 
-    /// Where in the song at queue `index` the audible mix into it ends, ms; None if it is not the one coming in.
+    /// Where the mix into this play of queue entry `index` ends, in song milliseconds.
     pub fn mix_in_ms(&self, index: usize) -> Option<i64> {
-        let [from, to] = self.mix_entries()?;
-        self.engine.mix_in_ms().filter(|_| to == index && from != index)
+        self.period_at(index)?.mix_in_ms
+    }
+
+    /// Restore the entrance after reopening a released output, only for the same queue entry.
+    pub fn restore_mix_in(&mut self, seq: u64, end_ms: i64) {
+        if let Some(period) = self.periods.first_mut().filter(|p| p.seq == seq) {
+            period.mix_in_ms = Some(end_ms);
+        }
     }
 
     /// Whether the mix out of the audible song is made already and begins within `ms`.
@@ -2044,12 +2052,12 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
             let unsung = self.take_apart(&self.id_at(n), key.as_deref());
             self.may_part_again(n);
             self.engine.set_unsung(unsung);
-            self.call(|e, d, a| e.handle_discontinuity(d, a));
+            let mix_in_ms = self.call(|e, d, a| e.handle_discontinuity(d, a));
             self.engine.set_output_stream_offset_us(end);
             self.engine.set_gain(gain);
             self.engine.set_song(song);
             self.head.read_mut().expect("reading").reader = reader;
-            self.periods.push(Period { index: n, seq: self.seq_at(n), offset_us: end, duration_us, gain, serial });
+            self.periods.push(Period { index: n, seq: self.seq_at(n), offset_us: end, duration_us, gain, serial, mix_in_ms });
             if let Some(fq) = file_quality {
                 self.file_qualities.push((serial, self.id_at(n), fq));
             }
