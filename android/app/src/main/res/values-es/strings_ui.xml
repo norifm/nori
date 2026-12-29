@@ -406,6 +406,10 @@
     <string name="setup_start">Empezar a escuchar</string>
     <string name="setup_continue">Continuar</string>
     <string name="provider_guest">Continuar como invitado</string>
+    <string name="profile_kind_jellyfin">Jellyfin</string>
+    <string name="provider_jellyfin_about">Música de tu servidor Jellyfin</string>
+    <string name="jellyfin_code_how">En Jellyfin, abre Quick Connect e introduce este código.</string>
+    <string name="jellyfin_hint">Deja el usuario y la contraseña en blanco para usar Quick Connect.</string>
     <string name="provider_subsonic_about">Navidrome y otros servidores</string>
     <string name="provider_local_about">La música de este dispositivo</string>
     <string name="profile_kind_plugin_no_user">Sin sesión iniciada</string>
@@ -544,6 +548,8 @@
     <string name="add_scrobbler_title">Añadir un scrobbler</string>
     <string name="scrobbler_built_in">Integrado</string>
     <string name="show_sources">Mostrar fuentes</string>
+    <string name="playback_only">Solo reproducción</string>
+    <string name="playback_only_detail">Reproduce las canciones que coincidan en estas fuentes sin mostrarlas en Inicio, Biblioteca ni en los resultados de búsqueda.</string>
     <string name="edit_picture">Editar imagen</string>
     <string name="lastfm_cost">Requiere Last.fm Pro</string>
     <string name="lastfm_help">Obtener una clave de API</string>
@@ -754,6 +760,7 @@
     <string name="note_no_lyrics">Sin letra</string>
     <string name="note_could_not_load">No se pudo cargar</string>
     <string name="note_load_try_again">Inténtalo de nuevo.</string>
+    <string name="follow_lyrics">Seguir letra</string>
     <string name="note_lyrics_failed">No se pudo cargar la letra</string>
     <string name="note_could_not_evaluate">No se pudo evaluar</string>
     <string name="delete_named">Eliminar %1$s</string>

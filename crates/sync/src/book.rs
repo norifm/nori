@@ -213,8 +213,11 @@ impl Record {
         let Some(incoming) = incoming else { return false };
         match &self.verified {
             Some(verified) => verified != incoming,
-            None => matches!(self.shared.kind(), ServerKind::Plugin { .. })
-                && (!self.from_sync || self.unchecked || self.has_credentials(servers)),
+            None => match self.shared.kind() {
+                ServerKind::Plugin { .. } => !self.from_sync || self.unchecked || self.has_credentials(servers),
+                ServerKind::Jellyfin => self.has_credentials(servers),
+                _ => false,
+            },
         }
     }
 
@@ -274,11 +277,16 @@ impl Record {
             if server.sync_off {
                 continue;
             }
-            for member in server.members.iter_mut().filter(|id| **id == old) {
+            for member in server.members.iter_mut().chain(&mut server.playback_only).filter(|id| **id == old) {
                 member.clone_from(&self.local);
             }
         }
     }
+}
+
+fn merge_source(group: &mut SavedServer, drop: &String, keep: &String) {
+    merge_member(&mut group.members, drop, keep);
+    merge_member(&mut group.playback_only, drop, keep);
 }
 
 /// A group that contained both profiles keeps the merged one at their first position.
@@ -294,9 +302,14 @@ fn merge_member<T: Clone + PartialEq>(members: &mut Vec<T>, drop: &T, keep: &T) 
     });
 }
 
-/// An address and a display name cannot distinguish a plugin's channels.
+/// The shared address and user fields cannot distinguish these providers' accounts.
+/// Each device must confirm the provider's account ID with its own sign-in.
+fn identifies_account(kind: &ServerKind) -> bool {
+    matches!(kind, ServerKind::Plugin { .. } | ServerKind::Jellyfin)
+}
+
 fn same_server(a: &SavedServer, b: &SavedServer) -> bool {
-    a.kind == b.kind && !matches!(a.kind, ServerKind::Plugin { .. }) && !a.url.trim().is_empty()
+    a.kind == b.kind && !identifies_account(&a.kind) && !a.url.trim().is_empty()
         && address(&a.url) == address(&b.url) && a.user == b.user
 }
 
@@ -435,7 +448,7 @@ impl Book {
                     let profile = self.members_out(body(s, here, Some(&before.profile)));
                     let plugin = here.plugin(&s.kind).or_else(|| before.plugin.clone());
                     // One added here before profiles said where they are from says so now.
-                    let origin = before.origin.clone().or_else(|| (!self.records[i].from_sync && matches!(s.kind, ServerKind::Plugin { .. })).then(|| by.into()));
+                    let origin = before.origin.clone().or_else(|| (!self.records[i].from_sync && identifies_account(&s.kind)).then(|| by.into()));
                     if self.records[i].off || profile != before.profile || plugin != before.plugin || origin != before.origin {
                         // Switched back on after a removal: made over it, so it is not a change the removal beats.
                         let marker = self.removed.iter().find(|m| m.id == before.id).map(|m| [m.stamp.clone()].into_iter().chain(m.base.iter().cloned()));
@@ -460,9 +473,24 @@ impl Book {
                 }
                 None => {
                     let profile = self.members_out(body(s, here, None));
-                    let shared = Shared { id: new_sync_id(), stamp: self.next(by), base: Vec::new(), moved: None, profile, account: None, account_name: None, beside: false, origin: matches!(s.kind, ServerKind::Plugin { .. }).then(|| by.into()), plugin: here.plugin(&s.kind), picture: self.picked(s, None), newer: Default::default() };
+                    let shared = Shared { id: new_sync_id(), stamp: self.next(by), base: Vec::new(), moved: None, profile, account: None, account_name: None, beside: false, origin: identifies_account(&s.kind).then(|| by.into()), plugin: here.plugin(&s.kind), picture: self.picked(s, None), newer: Default::default() };
                     out.profiles.push(shared.clone());
                     self.records.push(Record { shared, local: s.id.clone(), verified: None, unchecked: false, pending: None, from_sync: false, off: false });
+                }
+            }
+            // Password edits can save a session without reopening the player. Verify it
+            // before applying a peer's next edit, even for an inactive profile.
+            if s.kind == ServerKind::Jellyfin && !s.sync_off && !s.api_key.is_empty()
+                && self.record(&s.id).is_some_and(|r| r.verified.is_none()) {
+                if let Some(session) = nori_jellyfin::session::Session::read(&s.api_key, &s.url, &s.alt_url, &s.user) {
+                    let (_, named) = self.signed_in(&s.id, Some(session.account()), Some(session.user), by);
+                    for profile in named.profiles {
+                        // Only the final version of a newly added or edited profile travels.
+                        if out.profiles.last().is_some_and(|p| p.id == profile.id) {
+                            out.profiles.pop();
+                        }
+                        out.profiles.push(profile);
+                    }
                 }
             }
         }
@@ -690,7 +718,8 @@ impl Book {
         if let Some(into) = &m.into {
             let (drop, keep) = (Value::from(m.id.clone()), Value::from(into.clone()));
             for record in &mut self.records {
-                if let Some(Value::Array(members)) = record.shared.profile.get_mut("members") {
+                for key in ["members", "playbackOnly"] {
+                    let Some(Value::Array(members)) = record.shared.profile.get_mut(key) else { continue };
                     merge_member(members, &drop, &keep);
                 }
             }
@@ -700,7 +729,7 @@ impl Book {
             let keep = self.records.iter().find(|r| r.shared.id == *into).map_or(into, |r| &r.local);
             let mut changed = false;
             for group in servers.iter_mut().filter(|s| s.members.contains(&m.id)) {
-                merge_member(&mut group.members, &m.id, keep);
+                merge_source(group, &m.id, keep);
                 changed = true;
             }
             return changed;
@@ -716,7 +745,7 @@ impl Book {
             // Turning sync back on brings the member back with a new local ID.
             // Keep its place by sync ID, as for a member that has yet to arrive.
             for group in servers {
-                merge_member(&mut group.members, &gone.local, &m.id);
+                merge_source(group, &gone.local, &m.id);
             }
             return true;
         };
@@ -781,7 +810,7 @@ impl Book {
             // The merged one has not arrived: this profile waits as it, behind every change to it.
             None => {
                 for group in servers.iter_mut() {
-                    merge_member(&mut group.members, into, &gone.local);
+                    merge_source(group, into, &gone.local);
                 }
                 if let Some(s) = servers.iter_mut().find(|s| s.id == gone.local) {
                     s.own_address |= !gone.from_sync && !address(&s.url).is_empty();
@@ -793,7 +822,7 @@ impl Book {
         };
         servers.retain(|s| s.id != drop);
         for group in servers {
-            merge_member(&mut group.members, &drop, keep);
+            merge_source(group, &drop, keep);
         }
         self.replaced.push((drop, keep.clone()));
         true
@@ -890,7 +919,7 @@ impl Book {
         self.members_in(&mut made);
         let shared = Shared { profile: self.members_out(body(&made, here, Some(&p.profile))), ..p };
         // A group that came first named this profile by its sync id.
-        for m in servers.iter_mut().flat_map(|s| s.members.iter_mut()).filter(|m| **m == shared.id) {
+        for m in servers.iter_mut().flat_map(|s| s.members.iter_mut().chain(&mut s.playback_only)).filter(|m| **m == shared.id) {
             m.clone_from(&id);
         }
         servers.push(made);
@@ -986,7 +1015,8 @@ impl Book {
 
     /// `profile` with a group's members named by their sync ids, as the group's devices know them.
     fn members_out(&self, mut profile: Map<String, Value>) -> Map<String, Value> {
-        if let Some(Value::Array(members)) = profile.get_mut("members") {
+        for key in ["members", "playbackOnly"] {
+            let Some(Value::Array(members)) = profile.get_mut(key) else { continue };
             for m in members.iter_mut() {
                 // A member whose sync is off here keeps its identity: it still syncs on the others.
                 if let Some(r) = m.as_str().and_then(|local| self.records.iter().find(|r| r.local == local)) {
@@ -1002,10 +1032,10 @@ impl Book {
         // A concurrent edit can still name a source from before a merge.
         for marker in &self.removed {
             if let Some(into) = &marker.into {
-                merge_member(&mut server.members, &marker.id, into);
+                merge_source(server, &marker.id, into);
             }
         }
-        for m in &mut server.members {
+        for m in server.members.iter_mut().chain(&mut server.playback_only) {
             if let Some(r) = self.records.iter().find(|r| r.shared.id == *m) {
                 m.clone_from(&r.local);
             }
@@ -1014,6 +1044,11 @@ impl Book {
 
     fn record(&self, local: &str) -> Option<&Record> {
         self.records.iter().find(|r| r.local == local && !r.off)
+    }
+
+    pub(crate) fn check_account(&self, local: &str, account: Option<&str>) -> SignInCheck {
+        let Some(r) = self.record(local) else { return SignInCheck::Accepted };
+        sign_in_check(r.shared.account.as_deref(), r.shared.account_name.as_deref(), account)
     }
 
     pub(crate) fn imported(&self, local: &str) -> bool {
@@ -1110,7 +1145,7 @@ impl Book {
     pub(crate) fn signed_in(&mut self, local: &str, account: Option<String>, name: Option<String>, by: &str) -> (SignInCheck, Changes) {
         let Some(i) = self.records.iter().position(|r| r.local == local && !r.off) else { return (SignInCheck::Accepted, Changes::default()) };
         let shared = &self.records[i].shared;
-        let check = sign_in_check(shared.account.as_deref(), shared.account_name.as_deref(), account.as_deref());
+        let check = self.check_account(local, account.as_deref());
         if check != SignInCheck::Accepted {
             if check == SignInCheck::Unchecked {
                 self.records[i].verified = None;
@@ -1137,7 +1172,7 @@ impl Book {
     /// The profiles whose sign-in here was never named: one from before the pairing, or from before its
     /// plugin named accounts.
     pub(crate) fn unnamed(&self) -> Vec<&str> {
-        self.records.iter().filter(|r| !r.off && matches!(r.shared.kind(), ServerKind::Plugin { .. }))
+        self.records.iter().filter(|r| !r.off && identifies_account(&r.shared.kind()))
             .flat_map(|r| r.pending.as_deref().into_iter().chain(r.verified.is_none().then_some(r.local.as_str()))).collect()
     }
 
@@ -1159,7 +1194,7 @@ impl Book {
         r.verified = Some(account.into());
         servers.retain(|s| s.id != temporary);
         for group in servers {
-            merge_member(&mut group.members, &temporary, &r.local);
+            merge_source(group, &temporary, &r.local);
         }
         self.replaced.push((temporary, r.local.clone()));
         true

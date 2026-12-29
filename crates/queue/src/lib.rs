@@ -36,7 +36,7 @@ pub struct Session {
     pub planner: Arc<Planner>,
     queue: Mutex<playlist::Queue>,
     /// Taken inside the queue's lock, never around it.
-    store: Mutex<queue::Store>,
+    store: Arc<Mutex<queue::Store>>,
     controls: Mutex<rules::Controls>,
     refill: Mutex<nori_player::queue::Refill>,
     scrobbler: Mutex<scrobble::Scrobbler>,
@@ -73,8 +73,11 @@ impl Session {
     fn timed(settings: Arc<Settings>, clock: fn() -> i64) -> Session {
         let db = Arc::new(nori_db::Profile::default());
         let read = settings.clone();
-        let planner = Planner::new(db.clone(), Box::new(move || read.transition_prefs()));
-        Session { settings, db, planner, queue: Default::default(), store: Default::default(), controls: Default::default(), refill: Default::default(), scrobbler: Default::default(), deciders: Default::default(), decided: Default::default(), scrobbles: Default::default(), along: AtomicBool::new(false), running: Mutex::default(), clock }
+        let store = Arc::new(Mutex::new(queue::Store::default()));
+        let records = store.clone();
+        let duration = move |id: &nori_model::ItemKey| records.lock().song(id).map_or(0, |song| song.duration as i64 * 1000);
+        let planner = Planner::with_durations(db.clone(), Box::new(move || read.transition_prefs()), Box::new(duration));
+        Session { settings, db, planner, queue: Default::default(), store, controls: Default::default(), refill: Default::default(), scrobbler: Default::default(), deciders: Default::default(), decided: Default::default(), scrobbles: Default::default(), along: AtomicBool::new(false), running: Mutex::default(), clock }
     }
 
     /// Guests play in step with this device: its player says its place to the ms.

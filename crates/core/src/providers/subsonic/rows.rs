@@ -13,7 +13,7 @@ use crate::transport::{NetError, Outcome};
 use crate::Core;
 
 /// The queued writes' endpoint of a [`RowEdit`], which no server has.
-pub(super) const ROW: &str = "nori:playlistRow";
+pub(crate) const ROW: &str = "nori:playlistRow";
 
 /// A song taken out of a playlist or moved in it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -132,7 +132,7 @@ impl Core {
 }
 
 /// The playlist and edit a queued [`ROW`]'s parameters are.
-fn parsed(params: &[(String, String)]) -> Option<(String, RowEdit)> {
+pub(crate) fn parsed(params: &[(String, String)]) -> Option<(String, RowEdit)> {
     let of = |key: &str| params.iter().find(|(k, _)| k == key).map(|(_, v)| v);
     Some((of("playlistId")?.clone(), serde_json::from_str(of("row")?).ok()?))
 }
@@ -207,7 +207,7 @@ impl Client {
     /// Sends or queues one edit, with [`Client::row_edits`] held.
     async fn row_changed(&self, id: &str, edit: &RowEdit) -> NetResult<()> {
         let params = kept_params(id, edit);
-        if self.core.pending_any()? {
+        if !self.core.provider().subsonic_api() || self.core.pending_any()? {
             return self.queue_behind(ROW, &params).await;
         }
         match self.row_sent(&params).await {

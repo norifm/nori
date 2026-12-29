@@ -58,6 +58,16 @@ import dev.nori.music.settings.server
 private val JSON = "application/json".toMediaType()
 private val FORM = "application/x-www-form-urlencoded".toMediaType()
 
+private object SameOriginOnly
+
+/** Before OkHttp follows a redirect, withhold a Location that would send credentials elsewhere. */
+internal fun Response.withinOrigin(): Response {
+    val from = request.url
+    val to = header("Location")?.let(from::resolve)
+    if (to != null && from.scheme == to.scheme && from.host == to.host && from.port == to.port) return this
+    return newBuilder().removeHeader("Location").build()
+}
+
 /** The server is only allowed on unmetered networks and this is not one. Its message is for the log; [said] words it. */
 class MeteredNetworkException : IOException("metered network, server is Wi-Fi only")
 
@@ -140,7 +150,7 @@ class Http(private val context: Context, private val membersOf: (SavedServer) ->
      * when the profile or the network changes.
      */
     private class Members(val list: List<Member>) {
-        private val servers = MemberHosts(list.map { MemberServer(it.hosts.server, it.hosts.profile?.user.orEmpty(), it.hosts.profile?.apiKey.orEmpty()) })
+        private val servers = MemberHosts(list.map { MemberServer(it.hosts.server, it.hosts.profile?.user.orEmpty(), it.hosts.profile?.let { profile -> dev.nori.music.ffi.profileMediaKey(profile) }.orEmpty()) })
         /** A member's place in [list], or none's. */
         private class Place(val member: Int?)
 
@@ -411,8 +421,9 @@ class Http(private val context: Context, private val membersOf: (SavedServer) ->
                 val route = hosts()
                 val request = chain.request()
                 val headers = route.profile?.headers.orEmpty()
-                if (headers.isEmpty() || !route.policyOf(request.url).server) chain.proceed(request)
+                val response = if (headers.isEmpty() || !route.policyOf(request.url).server) chain.proceed(request)
                 else chain.proceed(request.newBuilder().apply { headers.forEach { (k, v) -> header(k, v) } }.build())
+                if (response.isRedirect && chain.call().request().tag(SameOriginOnly::class.java) != null) response.withinOrigin() else response
             }
         if (p != null && (p.allowSelfSigned || p.clientCert.isNotEmpty())) tls(b, p, hosts)
         if (proxy != null) {
@@ -512,6 +523,7 @@ class Http(private val context: Context, private val membersOf: (SavedServer) ->
      */
     private suspend fun exchange(e: Exchange, over: (okhttp3.HttpUrl) -> OkHttpClient): TransportResponse {
         val request = Request.Builder().url(e.url)
+        if (e.sameOriginOnly) request.tag(SameOriginOnly::class.java, SameOriginOnly)
         for ((name, value) in e.headers) request.header(name, value)
         val type = e.headers.entries.firstOrNull { it.key.equals("Content-Type", ignoreCase = true) }?.value?.toMediaTypeOrNull()
         val body = e.json?.toRequestBody(JSON) ?: e.form?.toRequestBody(FORM) ?: e.body?.toRequestBody(type)

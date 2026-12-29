@@ -1338,6 +1338,10 @@ impl Library for AndroidLibrary {
         self.locate_song(id, self.current.get().ok_or("no server to play from")?, true)
     }
 
+    fn playback_copy(&self, id: &ItemKey) -> Option<ItemKey> {
+        self.current.get()?.playback_copy(id)
+    }
+
     fn after_file_error(&mut self, id: &ItemKey) -> Option<Located> {
         let client = self.current.get()?;
         if !client.can_stream_copy(id) { return None; }

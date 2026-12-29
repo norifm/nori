@@ -42,6 +42,7 @@ struct LoginPage: View {
     @State private var asked = false
     @State private var picking = false
     @State private var saved: Profile?
+    @State private var savingRole = false
     @State private var sync = SyncState.read()
     /// What choosing its kind leads to: its form, or signing in or going on as a guest.
     @State private var step = ""
@@ -63,7 +64,7 @@ struct LoginPage: View {
     private var fields: [[String: Any]] { takenJSON(nori_ios_form_fields(form.json)) as? [[String: Any]] ?? [] }
 
     var body: some View {
-        let words = Sources.words(form["kind"]), all = fields, note = words.note.isEmpty && !["subsonic", "local", "group"].contains(form["kind"]) ? words.about : words.note
+        let words = Sources.words(form["kind"]), all = fields, note = words.note.isEmpty && !Sources.builtIn(form["kind"]) ? words.about : words.note
         // An account's provider asks nothing but who signs in.
         let accounts = step == "Account"
         let folded = all.filter { $0["advanced"] as? Bool == true }
@@ -106,7 +107,7 @@ struct LoginPage: View {
                 if accounts {
                     Pill(title: busy ? Say.connecting : AccountWords(kind: form["kind"]).signIn, wide: true) { submit("signIn") }.disabled(busy || !ready)
                     Pill(title: L("Continue as guest"), filled: false, wide: true) { submit("guest") }.disabled(busy || !ready)
-                } else { Pill(title: busy ? Say.connecting : editing == nil ? words.add : Say.save, wide: true) { submit() }.disabled(busy || !ready) }
+                } else { Pill(title: busy ? Say.connecting : editing == nil ? words.add : Say.save, wide: true) { submit() }.disabled(busy || savingRole || !ready) }
             }
             .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 12)
             .background(alignment: .top) { LinearGradient(colors: [look.paper.opacity(0), look.paper], startPoint: .top, endPoint: .bottom).frame(height: 18).offset(y: -18) }
@@ -157,8 +158,30 @@ struct LoginPage: View {
                 }
             }
             .padding(.top, 8)
+            let choices = p.playback
+            if !choices.isEmpty {
+                Group(title: L("Playback only"), note: L("Play matching songs from these sources without showing them in Home, Library or Search.")) {
+                    ForEach(choices) { member in
+                        SwitchRow(title: member.label, on: member.on) { playbackOnly($0, group: p.id, member: member.id) }
+                            .disabled(!member.enabled || savingRole || busy)
+                    }
+                }
+            }
         } else if !["subsonic", "local"].contains(p.kind) {
             AccountPart(profile: p)
+        }
+    }
+
+    private func playbackOnly(_ on: Bool, group: String, member: String) {
+        let dir = dataDirectory.path
+        savingRole = true
+        off({ nori_ios_group_playback_only(dir, group, member, on) }) { result in
+            savingRole = false
+            switch result {
+            case 1: Nori.shared.reopen()
+            case -1: Nori.shared.say(Say.profilesUnsaved)
+            default: Nori.shared.profilesChanged()
+            }
         }
     }
 
@@ -186,7 +209,7 @@ struct LoginPage: View {
     /// Whether there is enough to sign in with.
     private var ready: Bool {
         let asks = Set(fields.compactMap { $0["what"] as? String })
-        return (!asks.contains("url") || !form["url"].trimmingCharacters(in: .whitespaces).isEmpty) && (!asks.contains("user") || !form["user"].isEmpty || !form["key"].isEmpty)
+        return (!asks.contains("url") || !form["url"].trimmingCharacters(in: .whitespaces).isEmpty) && (!asks.contains("user") || !form["user"].isEmpty || !form["key"].isEmpty || (form["kind"] == "jellyfin" && form["password"].isEmpty))
     }
 
     @ViewBuilder private func row(_ what: String) -> some View {
@@ -348,7 +371,7 @@ struct ProvidersPage: View {
             Group {
                 ForEach(kinds, id: \.self) { k in
                     let words = Sources.words(k)
-                    line(id: ["subsonic", "local"].contains(k) ? "" : k, glyph: Sources.glyph(k), words.name, ["subsonic", "local"].contains(k) ? words.about : "") { choose(k) } end: { if adding == k { LoadingDots(dot: 5) } }
+                    line(id: Sources.builtIn(k) ? "" : k, glyph: Sources.glyph(k), words.name, Sources.builtIn(k) ? words.about : "") { choose(k) } end: { if adding == k { LoadingDots(dot: 5) } }
                 }
                 ForEach(more.indices, id: \.self) { i in
                     let o = more[i]

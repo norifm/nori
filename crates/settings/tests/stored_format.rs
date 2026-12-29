@@ -55,6 +55,7 @@ fn sample() -> StoredPrefs {
             }],
             folders: Vec::new(),
             members: Vec::new(),
+            playback_only: Vec::new(),
             hides_sources: false,
             sync_off: true,
             own_address: true,
@@ -72,6 +73,7 @@ fn sample() -> StoredPrefs {
             icon: nori_settings::settings::ProfileIcon::Picture,
             own_picture: Some("g3-0a1b2c3d.png".into()),
             members: vec!["a1".into(), "b2".into()],
+            playback_only: vec!["b2".into()],
             hides_sources: true,
             ..SavedServer::default()
         }],

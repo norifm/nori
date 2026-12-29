@@ -385,7 +385,7 @@ pub fn welcome_sources(kinds: Vec<ServerKind>, offered: Vec<String>) -> Vec<Welc
     for kind in kinds {
         match &kind {
             ServerKind::Plugin { id } => plugins.push((id.clone(), WelcomeSource::Kind { kind })),
-            ServerKind::Subsonic | ServerKind::Local => sources.push(WelcomeSource::Kind { kind }),
+            ServerKind::Subsonic | ServerKind::Jellyfin | ServerKind::Local => sources.push(WelcomeSource::Kind { kind }),
             // Made of saved profiles, never a place music is found.
             ServerKind::Group => {}
         }
@@ -576,6 +576,14 @@ impl Client {
     /// provider ended its session, until told to stop reminding, and closed once it is signed in again.
     /// A profile added as a guest stops the reminder here.
     pub fn sign_in_due(&self, added: Option<AfterAdding>) -> Option<SignInEvent> {
+        // A server form can complete sign-in itself, or leave it to Quick Connect.
+        if self.core.kind() == ServerKind::Jellyfin && !self.core.rules().asks {
+            return match self.account() {
+                AccountState::SignedIn => Some(SignInEvent::Close),
+                AccountState::SignedOut if added.is_some() => self.sign_in_open(),
+                _ => None,
+            };
+        }
         let step = match added {
             Some(after) => self.core.provider().info().after_adding(after),
             None if self.account() == AccountState::SignedIn => return Some(SignInEvent::Close),

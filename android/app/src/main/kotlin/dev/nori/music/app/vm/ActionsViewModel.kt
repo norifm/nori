@@ -800,6 +800,10 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
         saved()
     }
 
+    private suspend fun playlistRowIds(playlist: Playlist, songs: List<Song>) = withContext(Dispatchers.Default) {
+        if (playlist.mixed) dev.nori.music.ffi.model.itemKeyTexts(songs.map { it.key }) else songs.map { it.id }
+    }
+
     /**
      * What row [at] of [playlist], which holds [songs] in its own order, offers to change (the core's `playlist_edits`);
      * null for nothing. The menu only offers removal.
@@ -810,7 +814,7 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
         if (remove !in edits) return null
         return RowEdits {
             attempt(null) {
-                val ids = withContext(Dispatchers.Default) { songs.map { it.id } }
+                val ids = playlistRowIds(playlist, songs)
                 nori.library.playlistChange(playlist, dev.nori.music.ffi.PlaylistChange.Edit(ids, at.toUInt(), remove))
             }
         }
@@ -819,7 +823,7 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     fun movePlaylistSong(playlist: Playlist, songs: List<Song>, from: Int, to: Int) {
         if (from == to || from !in songs.indices || to !in songs.indices || !editable(playlist)) return
         attempt(null) {
-            val ids = withContext(Dispatchers.Default) { songs.map { it.id } }
+            val ids = playlistRowIds(playlist, songs)
             nori.library.playlistChange(playlist, dev.nori.music.ffi.PlaylistChange.Move(ids, from.toUInt(), to.toUInt()))
         }
     }

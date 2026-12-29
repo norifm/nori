@@ -52,7 +52,8 @@ fn everything() -> String {
         "playQueue":{{"entry":[{SONG},{PROVIDER_SONG}],"current":"ext-deezer-song-2","position":1234}},
         "shares":{{"share":[{{"url":"http://share/1"}}]}},
         "musicFolders":{{"musicFolder":[{{"id":1,"name":"Music"}}]}},
-        "indexes":{{"index":[{{"name":"A","artist":[{{"id":"d1","name":"Folder"}}]}}]}},
+        "indexes":{{"shortcut":[{{"id":"d1","name":"Folder"}},{{"id":7,"name":"Incoming"}}],
+                    "index":[{{"name":"F","artist":[{{"id":"d1","name":"Folder"}},{{"id":"d3","name":"Folk"}}]}}]}},
         "directory":{{"id":"d1","name":"Folder","child":[{{"id":"d2","title":"Sub","isDir":true}},{SONG}]}}
         }}}}"#
     )
@@ -110,13 +111,13 @@ fn every_read_makes_page_and_index() {
         (Read::SongById { id: id() }, r#"song Some("s1")"#, (0, 0, 1)),
         // A jam's playlist is never listed.
         (Read::PlaylistList, "playlists p1", (0, 0, 0)),
-        (Read::PlaylistById { id: id() }, "playlist p1 songs s1", (0, 0, 1)),
-        (Read::PlaylistSongs { id: id() }, "songs s1", (0, 0, 1)),
+        (Read::PlaylistById { id: "p1".into() }, "playlist p1 songs s1", (0, 0, 1)),
+        (Read::PlaylistSongs { id: "p1".into() }, "songs s1", (0, 0, 1)),
         (Read::StarredItems, "starred ar1 al1 s1", (1, 1, 1)),
         (Read::GenreList, "genres Rock,Jazz", (0, 0, 0)),
         (Read::RadioList, "stations r1", (0, 0, 0)),
         (Read::LyricsBySong { song_id: id() }, "lyrics true Hello", (0, 0, 0)),
-        (Read::FolderIndex, "artists d1", (0, 0, 0)),
+        (Read::FolderIndex, "artists d1,d3,7", (0, 0, 0)),
         (Read::FolderById { id: id() }, "folder d1 Folder folders Sub songs s1", (0, 0, 0)),
         (Read::MusicFolders, "folders Music", (0, 0, 0)),
         (Read::Ping, "status 1.16.1 navidrome 0.53 true", (0, 0, 0)),

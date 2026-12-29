@@ -97,6 +97,10 @@ pub trait Songs {
     /// Opens `id` from `from_ms`, its server waited for as `patience` says. An error is a song that will
     /// not play.
     fn open(&mut self, id: &ItemKey, from_ms: i64, patience: Patience) -> Result<Self::Reading, (PlaybackError, String)>;
+    /// An alternative stream failed before playback began. A library may still have the original.
+    fn original(&mut self, _id: &ItemKey) -> Option<Self::Reading> {
+        None
+    }
     /// Length as tagged, album and track number, for the planner and seek bar.
     fn about(&self, id: &ItemKey) -> WindowSong;
     /// Identifies a network-dependent source choice. Compare only when handing a
@@ -1277,6 +1281,12 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
     /// nothing follows it when `last` (the sleep timer stops after it).
     pub fn give_up(&mut self, i: usize, ms: i64, kind: PlaybackError, why: String, last: bool) {
         let id = self.id_at(i);
+        if ms == 0 && !last && kind != PlaybackError::Output {
+            if let Some(original) = self.tracks.original(&id) {
+                self.jump_opened(i, 0, Some((id, original, 0)), Patience::Short);
+                return;
+            }
+        }
         let next = if last { None } else { self.next_of(i) };
         let said = format!("{id} will not play ({why})");
         self.failures.push((id, kind, why));

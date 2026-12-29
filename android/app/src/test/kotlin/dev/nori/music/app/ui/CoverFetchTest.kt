@@ -263,4 +263,20 @@ class CoverFetchTest {
         CoverFetch("v", f, "kept", { shown += it }, {}).want(100, 100)
         assertFalse("something shows: no stand-in", f.loads.last().standing)
     }
+
+    @Test
+    fun anOlderDownloadStaysVisibleUntilTheNetworkReturns() {
+        val f = Fake()
+        val shown = mutableListOf<String>()
+        val fetch = CoverFetch("u", f, null, { shown += it }, { error("the old cover stays visible") })
+        fetch.want(100, 100)
+        f.loads.last().done("old", CoverPixels.STAND_IN)
+        f.answer("u", null, CoverPixels.NETWORK)
+        f.advance(CoverFetch.RETRY_MS)
+        f.answer("u", null, CoverPixels.NETWORK)
+        assertEquals(listOf("old"), shown)
+        f.networkBack()
+        f.answer("u", "current")
+        assertEquals(listOf("old", "current"), shown)
+    }
 }

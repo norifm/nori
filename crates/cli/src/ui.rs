@@ -2629,9 +2629,11 @@ fn lyrics(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
     let translate = app.effective.lyrics_translation;
     let active = frame.active;
     // After the last line `active` is past the end; stay on the last line.
-    let focus = app.lyrics_sel.unwrap_or(active.max(0) as usize).min(l.pick.lyrics.lines.len().saturating_sub(1));
+    let focus = app.lyrics_sel.map_or(active.max(0) as usize, |(i, _)| i).min(l.pick.lyrics.lines.len().saturating_sub(1));
     let credit = l.credit(&|id| app.settings.own.plugins.iter().find(|c| c.id == id).map(|c| c.name.clone()));
-    let body = if credit.is_some() { Rect { height: area.height.saturating_sub(1), ..area } } else { area };
+    let follow = synced && app.lyrics_sel.is_some() && area.height > 1;
+    let foot = u16::from(credit.is_some()) + u16::from(follow);
+    let body = Rect { height: area.height.saturating_sub(foot), ..area };
     let w = body.width as usize;
     // A lyric line's rows: text (0), backing vocals (1), translation (2), each wrapped.
     let block = |i: usize| -> Vec<(String, u8)> {
@@ -2683,7 +2685,7 @@ fn lyrics(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
                 _ => vec![Span::styled(part, Style::default().fg(t.lit(strength * 0.8)))],
             };
             let mut row = Line::from(spans);
-            if app.lyrics_sel == Some(n) {
+            if app.lyrics_sel.is_some_and(|(i, _)| i == n) {
                 row = row.style(Style::default().add_modifier(Modifier::UNDERLINED));
             }
             if at >= body.y as i32 && at < (body.y + body.height) as i32 {
@@ -2695,8 +2697,15 @@ fn lyrics(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
         }
         at += 1;
     }
-    if let Some(c) = credit {
-        text(f, Rect { y: area.y + area.height - 1, height: 1, ..area }, &c, t.dim());
+    if follow {
+        let label = format!("Esc  {}", tr("Follow lyrics"));
+        let width = area.width.min(label.width() as u16);
+        let at = Rect { x: area.x + (area.width - width) / 2, y: body.bottom(), width, height: 1 };
+        text(f, at, &label, t.current());
+        app.hits.push((at, Hit::Button(Button::FollowLyrics)));
+    }
+    if let Some(c) = credit.filter(|_| area.height > 0) {
+        text(f, row_of(area, area.height - 1), &c, t.dim());
     }
 }
 
@@ -3387,6 +3396,7 @@ fn sign_in_form(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
     let mut y = inner.y + 1;
     let about = match info.as_ref().map(|i| &i.kind) {
         Some(nori_core::settings::ServerKind::Plugin { id }) => app.settings.own.plugins.iter().find(|c| c.id == *id).and_then(|c| c.about.as_deref()).unwrap_or(crate::text::from_a_plugin()),
+        Some(nori_core::settings::ServerKind::Jellyfin) => tr("Music on your Jellyfin server"),
         _ => tr("Navidrome, octo-fiesta or any Subsonic server"),
     };
     text(f, Rect { x: inner.x + 2, y, width: inner.width.saturating_sub(4), height: 1 }, about, t.dim());
@@ -3466,6 +3476,8 @@ fn sign_in_form(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
             };
             // What the line's name doesn't say, before its keys.
             let hint = match l.focus {
+                LoginLine::Field(nori_core::providers::FormField::Address | nori_core::providers::FormField::User | nori_core::providers::FormField::Password)
+                    if l.typed.kind == nori_core::settings::ServerKind::Jellyfin => tr("Leave user and password blank for Quick Connect."),
                 LoginLine::Field(what) if !account => crate::text::login_hint(what),
                 _ => "",
             };
@@ -3675,6 +3687,7 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
             let visible = crate::app::picker_visible_options(options, target);
             let note = match target {
                 Target::Device => Some(output_note()),
+                Target::PlaybackOnly(_) => Some(tr("Play matching songs from these sources without showing them in Home, Library or Search.")),
                 Target::MoveDownloads(_) => Some(tr("This includes completed downloads from all profiles. Downloads in progress will finish where they started.")),
                 // The keys a saved profile answers to, where there are any.
                 Target::SoundProfile if options.iter().any(|(_, v)| v.starts_with(crate::app::SOUND_PROFILE)) => Some(tr("enter load  d delete")),
@@ -3697,7 +3710,7 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
             let w = widest.max(opts.last().map_or(0, |o| o.width())).min(area.width as usize) as u16 + 8;
             // A long note gets a wide sheet; a short one fits on a line of its own.
             let w = match (&*target, note) {
-                (Target::MoveDownloads(_) | Target::Device, _) => w.max(64),
+                (Target::MoveDownloads(_) | Target::Device | Target::PlaybackOnly(_), _) => w.max(64),
                 (_, Some(note)) => w.max(note.width() as u16 + 4),
                 _ => w,
             }
@@ -3732,7 +3745,10 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
             if visible.is_empty() {
                 put(f, Paragraph::new(Line::from(Span::styled(format!(" {}", tr("Nothing matches")), t.dim()))), row_of(list_area, 0));
             } else {
-                list(f, list_area, sel, opts.len(), ListRef::Picker, hits, t, true, &|i, w| Line::from(fit(&format!(" {}", opts[i]), w).into_owned()));
+                list(f, list_area, sel, opts.len(), ListRef::Picker, hits, t, true, &|i, w| {
+                    let line = Line::from(fit(&format!(" {}", opts[i]), w).into_owned());
+                    if matches!(target, Target::PlaybackOnly(_)) && visible[i].1.is_empty() { line.style(t.dim()) } else { line }
+                });
             }
         }
         Overlay::JamSettings => {
@@ -3954,7 +3970,8 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
                 match code {
                     None => said.push((crate::text::code_asking().into(), t.dim())),
                     Some(c) => {
-                        said.push((crate::text::code_how(&name), Style::default().fg(t.ink)));
+                        let how = if *kind == nori_core::settings::ServerKind::Jellyfin { tr("In Jellyfin, open Quick Connect and enter this code.").into() } else { crate::text::code_how(&name) };
+                        said.push((how, Style::default().fg(t.ink)));
                         said.push((c.url.clone(), Style::default().fg(t.ink)));
                         said.push((c.code.clone(), bold().fg(t.ink)));
                         said.push(((if *expired { crate::text::code_expired() } else { crate::text::code_waiting() }).into(), t.dim()));
@@ -3977,12 +3994,14 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
                 let line = match why {
                     _ if busy => crate::text::signing_in().into(),
                     SignInWhy::Ended => crate::text::signed_out_again(&name),
+                    _ if *kind == nori_core::settings::ServerKind::Jellyfin => tr("Sign in to see your own Home, your library and your likes.").into(),
                     SignInWhy::Blocked => crate::text::account_needed(&name),
                     SignInWhy::Asked => crate::text::sign_in_why().into(),
                 };
                 said.push((line, Style::default().fg(t.ink)));
                 let code = ways.first() == Some(&nori_core::providers::SignIn::Code);
                 let keys = match (code, ended) {
+                    (true, _) if ways.as_slice() == [nori_core::providers::SignIn::Code] => tr("enter new code · esc close"),
                     (true, true) => crate::text::sign_in_code_keys_ended(),
                     (true, false) => crate::text::sign_in_code_keys(),
                     (false, true) => crate::text::sign_in_keys_ended(),

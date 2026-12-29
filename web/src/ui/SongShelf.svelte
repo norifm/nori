@@ -4,6 +4,7 @@
   // click plays the row from that song; a right click opens the song's menu.
   import { player } from "../state/player.svelte";
   import { songMenu } from "../state/menus";
+  import { rowPlay } from "../state/songRows";
   import { sources } from "../state/sources.svelte";
   import { pointer } from "../state/ui.svelte";
   import type { Song } from "../state/types";
@@ -16,7 +17,6 @@
   /** Songs a column holds, as the desktop's shelf. */
   const ROWS = 3;
   const columns = $derived(Array.from({ length: Math.ceil(songs.length / ROWS) }, (_, c) => songs.slice(c * ROWS, c * ROWS + ROWS).map((_, r) => c * ROWS + r)));
-  const play = (i: number) => void player.play(songs, i);
 </script>
 
 <div class="song-shelf">
@@ -25,9 +25,10 @@
       <ol class="column">
         {#each column as i (`${i}:${songs[i].key}`)}
           {@const s = songs[i]}
+          {@const play = rowPlay(player, { songs }, i)}
           <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-          <li class:now={s.key === player.song?.key} oncontextmenu={(e) => (e.preventDefault(), void songMenu(s, pointer(e), { play: () => play(i) }))}>
-            <button onclick={() => play(i)}>
+          <li class:now={s.key === player.song?.key} oncontextmenu={(e) => (e.preventDefault(), void songMenu(s, pointer(e), { play }))}>
+            <button onclick={play}>
               <span class="art"><Cover src={s.cover} mark={sources.mark(s)} /><Icon name="play-solid" /></span>
               <span class="words"><span class="title clip">{s.title}</span><span class="sub clip">{s.artist}</span></span>
               <span class="len">{W.time(s.duration * 1000)}</span>

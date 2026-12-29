@@ -78,14 +78,15 @@ class Ui {
   private asked = "";
   /** The servers of the profiles `now` refuse their login. One that came to refuse it is asked about: its id if the
    * user wants to sign in again. One that takes it again closes its question. */
-  async loginsRefused(now: string[], named: (id: string) => Promise<string>): Promise<string | null> {
+  async loginsRefused(refused: string[], named: (id: string) => Promise<string>, needs: string[] = []): Promise<string | null> {
+    const now = [...refused, ...needs];
     const id = now.find((p) => !this.signedOut.includes(p));
     this.signedOut = now;
     if (this.asked && !now.includes(this.asked)) this.confirming?.done(false);
     if (!id) return null;
     const name = await named(id);
     if (!this.signedOut.includes(id)) return null;
-    const asked = this.confirm(W.signInAgainTitle(name), W.signInAgainLine(name), W.signIn);
+    const asked = this.confirm(W.signInAgainTitle(name), needs.includes(id) ? W.signInHere : W.signInAgainLine(name), W.signIn);
     this.asked = id;
     const yes = await asked;
     this.asked = "";

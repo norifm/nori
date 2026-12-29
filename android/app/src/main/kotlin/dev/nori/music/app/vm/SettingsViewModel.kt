@@ -336,6 +336,7 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
         val before = nori.settings.value.autoMix
         val change = nori.settings.core.settingSet(name, value) ?: return false
         apply(change)
+        if (name == "musicFolders" && change.server) nori.syncWhenDue()
         nori.downloads.offerOnSwitch(before, change.prefs.autoMix)
         // The devices button shows while nori may look for speakers and TVs to cast to.
         if (name == "castDevices") viewModelScope.launch { logged("plugins: outputs") { nori.plugins.findsOutputsAgain() } }
@@ -1023,6 +1024,16 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
 
     /** Group [profile]'s items showing the member each comes from, or not. */
     fun showSources(profile: SavedServer, on: Boolean) = nori.showSources(profile, on)
+
+    fun playbackChoices(group: String) = prefs.map { it.servers }.distinctUntilChanged().map { servers ->
+        val saved = servers.firstOrNull { it.id == group }
+        if (saved == null) emptyList() else dev.nori.music.ffi.settings.groupPlaybackChoices(servers, saved)
+    }.flowOn(Dispatchers.Default)
+
+    fun playbackOnly(group: String, member: String, on: Boolean) = nori.sourcesChanged { list ->
+        dev.nori.music.ffi.settings.serversPlaybackOnly(list, group, member, on) ?: list
+    }
+
     fun removeServer(id: String) = profilesChange { nori.removeServer(id) }
 
     /**

@@ -789,6 +789,88 @@ fn a_downloads_cover_outlives_the_cache_and_the_server() {
     assert!(!loader.kept(PHOTO, &mut bytes), "let go once no download has it");
 }
 
+#[test]
+fn a_cached_palette_never_uses_another_versions_download() {
+    let d = dir("palette-version");
+    let kept = crate::kept::KeptCovers::new(d.path());
+    let url = "https://img.example/album.jpg?v=5&w=1";
+    let old = Key::of_address("img.example/album.jpg&w=1");
+    let original = noise(8, 1, false);
+    kept.put("p1", old, &original).unwrap();
+    let loader = Loader::new(Config { kept_dir: Some(d.to_path_buf()), ..config(None, 1) }, CoverNet::over(Server::new(0)));
+    let mut bytes = Vec::new();
+    assert!(loader.kept(url, &mut bytes), "the offline picture can still be displayed");
+    assert_eq!(bytes, original);
+    assert!(!loader.read_for_cache(url, &mut bytes, true), "prewarming must skip a stand-in");
+    assert!(!loader.read_for_cache(url, &mut bytes, false), "a page or widget must skip it too");
+
+    let replacement = noise(8, 3, false);
+    kept.put("p1", loader.key(url), &replacement).unwrap();
+    for kept_only in [true, false] {
+        assert!(loader.read_for_cache(url, &mut bytes, kept_only));
+        assert_eq!(bytes, replacement);
+    }
+}
+
+#[test]
+fn an_old_download_cover_stands_in_until_each_version_is_kept() {
+    let d = dir("keep-versions");
+    let kept = crate::kept::KeptCovers::new(d.path());
+    let urls = [4, 5].map(|v| format!("https://img.example/album.jpg?v={v}&w=1"));
+    // The old key dropped v but kept w.
+    let old = Key::of_address("img.example/album.jpg&w=1");
+    let original = noise(8, 1, false);
+    kept.put("p1", old, &original).unwrap();
+
+    let net = CoverNet::over(Server::new(0));
+    let loader = Loader::new(Config { kept_dir: Some(d.to_path_buf()), ..config(None, 1) }, net.clone());
+    loader.keep_only("p1", &urls);
+    let mut bytes = Vec::new();
+    assert!(loader.kept(&urls[0], &mut bytes));
+    assert_eq!(bytes, original);
+    loader.read(&urls[1], &mut bytes).unwrap();
+    assert_eq!(bytes, original);
+    let shown = loader.load(&urls[0], 8, 8).unwrap();
+    assert_eq!(*shown.pixels, *whole(&original, 8));
+    assert!(!kept.contains("p1", loader.key(&urls[0])));
+
+    // A view gets a stand-in and the failure to retry. Warming a client's own cache gets no picture.
+    let (tx, rx) = mpsc::channel();
+    let ask = || {
+        let tx = tx.clone();
+        loader.request_standing_in(&urls[0], &[], 8, 8, move |r, shown| tx.send((shown, r)).unwrap())
+    };
+    let next = || rx.recv_timeout(STUCK).expect("a cover callback");
+    let _offline = ask();
+    assert_eq!(next(), (Shown::StandIn, Ok(shown)));
+    assert!(matches!(next(), (Shown::Own, Err(Error::Transport { kind: FailureKind::Connect, .. }))));
+    let (send, receive) = mpsc::channel();
+    let _warm = loader.request_kept(&urls[0], 8, 8, move |r| send.send(r).unwrap());
+    assert_eq!(receive.recv_timeout(STUCK).unwrap(), Err(Error::NotKept));
+
+    // One replacement alone cannot retire the shared file.
+    let other = noise(8, 3, false);
+    kept.put("p1", loader.key(&urls[1]), &other).unwrap();
+    loader.keep_only("p1", &urls);
+    assert!(kept.contains("p1", old));
+    let online = Server::new(200);
+    net.set_transport(online.clone());
+    loader.keep_only("p1", &urls);
+    assert_eq!(online.asked.lock().as_slice(), &urls[..1]);
+    assert!(!kept.contains("p1", old));
+
+    net.set_transport(Server::new(0));
+    let _again = ask();
+    let (shown, picture) = next();
+    assert_eq!(shown, Shown::Own);
+    assert_eq!(*picture.unwrap().pixels, *whole(&online.body.lock(), 8));
+    assert_eq!(*loader.load(&urls[0], 8, 8).unwrap().pixels, *whole(&online.body.lock(), 8));
+    assert!(loader.kept(&urls[0], &mut bytes));
+    assert_eq!(bytes, *online.body.lock());
+    assert!(loader.kept(&urls[1], &mut bytes));
+    assert_eq!(bytes, other);
+}
+
 /// Painter that panics at width 13.
 struct Fragile;
 

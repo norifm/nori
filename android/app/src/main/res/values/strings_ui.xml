@@ -416,6 +416,10 @@
     <string name="setup_start">Start listening</string>
     <string name="setup_continue">Continue</string>
     <string name="provider_guest">Continue as guest</string>
+    <string name="profile_kind_jellyfin">Jellyfin</string>
+    <string name="provider_jellyfin_about">Music on your Jellyfin server</string>
+    <string name="jellyfin_code_how">In Jellyfin, open Quick Connect and enter this code.</string>
+    <string name="jellyfin_hint">Leave user and password blank for Quick Connect.</string>
     <string name="provider_subsonic_about">Navidrome and other servers</string>
     <string name="provider_local_about">The music on this device</string>
     <string name="profile_kind_plugin_no_user">Not signed in</string>
@@ -554,6 +558,8 @@
     <string name="add_scrobbler_title">Add a scrobbler</string>
     <string name="scrobbler_built_in">Built in</string>
     <string name="show_sources">Show sources</string>
+    <string name="playback_only">Playback only</string>
+    <string name="playback_only_detail">Play matching songs from these sources without showing them in Home, Library or Search.</string>
     <string name="edit_picture">Edit picture</string>
     <string name="lastfm_cost">Needs Last.fm Pro</string>
     <string name="lastfm_help">Get an API key</string>
@@ -784,6 +790,7 @@
     <string name="note_no_lyrics">No lyrics</string>
     <string name="note_could_not_load">Could not load</string>
     <string name="note_load_try_again">Try again.</string>
+    <string name="follow_lyrics">Follow lyrics</string>
     <string name="note_lyrics_failed">Could not load lyrics</string>
     <string name="note_could_not_evaluate">Could not evaluate</string>
     <string name="delete_named">Delete %1$s</string>

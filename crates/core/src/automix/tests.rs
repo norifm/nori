@@ -54,7 +54,7 @@ impl Core {
 
     fn analysis_run(&self, song_id: String, pcm: Vec<u8>, sample_rate: i32, channels: i32, encoding: Encoding) -> Result<TrackAnalysis> {
         let a = analyse_bytes(&song_id, &pcm, sample_rate, channels, encoding).track;
-        Ok(nori_automix::store::put_measured(&self.db.lock(), a)?)
+        Ok(nori_automix::store::put_measured(&self.db.lock(), a, 0)?)
     }
 }
 
@@ -80,11 +80,54 @@ fn what_the_model_read_stays() {
     assert!(core.analysis_neural_missing(vec![id.clone()]).unwrap().is_empty());
     // Measured again as it plays, the song is still what the model made of it.
     assert_eq!(measured(&id).track, read);
-    // Another file under the same id, or an analysis from before an update, starts again.
-    for other in [TrackAnalysis { duration_ms: 90_000, ..read.clone() }, TrackAnalysis { analysis_version: 38, ..read.clone() }] {
-        core.analysis_store(other).unwrap();
-        assert_eq!(measured(&id).track.intro_grid_source, 0);
-    }
+    // Replacing a file in place can keep its id. Both paths must ask to measure the new recording.
+    let requeue = |duration| {
+        core.session.register(vec![crate::Song { id: id.id.clone(), duration, ..Default::default() }]);
+        core.session.set(vec![id.clone()], Some(0), false, None);
+        core.session.window()
+    };
+    core.analysis_store(TrackAnalysis { duration_ms: 90_000, ..read.clone() }).unwrap();
+    assert!(requeue(90));
+    assert_eq!(core.session.planner.wants_analysis(&id), None);
+    assert!(requeue(60));
+    assert!(core.session.planner.analysis(&id).is_none());
+    assert_eq!(core.analysis_missing(vec![id.clone()]).unwrap(), keys(&["s"]), "measure ahead");
+    assert_eq!(core.session.planner.wants_analysis(&id), Some(60_000), "measure during playback");
+    assert_eq!(measured(&id).track.intro_grid_source, 0);
+    assert!(core.analysis_missing(vec![id.clone()]).unwrap().is_empty());
+    assert_eq!(core.session.planner.wants_analysis(&id), None);
+    assert_eq!(core.session.planner.analysis(&id).unwrap().duration_ms, 60_000);
+    // An analysis from before an update also starts again.
+    core.analysis_store(TrackAnalysis { analysis_version: 38, ..read }).unwrap();
+    assert_eq!(measured(&id).track.intro_grid_source, 0);
+}
+
+#[test]
+fn delayed_analysis_cannot_replace_a_shorter_recording() {
+    let core = Core::new(String::new(), "t".into(), Default::default()).unwrap();
+    let id = ItemKey::own("s");
+    let song = Synth::new(120.0);
+    let samples = song.render();
+    let stream = |seconds: u32| {
+        let mut stream = AnalysisStream::new(song.rate, 1, seconds as u64 * 1000);
+        stream.feed_f32(&samples[..(seconds * song.rate) as usize]);
+        stream
+    };
+    let requeue = |duration| {
+        core.session.register(vec![crate::Song { id: id.id.clone(), duration, ..Default::default() }]);
+        core.session.set(vec![id.clone()], Some(0), false, None);
+        assert!(core.session.window());
+    };
+    requeue(60);
+    let old = core.analysis_finish_whole(&id, stream(60), 60_000).unwrap().unwrap();
+    let arriving = stream(60);
+    requeue(32);
+    let new = core.analysis_finish_whole(&id, stream(32), 32_000).unwrap().unwrap();
+    assert!(core.analysis_read(&id, old, &EndRead::default(), &EndRead::default()).unwrap().is_none());
+    assert!(core.analysis_finish_whole(&id, arriving, 60_000).unwrap().is_none());
+    assert_eq!(core.analysis_get(id.clone()).unwrap(), Some(new.track));
+    assert!((core.analysis_voice(&id).unwrap().unwrap().seconds() - 32.0).abs() < 0.5);
+    assert_eq!(core.session.planner.wants_analysis(&id), None);
 }
 
 #[test]

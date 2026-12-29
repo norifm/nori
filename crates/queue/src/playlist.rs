@@ -17,9 +17,8 @@ use crate::Session;
 #[derive(Default)]
 pub(crate) struct Queue {
     pub(crate) list: Playlist,
-    /// The planner window last handed over, its entries' sequence numbers and whether shuffling, to skip
-    /// unchanged ones.
-    window: (Vec<ItemKey>, Vec<u64>, bool),
+    /// Requeueing a replacement file can keep both its song id and its entry sequence.
+    window: (Vec<(ItemKey, i64)>, Vec<u64>, bool),
     /// The page the queue was started from; kept through edits, replaced by each new queue.
     pub(crate) origin: Option<PageOrigin>,
     /// Bumped by each new queue, so pages re-check [`playlist_from`] only then.
@@ -222,6 +221,20 @@ impl Session {
         f(&self.queue.lock().list)
     }
 
+    /// Next from the song shown, which can trail the queue during a crossfade.
+    /// An index from a replaced list no longer identifies that entry.
+    pub fn next_after(&self, index: Option<usize>, list_rev: u64) -> Option<usize> {
+        self.playlist(|p| {
+            if p.list_rev() != list_rev {
+                return None;
+            }
+            // Seek past the end is a manual skip, including when one song repeats.
+            use nori_player::playlist::{REPEAT_ALL, REPEAT_ONE};
+            let repeat = if p.repeat() == REPEAT_ONE { REPEAT_ALL } else { p.repeat() };
+            p.next_of(index?, repeat)
+        })
+    }
+
     /// The plan out of the audible entry and, while mixing, the plan into it.
     /// The queue may have changed since the player reported the song.
     pub fn transition_notes(&self, index: Option<usize>, id: &ItemKey, mixing: bool) -> (Option<TransitionNote>, Option<TransitionNote>) {
@@ -353,7 +366,8 @@ impl Session {
                 at.extend(p.previous_of(c, p.repeat()));
                 at.extend(std::iter::successors(Some(c), |&x| p.next_of(x, p.repeat())).take(WINDOW_LEN));
             }
-            let window = (at.iter().map(|&i| p.ids()[i].clone()).collect(), at.iter().map(|&i| p.seqs()[i]).collect(), p.shuffling());
+            let songs = self.durations(at.iter().map(|&i| p.ids()[i].clone()));
+            let window = (songs, at.iter().map(|&i| p.seqs()[i]).collect(), p.shuffling());
             if q.window == window {
                 return false;
             }
@@ -664,7 +678,7 @@ pub(crate) mod tests {
     }
 
     fn window_ids(s: &Session) -> Vec<ItemKey> {
-        s.queue.lock().window.0.clone()
+        s.queue.lock().window.0.iter().map(|(id, _)| id.clone()).collect()
     }
 
     fn page(kind: OriginKind, id: &str) -> std::sync::Arc<nori_library::pages::PageQueue> {
@@ -917,6 +931,19 @@ pub(crate) mod tests {
         s.remove_at(0, 1, NOW);
         s.set(ids(&["n1", "p1"]), Some(0), false, None);
         assert_eq!(s.restore_at(&ItemKey::own("p1"), NOW).at, None, "a new queue forgets it");
+    }
+
+    #[test]
+    fn next_follows_the_entry_shown_until_the_list_changes() {
+        let s = session(&[], 0);
+        s.set_shuffled(ids(&["a", "b", "a"]), vec![2, 0, 1], None, None);
+        let rev = s.playlist(|p| p.list_rev());
+        s.moved_to(0);
+        assert_eq!(s.next_after(Some(2), rev), Some(0), "the two copies of a are distinct");
+        s.repeat(nori_player::playlist::REPEAT_ONE);
+        assert_eq!(s.next_after(Some(1), rev), Some(2), "Next still skips on repeat one");
+        s.set(ids(&["a", "b"]), Some(0), false, None);
+        assert_eq!(s.next_after(Some(0), rev), None, "the old index belongs to a different list");
     }
 
     #[test]

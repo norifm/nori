@@ -479,7 +479,7 @@ class Nori private constructor(private val context: Context) {
     }
 
     /**
-     * Checks the profile with its provider before keeping it (the core's `check_profile`): a server is
+     * Checks the profile with its provider before keeping it (the core's `check_login`): a server is
      * tried through its second address and, without token auth (error 41), with legacy auth, which is
      * then remembered.
      */
@@ -490,7 +490,7 @@ class Nori private constructor(private val context: Context) {
         val old = settings.value.server
         val checked = try {
             http.configure(draft)
-            lifted { plugins.kinds.checkProfile(transport, draft) }
+            lifted { plugins.kinds.checkLogin(transport, settings.core, draft) }
         } catch (e: Exception) {
             http.configure(old)
             throw e
@@ -820,7 +820,12 @@ class Nori private constructor(private val context: Context) {
                 }
                 accountChanged(target)
             }
-            if (other == null) logged("account picture") { keepAccountPicture(target, new = true) }
+            if (other == null) {
+                // A code can finish after the first index check, while the profile was still signed out.
+                val active = settings.value.server
+                if (active != null && (id == active.id || id in active.members)) syncWhenDue()
+                logged("account picture") { keepAccountPicture(target, new = true) }
+            }
         }
     }
 

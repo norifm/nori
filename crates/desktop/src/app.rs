@@ -827,6 +827,23 @@ impl Art {
         }
     }
 
+    /// Keep a visible request alive and retry it after a failure or reconnect.
+    fn want(&mut self, k: CoverKey, app: &AppHandle) {
+        self.missing.insert(k.clone(), Instant::now());
+        if self.failed.get(&k).is_some_and(|at| at.elapsed() >= FAILED_REST) {
+            self.failed.remove(&k);
+            self.asked.remove(&k);
+        }
+        if self.asked.insert(k.clone()) {
+            if self.wanted.is_empty() {
+                // Requested after this frame is drawn, not from inside it.
+                let app = app.clone();
+                Timer::single_shot(Duration::ZERO, move || app.with(App::ask_covers));
+            }
+            self.wanted.push(k);
+        }
+    }
+
     /// Requests the covers found missing with `request`, which gives no ticket when none can be fetched
     /// now: those are forgotten, to be asked again when next drawn. Requests for covers off screen since
     /// `now - GONE` are cancelled.
@@ -956,29 +973,19 @@ fn cover_image(art: &RefCell<Art>, app: &AppHandle, id: SharedString, size: i32)
     }
     let k = CoverKey { id: id.to_string(), size: cover_size(size) };
     let mut a = art.borrow_mut();
-    if let Some((i, drawn)) = a.images.get_mut(&k) {
+    let image = if let Some((i, drawn)) = a.images.get_mut(&k) {
         *drawn = Instant::now();
         let i = i.clone();
-        // Still on screen: its own picture stays asked for.
-        if a.standing.contains(&k) {
-            a.missing.insert(k, Instant::now());
+        if !a.standing.contains(&k) {
+            return i;
         }
-        return i;
-    }
-    a.missing.insert(k.clone(), Instant::now());
-    if a.failed.get(&k).is_some_and(|at| at.elapsed() >= FAILED_REST) {
-        a.failed.remove(&k);
-        a.asked.remove(&k);
-    }
-    if a.asked.insert(k.clone()) {
-        if a.wanted.is_empty() {
-            // Requested after this frame is drawn, not from inside it.
-            let app = app.clone();
-            Timer::single_shot(Duration::ZERO, move || app.with(App::ask_covers));
-        }
-        a.wanted.push(k);
-    }
-    Image::default()
+        // Keep drawing the stand-in while the requested picture is retried on reconnect.
+        i
+    } else {
+        Image::default()
+    };
+    a.want(k, app);
+    image
 }
 
 /// Drops the mosaics no tile in `tiles` shows; those still shown stay drawn.
@@ -997,8 +1004,13 @@ fn pick_image(art: &RefCell<Art>, app: &AppHandle, covers: ModelRc<SharedString>
             let image = image.clone();
             let now = Instant::now();
             for id in &ids {
-                if let Some((_, drawn)) = cache.images.get_mut(&CoverKey { id: id.clone(), size: CoverSize::Card }) {
+                let key = CoverKey { id: id.clone(), size: CoverSize::Card };
+                if let Some((_, drawn)) = cache.images.get_mut(&key) {
                     *drawn = now;
+                }
+                // A quadrant can be an older download. Its own arrival invalidates the mosaic.
+                if cache.standing.contains(&key) {
+                    cache.want(key, app);
                 }
             }
             return image;
@@ -1925,6 +1937,7 @@ fn feed_sections(f: nori_core::FeedShelf, notes: bool) -> Vec<(Shelf, Vec<Song>,
 /// The core's times and curves (`stage`) for the window's placeholders and its motion.
 fn wear_stage(ui: &AppWindow) {
     let stage = nori_core::stage::stage();
+    ui.set_lyrics_reading_time(stage.lyrics_reading_ms);
     let sketch = ui.global::<crate::Sketch>();
     sketch.set_after(stage.quick_load_ms);
     sketch.set_pass(stage.sheen_ms.into());
@@ -3730,7 +3743,7 @@ impl App {
                     }
                     None => {}
                 }
-                if !self.account() {
+                if self.guest() {
                     // A jam guest's: the host's library, and the jam in the queue panel.
                     ui.set_inspector(Panel::Queue);
                 }
@@ -6935,7 +6948,7 @@ impl App {
             SongGo { title: words::song_action(&m.action).into(), kind, id: id.into(), place, enabled: m.enabled, filled, ..Default::default() }
         });
         let rating = s.core.rating(&song_id, listed_rating) as i32;
-        let plugins = self.plugin_menus[3].iter().enumerate().filter(|(_, e)| nori_plugins::menu_entry_shown(e, &shown_on, account)).map(|(i, e)| SongGo {
+        let plugins = self.plugin_menus[3].iter().enumerate().filter(|(_, e)| nori_plugins::menu_entry_shown(e, &shown_on, s.rules().subsonic)).map(|(i, e)| SongGo {
             title: e.label.as_str().into(),
             kind: PLUGIN_MENU + i as i32,
             id: SharedString::default(),
@@ -7188,7 +7201,8 @@ impl App {
         }
         let ui = self.ui();
         match now {
-            LyricsNow::Shown { pick, .. } => {
+            LyricsNow::Shown { song, pick } => {
+                ui.set_lyrics_song(song.text().as_ref().into());
                 let l = crate::lyrics::SongLyrics::new(pick, self.position_now(), self.lyric_faces.clone());
                 ui.set_lyrics_lines(l.lines());
                 ui.set_lyrics_lane(l.lane());
@@ -7648,7 +7662,7 @@ impl App {
             return;
         }
         let Some(p) = self.page_playlist().cloned() else { return };
-        let songs = self.page_songs.iter().map(|s| s.id.clone()).collect();
+        let songs = nori_core::sources::playlist_row_ids(&p, self.page_songs.iter());
         let change = PlaylistChange::Changed(playlist_ask(&p));
         let edit = nori_core::sources::PlaylistChange::Move { songs, from, to };
         // The dropped row stays where it was let go: the page takes the new order now, before the
@@ -7668,7 +7682,7 @@ impl App {
         }
         let Some(p) = self.page_playlist().cloned() else { return };
         let Some((own, index)) = self.own_songs(row) else { return };
-        let songs = own.into_iter().map(|s| s.id.clone()).collect();
+        let songs = nori_core::sources::playlist_row_ids(&p, own);
         let done = words::removed_from_playlist(&p.name);
         let change = PlaylistChange::Changed(playlist_ask(&p));
         let edit = nori_core::sources::PlaylistChange::Edit { songs, index: index as u32, edit: PlaylistEdit::Remove };
@@ -8032,7 +8046,7 @@ impl App {
         ui.set_login_profile(profile.id.as_str().into());
         ui.set_login_mark(crate::settings::profile_mark(&self.plugged, &profile, &label));
         if profile.is_group() {
-            // A group has no form: its page holds its picture and its switch.
+            // A group has no form: its page holds its picture and its switches.
             ui.set_login_form(LoginKind { name: label.into(), ..Default::default() });
             ui.set_login_plain(ModelRc::default());
             ui.set_login_advanced(ModelRc::default());
@@ -8086,6 +8100,14 @@ impl App {
             ProfilePart::AddScrobbler => return self.ui().set_scrobbler_step(1),
             ProfilePart::ShowSources => {
                 nori_host::sources_shown(settings, &id, on);
+                self.profiles_shown();
+            }
+            ProfilePart::PlaybackOnly(member) => {
+                match nori_host::group_playback_only(settings, &id, &member, on) {
+                    Ok(Some(true)) => self.reopen(),
+                    Ok(_) => {}
+                    Err(e) => self.profiles_unsaved(e),
+                }
                 self.profiles_shown();
             }
             ProfilePart::Sync if on => nori_host::profile_look(settings, &id, |p| p.sync_off = false),
@@ -8424,8 +8446,8 @@ impl App {
 
     /// The plugins' actions on the menu of card `items` (`Card::kind` `kind`).
     fn card_plugin_entries<'a>(&'a self, kind: i32, items: &'a nori_plugins::Items) -> impl Iterator<Item = &'a nori_plugins::MenuEntry> {
-        let account = self.session.as_ref().is_some_and(|s| s.rules().account);
-        self.plugin_menus.get(kind as usize).into_iter().flatten().filter(move |e| nori_plugins::menu_entry_shown(e, items, account))
+        let subsonic = self.session.as_ref().is_some_and(|s| s.rules().subsonic);
+        self.plugin_menus.get(kind as usize).into_iter().flatten().filter(move |e| nori_plugins::menu_entry_shown(e, items, subsonic))
     }
 
     /// The lines of card `id`'s menu (`Card::kind` `kind`) that plugins add.
@@ -8936,8 +8958,13 @@ impl App {
         ui.set_signin_link_note("".into());
         ui.set_signin_code_first(info.as_ref().is_some_and(|i| i.sign_in.first() == Some(&nori_core::providers::SignIn::Code)));
         ui.set_signin_window_too(info.as_ref().is_some_and(|i| i.page().is_some()));
-        ui.set_signin_code_words(words::code_words(&service));
-        ui.set_signin_paste_steps(words::paste_steps(&service).into());
+        let mut code = words::code_words(&service);
+        if profile.kind == nori_core::settings::ServerKind::Jellyfin {
+            code.how = crate::i18n_gen::tr("In Jellyfin, open Quick Connect and enter this code.").into();
+        }
+        ui.set_signin_code_words(code);
+        let paste = info.as_ref().is_some_and(|i| i.sign_in.contains(&nori_core::providers::SignIn::Paste));
+        ui.set_signin_paste_steps(if paste { words::paste_steps(&service).into() } else { Default::default() });
         ui.set_signin_service(service.into());
         ui.set_signin_pasting(false);
         self.identities.clear();
@@ -15385,6 +15412,11 @@ pub(crate) mod tests {
         let a = art.borrow();
         assert!(a.colours.contains_key("al") && a.missing.contains_key(&head) && a.asked.contains(&head), "its own still asked for");
         drop(a);
+        art.borrow_mut().wanted.clear();
+        art.borrow_mut().failed(head.clone(), Instant::now());
+        assert!(art.borrow_mut().try_failed());
+        assert_eq!(cover_image(&art, &app, "al".into(), 2).size().width, SMALL_PX);
+        assert_eq!(art.borrow().wanted, std::slice::from_ref(&head), "asked again on reconnect");
         art.borrow_mut().insert(head.clone(), Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::new(HERO_PX, HERO_PX)), None, Instant::now());
         assert_eq!(cover_image(&art, &app, "al".into(), 2).size().width, HERO_PX);
         assert!(!art.borrow().missing.contains_key(&head) && art.borrow().standing.is_empty());
@@ -15397,6 +15429,32 @@ pub(crate) mod tests {
         let info = skia_safe::ImageInfo::new((image.width(), image.height()), skia_safe::ColorType::RGBA8888, skia_safe::AlphaType::Unpremul, None);
         assert!(image.read_pixels(&info, pixels.make_mut_bytes(), image.width() as usize * 4, (0, 0), skia_safe::image::CachingHint::Disallow));
         pixels
+    }
+
+    #[test]
+    fn a_mosaic_retries_its_stand_in_without_recomposing_until_the_cover_arrives() {
+        let art = RefCell::new(Art::default());
+        let now = Instant::now();
+        let app = AppHandle(Weak::new());
+        let covers = ModelRc::new(VecModel::from((0..4).map(|i| SharedString::from(i.to_string())).collect::<Vec<_>>()));
+        let key = |i: usize| CoverKey { id: i.to_string(), size: CoverSize::Card };
+        let image = |side| Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::new(side, side));
+        for i in 1..4 {
+            art.borrow_mut().insert(key(i), image(16), None, now);
+        }
+        let first = |images: &[Image]| Some(images[0].clone());
+        cover_image(&art, &app, "0".into(), 0);
+        art.borrow_mut().wanted.clear();
+        art.borrow_mut().stand_in(key(0), image(8), None, now);
+        art.borrow_mut().failed(key(0), now);
+        assert_eq!(pick_image(&art, &app, covers.clone(), first).size().width, 8);
+        assert!(art.borrow().wanted.is_empty());
+        assert!(art.borrow_mut().try_failed());
+        let shown = pick_image(&art, &app, covers.clone(), |_| panic!("reuse the mosaic while fetching"));
+        assert_eq!(shown.size().width, 8);
+        assert_eq!(art.borrow().wanted, [key(0)]);
+        art.borrow_mut().insert(key(0), image(16), None, Instant::now());
+        assert_eq!(pick_image(&art, &app, covers, first).size().width, 16);
     }
 
     #[test]
@@ -15579,6 +15637,61 @@ pub(crate) mod tests {
             assert!((forward.last().unwrap() - target).abs() < 1.0, "{view} {forward:?}");
             settled(&ui);
             assert!((line("Line 1") - target).abs() < 1.0, "{view}");
+        }
+    }
+
+    #[test]
+    fn scrolled_lyrics_return_on_request_or_after_reading_in_both_players() {
+        let ui = testing_window();
+        ui.set_lyrics_lines(ModelRc::new(VecModel::from((0..30).map(|i| crate::SungLine { text: format!("Verse {i}").into(), ..Default::default() }).collect::<Vec<_>>())));
+        ui.set_full_panel(Panel::Lyrics);
+        ui.show().unwrap();
+        for (inspector, full) in [(Panel::Lyrics, false), (Panel::None, true)] {
+            ui.set_inspector(inspector);
+            ui.set_full_player(full);
+            ui.set_lyrics_synced(true);
+            ui.set_lyrics_active(1);
+            settled(&ui);
+            settled(&ui);
+            let line = |i| middle(&ui, &format!("Verse {i}")).unwrap();
+            let (x, y) = line(1);
+            let scroll = || {
+                ui.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+                    position: slint::LogicalPosition::new(x, y), delta_x: 0.0, delta_y: -180.0,
+                });
+                settled(&ui);
+            };
+            scroll();
+            let read = line(3).1;
+            ui.set_lyrics_active(5);
+            settled(&ui);
+            assert_eq!(line(3).1, read);
+            click(&ui, "Follow lyrics");
+            settled(&ui);
+            assert!((line(5).1 - y).abs() < 1.);
+            assert!(middle(&ui, "Follow lyrics").is_none());
+            scroll();
+            let reading = Duration::from_millis(nori_look::lyrics::READING_MS as u64);
+            i_slint_backend_testing::mock_elapsed_time(reading / 2);
+            scroll();
+            i_slint_backend_testing::mock_elapsed_time(reading / 2);
+            settled(&ui);
+            assert!(middle(&ui, "Follow lyrics").is_some());
+            i_slint_backend_testing::mock_elapsed_time(reading / 2);
+            settled(&ui);
+            settled(&ui);
+            assert!(middle(&ui, "Follow lyrics").is_none());
+            assert!((line(5).1 - y).abs() < 1.);
+            scroll();
+            ui.set_lyrics_song(format!("next-{full}").into());
+            ui.set_lyrics_synced(false);
+            ui.set_lyrics_active(-1);
+            settled(&ui);
+            assert!((line(0).1 - y).abs() < 1.);
+            scroll();
+            i_slint_backend_testing::mock_elapsed_time(reading);
+            settled(&ui);
+            assert!(line(0).1 < y && middle(&ui, "Follow lyrics").is_none());
         }
     }
 
@@ -21200,6 +21313,60 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_mixed_playlist_refresh_closes_a_held_song_menu() {
+        check_playlist_menu_refresh(true);
+    }
+
+    #[test]
+    fn a_server_playlist_refresh_closes_a_held_song_menu() {
+        check_playlist_menu_refresh(false);
+    }
+
+    fn check_playlist_menu_refresh(mixed: bool) {
+        use slint::platform::{Key, PointerEventButton::Right};
+        let ui = shown_window(1120., 760.);
+        ui.global::<Motion>().set_reduced(true);
+        ui.set_view(View::Page);
+        ui.set_page_kind(PageLayout::List);
+        ui.set_page_playlist(true);
+        ui.set_page_mixed(mixed);
+        ui.set_page_editable(true);
+        let song = |id: &str, source: &str| Song { id: id.into(), source: mixed.then(|| source.into()), title: format!("Track {source}"), ..Default::default() };
+        let songs = [song("x", "X"), song("7", "A"), song(if mixed { "7" } else { "8" }, "B")];
+        let show = |songs: &[Song]| {
+            let marks = (0..songs.len() as u32).map(|index| Mark { index, ..Default::default() }).collect();
+            let rows = Rows { songs: Songs::Listed(Rc::new(songs.to_vec())), marks };
+            ui.set_playlist_revision(ui.get_playlist_revision() + 1);
+            show_songs_in(ui.get_page_songs(), rows, |m| ui.set_page_songs(m));
+            settled(&ui);
+        };
+        ui.on_song_menu(|_, _, _| ModelRc::new(VecModel::from(vec![SongGo {
+            kind: 18, title: "Remove from playlist".into(), place: SongPlace::Main, enabled: true, ..Default::default()
+        }])));
+        let actions = Rc::new(RefCell::new(Vec::new()));
+        let seen = actions.clone();
+        ui.on_song(move |_, i, _, kind| seen.borrow_mut().push((i, kind)));
+        ui.show().unwrap();
+        let popups = || i_slint_core::window::WindowInner::from_pub(ui.window()).active_popups().len();
+        let open = || {
+            let (x, y) = middle(&ui, "Track A").unwrap();
+            press(ui.window(), x, y, Right);
+            settled(&ui);
+            assert_eq!(popups(), 1);
+        };
+        show(&songs);
+        open();
+        show(&songs[1..]);
+        assert_eq!(popups(), 0, "B now occupies the row where A's menu opened");
+        open();
+        chord(&ui, &[], Key::DownArrow);
+        chord(&ui, &[], Key::DownArrow);
+        chord(&ui, &[], Key::Return);
+        settled(&ui);
+        assert_eq!(*actions.borrow(), [(0, 18)], "a fresh menu removes A at its new position");
+    }
+
+    #[test]
     fn drag_the_last_playlist_song_to_the_top() {
         use slint::platform::{Key, PointerEventButton::Left, WindowEvent::*};
         let ui = shown_window(1120., 760.);
@@ -22425,6 +22592,24 @@ pub(crate) mod tests {
         let shut = shown(vec!["home".into()]);
         assert!(middle(&ui, "Local Music").is_none() && middle(&ui, "Navidrome, Local Music").is_some(), "shut: named under the group");
         keep_shot(&shut, "profiles-folder-shut");
+
+        ui.set_view(View::Login);
+        ui.set_login_choosing(false);
+        ui.set_login_editing(true);
+        ui.set_login_form(LoginKind { name: "Everything".into(), ..Default::default() });
+        let facts = crate::settings::Facts::default();
+        ui.set_profile_rows(crate::settings::profile_rows(&kinds, &prefs.servers[0], false, false, &prefs, &facts, today));
+        keep_shot(&settled(&ui), "group-editor");
+        let choices = |ui: &AppWindow| ui.get_profile_rows().iter().filter_map(|row| match crate::settings::ProfilePart::of(&row.name) {
+            Some(crate::settings::ProfilePart::PlaybackOnly(id)) => Some((id, row.on, row.enabled)),
+            _ => None,
+        }).collect::<Vec<_>>();
+        assert_eq!(choices(&ui), [("nd".into(), false, true), ("local".into(), false, true)]);
+        let mut copy = prefs.servers[0].clone();
+        copy.playback_only.push("local".into());
+        ui.set_profile_rows(crate::settings::profile_rows(&kinds, &copy, false, false, &prefs, &facts, today));
+        keep_shot(&settled(&ui), "group-editor-local");
+        assert_eq!(choices(&ui), [("nd".into(), false, false), ("local".into(), true, true)]);
     }
 
     #[test]

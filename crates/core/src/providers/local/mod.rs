@@ -158,6 +158,7 @@ fn rules() -> ProfileRules {
     ProfileRules {
         asks: false,
         account: false,
+        subsonic: false,
         playlists: true,
         downloads: false,
         library_download: crate::settings_pages::LibraryDownload::Unsupported,
@@ -498,6 +499,23 @@ mod tests {
     }
 
     #[test]
+    fn a_local_genre_lists_albums_tagged_by_their_songs() {
+        let dir = TempDir::new("local-genre-albums");
+        put(&dir, "Hits/01.flac", &flac(660.0, &["TITLE=Up", "ARTIST=Cy", "ALBUM=Hits", "GENRE=Jazz; Fusion"], None));
+        put(&dir, "Hits/02.flac", &flac(770.0, &["TITLE=Down", "ARTIST=Di", "ALBUM=Hits", "GENRE=Jazz; fusion"], None));
+        put(&dir, "First/01.flac", &flac(440.0, &["TITLE=Opening", "ARTIST=Ann", "ALBUM=First", "GENRE=Jazz"], None));
+        let c = opened(&dir, Arc::new(nori_local::Disk::folders()));
+        block(c.sync_library()).unwrap();
+
+        let genres = block(c.browse_children("genres".into(), 0, 100));
+        let fusion = genres.folders.into_iter().find(|f| f.title.eq_ignore_ascii_case("Fusion")).unwrap();
+        assert_eq!(fusion.songs, Some(2));
+        let albums = |id: String| block(c.browse_children(id, 0, 100)).folders.into_iter().map(|f| f.title).collect::<Vec<_>>();
+        assert_eq!(albums(fusion.id), ["Hits"]);
+        assert_eq!(albums("genre:Jazz".into()), ["First", "Hits"]);
+    }
+
+    #[test]
     fn a_folder_reads_as_a_library() {
         let dir = TempDir::new("local-library");
         library(&dir);
@@ -558,6 +576,34 @@ mod tests {
         check_picked_playlist(&c, &dir.join("mix.m3u"), v.songs);
     }
 
+    #[test]
+    fn file_uris_keep_their_places_in_scanned_and_picked_playlists() {
+        let dir = TempDir::new("local-uri");
+        let first = "東京/01 #1+100%.flac";
+        put(&dir, first, &flac(440.0, &["TITLE=Opening"], None));
+        put(&dir, "02%20.flac", &flac(550.0, &["TITLE=Closing"], None));
+        put(&dir, "mix.m3u8", b"02%20.flac\n");
+        let files = Arc::new(nori_local::Disk::folders());
+        let c = opened(&dir, files.clone());
+        block(c.sync_library()).unwrap();
+
+        // The previous scanner saw this file but kept only the plain path.
+        let uri = url::Url::from_file_path(dir.join(first)).unwrap();
+        put(&dir, "mix.m3u8", format!("{uri}\n02%20.flac\n{uri}\n").as_bytes());
+        let folders = [dir.to_string_lossy().into_owned()];
+        let list = files.list(&folders).unwrap().into_iter().find(|f| f.path.ends_with("mix.m3u8")).unwrap();
+        c.core.kv_put("local_others", &format!("{}\u{1f}{}\u{1f}{}", list.path, list.size, list.modified_ms));
+        block(c.sync_library()).unwrap();
+        let Page::Playlists { v } = read(&c, Read::PlaylistList) else { panic!() };
+        let Page::PlaylistPage { v } = read(&c, Read::PlaylistById { id: v[0].id.clone() }) else { panic!() };
+        assert_eq!(titles(&v.songs), ["Opening", "Closing", "Opening"]);
+        let export = crate::m3u::export(&v.playlist, &v.songs).unwrap();
+        let paths: Vec<_> = v.songs.iter().map(|s| s.path.as_deref().unwrap()).collect();
+        assert_eq!(nori_local::playlist::parse(&list.path, &export).paths, paths);
+        check_picked_playlist(&c, Path::new(&list.path), v.songs);
+        block(scan::scan(&c.core, &*files, &folders, |_| panic!("already indexed"))).unwrap();
+    }
+
     /// A file moved to another folder, renamed and tagged anew is the same song: its plays and seal stay.
     #[test]
     fn a_moved_renamed_file_keeps_its_plays_and_seal() {
@@ -581,6 +627,33 @@ mod tests {
         assert_eq!(plays.iter().map(|p| p.song.id.as_str()).collect::<Vec<_>>(), [opening.id.as_str()]);
         let Page::Found { v } = read(&c, Read::Search { query: "down".into(), songs: 5, albums: 5, artists: 5 }) else { panic!() };
         assert!(v.songs.is_empty(), "a deleted file's song is gone");
+    }
+
+    #[test]
+    fn a_renamed_copy_keeps_its_id_and_seal_while_another_is_missing() {
+        let dir = TempDir::new("local-moved-copy");
+        let music = dir.join("music");
+        // Without a title tag, the two identical files are searchable by name.
+        let track = flac(440.0, &["ARTIST=Ann", "ALBUM=First"], None);
+        put(&music, "Archive.flac", &track);
+        put(&music, "Library.flac", &track);
+        let c = opened(&music, Arc::new(nori_local::Disk::folders()));
+        block(c.sync_library()).unwrap();
+        let archive_id = song(&c, "Archive").id;
+        let library_id = song(&c, "Library").id;
+        star(&c, Starrable::Song, &library_id);
+
+        std::fs::rename(music.join("Archive.flac"), dir.join("Archive.flac")).unwrap();
+        assert_eq!(block(c.sync_library()).unwrap().songs, 1);
+        std::fs::rename(music.join("Library.flac"), music.join("Renamed.flac")).unwrap();
+        block(c.sync_library()).unwrap();
+        let renamed = song(&c, "Renamed");
+        assert_eq!((renamed.id, renamed.starred), (library_id, true));
+
+        std::fs::rename(dir.join("Archive.flac"), music.join("Archive.flac")).unwrap();
+        assert_eq!(block(c.sync_library()).unwrap().songs, 2);
+        assert_eq!(song(&c, "Archive").id, archive_id);
+        assert_eq!(starred(&c), ["Renamed"]);
     }
 
     /// A deleted file's song id is never given to another file: what names it (its plays, a saved queue,
@@ -893,6 +966,52 @@ mod tests {
         assert_eq!(album_covers(&c), [Some(picture.path)]);
         block(scan::scan(&c.core, &*files, &folders, |_| panic!("already indexed"))).unwrap();
         assert_eq!(files.1.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn an_unchanged_false_compilation_is_regrouped_once() {
+        let dir = TempDir::new("local-artist-case");
+        put(&dir, "First/01.flac", &flac(440.0, &["TITLE=Opening", "ARTIST=Zoë"], None));
+        put(&dir, "First/02.flac", &flac(550.0, &["TITLE=Closing", "ARTIST=ZOË"], None));
+        let files = Arc::new(Counted(nori_local::Disk::folders(), AtomicUsize::new(0)));
+        let c = opened(&dir, files.clone());
+        block(c.sync_library()).unwrap();
+        let id = song(&c, "Opening").artist_id.unwrap();
+        let page = || {
+            let Page::ArtistPage { v } = read(&c, Read::ArtistById { id: id.clone() }) else { panic!() };
+            v
+        };
+
+        // The old index kept the same tags and song credits but left the album off the artist's page.
+        c.core.db.lock().execute_batch(
+            "UPDATE items SET artist='Zoë, ZOË', artist_id=NULL, is_compilation=1 WHERE kind=1;
+             UPDATE items SET album_count=0 WHERE kind=0;",
+        ).unwrap();
+        c.core.kv_put("local_others", "");
+        assert!(page().albums.is_empty());
+        block(c.sync_library()).unwrap();
+        let artist = page();
+        assert_eq!((artist.artist.album_count, artist.albums.len()), (Some(1), 1));
+        assert_eq!((artist.albums[0].artist.as_str(), artist.albums[0].is_compilation), ("Zoë", false));
+        let folders = [dir.to_string_lossy().into_owned()];
+        let writes = c.core.db.lock().total_changes();
+        block(scan::scan(&c.core, &*files, &folders, |_| panic!("already indexed"))).unwrap();
+        assert_eq!(c.core.db.lock().total_changes(), writes);
+        assert_eq!(files.1.load(Ordering::Relaxed), 2, "only the first import opens music");
+    }
+
+    #[test]
+    fn an_unchanged_real_compilation_needs_no_regrouping() {
+        let dir = TempDir::new("local-artist-credits");
+        put(&dir, "Hits/01.flac", &flac(440.0, &["ARTIST=Ann"], None));
+        put(&dir, "Hits/02.flac", &flac(550.0, &["ARTIST=Ann", "ARTIST=Bo"], None));
+        let files = Arc::new(Counted(nori_local::Disk::folders(), AtomicUsize::new(0)));
+        let c = opened(&dir, files.clone());
+        block(c.sync_library()).unwrap();
+        c.core.kv_put("local_others", "");
+        let folders = [dir.to_string_lossy().into_owned()];
+        block(scan::scan(&c.core, &*files, &folders, |_| panic!("credits already correct"))).unwrap();
+        assert_eq!(files.1.load(Ordering::Relaxed), 2);
     }
 
     /// A sync with nothing changed reads no file; a file changed in place is the only one read again.

@@ -82,6 +82,7 @@ impl AsRef<[u8]> for Bytes {
 /// A server with ranges that records each request and its offset.
 #[derive(Default)]
 struct Server {
+    playback_copy: Mutex<Option<(String, String)>>,
     files: Mutex<Vec<(String, Arc<Vec<u8>>)>>,
     requests: Mutex<Vec<(String, u64)>>,
     /// The next song for which a disk prefetch plan is active.
@@ -354,6 +355,12 @@ struct Songs {
 }
 
 impl Library for Songs {
+    fn playback_copy(&self, id: &ItemKey) -> Option<ItemKey> {
+        let copy = self.server.playback_copy.lock();
+        let (original, other) = copy.as_ref()?;
+        (*original == id.id).then(|| ItemKey { source: None, id: other.clone() })
+    }
+
     fn locate(&mut self, id_key: &ItemKey) -> Result<Located, String> {
         let id = id_key.id.as_str();
         if self.server.gone.lock().iter().any(|g| g == id) {
@@ -956,6 +963,22 @@ fn long_mp3(copies: usize) -> Vec<u8> {
         mp3.extend_from_slice(frames);
     }
     mp3
+}
+
+/// Jellyfin can send the header while FFmpeg is still encoding the song. The
+/// frame and byte counts in the first response are placeholders.
+#[test]
+fn mp3_transcode_plays_before_the_xing_count_is_known() {
+    let mut mp3 = long_mp3(4);
+    let tag = mp3.windows(4).position(|w| w == b"Info").unwrap();
+    mp3[tag..tag + 4].copy_from_slice(b"Xing");
+    mp3[tag + 8..tag + 16].fill(0);
+    for from in [0, 1_000] {
+        let extra = Extra { hint: Some("mp3"), ..Extra::default() };
+        let rig = Rig::build(vec![("a".into(), mp3.clone(), 4_000)], sim::App::new(), Settings::default(), extra);
+        rig.engine.play_at(0, from);
+        assert!(rig.wait_for(10, |r| r.heard.lock().iter().any(|s| s.unsigned_abs() > 100)), "silent from {from} ms");
+    }
 }
 
 /// An MP3 not here yet, started mid-way (music handed over from another device, or a seek past what
@@ -2705,6 +2728,35 @@ fn idle_release_after_queue_ends() {
     let heard = rig.heard.lock().clone();
     let head = RATE as usize * 2;
     assert!(heard[..head] == a[..head], "played again from its start");
+}
+
+#[test]
+fn playback_copy_changes_audio_but_keeps_both_queue_positions() {
+    let (a, b) = (music(4.0, 19), music(4.0, 20));
+    for (alternative, expected) in [("b", &b), ("unplugged", &a)] {
+        let extra = Extra { on_disk: true, ..Extra::default() };
+        *extra.server.playback_copy.lock() = Some(("a".into(), alternative.into()));
+        let rig = Rig::build(files(&[("a", &a), ("b", &b)]), sim::App::new(), Settings::default(), extra);
+        rig.engine.play_at(0, 0);
+        assert!(rig.wait_for(30, Rig::ended), "{:?}", rig.events.lock());
+        assert_eq!(song_events(&rig), [0, 1]);
+        assert!(*rig.heard.lock() == [expected.as_slice(), b.as_slice()].concat());
+        assert!(rig.server.requests.lock().is_empty());
+    }
+}
+
+#[test]
+fn refused_playback_copy_falls_back_to_the_selected_song() {
+    let a = music(4.0, 19);
+    let extra = Extra::default();
+    *extra.server.playback_copy.lock() = Some(("a".into(), "refused".into()));
+    extra.server.forbidden.lock().push("refused".into());
+    let rig = Rig::build(files(&[("a", &a)]), sim::App::new(), Settings::default(), extra);
+    rig.engine.play_at(0, 0);
+    assert!(rig.wait_for(30, Rig::ended), "{:?}", rig.events.lock());
+    assert!(!rig.server.refused_at("refused").is_empty());
+    assert_eq!(song_events(&rig), [0]);
+    assert!(*rig.heard.lock() == a);
 }
 
 #[test]

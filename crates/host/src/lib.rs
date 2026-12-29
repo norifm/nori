@@ -260,7 +260,7 @@ impl std::fmt::Debug for GivenServer {
 pub fn server_given(settings: &Settings, given: &GivenServer) -> Option<SavedServer> {
     let mut id = None;
     profiles_kept(settings, |mut list| {
-        let found = list.servers.iter().find(|s| s.url == given.url && s.user == given.user).map(|s| s.id.clone());
+        let found = list.servers.iter().find(|s| s.kind == nori_core::settings::ServerKind::Subsonic && s.url == given.url && s.user == given.user).map(|s| s.id.clone());
         let saved = found.unwrap_or_else(|| {
             let s = SavedServer { id: nori_core::settings::new_server_id(), url: given.url.clone(), user: given.user.clone(), password: given.password.clone(), ..Default::default() };
             list.servers.push(s.clone());
@@ -351,6 +351,11 @@ fn profiles_kept(settings: &Settings, change: impl FnOnce(ServerList) -> Option<
         nori_core::alog::info(&format!("profiles: could not write: {e}"));
         None
     }) == Some(true)
+}
+
+/// Set a group member's playback role. True when the active group needs to reopen.
+pub fn group_playback_only(settings: &Settings, group: &str, member: &str, on: bool) -> Result<Option<bool>, nori_core::CoreError> {
+    profiles_changed(settings, |list| nori_core::settings::servers_playback_only(list, group.into(), member.into(), on))
 }
 
 /// Saved profile `id` put at `to`, among a group's members or the profiles listed, and the groups it
