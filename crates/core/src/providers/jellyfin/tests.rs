@@ -37,6 +37,7 @@ fn password_is_exchanged_once_and_the_session_is_bound_to_the_server() {
     {
         let sent = fake.sent.lock();
         assert_eq!(sent[0].url, format!("{BASE}/Users/AuthenticateByName"));
+        assert!(sent[0].same_origin_only);
         assert!(sent[0].json.as_ref().unwrap().contains(r#""Pw":"pass""#));
         assert!(sent[1].headers["Authorization"].contains(r#"Token="test-token""#));
         assert!(!sent[1].url.contains("test-token"));
@@ -110,6 +111,12 @@ fn quick_connect_waits_for_approval_then_reopens_without_a_password() {
     fake.answer(r#"{"Authenticated":true}"#);
     fake.answer(AUTH);
     assert_eq!(block(provider.check_code(&c, &code)), code::CodeCheck::Done(SignInResult::SignedIn { name: "Demo".into() }));
+    {
+        let sent = fake.sent.lock();
+        let auth = sent.last().unwrap();
+        assert!(auth.url.ends_with("/Users/AuthenticateWithQuickConnect") && auth.same_origin_only);
+        assert!(sent[sent.len() - 2].same_origin_only, "the poll carries the secret in the query");
+    }
     let p = c.settings().prefs(|p| p.servers[0].clone());
     assert_eq!(p.user, "Demo");
     c.core.configure_profile(p).unwrap();
@@ -148,4 +155,46 @@ fn a_refused_session_stops_requests_until_sign_in() {
     assert_eq!(c.core.rules().signed_out, ["t"]);
     assert!(block(c.read_now(Read::MusicFolders)).is_err());
     assert_eq!(fake.asked().len(), 1);
+}
+
+#[test]
+fn another_account_cannot_replace_the_synced_session_or_erase_pending_writes() {
+    use crate::settings::SignIn;
+    use nori_sync::hub::{grouped, Hub};
+
+    let (c, fake) = client(NetProfile { url: BASE.into(), ..Default::default() });
+    let settings = &c.core.session.settings;
+    settings.open("").unwrap();
+    settings.update(|p| p.sync = true);
+    let kinds = Kinds::builtin();
+    fake.answer(AUTH);
+    let saved = block(crate::providers::log_in(&kinds, fake.clone(), settings, profile(), SignIn::Added)).unwrap();
+    c.core.configure_profile(saved.clone()).unwrap();
+    let other = crate::settings_store::Settings::new();
+    other.open("").unwrap();
+    other.update(|p| p.sync = true);
+    let sim = Arc::new(nori_tasks::Native::new("jellyfin-pair").unwrap());
+    let syncs = grouped(&Hub::real_time(), &sim, &[settings, &other]);
+    block(c.name_accounts(&syncs[0], syncs[0].unnamed_accounts()));
+    assert!(!nori_sync::accepts_account(settings, &saved.id, "jellyfin:server:other"));
+    c.core.pending_add("pending", &[]).unwrap();
+
+    let wrong = AUTH.replace("uid", "other").replace("Demo", "Other");
+    fake.answer(&wrong);
+    let edit = SavedServer { user: "Other".into(), ..profile() };
+    assert!(matches!(block(crate::providers::log_in(&kinds, fake.clone(), settings, edit, SignIn::Edited)), Err(NetError::Http { status: 401 })));
+    assert_eq!(settings.prefs(|p| p.servers[0].clone()), saved);
+
+    let provider = c.core.provider();
+    fake.answer(r#"{"Code":"123456","Secret":"secret"}"#);
+    let code = block(provider.start_code(&c)).unwrap();
+    fake.answer(r#"{"Authenticated":true}"#);
+    fake.answer(&wrong);
+    assert_eq!(block(provider.check_code(&c, &code)), code::CodeCheck::Done(SignInResult::Refused));
+    assert_eq!(settings.prefs(|p| p.servers[0].clone()), saved);
+    assert_eq!(block(c.account_id()).as_deref(), Some("jellyfin:server:uid"));
+    assert_eq!(c.unsent().unwrap().waiting, 1);
+
+    fake.answer(AUTH);
+    assert!(block(crate::providers::log_in(&kinds, fake, settings, profile(), SignIn::Edited)).is_ok());
 }

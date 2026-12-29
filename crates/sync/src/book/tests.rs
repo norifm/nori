@@ -564,6 +564,28 @@ fn a_sign_in_that_is_not_copied_stays_on_its_device() {
 }
 
 #[test]
+fn jellyfin_accounts_at_the_same_address_stay_distinct_before_and_after_sign_in() {
+    let jellyfin = |name: &str| SavedServer {
+        kind: ServerKind::Jellyfin, user: name.into(), api_key: "private".into(), ..named(name, "https://music.example")
+    };
+    let mut a = Device::new("a", vec![jellyfin("Ann"), jellyfin("Bob")]);
+    let mut b = Device::new("b", vec![]);
+    a.meet(&mut b);
+    assert_eq!(a.book.unnamed().len(), 2);
+    assert_eq!(b.names(), ["Ann", "Bob"]);
+    assert!(b.servers.iter().all(|s| s.user.is_empty() && s.api_key.is_empty()));
+    let ann = b.get("Ann").id.clone();
+    let bob = b.get("Bob").id.clone();
+    assert_ne!(ann, bob);
+    b.hear(a.names_account("id-Ann", "jellyfin:server:1"));
+    b.hear(a.names_account("id-Bob", "jellyfin:server:2"));
+    assert_eq!(b.book.check_account(&ann, Some("jellyfin:server:1")), SignInCheck::Accepted);
+    assert!(matches!(b.book.check_account(&bob, Some("jellyfin:server:1")), SignInCheck::OtherAccount { .. }));
+    assert_eq!(b.book.check_account(&bob, Some("jellyfin:server:2")), SignInCheck::Accepted);
+    assert_eq!(b.names(), ["Ann", "Bob"]);
+}
+
+#[test]
 fn a_sign_in_on_another_device_is_accepted_only_for_the_same_account() {
     let (mut a, mut b) = (Device::new("a", vec![youtube("yt")]), Device::new("b", vec![]));
     a.meet(&mut b);

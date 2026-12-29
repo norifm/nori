@@ -27,6 +27,18 @@ pub(super) fn media_key(profile: &SavedServer) -> String {
     auth::Session::of(profile).map(|s| s.token).unwrap_or_default()
 }
 
+pub(super) fn profile_account(profile: &SavedServer) -> Option<String> {
+    auth::Session::of(profile).map(|s| s.account())
+}
+
+pub(super) fn check_account(settings: &crate::settings_store::Settings, profile: &SavedServer) -> NetResult<()> {
+    // A Quick Connect draft has no session. Its approval is checked when the code is redeemed.
+    if let Some(session) = auth::Session::of(profile) {
+        session.check_account(settings, &profile.id)?;
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 pub(super) struct Jellyfin {
     login: RwLock<Login>,
@@ -121,7 +133,7 @@ impl Provider for Jellyfin {
     }
 
     async fn account_id_of(&self, profile: &SavedServer, _: Arc<dyn Transport>) -> Option<String> {
-        auth::Session::of(profile).map(|s| s.account())
+        profile_account(profile)
     }
 
     async fn start_code(&self, client: &Client) -> NetResult<code::StartedCode> {

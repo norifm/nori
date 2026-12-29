@@ -42,6 +42,10 @@ impl Session {
         format!("jellyfin:{}:{}", self.server, self.uid)
     }
 
+    pub(super) fn check_account(&self, settings: &crate::settings_store::Settings, id: &str) -> NetResult<()> {
+        nori_sync::accepts_account(settings, id, &self.account()).then_some(()).ok_or(UNAUTHORIZED)
+    }
+
     pub fn picture(&self) -> Option<String> {
         let tag = self.picture_tag.as_ref()?;
         Some(format!("{}/UserImage?userId={}&tag={}", self.base, segment(&self.uid), segment(tag)))
@@ -107,7 +111,12 @@ impl Login {
             url.push('=');
             crate::api::encode(&mut url, value);
         }
-        Exchange { url, headers: [("Authorization".into(), auth)].into(), method: Some(method), json: json.map(|v| v.to_string()), ..Default::default() }
+        // Before there is a session, credentials travel in the body or Quick Connect query.
+        // Dropping Authorization alone on a redirect would still forward them.
+        Exchange {
+            url, headers: [("Authorization".into(), auth)].into(), method: Some(method), json: json.map(|v| v.to_string()),
+            same_origin_only: self.session.is_none(), ..Default::default()
+        }
     }
 
     async fn authenticate(&self, transport: &dyn Transport, base: &str, path: &str, body: Value) -> NetResult<Session> {
@@ -286,6 +295,7 @@ impl Jellyfin {
             return Ok(None);
         }
         let session = login.authenticate(&*client.transport, base, "Users/AuthenticateWithQuickConnect", json!({"Secret": secret})).await?;
+        session.check_account(client.settings(), &client.core.id)?;
         let name = session.user.clone();
         let profile = client.settings().update(|p| {
             let profile = p.servers.iter_mut().find(|p| p.id == client.core.id).ok_or(UNAUTHORIZED)?;

@@ -1068,6 +1068,15 @@ impl Kinds {
         }
     }
 
+    /// Also validate the returned identity before a client saves a login to a synced profile.
+    pub async fn check_login(&self, transport: Arc<dyn Transport>, settings: &crate::settings_store::Settings, draft: SavedServer) -> NetResult<SavedServer> {
+        let profile = self.check_profile(transport, draft).await?;
+        if profile.kind == ServerKind::Jellyfin {
+            jellyfin::check_account(settings, &profile)?;
+        }
+        Ok(profile)
+    }
+
     /// The profile a login saves ([`server_for_login`]).
     pub fn login_profile(&self, list: ServerList, profile: SavedServer) -> SavedServer {
         server_for_login(&self.or_subsonic(&profile.kind).info(), list, profile)
@@ -1090,7 +1099,10 @@ fn server_for_login(info: &ProviderInfo, list: ServerList, profile: SavedServer)
         return over_saved(info, saved, profile);
     }
     let same = |s: &&SavedServer| {
-        s.kind == profile.kind && info.asks(FormField::Address) && address(&s.url) == address(&profile.url) && s.user.trim().eq_ignore_ascii_case(profile.user.trim())
+        // A Quick Connect code has no username until approval. Several synced
+        // profiles at this address may be waiting for different accounts.
+        s.kind == profile.kind && !(profile.kind == ServerKind::Jellyfin && profile.user.trim().is_empty())
+            && info.asks(FormField::Address) && address(&s.url) == address(&profile.url) && s.user.trim().eq_ignore_ascii_case(profile.user.trim())
     };
     match list.servers.iter().find(same) {
         Some(saved) => {
@@ -1150,10 +1162,10 @@ fn over_saved(info: &ProviderInfo, saved: &SavedServer, form: SavedServer) -> Sa
 
 /// Logs `form` in and keeps it in `settings`, in use as `how` says ([`crate::settings::servers_signed_in`]):
 /// the profile saved already for it takes it in ([`server_for_login`]), and its provider checks it
-/// ([`Kinds::check_profile`]). The profile kept.
+/// ([`Kinds::check_login`]). The profile kept.
 pub async fn log_in(kinds: &Kinds, transport: Arc<dyn Transport>, settings: &crate::settings_store::Settings, form: SavedServer, how: crate::settings::SignIn) -> NetResult<SavedServer> {
     let draft = settings.prefs(|p| kinds.login_profile(ServerList { servers: p.servers.clone(), active_server_id: p.active_server_id.clone() }, form));
-    let profile = kinds.check_profile(transport, draft).await?;
+    let profile = kinds.check_login(transport, settings, draft).await?;
     let kept = settings.update(|prefs| {
         let checked = crate::settings::checked_profile_looks(prefs.servers.clone(), profile.clone());
         save_login(prefs, checked.clone(), how);
@@ -1463,7 +1475,11 @@ impl Client {
     /// One that is not open and has connections of its own (a proxy, Wi-Fi only) is asked once it is open.
     pub(crate) async fn name_accounts(&self, sync: &nori_sync::Syncing, profiles: Vec<SavedServer>) {
         for p in profiles {
-            let account = if p.id == self.core.id {
+            let account = if p.kind == ServerKind::Jellyfin {
+                // A password login may have replaced the saved session before the client reopens.
+                // Reading its identity locally works for Wi-Fi only and proxied profiles too.
+                jellyfin::profile_account(&p)
+            } else if p.id == self.core.id {
                 self.account_id().await
             } else if let Some(source) = self.core.source(&p.id) {
                 source.account_id().await
@@ -1534,7 +1550,14 @@ impl Client {
         // On mobile data only a first sync, of no more songs than [`FIRST_ON_MOBILE`]: until it ran, every
         // page waits for the server.
         let asks = indexed.iter().filter(|c| !metered || !c.core.index_synced()).map(|c| async move {
-            let changed = c.library_changed(now).await;
+            // Jellyfin has no library revision. A retag can leave the count and newest song unchanged.
+            let changed = if asked && c.core.kind() == ServerKind::Jellyfin {
+                c.sync_wanted.store(true, std::sync::atomic::Ordering::Relaxed);
+                c.sync_whole.store(true, std::sync::atomic::Ordering::Relaxed);
+                true
+            } else {
+                c.library_changed(now).await
+            };
             (changed, !changed || !metered || c.first_sync_is_small().await)
         });
         let answers = futures_util::future::join_all(asks).await;
@@ -2174,6 +2197,16 @@ mod tests {
 
     fn saved(id: &str, kind: ServerKind, url: &str, user: &str) -> SavedServer {
         SavedServer { id: id.into(), kind, url: url.into(), user: user.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn a_new_quick_connect_code_does_not_take_over_a_synced_profile() {
+        let saved = saved("from-sync", ServerKind::Jellyfin, "https://music.example", "");
+        let list = ServerList { servers: vec![saved.clone()], active_server_id: saved.id.clone() };
+        let draft = SavedServer { id: "new".into(), ..saved.clone() };
+        let kinds = Kinds::builtin();
+        assert!(kinds.adds_profile(list.clone(), draft));
+        assert!(!kinds.adds_profile(list, saved));
     }
 
     /// A login for a saved address and user takes over the saved profile; another address, user or a

@@ -213,8 +213,11 @@ impl Record {
         let Some(incoming) = incoming else { return false };
         match &self.verified {
             Some(verified) => verified != incoming,
-            None => matches!(self.shared.kind(), ServerKind::Plugin { .. })
-                && (!self.from_sync || self.unchecked || self.has_credentials(servers)),
+            None => match self.shared.kind() {
+                ServerKind::Plugin { .. } => !self.from_sync || self.unchecked || self.has_credentials(servers),
+                ServerKind::Jellyfin => self.has_credentials(servers),
+                _ => false,
+            },
         }
     }
 
@@ -294,9 +297,14 @@ fn merge_member<T: Clone + PartialEq>(members: &mut Vec<T>, drop: &T, keep: &T) 
     });
 }
 
-/// An address and a display name cannot distinguish a plugin's channels.
+/// The shared address and user fields cannot distinguish these providers' accounts.
+/// Each device must confirm the provider's account ID with its own sign-in.
+fn identifies_account(kind: &ServerKind) -> bool {
+    matches!(kind, ServerKind::Plugin { .. } | ServerKind::Jellyfin)
+}
+
 fn same_server(a: &SavedServer, b: &SavedServer) -> bool {
-    a.kind == b.kind && !matches!(a.kind, ServerKind::Plugin { .. }) && !a.url.trim().is_empty()
+    a.kind == b.kind && !identifies_account(&a.kind) && !a.url.trim().is_empty()
         && address(&a.url) == address(&b.url) && a.user == b.user
 }
 
@@ -435,7 +443,7 @@ impl Book {
                     let profile = self.members_out(body(s, here, Some(&before.profile)));
                     let plugin = here.plugin(&s.kind).or_else(|| before.plugin.clone());
                     // One added here before profiles said where they are from says so now.
-                    let origin = before.origin.clone().or_else(|| (!self.records[i].from_sync && matches!(s.kind, ServerKind::Plugin { .. })).then(|| by.into()));
+                    let origin = before.origin.clone().or_else(|| (!self.records[i].from_sync && identifies_account(&s.kind)).then(|| by.into()));
                     if self.records[i].off || profile != before.profile || plugin != before.plugin || origin != before.origin {
                         // Switched back on after a removal: made over it, so it is not a change the removal beats.
                         let marker = self.removed.iter().find(|m| m.id == before.id).map(|m| [m.stamp.clone()].into_iter().chain(m.base.iter().cloned()));
@@ -460,7 +468,7 @@ impl Book {
                 }
                 None => {
                     let profile = self.members_out(body(s, here, None));
-                    let shared = Shared { id: new_sync_id(), stamp: self.next(by), base: Vec::new(), moved: None, profile, account: None, account_name: None, beside: false, origin: matches!(s.kind, ServerKind::Plugin { .. }).then(|| by.into()), plugin: here.plugin(&s.kind), picture: self.picked(s, None), newer: Default::default() };
+                    let shared = Shared { id: new_sync_id(), stamp: self.next(by), base: Vec::new(), moved: None, profile, account: None, account_name: None, beside: false, origin: identifies_account(&s.kind).then(|| by.into()), plugin: here.plugin(&s.kind), picture: self.picked(s, None), newer: Default::default() };
                     out.profiles.push(shared.clone());
                     self.records.push(Record { shared, local: s.id.clone(), verified: None, unchecked: false, pending: None, from_sync: false, off: false });
                 }
@@ -1011,6 +1019,11 @@ impl Book {
         self.records.iter().find(|r| r.local == local && !r.off)
     }
 
+    pub(crate) fn check_account(&self, local: &str, account: Option<&str>) -> SignInCheck {
+        let Some(r) = self.record(local) else { return SignInCheck::Accepted };
+        sign_in_check(r.shared.account.as_deref(), r.shared.account_name.as_deref(), account)
+    }
+
     pub(crate) fn imported(&self, local: &str) -> bool {
         self.records.iter().any(|r| r.local == local && r.from_sync)
     }
@@ -1105,7 +1118,7 @@ impl Book {
     pub(crate) fn signed_in(&mut self, local: &str, account: Option<String>, name: Option<String>, by: &str) -> (SignInCheck, Changes) {
         let Some(i) = self.records.iter().position(|r| r.local == local && !r.off) else { return (SignInCheck::Accepted, Changes::default()) };
         let shared = &self.records[i].shared;
-        let check = sign_in_check(shared.account.as_deref(), shared.account_name.as_deref(), account.as_deref());
+        let check = self.check_account(local, account.as_deref());
         if check != SignInCheck::Accepted {
             if check == SignInCheck::Unchecked {
                 self.records[i].verified = None;
@@ -1132,7 +1145,7 @@ impl Book {
     /// The profiles whose sign-in here was never named: one from before the pairing, or from before its
     /// plugin named accounts.
     pub(crate) fn unnamed(&self) -> Vec<&str> {
-        self.records.iter().filter(|r| !r.off && matches!(r.shared.kind(), ServerKind::Plugin { .. }))
+        self.records.iter().filter(|r| !r.off && identifies_account(&r.shared.kind()))
             .flat_map(|r| r.pending.as_deref().into_iter().chain(r.verified.is_none().then_some(r.local.as_str()))).collect()
     }
 

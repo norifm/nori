@@ -2223,6 +2223,7 @@ impl Nori {
         core.watch_rules(Some(self.ruled.clone()));
         let client = Client::new(core, transport, cover_net);
         client.set_profile(nori_core::net_profile(&profile));
+        client.clone().identify_synced_accounts(self.sync.clone());
         *self.client.borrow_mut() = Some(client);
         Ok(())
     }

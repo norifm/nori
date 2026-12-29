@@ -38,6 +38,14 @@ fn a_complete_walk_of_selected_music_prunes_only_after_the_last_page() {
     let cover = c.core.cover_address(song.cover_art.unwrap(), 320).unwrap();
     assert!(cover.contains("/Items/al/Images/Primary?") && cover.contains("tag=tag"));
     assert!(c.index_current());
+
+    // Retagging the older song leaves both parts of the automatic check unchanged.
+    assert!(!block(c.sync_due()));
+    assert!(block(c.sync_asked()));
+    wire.answer(first);
+    wire.answer(r#"{"Items":[{"Id":"b","Name":"Retagged","Type":"Audio","AlbumId":"al"}],"StartIndex":1,"TotalRecordCount":2}"#);
+    block(c.sync_automatic(false)).unwrap();
+    assert_eq!(c.core.indexed_song("b").unwrap().title, "Retagged");
     wire.answer(r#"{"Items":[{"Id":"other-song","Type":"Audio","Name":"Different folder"},
         {"Id":"a","Type":"Audio","Name":"One"},{"Id":"b","Type":"Audio","Name":"Two"}],"TotalRecordCount":3}"#);
     let mix = block(c.read_now(Read::SimilarSongs { id: "a".into(), count: 10 })).unwrap().songs();

@@ -175,7 +175,7 @@ when the user pulls to refresh (`Client::sync_asked`). If the server is scanning
 retry later. A sync during a scan doesn't save a state snapshot.
 
 Jellyfin checks the song count and the newest song's ID and ETag in each selected music
-library. An edit to older metadata can require a manual refresh. A full sync pages through
+library. Pulling to refresh forces a full sync to catch edits to older tracks. It pages through
 artists, albums and songs in all selected libraries before pruning missing entries. Indexing
 reads metadata only. An interrupted or inconsistent page leaves the previous entries in place.
 
@@ -539,7 +539,7 @@ page background behind it and keep it inside circular artwork.
 2. Feed each `AddEvent` to `providers::flow::AddFlow`. Render the resulting `AddPage` and run
    the requested `AddDo`. Install or enable a plugin if needed. `FirstStep` selects a form,
    an account sign-in or immediate creation (`AddNow`). Process one addition at a time.
-3. `providers::log_in` calls `Kinds::login_profile` and `Kinds::check_profile`. Save with
+3. `providers::log_in` calls `Kinds::login_profile` and `Kinds::check_login`. Save with
    `settings::servers_signed_in`. A new profile becomes active. Editing a profile or adding a
    group member preserves the active selection. Signing in to an existing address and username
    reuses the saved profile.

@@ -102,7 +102,7 @@ impl Jellyfin {
                 let write: Write = serde_json::from_str(data).map_err(|_| NetError::PlaylistChanged)?;
                 match self.send_change(client, &write).await {
                     // A lost response to an append, a creation or a play cannot safely be retried.
-                    Err(e) if !repeatable(&write) && !e.nothing_sent() && e.outcome() == Outcome::Offline => Err(NetError::LibraryUnconfirmed),
+                    Err(e) if !repeatable(&write) && !e.nothing_sent() && e.unserved() && !matches!(e, NetError::Http { status: 429 }) => Err(NetError::LibraryUnconfirmed),
                     result => result,
                 }
             }
@@ -356,6 +356,20 @@ mod tests {
         assert!(sent[0].url.ends_with("/UserFavoriteItems/p?userId=uid"));
         assert_eq!(sent[0].url, sent[2].url);
         assert!(sent[1].url.ends_with("/UserPlayedItems/a?userId=uid&datePlayed=1970-01-01T00%3A00%3A10Z"));
+    }
+
+    #[test]
+    fn a_gateway_timeout_cannot_duplicate_a_queued_append() {
+        let (c, fake) = logged_in();
+        fake.fail(FailureKind::Connect);
+        block(c.write(Write::AddToPlaylist { id: "p".into(), song_ids: vec!["a".into()] })).unwrap();
+        assert_eq!(c.unsent().unwrap().waiting, 1);
+        fake.answers.lock().push_back(Ok((504, vec![])));
+        block(c.flush_pending()).unwrap();
+        let unsent = c.unsent().unwrap();
+        assert_eq!((unsent.waiting, unsent.dropped), (0, 1));
+        block(c.flush_pending()).unwrap();
+        assert_eq!(fake.sent.lock().len(), 2);
     }
 
     #[test]

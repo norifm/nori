@@ -93,6 +93,7 @@ struct Ask<'a> {
     headers: &'a [(&'a str, &'a str)],
     /// Its body and the body's type.
     body: Option<(&'a [u8], Option<&'a str>)>,
+    same_origin_only: bool,
     /// A whole-request timeout; 0 keeps the agent's.
     timeout_ms: u32,
 }
@@ -141,6 +142,9 @@ impl Agents {
             let status = r.status().as_u16();
             let location = r.headers().get("location").and_then(|l| l.to_str().ok());
             let Some(next) = location.filter(|_| r.status().is_redirection()).and_then(|l| url::Url::parse(&url).ok()?.join(l).ok()) else { return Ok(r) };
+            if ask.same_origin_only && first.as_ref() != Some(&next.origin()) {
+                return Ok(r);
+            }
             if (status == 303 && method != Method::HEAD) || (matches!(status, 301 | 302) && method == Method::POST) {
                 (method, body) = (Method::GET, None);
             }
@@ -265,7 +269,7 @@ impl Http {
 
     /// A GET of `url` with `headers`.
     fn get_of(&self, url: &str, headers: &[(&str, &str)]) -> Result<Response<ureq::Body>, TransportError> {
-        self.agents_for(url).send(Ask { method: Method::GET, url, headers, body: None, timeout_ms: 0 })
+        self.agents_for(url).send(Ask { method: Method::GET, url, headers, body: None, same_origin_only: false, timeout_ms: 0 })
     }
 }
 
@@ -502,7 +506,7 @@ fn response(r: Result<Response<ureq::Body>, TransportError>, most: Option<u64>, 
 impl Transport for Http {
     async fn get(&self, url: String, timeout_ms: u32) -> Result<TransportResponse, TransportError> {
         let agents = self.agents_for(&url);
-        Call::run(self.stall, move || response(agents.send(Ask { method: Method::GET, url: &url, headers: &[], body: None, timeout_ms }), None, None)).await
+        Call::run(self.stall, move || response(agents.send(Ask { method: Method::GET, url: &url, headers: &[], body: None, same_origin_only: false, timeout_ms }), None, None)).await
     }
 
     async fn send(&self, request: Exchange) -> Result<TransportResponse, TransportError> {
@@ -521,7 +525,8 @@ impl Transport for Http {
                 Method::POST | Method::PUT | Method::PATCH => Some(request.payload().unwrap_or((&[], None))),
                 _ => None,
             };
-            response(agents.send(Ask { method, url: &request.url, headers: &headers, body, timeout_ms: request.timeout_ms }), request.most, request.to_file.as_deref())
+            let ask = Ask { method, url: &request.url, headers: &headers, body, same_origin_only: request.same_origin_only, timeout_ms: request.timeout_ms };
+            response(agents.send(ask), request.most, request.to_file.as_deref())
         })
         .await
     }
@@ -1098,7 +1103,7 @@ mod tests {
 
         let accepting = TlsConfig::builder().disable_verification(true).build();
         let http = Http::with_config(Agent::config_builder().tls_config(accepting));
-        let post = move || response(http.agents_for(&url).send(Ask { method: Method::POST, url: &url, headers: &[], body: Some((b"{}", None)), timeout_ms: 0 }), None, None);
+        let post = move || response(http.agents_for(&url).send(Ask { method: Method::POST, url: &url, headers: &[], body: Some((b"{}", None)), same_origin_only: false, timeout_ms: 0 }), None, None);
         nori_core::transport::block_on(Call::run(STUCK, post.clone())).expect("an answer, its connection now at rest");
 
         let (given_up, go) = channel();

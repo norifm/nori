@@ -479,7 +479,7 @@ class Nori private constructor(private val context: Context) {
     }
 
     /**
-     * Checks the profile with its provider before keeping it (the core's `check_profile`): a server is
+     * Checks the profile with its provider before keeping it (the core's `check_login`): a server is
      * tried through its second address and, without token auth (error 41), with legacy auth, which is
      * then remembered.
      */
@@ -490,7 +490,7 @@ class Nori private constructor(private val context: Context) {
         val old = settings.value.server
         val checked = try {
             http.configure(draft)
-            lifted { plugins.kinds.checkProfile(transport, draft) }
+            lifted { plugins.kinds.checkLogin(transport, settings.core, draft) }
         } catch (e: Exception) {
             http.configure(old)
             throw e

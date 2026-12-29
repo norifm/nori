@@ -34,7 +34,7 @@ mod wire;
 mod words;
 
 pub use book::MergeOffer;
-pub use group::{imported_files, paired, ResetNotice, Seen};
+pub use group::{accepts_account, imported_files, paired, ResetNotice, Seen};
 pub use jam::{GuestLock, JamEpoch, JamGuest, JamHeard, JamRoom, JamSeal, JamSession, Signed, SignedAs, JAM_MOST};
 pub use keys::{HandoffKey, LibraryKey, RoomName};
 pub use link::{Ended, SocketId, Sockets};
