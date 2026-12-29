@@ -424,13 +424,16 @@ class PlaybackService : MediaLibraryService() {
     }
 
     /**
-     * Closed from Recents while nothing plays here (paused, ended, empty) or another device plays: this phone's
+     * Closed from Recents while nothing plays here (paused, idle, ended, empty) or another device plays: this phone's
      * card goes and the service leaves the foreground at once (a controller still bound, a car, keeps the
      * service up past stopSelf), then it ends; media3's teardown pauses the session's player, another device
      * it shows included. Music playing here goes on.
      */
     override fun onTaskRemoved(rootIntent: android.content.Intent?) {
-        if (shown !== elsewhere && shown.playWhenReady && shown.mediaItemCount > 0 && shown.playbackState != Player.STATE_ENDED) return
+        // Stop and an output failure can both leave playWhenReady set on an idle player.
+        val state = shown.playbackState
+        if (shown !== elsewhere && shown.playWhenReady && shown.mediaItemCount > 0 &&
+            (state == Player.STATE_READY || state == Player.STATE_BUFFERING)) return
         if (closable()) close()
         stopSelf()
     }
