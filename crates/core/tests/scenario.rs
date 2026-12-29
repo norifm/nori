@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
+use nori_core::cache_policy::Read;
 use nori_core::client::{login_check, Client, NetProfile, Starrable, Write};
 use nori_core::library::StarsShown;
 use nori_core::transport::{Exchange, FailureKind, Transport, TransportError, TransportResponse};
@@ -184,9 +185,13 @@ impl StarsShown for Unseen {
 }
 
 fn logged_in(server: &Arc<Server>) -> (Arc<Core>, Arc<Client>) {
+    logged_in_at(server, String::new())
+}
+
+fn logged_in_at(server: &Arc<Server>, path: String) -> (Arc<Core>, Arc<Client>) {
     let config = ServerConfig { url: "http://nas:4533".into(), user: "u".into(), password: "p".into(), ..Default::default() };
     assert!(!block(login_check(server.clone(), config.clone(), String::new())).unwrap(), "token auth");
-    let core = Core::new(String::new(), "scenario".into(), Default::default()).unwrap();
+    let core = Core::new(path, "scenario".into(), Default::default()).unwrap();
     core.configure(config).unwrap();
     let client = Client::new(core.clone(), server.clone(), Default::default());
     client.set_profile(NetProfile { url: "http://nas:4533".into(), ..Default::default() });
@@ -212,6 +217,36 @@ fn offline_changes_reach_server() {
     block(client.flush_pending()).unwrap();
     assert_eq!(server.took(), ["star s1", "scrobble s2", "unstar s1", "star s3"], "in order, each once");
     assert_eq!(server.starred.lock().iter().collect::<Vec<_>>(), ["s3"]);
+}
+
+#[test]
+fn replay_refreshes_favorites_read_before_the_write_arrived() {
+    let dir = nori_testdir::TempDir::new("replayed-favorites");
+    let path = dir.join("nori.db").display().to_string();
+    let server = Server::new();
+    server.starred.lock().insert("s1".into());
+    let listed = |client: &Client| {
+        let mut shown = None;
+        block(client.read_each(Read::StarredItems, |page| shown = Some(page.songs().iter().any(|song| song.id == "s1")))).unwrap();
+        shown.unwrap()
+    };
+    let open = || logged_in_at(&server, path.clone()).1;
+    let mut client = open();
+    assert!(listed(&client));
+    for on in [false, true] {
+        server.reachable(false);
+        block(client.star(Starrable::Song, "s1".into(), on, Arc::new(Unseen))).unwrap();
+        assert_eq!(client.unsent().unwrap().waiting, 1);
+
+        server.reachable(true);
+        assert_eq!(listed(&client), on, "the session mark hides the server's old answer");
+        block(client.flush_pending()).unwrap();
+        assert_eq!(server.starred.lock().contains("s1"), on);
+        drop(client);
+        client = open();
+        assert_eq!(listed(&client), on, "the old answer must be refreshed even without the session mark");
+    }
+    assert_eq!(server.took(), ["unstar s1", "star s1"]);
 }
 
 /// A playlist downloaded is kept as the server changes it: songs added are queued, and a song leaving

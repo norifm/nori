@@ -7,7 +7,7 @@ COPY dist/ /
 # Pin the protocol v3 relay independently of releases of the web client.
 # Built by the computer's own compiler for either image: under emulation the arm64 one took far longer than
 # the rest of the release. The relay is all Rust, so Rust's own linker and musl are enough.
-FROM --platform=$BUILDPLATFORM rust:1-alpine AS relay
+FROM --platform=$BUILDPLATFORM rust:1-alpine AS relay-build
 ARG TARGETARCH
 # With --target below, only the relay gets this, not the macros that run during the build.
 ENV RUSTFLAGS="-C linker=rust-lld"
@@ -21,13 +21,17 @@ RUN tar -xzf /tmp/relay.tar.gz --strip-components=1 \
     && cargo build --locked --release -j4 -p nori-sync-server --target "$arch-unknown-linux-musl" \
     && mv "target/$arch-unknown-linux-musl/release/nori-sync-server" /usr/local/bin/
 
+# Only what the image takes, so a cache of this stage holds a few megabytes instead of the compiler.
+FROM scratch AS relay
+COPY --from=relay-build /usr/local/bin/nori-sync-server /src/LICENSE /
+
 FROM caddy:2-alpine
 RUN apk add --no-cache bash \
     && adduser -D -u 1000 -H -s /sbin/nologin nori \
     && mkdir -p /srv/nori-web /var/lib/nori-sync \
     && chown 1000:1000 /var/lib/nori-sync
-COPY --from=relay /usr/local/bin/nori-sync-server /usr/local/bin/
-COPY --from=relay /src/LICENSE /usr/local/share/nori-sync/LICENSE
+COPY --from=relay /nori-sync-server /usr/local/bin/
+COPY --from=relay /LICENSE /usr/local/share/nori-sync/LICENSE
 COPY --from=files / /srv/nori-web/
 COPY docker/entrypoint.sh /usr/local/bin/nori-entrypoint.sh
 RUN chmod 555 /usr/local/bin/nori-entrypoint.sh

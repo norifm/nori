@@ -39,7 +39,7 @@ use crate::arriving::{Heard, Listening, Steps};
 use crate::engine::Settings;
 use crate::library::{Library, Located, Source};
 use crate::source::{open_watched, ByteSource, Cancel, Fetching, OpenError, APART, LOCKED_REST, LOCKED_TRIES};
-use crate::store::Store;
+use crate::store::{Part, Store};
 
 /// A core session's queue. Edit it there, then call [`crate::Engine::queue_changed`].
 #[derive(Clone)]
@@ -1089,9 +1089,10 @@ impl Downloader {
     fn run(self: Arc<Self>) {
         while let Some(id) = self.take() {
             let core = self.core();
-            let mut fetched = self.fetch(&id);
+            let mut part = None;
+            let mut fetched = self.fetch(&id, &mut part);
             while self.again(&id, fetched.as_ref().err().map(|(reason, _)| *reason)) {
-                fetched = self.fetch(&id);
+                fetched = self.fetch(&id, &mut part);
             }
             // The writer's lock is held until the row says the song finished: a writer waiting for it then
             // finds the row done.
@@ -1154,7 +1155,7 @@ impl Downloader {
     /// connection is taken up at once where it broke, until [`DOWNLOAD_TRIES`] in a row bring nothing; a
     /// refused one fails the download until it is requested again, or leaves it waiting where there is
     /// no network ([`Downloader::network_back`]).
-    fn fetch(&self, id: &ItemKey) -> Result<std::fs::File, (transfers::DownloadFailure, String)> {
+    fn fetch(&self, id: &ItemKey, previous: &mut Option<Part>) -> Result<std::fs::File, (transfers::DownloadFailure, String)> {
         use transfers::DownloadFailure as Failure;
         let storage = |e: std::io::Error| (Failure::Storage, format!("Could not save the download: {e}"));
         let now = nori_core::db::now_ms();
@@ -1201,7 +1202,11 @@ impl Downloader {
             }
             Ok(())
         };
-        let mut part = self.store.resume_download(&name, &format!("{}{}", quality.bit_rate, quality.format), folder.as_deref(), &parts).map_err(storage)?;
+        // The last try may have added the length to the file name after the workers scanned the folder.
+        // Let the store check that part against the current quality again.
+        let paths = previous.as_ref().map_or(parts.as_slice(), |p| std::slice::from_ref(&p.path));
+        let part = self.store.resume_download(&name, &format!("{}{}", quality.bit_rate, quality.format), folder.as_deref(), paths).map_err(storage)?;
+        let part = previous.insert(part);
         let target = transfers::DownloadQuality::format_stored(quality.bit_rate, &quality.format);
         let url = self.client.download_target(id.clone(), quality).ok_or_else(|| (Failure::Other, "No download source is available for this song".into()))?.url;
         self.work.lock().asked_at.insert(id.source.clone(), url.clone());
@@ -1259,12 +1264,12 @@ impl Downloader {
                     return Err((reason, e.to_string()));
                 }
             };
-            // A rangeless server sends everything again: the file starts over.
-            let append = body.start == have;
-            if !append && have > 0 {
-                taker = None;
-            }
-            if !append || have == 0 {
+            // A response from byte zero replaces the file, even if its length reveals a path we missed.
+            let append = have > 0 && body.start == have;
+            if !append {
+                if have > 0 {
+                    taker = None;
+                }
                 part.anew(body.len);
             }
             let file = std::fs::OpenOptions::new().create(true).write(true).append(append).truncate(!append).open(&part.path);

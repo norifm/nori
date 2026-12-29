@@ -1,7 +1,7 @@
 # nori built from source as a Flatpak, for our releases' source archive and CI. Don't submit this file to
 # Flathub: it is partly AI-written, which Flathub forbids for manifests, even when disclosed
 # (https://docs.flathub.org/docs/for-app-authors/requirements#generative-ai-policy).
-id: com.norifm.nori
+id: fm.nori.nori
 runtime: org.gnome.Platform
 runtime-version: '51'
 sdk: org.gnome.Sdk
@@ -66,10 +66,10 @@ modules:
       - cargo build --offline --locked --profile dist -p nori-desktop -p nori-cli
       - install -Dm755 target/dist/nori-desktop /app/bin/nori-desktop
       - install -Dm755 target/dist/nori-cli /app/bin/nori-cli
-      - install -Dm644 packaging/linux/com.norifm.nori.desktop /app/share/applications/com.norifm.nori.desktop
-      - install -Dm644 packaging/linux/com.norifm.nori.metainfo.xml /app/share/metainfo/com.norifm.nori.metainfo.xml
-      - install -Dm644 packaging/linux/com.norifm.nori.png /app/share/icons/hicolor/512x512/apps/com.norifm.nori.png
-      - install -Dm644 LICENSE /app/share/licenses/com.norifm.nori/LICENSE
+      - install -Dm644 packaging/linux/fm.nori.nori.desktop /app/share/applications/fm.nori.nori.desktop
+      - install -Dm644 packaging/linux/fm.nori.nori.metainfo.xml /app/share/metainfo/fm.nori.nori.metainfo.xml
+      - install -Dm644 packaging/linux/fm.nori.nori.png /app/share/icons/hicolor/512x512/apps/fm.nori.nori.png
+      - install -Dm644 LICENSE /app/share/licenses/fm.nori.nori/LICENSE
     sources:
       - type: git
         url: https://github.com/norifm/nori.git

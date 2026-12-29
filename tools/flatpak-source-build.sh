@@ -6,7 +6,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 work="$(mkdir -p "${1:?usage: tools/flatpak-source-build.sh DIR}" && cd "$1" && pwd)"
-app=com.norifm.nori
+app=fm.nori.nori
 manifest="$work/$app.yml"
 python3 tools/flatpak.py --local-manifest "$manifest"
 flatpak run --user --filesystem="$work" --filesystem="$PWD:ro" org.flatpak.Builder \

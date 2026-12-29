@@ -58,6 +58,18 @@ with AltStore, and the [web guide](https://nori.fm/docs/clients/web/) covers sel
 client with Docker. The legacy iPod touch app stopped at [v1.3.7](https://github.com/norifm/nori/releases/tag/v1.3.7),
 where its last `.ipa` remains available.
 
+### Moving from the old Linux Flatpak
+
+If you installed `com.norifm.nori`, quit both the desktop and terminal players, including the tray
+icon. Install `fm.nori.nori` and **before opening it** save [migrate-flatpak.py](tools/migrate-flatpak.py)
+and run `python3 migrate-flatpak.py` from its folder as your regular user. It copies both profiles,
+including offline music, so allow room for a second copy. It leaves the old files intact and refuses
+to overwrite existing data. The other Linux packages keep using their usual folders.
+
+Open the new player with `flatpak run fm.nori.nori`. Check your profiles and downloads before
+uninstalling the old app. Use only the new copy from now on, as both copies share a device identity.
+Grant access to external folders again if prompted and reapply any Flatpak overrides to the new ID.
+
 ## Build
 
 The apps share a Rust core. Install the [prerequisites for your platform](docs/developers/building.md#prerequisites),

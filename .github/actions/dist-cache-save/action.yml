@@ -1,0 +1,29 @@
+name: Save release dependencies
+description: Keep one build per target and compiler per day, for up to three days.
+runs:
+  using: composite
+  steps:
+    - id: pack
+      shell: bash
+      run: |
+        "$GITHUB_ACTION_PATH/../../../tools/host-release/dist-cache.sh" save
+        if [[ -f $RUNNER_TEMP/nori-dist/target.tar.zst ]]; then echo "built=true" >> "$GITHUB_OUTPUT"; fi
+    - id: upload
+      if: steps.pack.outputs.built == 'true'
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ env.NORI_DIST_KEY }}-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/nori-dist/
+        compression-level: 0
+        retention-days: 3
+        if-no-files-found: error
+    - if: steps.upload.outputs.artifact-id
+      shell: bash
+      env:
+        ARTIFACT: ${{ steps.upload.outputs.artifact-id }}
+      run: echo "$GITHUB_RUN_ID $ARTIFACT" > "$RUNNER_TEMP/nori-dist-ref"
+    - if: steps.upload.outputs.artifact-id
+      uses: actions/cache/save@v6
+      with:
+        path: ${{ runner.temp }}/nori-dist-ref
+        key: ${{ env.NORI_DIST_KEY }}

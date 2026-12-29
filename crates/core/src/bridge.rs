@@ -37,7 +37,7 @@ impl Client {
     /// else more downloads go in before it. None when nothing changes.
     pub async fn bridge_parked(&self) -> Option<QueueEdit> {
         if self.server_answers().await {
-            self.core.session.unbridge()
+            self.resume_after_ping()
         } else {
             self.core.bridge_start().ok().flatten()
         }
@@ -67,11 +67,17 @@ impl Client {
         if !self.core.session.bridge_state().bridging || !self.server_answers().await {
             return None;
         }
-        self.core.session.unbridge()
+        self.resume_after_ping()
     }
 }
 
 impl Client {
+    /// The user may have skipped to their own song before the network changed or while the ping was
+    /// in flight. Check which entry is playing under the same lock that removes the bridge songs.
+    fn resume_after_ping(&self) -> Option<QueueEdit> {
+        self.core.session.edit_splice(|p| if p.left_bridge() { p.leave_bridge() } else { p.unbridge() }, Vec::new())
+    }
+
     /// Whether the server of the parked song (in a group, its member's) answers.
     async fn server_answers(&self) -> bool {
         let parked = self.core.session.bridge_state().parked;
@@ -199,6 +205,45 @@ pub(crate) mod tests {
         assert_eq!(c.resolve_now(&ItemKey::own("kept")).unwrap().key, "kept\u{1f}t:192opus", "bridging, the copy that is here plays");
         shelf.0.lock().clear();
         assert_eq!(c.resolve_now(&ItemKey::own("kept")).unwrap().key, "kept\u{1f}t:0", "evicted");
+    }
+
+    #[test]
+    fn reconnecting_keeps_the_song_chosen_during_the_bridge() {
+        use crate::client::tests::{block, client, OK};
+        use crate::transport::FailureKind;
+        use std::{future::Future, task::{Context, Waker}};
+
+        for network_changed in [false, true] {
+            let (c, fake) = client(crate::client::NetProfile { url: "h".into(), ..Default::default() });
+            let session = &c.core.session;
+            let queue = crate::tests::keys(&["saved", "online"]);
+            session.set(queue.clone(), Some(1), false, None);
+            for id in ["saved", "other"] {
+                c.core.download_queue(vec![song(id, "Muse", "x", false)]).unwrap();
+                c.core.download_done(ItemKey::own(id)).unwrap();
+            }
+            assert!(matches!(c.core.bridge_take(), BridgeTake::Bridged { .. }));
+            assert!(session.bridge_state().next_is_parked);
+            let edit = if network_changed {
+                // Back to the earlier download while still offline. The network returns later.
+                session.moved_to(0);
+                fake.fail(FailureKind::Connect);
+                assert!(block(c.bridge_left()).is_none());
+                fake.answer(OK);
+                block(c.bridge_network_changed())
+            } else {
+                // The last bridge song's ping is still in flight when the user skips back.
+                *fake.pends.lock() = true;
+                fake.answer(OK);
+                let mut ping = std::pin::pin!(c.bridge_parked());
+                assert!(ping.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
+                session.moved_to(0);
+                block(ping)
+            };
+            assert_eq!(edit.unwrap().seek, None, "the chosen song plays on");
+            assert_eq!(session.upcoming(3), queue);
+            assert!(!session.bridge_state().bridging);
+        }
     }
 
     /// The parked queue comes back when the server answers a ping, on the parked song or another network.

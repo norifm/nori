@@ -1,6 +1,7 @@
 {
   lib,
   stdenv,
+  callPackage,
   rustPlatform,
   fetchurl,
   linkFarm,
@@ -39,9 +40,8 @@ let
   effectiveSupportUrl = if supportUrl != null then supportUrl else common.defaultSupportUrl;
   effectiveStripeKey = if stripeKey != null then stripeKey else common.defaultStripeKey;
 
-  skiaEntry =
-    common.sources.skia.binaries.${stdenv.hostPlatform.system}
-      or (throw "nori-desktop has no prebuilt Skia archive configured for ${stdenv.hostPlatform.system}");
+  skia = callPackage ./skia.nix { };
+  skiaEntry = common.sources.skia.darwinBinaries.${stdenv.hostPlatform.system};
 
   skiaTarball = fetchurl {
     url = "https://github.com/rust-skia/skia-binaries/releases/download/${common.sources.skia.version}/skia-binaries-${skiaEntry.key}.tar.gz";
@@ -98,8 +98,6 @@ rustPlatform.buildRustPackage {
   ++ lib.optionals stdenv.hostPlatform.isLinux [
     alsa-lib
     dbus
-    fontconfig
-    freetype
     glib
     glib-networking
     gtk3
@@ -114,11 +112,20 @@ rustPlatform.buildRustPackage {
     vulkan-loader
     wayland
     webkitgtk_4_1
-  ];
+  ]
+  ++ lib.optionals stdenv.hostPlatform.isLinux skia.systemLibraries;
+
+  passthru = lib.optionalAttrs stdenv.hostPlatform.isLinux { inherit skia; };
 
   env = {
     RUSTC_WRAPPER = "";
     CARGO_INCREMENTAL = "0";
+  }
+  // lib.optionalAttrs stdenv.hostPlatform.isLinux {
+    SKIA_USE_SYSTEM_LIBRARIES = "1";
+    SKIA_BINARIES_URL = "file://${skia}/skia-binaries-{key}.tar.gz";
+  }
+  // lib.optionalAttrs stdenv.hostPlatform.isDarwin {
     SKIA_BINARIES_URL = "file://${skiaBinariesDir}/skia-binaries-{key}.tar.gz";
   }
   // lib.optionalAttrs withSupport {
@@ -133,12 +140,12 @@ rustPlatform.buildRustPackage {
     install -Dm644 LICENSE "$out/share/licenses/nori-desktop/LICENSE"
   ''
   + lib.optionalString stdenv.hostPlatform.isLinux ''
-    install -Dm644 packaging/linux/com.norifm.nori.desktop \
-      "$out/share/applications/com.norifm.nori.desktop"
-    install -Dm644 packaging/linux/com.norifm.nori.metainfo.xml \
-      "$out/share/metainfo/com.norifm.nori.metainfo.xml"
-    install -Dm644 packaging/linux/com.norifm.nori.png \
-      "$out/share/icons/hicolor/512x512/apps/com.norifm.nori.png"
+    install -Dm644 packaging/linux/fm.nori.nori.desktop \
+      "$out/share/applications/fm.nori.nori.desktop"
+    install -Dm644 packaging/linux/fm.nori.nori.metainfo.xml \
+      "$out/share/metainfo/fm.nori.nori.metainfo.xml"
+    install -Dm644 packaging/linux/fm.nori.nori.png \
+      "$out/share/icons/hicolor/512x512/apps/fm.nori.nori.png"
   '';
 
   preFixup = lib.optionalString stdenv.hostPlatform.isLinux ''
@@ -158,7 +165,7 @@ rustPlatform.buildRustPackage {
     grep -q "usage: nori-desktop" <<< "$output"
   ''
   + lib.optionalString stdenv.hostPlatform.isLinux ''
-    desktop-file-validate "$out/share/applications/com.norifm.nori.desktop"
+    desktop-file-validate "$out/share/applications/fm.nori.nori.desktop"
   ''
   + ''
     runHook postInstallCheck
@@ -166,7 +173,10 @@ rustPlatform.buildRustPackage {
 
   meta = common.meta // {
     description = "Desktop music player for Navidrome, Subsonic, YouTube Music, SoundCloud and local files";
-    platforms = builtins.attrNames common.sources.skia.binaries;
+    platforms = [
+      "x86_64-linux"
+      "aarch64-linux"
+    ] ++ builtins.attrNames common.sources.skia.darwinBinaries;
     mainProgram = "nori-desktop";
   };
 }

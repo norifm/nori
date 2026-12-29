@@ -348,7 +348,7 @@ enum Scan {
 /// How long an index stays as it is when only its server's scan moved: retagged files change neither the
 /// count nor the newest album, and a server that scans every hour would have its whole library read each time.
 const RESCANNED_KEPT_MS: i64 = 24 * 3_600_000;
-/// When the index was last filled whole, in Unix ms.
+/// When the index was last filled whole, in Unix ms. Cleared while a new walk writes its pages.
 const SYNCED_AT: &str = "index.synced_at";
 
 /// The [`LibraryState`] read before the index's last sync. One that read only what changed
@@ -1794,20 +1794,20 @@ impl Client {
     /// first sync the app was closed in).
     async fn library_changed(&self, now: bool) -> bool {
         let at = |key: &str| self.core.kv_get(key).and_then(|t| t.parse::<i64>().ok());
-        // Of other music folders, what was synced says nothing of these.
-        let synced = self.core.kv_get(SYNCED_STATE).filter(|_| self.index_current());
+        // A summary from other folders or from before an interrupted walk cannot rule out changes.
+        let synced = self.core.kv_get(SYNCED_STATE).filter(|_| self.index_current()).zip(at(SYNCED_AT));
         if !now && synced.is_some() && at(STATE_CHECKED).is_some_and(|t| crate::db::now_ms() - t < STATE_CHECK_EVERY_MS) {
             return false;
         }
         let Ok(Some(state @ LibraryState::At { .. })) = self.core.provider().library_state(self).await else { return false };
         self.core.kv_put(STATE_CHECKED, &crate::db::now_ms().to_string());
         let (Some(text), LibraryState::At { holds, .. }) = (state.text(), &state) else { return false };
-        let changed = match &synced {
+        let changed = match synced {
             // Jellyfin has no scan revision. Even an identical count and newest song can
             // hide edits to older tracks. Use the daily or explicitly requested walk below.
-            Some(synced) if *synced == text && self.core.kind() != ServerKind::Jellyfin => false,
+            Some((synced, _)) if synced == text && self.core.kind() != ServerKind::Jellyfin => false,
             // Only its scan moved: read again once a day, or when a song would not play.
-            Some(synced) if !now && synced.split('\n').next() == Some(holds.as_str()) => at(SYNCED_AT).is_none_or(|t| crate::db::now_ms() - t >= RESCANNED_KEPT_MS),
+            Some((synced, at)) if !now && synced.split('\n').next() == Some(holds.as_str()) => crate::db::now_ms() - at >= RESCANNED_KEPT_MS,
             _ => true,
         };
         if changed {

@@ -736,6 +736,11 @@ impl Book {
         }
         let Some(into) = &m.into else {
             servers.retain(|s| s.id != gone.local);
+            // Turning sync back on brings the member back with a new local ID.
+            // Keep its place by sync ID, as for a member that has yet to arrive.
+            for group in servers {
+                merge_member(&mut group.members, &gone.local, &m.id);
+            }
             return true;
         };
         let into_here = self.records.iter().position(|r| &r.shared.id == into && !r.off);
