@@ -418,7 +418,12 @@ impl Following {
         self.readings.clear();
         self.odd = None;
         self.relined = false;
-        Step::Start { index: self.led.index, ms: self.led.place_at(at_us + self.start_delay_us.unwrap_or_default()), at_us }
+        Step::Start { index: self.led.index, ms: self.led.place_at(self.heard_at(at_us)), at_us }
+    }
+
+    /// Both sides of a mix must start at the place heard after the output delay.
+    pub fn heard_at(&self, at_us: i64) -> i64 {
+        at_us + self.start_delay_us.unwrap_or_default()
     }
 
     /// The step at `now_us` for what is heard `here`.
