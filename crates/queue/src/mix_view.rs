@@ -192,7 +192,7 @@ mod tests {
     fn roll_and_sweep_share_a_marker_but_the_bass_has_its_own_clock() {
         let mut p = plan(None, None, 200_000, 200_000, &Default::default());
         p.duration_ms = 8_000;
-        p.roll = Some(Roll { start_ms: 2_000, end_ms: 6_000, beat_ms: 500., incoming: false });
+        p.roll = Some(Roll { start_ms: 2_000, end_ms: 6_000, beat_ms: 500., triplet_delay_ms: None, incoming: false });
         p.high_pass = Some(Sweep { start_ms: 2_006, end_ms: 6_000, from_hz: 40., to_hz: 300. });
         p.bass_swap = Some(BassSwap { at_ms: 5_879, len_ms: 121, cut_hz: 180. });
         assert_eq!(cues(&p).iter().map(|c| (c.at_ms, c.action)).collect::<Vec<_>>(),

@@ -619,6 +619,10 @@ pub struct Roll {
     pub start_ms: i64,
     pub end_ms: i64,
     pub beat_ms: f64,
+    /// When a recorded triplet fill takes over the last two beats,
+    /// follow its six attacks at this delay from the beat, in ms.
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+    pub triplet_delay_ms: Option<i64>,
     /// Of the incoming track, the last bar of its own opening; else of the outgoing one.
     pub incoming: bool,
 }

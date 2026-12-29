@@ -1159,6 +1159,7 @@ struct Chop {
     end: u64,
     beat: u64,
     period: f64,
+    triplet_delay: Option<f64>,
     incoming: bool,
 }
 
@@ -1205,23 +1206,46 @@ impl Chop {
         // quarters and eighths never chops off a fresh retrigger.
         let beats = ((r.end_ms - r.start_ms) as f64 / r.beat_ms).round();
         let period = ((end - start) as f64 / beats).max(1.0);
-        Some(Chop { start, end, beat: period.ceil() as u64, period, incoming: r.incoming })
+        let triplet_delay = r.triplet_delay_ms
+            .filter(|&ms| !r.incoming && matches!(beats as i64, 4 | 8) && ms >= 0 && ms as f64 <= r.beat_ms / 6.0)
+            .map(|ms| frames(ms) as f64);
+        Some(Chop { start, end, beat: period.ceil() as u64, period, triplet_delay, incoming: r.incoming })
     }
 
-    /// Where in the kept beat frame `p` reads, and how loud: a whole beat for the first half of the roll, half a beat for
-    /// the next quarter, then a quarter and an eighth, each slice from the beat's start.
-    fn read(&self, p: u64, edge: f64) -> (usize, f64) {
-        let (at, whole) = ((p - self.start) as f64, (self.end - self.start) as f64);
+    /// Offset in the captured beat and time to the next cut, in frames.
+    fn slice(&self, at: f64, whole: f64) -> (f64, f64) {
+        let beat = self.period;
+        if let Some(delay) = self.triplet_delay {
+            let turn = whole - 2.0 * beat + delay;
+            if at >= turn {
+                let k = (at - turn) % (beat / 3.0);
+                return (k, (beat / 3.0 - k).min(whole - at));
+            }
+            // Half beats lead into the six recorded hits. Extend the
+            // last half through their offset so there's no extra kick.
+            if at >= whole - 2.5 * beat {
+                return (at - (whole - 2.5 * beat), turn - at);
+            }
+            if at >= whole - 3.0 * beat {
+                return (at - (whole - 3.0 * beat), whole - 2.5 * beat - at);
+            }
+        }
         let (from, slice) = match 1.0 - at / whole {
             left if left > 0.5 => (0.0, 1.0),
             left if left > 0.25 => (0.5, 0.5),
             left if left > 0.125 => (0.75, 0.25),
             _ => (0.875, 0.125),
         };
-        let len = (self.period * slice).max(1.0);
+        let len = (beat * slice).max(1.0);
         let k = (at - from * whole).max(0.0) % len;
+        (k, len - k)
+    }
+
+    fn read(&self, p: u64, edge: f64) -> (usize, f64) {
+        let at = (p - self.start) as f64;
+        let (k, remaining) = self.slice(at, (self.end - self.start) as f64);
         // The first beat plays as it is taken.
-        let gain = if at < self.period - edge { 1.0 } else { raised_cos((3.0 * k / edge).min((len - k) / edge).clamp(0.0, 1.0)) };
+        let gain = if at < self.period - edge { 1.0 } else { raised_cos((3.0 * k / edge).min(remaining / edge).clamp(0.0, 1.0)) };
         ((k as usize).min(self.beat as usize - 1), gain)
     }
 }
@@ -3285,7 +3309,7 @@ mod tests {
     #[test]
     fn the_dry_beat_does_not_reappear_at_the_end_of_a_roll() {
         let mut p = outgoing_only(2_200);
-        p.roll = Some(crate::types::Roll { start_ms: 88, end_ms: 2_014, beat_ms: 480.0, incoming: false });
+        p.roll = Some(crate::types::Roll { start_ms: 88, end_ms: 2_014, beat_ms: 480.0, triplet_delay_ms: None, incoming: false });
         p.out_fade_start_ms = 2_014;
         p.out_fade_end_ms = 2_034;
         for rate in [44_100, 48_000] {
@@ -3310,7 +3334,7 @@ mod tests {
     fn an_incoming_roll_rejoins_the_live_deck_before_the_downbeat() {
         let mut p = outgoing_only(2_200);
         (p.out_fade_start_ms, p.out_fade_end_ms, p.in_fade_start_ms, p.in_fade_end_ms) = (0, 20, 0, 20);
-        p.roll = Some(crate::types::Roll { start_ms: 88, end_ms: 2_014, beat_ms: 480.0, incoming: true });
+        p.roll = Some(crate::types::Roll { start_ms: 88, end_ms: 2_014, beat_ms: 480.0, triplet_delay_ms: None, incoming: true });
         for rate in [44_100, 48_000] {
             let mut mixer = Mixer::new(rate, 1);
             mixer.prepare(&p);
@@ -3332,7 +3356,7 @@ mod tests {
     #[test]
     fn rewinding_before_a_roll_captures_a_fresh_stereo_beat() {
         let mut p = outgoing_only(2_200);
-        p.roll = Some(crate::types::Roll { start_ms: 87, end_ms: 1_960, beat_ms: 467.41, incoming: false });
+        p.roll = Some(crate::types::Roll { start_ms: 87, end_ms: 1_960, beat_ms: 467.41, triplet_delay_ms: None, incoming: false });
         for rate in [44_100, 48_000, 96_000] {
             let mut m = Mixer::new(rate, 2);
             m.configure(&p);
@@ -3359,6 +3383,44 @@ mod tests {
     }
 
     #[test]
+    fn triplet_rolls_follow_six_delayed_attacks_then_stop_on_the_drop() {
+        for rate in [44_100, 48_000] {
+            for beats in [4, 8] {
+                let mut p = plan();
+                let end_ms = 1_000 + beats * 476 + 7;
+                p.duration_ms = end_ms + 100;
+                p.roll = Some(crate::types::Roll {
+                    start_ms: 1_000, end_ms, beat_ms: 476., triplet_delay_ms: Some(40), incoming: false,
+                });
+                let mut m = Mixer::new(rate, 2);
+                m.configure(&p);
+                let r = m.roll.unwrap();
+                let edge = CHOP_EDGE_MS * f64::from(rate) / 1000.0;
+                let mut previous = (0, 1.0);
+                let mut hits = Vec::new();
+                for t in r.start..r.end {
+                    let (sample, gain) = r.read(t, edge);
+                    assert!(sample < r.beat as usize);
+                    if sample < previous.0 {
+                        assert!(previous.1 < 0.01 && gain < 0.01, "open retrigger at {t}");
+                        if t as f64 >= r.end as f64 - 2.0 * r.period { hits.push(t); }
+                    }
+                    previous = (sample, gain);
+                }
+                assert!(previous.1 < 0.01);
+                assert_eq!(hits.len(), 6);
+                for (i, t) in hits.into_iter().enumerate() {
+                    let expected = r.end as f64 - (6 - i) as f64 * r.period / 3.0 + f64::from(rate) * 0.04;
+                    assert!((t as f64 - expected).abs() <= 1.0);
+                    let wall = t as f64 * 1_000.0 / f64::from(rate);
+                    let pos = deck_source_ms(&p, false, wall + 10.0).unwrap();
+                    assert!((pos - p.out_start_ms as f64 - 1_010.0).abs() < 0.1);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn roll_subdivisions_reach_the_drop_without_partial_retriggers() {
         for rate in [44_100, 48_000] {
             for beats in [4, 8] {
@@ -3366,7 +3428,7 @@ mod tests {
                     let mut p = plan();
                     let end = 1_000 + (beats as f64 * beat_ms).round() as i64 + offset;
                     p.duration_ms = end + 100;
-                    p.roll = Some(crate::types::Roll { start_ms: 1_000, end_ms: end, beat_ms, incoming: false });
+                    p.roll = Some(crate::types::Roll { start_ms: 1_000, end_ms: end, beat_ms, triplet_delay_ms: None, incoming: false });
                     let mut m = Mixer::new(rate, 2);
                     m.configure(&p);
                     let roll = m.roll.unwrap();
@@ -3398,7 +3460,7 @@ mod tests {
     /// A roll takes a beat and halves it, right up to the drop.
     #[test]
     fn a_roll_halves_its_beat_into_the_drop() {
-        let chop = Chop { start: 1_000, end: 9_000, beat: 1_000, period: 1_000.0, incoming: false };
+        let chop = Chop { start: 1_000, end: 9_000, beat: 1_000, period: 1_000.0, triplet_delay: None, incoming: false };
         let at = |p: u64| chop.read(p, 10.0);
         // The first beat as it plays, whole beats for four of them, then halves, quarters and eighths from its start.
         assert_eq!((at(1_300), at(2_300).0, at(4_999).0), ((300, 1.0), 300, 999));
@@ -3406,7 +3468,7 @@ mod tests {
         assert!(at(5_500).1 < 0.01 && at(5_250).1 == 1.0, "no click where a slice starts again");
         let mut p = plan();
         (p.duration_ms, p.out_fade_start_ms, p.out_fade_end_ms, p.in_fade_start_ms, p.in_fade_end_ms) = (10_000, 9_500, 10_000, 9_500, 10_000);
-        p.roll = Some(crate::types::Roll { start_ms: 1_000, end_ms: 9_000, beat_ms: 1_000.0, incoming: false });
+        p.roll = Some(crate::types::Roll { start_ms: 1_000, end_ms: 9_000, beat_ms: 1_000.0, triplet_delay_ms: None, incoming: false });
         let mut m = Mixer::new(1_000, 1);
         m.prepare(&p);
         m.configure(&p);
