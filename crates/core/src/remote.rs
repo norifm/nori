@@ -1398,6 +1398,18 @@ impl Mirrored {
                 if state.seq < last.seq {
                     return false;
                 }
+                if state.rev != last.rev || state.len != last.len {
+                    // Indexes now refer to another queue. An unanswered move still makes
+                    // the next relative skip uncertain, but cannot predict a row in it.
+                    self.foreseen.retain_mut(|f| match &mut f.change {
+                        Change::Place { index, .. } => {
+                            *index = None;
+                            f.until.is_some()
+                        }
+                        Change::Seek { .. } => false,
+                        _ => true,
+                    });
+                }
             } else {
                 if state.instance < last.instance {
                     return false;
@@ -1418,7 +1430,12 @@ impl Mirrored {
         if let Some(done) = state.obeyed.iter().find(|o| o.from == me) {
             let confirmed = self.foreseen.iter().filter(|f| f.id <= done.id && f.change.shown_in(state, at));
             let playing = confirmed.clone().filter(|f| matches!(f.change, Change::Playing { .. })).map(|f| f.id).max();
-            let place = confirmed.filter(|f| matches!(f.change, Change::Place { .. } | Change::Seek { .. })).map(|f| f.id).max();
+            // Acknowledgments can run ahead of playback. A predicted intermediate row
+            // settles just that far. If the player moved somewhere no prediction covers
+            // (such as skipping twice across an edit), follow the row it actually reached.
+            let moved = self.last().is_some_and(|last| last.index != state.index);
+            let place = confirmed.filter(|f| matches!(f.change, Change::Place { .. } | Change::Seek { .. }))
+                .map(|f| f.id).max().or_else(|| moved.then_some(done.id));
             self.foreseen.retain(|f| f.id > done.id || match f.change {
                 Change::Playing { .. } => playing.is_none_or(|id| f.id > id),
                 Change::Place { .. } | Change::Seek { .. } => place.is_none_or(|id| f.id > id),
@@ -9828,6 +9845,109 @@ mod tests {
             m.foresee(1, &op, 0);
             m.heard(&resumed, 1, "me", None);
             assert_eq!(m.shown.as_ref().unwrap().index, Some(0), "the player resumed the repeated song");
+        }
+    }
+
+    #[test]
+    fn previous_after_a_delayed_removal_wraps_in_the_edited_queue() {
+        let mut rows: Vec<_> = (0..100).map(|index| Entry {
+            index, turn: index, sequence: Some(u64::from(index) + 1), id: format!("s{index}"), ..Default::default()
+        }).collect();
+        rows[80].id = "s60".into();
+        let old = DeviceState {
+            instance: Some(1), seq: 1, rev: 1, index: Some(0), playing: true, repeat: nori_player::playlist::REPEAT_ALL,
+            len: 100, entries: rows[..41].to_vec(), ..Default::default()
+        };
+        let mut m = Mirrored::new("desk".into(), 0);
+        m.heard(&old, 0, "me", None);
+        m.page(1, 41, rows[41..].to_vec(), None, None, 0);
+        let refreshed = DeviceState { seq: 2, rev: 2, ..old };
+        m.heard(&refreshed, 1, "me", None);
+        assert_eq!(m.placed(1, Op::Remove { index: 60, rev: 1 }), None);
+        m.page(2, 41, rows[41..].to_vec(), None, None, 2);
+        assert_eq!(m.released(), [(1, Some(Op::Remove { index: 60, rev: 2 }))]);
+        m.removed = Some((1, 2, 60));
+
+        // Previous reaches the player after the removal, before the mirror sees the new queue.
+        m.foresee(2, &Op::Previous, 3);
+        let early = DeviceState {
+            seq: 3, rev: 3, len: 99, obeyed: vec![Obeyed { from: "me".into(), id: 2 }], ..refreshed
+        };
+        m.heard(&early, 4, "me", None);
+        let last = Entry { index: 98, turn: 98, ..rows[99].clone() };
+        let wrapped = DeviceState { seq: 4, index: Some(98), entries: vec![last], ..early };
+        m.heard(&wrapped, 5, "me", None);
+        assert_eq!(m.shown.as_ref().unwrap().index, Some(98));
+        assert!(m.foreseen.is_empty());
+    }
+
+    #[test]
+    fn a_skip_in_flight_cannot_predict_the_next_one_after_a_reorder() {
+        let rows = |order: [u32; 3]| order.into_iter().enumerate().map(|(turn, index)| Entry {
+            index, turn: turn as u32, id: format!("s{index}"), ..Default::default()
+        }).collect();
+        let old = DeviceState { seq: 1, rev: 1, playing: true, index: Some(0), len: 3, entries: rows([0, 1, 2]), ..Default::default() };
+        let mut m = Mirrored::new("desk".into(), 0);
+        m.heard(&old, 0, "me", None);
+        m.foresee(1, &Op::Next, 1);
+        let shuffled = DeviceState { seq: 2, rev: 2, shuffle: true, entries: rows([0, 2, 1]), ..old };
+        m.heard(&shuffled, 2, "me", None);
+        m.foresee(2, &Op::Next, 3);
+        assert_eq!(m.shown.as_ref().unwrap().index, Some(0), "wait for the player while the first skip is uncertain");
+        let heard = DeviceState { seq: 3, index: Some(1), obeyed: vec![Obeyed { from: "me".into(), id: 2 }], ..shuffled };
+        m.heard(&heard, 4, "me", None);
+        assert_eq!(m.shown.as_ref().unwrap().index, Some(1));
+        assert!(m.foreseen.is_empty());
+
+        m.foresee(3, &Op::Seek { ms: 20_000 }, 5);
+        let replaced = DeviceState { seq: 4, rev: 3, entries: vec![Entry { index: 1, id: "new".into(), ..Default::default() }], ..heard };
+        m.heard(&replaced, 6, "me", None);
+        assert_eq!(m.shown.as_ref().unwrap().position_ms, 0, "a seek cannot follow the old index into another song");
+    }
+
+    #[test]
+    fn an_edit_can_acknowledge_a_skip_before_the_player_moves() {
+        // A report may acknowledge two skips while the player has only reached the first.
+        // Removing the first song changes the playing entry's index, but not its sequence.
+        for (remove_first, before, after, moved) in [
+            (false, 1, 0, 0), (true, 1, 0, 0), (false, 2, 0, 1), (true, 2, 0, 1), (false, 1, 1, 1), (true, 1, 1, 1),
+        ] {
+            let entries = (0..6).map(|index| Entry {
+                index, turn: index, sequence: remove_first.then_some(u64::from(index) + 1), id: format!("s{index}"), ..Default::default()
+            }).collect();
+            let mut st = DeviceState { seq: 1, rev: 1, index: Some(1), len: 6, entries, playing: true, ..Default::default() };
+            let mut m = Mirrored::new("desk".into(), 0);
+            m.heard(&st, 0, "me", None);
+            for id in 1..=before {
+                m.foresee(id, &Op::Next, 1);
+            }
+            let start = u32::from(!remove_first);
+            st.entries.remove(if remove_first { 0 } else { 5 });
+            for (i, e) in st.entries.iter_mut().enumerate() {
+                e.turn = i as u32;
+                e.index = i as u32;
+            }
+            st.len = 5;
+            st.index = Some(start);
+            st.rev += 1;
+            st.seq += 1;
+            if after > 0 {
+                m.heard(&st, 2, "me", None);
+                m.foresee(before + 1, &Op::Next, 3);
+                st.seq += 1;
+            }
+            let presses = before + after;
+            st.index = Some(start + moved);
+            st.obeyed.push(Obeyed { from: "me".into(), id: presses });
+            m.heard(&st, 4, "me", None);
+            m.foresee(presses + 1, &Op::Next, 5);
+            // The remaining skips land together, without a report of the intermediate song.
+            st.seq += 1;
+            st.index = Some(start + presses as u32 + 1);
+            st.obeyed[0].id += 1;
+            m.heard(&st, 6, "me", None);
+            assert_eq!(m.shown.as_ref().unwrap().index, st.index);
+            assert!(m.foreseen.is_empty());
         }
     }
 
