@@ -1039,6 +1039,7 @@ fn a_guest_queues_the_host_songs_once() {
         at_us: 0,
         there_us: 0,
         clock_rate: 1.0,
+        preparing: false,
         fade_us: 0,
         rate: 1.0,
         playing: true,

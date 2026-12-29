@@ -706,6 +706,8 @@ pub struct Lead {
     pub clock_rate: f64,
     pub rate: f64,
     pub playing: bool,
+    /// An explicit target the host is loading, before its clock starts.
+    pub preparing: bool,
     pub fade_us: u32,
     pub speed: f32,
     pub pitch: f32,
@@ -2960,6 +2962,7 @@ impl Inner {
             clock_rate: clock.rate,
             rate: nori_remote::rate(st),
             playing: st.playing && !st.buffering,
+            preparing: st.playing && st.buffering && st.rate == Some(0.0),
             fade_us: (f64::from(st.fade_us) / clock.rate).round() as u32,
             speed: along.speed,
             pitch: along.pitch,
@@ -5063,6 +5066,7 @@ impl Remote {
             // As while the host itself waits for its music.
             if let (true, Some(l)) = (coming, &mut lead) {
                 l.playing = false;
+                l.preparing = false;
             }
             let (lead, moves) = i.through_move(lead, self.now());
             match i.guest.listen_mut() {

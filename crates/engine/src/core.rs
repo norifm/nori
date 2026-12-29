@@ -2407,7 +2407,7 @@ pub fn follow(engine: &crate::Engine, session: &Session, lead: Option<nori_core:
             .checked_add_signed(from as isize - l.index as isize)
             .map(|from| (from, ms, rate))
     });
-    engine.follow(Some(crate::Lead { index, ms: l.ms, ago_us, there_us: l.there_us, clock_rate: l.clock_rate, rate: l.rate, playing: l.playing, fade_us: l.fade_us, speed: l.speed, pitch: l.pitch, mix: l.mix ,
+    engine.follow(Some(crate::Lead { index, ms: l.ms, ago_us, there_us: l.there_us, clock_rate: l.clock_rate, rate: l.rate, playing: l.playing, preparing: l.preparing, fade_us: l.fade_us, speed: l.speed, pitch: l.pitch, mix: l.mix ,
         mix_place}));
 }
 
@@ -2425,10 +2425,10 @@ pub fn playing(s: &crate::Status, volume: Option<u8>) -> nori_core::remote::Play
         buffering: s.buffering || (s.state == crate::State::Playing && s.pace == 0.0),
         held: s.held,
         waiting: s.waiting,
-        mixing: s.mixing,
+        mixing: s.mixing && s.pace > 0.0,
         mix_in_ms: s.mix_in_ms,
         mix_out: s.mix_out.map(|m| nori_core::remote::wire::MixRange { start_ms: m.start_ms, length_ms: m.length_ms }),
-        mix_from: s.mix_from.map(|i| i as u32),
+        mix_from: s.mix_from.filter(|_| s.pace > 0.0).map(|i| i as u32),
         mix_position_ms,
         mix_rate: s.speed,
         position_ms: position_ms.max(0),

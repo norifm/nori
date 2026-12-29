@@ -5322,8 +5322,12 @@ fn a_guest_follows_its_host_resuming_after_a_pause() {
     host.playing(&["s1", "s2"], 0);
     let link = opened(&host);
     let (gus, leads) = listening_guest(&relay, &host, link);
+    // The target can arrive while the guest still has the old queue cursor.
+    host.remote.clone().played(Playing { playing: true, buffering: true, position_ms: 5_000, rate: 0.0, index: Some(1), ..Default::default() });
+    let target = gus.until("a pending jump", |_| leads.last().flatten().filter(|l| l.preparing));
+    assert_eq!((target.index, target.ms, target.playing), (1, 5_000.0, false));
     host.remote.clone().played(Playing { playing: false, position_ms: 31_000, rate: 1.0, index: Some(0), volume: None, ..Default::default() });
-    gus.until("the host's pause", |_| leads.last().flatten().filter(|l| !l.playing));
+    gus.until("the host's pause", |_| leads.last().flatten().filter(|l| !l.playing && !l.preparing));
     host.remote.clone().played(Playing { playing: true, position_ms: 31_000, rate: 1.0, index: Some(0), volume: None, ..Default::default() });
     let l = gus.until("the host playing again", |_| leads.last().flatten().filter(|l| l.playing)).clone();
     assert!((l.ms - 31_000.0).abs() < 50.0, "the guest starts where the host resumed, not {}", l.ms);

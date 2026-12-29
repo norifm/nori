@@ -210,6 +210,8 @@ pub struct Lead {
     /// Song ms per real ms there: its speed times a mix's tempo.
     pub rate: f64,
     pub playing: bool,
+    /// The host is loading an explicit target and has not started its clock.
+    pub preparing: bool,
     /// The host fades for this long from its timestamp.
     pub fade_us: u32,
     /// The speed and pitch set there; a mix's tempo comes with its plan.
@@ -246,7 +248,7 @@ pub struct Status {
     /// Paused while the music heard fades out: the place runs on until then ([`run_ms`]).
     pub fading_until: Option<Moment>,
     pub speed: f32,
-    /// Speed times the tempo a mix plays the song at. Zero for a seek shown before it lands.
+    /// Speed times the tempo a mix plays the song at. Zero for a seek or jump shown before it lands.
     pub pace: f32,
     pub mixing: bool,
     pub mix_from: Option<usize>,
@@ -701,6 +703,8 @@ impl Engine {
             }
             s.index = Some(index);
             s.seq = None;
+            // A remote can read the target before the worker takes the jump.
+            s.pace = 0.0;
             s.position_ms = ms.max(0);
             s.at = Moment::now();
             // Where it lands stands: a pause's fade still heard is of the music before it.
@@ -951,7 +955,7 @@ impl Engine {
     /// replace the settings', skipped silence comes as its jumps, and nothing is offloaded meanwhile.
     pub fn follow(&self, lead: Option<Lead>) {
         let leading = lead.map(|l| {
-            let led = Led { index: l.index, ms: l.ms, at_us: (self.now_us)() - l.ago_us, there_us: l.there_us, clock_rate: l.clock_rate, rate: l.rate, playing: l.playing, fade_us: l.fade_us };
+            let led = Led { index: l.index, ms: l.ms, at_us: (self.now_us)() - l.ago_us, there_us: l.there_us, clock_rate: l.clock_rate, rate: l.rate, playing: l.playing, preparing: l.preparing, fade_us: l.fade_us };
 
             let mix_place = l.mix_place.map(|(index, ms, rate)| Led {
                 index,
@@ -1186,6 +1190,9 @@ const LOOK_AFTER_START_US: i64 = 500_000;
 /// A small scheduling delay may use a little of the startup reserve. Beyond it the
 /// full reserve must still be there after trimming the expired frames, µs.
 const START_LATE_US: i64 = 15_000;
+/// Fade the preceding song during a host jump, leaving part of even the
+/// shortest song switch for preparing the new one.
+const PREPARE_FADE_MS: i64 = 100;
 /// A start's fades, ms.
 const START_FADE_MS: i64 = 10;
 /// While a start waits to be heard, it looks at least this far apart, ms.
@@ -1527,6 +1534,14 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         }
         self.check();
         self.announce(now);
+        // turn() samples the output before rendering. A mix can take long
+        // enough to look like drift against the leader's clock in follow_lead.
+        if self.following.is_some() && self.p.playing() {
+            let after = self.now();
+            if after > now {
+                self.p.clock(after);
+            }
+        }
         self.report(now);
         self.follow_lead(now);
         self.say_followed();
@@ -2509,7 +2524,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         let Some(ago_us) = self.p.app.runs_on(ms).filter(|_| !self.playing() || self.pausing()) else { return false };
         self.pause(now, 0);
         let at_us = self.clock.now_us() - ago_us;
-        let led = Led { index: i, ms: ms as f64, at_us, there_us: at_us, clock_rate: 1.0, rate: f64::from(self.settings.speed), playing: true, fade_us: 0 };
+        let led = Led { index: i, ms: ms as f64, at_us, there_us: at_us, clock_rate: 1.0, rate: f64::from(self.settings.speed), playing: true, preparing: false, fade_us: 0 };
         self.following = Some(Following::joining(led));
         self.parked = None;
         self.set_state(State::Playing);
@@ -2574,6 +2589,9 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             }
         };
         let sped = std::mem::replace(&mut f.speed, (speed, pitch)) != (speed, pitch);
+        if sped && f.prepared.take().is_some() {
+            self.p.unprime();
+        }
         // Listening along plays by itself: the focus is asked for as a play's is, refused it holds.
         if !was && !self.focus_play() {
             self.following.as_mut().expect("following").hold(true);
@@ -2591,12 +2609,61 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         // Looked at in this turn, once the player has read where it is.
     }
 
+    /// An explicit skip or seek reaches us before the host hears it. Fade the
+    /// old song, then use the wait to fill the ring. A pause never opens music.
+    fn prepare_lead(&mut self, now: i64) -> bool {
+        let Some(f) = self.following.as_mut() else { return false };
+        if !f.led.preparing && f.prepared.is_none() {
+            return false;
+        }
+        let (index, ms) = (f.led.index, f.led.ms);
+        let seq = self.seqs.get(index).copied();
+        let prepared = f.prepared.filter(|&(entry, _)| Some(entry) == seq);
+        if !f.held && f.led.preparing && f.mix_place.is_none() {
+            if self.p.playing() {
+                if !self.pausing() {
+                    // Finish within the host's dip, even on a deep output.
+                    let fade = (PREPARE_FADE_MS - self.p.sink.track.ramp_delay_ms()).max(0);
+                    self.pause(now, fade as i32);
+                }
+                return true;
+            }
+            // One attempt per target, even on a failed or released reader.
+            if prepared.is_some_and(|(_, from)| from == ms) {
+                return true;
+            }
+            if let Some(entry) = seq {
+                // Opening a provider item starts a server download. Leave that
+                // to the normal queue prefetch or the confirmed start.
+                if self.p.queue.playable(index) == index && !self.p.tracks.library.is_provider(&self.p.id_at(index)) {
+                    self.p.sink.track.set_slip(f.slip, 0.0, follow::CLOSE_MAX);
+                    f.prepared = Some((entry, ms));
+                    self.prime(index, now, ms);
+                    return true;
+                }
+            }
+        }
+        if f.prepared.take().is_some() {
+            if let Some((_, from)) = prepared.filter(|_| f.led.playing && !f.held && self.p.priming() && self.p.current() == Some(index)) {
+                f.output_lead_us = self.p.sink.track.start_lead_us();
+                f.use_prepared(self.clock.now_us(), from, self.p.sink.track.filled_us());
+            }
+            if f.starting.is_none() {
+                self.p.unprime();
+            }
+        }
+        false
+    }
+
     /// Following: makes this turn's step ([`follow`]), or starts the music made ready when its moment
     /// came.
     fn follow_lead(&mut self, now: i64) {
         if self.following.as_ref().is_some_and(|f| !f.led.playing || f.held) {
             // Paused there or here: nothing to wait for.
             self.end_wait();
+        }
+        if self.prepare_lead(now) {
+            return;
         }
         let Some(f) = self.following.as_mut() else { return };
         let now_us = self.clock.now_us();
@@ -2617,10 +2684,15 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             // The song may still be on its way: once it is, started again from where the leader is then.
             let filled = self.p.sink.track.filled_us();
             let ready = filled >= READY_US || self.p.source_ended();
-            if !ready && self.p.waiting_for_bytes() {
+            if !ready && (self.p.waiting_for_bytes() || self.p.hungry()) {
                 return;
             }
             let late = heard_us - st.at_us;
+            // A partial refill may cover the reserve but not the time spent
+            // decoding it. Let the next burst fill it before planning a retry.
+            if late > START_LATE_US && filled - late < READY_US && self.p.hungry() && !self.p.source_ended() {
+                return;
+            }
             let hint = f.initial_delay(|| self.p.sink.track.start_latency_us());
             // A route estimate may only use music above the startup reserve.
             let delay = if filled - late >= READY_US + hint { hint } else { 0 };
@@ -2778,7 +2850,14 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         let at = match f.starting {
             // Waiting for the song's bytes: the loader wakes the thread; this is a fallback. Or for the
             // output to keep time.
-            Some(st) if st.jump.is_none() && self.clock.now_us() >= st.at_us - self.p.sink.track.start_lead_us() => return Some(if self.p.sink.track.keeps_time() { 1_000 } else { 20 }),
+            Some(st) if st.jump.is_none() && self.clock.now_us() >= st.at_us - self.p.sink.track.start_lead_us() => {
+                // prime() can finish in this very turn, with no loader left
+                // to wake us. A blocked reader keeps the usual fallback.
+                let track = &self.p.sink.track;
+                return Some(if !track.keeps_time() { 20 }
+                    else if track.filled_us() >= READY_US || self.p.source_ended() { 1 }
+                    else { 1_000 });
+            }
             Some(st) => st.jump.map_or_else(|| st.at_us - self.p.sink.track.start_lead_us(), |j| j.2),
             None => f.look_at?,
         };
@@ -3815,6 +3894,9 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             self.told.quality_for = None;
         }
         let sought = self.sought();
+        // Keep a Jam target marked until its first sample. Outside a Jam
+        // a jump reports its pace as soon as it lands, as before.
+        let awaiting_target = awaiting && (self.jumped_to.is_none() || self.p.app.listened_along());
         let mixing_was = self.write_status(i, sought.unwrap_or(ms), self.p.placed_at(), |s| {
             // Only song `i`'s, under song `i`: a jump pressed and not taken yet shows the song it asks for.
             if s.index != Some(i) {
@@ -3827,7 +3909,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                 }
             }
             s.speed = speed;
-            s.pace = if sought.is_some() || (awaiting && s.pace == 0.0) { 0.0 }
+            s.pace = if sought.is_some() || (awaiting_target && s.pace == 0.0) { 0.0 }
                 else if held { 1.0 } else { speed * tempo as f32 };
             s.mixing = mixing;
             s.mix_from = mix_from;
@@ -3932,6 +4014,15 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     fn write_status(&mut self, i: usize, ms: i64, at: Moment, more: impl FnOnce(&mut Status)) -> bool {
         self.jumped_to = None;
         let id = self.told.heard.as_ref().map(|h| &h.1);
+        // The old song may still be fading. Keep the Jam target visible
+        // through the dip, including a queue edit or a seek after the jump.
+        let jump = self.dip.as_ref().and_then(|d| d.then.iter().rev().find(|c| c.jumps()));
+        let target = match jump {
+            Some(Switched::To(index, ms)) if self.p.app.listened_along() => {
+                Some((*index, self.sought().unwrap_or((*ms).max(0))))
+            }
+            _ => None,
+        };
         let mut s = self.status.lock();
         let was = s.mixing;
         s.output_playing = self.told.output_playing;
@@ -3943,13 +4034,17 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                 s.announced = None;
                 self.told.announced_for = None;
             }
-            if s.index != Some(i) || s.id.as_ref() != id {
-                s.index = Some(i);
+            let (index, position, id, seq) = match target {
+                Some((index, from)) => (index, from, None, None),
+                None => (i, ms, id, self.told.heard_seq),
+            };
+            if s.index != Some(index) || s.id.as_ref() != id {
+                s.index = Some(index);
                 s.id = id.cloned();
                 s.file_quality = None;
             }
-            s.seq = self.told.heard_seq;
-            s.position_ms = ms;
+            s.seq = seq;
+            s.position_ms = position;
             s.at = at;
             // The pause was announced at the start of the fade. Remotes need the final position too.
             self.told.placed |= self.playback == Playback::Paused && s.fading_until.is_some() && self.parked.is_none();
@@ -3960,9 +4055,9 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             };
         }
         s.releases = self.releases;
-        let pending_seek = pressed && s.pace == 0.0;
+        let pending_target = if pressed { s.pace == 0.0 } else { target.is_some() };
         more(&mut s);
-        if pending_seek {
+        if pending_target {
             s.pace = 0.0;
         }
         was
@@ -4135,7 +4230,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             at(200);
         }
         // A start is said once its first sample is heard, the output's latency after it was written.
-        if self.p.unheard() && (!self.told.audible || self.told.awaiting_audio) {
+        if self.p.waiting_for_output() && (!self.told.audible || self.told.awaiting_audio) {
             at((track.latency_us() / 1000).max(START_HEARD_MS));
         }
         if let Some((since, false)) = self.told.waited {
