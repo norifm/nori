@@ -236,9 +236,12 @@ impl Jellyfin {
         if playing.sequence().is_some_and(|last| last >= sequence) { return Ok(()) }
         let session = self.write_session()?;
         let sent = self.now_playing(client, id).await;
-        // A start may have reached the server despite a lost response. In that case
-        // close the session without adding a second play to the offline queue.
-        let announced = sent.is_ok() || matches!(&sent, Err(e) if !e.nothing_sent() && e.outcome() == Outcome::Offline);
+        // Jellyfin may have counted the start before the gateway timed out or
+        // the connection dropped. Close that session without adding another play.
+        let announced = match &sent {
+            Ok(()) | Err(NetError::Http { status: 504 }) => true,
+            Err(e) => !e.nothing_sent() && e.outcome() == Outcome::Offline,
+        };
         *playing = Playback::Started { sequence, session: Arc::downgrade(&session), announced };
         sent
     }
@@ -427,6 +430,28 @@ mod tests {
         assert_eq!((unsent.waiting, unsent.dropped), (0, 1));
         block(c.flush_pending()).unwrap();
         assert_eq!(fake.sent.lock().len(), 3);
+    }
+
+    #[test]
+    fn a_gateway_timeout_on_start_cannot_double_count_a_listen() {
+        let (c, fake) = logged_in();
+        let q = &c.core.session;
+        q.register(vec![Song { id: "a".into(), duration: 60, ..Default::default() }]);
+        fake.answers.lock().push_back(Ok((504, vec![])));
+        fake.answer("");
+        // The repeat never connected, so it still needs a separate play.
+        fake.fail(FailureKind::Connect);
+        fake.answer("{}");
+        block(c.scrobble(q.scrobble_track(Some(ItemKey::own("a")), TrackChange::Moved, true, 0, 10_000, 0)));
+        block(c.scrobble(q.scrobble_track(Some(ItemKey::own("a")), TrackChange::Looped, true, 60_000, 70_000, 0)));
+        block(c.scrobble(q.scrobble_track(None, TrackChange::Ended, false, 120_000, 130_000, 0)));
+        let sent = fake.sent.lock();
+        assert_eq!(sent.len(), 4);
+        assert!(sent[0].url.ends_with("/Sessions/Playing"));
+        assert!(sent[1].url.ends_with("/Sessions/Playing/Stopped"));
+        assert_eq!(sent[1].json, Some(json!({"ItemId":"a","PositionTicks":600_000_000}).to_string()));
+        assert!(sent[2].url.ends_with("/Sessions/Playing"));
+        assert!(sent[3].url.contains("/UserPlayedItems/a?"));
     }
 
     #[test]
