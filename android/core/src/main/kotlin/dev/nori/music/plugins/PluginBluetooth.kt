@@ -40,6 +40,7 @@ import java.util.concurrent.TimeUnit
 class PluginBluetooth(private val context: Context, private val plugins: () -> Plugins) : Bluetooth {
     private val manager = context.getSystemService(BluetoothManager::class.java)
     private val links = ConcurrentHashMap<ULong, Link>()
+    private val deliveryLock = Any()
     @Volatile private var receiver: Watch? = null
 
     private sealed interface Link
@@ -58,7 +59,9 @@ class PluginBluetooth(private val context: Context, private val plugins: () -> P
     )
 
     internal class Watch(
-        private val connected: (BluetoothDevice) -> Unit,
+        private val deliveryLock: Any,
+        private val metadata: (BluetoothDevice) -> BtDevice,
+        private val connected: (BtDevice) -> Unit,
         private val disconnected: (String) -> Unit,
         private val release: (Int, BluetoothProfile) -> Unit,
     ) : BroadcastReceiver(), BluetoothProfile.ServiceListener, AutoCloseable {
@@ -73,14 +76,29 @@ class PluginBluetooth(private val context: Context, private val plugins: () -> P
         override fun onReceive(context: Context, intent: Intent) {
             val device: BluetoothDevice = (if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
             else @Suppress("DEPRECATION") intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)) ?: return
-            val action = intent.action
-            post {
-                dev.nori.music.logged("plugins: bluetooth $action") {
-                    when (action) {
-                        BluetoothDevice.ACTION_ACL_CONNECTED, BluetoothDevice.ACTION_UUID -> connected(device)
-                        BluetoothDevice.ACTION_ACL_DISCONNECTED -> disconnected(device.address)
-                    }
-                }
+            when (val action = intent.action ?: return) {
+                BluetoothDevice.ACTION_ACL_CONNECTED, BluetoothDevice.ACTION_UUID -> postConnected(action) { metadata(device) }
+                BluetoothDevice.ACTION_ACL_DISCONNECTED -> postDisconnected { device.address }
+            }
+        }
+
+        // Only workers take this lock. A callback already entering Rust must finish before
+        // the next watch delivers anything, but slow Android reads need not delay it.
+        private fun deliver(callback: () -> Unit) = synchronized(deliveryLock) {
+            if (!events.isShutdown) callback()
+        }
+
+        fun postConnected(action: String, read: () -> BtDevice) = post {
+            dev.nori.music.logged("plugins: bluetooth $action") {
+                val info = read()
+                deliver { connected(info) }
+            }
+        }
+
+        fun postDisconnected(read: () -> String) = post {
+            dev.nori.music.logged("plugins: bluetooth ${BluetoothDevice.ACTION_ACL_DISCONNECTED}") {
+                val address = read()
+                deliver { disconnected(address) }
             }
         }
 
@@ -92,7 +110,11 @@ class PluginBluetooth(private val context: Context, private val plugins: () -> P
             post {
                 dev.nori.music.logged("plugins: bluetooth profile $profile") {
                     val devices = runCatching { proxy.connectedDevices }.getOrDefault(emptyList())
-                    if (!events.isShutdown) devices.forEach(connected)
+                    for (entry in devices) {
+                        if (events.isShutdown) break
+                        val info = metadata(entry)
+                        deliver { connected(info) }
+                    }
                 }
             }
         }
@@ -123,7 +145,11 @@ class PluginBluetooth(private val context: Context, private val plugins: () -> P
         }
         val adapter = manager?.adapter ?: return
         if (receiver != null || !granted()) return
-        val listening = Watch({ plugins().bluetoothConnected(device(it)) }, { plugins().bluetoothDisconnected(it) }) { profile, proxy ->
+        val listening = Watch(
+            deliveryLock, ::device,
+            { plugins().bluetoothConnected(it) },
+            { plugins().bluetoothDisconnected(it) },
+        ) { profile, proxy ->
             dev.nori.music.logged("plugins: close bluetooth profile $profile") { adapter.closeProfileProxy(profile, proxy) }
         }
         val filter = IntentFilter().apply {

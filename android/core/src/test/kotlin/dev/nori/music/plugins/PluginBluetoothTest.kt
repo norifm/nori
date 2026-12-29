@@ -2,6 +2,8 @@ package dev.nori.music.plugins
 
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothProfile
+import dev.nori.music.ffi.plugins.BtDevice
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
@@ -24,7 +26,41 @@ class PluginBluetoothTest {
     }
 
     private val released = mutableListOf<Pair<Int, BluetoothProfile>>()
-    private fun watch() = PluginBluetooth.Watch({}, {}) { profile, proxy -> released.add(profile to proxy) }
+    private val deliveryLock = Any()
+    private val callbacks = LinkedBlockingQueue<String>()
+    private fun watch() = PluginBluetooth.Watch(
+        deliveryLock, { error("unexpected profile device") },
+        { callbacks.add("connected ${it.id}") },
+        { callbacks.add("disconnected $it") },
+    ) { profile, proxy -> released.add(profile to proxy) }
+
+    @Test fun metadataFromAStoppedWatchCannotUndoANewDisconnect() {
+        val reading = LinkedBlockingQueue<Thread>()
+        val resume = CountDownLatch(1)
+        val readFinished = CountDownLatch(1)
+        val stopped = watch()
+        try {
+            stopped.postConnected(BluetoothDevice.ACTION_UUID) {
+                reading.add(Thread.currentThread())
+                check(resume.await(5, TimeUnit.SECONDS))
+                BtDevice("headset", "", emptyList(), null, null).also { readFinished.countDown() }
+            }
+            val worker = checkNotNull(reading.poll(2, TimeUnit.SECONDS))
+            stopped.close()
+            watch().use { active ->
+                active.postDisconnected { "headset" }
+                assertEquals("disconnected headset", callbacks.poll(2, TimeUnit.SECONDS))
+                resume.countDown()
+                worker.join(2000)
+                assertFalse(worker.isAlive)
+                assertEquals(0L, readFinished.count)
+                assertTrue(callbacks.isEmpty())
+            }
+        } finally {
+            resume.countDown()
+            stopped.close()
+        }
+    }
 
     @Test fun stoppingTheWatchReleasesDisconnectedProfilesAndItsWorker() {
         val proxy = Profile()
