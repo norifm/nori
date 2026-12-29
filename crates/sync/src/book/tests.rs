@@ -840,6 +840,31 @@ fn sync_on_again_after_removing_elsewhere_brings_the_profile_back() {
 }
 
 #[test]
+fn a_renamed_group_keeps_its_member_when_sync_is_turned_back_on() {
+    let files = SavedServer { id: "files".into(), name: "Files".into(), kind: ServerKind::Local, ..Default::default() };
+    let home = named("Home", "https://home.example");
+    let mix = SavedServer { id: "mix".into(), name: "Mix".into(), kind: ServerKind::Group, members: vec![files.id.clone(), home.id.clone()], ..Default::default() };
+    let mut a = Device::new("a", vec![mix, files, home]);
+    let mut b = Device::new("b", vec![]);
+    a.meet(&mut b);
+
+    let removed = a.book.sync_off("files", true, "a", 2_000);
+    a.edit("Files", |s| s.sync_off = true);
+    b.hear(removed);
+    assert_eq!(b.names(), ["Home", "Mix"]);
+    assert!(b.say().is_empty(), "the group should stay unchanged while Files is away");
+    b.edit("Mix", |s| s.name = "Both".into());
+    a.hear(b.say());
+    a.edit("Files", |s| s.sync_off = false);
+    b.hear(a.say());
+
+    for d in [&mut a, &mut b] {
+        assert_eq!(d.get("Both").members, [d.get("Files").id.clone(), d.get("Home").id.clone()]);
+        assert!(d.say().is_empty());
+    }
+}
+
+#[test]
 fn signed_out_profile_does_not_win_with_a_past_verification() {
     let (mut a, mut b) = (Device::new("a", vec![youtube("own")]), Device::new("b", vec![youtube("other")]));
     a.meet(&mut b);
