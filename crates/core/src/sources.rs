@@ -1218,15 +1218,21 @@ impl Client {
     }
 }
 
+/// The order for [`PlaylistChange::Edit`] and [`PlaylistChange::Move`]. A source takes its own
+/// song IDs. On this device two sources can use the same ID, so keep the full [`ItemKey::text`].
+pub fn playlist_row_ids<'a>(playlist: &crate::Playlist, songs: impl IntoIterator<Item = &'a crate::Song>) -> Vec<String> {
+    songs.into_iter().map(|s| if playlist.mixed && s.source.is_some() { s.key().text().into_owned() } else { s.id.clone() }).collect()
+}
+
 /// A change to a playlist ([`Client::playlist_change`]).
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 pub enum PlaylistChange {
     /// These songs added at its end.
     Add { songs: Vec<crate::Song> },
-    /// Row `index` of its songs (`songs`, by id) moved or taken out.
+    /// Row `index` of its songs ([`playlist_row_ids`]) moved or taken out.
     Edit { songs: Vec<String>, index: u32, edit: crate::menus::PlaylistEdit },
-    /// Row `from` of its songs (`songs`, by id) moved to `to`, as a drag does.
+    /// Row `from` of its songs ([`playlist_row_ids`]) moved to `to`, as a drag does.
     Move { songs: Vec<String>, from: u32, to: u32 },
     /// The edited name and, when picked, a square PNG.
     Details { name: String, cover: Option<Vec<u8>> },
@@ -1407,8 +1413,14 @@ impl Client {
         if playlist.mixed {
             match change {
                 PlaylistChange::Add { songs } => self.core.mixed_playlist_add(id, songs),
-                PlaylistChange::Edit { index, edit, .. } => self.core.mixed_playlist_edit(id, index, edit),
-                PlaylistChange::Move { from, to, .. } => self.core.mixed_playlist_move(id, from, to),
+                PlaylistChange::Edit { .. } | PlaylistChange::Move { .. } => {
+                    if let Some((songs, from, to)) = change.moved() {
+                        if !self.core.mixed_playlist_row(&id, from, to, Some(songs))? {
+                            return Err(crate::transport::NetError::PlaylistChanged);
+                        }
+                    }
+                    Ok(())
+                }
                 PlaylistChange::Details { name, .. } => self.core.mixed_playlist_rename(id, name),
                 PlaylistChange::Delete => self.core.mixed_playlist_delete(id),
             }?;

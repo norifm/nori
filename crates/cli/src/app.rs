@@ -4708,6 +4708,7 @@ impl App {
             (req, r) => {
                 // A genre's or a decade's page read: the list it shows, read with it.
                 let mut scoped = None;
+                let depth = self.pages.len();
                 for (at, page) in self.pages.iter_mut().enumerate().rev() {
                     if page.req().as_ref() != Some(&req) {
                         continue;
@@ -4732,6 +4733,13 @@ impl App {
                             *detail = Load::Ready(d);
                         }
                         (Page::Playlist { detail, editable, order, places, .. }, Ok(Data::Playlist(d, may))) => {
+                            // A duplicate may now occupy the same row, even with the same source and ID.
+                            use crate::menu::{MenuAct, MenuLine};
+                            let row_menu = matches!(&self.overlay, Some(Overlay::Menu { lines, .. })
+                                if lines.iter().any(|line| matches!(line, MenuLine::Act(MenuAct::Edit(_)))));
+                            if at + 1 == depth && row_menu {
+                                self.overlay = None;
+                            }
                             *places = nori_core::browse::playlist_songs_in_order(&d.songs, *order).places;
                             (*detail, *editable) = (Load::Ready(d), may);
                         }

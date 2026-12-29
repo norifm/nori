@@ -265,8 +265,9 @@ pub(crate) fn list_edit(list: u64, index: u32, edit: PlaylistEdit) -> Option<(Pl
     let lists = lock(&LISTS);
     let l = lists.iter().find(|l| l.id == list)?;
     let (index, _) = l.own_row(index)?;
-    let songs = l.own_songs().into_iter().map(|s| s.id).collect();
-    Some((l.editable.clone()?, nori_host::session::PlaylistChange::Edit { songs, index, edit }))
+    let playlist = l.editable.clone()?;
+    let songs = nori_core::sources::playlist_row_ids(&playlist, &l.own_songs());
+    Some((playlist, nori_host::session::PlaylistChange::Edit { songs, index, edit }))
 }
 
 /// A drag names positions in the complete playlist, including repeated songs.
@@ -277,8 +278,9 @@ pub(crate) fn list_move(list: u64, from: u32, to: u32) -> Option<(Playlist, nori
     if order.filling || !order.order.is_own() || from == to || from.max(to) as usize >= l.songs.len() {
         return None;
     }
-    let songs = l.songs.iter().map(|s| s.id.clone()).collect();
-    Some((l.editable.clone()?, nori_host::session::PlaylistChange::Move { songs, from, to }))
+    let playlist = l.editable.clone()?;
+    let songs = nori_core::sources::playlist_row_ids(&playlist, &l.songs);
+    Some((playlist, nori_host::session::PlaylistChange::Move { songs, from, to }))
 }
 
 /// The page of `token` is gone, or read anew under another: of the lists of such pages the newest

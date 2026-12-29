@@ -228,25 +228,62 @@ fn a_reader_elsewhere_is_handed_the_ends() {
     let rig = Rig::made("reader-elsewhere", &["r1", "r2", "r3"], false);
     let handed = Arc::new(Mutex::new(HashMap::new()));
     let to = handed.clone();
-    rig.analyses.read_ends_by(Box::new(move |id, ends| {
-        to.lock().insert(id.clone(), ends.iter().map(|c| (c.end, c.from_ms, c.x.len() as i64 * 1000 / c.rate as i64)).collect::<Vec<_>>());
+    rig.analyses.read_ends_by(Box::new(move |id, request, ends| {
+        let cuts = ends.iter().map(|c| (c.end, c.from_ms, c.x.len() as i64 * 1000 / c.rate as i64)).collect::<Vec<_>>();
+        to.lock().insert(id.clone(), (request, cuts));
     }));
     rig.engine.play_at(0, 0);
     assert!(rig.until_settled(120, |r| r.engine.status().index == Some(1)), "{:?}", rig.engine.status());
     rig.settle();
     let id = ItemKey::own("r3");
     let row = rig.core.analysis_get(id.clone()).unwrap().expect("measured ahead");
-    let ends = handed.lock().get(&id).cloned().expect("handed over");
+    let (request, ends) = handed.lock().get(&id).cloned().expect("handed over");
     assert_eq!(ends.iter().map(|e| e.0).collect::<Vec<_>>(), [MixEnd::Intro, MixEnd::Outro]);
     for (end, from, ms) in &ends {
         assert!(*from >= 0 && *ms > 5_000 && from + ms <= row.duration_ms + 100, "{end:?}: {ms} ms from {from} of {}", row.duration_ms);
     }
     let read = |end| !needs_end(&rig.core.analysis_get(id.clone()).unwrap().unwrap(), end);
     let before = rig.analyses.news();
-    rig.analyses.end_read(&id, MixEnd::Outro, EndRead::default());
+    rig.analyses.end_read(request, MixEnd::Outro, EndRead::default());
     assert_eq!((rig.analyses.news(), read(MixEnd::Outro)), (before, false), "one end tells nothing yet");
-    rig.analyses.end_read(&id, MixEnd::Intro, EndRead::default());
+    rig.analyses.end_read(request, MixEnd::Intro, EndRead::default());
     assert_eq!((rig.analyses.news(), read(MixEnd::Intro), read(MixEnd::Outro)), (before + 1, true, true));
+}
+
+#[test]
+fn a_late_beat_read_cannot_complete_a_new_request_for_the_same_id() {
+    use nori_core::automix::beats::{EndRead, MixEnd};
+    let dir = nori_testdir::TempDir::new("reader-replaced");
+    let (core, client) = common::own_core(&dir, |p| p.auto_mix = nori_core::settings::AutoMixMode::Smooth);
+    let analyses = Analyses::of(client);
+    let (send, requests) = std::sync::mpsc::channel();
+    analyses.read_ends_by(Box::new(move |_, request, ends| send.send((request, ends.len())).unwrap()));
+    let id = ItemKey::own("same");
+    let samples = common::beat(220.0);
+    let measure = |duration| {
+        core.session.register(vec![Song { id: id.id.clone(), duration, ..Default::default() }]);
+        core.session.set(vec![id.clone()], Some(0), false, None);
+        assert!(core.session.window());
+        let mut listening = analyses.measure_as_it_comes(&id, Some("wav"), true).expect("measure the recording");
+        listening.take(&common::wav(44_100, &samples[..duration as usize * 44_100 * 2]));
+        listening.end(true);
+        analyses.wait_arrivals();
+        let (request, count) = requests.try_recv().expect("handed over");
+        assert_eq!(count, 2);
+        request
+    };
+    let old = measure(40);
+    let new = measure(32);
+    let before = analyses.news();
+    analyses.end_read(old, MixEnd::Intro, EndRead::default());
+    analyses.end_read(new, MixEnd::Outro, EndRead::default());
+    analyses.end_read(old, MixEnd::Outro, EndRead::default());
+    assert_eq!(analyses.news(), before, "only the replacement's outro has arrived");
+    analyses.end_read(new, MixEnd::Intro, EndRead::default());
+    assert_eq!(analyses.news(), before + 1);
+    assert!(core.analysis_neural_missing(vec![id.clone()]).unwrap().is_empty());
+    let row = core.session.planner.analysis(&id).unwrap();
+    assert!((row.duration_ms - 32_000).abs() < 100, "{} ms", row.duration_ms);
 }
 
 /// A song measured while AutoMix was off, or whose reading was lost with the page, is listened to again for its ends; one
@@ -255,7 +292,7 @@ fn a_reader_elsewhere_is_handed_the_ends() {
 fn a_song_never_read_is_listened_to_again() {
     use nori_core::automix::{beats::EndRead, store::AnalysisStream};
     let rig = Rig::new("reader-again", &["a1"]);
-    rig.analyses.read_ends_by(Box::new(|_, _| ()));
+    rig.analyses.read_ends_by(Box::new(|_, _, _| ()));
     let stored = |id: &str| {
         let mut stream = AnalysisStream::new(22_050, 1, 60_000);
         let song: Vec<f32> = (0..60 * 22_050).map(|i| if i % 11_025 < 400 { 0.5 } else { 0.05 } * (i as f32 * 0.09).sin()).collect();

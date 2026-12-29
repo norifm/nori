@@ -214,7 +214,7 @@ impl Client {
         };
         let at = crate::sources::playlist_at(&playlist);
         let songs = self.clone().playlist_songs_at(playlist.id.clone(), at).await?;
-        let mut plan = imported::update_plan(kept.songs, &songs, list.songs, whole);
+        let mut plan = imported::update_plan(kept.songs, &playlist, &songs, list.songs, whole);
         // A source's playlist takes only that source's songs.
         let takes = |s: &Song| playlist.mixed || s.source == playlist.source;
         // By itself, a song missed before is looked for in the index each time, and asked of the source once a
@@ -227,7 +227,7 @@ impl Client {
         let found: Vec<Option<Song>> = futures_util::stream::iter(entries).map(|(e, search)| self.find_imported_in(e, search)).buffered(at_once).try_collect().await?;
         let found = found.into_iter().map(|s| s.filter(takes)).collect();
         let added = imported::looked(&mut plan.kept, &plan.look, found);
-        let ids = songs.iter().map(|s| s.id.clone()).collect();
+        let ids = crate::sources::playlist_row_ids(&playlist, &songs);
         self.clone().playlist_rows_removed(playlist.clone(), ids, &plan.removed).await?;
         let added_n = added.len() as u32;
         if !added.is_empty() {
@@ -793,6 +793,26 @@ mod tests {
                 assert_eq!(kept.songs[0].stands, imported::Stands::Song { id: "a".into(), source: None });
             }
         }
+    }
+
+    #[test]
+    fn mixed_playlist_sync_keeps_a_manual_replacement_for_a_provider_song() {
+        let (c, fake) = client(NetProfile { url: "http://s".into(), ..Default::default() });
+        let from = |source: &str, id: &str, title: &str| Song { source: Some(source.into()), ..song(id, title, "Band", "", "", 0) };
+        let provider = Song { is_external: true, ..from("bridge", "ext-bridge-song-1", "Ember") };
+        let local = from("local", "b", "Harbor");
+        let p = c.core.mixed_playlist_create("Road".into(), vec![provider.clone(), local.clone()]).unwrap();
+        let kept = imported::reviewed(vec![entry("Ember"), entry("Harbor")], &[ImportPick::Found { song: provider }, ImportPick::Found { song: local }]);
+        c.core.import_keep(true, &p.id, LINK, &kept, 0).unwrap();
+
+        // Replace the provider row with the same recording from another library.
+        let mine = from("local", "mine", "Ember");
+        c.core.mixed_playlist_edit(p.id.clone(), 0, crate::menus::PlaylistEdit::Remove).unwrap();
+        c.core.mixed_playlist_add(p.id.clone(), vec![mine.clone()]).unwrap();
+        fake.answer(&embed(&[]));
+        let done = block(c.clone().playlist_import_update(p.clone())).unwrap();
+        assert_eq!(done, ImportUpdated::Done { added: 0, removed: 1, ask: Vec::new() });
+        assert_eq!(c.core.mixed_playlist(p.id).unwrap().unwrap().songs, [mine]);
     }
 
     /// Many songs gone from the list leave the playlist in one request.

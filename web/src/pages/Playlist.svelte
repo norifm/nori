@@ -145,7 +145,7 @@
    * opened before) is still about these. */
   const shown = () => {
     const o = ordered;
-    return { at, ids: (o?.of ?? songs).map((s) => s.id), places: o?.order?.places };
+    return { at, ids: (o?.of ?? songs).map((s) => (at.mixed ? s.key : s.id)), places: o?.order?.places };
   };
   /** Row `from` dragged to `to`, of the rows as they were drawn when it was let go. */
   const moved = (from: number, to: number) => {

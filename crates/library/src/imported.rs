@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use nori_model::model::{is_provider_id, M3uEntry, Song};
+use nori_model::model::{is_provider_id, M3uEntry, Playlist, Song};
 use serde::{Deserialize, Serialize};
 
 use crate::m3u::{core_title, fits, ImportPick};
@@ -73,11 +73,11 @@ fn name_of(e: &M3uEntry) -> (&str, &str, Option<u32>) {
     (&e.title, &e.artist, e.duration_s)
 }
 
-/// The update of a playlist whose list was `before` and is `list` now, the playlist holding `playlist`.
+/// How to sync the `songs` in `playlist` after its linked list changes from `before` to `list`.
 /// Each song of `list` keeps what stood for it when `before` named it as often; a song `before` named
 /// that `list` no longer does leaves the playlist, one of its rows that no other song of the list
 /// stands on. A `list` not read `whole` takes nothing out: what it lacks is kept as it was.
-pub fn update_plan(before: Vec<Imported>, playlist: &[Song], list: Vec<M3uEntry>, whole: bool) -> UpdatePlan {
+pub fn update_plan(before: Vec<Imported>, playlist: &Playlist, songs: &[Song], list: Vec<M3uEntry>, whole: bool) -> UpdatePlan {
     // Which song of `before` each of `list` was: the first by its name not taken yet.
     let was: Vec<Option<usize>> = {
         let mut named: HashMap<_, VecDeque<usize>> = HashMap::new();
@@ -94,7 +94,7 @@ pub fn update_plan(before: Vec<Imported>, playlist: &[Song], list: Vec<M3uEntry>
     if !whole {
         kept.extend(left.iter_mut().filter_map(Option::take));
     }
-    let mut rows = Rows::of(playlist);
+    let mut rows = Rows::of(songs, playlist.mixed);
     for i in &mut kept {
         rows.take(i);
     }
@@ -108,6 +108,7 @@ pub fn update_plan(before: Vec<Imported>, playlist: &[Song], list: Vec<M3uEntry>
 /// A playlist's rows not taken yet, by the id of the song in each.
 struct Rows<'a> {
     playlist: &'a [Song],
+    mixed: bool,
     taken: Vec<bool>,
     by_id: HashMap<&'a str, VecDeque<usize>>,
     /// The library's songs by their bare titles, which [`fits`] goes by; made once one is looked for.
@@ -115,10 +116,10 @@ struct Rows<'a> {
 }
 
 impl<'a> Rows<'a> {
-    fn of(playlist: &'a [Song]) -> Rows<'a> {
+    fn of(playlist: &'a [Song], mixed: bool) -> Rows<'a> {
         let mut by_id: HashMap<_, VecDeque<usize>> = HashMap::new();
         playlist.iter().enumerate().for_each(|(r, s)| by_id.entry(s.id.as_str()).or_default().push_back(r));
-        Rows { playlist, taken: vec![false; playlist.len()], by_id, by_title: None }
+        Rows { playlist, mixed, taken: vec![false; playlist.len()], by_id, by_title: None }
     }
 
     /// The first row left that `i` stands on, taken.
@@ -130,10 +131,9 @@ impl<'a> Rows<'a> {
                 return Some(row as u32);
             }
         }
-        // A provider's song added to a playlist is downloaded and stands in it by the library's id from then
-        // on: a provider id the playlist does not hold takes the library song its entry names, and is that
-        // song from now on. Otherwise it would never leave the playlist when the list drops it.
-        if !is_provider_id(id) {
+        // A server can replace a provider ID with its downloaded copy's library ID.
+        // Mixed playlists keep the original ID, so a different copy was added by hand.
+        if self.mixed || !is_provider_id(id) {
             return None;
         }
         let playlist = self.playlist;
@@ -234,7 +234,7 @@ mod tests {
     fn an_update_follows_the_list_and_keeps_the_rest() {
         let before = vec![standing("A", on("a")), standing("Gone", on("g")), standing("Out", Stands::LeftOut), standing("Lost", Stands::Missing { asked: true })];
         let playlist = [song("g"), song("mine"), song("a")];
-        let plan = update_plan(before, &playlist, vec![entry("New"), entry("A"), entry("Out"), entry("Lost")], true);
+        let plan = update_plan(before, &Playlist::default(), &playlist, vec![entry("New"), entry("A"), entry("Out"), entry("Lost")], true);
         assert_eq!(plan.removed, [0], "only the gone song's row");
         assert_eq!(plan.look, [0, 3], "the new song and the one not found");
         let stands: Vec<_> = plan.kept.iter().map(|i| i.stands.clone()).collect();
@@ -248,12 +248,12 @@ mod tests {
         let before = vec![standing("Kept", on("ext-bridge-song-1")), standing("Gone", on("ext-bridge-song-2"))];
         let copy = |title: &str| Song { id: format!("lib-{title}"), title: title.into(), artist: "Band".into(), duration: 200, ..Default::default() };
         let playlist = [copy("Gone"), song("mine"), copy("Kept")];
-        let plan = update_plan(before, &playlist, vec![entry("Kept")], true);
+        let plan = update_plan(before, &Playlist::default(), &playlist, vec![entry("Kept")], true);
         assert_eq!(plan.removed, [0], "the dropped song's library copy");
         assert!(plan.look.is_empty(), "nothing looked for again, so nothing added twice");
         assert_eq!(plan.kept[0].stands, on("lib-Kept"), "remembered by its library id");
         // Not yet downloaded: the provider song stands where it is, and nothing else is taken for it.
-        let plan = update_plan(vec![standing("Kept", on("ext-bridge-song-1"))], &[song("mine")], vec![entry("Kept")], true);
+        let plan = update_plan(vec![standing("Kept", on("ext-bridge-song-1"))], &Playlist::default(), &[song("mine")], vec![entry("Kept")], true);
         assert_eq!(plan.kept[0].stands, on("ext-bridge-song-1"));
     }
 
@@ -261,23 +261,23 @@ mod tests {
     #[test]
     fn a_song_named_twice_leaves_one_row() {
         let before = vec![standing("A", on("a")), standing("A", on("a"))];
-        let plan = update_plan(before, &[song("a"), song("x"), song("a")], vec![entry("A")], true);
+        let plan = update_plan(before, &Playlist::default(), &[song("a"), song("x"), song("a")], vec![entry("A")], true);
         assert_eq!(plan.removed, [2]);
-        let plan = update_plan(vec![standing("A", on("a")), standing("B", on("b"))], &[song("b")], vec![entry("B")], true);
+        let plan = update_plan(vec![standing("A", on("a")), standing("B", on("b"))], &Playlist::default(), &[song("b")], vec![entry("B")], true);
         assert!(plan.removed.is_empty(), "a song already taken out by hand stays out");
     }
 
     #[test]
     fn rows_go_last_first() {
         let before = vec![standing("A", on("a")), standing("B", on("b"))];
-        assert_eq!(update_plan(before, &[song("a"), song("b")], Vec::new(), true).removed, [1, 0]);
+        assert_eq!(update_plan(before, &Playlist::default(), &[song("a"), song("b")], Vec::new(), true).removed, [1, 0]);
     }
 
     /// Spotify stopped giving a long list's pages: what it didn't give stays, in the playlist and kept.
     #[test]
     fn a_list_read_in_part_takes_nothing_out() {
         let before = vec![standing("A", on("a")), standing("B", on("b"))];
-        let plan = update_plan(before, &[song("a"), song("b")], vec![entry("A"), entry("New")], false);
+        let plan = update_plan(before, &Playlist::default(), &[song("a"), song("b")], vec![entry("A"), entry("New")], false);
         assert!(plan.removed.is_empty());
         assert_eq!(plan.kept.iter().map(|i| i.entry.title.as_str()).collect::<Vec<_>>(), ["A", "New", "B"]);
         assert_eq!(plan.look, [1]);
@@ -287,7 +287,7 @@ mod tests {
     /// unless left out.
     #[test]
     fn songs_found_are_added_and_the_rest_asked_about_once() {
-        let mut plan = update_plan(Vec::new(), &[], vec![entry("A"), entry("B"), entry("C"), entry("D")], true);
+        let mut plan = update_plan(Vec::new(), &Playlist::default(), &[], vec![entry("A"), entry("B"), entry("C"), entry("D")], true);
         let added = looked(&mut plan.kept, &plan.look, vec![Some(song("a")), None, None, None]);
         assert_eq!(added, [song("a")]);
         let ask = asking(&mut plan.kept);
@@ -297,7 +297,7 @@ mod tests {
         assert_eq!(added, [song("b2")]);
         let stands: Vec<Stands> = plan.kept.iter().map(|i| i.stands.clone()).collect();
         assert_eq!(stands, [on("a"), on("b2"), Stands::Missing { asked: true }, Stands::LeftOut]);
-        let replan = update_plan(plan.kept, &[song("a"), song("b2")], vec![entry("A"), entry("B"), entry("C"), entry("D")], true);
+        let replan = update_plan(plan.kept, &Playlist::default(), &[song("a"), song("b2")], vec![entry("A"), entry("B"), entry("C"), entry("D")], true);
         assert_eq!(replan.look, [2], "the one not found is looked for again");
     }
 

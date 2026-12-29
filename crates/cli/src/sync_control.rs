@@ -389,7 +389,7 @@ fn remove_row(s: &Session, name: &str, index: u32) -> bool {
         let Some(list) = v.into_iter().find(|p| p.name == name) else { return false };
         let Ok(Page::PlaylistPage { v }) = s.client.read_now(Read::PlaylistById { id: list.id.clone() }).await else { return false };
         if index as usize >= v.songs.len() { return false }
-        let songs = v.songs.into_iter().map(|song| song.id).collect();
+        let songs = nori_core::sources::playlist_row_ids(&list, &v.songs);
         let change = PlaylistChange::Edit { songs, index, edit: PlaylistEdit::Remove };
         matches!(s.client.clone().playlist_change(list, change).await, Ok(PlaylistChanged::Done { .. }))
     })

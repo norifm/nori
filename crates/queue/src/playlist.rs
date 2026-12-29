@@ -17,9 +17,8 @@ use crate::Session;
 #[derive(Default)]
 pub(crate) struct Queue {
     pub(crate) list: Playlist,
-    /// The planner window last handed over, its entries' sequence numbers and whether shuffling, to skip
-    /// unchanged ones.
-    window: (Vec<ItemKey>, Vec<u64>, bool),
+    /// Requeueing a replacement file can keep both its song id and its entry sequence.
+    window: (Vec<(ItemKey, i64)>, Vec<u64>, bool),
     /// The page the queue was started from; kept through edits, replaced by each new queue.
     pub(crate) origin: Option<PageOrigin>,
     /// Bumped by each new queue, so pages re-check [`playlist_from`] only then.
@@ -351,7 +350,8 @@ impl Session {
                 at.extend(p.previous_of(c, p.repeat()));
                 at.extend(std::iter::successors(Some(c), |&x| p.next_of(x, p.repeat())).take(WINDOW_LEN));
             }
-            let window = (at.iter().map(|&i| p.ids()[i].clone()).collect(), at.iter().map(|&i| p.seqs()[i]).collect(), p.shuffling());
+            let songs = self.durations(at.iter().map(|&i| p.ids()[i].clone()));
+            let window = (songs, at.iter().map(|&i| p.seqs()[i]).collect(), p.shuffling());
             if q.window == window {
                 return false;
             }
@@ -662,7 +662,7 @@ pub(crate) mod tests {
     }
 
     fn window_ids(s: &Session) -> Vec<ItemKey> {
-        s.queue.lock().window.0.clone()
+        s.queue.lock().window.0.iter().map(|(id, _)| id.clone()).collect()
     }
 
     fn page(kind: OriginKind, id: &str) -> std::sync::Arc<nori_library::pages::PageQueue> {

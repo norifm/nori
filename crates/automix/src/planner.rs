@@ -10,6 +10,7 @@ use nori_model::{alog, ItemKey};
 use nori_player::automix::analysis::Analyzer;
 use nori_player::automix::beats::{needs_end, MixEnd};
 use nori_player::automix::flow;
+use nori_player::automix::plan::matches_duration;
 #[cfg(test)]
 use nori_player::automix::ANALYSIS_VERSION;
 use nori_player::engine::Plan;
@@ -26,6 +27,9 @@ const NOTES_KEPT: usize = 4;
 
 /// Reads the user's transition settings; None before they are open.
 pub type ReadSettings = Box<dyn Fn() -> Option<TransitionPrefs> + Send + Sync>;
+
+/// Current length in milliseconds, including songs that have left the play window. Zero if unknown.
+pub type ReadDuration = Box<dyn Fn(&ItemKey) -> i64 + Send + Sync>;
 
 struct Made {
     /// A transition handed over by another device has no local queue entries yet.
@@ -133,6 +137,7 @@ pub struct Planner {
     state: Mutex<State>,
     db: Arc<nori_db::Profile>,
     read_settings: ReadSettings,
+    read_duration: ReadDuration,
     /// The thread measurements are finished and stored on, never the audio thread. Started on first use.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     worker: OnceLock<Mutex<Sender<Finished>>>,
@@ -159,7 +164,11 @@ pub type Planned = Box<dyn Fn() + Send + Sync>;
 
 impl Planner {
     pub fn new(db: Arc<nori_db::Profile>, read_settings: ReadSettings) -> Arc<Planner> {
-        Arc::new(Planner { state: Mutex::new(State::new()), db, read_settings, worker: OnceLock::new(), planned: Mutex::new(None), measures: AtomicBool::new(true), beats_read: AtomicBool::new(nori_player::automix::beats::AVAILABLE), changed: Default::default(), mixing: Mutex::new(None) })
+        Self::with_durations(db, read_settings, Box::new(|_| 0))
+    }
+
+    pub fn with_durations(db: Arc<nori_db::Profile>, read_settings: ReadSettings, read_duration: ReadDuration) -> Arc<Planner> {
+        Arc::new(Planner { state: Mutex::new(State::new()), db, read_settings, read_duration, worker: OnceLock::new(), planned: Mutex::new(None), measures: AtomicBool::new(true), beats_read: AtomicBool::new(nori_player::automix::beats::AVAILABLE), changed: Default::default(), mixing: Mutex::new(None) })
     }
 
     /// Where plugins answer for AutoMix from now on.
@@ -350,9 +359,10 @@ impl Planner {
 
     /// Song `id`'s analysis with its lyrics' timings, from its source's rows.
     pub fn analysis(&self, id: &ItemKey) -> Option<nori_player::types::TrackAnalysis> {
+        let expected_ms = self.state.lock().duration_of(id);
         let db = self.db.rows(&id.source)?;
         let c = db.lock();
-        get_with_lyrics(&c, &id.id).ok().flatten()
+        get_with_lyrics(&c, &id.id).ok().flatten().filter(|a| matches_duration(a.duration_ms, expected_ms))
     }
 
     /// The settings a shuffled queue is arranged by ([`flow`]); None while songs are not mixed on the beat.
@@ -438,13 +448,13 @@ impl Planner {
 
     /// Whether `song_id` should be measured as it plays, and its length in ms (0 unknown) to size the measurement.
     pub fn wants_analysis(&self, song_id: &ItemKey) -> Option<u64> {
-        let duration = self.state.lock().duration_of(song_id).max(0) as u64;
+        let duration = self.state.lock().duration_of(song_id).max(0);
         if !self.measures() || !nori_model::analysable(&song_id.id) {
             return None;
         }
         let db = self.db.rows(&song_id.source)?;
-        let wanted = missing(&db.lock(), &[&song_id.id]).is_ok_and(|m| m == [true]);
-        wanted.then_some(duration)
+        let wanted = missing(&db.lock(), &[(&song_id.id, duration)]).is_ok_and(|m| m == [true]);
+        wanted.then_some(duration as u64)
     }
 
     /// Whether `song_id` may yet be measured as it plays: it is in the window and wants measuring.
@@ -498,7 +508,17 @@ impl Planner {
         };
         let (track, curve) = super::store::measure(&f.song_id.id, &features);
         let track = self.refined(&f.song_id, track);
-        let stored = super::store::put_finished(&db.lock(), track, &curve);
+        let stored = {
+            let c = db.lock();
+            // The queue may have replaced this recording while the measurement was finishing.
+            // The song may have left the play window before the worker got to it.
+            let registered_ms = (self.read_duration)(&f.song_id);
+            let current_ms = if registered_ms > 0 { registered_ms } else { self.state.lock().duration_of(&f.song_id) };
+            if !matches_duration(track.duration_ms, current_ms) {
+                return;
+            }
+            super::store::put_finished(&c, track, &curve, if current_ms > 0 { current_ms } else { expected_ms })
+        };
         let a = match stored {
             Ok(a) => a,
             Err(e) => {
@@ -599,6 +619,29 @@ mod tests {
         let kept = get(&db.lock(), "s").unwrap().unwrap();
         assert_eq!((kept.intro_grid_source, kept.intro_bpm), (GRID_NEURAL, 90.0));
         assert!(super::super::store::get_voice(&db.lock(), "s").unwrap().is_some());
+    }
+
+    #[test]
+    fn a_late_playback_measurement_cannot_replace_a_song_outside_the_window() {
+        use nori_player::automix::synth::Synth;
+        let db = Arc::new(Mutex::new(nori_db::open("", "t").unwrap()));
+        let profile = Arc::new(nori_db::Profile::default());
+        profile.set(&db);
+        let planner = Planner::with_durations(profile, Box::new(|| None), Box::new(|id| if *id == k("s") { 32_000 } else { 0 }));
+        let s = Synth { secs: 60.0, ..Synth::new(120.0) };
+        let pcm = s.render();
+        let finished = |secs: u32| {
+            let frames = secs * s.rate;
+            let mut analyzer = Analyzer::new(s.rate, u64::from(secs) * 1000);
+            analyzer.feed(&pcm[..frames as usize]);
+            Finished { song_id: k("s"), analyzer, frames: frames as u64, rate: s.rate }
+        };
+        let late = finished(60);
+        planner.finish(finished(32));
+        planner.finish(late);
+        let c = db.lock();
+        assert!(get(&c, "s").unwrap().unwrap().duration_ms.abs_diff(32_000) < 100);
+        assert!((super::super::store::get_voice(&c, "s").unwrap().unwrap().seconds() - 32.0).abs() < 0.5);
     }
 
     #[test]

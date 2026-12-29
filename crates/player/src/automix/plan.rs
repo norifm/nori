@@ -123,9 +123,14 @@ fn blank(kind: TransitionKind, out_start: i64, in_start: i64, duration: i64, rea
     }
 }
 
-/// An analysis only counts when it is sane and describes this file (same length within 3 s).
+/// A recording can change under the same id. An unknown length cannot tell two files apart.
+pub fn matches_duration(measured_ms: i64, expected_ms: i64) -> bool {
+    measured_ms <= 0 || crate::transitions::whole_song(measured_ms, expected_ms)
+}
+
+/// An analysis only counts when it is sane and describes this file.
 fn usable(a: Option<&TrackAnalysis>, duration_ms: i64) -> Option<&TrackAnalysis> {
-    a.filter(|a| sound(a) && (a.duration_ms <= 0 || duration_ms <= 0 || (a.duration_ms - duration_ms).abs() <= 3000))
+    a.filter(|a| sound(a) && matches_duration(a.duration_ms, duration_ms))
 }
 
 /// Whether the last 200 ms of one file and the first 200 ms of the next carry

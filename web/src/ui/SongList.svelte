@@ -10,6 +10,7 @@
   import { keyed } from "../state/shortcuts.svelte";
   import { player } from "../state/player.svelte";
   import { songMenu } from "../state/menus";
+  import { rowPlay, type SongRows } from "../state/songRows";
   import { sources } from "../state/sources.svelte";
   import { beside, pointer, ui, type Item } from "../state/ui.svelte";
   import type { Song } from "../state/types";
@@ -33,7 +34,7 @@
     one = false,
     libraryOnly = false,
     extra = () => [],
-  }: { songs: Song[]; kind?: string; id?: string; source?: string | null; numbered?: boolean; rows?: number[]; lines?: string[]; shown?: number; moved?: (from: number, to: number) => unknown; one?: boolean; libraryOnly?: boolean; extra?: (s: Song, i: number) => Item[] | Promise<Item[]> } = $props();
+  }: SongRows & { numbered?: boolean; rows?: number[]; lines?: string[]; shown?: number; moved?: (from: number, to: number) => unknown; libraryOnly?: boolean; extra?: (s: Song, i: number) => Item[] | Promise<Item[]> } = $props();
   const playingKey = $derived(player.song?.key);
   let all = $state(false);
   const at = $derived(rows ?? songs.map((_, i) => i));
@@ -42,17 +43,10 @@
   const shownAs = (s: Song) => ({ ...s, starred: seal(s) });
   const drawn = $derived(all || shown === undefined ? at : at.slice(0, shown));
   const near = new Near(() => drawn.length, "li:not(.gap)");
-  /** What a click on row `i` of `list` does, and its menu's Play: the list as it was when the menu opened. */
-  const play = (i: number, list = songs) => (one ? player.play([list[i]], 0, false, kind, id, source) : player.play(list, i, false, kind, id, source));
-  const menu = (e: MouseEvent, s: Song, i: number) => {
-    e.preventDefault();
-    const list = songs;
-    void songMenu(shownAs(s), pointer(e), { play: () => play(i, list), extra: extra(s, i) });
-  };
-  /** What the keys do to row `i` (shortcuts.svelte.ts): x plays from it, X shuffles the list, a and A queue it,
+  /** What the keys do to a row (shortcuts.svelte.ts): x plays from it, X shuffles the list, a and A queue it,
    * f seals it or not. */
-  const keysOf = (s: Song, i: number) => ({
-    play: () => play(i),
+  const keysOf = (s: Song, play: () => unknown) => ({
+    play,
     shuffle: one ? undefined : () => player.play(songs, 0, true, kind, id, source),
     queue: (next: boolean) => player.enqueue([s], next),
     star: () => !s.unsealed && library.change({ kind: "star", what: "song", id: s.id, source: s.source ?? undefined, on: !seal(s) }).then(() => player.refresh()),
@@ -70,9 +64,10 @@
     {#if p.gap}<li class="gap" aria-hidden="true" style:height={near.tall(p)}></li>{:else}
     {@const i = drawn[p.at]}
     {@const s = songs[i]}
+    {@const play = rowPlay(player, { songs, kind, id, source, one }, i)}
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-    <li inert={libraryOnly && !!s.isExternal} oncontextmenu={(e) => menu(e, s, i)} class:now={s.key === playingKey} data-row={moved ? "" : undefined} data-at={i} data-piece={p.at} aria-setsize={near.long ? drawn.length : undefined} aria-posinset={near.long ? p.at + 1 : undefined} use:keyed={keysOf(s, i)}>
-      <button class="play" onclick={() => void play(i)}>
+    <li inert={libraryOnly && !!s.isExternal} oncontextmenu={(e) => (e.preventDefault(), void songMenu(shownAs(s), pointer(e), { play, extra: extra(s, i) }))} class:now={s.key === playingKey} data-row={moved ? "" : undefined} data-at={i} data-piece={p.at} aria-setsize={near.long ? drawn.length : undefined} aria-posinset={near.long ? p.at + 1 : undefined} use:keyed={keysOf(s, play)}>
+      <button class="play" onclick={play}>
         {#if numbered}
           <span class="n">{#if s.key === playingKey}<span class="now-bars"><PlayingBars moving={player.advancing} w={14} h={13} /></span>{:else}{s.track || i + 1}{/if}</span>
         {:else}
@@ -84,7 +79,7 @@
       </button>
       <span class="seal">{#if seal(s)}<span class="starred" aria-label={W.favorite}><Icon name="sealed" /></span>{/if}</span>
       <span class="len">{W.time(s.duration * 1000)}</span>
-      <button class="more" aria-label={W.more} title={W.more} onclick={(e) => void songMenu(shownAs(s), beside(e), { play: () => play(i), extra: extra(s, i) })}><Icon name="more-horiz" /></button>
+      <button class="more" aria-label={W.more} title={W.more} onclick={(e) => void songMenu(shownAs(s), beside(e), { play, extra: extra(s, i) })}><Icon name="more-horiz" /></button>
       {#if moved}
         <button class="handle" data-handle aria-label={W.reorder} title={W.reorder} onkeydown={(e) => {
           if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;

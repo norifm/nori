@@ -5719,6 +5719,17 @@ component SongPopup inherits PopupWindow {
 
 component SongLine inherits ResultFace {
     in property <SongRow> song;
+    // A refresh can reuse this row for another source's song with the same ID.
+    in property <int> playlist-revision;
+    property <int> menu-revision;
+    changed playlist-revision => {
+        if song-menu.is-open && root.menu-revision != root.playlist-revision { song-menu.close(); }
+    }
+    function open-menu() {
+        root.menu-revision = root.playlist-revision;
+        root.lines = root.menu();
+        song-menu.show();
+    }
     in property <bool> movable;
     in property <bool> lifted;
     callback drag-event(PointerEvent, length);
@@ -5754,10 +5765,9 @@ component SongLine inherits ResultFace {
     changed menu-asked => {
         if root.picked {
             root.menu-x = 44px;
-            root.lines = root.menu();
             root.menu-y = root.height;
             root.menu-at = self.absolute-position.y + root.height;
-            song-menu.show();
+            root.open-menu();
         }
     }
     // A click plays it; a right press opens the song's menu where it was pressed, drawn as the app's own menus are.
@@ -5768,10 +5778,9 @@ component SongLine inherits ResultFace {
             if root.movable { root.drag-event(e, self.absolute-position.y + self.mouse-y); }
             if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
                 root.menu-x = self.mouse-x + Chrome.menu-flip(self.absolute-position.x + self.mouse-x, MenuShape.width);
-                root.lines = root.menu();
                 root.menu-y = self.mouse-y;
                 root.menu-at = self.absolute-position.y + self.mouse-y;
-                song-menu.show();
+                root.open-menu();
             }
         }
     }
@@ -5787,9 +5796,9 @@ component SongLine inherits ResultFace {
         line: root.song.album != "" ? root.song.artist + " · " + root.song.album : root.song.artist;
         source: root.song.source;
         lines <=> root.lines;
-        play => { root.play(); }
+        play => { if root.menu-revision == root.playlist-revision { root.play(); } }
         menu => { return root.menu(); }
-        act(kind, id) => { root.act(kind, id); }
+        act(kind, id) => { if root.menu-revision == root.playlist-revision { root.act(kind, id); } }
     }
     HorizontalLayout {
         padding-left: 8px;
@@ -18053,6 +18062,7 @@ export component AppWindow inherits Window {
                                         height: song-rows.row-h;
                                         if self.i >= 0 && self.i < root.page-songs.length: SongLine {
                                             width: parent.width;
+                                            playlist-revision: root.page-editable ? root.playlist-revision : 0;
                                             movable: root.page-reorderable;
                                             lifted: parent.held;
                                             drag-event(e, y) => { song-rows.drag(i, e, y); }
