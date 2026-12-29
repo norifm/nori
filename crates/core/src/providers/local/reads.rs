@@ -40,8 +40,10 @@ const PLAYED: &str = "JOIN (SELECT so.album_id AS a, max(s.last_played_ms) AS la
 
 /// `read`'s page from the index of `core`, whose profile reads `folders`; None for a read it has nothing for.
 pub(crate) fn page(core: &Core, read: Read, folders: &[String]) -> Result<Option<Page>> {
-    let c = core.db.lock();
-    let c = &*c;
+    core.read_index(|c| page_in(c, read, folders))
+}
+
+fn page_in(c: &Connection, read: Read, folders: &[String]) -> Result<Option<Page>> {
     let page = match read {
         Read::AlbumList { kind, size, offset, genre } => {
             let v = match (kind, genre) {
@@ -154,7 +156,7 @@ fn artist_albums(c: &Connection, id: &str) -> rusqlite::Result<Option<(Artist, V
 
 /// Artist `id`'s page without their songs on others' albums, which only a look at every song finds.
 pub(crate) fn artist_releases(core: &Core, id: &str) -> Result<Option<ArtistDetail>> {
-    Ok(artist_albums(&core.db.lock(), id)?.map(|(artist, own)| ArtistDetail::new(artist, own, Vec::new())))
+    core.read_index(|c| Ok(artist_albums(c, id)?.map(|(artist, own)| ArtistDetail::new(artist, own, Vec::new()))))
 }
 
 pub(crate) fn genres(c: &Connection, rows: &str) -> rusqlite::Result<Vec<Genre>> {

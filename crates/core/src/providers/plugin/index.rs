@@ -6,21 +6,41 @@ use std::collections::HashSet;
 use std::sync::atomic::Ordering;
 
 use nori_plugins::wit::library_index::Snapshot;
-use nori_plugins::Worker;
+use nori_plugins::{CallResult, Store, Worker};
 use parking_lot::RwLock;
 
 use super::{album, artist, song, stopped, Client, Core, NetError, NetResult, PluginProvider};
 use crate::providers::local::{SyncProgress, SyncUnit};
-use crate::providers::{LibraryState, STATE_CHECKED, SYNCED_ALBUMS, SYNCED_AT, SYNCED_DATES, SYNCED_FOLDERS, SYNCED_STATE};
+use crate::providers::{LibraryState, PLUGIN_SCOPE as SCOPE, STATE_CHECKED, SYNCED_ALBUMS, SYNCED_AT, SYNCED_DATES, SYNCED_FOLDERS, SYNCED_STATE};
 use crate::{db, IngestStats, SearchResult};
-
-const SCOPE: &str = "index.plugin_scope";
 
 #[derive(Default)]
 pub(super) struct Index {
-    pub scope: RwLock<Option<String>>,
+    // Only the worker changes the binding. A late rules reply cannot
+    // republish the previous identity's scope.
+    pub binding: RwLock<Binding>,
     pub progress: RwLock<Option<SyncProgress>>,
     syncing: futures_util::lock::Mutex<()>,
+}
+
+#[derive(Default)]
+pub(super) enum Binding {
+    #[default]
+    Pending,
+    Settled(Option<String>),
+}
+
+impl Index {
+    pub fn pending(&self) -> bool {
+        matches!(*self.binding.read(), Binding::Pending)
+    }
+
+    pub fn scope(&self) -> Option<String> {
+        match &*self.binding.read() {
+            Binding::Pending => None,
+            Binding::Settled(scope) => scope.clone(),
+        }
+    }
 }
 
 struct Reporting<'a>(&'a Index);
@@ -40,15 +60,8 @@ pub(super) fn state_of(s: &Snapshot) -> LibraryState {
     LibraryState::At { holds: format!("{} {} {} {}", s.songs, s.albums, s.artists, s.revision), scanned: String::new() }
 }
 
-/// Retire the index on the worker before a new identity can read it, even if
-/// the caller is dropped before it gets to refresh the profile's rules.
-pub(super) fn account_changed(core: &Core) {
-    core.forget_marks();
-    if core.provider().snapshot_index() {
-        if let Err(e) = bind(core, None) {
-            crate::alog::info(&format!("retiring the plugin library: {e}"));
-        }
-    }
+pub(super) fn scope(s: &mut Store, x: &nori_plugins::wit::Exports) -> CallResult<Option<String>> {
+    Ok(x.library_index().map(|i| i.call_scope(s)).transpose()?.flatten().filter(|key| !key.trim().is_empty()))
 }
 
 fn bind(core: &Core, scope: Option<&str>) -> crate::Result<()> {
@@ -71,11 +84,31 @@ fn bind(core: &Core, scope: Option<&str>) -> crate::Result<()> {
 }
 
 impl PluginProvider {
+    /// Retire the old identity before the worker takes its next call. The
+    /// caller may never resume to ask for rules, so leave a refresh pending.
+    pub(super) fn account_change(&self, client: &Client) -> impl FnOnce(&mut Store, &nori_plugins::wit::Exports) -> CallResult<()> {
+        let core = client.core.clone();
+        let index = self.index.clone();
+        move |s, x| {
+            core.forget_marks();
+            let Some(index) = index else { return Ok(()) };
+            *index.binding.write() = Binding::Pending;
+            let current = scope(s, x);
+            if let Err(e) = bind(&core, current.as_ref().ok().and_then(|key| key.as_deref())) {
+                crate::alog::info(&format!("retiring the plugin library: {e}"));
+            }
+            current.map(drop)
+        }
+    }
+
     pub(super) fn bind_index(&self, core: &Core) -> crate::Result<()> {
         match &self.index {
             // A cold worker has not answered yet. Keep the saved snapshot private until it does.
             Some(_) if self.rules.read().is_none() => Ok(()),
-            Some(index) => bind(core, index.scope.read().as_deref()),
+            Some(index) => match &*index.binding.read() {
+                Binding::Pending => Ok(()),
+                Binding::Settled(scope) => bind(core, scope.as_deref()),
+            },
             // A downgrade can remove the extension.
             None if core.kv_get(SCOPE).is_some() => bind(core, None),
             None => Ok(()),
@@ -105,7 +138,7 @@ impl PluginProvider {
         let core = &client.core;
         let worker = self.calls(client);
         let account = core.account_revision.load(Ordering::Acquire);
-        let scope = index.scope.read().clone().filter(|_| core.rules().indexed).ok_or_else(|| super::super::nowhere("library to sync"))?;
+        let scope = index.scope().filter(|_| core.rules().indexed).ok_or_else(|| super::super::nowhere("library to sync"))?;
         let previous = {
             let c = core.db.lock();
             // The change check ran before this walk. If the future gets dropped,
@@ -317,6 +350,80 @@ mod tests {
         assert_eq!(block_on(c.sync_library()).unwrap().songs, 0);
         assert!(c.core.index_whole());
         assert_eq!(hits("river"), 0);
+    }
+
+    #[test]
+    fn a_live_client_cannot_read_the_replacement_accounts_snapshot() {
+        let dir = TempDir::new("plugin-replacement");
+        let (kinds, db) = library(&dir);
+        let ada = open(&kinds, &db, "ada", false);
+        block_on(ada.sync_library()).unwrap();
+        let offline = Arc::new(Fake::default());
+        *offline.offline.lock() = true;
+        let ada = Client::new(ada.core.clone(), offline, Default::default());
+        let group = Core::new(db.clone(), "group".into(), Default::default()).unwrap();
+        group.configure_profile(SavedServer { id: "group".into(), kind: ServerKind::Group, ..Default::default() }).unwrap();
+        group.source_added("p".into(), ada.clone()).unwrap();
+        // A second indexed member on the same file enables the shared search.
+        let other = Core::new(db.clone(), "other".into(), Default::default()).unwrap();
+        other.set_rules(crate::browse::profile_rules(false));
+        group.source_added("other".into(), Client::new(other, Arc::new(Fake::default()), Default::default())).unwrap();
+        assert_eq!(group.local_search("brook".into(), 5).unwrap().songs.len(), 1);
+        let bea = open(&kinds, &db, "bea", false);
+        bea.core.configure_profile(profile("bea", "edited")).unwrap();
+        block_on(bea.sync_library()).unwrap();
+        assert_eq!(bea.core.local_search("river".into(), 5).unwrap().songs.len(), 1);
+
+        let hits = |core: &Core| core.local_search("river".into(), 5).unwrap().songs.len();
+        let search = Read::Search { query: "river".into(), songs: 10, albums: 0, artists: 0 };
+        let Page::Found { v } = block_on(ada.read_now(search)).unwrap() else { panic!("search") };
+        assert_eq!((hits(&ada.core), hits(&group), v.songs.len()), (0, 0, 0));
+        assert!(!ada.core.index_whole());
+        assert_eq!(ada.core.index_size().unwrap().songs, 0);
+        assert!(block_on(ada.songs_listed("title".into(), false, false, 0, 0, 0)).unwrap().songs.is_empty());
+        assert!(group.songs_page("title".into(), false, false, 0, 0, 0).unwrap().songs.is_empty());
+        assert!(ada.indexed_page(&Read::AlbumById { id: "album".into() }).unwrap().is_none());
+        assert!(ada.core.indexed_song("a").is_none());
+        assert!(group.albums_indexed(crate::browse::AlbumSort::ByName, false, 0, 5).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_dropped_identity_switch_can_sync_the_new_channel() {
+        use futures_util::FutureExt;
+        let dir = TempDir::new("plugin-switch");
+        let (kinds, db) = library(&dir);
+        let c = open(&kinds, &db, "ada", false);
+        block_on(c.sync_library()).unwrap();
+        let worker = kinds.plugins.as_ref().unwrap().worker(FIXTURE).unwrap();
+        let (release, held) = std::sync::mpsc::channel();
+        worker.post(move |_, _| { let _ = held.recv_timeout(nori_testdir::STUCK); Ok(()) });
+        {
+            let mut choose = std::pin::pin!(c.choose_identity(1));
+            assert!(choose.as_mut().now_or_never().is_none());
+            release.send(()).unwrap();
+            block_on(worker.call(|_, _| Ok(()))).unwrap();
+            // The worker has switched. Drop the caller before it can ask for rules.
+        }
+        assert!(!c.core.index_synced());
+        assert!(c.core.local_search("brook".into(), 5).unwrap().songs.is_empty());
+        assert!(block_on(c.sync_due()));
+        block_on(c.sync_library()).unwrap();
+        assert!(c.core.index_whole());
+    }
+
+    #[test]
+    fn choosing_the_current_identity_and_renewing_sign_in_keep_the_snapshot() {
+        let dir = TempDir::new("plugin-same-account");
+        let (kinds, db) = library(&dir);
+        let c = open(&kinds, &db, "ada", false);
+        block_on(c.sync_library()).unwrap();
+        let marker = c.core.kv_get(SYNCED_STATE).unwrap();
+        block_on(c.choose_identity(0)).unwrap();
+        assert_eq!(c.core.kv_get(SYNCED_STATE).as_ref(), Some(&marker));
+        // The fixture accepts this answer without changing its library scope.
+        assert!(matches!(block_on(c.sign_in("another account".into())), crate::providers::SignInResult::SignedIn { .. }));
+        assert_eq!(c.core.kv_get(SYNCED_STATE).as_ref(), Some(&marker));
+        assert_eq!(c.core.local_search("brook".into(), 5).unwrap().songs.len(), 1);
     }
 
     #[test]

@@ -53,7 +53,7 @@ fn address(profile: &str) -> String {
 pub(crate) struct PluginProvider {
     id: String,
     worker: Worker,
-    index: Option<index::Index>,
+    index: Option<Arc<index::Index>>,
     /// The plugin as it serves the profile open ([`Worker::serving`]): one instance serves every profile
     /// of its kind.
     serves: Arc<RwLock<Worker>>,
@@ -88,7 +88,7 @@ impl PluginProvider {
             Some(nori_plugins::SignInCopy::Copied) => SignInCopy::Copied,
             Some(nori_plugins::SignInCopy::EachDevice) | None => SignInCopy::EachDevice,
         };
-        let index = manifest.as_ref().filter(|m| m.extends("library-index")).map(|_| index::Index::default());
+        let index = manifest.as_ref().filter(|m| m.extends("library-index")).map(|_| Arc::default());
         let (cover_sizes, song_link) = manifest.map(|m| (m.cover_sizes.clone(), m.song_link.clone())).unwrap_or_default();
         let serves = Arc::new(RwLock::new(worker.clone()));
         Some(PluginProvider { id: id.to_string(), worker, index, serves, rules: RwLock::new(None), open: Arc::default(), account: RwLock::new(AccountState::SignedOut), needs_account: AtomicBool::default(), settling: Default::default(), reminds: RwLock::new(false), unkept: RwLock::default(), cover_sizes, song_link, sign_in_copy })
@@ -119,13 +119,18 @@ impl PluginProvider {
     /// and kept.
     async fn asked_rules(&self, serving: Worker, profile: &SavedServer, guest: bool) -> ProfileRules {
         let p = profile_of(profile);
+        let index = self.index.clone();
         let asked = serving.call(move |s, x| {
             let rules = x.nori_plugin_provider().call_rules(&mut *s, &p, guest)?;
             let account = x.nori_plugin_provider().call_account(&mut *s)?;
-            let scope = if guest || matches!(account, Some(w::AccountState::SignedOut)) { None } else { x.library_index().map(|i| i.call_scope(&mut *s)).transpose()?.flatten() };
-            Ok((rules, account, scope, x.nori_plugin_provider().call_reminds(s)?))
+            let reminds = x.nori_plugin_provider().call_reminds(&mut *s)?;
+            if let Some(index) = index {
+                let scope = if guest || matches!(account, Some(w::AccountState::SignedOut)) { None } else { index::scope(s, x)? };
+                *index.binding.write() = index::Binding::Settled(scope);
+            }
+            Ok((rules, account, reminds))
         });
-        let Some((said, account, scope, reminds)) = asked.await else {
+        let Some((said, account, reminds)) = asked.await else {
             // A worker that failed to start gave us no answer. Keep the last known
             // account and let rules_settled ask again on a cold open.
             return self.rules.read().as_ref().map(|(r, _)| r.clone()).unwrap_or_else(|| self.shown_rules(None, guest));
@@ -142,11 +147,7 @@ impl PluginProvider {
         self.unkept.write().clear();
         let ahead = said.as_ref().and_then(|r| r.ahead).map(|a| a as usize);
         let mut rules = self.shown_rules(said, guest);
-        if let Some(index) = &self.index {
-            let scope = scope.filter(|key| !key.trim().is_empty());
-            rules.indexed = scope.is_some();
-            *index.scope.write() = scope;
-        }
+        rules.indexed = self.index.as_ref().is_some_and(|i| i.scope().is_some());
         *self.rules.write() = Some((rules.clone(), ahead));
         rules
     }
@@ -469,7 +470,7 @@ impl Provider for PluginProvider {
     }
 
     async fn rules_settled(&self, client: &Client) -> bool {
-        if self.rules.read().is_some() {
+        if self.rules.read().is_some() && !self.index.as_ref().is_some_and(|i| i.pending()) {
             return false;
         }
         let before = client.core.rules();
@@ -506,9 +507,13 @@ impl Provider for PluginProvider {
         self.index.is_some()
     }
 
+    fn snapshot_account(&self) -> Option<(String, String)> {
+        Some((format!("plugin:{}", self.id), self.index.as_ref()?.scope()?))
+    }
+
     async fn library_state(&self, client: &Client) -> NetResult<Option<super::LibraryState>> {
         let Some(index) = &self.index else { return Ok(None) };
-        let Some(scope) = index.scope.read().clone() else { return Ok(None) };
+        let Some(scope) = index.scope() else { return Ok(None) };
         let state = self.snapshot(client, &self.calls(client), scope).await?;
         Ok(Some(index::state_of(&state)))
     }
@@ -582,11 +587,10 @@ impl Provider for PluginProvider {
     }
 
     async fn sign_in(&self, client: &Client, answer: String) -> SignInResult {
-        let core = client.core.clone();
+        let changed = self.account_change(client);
         let said = self.calls(client).call(move |s, x| {
-            let said = x.nori_plugin_provider().call_sign_in(s, &answer)?;
-            // Retire the old account on the worker, before its next queued write.
-            if matches!(said, Some(w::SignInResult::SignedIn(_))) { index::account_changed(&core); }
+            let said = x.nori_plugin_provider().call_sign_in(&mut *s, &answer)?;
+            if matches!(said, Some(w::SignInResult::SignedIn(_))) { changed(s, x)?; }
             Ok(said)
         }).await.flatten();
         self.signed_in(client, said).await
@@ -600,10 +604,10 @@ impl Provider for PluginProvider {
 
     async fn check_code(&self, client: &Client, code: &StartedCode) -> CodeCheck {
         let c = w::SignInCode { code: code.shown.code.clone(), url: code.shown.url.clone(), every: code.every.as_secs() as u32, lasts: code.lasts.map(|l| l.as_secs() as u32), state: code.state.clone() };
-        let core = client.core.clone();
+        let changed = self.account_change(client);
         let checked = self.calls(client).call(move |s, x| {
-            let checked = x.nori_plugin_provider().call_check_code(s, &c)?;
-            if matches!(checked, Some(w::CodeCheck::Done(w::SignInResult::SignedIn(_)))) { index::account_changed(&core); }
+            let checked = x.nori_plugin_provider().call_check_code(&mut *s, &c)?;
+            if matches!(checked, Some(w::CodeCheck::Done(w::SignInResult::SignedIn(_)))) { changed(s, x)?; }
             Ok(checked)
         }).await.flatten();
         match checked {
@@ -615,11 +619,10 @@ impl Provider for PluginProvider {
     }
 
     fn sign_out(&self, client: &Client) {
-        let core = client.core.clone();
+        let changed = self.account_change(client);
         block_on(self.calls(client).call(move |s, x| {
-            x.nori_plugin_provider().call_sign_out(s)?;
-            index::account_changed(&core);
-            Ok(())
+            x.nori_plugin_provider().call_sign_out(&mut *s)?;
+            changed(s, x)
         }));
         block_on(self.rules_again(client));
     }
@@ -668,12 +671,10 @@ impl Provider for PluginProvider {
     }
 
     async fn choose_identity(&self, client: &Client, index: u32) -> NetResult<()> {
-        let core = client.core.clone();
+        let changed = self.account_change(client);
         let said = self.calls(client).call(move |s, x| {
-            let said = x.nori_plugin_provider().call_choose_identity(s, index)?;
-            // Retire the old identity before the worker takes its next call,
-            // even if the caller is still waiting for the refreshed rules.
-            if said.is_ok() { index::account_changed(&core); }
+            let said = x.nori_plugin_provider().call_choose_identity(&mut *s, index)?;
+            if said.is_ok() { changed(s, x)?; }
             Ok(said)
         }).await.ok_or_else(stopped)?;
         self.heard(client, said).await?;
