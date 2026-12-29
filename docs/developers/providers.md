@@ -192,7 +192,9 @@ doesn't show, such as a corrected song title or a song's rating. A pull to refre
 and a song that would not play always read the whole library.
 
 gonic provides a count and dates albums by file creation or modification
-time. A move on the same disk can change gonic IDs without changing either signal. Using the last
+time. A move on the same disk can change gonic IDs without changing either signal. When a
+Subsonic server omits the scan timestamp, nori checks for those changes with a full sync once
+a day on an unmetered connection. Using the last
 `search3` result as an additional signal would trigger unnecessary syncs because servers don't
 guarantee stable ordering. [Local profiles](#local-files) rescan files separately.
 

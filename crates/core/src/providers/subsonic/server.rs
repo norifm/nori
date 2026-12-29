@@ -787,7 +787,7 @@ impl Client {
 
     /// The server's library now: its scan status, and the newest album. gonic dates an album by its
     /// files' creation, so files copied in or moved from another disk make a new newest album where the
-    /// count of songs stays the same; a folder moved within one disk keeps its date and goes unseen.
+    /// count of songs stays the same; a move on the same disk can go unseen until the daily walk.
     pub(crate) async fn subsonic_library_state(&self) -> NetResult<(LibraryState, Option<u32>)> {
         let Some((scan, songs)) = wire::scan_summary(&self.fetch("getScanStatus", Vec::new()).await?)? else { return Ok((LibraryState::Scanning, None)) };
         let newest = wire::newest_album(&self.fetch("getAlbumList2", pairs(&[("type", "newest".into()), ("size", "1".into())])).await?)?;
@@ -2399,6 +2399,9 @@ mod tests {
         later();
         assert!(block(c.sync_due()), "a song more");
         c.core.kv_put("index.synced_at", "1");
+        now(1, "monday", "al");
+        later();
+        assert!(!block(c.sync_due()), "the same scan timestamp still rules out a change");
         now(1, "tuesday", "al");
         later();
         assert!(block(c.sync_due()), "once a day all the same");
@@ -2552,6 +2555,33 @@ mod tests {
         assert!(c.core.local_search("removed".into(), 10).unwrap().songs.is_empty());
         library_now(&fake, "newest");
         assert!(!block(c.sync_asked()), "a complete walk can use the server summary again");
+    }
+
+    #[test]
+    fn a_move_without_a_scan_timestamp_is_found_on_the_daily_walk() {
+        let (c, fake) = client(NetProfile { url: "h".into(), music_folder_ids: vec!["1".into(), "2".into()], ..Default::default() });
+        let page = |id: &str| {
+            library_now(&fake, "newest");
+            fake.answer(&format!(r#"{{"subsonic-response":{{"status":"ok","type":"gonic","searchResult3":{{"song":[{{"id":"a","title":"Kept"}},{{"id":"{id}","title":"Moved"}}]}}}}}}"#));
+            fake.answer(EMPTY_PAGE);
+        };
+        page("old");
+        block(c.sync_library()).unwrap();
+        library_now(&fake, "newest");
+        assert!(!block(c.sync_due()), "a recent walk still counts");
+
+        c.core.kv_put("index.synced_at", "1");
+        crate::db::kv_delete(&c.core.db.lock(), "index.state_checked_ms").unwrap();
+        *fake.metered.lock() = true;
+        assert!(!block(c.sync_due()));
+        *fake.metered.lock() = false;
+        library_now(&fake, "newest");
+        assert!(block(c.sync_due()));
+        page("new");
+        block(c.sync_automatic(false)).unwrap();
+        let moved = c.core.local_search("Moved".into(), 10).unwrap().songs;
+        assert_eq!(moved.len(), 1);
+        assert_eq!(moved[0].id, "new");
     }
 
     /// A page lost on its way is asked for again, a few times; what another try would not change is not.
