@@ -3,6 +3,7 @@
 //! on screen: changed elsewhere, or by an edit still on its way. So an edit is kept as what was meant, and
 //! worked out against the server's own list just before it is sent, also when it waited for the network.
 
+use nori_remote::wire::PlaylistRow;
 use serde::{Deserialize, Serialize};
 
 use super::server::request;
@@ -31,6 +32,10 @@ pub(crate) struct RowEdit {
 struct Place {
     after: Option<(String, u32)>,
     at: u32,
+    /// Orders before and after a move whose reply was lost. Crossing another copy
+    /// changes which row the original occurrence number identifies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sent_order: Option<(u64, u64)>,
 }
 
 /// Row `at` of `ids` as its song and which of that song's rows it is.
@@ -55,14 +60,44 @@ impl RowEdit {
         let to = to.map(|at| {
             let mut others = ids.to_vec();
             others.remove(from);
-            Place { after: (at as usize).checked_sub(1).map(|before| nth(&others, before)), at }
+            Place { after: (at as usize).checked_sub(1).map(|before| nth(&others, before)), at, sent_order: None }
         });
         Some(RowEdit { song, nth: n, of, to })
     }
 
+    pub(crate) fn remember_move(&mut self, ids: &[String], from: u32, to: u32) {
+        let Some(place) = &mut self.to else { return };
+        let (from, to) = (from as usize, to as usize);
+        let crossed = if from < to { &ids[from + 1..=to] } else { &ids[to..from] };
+        if crossed.contains(&self.song) {
+            let mut moved: Vec<_> = ids.iter().map(String::as_str).collect();
+            let before = PlaylistRow::order(moved.iter().copied());
+            crate::menus::move_row(&mut moved, from, to);
+            place.sent_order = Some((before, PlaylistRow::order(moved.into_iter())));
+        }
+    }
+
+    /// Only retry against the order we actually saw. A third order leaves the copy ambiguous.
+    pub(crate) fn checked(&self, ids: &[String]) -> NetResult<Option<(u32, Option<u32>)>> {
+        if let Some((before, after)) = self.to.as_ref().and_then(|p| p.sent_order) {
+            let order = PlaylistRow::order(ids.iter().map(String::as_str));
+            if order == after {
+                return Ok(None);
+            }
+            if order != before {
+                return Err(NetError::PlaylistChanged);
+            }
+        }
+        Ok(self.locate(ids))
+    }
+
+    pub(crate) fn within(&self, ids: &[String]) -> Option<(u32, Option<u32>)> {
+        self.checked(ids).ok().flatten()
+    }
+
     /// The same change in the list as it is now, `ids`: the row, and the one it moves to. None once there is
     /// nothing left to do: the song is not there, or has a row less than when it was to be taken out.
-    pub(crate) fn within(&self, ids: &[String]) -> Option<(u32, Option<u32>)> {
+    fn locate(&self, ids: &[String]) -> Option<(u32, Option<u32>)> {
         let from = row_of(ids, &self.song, self.nth)?;
         let Some(place) = &self.to else {
             let left = ids.iter().filter(|id| **id == self.song).count() as u32;
@@ -98,7 +133,7 @@ fn rows_out(edits: &[RowEdit], ids: &[String]) -> Vec<(usize, RowEdit)> {
 }
 
 /// The playlist and row a queued [`ROW`] keeps.
-fn kept_params(id: &str, edit: &RowEdit) -> Vec<(String, String)> {
+pub(crate) fn kept_params(id: &str, edit: &RowEdit) -> Vec<(String, String)> {
     vec![("playlistId".to_string(), id.to_string()), ("row".to_string(), serde_json::to_string(edit).expect("a plain record"))]
 }
 
@@ -206,11 +241,11 @@ impl Client {
 
     /// Sends or queues one edit, with [`Client::row_edits`] held.
     async fn row_changed(&self, id: &str, edit: &RowEdit) -> NetResult<()> {
-        let params = kept_params(id, edit);
+        let mut params = kept_params(id, edit);
         if !self.core.provider().subsonic_api() || self.core.pending_any()? {
             return self.queue_behind(ROW, &params).await;
         }
-        match self.row_sent(&params).await {
+        match self.row_sent(&mut params).await {
             // Sent again, it finds out whether the first was taken.
             Err(e) if self.outcome_of(&e).await != Outcome::Refused => {
                 self.core.pending_add(ROW, &params)?;
@@ -228,20 +263,29 @@ impl Client {
     }
 
     /// Sends the edit of a queued [`ROW`], worked out against the server's list now; nothing when it has it.
-    pub(super) async fn row_sent(&self, params: &[(String, String)]) -> NetResult<()> {
-        let Some((id, edit)) = parsed(params) else { return Ok(()) };
+    /// If a replacement may have arrived, keep its order in `queued` for the next try.
+    pub(super) async fn row_sent(&self, queued: &mut Vec<(String, String)>) -> NetResult<()> {
+        let Some((id, mut edit)) = parsed(queued) else { return Ok(()) };
         let ids = self.server_rows(&id).await?;
-        let write = match edit.within(&ids) {
+        let write = match edit.checked(&ids)? {
             None => return Ok(()),
-            Some((index, None)) => Write::RemoveFromPlaylist { id, index: index as i32 },
-            Some((from, Some(to))) => match crate::menus::playlist_move_write(id, ids, from, to) {
-                Some(w) => w,
-                None => return Ok(()),
-            },
+            Some((index, None)) => Write::RemoveFromPlaylist { id: id.clone(), index: index as i32 },
+            Some((from, Some(to))) => {
+                edit.remember_move(&ids, from, to);
+                let Some(write) = crate::menus::playlist_move_write(id.clone(), ids, from, to) else { return Ok(()) };
+                write
+            }
         };
-        let repeatable = write.repeatable();
+        // A second address can fail to connect after the first applied a move.
+        // Recheck the order before retrying a move across another copy.
+        let repeatable = write.repeatable() && edit.to.as_ref().is_none_or(|p| p.sent_order.is_none());
         let (endpoint, params) = request(write).expect("a playlist's change");
-        self.write_status(endpoint, &params, self.send(endpoint, params.clone(), repeatable, 0).await)
+        let sent = self.write_status(endpoint, &params, self.send(endpoint, params.clone(), repeatable, 0).await);
+        // Even a protocol error can be queued if the follow-up ping fails.
+        if matches!(&sent, Err(e) if !e.nothing_sent()) {
+            *queued = kept_params(&id, &edit);
+        }
+        sent
     }
 
     /// The songs of playlist `id` as the server has them, without the edits still waiting here.
@@ -335,6 +379,13 @@ mod tests {
         assert_eq!(made("abcd", 3, Some(0), "xabcd"), "dxabc");
         assert_eq!(made("abcd", 0, Some(2), "abd"), "bda", "its new neighbor went: its old place");
         assert_eq!(made("abcd", 0, Some(2), "bcad"), "bcad", "moved already");
+        let mut reverse = RowEdit::new(&ids("baca"), 3, Some(0)).unwrap();
+        reverse.remember_move(&ids("baca"), 3, 0);
+        assert_eq!(reverse.within(&ids("abac")), None, "moved past another copy already");
+        assert!(matches!(reverse.checked(&ids("abacx")), Err(NetError::PlaylistChanged)));
+        assert_eq!(reverse.within(&ids("abacx")), None, "a later edit must not move another copy");
+        assert_eq!(reverse.within(&ids("baca")), Some((3, Some(0))));
+        assert_eq!(made("baca", 3, Some(0), "baxca"), "abaxc", "another copy stays after the insertion");
         assert_eq!(RowEdit::new(&ids("ab"), 2, None), None);
         assert_eq!(RowEdit::new(&ids("ab"), 0, Some(2)), None);
     }
@@ -383,6 +434,66 @@ mod tests {
         fake.answer(OK);
         change(&c, PlaylistChange::Move { songs: ids("abcd"), from: 0, to: 2 });
         assert_eq!(wrote(&fake), ["songId=b&songId=c&songId=a&songId=d&songId=x&songId=y"]);
+    }
+
+    #[test]
+    fn a_bad_reply_and_a_failed_ping_do_not_lose_the_move_order() {
+        let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+        fake.answer(&list("abac"));
+        fake.fail(FailureKind::Other);
+        fake.fail(FailureKind::Connect);
+        check_uncertain_move(&c, &fake);
+    }
+
+    #[test]
+    fn an_unreachable_second_address_cannot_hide_a_lost_move_reply() {
+        let (c, fake) = client(crate::client::tests::two_addresses());
+        fake.answer(&list("abac"));
+        fake.fail(FailureKind::Timeout);
+        fake.fail(FailureKind::Timeout);
+        fake.fail(FailureKind::Connect);
+        check_uncertain_move(&c, &fake);
+    }
+
+    fn check_uncertain_move(c: &Arc<Client>, fake: &Fake) {
+        change(c, PlaylistChange::Move { songs: ids("abac"), from: 0, to: 3 });
+        assert_eq!(c.unsent().unwrap().waiting, 1);
+        let mut preview = ids("baca");
+        assert!(c.core.rows_edited("p", &mut preview, String::as_str));
+        assert_eq!(preview, ids("baca"), "the first move already landed");
+        let before = fake.asked().len();
+        fake.route("getPlaylist", &list("baca"));
+        block(c.flush_pending()).unwrap();
+        assert_eq!(c.unsent().unwrap().waiting, 0);
+        assert_eq!(fake.asked().len(), before + 1, "only read the playlist");
+    }
+
+    #[test]
+    fn a_lost_move_reply_does_not_move_the_other_copy() {
+        for offline in [false, true] {
+            for (now, writes) in [("xbacda", 1), ("xabacd", 2)] {
+                let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+                if offline {
+                    fake.fail(FailureKind::Connect);
+                }
+                // Another device added x before the first replacement reached the server.
+                fake.answer(&list("xabacd"));
+                fake.fail(FailureKind::Timeout);
+                change(&c, PlaylistChange::Move { songs: ids("abacd"), from: 0, to: 4 });
+                if offline {
+                    block(c.flush_pending()).unwrap();
+                }
+                assert_eq!(c.unsent().unwrap().waiting, 1);
+                let mut preview = ids(now);
+                assert!(c.core.rows_edited("p", &mut preview, String::as_str));
+                assert_eq!(preview, ids("xbacda"));
+                fake.answer(&list(now));
+                fake.answer(OK);
+                block(c.flush_pending()).unwrap();
+                assert_eq!(wrote(&fake), vec!["songId=x&songId=b&songId=a&songId=c&songId=d&songId=a"; writes]);
+                assert!(!c.core.pending_any().unwrap());
+            }
+        }
     }
 
     #[test]

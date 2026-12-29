@@ -152,7 +152,7 @@ pub trait Provider: Send + Sync {
     }
 
     /// Sends a queued change in this provider's format. Subsonic handles its own native requests.
-    async fn send_pending(&self, _client: &Client, _endpoint: &str, _params: &[(String, String)]) -> NetResult<()> {
+    async fn send_pending(&self, _client: &Client, _endpoint: &str, _params: &mut Vec<(String, String)>) -> NetResult<()> {
         Err(nowhere("queued write"))
     }
 

@@ -93,11 +93,15 @@ impl Jellyfin {
         Ok(())
     }
 
-    pub(super) async fn retry_change(&self, client: &Client, endpoint: &str, params: &[(String, String)]) -> NetResult<()> {
-        match (endpoint, params) {
+    pub(super) async fn retry_change(&self, client: &Client, endpoint: &str, params: &mut Vec<(String, String)>) -> NetResult<()> {
+        match (endpoint, params.as_slice()) {
             (rows::ROW, _) => {
-                let (id, edit) = rows::parsed(params).ok_or(NetError::PlaylistChanged)?;
-                self.edit_row(client, &id, Row::Edit(edit)).await.map_err(playlist_error)
+                let (id, mut edit) = rows::parsed(params).ok_or(NetError::PlaylistChanged)?;
+                let sent = self.edit_row(client, &id, Row::Edit(&mut edit)).await.map_err(playlist_error);
+                if matches!(&sent, Err(e) if !e.nothing_sent() && e.outcome() != Outcome::Refused) {
+                    *params = rows::kept_params(&id, &edit);
+                }
+                sent
             }
             (DELETE_PLAYLIST, [(key, id)]) if key == "id" => {
                 // DELETE Items also deletes media files. Verify it really is a playlist before
@@ -170,7 +174,7 @@ impl Jellyfin {
         Ok(())
     }
 
-    async fn edit_row(&self, client: &Client, id: &str, row: Row) -> NetResult<()> {
+    async fn edit_row(&self, client: &Client, id: &str, row: Row<'_>) -> NetResult<()> {
         let session = self.write_session()?;
         let items = self.playlist_items(client, id).await?;
         self.same_session(&session)?;
@@ -178,9 +182,9 @@ impl Jellyfin {
             return Err(NetError::PlaylistReadOnly);
         }
         let mut ids: Vec<_> = items.iter().map(|item| item.id.clone()).collect();
-        let (from, to) = match row {
-            Row::Index(index) => (index, None),
-            Row::Edit(edit) => match edit.within(&ids) {
+        let (from, to) = match &row {
+            Row::Index(index) => (*index, None),
+            Row::Edit(edit) => match edit.checked(&ids)? {
                 Some(change) => change,
                 None => return Ok(()),
             },
@@ -197,12 +201,18 @@ impl Jellyfin {
             if all.item_ids != ids {
                 return Err(NetError::PlaylistChanged);
             }
+            if let (Row::Edit(edit), Some(to)) = (row, to) {
+                edit.remember_move(&ids, from as u32, to);
+            }
             let moved = ids.remove(from);
             if let Some(to) = to {
                 ids.insert(to as usize, moved);
             }
             self.send(client, Post, &path, &[], Some(json!({"Ids":ids}))).await?;
         } else if let Some(to) = to {
+            if let Row::Edit(edit) = row {
+                edit.remember_move(&ids, from as u32, to);
+            }
             self.send(client, Post, &format!("{path}/Items/{}/Move/{to}", segment(entry)), &[], None).await?;
         } else {
             self.send(client, Delete, &format!("{path}/Items"), &[("entryIds", entry.into())], None).await?;
@@ -259,9 +269,9 @@ impl Jellyfin {
     }
 }
 
-enum Row {
+enum Row<'a> {
     Index(u32),
-    Edit(RowEdit),
+    Edit(&'a mut RowEdit),
 }
 
 fn repeatable(write: &Write) -> bool {
@@ -323,6 +333,27 @@ mod tests {
         assert_eq!(write.method, Some(Post));
         assert!(write.url.ends_with("/Playlists/p"));
         assert_eq!(write.json, Some(json!({"Ids":["b","a"]}).to_string()));
+    }
+
+    #[test]
+    fn a_lost_move_reply_does_not_move_the_other_copy_on_retry() {
+        let (c, fake) = logged_in();
+        let songs = ["a", "b", "a", "c"].map(String::from).to_vec();
+        fake.answer(&entries(&[("a", "a"), ("b", "b"), ("a", "a"), ("c", "c")]));
+        fake.answer(r#"{"ItemIds":["a","b","a","c"]}"#);
+        fake.fail(FailureKind::Timeout);
+        block(c.clone().playlist_change(playlist(), PlaylistChange::Move { songs, from: 0, to: 3 })).unwrap();
+        assert_eq!(c.unsent().unwrap().waiting, 1);
+        assert_eq!(fake.sent.lock()[2].json, Some(json!({"Ids":["b","a","c","a"]}).to_string()));
+
+        // The replacement landed. The first occurrence is now the copy that stayed put.
+        fake.answer(&entries(&[("b", "b"), ("a", "a"), ("c", "c"), ("a", "a")]));
+        block(c.flush_pending()).unwrap();
+        assert_eq!(c.unsent().unwrap().waiting, 0);
+        let sent = fake.sent.lock();
+        assert_eq!(sent.len(), 4);
+        assert_eq!(sent[3].method, Some(Get));
+        assert!(sent[3].url.contains("/Playlists/p/Items?"));
     }
 
     #[test]
