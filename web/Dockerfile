@@ -12,7 +12,9 @@ ARG TARGETARCH
 # With --target below, only the relay gets this, not the macros that run during the build.
 ENV RUSTFLAGS="-C linker=rust-lld"
 RUN apk add --no-cache musl-dev clang llvm
-ENV TARGET_CC=clang TARGET_AR=llvm-ar TARGET_CFLAGS="-ffreestanding"
+# Not TARGET_CC: cc ignores it when the target is the builder's own and takes Alpine's gcc, whose compressed
+# debug info the x86-64 rust-lld cannot read.
+ENV CC=clang AR=llvm-ar CFLAGS="-ffreestanding"
 WORKDIR /src
 ADD --checksum=sha256:2887c0b247f0a09221be294dc30f32668dad29024b5be875d6d3cfcb8c7d17f6 \
     https://codeload.github.com/norifm/nori-sync/tar.gz/c039403301acc3f870afab3b5039a685696dd9a5 /tmp/relay.tar.gz
