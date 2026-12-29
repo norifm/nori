@@ -188,6 +188,49 @@ internal class DownloadCards<T : Any>(private val open: (File) -> T, private val
     }
 }
 
+/** CacheDataSource would store an empty resume's offset as the song's length, hiding the
+ * missing tail from both the file check and the next retry. Check each network open first. */
+@UnstableApi
+internal class DownloadResponse {
+    private var needsBytes = false
+
+    fun opened(position: Long, requested: Long, status: Int, available: Long) {
+        // For an open-ended probe OkHttpDataSource accepts 416 only at the exact end,
+        // and a 200 that ignored Range has already supplied the entire skipped prefix.
+        val probe = position > 0 && requested == C.LENGTH_UNSET.toLong()
+        needsBytes = !(probe && available <= 0 && (status == 416 || status == 200))
+        if (needsBytes && available == 0L) throw IOException("Empty download response")
+    }
+
+    fun read(count: Int) {
+        if (needsBytes && count == C.RESULT_END_OF_INPUT) throw IOException("Empty download response")
+        if (count > 0) needsBytes = false
+    }
+}
+
+/** Media3 can finish an empty HTTP response without writing a single file. */
+@UnstableApi
+internal fun Cache.downloadSpans(key: String): Set<CacheSpan> {
+    val spans = getCachedSpans(key)
+    if (spans.isNotEmpty()) return spans
+    // A cached end at byte zero would also let the retry finish without asking the server.
+    if (ContentMetadata.getContentLength(getContentMetadata(key)) == 0L) {
+        applyContentMetadataMutations(key, ContentMetadataMutations().remove(ContentMetadata.KEY_CONTENT_LENGTH))
+    }
+    throw IOException("Empty download")
+}
+
+/** The cache index may still name a missing or truncated file on a removable volume. */
+@UnstableApi
+internal fun CacheSpan.syncDownloadFile(): File {
+    val saved = file ?: throw IOException("Missing download file")
+    RandomAccessFile(saved, "r").use {
+        if (length <= 0 || it.length() != length) throw IOException("Incomplete download file")
+        it.fd.sync()
+    }
+    return saved
+}
+
 /**
  * Where audio bytes come from, in order: a finished download, the rolling
  * stream cache, the network. Both caches are keyed by song id and quality, never
@@ -299,10 +342,8 @@ class MediaSources(private val context: Context, private val clientOf: () -> Cli
     /** Writes a downloaded song's files, and the folders listing them, through to the disk. */
     internal fun syncToDisk(cache: Cache, key: String) {
         val dirs = HashSet<File>()
-        for (span in cache.getCachedSpans(key)) {
-            val file = span.file ?: continue
-            RandomAccessFile(file, "r").use { it.fd.sync() }
-            file.parentFile?.let(dirs::add)
+        for (span in cache.downloadSpans(key)) {
+            span.syncDownloadFile().parentFile?.let(dirs::add)
         }
         // Media3 creates numbered buckets under downloads. Persist each new directory entry too.
         for (dir in dirs) syncDirectory(dir)
@@ -436,7 +477,22 @@ class MediaSources(private val context: Context, private val clientOf: () -> Cli
     val audioNetwork: DataSource.Factory = audioSource(http.streamFactory)
 
     /** The network for a download saved by profile [owner]: its own connections only ([Http.downloadCalls]). */
-    fun downloadNetwork(owner: String?): DataSource.Factory = audioSource(http.downloadCalls(owner))
+    fun downloadNetwork(owner: String?): DataSource.Factory {
+        val network = audioSource(http.downloadCalls(owner))
+        return DataSource.Factory {
+            val source = network.createDataSource()
+            object : DataSource by source {
+                private val response = DownloadResponse()
+
+                override fun open(dataSpec: DataSpec): Long = source.open(dataSpec).also {
+                    response.opened(dataSpec.position, dataSpec.length, source.responseCode, it)
+                }
+
+                override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
+                    source.read(buffer, offset, length).also(response::read)
+            }
+        }
+    }
 
     /** The rolling cache over the network. */
     val streamCached: CacheDataSource.Factory = CacheDataSource.Factory().setCache(streamCache).setUpstreamDataSourceFactory(audioNetwork)
