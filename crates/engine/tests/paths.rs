@@ -1867,7 +1867,7 @@ fn bit_perfect_is_exact() {
 // ---- a live stream ----
 
 /// An endless WAV stream with ICY blocks every 4 KB. Only the first station sends a title.
-struct Station;
+struct Station(bool);
 
 struct Live {
     at: u64,
@@ -1924,27 +1924,59 @@ impl ByteSource for Station {
         Err("a live stream is opened live".into())
     }
 
-    fn open_live(&self, url: &str, _: &nori_engine::Cancel) -> Result<(Body, Option<usize>), String> {
+    fn open_live(&self, _: &str, _: &nori_engine::Cancel) -> Result<(Body, Option<usize>), String> {
         let mut header = wav(44_100, 16, &[]);
         // Endless: the largest WAV length.
         header[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
         header[40..44].copy_from_slice(&(u32::MAX - 36).to_le_bytes());
-        let reader = Live { at: 0, since: 0, header, announces: url == "radio:1", meta: Vec::new() };
+        let reader = Live { at: 0, since: 0, header, announces: self.0, meta: Vec::new() };
         Ok((Body { start: 0, len: None, reader: Box::new(reader) }, Some(EVERY)))
     }
 }
 
-struct Radio;
+#[derive(Default)]
+struct Radio {
+    titled: bool,
+}
 
 impl Library for Radio {
     fn locate(&mut self, id_key: &ItemKey) -> Result<Located, String> {
         let id = id_key.id.as_str();
-        Ok(Located { source: Source::Live { url: id.into(), bytes: Arc::new(Station) }, hint: Some("wav".into()), duration_ms: None, estimated: false, from_second: None })
+        // The first station sends a title on the initial connection only.
+        let announces = id == "radio:1" && !self.titled;
+        self.titled |= announces;
+        Ok(Located { source: Source::Live { url: id.into(), bytes: Arc::new(Station(announces)) }, hint: Some("wav".into()), duration_ms: None, estimated: false, from_second: None })
     }
 
     fn about(&self, id_key: &ItemKey) -> WindowSong {
         let id = id_key.id.as_str();
         WindowSong { id: ItemKey::own(id), title: id.into(), radio: true, ..Default::default() }
+    }
+}
+
+#[test]
+fn discarding_the_stream_drops_its_buffered_title() {
+    for retune in [true, false] {
+        let queue = SharedQueue::default();
+        queue.0.lock().set(vec![ItemKey::own("radio:1"), ItemKey::own("radio:2")], Some(0), false, 0);
+        let card = common::card::Card::new();
+        card.pull.lock().latency_us = 1_000_000;
+        let clock = Virtual::default();
+        let time = Stepper::new(clock.clone(), card.pull.clone());
+        let engine = common::Running(Engine::start_on(Radio::default(), app(), queue, Box::new(card.clone()), None, Config::default(), clock, |_| {}));
+        engine.play_at(0, 0);
+        assert!(time.until(Duration::from_secs(5), || card.secs() >= 0.5));
+        assert_eq!(engine.status().announced, None);
+        if retune {
+            engine.play_at(1, 0);
+            assert!(time.until(Duration::from_secs(1), || engine.status().index == Some(1)));
+            engine.play_at(0, 0);
+        } else {
+            engine.release_now();
+        }
+        time.run(Duration::from_secs(15));
+        assert_eq!(engine.status().index, Some(0));
+        assert_eq!(engine.status().announced, None, "retune: {retune}");
     }
 }
 
@@ -1958,7 +1990,7 @@ fn a_buffered_title_stays_with_its_station() {
         card.pull.lock().latency_us = 1_000_000;
         let clock = Virtual::default();
         let time = Stepper::new(clock.clone(), card.pull.clone());
-        let engine = common::Running(Engine::start_on(Radio, app(), queue.clone(), Box::new(card.clone()), None, Config::default(), clock, |_| {}));
+        let engine = common::Running(Engine::start_on(Radio::default(), app(), queue.clone(), Box::new(card.clone()), None, Config::default(), clock, |_| {}));
         engine.play_at(0, 0);
         // Half a second of stereo PCM takes the card past both title blocks, still inside its latency.
         assert!(time.until(Duration::from_secs(5), || card.secs() >= 0.5));
@@ -1993,7 +2025,7 @@ fn stream_titles() {
     let events = Arc::new(Mutex::new(Vec::new()));
     let seen = events.clone();
     let clock = Virtual::default();
-    let engine = Engine::start_on(Radio, app(), queue, Box::new(card.clone()), None, Config::default(), clock.clone(), move |e| seen.lock().push(e));
+    let engine = Engine::start_on(Radio::default(), app(), queue, Box::new(card.clone()), None, Config::default(), clock.clone(), move |e| seen.lock().push(e));
     let time = Stepper::new(clock, card.pull.clone());
     engine.queue_changed();
     engine.play_at(0, 0);

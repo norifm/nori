@@ -1620,13 +1620,14 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     fn jump_with(&mut self, i: usize, ms: i64, patience: Patience) {
         self.taken += 1;
         self.jumping = Some((i, ms));
+        self.told.title = None;
         self.told.quality_for = None;
         (self.h.probe, self.h.at_end, self.h.takeover) = (None, None, None);
         if self.offload_wanted() {
             if !self.offloading() {
                 // Never both outputs open at once.
                 self.p.pause();
-                self.p.release();
+                self.release_cpu();
                 self.p.sink.track.release();
             }
             let going = self.going();
@@ -1820,6 +1821,12 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         }
     }
 
+    /// A pending title belongs to the audio being discarded, even if we reopen the same station.
+    fn release_cpu(&mut self) -> Option<(usize, i64)> {
+        self.told.title = None;
+        self.p.release()
+    }
+
     /// Paused or ended long enough: lets the device and the song's bytes go, keeping a paused place
     /// (after the end, play starts the queue's current song anew).
     fn release(&mut self) {
@@ -1827,7 +1834,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         if self.playing() || self.parked.as_ref().is_some_and(|p| !p.is_chosen()) {
             return;
         }
-        let at = self.leave_offload().or_else(|| self.p.release());
+        let at = self.leave_offload().or_else(|| self.release_cpu());
         if self.parked.is_none() && self.state() != State::Ended {
             self.parked = at.map(Parked::let_go);
         }
@@ -1841,7 +1848,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         if self.parked.as_ref().is_some_and(|p| !p.is_chosen()) {
             return;
         }
-        let at = self.p.release();
+        let at = self.release_cpu();
         if self.parked.is_none() {
             self.parked = at.map(Parked::let_go);
         }
@@ -1892,7 +1899,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         self.faded();
         self.unstall();
         let offloaded = self.leave_offload();
-        let cpu = self.p.release();
+        let cpu = self.release_cpu();
         self.p.sink.track.release();
         offloaded.or(cpu)
     }
@@ -2667,6 +2674,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     fn prime(&mut self, index: usize, now: i64, ms: f64) {
         (self.dip, self.parked) = (None, None);
         self.faded();
+        self.told.title = None;
         self.p.prime();
         self.leave_offload();
 
@@ -3224,7 +3232,10 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         self.h.takeover = None;
         match self.chip().and_then(Offload::current) {
             Some(i) => self.jump(i, ms),
-            None => self.p.seek(ms),
+            None => {
+                self.told.title = None;
+                self.p.seek(ms);
+            }
         }
     }
 
@@ -3280,7 +3291,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     fn wait(&mut self) {
         let Some((i, ms)) = self.p.stopped_place() else { return };
         let again = self.waiting();
-        self.p.release();
+        self.release_cpu();
         self.p.sink.track.release();
         self.parked = Some(Parked::let_go((i, ms)));
         let retry_at = self.following.is_none().then(|| self.now() + if self.tries == 0 { WAIT_FIRST_MS } else { WAIT_EVERY_MS });
