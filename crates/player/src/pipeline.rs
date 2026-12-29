@@ -276,6 +276,7 @@ impl Queue for Playlist {
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Period {
     index: usize,
+    seq: u64,
     offset_us: i64,
     duration_us: i64,
     gain: f32,
@@ -721,7 +722,7 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         // A seek within the same song keeps its stream's identity.
         let serial = self.serial_at(i).unwrap_or_else(|| self.new_serial());
         self.periods.clear();
-        self.periods.push(Period { index: i, offset_us, duration_us: 0, gain: 1.0, serial });
+        self.periods.push(Period { index: i, seq: self.seq_at(i), offset_us, duration_us: 0, gain: 1.0, serial });
         self.on_serial = Some(serial);
         self.facts.clear();
         self.file_qualities.clear();
@@ -775,18 +776,20 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         }
         let Some((cur, at_ms)) = self.ear() else { return };
         let Some(period) = self.period_at(cur).copied() else { return };
+        // Between a queue replacement and its jump, this index can name an unrequested song.
+        let seq = self.seq_at(cur);
+        if period.seq != seq { return }
         let id = self.id_at(cur);
         // Read on gaplessly into a song that no longer follows.
-        let astray = self.read_astray(cur);
+        let astray = self.read_astray(period);
         self.app.clock(self.now_ms);
-        let seq = self.seq_at(cur);
         // Made as it still is to be: its passage may be gone by now, the next song's ending being next.
         let plan = self.engine.plans.plan_for(&mut self.app, &id, seq);
-        if !astray && self.ending_made(cur, plan.as_ref().map(|p| p.out_start_us())) == Some(plan) {
+        if !astray && self.ending_made(period, plan.as_ref().map(|p| p.out_start_us())) == Some(plan) {
             return;
         }
         let plan = self.engine.plan_out_of(&mut self.app, &id, seq);
-        let made = match self.ending_made(cur, plan.as_ref().map(|p| p.out_start_us())) {
+        let made = match self.ending_made(period, plan.as_ref().map(|p| p.out_start_us())) {
             Some(made) => made,
             None if astray => None,
             None => return,
@@ -1396,7 +1399,9 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         }
         // Prefetch and measure the new next song now, so its mix can be planned in time. Of a new queue
         // the song to start is asked for first: a jump there follows, and the two would share the network.
-        if self.follow_order(ahead_of, edited.then_some(&old)) {
+        let fetch = self.follow_order(ahead_of, edited.then_some(&old));
+        self.replan();
+        if fetch {
             self.fetch_when_free();
             if self.measure_on_move {
                 self.measure_ahead();
@@ -1423,7 +1428,6 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
             }
         }
         self.sync_queue();
-        self.replan();
         let Some(cur) = ahead_of else { return false };
         let next = self.queue.prefetch_after(cur, self.stop_after).map(|n| self.id_at(n));
         if old.is_none() && next == self.upcoming {
@@ -1434,11 +1438,12 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         true
     }
 
-    /// The reader moved past `cur` into a song that no longer follows it (queue edited after the
-    /// ending was made, or the song read taken out), by entry.
-    fn read_astray(&self, cur: usize) -> bool {
-        let Some(r) = self.head.reader() else { return false };
-        r.seq != self.seq_at(cur) && Some(r.seq) != self.next_of(cur).map(|n| self.seq_at(n))
+    /// The reader can be several songs ahead, or already back on the same entry under repeat.
+    /// Check each buffered handoff from the audible pass, including entries since removed.
+    fn read_astray(&self, period: Period) -> bool {
+        self.periods.windows(2).any(|pair| {
+            pair[0].serial >= period.serial && self.next_of(pair[0].index).map(|n| self.seq_at(n)) != Some(pair[1].seq)
+        })
     }
 
     /// The queue entry at index `i` as last seen.
@@ -1448,8 +1453,14 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
 
     /// The repeat mode (`playlist::REPEAT_*`) the client set on the queue; replans.
     pub fn set_repeat(&mut self, mode: u8) {
+        let changed = self.queue.read(Playlist::repeat) != mode;
         self.queue.set_repeat(mode);
         self.follow_order(self.current, None);
+        if changed && self.head.reader().is_some() {
+            self.replan_ending();
+        } else {
+            self.replan();
+        }
     }
 
     /// Sends the planner its window (previous song, then eight in play order, as the core's
@@ -1664,12 +1675,12 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         Some(seen.index.map_or_else(|| (current, self.position_ms()), |i| (i, seen.ms)))
     }
 
-    /// How song `cur`'s ending was already made: `Some(plan)` once a hold began or its last buffer went
+    /// How this pass's ending was already made: `Some(plan)` once a hold began or its last buffer went
     /// out (`Some(None)`: gapless), also `Some(None)` while still reading it past `start_us`. `None`
     /// while a plan starting at `start_us` can still be taken up.
-    fn ending_made(&self, cur: usize, start_us: Option<i64>) -> Option<Option<crate::engine::Plan>> {
-        let reading = self.head.reader().filter(|r| r.index == cur);
-        if let Some(made) = self.serial_at(cur).and_then(|s| self.engine.made(s)) {
+    fn ending_made(&self, period: Period, start_us: Option<i64>) -> Option<Option<crate::engine::Plan>> {
+        let reading = self.head.reader().filter(|r| r.offset_us == period.offset_us);
+        if let Some(made) = self.engine.made(period.serial) {
             if self.engine.holding() || reading.is_none() {
                 return Some(made.cloned());
             }
@@ -2031,7 +2042,7 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
             self.engine.set_gain(gain);
             self.engine.set_song(song);
             self.head.read_mut().expect("reading").reader = reader;
-            self.periods.push(Period { index: n, offset_us: end, duration_us, gain, serial });
+            self.periods.push(Period { index: n, seq: self.seq_at(n), offset_us: end, duration_us, gain, serial });
             if let Some(fq) = file_quality {
                 self.file_qualities.push((serial, self.id_at(n), fq));
             }
