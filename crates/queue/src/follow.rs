@@ -7,7 +7,7 @@
 //! rows read so far, neighbors in the list's order. Played in order that is enough; shuffled, the queue
 //! follows the list ([`SongList`]) and songs from all of it join.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use nori_library::browse::LibraryFilter;
 use nori_model::{ItemKey, Keyed, OriginKind, PageOrigin, Song};
@@ -118,13 +118,31 @@ impl Session {
         self.follow_joined(follow, songs.into_iter().skip(follow.given.len()).collect())
     }
 
+    /// An artist's songs can appear among other sources' songs. Skip both the original rows
+    /// (even if removed) and songs added by hand while the page was loading.
+    pub fn follow_artist(&self, follow: &Follow, songs: Vec<Song>) -> Option<Followed> {
+        self.follow_with(follow, |queued| {
+            let known: HashSet<_> = queued.iter().chain(&follow.given).collect();
+            let (had, rest) = songs.into_iter().partition(|s| known.contains(&s.key()));
+            // The final page also supplies lengths for songs already shown.
+            self.register(had);
+            rest
+        })
+    }
+
     /// [`Session::follow_landed`] with only the songs to join, `rest`.
     pub fn follow_joined(&self, follow: &Follow, rest: Vec<Song>) -> Option<Followed> {
+        self.follow_with(follow, |_| rest)
+    }
+
+    /// Check the queue before changing even the records of songs it already holds.
+    fn follow_with(&self, follow: &Follow, joining: impl FnOnce(&[ItemKey]) -> Vec<Song>) -> Option<Followed> {
         let mut q = self.queue.lock();
         if q.follows.as_ref() != Some(follow) {
             return None;
         }
         q.follows = None;
+        let rest = joining(q.list.ids());
         if rest.is_empty() {
             return None;
         }

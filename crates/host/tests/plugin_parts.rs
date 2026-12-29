@@ -153,6 +153,9 @@ fn an_artists_page_fills_in_and_its_queue_takes_the_rest() {
         let removed = kind == OriginKind::Artist;
         if removed {
             client.session().remove(1, 2);
+        } else {
+            // The second song was queued by hand before it appeared on the artist's page.
+            client.session().take(2, vec![ItemKey::own("test-second")], vec![nori_core::playlist::Hand::Last]);
         }
         let ahead = |f: fn(Arc<Client>) -> Vec<nori_core::Song>| {
             let client = client.clone();
@@ -163,7 +166,7 @@ fn an_artists_page_fills_in_and_its_queue_takes_the_rest() {
         go.send(()).unwrap();
         reading.join().unwrap().unwrap();
         assert_eq!(pages.recv_timeout(WAIT).unwrap(), (titles(&["first", "second", "third"]), false));
-        assert_eq!(following.join().unwrap(), titles(&["second", "third"]));
+        assert_eq!(following.join().unwrap(), if removed { titles(&["second", "third"]) } else { titles(&["third"]) });
         assert_eq!(playing.join().unwrap(), titles(&["first", "second", "third"]));
         let first = client.session().songs(vec![ItemKey::own("test-first")]);
         assert_eq!((client.session().playlist(|p| p.ids().len()), first.first().map(|s| s.duration)), (if removed { 3 } else { 4 }, Some(200)), "its length came with the rest");
@@ -172,6 +175,34 @@ fn an_artists_page_fills_in_and_its_queue_takes_the_rest() {
         assert_eq!(pages.try_iter().collect::<Vec<_>>(), [(titles(&["first", "second", "third"]), false)], "kept whole: no part shows over it");
         assert!(requests.try_recv().is_err(), "asked once");
     }
+}
+
+/// A song picked from an album can also appear on an artist page that's still loading.
+#[test]
+fn a_late_artist_page_cannot_overwrite_album_details() {
+    use futures_util::FutureExt;
+    use nori_core::{ItemKey, Keyed, OriginKind, PageOrigin, Song};
+    let dir = nori_testdir::TempDir::new("plugin-artist-replaced");
+    let (client, requests, go) = open(&dir, "");
+    let (shown, pages) = channel();
+    let reading = {
+        let client = client.clone();
+        std::thread::spawn(move || block_on(client.read_artist(None, "test-singer".into(), Arc::new(Shown(Mutex::new(shown))))))
+    };
+    assert_eq!(pages.recv_timeout(WAIT).unwrap(), (titles(&["first"]), true));
+    assert_eq!(requests.recv_timeout(WAIT).unwrap(), "https://allowed.example/songs");
+    let queue = client.session();
+    assert!(queue.set(vec![ItemKey::own("test-first")], Some(0), false, Some(PageOrigin::new(OriginKind::Artist, "test-singer"))).follows);
+    let mut following = std::pin::pin!(client.queue_follow());
+    assert!(following.as_mut().now_or_never().is_none());
+
+    let picked = Song { id: "test-second".into(), title: "second".into(), album: "Album".into(), duration: 215, ..Default::default() };
+    queue.register(vec![picked.clone()]);
+    queue.set(vec![picked.key()], Some(0), false, Some(PageOrigin::new(OriginKind::Album, "album")));
+    go.send(()).unwrap();
+    reading.join().unwrap().unwrap();
+    assert!(block_on(following).is_none());
+    assert_eq!(queue.songs(queue.snapshot().1), [picked]);
 }
 
 /// A manual append cannot follow the page. It waits for the full list and reverses that list.

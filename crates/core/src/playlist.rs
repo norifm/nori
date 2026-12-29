@@ -75,15 +75,7 @@ impl Client {
             },
         };
         match whole {
-            // An artist's page lists each song once, and in a group beside the other members' songs: those
-            // the queue was not given and lacks join it, wherever they stand.
-            Ok(Page::ArtistPage { v }) => {
-                let known: std::collections::HashSet<crate::ItemKey> = self.core.session.snapshot().1.into_iter().chain(follow.given.iter().cloned()).collect();
-                let (had, rest) = v.songs.into_iter().partition(|s| known.contains(&crate::Keyed::key(s)));
-                // Their lengths came with the rest.
-                self.core.session.register(had);
-                self.core.session.follow_joined(&follow, rest)
-            }
+            Ok(Page::ArtistPage { v }) => self.core.session.follow_artist(&follow, v.songs),
             Ok(page) => self.core.session.follow_landed(&follow, page.songs()),
             Err(_) => {
                 self.core.session.follow_dropped(&follow);
