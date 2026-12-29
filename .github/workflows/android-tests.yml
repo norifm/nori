@@ -10,7 +10,7 @@ on:
         default: false
 permissions:
   contents: read
-  # Jobs download bindings, the native library and the APK as each becomes available.
+  # The APK runner downloads bindings and the native library as each becomes available.
   actions: read
 env:
   RUSTC_WRAPPER: ''
@@ -68,6 +68,25 @@ jobs:
           targets: ''
           ndk: false
           prebuilt-bindings: true
+      - name: Boot the emulator while waiting for the native build
+        shell: bash
+        run: |
+          .github/actions/background.sh start emulator nice -n 10 bash -e -c '
+            export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+            if [[ "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]; then
+              bash .github/actions/android-toolchain/install.sh emulator
+            fi
+            time tools/test-avd.sh
+            sudo chmod a+rw /dev/kvm
+            # The job tears down the device before the local two-hour idle timer could fire.
+            time NORI_EMULATOR_IDLE_MINUTES=0 NORI_EMULATOR_BOOT_TIMEOUT=300 tools/emulator.sh nori-test
+          '
+      - id: dev-music
+        background: true
+        uses: actions/cache/restore@v6
+        with:
+          path: .dev/music
+          key: dev-music-${{ hashFiles('tools/dev-server.sh') }}
       - name: Prepare resources while waiting for Kotlin bindings
         id: bindings
         shell: bash
@@ -96,7 +115,9 @@ jobs:
           gradle :app:compileDebugKotlin :app:mergeLibDexDebug :app:mergeProjectDexDebug
           wait "$core"
           gradle :app:assembleDebug
-      - uses: actions/upload-artifact@v7
+      - id: upload
+        background: true
+        uses: actions/upload-artifact@v7
         with:
           name: android-apk-debug
           path: android/app/build/outputs/apk/debug/app-debug.apk
@@ -104,84 +125,27 @@ jobs:
           if-no-files-found: error
           overwrite: true
           retention-days: 1
-      # Reuse the compiled Kotlin after handing the APK to the emulator.
+      # Both test suites use the same local build. Let each finish even if the other fails.
       - name: Run the core and app unit tests
+        id: units
+        background: true
         if: "!cancelled() && steps.bindings.outcome == 'success'"
         shell: bash
         run: |
           tools/with-resource.py build ./gradlew -x :core:uniffiBindgen -PrustTargets=x86_64 -PrustJniLibs="$RUNNER_TEMP/core" \
             :core:testDebugUnitTest :app:testDebugUnitTest 2>&1 | tee -a "$RUNNER_TEMP/nori-android-build.log"
-      - uses: actions/upload-artifact@v7
-        if: failure()
-        with:
-          name: android-${{ github.job }}-build-log
-          path: ${{ runner.temp }}/nori-android-build.log
-          if-no-files-found: ignore
-  emulator:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 55
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.source }}
-          persist-credentials: false
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: '21'
-      # Release tests may check out older source with an older toolchain action.
-      - id: sdk
-        shell: bash
-        run: |
-          if [ -d "${ANDROID_HOME:-}/platform-tools" ] && [ -x "${ANDROID_HOME:-}/cmdline-tools/latest/bin/sdkmanager" ]; then
-            echo "preinstalled=true" >> "$GITHUB_OUTPUT"
-            echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
-            echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
-          fi
-      - if: steps.sdk.outputs.preinstalled != 'true'
-        uses: android-actions/setup-android@v4
-        with:
-          packages: platform-tools
-          log-accepted-android-sdk-licenses: false
-      - name: Boot the emulator while preparing the music
-        shell: bash
-        run: |
-          .github/actions/background.sh start emulator bash -e -c '
-            export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
-            if [[ "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]; then
-              bash .github/actions/android-toolchain/install.sh emulator
-            fi
-            time tools/test-avd.sh
-            sudo chmod a+rw /dev/kvm
-            # The job tears down the device before the local two-hour idle timer could fire.
-            time NORI_EMULATOR_IDLE_MINUTES=0 NORI_EMULATOR_BOOT_TIMEOUT=300 tools/emulator.sh nori-test
-          '
-      - name: Compile the accessibility helper while the emulator boots
-        run: |
-          .github/actions/background.sh start ui-dump bash -e -c '
-            # Build early when the runner already has the platform and build tools.
-            if compgen -G "$ANDROID_HOME/platforms/*/android.jar" >/dev/null &&
-               compgen -G "$ANDROID_HOME/build-tools/*/d8" >/dev/null; then
-              tools/with-resource.py build tools/ui-dump.sh --build
-            fi
-          '
-      - id: dev-music
-        uses: actions/cache/restore@v6
-        with:
-          path: .dev/music
-          key: dev-music-${{ hashFiles('tools/dev-server.sh') }}
+      - name: Compile the accessibility helper
+        id: ui-dump
+        background: true
+        run: tools/with-resource.py build tools/ui-dump.sh --build
+      - wait: dev-music
       - if: steps.dev-music.outputs.cache-hit != 'true'
         uses: ./.github/actions/apt
         with:
           packages: ffmpeg
-      - name: Prepare the music and wait for the APK
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          tools/dev-server.sh &
-          server=$!
-          .github/actions/wait-artifacts.sh android/app/build/outputs/apk/debug '(^|/ )apk$' android-apk-debug
-          wait "$server"
+      - name: Prepare the music
+        run: tools/dev-server.sh
+      - wait: ui-dump
       - name: Check startup, search and playback on the test emulator
         env:
           ANDROID_SERIAL: emulator-5554
@@ -210,16 +174,22 @@ jobs:
           done
           adb install android/app/build/outputs/apk/debug/app-debug.apk
           tools/android-startup.sh
-          .github/actions/background.sh wait ui-dump
           timeout 5m tools/feature-e2e.sh --only search
           if [[ "$PLAYBACK" == true ]]; then
             tools/smoke.sh --only launch,play,controls,queue,crashes
           fi
+      - wait: [upload, units]
       - if: (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/')) && steps.dev-music.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: .dev/music
           key: ${{ steps.dev-music.outputs.cache-primary-key }}
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: android-${{ github.job }}-build-log
+          path: ${{ runner.temp }}/nori-android-build.log
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
