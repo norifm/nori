@@ -226,10 +226,17 @@ impl Client {
             _ => None,
         };
         let provider = self.core.provider();
-        match ticket {
-            Some(ticket) => provider.write_star(self, w, ticket).await?,
-            None => provider.write(self, w).await?,
+        let result = match ticket {
+            Some(ticket) => provider.write_star(self, w, ticket).await,
+            None => provider.write(self, w).await,
+        };
+        if matches!(result, Err(transport::NetError::LibraryUnconfirmed)) && self.core.paired_files() {
+            // The owner may have committed the edit before the reply was lost.
+            // Recheck the list and its contents on demand without replaying the edit.
+            for prefix in stale { self.core.stale_kept(prefix); }
+            if let Some(key) = &playlist { self.core.stale_kept(key); }
         }
+        result?;
         if let Some(key) = playlist {
             self.core.playlist_written(&key, deleted)?;
         }
