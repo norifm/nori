@@ -2898,14 +2898,17 @@ fn play_original_restarts_the_same_entry_without_the_playback_copy() {
 #[test]
 fn refused_playback_copy_falls_back_to_the_selected_song() {
     let a = music(4.0, 19);
-    for ms in [0, 1000] {
+    for (ms, refused) in [(0, "refused"), (1000, "refused"), (1500, "refused&timeOffset=1")] {
         let extra = Extra::default();
         *extra.server.playback_copy.lock() = Some(("a".into(), "refused".into()));
-        extra.server.forbidden.lock().push("refused".into());
+        if refused.contains("timeOffset") {
+            extra.server.transcodes.lock().push("refused".into());
+        }
+        extra.server.forbidden.lock().push(refused.into());
         let rig = Rig::build(files(&[("a", &a)]), sim::App::new(), Settings::default(), extra);
         rig.engine.play_at(0, ms);
         assert!(rig.wait_for(30, Rig::ended), "{:?}", rig.events.lock());
-        assert!(!rig.server.refused_at("refused").is_empty());
+        assert!(!rig.server.refused_at(refused).is_empty());
         assert_eq!(song_events(&rig), [0]);
         assert!(*rig.heard.lock() == a[(ms as usize * 2 * RATE as usize / 1000)..]);
     }

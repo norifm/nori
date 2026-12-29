@@ -232,7 +232,7 @@ pub enum Tail {
     Failed { index: usize, kind: PlaybackError, why: String },
     /// The last song written was cut short where it ends, its bytes having stopped coming or its
     /// container failed: the failure rules decide what follows.
-    Cut { kind: PlaybackError, why: String },
+    Cut { kind: PlaybackError, why: String, alternate: Option<String> },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -242,7 +242,7 @@ pub enum Step {
     ToPcm { index: usize, ms: i64, refused: bool, download: Option<Vec<std::path::PathBuf>> },
     /// The song's bytes would not come from `ms`: it failed, and the CPU asking for them again would only
     /// wait as long.
-    Failed { index: usize, ms: i64, kind: PlaybackError, why: String },
+    Failed { index: usize, ms: i64, kind: PlaybackError, why: String, alternate: Option<String> },
 }
 
 /// The platform's frame count made monotonic: a count that restarts at a gapless join continues from
@@ -1202,13 +1202,13 @@ impl Offload {
         }
         self.t.waiting = false;
         let Writer::Starting { index: i, from_ms: ms, opened } = std::mem::take(&mut self.t.writer) else { unreachable!("checked") };
-        let Ok(r) = opened else {
+        let Ok(mut r) = opened else {
             self.on_cpu = Some(OnCpu::Unread);
             return Some(Step::ToPcm { index: i, ms, refused: false, download: None });
         };
         let to_pcm = |mut r: Demuxed, refused| Some(Step::ToPcm { index: i, ms, refused, download: r.take_download() });
         if let Some((kind, why)) = r.fetch_failure() {
-            return Some(Step::Failed { index: i, ms, kind, why });
+            return Some(Step::Failed { index: i, ms, kind, why, alternate: r.take_alternate() });
         }
         let album = self.in_album(i, tracks, queue);
         let (id, level) = queue.read(|q| (q.ids()[i].clone(), gain(q, i)));
@@ -1323,10 +1323,11 @@ impl Offload {
                 // Read to its end; cut short (its bytes stopped, its container failed), it fails there as
                 // on the CPU.
                 if let Some((kind, why)) = w.r.fetch_failure().or_else(|| w.r.error()) {
+                    let alternate = w.r.take_alternate();
                     let id = self.t.placed.back().map(|p| p.id.clone()).unwrap_or_default();
                     let ms = w.frames as i64 * 1000 / self.rate() as i64;
                     self.note(format!("{id} was read to an early end at {ms} ms: {why}"));
-                    self.close(Tail::Cut { kind, why });
+                    self.close(Tail::Cut { kind, why, alternate });
                     return Ok(());
                 }
                 let last = self.t.placed.back().map(|p| p.index).expect("a song is placed");
@@ -1559,6 +1560,12 @@ impl Offload {
             *i = follow(old, new, *i);
         }
         if gone {
+            // If the removed song plays on until a jump, never retry its replacement.
+            match &mut self.t.writer {
+                Writer::Starting { opened: Ok(r), .. } | Writer::Writing(Writing { r, .. }) => r.alternate = None,
+                Writer::Closed(Tail::Cut { alternate, .. }) => *alternate = None,
+                _ => {}
+            }
             return true;
         }
         for k in 1..self.t.placed.len() {
