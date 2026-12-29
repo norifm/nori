@@ -593,6 +593,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         let mut s = self.status.lock();
         let state_changed = state_changed || s.state != *state;
         s.index = entry.as_ref().map(|(i, _, _)| *i);
+        s.seq = entry.as_ref().map(|(_, _, seq)| *seq);
         if changed {
             s.id = entry.as_ref().map(|(_, id, _)| id.clone());
         }

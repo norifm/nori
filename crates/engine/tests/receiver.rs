@@ -80,6 +80,7 @@ fn controls_use_server_entries_and_wait_for_seek_acknowledgment() {
     input.state(State::Playing, Some((1, ItemKey::own("same"), seq)), 200, false);
     rig.run(10);
     assert_eq!(controls.try_iter().collect::<Vec<_>>(), [Control::Next, Control::Previous, Control::Toggle, Control::Pause, Control::Play, Control::PlayAt(1, 200)]);
+    assert_eq!(rig.engine.status().seq, Some(seq));
     assert!(rig.events.lock().contains(&Event::Song { index: 1, id: ItemKey::own("same"), seq: Some(seq), jumps }));
     assert!(rig.server.requests.lock().is_empty());
 }
