@@ -314,10 +314,16 @@ impl Client {
     /// none). What it picked then counts as used for the rotation; a fetch whose songs are dropped leaves
     /// no trace.
     pub fn autofill_arrived(&self, mut fresh: Refill) -> Vec<Song> {
-        self.core.session.playlist(|p| {
-            let coming: std::collections::HashSet<&ItemKey> = p.upcoming().map(|i| &p.ids()[i]).collect();
-            fresh.songs.retain(|s| !coming.contains(&s.key()));
-        });
+        if !fresh.songs.is_empty() {
+            // A song added with Play Next may already be behind us. Scan the shared list outside the
+            // queue lock and keep the set only as large as the refill.
+            let mut unqueued: HashSet<_> = fresh.songs.iter().map(Keyed::key).collect();
+            let queued = self.core.session.playlist(|p| p.shared_ids().clone());
+            for id in queued.iter() {
+                unqueued.remove(id);
+            }
+            fresh.songs.retain(|s| unqueued.contains(&s.key()));
+        }
         let take = self.core.session.autofill_arrived(fresh.songs.len() as u32, fresh.after);
         if let (true, Some(kind)) = (take, fresh.picked) {
             let _ = note(&self.core.db.lock(), kind, &fresh.picks(), crate::db::now_ms());
@@ -692,18 +698,21 @@ pub(crate) mod tests {
 
     #[test]
     fn a_refill_leaves_out_what_was_added_meanwhile() {
-        let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
-        c.core.session.register(vec![song("am-seed", "al0")]);
-        no_artists(&fake);
-        fake.route("getSimilarSongs?", &songs_json(&[("am-1", "x"), ("am-2", "y")]));
-        queued(&c, &["am-seed", "am-end"], 0);
-        assert!(c.core.session.network_back(), "a fetch is waited for");
-        let got = block(c.autofill_as(Some(AutoFillKind::Songs), AutoFillBasis::Similar, false));
-        assert_eq!(got.songs.len(), 2);
-        // Play next while the songs are on the way: the queue's end is the same.
-        c.core.session.take(1, vec![ItemKey::own("am-1")], vec![nori_player::playlist::Hand::Next]);
-        assert_eq!(ids(&c.autofill_arrived(got)), ["am-2"]);
-        assert!(!song_use(&c.core.db.lock(), crate::db::now_ms()).unwrap().contains_key("am-1"));
+        for current in 0..=2 {
+            let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+            c.core.session.register(vec![song("am-seed", "al0")]);
+            no_artists(&fake);
+            fake.route("getSimilarSongs?", &songs_json(&[("am-1", "x"), ("am-2", "y")]));
+            queued(&c, &["am-seed", "am-end"], 0);
+            assert!(c.core.session.network_back(), "a fetch is waited for");
+            let got = block(c.autofill_as(Some(AutoFillKind::Songs), AutoFillBasis::Similar, false));
+            assert_eq!(got.songs.len(), 2);
+            // Play Next keeps the same end. The reply can arrive before, during or after the pick.
+            c.core.session.take(1, vec![ItemKey::own("am-1")], vec![nori_player::playlist::Hand::Next]);
+            c.core.session.moved_to(current);
+            assert_eq!(ids(&c.autofill_arrived(got)), ["am-2"], "current index {current}");
+            assert!(!song_use(&c.core.db.lock(), crate::db::now_ms()).unwrap().contains_key("am-1"));
+        }
     }
 
     #[test]
