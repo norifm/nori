@@ -194,9 +194,6 @@ export struct TopList {
     artwork: bool,
 }
 
-// A piece of the line being sung (sung.rs): a word, a syllable or what lies between, where it was laid
-// (x, y, its width w), its fill (the white's alpha at its start a0, at a aa, at b ab and at its end a1, a and
-// b being fractions of its width), how far it has risen (0..1) and how much a held note has swelled it.
 // A lyric line as drawn: what is sung, the backing vocals sung over it (smaller, under it), whether the second
 // voice of a duet sings it (from the right), and whether it is backing vocals alone (lighter).
 export struct SungLine {
@@ -206,8 +203,14 @@ export struct SungLine {
     background: bool,
 }
 
+// A piece of the line being sung (sung.rs): a word, a syllable or what lies between, where it was laid
+// (x, y, its width w). It is drawn as its whole row in the line's own box, with ink only on its own part, `from`
+// to `to`; its fill is the white's alpha at its start a0, at a aa, at b ab and at its end a1 (all places as
+// fractions of the box). Then how far it has risen (0..1) and how much a held note has swelled it.
 export struct LyricPiece {
-    text: string,
+    row: string,
+    from: float,
+    to: float,
     x: float,
     y: float,
     w: float,
@@ -4386,16 +4389,63 @@ component SlimScrollBar inherits Rectangle {
 component HeldGlow inherits Rectangle {
     in property <LyricPiece> piece;
     in property <length> size;
+    // How lit its line is.
+    in property <float> level: 1;
+    property <float> light: self.piece.swell * self.level;
     property <length> around: self.size * 0.7;
     property <length> reach-x: self.width / 2;
     property <length> reach-y: self.height / 2;
-    visible: !Motion.reduced && self.piece.swell > 0;
+    visible: !Motion.reduced && self.light > 0;
     x: self.piece.x * 1px - self.around;
     // Around the middle of the row, which is 1.21 of the size high.
     y: self.piece.y * 1px + self.size * 0.605 - self.height / 2;
     width: self.piece.w * 1px + 2 * self.around;
     height: self.size * 2.4;
-    background: @radial-gradient(ellipse reach-x reach-y, Theme.text.with-alpha(self.piece.swell * 0.22) 0%, Theme.text.with-alpha(self.piece.swell * 0.13) 35%, Theme.text.with-alpha(self.piece.swell * 0.035) 70%, Theme.text.with-alpha(0) 100%);
+    background: @radial-gradient(ellipse reach-x reach-y, Theme.text.with-alpha(self.light * 0.22) 0%, Theme.text.with-alpha(self.light * 0.13) 35%, Theme.text.with-alpha(self.light * 0.035) 70%, Theme.text.with-alpha(0) 100%);
+}
+
+// A lyric line drawn word by word, over the text it stands for: the pieces are where that text has them, so the
+// line changes between the two without moving.
+component SungWords inherits Rectangle {
+    in property <[LyricPiece]> pieces;
+    in property <length> size;
+    in property <int> weight: 400;
+    // How far a word rises as it is sung.
+    in property <length> rise;
+    // How lit the line is: 1 while it is sung, down to 0 once it is left.
+    in property <float> level: 1;
+    in property <bool> glows;
+    // The second voice's line, aligned to the right.
+    in property <bool> to-right;
+    pure function ink(alpha: float) -> color {
+        return Theme.text.with-alpha(0.36 + (alpha - 0.36) * root.level);
+    }
+    // Not `transparent`, which is black: Skia weighs a glyph's edges by the gradient's average color, and black
+    // thins the letters.
+    property <color> none: Theme.text.with-alpha(0);
+    width: 100%;
+    height: 100%;
+    for p in root.glows ? root.pieces : []: HeldGlow {
+        piece: p;
+        size: root.size;
+        level: root.level;
+    }
+    for p in root.pieces: Text {
+        x: 0;
+        y: p.y * 1px - (Motion.reduced ? 0 : p.lift) * root.rise;
+        width: 100%;
+        horizontal-alignment: root.to-right ? right : left;
+        text: p.row;
+        wrap: no-wrap;
+        // Draws without clipping to the box; a row always fits it.
+        overflow: elide;
+        font-size: root.size;
+        font-weight: root.weight;
+        color: @linear-gradient(90deg, p.from <= 0 ? root.ink(p.a0) : root.none 0%, p.from <= 0 ? root.ink(p.a0) : root.none p.from * 100% - 0.001%, root.ink(p.a0) p.from * 100%, root.ink(p.aa) p.a * 100%, root.ink(p.ab) p.b * 100%, root.ink(p.a1) p.to * 100%, p.to >= 1 ? root.ink(p.a1) : root.none p.to * 100% + 0.001%, p.to >= 1 ? root.ink(p.a1) : root.none 100%);
+        transform-origin: { x: (p.x + p.w / 2) * 1px, y: self.height / 2 };
+        transform-scale-x: Motion.reduced ? 100% : (1 + 0.04 * p.swell) * 100%;
+        transform-scale-y: Motion.reduced ? 100% : (1 + 0.04 * p.swell) * 100%;
+    }
 }
 
 component LyricScroll inherits Rectangle {
@@ -13828,18 +13878,19 @@ export component AppWindow inherits Window {
     in property <[string]> lyrics-side-backing-rows;
     in property <[string]> lyrics-full-backing-rows;
     in property <int> lyrics-active: -1;
-    // The lit line filling word by word (lyrics with word times): what is sung, the character being sung and
-    // how far, and the rest.
+    // The lit line fills word by word (lyrics with word times), drawn by its pieces.
     in property <bool> lyric-sweeping;
-    in property <string> lyric-sung;
-    in property <string> lyric-now;
-    in property <float> lyric-mix;
-    in property <string> lyric-rest;
+    // The line sung just before, its last words still settling (-1 for none), drawn by pieces of its own.
+    in property <int> lyric-leaving: -1;
     callback lyric-tapped(int);
     in property <[LyricPiece]> lyric-pieces-side;
     in property <[LyricPiece]> lyric-pieces-full;
     in property <[LyricPiece]> lyric-backing-pieces-side;
     in property <[LyricPiece]> lyric-backing-pieces-full;
+    in property <[LyricPiece]> lyric-leaving-side;
+    in property <[LyricPiece]> lyric-leaving-full;
+    in property <[LyricPiece]> lyric-leaving-backing-side;
+    in property <[LyricPiece]> lyric-leaving-backing-full;
     in property <bool> lyrics-synced;
     in property <string> lyrics-song;
     in property <duration> lyrics-reading-time;
@@ -19292,6 +19343,9 @@ export component AppWindow inherits Window {
                             padding-right: line.right ? 0 : root.lyrics-lane;
                             spacing: 2px;
                             property <bool> lit: i == root.lyrics-active;
+                            // What is drawn over its texts, word by word.
+                            property <[LyricPiece]> pieces: !root.lyric-sweeping ? [] : self.lit ? root.lyric-pieces-side : i == root.lyric-leaving ? root.lyric-leaving-side : [];
+                            property <[LyricPiece]> backing-pieces: !root.lyric-sweeping ? [] : self.lit ? root.lyric-backing-pieces-side : i == root.lyric-leaving ? root.lyric-leaving-backing-side : [];
                             property <length> bottom: i == root.lyrics-lines.length - 1 ? self.y + self.height : 0;
                             changed bottom => {
                                 if self.bottom > 0 {
@@ -19324,43 +19378,29 @@ export component AppWindow inherits Window {
                             Text {
                                 // With word times the lit line is drawn by its pieces over this text, which keeps its place;
                                 // a line sung fades from white as the others do.
+                                // Whole pixels high, so every line is on the same part of one: each came onto its own as the
+                                // lines slid, a pixel apart from one frame to the next.
+                                height: ceil(self.preferred-height / 1px) * 1px;
                                 text: root.lyrics-side-rows.length > i ? root.lyrics-side-rows[i] : line.text;
                                 // Broken into rows where the sung pieces break (lyrics.rs `rows`): never wrapped again here.
                                 wrap: root.lyrics-side-rows.length > i ? TextWrap.no-wrap : TextWrap.word-wrap;
+                                // Rows always fit; this only keeps a tall letter from being cut at the top.
+                                overflow: elide;
                                 font-size: 22px;
                                 font-weight: line.background ? 400 : 700;
                                 horizontal-alignment: line.right ? right : left;
                                 opacity: side-line.shown;
                                 color: !root.lyric-sweeping ? (!root.lyrics-synced || side-line.lit ? Theme.text : Theme.text.with-alpha(0.36))
-                                    : side-line.lit ? transparent : Theme.text.with-alpha(0.36 + (1 - 0.36) * side-line.level);
+                                    : side-line.pieces.length > 0 ? transparent : Theme.text.with-alpha(0.36 + (1 - 0.36) * side-line.level);
                                 animate color { duration: root.lyric-glide; enabled: !(root.lyric-sweeping || Motion.reduced); easing: Curves.lyric; }
-                                // The lit line filling without pieces to draw it (no face to measure in).
-                                if root.lyric-sweeping && side-line.lit && root.lyric-pieces-side.length == 0: StyledText {
-                                    width: 100%;
-                                    height: 100%;
-                                    default-font-size: 22px;
-                                    default-color: Theme.text.with-alpha(0.36 + (1 - 0.36) * side-line.level);
-                                    text: side-line.lit ? @markdown("**\{root.lyric-sung}<font color=\"\{Theme.text.with-alpha(0.36 + 0.64 * root.lyric-mix)}\">\{root.lyric-now}</font><font color=\"\{Theme.text.with-alpha(0.36)}\">\{root.lyric-rest}</font>**") : @markdown("**\{line.text}**");
-                                }
-                                if side-line.lit && root.lyric-sweeping && root.lyric-pieces-side.length > 0: Rectangle {
-                                    width: 100%;
-                                    height: 100%;
-                                    for p in root.lyric-pieces-side: HeldGlow {
-                                        piece: p;
-                                        size: 22px;
-                                    }
-                                    for p in root.lyric-pieces-side: Text {
-                                        x: p.x * 1px;
-                                        y: p.y * 1px - (Motion.reduced ? 0 : p.lift) * 2px;
-                                        width: p.w * 1px;
-                                        text: p.text;
-                                        wrap: no-wrap;
-                                        font-size: 22px;
-                                        font-weight: line.background ? 400 : 700;
-                                        color: @linear-gradient(90deg, Theme.text.with-alpha(p.a0) 0%, Theme.text.with-alpha(p.aa) p.a * 100%, Theme.text.with-alpha(p.ab) p.b * 100%, Theme.text.with-alpha(p.a1) 100%);
-                                        transform-scale-x: Motion.reduced ? 100% : (1 + 0.04 * p.swell) * 100%;
-                                        transform-scale-y: Motion.reduced ? 100% : (1 + 0.04 * p.swell) * 100%;
-                                    }
+                                if side-line.pieces.length > 0: SungWords {
+                                    pieces: side-line.pieces;
+                                    size: 22px;
+                                    to-right: line.right;
+                                    weight: line.background ? 400 : 700;
+                                    rise: 2px;
+                                    level: side-line.lit ? 1 : side-line.level;
+                                    glows: true;
                                 }
                                 TouchArea {
                                     enabled: root.lyrics-synced && Jam.can-seek;
@@ -19370,27 +19410,22 @@ export component AppWindow inherits Window {
                             }
                             // Backing vocals sung over the line: smaller and under it, lit as they are sung, as on Android.
                             if line.backing != "": Text {
+                                height: ceil(self.preferred-height / 1px) * 1px;
                                 text: root.lyrics-side-backing-rows.length > i ? root.lyrics-side-backing-rows[i] : line.backing;
                                 // Broken into rows where the sung pieces break (lyrics.rs `rows`): never wrapped again here.
                                 wrap: root.lyrics-side-backing-rows.length > i ? TextWrap.no-wrap : TextWrap.word-wrap;
+                                // Rows always fit; this only keeps a tall letter from being cut at the top.
+                                overflow: elide;
                                 font-size: 22px * 0.72;
                                 horizontal-alignment: line.right ? right : left;
                                 opacity: side-line.shown;
-                                color: side-line.lit && root.lyric-sweeping && root.lyric-backing-pieces-side.length > 0 ? transparent : Theme.text.with-alpha(0.36 + (0.7 - 0.36) * side-line.level);
-                                if side-line.lit && root.lyric-sweeping && root.lyric-backing-pieces-side.length > 0: Rectangle {
-                                    width: 100%;
-                                    height: 100%;
-                                    for p in root.lyric-backing-pieces-side: Text {
-                                        x: p.x * 1px;
-                                        y: p.y * 1px - (Motion.reduced ? 0 : p.lift) * 2px * 0.72;
-                                        width: p.w * 1px;
-                                        text: p.text;
-                                        wrap: no-wrap;
-                                        font-size: 22px * 0.72;
-                                        color: @linear-gradient(90deg, Theme.text.with-alpha(p.a0) 0%, Theme.text.with-alpha(p.aa) p.a * 100%, Theme.text.with-alpha(p.ab) p.b * 100%, Theme.text.with-alpha(p.a1) 100%);
-                                        transform-scale-x: Motion.reduced ? 100% : (1 + 0.04 * p.swell) * 100%;
-                                        transform-scale-y: Motion.reduced ? 100% : (1 + 0.04 * p.swell) * 100%;
-                                    }
+                                color: side-line.backing-pieces.length > 0 ? transparent : Theme.text.with-alpha(0.36 + (0.7 - 0.36) * side-line.level);
+                                if side-line.backing-pieces.length > 0: SungWords {
+                                    pieces: side-line.backing-pieces;
+                                    size: 22px * 0.72;
+                                    to-right: line.right;
+                                    rise: 2px * 0.72;
+                                    level: side-line.lit ? 1 : side-line.level;
                                 }
                             }
                         }
@@ -20135,6 +20170,9 @@ export component AppWindow inherits Window {
                         padding-right: line.right ? 0 : root.lyrics-lane;
                         spacing: 4px;
                         property <bool> lit: i == root.lyrics-active;
+                        // What is drawn over its texts, word by word.
+                        property <[LyricPiece]> pieces: !root.lyric-sweeping ? [] : self.lit ? root.lyric-pieces-full : i == root.lyric-leaving ? root.lyric-leaving-full : [];
+                        property <[LyricPiece]> backing-pieces: !root.lyric-sweeping ? [] : self.lit ? root.lyric-backing-pieces-full : i == root.lyric-leaving ? root.lyric-leaving-backing-full : [];
                         // The line the lyrics are scrolled to: the one sung, the first before it is, or the last once
                         // all are over.
                         property <bool> aimed: i == clamp(root.lyrics-active, 0, root.lyrics-lines.length - 1);
@@ -20163,44 +20201,28 @@ export component AppWindow inherits Window {
                         property <length> shown-at: self.y + full-lyrics.content-y;
                         property <float> shown: clamp(self.shown-at / 72px, 0, 1) * clamp((full-lyrics.height - self.shown-at - self.height) / 72px, 0, 1);
                         Text {
+                            height: ceil(self.preferred-height / 1px) * 1px;
                             text: root.lyrics-full-rows.length > i ? root.lyrics-full-rows[i] : line.text;
                             // Broken into rows where the sung pieces break (lyrics.rs `rows`): never wrapped again here.
                             wrap: root.lyrics-full-rows.length > i ? TextWrap.no-wrap : TextWrap.word-wrap;
+                            // Rows always fit; this only keeps a tall letter from being cut at the top.
+                            overflow: elide;
                             font-size: 44px;
                             font-weight: line.background ? 400 : 700;
                             horizontal-alignment: line.right ? right : left;
                             opacity: full-line.shown;
                             // Unsung lines are the ink at 36 %, as the swept line's are, so the cover's colours show through.
                             color: !root.lyric-sweeping ? (!root.lyrics-synced || full-line.lit ? Theme.text : Theme.text.with-alpha(0.36))
-                                : full-line.lit ? transparent : Theme.text.with-alpha(0.36 + (1 - 0.36) * full-line.level);
+                                : full-line.pieces.length > 0 ? transparent : Theme.text.with-alpha(0.36 + (1 - 0.36) * full-line.level);
                             animate color { duration: root.lyric-glide; enabled: !(root.lyric-sweeping || Motion.reduced); easing: Curves.lyric; }
-                            // The lit line filling without pieces to draw it (no face to measure in).
-                            if root.lyric-sweeping && full-line.lit && root.lyric-pieces-full.length == 0: StyledText {
-                                width: 100%;
-                                height: 100%;
-                                default-font-size: 44px;
-                                default-color: Theme.text.with-alpha(0.36 + (1 - 0.36) * full-line.level);
-                                text: full-line.lit ? @markdown("**\{root.lyric-sung}<font color=\"\{Theme.text.with-alpha(0.36 + 0.64 * root.lyric-mix)}\">\{root.lyric-now}</font><font color=\"\{Theme.dim}\">\{root.lyric-rest}</font>**") : @markdown("**\{line.text}**");
-                            }
-                            if full-line.lit && root.lyric-sweeping && root.lyric-pieces-full.length > 0: Rectangle {
-                                width: 100%;
-                                height: 100%;
-                                for p in root.lyric-pieces-full: HeldGlow {
-                                    piece: p;
-                                    size: 44px;
-                                }
-                                for p in root.lyric-pieces-full: Text {
-                                    x: p.x * 1px;
-                                    y: p.y * 1px - (Motion.reduced ? 0 : p.lift) * 3px;
-                                    width: p.w * 1px;
-                                    text: p.text;
-                                    wrap: no-wrap;
-                                    font-size: 44px;
-                                    font-weight: line.background ? 400 : 700;
-                                    color: @linear-gradient(90deg, Theme.text.with-alpha(p.a0) 0%, Theme.text.with-alpha(p.aa) p.a * 100%, Theme.text.with-alpha(p.ab) p.b * 100%, Theme.text.with-alpha(p.a1) 100%);
-                                    transform-scale-x: Motion.reduced ? 100% : (1 + 0.04 * p.swell) * 100%;
-                                    transform-scale-y: Motion.reduced ? 100% : (1 + 0.04 * p.swell) * 100%;
-                                }
+                            if full-line.pieces.length > 0: SungWords {
+                                pieces: full-line.pieces;
+                                size: 44px;
+                                to-right: line.right;
+                                weight: line.background ? 400 : 700;
+                                rise: 3px;
+                                level: full-line.lit ? 1 : full-line.level;
+                                glows: true;
                             }
                             TouchArea {
                                 enabled: root.lyrics-synced && Jam.can-seek;
@@ -20210,27 +20232,22 @@ export component AppWindow inherits Window {
                         }
                         // Backing vocals sung over the line: smaller and under it, lit as they are sung, as on Android.
                         if line.backing != "": Text {
+                            height: ceil(self.preferred-height / 1px) * 1px;
                             text: root.lyrics-full-backing-rows.length > i ? root.lyrics-full-backing-rows[i] : line.backing;
                             // Broken into rows where the sung pieces break (lyrics.rs `rows`): never wrapped again here.
                             wrap: root.lyrics-full-backing-rows.length > i ? TextWrap.no-wrap : TextWrap.word-wrap;
+                            // Rows always fit; this only keeps a tall letter from being cut at the top.
+                            overflow: elide;
                             font-size: 44px * 0.72;
                             horizontal-alignment: line.right ? right : left;
                             opacity: full-line.shown;
-                            color: full-line.lit && root.lyric-sweeping && root.lyric-backing-pieces-full.length > 0 ? transparent : Theme.text.with-alpha(0.36 + (0.7 - 0.36) * full-line.level);
-                            if full-line.lit && root.lyric-sweeping && root.lyric-backing-pieces-full.length > 0: Rectangle {
-                                width: 100%;
-                                height: 100%;
-                                for p in root.lyric-backing-pieces-full: Text {
-                                    x: p.x * 1px;
-                                    y: p.y * 1px - (Motion.reduced ? 0 : p.lift) * 3px * 0.72;
-                                    width: p.w * 1px;
-                                    text: p.text;
-                                    wrap: no-wrap;
-                                    font-size: 44px * 0.72;
-                                    color: @linear-gradient(90deg, Theme.text.with-alpha(p.a0) 0%, Theme.text.with-alpha(p.aa) p.a * 100%, Theme.text.with-alpha(p.ab) p.b * 100%, Theme.text.with-alpha(p.a1) 100%);
-                                    transform-scale-x: Motion.reduced ? 100% : (1 + 0.04 * p.swell) * 100%;
-                                    transform-scale-y: Motion.reduced ? 100% : (1 + 0.04 * p.swell) * 100%;
-                                }
+                            color: full-line.backing-pieces.length > 0 ? transparent : Theme.text.with-alpha(0.36 + (0.7 - 0.36) * full-line.level);
+                            if full-line.backing-pieces.length > 0: SungWords {
+                                pieces: full-line.backing-pieces;
+                                size: 44px * 0.72;
+                                to-right: line.right;
+                                rise: 3px * 0.72;
+                                level: full-line.lit ? 1 : full-line.level;
                             }
                         }
                     }

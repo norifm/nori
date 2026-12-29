@@ -36,5 +36,9 @@ A tooltip opened 8 px under the pointer's tip, where the cursor itself covered i
 `window/popup.rs`, it opens under its item, centered and clear of the cursor, or over the
 item at the window's end.
 
+The desktop draws the lyric line being sung word by word, each word its whole row with ink on that word only. `place_text` in
+`textlayout/sharedparley.rs` tells it where the whole line's own shaping puts each word, so nothing moves
+when the line changes between the two.
+
 When upgrading Slint, run `cargo test -p nori-desktop compositor::` on
 Linux and macOS, and `cargo test -p nori-desktop playing_bars_step hovering_an_icon`. Remove each patch when upstream passes its tests.

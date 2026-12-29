@@ -1,18 +1,23 @@
 //! Word-by-word layout of the active lyric line, as Android's SungText draws it: a feathered fill, each
 //! word lifting while sung, held notes swelling. Slint cannot vary colour or offset within one text, so
-//! the line is measured with Skia here and each piece becomes its own text.
+//! each piece is drawn as its whole row with the ink of the other pieces left out. Drawn alone, a piece
+//! could take another font (a bracket Inter has not) and would lose its kerning, so the line would change
+//! as it goes between one text and its pieces. Slint's own shaping says where on the row each piece is.
 
+use i_slint_core::graphics::FontRequest;
+use i_slint_core::lengths::LogicalLength;
+use i_slint_core::textlayout::sharedparley::{place_text, text_line_height, PlacedCluster};
 use nori_core::{LyricLine, LyricWord};
 use nori_look::lyrics::{GLOW_FADE_MS, HELD_MS, RISE_MIN_MS, SETTLE_MS};
-use skia_safe::font_arguments::variation_position::Coordinate;
-use skia_safe::font_arguments::VariationPosition;
-use skia_safe::{Font, FontArguments, FontMgr, FontStyle, FourByteTag, Typeface};
 
 use crate::LyricPiece;
 
 /// A laid-out piece: a timed word (`word` is its index) or the text between words.
 struct Placed {
-    text: slint::SharedString,
+    row_text: slint::SharedString,
+    /// The part of the row it inks: its own width, and on to the line's edge from the row's first and last piece,
+    /// whose outer letters may lean out.
+    ink: (f32, f32),
     /// Span in the line's text, UTF-16 units.
     start: u32,
     end: u32,
@@ -44,119 +49,48 @@ pub struct Laid {
     key: (usize, Part, u32, u32),
     pieces: Vec<Placed>,
     row_h: f32,
+    /// Read from the right: the fill runs that way too.
+    rtl: bool,
 }
 
-/// Inter, which app.slint bundles and draws every text in: the pieces are measured in the face they are drawn in.
-const INTER: &[u8] = include_bytes!("../../../android/app/src/main/res/font/inter.ttf");
+/// What app.slint sets its text in (`Type.body`).
+const BODY: &str = "Inter Variable";
 
-/// Inter, read from the same file the window draws with, at the two weights lines are drawn in, plus the
-/// system's font manager for scripts Inter does not cover (CJK, emoji, etc.). Made once: each variation is a
-/// new typeface, and Skia keeps a font face and glyph cache for every typeface.
+/// The window's own fonts, to place a line's pieces by the shaping that draws it.
 #[derive(Clone)]
-pub struct Faces {
-    bold: Typeface,
-    regular: Typeface,
-    mgr: FontMgr,
-}
+pub struct Faces(i_slint_core::SlintContext);
 
 impl Faces {
-    pub fn inter() -> Option<Faces> {
-        let mgr = FontMgr::new();
-        let face = mgr.new_from_data(skia_safe::Data::new_copy(INTER), None)?;
-        Some(Faces { bold: weighted(&face, 700.0), regular: weighted(&face, 400.0), mgr })
-    }
-
-    fn style(&self, line: &LyricLine, part: Part) -> FontStyle {
-        if line.background || part == Part::Backing { FontStyle::normal() } else { FontStyle::bold() }
+    pub fn of(window: &slint::Window) -> Faces {
+        Faces(i_slint_core::window::WindowInner::from_pub(window).context().clone())
     }
 
     /// Backing vocals, alone on their line or sung over it, are drawn lighter.
-    fn font(&self, line: &LyricLine, part: Part, size: f32) -> Font {
-        Font::from_typeface(if line.background || part == Part::Backing { &self.regular } else { &self.bold }.clone(), size)
+    fn request(line: &LyricLine, part: Part, size: f32) -> FontRequest {
+        let weight = if line.background || part == Part::Backing { 400 } else { 700 };
+        FontRequest { family: Some(BODY.into()), weight: Some(weight), pixel_size: Some(LogicalLength::new(size)), ..Default::default() }
     }
 
-    /// Measures `text` as Slint draws it: in Inter where Inter has the glyph, else in the system fallback
-    /// typeface Skia matches for that character (so CJK ideographs, kana and hangul keep their full width
-    /// rather than measuring as Inter's narrow missing-glyph box).
-    fn measure(&self, font: &Font, style: FontStyle, text: &str) -> f32 {
-        if text.is_empty() {
-            return 0.0;
-        }
-        if text.chars().all(|c| font.unichar_to_glyph(c as i32) != 0) {
-            return font.measure_str(text, None).0;
-        }
-        let size = font.size();
-        let mut total = 0.0;
-        let mut at = 0;
-        let bytes = text.len();
-        while at < bytes {
-            let ch = text[at..].chars().next().unwrap();
-            let ch_len = ch.len_utf8();
-            if font.unichar_to_glyph(ch as i32) != 0 {
-                let start = at;
-                at += ch_len;
-                while at < bytes {
-                    let next = text[at..].chars().next().unwrap();
-                    if font.unichar_to_glyph(next as i32) == 0 {
-                        break;
-                    }
-                    at += next.len_utf8();
-                }
-                total += font.measure_str(&text[start..at], None).0;
-            } else if let Some(fb) = self.mgr.match_family_style_character("", style, &[], ch as i32) {
-                let fb_font = Font::from_typeface(fb, size);
-                let start = at;
-                at += ch_len;
-                while at < bytes {
-                    let next = text[at..].chars().next().unwrap();
-                    if font.unichar_to_glyph(next as i32) != 0 || fb_font.unichar_to_glyph(next as i32) == 0 {
-                        break;
-                    }
-                    at += next.len_utf8();
-                }
-                total += fb_font.measure_str(&text[start..at], None).0;
-            } else {
-                // No fallback font installed for this script: keep wide East Asian glyphs full-width.
-                total += if is_wide(ch) { size } else { font.measure_str(&text[at..at + ch_len], None).0 };
-                at += ch_len;
-            }
-        }
-        total
+    fn place(&self, request: &FontRequest, text: &str) -> Vec<PlacedCluster> {
+        place_text(&mut self.0.font_context().borrow_mut(), request.clone(), text)
+    }
+
+    fn row_height(&self, request: &FontRequest, size: f32) -> f32 {
+        text_line_height(&mut self.0.font_context().borrow_mut(), request, None).map_or(size * 1.21, |h| h.get())
     }
 }
 
-/// Whether `c` is a full-width East Asian character (CJK ideographs, kana, hangul, fullwidth forms).
-fn is_wide(c: char) -> bool {
-    matches!(
-        c as u32,
-        0x1100..=0x115F
-            | 0x2E80..=0x303E
-            | 0x3041..=0x33FF
-            | 0x3400..=0x4DBF
-            | 0x4E00..=0x9FFF
-            | 0xA960..=0xA97F
-            | 0xAC00..=0xD7A3
-            | 0xF900..=0xFAFF
-            | 0xFE10..=0xFE19
-            | 0xFE30..=0xFE6F
-            | 0xFF01..=0xFF60
-            | 0xFFE0..=0xFFE6
-            | 0x20000..=0x2FFFD
-            | 0x30000..=0x3FFFD
-    )
+/// The left and right edges of the characters of `row` in `from..to` (bytes); None without any.
+fn edges(row: &[PlacedCluster], from: usize, to: usize) -> Option<(f32, f32)> {
+    row.iter().filter(|c| (from..to).contains(&c.start)).fold(None, |e: Option<(f32, f32)>, c| {
+        let (l, r) = e.unwrap_or((f32::MAX, f32::MIN));
+        Some((l.min(c.x), r.max(c.x + c.width)))
+    })
 }
 
 /// Whether a line can wrap directly around `c` without a space (CJK ideographs and kana; Hangul wraps at spaces).
 fn is_breakable_cjk(c: char) -> bool {
     matches!(c as u32, 0x3000..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0xFF00..=0xFFEF | 0x20000..=0x2FFFD)
-}
-
-/// `face` at `weight`, at the optical size Slint draws it in: the variable font's default (Inter's text
-/// cut, wider than its display cut).
-fn weighted(face: &Typeface, weight: f32) -> Typeface {
-    let coords = [Coordinate { axis: FourByteTag::from_chars('w', 'g', 'h', 't'), value: weight }];
-    let args = FontArguments::new().set_variation_design_position(VariationPosition { coordinates: &coords });
-    if face.variation_design_parameters().is_some_and(|a| !a.is_empty()) { face.clone_with_arguments(&args).unwrap_or_else(|| face.clone()) } else { face.clone() }
 }
 
 fn units(s: &str) -> u32 {
@@ -175,14 +109,17 @@ fn byte_at(s: &str, u: u32) -> usize {
     s.len()
 }
 
+/// How much narrower than its view a line is wrapped, so the window never breaks its rows again.
+const SLACK: f32 = 2.0;
+
+/// The least between two places of a piece's fill, of the line's width: far under a pixel.
+const APART: f32 = 0.00001;
+
 /// Lays out `part` of line `index` at `size` px within `width`, wrapping at spaces like the text does; the
 /// second voice's rows end at the right edge, as its text is aligned.
 pub fn lay(faces: &Faces, index: usize, line: &LyricLine, part: Part, size: f32, width: f32) -> Laid {
     let key = (index, part, size.to_bits(), width.to_bits());
-    let font = faces.font(line, part, size);
-    let style = faces.style(line, part);
-    let (spacing, _) = font.metrics();
-    let measure = |s: &str| faces.measure(&font, style, s);
+    let font = Faces::request(line, part, size);
     let (text, words) = part.of(line);
     let total = units(text);
     // Cut at word edges: one piece per timed word, plus the gaps.
@@ -222,44 +159,56 @@ pub fn lay(faces: &Faces, index: usize, line: &LyricLine, part: Part, size: f32,
         }
     }
     // Greedy wrap by runs between spaces (and between CJK pieces, which carry no spaces).
-    let mut pieces = Vec::new();
+    let bytes = |s: u32, e: u32| byte_at(text, s)..byte_at(text, e);
+    let whole = faces.place(&font, text);
+    let wide = |r: std::ops::Range<usize>| edges(&whole, r.start, r.end).map_or(0.0, |(l, r)| r - l);
+    // The parts of each row.
+    let mut rows: Vec<std::ops::Range<usize>> = Vec::new();
     let mut x = 0.0;
-    let mut row = 0;
     let mut i = 0;
     while i < parts.len() {
         let mut j = i;
         loop {
             let (s, e, _) = parts[j];
-            let t = &text[byte_at(text, s)..byte_at(text, e)];
-            let next_cjk = parts.get(j + 1).is_some_and(|&(ns, ne, _)| text[byte_at(text, ns)..byte_at(text, ne)].starts_with(is_breakable_cjk));
+            let t = &text[bytes(s, e)];
+            let next_cjk = parts.get(j + 1).is_some_and(|&(ns, ne, _)| text[bytes(ns, ne)].starts_with(is_breakable_cjk));
             if t.ends_with(char::is_whitespace) || t.ends_with(is_breakable_cjk) || next_cjk || j + 1 == parts.len() {
                 break;
             }
             j += 1;
         }
-        let run: Vec<(String, u32, u32, Option<usize>)> = parts[i..=j].iter().map(|&(s, e, k)| (text[byte_at(text, s)..byte_at(text, e)].to_string(), s, e, k)).collect();
-        let inked: f32 = run.iter().map(|(t, ..)| measure(t)).sum::<f32>() - run.last().map_or(0.0, |(t, ..)| measure(t) - measure(t.trim_end()));
-        if x > 0.0 && x + inked > width {
-            x = 0.0;
-            row += 1;
+        let run = bytes(parts[i].0, parts[j].1);
+        let inked = run.start..run.start + text[run.clone()].trim_end().len();
+        match rows.last_mut() {
+            Some(row) if x == 0.0 || x + wide(inked.clone()) <= width - SLACK => row.end = j + 1,
+            _ => {
+                x = 0.0;
+                rows.push(i..j + 1);
+            }
         }
-        for (t, s, e, k) in run {
-            let w = measure(&t);
-            pieces.push(Placed { text: t.into(), start: s, end: e, x, row, w, word: k });
-            x += w;
-        }
+        x += wide(run);
         i = j + 1;
     }
-    if line.voice == 1 {
-        let mut row_end = vec![0.0f32; pieces.last().map_or(0, |p: &Placed| p.row as usize + 1)];
-        for p in &pieces {
-            row_end[p.row as usize] = row_end[p.row as usize].max(p.x + measure(p.text.trim_end()));
-        }
-        for p in &mut pieces {
-            p.x += width - row_end[p.row as usize];
+    // Each row placed as the text drawn on it, which ends before the space the line broke at.
+    let mut pieces = Vec::new();
+    for (row, of) in rows.iter().enumerate() {
+        let from = byte_at(text, parts[of.start].0);
+        let drawn = text[from..byte_at(text, parts[of.end - 1].1)].trim_end();
+        let own = (drawn.len() < text.len()).then(|| faces.place(&font, drawn));
+        let placed = own.as_ref().unwrap_or(&whole);
+        let right = if line.voice == 1 { edges(placed, 0, drawn.len()).map_or(0.0, |(_, r)| width - r) } else { 0.0 };
+        let row_text = slint::SharedString::from(drawn);
+        let (start, end) = edges(placed, 0, drawn.len()).unwrap_or_default();
+        for &(s, e, word) in &parts[of.clone()] {
+            let at = bytes(s, e);
+            let (a, b) = (at.start - from, (at.end - from).min(drawn.len()));
+            let Some((l, r)) = (a < b).then(|| edges(placed, a, b)).flatten() else { continue };
+            let ink = (if l <= start { 0.0 } else { l + right }, if r >= end { width } else { r + right });
+            pieces.push(Placed { row_text: row_text.clone(), ink, start: s, end: e, x: l + right, row: row as u32, w: r - l, word });
         }
     }
-    Laid { key, pieces, row_h: spacing }
+    let rtl = whole.iter().filter(|c| c.rtl).count() * 2 > whole.len();
+    Laid { key, pieces, row_h: faces.row_height(&font, size), rtl }
 }
 
 fn ease(t: f32) -> f32 {
@@ -293,12 +242,14 @@ fn held(w: &LyricWord, ms: i64) -> f32 {
 /// The pieces of `words`' text at `ms` with the fill `sung` UTF-16 units in: alpha `lit` before it, `dim`
 /// after, over a `feather` px edge.
 pub fn frame(laid: &Laid, words: &[LyricWord], sung: f32, ms: i64, lit: f32, dim: f32, feather: f32) -> Vec<LyricPiece> {
-    // Row and x of the fill edge.
+    // How far along its row, as it is read, a piece starts.
+    let along = |p: &Placed| if laid.rtl { -(p.x + p.w) } else { p.x };
+    // Row and place of the fill edge.
     let (row_s, x_s) = laid
         .pieces
         .iter()
         .find(|p| sung < p.end as f32)
-        .map(|p| (p.row, p.x + p.w * ((sung - p.start as f32) / (p.end - p.start).max(1) as f32).clamp(0.0, 1.0)))
+        .map(|p| (p.row, along(p) + p.w * ((sung - p.start as f32) / (p.end - p.start).max(1) as f32).clamp(0.0, 1.0)))
         .unwrap_or((u32::MAX, f32::MAX));
     let alpha = |row: u32, x: f32| {
         if row < row_s {
@@ -314,20 +265,30 @@ pub fn frame(laid: &Laid, words: &[LyricWord], sung: f32, ms: i64, lit: f32, dim
         .iter()
         .map(|p| {
             let w = p.w.max(1.0);
-            let a = ((x_s - feather / 2.0 - p.x) / w).clamp(0.0, 1.0);
-            let b = ((x_s + feather / 2.0 - p.x) / w).clamp(0.0, 1.0);
+            let x = along(p);
+            let a = ((x_s - feather / 2.0 - x) / w).clamp(0.0, 1.0);
+            let b = ((x_s + feather / 2.0 - x) / w).clamp(0.0, 1.0);
+            let ink = [alpha(p.row, x), alpha(p.row, x + a * w), alpha(p.row, x + b * w), alpha(p.row, x + w)];
+            let ([a0, aa, ab, a1], a, b) = if laid.rtl { ([ink[3], ink[2], ink[1], ink[0]], 1.0 - b, 1.0 - a) } else { (ink, a, b) };
             let word = p.word.and_then(|k| words.get(k));
+            let width = f32::from_bits(laid.key.3);
+            let (from, to) = (p.ink.0 / width, p.ink.1 / width);
+            // No two places of the fill coincide: what is drawn where several do hangs on how they round.
+            let a = ((p.x + a * p.w) / width).min(to - 3.0 * APART).max(from + APART);
+            let b = ((p.x + b * p.w) / width).min(to - APART).max(a + APART);
             LyricPiece {
-                text: p.text.clone(),
+                row: p.row_text.clone(),
+                from,
+                to,
                 x: p.x,
                 y: p.row as f32 * laid.row_h,
                 w: p.w,
                 a,
                 b,
-                a0: alpha(p.row, p.x),
-                aa: alpha(p.row, p.x + a * w),
-                ab: alpha(p.row, p.x + b * w),
-                a1: alpha(p.row, p.x + w),
+                a0,
+                aa,
+                ab,
+                a1,
                 lift: word.map_or(0.0, |w| lift(w, ms)),
                 swell: word.map_or(0.0, |w| held(w, ms)),
             }
@@ -369,7 +330,7 @@ impl Laid {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn line() -> LyricLine {
@@ -378,47 +339,38 @@ mod tests {
         LyricLine { start_ms: 0, end_ms: 3000, text: "I wonder why".into(), words: vec![w(0, 500, 0, 1), w(500, 900, 2, 5), w(900, 1400, 5, 8), w(1400, 3000, 9, 12)], ..Default::default() }
     }
 
-    fn faces() -> Faces {
-        Faces::inter().expect("a font")
+    /// The fonts of a window as the app opens it.
+    pub(crate) fn faces() -> Faces {
+        Faces::of(slint::ComponentHandle::window(&crate::app::search_tests::rig(400.0, 300.0, true).ui))
     }
 
-    #[test]
-    fn words_are_measured_in_the_face_the_window_draws() {
-        assert_eq!(faces().font(&line(), Part::Lead, 20.0).typeface().family_name(), "Inter Variable");
-    }
-
-    #[test]
-    fn lines_are_measured_in_one_typeface_per_weight() {
-        let faces = faces();
-        let id = |line: &LyricLine| faces.font(line, Part::Lead, 20.0).typeface().unique_id();
-        let backing = LyricLine { background: true, ..line() };
-        assert_eq!(id(&line()), id(&line()));
-        assert_eq!(id(&backing), id(&backing));
-        assert_ne!(id(&line()), id(&backing));
+    /// The words a piece of `line` inks.
+    fn own<'a>(line: &'a LyricLine, p: &Placed) -> &'a str {
+        &line.text[byte_at(&line.text, p.start)..byte_at(&line.text, p.end)]
     }
 
     #[test]
     fn line_breaks() {
-        let l = lay(&faces(), 0, &line(), Part::Lead, 20.0, 1000.0);
-        let texts: Vec<&str> = l.pieces.iter().map(|p| p.text.as_str()).collect();
+        let line = line();
+        let l = lay(&faces(), 0, &line, Part::Lead, 20.0, 1000.0);
+        let texts: Vec<&str> = l.pieces.iter().map(|p| own(&line, p)).collect();
         assert_eq!(texts, ["I", " ", "won", "der", " ", "why"]);
         assert_eq!(l.pieces.iter().map(|p| p.row).max(), Some(0));
         assert!(l.pieces.windows(2).all(|w| w[1].x > w[0].x));
 
         // Narrow line wraps at spaces.
-        let l = lay(&faces(), 0, &line(), Part::Lead, 20.0, 40.0);
+        let l = lay(&faces(), 0, &line, Part::Lead, 20.0, 40.0);
         assert!(l.pieces.iter().map(|p| p.row).max().unwrap_or(0) > 0);
-        assert!(l.pieces.iter().filter(|p| p.x == 0.0).all(|p| !p.text.starts_with(' ')));
+        assert!(l.pieces.iter().filter(|p| p.x == 0.0).all(|p| !own(&line, p).starts_with(' ')));
     }
 
     #[test]
     fn the_second_voice_ends_its_rows_at_the_right_edge() {
         let line = LyricLine { voice: 1, ..line() };
-        let font = faces().font(&line, Part::Lead, 20.0);
         for width in [1000.0, 60.0] {
             let l = lay(&faces(), 0, &line, Part::Lead, 20.0, width);
             for row in 0..=l.pieces.iter().map(|p| p.row).max().unwrap() {
-                let end = l.pieces.iter().filter(|p| p.row == row).map(|p| p.x + font.measure_str(p.text.trim_end(), None).0).fold(0.0, f32::max);
+                let end = l.pieces.iter().filter(|p| p.row == row).map(|p| p.x + p.w).fold(0.0, f32::max);
                 assert!((end - width).abs() < 0.01, "row {row} at width {width} ends at {end}");
             }
         }
@@ -450,7 +402,7 @@ mod tests {
         for pieces in [a, b] {
             assert_eq!(pieces.len(), l.pieces.len());
             for (drawn, laid) in pieces.iter().zip(&l.pieces) {
-                assert_eq!(drawn.text.as_ptr(), laid.text.as_ptr(), "the frame reuses {:?}", laid.text);
+                assert_eq!(drawn.row.as_ptr(), laid.row_text.as_ptr(), "the frame reuses {:?}", laid.row_text);
             }
         }
     }
@@ -487,10 +439,16 @@ mod tests {
             words: vec![w(0, 1), w(1, 2), w(2, 4), w(4, 5), w(5, 7), w(7, 9)],
             ..Default::default()
         };
+        // A machine with no Japanese font draws the box of a missing letter, which is as narrow as Latin ones.
+        let advance = |text: &str| faces.place(&Faces::request(&ja, Part::Lead, size), text)[0].width;
+        if advance("君") == advance("\u{F0000}") {
+            return;
+        }
         let laid_ja = lay(&faces, 0, &ja, Part::Lead, size, 1000.0);
         for p in &laid_ja.pieces {
-            let chars = p.text.chars().count() as f32;
-            assert!(p.w >= chars * size * 0.85, "piece {:?} width {} too narrow for {} full-width chars at {}px", p.text, p.w, chars, size);
+            let text: String = ja.text.chars().skip(p.start as usize).take((p.end - p.start) as usize).collect();
+            let chars = text.chars().count() as f32;
+            assert!(p.w >= chars * size * 0.85, "piece {:?} width {} too narrow for {} full-width chars at {}px", text, p.w, chars, size);
         }
         let ko = LyricLine {
             start_ms: 0,

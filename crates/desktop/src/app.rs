@@ -1209,7 +1209,7 @@ pub struct App {
     pub sync: Arc<nori_core::sync::Syncing>,
     session: Option<Session>,
     art: Rc<RefCell<Art>>,
-    lyric_faces: Option<crate::sung::Faces>,
+    lyric_faces: crate::sung::Faces,
     /// Id and record of the song being heard.
     heard: Option<nori_core::ItemKey>,
     song: Option<Song>,
@@ -1429,6 +1429,9 @@ pub struct App {
     /// place each frame.
     pieces: [Rc<VecModel<LyricPiece>>; 2],
     backing_pieces: [Rc<VecModel<LyricPiece>>; 2],
+    /// The same for the line sung just before, while it settles.
+    leaving_pieces: [Rc<VecModel<LyricPiece>>; 2],
+    leaving_backing: [Rc<VecModel<LyricPiece>>; 2],
     /// Queue rows, edited in place; leaving rows fold first, then the list settles to `queue_next`.
     queue_rows: Rc<SongRows>,
     queue_next: Option<Rows>,
@@ -2094,7 +2097,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             sync,
             session: None,
             art,
-            lyric_faces: crate::sung::Faces::inter(),
+            lyric_faces: crate::sung::Faces::of(ui.window()),
             heard: None,
             song: None,
             queue: None,
@@ -2225,6 +2228,8 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             lyrics_side_w: 0.0,
             pieces: [Rc::new(VecModel::default()), Rc::new(VecModel::default())],
             backing_pieces: [Rc::new(VecModel::default()), Rc::new(VecModel::default())],
+            leaving_pieces: [Rc::new(VecModel::default()), Rc::new(VecModel::default())],
+            leaving_backing: [Rc::new(VecModel::default()), Rc::new(VecModel::default())],
             queue_rows: Rc::default(),
             queue_next: None,
             queue_timer: Timer::default(),
@@ -2290,6 +2295,10 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
         ui.set_lyric_pieces_full(ModelRc::from(a.pieces[1].clone()));
         ui.set_lyric_backing_pieces_side(ModelRc::from(a.backing_pieces[0].clone()));
         ui.set_lyric_backing_pieces_full(ModelRc::from(a.backing_pieces[1].clone()));
+        ui.set_lyric_leaving_side(ModelRc::from(a.leaving_pieces[0].clone()));
+        ui.set_lyric_leaving_full(ModelRc::from(a.leaving_pieces[1].clone()));
+        ui.set_lyric_leaving_backing_side(ModelRc::from(a.leaving_backing[0].clone()));
+        ui.set_lyric_leaving_backing_full(ModelRc::from(a.leaving_backing[1].clone()));
         if let (Some(top), Some(player)) = (&a.top, &a.player) {
             a.compositor.roles(ui.window(), top.window(), player.window(), a.caption.as_ref().map(|c| c.window()));
             let compositor = a.compositor.clone();
@@ -7368,7 +7377,7 @@ impl App {
             LyricsNow::Shown { song, pick } => {
                 self.lyrics_sweep = self.root.app.settings.in_effect(|p| p.lyrics_sweep);
                 ui.set_lyrics_song(song.text().as_ref().into());
-                let l = crate::lyrics::SongLyrics::new(pick, self.position_now(), self.lyric_faces.clone());
+                let l = crate::lyrics::SongLyrics::new(pick, self.position_now(), Some(self.lyric_faces.clone()));
                 ui.set_lyrics_lines(l.lines());
                 ui.set_lyrics_lane(l.lane());
                 ui.set_lyrics_synced(l.synced());
@@ -10498,36 +10507,38 @@ impl App {
     /// Updates the lyrics view from the playback position and schedules the next update.
     fn lyrics_step(&mut self, force: bool) {
         let ui = self.ui();
-        let at = self.position_now();
         let runs = self.place_runs();
+        // Where the song is when the frame drawn next shows: read as it is drawn, which is anywhere within a
+        // refresh, the words moved unevenly from one frame to the next.
+        let ahead = if runs { self.compositor.until_shown().as_millis() as i64 } else { 0 };
+        let at = self.position_now() + ahead;
         let Some(l) = &mut self.lyrics else { return };
         let full = ui.get_full_player() && ui.get_full_panel() == Panel::Lyrics;
         let side = ui.get_inspector() == Panel::Lyrics;
-        let now = l.advance(at, full || side, self.lyrics_sweep, force);
+        let now = l.advance(at, full || side, self.lyrics_sweep, force, self.compositor.frame_ms());
+        self.lyrics_side_w = ui.get_sheet_w();
+        let views = [(side, 22.0, self.lyrics_side_w - 44.0), (full, 44.0, ui.get_full_lyrics_width())];
+        for (view, (on, size, width)) in views.into_iter().enumerate() {
+            for (line, lead, backing) in [(now.active, &self.pieces, &self.backing_pieces), (now.leaving, &self.leaving_pieces, &self.leaving_backing)] {
+                let mut pieces = |part| if on && now.sweeping { l.pieces(view, part, line, now.ms, size, width) } else { Vec::new() };
+                renew(&lead[view], pieces(Part::Lead));
+                renew(&backing[view], pieces(Part::Backing));
+            }
+        }
         ui.set_lyric_glide(now.glide_ms.into());
         ui.set_lyrics_active(now.active);
+        ui.set_lyric_leaving(now.leaving);
         ui.set_lyric_sweeping(now.sweeping);
-        let mut pieces = |view, part, on: bool, size, w, lit| if on && now.sweeping { l.pieces(view, part, &now, size, w, lit) } else { Vec::new() };
-        // Every line is drawn in the rows the sung pieces take, a hair narrower than the view so the
-        // window's own wrapping never breaks them again. Backing vocals are lit to 70 %, as app.slint draws them.
-        self.lyrics_side_w = ui.get_sheet_w();
-        let (side_w, full_w) = (self.lyrics_side_w - 44.0 - 2.0, ui.get_full_lyrics_width() - 2.0);
-        renew(&self.pieces[0], pieces(0, Part::Lead, side, 22.0, side_w, 1.0));
-        renew(&self.pieces[1], pieces(1, Part::Lead, full, 44.0, full_w, 1.0));
-        renew(&self.backing_pieces[0], pieces(0, Part::Backing, side, 22.0, side_w, 0.7));
-        renew(&self.backing_pieces[1], pieces(1, Part::Backing, full, 44.0, full_w, 0.7));
-        if let Some([lead, backing]) = side.then(|| l.rows(0, 22.0, side_w)).flatten() {
+        // Every line is drawn in the rows its pieces take.
+        let [(_, side_size, side_w), (_, full_size, full_w)] = views;
+        if let Some([lead, backing]) = side.then(|| l.rows(0, side_size, side_w)).flatten() {
             ui.set_lyrics_side_rows(lead);
             ui.set_lyrics_side_backing_rows(backing);
         }
-        if let Some([lead, backing]) = full.then(|| l.rows(1, 44.0, full_w)).flatten() {
+        if let Some([lead, backing]) = full.then(|| l.rows(1, full_size, full_w)).flatten() {
             ui.set_lyrics_full_rows(lead);
             ui.set_lyrics_full_backing_rows(backing);
         }
-        ui.set_lyric_sung(now.sung.into());
-        ui.set_lyric_now(now.now.into());
-        ui.set_lyric_mix(now.mix);
-        ui.set_lyric_rest(now.rest.into());
         match now.wait.filter(|_| runs && !self.hidden) {
             Some(ms) => {
                 let me = self.me.clone();
@@ -13359,7 +13370,7 @@ fn dialog_drawn(ui: &AppWindow, p: &mut crate::settings::Plugged, prefs: &nori_c
 
 #[cfg(test)]
 #[path = "search_tests.rs"]
-mod search_tests;
+pub(crate) mod search_tests;
 
 #[cfg(test)]
 #[path = "jam_tests.rs"]
@@ -13888,11 +13899,11 @@ pub(crate) mod tests {
     #[test]
     fn a_held_note_glows_without_a_box() {
         use crate::{LyricPiece, Panel, SungLine};
-        let model = |ink: f32, swell: f32, big: f32| {
-            let piece = |text: &str, x: f32, w: f32, end: f32, swell: f32| LyricPiece {
-                text: text.into(), x: x * big, w: w * big, a: 0.4, b: 0.8, a0: ink, aa: ink, ab: end * ink, a1: end * ink, swell, lift: swell, ..Default::default()
+        let model = |ink: f32, swell: f32, big: f32, width: f32| {
+            let piece = |x: f32, w: f32, end: f32, swell: f32| LyricPiece {
+                row: "Mine is gone".into(), from: x * big / width, to: (x + w) * big / width, x: x * big, w: w * big, a: (x + 0.4 * w) * big / width, b: (x + 0.8 * w) * big / width, a0: ink, aa: ink, ab: end * ink, a1: end * ink, swell, lift: swell, ..Default::default()
             };
-            ModelRc::new(VecModel::from(vec![piece("Mine is ", 0.0, 80.0, 1.0, 0.0), piece("gone", 80.0, 54.0, 0.36, swell)]))
+            ModelRc::new(VecModel::from(vec![piece(0.0, 80.0, 1.0, 0.0), piece(80.0, 54.0, 0.36, swell)]))
         };
         for (name, full) in [("full", true), ("side", false)] {
             let rig = super::search_tests::rig(1200.0, 800.0, true);
@@ -13908,8 +13919,8 @@ pub(crate) mod tests {
                 ui.set_inspector(Panel::Lyrics);
             }
             let show = |ink: f32, swell: f32| {
-                ui.set_lyric_pieces_full(model(ink, swell, 2.0));
-                ui.set_lyric_pieces_side(model(ink, swell, 1.0));
+                ui.set_lyric_pieces_full(model(ink, swell, 2.0, ui.get_full_lyrics_width()));
+                ui.set_lyric_pieces_side(model(ink, swell, 1.0, ui.get_sheet_w() - 44.0));
                 rig.settle();
                 ui.window().take_snapshot().unwrap()
             };
@@ -13924,6 +13935,111 @@ pub(crate) mod tests {
             let step = (0..h - 1).flat_map(|y| (0..w - 1).map(move |x| (x, y))).map(|(x, y)| (added[y * w + x] - added[y * w + x + 1]).abs().max((added[y * w + x] - added[(y + 1) * w + x]).abs())).max().unwrap();
             assert!(step <= 5, "{name}: an edge of {step} shows");
         }
+    }
+
+    /// A line drawn word by word has every letter where the line drawn as one text has it, whole, so nothing
+    /// moves or is cut as it lights up or is let go: kerned pairs, syllables, both voices, other scripts.
+    #[test]
+    fn a_line_drawn_word_by_word_keeps_its_letters_in_place() {
+        use crate::Panel;
+        use nori_core::{LyricLine, LyricWord, Lyrics};
+        // `|` parts the pieces, and a space both ends one and stays between them.
+        let line = |marked: &str, voice| {
+            let (mut text, mut words, mut from) = (String::new(), Vec::new(), 0);
+            for c in marked.chars().chain(['|']) {
+                let at = text.encode_utf16().count() as u32;
+                if matches!(c, '|' | ' ') {
+                    if at > from {
+                        words.push(LyricWord { start_ms: 1000, end_ms: 1100, start: from, end: at });
+                    }
+                    from = at + (c == ' ') as u32;
+                }
+                if c != '|' {
+                    text.push(c);
+                }
+            }
+            LyricLine { start_ms: 1000, end_ms: 1200, backing: text.clone(), backing_words: words.clone(), text, words, voice, ..Default::default() }
+        };
+        let lines = ["And I've been waiting for the sunset", "To|ma|to WAVE, AVA|TAR Yo|Yo fjord jelly Type", "君の|ことが|好き|だよ、ずっと|ずっと|待って|いた|夕焼け", "שלום לכולם וערב טוב מהשקיעה", "（|Whoa|）| We're off to never （never） land", "내가 그린 「|기린|」 그림"];
+        for (view, size, full, scale) in [(0, 22.0, false, 1.0), (1, 44.0, true, 1.0), (0, 22.0, false, 1.5)] {
+            let rig = super::search_tests::rig(1200.0, 800.0, true);
+            let ui = &rig.ui;
+            ui.window().dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged { scale_factor: scale });
+            // The test window takes every size as if at 1x, so what is drawn on and what is laid out are set apart.
+            ui.window().set_size(slint::PhysicalSize::new((1200.0 * scale) as u32, (800.0 * scale) as u32));
+            ui.window().dispatch_event(slint::platform::WindowEvent::Resized { size: slint::LogicalSize::new(1200.0, 800.0) });
+            ui.set_lyrics_synced(true);
+            ui.set_lyrics_active(0);
+            if full {
+                ui.set_full_panel(Panel::Lyrics);
+                ui.set_full_player(true);
+            } else {
+                ui.set_inspector(Panel::Lyrics);
+            }
+            rig.settle();
+            let width = if full { ui.get_full_lyrics_width() } else { ui.get_sheet_w() - 44.0 };
+            let empty = ui.window().take_snapshot().unwrap();
+            for (n, marked) in lines.iter().enumerate() {
+                for voice in [0, 1] {
+                    let lyrics = Lyrics { synced: true, word_timed: true, lines: vec![line(marked, voice)], ..Default::default() };
+                    let pick = nori_core::race::LyricsPick { lyrics, origin: nori_core::lyrics_sources::LyricsOrigin::Server };
+                    let mut l = crate::lyrics::SongLyrics::new(pick, 0, Some(crate::sung::Faces::of(ui.window())));
+                    ui.set_lyrics_lines(l.lines());
+                    ui.set_lyrics_lane(l.lane());
+                    let [lead, backing] = l.rows(view, size, width).unwrap();
+                    if full {
+                        ui.set_lyrics_full_rows(lead);
+                        ui.set_lyrics_full_backing_rows(backing);
+                    } else {
+                        ui.set_lyrics_side_rows(lead);
+                        ui.set_lyrics_side_backing_rows(backing);
+                    }
+                    let mut shot = |sweeping: bool| {
+                        let lead = ModelRc::new(VecModel::from(l.pieces(view, crate::sung::Part::Lead, 0, 9000, size, width)));
+                        let backing = ModelRc::new(VecModel::from(l.pieces(view, crate::sung::Part::Backing, 0, 9000, size, width)));
+                        if full {
+                            ui.set_lyric_pieces_full(lead);
+                            ui.set_lyric_backing_pieces_full(backing);
+                        } else {
+                            ui.set_lyric_pieces_side(lead);
+                            ui.set_lyric_backing_pieces_side(backing);
+                        }
+                        ui.set_lyric_sweeping(sweeping);
+                        rig.settle();
+                        rig.save(&format!("sung-{view}-{scale}-{n}-{voice}-{sweeping}"));
+                        ui.window().take_snapshot().unwrap()
+                    };
+                    let (one, words) = (shot(false), shot(true));
+                    assert!(one.as_bytes().iter().zip(empty.as_bytes()).filter(|(a, b)| a.abs_diff(**b) > 100).count() > 1000, "{marked:?} is not on screen");
+                    let off: Vec<u8> = one.as_bytes().iter().zip(words.as_bytes()).map(|(a, b)| a.abs_diff(*b)).collect();
+                    // A cut that falls on the very middle of a pixel shades it from both sides, so a few may differ;
+                    // letters out of place or in another font are hundreds.
+                    let (most, count) = (off.iter().max().unwrap(), off.iter().filter(|d| **d > 40).count());
+                    assert!(count <= 12, "{marked:?}, voice {voice}, view {view} at {scale}x: {count} values differ, by {most} at most");
+                }
+            }
+        }
+    }
+
+    /// A word rises by parts of a pixel, not a whole one at a time, which on a screen of plain pixels was two steps.
+    #[test]
+    fn a_sung_word_rises_smoothly() {
+        use crate::{LyricPiece, Panel, SungLine};
+        let rig = super::search_tests::rig(1200.0, 800.0, true);
+        let ui = &rig.ui;
+        ui.set_lyrics_lines(ModelRc::new(VecModel::from(vec![SungLine { text: "sunset".into(), ..Default::default() }])));
+        ui.set_lyrics_synced(true);
+        ui.set_lyric_sweeping(true);
+        ui.set_lyrics_active(0);
+        ui.set_inspector(Panel::Lyrics);
+        let mut shots: Vec<Vec<u8>> = (0..=8).map(|step| {
+            let piece = LyricPiece { row: "sunset".into(), to: 1.0, b: 1.0, w: 80.0, a0: 1.0, aa: 1.0, ab: 1.0, a1: 1.0, lift: step as f32 / 8.0, ..Default::default() };
+            ui.set_lyric_pieces_side(ModelRc::new(VecModel::from(vec![piece])));
+            rig.settle();
+            ui.window().take_snapshot().unwrap().as_bytes().to_vec()
+        }).collect();
+        shots.dedup();
+        assert_eq!(shots.len(), 9, "each quarter of a pixel shows");
     }
 
     #[test]

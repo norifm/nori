@@ -14,6 +14,9 @@ A drawn text reads its text, font, wrap, overflow, alignment and markdown flag i
 rendering repaints it when they change even after the text layout cache replaced its entry (an item
 measured in another wrap mode): without that, a retained layer kept an old title on screen.
 
+Slint puts each text on whole pixels. Texts inside a text drawn in no ink take that text's place on them
+instead of one each: the desktop draws a lyric line's words so, and they rise by parts of a pixel.
+
 The renderer rounds repaint bounds out to whole screen pixels before it selects items to draw.
 This includes items that cover only part of a pixel along the edge Skia clears.
 

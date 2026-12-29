@@ -470,6 +470,17 @@ impl FrameClock {
         self.origin + Duration::from_nanos((ticks * period) as u64)
     }
 
+    /// How long a step of the words being sung lasts: as many whole refreshes as make sixty steps a second or
+    /// more, in whole ms short of them, so a timer started in a frame is due in the frame it is for.
+    fn step_ms(&self) -> u64 {
+        let period = self.period.get().as_secs_f64();
+        if period == 0.0 {
+            return 16;
+        }
+        let refreshes = (1.0 / 60.0 / period + 0.05).floor().max(1.0);
+        ((refreshes * period * 1000.0) as u64).max(1)
+    }
+
     /// The display's refresh rate in millihertz (none known: 60 Hz).
     fn set_refresh(&self, millihertz: Option<u32>) {
         let rate = millihertz.filter(|r| *r > 0).unwrap_or(60_000);
@@ -479,7 +490,6 @@ impl FrameClock {
 
 struct FrameSchedule {
     next: Instant,
-    interval: Duration,
     pending: bool,
     /// The GPU has not finished the last frame: the next waits for it, so the main thread never blocks on the
     /// GPU and input is handled while a slow one draws.
@@ -508,11 +518,13 @@ impl FrameSchedule {
 
     /// Starts a frame now, which shows at `shows` (the display's next refresh): the next starts no sooner than
     /// that, so a frame quickly drawn is not followed by another for the same refresh, which would show no
-    /// change and fill the display's queue, leaving the frame after waiting for a refresh to free it.
+    /// change and fill the display's queue, leaving the frame after waiting for a refresh to free it. Counted
+    /// from the refresh and not from `now`: each frame starts a little after it is due, and a period from there
+    /// slid ever later until a refresh had no frame, a hitch several times a second on X11.
     fn begin(&mut self, now: Instant, shows: Instant) -> bool {
         if !self.request(now) { return false; }
         self.pending = false;
-        self.next = (now + self.interval).max(shows);
+        self.next = shows;
         true
     }
 
@@ -770,7 +782,7 @@ pub fn install(data: &std::path::Path) -> Result<Compositor, String> {
         layers: RefCell::new(Vec::new()),
         window: RefCell::new(None),
         size: Cell::new(PhysicalSize::new(1280, 820)),
-        frames: RefCell::new(FrameSchedule { next: Instant::now(), interval: Duration::ZERO, pending: false, in_flight: false, failed: 0 }),
+        frames: RefCell::new(FrameSchedule { next: Instant::now(), pending: false, in_flight: false, failed: 0 }),
         proxy: event_loop.create_proxy(),
         top_shown: Cell::new(false),
         player_shown: Cell::new(false),
@@ -1000,6 +1012,17 @@ impl Compositor {
     /// Whether the system is dark (dark where it cannot say).
     pub fn system_dark(&self) -> bool {
         self.0.window.borrow().as_ref().and_then(|w| w.theme()).is_none_or(|t| t == winit::window::Theme::Dark)
+    }
+
+    /// How long until what is drawn now shows.
+    pub fn until_shown(&self) -> Duration {
+        let now = Instant::now();
+        self.0.clock.at(now) - now
+    }
+
+    /// How long a step of the words being sung lasts ([`FrameClock::step_ms`]).
+    pub fn frame_ms(&self) -> u64 {
+        self.0.clock.step_ms()
     }
 
     pub fn on_wake(&self, f: impl Fn() + 'static) {
@@ -1587,19 +1610,6 @@ fn scroll_distance(delta: MouseScrollDelta, height: f32, scale: f32) -> (f32, f3
     }
 }
 
-/// The least time between frames on Linux. Wayland's frame callbacks pace drawing (winit waits for one
-/// before each redraw), so none is added there: an interval of its own drops every frame that comes a
-/// little early, and at startup the monitor is unknown and its refresh rate with it. On X11, the
-/// monitor's refresh, else 60 Hz.
-#[cfg(target_os = "linux")]
-fn frame_interval(wayland: bool, refresh_millihertz: Option<u32>) -> Duration {
-    if wayland {
-        return Duration::ZERO;
-    }
-    let refresh = refresh_millihertz.filter(|rate| *rate > 0).unwrap_or(60_000);
-    Duration::from_secs_f64(1000.0 / refresh as f64)
-}
-
 /// A wheel event as Slint takes it: a gesture's start with motion is the start, then the motion, as
 /// Slint keeps none of a start's.
 fn wheel_steps(dx: f32, dy: f32, phase: winit::event::TouchPhase) -> impl Iterator<Item = (f32, f32, winit::event::TouchPhase)> {
@@ -1914,12 +1924,10 @@ impl Runner {
                 Ok(RawDisplayHandle::Wayland(w)) => Some(w.display),
                 _ => None,
             };
-            let refresh = window.current_monitor().and_then(|m| m.refresh_rate_millihertz());
             if wayland.is_none() {
                 self.placement.enter_fullscreen(&window);
                 self.mapped = placement::Mapped::of(&window);
             }
-            self.shared.frames.borrow_mut().interval = frame_interval(wayland.is_some(), refresh);
             *self.shared.clipboard.borrow_mut() = SystemClipboard::wayland(&window);
             // SAFETY: winit owns the display until the event loop ends. We release it in exiting.
             self.wayland = wayland.and_then(|d| unsafe { wayland::Wayland::new(d.as_ptr()) });
@@ -2583,27 +2591,55 @@ mod tests {
     #[test]
     fn redraw_bursts_wait_for_the_next_frame() {
         let now = Instant::now();
-        let interval = Duration::from_millis(16);
-        let mut frames = FrameSchedule { next: now, interval, pending: false, in_flight: false, failed: 0 };
-        assert!(frames.begin(now, now));
+        let next = now + Duration::from_millis(16);
+        let mut frames = FrameSchedule { next: now, pending: false, in_flight: false, failed: 0 };
+        assert!(frames.begin(now, next));
         assert_eq!(frames.deadline(), None);
         for ms in [1, 4, 8, 15] {
             assert!(!frames.request(now + Duration::from_millis(ms)));
-            assert!(!frames.begin(now + Duration::from_millis(ms), now + Duration::from_millis(ms)));
-            assert_eq!(frames.deadline(), Some(now + interval));
+            assert!(!frames.begin(now + Duration::from_millis(ms), next));
+            assert_eq!(frames.deadline(), Some(next));
         }
-        assert!(frames.begin(now + interval, now + interval));
+        assert!(frames.begin(next, next + Duration::from_millis(16)));
         assert_eq!(frames.deadline(), None);
-        assert!(frames.request(now + interval * 10));
-        assert!(frames.begin(now + interval * 10, now + interval * 10));
-        assert_eq!(frames.deadline(), None);
+        assert!(frames.request(now + Duration::from_millis(160)));
+    }
+
+    /// An animation draws a frame for every refresh, though the event loop wakes a little after each is due.
+    #[test]
+    fn late_wakes_never_add_up_to_a_missed_refresh() {
+        let clock = FrameClock::new();
+        clock.set_refresh(Some(60_000));
+        let mut frames = FrameSchedule { next: clock.origin, pending: false, in_flight: false, failed: 0 };
+        let mut now = clock.origin + Duration::from_millis(5);
+        let mut shown = Vec::new();
+        for _ in 0..600 {
+            let shows = clock.at(now);
+            assert!(frames.begin(now, shows));
+            shown.push(shows);
+            assert!(!frames.request(now));
+            now = frames.deadline().unwrap() + Duration::from_micros(300);
+        }
+        let period = clock.period.get();
+        for pair in shown.windows(2) {
+            assert!((pair[1] - pair[0]).abs_diff(period) < Duration::from_micros(1), "{:?} between two frames", pair[1] - pair[0]);
+        }
+    }
+
+    #[test]
+    fn words_step_evenly_at_any_refresh_rate() {
+        for (rate, step) in [(None, 16), (Some(60_000), 16), (Some(75_000), 13), (Some(120_000), 16), (Some(144_000), 13), (Some(240_000), 16)] {
+            let clock = FrameClock::new();
+            clock.set_refresh(rate);
+            assert_eq!(clock.step_ms(), step, "at {rate:?}");
+        }
     }
 
     #[cfg(not(target_os = "linux"))]
     #[test]
     fn a_frame_waits_until_the_gpu_drew_the_last() {
         let now = Instant::now();
-        let mut frames = FrameSchedule { next: now, interval: Duration::ZERO, pending: false, in_flight: false, failed: 0 };
+        let mut frames = FrameSchedule { next: now, pending: false, in_flight: false, failed: 0 };
         assert!(frames.begin(now, now));
         frames.in_flight = true;
         assert!(!frames.request(now), "no frame while the last is drawn");
@@ -2633,7 +2669,7 @@ mod tests {
     fn one_frame_is_drawn_for_each_refresh() {
         let now = Instant::now();
         let refresh = now + Duration::from_millis(16);
-        let mut frames = FrameSchedule { next: now, interval: Duration::ZERO, pending: false, in_flight: false, failed: 0 };
+        let mut frames = FrameSchedule { next: now, pending: false, in_flight: false, failed: 0 };
         assert!(frames.begin(now, refresh));
         assert!(!frames.begin(now + Duration::from_millis(3), refresh), "drawn quickly, the next waits for the refresh");
         assert_eq!(frames.deadline(), Some(refresh));
@@ -2643,7 +2679,7 @@ mod tests {
     #[test]
     fn frames_that_fail_come_ever_more_rarely() {
         let mut now = Instant::now();
-        let mut frames = FrameSchedule { next: now, interval: Duration::ZERO, pending: false, in_flight: false, failed: 0 };
+        let mut frames = FrameSchedule { next: now, pending: false, in_flight: false, failed: 0 };
         let mut waits = Vec::new();
         for i in 0..7 {
             assert!(frames.begin(now, now));
@@ -3122,15 +3158,6 @@ mod tests {
             ui.window().dispatch_event(PointerReleased { position: at, button: Left });
             assert_eq!(ui.get_clicks(), 1, "the first click opens the tile");
         }
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn wayland_paces_frames_by_its_callbacks() {
-        assert_eq!(frame_interval(true, None), Duration::ZERO);
-        assert_eq!(frame_interval(true, Some(60_000)), Duration::ZERO);
-        assert_eq!(frame_interval(false, Some(120_000)), Duration::from_secs_f64(1.0 / 120.0));
-        assert_eq!(frame_interval(false, None), Duration::from_secs_f64(1.0 / 60.0));
     }
 
     #[cfg(target_os = "linux")]

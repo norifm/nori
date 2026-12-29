@@ -79,7 +79,7 @@ pub(super) fn fixture_art(id: &str) -> Image {
     Image::from_rgba8(px)
 }
 
-pub(super) struct Rig {
+pub(crate) struct Rig {
     pub ui: AppWindow,
     pub top: crate::TopBar,
     pub width: f32,
@@ -92,7 +92,7 @@ fn look(night: bool) -> crate::look::Look {
 }
 
 /// A main window and a top pill `width` by `height`, laid out as the compositor lays them.
-pub(super) fn rig(width: f32, height: f32, night: bool) -> Rig {
+pub(crate) fn rig(width: f32, height: f32, night: bool) -> Rig {
     let _ = slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
         i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
     )));

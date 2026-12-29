@@ -30,6 +30,9 @@ pub type SkiaBoxShadowCache = BoxShadowCache<skia_safe::Image>;
 struct RenderState {
     alpha: f32,
     transform: i_slint_core::lengths::ItemTransform,
+    /// NORI: How far a text drawn in no ink was moved onto whole pixels: the texts inside it stand for it,
+    /// and move as far, not each onto its own pixel.
+    stood_for: Option<skia_safe::Vector>,
 }
 
 pub struct SkiaItemRenderer<'a> {
@@ -72,6 +75,7 @@ impl<'a> SkiaItemRenderer<'a> {
             current_state: RenderState {
                 alpha: 1.0,
                 transform: i_slint_core::lengths::ItemTransform::identity(),
+                stood_for: None,
             },
             image_cache,
             layer_cache,
@@ -591,23 +595,25 @@ impl<'a> SkiaItemRenderer<'a> {
 
     // Snap the alignment anchor; the caller restores the canvas when this returns true.
     fn save_canvas_and_pixel_align_origin(&self, anchor: PhysicalPoint) -> bool {
+        let Some(by) = self.pixel_alignment(anchor) else { return false };
+        self.canvas.save();
+        self.canvas.translate(by);
+        true
+    }
+
+    // How far to move so that `anchor` is on a whole pixel.
+    fn pixel_alignment(&self, anchor: PhysicalPoint) -> Option<skia_safe::Vector> {
         let local_to_device = self.canvas.local_to_device_as_3x3();
         if !local_to_device.is_translate() {
-            return false;
+            return None;
         }
-        let Some(device_to_local) = local_to_device.invert() else {
-            return false;
-        };
+        let device_to_local = local_to_device.invert()?;
         let mut target_point = local_to_device.map_point(to_skia_point(anchor));
 
         target_point.x = target_point.x.round();
         target_point.y = target_point.y.round();
 
-        self.canvas.save();
-
-        self.canvas.translate(device_to_local.map_point(target_point) - to_skia_point(anchor));
-
-        true
+        Some(device_to_local.map_point(target_point) - to_skia_point(anchor))
     }
 
     fn pixel_align_origin_auto_restore(&self) -> Option<skia_safe::canvas::AutoRestoredCanvas<'_>> {
@@ -740,9 +746,19 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
             horizontal,
             vertical,
         );
-        let restore = self.save_canvas_and_pixel_align_origin(anchor);
+        // NORI: The pieces of a lyric line are drawn over the line, which is there in no ink to keep its place.
+        // Each on a pixel of its own, they stood apart from the line's letters and rose in whole pixels.
+        let by = self.current_state.stood_for.or_else(|| self.pixel_alignment(anchor));
+        if text.color().is_transparent() {
+            self.current_state.stood_for = by;
+            return;
+        }
+        if let Some(by) = by {
+            self.canvas.save();
+            self.canvas.translate(by);
+        }
         sharedparley::draw_text(self, text, Some(self_rc), size, Some(self.text_layout_cache));
-        if restore {
+        if by.is_some() {
             self.canvas.restore();
         }
     }
