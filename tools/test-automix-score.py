@@ -17,6 +17,90 @@ score = runpy.run_path(str(Path(__file__).with_name("automix-score.py")))
 RATE = score["RATE"]
 
 
+class WinnerReplay(unittest.TestCase):
+    header = "group\tqueue\toutgoing\tshared\tcandidate"
+    grades = header + "\tbefore\tafter\tpreferred_new\n"
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.replay = Path(folder.name) / "replay.tsv"
+        self.panel = Path(folder.name) / "grades.tsv"
+
+    def run_report(self, error=False):
+        with (patch("sys.argv", ["score", str(self.replay), "--winner-grades", str(self.panel)]),
+              patch("sys.stdout", new_callable=io.StringIO) as out,
+              patch("sys.stderr", new_callable=io.StringIO) as err):
+            if error:
+                with self.assertRaises(SystemExit):
+                    score["main"]()
+                self.assertEqual(out.getvalue(), "")
+                return err.getvalue()
+            score["main"]()
+            return out.getvalue()
+
+    def test_grade_only_changes_but_measure_deltas_across_all_queues(self):
+        self.replay.write_text(self.header + "\n"
+                               "dev\t0\ta\tb\tc\ndev\t1\ta\tb\td\ndev\t2\tb\tc\td\n"
+                               "dev\t3\tb\td\te\ndev\t4\tc\td\te\ndev\t5\td\ta\ta\n"
+                               "test\t0\ta\tb\tb\n")
+        self.panel.write_text(self.grades +
+                              "dev\t1\ta\tb\td\tFIRE\tOK\t0\ndev\t0\ta\tb\tc\tF\tB\t0\n"
+                              "dev\t2\tb\tc\td\tB\tF\t1\ndev\t3\tb\td\te\tG\tG\ttie\n"
+                              "dev\t4\tc\td\te\tO\tG\t-\n")
+        report = self.run_report()
+        self.assertIn("dev — queues 6 (4 outgoing), 1 unchanged, 5 changed (3 outgoing)", report)
+        self.assertIn("2/1/1/1 to 1/2/1/1, FIRE to BAD 1, BAD to FIRE 1", report)
+        self.assertIn("FIRE gained 1, lost 2, all queues -16.67 pp", report)
+        self.assertIn("GOOD or FIRE gained 2, lost 2, all queues +0.00 pp", report)
+        self.assertIn("BAD introduced 1, avoided 1, all queues +0.00 pp", report)
+        self.assertIn("Preferred new 1/4, prior 2, ties 1, unpaired 1, 25.00%", report)
+        self.assertTrue(report.rstrip().endswith("test — queues 1 (1 outgoing), 1 unchanged, 0 changed (0 outgoing)"))
+
+    def test_grade_difference_does_not_infer_a_vote_or_an_interval_from_one_song(self):
+        row = "set\t0\ta\tb\tc"
+        self.replay.write_text(self.header + "\n" + row + "\n")
+        self.panel.write_text(self.header + "\tbefore\tafter\n" + row + "\tB\tF\n")
+        report = self.run_report()
+        self.assertIn("all queues +100.00 pp (95% CI n/a)", report)
+        self.assertIn("No paired preferences", report)
+
+    def test_resample_recordings_with_all_their_draws_and_preserve_queue_weights(self):
+        # Twenty wins from one ending and one loss from another. A resample
+        # can draw the losing song twice, regardless of the number of wins.
+        wins = [f"set\t{i}\ta\tx\ty" for i in range(20)]
+        loss = "set\t20\tb\tx\ty"
+        self.replay.write_text(self.header + "\n" + "\n".join(wins + [loss]) + "\n")
+        self.panel.write_text(self.grades + "".join(row + "\tG\tF\t1\n" for row in wins) + loss + "\tF\tG\t0\n")
+        report = self.run_report()
+        self.assertEqual(report, self.run_report())
+        self.assertIn("+90.48 pp (95% CI -100.00 to 100.00 pp)", report)
+        self.assertIn("95.24% (95% CI 0.00 to 100.00%)", report)
+        self.assertIn("BAD introduced 0, avoided 0, all queues +0.00 pp (95% CI n/a)", report)
+
+    def test_reject_stale_or_incomplete_panels_before_reporting(self):
+        row = "set\t0\ta\tb\tc"
+        rated = row + "\tF\tG\t1\n"
+        for replay, panel, reason in [
+            (row, "", "missing or mismatched"),
+            (row, rated.replace("b\tc", "c\tb"), "mismatched"),
+            (row, rated.replace("\ta\t", "\td\t"), "mismatched"),
+            (row + "\n" + row, rated, "duplicate queue"),
+            (row, rated * 2, "duplicate queue"),
+            (row, rated.replace("\tF\t", "\t?\t"), "unknown before"),
+            (row, rated.replace("\tG\t", "\t \t"), "missing"),
+            (row, rated.replace("\t1\n", "\t2\n"), "preferred_new"),
+            (row, rated + rated.replace("set", "other"), "unexpected grades"),
+            (row, rated.replace("b\tc", "b\tb"), "only changed"),
+            (row + "\t", rated, "columns"),
+            (row.replace("b\tc", "b\ta"), rated, "outgoing"),
+        ]:
+            with self.subTest(reason=reason):
+                self.replay.write_text(self.header + "\n" + replay + "\n")
+                self.panel.write_text(self.grades + panel)
+                self.assertIn(reason, self.run_report(error=True))
+
+
 class ListeningQueue(unittest.TestCase):
     def test_texture_rank_is_finite_gain_invariant_and_optional(self):
         t = np.arange(16 * RATE) / RATE
