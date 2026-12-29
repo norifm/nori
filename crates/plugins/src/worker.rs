@@ -200,23 +200,41 @@ struct Openings {
     profiles: BTreeMap<String, std::sync::Weak<Opening>>,
 }
 
+impl Openings {
+    fn current(&self, open: &Arc<Opening>) -> bool {
+        self.profiles.get(&open.profile).is_some_and(|p| p.ptr_eq(&Arc::downgrade(open)))
+    }
+}
+
 /// How a handle's calls run: as the profile it serves, their requests through its connections.
 #[derive(Clone)]
 struct Served {
     serves: Option<Arc<Opening>>,
+    only_current: bool,
     through: Option<Arc<dyn nori_net::transport::Transport>>,
     opening: Arc<Mutex<Openings>>,
 }
 
 impl Served {
     fn current(&self) -> bool {
-        self.serves.as_ref().is_some_and(|open| {
-            crate::held(&self.opening).profiles.get(&open.profile).is_some_and(|p| p.ptr_eq(&Arc::downgrade(open)))
-        })
+        self.serves.as_ref().is_some_and(|open| crate::held(&self.opening).current(open))
     }
 
-    fn run<R>(&self, running: &mut Option<Running>, job: impl FnOnce(&mut Option<Running>) -> R) -> R {
+    fn run<R: Default>(&self, running: &mut Option<Running>, job: impl FnOnce(&mut Option<Running>) -> R) -> R {
+        // Even a read can reopen a retired profile and replace another account's
+        // session. Drop the job (including its reply channel) before opening it.
         if let Some(serves) = &self.serves {
+            if self.only_current {
+                let openings = crate::held(&self.opening);
+                if !openings.current(serves) {
+                    return R::default();
+                }
+                // Settings can preview a different login under this same profile id.
+                let changed = openings.last.as_ref().is_some_and(|last| !Arc::ptr_eq(last, serves));
+                if let Some(r) = running.as_mut().filter(|_| changed) {
+                    r.store.data_mut().opened = None;
+                }
+            }
             serves.open(running);
             crate::held(&self.opening).last = Some(serves.clone());
         }
@@ -288,6 +306,7 @@ pub struct Worker {
     opening: Arc<Mutex<Openings>>,
     /// The profile this handle's calls are made for ([`Worker::serving`]).
     serves: Option<Arc<Opening>>,
+    only_current: bool,
     /// The connections this handle's calls' requests go through ([`Worker::through`]).
     through: Option<Arc<dyn nori_net::transport::Transport>>,
     /// How many calls wait to go before the others, and whether this handle's do ([`Worker::ahead`]).
@@ -367,7 +386,7 @@ impl Worker {
                 }) {}
             })
             .map_err(|e| Refusal::Unreadable(format!("Could not instantiate the plugin component: {e}")))?;
-        let worker = Worker { jobs, home, opening, serves: None, through: None, waiting, ahead: false, info: Arc::default() };
+        let worker = Worker { jobs, home, opening, serves: None, only_current: false, through: None, waiting, ahead: false, info: Arc::default() };
         if provider {
             *worker.info.lock().unwrap_or_else(PoisonError::into_inner) = Some(worker.ask_info());
         }
@@ -432,6 +451,18 @@ impl Worker {
         let _ = self.jobs.send(Queued::Now(job));
     }
 
+    /// Limit every call, including resumed reads, to this explicit opening.
+    pub fn while_current(mut self) -> Self {
+        self.only_current = true;
+        self
+    }
+
+    /// Whether this handle still owns its profile's last explicit opening.
+    /// Check again when applying a delayed reply outside the worker.
+    pub fn is_current(&self) -> bool {
+        self.served().current()
+    }
+
     /// This handle with its calls' requests sent through `transport` (a profile's own connections), not
     /// the open profile's.
     pub fn through(&self, transport: Arc<dyn nori_net::transport::Transport>) -> Worker {
@@ -451,7 +482,7 @@ impl Worker {
     }
 
     fn served(&self) -> Served {
-        Served { serves: self.serves.clone(), through: self.through.clone(), opening: self.opening.clone() }
+        Served { serves: self.serves.clone(), only_current: self.only_current, through: self.through.clone(), opening: self.opening.clone() }
     }
 
     /// `job` as this handle runs it: as the profile it serves, its requests through its connections.

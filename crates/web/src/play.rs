@@ -216,13 +216,14 @@ impl Js {
         let _ = self.0.call1(&JsValue::NULL, &JsValue::from_str(&v.to_string()));
     }
 
-    /// Hands the ends of song `id` to the page's worker for the rhythm model.
-    fn hand_ends(&self, id: &nori_core::ItemKey, ends: Vec<Cut>) {
+    /// The worker echoes the request key with each end, even after the song was replaced.
+    fn hand_ends(&self, request: u64, ends: Vec<Cut>) {
+        let key = JsValue::from_str(&request.to_string());
         for cut in ends {
             let end = js_sys::Object::new();
             let x = js_sys::Float32Array::from(&cut.x[..]);
             let fields: [(&str, JsValue); 6] = [
-                ("key", id.text().as_ref().into()), ("intro", (cut.end == MixEnd::Intro).into()),
+                ("key", key.clone()), ("intro", (cut.end == MixEnd::Intro).into()),
                 ("from", (cut.from_ms as f64).into()), ("rate", cut.rate.into()),
                 ("coda", (cut.coda as f64).into()), ("x", x.into()),
             ];
@@ -419,7 +420,7 @@ impl Nori {
         let wake = live.wake.clone();
         let (host, mut driven) = Session::open_driven(open, move || wake.call()).map_err(|e| crate::unopened(&profile, e.unopened(), e))?;
         let hear = live.hear.clone();
-        driven.read_ends_by(Box::new(move |id, ends| hear.hand_ends(id, ends)));
+        driven.read_ends_by(Box::new(move |_, request, ends| hear.hand_ends(request, ends)));
         if !live.wordless.get() {
             let (spell, wake) = (live.spell.clone(), live.wake.clone());
             driven.place_words_by(Box::new(move |song, part| spell.hand_song(song, part)), move || wake.call());
@@ -433,12 +434,12 @@ impl Nori {
     }
 
     /// Tells the page what the lyrics view shows, keeping the words found on a clock at the position now:
-    /// `{ kind: "lyrics", song, state: "looking" | "failed" | "shown", lyrics, origin, timing }`.
+    /// `{ kind: "lyrics", song, state: "looking" | "failed" | "shown", lyrics, readingMs, origin, timing }`.
     fn show_lyrics(&self, now: LyricsNow) {
         let (song, state) = match now {
             LyricsNow::Shown { song, pick } => {
                 let at = self.position_now();
-                self.live.tell.say(&json!({ "kind": "lyrics", "song": song.text(), "state": "shown", "lyrics": pick.lyrics, "origin": format!("{:?}", pick.origin), "timing": timing(pick.lyrics.timing) }));
+                self.live.tell.say(&json!({ "kind": "lyrics", "song": song.text(), "state": "shown", "lyrics": pick.lyrics, "readingMs": nori_look::lyrics::READING_MS, "origin": format!("{:?}", pick.origin), "timing": timing(pick.lyrics.timing) }));
                 let clock = clock_on(&pick.lyrics, at);
                 *self.live.lyrics.borrow_mut() = Some((song, pick, clock));
                 return;
@@ -470,6 +471,7 @@ impl Nori {
         if let Some(o) = self.live.open.borrow_mut().take() {
             how(&o.host);
         }
+        self.indexing.replace(Default::default());
         // One profile's answers are not another's.
         self.search.typed(String::new());
     }
@@ -509,6 +511,10 @@ impl Nori {
 
     pub(crate) fn with<R>(&self, f: impl FnOnce(&Session) -> R) -> Option<R> {
         self.live.open.borrow().as_ref().map(|o| f(&o.host))
+    }
+
+    fn pending_play(&self) -> Result<nori_host::session::PendingPlay, JsValue> {
+        self.with(|h| h.pending_play()).ok_or_else(|| error("not signed in"))
     }
 
     async fn queue_fetch(&self, what: nori_host::Fetch, next: bool) -> Result<usize, JsValue> {
@@ -669,41 +675,21 @@ impl Nori {
         self.with(|h| h.seek(ms as i64));
     }
 
-    /// Plays a radio seeded by song `key` (its key's text), from the song's source: the songs played (0:
-    /// the server had none).
+    /// Starts a radio from song `key` in its source. Returns the number of songs found.
     pub async fn radio(&self, key: String) -> Result<usize, JsValue> {
-        let client = self.client().ok_or_else(|| error("not signed in"))?;
         let key = nori_core::ItemKey::from_text(&key);
-        let songs = client.radio_in(key.source, key.id).await.map_err(net_error)?;
-        let n = songs.len();
-        if n > 0 {
-            self.with(|h| h.play_radio(songs));
-        }
-        Ok(n)
+        self.pending_play()?.fetch(nori_host::Fetch::Radio(key.id, key.source), false).await.map_err(net_error)
     }
 
-    /// Plays artist `id`'s instant mix, from `source`: the songs played (0: the server had none).
+    /// Starts artist `id`'s instant mix from `source`. Returns the number of songs found.
     pub async fn artist_radio(&self, id: String, source: Option<String>) -> Result<usize, JsValue> {
-        let client = self.client().ok_or_else(|| error("not signed in"))?;
-        let songs = client.artist_radio_in(source, id).await.map_err(net_error)?;
-        let n = songs.len();
-        if n > 0 {
-            self.with(|h| h.play_radio(songs));
-        }
-        Ok(n)
+        self.pending_play()?.fetch(nori_host::Fetch::ArtistRadio(id, source), false).await.map_err(net_error)
     }
 
-    /// Plays album, playlist or artist (`kind`) `id` whole, shuffled with `shuffle`: the songs played (0: none).
+    /// Plays the whole album, playlist or artist, shuffled with `shuffle`. Returns the number of songs found.
     pub async fn play_whole(&self, kind: String, id: String, shuffle: bool, source: Option<String>, mixed: Option<bool>) -> Result<usize, JsValue> {
-        let client = self.client().ok_or_else(|| error("not signed in"))?;
         let what = whole(&kind, id, source, mixed.unwrap_or(false))?;
-        let from = what.origin();
-        let songs = what.songs(&client).await.map_err(net_error)?;
-        let n = songs.len();
-        if n > 0 {
-            self.with(|h| h.play(songs, 0, shuffle, Some(from)));
-        }
-        Ok(n)
+        self.pending_play()?.fetch(what, shuffle).await.map_err(net_error)
     }
 
     /// Append a playlist still filling in the order chosen when Add to queue was pressed.
@@ -725,28 +711,16 @@ impl Nori {
     }
 
     /// The Library's Shuffle: random albums, each whole, or with `listed` (`{ favorites, filter }`, as the
-    /// songs list was asked for) random songs of those it keeps (`Client::shuffle_listed`): the songs
-    /// played (0: none).
+    /// songs list was asked for) random songs of those it keeps (`Client::shuffle_listed`).
+    /// Returns the number of songs found.
     pub async fn shuffle_library(&self, listed: Option<String>) -> Result<usize, JsValue> {
         #[derive(serde::Deserialize)]
         struct Listed {
             favorites: bool,
             filter: nori_core::browse::LibraryFilter,
         }
-        let client = self.client().ok_or_else(|| error("not signed in"))?;
-        let (songs, from) = match listed {
-            None => client.shuffle_library(true).await.map_err(net_error)?,
-            Some(listed) => {
-                let l: Listed = serde_json::from_str(&listed).map_err(error)?;
-                let s = client.shuffle_listed(l.favorites, l.filter).await.map_err(net_error)?;
-                (s.songs, s.from)
-            }
-        };
-        let n = songs.len();
-        if n > 0 {
-            self.with(|h| h.play(songs, 0, false, Some(from)));
-        }
-        Ok(n)
+        let listed = listed.map(|value| serde_json::from_str::<Listed>(&value)).transpose().map_err(error)?;
+        self.pending_play()?.shuffle(listed.map(|l| (l.favorites, l.filter))).await.map_err(net_error)
     }
 
     /// The worker before this one crashed `ms` into `song`, playing or not: the session goes on from there
@@ -978,10 +952,11 @@ impl Nori {
 
     /// What the rhythm model read of an end handed to `hear`: a `beats::EndRead` as JSON, empty where it broke on it.
     pub fn end_read(&self, key: &str, intro: bool, read: &str) {
+        let Ok(request) = key.parse() else { return };
         let read = if read.is_empty() { Ok(Default::default()) } else { serde_json::from_str(read) };
         let Ok(read) = read else { return };
         if let Some(o) = self.live.open.borrow().as_ref() {
-            o.driven.borrow().end_read(&nori_core::ItemKey::from_text(key), if intro { MixEnd::Intro } else { MixEnd::Outro }, read);
+            o.driven.borrow().end_read(request, if intro { MixEnd::Intro } else { MixEnd::Outro }, read);
         }
     }
 

@@ -2,8 +2,8 @@
   // The lyrics, as the desktop draws them: the sung line lit (and in it the words sung so far, where the
   // lyrics time their words) by the core's lyric clock, asked again only when the clock says the next
   // change comes; nothing runs while the song holds or the page is hidden. The lines glide to keep the
-  // sung one in place, by a transform the browser draws; a wheel or a drag browses them until the next
-  // line. In the full player the lines away from the sung one go soft. A click on a line plays from it.
+  // sung one in place. A wheel or drag pauses following while the listener reads. In the full player
+  // the lines away from the sung one go soft. A click on a line plays from it.
   import { untrack } from "svelte";
   import { pieces } from "../lyricwords";
   import { unlessElsewhere } from "../rpc";
@@ -17,8 +17,10 @@
   let visibility = $state<DocumentVisibilityState>();
   let box = $state<HTMLDivElement>();
   let height = $state(0);
-  const shown = $derived(player.shown && player.shown.song === player.song?.key ? player.shown : null);
-  const failed = $derived(player.lyrics?.state === "failed" && player.lyrics.song === player.song?.key);
+  // Play and pause can replace the whole song object. Only a different song resets the scroll.
+  const songKey = $derived(player.song?.key);
+  const shown = $derived(player.shown && player.shown.song === songKey ? player.shown : null);
+  const failed = $derived(player.lyrics?.state === "failed" && player.lyrics.song === songKey);
   const synced = $derived(!!shown?.lyrics.synced);
   /** Lines play from where they are sung on a click, unless this jam guest may not seek. */
   const taps = $derived(synced && remote.can("seek"));
@@ -31,8 +33,8 @@
   });
 
   $effect(() => {
-    void player.song?.key;
-    player.lyricsHeard();
+    void songKey;
+    untrack(() => player.lyricsHeard());
   });
 
   $effect(() => {
@@ -67,8 +69,9 @@
   /** Moved by hand from where the sung line puts them; null while they follow it. */
   let browsed = $state<number | null>(null);
   $effect(() => {
-    void player.line;
+    void songKey;
     browsed = null;
+    dragFrom = null;
   });
   const measure = () => {
     if (!box) return;
@@ -83,14 +86,36 @@
     return () => seen.disconnect();
   });
   const aimedTop = $derived(aimed >= 0 && tops[aimed] ? tops[aimed].top : 0);
-  const offset = $derived(browsed ?? aimedTop - height * rest);
+  const restY = $derived(height * rest);
+  const limit = (at: number) => Math.max(-restY, Math.min((tops.at(-1)?.top ?? 0) - restY, at));
+  const offset = $derived(browsed === null ? aimedTop - restY : limit(browsed));
+
+  function browse(at: number) {
+    const next = limit(at);
+    if (next !== offset) browsed = next;
+  }
 
   function wheel(e: WheelEvent) {
     e.preventDefault();
-    const last = tops.at(-1);
-    browsed = Math.max(-height * rest, Math.min((last?.top ?? 0) - height * rest, offset + e.deltaY));
+    browse(offset + e.deltaY);
   }
-  let dragFrom: { y: number; at: number } | null = null;
+
+  let dragFrom = $state.raw<{ y: number; at: number } | null>(null);
+  const readingMs = $derived(synced ? shown?.readingMs : undefined);
+  $effect(() => {
+    if (!readingMs || browsed === null || dragFrom || visibility !== "visible") return;
+    const timer = setTimeout(() => (browsed = null), readingMs);
+    return () => clearTimeout(timer);
+  });
+
+  function drag(e: PointerEvent & { currentTarget: HTMLDivElement }) {
+    if (!dragFrom) return;
+    const dy = e.clientY - dragFrom.y;
+    if (Math.abs(dy) < 6 && !e.currentTarget.hasPointerCapture(e.pointerId)) return;
+    // Capture on the viewport once dragging so lifting over a line cannot also seek.
+    e.currentTarget.setPointerCapture(e.pointerId);
+    browse(dragFrom.at - dy);
+  }
 
   /** How soft line `i` is: by how far it stands from the sung one, none while they are browsed. */
   function blur(i: number): number {
@@ -107,49 +132,51 @@
 
 <svelte:document bind:visibilityState={visibility} />
 
-<!-- svelte-ignore a11y_no_static_element_interactions -->
-<div
-  class="lyrics {look}"
-  class:synced
-  id="lyrics"
-  bind:clientHeight={height}
-  onwheel={wheel}
-  onpointerdown={(e) => e.pointerType !== "mouse" && (dragFrom = { y: e.clientY, at: offset })}
-  onpointermove={(e) => dragFrom && (browsed = dragFrom.at - (e.clientY - dragFrom.y))}
-  onpointerup={() => (dragFrom = null)}
-  onpointercancel={() => (dragFrom = null)}
->
-  {#if failed}
-    <p class="none">{W.lyricsFailed}</p>
-  {:else if !player.song || player.song.station}
-    <p class="none">{W.noLyrics}</p>
-  {:else if !shown}
-    <p class="none">{W.lyricsLoading}</p>
-  {:else if shown.lyrics.lines.length === 0}
-    <p class="none">{W.noLyrics}</p>
-  {:else}
-    <div class="lines" class:held={browsed !== null} bind:this={box} style:transform="translateY({-offset}px)">
-      {#each shown.lyrics.lines as l, i (i)}
-        {@const lit = i === player.line}
-        {#if synced}
-          <button class="line" class:on={lit} class:back={l.background} class:duet={l.voice === 1} disabled={!taps} data-i={i} style:filter={blur(i) ? `blur(${blur(i).toFixed(2)}px)` : null} onclick={() => void player.tapLine(i)}>
-            {#if lit && player.sung >= 0}
-              <!-- The sung edge glides through each word as the core's place moves, softly, as the other clients draw it. -->
-              {#each pieces(l.text) as w}{@const p = part(w.from, w.to, player.sung)}<span class="word" class:lift={p > 0 && p < 1} style:--p={p}>{w.word}</span>{w.space}{/each}
-            {:else}{l.text}{/if}
-            {#if l.backing}
-              <!-- Backing vocals sung over the line: smaller, under it, lit as they are sung. -->
-              <span class="backing">
-                {#if lit && player.sung >= 0}{#each pieces(l.backing) as w}{@const p = part(w.from, w.to, player.backingSung)}<span class="word" class:lift={p > 0 && p < 1} style:--p={p}>{w.word}</span>{w.space}{/each}{:else}{l.backing}{/if}
-              </span>
-            {/if}
-            {#if l.translation}<span class="tr">{l.translation}</span>{/if}
-          </button>
-        {:else}
-          <p class="plain" data-i={i}>{l.text}</p>
-        {/if}
-      {/each}
-    </div>
+<div class="lyrics {look}" class:synced id="lyrics" bind:clientHeight={height}>
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div
+    class="viewport"
+    onwheel={wheel}
+    onpointerdown={(e) => e.pointerType !== "mouse" && (dragFrom = { y: e.clientY, at: offset })}
+    onpointermove={drag}
+    onpointerup={() => (dragFrom = null)}
+    onpointercancel={() => (dragFrom = null)}
+  >
+    {#if failed}
+      <p class="none">{W.lyricsFailed}</p>
+    {:else if !player.song || player.song.station}
+      <p class="none">{W.noLyrics}</p>
+    {:else if !shown}
+      <p class="none">{W.lyricsLoading}</p>
+    {:else if shown.lyrics.lines.length === 0}
+      <p class="none">{W.noLyrics}</p>
+    {:else}
+      <div class="lines" class:held={browsed !== null} bind:this={box} style:transform="translateY({-offset}px)">
+        {#each shown.lyrics.lines as l, i (i)}
+          {@const lit = i === player.line}
+          {#if synced}
+            <button class="line" class:on={lit} class:back={l.background} class:duet={l.voice === 1} disabled={!taps} data-i={i} style:filter={blur(i) ? `blur(${blur(i).toFixed(2)}px)` : null} onclick={() => { browsed = null; void player.tapLine(i); }}>
+              {#if lit && player.sung >= 0}
+                <!-- The sung edge glides through each word as the core's place moves, softly, as the other clients draw it. -->
+                {#each pieces(l.text) as w}{@const p = part(w.from, w.to, player.sung)}<span class="word" class:lift={p > 0 && p < 1} style:--p={p}>{w.word}</span>{w.space}{/each}
+              {:else}{l.text}{/if}
+              {#if l.backing}
+                <!-- Backing vocals sung over the line: smaller, under it, lit as they are sung. -->
+                <span class="backing">
+                  {#if lit && player.sung >= 0}{#each pieces(l.backing) as w}{@const p = part(w.from, w.to, player.backingSung)}<span class="word" class:lift={p > 0 && p < 1} style:--p={p}>{w.word}</span>{w.space}{/each}{:else}{l.backing}{/if}
+                </span>
+              {/if}
+              {#if l.translation}<span class="tr">{l.translation}</span>{/if}
+            </button>
+          {:else}
+            <p class="plain" data-i={i}>{l.text}</p>
+          {/if}
+        {/each}
+      </div>
+    {/if}
+  </div>
+  {#if synced && browsed !== null}
+    <button class="pill small follow" onclick={() => (browsed = null)}>{W.followLyrics}</button>
   {/if}
 </div>
 
@@ -160,7 +187,17 @@
     position: relative;
     flex: 1;
     min-height: 0;
-    overflow: hidden;
+  }
+  .follow {
+    position: absolute;
+    bottom: var(--gap-tight);
+    left: 50%;
+    translate: -50% 0;
+  }
+  .viewport {
+    position: absolute;
+    inset: 0;
+    overflow: clip;
     touch-action: none;
     mask-image: linear-gradient(transparent, #000 var(--fade), #000 calc(100% - var(--fade)), transparent);
   }

@@ -12,7 +12,7 @@ use nori_core::remote::wire::Op;
 use nori_core::providers::flow::{AddDo, AddEvent, SignInEvent, SignInWhy};
 use nori_core::providers::AfterAdding;
 use nori_core::remote::JamStart;
-use nori_core::settings::SavedServer;
+use nori_core::settings::{SavedServer, ServerKind};
 use nori_host::player::{Playback, QueueShown};
 use nori_host::remote::Elsewhere;
 use nori_plugins::ItemKind;
@@ -287,8 +287,20 @@ fn run_with(o: Options, root: &Arc<Root>) -> Result<(), String> {
         prefs = root.app.settings.current().unwrap_or_default();
     }
     crate::i18n_gen::set_language(prefs.language.resolve(&nori_core::settings::system_locale_from_env()));
-    // A server given on the command line is added (or found) and made active.
-    if let Some((url, user, password)) = o.login.clone() {
+    // A server given on the command line is added (or found) and made active. Jellyfin
+    // exchanges the password for a session before anything is kept. Offline, use a saved one.
+    if o.provider == Some(ServerKind::Jellyfin) {
+        if let Some((url, user, password)) = o.login.clone().filter(|_| !o.offline) {
+            let draft = SavedServer { id: nori_core::settings::new_server_id(), kind: ServerKind::Jellyfin, url, user, password, ..Default::default() };
+            crate::backend::check_login(root, draft, nori_core::settings::SignIn::Added)?;
+        } else {
+            let saved = prefs.servers.iter().find(|s| s.kind == ServerKind::Jellyfin && o.login.as_ref().is_none_or(|(url, user, _)| {
+                s.url.trim_end_matches('/') == url.trim_end_matches('/') && s.user.eq_ignore_ascii_case(user)
+            })).ok_or("no saved Jellyfin profile, sign in with --url and --user first")?;
+            nori_host::profile_picked(&root.app.settings, &saved.id);
+        }
+        prefs = root.app.settings.current().unwrap_or_default();
+    } else if let Some((url, user, password)) = o.login.clone() {
         nori_host::server_given(&root.app.settings, &nori_host::GivenServer { url, user, password });
         prefs = root.app.settings.current().unwrap_or_default();
     }
@@ -296,7 +308,7 @@ fn run_with(o: Options, root: &Arc<Root>) -> Result<(), String> {
         root.install_plugin(file)?;
     }
     // A provider given on the command line: its saved profile, or a new one, made active.
-    if let Some(kind) = o.provider.clone() {
+    if let Some(kind) = o.provider.clone().filter(|k| *k != ServerKind::Jellyfin && !(*k == ServerKind::Subsonic && o.login.is_some())) {
         let saved = prefs.servers.iter().find(|s| s.kind == kind).cloned();
         let profile = saved.unwrap_or_else(|| SavedServer { id: nori_core::settings::new_server_id(), kind, ..Default::default() });
         prefs = nori_core::providers::profile_activated(prefs, profile);
@@ -1656,6 +1668,19 @@ impl Runner {
                 nori_host::profile_icon_set(&self.root.app.settings, &id, icon);
                 return prefs_changed(app);
             }
+            Cmd::PlaybackOnly { group, member, on } => {
+                match nori_host::group_playback_only(&self.root.app.settings, &group, &member, on) {
+                    Ok(changed) => {
+                        prefs_changed(app);
+                        if changed == Some(true) { self.reopen_here(app); }
+                    }
+                    Err(e) => {
+                        nori_core::alog::info(&format!("changing a group member's role: {e}"));
+                        app.say(crate::text::profiles_unsaved(), true);
+                    }
+                }
+                return;
+            }
             Cmd::SourcesShown(id, on) => {
                 nori_host::sources_shown(&self.root.app.settings, &id, on);
                 return prefs_changed(app);
@@ -1900,8 +1925,8 @@ impl Runner {
             }
             Cmd::TakeOffer(offer) => s.queue_offer_closed(offer, true),
             Cmd::DismissOffer(offer) => s.queue_offer_closed(offer, false),
-            Cmd::ShuffleAlbums => self.shuffled(s, |c| block_on(c.shuffle_library(true))),
-            Cmd::ShuffleSongs { starred, filter } => self.shuffled(s, move |c| block_on(c.shuffle_listed(starred, filter)).map(|s| (s.songs, s.from))),
+            Cmd::ShuffleAlbums => self.shuffled(s, None),
+            Cmd::ShuffleSongs { starred, filter } => self.shuffled(s, Some((starred, filter))),
             Cmd::DownloadFetch(what) => s.download_later(what),
             Cmd::DownloadRemove(ids) => {
                 s.downloads_remove(&ids);
@@ -2103,7 +2128,7 @@ impl Runner {
                     }
                 }
             }
-            Cmd::Quit | Cmd::AskAnyHost(_) | Cmd::Keep(_) | Cmd::Mouse(_) | Cmd::Images(_) | Cmd::Paint(_) | Cmd::Device(_) | Cmd::Login(_) | Cmd::SaveProfile { .. } | Cmd::ImportCert { .. } | Cmd::SwitchServer(_) | Cmd::RenameProfile(..) | Cmd::Scrobbler { .. } | Cmd::NewGroup(_) | Cmd::Grouped { .. } | Cmd::ProfileIcon(..) | Cmd::SourcesShown(..) | Cmd::ProfilePicture(..) | Cmd::PlaceProfile { .. } | Cmd::RemoveProfile(_) | Cmd::EditProfile(_) | Cmd::ReportCrash(_) | Cmd::ChooseIdentity(_) | Cmd::Setting(..) | Cmd::QueueSetting(..) | Cmd::CheckDownloadLocation(_) | Cmd::SetDownloadLocation { .. } | Cmd::JoinJam(_) | Cmd::OpenShared(_) | Cmd::OfferSignIn | Cmd::SignInWindow | Cmd::SignIn(_) | Cmd::SignInCode | Cmd::SignOut | Cmd::StopReminding | Cmd::RepairSaid | Cmd::Plugin(_) | Cmd::Backup { .. } | Cmd::Sync(_) => {}
+            Cmd::Quit | Cmd::AskAnyHost(_) | Cmd::Keep(_) | Cmd::Mouse(_) | Cmd::Images(_) | Cmd::Paint(_) | Cmd::Device(_) | Cmd::Login(_) | Cmd::SaveProfile { .. } | Cmd::ImportCert { .. } | Cmd::SwitchServer(_) | Cmd::RenameProfile(..) | Cmd::Scrobbler { .. } | Cmd::NewGroup(_) | Cmd::Grouped { .. } | Cmd::ProfileIcon(..) | Cmd::SourcesShown(..) | Cmd::PlaybackOnly { .. } | Cmd::ProfilePicture(..) | Cmd::PlaceProfile { .. } | Cmd::RemoveProfile(_) | Cmd::EditProfile(_) | Cmd::ReportCrash(_) | Cmd::ChooseIdentity(_) | Cmd::Setting(..) | Cmd::QueueSetting(..) | Cmd::CheckDownloadLocation(_) | Cmd::SetDownloadLocation { .. } | Cmd::JoinJam(_) | Cmd::OpenShared(_) | Cmd::OfferSignIn | Cmd::SignInWindow | Cmd::SignIn(_) | Cmd::SignInCode | Cmd::SignOut | Cmd::StopReminding | Cmd::RepairSaid | Cmd::Plugin(_) | Cmd::Backup { .. } | Cmd::Sync(_) => {}
         }
     }
 }
@@ -2158,12 +2183,11 @@ impl Runner {
         });
     }
 
-    /// Plays what `draw` picks of the library, or says why it could not.
-    fn shuffled(&self, s: &Session, draw: impl FnOnce(&nori_core::client::Client) -> nori_core::client::NetResult<(Vec<nori_core::Song>, nori_core::PageOrigin)> + Send + 'static) {
-        let (handle, tx, id) = (nori_host::session::Handle::clone(s), self.tx.clone(), s.id);
-        nori_host::spawn("nori-shuffle", move || match draw(&handle.client) {
-            Ok((songs, from)) => handle.play(songs, 0, false, Some(from)),
-            Err(e) => {
+    /// Reserve the selection before the worker starts, as for an album or radio request.
+    fn shuffled(&self, s: &Session, listed: Option<(bool, nori_core::browse::LibraryFilter)>) {
+        let (play, tx, id) = (s.pending_play(), self.tx.clone(), s.id);
+        nori_host::spawn("nori-shuffle", move || {
+            if let Err(e) = block_on(play.shuffle(listed)) {
                 let _ = tx.send(Msg::From(id, Box::new(Msg::Note { text: crate::text::net_error(&e), error: true })));
             }
         });

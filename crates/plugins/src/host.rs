@@ -2,8 +2,10 @@
 
 use std::collections::HashMap;
 use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, PoisonError};
+use std::task::{Context, Poll, Waker};
 
 use nori_net::transport::{Exchange, FailureKind, HttpMethod, Transport, TransportError};
 
@@ -213,62 +215,46 @@ pub(crate) fn host_of(url: &str) -> Option<&str> {
 /// An answer to a plugin's request.
 type Answered = Result<http::Response, types::Error>;
 
-/// A request's id and its answer as it comes; None when the call's caller has gone.
-type Came = Option<(u64, Answered)>;
-
 /// The most requests a plugin may have on their way at once.
 const STARTED_MAX: usize = 16;
 
-/// The requests a plugin started and has not taken the answers of: each runs on a thread of its own,
-/// so those started together are on their way at once.
+enum Request {
+    Sending { response: Pin<Box<dyn Future<Output = Answered> + Send>>, asked: Option<Asked> },
+    Ready(Answered),
+}
+
+/// The platform transport does the I/O. The plugin worker starts each future immediately,
+/// then parks only when the guest asks to wait for an answer.
+#[derive(Default)]
 pub(crate) struct Started {
     next: u64,
-    /// By id: its answer, or none while it is on its way.
-    answers: HashMap<u64, Option<Answered>>,
-    sent: std::sync::mpsc::Sender<Came>,
-    came: std::sync::mpsc::Receiver<Came>,
+    answers: HashMap<u64, Request>,
     /// Who waits for the call running now, when it can go before the answer ([`crate::Worker::call`]).
     caller: Option<Arc<Caller>>,
     /// The read running now, when a song may take its turn ([`crate::Worker::read`]).
     pub(crate) reading: Option<Reading>,
 }
 
-impl Default for Started {
-    fn default() -> Self {
-        let (sent, came) = std::sync::mpsc::channel();
-        Started { next: 0, answers: HashMap::new(), sent, came, caller: None, reading: None }
-    }
-}
-
 impl Started {
-    /// The call running from now on is `caller`'s; None after it.
     pub(crate) fn answering(&mut self, caller: Option<Arc<Caller>>) {
-        if let Some(c) = &caller {
-            *c.wake.lock().unwrap_or_else(PoisonError::into_inner) = Some(self.sent.clone());
-        }
         self.caller = caller;
     }
 
-    /// The call that started the requests left has ended: no one will take their answers, so they
-    /// free their places, and what still comes for it (a late answer, its caller leaving) goes nowhere.
+    /// The call owns every outstanding future, including requests started by a hook without a caller.
     pub(crate) fn call_ended(&mut self) {
-        if self.caller.is_some() || !self.answers.is_empty() {
-            (self.sent, self.came) = std::sync::mpsc::channel();
-        }
         self.answers.clear();
     }
 
-    /// Request `id` of the call running was answered.
-    fn answered(&mut self, id: u64, answer: Answered) {
-        let Some(slot) = self.answers.get_mut(&id) else { return };
-        if let Some((r, asked)) = self.reading.as_mut().and_then(|r| r.asked.remove(&id).map(|a| (r, a))) {
+    /// A missing id is ready too: take will report the unknown request.
+    fn ready(&mut self, id: u64, cx: &mut Context<'_>) -> bool {
+        let Some(slot) = self.answers.get_mut(&id) else { return true };
+        let Request::Sending { response, asked } = slot else { return true };
+        let Poll::Ready(answer) = response.as_mut().poll(cx) else { return false };
+        if let Some((r, asked)) = self.reading.as_mut().zip(asked.take()) {
             r.hears(asked, &answer);
         }
-        *slot = Some(answer);
-    }
-
-    fn gone(&self) -> bool {
-        self.caller.as_ref().is_some_and(|c| c.gone.load(std::sync::atomic::Ordering::Acquire))
+        *slot = Request::Ready(answer);
+        true
     }
 
     /// What drops a request of the call running when its caller goes: None for a call no one leaves;
@@ -294,8 +280,6 @@ pub(crate) struct Reading {
     earlier: Vec<(Asked, http::Response)>,
     heard: Vec<(Asked, http::Response)>,
     bytes: usize,
-    /// Its requests on their way, by id.
-    asked: HashMap<u64, Asked>,
     /// This turn ended early: what it says is no answer.
     stopped: bool,
     /// This turn asked something already.
@@ -307,7 +291,7 @@ pub(crate) struct Reading {
 
 impl Reading {
     pub(crate) fn new(first: Arc<AtomicUsize>) -> Reading {
-        Reading { first, earlier: Vec::new(), heard: Vec::new(), bytes: 0, asked: HashMap::new(), stopped: false, begun: false, shown: 0, came: 0 }
+        Reading { first, earlier: Vec::new(), heard: Vec::new(), bytes: 0, stopped: false, begun: false, shown: 0, came: 0 }
     }
 
     pub(crate) fn stopped(&self) -> bool {
@@ -320,7 +304,6 @@ impl Reading {
         // Those it did not come to ask again in this turn.
         heard.append(&mut self.earlier);
         self.earlier = heard;
-        self.asked.clear();
         self.stopped = false;
         self.begun = false;
         self.came = 0;
@@ -374,8 +357,6 @@ impl Reading {
 #[derive(Default)]
 pub(crate) struct Caller {
     gone: std::sync::atomic::AtomicBool,
-    /// Wakes the call waiting for its requests.
-    wake: std::sync::Mutex<Option<std::sync::mpsc::Sender<Came>>>,
     /// Each request on its way ends when its sender drops.
     on_their_way: std::sync::Mutex<Vec<futures_channel::oneshot::Sender<()>>>,
 }
@@ -398,9 +379,6 @@ impl Caller {
     pub(crate) fn leave(&self) {
         self.gone.store(true, std::sync::atomic::Ordering::Release);
         self.on_their_way.lock().unwrap_or_else(PoisonError::into_inner).clear();
-        if let Some(wake) = self.wake.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
-            let _ = wake.send(None);
-        }
     }
 }
 
@@ -444,23 +422,22 @@ impl Host {
     }
 }
 
-/// `exchange` sent through `transport`, waited for; dropped as soon as `ended` is (its caller has gone),
-/// and never sent once it has.
-fn sent(transport: &dyn Transport, exchange: Exchange, ended: Option<futures_channel::oneshot::Receiver<()>>) -> Answered {
-    unless_ended(async { answered(transport.send(exchange).await) }, ended)
-}
-
-/// `asked`'s answer, waited for on this thread; dropped as soon as `ended` is, and never begun once it has.
-pub(crate) fn unless_ended<T>(asked: impl Future<Output = Result<T, types::Error>>, mut ended: Option<futures_channel::oneshot::Receiver<()>>) -> Result<T, types::Error> {
+/// Cancel on the same wake that would otherwise resume the request. Check before the first send too.
+async fn cancellable<T>(asked: impl Future<Output = Result<T, types::Error>>, mut ended: Option<futures_channel::oneshot::Receiver<()>>) -> Result<T, types::Error> {
     let mut asked = std::pin::pin!(asked);
-    nori_tasks::block_on(std::future::poll_fn(|cx| {
+    std::future::poll_fn(|cx| {
         if let Some(ended) = ended.as_mut() {
-            if std::pin::Pin::new(ended).poll(cx).is_ready() {
-                return std::task::Poll::Ready(Err(caller_gone()));
+            if Pin::new(ended).poll(cx).is_ready() {
+                return Poll::Ready(Err(caller_gone()));
             }
         }
         asked.as_mut().poll(cx)
-    }))
+    }).await
+}
+
+/// Wait for a single request or library read on this thread.
+pub(crate) fn unless_ended<T>(asked: impl Future<Output = Result<T, types::Error>>, ended: Option<futures_channel::oneshot::Receiver<()>>) -> Result<T, types::Error> {
+    nori_tasks::block_on(cancellable(asked, ended))
 }
 
 fn answered(r: Result<nori_net::transport::TransportResponse, TransportError>) -> Answered {
@@ -484,7 +461,7 @@ impl http::Host for Host {
         if let Some(answer) = self.started.reading.as_mut().zip(asked.as_ref()).and_then(|(r, asked)| r.answers(asked)) {
             return answer;
         }
-        let answer = self.mark.waiting(|| sent(&*transport, exchange, ended));
+        let answer = self.mark.waiting(|| unless_ended(async { answered(transport.send(exchange).await) }, ended));
         if let Some((r, asked)) = self.started.reading.as_mut().zip(asked) {
             r.hears(asked, &answer);
         }
@@ -501,61 +478,37 @@ impl http::Host for Host {
         let s = &mut self.started;
         let id = s.next;
         s.next += 1;
-        if let Some((r, asked)) = s.reading.as_mut().zip(asked) {
-            if let Some(answer) = r.answers(&asked) {
-                s.answers.insert(id, Some(answer));
-                return Ok(id);
-            }
-            r.asked.insert(id, asked);
+        if let Some(answer) = s.reading.as_mut().zip(asked.as_ref()).and_then(|(r, asked)| r.answers(asked)) {
+            s.answers.insert(id, Request::Ready(answer));
+        } else {
+            let response = cancellable(async move { answered(transport.send(exchange).await) }, ended);
+            s.answers.insert(id, Request::Sending { response: Box::pin(response), asked });
+            // No wake is needed until wait registers its own waker and checks again.
+            s.ready(id, &mut Context::from_waker(Waker::noop()));
         }
-        s.answers.insert(id, None);
-        let to = s.sent.clone();
-        std::thread::Builder::new()
-            .name(format!("plugin {} http", self.id))
-            .spawn(move || {
-                let _ = to.send(Some((id, sent(&*transport, exchange, ended))));
-            })
-            .map_err(|e| error(types::ErrorKind::Network, e.to_string()))?;
         Ok(id)
     }
 
-    /// An id never started (or already taken) counts as answered: [`http::Host::take`] says so. Once the
-    /// call's caller has gone, every request still on its way is. Waiting for none answers at once, with
-    /// an id never started.
     fn wait(&mut self, ids: Vec<u64>) -> u64 {
         if ids.is_empty() {
             return u64::MAX;
         }
-        loop {
-            let gone = self.started.gone();
-            let s = &mut self.started;
-            if gone {
-                for slot in s.answers.values_mut().filter(|a| a.is_none()) {
-                    *slot = Some(Err(caller_gone()));
-                }
+        let started = &mut self.started;
+        self.mark.waiting(|| nori_tasks::block_on(std::future::poll_fn(|cx| {
+            match ids.iter().find(|&&id| started.ready(id, cx)) {
+                Some(&id) => Poll::Ready(id),
+                None => Poll::Pending,
             }
-            if let Some(&id) = ids.iter().find(|id| !matches!(s.answers.get(id), Some(None))) {
-                return id;
-            }
-            match self.mark.waiting(|| s.came.recv()) {
-                Ok(Some((id, answer))) => s.answered(id, answer),
-                Ok(None) => {}
-                Err(_) => return ids.first().copied().unwrap_or_default(),
-            }
-        }
+        })))
     }
 
     fn take(&mut self, id: u64) -> Option<Answered> {
-        let s = &mut self.started;
-        while let Ok(came) = s.came.try_recv() {
-            if let Some((done, answer)) = came {
-                s.answered(done, answer);
-            }
+        if !self.started.ready(id, &mut Context::from_waker(Waker::noop())) {
+            return None;
         }
-        match s.answers.get(&id) {
-            None => Some(Err(error(types::ErrorKind::Refused, format!("no request {id} on its way")))),
-            Some(None) => None,
-            Some(Some(_)) => s.answers.remove(&id).flatten(),
+        match self.started.answers.remove(&id) {
+            Some(Request::Ready(answer)) => Some(answer),
+            _ => Some(Err(error(types::ErrorKind::Refused, format!("no request {id} on its way")))),
         }
     }
 }
@@ -717,7 +670,7 @@ mod tests {
         }
     }
 
-    /// A call with a caller who may leave, and one with none (a post, a hook) that left a request on its way.
+    /// Ending a call drops even a request nobody waited on. A late reply cannot reach the next call.
     #[test]
     fn a_call_that_ended_leaves_nothing_for_the_next() {
         for with_caller in [true, false] {
@@ -725,15 +678,16 @@ mod tests {
             let caller = Arc::new(Caller::default());
             if with_caller {
                 started.answering(Some(caller.clone()));
-            } else {
-                started.answers.insert(0, None);
             }
-            let late = started.sent.clone();
+            let (late, response) = futures_channel::oneshot::channel::<Answered>();
+            let response = cancellable(async { response.await.unwrap() }, started.ending().unwrap());
+            started.answers.insert(0, Request::Sending { response: Box::pin(response), asked: None });
+            assert!(!started.ready(0, &mut Context::from_waker(Waker::noop())));
             started.call_ended();
             started.answering(None);
             caller.leave();
-            let _ = late.send(Some((0, Err(caller_gone()))));
-            assert!(started.came.try_recv().is_err(), "its caller leaving, or a late answer, is kept for no one (with a caller: {with_caller})");
+            assert!(late.send(Err(caller_gone())).is_err());
+            assert!(started.answers.is_empty());
         }
     }
 
@@ -762,7 +716,7 @@ mod tests {
         let ended = caller.on_its_way();
         caller.leave();
         let transport = Counted::default();
-        assert!(sent(&transport, Exchange::default(), ended).is_err());
+        assert!(unless_ended(async { answered(transport.send(Exchange::default()).await) }, ended).is_err());
         assert_eq!(transport.0.load(std::sync::atomic::Ordering::Relaxed), 0, "nothing went");
     }
 

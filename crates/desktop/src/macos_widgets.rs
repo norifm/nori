@@ -541,16 +541,18 @@ impl Inner {
                 // Find an artist from recent history if present.
                 let artist = recent_entries
                     .iter()
-                    .find(|e| e.song.album_id.as_deref() == Some(a.id.as_str()) || e.song.album == a.name)
+                    .find(|e| {
+                        if a.id.is_empty() {
+                            e.song.album == a.name
+                        } else {
+                            e.song.source == a.source && e.song.album_id.as_deref() == Some(a.id.as_str())
+                        }
+                    })
                     .map(|e| e.song.artist.clone())
                     .unwrap_or_default();
-                let source = recent_entries
-                    .iter()
-                    .find(|e| e.song.album_id.as_deref() == Some(a.id.as_str()))
-                    .and_then(|e| e.song.source.clone());
                 TopAlbumSnapshot {
                     id: a.id,
-                    source,
+                    source: a.source,
                     title: a.name,
                     artist,
                     plays: a.plays,

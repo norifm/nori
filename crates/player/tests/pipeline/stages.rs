@@ -239,6 +239,7 @@ impl StageMaker for MakesMarker {
 struct Prepared {
     data: Mutex<Vec<(String, u8)>>,
     heard: Arc<Mutex<Vec<(String, u64, bool)>>>,
+    asked: Mutex<Vec<String>>,
 }
 
 struct Heard(Arc<Mutex<Vec<(String, u64, bool)>>>, usize);
@@ -259,6 +260,7 @@ impl Preparing for Prepared {
         Some(Box::new(Heard(self.heard.clone(), h.len() - 1)))
     }
     fn prepared(&self, id: &ItemKey) -> Vec<(String, Arc<[u8]>)> {
+        self.asked.lock().unwrap().push(id.id.clone());
         self.data.lock().unwrap().iter().filter(|(s, _)| *s == id.id).map(|(_, v)| ("marker".to_string(), Arc::from(&[*v][..]))).collect()
     }
     fn on_prepared(&self, _wake: Arc<dyn Fn() + Send + Sync>) {}
@@ -277,6 +279,10 @@ fn a_stage_reads_each_songs_facts_from_its_first_frame() {
     p.set_preparing(Some(prepared.clone()));
     p.set_stages(vec![marker(Slot::Master, false)]);
     p.play_from(0);
+    p.run_for(8_000);
+    prepared.asked.lock().unwrap().clear();
+    p.facts_changed();
+    assert_eq!(*prepared.asked.lock().unwrap(), ["b"], "only the song still playing needs its data refreshed");
     assert!(p.run_to_end(30_000));
     let heard = left(&p.sink.heard_samples());
     let edge = frames(6.0);

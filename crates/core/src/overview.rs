@@ -293,10 +293,11 @@ impl Core {
         let history = self.recent(true)?;
         let mut played: Vec<(i64, &str)> = history.albums.iter().map(|((_, id), &at)| (at, id.as_str())).collect();
         played.sort_unstable_by(|a, b| b.cmp(a));
+        let rows = self.indexed_album_rows();
         let c = self.db.lock();
         let mut found: Vec<(i64, crate::Album)> = Vec::new();
         {
-            let mut st = c.prepare_cached(&format!("SELECT {} FROM items i WHERE server=sid() AND kind={} AND id=?1", db::items::ALBUM, db::ItemKind::Album as i64))?;
+            let mut st = c.prepare_cached(&format!("SELECT {} FROM items i WHERE {rows} AND kind={} AND id=?1", db::items::ALBUM, db::ItemKind::Album as i64))?;
             for &(at, id) in &played {
                 // Albums played at the same moment go by name, so all of those are looked at.
                 if found.len() >= OVERVIEW_SHELF && found.last().is_some_and(|f| f.0 != at) {
@@ -310,7 +311,7 @@ impl Core {
         if albums.len() < OVERVIEW_SHELF {
             let ids = serde_json::to_string(&played.iter().map(|p| p.1).collect::<Vec<_>>()).unwrap_or_else(|_| "[]".into());
             let mut st = c.prepare_cached(&format!(
-                "SELECT {} FROM items i WHERE server=sid() AND kind={} AND id NOT IN (SELECT value FROM json_each(?1)) ORDER BY name_key LIMIT ?2",
+                "SELECT {} FROM items i WHERE {rows} AND kind={} AND id NOT IN (SELECT value FROM json_each(?1)) ORDER BY name_key LIMIT ?2",
                 db::items::ALBUM,
                 db::ItemKind::Album as i64
             ))?;
@@ -325,10 +326,11 @@ impl Core {
         const { assert!(OVERVIEW_SHELF <= crate::browse::LATEST_SONGS) };
         let history = self.recent(true)?;
         let rows: Vec<i64> = history.latest.iter().map(|s| s.1).take(OVERVIEW_SHELF).collect();
+        let selection = self.indexed_song_rows();
         let c = self.db.lock();
         let mut songs = Vec::with_capacity(OVERVIEW_SHELF);
         {
-            let mut st = c.prepare_cached(&format!("SELECT {} FROM items i WHERE rowid=?1", db::items::SONG))?;
+            let mut st = c.prepare_cached(&format!("SELECT {} FROM items i WHERE {selection} AND rowid=?1", db::items::SONG))?;
             for row in &rows {
                 songs.extend(db::decoded(st.query_map([row], |r| db::items::song(r, 0))?, "songs")?);
             }
@@ -337,7 +339,7 @@ impl Core {
             let mut st = c.prepare_cached(&format!(
                 "SELECT {} FROM items i WHERE {} AND kind={} AND i.rowid NOT IN (SELECT value FROM json_each(?1)) ORDER BY i.rowid DESC LIMIT ?2",
                 db::items::SONG,
-                self.indexed_song_rows(),
+                selection,
                 db::ItemKind::Song as i64
             ))?;
             let known = serde_json::to_string(&rows).unwrap_or_else(|_| "[]".into());

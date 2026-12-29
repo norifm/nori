@@ -648,6 +648,31 @@ impl Clone for Stages {
 }
 
 impl Stages {
+    /// Each channel keeps the history of its unchanged filter prefix. A band on the
+    /// other side can appear or disappear without changing this channel's signal.
+    fn set_filters(&mut self, filters: impl Iterator<Item = Biquad>) {
+        // Build the new chain in the same buffers so repeated retunes reuse the space.
+        let len = self.filters.len();
+        self.filters.extend(filters);
+        let (old, new) = self.filters.split_at(len);
+        self.state.resize(self.filters.len(), Default::default());
+        let (history, fresh) = self.state.split_at_mut(len);
+        for ch in 0..self.channels {
+            let bit = 1u8 << ch;
+            let before = old.iter().zip(history.iter()).filter(|(f, _)| f.chans & bit != 0);
+            let after = new.iter().zip(fresh.iter_mut()).filter(|(f, _)| f.chans & bit != 0);
+            for ((a, src), (b, dst)) in before.zip(after) {
+                // Both route here. Only the coefficients matter for this channel.
+                if (Biquad { chans: b.chans, ..*a }) != *b {
+                    break;
+                }
+                dst[ch] = src[ch];
+            }
+        }
+        self.filters.drain(..len);
+        self.state.drain(..len);
+    }
+
     fn is_identity(&self) -> bool {
         self.filters.is_empty()
             && self.compressor.is_none()
@@ -870,6 +895,10 @@ pub struct Equalizer {
     now: Stages,
     /// The chain before the last change, run during the fade.
     was: Stages,
+    /// A retune while both chains are audible warms up silently until the fade ends.
+    /// Keep its buffers for the next drag. Only the last requested setting matters.
+    spare: Option<Box<Stages>>,
+    queued: bool,
     /// Frames into the fade (negative while a new limiter fills); `None` when not fading.
     fade: Option<i64>,
     fade_len: i64,
@@ -881,16 +910,20 @@ pub struct Equalizer {
     planar: Vec<f64>,
 }
 
-/// `clone_from` keeps the memory of both chains.
+/// `clone_from` reuses the processing buffers.
 impl Clone for Equalizer {
     fn clone(&self) -> Self {
-        Equalizer { now: self.now.clone(), was: self.was.clone(), planar: Vec::new(), ..*self }
+        Equalizer { now: self.now.clone(), was: self.was.clone(), spare: if self.queued { self.spare.clone() } else { None }, planar: Vec::new(), ..*self }
     }
 
     fn clone_from(&mut self, o: &Self) {
         self.now.clone_from(&o.now);
         self.was.clone_from(&o.was);
-        let Equalizer { rate, channels, now: _, was: _, fade, fade_len, live, dither, planar: _ } = *o;
+        if o.queued {
+            self.spare.clone_from(&o.spare);
+        }
+        self.queued = o.queued;
+        let Equalizer { rate, channels, now: _, was: _, spare: _, queued: _, fade, fade_len, live, dither, planar: _ } = *o;
         (self.rate, self.channels, self.fade, self.fade_len, self.live, self.dither) = (rate, channels, fade, fade_len, live, dither);
     }
 }
@@ -927,6 +960,8 @@ impl Equalizer {
             channels,
             now: stages.clone(),
             was: stages,
+            spare: None,
+            queued: false,
             fade: None,
             fade_len: ((rate as f64 * CHANGE_FADE_MS / 1000.0).round() as i64).max(1),
             live: false,
@@ -935,8 +970,31 @@ impl Equalizer {
         }
     }
 
-    /// Applies a change, fading if live; a change mid-fade keeps fading from the same old chain.
-    fn change(&mut self, apply: impl FnOnce(&mut Stages, f64)) {
+    /// Replacing the incoming filters while they are already audible would cut their history
+    /// mid-wave. Finish this fade before fading to the latest retune, at most 10 ms later.
+    fn change_eq(&mut self, apply: impl Fn(&mut Stages, f64)) {
+        if !self.queued && self.fade.is_none_or(|at| at <= 0) {
+            self.change(apply);
+            return;
+        }
+        let next = match self.spare.as_deref_mut() {
+            Some(s) => {
+                if !self.queued {
+                    s.clone_from(&self.now);
+                }
+                s
+            }
+            None => self.spare.insert(Box::new(self.now.clone())).as_mut(),
+        };
+        apply(next, self.rate);
+        self.queued = !next.sounds_like(&self.now);
+    }
+
+    fn change(&mut self, apply: impl Fn(&mut Stages, f64)) {
+        // Keep output routing, effects and limiter timing in sync across both destinations.
+        if self.queued {
+            apply(self.spare.as_mut().unwrap(), self.rate);
+        }
         if !self.live {
             apply(&mut self.now, self.rate);
             return;
@@ -960,32 +1018,29 @@ impl Equalizer {
 
     /// `crossfeed_db` 0 turns crossfeed off; typical values are 3 to 6.
     pub fn configure(&mut self, bands: &[Band], preamp_db: f64, crossfeed_db: f64) {
-        self.change(|s, rate| {
-            s.filters.clear();
-            for b in bands {
+        self.change_eq(|s, rate| {
+            let channels = s.channels;
+            let active = bands.iter().filter(|b| {
                 // Side bands need two channels.
-                let routable = b.channel == CH_BOTH || (s.channels >= 2 && (b.channel == CH_LEFT || b.channel == CH_RIGHT));
+                let routable = b.channel == CH_BOTH || (channels >= 2 && (b.channel == CH_LEFT || b.channel == CH_RIGHT));
                 let shaped = !b.kind.uses_gain() || b.gain_db.abs() >= 0.05;
-                if routable && shaped && b.freq > 0.0 && b.freq < rate / 2.0 && b.q.is_finite() {
-                    s.filters.push(Biquad::new(rate, &Band { gain_db: b.gain_db.clamp(-24.0, 24.0), ..*b }));
-                }
-            }
+                routable && shaped && b.freq > 0.0 && b.freq < rate / 2.0 && b.q.is_finite()
+            });
+            s.set_filters(active.map(|b| Biquad::new(rate, &Band { gain_db: b.gain_db.clamp(-24.0, 24.0), ..*b })));
             Self::rest(s, rate, preamp_db, crossfeed_db);
         });
     }
 
     /// The graphic equalizer instead of the parametric one (`sliders` per `graphic::LAYOUTS`).
     pub fn configure_graphic(&mut self, sliders: &[f64], preamp_db: f64, crossfeed_db: f64) {
-        self.change(|s, rate| {
-            s.filters.clear();
+        self.change_eq(|s, rate| {
             // Not clamped to ±24 dB: the design needs larger opposing gains and bounds them itself.
-            s.filters.extend(crate::graphic::design(rate, sliders).iter().map(|b| Biquad::new(rate, b)));
+            s.set_filters(crate::graphic::design(rate, sliders).iter().map(|b| Biquad::new(rate, b)));
             Self::rest(s, rate, preamp_db, crossfeed_db);
         });
     }
 
     fn rest(s: &mut Stages, rate: f64, preamp_db: f64, crossfeed_db: f64) {
-        s.state.resize(s.filters.len(), [[0.0; 2]; MAX_CHANNELS]);
         s.preamp = 10f64.powf(finite(preamp_db, 0.0).clamp(-30.0, 12.0) / 20.0);
         s.crossfeed = (crossfeed_db > 0.0 && s.channels == 2).then(|| Crossfeed::new(rate, crossfeed_db));
     }
@@ -1070,6 +1125,15 @@ impl Equalizer {
         if let Some(c) = self.now.compressor.as_mut() {
             c.meter_db = 0.0;
         }
+        if self.queued {
+            let next = self.spare.as_mut().unwrap();
+            if let Some(l) = next.limiter.as_mut() {
+                l.meter = 1.0;
+            }
+            if let Some(c) = next.compressor.as_mut() {
+                c.meter_db = 0.0;
+            }
+        }
         if self.fade.is_none() {
             let frames = len / n;
             let mut planar = core::mem::take(&mut self.planar);
@@ -1114,6 +1178,10 @@ impl Equalizer {
             match self.fade {
                 None => self.now.frame(&mut frame[..n]),
                 Some(at) => {
+                    if self.queued {
+                        let mut warm = frame;
+                        self.spare.as_mut().unwrap().frame(&mut warm[..n]);
+                    }
                     old[..n].copy_from_slice(&frame[..n]);
                     self.was.frame(&mut old[..n]);
                     self.now.frame(&mut frame[..n]);
@@ -1123,6 +1191,12 @@ impl Equalizer {
                         *v = o + g * (*v - o);
                     }
                     self.fade = (at + 1 < self.fade_len).then_some(at + 1);
+                    if self.fade.is_none() && self.queued {
+                        self.queued = false;
+                        core::mem::swap(&mut self.was, &mut self.now);
+                        core::mem::swap(&mut self.now, self.spare.as_mut().unwrap());
+                        self.fade = Some(-(self.delay_frames() as i64));
+                    }
                 }
             }
             for (c, v) in y.iter_mut().enumerate() {
@@ -1222,6 +1296,10 @@ impl Equalizer {
 
     /// New stream (seek, flush): clears state and any fade.
     pub fn reset(&mut self) {
+        if self.queued {
+            core::mem::swap(&mut self.now, self.spare.as_mut().unwrap());
+            self.queued = false;
+        }
         self.now.reset();
         self.fade = None;
         self.live = false;
@@ -1872,6 +1950,74 @@ mod tests {
                 assert!(left.is_finite() && left < 3.5 && (left - right).abs() < 1e-9, "{:?} is {left} / {right} dB at {f} Hz", p.kind);
             }
         }
+    }
+
+    #[test]
+    fn retuning_a_cut_also_resets_the_boost_after_it() {
+        let mut eq = Equalizer::new(48000, 1);
+        let x = tone_at(90.0, 0.75);
+        let mut y = vec![0f32; x.len()];
+        for gain in [-11.5, -12.0] {
+            eq.configure(&[b(EqKind::Peaking, 90.0, gain, 3.0), b(EqKind::Peaking, 90.0, 11.5, 3.0)], 0.0, 0.0);
+            eq.process_f32(&x, &mut y);
+        }
+        assert!(peak(&y) < 0.8, "a deeper cut peaked at {}", peak(&y));
+    }
+
+    #[test]
+    fn retuning_the_left_channel_keeps_the_right_channels_history() {
+        let mut eq = Equalizer::new(48000, 2);
+        let x: Vec<_> = tone_at(40.0, 0.75).into_iter().flat_map(|v| [v, v]).collect();
+        let mut y = vec![0f32; x.len()];
+        let right = Band { channel: CH_RIGHT, ..b(EqKind::Peaking, 40.0, -12.0, 10.0) };
+        let left = |gain| Band { channel: CH_LEFT, ..b(EqKind::Peaking, 90.0, gain, 3.0) };
+        eq.configure(&[left(-1.0), right], 0.0, 0.0);
+        eq.process_f32(&x, &mut y);
+        // A zero gain removes the left filter, moving the right filter to slot zero.
+        for gain in [-2.0, 0.0, -1.0] {
+            eq.configure(&[left(gain), right], 0.0, 0.0);
+            eq.process_f32(&x, &mut y);
+            let loudest = y.iter().skip(1).step_by(2).map(|v| v.abs()).fold(0.0f32, f32::max);
+            assert!(loudest < 0.2, "left gain {gain}, right channel peaked at {loudest}");
+        }
+    }
+
+    #[test]
+    fn retuning_during_a_fade_keeps_the_wave_continuous() {
+        let mut eq = Equalizer::new(48000, 1);
+        let x = tone_at(90.0, 0.5);
+        let mut y = vec![0f32; x.len()];
+        let tune = |eq: &mut Equalizer, gain| eq.configure(&[b(EqKind::Peaking, 90.0, gain, 3.0)], 0.0, 0.0);
+        tune(&mut eq, -12.0);
+        eq.process_f32(&x, &mut y);
+        tune(&mut eq, -11.5);
+        eq.process_f32(&x[..400], &mut y[..400]);
+        tune(&mut eq, -10.0);
+        tune(&mut eq, -11.5);
+        assert!(!eq.queued, "returning to the incoming setting cancels the retune");
+        tune(&mut eq, -11.0);
+        let mut reset = eq.clone();
+        reset.reset();
+        assert!((gain_at(&mut reset, 90.0) + 11.0).abs() < 0.01, "seek keeps the latest setting");
+        eq.process_f32(&x[400..], &mut y[400..]);
+        let step = y.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+        assert!(step < 0.01, "jump of {step} between samples");
+        assert!((20.0 * (rms(&y[9600..]) / rms(&x[9600..])).log10() + 11.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn switching_presets_does_not_spike() {
+        let presets = eq_presets();
+        let mut eq = Equalizer::new(48000, 1);
+        let x = tone_at(6000.0, 0.5);
+        let mut y = vec![0f32; x.len()];
+        for kind in [PresetKind::TrebleCut, PresetKind::BassBoost] {
+            let p = presets.iter().find(|p| p.kind == kind).unwrap();
+            let bands: Vec<_> = p.bands.iter().map(Band::from).collect();
+            eq.configure(&bands, p.preamp_db as f64, 0.0);
+            eq.process_f32(&x, &mut y);
+        }
+        assert!(peak(&y) <= peak(&x), "both presets cut 6 kHz, but the switch peaked at {}", peak(&y));
     }
 
     #[test]

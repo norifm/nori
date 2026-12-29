@@ -621,7 +621,7 @@ impl Offload {
         self.stage.reserve(STAGE_BYTES + 64 * 1024);
         self.stop_after = None;
         // A skipped song (explicit) gives way to the next that is not.
-        let i = if queue.skips(i) { self.next_of(i, queue).unwrap_or(i) } else { i };
+        let i = queue.playable(i);
         let id = queue.read(|q| q.ids()[i].clone());
         let opened = tracks.open_packets(&id, from_ms, false, patience);
         self.t.writer = Writer::Starting { index: i, from_ms, opened };
@@ -1054,21 +1054,7 @@ impl Offload {
 
     /// The next song after `i` that is not skipped; None after the sleep timer's song.
     fn next_of<Q: Queue>(&self, i: usize, queue: &Known<Q>) -> Option<usize> {
-        if self.stop_after == Some(i) {
-            return None;
-        }
-        let first = queue.read(|q| q.next_of(i, q.repeat()))?;
-        let mut at = first;
-        for _ in 0..queue.read(|q| q.len()) {
-            if !queue.skips(at) {
-                return Some(at);
-            }
-            match queue.read(|q| q.next_of(at, q.repeat())) {
-                Some(n) if n != first => at = n,
-                _ => return Some(at),
-            }
-        }
-        Some(at)
+        queue.next_playable(i, self.stop_after)
     }
 
     /// One turn: place the starting song once open, top up the track, step the fade. `gain` gives each

@@ -129,14 +129,17 @@ For example, editing `web/compress.sh` runs those checks and the web job. Editin
 For a full run or a change that reaches `nori-engine`, one runner takes the engine's integration tests,
 another the binaries and the other integration tests, and a third the library tests. Check all three
 results for the total.
-The second runner also runs the doctests, and on a pull request builds the examples. A push builds them on
-a fourth runner, with everything else the shared cache holds.
-Linux jobs share Cargo downloads and keep separate build directories.
+The second runner also runs the doctests and builds the examples. Each runner caches the targets
+it builds. Linux jobs share Cargo downloads. For desktop-only changes, the Rust job runs nextest
+on `nori-testdir` and keeps the workspace doctests. Desktop tests and workspace Clippy run separately.
 
-Changes to the flake or Nix packaging run each Linux flake check on its own runner. Nix can
-reuse a package when its store path matches exactly. The Rust jobs run Cargo integration tests,
-so changes under `crates/*/tests/` leave the two Nix packages unchanged. To build both
-packages locally, run `nix flake check`.
+Changes to the flake or Nix packaging evaluate the flake and check each Linux package separately.
+After a merge, master compares each derivation with the one that passed on the merged PR.
+It reuses a result only when GitHub confirms the same repository, PR head, successful Checks
+run and matching package. A cache miss with no matching result builds the package from source.
+A manual run builds every package.
+The Rust jobs run Cargo integration tests, so changes under `crates/*/tests/` leave the two Nix
+packages unchanged. To build both packages locally, run `nix flake check`.
 
 - Desktop checks run the window and playback tests on X11 and Wayland, including touchpad
   scrolling on Wayland.
@@ -164,6 +167,26 @@ The tests need two things that are easy to miss:
   "ffmpeg is not installed: skipped" and pass. FFmpeg 4 cannot make the gapless fixtures.
 - The `wasm32-wasip2` target, for the plugin host's tests: `rustup target add wasm32-wasip2`. Without
   it, a test fails with "the fixture builds (rustup target add wasm32-wasip2)".
+
+### Test Subsonic servers
+
+Start Docker and make sure Rust stable and FFmpeg are on the `PATH`. From the repository root,
+run the full set or name the servers you want to check.
+
+```sh
+python3 tools/subsonic/run.py                  # all servers
+python3 tools/subsonic/run.py gonic airsonic   # just these two
+```
+
+The [runner](../../tools/subsonic/run.py) builds the HTTP test once and starts each server
+with a disposable account and generated tracks. The [Rust test](../../crates/http/tests/subsonic.rs)
+checks sign-in, library sync, search, album tracks, the audio stream, favorites and playlist edits.
+Navidrome also checks switching between two libraries. Ampache uses the generated API key as the
+password for token authentication. Supysonic uses legacy authentication. Subtidal only checks
+sign-in errors for a missing Tidal session and a wrong password, so it needs no Tidal account.
+
+Ordinary Rust test runs skip it. The [Subsonic servers workflow](../../.github/workflows/subsonic.yml)
+runs it on relevant PRs, weekly and on request.
 
 ### Where the harnesses are
 

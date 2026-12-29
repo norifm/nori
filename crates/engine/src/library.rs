@@ -68,6 +68,10 @@ pub struct FromSecond {
 /// The client's side of the songs.
 pub trait Library: Send + 'static {
     fn locate(&mut self, id: &ItemKey) -> Result<Located, String>;
+    /// An alternative recording to open while the queue continues to refer to the selected song.
+    fn playback_copy(&self, _id: &ItemKey) -> Option<ItemKey> {
+        None
+    }
     /// A matched server song's own source if its local copy failed to open or decode.
     fn after_file_error(&mut self, _id: &ItemKey) -> Option<Located> {
         None
@@ -78,7 +82,7 @@ pub trait Library: Send + 'static {
     /// `next` is being fetched (a song started, or the queue changed): the moment to fetch later songs
     /// to disk in the same network wake ([`crate::ahead`]).
     fn ahead(&mut self, _next: &ItemKey) {}
-    /// The queue entry that owned the disk prefetch plan is gone.
+    /// The queue entry that owned the disk prefetch plan is gone or has no successor.
     fn cancel_ahead(&mut self) {}
 
     /// What hears `id`'s bytes as it is fetched ahead (AutoMix measuring). Must not block the fetch
@@ -262,8 +266,24 @@ impl<L: Library> Sources<L> {
         Demuxed::open(Box::new(file), None, ms, (duration > 0).then_some(duration), self.encoding, self.platform).ok()
     }
 
+    fn preferred(&mut self, id: &ItemKey) -> Option<Located> {
+        let copy = self.library.playback_copy(id)?;
+        let mut at = self.library.locate(&copy).ok()?;
+        // A playback-only copy has no queue record of its own.
+        if at.duration_ms.is_none() {
+            let duration = self.library.about(id).duration_ms;
+            at.duration_ms = (duration > 0).then_some(duration);
+        }
+        Some(at)
+    }
+
     /// Song `id` from `from_ms`, decoded, or as packets (`Some(ahead)`, see [`Sources::open_packets`]).
     fn open_as(&mut self, id: &ItemKey, from_ms: i64, packets: Option<bool>, patience: Patience) -> OpenResult {
+        if let Some(copy) = self.preferred(id) {
+            if let Ok(open) = self.open_located(id, &copy, from_ms, packets, Patience::Short) {
+                return Ok(open);
+            }
+        }
         let at = self.library.locate(id).map_err(|e| (PlaybackError::Source, e))?;
         let result = self.open_located(id, &at, from_ms, packets, patience);
         // A browser File can outlive the file on disk. Only its first read reveals the loss.
@@ -318,9 +338,16 @@ impl<L: Library> Sources<L> {
         };
         // Opened to play: the whole cap, whatever its budget was.
         let budget = packets.filter(|&ahead| ahead).map(|_| self.left_for(id));
+        let cached = match &at.source {
+            Source::Cached { store, key, .. } => {
+                // A loader at the previous quality must not hide this quality's file on disk.
+                self.loaders.retain(|(held, _)| held.song != *id || held.stream == *key);
+                self.whole(id).is_none().then(|| store.cached(key)).flatten()
+            }
+            _ => None,
+        };
         // A transcode opened mid-way is asked for from there, not read from its start up to there.
-        let cached = matches!(&at.source, Source::Cached { store, key, .. } if store.cached(key).is_some());
-        if let (Some(f), None, false, None) = (&at.from_second, packets, cached, self.whole(id)) {
+        if let Some(f) = at.from_second.as_ref().filter(|_| packets.is_none() && cached.is_none() && self.whole(id).is_none()) {
             let secs = from_ms / 1000;
             if secs > 0 {
                 let fallback = self.library.fallback(id);
@@ -357,7 +384,7 @@ impl<L: Library> Sources<L> {
                 Ok(load(self.loader(id, url, bytes, at.duration_ms, None, budget, Some(patience), fail_fast, || taker), from_ms, at.duration_ms, at.estimated, fallback))
             }
             Source::Cached { url, bytes, store, key } => {
-                if let Some(path) = self.whole(id).is_none().then(|| store.cached(key)).flatten() {
+                if let Some(path) = cached {
                     if let Some(d) = cached_file(&[path], &mut || store.drop_cached(std::slice::from_ref(key)))? {
                         return Ok(d);
                     }
@@ -375,7 +402,7 @@ impl<L: Library> Sources<L> {
     /// Song `id` to be read once more for its passage, elsewhere and while the player reads it, without asking for a byte;
     /// None while more of it is coming in.
     fn again(&mut self, id: &ItemKey, passage: &Arc<Passage>) -> Option<Open> {
-        let Located { source, hint, duration_ms, estimated, .. } = self.library.locate(id).ok()?;
+        let Located { source, hint, duration_ms, estimated, .. } = self.preferred(id).or_else(|| self.library.locate(id).ok())?;
         let copy = source.copy();
         if self.opened.as_ref().is_some_and(|(song, other)| song == id && *other != copy) {
             return None;
@@ -413,6 +440,15 @@ impl<L: Library> Sources<L> {
     /// Drops every song's bytes (a long pause).
     pub fn let_go(&mut self) {
         self.loaders.clear();
+    }
+
+    /// An edit can remove the next song without ever opening a replacement. Drop its
+    /// prefetch now. An active reader still owns its loader through a switch fade.
+    pub(crate) fn keep_queued(&mut self, current: Option<&ItemKey>, next: Option<&ItemKey>) {
+        self.loaders.retain(|(held, _)| Some(&held.song) == current || Some(&held.song) == next);
+        if next.is_none() {
+            self.library.cancel_ahead();
+        }
     }
 
     /// Drops `id`'s bytes in memory and its cache entry ([`Library::forget`]).
@@ -466,6 +502,19 @@ impl<L: Library> Songs for Sources<L> {
         self.open_as(id, from_ms, None, patience)
     }
 
+    fn original(&mut self, id: &ItemKey) -> Option<Demuxed> {
+        // A loader can fail after open_as returned. Retry only if it was the preferred
+        // stream. Remove it first, so even a failed original cannot send us back here.
+        let (held, loader) = self.loaders.iter().rev().find(|(held, _)| held.is(id))?;
+        loader.loader()?.error()?;
+        let stream = held.stream.clone();
+        if self.preferred(id)?.source.copy() != stream { return None }
+        self.loaders.retain(|(held, _)| !held.is(id));
+        let at = self.library.locate(id).ok()?;
+        if at.source.copy() == stream { return None }
+        self.open_located(id, &at, 0, None, Patience::Full).ok()
+    }
+
     fn about(&self, id: &ItemKey) -> WindowSong {
         self.library.about(id)
     }
@@ -487,7 +536,7 @@ impl<L: Library> Songs for Sources<L> {
 
     fn upcoming(&mut self, id: &ItemKey) {
         self.library.ahead(id);
-        match self.library.locate(id) {
+        match self.preferred(id).map(Ok).unwrap_or_else(|| self.library.locate(id)) {
             Ok(Located { source: Source::Url { url, bytes }, duration_ms, hint, .. }) => {
                 let budget = self.left_for(id);
                 let fail_fast = self.library.fallback(id).is_some();

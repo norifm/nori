@@ -53,10 +53,11 @@ jobs:
         if: github.event_name == 'pull_request'
         run: git diff --check HEAD^1 HEAD
       - name: Test release and CI scripts
+        background: true
         shell: bash
         run: |
           # These tests use independent temporary repositories. Wait for every suite, even on failure.
-          suites=(release altstore ci-checks ci-caches ci-retry ci-sweep check-changed)
+          suites=(release altstore ci-checks ci-caches ci-nix ci-retry ci-sweep check-changed)
           printf '%s\n' "${suites[@]}" | xargs -P 4 -I {} python3 tools/test-{}.py
       - name: Check translations and generated text
         run: python3 tools/i18n.py check
@@ -85,43 +86,44 @@ jobs:
         # `tests` only names the job. A name of its own shows as its formula whenever the job is skipped.
         include: >-
           ${{ fromJSON((needs.changes.outputs.tests == '' || contains(needs.changes.outputs.tests, 'package(nori-engine)'))
-              && format('[{{"shard": 1, "tests": "engine"}},
-                          {{"shard": 2, "tests": "binaries, integration, doctests"}},
-                          {{"shard": 3, "tests": "library"}}{0}]',
-                  github.event_name != 'pull_request' && ', {"shard": 4, "tests": "workspace cache"}' || '')
+              && '[{"shard": 1, "tests": "engine"},
+                   {"shard": 2, "tests": "binaries, integration, doctests"},
+                   {"shard": 3, "tests": "library"}]'
               || '[{"shard": 1, "tests": "focused"}]') }}
     timeout-minutes: 45
     runs-on: ubuntu-26.04
     steps:
+      - &install-test-rust
+        name: Install Rust
+        id: rust
+        background: true
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          # The plugin host tests build their fixture for wasm32-wasip2.
+          rustup target add wasm32-wasip2
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      # The plugin host tests build their fixture for wasm32-wasip2.
-      - &install-test-rust
-        name: Install Rust while preparing system dependencies
-        run: |
-          .github/actions/background.sh start rust bash -e -c '
-            rustup update stable --no-self-update
-            rustup default stable
-            rustup target add wasm32-wasip2
-          '
       - uses: ./.github/actions/apt
         with:
           parallel: true
           packages: checks
-      - run: .github/actions/background.sh wait rust
+      - wait: rust
       # Shared with the release workflow's tests, which only read it.
-      - uses: ./.github/actions/cargo-cache
-        with:
-          name: workspace-test
-      - if: matrix.shard != 4
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest
+      - parallel:
+          - uses: ./.github/actions/cargo-cache
+            with:
+              name: >-
+                ${{ matrix.shard == 3 && 'workspace-lib'
+                    || matrix.shard == 1 && strategy.job-total > 1 && 'workspace-engine'
+                    || 'workspace-test' }}
+          - uses: taiki-e/install-action@v2
+            with:
+              tool: cargo-nextest
       - if: env.NORI_APT_PENDING == 'true'
         run: .github/actions/background.sh wait apt
       - id: producers
-        if: matrix.shard != 4
         env:
           SHARD: ${{ matrix.shard }}
           PLUGIN_INPUTS: &plugin-inputs ${{ hashFiles('crates/plugins/fixture/**', 'crates/plugins/src/testing.rs', 'crates/plugin-sdk/**', 'wit/**', '.cargo/**') }}
@@ -131,12 +133,14 @@ jobs:
             target=lib
           else
             target=tests-$SHARD
+          fi
+          if [[ $SHARD == 1 ]]; then
             echo "ffmpeg=$(ffmpeg -version | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
           fi
           echo "plugins=plugin-fixture-rust-$target-$rust-$PLUGIN_INPUTS." >> "$GITHUB_OUTPUT"
-      # Only integration tests generate audio samples.
+      # Only the engine integration binary reads these samples. Focused runs exclude it.
       - id: audio
-        if: matrix.shard < 3
+        if: matrix.shard == 1 && strategy.job-total > 1
         uses: actions/cache/restore@v6
         with:
           path: target/test-fixtures/ffmpeg
@@ -144,7 +148,6 @@ jobs:
       # The plugin has its own lockfile. Reuse its wasm across workspace lockfile
       # changes. The test host checks Wasmtime compatibility before using compiled copies.
       - id: plugins
-        if: matrix.shard != 4
         uses: actions/cache/restore@v6
         with:
           path: |
@@ -160,50 +163,35 @@ jobs:
           path: ~/tested.json
           key: tested-rust${{ matrix.shard }}-${{ github.sha }}
           restore-keys: tested-rust${{ matrix.shard }}-
-      # Select targets within the same workspace so dependency features match the shared cache.
-      # The engine's tests take about as long as every other integration test together, and naming the
-      # binaries keeps each runner from compiling the other's.
+      # Build and save exactly the targets nextest lists on each runner.
       - env:
           TESTS: ${{ needs.changes.outputs.tests }}
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ strategy.job-total }}
         run: |
           workspace=(--workspace --exclude nori-desktop --exclude nori-desktop-ui)
-          # A full cache includes the other runners' tests. Build it alongside them on pushes.
-          if [[ $SHARD == 4 ]]; then
-            cargo test "${workspace[@]}" --no-run
-            exit 0
+          if [[ $SHARDS -gt 1 ]]; then
+            export NORI_TESTED="$HOME/tested.json" NORI_TEST_SHARD="$SHARD"
           fi
-          targets=()
-          # --lib overrides test = false on the wasm-only library.
-          if [[ $SHARDS -gt 1 ]]; then export NORI_TESTED="$HOME/tested.json"; fi
-          if [[ $SHARD == 3 ]]; then
-            targets=(--lib --exclude nori-web)
-          elif [[ $SHARDS -gt 1 ]]; then
-            targets=(--test engine)
-            if [[ $SHARD == 2 ]]; then
-              targets=(--bins)
-              for test in $(cargo metadata --locked --no-deps --format-version=1 |
-                jq -r '.packages[].targets[] | select(.kind == ["test"] and .name != "engine") | .name' | sort -u); do
-                targets+=(--test "$test")
-              done
-            fi
+          # A desktop-only edit still needs workspace doctests, but the only remaining
+          # nextest package has no dependencies. Avoid compiling unrelated test binaries.
+          if [[ $TESTS == 'package(nori-testdir)' ]]; then
+            TMPDIR=/dev/shm .github/actions/nextest.sh -p nori-testdir
+          else
+            TMPDIR=/dev/shm .github/actions/nextest.sh "${workspace[@]}" --no-tests=pass ${TESTS:+-E "$TESTS"}
           fi
-          TMPDIR=/dev/shm .github/actions/nextest.sh "${workspace[@]}" "${targets[@]}" --no-tests=pass ${TESTS:+-E "$TESTS"}
-          # Focused checks and the second runner also run doctests.
-          if [[ $SHARDS -gt 1 && $SHARD != 2 ]]; then exit 0; fi
-          # On pushes the cache build covers examples too.
-          if [[ $SHARDS -gt 1 && $GITHUB_EVENT_NAME == pull_request ]]; then
+          if [[ $SHARD == 2 ]]; then
             cargo build "${workspace[@]}" --profile test --examples
           fi
-          cargo test "${workspace[@]}" --doc --exclude nori-android --exclude nori-ios
-      - if: "!cancelled() && strategy.job-total > 1 && matrix.shard != 4"
+          if [[ $SHARDS == 1 || $SHARD == 2 ]]; then
+            cargo test "${workspace[@]}" --doc --exclude nori-android --exclude nori-ios
+          fi
+      - if: "!cancelled() && strategy.job-total > 1"
         uses: actions/cache/save@v6
         with:
           path: ~/tested.json
           key: tested-rust${{ matrix.shard }}-${{ github.sha }}
-      - if: strategy.job-total == 1 || matrix.shard == 4
-        uses: ./.github/actions/cargo-cache-save
+      - uses: ./.github/actions/cargo-cache-save
         with:
           # A focused run builds a part of the workspace.
           complete: ${{ strategy.job-total > 1 }}
@@ -213,7 +201,7 @@ jobs:
         with:
           path: target/test-fixtures/ffmpeg
           key: ${{ steps.audio.outputs.cache-primary-key }}
-      - if: matrix.shard != 4 && needs.changes.outputs.tests == '' && steps.plugins.outputs.cache-hit != 'true' && (github.event_name == 'pull_request' || github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/'))
+      - if: needs.changes.outputs.tests == '' && steps.plugins.outputs.cache-hit != 'true' && (github.event_name == 'pull_request' || github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/'))
         uses: actions/cache/save@v6
         with:
           path: |
@@ -227,18 +215,22 @@ jobs:
     timeout-minutes: 45
     runs-on: ubuntu-26.04
     steps:
+      - *install-test-rust
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - *install-test-rust
       - uses: ./.github/actions/apt
         with:
           parallel: true
           packages: checks
-      - run: .github/actions/background.sh wait rust
-      - uses: ./.github/actions/cargo-cache
-        with:
-          name: desktop-test
+      - wait: rust
+      - parallel:
+          - uses: ./.github/actions/cargo-cache
+            with:
+              name: desktop-test
+          - uses: taiki-e/install-action@v2
+            with:
+              tool: cargo-nextest
       - id: plugin-key
         env:
           PLUGIN_INPUTS: *plugin-inputs
@@ -251,9 +243,6 @@ jobs:
             ~/.cache/nori-tests/plugin-fixture/cwasm
           key: ${{ steps.plugin-key.outputs.prefix }}${{ hashFiles('Cargo.lock') }}
           restore-keys: ${{ steps.plugin-key.outputs.prefix }}
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest
       - if: env.NORI_APT_PENDING == 'true'
         run: .github/actions/background.sh wait apt
       - name: Start the X11 and Wayland sessions
@@ -286,20 +275,21 @@ jobs:
     timeout-minutes: 45
     runs-on: ubuntu-26.04
     steps:
+      - &install-rust
+        name: Install Rust
+        id: rust
+        background: true
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Install Rust while preparing system dependencies
-        run: |
-          .github/actions/background.sh start rust bash -e -c '
-            rustup update stable --no-self-update
-            rustup default stable
-          '
       - uses: ./.github/actions/apt
         with:
           parallel: true
           packages: checks
-      - run: .github/actions/background.sh wait rust
+      - wait: rust
       - uses: ./.github/actions/cargo-cache
         with:
           name: clippy
@@ -321,17 +311,18 @@ jobs:
       run:
         shell: bash
     steps:
+      - *install-rust
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Install Rust
-        run: rustup update stable --no-self-update && rustup default stable
-      - uses: ./.github/actions/cargo-cache
-        with:
-          name: windows-media
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest
+      - wait: rust
+      - parallel:
+          - uses: ./.github/actions/cargo-cache
+            with:
+              name: windows-media
+          - uses: taiki-e/install-action@v2
+            with:
+              tool: cargo-nextest
       # These tests cover Windows integration. The audio and image suites run optimized on Linux.
       - run: |
           flags=()
@@ -354,18 +345,20 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      # The Android job saves the generated library. Only the seed script needs FFmpeg.
+      - id: dev-music
+        background: true
+        uses: actions/cache/restore@v6
+        with:
+          path: .dev/music
+          key: dev-music-${{ hashFiles('tools/dev-server.sh') }}
       - uses: ./.github/actions/web-toolchain
         with:
           compress: false
       - uses: ./.github/actions/cargo-cache
         with:
           name: web
-      # The Android job saves the generated library. Only the seed script needs FFmpeg.
-      - id: dev-music
-        uses: actions/cache/restore@v6
-        with:
-          path: .dev/music
-          key: dev-music-${{ hashFiles('tools/dev-server.sh') }}
+      - wait: dev-music
       - if: steps.dev-music.outputs.cache-hit != 'true'
         uses: ./.github/actions/apt
         with:
@@ -457,6 +450,10 @@ jobs:
 
   nix:
     needs: changes
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
     if: contains(fromJSON(needs.changes.outputs.jobs), 'nix')
     uses: ./.github/workflows/nix.yml
 
@@ -465,7 +462,7 @@ jobs:
     name: CI
     if: always()
     needs: [changes, rust, clippy, desktop, windows, web, android, iphone, macos-widgets, nix]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-slim
     timeout-minutes: 2
     steps:
       - name: Verify the selected checks

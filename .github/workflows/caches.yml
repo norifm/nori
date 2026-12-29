@@ -2,7 +2,7 @@ name: Caches
 on:
   # Only builds that write the large caches. A pull request's own go with the next of these, or on schedule.
   workflow_run:
-    workflows: [Checks, Nightly, Full release, Web image]
+    workflows: [Checks, Nightly, Full release, Desktop and CLI release, Web image]
     types: [completed]
     branches: [master, 'candidate/**']
   schedule:
@@ -33,7 +33,7 @@ jobs:
           refresh: true
   prune:
     timeout-minutes: 10
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-slim
     steps:
       # This job can delete caches. Only run the script from the trusted default branch.
       - uses: actions/checkout@v7

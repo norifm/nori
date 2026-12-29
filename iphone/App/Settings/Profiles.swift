@@ -22,6 +22,21 @@ struct Profile: Identifiable {
     var drops: [String: String] { d["drops"] as? [String: String] ?? [:] }
     var guest: Bool { d["guest"] as? Bool ?? false }
     var hidesSources: Bool { d["hidesSources"] as? Bool ?? false }
+
+    struct PlaybackChoice: Identifiable {
+        let id: String, label: String
+        let on: Bool, enabled: Bool
+    }
+
+    @MainActor var playback: [PlaybackChoice] {
+        (d["playback"] as? [[String: Any]] ?? []).compactMap { row in
+            guard let id = row["id"] as? String, let kind = row["kind"] as? String else { return nil }
+            let name = row["label"] as? String ?? ""
+            return PlaybackChoice(id: id, label: name.isEmpty ? Sources.words(kind).name : name,
+                                  on: row["on"] as? Bool == true, enabled: row["enabled"] as? Bool == true)
+        }
+    }
+
     var syncOff: Bool { d["syncOff"] as? Bool ?? false }
     var icon: ProfileIcon { ProfileIcon(rawValue: text("icon")) ?? .letter }
     @MainActor var called: String { text("label").isEmpty ? provider : text("label") }
@@ -81,7 +96,7 @@ struct ProfileMark: View {
     @Environment(\.look) private var look
 
     var body: some View {
-        let icon = icon ?? profile.icon, plugin = icon == .provider && !["subsonic", "local", "group"].contains(profile.kind)
+        let icon = icon ?? profile.icon, plugin = icon == .provider && !Sources.builtIn(profile.kind)
         ZStack {
             Circle().fill(look.veil(0.12))
             if icon == profile.icon, !profile.picture.isEmpty { Cover(id: profile.picture, side: side, round: true) } else if icon == .letter || icon == .picture, !profile.letter.isEmpty {

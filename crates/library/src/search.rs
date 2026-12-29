@@ -343,6 +343,8 @@ pub struct Session {
     /// The server's answer read further, per kind of [`PAGED_KINDS`], by offset into each source's own
     /// list; None before the server answers.
     pub paged: [Option<Paged<i32>>; 2],
+    /// The shorter query that returned the server's first page, if the typed query found nothing.
+    pub page_query: Option<String>,
     /// Further pages in a row that could not be read.
     pub failures: u32,
     /// What the plugins found for the query, in the order they first answered ([`Session::add_group`]).
@@ -413,6 +415,7 @@ impl Session {
     /// one asked again ([`Session::query_changed`] drops them).
     pub fn unpaged(&mut self) {
         self.paged = Default::default();
+        self.page_query = None;
         self.failures = 0;
     }
 

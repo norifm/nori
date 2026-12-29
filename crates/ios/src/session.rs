@@ -3,7 +3,6 @@
 use std::collections::VecDeque;
 use std::ffi::{c_char, CStr, CString};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Once, OnceLock};
 
 use nori_core::profiles::CurveNotice;
@@ -124,8 +123,17 @@ static SESSION: Mutex<Option<Arc<Session>>> = Mutex::new(None);
 static MAIL: OnceLock<Mail> = OnceLock::new();
 static OUT: Once = Once::new();
 static HOOK: Mutex<Option<ReportFn>> = Mutex::new(None);
-/// The app is out of sight: a C entry point has nothing to carry it to the session opened next.
-static BACKGROUND: AtomicBool = AtomicBool::new(false);
+/// The scene can change before sync or the playback session has opened.
+static FOREGROUND: Mutex<bool> = Mutex::new(true);
+
+pub(crate) fn in_foreground() -> bool {
+    *FOREGROUND.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn scene_changed(visible: bool) {
+    *FOREGROUND.lock().unwrap_or_else(|e| e.into_inner()) = visible;
+    crate::sync::shown();
+}
 
 fn mail() -> &'static Mail {
     MAIL.get_or_init(|| Mail {
@@ -672,7 +680,7 @@ fn open_saved(
     }
     let profile = saved(&prefs, server_id).ok_or_else(|| "no saved server".to_string())?;
     start(queue, profile)?;
-    if BACKGROUND.load(Ordering::Relaxed) {
+    if !in_foreground() {
         with_session(|s| s.in_sight(false));
     }
     Ok(())
@@ -1001,8 +1009,7 @@ pub extern "C" fn nori_ios_move(from: i32, to: i32) {
 #[no_mangle]
 pub extern "C" fn nori_ios_background() {
     nori_core::door::door(|| {
-        BACKGROUND.store(true, Ordering::Relaxed);
-        crate::sync::shown(false);
+        scene_changed(false);
         with_session(|s| {
             s.keep(QueueMoment::Closing);
             s.in_sight(false);
@@ -1014,8 +1021,7 @@ pub extern "C" fn nori_ios_background() {
 #[no_mangle]
 pub extern "C" fn nori_ios_foreground() {
     nori_core::door::door(|| {
-        BACKGROUND.store(false, Ordering::Relaxed);
-        crate::sync::shown(true);
+        scene_changed(true);
         with_session(|s| s.in_sight(true));
     })
 }
@@ -1579,27 +1585,102 @@ mod tests {
         assert_eq!(queue(&current, false), ["a", "b", "a"].map(nori_core::ItemKey::own));
     }
 
-    #[test]
-    fn a_late_album_leaves_the_song_tapped_in_the_queue_playing() {
-        use crate::pages::{keep_list, nori_ios_play_collection, nori_ios_play_list, PAGE_ALBUM};
-        use std::io::{BufRead, BufReader, Write};
-
-        let _one = one_session();
-        hear_reports();
-        let dir = nori_testdir::TempDir::new("ios-late-album");
-        let _close = Close;
+    fn delayed_request(path: &'static str) -> (String, std::sync::mpsc::Receiver<std::net::TcpStream>) {
+        use std::io::{BufRead, BufReader};
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", server.local_addr().unwrap());
-        let (asked, album) = std::sync::mpsc::channel();
+        let (asked, request) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             for conn in server.incoming().flatten() {
                 let mut lines = BufReader::new(&conn).lines().map_while(Result::ok);
-                if lines.next().is_some_and(|line| line.contains("getAlbum?")) && lines.any(|line| line.is_empty()) {
+                if lines.next().is_some_and(|line| line.contains(path)) && lines.any(|line| line.is_empty()) {
                     let _ = asked.send(conn);
                     break;
                 }
             }
         });
+        (url, request)
+    }
+
+    fn send_reply(mut reply: std::net::TcpStream, body: &str) {
+        use std::io::Write;
+        write!(reply, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+    }
+
+    #[test]
+    fn a_late_radio_leaves_the_song_tapped_in_the_queue_playing() {
+        let _one = one_session();
+        hear_reports();
+        let dir = nori_testdir::TempDir::new("ios-late-radio");
+        let _close = Close;
+        let (url, radio) = delayed_request("getSimilarSongs?");
+        let (unit, out, clock) = Unit::new();
+        super::start_on(dir.path(), SavedServer { url, ..profile() }, Box::new(out), false, None, None, clock).unwrap();
+        let s = super::held().unwrap();
+        // Only the radio should ask for similar songs.
+        s.core.session.settings.update(|p| {
+            p.auto_fill = None;
+            p.third_party_lookups = false;
+        });
+        let songs = vec![song("a"), song("b")];
+        downloaded(&songs, 20);
+        let list = crate::pages::keep_list(81, songs, None);
+        crate::pages::nori_ios_play_list(list, 0, 0);
+        unit.play_until("the first song", || unit.heard_ms() >= 500);
+        let play = std::thread::spawn(move || crate::menu::nori_ios_song_act(list, 0, 11, 0));
+        let reply = radio.recv_timeout(nori_testdir::STUCK).expect("radio requested");
+        let at = mark();
+        assert!(super::nori_ios_play_at(1, 0) > 0);
+        unit.play_until("the queue pick", || seen(at, REPORT_SONG, |r| r.index == 1 && r.id == "b").is_some());
+        send_reply(reply, r#"{"subsonic-response":{"status":"ok","version":"1.16.1","similarSongs":{"song":[{"id":"x","title":"Late","duration":20,"suffix":"wav"}]}}}"#);
+        assert_eq!(play.join().unwrap(), 2);
+        assert_eq!(s.core.session.snapshot().1, ["a", "b"].map(nori_core::ItemKey::own));
+        let heard = unit.heard_ms();
+        unit.play_until("the picked song keeps playing", || unit.heard_ms() >= heard + 500);
+        assert_eq!(s.engine.status().index, Some(1));
+    }
+
+    #[test]
+    fn a_late_shuffle_cannot_start_on_a_reopened_profile() {
+        let _one = one_session();
+        hear_reports();
+        for reopen in [false, true] {
+            let dir = nori_testdir::TempDir::new("ios-late-shuffle");
+            let _close = Close;
+            let (url, shuffle) = delayed_request("getRandomSongs?");
+            let open = || {
+                let (unit, out, clock) = Unit::new();
+                super::start_on(dir.path(), SavedServer { url: url.clone(), ..profile() }, Box::new(out), false, None, None, clock).unwrap();
+                unit
+            };
+            let _first = open();
+            let play = std::thread::spawn(|| {
+                let raw = crate::pages::nori_ios_shuffle_library(0);
+                let result = copy_c(raw);
+                unsafe { crate::nori_ios_free(raw) };
+                result
+            });
+            let reply = shuffle.recv_timeout(nori_testdir::STUCK).expect("shuffle requested");
+            let _second = reopen.then(|| {
+                super::close();
+                open()
+            });
+            send_reply(reply, r#"{"subsonic-response":{"status":"ok","version":"1.16.1","randomSongs":{"song":[{"id":"x","title":"Late","duration":20,"suffix":"wav"}]}}}"#);
+            assert_eq!(play.join().unwrap(), r#"{"value":true}"#);
+            let expected = if reopen { vec![] } else { vec![nori_core::ItemKey::own("x")] };
+            assert_eq!(super::held().unwrap().core.session.snapshot().1, expected);
+        }
+    }
+
+    #[test]
+    fn a_late_album_leaves_the_song_tapped_in_the_queue_playing() {
+        use crate::pages::{keep_list, nori_ios_play_collection, nori_ios_play_list, PAGE_ALBUM};
+
+        let _one = one_session();
+        hear_reports();
+        let dir = nori_testdir::TempDir::new("ios-late-album");
+        let _close = Close;
+        let (url, album) = delayed_request("getAlbum?");
         let (unit, out, clock) = Unit::new();
         let tasks = std::sync::Arc::new(nori_tasks::Native::new("ios-album").unwrap());
         super::start_opening(dir.path(), SavedServer { url, ..profile() }, Box::new(out), false, None, None, |o| {
@@ -1611,13 +1692,13 @@ mod tests {
         unit.play_until("the first song", || unit.heard_ms() >= 500);
 
         unsafe { nori_ios_play_collection(PAGE_ALBUM, c"al".as_ptr(), 0) };
-        let mut reply = album.recv_timeout(nori_testdir::STUCK).expect("album requested");
+        let reply = album.recv_timeout(nori_testdir::STUCK).expect("album requested");
         let at = mark();
         assert!(super::nori_ios_play_at(1, 0) > 0);
         unit.play_until("the queue pick", || seen(at, REPORT_SONG, |r| r.index == 1 && r.id == "b").is_some());
 
         let body = r#"{"subsonic-response":{"status":"ok","version":"1.16.1","album":{"id":"al","name":"al","song":[{"id":"x","title":"Late","duration":20,"suffix":"wav"}]}}}"#;
-        write!(reply, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        send_reply(reply, body);
         // The fetch indexes the reply and decides whether to play it in the same task.
         let s = super::held().unwrap();
         let core = s.core.clone();

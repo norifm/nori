@@ -51,6 +51,8 @@ struct SettingsStore {
     /// The settings' [`Settings::writer`].
     writer: Writer,
     prefs: StoredPrefs,
+    /// The output has changed, but the client hasn't applied its sound to `prefs` yet.
+    loading_sound: Option<SoundSettings>,
     /// Bumped per change; a queued write skips itself when a newer one is queued behind it.
     writes: Arc<AtomicU64>,
     /// The settings as this app last read or wrote them; a write changes only the keys that differ from
@@ -227,7 +229,7 @@ impl SettingsStore {
             migrate_profiles(&c)?;
         }
         migrate_pairings(&mut c, found_devices_by_account(&prefs))?;
-        Ok(SettingsStore { db: Arc::new(Mutex::new(c)), pending: Arc::default(), asked: asked.into(), at, files, writer, written: Arc::new(Mutex::new(prefs.clone())), prefs, writes: Arc::new(AtomicU64::new(0)) })
+        Ok(SettingsStore { db: Arc::new(Mutex::new(c)), pending: Arc::default(), asked: asked.into(), at, files, writer, written: Arc::new(Mutex::new(prefs.clone())), prefs, loading_sound: None, writes: Arc::new(AtomicU64::new(0)) })
     }
 
     /// Replaces the settings with what `make` makes of them and queues the write. Returns the effect
@@ -239,6 +241,10 @@ impl SettingsStore {
         }
         if prefs == self.prefs {
             return None;
+        }
+        // The client applied the device sound or a later sound edit superseded a canceled step.
+        if self.loading_sound.is_some() && self.prefs.sound() != prefs.sound() {
+            self.loading_sound = None;
         }
         let effect = effects(&self.prefs, &prefs);
         self.prefs = prefs;
@@ -352,11 +358,34 @@ impl SettingsStore {
         Ok(self.edit_sound(sound.clone()).map(|effect| SoundChange { sound, effect }))
     }
 
-    fn app_value(&self, key: &str) -> Option<String> {
+    fn app_value(&self, key: &str) -> rusqlite::Result<Option<String>> {
         if let Some(value) = self.pending.lock().get(key).cloned() {
-            return value.as_ref().clone();
+            return Ok(value.as_ref().clone());
         }
-        self.db.lock().query_row("SELECT value FROM app_kv WHERE key=?1", [key], |r| r.get(0)).optional().ok().flatten()
+        self.db.lock().query_row("SELECT value FROM app_kv WHERE key=?1", [key], |r| r.get(0)).optional()
+    }
+
+    // Until the output changes, the playing profile's edits live in settings and the
+    // sound for unbound outputs is set aside. Put both back in place in the copy only.
+    fn backup_prefs(&self, sound_profiles: &mut [SoundProfile]) -> rusqlite::Result<StoredPrefs> {
+        let prefs = match &self.loading_sound {
+            Some(sound) => self.prefs.clone().with_sound(sound.clone()),
+            None => self.prefs.clone(),
+        };
+        if !prefs.profile_per_output {
+            return Ok(prefs);
+        }
+        let Some(name) = self.app_value(PLAYING_PROFILE)? else { return Ok(prefs) };
+        // Deleting the playing profile leaves its sound active until the next output change.
+        // The fallback still belongs to the speaker, even if there is no profile to update.
+        if let Some(profile) = sound_profiles.iter_mut().find(|p| p.name == name) {
+            profile.json = crate::settings::sound_json(&prefs.sound());
+        }
+        let loose = self.app_value(LOOSE_SOUND)?;
+        Ok(match loose.as_deref().and_then(crate::settings::sound_from) {
+            Some(sound) => prefs.with_sound(sound),
+            None => prefs,
+        })
     }
 }
 
@@ -365,6 +394,8 @@ impl SettingsStore {
 #[cfg_attr(feature = "ffi", derive(uniffi::Object))]
 pub struct Settings {
     kept: RwLock<Option<SettingsStore>>,
+    /// Protects the backup's read of the sound profiles and the current output's settings together.
+    output_change: Mutex<()>,
     /// Where the settings' writes run, and other app database writes off the caller's thread.
     pub writer: Writer,
     /// What enabled plugins lay over the settings; never stored.
@@ -387,6 +418,17 @@ pub type Watch = Arc<dyn Fn(&StoredPrefs, &StoredPrefs) + Send + Sync>;
 
 /// See [`Settings::watch_profiles`].
 pub type ProfilesWatch = Arc<dyn Fn() + Send + Sync>;
+
+/// One backup snapshot. The server profiles identify the pictures and certificates to include.
+pub struct BackupSettings {
+    pub values: serde_json::Map<String, Value>,
+    pub servers: Vec<crate::settings::SavedServer>,
+    pub sound_profiles: Vec<SoundProfile>,
+}
+
+fn backup_values(prefs: &StoredPrefs) -> serde_json::Map<String, Value> {
+    save(prefs).iter().filter(|(k, _)| !matches!(k.as_str(), "downloadFolders" | "autoDownloadLibraries" | "localApi")).map(|(k, v)| (k.clone(), json_of(v))).collect()
+}
 
 fn removal_prefix(folder: &str) -> String {
     format!("removeDownload:{}:", json!(folder))
@@ -677,7 +719,7 @@ impl Settings {
                         Err(e) => alog::info(&format!("settings: could not write: {e}")),
                     }
                 }
-                *kept = Some(SettingsStore { db: Arc::new(Mutex::new(c)), pending: Arc::default(), asked, at, files: files.clone(), writer, prefs, writes, written });
+                *kept = Some(SettingsStore { db: Arc::new(Mutex::new(c)), pending: Arc::default(), asked, at, files: files.clone(), writer, prefs, loading_sound: None, writes, written });
             }
             Ok::<_, rusqlite::Error>(match moved? {
                 None if copy => Some(db::repair::unsaved(db_path, &*files)?),
@@ -761,7 +803,7 @@ impl Settings {
 
     /// A value from the app database's `app_kv` table; None before the settings are open.
     pub fn app_value(&self, key: &str) -> Option<String> {
-        self.kept.read().as_ref()?.app_value(key)
+        self.kept.read().as_ref()?.app_value(key).ok().flatten()
     }
 
     /// Gives what the user did in profile `old` to `into`, which sync found to be the same account
@@ -890,15 +932,33 @@ impl Settings {
         })
     }
 
-    /// The settings as a backup keeps them: each stored value as the settings table holds it.
-    pub fn backed_up(&self) -> serde_json::Map<String, Value> {
-        self.backed_up_profiles().0
+    /// Hold while changing the playing profile and its fallback, or reading both for a backup.
+    pub fn output_change(&self) -> parking_lot::MutexGuard<'_, ()> {
+        self.output_change.lock()
     }
 
-    /// [`Settings::backed_up`] and the saved profiles in it, read together: the files a backup takes for
-    /// them (pictures, certificates) are those it names.
-    pub fn backed_up_profiles(&self) -> (serde_json::Map<String, Value>, Vec<crate::settings::SavedServer>) {
-        self.prefs(|p| (save(p).iter().filter(|(k, _)| !matches!(k.as_str(), "downloadFolders" | "autoDownloadLibraries" | "localApi")).map(|(k, v)| (k.clone(), json_of(v))).collect(), p.servers.clone()))
+    /// Android applies a device step after it returns over FFI. A backup in between must
+    /// see the incoming sound with its profile, even if the client hasn't run yet.
+    pub fn loading_sound(&self, sound: Option<&SoundSettings>) {
+        if let Some(store) = self.kept.write().as_mut() {
+            store.loading_sound = sound.filter(|s| **s != store.prefs.sound()).cloned();
+        }
+    }
+
+    /// The settings as a backup keeps them: each stored value as the settings table holds it.
+    pub fn backed_up(&self) -> serde_json::Map<String, Value> {
+        self.prefs(backup_values)
+    }
+
+    /// Read the settings and profiles together, including edits to the playing sound profile.
+    pub fn backed_up_profiles(&self) -> nori_model::Result<BackupSettings> {
+        let (prefs, sound_profiles) = {
+            let _change = self.output_change();
+            let mut profiles = self.sound_profiles()?;
+            let prefs = self.kept.read().as_ref().map(|s| s.backup_prefs(&mut profiles)).transpose()?.unwrap_or_default();
+            (prefs, profiles)
+        };
+        Ok(BackupSettings { values: backup_values(&prefs), servers: prefs.servers, sound_profiles })
     }
 
     /// Restores a backup's settings ([`Settings::backed_up`]), read as stored ones are (defaults for what
@@ -917,7 +977,10 @@ impl Settings {
         });
         let prefs = StoredPrefs { local_api: here.local_api, auto_download_libraries: here.auto_download_libraries, download_folders: here.download_folders, servers: servers.collect(), active_server_id: list.active_server_id, ..restored };
         let server = prefs.active_server_id != here.active_server_id;
-        let effect = self.put(prefs.clone());
+        let effect = self.with_store(|s| {
+            s.loading_sound = None;
+            s.edit(|_| prefs.clone())
+        }).unwrap_or(0);
         SettingChange { prefs, server, effect }
     }
 
@@ -1205,6 +1268,18 @@ mod tests {
         s.writer.flush();
         let kept = Settings::default().open(&path).unwrap();
         assert_eq!((kept.servers.len(), kept.crossfade_sec), (0, 3));
+    }
+
+    #[test]
+    fn a_backup_reports_an_unreadable_speaker_fallback() {
+        let dir = nori_testdir::TempDir::new("settings-backup-sound");
+        let s = Settings::default();
+        let prefs = s.open(&dir.join("nori.db").display().to_string()).unwrap();
+        s.put(StoredPrefs { profile_per_output: true, ..prefs });
+        s.restore_sound_profiles(&[SoundProfile { name: "Warm".into(), json: "{}".into(), outputs: Vec::new() }]).unwrap();
+        let db = s.app_db().unwrap();
+        db.lock().execute("INSERT OR REPLACE INTO app_kv(key, value) VALUES(?1, 'Warm'), (?2, x'ff')", [PLAYING_PROFILE, LOOSE_SOUND]).unwrap();
+        assert!(s.backed_up_profiles().is_err());
     }
 
     #[test]

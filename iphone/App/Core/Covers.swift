@@ -124,7 +124,7 @@ struct Cover: View {
     @State private var image: UIImage?
     @State private var shown = ""
     @State private var token: UInt64?
-    /// None came: the note stands on the plate.
+    /// Retry the requested picture on reconnect even while a stand-in is showing.
     @State private var missing = false
 
     private var px: Int { max(1, Int((side * scale).rounded())) }
@@ -155,18 +155,23 @@ struct Cover: View {
 
     private func load() {
         let want = "\(id) \(px)"
-        guard shown != want || image == nil else { return }
+        guard shown != want || image == nil || missing else { return }
         if let token { Covers.cancel(token) }
         token = nil
         let sameCover = shown.hasPrefix(id + " ")
         shown = want
         guard !id.isEmpty else { image = nil; return }
-        if let kept = Covers.kept(id, px: px) { image = kept; return }
+        if let kept = Covers.kept(id, px: px) { (image, missing) = (kept, false); return }
         if !sameCover { (image, missing) = (nil, false) }
         token = Covers.ask(id, px: px) { got, standIn in
             guard shown == want else { return }
             if standIn && image != nil { return }
-            if image == nil { withAnimation(Theme.shared.fade) { (image, missing) = (got, got == nil && !standIn) } } else if let got { image = got }
+            if image == nil {
+                withAnimation(Theme.shared.fade) { (image, missing) = (got, standIn || got == nil) }
+            } else {
+                if let got { image = got }
+                missing = got == nil
+            }
             if !standIn { token = nil }
         }
     }

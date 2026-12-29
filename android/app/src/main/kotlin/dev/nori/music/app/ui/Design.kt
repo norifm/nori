@@ -1380,11 +1380,12 @@ fun Modifier.takesRemote(key: Any = Unit): Modifier {
  * A page with its one [action] at its foot. On a phone [content] scrolls under the action; on a TV the action
  * stands below it instead: under the action the scrolling page was one focus group around it, so the
  * remote's up from the action skipped every row, and a TV's short screen hid the last rows behind it.
+ * [reserveAction] also keeps a phone's last controls clear of the button on a long page.
  * [action] is given where it goes.
  */
 @Composable
-fun ActionPage(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit, action: @Composable (Modifier) -> Unit) {
-    if (LocalTv.current) Column(modifier.fillMaxSize()) {
+fun ActionPage(modifier: Modifier = Modifier, reserveAction: Boolean = false, content: @Composable ColumnScope.() -> Unit, action: @Composable (Modifier) -> Unit) {
+    if (LocalTv.current || reserveAction) Column(modifier.fillMaxSize()) {
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()), content = content)
         action(Modifier.fillMaxWidth())
     } else Box(modifier.fillMaxSize()) {

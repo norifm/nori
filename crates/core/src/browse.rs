@@ -29,16 +29,31 @@ pub trait RulesShown: Send + Sync {
 }
 
 impl Core {
+    /// Browsing a group reads all its members on the group's connection. Resolve
+    /// each snapshot's server inside the query so a replacement account is skipped.
+    fn snapshot_server(&self, id: &str) -> Option<String> {
+        let provider = self.provider();
+        if !provider.snapshot_index() {
+            return None;
+        }
+        let Some((server, scope)) = provider.snapshot_account().filter(|_| self.rules.read().indexed) else { return Some("NULL".into()) };
+        Some(format!(
+            "(SELECT server FROM kv WHERE server={id} AND key='{}' AND value={} AND (SELECT value FROM kv WHERE server={id} AND key='server')={})",
+            crate::providers::PLUGIN_SCOPE, quoted(&scope), quoted(&server),
+        ))
+    }
+
     /// One predicate per member, so each sort can use the member's own index. Only the group
     /// hides a matched file. The Local profile still owns and lists its entire collection.
     pub(crate) fn indexed_members(&self) -> Option<Vec<String>> {
         if !self.is_group() {
-            return None;
+            return self.snapshot_server("sid()").map(|server| vec![format!("i.server={server}")]);
         }
         let view = self.copy_view();
         let mut lanes = Vec::new();
-        for (id, _) in self.others().into_iter().filter(|(_, c)| c.core.rules().indexed) {
-            let mut rows = format!("i.server={}", quoted(&id));
+        for (id, c) in self.others().into_iter().filter(|(_, c)| c.core.rules().indexed) {
+            let server = quoted(&id);
+            let mut rows = format!("i.server={}", c.core.snapshot_server(&server).unwrap_or(server));
             if let Some(v) = view.as_ref().filter(|v| v.device(&id)) {
                 let Some(local) = v.local_rows() else { continue };
                 // For a few extra files SQLite otherwise walks the entire local sort index
@@ -65,9 +80,12 @@ impl Core {
 
     pub(crate) fn indexed_album_rows(&self) -> String {
         if !self.is_group() {
-            return "i.server=sid()".into();
+            return self.snapshot_server("sid()").map_or_else(|| "i.server=sid()".into(), |server| format!("i.server={server}"));
         }
-        let all = self.others().into_iter().filter(|(_, c)| c.core.rules().indexed).map(|(id, _)| quoted(&id)).collect::<Vec<_>>().join(", ");
+        let all = self.others().into_iter().filter(|(_, c)| c.core.rules().indexed).map(|(id, c)| {
+            let server = quoted(&id);
+            c.core.snapshot_server(&server).unwrap_or(server)
+        }).collect::<Vec<_>>().join(", ");
         format!("i.server IN ({all})")
     }
 
@@ -861,9 +879,8 @@ fn albums_order_sql(sort: AlbumSort, reversed: bool) -> String {
     }
 }
 
-/// Adds `?n` for `v` to `args`, the placeholder naming it.
 /// Album row `i` is of genre `param` (a parameter or a quoted literal): its own tag or one of its songs'.
-fn album_has_genre(param: &str) -> String {
+pub(crate) fn album_has_genre(param: &str) -> String {
     format!(
         "({} OR EXISTS (SELECT 1 FROM items s WHERE s.server=i.server AND s.kind={} AND s.album_id=i.id AND {}))",
         db::items::has_genre(param),
@@ -886,6 +903,7 @@ fn scope_rows(scope: &LibraryFilter, albums: bool) -> String {
     if parts.is_empty() { "1".into() } else { parts.join(" AND ") }
 }
 
+/// Adds `?n` for `v` to `args`, the placeholder naming it.
 fn push(args: &mut Vec<rusqlite::types::Value>, v: rusqlite::types::Value) -> String {
     args.push(v);
     format!("?{}", args.len())
@@ -2358,12 +2376,18 @@ pub(crate) mod tests {
         ).unwrap();
         let page = |reverse, offset| {
             let sql = albums_sql("i.server IN ('a','b')", AlbumSort::Recent, reverse);
-            c.prepare(&sql).unwrap().query_map(params![offset, 2], |r| r.get::<_, String>(1)).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap()
+            c.prepare(&sql).unwrap().query_map(params![offset, 2], |r| db::items::album(r, 0)).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap()
         };
-        assert_eq!(page(false, 0), ["First", "Last"]);
-        assert_eq!(page(false, 2), ["Other", "Silent"]);
-        assert_eq!(page(true, 0), ["Last", "Other"]);
-        assert_eq!(page(true, 2), ["First", "Silent"]);
+        let names = |albums: Vec<crate::Album>| albums.into_iter().map(|a| a.name).collect::<Vec<_>>();
+        for (reverse, first, second) in [
+            (false, ["First", "Last"], ["Other", "Silent"]),
+            (true, ["Last", "Other"], ["First", "Silent"]),
+        ] {
+            let (listed, next) = (page(reverse, 0), page(reverse, 2));
+            assert!(!album_page_repeats(&listed, &next), "First and Other share an ID across sources");
+            assert_eq!(names(listed), first);
+            assert_eq!(names(next), second);
+        }
     }
 
     #[test]

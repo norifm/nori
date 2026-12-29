@@ -451,6 +451,14 @@ impl nori_mpris::Controls for Handle {
     fn seek(&self, ms: i64) {
         Handle::seek(self, ms);
     }
+    fn park_next(&self, shown: &nori_mpris::Now) {
+        if !matches!(self.playback(), Playback::Here) {
+            return;
+        }
+        if let Some(next) = self.core.session.next_after(shown.index, shown.queue) {
+            self.engine.skip_to(next, 0);
+        }
+    }
     fn like(&self) {
         let playback = self.playback();
         let there = playback.mirrored();

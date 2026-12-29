@@ -32,7 +32,7 @@ pub enum Plays {
 
 impl Plays {
     pub fn plays(self, kind: &ServerKind) -> bool {
-        matches!((self, kind), (_, ServerKind::Subsonic) | (Plays::ServersAndPlugins, ServerKind::Plugin { .. } | ServerKind::Group | ServerKind::Local))
+        matches!((self, kind), (_, ServerKind::Subsonic | ServerKind::Jellyfin) | (Plays::ServersAndPlugins, ServerKind::Plugin { .. } | ServerKind::Group | ServerKind::Local))
     }
 }
 
@@ -411,6 +411,15 @@ pub(crate) mod tests {
         assert_eq!(yt.plugin.as_ref().map(|p| p.repo.as_deref()), Some(Some("https://repo.example")));
         let copied = Here { copied: vec!["subsonic".into(), PLUGIN.into()], ..phone() };
         assert_eq!(shared(&youtube("b2"), &copied).profile["apiKey"], "cookie", "a plugin that lets it go");
+    }
+
+    #[test]
+    fn jellyfin_profiles_travel_but_each_device_signs_in() {
+        let jellyfin = SavedServer { kind: ServerKind::Jellyfin, api_key: "session".into(), ..navidrome("j", "https://music.example") };
+        assert!(browser().plays.plays(&jellyfin.kind));
+        let music = shared(&jellyfin, &phone());
+        assert!(!SIGN_IN.iter().any(|k| music.profile.contains_key(*k)));
+        assert!(music.plugin.is_none());
     }
 
     #[test]

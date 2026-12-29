@@ -44,4 +44,4 @@ futures-channel = "0.3"
 js-sys = "0.3"
 # The browser's randomness (crypto.getRandomValues) for the core's keys (nori-sync).
 getrandom = { version = "0.4", features = ["wasm_js"] }
-web-sys = { version = "0.3", features = ["AbortController", "AbortSignal", "Blob", "File", "FileReaderSync", "Headers", "Performance", "ReadableStream", "ReadableStreamDefaultReader", "ReadableStreamReadResult", "Request", "RequestInit", "Response", "Url", "WorkerGlobalScope", "WorkerLocation", "console", "WebSocket", "MessageEvent", "CloseEvent", "BinaryType"] }
+web-sys = { version = "0.3", features = ["AbortController", "AbortSignal", "Blob", "File", "FileReaderSync", "Headers", "Performance", "ReadableStream", "ReadableStreamDefaultReader", "ReadableStreamReadResult", "Request", "RequestInit", "RequestRedirect", "Response", "Url", "WorkerGlobalScope", "WorkerLocation", "console", "WebSocket", "MessageEvent", "CloseEvent", "BinaryType"] }

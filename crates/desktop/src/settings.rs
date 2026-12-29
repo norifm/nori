@@ -937,12 +937,16 @@ pub enum ProfilePart {
     AddScrobbler,
     /// A group's items showing the member each comes from, switched.
     ShowSources,
+    PlaybackOnly(String),
     /// Sync this profile, switched.
     Sync,
 }
 
 impl ProfilePart {
     pub fn of(name: &str) -> Option<ProfilePart> {
+        if let Some(id) = name.strip_prefix("playback-only:") {
+            return Some(ProfilePart::PlaybackOnly(id.into()));
+        }
         if let Some(id) = name.strip_prefix("scrobbler-remove:") {
             return Some(ProfilePart::RemoveScrobbler(id.to_string()));
         }
@@ -967,6 +971,7 @@ impl ProfilePart {
             ProfilePart::RemoveScrobbler(id) => format!("scrobbler-remove:{id}"),
             ProfilePart::AddScrobbler => "scrobbler-add".into(),
             ProfilePart::ShowSources => "show-sources".into(),
+            ProfilePart::PlaybackOnly(id) => format!("playback-only:{id}"),
             ProfilePart::Sync => "profile-sync".into(),
         }
     }
@@ -981,7 +986,21 @@ pub fn profile_rows(kinds: &Kinds, sv: &SavedServer, itself: bool, signed_out: b
     // A group's members sign in and scrobble on their own.
     if sv.is_group() {
         let sources = Row { kind: TOGGLE, name: ProfilePart::ShowSources.name(), title: tr("Show sources").into(), on: !sv.hides_sources, enabled: true, ..Default::default() };
-        return model(vec![(String::new(), vec![sources])], p, f, today);
+        let mut groups = vec![(String::new(), vec![sources])];
+        let choices = nori_core::settings::group_playback_choices(p.servers.clone(), sv.clone());
+        if !choices.is_empty() {
+            let mut rows: Vec<_> = choices.into_iter().map(|choice| Row {
+                kind: TOGGLE,
+                name: ProfilePart::PlaybackOnly(choice.id).name(),
+                title: if choice.label.is_empty() { words::provider_of(kinds, &choice.kind).name } else { choice.label },
+                on: choice.on,
+                enabled: choice.enabled,
+                ..Default::default()
+            }).collect();
+            rows.push(note(tr("Play matching songs from these sources without showing them in Home, Library or Search.")));
+            groups.push((tr("Playback only").into(), rows));
+        }
+        return model(groups, p, f, today);
     }
     let mut groups = Vec::new();
     if kinds.providers().into_iter().any(|i| i.kind == sv.kind && !i.sign_in.is_empty()) {
@@ -1893,6 +1912,7 @@ impl PluginAct {
             "plugin-pipes" => PluginAct::AllowPipes(id()),
             "plugin-any-host" => PluginAct::AllowAnyHost(id()),
             "provider-own" => PluginAct::Choose(ServerKind::Subsonic),
+            "provider-jellyfin" => PluginAct::Choose(ServerKind::Jellyfin),
             "provider-local" => PluginAct::Choose(ServerKind::Local),
             "provider" => PluginAct::Choose(ServerKind::Plugin { id: id() }),
             "provider-on" => PluginAct::TurnOn(id()),
@@ -1940,6 +1960,7 @@ impl PluginAct {
             PluginAct::AllowPipes(id) => format!("plugin-pipes:{id}"),
             PluginAct::AllowAnyHost(id) => format!("plugin-any-host:{id}"),
             PluginAct::Choose(ServerKind::Subsonic) => "provider-own".into(),
+            PluginAct::Choose(ServerKind::Jellyfin) => "provider-jellyfin".into(),
             PluginAct::Choose(ServerKind::Local) => "provider-local".into(),
             PluginAct::Choose(ServerKind::Plugin { id }) => format!("provider:{id}"),
             // Never offered: a group is made of saved profiles, not added.
@@ -2029,6 +2050,10 @@ pub fn source_row(p: &Plugged, kinds: &Kinds, source: &WelcomeSource, mark: Sour
             let title = words::provider_of(kinds, kind).name.into();
             crate::SourceRow { title, detail: tr("Navidrome and other servers").into(), glyph: MarkGlyph::Server, mark, ..Default::default() }
         }
+        WelcomeSource::Kind { kind: kind @ ServerKind::Jellyfin } => {
+            let title = words::provider_of(kinds, kind).name.into();
+            crate::SourceRow { title, detail: tr("Music on your Jellyfin server").into(), glyph: MarkGlyph::Jellyfin, mark, ..Default::default() }
+        }
         WelcomeSource::Kind { kind: kind @ ServerKind::Local } => {
             let title = words::provider_of(kinds, kind).name.into();
             crate::SourceRow { title, detail: tr("Music in folders on this computer").into(), glyph: MarkGlyph::Files, mark, ..Default::default() }
@@ -2057,6 +2082,7 @@ fn provider_choices(p: &Plugged, kinds: &Kinds) -> Vec<Row> {
         let act = PluginAct::Choose(i.kind.clone()).name();
         match &i.kind {
             ServerKind::Subsonic => Row { kind: PLUGIN, name: act, title: name, detail: tr("Navidrome and other servers").into(), glyph: MarkGlyph::Server, enabled: true, ..Default::default() },
+            ServerKind::Jellyfin => Row { kind: PLUGIN, name: act, title: name, detail: tr("Music on your Jellyfin server").into(), glyph: MarkGlyph::Jellyfin, enabled: true, ..Default::default() },
             ServerKind::Local => Row { kind: PLUGIN, name: act, title: name, detail: tr("Music in folders on this computer").into(), glyph: MarkGlyph::Files, enabled: true, ..Default::default() },
             ServerKind::Plugin { id } => Row { name: act, ..plugin_line(p, id, &name, None, String::new()) },
             // Never a provider: a group is made of saved profiles.
@@ -2102,6 +2128,7 @@ pub fn profile_mark(p: &Plugged, sv: &SavedServer, label: &str) -> Mark {
                 return Mark { icon, letter: letter.into(), ..Default::default() };
             }
             ServerKind::Subsonic => MarkGlyph::Server,
+            ServerKind::Jellyfin => MarkGlyph::Jellyfin,
             ServerKind::Local => MarkGlyph::Files,
             ServerKind::Group => MarkGlyph::Group,
         },
@@ -3503,13 +3530,13 @@ mod tests {
         let rows = provider_choices(&plugged, &Kinds::builtin());
         plugged.all_off = true;
         let off = provider_choices(&plugged, &Kinds::builtin());
-        let acts: Vec<Option<PluginAct>> = off[1..].iter().map(|r| PluginAct::of(&r.name)).collect();
+        let acts: Vec<Option<PluginAct>> = off[2..].iter().map(|r| PluginAct::of(&r.name)).collect();
         assert_eq!(acts, [Some(PluginAct::Sheet), Some(PluginAct::Sheet), Some(PluginAct::Sheet)], "with every plugin off, all three quiet, leading to the switch");
-        assert!(off[1..].iter().all(|r| !r.enabled));
+        assert!(off[2..].iter().all(|r| !r.enabled));
         let got: Vec<(&str, bool, MarkGlyph)> = rows.iter().map(|r| (r.title.as_str(), r.enabled, r.glyph)).collect();
-        assert_eq!(got, [("OpenSubsonic", true, MarkGlyph::Server), ("a.new", false, MarkGlyph::None), ("b.off", false, MarkGlyph::None)], "only providers not on");
+        assert_eq!(got, [("OpenSubsonic", true, MarkGlyph::Server), ("Jellyfin", true, MarkGlyph::Jellyfin), ("a.new", false, MarkGlyph::None), ("b.off", false, MarkGlyph::None)], "only providers not on");
         let acts: Vec<_> = rows.iter().map(|r| PluginAct::of(&r.name)).collect();
-        assert_eq!(acts, [Some(PluginAct::Choose(ServerKind::Subsonic)), Some(PluginAct::OfferPage("a.new".into())), Some(PluginAct::TurnOn("b.off".into()))]);
+        assert_eq!(acts, [Some(PluginAct::Choose(ServerKind::Subsonic)), Some(PluginAct::Choose(ServerKind::Jellyfin)), Some(PluginAct::OfferPage("a.new".into())), Some(PluginAct::TurnOn("b.off".into()))]);
     }
 
     /// The welcome offers nori's own kind and every provider a repo offers that isn't on, each named as it is.
@@ -3519,9 +3546,9 @@ mod tests {
         let plugged = offering(vec![provider_offer("a.new"), provider_offer("b.off"), offer("d.sound", &official(), OfferState::New)], vec![installed]);
         let sources = welcome_sources(&plugged, &Kinds::builtin());
         let offered = |id: &str| WelcomeSource::Offered { plugin: id.into() };
-        assert_eq!(sources, [WelcomeSource::Kind { kind: ServerKind::Subsonic }, offered("a.new"), offered("b.off")], "no sound plugin");
-        let rows: Vec<(String, MarkGlyph, i32)> = sources.iter().zip([SourceMark::Pick(true), SourceMark::Installing, SourceMark::Pick(false)]).map(|(s, m)| source_row(&plugged, &Kinds::builtin(), s, m)).map(|r| (r.title.to_string(), r.glyph, r.mark)).collect();
-        assert_eq!(rows, [("OpenSubsonic".into(), MarkGlyph::Server, 1), ("a.new".into(), MarkGlyph::None, 2), ("b.off".into(), MarkGlyph::None, 0)]);
+        assert_eq!(sources, [WelcomeSource::Kind { kind: ServerKind::Subsonic }, WelcomeSource::Kind { kind: ServerKind::Jellyfin }, offered("a.new"), offered("b.off")], "no sound plugin");
+        let rows: Vec<(String, MarkGlyph, i32)> = sources.iter().zip([SourceMark::Pick(true), SourceMark::Pick(false), SourceMark::Installing, SourceMark::Pick(false)]).map(|(s, m)| source_row(&plugged, &Kinds::builtin(), s, m)).map(|r| (r.title.to_string(), r.glyph, r.mark)).collect();
+        assert_eq!(rows, [("OpenSubsonic".into(), MarkGlyph::Server, 1), ("Jellyfin".into(), MarkGlyph::Jellyfin, 0), ("a.new".into(), MarkGlyph::None, 2), ("b.off".into(), MarkGlyph::None, 0)]);
     }
 
     /// An active plugin's provider is chosen as its kind, in ink.
@@ -3532,8 +3559,8 @@ mod tests {
         let id = host.install_from(nori_plugins::testing::fixture("").to_string_lossy().into_owned()).unwrap();
         host.turn(id.clone(), true);
         let rows = provider_choices(&Plugged::default(), &Kinds::with_plugins(host));
-        assert_eq!((rows.len(), rows[1].enabled, rows[1].glyph), (2, true, MarkGlyph::None));
-        assert_eq!(PluginAct::of(&rows[1].name), Some(PluginAct::Choose(ServerKind::Plugin { id })));
+        assert_eq!((rows.len(), rows[2].enabled, rows[2].glyph), (3, true, MarkGlyph::None));
+        assert_eq!(PluginAct::of(&rows[2].name), Some(PluginAct::Choose(ServerKind::Plugin { id })));
     }
 
     /// Repos that can't be read, or not read yet, leave the providers there are.
@@ -3541,7 +3568,7 @@ mod tests {
     fn providers_show_without_the_repos() {
         let failed = Plugged { shelf: Shelf::Read(Offers { offers: Vec::new(), failed: vec![nori_plugins::RepoFailure { repo: official(), problem: nori_plugins::RepoProblem::Unreachable }] }), ..Default::default() };
         for p in [failed, Plugged { shelf: Shelf::Asking, ..Default::default() }] {
-            assert_eq!(provider_choices(&p, &Kinds::builtin()).iter().map(|r| r.title.as_str()).collect::<Vec<_>>(), ["OpenSubsonic"]);
+            assert_eq!(provider_choices(&p, &Kinds::builtin()).iter().map(|r| r.title.as_str()).collect::<Vec<_>>(), ["OpenSubsonic", "Jellyfin"]);
         }
     }
 
@@ -3557,7 +3584,7 @@ mod tests {
     /// The first screen's row names parse back to what they do.
     #[test]
     fn provider_acts_round_trip() {
-        for act in [PluginAct::Choose(ServerKind::Subsonic), PluginAct::Choose(ServerKind::Plugin { id: "a.b".into() }), PluginAct::TurnOn("a.b".into()), PluginAct::OfferPage("a.b".into()), PluginAct::Sheet, PluginAct::ChooseAgain, PluginAct::AddSigningIn, PluginAct::AddAsGuest] {
+        for act in [PluginAct::Choose(ServerKind::Subsonic), PluginAct::Choose(ServerKind::Jellyfin), PluginAct::Choose(ServerKind::Plugin { id: "a.b".into() }), PluginAct::TurnOn("a.b".into()), PluginAct::OfferPage("a.b".into()), PluginAct::Sheet, PluginAct::ChooseAgain, PluginAct::AddSigningIn, PluginAct::AddAsGuest] {
             assert_eq!(PluginAct::of(&act.name()), Some(act));
         }
     }
@@ -3574,13 +3601,14 @@ mod tests {
             server("admin", ProfileIcon::Letter),
             server("", ProfileIcon::Letter),
             server("admin", ProfileIcon::Provider),
+            SavedServer { kind: ServerKind::Jellyfin, ..server("ada", ProfileIcon::Provider) },
             server("admin", ProfileIcon::Sing),
             plugin(ProfileIcon::Letter),
             plugin(ProfileIcon::Provider),
             plugin(ProfileIcon::Think),
         ];
         let marks: Vec<(String, MarkGlyph)> = profiles.iter().map(|sv| profile_mark(&p, sv, "home")).map(|m| (m.letter.into(), m.glyph)).collect();
-        let want = [("A", MarkGlyph::None), ("H", MarkGlyph::None), ("", MarkGlyph::Server), ("", MarkGlyph::Sing), ("Z", MarkGlyph::None), ("H", MarkGlyph::None), ("", MarkGlyph::Think)];
+        let want = [("A", MarkGlyph::None), ("H", MarkGlyph::None), ("", MarkGlyph::Server), ("", MarkGlyph::Jellyfin), ("", MarkGlyph::Sing), ("Z", MarkGlyph::None), ("H", MarkGlyph::None), ("", MarkGlyph::Think)];
         assert_eq!(marks, want.map(|(l, g)| (l.to_string(), g)), "the plugin's tile has its own letter without an icon");
     }
 

@@ -93,7 +93,7 @@ fun ProfileMark(profile: SavedServer, label: String, side: Dp, modifier: Modifie
                 remember(profile, label) { profileLetter(profile, label) },
                 style = MaterialTheme.typography.titleMedium.copy(fontSize = (side.value * 0.42f).sp, lineHeight = (side.value * 0.42f).sp, fontWeight = FontWeight.SemiBold),
             )
-            ProfileIcon.PROVIDER -> Icon(when (kind) { ServerKind.Local -> Iconoir.Folder; ServerKind.Group -> Iconoir.Community; else -> Iconoir.Server }, null, Modifier.size(side * 0.6f))
+            ProfileIcon.PROVIDER -> Icon(when (kind) { ServerKind.Local -> Iconoir.Folder; ServerKind.Jellyfin -> Iconoir.Jellyfin; ServerKind.Group -> Iconoir.Community; else -> Iconoir.Server }, null, Modifier.size(side * 0.6f))
             else -> Icon(faceGlyph(icon), null, Modifier.size(side * 0.6f))
         }
     }

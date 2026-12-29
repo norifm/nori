@@ -24,6 +24,23 @@ pub trait Controls: Send + Sync + 'static {
     fn previous(&self);
     /// Seeks the current song to `ms`.
     fn seek(&self, ms: i64);
+    /// A paused MPRIS seek crossed the end. Select the song after the one shown without starting it.
+    fn park_next(&self, _shown: &Now) {}
+    /// MPRIS Seek acts like Next past the end, preserving the playback state.
+    fn seek_by(&self, offset_us: i64) {
+        let now = self.now();
+        if !can_seek(&now) {
+            return;
+        }
+        let position = now.position_ms.saturating_mul(1000).saturating_add(offset_us);
+        if !past_end(&now, position) {
+            self.seek(position.max(0) / 1000);
+        } else if now.playing {
+            self.next();
+        } else if now.loaded {
+            self.park_next(&now);
+        }
+    }
     /// Hearts the song playing, or takes its heart away; controls that cannot star leave it.
     fn like(&self) {}
     fn now(&self) -> Now;
@@ -191,6 +208,16 @@ impl Now {
     }
 }
 
+// NoTrack can hide another device's playback. Seeking from zero would move that device.
+fn can_seek(n: &Now) -> bool {
+    n.index.is_some()
+}
+
+// Compare in MPRIS microseconds before rounding. A zero length means unknown.
+fn past_end(n: &Now, position_us: i64) -> bool {
+    n.length_ms > 0 && position_us > n.length_ms * 1000
+}
+
 #[cfg(target_os = "linux")]
 pub use bus::{Commands, Run};
 
@@ -209,7 +236,7 @@ mod bus {
     use zbus::zvariant::{ObjectPath, OwnedObjectPath, Value};
     use zbus::Connection;
 
-    use super::{Controls, Now, Status, Window};
+    use super::{can_seek, past_end, Controls, Now, Status, Window};
 
     const OBJECT: &str = "/org/mpris/MediaPlayer2";
     const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
@@ -220,11 +247,6 @@ mod bus {
             Status::Paused => "Paused",
             Status::Stopped => "Stopped",
         }
-    }
-
-    // NoTrack can hide another device's playback. Seeking from zero would move that device.
-    fn can_seek(n: &Now) -> bool {
-        n.index.is_some()
     }
 
     fn track_path(n: &Now) -> OwnedObjectPath {
@@ -351,14 +373,11 @@ mod bus {
             self.0.previous();
         }
         fn seek(&self, offset: i64) {
-            let now = self.0.now();
-            if can_seek(&now) {
-                self.0.seek((now.position_ms + offset / 1000).max(0));
-            }
+            self.0.seek_by(offset);
         }
         fn set_position(&self, track_id: ObjectPath<'_>, position: i64) {
             let now = self.0.now();
-            if can_seek(&now) && track_id == *track_path(&now) {
+            if can_seek(&now) && position >= 0 && !past_end(&now, position) && track_id == *track_path(&now) {
                 self.0.seek(position / 1000);
             }
         }
@@ -596,6 +615,9 @@ mod bus {
             fn seek(&self, ms: i64) {
                 self.ask(format!("seek {ms}"));
             }
+            fn park_next(&self, shown: &Now) {
+                self.ask(format!("park after {}", shown.index.unwrap()));
+            }
             fn now(&self) -> Now {
                 self.now.lock().unwrap_or_else(|e| e.into_inner()).clone()
             }
@@ -623,7 +645,7 @@ mod bus {
         }
 
         /// As [`served`], for an app with `window`.
-        fn served_with(controls: Arc<Asked>, window: Option<Arc<dyn Window>>) -> (Served, Connection) {
+        fn served_with(controls: Arc<dyn Controls>, window: Option<Arc<dyn Window>>) -> (Served, Connection) {
             let (server, client) = UnixStream::pair().unwrap();
             let guid = Guid::generate();
             let served = std::thread::spawn(move || Served::on(Builder::async_io_unix_stream(server).server(guid).unwrap().p2p(), "dev.nori.test", controls, window));
@@ -674,6 +696,31 @@ mod bus {
             call(&client, PLAYER, "SetPosition", &(path("/org/nori/track/0_1"), 10_000_000i64)).unwrap();
             let asked = asked.asked.lock().unwrap_or_else(|e| e.into_inner()).clone();
             assert_eq!(asked, ["play", "pause", "toggle", "pause", "next", "previous", "seek 35000", "seek 0", "seek 90000"]);
+        }
+
+        #[test]
+        fn only_a_relative_seek_past_the_end_skips() {
+            let now = Now { playing: false, position_ms: 195_000, ..song() };
+            let track = track_path(&now);
+            let asked = Arc::new(Asked { now: Mutex::new(now), ..Asked::default() });
+            let current = Arc::new(crate::Current::default());
+            *current.0.write().unwrap() = Some(asked.clone());
+            let (_served, client) = served_with(current, None);
+            let seek = |us: i64| call(&client, PLAYER, "Seek", &us).unwrap();
+            let set = |us: i64| call(&client, PLAYER, "SetPosition", &(track.clone(), us)).unwrap();
+            seek(5_000_000);
+            set(-1);
+            set(200_000_001);
+            seek(10_000_000);
+            set(200_000_000);
+
+            asked.now.lock().unwrap_or_else(|e| e.into_inner()).playing = true;
+            seek(10_000_000);
+            asked.now.lock().unwrap_or_else(|e| e.into_inner()).length_ms = 0;
+            seek(10_000_000);
+            set(90_000_000);
+            let calls = asked.asked.lock().unwrap_or_else(|e| e.into_inner());
+            assert_eq!(*calls, ["seek 200000", "park after 2", "seek 200000", "next", "seek 205000", "seek 90000"]);
         }
 
         #[test]
@@ -1131,6 +1178,9 @@ impl Controls for Current {
     }
     fn seek(&self, ms: i64) {
         self.with(|c| c.seek(ms));
+    }
+    fn seek_by(&self, offset_us: i64) {
+        self.with(|c| c.seek_by(offset_us));
     }
     fn like(&self) {
         self.with(|c| c.like());

@@ -81,8 +81,8 @@ impl Landing {
     }
 }
 
-/// How long a manually scrolled view stays before returning to the active line.
-pub const READING_MS: i64 = 4_000;
+/// How long synced lyrics wait after scrolling stops before following playback again.
+pub const READING_MS: i64 = 8_000;
 
 /// Strength of upcoming lines.
 pub(crate) const NEXT_LINE: f32 = 0.35;

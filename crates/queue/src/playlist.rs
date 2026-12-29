@@ -5,7 +5,7 @@ use nori_automix::planner::TransitionNote;
 use std::sync::Arc;
 
 use nori_model::{ItemKey, PageOrigin, Song};
-use nori_player::playlist::{Playlist, Splice, REPEAT_ALL, REPEAT_ONE};
+use nori_player::playlist::{Playlist, Splice};
 
 // Public so the uniffi scaffolding can name them.
 pub use nori_player::playlist::Hand;
@@ -17,13 +17,14 @@ use crate::Session;
 #[derive(Default)]
 pub(crate) struct Queue {
     pub(crate) list: Playlist,
-    /// The planner window last handed over, its entries' sequence numbers and whether shuffling, to skip
-    /// unchanged ones.
-    window: (Vec<ItemKey>, Vec<u64>, bool),
+    /// Requeueing a replacement file can keep both its song id and its entry sequence.
+    window: (Vec<(ItemKey, i64)>, Vec<u64>, bool),
     /// The page the queue was started from; kept through edits, replaced by each new queue.
     pub(crate) origin: Option<PageOrigin>,
     /// Bumped by each new queue, so pages re-check [`playlist_from`] only then.
     pub(crate) origin_gen: u32,
+    /// Pending autoplay and Next belong to this queue, even when a new one keeps its current entry.
+    pub(crate) refill: nori_player::queue::Refill,
     /// When the song an undo would put back was taken out, ms (`undo.rs`).
     pub(crate) taken_at: Option<i64>,
     /// The page the queue waits on for the rest of its songs (`follow.rs`).
@@ -72,6 +73,7 @@ impl Queue {
     /// are still coming.
     fn set_origin(&mut self, origin: Option<PageOrigin>, ids: &[ItemKey]) {
         self.origin_gen = self.origin_gen.wrapping_add(1);
+        self.refill = Default::default();
         self.follows = self.pages.follow(origin.as_ref(), ids, self.origin_gen);
         self.from_list = self.pages.list(origin.as_ref(), ids);
         self.origin = origin;
@@ -161,7 +163,7 @@ pub struct PlaylistView {
     pub list_rev: u64,
     /// List indexes in play order.
     pub order: Vec<u32>,
-    /// Indexes of songs added by hand.
+    /// Indexes of songs added by hand, sorted by list index even under shuffle.
     pub queued: Vec<u32>,
     /// Current list index; -1 for none.
     pub index: i32,
@@ -192,11 +194,6 @@ impl PlaylistView {
     }
 }
 
-/// The repeat mode for walking neighbours: repeat one walks like repeat all.
-pub(crate) fn walk_repeat(p: &Playlist) -> u8 {
-    if p.repeat() == REPEAT_ONE { REPEAT_ALL } else { p.repeat() }
-}
-
 /// A song of a list and its neighbours in play order, as ReplayGain reads them.
 struct Around {
     before: Option<ItemKey>,
@@ -208,7 +205,7 @@ struct Around {
 impl Around {
     fn of(p: &Playlist, i: usize) -> Around {
         let id = |i: usize| p.ids()[i].clone();
-        let repeat = walk_repeat(p);
+        let repeat = p.walk_repeat();
         Around { before: p.previous_of(i, repeat).map(id), song: id(i), after: p.next_of(i, repeat).map(id), shuffling: p.shuffling() }
     }
 }
@@ -220,6 +217,20 @@ impl Session {
     /// Lends the queue to `f`.
     pub fn playlist<R>(&self, f: impl FnOnce(&Playlist) -> R) -> R {
         f(&self.queue.lock().list)
+    }
+
+    /// Next from the song shown, which can trail the queue during a crossfade.
+    /// An index from a replaced list no longer identifies that entry.
+    pub fn next_after(&self, index: Option<usize>, list_rev: u64) -> Option<usize> {
+        self.playlist(|p| {
+            if p.list_rev() != list_rev {
+                return None;
+            }
+            // Seek past the end is a manual skip, including when one song repeats.
+            use nori_player::playlist::{REPEAT_ALL, REPEAT_ONE};
+            let repeat = if p.repeat() == REPEAT_ONE { REPEAT_ALL } else { p.repeat() };
+            p.next_of(index?, repeat)
+        })
     }
 
     /// The plan out of the audible entry and, while mixing, the plan into it.
@@ -332,7 +343,7 @@ impl Session {
         if !skip_explicit {
             return false;
         }
-        let has_next = list.next_of(index, walk_repeat(list)).is_some();
+        let has_next = list.next_of(index, list.walk_repeat()).is_some();
         let explicit = list.ids().get(index).is_some_and(|id| self.explicit(id));
         nori_player::queue::arrival(true, skip_explicit, explicit, has_next, false) == Onto::Skip
     }
@@ -353,7 +364,8 @@ impl Session {
                 at.extend(p.previous_of(c, p.repeat()));
                 at.extend(std::iter::successors(Some(c), |&x| p.next_of(x, p.repeat())).take(WINDOW_LEN));
             }
-            let window = (at.iter().map(|&i| p.ids()[i].clone()).collect(), at.iter().map(|&i| p.seqs()[i]).collect(), p.shuffling());
+            let songs = self.durations(at.iter().map(|&i| p.ids()[i].clone()));
+            let window = (songs, at.iter().map(|&i| p.seqs()[i]).collect(), p.shuffling());
             if q.window == window {
                 return false;
             }
@@ -664,7 +676,7 @@ pub(crate) mod tests {
     }
 
     fn window_ids(s: &Session) -> Vec<ItemKey> {
-        s.queue.lock().window.0.clone()
+        s.queue.lock().window.0.iter().map(|(id, _)| id.clone()).collect()
     }
 
     fn page(kind: OriginKind, id: &str) -> std::sync::Arc<nori_library::pages::PageQueue> {
@@ -763,7 +775,7 @@ pub(crate) mod tests {
         s.set(ids(&["e1", "c", "e2"]), Some(1), false, None);
         let skips = |s: &Session, i: usize| s.skips(&s.playlist(nori_player::playlist::Playlist::clone), i);
         assert_eq!((skips(&s, 0), skips(&s, 1), skips(&s, 2)), (true, false, false), "the last explicit song plays: nothing comes after it");
-        s.repeat(REPEAT_ONE);
+        s.repeat(nori_player::playlist::REPEAT_ONE);
         assert!(skips(&s, 2), "repeating, the queue goes on past its end");
         let (_dir, s) = opened(|_| {});
         s.register(vec![explicit("e1"), Song::only_id("c".into())]);
@@ -917,6 +929,19 @@ pub(crate) mod tests {
         s.remove_at(0, 1, NOW);
         s.set(ids(&["n1", "p1"]), Some(0), false, None);
         assert_eq!(s.restore_at(&ItemKey::own("p1"), NOW).at, None, "a new queue forgets it");
+    }
+
+    #[test]
+    fn next_follows_the_entry_shown_until_the_list_changes() {
+        let s = session(&[], 0);
+        s.set_shuffled(ids(&["a", "b", "a"]), vec![2, 0, 1], None, None);
+        let rev = s.playlist(|p| p.list_rev());
+        s.moved_to(0);
+        assert_eq!(s.next_after(Some(2), rev), Some(0), "the two copies of a are distinct");
+        s.repeat(nori_player::playlist::REPEAT_ONE);
+        assert_eq!(s.next_after(Some(1), rev), Some(2), "Next still skips on repeat one");
+        s.set(ids(&["a", "b"]), Some(0), false, None);
+        assert_eq!(s.next_after(Some(0), rev), None, "the old index belongs to a different list");
     }
 
     #[test]

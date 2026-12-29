@@ -348,7 +348,7 @@ jobs:
             build/iphone/altstore.json
             build/iphone/SHA256SUMS-iphone
           if-no-files-found: error
-  # Sharded to match checks.yml so each shard reuses master's warm workspace-test / desktop-test caches.
+  # Use the same target sets and caches as Checks. Release tests always run, even on a hit.
   test:
     name: test (${{ matrix.tests }})
     needs: resolve
@@ -359,13 +359,13 @@ jobs:
         include:
           - shard: 1
             tests: engine
-            cache: workspace-test
+            cache: workspace-engine
           - shard: 2
             tests: binaries, integration, doctests
             cache: workspace-test
           - shard: 3
             tests: library
-            cache: workspace-test
+            cache: workspace-lib
           - shard: 4
             tests: desktop
             cache: desktop-test
@@ -390,22 +390,26 @@ jobs:
       - name: Test release artifact handoff
         if: matrix.shard == 2
         run: python3 release-tooling/tools/test-release.py
-      - uses: ./release-tooling/.github/actions/apt
-        with:
-          packages: checks
-          parallel: true
       - name: Install Rust
+        id: rust
+        background: true
         run: |
           rustup update stable --no-self-update
           rustup default stable
           # The plugin host's tests build their fixture plugin (crates/plugins/fixture).
           rustup target add wasm32-wasip2
-      - uses: ./release-tooling/.github/actions/cargo-cache
+      - uses: ./release-tooling/.github/actions/apt
         with:
-          name: ${{ matrix.cache }}
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest
+          packages: checks
+          parallel: true
+      - wait: rust
+      - parallel:
+          - uses: ./release-tooling/.github/actions/cargo-cache
+            with:
+              name: ${{ matrix.cache }}
+          - uses: taiki-e/install-action@v2
+            with:
+              tool: cargo-nextest
       - if: env.NORI_APT_PENDING == 'true'
         run: release-tooling/.github/actions/background.sh wait apt
       - id: producers
@@ -419,10 +423,12 @@ jobs:
           elif [[ $SHARD == 3 ]]; then
             echo "plugins=plugin-fixture-rust-lib-$rust-$PLUGIN_INPUTS." >> "$GITHUB_OUTPUT"
           else
-            echo "ffmpeg=$(ffmpeg -version | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
             echo "plugins=plugin-fixture-rust-tests-$SHARD-$rust-$PLUGIN_INPUTS." >> "$GITHUB_OUTPUT"
           fi
-      - if: matrix.shard == 1 || matrix.shard == 2
+          if [[ $SHARD == 1 ]]; then
+            echo "ffmpeg=$(ffmpeg -version | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+          fi
+      - if: matrix.shard == 1
         uses: actions/cache/restore@v6
         with:
           path: target/test-fixtures/ffmpeg
@@ -445,18 +451,7 @@ jobs:
             exit 0
           fi
           workspace=(--workspace --exclude nori-desktop --exclude nori-desktop-ui)
-          if [[ $SHARD == 1 ]]; then
-            targets=(--test engine)
-          elif [[ $SHARD == 3 ]]; then
-            targets=(--lib --exclude nori-web)
-          else
-            targets=(--bins)
-            for test in $(cargo metadata --locked --no-deps --format-version=1 |
-              jq -r '.packages[].targets[] | select(.kind == ["test"] and .name != "engine") | .name' | sort -u); do
-              targets+=(--test "$test")
-            done
-          fi
-          TMPDIR=/dev/shm cargo nextest run --locked "${workspace[@]}" "${targets[@]}" --no-tests=pass
+          NORI_TEST_SHARD="$SHARD" TMPDIR=/dev/shm release-tooling/.github/actions/nextest.sh --locked "${workspace[@]}" --no-tests=pass
           if [[ $SHARD == 2 ]]; then
             cargo test --locked "${workspace[@]}" --doc --exclude nori-android --exclude nori-ios
           fi

@@ -113,10 +113,12 @@ impl Core {
         let ids = |kind| asked.iter().filter(|i| i.kind == kind).map(|i| i.id.as_str()).collect::<Vec<_>>();
         let mut held = SearchResult::default();
         if self.rules().indexed && !self.is_group() {
-            let c = self.db.lock();
-            held.songs = rows(&c, ItemKind::Song, items::SONG, &ids(Kind::Song), items::song)?;
-            held.albums = rows(&c, ItemKind::Album, items::ALBUM, &ids(Kind::Album), items::album)?;
-            held.artists = rows(&c, ItemKind::Artist, items::ARTIST, &ids(Kind::Artist), items::artist)?;
+            self.read_index(|c| {
+                held.songs = rows(c, ItemKind::Song, items::SONG, &ids(Kind::Song), items::song)?;
+                held.albums = rows(c, ItemKind::Album, items::ALBUM, &ids(Kind::Album), items::album)?;
+                held.artists = rows(c, ItemKind::Artist, items::ARTIST, &ids(Kind::Artist), items::artist)?;
+                Ok(())
+            })?;
         }
         let playlists = ids(Kind::Playlist);
         if !playlists.is_empty() {

@@ -17,6 +17,7 @@ import android.os.Handler
 import android.os.SystemClock
 import android.util.LruCache
 import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
@@ -929,7 +930,7 @@ class PlaybackService : MediaLibraryService() {
      * What the session (notification, headset, our UI, Android Auto) actually controls: the player plus the
      * configured manners. How each control sounds (the fades, the dip around a switch) is nori-engine's.
      */
-    private inner class Controls(p: Player) : androidx.media3.common.ForwardingPlayer(p) {
+    private inner class Controls(p: Player) : ForwardingPlayer(p) {
         /**
          * A jam guest's control goes by its role (the core's `jam_press`, Spotify's Jam): to the host's
          * playback, which this phone follows, or to this phone's own listening ([here]: a guest's pause
@@ -1074,9 +1075,8 @@ class PlaybackService : MediaLibraryService() {
 
         override fun removeMediaItem(index: Int) = removeMediaItems(index, index + 1)
         override fun removeMediaItems(fromIndex: Int, toIndex: Int) {
-            // The player drops removed songs from its play order and keeps the rest as it was, as the core does.
-            nori.session.playlistRemove(fromIndex.toUInt(), toIndex.toUInt())
-            super.removeMediaItems(fromIndex, toIndex)
+            val change = nori.session.playlistRemove(fromIndex.toUInt(), toIndex.toUInt())
+            player.removeFromQueue(fromIndex, toIndex, change.at?.toInt())
         }
         override fun moveMediaItem(currentIndex: Int, newIndex: Int) = moveMediaItems(currentIndex, currentIndex + 1, newIndex)
         override fun moveMediaItems(fromIndex: Int, toIndex: Int, newIndex: Int) {
@@ -1158,19 +1158,23 @@ class PlaybackService : MediaLibraryService() {
      */
     private fun fetchFill() = scope.launch {
         val asked = holder
-        val fresh = dev.nori.music.logged("autofill") { nori.library.autofill() } ?: dev.nori.music.ffi.Refill(emptyList(), null, null, null)
-        // The queue it was for was let go meanwhile (another profile in use): it carries on nothing now.
+        val end = nori.session.queueEnd()
+        val reply = dev.nori.music.logged("autofill") { nori.library.autofill() }
         if (holder !== asked) return@launch
+        if (reply == null) {
+            nori.session.autofillFailed(end)
+            return@launch
+        }
         dev.nori.music.logged("autofill arrived") {
-            // Player work stays on this scope's main dispatcher.
-            val added = nori.library.autofillArrived(fresh)
-            // Calling autofillLanded for a stale reply would clear the new queue's fetch and pending Next.
-            if (added.isEmpty()) return@launch
-            controls.addMediaItems(held(added).map { it.queued(Hand.AUTO) })
-            // A next pressed at the end while these were on the way is taken now, if the user is still there
-            // and pressed it moments ago; a press the user has long since settled after is not.
-            if (nori.session.autofillLanded()) player.seekToNextMediaItem()
-            else if (nori.remotes.mirror.value == null) player.resumeAfterRefill(fresh.after)
+            // No suspension between the core's queue edit and its mirror in the player.
+            letGo()
+            if (holder !== asked) return@launch
+            val (client, fresh) = reply
+            val added = client.autofillArrived(end, fresh) ?: return@launch
+            claim()
+            player.addMediaItems(added.at.toInt(), held(added.songs).map { it.queued(Hand.AUTO) })
+            if (added.skip) player.seekToNextMediaItem()
+            else if (nori.remotes.mirror.value == null) player.resumeAfterRefill(end.after)
         }
     }
 
@@ -1246,7 +1250,7 @@ class PlaybackService : MediaLibraryService() {
         scope.launch(saves + NonCancellable) {
             dev.nori.music.logged("queue save") { if (saved(h.key)) core.queueKeep(now, position.toULong()) }
             // What the server is handed (only with scrobbling on, radio left out) is the core's too, read there.
-            dev.nori.music.logged("queue push") { if (push && nori.rules.account) nori.library.pushQueue(current, position) }
+            dev.nori.music.logged("queue push") { if (push && nori.rules.subsonic) nori.library.pushQueue(current, position) }
         }
     }
 
@@ -1326,10 +1330,10 @@ class PlaybackService : MediaLibraryService() {
         // Not cancellable: a mark made is always handed back, to be ended.
         val restoring = withContext(saves + NonCancellable) {
             dev.nori.music.ffi.model.recoveryStart(filesDir.path)
-            dev.nori.music.ffi.model.restoringQueue()
+            dev.nori.music.ffi.model.restoringQueue(key)
         }
         if (restoring == null) {
-            withContext(saves) { dev.nori.music.logged("setting the queue aside") { core.saveQueue(dev.nori.music.ffi.model.PlayQueue(emptyList(), 0u, 0uL)) } }
+            withContext(saves) { dev.nori.music.logged("setting the queue aside") { core.setAsideQueue() } }
             return
         }
         try {
@@ -1498,13 +1502,9 @@ class PlaybackService : MediaLibraryService() {
             // A key's release and its repeats while held are taken with it; a long press once.
             if (key.action != android.view.KeyEvent.ACTION_DOWN || (key.repeatCount > 0 && !key.isLongPress)) return true
             scope.launch {
-                when (dev.nori.music.logged("media button $press") { withContext(Dispatchers.IO) { nori.session.mediaButton(press) } }) {
-                    // As media3 handles the button itself: a player stopped with its queue is prepared first.
-                    ButtonAct.PLAY_PAUSE -> androidx.media3.common.util.Util.handlePlayPauseButtonAction(player)
-                    ButtonAct.NEXT -> player.seekToNext()
-                    ButtonAct.PREVIOUS -> player.seekToPrevious()
-                    ButtonAct.NOTHING, null -> {}
-                }
+                val action = dev.nori.music.logged("media button $press") { withContext(Dispatchers.IO) { nori.session.mediaButton(press) } }
+                // Another device may have taken over while the plugin answered.
+                if (session.player !== elsewhere) controls.applyDecidedButton(action)
             }
             return true
         }
@@ -1844,6 +1844,18 @@ interface PlaybackObserver {
 
     /** The player took its CPU wake lock ([held]) or let it go. From any thread. */
     fun wakeLock(held: Boolean) {}
+}
+
+/** The session controls start playback on a paused skip and route a jam guest's presses by role. */
+@UnstableApi
+internal fun ForwardingPlayer.applyDecidedButton(action: ButtonAct?) {
+    when (action) {
+        // Media3 prepares a stopped queue before playing.
+        ButtonAct.PLAY_PAUSE -> androidx.media3.common.util.Util.handlePlayPauseButtonAction(this)
+        ButtonAct.NEXT -> seekToNext()
+        ButtonAct.PREVIOUS -> seekToPrevious()
+        ButtonAct.NOTHING, null -> {}
+    }
 }
 
 /**

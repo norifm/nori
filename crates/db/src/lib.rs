@@ -878,9 +878,33 @@ pub fn index_batch(
     stored
 }
 
+/// Apply a complete snapshot and its sync markers in the caller's transaction.
+/// A duplicate or unindexable row invalidates the walk. Roll back on false.
+pub fn replace_index(tx: &rusqlite::Transaction<'_>, pages: impl Iterator<Item = rusqlite::Result<SearchResult>>) -> rusqlite::Result<bool> {
+    let mut scratch = items::IndexScratch::default();
+    let mut kept = HashSet::new();
+    let mut rows = Vec::new();
+    for page in pages {
+        let page = page?;
+        items::upsert_all(tx, &page.artists, &mut rows, &mut scratch)?;
+        items::upsert_all(tx, &page.albums, &mut rows, &mut scratch)?;
+        items::upsert_all(tx, &page.songs, &mut rows, &mut scratch)?;
+        if rows.len() != page.artists.len() + page.albums.len() + page.songs.len() || rows.drain(..).any(|id| !kept.insert(id)) {
+            return Ok(false);
+        }
+    }
+    prune_rows(tx, &kept, scratch.matching_changed || scratch.added.is_some())?;
+    Ok(true)
+}
+
 /// Deletes this server's index rows other than `kept`.
 pub fn prune(c: &mut Connection, kept: &HashSet<i64>) -> rusqlite::Result<()> {
     let tx = c.transaction()?;
+    prune_rows(&tx, kept, false)?;
+    tx.commit()
+}
+
+fn prune_rows(tx: &Connection, kept: &HashSet<i64>, changed: bool) -> rusqlite::Result<()> {
     // Already walking the covering index. Recover bounds for older libraries
     // and edited songs here, without allocating a row list for retained items.
     let mut stale = Vec::new();
@@ -901,7 +925,7 @@ pub fn prune(c: &mut Connection, kept: &HashSet<i64>) -> rusqlite::Result<()> {
         }
     }
     stale.sort_unstable();
-    let raised = if stale.len() >= 256 { raise_cache(&tx)? } else { None };
+    let raised = if stale.len() >= 256 { raise_cache(tx)? } else { None };
     // The search rows first, then the items, so their B-trees' working sets don't evict each other.
     let deleted = ["DELETE FROM fts WHERE rowid=?1", "DELETE FROM items WHERE rowid=?1"].iter().try_for_each(|sql| {
         let mut delete = tx.prepare(sql)?;
@@ -909,12 +933,12 @@ pub fn prune(c: &mut Connection, kept: &HashSet<i64>) -> rusqlite::Result<()> {
     });
     let pruned = deleted.and_then(|()| {
         let bounds = u32::try_from(count).ok().filter(|&n| n != 0).map(|n| (n, start, end));
-        if !stale.is_empty() || kv_get(&tx, SONG_REVISION)?.as_deref().and_then(song_bounds) != bounds {
-            songs_changed(&tx, bounds)?;
+        if changed || !stale.is_empty() || kv_get(tx, SONG_REVISION)?.as_deref().and_then(song_bounds) != bounds {
+            songs_changed(tx, bounds)?;
         }
-        tx.commit()
+        Ok(())
     });
-    restore_cache(c, raised);
+    restore_cache(tx, raised);
     pruned
 }
 
@@ -1136,7 +1160,7 @@ pub fn clear_library(c: &Connection) -> rusqlite::Result<()> {
     tx.execute("DELETE FROM kv WHERE server=sid() AND key GLOB 'import.deleting.*'", [])?;
     tx.execute_batch(
         "DELETE FROM fts WHERE rowid IN (SELECT rowid FROM items WHERE server=sid()); DELETE FROM items WHERE server=sid();
-         DELETE FROM cache WHERE server=sid(); DELETE FROM pending WHERE server=sid(); DELETE FROM kv WHERE server=sid() AND key IN ('pending.unsure', 'queue', 'queue_place', 'mix_draws', 'discover_learned', 'index.synced_state', 'index.state_checked_ms');
+         DELETE FROM cache WHERE server=sid(); DELETE FROM pending WHERE server=sid(); DELETE FROM kv WHERE server=sid() AND key IN ('pending.unsure', 'queue', 'queue_place', 'mix_draws', 'discover_learned', 'index.synced_state', 'index.state_checked_ms', 'index.plugin_scope');
          DELETE FROM queue_songs WHERE server=sid();
          DELETE FROM server_plays WHERE server=sid(); DELETE FROM local_files WHERE server=sid(); DELETE FROM local_sealed WHERE server=sid();",
     )?;

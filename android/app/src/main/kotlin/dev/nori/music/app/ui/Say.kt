@@ -74,11 +74,13 @@ class CodeWords(
 /** [kind]'s words; a plugin kind is named by [pluginName] (its id until the plugin's words are read), [pluginAbout] its hint. */
 fun providerWords(r: Resources, kind: ServerKind, pluginName: String? = null, pluginAbout: String? = null): ProviderWords {
     val name = when (kind) {
+        ServerKind.Jellyfin -> r.getString(R.string.profile_kind_jellyfin)
         ServerKind.Subsonic -> r.getString(R.string.profile_kind_server)
         ServerKind.Local -> r.getString(R.string.profile_kind_local)
         ServerKind.Group -> r.getString(R.string.profile_kind_group)
         is ServerKind.Plugin -> pluginName ?: kind.id
     }
+    val jellyfin = kind == ServerKind.Jellyfin
     val account = AccountWords(
         r.getString(R.string.provider_sign_in_hint), r.getString(R.string.provider_sign_in_page, name), name, r.getString(R.string.provider_page_refused, name),
         r.getString(R.string.provider_paste_instead), listOf(
@@ -86,17 +88,18 @@ fun providerWords(r: Resources, kind: ServerKind, pluginName: String? = null, pl
             r.getString(R.string.provider_paste_step_4), r.getString(R.string.provider_paste_step_5),
         ),
         r.getString(R.string.provider_paste_guide), r.getString(R.string.provider_cookies),
-        r.getString(R.string.provider_account_risk, name), r.getString(R.string.provider_offer_title, name), r.getString(R.string.provider_offer_text),
-        r.getString(R.string.provider_signed_out_again, name), r.getString(R.string.provider_blocked, name), r.getString(R.string.provider_blocked_risk, name), r.getString(R.string.provider_no_session), r.getString(R.string.provider_refused, name),
+        r.getString(R.string.provider_account_risk, name), r.getString(R.string.provider_offer_title, name), r.getString(if (jellyfin) R.string.provider_sign_in_hint else R.string.provider_offer_text),
+        r.getString(R.string.provider_signed_out_again, name), if (jellyfin) r.getString(R.string.provider_sign_in_hint) else r.getString(R.string.provider_blocked, name), r.getString(R.string.provider_blocked_risk, name), r.getString(R.string.provider_no_session), r.getString(R.string.provider_refused, name),
         r.getString(R.string.provider_unreachable, name),
         CodeWords(
-            r.getString(R.string.provider_code_button), r.getString(R.string.provider_code_how, name), r.getString(R.string.provider_code_asking),
+            r.getString(R.string.provider_code_button), if (jellyfin) r.getString(R.string.jellyfin_code_how) else r.getString(R.string.provider_code_how, name), r.getString(R.string.provider_code_asking),
             r.getString(R.string.provider_code_copy), r.getString(R.string.provider_code_copied),
             r.getString(R.string.provider_code_waiting), r.getString(R.string.provider_code_expired), r.getString(R.string.provider_code_renew),
             r.getString(R.string.provider_code_refused),
         ),
     )
     return when (kind) {
+        ServerKind.Jellyfin -> ProviderWords(name, r.getString(R.string.jellyfin_hint), r.getString(R.string.connect), r.getString(R.string.profile_kind_plugin_no_user), account)
         ServerKind.Subsonic -> ProviderWords(name, r.getString(R.string.server_hint), r.getString(R.string.connect), r.getString(R.string.settings_server_api_key), account)
         ServerKind.Local -> ProviderWords(name, "", r.getString(R.string.provider_add, name), r.getString(R.string.profile_kind_local_no_user), account)
         ServerKind.Group -> ProviderWords(name, "", r.getString(R.string.new_group), r.getString(R.string.group_empty), account)
@@ -776,6 +779,7 @@ class Say(private val r: Resources) {
     val removeProfileText: String get() = r.getString(R.string.remove_profile_text)
     val profilesUnsaved: String get() = r.getString(R.string.profiles_unsaved)
     val providerGuest: String get() = r.getString(R.string.provider_guest)
+    val providerJellyfinAbout: String get() = r.getString(R.string.provider_jellyfin_about)
     val providerSubsonicAbout: String get() = r.getString(R.string.provider_subsonic_about)
     val providerLocalAbout: String get() = r.getString(R.string.provider_local_about)
     val pluginsEvery: String get() = r.getString(R.string.plugins_every)
@@ -928,6 +932,8 @@ class Say(private val r: Resources) {
     val addScrobblerAccount: String = r.getString(R.string.add_scrobbler_account)
     val scrobblerBuiltIn: String = r.getString(R.string.scrobbler_built_in)
     val showSources: String = r.getString(R.string.show_sources)
+    val playbackOnly: String = r.getString(R.string.playback_only)
+    val playbackOnlyDetail: String = r.getString(R.string.playback_only_detail)
     val editPicture: String = r.getString(R.string.edit_picture)
     val addScrobblerTitle: String = r.getString(R.string.add_scrobbler_title)
     /** What a [k] account costs, where it does. */
@@ -1153,6 +1159,8 @@ class Say(private val r: Resources) {
         R.string.lyrics_source, lyricsOrigin(o, pluginNames),
         r.getString(if (!synced) R.string.lyrics_not_timed else if (wordTimed) R.string.lyrics_timed_words else R.string.lyrics_timed_lines),
     )
+
+    val followLyrics: String = r.getString(R.string.follow_lyrics)
 
     fun lyricsMissing(failed: Boolean): String = r.getString(if (failed) R.string.note_lyrics_failed else R.string.note_no_lyrics)
 

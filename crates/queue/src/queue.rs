@@ -139,14 +139,17 @@ impl Session {
     }
 
     /// Each id with its length in ms (0 if unknown).
-    pub(crate) fn durations(&self, ids: &[ItemKey]) -> Vec<(ItemKey, i64)> {
-        self.store(|s| ids.iter().map(|id| (id.clone(), s.song(id).map_or(0, |song| song.duration as i64 * 1000))).collect())
+    pub fn durations(&self, ids: impl IntoIterator<Item = ItemKey>) -> Vec<(ItemKey, i64)> {
+        self.store(|s| ids.into_iter().map(|id| {
+            let ms = s.song(&id).map_or(0, |song| song.duration as i64 * 1000);
+            (id, ms)
+        }).collect())
     }
 
     /// Hands the planner its window: the previous, current and next songs in play order, and their queue
     /// entries' sequence numbers.
-    pub(crate) fn hand_window(&self, songs: &[ItemKey], seqs: Vec<u64>, shuffling: bool) {
-        let window = self.store(|s| songs.iter().map(|id| window_song(s, id)).collect());
+    pub(crate) fn hand_window(&self, songs: &[(ItemKey, i64)], seqs: Vec<u64>, shuffling: bool) {
+        let window = self.store(|s| songs.iter().map(|(id, _)| window_song(s, id)).collect());
         self.planner.transition_window(window, seqs, shuffling);
     }
 

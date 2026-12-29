@@ -93,7 +93,14 @@ pub(super) fn page(client: &Client, read: &Read, body: &[u8]) -> NetResult<Page>
     let r = wire::parse(body)?;
     client.core.heard_from_server(r.server());
     let (_, _, parser) = request(read).ok_or_else(|| crate::transport::NetError::Parse { reason: "This page has no Subsonic endpoint".into() })?;
-    wire::page(parser, r)
+    let page = wire::page(parser, r)?;
+    // Reject a different playlist before its rows can replace the requested page in the cache.
+    if let (Read::PlaylistById { id }, Page::PlaylistPage { v }) = (read, &page) {
+        if v.playlist.id != *id {
+            return Err(crate::transport::NetError::Parse { reason: "the server returned a different playlist".into() });
+        }
+    }
+    Ok(page)
 }
 
 /// The music folders `read`'s answer is limited to, as its parameters say them.

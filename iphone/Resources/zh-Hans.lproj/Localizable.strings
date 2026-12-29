@@ -460,6 +460,7 @@
 "Folder" = "文件夹";
 "Folder order" = "文件夹顺序";
 "Folders" = "文件夹";
+"Follow lyrics" = "跟随歌词";
 "Follow the seasons" = "跟随季节";
 "Fonts and data" = "字体和数据";
 "For lyrics timed word by word" = "用于逐字对时的歌词";
@@ -536,6 +537,7 @@
 "Import playlist" = "导入歌单";
 "Import preset" = "导入预设";
 "Imported" = "已导入";
+"In Jellyfin, open Quick Connect and enter this code." = "在 Jellyfin 中打开 Quick Connect 并输入此代码。";
 "In a private browser window, sign in to %1$@." = "在浏览器的无痕窗口中登录 %1$@。";
 "Include in mixes" = "加入合辑";
 "Include live songs" = "包括现场歌曲";
@@ -599,6 +601,7 @@
 "Leave" = "离开";
 "Leave as is" = "保持不变";
 "Leave out" = "略过";
+"Leave user and password blank for Quick Connect." = "使用 Quick Connect 时，用户名和密码留空。";
 "Left only" = "仅左声道";
 "Left out" = "已略过";
 "Left out of mixes" = "不加入合辑";
@@ -700,6 +703,7 @@
 "Move down" = "下移";
 "Move to group" = "移到群组";
 "Move up" = "上移";
+"Music on your Jellyfin server" = "Jellyfin 服务器上的音乐";
 "Music plays on their devices too" = "音乐也会在他们的设备上播放";
 "Music source" = "音乐来源";
 "Music sources, sounds and more" = "音乐来源、音效等";
@@ -892,11 +896,13 @@
 "Play" = "播放";
 "Play downloads when offline" = "离线时播放已下载";
 "Play from search" = "搜索并播放";
+"Play matching songs from these sources without showing them in Home, Library or Search." = "使用这些来源播放匹配的歌曲，不在首页、音乐库或搜索结果中显示这些来源。";
 "Play music as a music source" = "作为音乐来源播放音乐";
 "Play next" = "下一首播放";
 "Play on" = "播放设备";
 "Play or pause" = "播放或暂停";
 "Playback" = "播放";
+"Playback only" = "仅用于播放";
 "Played" = "播放";
 "Player" = "播放器";
 "Playing %@" = "正在播放 %@";
@@ -1104,6 +1110,7 @@
 "Sign in to download your library." = "登录后即可下载你的音乐库。";
 "Sign in to play." = "登录后即可播放。";
 "Sign in to see listening history across devices." = "请登录以查看所有设备的播放记录。";
+"Sign in to see your own Home, your library and your likes." = "登录后可查看你的首页、音乐库和喜欢的内容。";
 "Sign in with a code" = "用代码登录";
 "Sign out" = "退出登录";
 "Signed in" = "已登录";
@@ -1204,7 +1211,7 @@
 "Test versions of the next release. They may have bugs" = "下个版本的测试版，可能有问题";
 "Text size" = "文字大小";
 "Thank you" = "谢谢";
-"That address answered, but not like a Subsonic server. Check the URL." = "该地址有响应，但不像 Subsonic 服务器。请检查 URL。";
+"That address answered, but not as expected. Check the URL (and any reverse-proxy path)." = "该地址的响应不符合预期。请检查 URL 和反向代理路径（如有）。";
 "That device doesn’t allow this." = "该设备不允许此操作。";
 "That device hosts another jam." = "那台设备正在主持另一个 Jam。";
 "That device needs a newer nori for the jam." = "那台设备需要更新 nori 才能使用 Jam。";

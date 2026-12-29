@@ -296,6 +296,7 @@ pub enum Cmd {
     ProfileIcon(String, nori_core::settings::ProfileIcon),
     /// Group `0`'s items showing the member each comes from, or not.
     SourcesShown(String, bool),
+    PlaybackOnly { group: String, member: String, on: bool },
     /// Saved profile `0`'s mark shows the picture in the file at `1`, made square and kept.
     ProfilePicture(String, String),
     /// Saved profile `id` moved into a group or out of every group; `emptied`: the group its move empties,
@@ -2686,6 +2687,7 @@ pub enum Target {
     Scrobbling(String),
     /// Whether group `0`'s items show the member each comes from: `on` or `off`.
     Sources(String),
+    PlaybackOnly(String),
     /// Saved profile or group `0`'s icon, by its place in `ProfileIcon::ALL` then its picture
     /// ([`crate::settings_view::icon_picker`]).
     ProfileIcon(String),
@@ -2798,6 +2800,10 @@ impl Target {
                 Some(Cmd::ProfileIcon(id, icon))
             }
             Target::Sources(id) => Some(Cmd::SourcesShown(id, value == "on")),
+            Target::PlaybackOnly(group) => {
+                let (state, member) = value.split_once(':')?;
+                Some(Cmd::PlaybackOnly { group, member: member.into(), on: state == "on" })
+            }
             Target::PictureFile(id) => Some(value.trim().to_string()).filter(|path| !path.is_empty()).map(|path| Cmd::ProfilePicture(id, path)),
             Target::ProfilePlace(_) => None,
             Target::Scrobbling(profile) => {
@@ -2947,6 +2953,7 @@ pub enum Button {
     /// The queue's setting at this place (`App::queue_settings`).
     QueueSetting(usize),
     Panel(Panel),
+    FollowLyrics,
     Full,
     PlayAll,
     ShuffleAll,
@@ -3127,7 +3134,8 @@ pub struct App {
     /// The first run's questions while they show.
     pub setup: Option<Setup>,
     pub lyrics: Words,
-    pub lyrics_sel: Option<usize>,
+    /// Line selected by hand and the last time the listener moved it.
+    pub lyrics_sel: Option<(usize, Instant)>,
     pub lyrics_wake: Option<Instant>,
     pub overlay: Option<Overlay>,
     pub(crate) download_location_work: Option<DownloadLocationWork>,
@@ -3677,6 +3685,10 @@ impl App {
             self.cmds.push(Cmd::Load(Req::ArtistAbout(id.clone(), source.clone())));
         }
         self.cmds.extend(page.req().map(Cmd::Load));
+        // A double-click can open a result while the search field still has the keys.
+        if self.view == View::Search {
+            self.search.editing = false;
+        }
         self.pages.push(page);
         self.focus = Focus::Main;
         self.full = false;
@@ -4073,7 +4085,7 @@ impl App {
         self.lyrics_wake = Some(Instant::now());
         // Better words of the song may have fewer lines than those scrolled through.
         let lines = self.lyrics.found().map_or(0, |l| l.pick.lyrics.lines.len());
-        self.lyrics_sel = self.lyrics_sel.filter(|_| lines > 0).map(|at| at.min(lines - 1));
+        self.lyrics_sel = self.lyrics_sel.filter(|_| lines > 0).map(|(at, since)| (at.min(lines - 1), since));
     }
 
     // ---- what comes in ----
@@ -4705,6 +4717,7 @@ impl App {
             (req, r) => {
                 // A genre's or a decade's page read: the list it shows, read with it.
                 let mut scoped = None;
+                let depth = self.pages.len();
                 for (at, page) in self.pages.iter_mut().enumerate().rev() {
                     if page.req().as_ref() != Some(&req) {
                         continue;
@@ -4729,6 +4742,13 @@ impl App {
                             *detail = Load::Ready(d);
                         }
                         (Page::Playlist { detail, editable, order, places, .. }, Ok(Data::Playlist(d, may))) => {
+                            // A duplicate may now occupy the same row, even with the same source and ID.
+                            use crate::menu::{MenuAct, MenuLine};
+                            let row_menu = matches!(&self.overlay, Some(Overlay::Menu { lines, .. })
+                                if lines.iter().any(|line| matches!(line, MenuLine::Act(MenuAct::Edit(_)))));
+                            if at + 1 == depth && row_menu {
+                                self.overlay = None;
+                            }
                             *places = nori_core::browse::playlist_songs_in_order(&d.songs, *order).places;
                             (*detail, *editable) = (Load::Ready(d), may);
                         }
@@ -4784,6 +4804,9 @@ impl App {
         if let Some(t) = self.lyrics_wake.filter(|_| self.in_sight && self.lyrics_shown() && self.now.runs(now)) {
             sooner(t);
         }
+        if let Some(t) = self.lyrics_return().filter(|_| self.in_sight && self.lyrics_shown()) {
+            sooner(t);
+        }
         if let Some(t) = self.search.ask_at {
             sooner(t);
         }
@@ -4837,6 +4860,9 @@ impl App {
     /// Runs whatever is due at `now`.
     pub fn tick(&mut self, now: Instant) {
         self.dirty = true;
+        if self.lyrics_return().is_some_and(|t| t <= now) {
+            self.lyrics_sel = None;
+        }
         if self.search.ask_at.is_some_and(|t| t <= now) {
             self.search.ask_at = None;
             self.cmds.push(Cmd::SearchServer(self.search.text.trim().to_string()));
@@ -4950,6 +4976,10 @@ impl App {
     fn paste(&mut self, text: &str) {
         if self.download_location_work.is_some() || matches!(self.overlay, Some(Overlay::Picker { target: Target::MoveDownloads(_), .. })) {
             self.dirty = false;
+            return;
+        }
+        // A paste intended for sign-in must never reach the search field behind it.
+        if matches!(self.overlay, Some(Overlay::Account { pasting: false, .. })) {
             return;
         }
         let text: String = text.chars().filter(|c| !c.is_control()).collect();
@@ -5911,6 +5941,9 @@ impl App {
                         }
                     }
                     KeyCode::Enter | KeyCode::Char('l') | KeyCode::Char(' ') => {
+                        if matches!(target, Target::PlaybackOnly(_)) && visible.get(sel.at).is_some_and(|(_, v)| v.is_empty()) {
+                            return;
+                        }
                         // A playlist that has the songs already takes nothing.
                         let full = |value: &str| matches!(&*target, Target::Playlist { choices, .. } if value.parse::<usize>().ok().and_then(|i| choices.get(i)).is_some_and(|c| c.adds.is_empty()));
                         if let Some((_, value)) = visible.get(sel.at).copied().filter(|(_, value)| !full(value)) {
@@ -5954,6 +5987,7 @@ impl App {
                                     self.filter_value_picked(of, field, &value);
                                     None
                                 }
+                                Target::Sources(id) if value == "playback" => self.settings.playback_menu(&self.prefs, id),
                                 Target::Scrobbling(profile) if value == "add" => Some(crate::text::scrobbler_kinds(profile)),
                                 Target::Scrobbling(profile) if value == "edit" => {
                                     self.edit_profile(&profile);
@@ -6085,7 +6119,7 @@ impl App {
                         self.cmds.push(Cmd::SignInWindow);
                     }
                 }
-                KeyCode::Char('p') if user.is_empty() => *pasting = true,
+                KeyCode::Char('p') if user.is_empty() && ways.as_slice() != [nori_core::providers::SignIn::Code] => *pasting = true,
                 KeyCode::Char('d') if flow.shown == (nori_core::providers::flow::SignInShown::Offered { why: SignInWhy::Ended }) => {
                     self.cmds.push(Cmd::StopReminding);
                     self.overlay = None;
@@ -6451,7 +6485,7 @@ impl App {
                 let last = crate::settings_view::groups().count() as isize - 1;
                 self.settings.jump(g.clamp(0, last) as usize);
             }
-            Action::GroupBack | Action::GroupOn if self.view == View::Search && !self.full => match self.search.chip_step(if a == Action::GroupOn { 1 } else { -1 }) {
+            Action::GroupBack | Action::GroupOn if self.view == View::Search && self.pages.is_empty() && !self.full => match self.search.chip_step(if a == Action::GroupOn { 1 } else { -1 }) {
                 Some(kind) => {
                     self.cmds.push(Cmd::SearchPick(kind));
                     self.search.sel = Sel::default();
@@ -6573,7 +6607,7 @@ impl App {
                     self.jam_with(item);
                 }
             },
-            Action::Menu if self.on_settings() => match self.settings.plugin_menu().or_else(|| self.settings.scrobbling_menu()).or_else(|| self.settings.group_menu()) {
+            Action::Menu if self.on_settings() => match self.settings.plugin_menu().or_else(|| self.settings.scrobbling_menu()).or_else(|| self.settings.group_menu(&self.prefs)) {
                 Some(o) => self.overlay = Some(o),
                 None => self.dirty = false,
             },
@@ -8276,20 +8310,25 @@ impl App {
 
     // ---- lyrics ----
 
+    fn lyrics_return(&self) -> Option<Instant> {
+        let (_, since) = self.lyrics_sel?;
+        self.lyrics.found()?.pick.lyrics.synced.then(|| since + Duration::from_millis(nori_look::lyrics::READING_MS as u64))
+    }
+
     fn lyrics_action(&mut self, a: Action) {
         let Some(l) = self.lyrics.found() else { return };
         let len = l.pick.lyrics.lines.len();
         // `active` is past the end after the last line.
         let active = (l.clock.shown().active.max(0) as usize).min(len.saturating_sub(1));
-        let at = self.lyrics_sel.unwrap_or(active);
+        let at = self.lyrics_sel.map_or(active, |(i, _)| i);
+        let now = Instant::now();
         match a {
-            Action::Up => self.lyrics_sel = Some(at.saturating_sub(1)),
-            Action::Down => self.lyrics_sel = Some((at + 1).min(len.saturating_sub(1))),
-            Action::Top => self.lyrics_sel = Some(0),
-            Action::Bottom => self.lyrics_sel = Some(len.saturating_sub(1)),
+            Action::Up => self.lyrics_sel = Some((at.saturating_sub(1), now)),
+            Action::Down => self.lyrics_sel = Some(((at + 1).min(len.saturating_sub(1)), now)),
+            Action::Top => self.lyrics_sel = Some((0, now)),
+            Action::Bottom => self.lyrics_sel = Some((len.saturating_sub(1), now)),
             Action::Open if l.pick.lyrics.synced => {
                 let to = l.clock.tap(at);
-                let now = Instant::now();
                 self.lyrics_sel = None;
                 self.sought(to, now);
                 self.lyrics_wake = Some(now);
@@ -8693,8 +8732,8 @@ impl App {
             }
             ListRef::Lyrics => {
                 let len = self.lyrics.found().map_or(0, |l| l.pick.lyrics.lines.len());
-                let at = self.lyrics_sel.unwrap_or_else(|| self.lyrics.found().map_or(0, |l| l.clock.shown().active.max(0) as usize));
-                self.lyrics_sel = Some((at as isize + d * 3).clamp(0, len.saturating_sub(1) as isize) as usize);
+                let at = self.lyrics_sel.map(|(i, _)| i).unwrap_or_else(|| self.lyrics.found().map_or(0, |l| l.clock.shown().active.max(0) as usize));
+                self.lyrics_sel = Some(((at as isize + d * 3).clamp(0, len.saturating_sub(1) as isize) as usize, Instant::now()));
             }
             ListRef::Picker => {
                 if let Some(Overlay::Picker { sel, options, target, .. }) = &mut self.overlay {
@@ -8843,6 +8882,7 @@ impl App {
             Button::Keep => self.keep_queue(),
             Button::QueueSetting(i) => self.queue_setting(i),
             Button::Panel(p) => self.set_panel(p),
+            Button::FollowLyrics => self.lyrics_sel = None,
             Button::Full => self.toggle_full(),
             Button::PlayAll => self.play_all(false),
             Button::ShuffleAll => self.play_all(true),
@@ -8912,7 +8952,7 @@ impl App {
                 return;
             }
             ListRef::Lyrics => {
-                self.lyrics_sel = Some(i);
+                self.lyrics_sel = Some((i, Instant::now()));
                 if again {
                     self.lyrics_action(Action::Open);
                 }

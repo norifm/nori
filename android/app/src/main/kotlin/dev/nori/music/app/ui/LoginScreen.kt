@@ -170,7 +170,7 @@ private fun SignInWays(vm: SettingsViewModel, info: ProviderInfo, profile: Strin
     }
     val reported by vm.reportedRules.collectAsStateWithLifecycle()
     val blocked = profile in reported?.second?.needsAccount.orEmpty()
-    Text(if (blocked) words.blockedRisk else words.risk, Modifier.padding(horizontal = Space.gutter).padding(top = 10.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    if (info.kind is ServerKind.Plugin) Text(if (blocked) words.blockedRisk else words.risk, Modifier.padding(horizontal = Space.gutter).padding(top = 10.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 /** Signing in with what the provider's page shows, pasted: its steps, the guide, the box and Sign in. */
@@ -254,9 +254,10 @@ internal val KindOpen = androidx.compose.runtime.saveable.Saver<ServerKind?, Str
     restore = { dev.nori.music.ffi.settings.serverKindRestored(it) },
 )
 
-/** A kind as tests tag it: `subsonic`, or `plugin:<id>`. */
+/** A kind as tests tag it: its built-in id, or `plugin:<id>`. */
 fun kindTag(kind: dev.nori.music.ffi.settings.ServerKind): String = when (kind) {
     dev.nori.music.ffi.settings.ServerKind.Subsonic -> "subsonic"
+    dev.nori.music.ffi.settings.ServerKind.Jellyfin -> "jellyfin"
     dev.nori.music.ffi.settings.ServerKind.Local -> "local"
     dev.nori.music.ffi.settings.ServerKind.Group -> "group"
     is dev.nori.music.ffi.settings.ServerKind.Plugin -> "plugin:${kind.id}"
@@ -278,7 +279,11 @@ fun LoginScreen(vm: SettingsViewModel, initial: SavedServer? = null, kind: Serve
     val add by vm.add.collectAsStateWithLifecycle()
     // What the form holds outlives the screen being made anew behind a picker or a permission (the core's
     // `server_form_kept`). The certificate sheet's password field does not: it comes back empty.
-    var p by rememberSaveable(stateSaver = ProfileForm) { mutableStateOf(initial ?: vm.newProfile().let { n -> kind?.let { n.copy(kind = it) } ?: n }) }
+    var p by rememberSaveable(stateSaver = ProfileForm) {
+        val form = initial ?: vm.newProfile().let { n -> kind?.let { n.copy(kind = it) } ?: n }
+        // Quick Connect can replace this session while Edit is open. The core takes the latest one on Save.
+        mutableStateOf(if (form.kind == ServerKind.Jellyfin) form.copy(apiKey = "") else form)
+    }
     val adding = remember { initial == null || vm.prefs.value.servers.none { it.id == initial.id } }
     val providers by vm.providers.collectAsStateWithLifecycle()
     val info = providers.firstOrNull { it.kind == p.kind }
@@ -323,7 +328,7 @@ fun LoginScreen(vm: SettingsViewModel, initial: SavedServer? = null, kind: Serve
 
     // Reading the form - the headers typed, the addresses trimmed, whether it can be sent, the schemes
     // offered for an address typed without one - is the core's (settings.rs, providers).
-    val ready by produceState(false, p.kind, p.url, p.user, p.apiKey) { value = vm.serverReady(p) }
+    val ready by produceState(false, p.kind, p.url, p.user, p.password.isEmpty(), p.apiKey) { value = vm.serverReady(p) }
     val schemes = remember(p.url) { dev.nori.music.ffi.settings.serverUrlSchemes(p.url) }
 
     /** One of the form's options, a row of its card: typed, a switch, or an entry opening its sheet. */
@@ -408,11 +413,14 @@ fun LoginScreen(vm: SettingsViewModel, initial: SavedServer? = null, kind: Serve
                 if (adding && words.hint.isNotEmpty()) Text(words.hint, Modifier.padding(horizontal = Space.gutter, vertical = 4.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 val saved = vm.prefs.collectAsStateWithLifecycle().value.servers.firstOrNull { it.id == p.id }?.takeIf { !adding }
                 if (saved != null) ProfileHead(vm, saved)
-                if (saved != null && saved.kind == ServerKind.Group) GroupCard(Modifier.padding(top = 8.dp)) {
-                    GroupRow(say.showSources, { vm.showSources(saved, saved.hidesSources) }, Modifier.testTag("show-sources"), divider = false) {
-                        Spacer(Modifier.width(12.dp))
-                        NoriSwitch(!saved.hidesSources, { on -> vm.showSources(saved, on) })
+                if (saved != null && saved.kind == ServerKind.Group) {
+                    GroupCard(Modifier.padding(top = 8.dp)) {
+                        GroupRow(say.showSources, { vm.showSources(saved, saved.hidesSources) }, Modifier.testTag("show-sources"), divider = false) {
+                            Spacer(Modifier.width(12.dp))
+                            NoriSwitch(!saved.hidesSources, { on -> vm.showSources(saved, on) })
+                        }
                     }
+                    PlaybackSources(vm, saved.id)
                 }
                 if (info != null && info.signIn.isNotEmpty() && !adding) AccountPart(vm, info, p.id) { name -> p = p.copy(user = name) }
                 if (!asksNothing) sections.filter { !it.advanced }.forEach { Section(it) }
@@ -563,6 +571,30 @@ private fun ProxySheet(proxy: dev.nori.music.ffi.settings.SavedProxy?, close: ()
     }
 }
 
+@Composable
+private fun PlaybackSources(vm: SettingsViewModel, group: String) {
+    val choices by remember(vm, group) { vm.playbackChoices(group) }.collectAsStateWithLifecycle(emptyList())
+    if (choices.isEmpty()) return
+    GroupLabel(say.playbackOnly)
+    GroupCard {
+        choices.forEachIndexed { index, choice ->
+            val toggle = { vm.playbackOnly(group, choice.id, !choice.on) }
+            GroupRow(
+                choice.label.ifBlank { say.provider(choice.kind).name },
+                if (choice.enabled) toggle else null, Modifier.testTag("playback-only-${choice.id}"),
+                divider = index != choices.lastIndex,
+            ) {
+                Spacer(Modifier.width(12.dp))
+                NoriSwitch(choice.on, { vm.playbackOnly(group, choice.id, it) }, enabled = choice.enabled)
+            }
+        }
+    }
+    Text(
+        say.playbackOnlyDetail, Modifier.padding(horizontal = GROUP_MARGIN + GROUP_INSET).padding(top = Space.tight),
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
 /**
  * What a new profile plays from: nori's own and the plugins' providers in ink, then, quieter, those a repo
  * offers that aren't on. Choosing one of those installs it (its sheet says what it may do) and turns it on.
@@ -616,6 +648,7 @@ private fun ProviderChoice(vm: SettingsViewModel, onClose: (() -> Unit)?, choose
                     when (val kind = k.kind) {
                         is ServerKind.Plugin -> ProviderLine(plugins, kind.id, null, words.name, null, divider, tag) { choose(kind) }
                         ServerKind.Subsonic -> ProviderLine(Iconoir.Server, words.name, say.providerSubsonicAbout, divider, tag) { choose(kind) }
+                        ServerKind.Jellyfin -> ProviderLine(Iconoir.Jellyfin, words.name, say.providerJellyfinAbout, divider, tag) { choose(kind) }
                         ServerKind.Local -> ProviderLine(Iconoir.Folder, words.name, say.providerLocalAbout, divider, tag) { choose(kind) }
                         // A group is made of saved profiles, never added as one.
                         ServerKind.Group -> {}

@@ -147,8 +147,17 @@ impl Root {
     }
 
     fn completed_downloads(&self) -> std::io::Result<Vec<String>> {
-        let Some(db) = self.app.db.get() else { return Ok(Vec::new()) };
-        let profiles = nori_core::transfers::downloads_by_profile(&db.lock()).map_err(std::io::Error::other)?;
+        // The queue's weak connection can expire when another profile's account sheet closes.
+        // The app connection still sees every profile's downloads.
+        let Some(db) = self.app.settings.app_db() else { return Ok(Vec::new()) };
+        let db = db.lock();
+        // The downloads table first appears when a profile opens.
+        let has_table = "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='downloads')";
+        if !db.query_row(has_table, [], |r| r.get::<_, bool>(0)).map_err(std::io::Error::other)? {
+            return Ok(Vec::new());
+        }
+        let profiles = nori_core::transfers::downloads_by_profile(&db).map_err(std::io::Error::other)?;
+        drop(db);
         Ok(profiles.into_iter().flat_map(|p| p.files).collect())
     }
 
@@ -868,6 +877,14 @@ mod tests {
             let path = store.downloaded(name).unwrap();
             assert!(path.starts_with(&card));
             assert_eq!(std::fs::read_to_string(path).unwrap(), *name);
+        }
+        // The move back still includes both profiles after the last profile connection closes.
+        drop(db);
+        assert_eq!(root.download_location(None).unwrap(), 2);
+        root.set_download_location(None, true).unwrap();
+        assert_eq!(store.download_dir(), original);
+        for name in &names {
+            assert_eq!(std::fs::read_to_string(store.download_path(name)).unwrap(), *name);
         }
     }
 

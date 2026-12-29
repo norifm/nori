@@ -488,12 +488,14 @@ class MediaSources(private val context: Context, private val clientOf: () -> Cli
         return kept
     }
 
+    private fun streamCalls(ticket: Ticket) = okhttp3.Call.Factory { http.streamFactory.newCall(it).also(ticket::track) }
+
     /**
      * The same sources as [cached], over a network whose every OkHttp call [ticket] can cancel: made per
      * request the Rust player may call off, a few builders and nothing else.
      */
     private fun cancellable(ticket: Ticket, key: String): DataSource.Factory {
-        val net = audioSource(okhttp3.Call.Factory { http.streamFactory.newCall(it).also(ticket::track) })
+        val net = audioSource(streamCalls(ticket))
         if (key.isEmpty()) return net
         val stream = CacheDataSource.Factory().setCache(streamCache).setUpstreamDataSourceFactory(net)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
@@ -595,11 +597,20 @@ class MediaSources(private val context: Context, private val clientOf: () -> Cli
      * the station's announcements asked for: the source, and the bytes of music between two announcements
      * as the station answers (`icy-metaint`; 0 when it sends none).
      */
-    fun openLive(url: String): Pair<DataSource, Int> {
-        val source = network.createDataSource()
-        source.open(DataSpec.Builder().setUri(Uri.parse(url)).setHttpRequestHeaders(mapOf("Icy-MetaData" to "1")).build())
-        val every = source.responseHeaders.entries.firstOrNull { it.key.equals("icy-metaint", ignoreCase = true) }?.value?.firstOrNull()?.trim()?.toIntOrNull()
-        return source to (every ?: 0)
+    internal fun openLive(url: String, ticket: Ticket): Pair<DataSource, Int> {
+        val source = OkHttpDataSource.Factory(streamCalls(ticket)).createDataSource()
+        try {
+            ticket.opening()
+            if (ticket.cancelled) throw java.io.InterruptedIOException("called off")
+            source.open(DataSpec.Builder().setUri(Uri.parse(url)).setHttpRequestHeaders(mapOf("Icy-MetaData" to "1")).build())
+            val every = source.responseHeaders.entries.firstOrNull { it.key.equals("icy-metaint", ignoreCase = true) }?.value?.firstOrNull()?.trim()?.toIntOrNull()
+            return source to (every ?: 0)
+        } catch (e: Exception) {
+            runCatching { source.close() }
+            throw e
+        } finally {
+            ticket.opened()
+        }
     }
 
     /** The key [resolve] would give a song that is not downloaded, without building its URL; null for a source not in the profile. */

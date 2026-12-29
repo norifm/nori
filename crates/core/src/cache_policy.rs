@@ -587,6 +587,9 @@ fn lists_provider_items(page: &Page) -> bool {
 impl Client {
     /// Keeps `page`'s library items in the index; `folders` when it lists folders, not artists.
     fn index(&self, page: &Page, folders: bool) -> NetResult<()> {
+        if self.core.provider().snapshot_index() {
+            return Ok(());
+        }
         let none: (&[Artist], &[Album], &[Song]) = (&[], &[], &[]);
         let (artists, albums, songs) = match page {
             _ if folders => none,
@@ -672,7 +675,7 @@ impl Client {
             (Read::AlbumList { offset: 0, genre: None, .. }, Page::Albums { v }) if self.lists_hold_favorites(Starrable::Album) => Page::Albums { v: self.marked_albums(v) },
             (Read::ArtistIndex, Page::Artists { v }) if self.lists_hold_favorites(Starrable::Artist) => Page::Artists { v: self.marked_artists(v) },
             // Without the songs taken out here that the server still has, in the order made here.
-            (Read::PlaylistById { id }, Page::PlaylistPage { mut v }) if self.core.provider().subsonic_api() => {
+            (Read::PlaylistById { id }, Page::PlaylistPage { mut v }) if self.core.provider().queues_writes() => {
                 if self.core.rows_edited(id, &mut v.songs, |s| &s.id) {
                     v.playlist.song_count = Some(v.songs.len() as u32);
                     v.playlist.duration = v.songs.iter().fold(0u32, |t, s| t.saturating_add(s.duration));
@@ -681,7 +684,7 @@ impl Client {
                 }
                 Page::PlaylistPage { v }
             }
-            (Read::PlaylistSongs { id }, Page::Songs { mut v }) if self.core.provider().subsonic_api() => {
+            (Read::PlaylistSongs { id }, Page::Songs { mut v }) if self.core.provider().queues_writes() => {
                 self.core.rows_edited(id, &mut v, |s| &s.id);
                 Page::Songs { v }
             }
@@ -866,7 +869,7 @@ impl Client {
     /// holds their songs; a library of files reads its playlists from the index itself.
     fn indexes_playlists(&self) -> bool {
         let rules = self.core.rules();
-        rules.indexed && rules.playlists && !rules.rescans
+        rules.indexed && rules.playlists && !rules.rescans && !self.core.provider().snapshot_index()
     }
 
     /// Keeps each of the source's own playlists' page for the offline index, as any page opened is kept
@@ -964,6 +967,11 @@ impl Client {
     }
 
     pub(crate) async fn read_now_parts(&self, read: Read, parts: Option<Parts>) -> NetResult<Page> {
+        self.read_now_checked(read, parts, |_| Ok(())).await
+    }
+
+    /// Check the source's rows before a queued local edit can change the count.
+    pub(crate) async fn read_now_checked(&self, read: Read, parts: Option<Parts>, check: impl FnOnce(&Page) -> NetResult<()>) -> NetResult<Page> {
         let provider = self.core.provider();
         let shared = self.shared_answer(&read).await.transpose()?;
         // What a public link plays is none of the library's.
@@ -978,6 +986,7 @@ impl Client {
             Some(Answer::Raw(raw)) => provider.parse(self, &read, &raw)?,
             None => empty(&read)?,
         };
+        check(&page)?;
         if listed {
             self.index(&page, matches!(read, Read::FolderIndex))?;
         }
@@ -1230,7 +1239,16 @@ impl Client {
         if matches!(read, Read::HomeFeed) {
             return self.home_fetch(stored_digest).await;
         }
-        let Some((k, _)) = self.kept_key(&read) else { return self.read_now_own(read).await.map(Some) };
+        self.fetch_page_checked(read, stored_digest, parts, |_| Ok(())).await
+    }
+
+    /// Validate a fresh page before it can replace the cached answer or update the index.
+    pub(crate) async fn fetch_page_checked(&self, read: Read, stored_digest: Option<u64>, parts: Option<Parts>, check: impl FnOnce(&Page) -> NetResult<()>) -> NetResult<Option<Page>> {
+        let Some((k, _)) = self.kept_key(&read) else {
+            let page = self.read_now_own(read).await?;
+            check(&page)?;
+            return Ok(Some(page));
+        };
         let revision = self.core.cache_revision.load(std::sync::atomic::Ordering::Relaxed);
         // The owner can undo a press and return exactly the last saved page.
         // Compare this session's marks too, since the screen shows them over that page.
@@ -1259,6 +1277,7 @@ impl Client {
                         }
                         page => {
                             let page = page?;
+                            check(&page)?;
                             self.index(&page, folders)?;
                             Some(page)
                         }
@@ -1275,6 +1294,7 @@ impl Client {
                     Some(Answer::Page(page)) => (*page, None),
                     _ => (empty(&read)?, None),
                 };
+                check(&page)?;
                 let digest = if let Some(known) = version.and_then(|v| self.core.confirm_kept(&k, v, revision)) {
                     known
                 } else {
@@ -1626,7 +1646,7 @@ mod tests {
             (Read::AlbumById { id: "x".into() }, r#""album":{"id":"al","name":"A","song":[ITEM]}"#, true),
             (Read::AlbumById { id: "y".into() }, r#""album":ITEM"#, false),
             (Read::ArtistById { id: "x".into() }, r#""artist":{"id":"ar","name":"A","album":[ITEM]}"#, false),
-            (Read::PlaylistById { id: "x".into() }, r#""playlist":{"id":"p","name":"P","entry":[ITEM]}"#, true),
+            (Read::PlaylistById { id: "p".into() }, r#""playlist":{"id":"p","name":"P","entry":[ITEM]}"#, true),
             (Read::TopSongs { name: "x".into(), id: None }, r#""topSongs":{"song":[ITEM]}"#, true),
             (Read::AlbumList { kind: crate::browse::AlbumSort::Newest, size: 5, offset: 0, genre: None }, r#""albumList2":{"album":[ITEM]}"#, false),
         ];

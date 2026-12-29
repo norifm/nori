@@ -38,6 +38,23 @@ pub mod equalizer {
 pub use exports::nori::plugin as points;
 pub use nori::plugin::types;
 
+mod indexing {
+    wasmtime::component::bindgen!({
+        world: "nori:plugin/indexed-library",
+        path: "../../wit",
+        with: { "nori:plugin/types": super::types },
+    });
+}
+pub use indexing::exports::nori::plugin::library_index;
+
+mod playlists {
+    wasmtime::component::bindgen!({
+        world: "nori:plugin/playlist-edits",
+        path: "../../wit",
+        with: { "nori:plugin/types": super::types },
+    });
+}
+
 mod history {
     wasmtime::component::bindgen!({
         world: "nori:plugin/account-reads",
@@ -54,6 +71,8 @@ const ACCOUNT: &str = "nori:plugin/account@10.0.0";
 pub struct Exports {
     plugin: Plugin,
     listening: Option<history::AccountReads>,
+    library: Option<indexing::IndexedLibrary>,
+    playlists: Option<playlists::PlaylistEdits>,
     account_id: Option<TypedFunc<(), (Option<String>,)>>,
 }
 
@@ -68,8 +87,18 @@ impl Exports {
         let extends = store.data().manifest.extends("account");
         let id = extends.then(|| instance.get_export_index(&mut *store, None, ACCOUNT)).flatten().and_then(|account| instance.get_export_index(&mut *store, Some(&account), "id"));
         let account_id = id.map(|f| instance.get_typed_func(&mut *store, f)).transpose()?;
-        let listening = store.data().manifest.extends("listening").then(|| history::AccountReads::new(store, &instance)).transpose()?;
-        Ok(Exports { plugin, account_id, listening })
+        let listening = store.data().manifest.extends("listening").then(|| history::AccountReads::new(&mut *store, &instance)).transpose()?;
+        let playlists = store.data().manifest.extends("playlist-rows").then(|| playlists::PlaylistEdits::new(&mut *store, &instance)).transpose()?;
+        let library = store.data().manifest.extends("library-index").then(|| indexing::IndexedLibrary::new(store, &instance)).transpose()?;
+        Ok(Exports { plugin, account_id, listening, library, playlists })
+    }
+
+    pub fn playlist_rows(&self) -> Option<&playlists::exports::nori::plugin::playlist_rows::Guest> {
+        self.playlists.as_ref().map(|x| x.nori_plugin_playlist_rows())
+    }
+
+    pub fn library_index(&self) -> Option<&library_index::Guest> {
+        self.library.as_ref().map(|x| x.nori_plugin_library_index())
     }
 
     /// The optional history export shares the provider's signed-in instance.
