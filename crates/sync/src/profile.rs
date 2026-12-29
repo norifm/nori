@@ -393,10 +393,19 @@ pub(crate) mod tests {
 
     #[test]
     fn what_travels_leaves_the_device_s_own_parts_and_a_sign_in_that_may_not_go() {
-        let nav = shared(&navidrome("a1", "https://music.example"), &phone());
-        assert!(!LOCAL.iter().any(|k| nav.profile.contains_key(*k)));
+        let server = SavedServer {
+            client_cert_password: "certificate password".into(),
+            proxy: Some(nori_settings::proxy::SavedProxy { host: "proxy.local".into(), port: 1080, login: None }),
+            wifi_only: true, sync_off: true, own_address: true, folders: vec!["/music".into()],
+            ..navidrome("a1", "https://music.example")
+        };
+        let nav = shared(&server, &phone());
+        for key in ["id", "clientCert", "clientCertPassword", "syncOff", "folders", "proxy", "wifiOnly", "ownAddress"] {
+            assert!(!nav.profile.contains_key(key), "{key} must stay on the device");
+        }
         assert_eq!(nav.profile["password"], "pw", "a server's sign-in is copied");
-        let yt = shared(&SavedServer { user: "Ann".into(), ..youtube("b2") }, &phone());
+        let yt = shared(&SavedServer { user: "Ann".into(), password: "local".into(), ..youtube("b2") }, &phone());
+        assert!(!yt.profile.contains_key("password"));
         assert!(!yt.profile.contains_key("apiKey"), "a plugin that says nothing is signed in on each device");
         assert!(!yt.profile.contains_key("user"), "and the account's name stays with its sign-in");
         assert_eq!(yt.plugin.as_ref().map(|p| p.repo.as_deref()), Some(Some("https://repo.example")));

@@ -2586,16 +2586,20 @@ mod tests {
             let mut v = SettingsView { pages: Some(vec![Page { title: group.to_string(), summary: String::new(), sections: vec![Section { title: String::new(), rows: vec![row.clone()] }] }]), ..Default::default() };
             v.row.at = 1;
             match row {
-                Row::Toggle { switch: Switch::Setting(name), enabled: true, .. } => {
+                Row::Toggle { switch: Switch::Setting(name), on, enabled: true, .. } => {
                     let Some(Opened::Cmds(c)) = v.open() else { panic!("{name} does not switch") };
-                    assert!(matches!(&c[0], Cmd::Setting(n, _) if n == name), "{name}");
+                    assert_eq!(c, [Cmd::Setting(name.clone(), (!*on).to_string())], "{name}");
                 }
                 Row::Choice { target: Target::Setting(name), enabled: true, options, .. } => {
-                    let Some(Opened::Overlay(Overlay::Picker { target: picked, options: shown, .. })) = v.open() else { panic!("{name} offers no choice") };
+                    let Some(Opened::Overlay(Overlay::Picker { target: picked, options: shown, sel, .. })) = v.open() else { panic!("{name} offers no choice") };
                     assert_eq!(picked, Target::Setting(name.clone()));
-                    assert_eq!(shown.len(), options.len());
-                    let steps = [v.step(true), v.step(false)].concat();
-                    assert!(steps.iter().all(|c| matches!(c, Cmd::Setting(n, _) if n == name)), "{name}");
+                    assert_eq!(&shown, options, "{name}");
+                    assert_eq!(settings_model::value_of(&prefs, name).as_ref(), Some(&shown[sel.at].1), "{name}");
+                    // Either arrow sends its neighbor's value, or nothing at that end of the picker.
+                    for (up, neighbor) in [(true, shown.get(sel.at + 1)), (false, shown[..sel.at].last())] {
+                        let expected = neighbor.map(|(_, value)| Cmd::Setting(name.clone(), value.clone()));
+                        assert_eq!(v.step(up), expected.as_slice(), "{name}, right: {up}");
+                    }
                     for (_, value) in options {
                         assert!(nori_core::settings::set_by_name(&prefs, name, value).is_some(), "{name} = {value}");
                     }

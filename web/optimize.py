@@ -16,7 +16,8 @@ def optimize(name, level, previous):
     pkg = web / "dist/pkg"
     source = pkg / f"{name}_bg.wasm"
     output = pkg / f"{name}.wasm"
-    options = [level, "--enable-bulk-memory", "--enable-nontrapping-float-to-int",
+    # Strip names and build metadata after wasm-bindgen has read the module's target features.
+    options = [level, "--strip-debug", "--strip-producers", "--enable-bulk-memory", "--enable-nontrapping-float-to-int",
                "--enable-sign-ext", "--enable-mutable-globals", "--enable-reference-types", "--enable-simd"]
     # These are seconds of arithmetic: for speed, not size.
     if name in ("rhythm", "letters"):

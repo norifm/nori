@@ -32,15 +32,19 @@ class Resources(unittest.TestCase):
         self.children.append(child)
         return child
 
-    def read(self, child):
-        self.assertTrue(select.select([child.stdout], [], [], 5)[0], 'child did not acquire its resource')
-        return child.stdout.readline().strip()
+    def read(self, child, *, waiting=False):
+        stream = child.stderr if waiting else child.stdout
+        self.assertTrue(select.select([stream], [], [], 10)[0], 'no response from resource wrapper')
+        # A failed command makes the pipe readable at EOF too.
+        line = stream.readline()
+        self.assertTrue(line, f'child exited without reporting readiness: {child.args}')
+        return line.strip()
 
     def test_serializes_and_releases_after_cancellation(self):
         first = self.start(self.resource)
         self.read(first)
         second = self.start(self.resource)
-        self.assertEqual(second.stderr.readline().strip(), 'waiting for nori resource: ' + self.resource)
+        self.assertEqual(self.read(second, waiting=True), 'waiting for nori resource: ' + self.resource)
         self.assertFalse(select.select([second.stdout], [], [], 0)[0])
         first.terminate()
         first.wait(timeout=5)
@@ -56,13 +60,14 @@ class Resources(unittest.TestCase):
         """What a queued build is given, in a queue of its own."""
         with tempfile.TemporaryDirectory() as tmp:
             env = {k: v for k, v in os.environ.items() if k not in ("CARGO_BUILD_JOBS", "CARGO_MAKEFLAGS", "NORI_HELD_RESOURCES")}
-            env.update(TMPDIR=tmp, RUSTC_WRAPPER="", CARGO_INCREMENTAL="0", **environment)
+            env.update(TMPDIR=tmp, RUSTC_WRAPPER="", CARGO_INCREMENTAL="0", NORI_COLD_BUILD="1", **environment)
             done = subprocess.run([sys.executable, WRAPPER, "build", *command], env=env, capture_output=True, text=True, timeout=30)
             self.assertEqual(done.returncode, 0, done.stderr)
             self.assertEqual(list(Path(tmp).glob("*/build-jobs*")), [])
             return done
 
     @unittest.skipUnless(hasattr(os, "mkfifo"), "needs named pipes")
+    @unittest.skipUnless((os.cpu_count() or 1) >= 10, "requires six build jobs and four spare cores")
     def test_a_queued_build_uses_the_machine_despite_its_own_job_limit(self):
         # Every script waits until six run at once, which `-j2` alone never allows.
         with tempfile.TemporaryDirectory() as tmp:
@@ -85,14 +90,14 @@ class Resources(unittest.TestCase):
             (root / "meet").mkdir()
             command = ["cargo", "build", "-j2", "--offline", "--manifest-path", str(root / "Cargo.toml"),
                        "--target-dir", str(root / "target")]
-            if (os.cpu_count() or 1) >= 10:
-                self.budget(command, MEET=str(root / "meet"))
+            self.budget(command, MEET=str(root / "meet"))
+            self.assertCountEqual([path.name for path in (root / "meet").iterdir()], names)
 
     def test_an_explicit_cap_wins(self):
         show = [sys.executable, "-c", "import os; print(os.environ.get('CARGO_MAKEFLAGS'))"]
         self.assertEqual(self.budget(show, CARGO_BUILD_JOBS="4").stdout.strip(), "None")
 
-    def builds(self, memory):
+    def builds(self, memory, *, registrations=None):
         """Start builds of worktrees by name, on a large machine where a second build needs `memory` free."""
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -104,30 +109,60 @@ class Resources(unittest.TestCase):
         env = {k: v for k, v in os.environ.items()
                if k not in ("CARGO_BUILD_JOBS", "CARGO_MAKEFLAGS", "NEXTEST_TEST_THREADS", "NORI_HELD_RESOURCES")}
         env.update(TMPDIR=tmp.name, RUSTC_WRAPPER="", CARGO_INCREMENTAL="0", NORI_COLD_BUILD="1")
-        show = "import os,sys; print(os.nice(0), os.environ['NEXTEST_TEST_THREADS'], flush=True); sys.stdin.readline()"
+        if registrations is not None:
+            env.update(RUSTC_WRAPPER="sccache", REGISTRATIONS=str(registrations))
+        # nice(0) tries to set the priority, which can fail at the limit inside a queued build.
+        show = ("import os,sys; print(os.getpriority(os.PRIO_PROCESS, 0), os.environ['NEXTEST_TEST_THREADS'], "
+                "flush=True); sys.stdin.readline()")
 
         def start(worktree):
             script = Path(tmp.name) / worktree / "tools/with-resource.py"
             script.parent.mkdir(parents=True, exist_ok=True)
             script.write_text(text)
+            if registrations is not None:
+                # Never touch the developer's running cache server.
+                script.with_name("sccache_roots.py").write_text(
+                    "import os\n"
+                    "def share(root):\n"
+                    "    with open(os.environ['REGISTRATIONS'], 'a') as log:\n"
+                    "        print(root.name, file=log)\n")
             child = subprocess.Popen([sys.executable, script, "build", sys.executable, "-c", show], env=env, text=True,
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             self.children.append(child)
             return child
         return start
 
+    def test_cache_registration_waits_for_an_idle_server(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "registrations"
+            start = self.builds(memory=0, registrations=log)
+            first = start("one")
+            self.read(first)
+            second = start("two")
+            self.read(second)
+            first.communicate("\n", timeout=5)
+            # The first place is free again, but the second build is still using the server.
+            third = start("three")
+            self.read(third)
+            self.assertEqual(log.read_text().splitlines(), ["one"])
+            second.communicate("\n", timeout=5)
+            third.communicate("\n", timeout=5)
+            self.read(start("two"))
+            self.assertEqual(log.read_text().splitlines(), ["one", "two"])
+
     def waits(self, child):
-        self.assertEqual(child.stderr.readline().strip(), "waiting for nori resource: build")
+        self.assertEqual(self.read(child, waiting=True), "waiting for nori resource: build")
         self.assertFalse(select.select([child.stdout], [], [], 2.5)[0], "ran beside the others")
 
     def test_a_second_worktree_builds_on_the_spare_cores(self):
         start = self.builds(memory=0)
-        nice = os.nice(0)
+        nice = os.getpriority(os.PRIO_PROCESS, 0)
+        limit = 20 if sys.platform == "darwin" else 19
         first = start("one")
         self.assertEqual(self.read(first), f"{nice} {max(4, os.cpu_count() - 4)}")
         same = start("one")
         second = start("two")
-        self.assertEqual(self.read(second), f"{min(nice + 10, 19)} 4")
+        self.assertEqual(self.read(second), f"{min(nice + 10, limit)} 4")
         third = start("three")
         self.waits(third)
         self.waits(same)
@@ -158,8 +193,7 @@ class Resources(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             for name in ("rustc", "clippy-driver", "sccache"):
                 tool = Path(tmp) / name
-                tool.write_text('#!/bin/sh\necho "${0##*/} bootstrap=$RUSTC_BOOTSTRAP primary=$CARGO_PRIMARY_PACKAGE $*"\n'
-                                '[ "$1" != env ] || env\n')
+                tool.write_text('#!/bin/sh\necho "${0##*/} bootstrap=$RUSTC_BOOTSTRAP primary=$CARGO_PRIMARY_PACKAGE $*"\n')
                 tool.chmod(0o755)
 
             def compile(tool, crate, path="/usr/bin:/bin"):
@@ -167,8 +201,9 @@ class Resources(unittest.TestCase):
                 return subprocess.check_output([wrapper, f"{tmp}/{tool}", "--crate-name", crate], text=True,
                                                env=dict(env, PATH=path, TMPDIR=tmp, CARGO_PRIMARY_PACKAGE="1")).strip()
 
-            env = dict(os.environ, PATH="/usr/bin:/bin", **{"CARGO_BIN_EXE_nori-cli": "here"})
-            self.assertIn("CARGO_BIN_EXE_nori-cli=here", subprocess.check_output([wrapper, f"{tmp}/rustc", "env"], text=True, env=env))
+            # Inspect the wrapper's environment directly. Debian's /bin/sh drops names with a hyphen.
+            env = {"PATH": "/usr/bin:/bin", "CARGO_BIN_EXE_nori-cli": "here"}
+            self.assertIn("CARGO_BIN_EXE_nori-cli=here", subprocess.check_output([wrapper, "env"], text=True, env=env).splitlines())
             # Without sccache it compiles directly.
             self.assertEqual(compile("rustc", "nori_core"), "rustc bootstrap= primary= --crate-name nori_core")
             self.assertEqual(compile("rustc", "nori_core", f"{tmp}:/usr/bin:/bin"),

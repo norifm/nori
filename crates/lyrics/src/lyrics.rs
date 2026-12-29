@@ -364,8 +364,10 @@ mod tests {
             let l = crate::formats::from_lyricsfile(file);
             assert!(l.lines.iter().all(|x| (0..=LONGEST_MS).contains(&x.start_ms) && x.words.iter().all(|w| (0..=LONGEST_MS).contains(&w.start_ms))), "{file}");
         }
-        let l = parse(r#"[{"synced":true,"line":[{"start":0,"value":"x"}],"cueLine":[{"index":0,"value":"x","cue":[{"start":0,"end":5,"byteStart":0,"byteEnd":18446744073709551615}]}]}]"#);
-        assert!(l.lines[0].words[0].end >= l.lines[0].words[0].start, "a byte end past the text ends at the text");
+        let cue = r#"[{"synced":true,"line":[{"start":0,"value":"x"}],"cueLine":[{"index":0,"value":"x","cue":[{"start":0,"end":5,"byteStart":0,"byteEnd":MAX}]}]}]"#;
+        let l = parse(&cue.replace("MAX", &usize::MAX.to_string()));
+        let word = &l.lines[0].words[0];
+        assert_eq!((word.start, word.end), (0, 1), "a byte end past the text ends at the text");
         // A word without its end, or with one before its start, ends where the next starts: the clients draw
         // a word from its start to its end, and Android's text layout throws on one turned around.
         let l = parse(r#"[{"synced":true,"line":[{"start":0,"value":"one two six"}],"cueLine":[{"index":0,"value":"one two six","cue":[{"start":0,"byteStart":0},{"start":500,"byteStart":4},{"start":900,"byteStart":8,"byteEnd":2}]}]}]"#);

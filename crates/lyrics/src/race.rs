@@ -1044,10 +1044,13 @@ mod tests {
         let cache = Kept(Default::default(), Default::default(), Some(curve));
         cache.put(&best_key(&song), super::kept(&late, &named, Some((service, 0.95, false))));
         let (picks, _) = run_saying(&Web::default(), &cache, &song, (false, false), &lookup);
-        assert!((picks.last().unwrap().lyrics.timing.offset_ms() - 1000).abs() < 120);
+        let shown = picks.last().unwrap();
+        assert_eq!(shown.origin, LyricsOrigin::Lrclib);
+        assert!((shown.lyrics.timing.offset_ms() - 1000).abs() < 120);
         assert!(read_kept(&cache.get(&best_key(&song)).unwrap()).unwrap().measured);
         let (again, kept) = run_saying(&Web::default(), &cache, &song, (false, false), &lookup);
-        assert_eq!((again.len(), kept.is_some_and(|s| s.starts_with("lyrics: kept"))), (1, true));
+        assert_eq!(again.as_slice(), std::slice::from_ref(shown));
+        assert!(kept.is_some_and(|s| s.starts_with("lyrics: kept")));
     }
 
     #[test]
@@ -1061,11 +1064,18 @@ mod tests {
         // Chosen by its word timing before the song was measured.
         cache.put(&best_key(&s), super::kept(&lrclib, &named, Some((Asked::Service(LyricsService::Lrclib), 0.95, false))));
         let (picks, said) = run_saying(&Web::default(), &cache, &s, (false, false), &l);
-        assert_ne!(picks.last().map(|p| p.origin.clone()), Some(LyricsOrigin::Lrclib), "{said:?}");
+        assert_eq!(picks.first().unwrap().origin, LyricsOrigin::Lrclib);
+        let shown = picks.last().unwrap();
+        let source = match &shown.origin {
+            LyricsOrigin::LyricsPlus => "LYRICS_PLUS",
+            LyricsOrigin::BetterLyrics => "BETTER_LYRICS",
+            other => panic!("expected a replacement for the mistimed words, got {other:?}, {said:?}"),
+        };
         let best = read_kept(&cache.get(&best_key(&s)).unwrap()).unwrap();
-        assert!(best.measured && best.source.as_deref() != Some("LRCLIB"), "{said:?}");
+        assert_eq!((best.measured, best.source.as_deref()), (true, Some(source)), "{said:?}");
         let (again, kept) = run_saying(&Web::default(), &cache, &s, (false, false), &l);
-        assert_eq!((again.len(), kept.is_some_and(|k| k.starts_with("lyrics: kept"))), (1, true), "chosen measured, kept from then on");
+        assert_eq!(again.as_slice(), std::slice::from_ref(shown));
+        assert!(kept.is_some_and(|k| k.starts_with("lyrics: kept")), "chosen measured, kept from then on");
     }
 
     #[test]

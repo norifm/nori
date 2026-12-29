@@ -287,7 +287,7 @@ mod tests {
         let untimed = score(&s, &plain, &n, 0.85, &[], false, true).score;
         assert!(words > lines && lines > untimed, "{words} {lines} {untimed}");
         let even = score(&s, &song_words(false), &n, 0.85, &[], false, false).score;
-        assert!(words - even < 0.02, "without preferring words, lines are nearly as good");
+        assert!((words - even).abs() < 0.02, "without preferring words, lines are nearly as good: {even} vs {words}");
     }
 
     #[test]

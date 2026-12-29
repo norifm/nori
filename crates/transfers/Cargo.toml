@@ -10,7 +10,7 @@ name = "nori_transfers"
 [features]
 # The uniffi exports the Android app's Kotlin bindings are generated from. A Rust client links the
 # crate without them.
-ffi = ["dep:uniffi", "nori-model/ffi", "nori-db/ffi", "nori-net/ffi", "nori-settings/ffi"]
+ffi = ["dep:uniffi", "nori-model/ffi", "nori-db/ffi"]
 
 [dependencies]
 # Time, read the same way natively and in a browser.
@@ -21,7 +21,3 @@ rusqlite = { version = "0.40", features = ["bundled", "functions"] }
 parking_lot = "0.13"
 nori-model = { path = "../model" }
 nori-db = { path = "../db" }
-nori-net = { path = "../net" }
-# The beat model setting Download asks about.
-nori-settings = { path = "../settings" }
-

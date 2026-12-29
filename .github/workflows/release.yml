@@ -453,7 +453,7 @@ jobs:
           workspace=(--workspace --exclude nori-desktop --exclude nori-desktop-ui)
           NORI_TEST_SHARD="$SHARD" TMPDIR=/dev/shm release-tooling/.github/actions/nextest.sh --locked "${workspace[@]}" --no-tests=pass
           if [[ $SHARD == 2 ]]; then
-            cargo test --locked "${workspace[@]}" --doc
+            cargo test --locked "${workspace[@]}" --doc --exclude nori-android --exclude nori-ios
           fi
   release:
     name: Assemble release

@@ -2,6 +2,7 @@ package dev.nori.music.app
 
 import java.io.File
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -25,6 +26,7 @@ class TestBridgeTest {
         fun names(f: File) = decl.findAll(f.readText()).map { it.groupValues[1] }.toSortedSet()
         val debug = names(dir("src/debug/kotlin/dev/nori/music/app/TestDriver.kt"))
         val none = names(dir("src/noTest/kotlin/dev/nori/music/app/TestDriver.kt"))
+        assertTrue("no declarations found in the debug TestDriver", debug.isNotEmpty())
         assertEquals(debug, none)
     }
 }

@@ -461,6 +461,12 @@ struct Heard {
     click: f32,
 }
 
+/// One full period of the test tone has RMS amplitude / √2.
+fn tone_level(period: &[[f32; 2]]) -> f64 {
+    let power = period.iter().map(|h| (h[0] as f64).powi(2)).sum::<f64>() / period.len() as f64;
+    power.sqrt() * std::f64::consts::SQRT_2
+}
+
 /// Measures the heard music from device frame `from` to `to` against the levels `amps` it may have.
 fn measure(heard: &[[f32; 2]], from: usize, to: usize, amps: (f32, f32)) -> Heard {
     let heard = &heard[from..to];
@@ -475,13 +481,13 @@ fn measure(heard: &[[f32; 2]], from: usize, to: usize, amps: (f32, f32)) -> Hear
         run = if silent(h) { run + 1 } else { 0 };
         gap = gap.max(run);
     }
-    // 10 ms is a whole period of the tone: its RMS is amp / √2.
+    // 10 ms is a whole period of the tone.
     let w = RATE as usize / 100;
     let (mut low, mut high) = (f64::MAX, f64::MIN);
     for k in (0..heard.len() - w).step_by(w / 4) {
-        let rms = (heard[k..k + w].iter().map(|h| (h[0] as f64).powi(2)).sum::<f64>() / w as f64).sqrt() * std::f64::consts::SQRT_2;
-        low = low.min(20.0 * (rms / amps.0 as f64).log10());
-        high = high.max(20.0 * (rms / amps.1 as f64).log10());
+        let level = tone_level(&heard[k..k + w]);
+        low = low.min(20.0 * (level / amps.0 as f64).log10());
+        high = high.max(20.0 * (level / amps.1 as f64).log10());
     }
     let click = heard.windows(3).map(|v| (v[2][0] - 2.0 * v[1][0] + v[0][0]).abs()).fold(0.0, f32::max);
     Heard { slip, gap, level_db: (low, high), click }
@@ -521,9 +527,12 @@ fn assert_seamless(what: &str, out: Output, r: &Rig, h: &Heard) {
     assert!(w.started && w.volume == 1.0, "{what}: playing");
 }
 
-/// Since the track was last emptied, the mixer took every frame once, in order (whatever its volume).
+/// The mixer is still presenting music, in order since the last flush (whatever its volume).
 fn every_frame_once(r: &Rig) -> bool {
-    r.air.wire.lock().traces.last().expect("a run").windows(2).all(|p| p[1].1 == p[0].1 + 1.0)
+    let wire = r.air.wire.lock();
+    let trace = wire.traces.last().expect("a run");
+    let now = frames_of(r.now() - r.air.origin);
+    trace.last().is_some_and(|&(at, _)| at + r.air.period >= now) && trace.windows(2).all(|p| p[1].1 == p[0].1 + 1.0)
 }
 
 /// Ms from `at_ns` until the ear hears the music halfway from level `old` to `new`.
@@ -533,18 +542,18 @@ fn heard_in_ms(r: &Rig, at_ns: i64, old: f32, new: f32) -> i64 {
     let half = (old + new) / 2.0;
     let k = (from..r.air.heard.len() - w)
         .find(|&k| {
-            let rms = (r.air.heard[k..k + w].iter().map(|h| (h[0] as f64).powi(2)).sum::<f64>() / w as f64).sqrt() * std::f64::consts::SQRT_2;
-            (rms as f32 - half) * (new - old).signum() >= 0.0
+            let level = tone_level(&r.air.heard[k..k + w]);
+            (level as f32 - half) * (new - old).signum() >= 0.0
         })
         .expect("heard");
     ns_of((k + w / 2 - from) as u64) / MS
 }
 
-/// The sound the ear hears now.
-fn heard_amp(r: &Rig) -> f32 {
-    let latency = r.clock.latency_frames(r.now());
-    let t = r.tape.lock();
-    t.amp(t.read - latency)
+/// Measure the device's last complete period, independent of the ring and the writer's clock.
+fn assert_heard_level(r: &Rig, expected: f64, what: &str) {
+    let end = frames_of(r.now() - r.air.origin) as usize;
+    let level = tone_level(&r.air.heard[end - RATE as usize / 100..end]);
+    assert!((level - expected).abs() < 1e-6, "{what}: heard level {level}, expected {expected}");
 }
 
 #[test]
@@ -562,7 +571,7 @@ fn background_changes_wait_for_the_deep_track() {
         assert_seamless(&what, out, &r, &h);
         let ms = heard_in_ms(&r, at, 0.5, 0.6);
         assert!(ms >= LOW_US / 1_000 && ms <= TRACK_US / 1_000 + out.delay_ms + out.period_ms, "{what}: heard after {ms} ms, once the track played what it held");
-        assert_eq!(heard_amp(&r), 0.6, "{what}: the change is heard");
+        assert_heard_level(&r, 0.6, &what);
     }
 }
 
@@ -601,7 +610,7 @@ fn in_sight_changes_are_heard_soon() {
             }
         });
         assert_seamless(&what, out, &r, &h);
-        assert_eq!(heard_amp(&r), 0.75, "{what}: the last change is heard");
+        assert_heard_level(&r, 0.75, &what);
     }
 }
 
@@ -614,7 +623,9 @@ fn coming_in_sight_drains_the_track() {
         let what = format!("{out:?}");
         let (mut at, mut held, mut wakes, mut later) = (0, 0, 0, 0);
         let (r, h) = heard_after(out, |r| {
+            let deadline = r.now() + TRACK_US * 1_000;
             while r.held_ms() < 8_000 {
+                assert!(r.now() < deadline, "{what}: deep track never refilled, {} ms held", r.held_ms());
                 r.run(100);
             }
             r.in_sight(true);
@@ -638,7 +649,7 @@ fn coming_in_sight_drains_the_track() {
         assert!(wakes <= 12, "{what}: {wakes} wakes while it drained");
         let ms = heard_in_ms(&r, later, 0.65, 0.7);
         assert!(ms <= out.delay_ms + out.period_ms + 120, "{what}: drained, heard after {ms} ms");
-        assert_eq!(heard_amp(&r), 0.7, "{what}: the last change is heard");
+        assert_heard_level(&r, 0.7, &what);
     }
 }
 
@@ -697,6 +708,7 @@ fn pause_and_jump_in_each_state() {
                 r.pause_for(2_000);
             });
             assert_eq!(r.flushes(), 0, "{what}: never emptied");
+            assert!(h.gap >= frames_of(1_900 * MS), "{what}: the two-second pause was silent: {h:?}");
             assert!(every_frame_once(&r), "{what}: paused, on from the frame it paused at");
             assert!(h.click < 2e-3, "{what}: no click: {h:?}");
 

@@ -232,11 +232,11 @@ fn no_boost_on_16_bit() {
     let song = music(10.0, 42);
     let p = turned_up(track("a", &song), 2.0, 2.0);
     let heard = p.sink.heard_samples();
-    assert!(heard[LOOKAHEAD * 2..] == song[..heard.len() - LOOKAHEAD * 2], "every sample as it is");
+    assert!(heard[LOOKAHEAD * 2..] == song[..], "every sample as it is");
     // Songs may not be turned up at all: a float song asked at 2 plays at 1.
     let p = turned_up(float_track("a", &song), 2.0, 1.0);
     let heard = p.sink.heard_floats();
-    assert!(heard[LOOKAHEAD * 2..].iter().zip(floats(&song)).all(|(h, s)| *h == s), "held to the most allowed");
+    assert!(heard[LOOKAHEAD * 2..] == floats(&song)[..], "held to the most allowed for the whole song");
 }
 
 #[test]

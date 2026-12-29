@@ -1,5 +1,6 @@
 package dev.nori.music.app.ui
 
+import android.os.Bundle
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.rememberScrollableState
 import androidx.compose.foundation.gestures.scrollable
@@ -35,7 +36,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.os.bundleOf
 import androidx.lifecycle.DEFAULT_ARGS_KEY
 import androidx.lifecycle.HasDefaultViewModelProviderFactory
 import androidx.lifecycle.ViewModel
@@ -67,9 +67,9 @@ import kotlin.math.roundToInt
  */
 
 /** What a page is locked to, for the Library lists' view models it makes: a genre by name, or a decade by its first year. */
-sealed class PageScope(val key: String, val args: android.os.Bundle) {
-    class Genre(name: String) : PageScope("genre-$name", bundleOf(SCOPE_GENRE to name))
-    class Decade(start: Int) : PageScope("decade-$start", bundleOf(SCOPE_DECADE to start))
+sealed class PageScope(val key: String, val args: Bundle) {
+    class Genre(name: String) : PageScope("genre-$name", Bundle(1).apply { putString(SCOPE_GENRE, name) })
+    class Decade(start: Int) : PageScope("decade-$start", Bundle(1).apply { putInt(SCOPE_DECADE, start) })
 }
 
 /** One of the Library lists' view models, made for the page locked to [scope] (`vm.scopeOf`): one per page and list. */

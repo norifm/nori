@@ -216,11 +216,11 @@ mod tests {
 
     #[test]
     fn coming_back_looks_again_at_most_every_half_hour() {
-        let now = 10 * RECHECK_MS;
+        let now = 3_600_000;
         for (check, last, due) in [
             (KeptCheck::Shown, None, true),
-            (KeptCheck::Shown, Some(now - RECHECK_MS + 1), false),
-            (KeptCheck::Shown, Some(now - RECHECK_MS), true),
+            (KeptCheck::Shown, Some(1_800_001), false),
+            (KeptCheck::Shown, Some(1_800_000), true),
             (KeptCheck::Shown, Some(now + 1), true),
             (KeptCheck::Opened, Some(now), true),
         ] {

@@ -435,7 +435,7 @@ mod tests {
 
     #[test]
     fn a_jam_handed_over_opens_only_for_its_device_and_command() {
-        let group = GroupKey::new();
+        let group = GroupKey([7; 32]);
         let key = HandoffKey::new(&group, "home");
         let sealed = key.seal("desk", 7, "the jam");
         assert_eq!(key.open("desk", 7, &sealed).as_deref(), Some("the jam"));
@@ -444,7 +444,8 @@ mod tests {
         assert_eq!(HandoffKey::new(&group, "work").open("desk", 7, &sealed), None, "another profile");
         assert_eq!(HandoffKey::new(&GroupKey::new(), "home").open("desk", 7, &sealed), None, "another group");
         let receipt = key.receipt("desk", 7, "room 2");
-        assert_eq!(receipt, key.receipt("desk", 7, "room 2"));
+        // A receiving device on a different version must return the same receipt.
+        assert_eq!(receipt, "_7zMCrsFbbyVYfBub2Ad35z8duf5QYXlcg5CjditVvo");
         for other in [key.receipt("tv", 7, "room 2"), key.receipt("desk", 8, "room 2"), key.receipt("desk", 7, "room 4"), HandoffKey::new(&GroupKey::new(), "home").receipt("desk", 7, "room 2")] {
             assert_ne!(receipt, other);
         }
@@ -516,7 +517,8 @@ mod tests {
     #[test]
     fn a_digest_tells_where_its_parts_end() {
         assert_ne!(digest(&[b"ab", b"c"]), digest(&[b"a", b"bc"]));
-        assert_eq!(digest(&[b"ab", b"c"]), digest(&[b"ab", b"c"]));
+        // SHA-256 of 00000002 6162 00000001 63, as compared by two pairing clients.
+        assert_eq!(b64(&digest(&[b"ab", b"c"])), "8pOfkDAW5bspseSmHNvTdiIMoDokGAs5mV8tUPLgpkc");
     }
 
     #[test]

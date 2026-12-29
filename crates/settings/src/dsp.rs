@@ -191,9 +191,9 @@ mod tests {
         assert!(d.faint.is_empty(), "both sides hear the same");
         let sided = StoredPrefs { eq_bands: vec![SoundBand { channel: BandChannel::Left, ..cut }], ..parametric };
         assert_eq!(eq_drawing(&sided, 49).faint, vec![0.0; 49], "the right side, which the band leaves alone");
-        // A correction is drawn at the level the sliders play it.
-        let aimed = StoredPrefs { eq_graphic: vec![0.0; 10], eq_graphic_target: vec![-3.0; 49], ..graphic };
-        assert!(eq_drawing(&aimed, 49).faint.iter().all(|v| v.abs() < 0.01));
+        // The correction keeps its shape and resolution, centered on the flat sliders.
+        let aimed = StoredPrefs { eq_graphic: vec![0.0; 10], eq_graphic_target: [[-6.0; 48], [0.0; 48]].concat(), ..graphic };
+        assert_eq!(eq_drawing(&aimed, 49).faint, [[-3.0; 48], [3.0; 48]].concat());
     }
 
     #[test]
@@ -213,6 +213,6 @@ mod tests {
         assert!((at(&two.each[0]).1 - 6.0).abs() < 0.05 && (at(&two.each[1]).0 + 3.0).abs() < 0.05, "each band alone: {two:?}");
         let left = bands_response(vec![bell(BandChannel::Left)], vec![100.0, 1000.0]);
         assert!((at(&left.left).1 - 6.0).abs() < 0.05, "{left:?}");
-        assert!(left.right.as_deref().is_some_and(|r| r.iter().all(|d| d.abs() < 1e-3)), "{left:?}");
+        assert_eq!(left.right, Some(vec![0.0, 0.0]));
     }
 }

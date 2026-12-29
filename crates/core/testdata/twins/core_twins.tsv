@@ -1080,6 +1080,16 @@ text	f5ffbf	efbfbdefbfbdefbfbd
 text	f5ffc0	efbfbdefbfbdefbfbd
 text	f5ff8080	efbfbdefbfbdefbfbdefbfbd
 text	f5ffbf41	efbfbdefbfbdefbfbd41
+heard_at	0	-	false	0
+heard_at	-9223372036854775808	-	false	0
+heard_at	8796093022299	-	true	91
+heard_at	-9223363240761753509	-	true	91
+heard_at	26388279128124	0	true	61500
+heard_at	-9223345648575647684	0	true	61500
+heard_at	70395132456730623	4000	false	8796093022207
+heard_at	-9152976904398045185	4000	false	8796093022207
+heard_at	9223363240762988167	524286	true	1234567
+heard_at	-8796091787641	524286	true	1234567
 volume_step	bf000000	-1	-
 volume_step	00000000	-1	-
 volume_step	3c23d70a	-1	-

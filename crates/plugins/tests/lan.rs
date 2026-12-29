@@ -2,7 +2,9 @@
 //! mDNS browsing, its endpoints at the door, songs' URLs for another device, and a cast's audio.
 
 use std::io::{Read, Write};
-use std::net::{Ipv6Addr, SocketAddrV6, TcpListener, TcpStream, UdpSocket};
+#[cfg(unix)]
+use std::net::{Ipv6Addr, SocketAddrV6};
+use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::sync::{Arc, Mutex};
 
 use nori_net::transport::{Exchange, Network, Transport, TransportError, TransportResponse};
@@ -119,6 +121,7 @@ impl Rig {
 
     /// Runs `action` and waits for it; what it said.
     fn act(&self, action: &str) -> Vec<String> {
+        self.session.notices.lock().unwrap().retain(|(w, _)| w != action);
         self.plugins.act(ID.into(), action.into());
         self.settle();
         self.said(action).unwrap_or_else(|| panic!("{action} said nothing"))
@@ -209,9 +212,8 @@ fn echo(at: &str) -> u16 {
     let port = echo.local_addr().unwrap().port();
     std::thread::spawn(move || {
         let mut b = [0; 64];
-        while let Ok((n, from)) = echo.recv_from(&mut b) {
-            let _ = echo.send_to(&[b"hi ", &b[..n]].concat(), from);
-        }
+        let (n, from) = echo.recv_from(&mut b).unwrap();
+        echo.send_to(&[b"hi ", &b[..n]].concat(), from).unwrap();
     });
     port
 }
@@ -294,6 +296,8 @@ fn browsing_runs_only_while_asked_and_its_finds_reach_the_plugin() {
     rig.act("browse");
     assert_eq!(*rig.session.browsed.lock().unwrap(), [(kind.clone(), true)]);
     rig.plugins.discovered("_other._tcp".into(), found.clone());
+    rig.settle();
+    assert_eq!(rig.said("found"), None, "a different service type");
     rig.plugins.discovered(kind.clone(), found);
     rig.settle();
     assert_eq!(rig.said("found"), Some(vec!["Kitchen".into(), "192.168.1.9".into(), "1705".into()]));
@@ -385,30 +389,39 @@ fn a_songs_url_reaches_the_lan_through_the_door_when_its_server_is_this_device()
 
 /// Where the music played, each time it moved: a sink, or "here", "elsewhere" (with what the device
 /// said: "elsewhere true 20000") or "back".
-type Played = Arc<Mutex<Vec<Result<Arc<Sink>, String>>>>;
+type Played = Arc<(Mutex<Vec<Result<Arc<Sink>, String>>>, std::sync::Condvar)>;
 
 fn cards(plugins: &Plugins) -> Played {
     let played: Played = Arc::default();
     let to = played.clone();
     plugins.set_cards(Box::new(move |c| {
-        to.lock().unwrap().push(match c {
+        to.0.lock().unwrap().push(match c {
             Card::Sink(s) => Ok(s),
             Card::Here => Err("here".into()),
             Card::Elsewhere { playing: None, position_ms: None } => Err("elsewhere".into()),
             Card::Elsewhere { playing, position_ms } => Err(format!("elsewhere {} {}", playing.unwrap_or_default(), position_ms.unwrap_or_default())),
             Card::Back => Err("back".into()),
-        })
+        });
+        to.1.notify_all();
     }));
     played
 }
 
 /// The sink the music last went to.
 fn sink(played: &Played) -> Arc<Sink> {
-    played.lock().unwrap().last().unwrap().clone().expect("a sink")
+    played.0.lock().unwrap().last().unwrap().clone().expect("a sink")
 }
 
 fn last(played: &Played) -> Option<String> {
-    played.lock().unwrap().last().and_then(|p| p.as_ref().err().cloned())
+    played.0.lock().unwrap().last().and_then(|p| p.as_ref().err().cloned())
+}
+
+/// The plugin thread can return the output after the switch itself returns.
+fn wait_for_here(played: &Played) {
+    let (_cards, timeout) = played.1.wait_timeout_while(played.0.lock().unwrap(), STUCK, |cards| {
+        !matches!(cards.last(), Some(Err(place)) if place == "here")
+    }).unwrap();
+    assert!(!timeout.timed_out(), "the music never came back here");
 }
 
 #[test]
@@ -434,13 +447,7 @@ fn a_cast_pumps_audio_into_the_plugins_socket_until_the_plugin_stops() {
     rig.settle();
     assert_eq!(rig.said("button"), Some(vec!["volume-up".into()]));
     rig.plugins.turn(ID.into(), false);
-    // The plugin's thread gives the music back and tells the end, either of which may come after the
-    // switch returns.
-    let until = std::time::Instant::now() + STUCK;
-    while last(&sinks).as_deref() != Some("here") && std::time::Instant::now() < until {
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
-    assert_eq!(last(&sinks).as_deref(), Some("here"), "nori plays on its own output again");
+    wait_for_here(&sinks);
     let casts = rig.session.casts.lock().unwrap();
     let (casts, _) = rig.session.cast_changed.wait_timeout_while(casts, STUCK, |c| c.last() != Some(&None)).unwrap();
     assert_eq!(casts.last(), Some(&None), "the cast ends with the plugin");
@@ -462,14 +469,18 @@ fn a_deep_sink_is_said_hello_and_its_buttons_are_media_buttons() {
     device.set_read_timeout(Some(STUCK)).unwrap();
     let mut frames = Frames::new();
     let mut buf = [0u8; 64];
-    let hello = loop {
-        let n = device.read(&mut buf).unwrap();
-        frames.push(&buf[..n]);
-        if let Some(f) = frames.next_host() {
-            break format!("{:?}", f.unwrap());
+    let mut expect = |device: &mut TcpStream, expected: Host<'_>| {
+        loop {
+            if let Some(frame) = frames.next_host() {
+                assert_eq!(frame.unwrap(), expected);
+                break;
+            }
+            let n = device.read(&mut buf).unwrap();
+            assert_ne!(n, 0, "the host closed before {expected:?}");
+            frames.push(&buf[..n]);
         }
     };
-    assert_eq!(hello, format!("{:?}", Host::Hello { version: VERSION }));
+    expect(&mut device, Host::Hello { version: VERSION });
     let caps = Caps { version: VERSION, buffer_bytes: 8 << 20, max_rate: 48_000, bits: 1, decodes: Codec::Flac.bit(), cover: Some(240) };
     let mut out = Vec::new();
     Device::Caps(caps).encode(&mut out);
@@ -501,23 +512,9 @@ fn a_deep_sink_is_said_hello_and_its_buttons_are_media_buttons() {
     assert_eq!(*controls, [nori_plugins::Control::Seek { ms: 61_000 }], "the device's seek is the player's");
     drop(controls);
     assert!(rig.plugins.cast_button(CastButton::VolumeUp));
-    let volume = loop {
-        let n = device.read(&mut buf).unwrap();
-        frames.push(&buf[..n]);
-        if let Some(f) = frames.next_host() {
-            break format!("{:?}", f.unwrap());
-        }
-    };
-    assert_eq!(volume, format!("{:?}", Host::Volume { gain: 0.35 }), "nori sends the volume keys' step");
+    expect(&mut device, Host::Volume { gain: 0.35 });
     assert!(rig.plugins.cast_volume(100));
-    let volume = loop {
-        let n = device.read(&mut buf).unwrap();
-        frames.push(&buf[..n]);
-        if let Some(f) = frames.next_host() {
-            break format!("{:?}", f.unwrap());
-        }
-    };
-    assert_eq!(volume, format!("{:?}", Host::Volume { gain: 1.0 }), "a slider's place, not a step");
+    expect(&mut device, Host::Volume { gain: 1.0 });
     assert_eq!(rig.plugins.cast().unwrap().volume, Some(100));
 
     drop(device);
@@ -571,7 +568,9 @@ fn served_audio_reaches_each_device_that_fetches_it() {
     let mut got = vec![0; 512];
     let mut n = 0;
     while !String::from_utf8_lossy(&got[..n]).contains("fLaC") {
-        n += device.read(&mut got[n..]).unwrap();
+        let read = device.read(&mut got[n..]).unwrap();
+        assert_ne!(read, 0, "no FLAC marker in the first {n} bytes");
+        n += read;
     }
     assert!(String::from_utf8_lossy(&got[..n]).contains("Content-Type: audio/flac"));
 
@@ -599,7 +598,7 @@ fn a_plugin_stopping_audio_another_took_over_leaves_it_playing() {
     rig.act("cast-end");
     assert!(Arc::ptr_eq(&sink(&sinks), &pumped), "the music stays in the second plugin's sink");
     rig.plugins.turn(SECOND.into(), false);
-    assert_eq!(last(&sinks).as_deref(), Some("here"));
+    wait_for_here(&sinks);
 }
 
 #[test]

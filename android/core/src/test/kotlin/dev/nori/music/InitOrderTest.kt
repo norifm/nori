@@ -80,7 +80,10 @@ class InitOrderTest {
         val lines = all.subList(0, close)
         val at = (open until close).firstOrNull { starter.containsMatchIn(all[it]) }?.plus(1) ?: 0
         assertTrue("$path: no line of $klass matches ${starter.pattern}; the check has to follow where the thread starts now", at > 0)
-        val late = reached(members(lines, open), roots).filter { it.line >= at }
+        val members = members(lines, open)
+        val missing = roots - members.map { it.name }.toSet()
+        assertTrue("$path: missing thread entry points $missing, check the declarations and update the roots", missing.isEmpty())
+        val late = reached(members, roots).filter { it.line >= at }
         assertTrue(
             "$path: the thread started on line $at reaches fields declared after it, which it can read as null " +
                 "while the object is still being built: " + late.joinToString { "${it.name} (line ${it.line})" } +

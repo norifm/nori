@@ -244,7 +244,10 @@ mod tests {
         assert_eq!(d.step, DacStep::Prefer { index: 1 });
         let d = dac_decide(true, true, "K3".into(), vec![96_000], vec![22], 96_000, 4, None);
         assert_eq!(d.step, DacStep::Release, "float is not 32-bit integer");
-        let d = dac_decide(true, true, "K3".into(), vec![96_000], vec![22], 96_000, 22, Some(mode(96_000, 22)));
+        let pcm32 = DacMode { rate: 96_000, bits: 32, float: false };
+        assert_eq!(d.modes, [pcm32]);
+        assert_eq!(d.playing, Some(DacMode { float: true, ..pcm32 }));
+        let d = dac_decide(true, true, "K3".into(), vec![96_000], vec![22], 96_000, 22, Some(pcm32));
         assert_eq!(d.step, DacStep::Keep);
 
         // Dac mock parses.

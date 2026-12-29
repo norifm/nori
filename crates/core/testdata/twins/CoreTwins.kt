@@ -155,6 +155,16 @@ fun main() {
         }
     }
 
+    // PlayerConnection.read reads the JNI word even when the sign bit reports controller drift.
+    for (word in listOf(0L, 0x0800_0000_005bL, 0x1800_0000_f03cL, 0x00fa_17ff_ffff_ffffL, 0x7fff_f800_0012_d687L)) {
+        for (r in listOf(word, word or Long.MIN_VALUE)) {
+            val heardIndex = ((r ushr 44) and 0x7FFFF).toInt() - 1
+            val changed = (r ushr 43) and 1L != 0L
+            val ms = r and ((1L shl 43) - 1)
+            row("heard_at", r, heardIndex.takeIf { it >= 0 } ?: "-", changed, ms)
+        }
+    }
+
     for (max in listOf(-1, 0, 1, 7, 15, 25, 150)) {
         for (f in listOf(-0.5f, 0f, 0.01f, 0.1f, 1f / 3f, 0.5f, 0.5f / 15f * 3f, 1f / 14f, 3f / 14f, 0.99f, 1f, 1.5f, Float.NaN)) {
             row("volume_step", "%08x".format(f.toRawBits()), max, volumeStep(f, max) ?: "-")

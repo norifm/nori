@@ -448,3 +448,5 @@ opt-level = 3
 inherits = "dist"
 opt-level = "z"
 panic = "abort"
+# wasm-bindgen needs target_features. Binaryen strips the remaining names after binding.
+strip = "debuginfo"

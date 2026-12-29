@@ -259,8 +259,10 @@ fn pausing_changes_nothing_heard() {
     // Paused while a plays alone, while its ending is held, in the middle of the mix and after it.
     for (play, pause) in [(5_000, 3_000), (20_000, 7_000), (8_000, 60_000), (4_000, 1_000), (10_000, 2_000)] {
         p.run_for(play);
+        let at = p.sink.heard_frames;
         p.pause();
         p.run_for(pause);
+        assert_eq!(p.sink.heard_frames, at, "no audio played during the {pause} ms pause at frame {at}");
         p.resume();
     }
     assert!(p.run_to_end(120_000));
@@ -322,8 +324,13 @@ fn crossfade_curve_and_level() {
     // A ten-second crossfade from 30 s: where each side is at a moment, as a share of its own level.
     let at = |x: &[f64], hz: f64, secs: f64| level_at(&x[frames(30.0 + secs - 0.25)..frames(30.0 + secs + 0.25)], hz, RATE as f64) / 0.3;
     let plain = heard(crossfade(10));
-    let rise = (0.3 * std::f64::consts::FRAC_PI_2).sin();
-    assert!((at(&plain, 1000.0, 3.0) - rise).abs() < 0.05, "equal power: {}", at(&plain, 1000.0, 3.0));
+    for secs in [1.0, 3.0, 5.0, 7.0, 9.0] {
+        let (rise, fall) = (secs / 10.0_f64 * std::f64::consts::FRAC_PI_2).sin_cos();
+        for (hz, want) in [(440.0, fall), (1000.0, rise)] {
+            let gain = at(&plain, hz, secs);
+            assert!((gain - want).abs() < 0.05, "{hz} Hz at {secs} s into the fade: gain {gain}, expected {want}");
+        }
+    }
 
     // Equal power fade keeps level.
     // Two independent noises at the same level: through an equal-power fade their sum keeps that level.

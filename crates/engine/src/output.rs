@@ -1846,6 +1846,16 @@ mod tests {
         assert!(!f.flushed(), "once");
     }
 
+    // At 1 kHz a five-millisecond blend has five intermediate samples.
+    // The old and new endpoints are one more step away on either side.
+    fn check_blend(out: &[f32], old: impl Fn(usize) -> f32, new: f32) {
+        for (k, weight) in [1.0, 2.0, 3.0, 4.0, 5.0].into_iter().enumerate() {
+            let want = ((6.0 - weight) * old(k) + weight * new) / 6.0;
+            assert!((out[k] - want).abs() < 1e-6, "blend frame {k}: {}, expected {want}", out[k]);
+        }
+        assert!(out[5..].iter().all(|&v| v == new), "then the new music");
+    }
+
     #[test]
     fn cuts() {
         let (mut t, mut f, _) = by_hand();
@@ -1858,11 +1868,7 @@ mod tests {
         assert_eq!(t.cut(at), 40.0, "the song time before it");
         t.write(&pcm(&[-16384; 100]), 100.0);
         assert_eq!(f.pull(&mut out[40..140]), 100);
-        let blend = (F.rate as i64 * nori_player::pipeline::BLEND_US / 1_000_000) as usize;
-        for k in 0..blend {
-            assert!((out[40 + k] - nori_player::pipeline::blended(0.5, -0.5, k, blend)).abs() < 1e-6, "frame {k} of the blend: {}", out[40 + k]);
-        }
-        assert!(out[40 + blend..140].iter().all(|&v| v == -0.5), "then the new music");
+        check_blend(&out[40..140], |_| 0.5, -0.5);
         assert!((t.played_media() - 140.0).abs() < 1e-9, "{}", t.played_media());
 
         // Cut behind device takes back what it did not play.
@@ -1905,12 +1911,7 @@ mod tests {
         assert_eq!(f.pull(&mut out), 200);
         let got: Vec<i32> = out.iter().map(|v| (v * 32768.0).round() as i32).collect();
         assert_eq!(got[..150], (300..450).collect::<Vec<i32>>()[..], "from where it got to, the music up to the cut");
-        let blend = (F.rate as i64 * nori_player::pipeline::BLEND_US / 1_000_000) as usize;
-        for k in 0..blend {
-            let want = nori_player::pipeline::blended((450 + k) as f32 / 32768.0, -0.5, k, blend);
-            assert!((out[150 + k] - want).abs() < 1e-4, "frame {k} of the blend into the new music: {}", out[150 + k]);
-        }
-        assert!(got[150 + blend..].iter().all(|&v| v == -16384), "then the new music");
+        check_blend(&out[150..], |k| (450 + k) as f32 / 32768.0, -0.5);
 
         // A device holding more than a quarter second, most of it mixed already (Bluetooth's way to the
         // ear), changes in place: dropping it would not be heard sooner.
@@ -1964,11 +1965,7 @@ mod tests {
             t.write(&pcm(&[level; 100]), 100.0);
         }
         assert_eq!(f.pull(&mut out[40..]), 60);
-        let blend = (F.rate as i64 * nori_player::pipeline::BLEND_US / 1_000_000) as usize;
-        for k in 0..blend {
-            assert!((out[40 + k] - nori_player::pipeline::blended(0.5, -0.25, k, blend)).abs() < 1e-6, "frame {k} of the blend: {}", out[40 + k]);
-        }
-        assert!(out[40 + blend..].iter().all(|&v| v == -0.25), "then the last music");
+        check_blend(&out[40..], |_| 0.5, -0.25);
     }
 
     #[test]
@@ -2018,11 +2015,17 @@ mod tests {
         let (mut t, mut f, held) = by_hand();
         let stop = Arc::new(AtomicBool::new(false));
         let done = stop.clone();
+        let (pulled, first_pull) = std::sync::mpsc::channel();
         let puller = std::thread::spawn(move || {
+            let mut first = true;
             let mut out = [0f32; 300];
             while !done.load(Ordering::Relaxed) {
                 let n = f.pull(&mut out);
                 assert!(out[..n].iter().all(|v| v.abs() <= 1.0), "music as written: {out:?}");
+                if first && n > 0 {
+                    first = false;
+                    pulled.send(()).unwrap();
+                }
                 if f.flushed() && n > 2 {
                     f.rewind(2);
                 }
@@ -2041,6 +2044,11 @@ mod tests {
                     t.cut(at);
                     // Made again at once, over what a pull may be taking.
                     t.write(&pcm(&[-(k as i16); 600]), 600.0);
+                    // The writer could otherwise finish every round before the puller ever runs.
+                    if k == 3 && first_pull.recv_timeout(nori_testdir::STUCK).is_err() {
+                        stop.store(true, Ordering::Relaxed);
+                        panic!("the device never pulled music");
+                    }
                 }
                 _ => {}
             }

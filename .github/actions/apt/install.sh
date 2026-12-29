@@ -16,7 +16,7 @@ case "$RUNNER_ARCH" in
 esac
 # Use a private Ubuntu source so an unrelated runner feed cannot break apt update.
 # APT includes the mirror file's absolute path in its index filenames.
-dir="$RUNNER_TEMP/nori-apt"
+dir="${NORI_APT_DIR:?}"
 mkdir -p "$dir/lists/partial"
 # Keep the runner's regional mirrors when present, with a fallback outside ubuntu.com.
 list=$(grep -rhoE 'mirror\+file:[^[:space:]]+' "${sources[@]}" | head -1 | sed 's/^mirror+file://' || true)
@@ -40,7 +40,7 @@ Suites: $VERSION_CODENAME $VERSION_CODENAME-updates $VERSION_CODENAME-security
 Components: main universe
 Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
 EOF
-debs="$HOME/apt-debs"
+debs="$dir/debs"
 mkdir -p "$debs/partial"
 apt=(sudo apt-get -o Dir::Etc::sourcelist="$dir/ubuntu.sources" -o Dir::Etc::sourceparts=-
      -o Dir::State::lists="$dir/lists" -o Dir::Cache::Archives="$debs"

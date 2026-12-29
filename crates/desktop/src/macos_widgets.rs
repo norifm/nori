@@ -938,9 +938,18 @@ mod tests {
             journal: JournalSnapshot::default(),
         };
         write_snapshot(dir.path(), &snap).unwrap();
-        let bytes = std::fs::read(dir.path().join("snapshot.json")).unwrap();
-        let parsed: WidgetSnapshot = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(parsed.theme.page, snap.theme.page);
+        let path = dir.path().join("snapshot.json");
+        // A widget that already opened the file finishes reading the old snapshot.
+        let reader = std::fs::File::open(&path).unwrap();
+        let stopped = WidgetSnapshot { app_running: false, updated_at_ms: 23456, ..snap };
+        write_snapshot(dir.path(), &stopped).unwrap();
+        let parsed: WidgetSnapshot = serde_json::from_reader(reader).unwrap();
+        assert_eq!(parsed.theme.page, 0xFF0C_0C0C);
+        assert_eq!(parsed.updated_at_ms, 12345);
         assert!(parsed.app_running);
+
+        let current: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(current["updatedAtMs"], 23456);
+        assert_eq!(current["appRunning"], false);
     }
 }

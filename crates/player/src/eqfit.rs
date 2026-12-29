@@ -434,21 +434,9 @@ fn summed(filters: &[Filter], grid: &Grid) -> Vec<f64> {
 mod tests {
     use super::*;
 
+    // Measure the exported preset with the DSP's complex response, independently of the solver's grid calculation.
     fn total_at(bands: &[EqBand], f: f64) -> f64 {
-        let grid = Grid { hz: vec![f], cos1: vec![(2.0 * core::f64::consts::PI * f / RATE).cos()], cos2: vec![(4.0 * core::f64::consts::PI * f / RATE).cos()] };
-        let mut out = [0.0];
-        bands
-            .iter()
-            .map(|b| {
-                let kind = match b.kind {
-                    EqKind::LowShelf => EqKind::LowShelf,
-                    EqKind::HighShelf => EqKind::HighShelf,
-                    _ => EqKind::Peaking,
-                };
-                Filter { kind, lnf: (b.freq as f64).ln(), lnq: (b.q as f64).ln(), gain: b.gain_db as f64 }.response(&grid, &mut out);
-                out[0]
-            })
-            .sum()
+        bands.iter().map(|b| crate::dsp::band_db(RATE, &Band::from(b), f)).sum()
     }
 
     #[test]
@@ -536,9 +524,12 @@ mod tests {
         for (name, graphic, parametric) in cases {
             let points = parse_graphic(graphic).unwrap();
             let fit = fit_graphic(&points);
-            let (theirs_rms, _) = error_of(&autoeq_parametric(parametric), &points);
-            let (ours_rms, _) = error_of(&fit.bands, &points);
-            assert!(((ours_rms - fit.rms_db as f64).abs() < 0.01), "{name}: the error reported is the preset's");
+            let theirs = autoeq_parametric(parametric);
+            assert_eq!(theirs.len(), 10, "{name}: every reference filter parsed");
+            let (theirs_rms, _) = error_of(&theirs, &points);
+            let (ours_rms, ours_max) = error_of(&fit.bands, &points);
+            assert!((ours_rms - fit.rms_db as f64).abs() < 0.01, "{name}: measured rms {ours_rms}, reported {}", fit.rms_db);
+            assert!((ours_max - fit.max_db as f64).abs() < 0.01, "{name}: measured max {ours_max}, reported {}", fit.max_db);
             assert!(fit.rms_db < 1.0 && fit.max_db < 4.0, "{name}: rms {} max {}", fit.rms_db, fit.max_db);
             assert!(ours_rms < theirs_rms + 0.5, "{name}: {ours_rms} against AutoEQ's {theirs_rms}");
         }

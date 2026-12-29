@@ -1136,6 +1136,7 @@ open class PlaylistViewModel(app: Application) : NoriViewModel(app) {
     protected val shown = MutableStateFlow<Pair<String, dev.nori.music.ffi.PlaylistAt>?>(null)
     fun open(id: String, at: dev.nori.music.ffi.PlaylistAt) { shown.value = id to at }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     protected open fun loadPlaylist(id: String, at: dev.nori.music.ffi.PlaylistAt) =
         nori.library.playlistsVersion.flatMapLatest { nori.library.playlist(id, at) }
 

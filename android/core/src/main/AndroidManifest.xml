@@ -25,7 +25,6 @@
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
     <!-- A plugin's wakes (plugins/PluginReceivers.kt): the device started, a Bluetooth audio device connected. -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
     <!-- Local files profiles: the device's music, as MediaStore lists it (data/MediaLibrary.kt), asked for
          when one is added. -->
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />

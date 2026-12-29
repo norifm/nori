@@ -1,9 +1,8 @@
 """Let the one sccache server share workspace crates between worktrees.
 
 The server strips each worktree's root from the paths in its cache keys (SCCACHE_BASEDIRS), so a crate
-compiled in one worktree is a hit in another. It reads the roots when it starts: a queued build from a
-worktree it doesn't know restarts it with every worktree's root. A compile that loses the server on the
-way runs locally instead.
+compiled in one worktree is a hit in another. It reads the roots when it starts. A queued build from an
+unknown worktree restarts it with every worktree's root only when no other queued build is running.
 """
 import json
 import os

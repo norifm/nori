@@ -112,9 +112,10 @@ mod tests {
 
     #[test]
     fn a_day_as_english_writes_it() {
-        // Noon UTC, the same day by any clock within twelve hours of it.
-        assert_eq!(day(1_797_768_000), "December 20");
-        assert_eq!(day(1_767_268_800), "January 1");
+        // Use local noon. In UTC+12 through UTC+14, noon UTC is already tomorrow.
+        for (noon, expected) in [(1_797_768_000, "December 20"), (1_767_268_800, "January 1")] {
+            assert_eq!(day(noon - nori_core::library::local_offset_s(noon)), expected);
+        }
     }
 
     #[test]

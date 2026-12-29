@@ -474,12 +474,17 @@ mod tests {
             assert_eq!(Down::decode(&bytes), Ok(down.clone()), "{bytes:02x?}");
             assert_eq!(down.encode(), bytes, "the tests' server says it so");
         }
-        let group = [&[0x80, 3, 1, 0, 1][..], &[0; 4 * 3 + 2], &0i64.to_be_bytes(), &[0, 0]].concat();
-        assert!(matches!(Down::decode(&group), Ok(Down::Welcome(Welcome { closes_at: None, .. }))), "no closing time but a meeting room's");
     }
 
     #[test]
     fn frames_this_version_does_not_read_are_refused() {
+        // Start from a complete welcome so a truncated body cannot mask either check.
+        let group = [&[0x80, 3, 1, 0, 1][..], &[0; 4 * 3 + 2], &0i64.to_be_bytes(), &[0, 0]].concat();
+        assert!(matches!(Down::decode(&group), Ok(Down::Welcome(Welcome { closes_at: None, .. }))), "no closing time but a meeting room's");
+        let mut unknown_room = group.clone();
+        unknown_room[2] = 4;
+        let mut newer = group;
+        newer[1] = 4;
         for (bytes, why) in [
             (vec![], "empty"),
             (vec![0x90], "an unknown tag"),
@@ -488,9 +493,9 @@ mod tests {
             (vec![0x83, 0x00, 0x01, 0x02], "to an unknown someone"),
             (vec![0x85, 0x00, b'x'], "nothing kept, with a blob"),
             (vec![0x86, 0x09], "done for an unknown request"),
-            ([&[0x80, 3, 4][..], &[0; 22]].concat(), "a welcome to an unknown kind of room"),
+            (unknown_room, "a welcome to an unknown kind of room"),
             (vec![0x87, 0x01, 0x0f, 0x00, 0, 0, 0, 0], "an unknown refusal code"),
-            ([&[0x80, 4, 1][..], &[0; 22]].concat(), "a welcome of version 4"),
+            (newer, "a welcome of version 4"),
         ] {
             assert!(Down::decode(&bytes).is_err(), "{why}");
         }

@@ -446,9 +446,11 @@ impl CpalOutput {
         let watch = self.watch.clone();
         let (failed, stopped, pulls, mut errors) = (self.failed.clone(), feed.clone(), self.heard.clone(), Errors::default());
         let (from, volume, heard) = (feed.clone(), self.volume.clone(), self.heard.clone());
+        #[cfg(not(target_os = "linux"))]
+        let Picked::Cpal(device) = &opened.device;
+        #[cfg(target_os = "linux")]
         let device = match &opened.device {
             Picked::Cpal(device) => device,
-            #[cfg(target_os = "linux")]
             Picked::Sink(sink, pipewire) => {
                 let want = OutputFormat { rate: opened.config.sample_rate, channels: opened.config.channels as usize, bits: 0 };
                 let pcm = sink::Pcm::open(&sink.name, *pipewire, want, BUFFER_MS)?;
@@ -491,9 +493,11 @@ impl AudioOutput for CpalOutput {
     }
 
     fn open(&mut self, want: OutputFormat) -> Result<OutputFormat, String> {
+        #[cfg(not(target_os = "linux"))]
+        let Picked::Cpal(device) = self.pick()?;
+        #[cfg(target_os = "linux")]
         let device = match self.pick()? {
             Picked::Cpal(device) => device,
-            #[cfg(target_os = "linux")]
             Picked::Sink(sink, pipewire) => return self.open_sink(sink, pipewire, want),
         };
         let ranges: Vec<_> = device.supported_output_configs().map_err(|e| e.to_string())?.collect();
@@ -732,11 +736,22 @@ mod tests {
         let failed = Mutex::new(None);
         let mut errors = Errors::default();
         let mut woken = 0;
-        let mut fails = |pulls: u64| stream_failed(false, ErrorKind::Xrun, errors.another(pulls), "underrun".into(), &failed, || woken += 1);
-        (1..200).for_each(&mut fails);
-        assert!(failed.lock().is_none());
-        (0..200).for_each(|_| fails(300));
-        assert!(failed.lock().is_some());
-        assert_eq!(woken, 1, "said once");
+        for pulls in 1..200 {
+            assert_eq!(errors.another(pulls), 1, "music between underruns breaks the streak");
+        }
+        // One more pull just before the stream would stop buys it another full streak.
+        for count in 2..50 {
+            assert_eq!(errors.another(199), count);
+        }
+        for count in 1..=200 {
+            let streak = errors.another(200);
+            assert_eq!(streak, count);
+            // Each notice goes to stderr. Check the first, the last recoverable one and every error from then on.
+            if count == 1 || count >= 49 {
+                stream_failed(false, ErrorKind::Xrun, streak, "underrun".into(), &failed, || woken += 1);
+                assert_eq!(failed.lock().take().as_deref(), (count == 50).then_some("underrun"), "underrun {count}");
+                assert_eq!(woken, u32::from(count >= 50), "underrun {count}");
+            }
+        }
     }
 }

@@ -371,7 +371,7 @@ mod tests {
         }
 
         let got = autofill(&c);
-        assert!(got.contains(&"xtal".to_string()) && got.contains(&"angel".to_string()), "the answers kept, however old: {got:?}");
+        assert!(got.iter().any(|id| id == "xtal") && got.iter().any(|id| id == "angel"), "the answers kept, however old: {got:?}");
         assert_eq!(labs_asked(&fake).len(), asked + 1, "the first failure rests Labs");
         autofill(&c);
         assert_eq!(labs_asked(&fake).len(), asked + 1, "resting: not asked");
@@ -385,9 +385,9 @@ mod tests {
     fn what_listenbrainz_finds_is_drawn_from_the_library() {
         let (c, _) = heard_library();
         let got = autofill(&c);
-        assert!(got.contains(&"xtal".to_string()), "the recording found by its MusicBrainz id: {got:?}");
-        assert!(got.contains(&"angel".to_string()), "the artist found by its name: {got:?}");
-        assert!(!got.contains(&"photo".to_string()), "never an artist no one found alike: {got:?}");
+        assert!(got.iter().any(|id| id == "xtal"), "the recording found by its MusicBrainz id: {got:?}");
+        assert!(got.iter().any(|id| id == "angel"), "the artist found by its name: {got:?}");
+        assert!(!got.iter().any(|id| id == "photo"), "never an artist no one found alike: {got:?}");
     }
 
     #[test]

@@ -256,7 +256,11 @@ mod tests {
         let guest = rules_json(&nori_core::browse::profile_rules(true));
         assert_eq!(guest, json!({ "asks": true, "account": false, "playlists": false, "downloads": false, "stars": false, "feed": false, "indexed": false, "sections": [0, 2, 3, 7], "settings": [0, 2, 3, 4, 5, 7, 9, 10], "signedOut": [], "needsAccount": [] }));
         let mut rules = nori_core::browse::profile_rules(false);
+        rules.signed_out = vec!["expired".into()];
+        rules.needs_account = vec!["blocked".into()];
         let account = rules_json(&rules);
+        assert_eq!(account["signedOut"], json!(["expired"]));
+        assert_eq!(account["needsAccount"], json!(["blocked"]));
         assert_eq!(account["asks"], false);
         assert_eq!(account["account"], true);
         assert_eq!(account["sections"], json!([12, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]));

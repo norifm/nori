@@ -538,7 +538,7 @@ internal fun BackupPasswordDialog(restore: Boolean, onDismiss: () -> Unit, onDon
         text = {
             Column {
                 if (!restore) Text(say.backupPasswordNewText, Modifier.padding(bottom = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                FormField(text, { text = it }, Modifier.fillMaxWidth(), singleLine = true, visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(), autofocus = true, onDone = { if (text.isNotEmpty()) onDone(text, restorePlugins) })
+                FormField(text, { text = it }, Modifier.fillMaxWidth(), singleLine = true, masked = true, autofocus = true, onDone = { if (text.isNotEmpty()) onDone(text, restorePlugins) })
                 if (restore && BuildConfig.STORE) {
                     Toggle(say.restorePlugins, say.pluginDownloadWarning, restorePlugins, divider = false) { restorePlugins = it }
                 }
@@ -571,7 +571,7 @@ private fun KeyDialog(row: SettingRow.Ranked, onDismiss: () -> Unit, onSave: (St
         text = {
             Column {
                 Text(if (row.keySet) (if (row.keyed) say.paxsenixKeyChange else say.keyChange) else if (row.keyed) say.paxsenixKeyAsk else say.betterLyricsKeyAsk, Modifier.padding(bottom = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                FormField(text, { text = it }, Modifier.fillMaxWidth(), singleLine = true, visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(), autofocus = true, onDone = { if (!row.keyed || row.keySet || text.isNotBlank()) onSave(text) })
+                FormField(text, { text = it }, Modifier.fillMaxWidth(), singleLine = true, masked = true, autofocus = true, onDone = { if (!row.keyed || row.keySet || text.isNotBlank()) onSave(text) })
             }
         },
         confirmButton = { TextAction(say.save, { onSave(text) }, enabled = !row.keyed || row.keySet || text.isNotBlank()) },
@@ -788,7 +788,7 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
                         if (o in d.block) return@forEachIndexed
                         val y = top(d.from, o)
                         val h = heights[o] ?: 0f
-                        val takes = row is SettingRow.Server && (row as SettingRow.Server).folded == null && vm.profileDrop(row.id, o) != null
+                        val takes = row is SettingRow.Server && row.folded == null && vm.profileDrop(row.id, o) != null
                         val passed = when {
                             !takes -> if (at < d.home) edge > y + h / 2f else foot > y + h / 2f
                             at < d.home -> middle > y + h * DROP_EDGE

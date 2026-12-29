@@ -71,18 +71,23 @@ fn buttons_are_asked_again_only_when_what_they_show_may_change() {
     let dir = nori_testdir::TempDir::new("plugins-notification-asked");
     let (plugins, side) = common::plugged(&dir, "");
     titled(&plugins);
-    buttons(&plugins, "marked", nori());
-    buttons(&plugins, "marked", nori());
-    assert_eq!(asked(&side), 1, "the same song and state: the answer kept");
-    buttons(&plugins, "marked", SessionButtons { shuffling: true, ..nori() });
     buttons(&plugins, "plain", nori());
-    assert_eq!(asked(&side), 3, "shuffle on, another song: asked");
+    buttons(&plugins, "plain", nori());
+    assert_eq!(asked(&side), 1, "the same song and state: the answer kept");
+    buttons(&plugins, "marked", nori());
+    assert_eq!(asked(&side), 2, "another song");
+    let shuffled = SessionButtons { shuffling: true, ..nori() };
+    let before = buttons(&plugins, "marked", shuffled.clone());
+    assert_eq!(asked(&side), 3, "shuffle on");
+    assert_eq!(before[2].label.as_deref(), Some("Toggle"));
 
     plugins.notification_press(FIXTURE.into(), "toggle".into());
     // Calls run in order: once one after the press is answered, its action has run.
     assert_eq!(nori_tasks::block_on(plugins.worker(FIXTURE).unwrap().call(|_, _| Ok(1))), Some(1));
     assert_eq!(side.buttons_changed.load(Ordering::Relaxed), 1, "the press reached its action, which said its buttons changed");
-    let now = buttons(&plugins, "marked", nori());
+    let now = buttons(&plugins, "marked", shuffled.clone());
     assert_eq!(asked(&side), 4, "asked again once it said so");
     assert_eq!(now[2].label.as_deref(), Some("Toggled"));
+    assert_eq!(buttons(&plugins, "marked", shuffled), now);
+    assert_eq!(asked(&side), 4, "the new answer is kept too");
 }

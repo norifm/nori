@@ -59,18 +59,26 @@ mod tests {
 
     #[test]
     fn a_typed_address_names_where_its_index_may_be() {
-        let github = |u: &str, r: &str| on_github(u, r);
-        let cases: [(&str, Vec<String>); 10] = [
-            ("someone/nori-plugins", github("someone", "nori-plugins")),
-            (" Someone/my.plugins/ ", github("Someone", "my.plugins")),
-            ("github.com/someone/nori-plugins", github("someone", "nori-plugins")),
-            ("https://github.com/someone/nori-plugins.git", github("someone", "nori-plugins")),
-            ("https://github.com/someone/nori-plugins/tree/main", github("someone", "nori-plugins")),
-            ("https://friend.example/nori/index.json", vec!["https://friend.example/nori/index.json".into()]),
-            ("friend.example/nori", vec!["https://friend.example/nori".into(), "https://friend.example/nori/index.json".into()]),
-            ("http://192.168.1.5:8000/", vec!["http://192.168.1.5:8000".into(), "http://192.168.1.5:8000/index.json".into()]),
-            ("ftp://friend.example/index.json", Vec::new()),
-            ("some one", Vec::new()),
+        let github = [
+            "https://raw.githubusercontent.com/someone/nori-plugins/main/index.json",
+            "https://raw.githubusercontent.com/someone/nori-plugins/master/index.json",
+            "https://someone.github.io/nori-plugins/index.json",
+        ];
+        let cases: [(&str, &[&str]); 10] = [
+            ("someone/nori-plugins", &github),
+            ("github.com/someone/nori-plugins", &github),
+            ("https://github.com/someone/nori-plugins.git", &github),
+            ("https://github.com/someone/nori-plugins/tree/main", &github),
+            (" Someone/my.plugins/ ", &[
+                "https://raw.githubusercontent.com/Someone/my.plugins/main/index.json",
+                "https://raw.githubusercontent.com/Someone/my.plugins/master/index.json",
+                "https://someone.github.io/my.plugins/index.json",
+            ]),
+            ("https://friend.example/nori/index.json", &["https://friend.example/nori/index.json"]),
+            ("friend.example/nori", &["https://friend.example/nori", "https://friend.example/nori/index.json"]),
+            ("http://192.168.1.5:8000/", &["http://192.168.1.5:8000", "http://192.168.1.5:8000/index.json"]),
+            ("ftp://friend.example/index.json", &[]),
+            ("some one", &[]),
         ];
         for (typed, want) in cases {
             assert_eq!(candidates(typed), want, "{typed}");
@@ -80,7 +88,6 @@ mod tests {
             crate::OFFICIAL,
             "nori's own is where a user/repo is looked for first"
         );
-        assert_eq!(github("Someone", "p")[2], "https://someone.github.io/p/index.json");
     }
 
     #[test]

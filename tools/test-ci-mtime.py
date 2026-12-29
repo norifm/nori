@@ -75,15 +75,18 @@ class CiMtime(unittest.TestCase):
         self.run_in(self.repo, sys.executable, SCRIPT, "save", str(state))
 
         # Simulate a fresh CI checkout at the same path with newer file mtimes and a change in crate `b`.
-        time.sleep(0.05)
+        unchanged = self.repo / "a/src/lib.rs"
+        original_ns = unchanged.stat().st_mtime_ns
+        checkout_ns = time.time_ns() + 60_000_000_000
         (self.repo / "b/src/lib.rs").write_text("pub fn b() -> u32 { 3 }\n")
         self.run_in(self.repo, "git", "add", "b/src/lib.rs")
         self.run_in(self.repo, "git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "edit b")
         for p in self.repo.rglob("*"):
             if p.is_file() and ".git" not in p.parts and "target" not in p.parts:
-                os.utime(p, None)
+                os.utime(p, ns=(checkout_ns, checkout_ns))
 
         self.run_in(self.repo, sys.executable, SCRIPT, "restore", str(state))
+        self.assertEqual(unchanged.stat().st_mtime_ns, original_ns)
         self.assertEqual(self.compiled(self.repo), ["b"])
 
     def test_watched_directory_rebuilds_only_when_its_contents_change(self):
@@ -144,8 +147,17 @@ class CiMtime(unittest.TestCase):
         self.run_in(self.repo, sys.executable, SCRIPT, "restore", str(state))
         self.assertEqual(self.compiled(self.repo), ["b"])
 
-    def test_missing_state_is_a_no_op(self):
-        self.run_in(self.repo, sys.executable, SCRIPT, "restore", str(self.repo / "target/.ci-mtimes/missing.json"))
+    def test_missing_or_unreadable_state_leaves_source_times_alone(self):
+        state = self.repo / "state.json"
+        source = self.repo / "a/src/lib.rs"
+        os.utime(source, (1, 1))
+        before = source.stat().st_mtime_ns
+        for contents in (None, '{"a/src/lib.rs":'):
+            with self.subTest(contents=contents):
+                if contents is not None:
+                    state.write_text(contents)
+                self.run_in(self.repo, sys.executable, SCRIPT, "restore", str(state))
+                self.assertEqual(source.stat().st_mtime_ns, before)
 
     def test_clock_skew_future_cache_still_rebuilds_changed_file(self):
         self.run_in(self.repo, "cargo", "build", "--workspace", "--offline")
@@ -179,6 +191,7 @@ class CiMtime(unittest.TestCase):
         self.run_in(self.repo, sys.executable, SCRIPT, "restore", str(state))
         done = subprocess.run(["cargo", "build", "--workspace", "--offline"], cwd=self.repo, env=ENV, capture_output=True, text=True)
         self.assertNotEqual(done.returncode, 0, "the changed crate was not rebuilt")
+        self.assertIn("stale", done.stderr)
 
 
 if __name__ == "__main__":

@@ -620,9 +620,8 @@ mod tests {
         let artist = items.iter().find(|i| i["a"] == 8).unwrap();
         assert_eq!((artist["id"].as_str(), artist["named"].as_bool()), (Some("ar"), Some(false)));
         assert!(!codes(&v).contains(&10), "the sleep timer is the player's");
-        let player = menu_json(&song(), false, false, SongDownload::Pending, &profile_rules(false), MenuFrom::Player { original: false });
-        assert!(codes(&player).contains(&10));
-        assert!(codes(&player).contains(&5));
+        let player = codes(&menu_json(&song(), false, false, SongDownload::Pending, &profile_rules(false), MenuFrom::Player { original: false }));
+        assert!(player.contains(&10) && player.contains(&5), "the sleep timer and Stop download: {player:?}");
         assert_eq!(v["details"]["title"], "Blue");
         // A jam guest's asks the host, and has nothing of the account's.
         assert_eq!(codes(&menu_json(&song(), false, false, SongDownload::None, &profile_rules(true), MenuFrom::Player { original: false })), [1, 2, 7, 8, 15]);
@@ -660,9 +659,7 @@ mod tests {
             SongAction::Lyrics,
             SongAction::PlayOriginal,
         ];
-        let mut seen: Vec<i32> = actions.iter().map(action_code).collect();
-        seen.sort_unstable();
-        seen.dedup();
-        assert_eq!(seen.len(), actions.len());
+        // The app dispatches these numbers directly in Sheets.swift.
+        assert_eq!(actions.each_ref().map(action_code), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 15, 19]);
     }
 }

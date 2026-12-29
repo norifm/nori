@@ -3147,8 +3147,10 @@ mod tests {
 
     #[test]
     fn an_appearance_sets_the_theme_and_reads_back() {
-        for pick in 0..4 {
+        use nori_core::settings::ThemeMode;
+        for (pick, theme) in [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark, ThemeMode::Midnight].into_iter().enumerate() {
             let p = nori_core::settings::set_by_name(&StoredPrefs::default(), "theme", appearance_theme(pick)).expect("a setting").prefs;
+            assert_eq!(p.theme, theme, "pick {pick}");
             assert_eq!(appearance_pick(&p), pick as i32, "pick {pick}");
         }
     }
@@ -3360,18 +3362,20 @@ mod tests {
             ..Default::default()
         };
         let lines = |p: &Plugged| plugin_groups(p, false)[0].1.iter().filter(|r| r.kind == PLUGIN).map(|r| (r.title.clone(), r.button.clone(), r.control.clone())).collect::<Vec<_>>();
-        assert_eq!(
-            lines(&p),
-            [("a.first".into(), "Update".into(), "plugin-get:1:0".into()), ("m.mid".into(), "Installed".into(), String::new()), ("z.last".into(), "Install".into(), "plugin-get:0:0".into())]
-        );
+        let offers: [(String, String, String); 3] = [
+            ("a.first".into(), "Update".into(), "plugin-get:1:0".into()),
+            ("m.mid".into(), "Installed".into(), String::new()),
+            ("z.last".into(), "Install".into(), "plugin-get:0:0".into()),
+        ];
+        assert_eq!(lines(&p), offers);
         let top = plugin_top(&p, false);
         assert_eq!(slint::Model::row_count(&top.chips), 3, "All and one per repo");
         p.repo_shown = Some(friend.url.clone());
         assert_eq!(plugin_top(&p, false).chip, 2);
-        assert_eq!(lines(&p).len(), 1);
+        assert_eq!(lines(&p), offers[..1], "the friend's update");
         p.repo_shown = None;
         p.query = "z.la".into();
-        assert_eq!(lines(&p).len(), 1);
+        assert_eq!(lines(&p), offers[2..], "the matching install");
         p.query = "nothing".into();
         assert_eq!(plugin_groups(&p, false)[0].1[0].title, words::none_found());
         p.repos.truncate(1);

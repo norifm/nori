@@ -32,6 +32,7 @@ fi
 
 if want controls; then section "controls: pause, play, seek, next"
   [ "$(field playing)" = True ] || { "$app" play "$SONG" >/dev/null; sounds 20; }
+  check "repeat is off for autofill" repeat_off
   "$app" do pause >/dev/null
   check "pause stops the track" silent 10
   "$app" do resume >/dev/null
@@ -49,11 +50,44 @@ if want controls; then section "controls: pause, play, seek, next"
 fi
 
 if want queue; then section "a queue edit"
-  # The queue does not always grow: where autofill already has the song coming up, that copy moves.
-  check "autofill's songs alone come up" test "$(field upNextQueued | grep -c 1)" = 0
-  "$app" do "enqueue $OTHER" >/dev/null
-  check "a song added by hand comes up" wait_until 10 bash -c "'$app' state | grep -q '\"upNextQueued\":\"[^\"]*1'"
-  check "and none of the next songs is there twice" test -z "$(field upNext | tr ' ' '\n' | sort | uniq -d)"
+  # A restored album also has no hand-picked songs. Establish a one-song queue first,
+  # then start it again with autofill on so even a fast refill is observable.
+  seed=$(song_id "${SONG#search:}")
+  seed_alone() {
+    [ -n "$seed" ] && [ "$(fields songId index queue playing autoFill | tr '\n' ' ')" = "$seed 0 1 True off " ]
+  }
+  # Pick near the front so a duplicate stays visible among the eight entries the bridge reports.
+  autofill_pick() {
+    pick=$(state | python3 -c '
+import json, sys
+s = json.load(sys.stdin)
+if s["songId"] != sys.argv[1] or s["index"] != 0 or s["autoFill"] != "songs": sys.exit(1)
+songs = s["upNext"].split()
+if not songs or s["upNextQueued"].split() != ["0"] * len(songs): sys.exit(1)
+print(next(song for song in reversed(songs[:2]) if not song.startswith("ext-") and song != "?"))' "$seed" 2>/dev/null)
+  }
+  picked_once() {
+    state | python3 -c '
+import json, sys
+s = json.load(sys.stdin)
+if s["songId"] != sys.argv[1] or s["index"] != 0 or s["autoFill"] != "songs": sys.exit(1)
+songs = s["upNext"].split()
+marks = s["upNextQueued"].split()
+sys.exit(not (songs and songs[0] == sys.argv[2] and marks == ["1"] + ["0"] * (len(songs) - 1)
+              and len(set(songs)) == len(songs)))' "$seed" "$pick" 2>/dev/null
+  }
+  "$app" set autoFill off >/dev/null
+  "$app" play "song:$seed" >/dev/null
+  if check "the seed plays on its own" wait_until 20 seed_alone && check "repeat is off for autofill" repeat_off; then
+    "$app" set autoFill songs >/dev/null
+    "$app" play "song:$seed" >/dev/null
+    if check "autofill's songs alone come up" wait_until 20 autofill_pick; then
+      "$app" do "enqueue song:$pick" >/dev/null
+      check "the chosen song comes first, marked by hand, with no duplicates" wait_until 10 picked_once
+    fi
+  else
+    "$app" set autoFill songs >/dev/null
+  fi
 fi
 
 if want automix; then section "one AutoMix transition"
@@ -140,13 +174,8 @@ fi
 
 if want offline; then section "a download plays offline"
   id=$(long_song)
-  # This download, not whatever the count held before: right after a server switch it can still be the
-  # other server's, and a song downloaded by an earlier run is already there.
-  before=$(field downloaded)
-  held=$(adb exec-out run-as "$pkg" sqlite3 files/nori.db "select count(*) from downloads where id='$id' and done=1" 2>/dev/null | tr -dc 0-9)
-  [ "${held:-0}" -gt 0 ] && before=$((before - 1))
   "$app" do "download song:$id" >/dev/null
-  dl_done() { local v; v=$(fields downloading downloaded | tr '\n' ' '); set -- $v; [ "${1:-1}" = 0 ] && [ "${2:-0}" -gt "${before:-0}" ]; }
+  dl_done() { [ "$(field downloading)" = 0 ] && download_is "$id" saved; }
   # A whole song over the internet from the real server can take longer than from the local one.
   check "the download finishes" wait_until "$([ "$NORI_E2E_SERVER" = local ] && echo 60 || echo 180)" dl_done
   offline
@@ -156,6 +185,7 @@ if want offline; then section "a download plays offline"
   # once the restarted app has read its downloads.
   check "the download is still there after the restart" wait_for downloaded ">0" 20
   "$app" play "downloaded:$id" >/dev/null
+  check "the requested download is selected offline" wait_for songId "$id" 20
   check "a downloaded song plays with the network off" sounds 20
   online
 fi
@@ -163,8 +193,8 @@ fi
 if want crashes; then section "crashes and ANRs"
   "$app" do pause >/dev/null 2>&1
   crashes=$(dropbox_since data_app_crash "$since"); anrs=$(dropbox_since data_app_anr "$since")
-  check "no crash of $pkg since $since ($crashes)" test "${crashes:-0}" = 0
-  check "no ANR of $pkg since $since ($anrs)" test "${anrs:-0}" = 0
+  check "no crash of $pkg since $since ($crashes)" test "$crashes" = 0
+  check "no ANR of $pkg since $since ($anrs)" test "$anrs" = 0
   errs=$(run_errors)
   check "no playback errors in the whole run's log ($errs)" test "$errs" -eq 0
   # Which ones: the run's log is gone once the script ends.

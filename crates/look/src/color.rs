@@ -218,6 +218,10 @@ mod tests {
 
     #[test]
     fn colour_math() {
+        for (c, hue, light) in [(0xFFFF_0000, 0.0, 0.2126), (0xFF00_FF00, 120.0, 0.7152), (0xFF00_00FF, 240.0, 0.0722)] {
+            assert_eq!(color_to_hsl(c), [hue, 1.0, 0.5]);
+            assert!((luminance(c) - light).abs() < 1e-6);
+        }
         for &c in &[0xFF12_3456u32, 0xFFFF_0000, 0xFF00_FF00, 0xFF00_00FF, 0xFFFF_FFFF, 0xFF00_0000, 0xFFC0_B090, 0xFF7F_7F80] {
             assert_eq!(hsl_to_color(color_to_hsl(c)), c, "{c:08x}");
         }

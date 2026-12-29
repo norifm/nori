@@ -566,6 +566,8 @@ private fun ValueField(name: String, shown: String, unit: String, enabled: Boole
             fontFeatureSettings = "tnum",
         )
         if (editing) {
+            // The value includes the selection made when editing starts.
+            @Suppress("DEPRECATION")
             androidx.compose.foundation.text.BasicTextField(
                 text, { text = it },
                 Modifier.weight(1f).focusRequester(focus).keyboardOnSelect().onFocusChanged { f ->

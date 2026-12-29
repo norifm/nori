@@ -100,11 +100,16 @@ mod tests {
     /// A band's mark as Kotlin reads it: `BandMark.entries[ordinal]`.
     #[test]
     fn band_marks_are_ordinals() {
-        let entries = [BandMark::None, BandMark::Left, BandMark::Right, BandMark::LowShelf, BandMark::HighShelf, BandMark::NoGain];
-        for kind in 0..8 {
-            for channel in 0..3 {
-                assert_eq!(entries[band_mark(kind, channel) as usize], nori_core::settings::band_mark(kind, channel), "{kind} {channel}");
-            }
+        use nori_player::types::EqKind;
+        use BandMark::{HighShelf, Left, LowShelf, NoGain, None, Right};
+        let entries = [None, Left, Right, LowShelf, HighShelf, NoGain];
+        for (kind, both) in [
+            (EqKind::Peaking, None), (EqKind::LowShelf, LowShelf), (EqKind::HighShelf, HighShelf),
+            (EqKind::LowPass, NoGain), (EqKind::HighPass, NoGain), (EqKind::BandPass, NoGain), (EqKind::Notch, NoGain), (EqKind::AllPass, NoGain),
+            (EqKind::LowShelfSlope, LowShelf), (EqKind::HighShelfSlope, HighShelf),
+        ] {
+            let marks = [0, 1, 2].map(|channel| entries[band_mark(kind as i32, channel) as usize]);
+            assert_eq!(marks, [both, Left, Right], "{kind:?}");
         }
     }
 

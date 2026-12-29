@@ -4512,10 +4512,11 @@ mod tests {
         // Another layout is fitted to the correction again, not stretched from the ten sliders.
         let p = StoredPrefs::default().with_sound(s.clone());
         let l = set_by_name(&p, "eqLayout", "31").unwrap().prefs;
-        let t: Vec<f64> = s.eq_graphic_target.iter().map(|v| *v as f64).collect();
-        let fitted = nori_player::graphic::fit_target(&t, 31, 12.0).unwrap();
-        assert_eq!(l.eq_graphic, fitted.sliders.iter().map(|v| *v as f32).collect::<Vec<_>>());
+        assert_eq!(l.eq_graphic.len(), 31);
         assert_eq!(l.eq_graphic_target, s.eq_graphic_target);
+        let fitted = crate::dsp::graphic_follow(l.eq_graphic, l.eq_graphic_target).unwrap();
+        let stretched = crate::dsp::graphic_follow(relayout_graphic(&s.eq_graphic, 31), s.eq_graphic_target.clone()).unwrap();
+        assert!(fitted.rms_db < stretched.rms_db, "refitted {fitted:?}, stretched {stretched:?}");
         // Moved by hand, a preset or a reset: the correction is gone.
         assert!(set_graphic(s.clone(), 0, 1.0).eq_graphic_target.is_empty());
         assert!(eq_reset_bands(s.clone()).eq_graphic_target.is_empty());

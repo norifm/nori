@@ -86,10 +86,10 @@ await ask(host, "play", JSON.stringify(songs), 0, false, "", "");
 await until(host, async () => { const n = JSON.parse(await window.ask("now")); return n.queue?.length === 4 || n.index === 0 && n.positionMs > 300 && n.state === "Playing"; });
 step("the host plays");
 if (scene === "mix") {
-  // Planned once both songs are measured.
+  // The plan can arrive late. Check for the mix itself once the guest joins.
   await until(host, async () => { const t = JSON.parse(await window.ask("now"))?.transition; return t && !["Gapless", "EqualPowerFade"].includes(t.kind); }).catch(() => {});
   report.plan = (await json(host, "now")).transition;
-  step("planned");
+  step(report.plan ? "planned" : "waiting for a plan");
 }
 await ask(host, "seek", scene === "mix" ? 60000 : 20000);
 await sleep(1500);
@@ -137,9 +137,11 @@ const part = (name, settleS = 0, stops = 0) => (step(name), parts.push({ name, a
 part("before", 4);
 if (scene === "mix") {
   // The host's own change of song.
-  await until(host, async () => JSON.parse(await window.ask("now")).mixing, undefined, 30000).catch(() => {});
+  const started = await until(host, async () => JSON.parse(await window.ask("now")).mixing).then(() => true, () => false);
+  expect(started, "the host started mixing");
   part("mix");
-  await until(host, async () => { const n = JSON.parse(await window.ask("now")); return n.index === 1 && !n.mixing; }, undefined, 25000).catch(() => {});
+  const finished = await until(host, async () => { const n = JSON.parse(await window.ask("now")); return n.index === 1 && !n.mixing; }, undefined, 25000).then(() => true, () => false);
+  expect(finished, "the second song played on after the mix");
   part("after");
   await sleep(6000);
   await ask(host, "seek", 50000);
@@ -152,14 +154,14 @@ if (scene === "mix") {
 } else {
   await sleep(6000);
   const there = (await json(desk, "devices", "{}")).me;
-  const plays = (page) => until(page, async () => { const n = JSON.parse(await window.ask("now")); return n?.state === "Playing" && !n.device; }).catch(() => {});
+  const plays = (page) => until(page, async () => { const n = JSON.parse(await window.ask("now")); return n?.state === "Playing" && !n.device; }).then(() => true, () => false);
   part("moved", 2);
   await ask(host, "pick", there);
-  await plays(desk);
+  expect(await plays(desk), "the jam moved to the other browser");
   await sleep(9000);
   part("back", 2);
   await ask(host, "pick", "");
-  await plays(host);
+  expect(await plays(host), "the jam moved back");
   await sleep(9000);
 }
 const ended = wall();
@@ -172,8 +174,9 @@ const lines = [];
 // Short enough that a correction gliding a few ms a second still sounds alike.
 const HEARD_MS = 250;
 for (let t = pressed; t < ended - 1500; t += 250) {
-  // Beside whichever of the host's browsers plays the music.
-  const m = [h, d].filter(Boolean).map((r) => beside(r, g, t, HEARD_MS)).sort((a, b) => b.host - a.host)[0];
+  // Compare with the intended device. Picking the louder one would accept a failed transfer.
+  const moved = parts.findLast((p) => p.at <= t)?.name === "moved";
+  const m = beside(moved ? d : h, g, t, HEARD_MS);
   lines.push({ at: t, s: (t - pressed) / 1000, ...m, along: m.like > 0.5 });
 }
 // Its first music is known as the page writes it, a little before it is heard.

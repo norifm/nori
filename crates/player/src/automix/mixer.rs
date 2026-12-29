@@ -2682,22 +2682,31 @@ mod tests {
         assert!(rms(&y[95_000..95_900]) < 0.01, "a fade to the end goes to nothing");
     }
 
-    /// The outgoing gain heard through fades of 10 ms and of none, starting off the run grid: near the
-    /// exact curve, flat up to the fade's start, and a fade with no length is a step.
+    /// Both decks follow an equal-power fade even when it starts between runs.
+    /// A zero-length fade switches decks on the frame after its start.
     #[test]
     fn fade_runs_follow_curves() {
         for (start_ms, end_ms) in [(7, 17), (10, 10)] {
             let mut p = plan();
             p.duration_ms = 30;
             (p.out_fade_start_ms, p.out_fade_end_ms, p.in_fade_start_ms, p.in_fade_end_ms) = (start_ms, end_ms, start_ms, end_ms);
-            // Half scale, under the mix's ceiling.
+            // Isolate each deck below the limiter and compare to a quarter circle.
             let (halves, zeros) = (vec![0.5f32; 1440], vec![0f32; 1440]);
-            let y = mix(&p, &halves, &zeros);
-            let span = Span { start: (start_ms * 48) as u64, end: (end_ms * 48) as u64 };
-            let worst = y.iter().enumerate().map(|(k, v)| (2.0 * *v as f64 - fade(p.fade_curve, span.progress(k as u64), true)).abs()).fold(0.0, f64::max);
-            assert!(worst < 1.5e-3, "{start_ms}-{end_ms} ms: {worst} off the curve");
-            assert!(y[..=span.start as usize].iter().all(|v| *v == 0.5), "{start_ms}-{end_ms} ms: full until the fade starts");
-            assert!(y[span.end.max(span.start + 1) as usize..].iter().all(|v| *v == 0.0), "{start_ms}-{end_ms} ms: gone once it ends");
+            let out = mix(&p, &halves, &zeros);
+            let inc = mix(&p, &zeros, &halves);
+            assert_eq!((out.len(), inc.len()), (1440, 1440));
+            let (start, end) = (start_ms as usize * 48, end_ms as usize * 48);
+            for (k, (&a, &b)) in out.iter().zip(&inc).enumerate() {
+                if k <= start {
+                    assert_eq!((a, b), (0.5, 0.0), "before {start_ms}-{end_ms} ms at frame {k}");
+                } else if k >= end {
+                    assert_eq!((a, b), (0.0, 0.5), "after {start_ms}-{end_ms} ms at frame {k}");
+                } else {
+                    let angle = std::f64::consts::FRAC_PI_2 * (k - start) as f64 / (end - start) as f64;
+                    assert!((2.0 * f64::from(a) - angle.cos()).abs() < 1.5e-3, "outgoing at frame {k}: {a}");
+                    assert!((2.0 * f64::from(b) - angle.sin()).abs() < 1.5e-3, "incoming at frame {k}: {b}");
+                }
+            }
         }
     }
 
@@ -2739,19 +2748,7 @@ mod tests {
         p.duration_ms = 2;
         (p.out_fade_start_ms, p.out_fade_end_ms, p.in_fade_start_ms, p.in_fade_end_ms) = (0, 2, 0, 2);
         let mut m = Mixer::new(44100, 2);
-        m.configure(&p);
-        let mut want = Vec::new();
-        let mut run = FadeRun::default();
-        for k in 0..m.len {
-            if !(run.start..run.end).contains(&k) {
-                run = m.fade_run(k);
-            }
-            let t = (k - run.start) as f64 / (run.end - run.start) as f64;
-            let get = |g: fn(&Fades) -> f64| g(&run.from) + (g(&run.to) - g(&run.from)) * t;
-            let v = i16::from_f64((0.0 * get(|f| f.out) + 132.0 * get(|f| f.inc)) * get(|f| f.held));
-            want.extend([v, v]);
-        }
-        assert_eq!(want[83 * 2], 125, "124.5 rounds up");
+        let mut reference = None;
         for splits in [&[88][..], &[64, 1, 22, 1], &[65, 23], &[87, 1]] {
             m.configure(&p);
             let mut got: Vec<i16> = Vec::new();
@@ -2763,11 +2760,23 @@ mod tests {
                 assert_eq!(out[n * 2], 0, "the odd sample is left alone");
                 got.extend(&out[..n * 2]);
             }
-            assert_eq!(got, want, "splits {splits:?}");
+            // The ideal ramp rises 1.5 units per frame. Either neighbor is within
+            // half a unit at a tie, but frame 83 catches division replaced by a reciprocal.
+            assert_eq!(got.len(), 88 * 2);
+            for (k, &[left, right]) in got.as_chunks::<2>().0.iter().enumerate() {
+                assert_eq!(left, right);
+                assert!((2 * i32::from(left) - 3 * k as i32).abs() <= 1, "frame {k}: {left}");
+            }
+            assert_eq!(got[83 * 2], 125, "124.5 rounds up");
+            assert_eq!(&got, reference.get_or_insert_with(|| got.clone()), "splits {splits:?}");
             m.configure(&p);
-            let mut bytes = vec![0u8; 88 * 4];
-            m.process_bytes(&mut bytes, &[132i16; 176].iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>(), Encoding::Pcm16);
-            assert_eq!(bytes, want.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>());
+            let mut bytes = Vec::new();
+            for &n in splits {
+                let mut out = vec![0u8; n * 4];
+                m.process_bytes(&mut out, &132i16.to_le_bytes().repeat(n * 2), Encoding::Pcm16);
+                bytes.extend(out);
+            }
+            assert_eq!(bytes, got.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>(), "PCM bytes, splits {splits:?}");
         }
     }
 
@@ -3848,17 +3857,18 @@ mod tests {
     fn mid_dip_is_a_half_sine_on_the_named_decks() {
         let zeros = vec![0f32; 48000];
         let tone = sine(1_000.0, 48000);
-        for (outgoing, incoming, on_outgoing) in [(false, true, false), (true, false, true), (true, true, false)] {
-            let mut p = plan();
-            // One deck at full level throughout.
-            let ms = if on_outgoing { 1000 } else { 0 };
-            (p.out_fade_start_ms, p.out_fade_end_ms, p.in_fade_start_ms, p.in_fade_end_ms) = (ms, ms, ms, ms);
-            p.mid_dip = Some(MidDip { window: Window { start_ms: 0, end_ms: 1000 }, db: -6.0, hz: 1_000.0, outgoing, incoming });
-            let y = if on_outgoing { mix(&p, &tone, &zeros) } else { mix(&p, &zeros, &tone) };
-            let db = |a: usize, b: usize| 20.0 * (rms(&y[a..b]) / rms(&tone[a..b])).log10();
-            let dipped = if (on_outgoing && outgoing) || (!on_outgoing && incoming) { -6.0 } else { 0.0 };
-            assert!((db(22800, 25200) - dipped).abs() < 0.3, "{outgoing} {incoming}: {:.2} dB in the middle", db(22800, 25200));
-            assert!(db(0, 240).abs() < 0.2 && db(47760, 48000).abs() < 0.2, "{outgoing} {incoming}: none at the ends");
+        for (outgoing, incoming) in [(false, true), (true, false), (true, true)] {
+            // Listen to each deck alone, including the one meant to stay untouched.
+            for (ms, out, inc, affected) in [(1000, &tone, &zeros, outgoing), (0, &zeros, &tone, incoming)] {
+                let mut p = plan();
+                (p.out_fade_start_ms, p.out_fade_end_ms, p.in_fade_start_ms, p.in_fade_end_ms) = (ms, ms, ms, ms);
+                p.mid_dip = Some(MidDip { window: Window { start_ms: 0, end_ms: 1000 }, db: -6.0, hz: 1_000.0, outgoing, incoming });
+                let y = mix(&p, out, inc);
+                let db = |a: usize, b: usize| 20.0 * (rms(&y[a..b]) / rms(&tone[a..b])).log10();
+                let expected = if affected { -6.0 } else { 0.0 };
+                assert!((db(22800, 25200) - expected).abs() < 0.3, "out={outgoing}, in={incoming}, switch at {ms} ms: {:.2} dB in the middle", db(22800, 25200));
+                assert!(db(0, 240).abs() < 0.2 && db(47760, 48000).abs() < 0.2, "out={outgoing}, in={incoming}, switch at {ms} ms: none at the ends");
+            }
         }
     }
 
