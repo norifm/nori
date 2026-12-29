@@ -78,7 +78,7 @@ impl Client {
 }
 
 fn song(id: &str) -> Song {
-    Song { id: id.into(), title: id.to_uppercase(), is_external: id.starts_with("ext-"), ..Default::default() }
+    Song { id: id.into(), title: id.to_uppercase(), is_external: id == "ext-1", ..Default::default() }
 }
 
 /// A profile whose queue is songs a to e, playing c.
@@ -269,6 +269,21 @@ fn the_session_reads_the_player_and_library_and_controls_through_the_client() {
     allowed.plugins.turn(ID.into(), true);
     allowed.act("add-provider");
     assert_eq!(allowed.client.said("add-provider"), ["Ok(())"], "the user's switch lets autofill add them");
+}
+
+#[test]
+fn a_provider_id_without_is_external_still_needs_remote_autofill() {
+    // octo-fiesta can return an ext- song without isExternal alongside library tracks.
+    let r = Rig::on("plugins-session-mixed");
+    r.act("add-mixed");
+    assert_eq!(r.client.said("add-mixed"), ["Err(\"Refused\")"]);
+    assert!(r.client.controls.lock().unwrap().is_empty());
+
+    let allowed = Rig::new("plugins-session-mixed-allowed", Client { allows_provider_songs: true, ..Default::default() }, Web::default());
+    allowed.plugins.turn(ID.into(), true);
+    allowed.act("add-mixed");
+    assert_eq!(allowed.client.said("add-mixed"), ["Ok(())"]);
+    assert_eq!(*allowed.client.controls.lock().unwrap(), [Control::Add { songs: vec![song("a"), song("ext-deezer-song-7")], next: false }]);
 }
 
 /// A search typed over while the account's server answers one of its calls: the plugin asks no more of it, and

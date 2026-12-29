@@ -309,7 +309,7 @@ impl s::Host for Host {
             return Err(error(t::ErrorKind::Refused, "playback.control"));
         }
         let songs = self.library()?.songs(&ids)?;
-        if songs.iter().any(|s| s.is_external) && !matches!(self.side.stored("autoFillRemote"), Some(crate::Value::Switch(true))) {
+        if songs.iter().any(Song::is_provider) && !matches!(self.side.stored("autoFillRemote"), Some(crate::Value::Switch(true))) {
             return Err(error(t::ErrorKind::Refused, "provider songs need the autofill switch that allows them"));
         }
         self.side.control(Control::Add { songs, next });

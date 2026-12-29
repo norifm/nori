@@ -40,6 +40,7 @@ pub fn action(id: &str) -> bool {
         "queue" => say(id, session::queue(1, 5).into_iter().map(|s| s.title).collect::<Vec<_>>().join(",")),
         "add" => say(id, format!("{:?}", session::add(&["a".into(), "b".into()], true).map_err(|e| kind(&e)))),
         "add-provider" => say(id, format!("{:?}", session::add(&["ext-1".into()], false).map_err(|e| kind(&e)))),
+        "add-mixed" => say(id, format!("{:?}", session::add(&["a".into(), "ext-deezer-song-7".into()], false).map_err(|e| kind(&e)))),
         "next" => session::next(),
         "search" => {
             let found = session::search("blue", 5).map(|items| items.into_iter().filter_map(|i| if let Item::Song(s) = i { Some(s.title) } else { None }).collect::<Vec<_>>());
