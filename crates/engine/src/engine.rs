@@ -1063,6 +1063,8 @@ struct OffloadRecord {
 struct Told {
     /// The song, by index and id (a new queue can put another song at the same index).
     heard: Option<(usize, ItemKey)>,
+    /// The entry last reported, even if a duplicate took its index during an edit.
+    heard_seq: Option<u64>,
     /// The audible song whose [`Status::file_quality`] has already been published (avoids cloning per burst).
     quality_for: Option<(usize, ItemKey)>,
     /// [`Worker::taken`] when the queue last changed.
@@ -3588,14 +3590,14 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         }
     }
 
-    /// Whether song `i` (with `id`) is another than the one last reported. A new queue can put another
-    /// song at the same index: it is that song once a jump was taken since, not while the one heard plays
-    /// on (a queue about to be left with a jump, or one whose song left it).
+    /// An edit can put another entry of the same song at the same index. The old one
+    /// plays on until we jump to the replacement or park there while paused.
     fn other(&self, i: usize, id: Option<&ItemKey>) -> bool {
+        let replaced = || self.told.heard_seq != self.seqs.get(i).copied();
         match &self.told.heard {
             Some((h, heard_id)) if *h == i => match id {
-                Some(id) => id != heard_id,
-                None => self.taken != self.told.edited && self.p.queue.read(|q| q.ids().get(i).is_none_or(|s| s != heard_id)),
+                Some(id) => replaced() || id != heard_id,
+                None => self.taken != self.told.edited && (replaced() || self.p.queue.read(|q| q.ids().get(i) != Some(heard_id))),
             },
             _ => true,
         }
@@ -3902,6 +3904,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
 
     fn say_song(&mut self, i: usize, looped: bool) {
         let (id, jumps, seq) = (self.told.heard.as_ref().map(|h| h.1.clone()).unwrap_or_default(), self.made(), self.seqs.get(i).copied());
+        self.told.heard_seq = seq;
         (self.events)(if looped { Event::Looped { index: i, seq, id, jumps } } else { Event::Song { index: i, seq, id, jumps } });
     }
 
