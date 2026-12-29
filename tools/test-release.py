@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Test notes, artifact handoff and checksums without publishing or calling the API."""
 import base64
+import configparser
 from contextlib import chdir
 import hashlib
 import io
@@ -423,10 +424,12 @@ class EmulatedSandbox(unittest.TestCase):
 class MacCrossBuild(unittest.TestCase):
     def setUp(self):
         self.builder = runpy.run_path(str(ROOT / "tools/host-release/build.py"))
+        self.notice = self.enterContext(patch("sys.stdout", new_callable=io.StringIO))
 
     def test_noninteractive_build_requires_acknowledgment(self):
-        with patch("sys.stdin.isatty", return_value=False), self.assertRaises(SystemExit):
+        with patch("sys.stdin.isatty", return_value=False), self.assertRaisesRegex(SystemExit, "--allow-untested-macos"):
             self.builder["confirm_cross_tests"](False)
+        self.assertIn("cannot run Mac rendering tests", self.notice.getvalue())
 
     def test_confirmation_accepts_only_yes(self):
         for answer in ("n", "", "yes", "y", "Y"):
@@ -453,16 +456,19 @@ class DesktopUpdates(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             suffixes = ["windows-x86_64-setup.exe", "macos-aarch64.dmg", "macos-x86_64.dmg", "linux-aarch64.AppImage", "linux-x86_64.AppImage"]
-            for suffix in suffixes:
-                (root / f"nori-desktop-{VERSION}-{suffix}").write_bytes(b"fixture")
+            artifacts = {f"nori-desktop-{VERSION}-{s}": s.encode() for s in suffixes}
+            for name, data in artifacts.items():
+                (root / name).write_bytes(data)
             subprocess.run([ROOT / "tools/host-release/sign-update.sh", root], env=env, check=True)
             signatures = list(root.glob("*.sig"))
-            self.assertEqual(len(signatures), len(suffixes))
+            self.assertCountEqual([sig.name for sig in signatures], [name + ".sig" for name in artifacts])
             (root / "public.der").write_bytes(public)
             for sig in signatures:
                 name = sig.name.removesuffix(".sig")
                 manifest = root / "manifest"
-                manifest.write_bytes(f"{hashlib.sha256(b'fixture').hexdigest()}  {name}\n".encode())
+                self.assertEqual((root / name).read_bytes(), artifacts[name])
+                digest = hashlib.sha256(artifacts[name]).hexdigest()
+                manifest.write_bytes(f"{digest}  {name}\n".encode())
                 subprocess.run(["openssl", "pkeyutl", "-verify", "-rawin", "-pubin", "-keyform", "DER", "-inkey", root / "public.der",
                                 "-in", manifest, "-sigfile", sig], check=True, stdout=subprocess.DEVNULL)
 
@@ -616,13 +622,31 @@ class FlatpakPackaging(unittest.TestCase):
             self.assertIn("path: /checkout\n", local)
             self.assertIn("- /checkout/sources.json\n", local)
 
+    def test_appimage_metadata_names_the_launcher_and_uses_the_bundled_icon(self):
+        linux = runpy.run_path(str(ROOT / "tools/host-release/linux.py"))
+        app_id = self.flatpak["APP_ID"]
+        self.assertEqual(linux["APP_ID"], app_id)
+        desktop = ROOT / "packaging/linux" / f"{app_id}.desktop"
+        metainfo = desktop.with_suffix(".metainfo.xml")
+        with tempfile.TemporaryDirectory() as temporary:
+            app = Path(temporary)
+            linux["install_appimage_metadata"](app, desktop, metainfo)
+            launcher = configparser.ConfigParser(interpolation=None)
+            launcher.read(app / desktop.name)
+            self.assertEqual(launcher["Desktop Entry"]["Icon"], "nori")
+            self.assertEqual((app / "usr/share/metainfo" / metainfo.name).read_bytes(), metainfo.read_bytes())
+            broken = app / "broken.xml"
+            broken.write_text(metainfo.read_text().replace(desktop.name, "missing.desktop"))
+            other = app / "other"
+            other.mkdir()
+            with self.assertRaises(ValueError):
+                linux["install_appimage_metadata"](other, desktop, broken)
+
     def test_app_id_and_generated_files_stay_in_sync(self):
         app_id = self.flatpak["APP_ID"]
         self.assertEqual(app_id, "fm.nori.nori")
         self.assertIn(f'const APP_ID: &str = "{app_id}";', (ROOT / "crates/desktop/src/main.rs").read_text())
-        self.assertIn(f'APP_ID = "{app_id}"', (ROOT / "tools/host-release/linux.py").read_text())
         self.assertIn(f"Icon={app_id}", (ROOT / "packaging/linux" / f"{app_id}.desktop").read_text())
-        self.assertIn(f"<id>{app_id}</id>", (ROOT / "packaging/linux" / f"{app_id}.metainfo.xml").read_text())
         self.assertIn(f"id: {app_id}", (ROOT / "packaging/flatpak" / f"{app_id}.yml").read_text())
         self.assertTrue(self.flatpak["sync_metainfo"](ROOT / "CHANGELOG.md", ROOT / "packaging/linux" / f"{app_id}.metainfo.xml", check=True))
         self.assertEqual((ROOT / "packaging/flatpak/cargo-sources.json").read_text(), self.flatpak["render_cargo_sources"](ROOT / "Cargo.lock"))
@@ -644,11 +668,19 @@ class FlatpakPackaging(unittest.TestCase):
                 fcntl.flock(lock, fcntl.LOCK_EX)
                 with self.assertRaisesRegex(SystemExit, "Quit nori"):
                     migrate(apps)
-            with patch.object(shutil, "copytree", side_effect=OSError("disk full")):
+            def partial_copy(source, destination, **kwargs):
+                destination.mkdir()
+                shutil.copyfile(source / "nori.db", destination / "nori.db")
+                raise OSError("disk full")
+
+            with patch.object(shutil, "copytree", side_effect=partial_copy):
                 with self.assertRaisesRegex(OSError, "disk full"):
                     migrate(apps)
             self.assertFalse(list(new.iterdir()))
-            migrate(apps)
+            self.assertEqual(list(new.parent.iterdir()), [new])
+            with patch("sys.stdout", new_callable=io.StringIO) as log:
+                migrate(apps)
+            self.assertIn(str(new), log.getvalue())
             for name in ("nori", "nori-terminal"):
                 self.assertEqual((new / name / "nori.db").read_text(), name)
                 self.assertEqual((new / name / "music/song").read_bytes(), b"offline")

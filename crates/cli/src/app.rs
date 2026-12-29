@@ -4088,6 +4088,7 @@ impl App {
 
     fn take(&mut self, msg: Msg) {
         match msg {
+            #[cfg(unix)]
             Msg::HungUp => self.quit = true,
             Msg::Key(k) => self.key(k),
             Msg::Mouse(m, at) => self.mouse_event(m, at),
