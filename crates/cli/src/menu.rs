@@ -129,6 +129,11 @@ impl App {
         let lyrics = self.lyrics.found().is_some_and(|l| !l.pick.lyrics.lines.is_empty()) && self.song.as_ref().is_some_and(|s| nori_core::Keyed::key(s) == nori_core::Keyed::key(song));
         let r = &self.rules;
         let items = nori_core::menus::song_menu(song.clone(), starred, self.excluded.contains(&nori_core::Keyed::key(song)), download, player, lyrics, r.stars, r.account, r.shares, r.playlists, r.downloads, r.radio, self.guest(), page);
+        let items = if player && self.local_player().is_some_and(|c| c.original_available(nori_core::Keyed::key(song))) {
+            nori_core::menus::offer_original(items)
+        } else {
+            items
+        };
         // The lines most used first and the rest under More, each in the core's order.
         let (folded, shown): (Vec<_>, Vec<_>) = items.into_iter().filter(|i| offered(&i.action) && i.enabled).partition(|i| i.more);
         let act = |i: nori_core::menus::SongMenuItem| MenuLine::Act(MenuAct::Song(i.action));
@@ -285,10 +290,20 @@ impl App {
         self.cmds.push(Cmd::EditPlaylist { playlist, change: nori_host::session::PlaylistChange::Edit { songs, index: at as u32, edit: e }, said });
     }
 
+    fn local_player(&self) -> Option<std::sync::Arc<nori_core::client::Client>> {
+        if self.guest() || self.devices.active.is_some() || self.devices.cast.is_some() { return None }
+        self.client.upgrade()
+    }
+
     fn song_act(&mut self, a: SongAction, s: Song) {
         match a {
             SongAction::Favourite { .. } => self.star_song(s),
             SongAction::PlayNext => self.cmds.push(Cmd::Enqueue(vec![s], true)),
+            SongAction::PlayOriginal => {
+                if let Some(index) = self.local_player().and_then(|c| c.play_original(nori_core::Keyed::key(&s))) {
+                    self.cmds.push(Cmd::Jump(index as usize));
+                }
+            }
             SongAction::AddToQueue => self.cmds.push(Cmd::Enqueue(vec![s], false)),
             SongAction::AddToPlaylist => self.pick_playlist(vec![s]),
             SongAction::RemoveDownload => self.ask_remove(vec![nori_core::Keyed::key(&s)]),

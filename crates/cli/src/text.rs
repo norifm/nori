@@ -1903,6 +1903,7 @@ pub fn song_action(a: &nori_core::menus::SongAction) -> String {
         SongAction::Favourite { on: true } => tr("Add to favorites").into(),
         SongAction::Favourite { on: false } => tr("Remove from favorites").into(),
         SongAction::PlayNext => tr("Play next").into(),
+        SongAction::PlayOriginal => tr("Play original").into(),
         SongAction::AddToQueue => tr("Add to queue").into(),
         SongAction::AddToPlaylist => tr("Add to playlist").into(),
         SongAction::RemoveDownload => tr("Remove download").into(),

@@ -3986,6 +3986,44 @@ fn page_heads_offer_what_the_core_says() {
     assert!(matches!(a.selected(), Some(Item::Album(al)) if al.id == "a1"));
 }
 
+#[test]
+fn the_player_menu_restarts_the_same_queue_entry_with_its_original_recording() {
+    use crate::menu::{MenuAct, MenuLine};
+    let mut a = app();
+    let c = client(&a, AGREED);
+    a.client = std::sync::Arc::downgrade(&c);
+    let mut track = song("1", "Glass Harbour", 200);
+    track.source = Some("library".into());
+    let id = nori_core::Keyed::key(&track);
+    let queue = vec![id.clone(), nori_core::ItemKey::own("1"), id.clone()];
+    a.shared.set(queue.clone(), Some(2), false, None);
+    a.song = Some(track);
+    a.full = true;
+    key(&mut a, KeyCode::Char('m'));
+    let plain = draw(&mut a, 120, 40);
+    dump("original-before", &plain);
+    assert!(!plain.contains("Play original"));
+    key(&mut a, KeyCode::Esc);
+
+    c.recording_opened(&id, true);
+    a.devices.active = Some(("other".into(), "Other device".into()));
+    key(&mut a, KeyCode::Char('m'));
+    assert!(!draw(&mut a, 120, 40).contains("Play original"));
+    key(&mut a, KeyCode::Esc);
+    a.devices.active = None;
+    key(&mut a, KeyCode::Char('m'));
+    let alternate = draw(&mut a, 120, 40);
+    dump("original-after", &alternate);
+    assert!(alternate.contains("Play original"), "{alternate}");
+    let Some(Overlay::Menu { lines, sel, .. }) = &mut a.overlay else { panic!("no player menu") };
+    sel.at = lines.iter().position(|l| *l == MenuLine::Act(MenuAct::Song(nori_core::menus::SongAction::PlayOriginal))).unwrap();
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds.last(), Some(&Cmd::Jump(2)));
+    assert_eq!(a.shared.playlist(|p| p.ids().to_vec()), queue);
+    key(&mut a, KeyCode::Char('m'));
+    assert!(!draw(&mut a, 120, 40).contains("Play original"));
+}
+
 /// The full player's menu has the sleep timer: its choices are the core's, "Off" first while one runs,
 /// and a pick goes to the session.
 #[test]

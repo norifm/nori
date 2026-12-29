@@ -281,7 +281,8 @@ export struct Credits {
 // A line of a song's menu beyond playing it (menus.rs's `song_menu`): 0 its seal, 1 its album, 2 one of
 // its artists (`id` the page), 3 download, 4 radio, 5 play next, 6 add to queue, 7 add to a playlist,
 // 8 remove the download, 9 stop it, 10 add to the library, 11 instant mix, 12 leave out of mixes,
-// 13 share, 14 details, 15 start a jam, 16 the lyrics sheet, 17 the sleep timer. `place`: where it is
+// 13 share, 14 details, 15 start a jam, 16 the lyrics sheet, 17 the sleep timer, 18 remove from playlist,
+// 19 return to mixes, 20/21 move up/down, 22 play the original recording (`id` the item key). `place`: where it is
 // drawn; `enabled`: offered now, else greyed; `filled`: its seal is the filled one (the song is a favorite).
 export struct SongGo {
     title: string,
@@ -5582,6 +5583,7 @@ global SongLines {
         if kind == 18 { return Icons.minus-circle; }
         if kind == 20 { return Icons.nav-arrow-up; }
         if kind == 21 { return Icons.nav-arrow-down; }
+        if kind == 22 { return Icons.play; }
         return Icons.info-circle;
     }
 }
