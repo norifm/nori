@@ -72,8 +72,16 @@ fn open(dir: &Path) -> Result<(), String> {
     sockets.tell(&sync);
     sync.nearby_with(Arc::new(Bonjour));
     let _ = SETTINGS.set(settings);
-    let _ = SYNC.set(sync);
+    install(&SYNC, sync);
     Ok(())
+}
+
+/// The scene may already be active by the time the startup worker gets here.
+/// Publish first so subsequent scene changes also reach this phone.
+fn install(slot: &OnceLock<Arc<Syncing>>, sync: Arc<Syncing>) {
+    if slot.set(sync.clone()).is_ok() {
+        follow_scene(&sync);
+    }
 }
 
 /// The process's sync, once made: a session's remote control reaches my devices through it.
@@ -88,10 +96,20 @@ pub(crate) fn ride(engine: &nori_engine::Engine) {
     }
 }
 
-/// The app came into sight or left it.
-pub(crate) fn shown(on: bool) {
-    if let Some(s) = SYNC.get() {
-        s.foreground(on);
+/// Apply the latest scene even if it changed while sync was opening or reporting back.
+pub(crate) fn shown() {
+    if let Some(sync) = SYNC.get() {
+        follow_scene(sync);
+    }
+}
+
+fn follow_scene(sync: &Syncing) {
+    loop {
+        let visible = crate::session::in_foreground();
+        sync.foreground(visible);
+        if crate::session::in_foreground() == visible {
+            return;
+        }
     }
 }
 
@@ -574,6 +592,51 @@ mod tests {
 
     fn profile(id: &str) -> SavedServer {
         SavedServer { id: id.into(), url: format!("http://127.0.0.1:9/{id}"), user: "u".into(), ..SavedServer::default() }
+    }
+
+    #[test]
+    fn sync_opening_after_the_scene_follows_its_visibility() {
+        use super::{Reach, Settings, SyncState, Syncing, Told};
+        use nori_sync::hub::{grouped, Hub, HubSockets};
+        use std::sync::{Arc, OnceLock};
+
+        let _one = crate::pages::ABI_IN_USE.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = nori_testdir::TempDir::new("ios-sync-launch");
+        let peer_dir = nori_testdir::TempDir::new("ios-sync-peer");
+        let tasks = Arc::new(nori_tasks::Native::simulated("ios-sync-launch", 1_000_000).unwrap());
+        let hub = Hub::on(tasks.clone());
+        let [phone, peer] = [&dir, &peer_dir].map(|dir| {
+            let settings = Settings::new();
+            let mut prefs = settings.open(&nori_host::db_path(dir.path())).unwrap();
+            prefs.sync = true;
+            settings.put(prefs);
+            settings
+        });
+        for sync in grouped(&hub, &tasks, &[&phone, &peer]) {
+            sync.shutdown();
+        }
+        phone.writer.flush();
+
+        // The scene reports its state before the startup worker installs sync.
+        let launch = || {
+            let sockets = HubSockets::new(&hub, Some(tasks.clone()));
+            let told = Arc::new(Told { settings: phone.clone(), data: dir.path().into() });
+            let runs = tasks.clone();
+            let sync = Syncing::new(phone.clone(), sockets.clone(), told, Reach::Phone, Box::new(move || runs.clone()));
+            sockets.tell(&sync);
+            let slot = OnceLock::new();
+            super::install(&slot, sync);
+            tasks.settle();
+            slot.into_inner().unwrap()
+        };
+        crate::session::nori_ios_background();
+        let hidden = launch();
+        assert_eq!(hidden.state(), SyncState::Resting);
+        hidden.shutdown();
+        crate::session::nori_ios_foreground();
+        let visible = launch();
+        assert_eq!(visible.state(), SyncState::Connected);
+        visible.shutdown();
     }
 
     /// Another device removing a profile, then the open session renaming the one it plays: both stay.

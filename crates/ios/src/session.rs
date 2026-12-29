@@ -3,7 +3,6 @@
 use std::collections::VecDeque;
 use std::ffi::{c_char, CStr, CString};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Once, OnceLock};
 
 use nori_core::profiles::CurveNotice;
@@ -124,8 +123,17 @@ static SESSION: Mutex<Option<Arc<Session>>> = Mutex::new(None);
 static MAIL: OnceLock<Mail> = OnceLock::new();
 static OUT: Once = Once::new();
 static HOOK: Mutex<Option<ReportFn>> = Mutex::new(None);
-/// The app is out of sight: a C entry point has nothing to carry it to the session opened next.
-static BACKGROUND: AtomicBool = AtomicBool::new(false);
+/// The scene can change before sync or the playback session has opened.
+static FOREGROUND: Mutex<bool> = Mutex::new(true);
+
+pub(crate) fn in_foreground() -> bool {
+    *FOREGROUND.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn scene_changed(visible: bool) {
+    *FOREGROUND.lock().unwrap_or_else(|e| e.into_inner()) = visible;
+    crate::sync::shown();
+}
 
 fn mail() -> &'static Mail {
     MAIL.get_or_init(|| Mail {
@@ -672,7 +680,7 @@ fn open_saved(
     }
     let profile = saved(&prefs, server_id).ok_or_else(|| "no saved server".to_string())?;
     start(queue, profile)?;
-    if BACKGROUND.load(Ordering::Relaxed) {
+    if !in_foreground() {
         with_session(|s| s.in_sight(false));
     }
     Ok(())
@@ -1001,8 +1009,7 @@ pub extern "C" fn nori_ios_move(from: i32, to: i32) {
 #[no_mangle]
 pub extern "C" fn nori_ios_background() {
     nori_core::door::door(|| {
-        BACKGROUND.store(true, Ordering::Relaxed);
-        crate::sync::shown(false);
+        scene_changed(false);
         with_session(|s| {
             s.keep(QueueMoment::Closing);
             s.in_sight(false);
@@ -1014,8 +1021,7 @@ pub extern "C" fn nori_ios_background() {
 #[no_mangle]
 pub extern "C" fn nori_ios_foreground() {
     nori_core::door::door(|| {
-        BACKGROUND.store(false, Ordering::Relaxed);
-        crate::sync::shown(true);
+        scene_changed(true);
         with_session(|s| s.in_sight(true));
     })
 }
