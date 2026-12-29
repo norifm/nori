@@ -99,6 +99,7 @@
     <string name="listen_now">立即收听</string>
     <string name="library_recently_added">最近添加</string>
     <string name="show_all">显示全部</string>
+    <string name="show_less">收起</string>
     <string name="untitled">无标题</string>
     <string name="player_single">单曲</string>
     <string name="library_your_albums">你的专辑</string>
