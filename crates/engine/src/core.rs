@@ -546,7 +546,7 @@ impl ByteSource for Resolving {
     }
 
     fn enter(&self, url: &str, ms: i64, held: std::ops::Range<u64>) -> Option<crate::Entry> {
-        self.playlist(url)?.enter(ms, held)
+        self.playlist(url).filter(|p| !p.refused.load(Ordering::Relaxed))?.enter(ms, held)
     }
 
     fn network_gone(&self, url: &str) -> bool {
@@ -638,21 +638,23 @@ impl Resolving {
 
     /// The playlist `address` was lately served as.
     fn playlist(&self, address: &str) -> Option<Arc<hls::Playlist>> {
-        self.playlists.lock().iter().find(|(a, _)| a == address).map(|(_, p)| p.clone()).filter(|p| !p.refused.load(Ordering::Relaxed))
+        self.playlists.lock().iter().find(|(a, _)| a == address).map(|(_, p)| p.clone())
     }
 
     /// `address` (served at `served`) from byte `from` in one request, or as its segments when it is an
     /// HLS playlist: one whose path ends in `.m3u8`, read outside the cache, or a body from the start that
     /// begins as a playlist does, whose copy the client's cache then drops.
     fn open_whole(&self, address: &str, served: &str, key: Option<&str>, from: u64, cancel: &crate::source::Cancel) -> Result<crate::source::Body, OpenError> {
-        if let Some(playlist) = self.playlist(address) {
-            return Ok(self.segments(address, playlist, from, cancel));
-        }
+        let refused = match self.playlist(address) {
+            Some(playlist) if !playlist.refused.load(Ordering::Relaxed) => return Ok(self.segments(address, playlist, from, cancel)),
+            previous => previous,
+        };
         let path = served.split(['?', '#']).next().unwrap_or_default();
-        let named = path.ends_with(".m3u8");
+        // The resume byte belongs to the audio. Refresh even an unnamed playlist from its start.
+        let plain = refused.is_some() || path.ends_with(".m3u8");
         // A byte of a segment's own is no byte of a file.
         let asked = if from < APART { from } else { 0 };
-        let body = if named { self.bytes.open_plain(served, 0, cancel) } else { self.bytes.open_cancellable(served, key, asked, cancel) };
+        let body = if plain { self.bytes.open_plain(served, 0, cancel) } else { self.bytes.open_cancellable(served, key, asked, cancel) };
         let body = body.inspect_err(|e| {
             if let OpenError::Status(status) = e {
                 nori_core::alog::info(&format!("a resolved stream returned HTTP {status}"));
@@ -666,10 +668,14 @@ impl Resolving {
         let mut head = Vec::with_capacity(hls::MARK.len());
         let mut reader = body.reader;
         reader.by_ref().take(hls::MARK.len() as u64).read_to_end(&mut head).map_err(|e| OpenError::Failed(e.to_string()))?;
-        if head != hls::MARK && from >= APART {
-            return Err(OpenError::Moved);
-        }
         if head != hls::MARK {
+            if let Some(previous) = &refused {
+                // The provider now serves a file. Its bytes need not line up with the segments.
+                self.playlists.lock().retain(|(_, p)| !Arc::ptr_eq(p, previous));
+            }
+            if from >= APART || (refused.is_some() && from > 0) {
+                return Err(OpenError::Moved);
+            }
             let reader = Box::new(std::io::Cursor::new(head).chain(reader));
             return Ok(crate::source::Body { reader, ..body });
         }
@@ -677,7 +683,7 @@ impl Resolving {
         let mut text = head;
         reader.take(hls::MOST).read_to_end(&mut text).map_err(|e| OpenError::Failed(e.to_string()))?;
         let playlist = hls::Playlist::parse(&String::from_utf8_lossy(&text), served).map_err(|e| OpenError::Refused(format!("Could not play the HLS playlist: {e}")))?;
-        if !named {
+        if !plain {
             // Its text went into the client's cache as the song's; the song is its segments.
             self.bytes.forget(address);
         }
@@ -695,8 +701,8 @@ impl Resolving {
         Ok(self.segments(address, playlist, from, cancel))
     }
 
-    /// `playlist`'s stream from byte `from`. A segment refused on the way forgets the playlist and reports
-    /// the address refused, so the loader's next open resolves a new one.
+    /// `playlist`'s stream from byte `from`. A refused segment marks the playlist for refresh and
+    /// reports the address refused, so the loader's next open resolves a new one.
     fn segments(&self, address: &str, playlist: Arc<hls::Playlist>, from: u64, cancel: &crate::source::Cancel) -> crate::source::Body {
         let (resolver, refused_list, moved, address) = (self.resolver.clone(), playlist.clone(), self.moved.clone(), address.to_string());
         let refused = Box::new(move || {

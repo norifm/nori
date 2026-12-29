@@ -1291,6 +1291,7 @@ fn a_part_refused_on_the_way_is_reported() {
 struct Hls {
     resolved: Mutex<u32>,
     refused: Mutex<Vec<String>>,
+    file_after_refusal: bool,
 }
 
 impl nori_core::providers::ResolveStream for Hls {
@@ -1300,6 +1301,9 @@ impl nori_core::providers::ResolveStream for Hls {
             ("unnamed", name) => (name, ""),
             _ => return None,
         };
+        if self.file_after_refusal && !self.refused.lock().is_empty() {
+            return Some(Ok(format!("https://cdn/{name}/song.mp3")));
+        }
         let mut n = self.resolved.lock();
         *n += 1;
         Some(Ok(format!("https://cdn/{name}/list{ext}?{n}")))
@@ -1366,8 +1370,13 @@ impl Cdn {
         } else {
             return Ok(Body { start: from, len: Some(1000), reader: Box::new(Cursor::new(song_bytes(from, 1000))) });
         };
-        // These servers ignore ranges.
-        Ok(Body { start: 0, len: Some(bytes.len() as u64), reader: Box::new(Cursor::new(bytes)) })
+        let len = Some(bytes.len() as u64);
+        if from >= bytes.len() as u64 {
+            return Err(nori_engine::OpenError::PastEnd { len });
+        }
+        let mut reader = Cursor::new(bytes);
+        reader.set_position(from);
+        Ok(Body { start: from, len, reader: Box::new(reader) })
     }
 }
 
@@ -1454,21 +1463,38 @@ fn a_playlist_cut_off_is_asked_again() {
     assert_eq!(read.recv_timeout(nori_testdir::STUCK).expect("the read ends"), Ok(song_bytes(0, 600)));
 }
 
-/// A segment refused on the way (its URL expired) is an error of the body and reports the address refused;
-/// the next open resolves the address and reads its playlist anew.
-#[test]
-fn a_refused_segment_asks_for_the_playlist_anew() {
+/// The second segment's URL expired after the first 300 bytes of music.
+fn after_refused_segment(address: &str, resolver: Hls) -> (nori_engine::core::Resolving, Arc<Cdn>) {
     let cdn = Arc::new(Cdn::default());
-    let resolver = Arc::new(Hls::default());
+    let resolver = Arc::new(resolver);
     let resolving = nori_engine::core::Resolving::new(cdn.clone(), resolver.clone());
     *cdn.refuse.lock() = Some("https://cdn/song/seg1.mp3?sig=1&k=1".into());
-    let mut body = resolving.open("hls:song", 0).unwrap();
+    let mut body = resolving.open(address, 0).unwrap();
     let mut got = Vec::new();
     assert!(body.reader.read_to_end(&mut got).is_err());
     assert_eq!(got, song_bytes(0, 300), "up to the refused segment");
-    assert_eq!(*resolver.refused.lock(), ["hls:song"]);
-    assert_eq!(read_all(resolving.open("hls:song", 300).unwrap()), song_bytes(300, 600));
-    assert!(cdn.asked.lock().iter().any(|(u, _, _)| u == "https://cdn/song/list.m3u8?2"), "a new playlist");
+    assert_eq!(*resolver.refused.lock(), [address]);
+    (resolving, cdn)
+}
+
+/// The next open reads the playlist from the start even when only its contents identified it as HLS.
+#[test]
+fn a_refused_segment_asks_for_the_playlist_anew() {
+    for (address, fresh) in [("hls:song", "https://cdn/song/list.m3u8?2"), ("unnamed:song", "https://cdn/song/list?2")] {
+        let (resolving, cdn) = after_refused_segment(address, Hls::default());
+        let resumed = resolving.open(address, 300).unwrap();
+        assert!(cdn.asked.lock().contains(&(fresh.to_string(), 0, false)), "a fresh playlist outside the song cache");
+        assert_eq!(read_all(resumed), song_bytes(300, 600));
+    }
+}
+
+#[test]
+fn a_file_replacing_a_refused_playlist_starts_a_new_stream() {
+    let (resolving, _) = after_refused_segment("unnamed:song", Hls { file_after_refusal: true, ..Default::default() });
+    assert!(matches!(resolving.open("unnamed:song", 300), Err(nori_engine::OpenError::Moved)));
+    let file = resolving.open("unnamed:song", 400).unwrap();
+    assert_eq!(file.start, 400, "later opens can ask the file for a range again");
+    assert_eq!(read_all(file), song_bytes(400, 1000));
 }
 
 /// A local profile's song plays from its file on the virtual clock: the card hears the file's tone, and
