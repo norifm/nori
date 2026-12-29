@@ -1020,10 +1020,16 @@ pub(crate) async fn answer_audio(client: &Arc<Client>, key: ItemKey, from: u64, 
     }
     match r.status {
         206 => {
-            let range = header("content-range").unwrap_or_default();
-            let (span, total) = range.trim_start_matches("bytes ").split_once('/').unwrap_or_default();
-            let start = span.split('-').next().and_then(|v| v.parse().ok()).unwrap_or(from);
-            Ok(nori_remote::lan::Audio { bytes: r.body, start, total: total.parse().ok(), content_type })
+            let mut ranges = r.headers.iter().filter(|h| h.name == "content-range");
+            let invalid = NetError::Http { status: 502 };
+            let Some((start, end, total)) = ranges.next().and_then(|h| audio_range(&h.value)) else {
+                return Err(invalid);
+            };
+            let length = end.checked_sub(start).and_then(|n| n.checked_add(1));
+            if ranges.next().is_some() || start != from || end > last || length != Some(r.body.len() as u64) {
+                return Err(invalid);
+            }
+            Ok(nori_remote::lan::Audio { bytes: r.body, start, total, content_type })
         }
         // A server that ignores ranges sends the file from its start: its first part is one, and for the next
         // the whole comes once.
@@ -1036,6 +1042,29 @@ pub(crate) async fn answer_audio(client: &Arc<Client>, key: ItemKey, from: u64, 
         200..=299 => part_of_whole(&client, &id, url, from, last).await,
         status => Err(NetError::Http { status }),
     }
+}
+
+/// A partial response must identify its bytes even when the full length is unknown.
+#[cfg(not(target_arch = "wasm32"))]
+fn audio_range(value: &str) -> Option<(u64, u64, Option<u64>)> {
+    fn number(s: &str) -> Option<u64> {
+        if !s.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        s.parse().ok()
+    }
+    let (unit, range) = value.trim().split_once(' ')?;
+    if !unit.eq_ignore_ascii_case("bytes") {
+        return None;
+    }
+    let (span, total) = range.split_once('/')?;
+    let (start, end) = span.split_once('-')?;
+    let end = number(end)?;
+    let total = if total == "*" { None } else { Some(number(total)?) };
+    if total.is_some_and(|n| n <= end) {
+        return None;
+    }
+    Some((number(start)?, end, total))
 }
 
 /// Whether an answer of `content_type` can be a song.
