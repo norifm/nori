@@ -312,13 +312,21 @@ impl Client {
         if self.plugin_edits() {
             let mut out = Vec::new();
             for p in mine {
-                let kept = self.screen_stored(&Read::PlaylistById { id: p.id.clone() })?;
+                let mut kept = self.read_stored(Read::PlaylistById { id: p.id.clone() })?;
+                // Stale membership could disable the destination or omit a song
+                // removed on another device. Check the full selection on add.
+                if !kept.fresh {
+                    self.core.unread_lists.lock().insert(p.id.clone());
+                    out.extend(edited(p, None));
+                    continue;
+                }
+                if let Some(page) = &mut kept.page { self.preview_edits(page); }
                 let songs = match kept.page {
                     Some(Page::PlaylistPage { v }) if !v.filling && crate::menus::playlist_editable(&v.playlist, &user, playlists) => Some(v.songs),
                     Some(Page::PlaylistPage { v }) if !v.filling => continue,
                     _ => None,
                 };
-                if !kept.fresh || songs.is_none() { self.core.unread_lists.lock().insert(p.id.clone()); }
+                if songs.is_none() { self.core.unread_lists.lock().insert(p.id.clone()); }
                 out.extend(edited(p, songs));
             }
             return Ok(out);

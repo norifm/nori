@@ -881,7 +881,7 @@ impl Core {
         let mut pages = self.kept.lock();
         let revision = self.cache_revision.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
         if let Some(row) = row {
-            let Some(kept) = pages.remove(key) else { return Ok(()) };
+            let kept = pages.remove(key);
             drop(pages);
             drop(c);
             self.edit_kept_playlist(key, kept, row, revision)?;
