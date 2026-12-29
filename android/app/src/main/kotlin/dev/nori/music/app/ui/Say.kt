@@ -239,6 +239,7 @@ class Say(private val r: Resources) {
     val homeRowsTitle: String = r.getString(R.string.settings_home_rows)
     val recentlyAdded: String = r.getString(R.string.library_recently_added)
     val showAll: String = r.getString(R.string.show_all)
+    val showLess: String = r.getString(R.string.show_less)
     private val untitled: String = r.getString(R.string.untitled)
     /** A song's title as shown: Untitled for one that has none (some uploads have a blank one). */
     fun title(t: String): String = t.ifBlank { untitled }
