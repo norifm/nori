@@ -837,6 +837,48 @@ mod tests {
         }
     }
 
+    #[test]
+    fn an_unchanged_device_folder_reads_each_kept_row_once() {
+        use rusqlite::trace::{TraceEvent, TraceEventCodes};
+        static ROWS: AtomicUsize = AtomicUsize::new(0);
+
+        struct Device;
+        impl Files for Device {
+            fn place(&self) -> MusicPlace {
+                MusicPlace::Device
+            }
+
+            fn root(&self) -> &str {
+                "/app/Documents"
+            }
+
+            fn list(&self, _: &[String]) -> Option<Vec<FoundFile>> {
+                Some((0..100).map(|i| FoundFile { path: format!("{}/音楽/{i}.flac", self.root()), size: 1, modified_ms: 1 }).collect())
+            }
+        }
+
+        let c = opened(Path::new(Device.root()), Arc::new(Device));
+        let files = Device.list(&[]).unwrap();
+        {
+            let db = c.core.db.lock();
+            for f in &files {
+                db.execute("INSERT INTO local_files(server, path, size, modified, fingerprint, added, tags) VALUES(sid(), ?1, 1, 1, 1, 1, '{}')", [&f.path]).unwrap();
+            }
+        }
+        // Build the index from saved tags, then trace only the unchanged rescan.
+        assert_eq!(block(scan::scan(&c.core, &Device, &[], |_| {})).unwrap().songs as usize, files.len());
+        c.core.db.lock().trace_v2(TraceEventCodes::SQLITE_TRACE_ROW, Some(|event| {
+            let TraceEvent::Row(stmt) = event else { return };
+            if stmt.sql().contains("FROM local_files") {
+                ROWS.fetch_add(1, Ordering::Relaxed);
+            }
+        }));
+        let size = block(scan::scan(&c.core, &Device, &[], |_| panic!("nothing changed"))).unwrap();
+        c.core.db.lock().trace_v2(TraceEventCodes::empty(), None);
+        assert_eq!(size.songs as usize, files.len());
+        assert_eq!(ROWS.load(Ordering::Relaxed), files.len());
+    }
+
     /// iOS moves the app's folder at each update: no file is read again, and what is known by its folder,
     /// an album without an album artist and a playlist changed in nori, stays what it was. So it does
     /// coming from a version that named them by the whole path.

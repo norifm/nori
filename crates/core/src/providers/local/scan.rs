@@ -107,11 +107,9 @@ pub(super) async fn scan(core: &Core, files: &dyn Files, folders: &[String], mut
         .join("\u{1e}");
     let (known, others_then, lists_unread) = {
         let mut c = core.db.lock();
-        if !files.root().is_empty() {
-            follow_folder(&mut c, files)?;
-        }
+        let known = if files.root().is_empty() { known(&c)? } else { follow_folder(&mut c, files)? };
         let lists_unread: Vec<String> = db::kv_get(&c, LISTS_UNREAD)?.and_then(|l| serde_json::from_str(&l).ok()).unwrap_or_default();
-        (known(&c)?, db::kv_get(&c, OTHERS)?, lists_unread)
+        (known, db::kv_get(&c, OTHERS)?, lists_unread)
     };
     // Only a matching listing without this marker needs the one-time credit check.
     let old_grouping = others_then.as_deref() == Some(others_now.as_str());
@@ -343,7 +341,7 @@ fn text(files: &dyn Files, path: &str) -> Option<String> {
 /// Follows the device's folder where it moved ([`Files::moved`]): its files are kept at their paths of
 /// now, none to be read again. Once, what was named by a whole path takes its id of now
 /// ([`Files::root`]): the seals of albums known by their folder, and the playlists changed in nori.
-fn follow_folder(c: &mut Connection, files: &dyn Files) -> Result<()> {
+fn follow_folder(c: &mut Connection, files: &dyn Files) -> Result<Vec<Known>> {
     let tx = c.transaction()?;
     if db::kv_get(&tx, ROOTED)?.is_none() {
         let sealed = sealed(&tx)?.remove(&(db::ItemKind::Album as i64)).unwrap_or_default();
@@ -365,16 +363,23 @@ fn follow_folder(c: &mut Connection, files: &dyn Files) -> Result<()> {
         db::kv_put(&tx, ROOTED, "1")?;
         db::kv_delete(&tx, OTHERS)?;
     }
-    let moved: Vec<(i64, String)> = known(&tx)?.into_iter().filter_map(|k| Some((k.row, files.moved(&k.path)?))).collect();
-    if !moved.is_empty() {
+    let kept = known(&tx)?;
+    let mut moved = kept.iter().filter_map(|k| Some((k.row, files.moved(&k.path)?))).peekable();
+    if moved.peek().is_none() {
+        tx.commit()?;
+        return Ok(kept);
+    }
+    {
         let mut st = tx.prepare("UPDATE OR REPLACE local_files SET path=?2 WHERE rowid=?1")?;
-        for (row, path) in &moved {
+        for (row, path) in moved {
             st.execute(params![row, path])?;
         }
         db::kv_delete(&tx, OTHERS)?;
     }
     tx.commit()?;
-    Ok(())
+    // A replacement may have removed a conflicting row. Reload only after a move.
+    drop(kept);
+    Ok(known(c)?)
 }
 
 /// `path` as an id is made of it: within the device's folder.
