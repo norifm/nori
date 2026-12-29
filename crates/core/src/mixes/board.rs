@@ -1,5 +1,7 @@
 //! The "For you" row's draws, held per core. Its contents are nori-library's.
 
+use std::collections::HashSet;
+
 use crate::{db, Core, Song};
 use nori_model::Keyed;
 use nori_library::pages::total_seconds;
@@ -130,11 +132,21 @@ impl Core {
         let marks = self.stars.lock().clone();
         let offered = |s: &Song| !s.is_provider() && !(discover && marks.get(crate::client::Starrable::Song, &s.id).unwrap_or(s.starred));
         let random_top = spec.kind == Kind::Top && fallback.is_some();
-        let songs: Vec<Song> = match fallback {
-            Some(random) => random.into_iter().filter(offered).collect(),
+        let songs = match fallback {
+            Some(random) => {
+                // Random songs bypass the indexed pools' exclusion check.
+                let mut seen: HashSet<_> = match self.mix_excluded_songs() {
+                    Ok(excluded) => excluded.into_iter().collect(),
+                    Err(e) => {
+                        crate::alog::info(&format!("mixes: cannot check exclusions for random songs: {e}"));
+                        return MixDraw::Kept;
+                    }
+                };
+                random.into_iter().filter(offered).filter(|s| seen.insert(s.key())).collect()
+            }
             None => {
                 let known = if discover { self.discover_known(&before) } else { Default::default() };
-                let songs: Vec<Song> = draw(|| self.db.lock(), spec.kind, seed as u64, db::now_ms(), &known).into_iter().filter(offered).collect();
+                let songs = distinct(draw(|| self.db.lock(), spec.kind, seed as u64, db::now_ms(), &known).into_iter().filter(offered), Keyed::key);
                 // Empty without history: fall back to random server songs.
                 if songs.is_empty() {
                     return MixDraw::NeedsFallback;
@@ -142,7 +154,7 @@ impl Core {
                 songs
             }
         };
-        let drawn = Drawn { songs: distinct(songs, Keyed::key), period, generation, before, fallback: random_top };
+        let drawn = Drawn { songs, period, generation, before, fallback: random_top };
         self.store_draw(spec.id, drawn)
     }
 
@@ -222,6 +234,27 @@ pub(crate) mod tests {
         let warm = core.mix_warm(100);
         assert_eq!(warm.needs_fallback, ["quick-picks", "rewind", "listen-again"]);
         assert!(!warm.changed);
+    }
+
+    #[test]
+    fn random_mix_songs_respect_exclusions_per_source() {
+        use crate::client::tests::block;
+        let (_dir, group, a, b) = crate::sources::tests::saved_group();
+        a.route("getRandomSongs", r#"{"subsonic-response":{"status":"ok","randomSongs":{"song":[{"id":"1","title":"One","isDir":false}]}}}"#);
+        b.route("getRandomSongs", r#"{"subsonic-response":{"status":"ok","randomSongs":{"song":[{"id":"1","title":"Two","isDir":false}]}}}"#);
+        let key = |source: &str| crate::ItemKey { source: Some(source.into()), id: "1".into() };
+        let rewind = || block(group.mix_songs("rewind".into())).unwrap().iter().map(Keyed::key).collect::<Vec<_>>();
+        group.core.mix_excluded_set(key("a"), true).unwrap();
+        assert_eq!(rewind(), [key("b")]);
+
+        group.core.db.lock().execute_batch("ALTER TABLE mix_excluded RENAME TO unavailable").unwrap();
+        assert!(!block(group.mix_ensure("rewind".into(), true)));
+        assert_eq!(rewind(), [key("b")], "keep the draw while exclusions cannot be checked");
+        group.core.db.lock().execute_batch("ALTER TABLE unavailable RENAME TO mix_excluded").unwrap();
+
+        group.core.mix_excluded_set(key("a"), false).unwrap();
+        assert!(block(group.mix_ensure("rewind".into(), true)));
+        assert_eq!(rewind(), [key("a"), key("b")]);
     }
 
     #[test]

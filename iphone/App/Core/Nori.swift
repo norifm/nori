@@ -162,12 +162,11 @@ final class Nori {
         }
         let killed = UserDefaults.standard.bool(forKey: Nori.leftOutOfSight)
         UserDefaults.standard.set(false, forKey: Nori.leftOutOfSight)
-        let unseen = UIApplication.shared.applicationState == .background
+        // Record a widget or shortcut launch before the scene can come to the front.
+        if UIApplication.shared.applicationState == .background { nori_ios_background() }
         off({
             nori_ios_keep_log(dir, Int32(TimeZone.current.secondsFromGMT() / 60))
             Ask.started(killed: killed).send()
-            // Started for a widget or a shortcut: nothing of it is on screen.
-            if unseen { nori_ios_background() }
             let repaired = takenJSON(nori_ios_repair(dir)) as? [String: Any]
             _ = taken(nori_ios_sync_open(dir))
             let active = takenJSON(nori_ios_active(dir)) as? [String: Any]

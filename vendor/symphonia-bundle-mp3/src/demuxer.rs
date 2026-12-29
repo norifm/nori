@@ -454,8 +454,9 @@ impl<'s> MpaReader<'s> {
                 track.with_delay(lame_tag.enc_delay).with_padding(lame_tag.enc_padding);
             }
 
-            // The base Xing/Info tag may contain the number of MPEG frames.
-            if let Some(num_mpeg_frames) = info_tag.num_frames {
+            // NORI: FFmpeg leaves a zero count until a progressive transcode
+            // finishes. Treat it as unknown or every packet is trimmed away.
+            if let Some(num_mpeg_frames) = info_tag.num_frames.filter(|&n| n != 0) {
                 info!("using xing header for duration");
 
                 // The total number of audio frames including delay and padding frames.

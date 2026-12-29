@@ -160,6 +160,12 @@ fn length(text: &str) -> Option<(f64, f64)> {
 /// `&` as HTML does.
 fn address(line: &str, url: &str) -> String {
     let line = line.replace("&amp;", "&");
+    // A reference starting with // names its own host and inherits only the playlist's scheme.
+    if line.starts_with("//") {
+        if let Some((scheme, _)) = url.split_once(':') {
+            return format!("{scheme}:{line}");
+        }
+    }
     if line.contains("://") {
         return line;
     }
@@ -281,6 +287,8 @@ mod tests {
         let url = "https://cdn.test/a/b/playlist.m3u8?sig=1";
         let cases = [
             ("https://other.test/x.mp3?a=1&amp;b=2", "https://other.test/x.mp3?a=1&b=2"),
+            ("//audio.test:8443/x.mp3?a=1&amp;b=2", "https://audio.test:8443/x.mp3?a=1&b=2"),
+            ("//audio.test/x.mp3?origin=https://radio.test", "https://audio.test/x.mp3?origin=https://radio.test"),
             ("seg0.mp3", "https://cdn.test/a/b/seg0.mp3"),
             ("/root/seg0.mp3", "https://cdn.test/root/seg0.mp3"),
         ];
@@ -288,6 +296,7 @@ mod tests {
             assert_eq!(address(line, url), want, "{line}");
         }
         assert_eq!(address("seg.mp3", "https://cdn.test/p.m3u8"), "https://cdn.test/seg.mp3");
+        assert_eq!(address("//audio.test/init.mp4", "http://cdn.test:8000/p.m3u8"), "http://audio.test/init.mp4");
     }
 
     #[test]

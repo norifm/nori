@@ -18,6 +18,7 @@ mod later;
 mod play;
 #[cfg(feature = "engine")]
 mod stream;
+mod sign_in;
 mod support;
 mod sync;
 
@@ -135,6 +136,9 @@ pub struct Nori {
     search: Arc<nori_core::search::SearchSession>,
     /// The folder a local profile reads, as the page handed it this visit.
     files: Arc<files::WebFiles>,
+    /// A folder selection made during the opening scan must check the index again after it finishes.
+    /// Each profile has its own lock so a slow server cannot hold up the next profile.
+    indexing: std::cell::RefCell<std::rc::Rc<futures_util::lock::Mutex<()>>>,
     /// What the page's plugins add to Home and Search.
     companions: companions::PagePlugins,
     #[cfg(not(feature = "engine"))]
@@ -143,6 +147,8 @@ pub struct Nori {
     ruled: Arc<Ruled>,
     #[cfg(feature = "engine")]
     live: play::Live,
+    /// A sign-in whose code the page is showing, until that page closes.
+    checking: std::cell::RefCell<Option<futures_util::future::AbortHandle>>,
     /// The first run's welcome: where the music is picked and signed in.
     welcome: std::cell::RefCell<nori_core::providers::flow::WelcomeFlow>,
     /// The queue Home offers (`offer::Offered`).
@@ -162,7 +168,7 @@ pub(crate) fn device_name() -> String {
 
 /// Whose servers refuse their login ([`nori_core::browse::ProfileRules::signed_out`]), as the page is told it.
 pub(crate) fn signed_out(rules: &nori_core::browse::ProfileRules) -> Value {
-    json!({ "kind": "signedOut", "profiles": rules.signed_out })
+    json!({ "kind": "signedOut", "profiles": rules.signed_out, "needsAccount": rules.needs_account })
 }
 
 /// Tells the page that the open profile's rules changed.
@@ -219,11 +225,13 @@ impl Nori {
             stored,
             search: nori_core::search::SearchSession::new(),
             files: Arc::default(),
+            indexing: Default::default(),
             companions,
             #[cfg(not(feature = "engine"))]
             client: Default::default(),
             #[cfg(not(feature = "engine"))]
             ruled: Arc::new(Ruled(nori_tasks::OneThread(tell))),
+            checking: Default::default(),
             welcome: Default::default(),
             offered: Default::default(),
             filters: Default::default(),
@@ -840,8 +848,14 @@ impl Nori {
     }
 
     /// Signs in to `url` and keeps the profile, the active one from now on (`providers::log_in`).
-    pub async fn login(&self, url: String, user: String, password: String) -> Result<(), JsValue> {
-        let form = SavedServer { id: nori_core::settings::new_server_id(), name: user.clone(), url, user, password, ..Default::default() };
+    pub async fn login(&self, url: String, user: String, password: String, kind: Option<String>) -> Result<(), JsValue> {
+        use nori_core::settings::ServerKind;
+        let kind = match kind.as_deref() {
+            None | Some("subsonic") => ServerKind::Subsonic,
+            Some("jellyfin") => ServerKind::Jellyfin,
+            Some(_) => return Err(error("unknown server kind")),
+        };
+        let form = SavedServer { id: nori_core::settings::new_server_id(), kind, name: user.clone(), url, user, password, ..Default::default() };
         let profile = nori_core::providers::log_in(&self.kinds(), Arc::new(Fetch(())), &self.app.settings, form, nori_core::settings::SignIn::Added).await.map_err(net_error)?;
         self.enter(profile)
     }
@@ -1208,8 +1222,13 @@ impl Nori {
 
     /// Fills the offline index when the profile (or a merged source) keeps one and it is empty or behind the
     /// server's library (`Client::sync_due`), and reads a library of files again, as the session does. Whether
-    /// it did; not while a server's is being filled already. Files handed meanwhile are still read.
+    /// it did. A second request waits for the current scan before checking what is still due.
     pub async fn sync_index(&self) -> Result<bool, JsValue> {
+        let indexing = self.indexing.borrow().clone();
+        let _scan = indexing.lock().await;
+        if !std::rc::Rc::ptr_eq(&indexing, &self.indexing.borrow()) {
+            return Ok(false);
+        }
         let Some(client) = self.client() else { return Ok(false) };
         if client.syncing() && !client.core().any_rescans() {
             return Ok(false);
@@ -2213,6 +2232,7 @@ impl Nori {
         core.watch_rules(Some(self.ruled.clone()));
         let client = Client::new(core, transport, cover_net);
         client.set_profile(nori_core::net_profile(&profile));
+        client.clone().identify_synced_accounts(self.sync.clone());
         *self.client.borrow_mut() = Some(client);
         Ok(())
     }
@@ -2223,6 +2243,7 @@ impl Nori {
 
     fn leave(&self) {
         *self.client.borrow_mut() = None;
+        self.indexing.replace(Default::default());
         // One profile's answers are not another's.
         self.search.typed(String::new());
     }

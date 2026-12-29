@@ -45,6 +45,7 @@ impl Core {
                 line
             }
             ServerKind::Plugin { id } => format!("plugin {id}"),
+            ServerKind::Jellyfin => "jellyfin".into(),
             ServerKind::Local => "local files".into(),
             ServerKind::Group => "group".into(),
         }

@@ -402,6 +402,10 @@
     <string name="setup_start">開始收聽</string>
     <string name="setup_continue">繼續</string>
     <string name="provider_guest">以訪客身分繼續</string>
+    <string name="profile_kind_jellyfin">Jellyfin</string>
+    <string name="provider_jellyfin_about">Jellyfin 伺服器上的音樂</string>
+    <string name="jellyfin_code_how">在 Jellyfin 中開啟 Quick Connect 並輸入此代碼。</string>
+    <string name="jellyfin_hint">使用 Quick Connect 時，使用者名稱和密碼留空。</string>
     <string name="provider_subsonic_about">Navidrome 等伺服器</string>
     <string name="provider_local_about">此裝置上的音樂</string>
     <string name="profile_kind_plugin_no_user">未登入</string>

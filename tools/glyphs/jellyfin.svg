@@ -1,0 +1,5 @@
+<!-- Jellyfin Project, CC BY-SA 4.0. Flat icon scaled to nori's 24-unit grid.
+     https://github.com/jellyfin/jellyfin-ux/tree/master/logos/SVG -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+    <path fill="currentColor" d="M8.73 15.66C8.29 14.79 11.12 9.66 12 9.66C12.88 9.66 15.7 14.8 15.27 15.66C14.85 16.51 9.16 16.52 8.73 15.66ZM2.13 20.05C0.83 17.45 9.35 2 12 2C14.65 2 23.15 17.48 21.87 20.05C20.58 22.63 3.43 22.66 2.13 20.05ZM5.54 17.79C6.39 19.5 17.63 19.48 18.47 17.79C19.31 16.1 13.74 5.96 12 5.96C10.27 5.96 4.69 16.08 5.54 17.79Z"/>
+</svg>

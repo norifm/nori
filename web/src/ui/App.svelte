@@ -37,6 +37,7 @@
   import type { Profile, Profiles } from "../state/types";
   import Shell from "./Shell.svelte";
   import Icon from "./Icon.svelte";
+  import QuickConnect from "./QuickConnect.svelte";
   import Welcome, { sourceWords } from "./Welcome.svelte";
   import wordmark from "../../../docs/brand/nori-wordmark.svg?raw";
 
@@ -46,11 +47,12 @@
   let shared = $state.raw<{ name: string; public: string | null; app: string; signedIn: boolean } | null>(null);
   let failed = $state("");
   let busy = $state(false);
-  let url = $state("");
   /** The server is known, its address not asked for: the host's (`NORI_SERVER_URL`), or the page's own. */
   let known = $state(false);
-  let user = $state("admin");
-  let password = $state("admin");
+  // Keep the credentials of two different servers separate as the user goes back and forth.
+  let subsonic = $state({ url: "", user: "admin", password: "admin" });
+  let jellyfin = $state({ url: "", user: "", password: "" });
+  let quick = $state(false);
   /** The install has no profile yet (`first_run`). */
   let first = $state(false);
   /** Where the first run's welcome is (`welcome`): its page, the sources picked by id, and what is due. */
@@ -59,7 +61,8 @@
   let connecting = $state<string | null>(null);
   const several = $derived(first && welcome.page === "signingIn" && welcome.picked.length > 1);
   /** What the sign-in page adds: the source picked, or chosen from the list, or else a server. */
-  const gateKind = $derived(several ? connecting : first && welcome.picked.length === 1 ? welcome.picked[0] : "subsonic");
+  const gateKind = $derived(several ? connecting : first && welcome.picked.length === 1 ? welcome.picked[0] : hostConfig.serverKind);
+  const form = $derived(gateKind === "jellyfin" ? jellyfin : subsonic);
   /** The first run's questions while they show (`setup_steps`). */
   let setup = $state.raw<{ step: string; answers: string[] }[] | null>(null);
 
@@ -183,7 +186,7 @@
   $effect(() => {
     if (ui.unopened) void gateRead();
   });
-  const gateName = (p: Profile) => p.label || (p.kind === "local" ? W.local : W.subsonic);
+  const gateName = (p: Profile) => p.label || W.provider(p.kind);
   const gateLine = (p: Profile) => (p.kind === "group" ? W.membersLine(p.members) : p.elsewhere ? W.libraryElsewhere : p.user);
 
   /** Another saved profile opened from the gate: the pages show, as at a start; one that doesn't open says so. */
@@ -237,13 +240,15 @@
 
   async function signIn(e: SubmitEvent) {
     e.preventDefault();
+    const kind = gateKind ?? hostConfig.serverKind;
+    if (kind === "jellyfin" && !form.user.trim() && !form.password) return void (quick = true);
     const t0 = performance.now();
     busy = true;
     failed = "";
     try {
-      await ask("login", url.replace(/\/$/, ""), user, password);
+      await ask("login", form.url.trim().replace(/\/$/, ""), form.user.trim(), form.password, kind);
       facts.loginMs = Math.round(performance.now() - t0);
-      await addedSource("subsonic");
+      await addedSource(kind);
     } catch (err) {
       failed = W.signInFailed(err);
     }
@@ -283,6 +288,7 @@
   /** A profile of `source` is in: the app opens, its questions over it once the welcome is done; with
    * several sources the list shows again until Continue. */
   async function addedSource(source: string) {
+    quick = false;
     if (first) {
       const w = await welcomeOn({ kind: "added", source });
       if (w.then !== "questions" && several) {
@@ -308,6 +314,7 @@
 
   /** Back from a sign-in: to the list of several, else to the sources. */
   function back() {
+    failed = "";
     if (several) connecting = null;
     else void welcomeOn({ kind: "back" });
   }
@@ -467,30 +474,31 @@
     } else if (saved) enter();
     else if (publicApp) phase = "login";
     else {
-      if (hostConfig.server) url = hostConfig.server;
-      else if (await isServer(location.origin)) url = location.origin;
-      known = !!url;
+      const hosted = hostConfig.serverKind === "jellyfin" ? jellyfin : subsonic;
+      if (hostConfig.server) hosted.url = hostConfig.server;
+      else if (hostConfig.serverKind === "subsonic" && await isServer(location.origin)) hosted.url = location.origin;
+      known = !!hosted.url;
       first = await ask<boolean>("first_run");
       if (first) await hostSettings();
       const auto = hostConfig.autoLogin;
-      const autoUrl = (auto?.url || url).replace(/\/$/, "");
+      const autoUrl = (auto?.url || hosted.url).replace(/\/$/, "");
       if (first && auto && autoUrl) {
         try {
-          await ask("login", autoUrl, auto.user, auto.password);
+          await ask("login", autoUrl, auto.user, auto.password, hostConfig.serverKind);
           enter();
           return;
         } catch (err) {
           failed = W.signInFailed(err);
-          url = autoUrl;
-          user = auto.user;
-          password = "";
+          hosted.url = autoUrl;
+          hosted.user = auto.user;
+          hosted.password = "";
           first = false;
         }
       }
       if (first) await welcomeOn({ kind: "read" });
       // A host that only plays from a server (`NORI_SKIP_WELCOME`) has it picked, on to its sign-in.
       if (first && hostConfig.skipWelcome) {
-        await welcomeOn({ kind: "toggled", source: "subsonic" });
+        await welcomeOn({ kind: "toggled", source: hostConfig.serverKind });
         await welcomeOn({ kind: "continue" });
       }
       phase = "login";
@@ -584,13 +592,16 @@
     {#if failed}<p class="error">{failed}</p>{/if}
     {#if first}<button type="button" class="text-action" onclick={back}>{W.back}</button>{/if}
   </div>
+{:else if phase === "login" && quick}
+  <div class="gate"><QuickConnect url={jellyfin.url.trim().replace(/\/$/, "")} done={() => void addedSource("jellyfin")} back={() => (quick = false)} /></div>
 {:else if phase === "login"}
   <form id="login" class="gate" onsubmit={signIn}>
-    <h1>{W.subsonic}</h1>
-    {#if !known}<input class="field" bind:value={url} aria-label={W.server} placeholder={W.server} autocomplete="url" />{/if}
-    <input class="field" bind:value={user} aria-label={W.user} placeholder={W.user} autocomplete="username" />
-    <input class="field" type="password" bind:value={password} aria-label={W.password} placeholder={W.password} autocomplete="current-password" />
-    <button class="pill" disabled={busy}>{busy ? W.signingIn : W.signIn}</button>
+    <h1>{W.provider(gateKind ?? hostConfig.serverKind)}</h1>
+    {#if gateKind === "jellyfin"}<p class="quiet-line">{W.jellyfinHint}</p>{/if}
+    {#if !known || gateKind !== hostConfig.serverKind}<input class="field" bind:value={form.url} aria-label={W.server} placeholder={W.server} autocomplete="url" />{/if}
+    <input class="field" bind:value={form.user} aria-label={W.user} placeholder={W.user} autocomplete="username" />
+    <input class="field" type="password" bind:value={form.password} aria-label={W.password} placeholder={W.password} autocomplete="current-password" />
+    <button class="pill" disabled={busy || (gateKind === "jellyfin" && (!jellyfin.url.trim() || (!jellyfin.user.trim() && !!jellyfin.password)))}>{busy ? W.signingIn : W.signIn}</button>
     {#if failed}<p class="error">{failed}</p>{/if}
     {#if first && !hostConfig.skipWelcome}<button type="button" class="text-action" onclick={back}>{W.back}</button>{/if}
   </form>

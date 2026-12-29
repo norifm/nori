@@ -537,6 +537,7 @@
 "Import playlist" = "匯入播放清單";
 "Import preset" = "匯入預設";
 "Imported" = "已匯入";
+"In Jellyfin, open Quick Connect and enter this code." = "在 Jellyfin 中開啟 Quick Connect 並輸入此代碼。";
 "In a private browser window, sign in to %1$@." = "在瀏覽器的無痕視窗中登入 %1$@。";
 "Include in mixes" = "加入合輯";
 "Include live songs" = "包含現場歌曲";
@@ -600,6 +601,7 @@
 "Leave" = "離開";
 "Leave as is" = "保持不變";
 "Leave out" = "略過";
+"Leave user and password blank for Quick Connect." = "使用 Quick Connect 時，使用者名稱和密碼留空。";
 "Left only" = "僅左聲道";
 "Left out" = "已略過";
 "Left out of mixes" = "不加入合輯";
@@ -701,6 +703,7 @@
 "Move down" = "下移";
 "Move to group" = "移到群組";
 "Move up" = "上移";
+"Music on your Jellyfin server" = "Jellyfin 伺服器上的音樂";
 "Music plays on their devices too" = "音樂也會在他們的裝置上播放";
 "Music source" = "音樂來源";
 "Music sources, sounds and more" = "音樂來源、音效等";
@@ -1105,6 +1108,7 @@
 "Sign in to download your library." = "登入後即可下載你的音樂庫。";
 "Sign in to play." = "登入後即可播放。";
 "Sign in to see listening history across devices." = "請登入以查看所有裝置的播放紀錄。";
+"Sign in to see your own Home, your library and your likes." = "登入後可查看你的首頁、音樂庫和喜歡的內容。";
 "Sign in with a code" = "用代碼登入";
 "Sign out" = "登出";
 "Signed in" = "已登入";
@@ -1205,7 +1209,7 @@
 "Test versions of the next release. They may have bugs" = "下個版本的測試版，可能有問題";
 "Text size" = "文字大小";
 "Thank you" = "謝謝";
-"That address answered, but not like a Subsonic server. Check the URL." = "該位址有回應，但不像 Subsonic 伺服器。請檢查網址。";
+"That address answered, but not as expected. Check the URL (and any reverse-proxy path)." = "該位址的回應不符預期。請檢查網址和反向代理路徑（如有）。";
 "That device doesn’t allow this." = "該裝置不允許此操作。";
 "That device hosts another jam." = "那台裝置正在主持另一個 Jam。";
 "That device needs a newer nori for the jam." = "那台裝置需要更新 nori 才能使用 Jam。";

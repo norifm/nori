@@ -35,7 +35,7 @@ function serverProblem(error: unknown, signingIn = false): string | undefined {
       switch (e.status) {
         case 401: return signingIn ? t("Check your username and password (HTTP 401).") : t("The server requires sign-in (HTTP 401).");
         case 403: return t("The server denied access (HTTP 403).");
-        case 404: return signingIn ? t("The server’s Subsonic API wasn’t found (HTTP 404). Check the server address.") : t("The requested resource wasn’t found (HTTP 404).");
+        case 404: return signingIn ? t("The server API wasn’t found (HTTP 404). Check the server address.") : t("The requested resource wasn’t found (HTTP 404).");
         case 429: return t("The server is receiving too many requests (HTTP 429). Try again in a moment.");
         default:
           return e.status && e.status >= 500 ? tf("The server returned an error (HTTP %1$d). Try again later.", e.status) : tf("The server refused the request (HTTP %1$d).", e.status ?? 0);
@@ -45,12 +45,12 @@ function serverProblem(error: unknown, signingIn = false): string | undefined {
         case 40: return t("Check your username and password.");
         case 50: return t("This account doesn’t have access.");
         case 70: return t("The requested item wasn’t found on the server.");
-        default: return e.detail || t("The Subsonic server rejected the request.");
+        default: return e.detail || t("The server rejected the request.");
       }
     case "playlistReadOnly": return t("This playlist is read-only for your account.");
     case "playlistChanged": return t("This playlist changed. Reopen it and try again.");
     case "libraryUnconfirmed": return t("The device with the files didn’t confirm the change.");
-    case "parse": return t("The server didn’t return a valid Subsonic response. Check the server address.");
+    case "parse": return t("That address answered, but not as expected. Check the URL (and any reverse-proxy path).");
     case "storage": return t("Couldn’t access the browser’s saved data.");
   }
 }
@@ -131,16 +131,22 @@ export const W = localized({
   welcomeTitle: "Welcome to nori",
   welcomeWhere: "Where's your music?",
   subsonic: "OpenSubsonic",
+  jellyfin: "Jellyfin",
+  jellyfinAbout: "Music on your Jellyfin server",
+  jellyfinHint: "Leave user and password blank for Quick Connect.",
+  quickConnect: "Quick Connect",
+  quickConnectHow: "In Jellyfin, open Quick Connect and enter this code.",
+  provider: (kind: string) => kind === "local" ? t("Local files") : kind === "jellyfin" ? "Jellyfin" : "OpenSubsonic",
   subsonicAbout: "Navidrome and other servers",
   local: "Local files",
   libraryElsewhere: "On another device",
   loadPairedLibrary: "Load the player to browse music on your other device.",
   waitingForFiles: "These files are on another device. Open nori there.",
   /** Under a profile no one signs in to (the desktop's `no_user`). */
-  noUser: (kind: string) => (kind === "local" ? t("On this computer") : t("API key")),
+  noUser: (kind: string) => (kind === "local" ? t("On this computer") : kind === "jellyfin" ? t("Not signed in") : t("API key")),
   localAbout: "Music in a folder on this computer",
   welcomeSignIn: "Sign in",
-  entryServer: "Navidrome or another server",
+  entryServer: "Navidrome, Jellyfin or another server",
   serverSignIn: "Sign in to your server",
   welcomeConnect: "Connect",
   providerChoose: "Choose a provider",
@@ -509,6 +515,7 @@ export const W = localized({
   save: "Save",
   connecting: "Connecting…",
   signedOut: "Signed out",
+  signInHere: "Sign in to see your own Home, your library and your likes.",
   signInAgainTitle: (name: string) => tf("Sign in to %1$s?", name),
   signInAgainLine: (name: string) => tf("%1$s signed you out. Sign in again to see your library and likes.", name),
   removeProfileTitle: (name: string) => tf("Remove %1$s?", name),
@@ -542,13 +549,12 @@ export const W = localized({
   },
   /** The members a group's line names (the core's `group_line`; null: none), each by what it is called among them (`member_label`), else by its kind. */
   membersLine: (members: { label: string; kind: string }[] | null) =>
-    !members ? "" : members.length ? members.map((m) => m.label || (m.kind === "local" ? t("Local files") : t("OpenSubsonic"))).join(", ") : t("No profiles yet"),
+    !members ? "" : members.length ? members.map((m) => m.label || W.provider(m.kind)).join(", ") : t("No profiles yet"),
   scrobblingNote: "Plays go to each one that's on, whatever this profile plays from",
   scrobbler: (kind: string) => ({ listenbrainz: "ListenBrainz", librefm: "Libre.fm", lastfm: "Last.fm" })[kind] ?? kind,
   addScrobbler: (kind: string) => tf("Add %1$s", W.scrobbler(kind)),
   addScrobblerAccount: "Add scrobbler",
   /** The profile's own server, first among where its plays go. */
-  scrobblerServer: "OpenSubsonic",
   scrobblerBuiltIn: "Built in",
   showSources: "Show sources",
   editPicture: "Edit picture",

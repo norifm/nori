@@ -56,7 +56,7 @@
   /** A profile being added. */
   let adding = $state(false);
   /** Its name, and under it who signs in, or where when that is its name already (the desktop's). */
-  const named = (p: Profile) => p.label || (p.kind === "local" ? W.local : W.subsonic);
+  const named = (p: Profile) => p.label || W.provider(p.kind);
   const line = (p: Profile) => {
     if (p.elsewhere) return W.libraryElsewhere;
     if (ui.signedOut.includes(p.id)) return W.signedOut;

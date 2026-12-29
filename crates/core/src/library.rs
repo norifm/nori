@@ -469,7 +469,8 @@ impl Client {
 
     /// `offer` was taken or turned down: that queue is not offered again.
     pub fn queue_offer_done(&self, offer: QueueOffer) {
-        self.remember_queue_place(QUEUE_SEEN, offer.place());
+        let key = offer.songs.get(offer.index as usize).and_then(|song| song.source.as_deref()).map(member_queue_seen);
+        self.remember_queue_place(key.as_deref().unwrap_or(QUEUE_SEEN), offer.place());
     }
 }
 
@@ -963,7 +964,7 @@ impl Client {
                 crate::providers::local::reads::page(&self.core, read.clone(), &[])?
             }
             // As a server lists them: those with an album of their own, not each guest on a song.
-            Read::ArtistIndex => Some(Page::Artists { v: crate::providers::local::reads::artists(&self.core.db.lock(), "AND id IN (SELECT artist_id FROM items WHERE server=sid() AND kind=1) ORDER BY name_key", [])? }),
+            Read::ArtistIndex => self.core.read_index(|c| Ok(Some(Page::Artists { v: crate::providers::local::reads::artists(c, "AND id IN (SELECT artist_id FROM items WHERE server=sid() AND kind=1) ORDER BY name_key", [])? })))?,
             Read::PlaylistById { id } => self.indexed_playlist(id)?,
             Read::PlaylistSongs { id } => self.indexed_playlist(id)?.map(|p| match p {
                 Page::PlaylistPage { v } => Page::Songs { v: v.songs },
@@ -1022,12 +1023,11 @@ impl Client {
         })
     }
 
-    /// Draws mix `id` from random server songs; false when they could not be read, so it is drawn again
-    /// next time.
+    /// True when random server songs supplied a new draw. Keep the last draw if the songs or
+    /// the exclusions could not be read.
     async fn mix_fallback(&self, id: String, day: i64, again: bool) -> bool {
         let Ok(random) = self.songs(Read::RandomSongs { size: MIX_FALLBACK_SONGS, genre: None }).await else { return false };
-        self.core.mix_draw(id, day, again, Some(random));
-        true
+        self.core.mix_draw(id, day, again, Some(random)) == MixDraw::Drawn
     }
 }
 
@@ -1036,11 +1036,17 @@ impl Client {
 pub(crate) const QUEUE_PUSHED: &str = "queue_pushed";
 pub(crate) const QUEUE_SEEN: &str = "queue_seen";
 
+/// Closing one member's offer must leave the other members' dismissals intact.
+fn member_queue_seen(id: &str) -> String {
+    format!("{QUEUE_SEEN}:{id}")
+}
+
 impl Client {
     /// Whether a queue is offered at all: not while playing, nor with the offer off or no account's things,
     /// nor in offline mode, which asks the server nothing and whose queue would stream.
     fn offers(&self, playing: bool) -> bool {
-        !playing && self.settings().in_effect(|p| p.queue_offer && !p.offline_mode) && self.core.rules().account
+        let rules = self.core.rules();
+        !playing && rules.account && rules.subsonic && self.settings().in_effect(|p| p.queue_offer && !p.offline_mode)
     }
 
     /// The offer the server's queue `page` makes against the song shown here (else the queue's, else the one
@@ -1058,7 +1064,9 @@ impl Client {
             let saved = self.core.load_queue().ok()?;
             saved.songs.get(saved.index as usize).map(crate::Keyed::key)
         });
-        queue_offer(v, &by, here.as_ref(), playing, pushed.as_ref(), self.queue_place(QUEUE_SEEN).as_ref())
+        // Older versions kept one source-qualified song for the entire group.
+        let seen = member.and_then(|(id, _)| self.queue_place(&member_queue_seen(id))).or_else(|| self.queue_place(QUEUE_SEEN));
+        queue_offer(v, &by, here.as_ref(), playing, pushed.as_ref(), seen.as_ref())
     }
 
     fn queue_place(&self, key: &str) -> Option<QueuePlace> {
@@ -1135,6 +1143,37 @@ pub(crate) mod tests {
         wire.answer(r#"{"subsonic-response":{"status":"ok","album":{"id":"al1","name":"Arca (server)","song":[]}}}"#);
         let pages = read(Read::AlbumById { id: "al1".into() }).unwrap();
         assert!(matches!(&pages[..], [Page::AlbumPage { v }] if v.album.name == "Arca (server)"), "the server's own page, the index's never kept: {pages:?}");
+    }
+
+    /// An album can be the only page read before going offline. Its credits still open from the song menu.
+    #[test]
+    fn an_artists_page_opens_offline_from_album_and_song_credits() {
+        use crate::transport::FailureKind;
+        let (c, wire) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
+        wire.answer(r#"{"subsonic-response":{"status":"ok","album":{"id":"a","name":"Duets","artistId":"lead","artist":"Lead","songCount":2,"song":[
+            {"id":"one","title":"One","albumId":"a","track":1,"artistId":"lead","artist":"Lead & Guest","artists":[{"id":"lead","name":"Lead"},{"id":"g1","name":"Guest"}]},
+            {"id":"two","title":"Two","albumId":"a","track":2,"artistId":"lead","artist":"Lead & Other","artists":[{"id":"lead","name":"Lead"},{"id":"g10","name":"Other"}]}
+        ]}}}"#);
+        block(c.read_now(Read::AlbumById { id: "a".into() })).unwrap();
+
+        wire.fail(FailureKind::Connect);
+        let mut pages = Vec::new();
+        block(c.clone().read_each_artist(None, "g1".into(), |p| pages.push(p))).unwrap();
+        let [Page::ArtistPage { v }] = &pages[..] else { panic!("the guest's page: {pages:?}") };
+        assert_eq!((v.artist.id.as_str(), v.artist.name.as_str()), ("g1", "Guest"));
+        assert!(v.albums.is_empty() && !v.filling);
+        assert_eq!(v.songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["one"]);
+
+        wire.fail(FailureKind::Connect);
+        assert_eq!(block(c.artist_songs_of("g1".into())).unwrap().into_iter().map(|s| s.id).collect::<Vec<_>>(), ["one"]);
+        wire.fail(FailureKind::Connect);
+        let Page::ArtistPage { v } = block(c.read_now(Read::ArtistById { id: "lead".into() })).unwrap() else { panic!() };
+        assert_eq!(v.artist.name, "Lead");
+        assert_eq!(v.albums.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["a"]);
+        assert!(v.songs.is_empty(), "the release already holds both songs");
+        wire.fail(FailureKind::Connect);
+        assert!(block(c.read_now(Read::ArtistById { id: "g".into() })).is_err(), "no such credit");
+        assert!(c.core.indexed_artist("g1").is_none(), "opening a credit leaves the index alone");
     }
 
     /// A page never opened before shows what the offline index holds while the server answers (#479: an
@@ -1772,6 +1811,17 @@ pub(crate) mod tests {
         a.answer(&queue("y"));
         b.answer(&queue("y"));
         assert_eq!(block(g.queue_offer(false, Some(of_b("y")))).unwrap(), None, "a's was offered, b's song is the one here");
+
+        let offer = g.queue_offer_kept(false, None).unwrap().expect("b's queue is still available");
+        assert_eq!(crate::Keyed::key(&offer.songs[offer.index as usize]), of_b("y"));
+        g.queue_offer_done(offer);
+        assert_eq!(g.queue_offer_kept(false, None).unwrap(), None, "closing b's offer must not bring back a's");
+        a.answer(&queue("y"));
+        b.answer(&queue("y"));
+        assert_eq!(block(g.queue_offer(false, None)).unwrap(), None, "both stay dismissed on refresh");
+        a.answer(&queue("x"));
+        let offer = block(g.queue_offer(false, None)).unwrap().expect("a moved on to another song");
+        assert_eq!(crate::Keyed::key(&offer.songs[offer.index as usize]), ItemKey { source: Some("a".into()), id: "x".into() });
     }
 
     #[test]

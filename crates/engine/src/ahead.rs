@@ -350,9 +350,10 @@ impl Ahead {
         if promised.is_some_and(|l| l < len) {
             return;
         }
-        let kept = entry.finish(len);
+        entry.finish(len);
         if let Some(t) = taker {
-            t.end(kept);
+            // The fetch completed even if the song was too large to cache.
+            t.end(true);
         }
     }
 }
@@ -606,19 +607,36 @@ mod tests {
         assert!(!s.fetching_ahead());
     }
 
+    struct Music(Vec<u8>);
+
+    impl ByteSource for Music {
+        fn open(&self, _: &str, from: u64) -> Result<Body, crate::source::OpenError> {
+            Ok(Body { start: from, len: Some(self.0.len() as u64), reader: Box::new(Cursor::new(self.0[from as usize..].to_vec())) })
+        }
+    }
+
+    #[test]
+    fn a_song_too_large_to_cache_is_still_measured() {
+        use crate::arriving::tests::{wav, Count};
+
+        let (_dir, s) = store("oversized");
+        let frames = 44_100;
+        let song = wav(frames);
+        s.set_limit(song.len() as u64 - 1);
+        let (done, heard) = channel();
+        let takers: Takers = Arc::new(move |_| Listening::start(Some("wav".into()), true, Box::new(Count(0, done.clone()))));
+        s.fetch_ahead(Arc::new(Music(song)), songs(&["a"]), Some(takers));
+        assert_eq!(heard.recv_timeout(STUCK).unwrap(), (frames as u64 * 2, true), "every sample, and whole");
+        s.wait_ahead();
+        assert!(s.peek("a:0").is_none());
+    }
+
     /// The measuring of a song fetched ahead may be far behind (it runs when nothing else wants the
     /// machine): the player asking for the song never waits for it.
     #[test]
     fn a_song_taken_over_waits_for_no_measuring() {
         use crate::arriving::{tests::wav, Heard, PIPE};
 
-        /// More music than waits for a decoder that stands still.
-        struct Long(Vec<u8>);
-        impl ByteSource for Long {
-            fn open(&self, _: &str, from: u64) -> Result<Body, crate::source::OpenError> {
-                Ok(Body { start: from, len: Some(self.0.len() as u64), reader: Box::new(Cursor::new(self.0[from as usize..].to_vec())) })
-            }
-        }
         struct Stands(Sender<()>, Receiver<()>);
         impl Heard for Stands {
             fn samples(&mut self, _: u32, _: usize, _: &[f32]) {
@@ -632,7 +650,8 @@ mod tests {
         let ((hears, heard), (go, stands)) = (channel(), channel());
         let one = Mutex::new(Some(Stands(hears, stands)));
         let takers: Takers = Arc::new(move |_| Listening::start(Some("wav".into()), true, Box::new(one.lock().take()?)));
-        s.fetch_ahead(Arc::new(Long(wav(PIPE))), songs(&["a"]), Some(takers));
+        // More music than waits for a decoder that stands still.
+        s.fetch_ahead(Arc::new(Music(wav(PIPE))), songs(&["a"]), Some(takers));
         heard.recv_timeout(STUCK).expect("measured as it comes");
         let (took, taken) = channel();
         let player = s.clone();

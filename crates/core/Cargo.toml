@@ -46,6 +46,7 @@ nori-player = { path = "../player", features = ["serde"] }
 nori-look = { path = "../look" }
 nori-model = { path = "../model" }
 nori-db = { path = "../db" }
+nori-jellyfin = { path = "../jellyfin" }
 nori-net = { path = "../net" }
 nori-library = { path = "../library" }
 nori-automix = { path = "../automix" }

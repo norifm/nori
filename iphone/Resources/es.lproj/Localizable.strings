@@ -537,6 +537,7 @@
 "Import playlist" = "Importar playlist";
 "Import preset" = "Importar preset";
 "Imported" = "Importado";
+"In Jellyfin, open Quick Connect and enter this code." = "En Jellyfin, abre Quick Connect e introduce este código.";
 "In a private browser window, sign in to %1$@." = "En una ventana privada del navegador, inicia sesión en %1$@.";
 "Include in mixes" = "Incluir en los mixes";
 "Include live songs" = "Incluir canciones en directo";
@@ -600,6 +601,7 @@
 "Leave" = "Salir";
 "Leave as is" = "Dejar como está";
 "Leave out" = "Omitir";
+"Leave user and password blank for Quick Connect." = "Deja el usuario y la contraseña en blanco para usar Quick Connect.";
 "Left only" = "Solo izquierdo";
 "Left out" = "Omitida";
 "Left out of mixes" = "Excluida de los mixes";
@@ -701,6 +703,7 @@
 "Move down" = "Bajar";
 "Move to group" = "Mover a un grupo";
 "Move up" = "Subir";
+"Music on your Jellyfin server" = "Música de tu servidor Jellyfin";
 "Music plays on their devices too" = "La música suena también en sus dispositivos";
 "Music source" = "Fuente de música";
 "Music sources, sounds and more" = "Fuentes de música, sonidos y más";
@@ -1105,6 +1108,7 @@
 "Sign in to download your library." = "Inicia sesión para descargar tu biblioteca.";
 "Sign in to play." = "Inicia sesión para reproducir.";
 "Sign in to see listening history across devices." = "Inicia sesión para ver el historial de todos tus dispositivos.";
+"Sign in to see your own Home, your library and your likes." = "Inicia sesión para ver tu Inicio, tu biblioteca y tus me gusta.";
 "Sign in with a code" = "Iniciar sesión con un código";
 "Sign out" = "Cerrar sesión";
 "Signed in" = "Sesión iniciada";
@@ -1205,7 +1209,7 @@
 "Test versions of the next release. They may have bugs" = "Versiones de prueba de la próxima versión. Pueden tener errores";
 "Text size" = "Tamaño del texto";
 "Thank you" = "Gracias";
-"That address answered, but not like a Subsonic server. Check the URL." = "Esa dirección respondió, pero no como un servidor Subsonic. Revisa la URL.";
+"That address answered, but not as expected. Check the URL (and any reverse-proxy path)." = "La respuesta no es la esperada. Comprueba la URL y la ruta del proxy inverso si lo usas.";
 "That device doesn’t allow this." = "Ese dispositivo no lo permite.";
 "That device hosts another jam." = "Ese dispositivo ya tiene otro Jam.";
 "That device needs a newer nori for the jam." = "Ese dispositivo necesita un nori más nuevo para el Jam.";

@@ -260,7 +260,7 @@ impl std::fmt::Debug for GivenServer {
 pub fn server_given(settings: &Settings, given: &GivenServer) -> Option<SavedServer> {
     let mut id = None;
     profiles_kept(settings, |mut list| {
-        let found = list.servers.iter().find(|s| s.url == given.url && s.user == given.user).map(|s| s.id.clone());
+        let found = list.servers.iter().find(|s| s.kind == nori_core::settings::ServerKind::Subsonic && s.url == given.url && s.user == given.user).map(|s| s.id.clone());
         let saved = found.unwrap_or_else(|| {
             let s = SavedServer { id: nori_core::settings::new_server_id(), url: given.url.clone(), user: given.user.clone(), password: given.password.clone(), ..Default::default() };
             list.servers.push(s.clone());

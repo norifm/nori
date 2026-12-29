@@ -81,7 +81,7 @@ struct ProfileMark: View {
     @Environment(\.look) private var look
 
     var body: some View {
-        let icon = icon ?? profile.icon, plugin = icon == .provider && !["subsonic", "local", "group"].contains(profile.kind)
+        let icon = icon ?? profile.icon, plugin = icon == .provider && !Sources.builtIn(profile.kind)
         ZStack {
             Circle().fill(look.veil(0.12))
             if icon == profile.icon, !profile.picture.isEmpty { Cover(id: profile.picture, side: side, round: true) } else if icon == .letter || icon == .picture, !profile.letter.isEmpty {

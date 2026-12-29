@@ -3679,6 +3679,10 @@ impl App {
             self.cmds.push(Cmd::Load(Req::ArtistAbout(id.clone(), source.clone())));
         }
         self.cmds.extend(page.req().map(Cmd::Load));
+        // A double-click can open a result while the search field still has the keys.
+        if self.view == View::Search {
+            self.search.editing = false;
+        }
         self.pages.push(page);
         self.focus = Focus::Main;
         self.full = false;
@@ -4959,6 +4963,10 @@ impl App {
             self.dirty = false;
             return;
         }
+        // A paste intended for sign-in must never reach the search field behind it.
+        if matches!(self.overlay, Some(Overlay::Account { pasting: false, .. })) {
+            return;
+        }
         let text: String = text.chars().filter(|c| !c.is_control()).collect();
         if let Some(Overlay::Input { text: t, .. } | Overlay::NewPlaylist { text: t, .. } | Overlay::Join { text: t, .. } | Overlay::AddRepo { text: t, busy: false, .. } | Overlay::Account { text: t, pasting: true, .. } | Overlay::Pair { role: nori_core::sync::PairSide::Take, text: t, .. }) = &mut self.overlay {
             t.push_str(&text);
@@ -6092,7 +6100,7 @@ impl App {
                         self.cmds.push(Cmd::SignInWindow);
                     }
                 }
-                KeyCode::Char('p') if user.is_empty() => *pasting = true,
+                KeyCode::Char('p') if user.is_empty() && ways.as_slice() != [nori_core::providers::SignIn::Code] => *pasting = true,
                 KeyCode::Char('d') if flow.shown == (nori_core::providers::flow::SignInShown::Offered { why: SignInWhy::Ended }) => {
                     self.cmds.push(Cmd::StopReminding);
                     self.overlay = None;
@@ -6458,7 +6466,7 @@ impl App {
                 let last = crate::settings_view::groups().count() as isize - 1;
                 self.settings.jump(g.clamp(0, last) as usize);
             }
-            Action::GroupBack | Action::GroupOn if self.view == View::Search && !self.full => match self.search.chip_step(if a == Action::GroupOn { 1 } else { -1 }) {
+            Action::GroupBack | Action::GroupOn if self.view == View::Search && self.pages.is_empty() && !self.full => match self.search.chip_step(if a == Action::GroupOn { 1 } else { -1 }) {
                 Some(kind) => {
                     self.cmds.push(Cmd::SearchPick(kind));
                     self.search.sel = Sel::default();

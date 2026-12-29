@@ -21,6 +21,7 @@ testing = []
 [dependencies]
 uniffi = { workspace = true, optional = true }
 nori-settings = { path = "../settings" }
+nori-jellyfin = { path = "../jellyfin" }
 # The log, for what a server sends that this version cannot read.
 nori-model = { path = "../model" }
 # Where sync's one timer task runs, and its clock.

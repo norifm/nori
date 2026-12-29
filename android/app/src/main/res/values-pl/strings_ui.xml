@@ -414,6 +414,10 @@
     <string name="setup_start">Zacznij słuchać</string>
     <string name="setup_continue">Dalej</string>
     <string name="provider_guest">Kontynuuj jako gość</string>
+    <string name="profile_kind_jellyfin">Jellyfin</string>
+    <string name="provider_jellyfin_about">Muzyka z Twojego serwera Jellyfin</string>
+    <string name="jellyfin_code_how">W Jellyfin otwórz Quick Connect i wpisz ten kod.</string>
+    <string name="jellyfin_hint">Aby użyć Quick Connect, zostaw puste pola użytkownika i hasła.</string>
     <string name="provider_subsonic_about">Navidrome i inne serwery</string>
     <string name="provider_local_about">Muzyka na tym urządzeniu</string>
     <string name="profile_kind_plugin_no_user">Niezalogowano</string>

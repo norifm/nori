@@ -94,9 +94,11 @@ extension Say {
 @MainActor enum Sources {
     private static var read: (at: String, plugins: [String: (name: String, about: String)]) = ("", [:])
 
+    static func builtIn(_ kind: String) -> Bool { ["subsonic", "jellyfin", "local", "group"].contains(kind) }
+
     static func words(_ kind: String) -> Say.ProviderWords {
         let own = Say.provider(kind)
-        guard !["subsonic", "local", "group", ""].contains(kind) else { return own }
+        guard !kind.isEmpty, !builtIn(kind) else { return own }
         let now = "\(Nori.shared.changes.plugins) \(Say.lang)"
         if read.at != now {
             let all = ((try? Ask.plugins.send().get()) as? [String: Any])?["cards"] as? [[String: Any]] ?? []
@@ -116,7 +118,14 @@ extension Say {
     /// The kinds a new profile can be of.
     static var kinds: [String] { (takenJSON(nori_ios_providers()) as? [[String: Any]] ?? []).compactMap { $0["kind"] as? String } }
 
-    static func glyph(_ kind: String) -> [GlyphPart] { kind == "local" ? Iconoir.folder : kind == "subsonic" ? Iconoir.server : Iconoir.musicNote }
+    static func glyph(_ kind: String) -> [GlyphPart] {
+        switch kind {
+        case "jellyfin": Iconoir.jellyfin
+        case "local": Iconoir.folder
+        case "subsonic", "group": Iconoir.server
+        default: Iconoir.musicNote
+        }
+    }
 }
 
 extension Say {

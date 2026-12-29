@@ -52,10 +52,6 @@ impl Client {
         if data["status"] != "ok" {
             return Err(NetError::PlaylistReadOnly);
         }
-        if let Some(key) = self.playlist_key(id) {
-            self.core.playlist_written(&key, false)?;
-        }
-        self.core.cache_stale("page:playlists")?;
         Ok(())
     }
 }
