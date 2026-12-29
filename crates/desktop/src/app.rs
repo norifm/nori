@@ -4611,6 +4611,7 @@ impl App {
         ui.set_page_editable(false);
         ui.set_page_reorderable(false);
         ui.set_page_sorts(ModelRc::default());
+        ui.set_page_filter_offered(false);
         ui.set_page_songs(ModelRc::default());
         ui.set_page_songs_more(false);
         ui.set_page_filling(false);
