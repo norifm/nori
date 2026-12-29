@@ -2629,9 +2629,11 @@ fn lyrics(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
     let translate = app.effective.lyrics_translation;
     let active = frame.active;
     // After the last line `active` is past the end; stay on the last line.
-    let focus = app.lyrics_sel.unwrap_or(active.max(0) as usize).min(l.pick.lyrics.lines.len().saturating_sub(1));
+    let focus = app.lyrics_sel.map_or(active.max(0) as usize, |(i, _)| i).min(l.pick.lyrics.lines.len().saturating_sub(1));
     let credit = l.credit(&|id| app.settings.own.plugins.iter().find(|c| c.id == id).map(|c| c.name.clone()));
-    let body = if credit.is_some() { Rect { height: area.height.saturating_sub(1), ..area } } else { area };
+    let follow = synced && app.lyrics_sel.is_some() && area.height > 1;
+    let foot = u16::from(credit.is_some()) + u16::from(follow);
+    let body = Rect { height: area.height.saturating_sub(foot), ..area };
     let w = body.width as usize;
     // A lyric line's rows: text (0), backing vocals (1), translation (2), each wrapped.
     let block = |i: usize| -> Vec<(String, u8)> {
@@ -2683,7 +2685,7 @@ fn lyrics(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
                 _ => vec![Span::styled(part, Style::default().fg(t.lit(strength * 0.8)))],
             };
             let mut row = Line::from(spans);
-            if app.lyrics_sel == Some(n) {
+            if app.lyrics_sel.is_some_and(|(i, _)| i == n) {
                 row = row.style(Style::default().add_modifier(Modifier::UNDERLINED));
             }
             if at >= body.y as i32 && at < (body.y + body.height) as i32 {
@@ -2695,8 +2697,15 @@ fn lyrics(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
         }
         at += 1;
     }
-    if let Some(c) = credit {
-        text(f, Rect { y: area.y + area.height - 1, height: 1, ..area }, &c, t.dim());
+    if follow {
+        let label = format!("Esc  {}", tr("Follow lyrics"));
+        let width = area.width.min(label.width() as u16);
+        let at = Rect { x: area.x + (area.width - width) / 2, y: body.bottom(), width, height: 1 };
+        text(f, at, &label, t.current());
+        app.hits.push((at, Hit::Button(Button::FollowLyrics)));
+    }
+    if let Some(c) = credit.filter(|_| area.height > 0) {
+        text(f, row_of(area, area.height - 1), &c, t.dim());
     }
 }
 

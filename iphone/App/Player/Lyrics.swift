@@ -9,6 +9,7 @@ struct LyricsPanel: View {
     var headed = true
     @Environment(\.look) private var look
     @State private var found: LyricWords?
+    @State private var browsing: String?
     @State private var waits = true
     @State private var tall: CGFloat = 0
 
@@ -22,8 +23,13 @@ struct LyricsPanel: View {
             ZStack {
                 let words = found?.song == song.key ? found : nil
                 if let words, !words.lines.isEmpty {
-                    LyricsList(words: words, look: look, now: Nori.shared.now.stamp, shown: PlayerSheet.shared.shown)
+                    LyricsList(words: words, look: look, now: Nori.shared.now.stamp, shown: PlayerSheet.shared.shown, browsing: $browsing)
                         .mask(LinearGradient(stops: Stage.shared.lyricsMask, startPoint: .top, endPoint: .bottom))
+                        .overlay(alignment: .bottom) {
+                            if words.synced, browsing == words.song {
+                                Pill(title: L("Follow lyrics")) { browsing = nil }.padding(.bottom, 8)
+                            }
+                        }
                         .id("\(words.id) \(LyricsController.settings)")
                         .transition(words.finer ? .opacity.animation(.linear(duration: 0.32)) : rising)
                 } else if words == nil, waits {
@@ -39,7 +45,10 @@ struct LyricsPanel: View {
         }
         .onAppear { look(up: song.key) }
         // Looked up while the player shows them: put away, it stays on this panel.
-        .onChange(of: song.key) { _, key in if PlayerSheet.shared.shown { look(up: key) } }
+        .onChange(of: song.key) { _, key in
+            browsing = nil
+            if PlayerSheet.shared.shown { look(up: key) }
+        }
         .onChange(of: PlayerSheet.shared.shown) { _, shown in
             if shown { look(up: song.key) } else { nori_ios_lyrics_closed() }
         }
@@ -201,12 +210,15 @@ private struct LyricsList: UIViewControllerRepresentable {
     /// The player is up: put away, the words stand still.
     let shown: Bool
 
-    func makeUIViewController(context: Context) -> LyricsController { LyricsController(words, look) }
+    @Binding var browsing: String?
+
+    func makeUIViewController(context: Context) -> LyricsController { LyricsController(words, look, $browsing) }
 
     func updateUIViewController(_ c: LyricsController, context: Context) {
         if c.look != look { c.look = look }
         if c.words != words { c.retime(words) }
         c.tick(force: true)
+        if browsing != words.song { c.resumeFollowing() }
     }
 }
 
@@ -480,11 +492,15 @@ private final class LyricsController: UITableViewController {
     private var active = -1, sung: CGFloat = 0, backingSung: CGFloat = 0, ms = 0.0
     private var levels: [CGFloat] = [], held: [(CGFloat, CGFloat)] = []
     private var lighting: [Int: Change] = [:], filling: [Int: (Change, Change)] = [:], glide: Change?
-    /// Scrolled by hand, the lines stay where they were put for a while.
-    private var roams = false, returns: Task<Void, Never>?
+    /// Shared with replacement words for this song, even when the clock is replaced.
+    @Binding private var browsing: String?
+    private var roams: Bool
+    private var returns: Task<Void, Never>?
     private var placed = false
 
-    init(_ words: LyricWords, _ look: Look) {
+    init(_ words: LyricWords, _ look: Look, _ browsing: Binding<String?>) {
+        _browsing = browsing
+        roams = browsing.wrappedValue == words.song
         (self.words, self.look) = (words, look)
         (size, lead, kern) = switch Setting.value("lyricsSize") {
         case "0": (16, 24, -0.2)
@@ -521,11 +537,13 @@ private final class LyricsController: UITableViewController {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        settle()
         tick(force: true)
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        returns?.cancel()
         stop()
     }
 
@@ -598,8 +616,9 @@ private final class LyricsController: UITableViewController {
     /// after the last it stays there. A line out of sight is gone to at once: gliding past a song's worth of words is a wait.
     private func follow(over seconds: Double = Double(620) / 1000, still: Bool = false, returning: Bool = false) {
         guard !roams, !places.isEmpty, measured != .zero else { return }
+        guard words.synced || !placed else { return }
         guard active >= 0 else {
-            glide = nil
+            (glide, placed) = (nil, true)
             return tableView.contentOffset.y = -Self.pad
         }
         let row = min(active, words.lines.count - 1), rect = tableView.rectForRow(at: IndexPath(row: row, section: 0)), y = within(rect.minY - measured.height / 3)
@@ -741,20 +760,29 @@ private final class LyricsController: UITableViewController {
     override func scrollViewWillBeginDragging(_: UIScrollView) {
         returns?.cancel()
         (roams, glide) = (true, nil)
+        browsing = words.song
     }
 
     override func scrollViewDidEndDragging(_: UIScrollView, willDecelerate: Bool) { if !willDecelerate { settle() } }
     override func scrollViewDidEndDecelerating(_: UIScrollView) { settle() }
 
-    /// Read ahead or back, the list goes back to the line being sung after a while.
     private func settle() {
+        guard words.synced, roams else { return }
         returns?.cancel()
         returns = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(Stage.shared.readingMs))
             guard !Task.isCancelled, let self else { return }
-            roams = false
-            follow(returning: true)
+            browsing = nil
+            resumeFollowing()
         }
+    }
+
+    func resumeFollowing() {
+        guard roams else { return }
+        returns?.cancel()
+        roams = false
+        tableView.stopScrollingAndZooming()
+        follow(returning: true)
     }
 
     override func tableView(_: UITableView, numberOfRowsInSection _: Int) -> Int { places.count }
@@ -775,9 +803,10 @@ private final class LyricsController: UITableViewController {
         // A jam's guest hears what its host plays.
         guard words.synced, let clock, !Nori.shared.now.jam || Nori.shared.jam?.seek != 0 else { return }
         let at = nori_ios_lyric_tap(clock, Int32(path.row))
-        if at >= 0 { nori_ios_seek(at) }
-        returns?.cancel()
-        roams = false
+        guard at >= 0 else { return }
+        nori_ios_seek(at)
+        browsing = nil
         tick(force: true)
+        resumeFollowing()
     }
 }

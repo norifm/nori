@@ -449,6 +449,7 @@ export const W = localized({
   noLyrics: "No lyrics",
   lyricsFailed: "Couldn’t check lyrics. Reopen Lyrics to try again.",
   lyricsLoading: "Looking for lyrics",
+  followLyrics: "Follow lyrics",
   lyricsInfo: "Lyrics",
   lyricsFrom: "Source",
   lyricsTiming: "Timing",

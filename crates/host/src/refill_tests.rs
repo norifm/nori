@@ -292,6 +292,62 @@ fn media_keys_start_a_restored_queue_and_fill_at_its_end() {
     s.close();
 }
 
+#[cfg(feature = "desktop")]
+#[test]
+fn a_paused_seek_to_the_next_song_waits_for_play() {
+    let dir = nori_testdir::TempDir::new("host-paused-seek");
+    let (card, clock) = (Card::new(), Virtual::default());
+    let time = Stepper::new(clock.clone(), card.pull.clone());
+    let (s, songs) = session_of_songs(&dir, "http://127.0.0.1:1", &card, clock);
+    s.replace(songs[..2].to_vec(), 0, 950, false, None, false, 0, None);
+    time.clock.settle();
+    nori_mpris::Controls::seek_by(&*s, 100_000);
+    time.run(Duration::from_secs(2));
+    let st = s.engine.status();
+    assert_eq!((st.state, st.index, st.position_ms), (State::Paused, Some(1), 0));
+    assert!(card.heard.lock().is_empty());
+
+    nori_mpris::Controls::play(&*s);
+    assert!(time.until(Duration::from_secs(3), || card.secs() >= 1.0));
+    assert!((card.last_second_hz() - 440.0).abs() <= 1.0);
+    s.close();
+}
+
+#[cfg(feature = "desktop")]
+#[test]
+fn a_paused_seek_before_crossfade_takeover_skips_from_the_song_shown() {
+    let dir = nori_testdir::TempDir::new("host-crossfade-seek");
+    let (card, clock) = (Card::new(), Virtual::default());
+    let time = Stepper::new(clock.clone(), card.pull.clone());
+    let (s, mut songs) = session_of_songs(&dir, "http://127.0.0.1:1", &card, clock);
+    s.setting("crossfadeSec", "6").unwrap();
+    s.setting("crossfadeKeepAlbums", "0").unwrap();
+    for (song, hz) in songs.iter_mut().zip([220.0, 440.0]) {
+        song.duration = 20;
+        let path = s.store.as_ref().unwrap().download_path(&s.core.download_name(&song.key()));
+        std::fs::write(path, wav(44_100, &sine(44_100, hz, 20.0, 16_000.0))).unwrap();
+    }
+    s.play(songs[..3].to_vec(), 0, false, None);
+    assert!(time.until(Duration::from_secs(22), || {
+        s.engine.status_with(|st| st.mixing && st.index == Some(0)) && s.core.session.playlist(|p| p.current()) == Some(1)
+    }));
+    s.engine.pause_now();
+    time.clock.settle();
+    assert_eq!(nori_mpris::Controls::now(&*s).index, Some(0));
+    assert_eq!(s.core.session.playlist(|p| p.current()), Some(1));
+    let heard = card.heard.lock().len();
+    nori_mpris::Controls::seek_by(&*s, 10_000_000);
+    time.run(Duration::from_secs(1));
+    let st = s.engine.status();
+    assert_eq!((st.state, st.index, st.position_ms), (State::Paused, Some(1), 0));
+    assert_eq!(card.heard.lock().len(), heard);
+
+    nori_mpris::Controls::play(&*s);
+    time.run(Duration::from_secs(2));
+    assert!((card.last_second_hz() - 440.0).abs() <= 1.0, "the second song plays");
+    s.close();
+}
+
 /// With AutoMix on, a shuffled queue is put in an order that mixes, whether it starts shuffled or shuffle comes on
 /// while it plays; without, the shuffled order stands.
 #[test]

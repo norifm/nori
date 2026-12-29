@@ -65,7 +65,7 @@ impl Client {
             }
             held.quality(id)
         };
-        if network == Network::Offline {
+        if self.prefer_local_copy(network) {
             return Choice::Download;
         }
         let metered = network == Network::Metered;
@@ -167,11 +167,14 @@ impl Client {
         song.source.as_ref().map(|s| self.core.source(s).ok_or_else(|| crate::providers::nowhere("such source"))).transpose()
     }
 
-    /// The whole copy of `id` in the stream cache to play whatever its quality, where the network can't or
-    /// should not bring the one the settings ask for: offline, in offline mode and while the offline bridge
-    /// plays.
+    /// Offline mode and the bridge can both be active while the device still has a network.
+    fn prefer_local_copy(&self, network: Network) -> bool {
+        network == Network::Offline || self.offline_mode() || self.core.session.playlist(|p| p.bridging())
+    }
+
+    /// The whole copy of `id` in the stream cache to play at its saved quality when playing offline.
     fn cached_instead(&self, id: &ItemKey) -> Option<StreamTarget> {
-        if !self.offline() && !self.offline_mode() && !self.core.session.bridge_state().bridging {
+        if !self.prefer_local_copy(self.transport.network()) {
             return None;
         }
         let key = self.core.cached_copy(id)?;
@@ -425,10 +428,21 @@ mod tests {
         // Precache follows the same rule: Wi-Fi prefetches s1 at original; mobile at 128k skips s1.
         *fake.metered.lock() = false;
         assert!(c.precache_now().iter().any(|f| f.id == ItemKey::own("s1") && f.key == "s1\u{1f}t:0"));
+        settings.edit_by_name("offlineMode", "true").unwrap();
+        assert_eq!(c.resolve_playback(&ItemKey::own("s1")).unwrap().0.key, "dl:s1\u{1f}t", "offline mode keeps the download even on Wi-Fi");
+        assert!(c.precache_now().iter().all(|f| f.id != ItemKey::own("s1")), "no prefetch of the original in offline mode");
+        settings.edit_by_name("offlineMode", "false").unwrap();
         settings.edit_by_name("mobile", "128:opus");
         *fake.metered.lock() = true;
         assert!(c.precache_now().iter().all(|f| f.id != ItemKey::own("s1")), "mobile at download quality skips prefetching s1");
         *fake.metered.lock() = false;
+
+        // The server can be unreachable while Wi-Fi stays connected.
+        session.set(vec![ItemKey::own("parked")], Some(0), false, None);
+        core.bridge_start().unwrap().unwrap();
+        assert_eq!(c.resolve_now(&ItemKey::own("s1")).unwrap().key, "dl:s1\u{1f}t", "the bridge plays the download");
+        session.unbridge().unwrap();
+        assert_eq!(c.resolve_now(&ItemKey::own("s1")).unwrap().key, "s1\u{1f}t:0", "online again, stream the original");
 
         // Same bitrate different codec (128k mp3 vs 128k opus download) stays on download; 320k mp3 streams.
         settings.edit_by_name("wifi", "128:mp3");

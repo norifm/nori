@@ -118,6 +118,12 @@ final class Services: NSObject, NetServiceBrowserDelegate, NetServiceDelegate {
         volumeWatch = session.observe(\.outputVolume, options: [.new]) { s, _ in nori_ios_volume(s.outputVolume) }
     }
 
+    private func showArtwork(_ image: UIImage, for id: String) {
+        guard art.id == id else { return }
+        art.image = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+        show(Nori.shared.now)
+    }
+
     func show(_ now: Now) {
         wire()
         let center = MPNowPlayingInfoCenter.default()
@@ -151,16 +157,17 @@ final class Services: NSObject, NetServiceBrowserDelegate, NetServiceDelegate {
             art = (song.cover, nil)
             let id = song.cover
             Task {
-                var found = await Covers.load(id, px: 1000)
-                // Asked for again twice: the network was away, or the server.
+                // A stand-in fills the lock screen while the requested picture still needs a retry.
+                let standIn: (UIImage) -> Void = { [self] image in
+                    if art.image == nil { showArtwork(image, for: id) }
+                }
+                var found = await Covers.load(id, px: 1000, meanwhile: standIn)
                 for wait in [15, 120] where found == nil {
                     try? await Task.sleep(for: .seconds(wait))
                     guard art.id == id else { return }
-                    found = await Covers.load(id, px: 1000)
+                    found = await Covers.load(id, px: 1000, meanwhile: standIn)
                 }
-                guard art.id == id, let image = found else { return }
-                art.image = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
-                show(Nori.shared.now)
+                if let found { showArtwork(found, for: id) }
             }
         }
         if let image = art.image { info[MPMediaItemPropertyArtwork] = image }

@@ -17,6 +17,7 @@ import android.os.Handler
 import android.os.SystemClock
 import android.util.LruCache
 import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
@@ -927,7 +928,7 @@ class PlaybackService : MediaLibraryService() {
      * What the session (notification, headset, our UI, Android Auto) actually controls: the player plus the
      * configured manners. How each control sounds (the fades, the dip around a switch) is nori-engine's.
      */
-    private inner class Controls(p: Player) : androidx.media3.common.ForwardingPlayer(p) {
+    private inner class Controls(p: Player) : ForwardingPlayer(p) {
         /**
          * A jam guest's control goes by its role (the core's `jam_press`, Spotify's Jam): to the host's
          * playback, which this phone follows, or to this phone's own listening ([here]: a guest's pause
@@ -1499,13 +1500,9 @@ class PlaybackService : MediaLibraryService() {
             // A key's release and its repeats while held are taken with it; a long press once.
             if (key.action != android.view.KeyEvent.ACTION_DOWN || (key.repeatCount > 0 && !key.isLongPress)) return true
             scope.launch {
-                when (dev.nori.music.logged("media button $press") { withContext(Dispatchers.IO) { nori.session.mediaButton(press) } }) {
-                    // As media3 handles the button itself: a player stopped with its queue is prepared first.
-                    ButtonAct.PLAY_PAUSE -> androidx.media3.common.util.Util.handlePlayPauseButtonAction(player)
-                    ButtonAct.NEXT -> player.seekToNext()
-                    ButtonAct.PREVIOUS -> player.seekToPrevious()
-                    ButtonAct.NOTHING, null -> {}
-                }
+                val action = dev.nori.music.logged("media button $press") { withContext(Dispatchers.IO) { nori.session.mediaButton(press) } }
+                // Another device may have taken over while the plugin answered.
+                if (session.player !== elsewhere) controls.applyDecidedButton(action)
             }
             return true
         }
@@ -1844,6 +1841,18 @@ interface PlaybackObserver {
 
     /** The player took its CPU wake lock ([held]) or let it go. From any thread. */
     fun wakeLock(held: Boolean) {}
+}
+
+/** The session controls start playback on a paused skip and route a jam guest's presses by role. */
+@UnstableApi
+internal fun ForwardingPlayer.applyDecidedButton(action: ButtonAct?) {
+    when (action) {
+        // Media3 prepares a stopped queue before playing.
+        ButtonAct.PLAY_PAUSE -> androidx.media3.common.util.Util.handlePlayPauseButtonAction(this)
+        ButtonAct.NEXT -> seekToNext()
+        ButtonAct.PREVIOUS -> seekToPrevious()
+        ButtonAct.NOTHING, null -> {}
+    }
 }
 
 /**

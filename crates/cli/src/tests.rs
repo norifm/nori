@@ -1567,10 +1567,37 @@ fn lyrics_panel() {
     let s = draw(&mut a, 160, 30);
     assert!(s.contains("Hello world") && s.contains("Second line"), "{s}");
     dump("lyrics", &s);
+    // Reading ahead leaves the clock alone. Follow and Esc return to it without a seek.
+    key(&mut a, KeyCode::Down);
+    let reading = draw(&mut a, 160, 30);
+    dump("reading", &reading);
+    assert!(reading.contains("Follow lyrics"));
+    let button = hit_rect(&a, Hit::Button(crate::app::Button::FollowLyrics));
+    let before = a.cmds.len();
+    click(&mut a, button.x, button.y);
+    assert!(!draw(&mut a, 160, 30).contains("Follow lyrics"));
+    key(&mut a, KeyCode::Down);
+    key(&mut a, KeyCode::Esc);
+    assert!(a.lyrics_shown() && a.lyrics_sel.is_none());
+    key(&mut a, KeyCode::Down);
+    let (_, since) = a.lyrics_sel.unwrap();
+    let until = since + Duration::from_millis(nori_look::lyrics::READING_MS as u64);
+    a.tick(until - Duration::from_millis(1));
+    assert!(a.lyrics_sel.is_some());
+    a.tick(until);
+    assert!(a.lyrics_sel.is_none());
+    assert_eq!(a.cmds.len(), before);
     // Enter on a line seeks to it.
     key(&mut a, KeyCode::Down);
     key(&mut a, KeyCode::Enter);
     assert_eq!(a.cmds.last(), Some(&Cmd::Seek(3000)));
+    let mut plain = a.lyrics.found().unwrap().pick.clone();
+    plain.lyrics.synced = false;
+    a.handle(Msg::Lyrics(LyricsNow::Shown { song: ItemKey::own("s1"), pick: plain }));
+    key(&mut a, KeyCode::Down);
+    a.tick(until + Duration::from_secs(30));
+    assert!(a.lyrics_sel.is_some());
+    assert!(!draw(&mut a, 160, 30).contains("Follow lyrics"));
 }
 
 #[test]

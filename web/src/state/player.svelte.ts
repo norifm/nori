@@ -522,7 +522,7 @@ class Player {
       else if (s.kind === "lyrics") {
         const now = s as unknown as LyricsNow;
         if (now.song !== this.shown?.song) this.line = -1;
-        this.lyrics = now.state === "shown" ? { state: "shown", song: now.song, lyrics: now.lyrics, origin: now.origin, timing: now.timing } : { state: now.state, song: now.song };
+        this.lyrics = now.state === "shown" ? { state: "shown", song: now.song, lyrics: now.lyrics, readingMs: now.readingMs, origin: now.origin, timing: now.timing } : { state: now.state, song: now.song };
         if (now.state === "shown") facts.lyrics = { song: now.song, lines: now.lyrics.lines?.length ?? 0, synced: now.lyrics.synced, timing: now.timing };
       } else if (s.kind === "note") {
         const n = s.note as { what: string; songs?: number; next?: boolean; error?: Failure };

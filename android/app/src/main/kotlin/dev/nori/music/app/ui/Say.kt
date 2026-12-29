@@ -1158,6 +1158,8 @@ class Say(private val r: Resources) {
         r.getString(if (!synced) R.string.lyrics_not_timed else if (wordTimed) R.string.lyrics_timed_words else R.string.lyrics_timed_lines),
     )
 
+    val followLyrics: String = r.getString(R.string.follow_lyrics)
+
     fun lyricsMissing(failed: Boolean): String = r.getString(if (failed) R.string.note_lyrics_failed else R.string.note_no_lyrics)
 
     fun lyricsShift(ms: Long): String = r.getString(R.string.lyrics_shift, ms / 1000.0)

@@ -2,6 +2,7 @@ package dev.nori.music.app.ui
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.input.key.Key
@@ -42,7 +43,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
-import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -147,7 +151,7 @@ fun LyricsView(vm: PlayerViewModel, actions: ActionsViewModel, playing: Boolean,
             else -> LyricsPhase.NONE
         }
         // Where the words on screen are, so finer words for the same song take their place line for line.
-        val anchor = remember { LyricsAnchor() }
+        val anchor = remember(current) { LyricsAnchor() }
         FrameCrossfade(
             phase, LYRICS_FADE, Modifier.fillMaxSize().weight(1f),
             // The same words timed anew (the listener moved them) are the same page, on a new clock.
@@ -202,6 +206,8 @@ private data class Words(val song: dev.nori.music.ffi.model.ItemKey?, val found:
  * them. Finer words for the same song start from it, so the line on screen stays where it is.
  */
 private class LyricsAnchor {
+    // The listener's place survives better words arriving for this song.
+    var browsing by mutableStateOf(false)
     var song: dev.nori.music.ffi.model.ItemKey? = null
     var lyrics: dev.nori.music.ffi.model.Lyrics? = null
     var list: androidx.compose.foundation.lazy.LazyListState? = null
@@ -385,7 +391,7 @@ private fun LyricsBody(vm: PlayerViewModel, found: dev.nori.music.data.FoundLyri
     val translated = remember(look) { ColorProducer { look.color(CoverLook.ON_80) } }
     // Finer words for the same song start with the line that was on screen where it was (see LyricsAnchor):
     // asked for before the list is first measured, so its first frame is already there.
-    val list = remember {
+    val list = remember(song) {
         androidx.compose.foundation.lazy.LazyListState().also { l -> anchor.carry(song, lyrics)?.let { (i, y) -> l.requestScrollToItem(i, -y) } }
     }
     // The words being followed are the anchor for any finer ones that come for the song.
@@ -396,9 +402,25 @@ private fun LyricsBody(vm: PlayerViewModel, found: dev.nori.music.data.FoundLyri
     // its frames was a frame of the whole screen; apart, it is a frame of the lyrics alone.
     // A remote's D-pad stops on the words as one thing, here in the window: the island is a view of its own, and a
     // line focused inside it found nothing else to move to (the controls are in the window), so only Back got
-    // out. Up reads back, Down reads on while read back; anything else, and Down at the line being sung, leaves.
-    var keyRead by remember(lyrics) { mutableIntStateOf(0) }
-    val following = remember(lyrics) { booleanArrayOf(true) }
+    // out. Center resumes following from the words themselves.
+    var returning by remember(song) { mutableStateOf(false) }
+    fun browse() {
+        returning = false
+        anchor.browsing = true
+    }
+    fun resume() {
+        returning = true
+        anchor.browsing = false
+    }
+    // A wheel or drag detaches the viewport. The clock's own glides must never do so.
+    val manual = remember(anchor) {
+        object : NestedScrollConnection {
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && consumed.y != 0f) browse()
+                return Offset.Zero
+            }
+        }
+    }
     val keyScope = rememberCoroutineScope()
     val keyFocus = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     val keyFocused by keyFocus.collectIsFocusedAsState()
@@ -406,11 +428,15 @@ private fun LyricsBody(vm: PlayerViewModel, found: dev.nori.music.data.FoundLyri
     val step = with(LocalDensity.current) { LINE_STEP.toPx() }
     val keys = Modifier
         .onKeyEvent { e ->
+            if (lyrics.synced && anchor.browsing && (e.key == Key.DirectionCenter || e.key == Key.Enter)) {
+                if (e.type == KeyEventType.KeyUp) resume()
+                return@onKeyEvent true
+            }
             val up = e.key == Key.DirectionUp
             if (!up && e.key != Key.DirectionDown) return@onKeyEvent false
-            if (!(if (up) list.canScrollBackward else !following[0] && list.canScrollForward)) return@onKeyEvent false
+            if (!(if (up) list.canScrollBackward else (!lyrics.synced || anchor.browsing) && list.canScrollForward)) return@onKeyEvent false
             if (e.type == KeyEventType.KeyDown) {
-                keyRead++
+                browse()
                 keyScope.launch { list.animateScrollBy(if (up) -step else step) }
             }
             true
@@ -436,36 +462,22 @@ private fun LyricsBody(vm: PlayerViewModel, found: dev.nori.music.data.FoundLyri
         // worth of words is not a transition, it is a wait.
         val rest = with(LocalDensity.current) { (if (LocalTv.current) maxHeight * TV_REST else maxHeight / 3).roundToPx() }
         val plain = AppMotion.reduce
-        // Reading ahead, or back, is allowed: while a finger is on the words nothing scrolls them, and
-        // for a few seconds after it lifts they stay where they were put. Then the lyrics come back to
-        // the line being sung - gliding, not jumping, because this one is a return to the song rather
-        // than a seek, and a jump here would look like the list had been snatched away.
-        val dragged by list.interactionSource.collectIsDraggedAsState()
-        var follow by remember(lyrics) { mutableStateOf(true) }
-        var returning by remember(lyrics) { mutableStateOf(false) }
-        LaunchedEffect(dragged) {
-            if (dragged) { follow = false; returning = false } else if (!follow) {
+        if (lyrics.synced && anchor.browsing && following && live) {
+            val dragging by list.interactionSource.collectIsDraggedAsState()
+            if (!dragging && !list.isScrollInProgress) LaunchedEffect(list) {
                 delay(stage.lyricsReadingMs)
-                returning = true
-                follow = true
+                resume()
             }
         }
-        // Read with the D-pad (above): as a drag, then back to the line being sung after the same while.
-        LaunchedEffect(keyRead) {
-            if (keyRead == 0) return@LaunchedEffect
-            follow = false; returning = false
-            delay(stage.lyricsReadingMs)
-            returning = true
-            follow = true
-        }
-        androidx.compose.runtime.SideEffect { following[0] = follow }
-        // Only the scroll lives here; each line's brightness is its own (below). A scroll cut short by the
-        // next line is simply continued from wherever the list is, so it cannot jump either.
-        LaunchedEffect(active, plain, lyrics, follow, rest) {
-            if (!follow) return@LaunchedEffect
-            // Before the first line (a new song, an intro), or lyrics that are not timed: back to the top.
-            // The list outlives a song, so without this the next song opened where the last one ended.
-            if (active < 0) { if (list.firstVisibleItemIndex != 0 || list.firstVisibleItemScrollOffset != 0) list.scrollToItem(0); return@LaunchedEffect }
+        // A new song gets its own list. Untimed words never have a playback position to scroll to.
+        LaunchedEffect(active, plain, lyrics, anchor.browsing, rest) {
+            // The outgoing page sees the next song's fresh anchor while it fades.
+            if (!following || !lyrics.synced || anchor.browsing) return@LaunchedEffect
+            if (active < 0) {
+                returning = false
+                list.scrollToItem(0)
+                return@LaunchedEffect
+            }
             // Once the last line is over the clock lights none (`active` is one past it): the page stays on
             // that line while it dims with the rest.
             val line = minOf(active, lyrics.lines.size - 1)
@@ -494,7 +506,7 @@ private fun LyricsBody(vm: PlayerViewModel, found: dev.nori.music.data.FoundLyri
         LazyColumn(
             state = list,
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = maxHeight / 2),
-            modifier = Modifier.remoteRestores()
+            modifier = Modifier.remoteRestores().nestedScroll(manual)
                 .onGloballyPositioned { c ->
                     val b = c.boundsInWindow()
                     val whole = stage.lyricsMask.filter { it.alpha >= 1f }
@@ -529,7 +541,14 @@ private fun LyricsBody(vm: PlayerViewModel, found: dev.nori.music.data.FoundLyri
                 Column(
                     // A tap only: no line is a stop for the D-pad (see the keys above).
                     Modifier.fillMaxWidth().focusProperties { canFocus = false }
-                        .clickable(enabled = lyrics.synced && seekable) { clock.tap(i)?.let { vm.seekTo(it) }; show(clock.shown()); shownMs = clock.shownMs() }
+                        .clickable(enabled = lyrics.synced && seekable) {
+                            clock.tap(i)?.let {
+                                anchor.browsing = false
+                                vm.seekTo(it)
+                                show(clock.shown())
+                                shownMs = clock.shownMs()
+                            }
+                        }
                         .padding(vertical = 8.dp)
                         .padding(start = if (duet && right) DUET_LANE else 0.dp, end = if (duet && !right) DUET_LANE else 0.dp),
                     horizontalAlignment = if (right) Alignment.End else Alignment.Start,
@@ -577,7 +596,7 @@ private fun LyricsBody(vm: PlayerViewModel, found: dev.nori.music.data.FoundLyri
                     }
                     // The line being sung, standing where it rests and as bright as it will be, is drawn by
                     // an island of its own (SungText): its sweep repaints the line, not the screen.
-                    val apart = sungNow && !list.isScrollInProgress && !strength.isRunning
+                    val apart = sungNow && !anchor.browsing && !list.isScrollInProgress && !strength.isRunning
                     when {
                         !lyrics.synced -> LookText(line.text, bright, style = style, textAlign = align)
                         else -> SungText(
@@ -616,6 +635,13 @@ private fun LyricsBody(vm: PlayerViewModel, found: dev.nori.music.data.FoundLyri
                     }
                 }
             }
+        }
+        if (lyrics.synced && anchor.browsing) {
+            PillButton(
+                say.followLyrics, null, ::resume,
+                Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp).focusProperties { canFocus = false },
+                prominent = true,
+            )
         }
     } }
 }

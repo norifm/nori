@@ -742,6 +742,7 @@
     <string name="note_no_lyrics">暫無歌詞</string>
     <string name="note_could_not_load">無法載入</string>
     <string name="note_load_try_again">請再試一次。</string>
+    <string name="follow_lyrics">跟隨歌詞</string>
     <string name="note_lyrics_failed">無法載入歌詞</string>
     <string name="note_could_not_evaluate">無法計算</string>
     <string name="delete_named">刪除 %1$s</string>

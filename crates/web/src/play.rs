@@ -434,12 +434,12 @@ impl Nori {
     }
 
     /// Tells the page what the lyrics view shows, keeping the words found on a clock at the position now:
-    /// `{ kind: "lyrics", song, state: "looking" | "failed" | "shown", lyrics, origin, timing }`.
+    /// `{ kind: "lyrics", song, state: "looking" | "failed" | "shown", lyrics, readingMs, origin, timing }`.
     fn show_lyrics(&self, now: LyricsNow) {
         let (song, state) = match now {
             LyricsNow::Shown { song, pick } => {
                 let at = self.position_now();
-                self.live.tell.say(&json!({ "kind": "lyrics", "song": song.text(), "state": "shown", "lyrics": pick.lyrics, "origin": format!("{:?}", pick.origin), "timing": timing(pick.lyrics.timing) }));
+                self.live.tell.say(&json!({ "kind": "lyrics", "song": song.text(), "state": "shown", "lyrics": pick.lyrics, "readingMs": nori_look::lyrics::READING_MS, "origin": format!("{:?}", pick.origin), "timing": timing(pick.lyrics.timing) }));
                 let clock = clock_on(&pick.lyrics, at);
                 *self.live.lyrics.borrow_mut() = Some((song, pick, clock));
                 return;
