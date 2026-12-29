@@ -469,7 +469,8 @@ impl Client {
 
     /// `offer` was taken or turned down: that queue is not offered again.
     pub fn queue_offer_done(&self, offer: QueueOffer) {
-        self.remember_queue_place(QUEUE_SEEN, offer.place());
+        let key = offer.songs.get(offer.index as usize).and_then(|song| song.source.as_deref()).map(member_queue_seen);
+        self.remember_queue_place(key.as_deref().unwrap_or(QUEUE_SEEN), offer.place());
     }
 }
 
@@ -1036,6 +1037,11 @@ impl Client {
 pub(crate) const QUEUE_PUSHED: &str = "queue_pushed";
 pub(crate) const QUEUE_SEEN: &str = "queue_seen";
 
+/// Closing one member's offer must leave the other members' dismissals intact.
+fn member_queue_seen(id: &str) -> String {
+    format!("{QUEUE_SEEN}:{id}")
+}
+
 impl Client {
     /// Whether a queue is offered at all: not while playing, nor with the offer off or no account's things,
     /// nor in offline mode, which asks the server nothing and whose queue would stream.
@@ -1058,7 +1064,9 @@ impl Client {
             let saved = self.core.load_queue().ok()?;
             saved.songs.get(saved.index as usize).map(crate::Keyed::key)
         });
-        queue_offer(v, &by, here.as_ref(), playing, pushed.as_ref(), self.queue_place(QUEUE_SEEN).as_ref())
+        // Older versions kept one source-qualified song for the entire group.
+        let seen = member.and_then(|(id, _)| self.queue_place(&member_queue_seen(id))).or_else(|| self.queue_place(QUEUE_SEEN));
+        queue_offer(v, &by, here.as_ref(), playing, pushed.as_ref(), seen.as_ref())
     }
 
     fn queue_place(&self, key: &str) -> Option<QueuePlace> {
@@ -1772,6 +1780,17 @@ pub(crate) mod tests {
         a.answer(&queue("y"));
         b.answer(&queue("y"));
         assert_eq!(block(g.queue_offer(false, Some(of_b("y")))).unwrap(), None, "a's was offered, b's song is the one here");
+
+        let offer = g.queue_offer_kept(false, None).unwrap().expect("b's queue is still available");
+        assert_eq!(crate::Keyed::key(&offer.songs[offer.index as usize]), of_b("y"));
+        g.queue_offer_done(offer);
+        assert_eq!(g.queue_offer_kept(false, None).unwrap(), None, "closing b's offer must not bring back a's");
+        a.answer(&queue("y"));
+        b.answer(&queue("y"));
+        assert_eq!(block(g.queue_offer(false, None)).unwrap(), None, "both stay dismissed on refresh");
+        a.answer(&queue("x"));
+        let offer = block(g.queue_offer(false, None)).unwrap().expect("a moved on to another song");
+        assert_eq!(crate::Keyed::key(&offer.songs[offer.index as usize]), ItemKey { source: Some("a".into()), id: "x".into() });
     }
 
     #[test]
