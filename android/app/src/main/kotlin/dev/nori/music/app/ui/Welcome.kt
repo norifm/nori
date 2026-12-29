@@ -123,7 +123,7 @@ private fun WelcomeSources(vm: SettingsViewModel, plugins: dev.nori.music.app.vm
         Unit
     }
     Surface(Modifier.fillMaxSize()) {
-        ActionPage(Modifier.systemBarsPadding(), content = {
+        ActionPage(Modifier.systemBarsPadding(), reserveAction = true, content = {
             WelcomeHead()
             GroupLabel(say.welcomeWhere)
             GroupCard(Modifier.takesRemote()) {
@@ -232,8 +232,9 @@ private fun Refused(flow: WelcomeFlow, offers: List<dev.nori.music.ffi.plugins.O
 /** The first run's head over where the music is. */
 @Composable
 private fun WelcomeHead() {
+    val top = if (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 720) Space.gutter else 72.dp
     Text(
-        say.welcomeTitle, Modifier.fillMaxWidth().padding(start = Space.gutter, end = Space.gutter, top = 72.dp, bottom = 10.dp),
+        say.welcomeTitle, Modifier.fillMaxWidth().padding(start = Space.gutter, end = Space.gutter, top = top, bottom = 10.dp),
         style = titled(MaterialTheme.typography.displaySmall.copy(fontSize = 38.sp, lineHeight = 44.sp)),
     )
 }
