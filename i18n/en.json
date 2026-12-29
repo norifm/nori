@@ -1279,6 +1279,7 @@
     "Install %1$s to listen from another network": "Install %1$s to listen from another network",
     "Install from a file": "Install from a file",
     "Install from file": "Install from file",
+    "Install from folder": "Install from folder",
     "Install {name} {version}?": "Install {name} {version}?",
     "Install {plugin} to listen from another network": "Install {plugin} to listen from another network",
     "Installed": "Installed",

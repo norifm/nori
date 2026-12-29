@@ -3,9 +3,10 @@
 
 use std::path::Path;
 
+use nori_core::browse::ProfileRules;
 use nori_core::settings::StoredPrefs;
 use nori_core::settings_model::{self, Output, SettingsState};
-use nori_core::settings_pages::{self, PageFacts, RowItem, SettingsClient, SettingsPage, SettingsPart, SettingsRow};
+use nori_core::settings_pages::{self, PageFacts, RowItem, SettingsClient, SettingsPage, SettingsRow};
 use serde_json::{json, Value};
 
 use super::{open, Answer, Failed};
@@ -17,13 +18,12 @@ fn prefs(dir: &Path) -> StoredPrefs {
     crate::app::app(dir).ok().and_then(|a| a.settings.current()).unwrap_or_default()
 }
 
-/// The parts the open profile offers; with none open, what any profile does.
-fn parts() -> Vec<SettingsPart> {
-    with_session(|s| s.rules().settings).unwrap_or_else(|| nori_core::browse::profile_rules(false).settings)
+fn rules() -> ProfileRules {
+    with_session(|s| s.rules()).unwrap_or_default()
 }
 
 pub(super) fn pages(_dir: &Path) -> Value {
-    settings_pages::pages(CLIENT, &parts()).iter().map(|p| format!("{p:?}")).collect::<Vec<_>>().into()
+    settings_pages::pages(CLIENT, &rules().settings).iter().map(|p| format!("{p:?}")).collect::<Vec<_>>().into()
 }
 
 /// A cache is being cleared: its button says so until the session tells it is done.
@@ -36,7 +36,8 @@ pub(crate) fn clearing(on: bool) {
 /// What the pages read of this device. The music folders come apart (`nori_ios_music_folders`), as they
 /// wait on the server.
 fn facts() -> PageFacts {
-    let mut f = PageFacts { parts: parts(), storage_busy: CLEARING.load(std::sync::atomic::Ordering::Relaxed), ..PageFacts::default() };
+    let rules = rules();
+    let mut f = PageFacts { parts: rules.settings, indexed: rules.indexed, subsonic: rules.subsonic, storage_busy: CLEARING.load(std::sync::atomic::Ordering::Relaxed), ..PageFacts::default() };
     with_session(|s| {
         f.has_downloads = s.core.has_downloads();
         f.syncing = s.syncing();

@@ -285,18 +285,18 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     // ---- the settings screen (SettingsPages.kt), on the core's settings model (nori-settings, settings_model.rs) ----
 
     /** The groups the root of Settings lists, in [res]'s language. */
-    fun settingsGroups(res: android.content.res.Resources): List<SettingsGroup> = dev.nori.music.app.vm.settingsGroups(res, nori.rules.settings)
+    fun settingsGroups(res: android.content.res.Resources): List<SettingsGroup> = dev.nori.music.app.vm.settingsGroups(res, nori.rules)
 
     /** Use the same profile rules and output state as the pages the results open. */
     fun settingsSearch(res: android.content.res.Resources, p: StoredPrefs, facts: SettingsFacts): SettingsSearch =
-        SettingsSearch(res, p, nori.settings.core.settingsState(facts.dac.bitPerfect, facts.dac.device != null), facts, nori.rules.settings)
+        SettingsSearch(res, p, nori.settings.core.settingsState(facts.dac.bitPerfect, facts.dac.device != null), facts, nori.rules)
 
     /**
      * One group's page for settings [p] and [facts], in [res]'s language: one call into the core for what
      * its rules make of the settings, asked only when they or [facts] change.
      */
     fun settingsPage(id: String, p: StoredPrefs, facts: SettingsFacts, res: android.content.res.Resources): SettingsPage? =
-        settingsPage(res, id, p, facts, nori.settings.core.settingsState(facts.dac.bitPerfect, facts.dac.device != null), nori.rules.settings)
+        settingsPage(res, id, p, facts, nori.settings.core.settingsState(facts.dac.bitPerfect, facts.dac.device != null), nori.rules)
 
     /** Whether the settings action [action] asks first, and what it says; null for one done at once. */
     fun actionAsks(action: String, res: android.content.res.Resources): ActionAsk? = settingsActionAsks(res, action, settingsFacts.value)

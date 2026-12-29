@@ -1386,6 +1386,7 @@
     "Install %1$s to listen from another network": "Zainstaluj %1$s, aby słuchać z innej sieci",
     "Install from a file": "Zainstaluj z pliku",
     "Install from file": "Zainstaluj z pliku",
+    "Install from folder": "Zainstaluj z folderu",
     "Install {name} {version}?": "Zainstalować {name} {version}?",
     "Install {plugin} to listen from another network": "Zainstaluj {plugin}, aby słuchać z innej sieci",
     "Installed": "Zainstalowane",

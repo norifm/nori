@@ -1224,6 +1224,7 @@
     "Install %1$s to listen from another network": "安装 %1$s 即可在其他网络收听",
     "Install from a file": "从文件安装",
     "Install from file": "从文件安装",
+    "Install from folder": "从文件夹安装",
     "Install {name} {version}?": "安装 {name} {version}？",
     "Install {plugin} to listen from another network": "安装 {plugin} 即可在其他网络收听",
     "Installed": "已安装",

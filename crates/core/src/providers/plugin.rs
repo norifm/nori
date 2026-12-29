@@ -17,7 +17,7 @@ use parking_lot::RwLock;
 
 use super::code::{CodeCheck, SignInCode, StartedCode};
 use super::{resolved_song, resolved_stream, sized, AccountState, Answer, FieldSpec, FormField, Identity, IdentityKind, Provider, ProviderInfo, ResolveStream, SignIn, SignInCopy, SignInResult};
-use crate::browse::{AlbumSort, LibrarySection, ProfileRules, SettingsPart};
+use crate::browse::{AlbumSort, LibrarySection, ProfileRules};
 use crate::cache_policy::{Page, Parts, Read};
 use crate::client::{Client, NetResult, Starrable, Write};
 use crate::settings::{SavedServer, ServerKind};
@@ -216,7 +216,6 @@ fn profile_of(p: &SavedServer) -> w::Profile {
 /// nori's rules from what the plugin said. Where its account can't keep favorites, they are kept on
 /// this device, and Library has them.
 fn rules(said: Option<w::ProfileRules>, guest: bool) -> ProfileRules {
-    use SettingsPart::*;
     let r = said.unwrap_or(w::ProfileRules { account: false, downloads: false, radio: false, feed: false, stars: false, scrobbles: false, sections: Vec::new(), measures: true, ahead: None });
     let sections = r.sections.iter().map(|s| match s {
         w::LibrarySection::Songs => LibrarySection::Songs,
@@ -235,7 +234,7 @@ fn rules(said: Option<w::ProfileRules>, guest: bool) -> ProfileRules {
     if stars_here && !sections.contains(&LibrarySection::Favourites) {
         sections.push(LibrarySection::Favourites);
     }
-    let mut shown = ProfileRules {
+    ProfileRules {
         asks: guest,
         account: false,
         subsonic: false,
@@ -247,7 +246,7 @@ fn rules(said: Option<w::ProfileRules>, guest: bool) -> ProfileRules {
         indexed: false,
         rescans: false,
         sections,
-        settings: vec![Profiles, ServerOptions, Look, Playback, Sound, Lyrics, Downloads, Storage, About],
+        settings: crate::browse::profile_settings(guest),
         remote: true,
         measures: r.measures && !guest,
         stars: !guest,
@@ -259,11 +258,7 @@ fn rules(said: Option<w::ProfileRules>, guest: bool) -> ProfileRules {
         share_pages: false,
         signed_out: Vec::new(),
         needs_account: Vec::new(),
-    };
-    if guest {
-        shown.settings.retain(|p| !matches!(p, ServerOptions | Downloads));
     }
-    shown
 }
 
 /// The plugin's request for `read`; None when a provider has nothing for it (the empty page).
@@ -1196,6 +1191,19 @@ mod tests {
         };
         assert_eq!(length(&[60, 61]), 121);
         assert_eq!(length(&[u32::MAX, 1]), u32::MAX, "past the type's end it stops there");
+    }
+
+    #[test]
+    fn plugin_profiles_keep_device_library_and_streaming_settings() {
+        use crate::settings_pages::{pages, SettingsClient, SettingsPage, SettingsPart};
+        let profile = rules(None, false);
+        for client in [SettingsClient::Desktop, SettingsClient::Phone, SettingsClient::Iphone, SettingsClient::Terminal] {
+            let shown = pages(client, &profile.settings);
+            assert!(shown.contains(&SettingsPage::Devices) && shown.contains(&SettingsPage::Library), "{client:?}: {shown:?}");
+        }
+        assert!(profile.settings.contains(&SettingsPart::Streaming));
+        let guest = rules(None, true);
+        assert!(!guest.settings.contains(&SettingsPart::Devices) && !guest.settings.contains(&SettingsPart::Library));
     }
 
     #[test]

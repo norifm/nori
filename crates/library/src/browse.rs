@@ -1240,13 +1240,18 @@ const SETTINGS_PARTS: [SettingsPart; 12] = {
     [Profiles, ServerOptions, Look, Playback, Sound, Lyrics, Library, Devices, Streaming, Downloads, Storage, About]
 };
 
+/// Shared preferences stay available even when a provider has no account or offline index.
+pub fn profile_settings(guest: bool) -> Vec<SettingsPart> {
+    use SettingsPart::*;
+    SETTINGS_PARTS.into_iter().filter(|p| !guest || !matches!(p, ServerOptions | Library | Devices | Downloads)).collect()
+}
+
 /// The rules of a jam `guest`'s profile, or of an account's.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn profile_rules(guest: bool) -> ProfileRules {
     use LibrarySection::*;
     let sections = if guest { vec![Albums, Artists, Songs, Genres] } else { vec![Albums, Favourites, Artists, Songs, Playlists, Smart, History, Genres, Decades, Folders, Radio, Downloads] };
-    let account_only = [SettingsPart::ServerOptions, SettingsPart::Library, SettingsPart::Devices, SettingsPart::Downloads];
-    let settings = SETTINGS_PARTS.into_iter().filter(|p| !guest || !account_only.contains(p)).collect();
+    let settings = profile_settings(guest);
     ProfileRules { asks: guest, account: !guest, subsonic: !guest, playlists: !guest, downloads: !guest, library_download: if guest { LibraryDownload::Unsupported } else { LibraryDownload::Indexed }, radio: !guest, indexed: !guest, rescans: false, sections, settings, remote: true, measures: !guest, stars: !guest, stars_here: false, scrobbles: !guest, feed: false, mixes: !guest, shares: !guest, share_pages: !guest, signed_out: Vec::new(), needs_account: Vec::new() }
 }
 
@@ -1257,7 +1262,6 @@ pub fn profile_rules(guest: bool) -> ProfileRules {
 pub fn group_rules(members: Vec<ProfileRules>) -> ProfileRules {
     let any = |f: fn(&ProfileRules) -> bool| members.iter().any(f);
     let all = profile_rules(false);
-    let own = [SettingsPart::Profiles, SettingsPart::ServerOptions, SettingsPart::Look, SettingsPart::Playback, SettingsPart::Sound, SettingsPart::Lyrics, SettingsPart::Streaming, SettingsPart::Storage, SettingsPart::About];
     ProfileRules {
         asks: false,
         account: any(|r| r.account),
@@ -1270,7 +1274,7 @@ pub fn group_rules(members: Vec<ProfileRules>) -> ProfileRules {
         indexed: any(|r| r.indexed),
         rescans: any(|r| r.rescans),
         sections: all.sections.into_iter().filter(|s| members.iter().any(|r| r.sections.contains(s))).collect(),
-        settings: all.settings.into_iter().filter(|s| own.contains(s) || members.iter().any(|r| r.settings.contains(s))).collect(),
+        settings: all.settings.into_iter().filter(|s| *s != SettingsPart::Downloads || members.iter().any(|r| r.settings.contains(s))).collect(),
         remote: true,
         measures: true,
         stars: any(|r| r.stars),
@@ -1846,7 +1850,8 @@ mod tests {
         assert!(g.playlists && g.downloads && g.indexed && g.feed && g.mixes && !g.stars_here && !g.asks);
         assert_eq!(g.sections, [Albums, Artists, Songs, Playlists, Downloads]);
         let alone = group_rules(Vec::new());
-        assert!(!alone.account && !alone.playlists && alone.sections.is_empty() && [SettingsPart::Profiles, SettingsPart::ServerOptions].iter().all(|p| alone.settings.contains(p)) && !alone.settings.contains(&SettingsPart::Library));
+        assert!(!alone.account && !alone.playlists && alone.sections.is_empty());
+        assert_eq!(alone.settings, SETTINGS_PARTS.into_iter().filter(|p| *p != SettingsPart::Downloads).collect::<Vec<_>>());
     }
 
     #[test]

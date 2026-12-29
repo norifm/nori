@@ -1188,6 +1188,7 @@ fn groups(p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, page: Se
     let s = settings_model::state(p, settings_model::Output::default());
     let facts = PageFacts {
         parts: f.rules.settings.clone(),
+        indexed: f.rules.indexed,
         folders: f.folders.iter().map(|(_, id)| id.clone()).collect(),
         has_downloads: f.has_downloads,
         syncing: f.syncing,
@@ -1792,8 +1793,9 @@ pub enum PluginAct {
     Remove(String),
     /// The switch over every plugin (the `pluginsOff` setting).
     AllOff,
-    /// Asks for a file or folder to install.
+    /// Opens the system picker for a package or an unpacked plugin.
     Install,
+    InstallFolder,
     /// Installs the plugin its sheet shows.
     InstallPreview,
     Look,
@@ -1873,6 +1875,7 @@ impl PluginAct {
             "plugin-remove" => PluginAct::Remove(id()),
             "plugins-off" => PluginAct::AllOff,
             "plugin-install" => PluginAct::Install,
+            "plugin-install-folder" => PluginAct::InstallFolder,
             "plugin-install-preview" => PluginAct::InstallPreview,
             "plugin-install-any-host" => PluginAct::InstallAnyHost,
             "plugin-look" => PluginAct::Look,
@@ -1934,6 +1937,7 @@ impl PluginAct {
             PluginAct::Remove(id) => format!("plugin-remove:{id}"),
             PluginAct::AllOff => "plugins-off".into(),
             PluginAct::Install => "plugin-install".into(),
+            PluginAct::InstallFolder => "plugin-install-folder".into(),
             PluginAct::InstallPreview => "plugin-install-preview".into(),
             PluginAct::InstallAnyHost => "plugin-install-any-host".into(),
             PluginAct::Look => "plugin-look".into(),
@@ -2427,6 +2431,8 @@ pub fn plugin_top(p: &Plugged, all_off: bool) -> PluginTop {
                 title: tr("Get plugins").into(),
                 back,
                 tools: tools(&[(TOOL_FOLDER, tr("Install from file"), PluginAct::Install), (TOOL_SERVER, tr("Repos"), PluginAct::Repos)]),
+                menu: strings(vec![tr("Install from folder").into()]),
+                menu_names: strings(vec![PluginAct::InstallFolder.name()]),
                 search: tr("Search plugins").into(),
                 query: p.query.as_str().into(),
                 chips: strings(chips),
