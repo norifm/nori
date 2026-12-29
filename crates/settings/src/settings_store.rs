@@ -300,7 +300,12 @@ impl SettingsStore {
         // A write queued before this one would write the settings it read.
         self.writes.fetch_add(1, Ordering::SeqCst);
         if let Some(dir) = self.data_dir() {
-            crate::pictures::forget_pictures(&dir, &crate::pictures::pictures_dropped(&written.servers, &prefs.servers));
+            // The superseded edit may name pictures that never reached the database.
+            let mut dropped = crate::pictures::pictures_dropped(&written.servers, &prefs.servers);
+            dropped.extend(crate::pictures::pictures_dropped(&self.prefs.servers, &prefs.servers));
+            dropped.sort_unstable();
+            dropped.dedup();
+            crate::pictures::forget_pictures(&dir, &dropped);
         }
         *written = prefs.clone();
         let effect = effects(&self.prefs, &prefs);
@@ -1329,6 +1334,35 @@ mod tests {
         assert_eq!(s.saved_servers().unwrap(), shows("a-1.png"), "the new picture's write is still queued");
         s.writer.flush();
         assert_eq!(s.saved_servers().unwrap(), shows("a-2.png"));
+    }
+
+    #[test]
+    fn removing_a_profile_retires_its_saved_and_queued_pictures_only_after_commit() {
+        let dir = nori_testdir::TempDir::new("settings-pictures-queued");
+        let mut s = SettingsStore::open(&dir.join("nori.db").display().to_string(), Writer::held()).unwrap();
+        let kept = |name: &str| dir.join("pictures").join(name).exists();
+        for name in ["a-1.png", "a-2.png", "shared.png"] {
+            crate::pictures::keep_picture_file(dir.path(), name, b"png").unwrap();
+        }
+        let shows = |id: &str, name: &str| crate::settings::profile_with_picture(SavedServer { id: id.into(), ..SavedServer::default() }, name.into());
+        s.edit(|p| StoredPrefs { servers: vec![shows("a", "a-1.png"), shows("b", "shared.png")], ..p.clone() });
+        s.writer.flush();
+        s.edit(|p| StoredPrefs { servers: vec![shows("a", "a-2.png"), shows("b", "shared.png")], ..p.clone() });
+
+        // Model an edit queued between profiles_change's flush and its acquisition of the store.
+        let remove = |list| Some(crate::settings::servers_removed(list, "a".into()));
+        s.db.lock().execute_batch("CREATE TRIGGER reject_setting BEFORE INSERT ON settings BEGIN SELECT RAISE(ABORT, 'disk error'); END").unwrap();
+        assert!(s.profiles_written(remove).is_err());
+        assert!(kept("a-1.png") && kept("a-2.png") && kept("shared.png"));
+        assert_eq!(s.prefs.servers[0].own_picture.as_deref(), Some("a-2.png"));
+        assert_eq!(s.written.lock().servers[0].own_picture.as_deref(), Some("a-1.png"));
+
+        s.db.lock().execute_batch("DROP TRIGGER reject_setting").unwrap();
+        s.profiles_written(remove).unwrap().unwrap();
+        assert!(!kept("a-1.png") && !kept("a-2.png"));
+        assert!(kept("shared.png"));
+        s.writer.flush();
+        assert_eq!(s.written.lock().servers, [shows("b", "shared.png")]);
     }
 
     /// A picture goes once the settings written no longer name it; one picked and not yet saved stays.
