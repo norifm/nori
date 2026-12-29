@@ -2802,14 +2802,14 @@ fn a_jam_takes_requests_through_its_host() {
     let said_before = relay.sim.now_us();
     host.remote.clone().played(Playing { playing: true, position_ms: 9_000, index: Some(0), ..Default::default() });
     let m = gus.until("the host's queue in Gus's player", |r| r.jam_playing().filter(|m| m.rows.len() == 3));
-    assert_eq!(m.rows.iter().map(|r| r.song.id.as_str()).collect::<Vec<_>>(), ["s1", "s2", "s5"], "in play order: what was asked for plays after what the host played");
+    assert_eq!(m.rows.iter().map(|r| r.song.id.as_str()).collect::<Vec<_>>(), ["s1", "s5", "s2"], "requests play before the host's list resumes");
     assert_eq!((m.name.as_str(), m.at, m.playing), ("Host", Some(0), true));
     assert_eq!((m.next, m.previous), (None, None), "a guest's skips reach nowhere");
     let admin = dee.until("the host's queue in Dee's player", |r| r.jam_playing().filter(|m| m.rows.len() == 3));
     assert_eq!((admin.next, admin.previous), (Some(1), None), "an admin's skip the host's queue");
     let latest = 9_000 + (relay.sim.now_us() - said_before) / 1_000;
     assert!((9_000..=latest).contains(&m.position_ms), "the published position advances from the report: {} outside 9000..={latest}", m.position_ms);
-    assert_eq!(gus.remote.jam_added().get(&2).map(String::as_str), Some("Dee"));
+    assert_eq!(gus.remote.jam_added().get(&1).map(String::as_str), Some("Dee"));
     assert!(host.remote.jam_playing().is_none(), "the host plays it itself");
 
     dee.remote.clone().jam_act(Op::Decide { request: pending.request, accept: true });
@@ -2817,8 +2817,8 @@ fn a_jam_takes_requests_through_its_host() {
     gus.until("the request gone", |r| r.jam_view().filter(|v| v.pending.is_empty()));
     host.core.session.take(3, vec![ItemKey::own("ext-deezer-song-9")], vec![Hand::Last]);
     let added = host.remote.jam_added();
-    assert_eq!(added.get(&3).map(String::as_str), Some("Gus"), "added by who asked, not who accepted");
-    assert_eq!(added.get(&2).map(String::as_str), Some("Dee"));
+    assert_eq!(added.get(&2).map(String::as_str), Some("Gus"), "added by who asked, not who accepted");
+    assert_eq!(added.get(&1).map(String::as_str), Some("Dee"));
     assert_eq!(added.len(), 2, "the host's own songs are nobody's: {added:?}");
 
     // Auto-accept appends a guest's pick even when they asked to play it next.
@@ -2829,20 +2829,20 @@ fn a_jam_takes_requests_through_its_host() {
     gus.remote.clone().jam_add(vec![pick.clone()], true);
     assert_eq!(host.told(), Op::Add { songs: vec![pick], next: false });
     host.core.session.take(4, vec![ItemKey::own("s6")], vec![Hand::Last]);
-    assert_eq!(host.remote.jam_added().get(&4).map(String::as_str), Some("Gus"));
+    assert_eq!(host.remote.jam_added().get(&3).map(String::as_str), Some("Gus"));
     assert!(host.remote.jam_view().unwrap().pending.is_empty());
     // A second copy must not overwrite the first guest's credit, even when it moves.
     gus.remote.clone().jam_add(vec![Song { id: "s5".into(), ..Default::default() }], false);
     assert!(matches!(host.told(), Op::Add { .. }));
     host.core.session.take(5, vec![ItemKey::own("s5")], vec![Hand::Last]);
     host.remote.clone().played(Playing { playing: true, index: Some(0), ..Default::default() });
-    assert_eq!(host.remote.jam_added()[&2], "Dee");
-    assert_eq!(host.remote.jam_added()[&5], "Gus");
-    host.core.session.move_range(5, 6, 1);
+    assert_eq!(host.remote.jam_added()[&1], "Dee");
+    assert_eq!(host.remote.jam_added()[&4], "Gus");
+    host.core.session.move_range(4, 5, 1);
     host.remote.clone().played(Playing { playing: true, index: Some(0), ..Default::default() });
     gus.until("the two requests after moving one", |r| {
         let added = r.jam_added();
-        (added.get(&1)?.as_str() == "Gus" && added.get(&3)?.as_str() == "Dee").then_some(())
+        (added.get(&1)?.as_str() == "Gus" && added.get(&2)?.as_str() == "Dee").then_some(())
     });
     host.remote.clone().jam_auto_accept(false);
 
