@@ -10,11 +10,21 @@ import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.os.Bundle
-import android.util.LruCache
+import androidx.collection.LruCache
 import dev.nori.music.SafeHandler
 import dev.nori.music.look.CoverLook
 import dev.nori.music.look.CoverPixels
 import java.io.File
+
+/** Decoded covers, counted in bytes. Widgets and requests already in flight can add more after the last activity stops. */
+internal abstract class CoverMemory<V : Any>(private val visibleBytes: Int, hiddenShare: Double) : LruCache<Long, V>(visibleBytes) {
+    private val hiddenBytes = (visibleBytes * hiddenShare).toInt().coerceAtLeast(1)
+
+    fun show(shown: Boolean) = resize(if (shown) visibleBytes else hiddenBytes)
+
+    // A UI_HIDDEN callback can follow the activity stop. Don't halve the hidden budget again.
+    fun runningLow() = trimToSize(visibleBytes / 2)
+}
 
 /**
  * The app's covers. The core fetches them (through the app's own transport, so they ride the API's
@@ -48,8 +58,13 @@ class CoverLoader private constructor(context: Context) {
     internal val handle: Long get() = loader
 
     /** By [key], so a cover asked for through the server's other address is the one already kept. */
-    private val memory = object : LruCache<Long, Kept>(memoryBytes(app)) {
+    private val memory = object : CoverMemory<Kept>(memoryBytes(app), Covers.rules.hiddenShare) {
         override fun sizeOf(key: Long, value: Kept): Int = value.bitmap.allocationByteCount
+    }
+
+    private fun show(shown: Boolean) {
+        CoverPixels.show(loader, shown)
+        memory.show(shown)
     }
 
     init {
@@ -60,7 +75,7 @@ class CoverLoader private constructor(context: Context) {
             override fun onTrimMemory(level: Int) {
                 @Suppress("DEPRECATION")
                 if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) memory.evictAll()
-                else if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) memory.trimToSize(memory.maxSize() / 2)
+                else if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) memory.runningLow()
                 @Suppress("DEPRECATION")
                 if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) CoverPixels.rest(loader)
             }
@@ -77,23 +92,18 @@ class CoverLoader private constructor(context: Context) {
         // app). Not from onTrimMemory: while music plays the service keeps the process important, and
         // Android sends no UI_HIDDEN.
         val state = ActivityManager.RunningAppProcessInfo().also { ActivityManager.getMyMemoryState(it) }
-        CoverPixels.show(loader, state.importance == IMPORTANCE_FOREGROUND || state.importance == IMPORTANCE_VISIBLE)
+        show(state.importance == IMPORTANCE_FOREGROUND || state.importance == IMPORTANCE_VISIBLE)
         (app as? Application)?.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
             private var started = 0
 
             override fun onActivityStarted(activity: Activity) {
-                if (started++ == 0) CoverPixels.show(loader, true)
+                if (started++ == 0) show(true)
             }
 
             override fun onActivityStopped(activity: Activity) {
                 // The loader may have been made after an activity started, which is then not counted.
                 started = maxOf(0, started - 1)
-                if (started == 0) {
-                    CoverPixels.show(loader, false)
-                    // Only the most recent covers are kept while nothing is drawn (`cover_rules`' hidden share):
-                    // those still on the page left are held by their views anyway; the pages scrolled past go.
-                    memory.trimToSize((memory.maxSize() * Covers.rules.hiddenShare).toInt())
-                }
+                if (started == 0) show(false)
             }
 
             override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
