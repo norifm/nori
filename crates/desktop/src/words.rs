@@ -162,9 +162,6 @@ pub fn show_all() -> &'static str {
     tr("Show all")
 }
 
-pub fn plugin_path() -> &'static str {
-    tr("A .noriplugin file or a plugin folder")
-}
 #[cfg(test)]
 pub fn no_plugins() -> &'static str {
     tr("No plugins installed.")

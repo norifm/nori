@@ -744,7 +744,7 @@ A local `.noriplugin` file installs as **Unsigned**. Desktop and terminal also a
 | Client | Where | What it takes |
 |---|---|---|
 | Android | **Settings › Plugins › Get plugins**, then **Install from file** | A `.noriplugin` file on the device |
-| The desktop app | **Settings**, the **Plugins** tab, **Get plugins**, then **Install from file** | The path of a `.noriplugin` file or a plugin folder |
+| The desktop app | **Settings › Plugins › Get plugins › Install from file** | Choose a `.noriplugin` file. For an unpacked plugin, use **More (⋯) › Install from folder**. |
 | The terminal app | **Settings › Plugins › Get plugins**, then **Install from a file** | The path of a `.noriplugin` file or a plugin folder |
 | The web client | **Settings › Plugins › Get plugins**, then **Install from file** | A `.noriplugin` file |
 
