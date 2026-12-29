@@ -55,7 +55,7 @@ const expect = (ok, what) => ok || failures.push(what);
 
 /** Until `p` (this page by default) has heard `s` more seconds than `from` (a `nori.heard`), 60 s at
  * most; the time is the music's, not the clock's. */
-const heardFor = (s, from, p = page) => p.waitForFunction(async (x, f) => ((await window.nori.heard?.())?.seconds ?? 0) >= f + x, { timeout: 60000, polling: 100 }, s, from?.seconds ?? 0).catch(() => {});
+const heardFor = (s, from, p = page) => p.waitForFunction(async (x, f) => ((await window.nori.heard?.())?.seconds ?? 0) >= f + x, { timeout: 60000, polling: 100 }, s, from?.seconds ?? 0);
 /** Until the queue's index is `i`, 10 s at most. */
 const atIndex = (i) => page.waitForFunction(async (x) => JSON.parse(await window.ask("now"))?.index === x, { timeout: 10000, polling: 100 }, i).catch(() => {});
 
@@ -248,12 +248,13 @@ if (!only || only.includes("browse")) {
   }
   const settingsBox = () => page.$eval(".framed .column", (col) => col.getBoundingClientRect().toJSON());
   const beside = await settingsBox();
+  const categories = await page.$$eval(".framed .rail a", (links) => links.map((a) => a.dataset.page));
   await pane("queue");
   const below = await settingsBox();
-  const fit = await page.$$eval(".framed .tabs a", (links) => links.every((link) => {
+  const fit = await page.$$eval(".framed .tabs a", (links, names) => links.length > 0 && links.length === names.length && links.every((link, i) => {
     const box = link.getBoundingClientRect();
-    return box.width > 0 && box.left >= 0 && box.right <= document.querySelector("main").getBoundingClientRect().right;
-  }));
+    return link.dataset.page === names[i] && link.checkVisibility({ visibilityProperty: true }) && box.width > 0 && box.left >= 0 && box.right <= document.querySelector("main").getBoundingClientRect().right;
+  }), categories);
   expect(below.left < beside.left && below.top > beside.top && fit, "opening the sidebar moves Settings below all its categories");
   await noPane();
   await page.waitForFunction((x) => document.querySelector(".framed .column").getBoundingClientRect().left === x, {}, beside.left);
@@ -287,7 +288,11 @@ if (!only || only.includes("browse")) {
   await page.goBack();
   await page.waitForFunction(() => window.nori.page === "settings");
   await hash("#/search/light", "search");
-  await page.waitForFunction(() => window.nori.searched?.query === "light", { timeout: 30000 });
+  // The index can answer before the server. Wait for a seeded song in the list itself.
+  await page.waitForFunction(() => {
+    const titles = document.querySelectorAll("#main .few .title, #main .songs .title");
+    return window.nori.searched?.query === "light" && [...titles].some((row) => row.textContent.includes("of First Light"));
+  }, { timeout: 30000 });
   report.browse = { counts, search: (await facts()).searched };
   expect(report.browse.search.songs > 0, "a search finds songs");
 }
@@ -361,13 +366,13 @@ if (!only || only.includes("lists")) {
   await pickOrder("Name", "all");
   // Each shelf the core sends shows its items in its order, under its section's title.
   const shelfNames = (section) =>
-    page.$$eval(`section[data-section=${section}] :is(.card .title, .song-shelf .title, .genre .name, .chip)`, (t) => t.map((x) => x.textContent));
+    page.$$eval(`section[data-section=${section}] :is(.card .title, .song-shelf .title, .genre .name, .decade-stop)`, (t) => t.map((x) => x.textContent));
   const byName = async (reversed) => {
     const shelves = await read({ kind: "library", sort: "name", reversed });
     const arrow = await page.$(`.bar [aria-label="Sort by Name"] use[href="#i-arrow-${reversed ? "down" : "up"}"]`);
     const drawn = await Promise.all(shelves.map((s) => shelfNames(s.section)));
-    const named = shelves.map((s) => (s.kind === "decades" ? null : s.items.map((x) => x.title ?? x.name)));
-    return arrow && shelves.length > 0 && shelves.every((s, i) => drawn[i].length === s.items.length && (!named[i] || named[i].every((n, k) => n === drawn[i][k])));
+    const named = shelves.map((s) => s.items.map((x) => s.kind === "decades" ? `${x.start}s` : x.title ?? x.name));
+    return arrow && named.length > 0 && named.every((names, i) => drawn[i].length === names.length && names.every((n, k) => n === drawn[i][k]));
   };
   // Cards of the order before fade out among the new ones: the shelves are looked at until they are gone.
   const showsByName = async (reversed) => {
@@ -415,9 +420,13 @@ if (!only || only.includes("lists")) {
   await page.click(".bar .active-filter");
   await hash("#/genres", "genres");
   const genreLines = () => page.$$eval(".lines li", (l) => l.map((x) => ({ name: x.querySelector(".name").textContent, count: Number(x.querySelector(".count").textContent) })));
+  // The seed has just one genre, Test. Check the sort direction even when the rows cannot move.
   const genres = await genreLines();
+  const bySongs = await page.$('.bar [aria-label="Sort by Songs"] use[href="#i-arrow-down"]');
+  const expectedGenres = (await read({ kind: "genres", sort: "songs", reversed: false })).genres;
   const genreOrders = await pickOrder("Name", "genres");
   const genresByName = await genreLines();
+  const byGenreName = await page.$('.bar [aria-label="Sort by Name"] use[href="#i-arrow-up"]');
   await pickOrder("Songs", "genres");
   const lists = (await read({ kind: "playlists" })).playlists;
   const long = lists.reduce((a, b) => (b.songCount > (a?.songCount ?? 0) ? b : a), undefined);
@@ -436,8 +445,10 @@ if (!only || only.includes("lists")) {
   expect(sorted(reversed, -1) && turned.reversed && turned.way === "down", "Artist again turns the order around");
   expect(favorites.some((f) => f.title === "Pale Song") && favorites.every((f) => f.starred), "Favorites lists the starred songs alone, Pale Song among them (tools/dev-server.sh stars it)");
   expect(genreOrders.join() === "Songs,Name", "Genres offers Songs and Name");
-  expect(genres.length > 1 && genres.every((g, i) => g.count > 0 && (i === 0 || genres[i - 1].count >= g.count)), "the genres with songs, the most songs first");
-  expect(genresByName.length === genres.length && sorted(genresByName.map((g) => g.name), 1), "the genres by name");
+  expect(genres.some((g) => g.name === "Test") && genres.length === expectedGenres.length && genres.every((g, i) =>
+    g.name === expectedGenres[i].name && g.count === expectedGenres[i].songCount && g.count > 0), "the genres with songs and their counts");
+  expect(bySongs && genres.every((g, i) => i === 0 || genres[i - 1].count >= g.count), "the genres with the most songs first");
+  expect(byGenreName && genresByName.length === genres.length && sorted(genresByName.map((g) => g.name), 1), "the genres by name");
   expect(all > 12 && narrowed.length > 0 && narrowed.every((t) => t.includes("Second Wind")), "a long playlist's filter narrows it");
   expect(!(await facts()).pageError, "History reads");
 }
@@ -875,17 +886,10 @@ if (!only || only.includes("recolor")) {
 async function pane(name, p = page) {
   if (!(await p.$(`#side #${name}`))) await p.click(`#bar [data-pane=${name}]`);
   await p.waitForSelector(`#side #${name}`);
-  // Settled: the sidebar slides in, and a press on it meanwhile misses what moves.
-  await p.waitForFunction(
-    (n) => {
-      const x = document.querySelector(`#side #${n}`).getBoundingClientRect().left;
-      const settled = x === window.sideWas;
-      window.sideWas = x;
-      return settled;
-    },
-    { polling: 100 },
-    name,
-  );
+  // The pane and main column slide independently. A previous opening can have the same left edge.
+  await p.waitForFunction(() => ["#side", "#main"].every((selector) =>
+    document.querySelector(selector)?.getAnimations().every((a) => !a.pending && a.playState !== "running"),
+  ));
 }
 
 /** Closes the side pane a phase left open: it floats over the page's own buttons. */
@@ -1406,9 +1410,29 @@ if (!only || only.includes("eq")) {
   // its hits for the new words are not in yet. The sound before is kept as a profile, used again after.
   await page.click("#open-headphones");
   await page.waitForSelector("#headphones");
+  // Keep the worker's real index, search and preset reader. Only the two AutoEQ files
+  // come from the fixture, including the fallback when the graphic curve is absent.
+  let restoreFetch;
   if (headphones.download) {
+    for (const worker of page.workers()) {
+      if (!(await worker.evaluate(() => self.name === "player" || self.name === "core"))) continue;
+      restoreFetch = await worker.evaluateHandle(() => {
+        const fetch = self.fetch;
+        const results = "https://raw.githubusercontent.com/jaakkopasanen/AutoEq/master/results/";
+        self.fetch = async function (req, ...rest) {
+          if (!(req instanceof Request) || !req.url.startsWith(results)) return fetch.call(this, req, ...rest);
+          const path = decodeURIComponent(req.url.slice(results.length));
+          if (path === "INDEX.md") return new Response("- [Other](./Fixture/over-ear/Other) by Fixture on Test\n- [HD 600](./Fixture/over-ear/HD%20600) by Fixture on Test\n");
+          if (path === "Fixture/over-ear/HD 600/HD 600 ParametricEQ.txt") return new Response("Preamp: -4 dB\nFilter 1: ON PK Fc 750 Hz Gain 4.0 dB Q 1.00");
+          return new Response(null, { status: 404 });
+        };
+        return () => { self.fetch = fetch; };
+      });
+      break;
+    }
+    if (!restoreFetch) throw new Error("AutoEQ needs the app worker");
     await page.click("#headphones .chip");
-    await page.waitForSelector("#headphones input[type=search]", { timeout: 60000 });
+    await page.waitForSelector("#headphones input[type=search]", { timeout: 10000 });
   }
   await dismissPicker();
   await openProfiles();
@@ -1429,7 +1453,11 @@ if (!only || only.includes("eq")) {
     row.click();
     return row.firstElementChild.textContent;
   });
-  const said = await (await page.waitForFunction(() => document.querySelector("#headphones .note")?.textContent, { timeout: 60000 })).jsonValue();
+  const said = await (await page.waitForFunction(() => document.querySelector("#headphones .note")?.textContent, { timeout: 10000 })).jsonValue();
+  if (restoreFetch) {
+    await restoreFetch.evaluate((restore) => restore());
+    await restoreFetch.dispose();
+  }
   await dismissPicker();
   // A pasted preset becomes the curve in the mode shown: the graphic equalizer fits its sliders to it.
   const curveApplied = await curve();
@@ -1454,7 +1482,7 @@ if (!only || only.includes("eq")) {
   expect(headphones.download || headphones.search, "the headphones part offers the AutoEQ list or its search");
   expect(untouched && focused === "open-headphones", "closing the headphones dialog leaves the sound unchanged and returns focus");
   expect(pasteKept === "no filters here" && pasteFocused === "open-paste" && pasted.changed && pasted.mode === "Graphic", "pasting keeps invalid text, returns focus on close, and fits a valid preset to the graphic sliders");
-  expect(said.includes(clicked) && !said.includes("Couldn’t"), "the headphones clicked are applied, though the field changed after their row was drawn");
+  expect((!headphones.download || clicked === "HD 600") && curveApplied !== curveBefore && said.includes(clicked) && !said.includes("Couldn’t"), "the headphones clicked are applied, though the field changed after their row was drawn");
 }
 
 if (!only || only.includes("albumfind")) {
@@ -1715,18 +1743,19 @@ if (!only || only.includes("instant")) {
   };
   const ms = (s) => Math.round(s * 1000);
   // The seek bar and its times as shown, and the core's place.
-  const shown = () => page.evaluate(async () => {
+  const shown = async (after = 0) => (await page.waitForFunction(async (after) => {
     const n = JSON.parse(await window.ask("now"));
+    // Read a moving label away from the second at which the CSS transform rounds over.
+    if (after && (n.positionMs < after || Math.abs(n.positionMs % 1000 - 500) > 150)) return false;
     const run = document.querySelector("#bar .run");
     const bar = Math.round((1 + new DOMMatrix(getComputedStyle(run).transform).m41 / run.getBoundingClientRect().width) * n.song.duration * 1000);
     return { bar, core: n.positionMs, at: document.querySelector("#bar .seek .time:first-child").textContent, left: document.querySelector("#bar .seek .time:last-child").textContent, durationMs: n.song.duration * 1000 };
-  });
+  }, { timeout: 10000, polling: 50 }, after)).jsonValue();
   const clock = (x) => `${Math.floor(x / 60000)}:${String(Math.floor(x / 1000) % 60).padStart(2, "0")}`;
   const s0 = await shown();
-  await settle(2000);
-  const s1 = await shown();
-  const bar = { movedMs: s1.bar - s0.bar, offCoreMs: s1.bar - s1.core, at: [s0.at, s1.at], left: [s0.left, s1.left] };
-  expect(Math.abs(bar.movedMs - 2000) < 250 && Math.abs(bar.offCoreMs) < 250 && s1.at === clock(s1.bar) && s1.left === `-${clock(s1.durationMs - s1.bar)}` && s1.left !== s0.left, "while playing the seek bar and its times move with the core's place");
+  const s1 = await shown(s0.core + 2000);
+  const bar = { movedMs: s1.bar - s0.bar, coreMovedMs: s1.core - s0.core, offCoreMs: s1.bar - s1.core, at: [s0.at, s1.at], left: [s0.left, s1.left] };
+  expect(Math.abs(bar.movedMs - bar.coreMovedMs) < 250 && Math.abs(bar.offCoreMs) < 250 && s1.at === clock(s1.core) && s1.left === `-${clock(s1.durationMs - s1.core)}` && s1.left !== s0.left, "while playing the seek bar and its times move with the core's place");
   const before = await offset();
   const paused = await press("#bar [aria-label=Pause]");
   await settle(800);
@@ -1827,11 +1856,12 @@ await ask("setting", "autoMix", "OFF");
 if (!only || only.includes("codecs")) {
   // Apple Lossless: no browser decodes it, so the Rust decoders are loaded beside the player module.
   await playAlbum(album("Lossless", "Nori Codecs"));
-  const before = (await facts()).heard;
+  const { heard: before, audioTime } = await facts();
   await heardFor(8, before);
   const [after, n] = [(await facts()).heard, await now()];
   report.codecs = { song: n.song?.title, index: n.index, state: n.state, heardS: Math.round(after.seconds - before.seconds), dry: after.dry - before.dry, peak: after.peak };
-  expect(n.song?.title === "Lossless Song" && after.seconds - before.seconds > 7 && after.dry === before.dry && after.peak > 0.01, "an Apple Lossless song plays");
+  // Peak spans all phases. This track itself must keep producing sound.
+  expect(n.song?.title === "Lossless Song" && after.seconds - before.seconds > 7 && after.dry === before.dry && after.peak > 0.01 && after.lastLoud - audioTime > 7, "an Apple Lossless song plays");
 }
 
 /** The seek bar's run, 0 to 1, as the browser draws it now. */
@@ -1968,21 +1998,29 @@ if (!only || only.includes("edit")) {
   await pickInMenu("Edit playlist");
   await named(name);
   await page.waitForSelector(`#search-top[data-title="${name}"]`);
-  // A heart on a song, seen on the Favorites page, and taken off again.
+  // Turn the heart both ways and restore it, even if a previous run left the song starred.
   const first = (await read({ kind: "album", id: far })).songs[0];
-  await hash(`#/album/${far}`, "album");
-  await (await page.$$(".songs li button[aria-label='More']"))[0].click();
-  await pickInMenu(first.starred ? "Remove from favorites" : "Add to favorites");
-  // The menu stays open, its seal turned the other way.
-  const turned = first.starred ? "Add to favorites" : "Remove from favorites";
-  const stayed = await page.waitForSelector(`dialog.menu .glyph[aria-label='${turned}'], .popover .glyph[aria-label='${turned}']`, { timeout: 5000 }).then(() => true, () => false);
-  await hash("#/favorites", "favorites");
-  await page.waitForFunction(async (t) => JSON.parse(await window.ask("read", JSON.stringify({ kind: "starred" }))).songs.some((s) => s.title === t), { timeout: 30000, polling: 250 }, first.title);
-  const favorited = await page.$$eval(".songs li .title", (e, t) => e.some((x) => x.textContent === t), first.title);
-  await hash(`#/album/${far}`, "album");
-  await (await page.$$(".songs li button[aria-label='More']"))[0].click();
-  await pickInMenu("Remove from favorites");
-  await page.waitForFunction(async (t) => !JSON.parse(await window.ask("read", JSON.stringify({ kind: "starred" }))).songs.some((s) => s.title === t), { timeout: 30000, polling: 250 }, first.title);
+  let stayed = true, favorited = false;
+  for (const on of [!first.starred, !!first.starred]) {
+    await hash(`#/album/${far}`, "album");
+    await page.click(".songs li button[aria-label='More']");
+    await pickInMenu(on ? "Add to favorites" : "Remove from favorites");
+    // The menu stays open, its seal turned the other way.
+    const turned = on ? "Remove from favorites" : "Add to favorites";
+    const open = await page.waitForSelector(`dialog.menu .glyph[aria-label='${turned}'], .popover .glyph[aria-label='${turned}']`, { timeout: 5000 }).then(() => true, () => false);
+    stayed &&= open;
+    await page.waitForFunction(async (id, on) => {
+      const songs = JSON.parse(await window.ask("read", JSON.stringify({ kind: "starred" }))).songs;
+      return songs.some((s) => s.id === id) === on;
+    }, { timeout: 30000, polling: 250 }, first.id, on);
+    if (on) {
+      await hash("#/favorites", "favorites");
+      favorited = await page.waitForFunction((t) => {
+        const rows = document.querySelectorAll(".songs li");
+        return [...rows].some((row) => row.querySelector(".title")?.textContent === t && row.querySelector(".starred"));
+      }, { timeout: 30000 }, first.title).then(() => true, () => false);
+    }
+  }
   // The playlist deleted.
   await hash(`#/playlist/${made.id}`, "playlist");
   await page.click(".hero-actions button[aria-label='More']");
@@ -2147,7 +2185,10 @@ if (!only || only.includes("switch")) {
   await page.waitForSelector("#main .few li, #main .songs li", { timeout: 30000 });
   const unwatch = await watchCalls();
   await switchTo(second.id);
-  const searchedAgain = await page.waitForFunction(() => window.sent.some((c) => c.call === "search_typed"), { timeout: 15000 }).then(() => true, () => false);
+  const searchedAgain = await page.waitForFunction(() => {
+    const asked = window.sent.some((c) => c.call === "search_typed" && c.args[0] === "far song");
+    return asked && [...document.querySelectorAll("#main .few .title, #main .songs .title")].some((row) => row.textContent.startsWith("Far Song "));
+  }, { timeout: 15000 }).then(() => true, () => false);
   await unwatch();
   await hash(`#/playlist/${encodeURIComponent(made.id)}`, "playlist");
   await page.waitForSelector("#main .songs li");

@@ -27,7 +27,10 @@ class InputStream {
 }
 
 class OutputStream {
-  constructor(private line: (words: string) => void) {}
+  private readonly line: (words: string) => void;
+  constructor(line: (words: string) => void) {
+    this.line = line;
+  }
   checkWrite() {
     return 65536n;
   }
