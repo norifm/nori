@@ -261,6 +261,8 @@ pub(crate) mod tests {
         assert!(!core.queue_saved().unwrap(), "an emptied queue");
         nori_db::kv_put(&core.db.lock(), "queue", r#"{"songs":"qs1"}"#).unwrap();
         assert!(!core.queue_saved().unwrap(), "a save load_queue cannot read");
+        nori_db::kv_put(&core.db.lock(), "queue", r#"{"songs":[{"id":""}]}"#).unwrap();
+        assert!(!core.queue_saved().unwrap(), "an old inline queue without a song id");
     }
 
     #[test]
@@ -466,10 +468,17 @@ pub(crate) mod tests {
         let sql = |sql: &str| core.db.lock().execute(sql, []).unwrap();
         sql("DELETE FROM queue_songs WHERE id=0");
         sql("UPDATE queue_songs SET song='{\"id\":' WHERE id=2");
+        assert!(core.queue_saved().unwrap(), "a later song can still resume");
         assert_eq!(read(), (vec!["d1".to_string(), "d3".into(), "d4".into()], 1), "d3 stays the song playing");
         sql("DELETE FROM queue_songs WHERE id=4");
         assert_eq!(read(), (vec!["d1".to_string(), "d3".into()], 1), "a missing last row keeps the earlier songs");
+        sql("UPDATE queue_songs SET id=id+10 WHERE id IN (1, 3)");
+        assert!(!core.queue_saved().unwrap(), "the only readable songs are outside the saved runs");
+        assert_eq!(read(), (vec![], 0));
+        sql("UPDATE queue_songs SET id=id-10 WHERE id IN (11, 13)");
+        assert!(core.queue_saved().unwrap());
         sql("UPDATE kv SET value=json_set(value, '$.rows', json('[[0,4000000000]]')) WHERE key='queue'");
+        assert!(!core.queue_saved().unwrap(), "a rejected run cannot resume even with a readable song");
         assert_eq!(read(), (vec![], 0));
         sql("UPDATE kv SET value=json_set(value, '$.rows', json('[[0,10000]]')) WHERE key='queue'");
         sql("UPDATE queue_songs SET id=10000 WHERE id=3");

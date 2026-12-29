@@ -73,7 +73,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use parking_lot::{Mutex, RwLock};
 use rusqlite::{params, Connection, OptionalExtension};
-use serde::Deserialize;
 
 pub use nori_db::{self as db, background};
 
@@ -558,15 +557,7 @@ impl Core {
 
     /// Whether the saved queue has songs: what a play button can resume while the app is not running.
     pub fn queue_saved(&self) -> Result<bool> {
-        /// The songs passed over, not read.
-        #[derive(Default, Deserialize)]
-        #[serde(default)]
-        struct Songs {
-            songs: Vec<serde::de::IgnoredAny>,
-            rows: Vec<serde::de::IgnoredAny>,
-        }
-        let stored = db::kv_get(&self.db.lock(), "queue")?;
-        Ok(stored.and_then(|j| serde_json::from_str::<Songs>(&j).ok()).is_some_and(|q| !q.songs.is_empty() || !q.rows.is_empty()))
+        self.any_saved_song(|song| self.restores_song(song))
     }
 
     pub fn load_queue(&self) -> Result<PlayQueue> {
@@ -576,8 +567,7 @@ impl Core {
         let origin = serde_json::from_value::<Option<crate::PageOrigin>>(q.origin).ok().flatten();
         let list = serde_json::from_value::<Option<queue::ListAsked>>(q.list).ok().flatten();
         let saved = PlayQueue { songs: q.songs, index, position_ms: q.position, origin, order: q.order, repeat: q.repeat, queued: q.queued, auto: q.auto };
-        // A song whose row did not read has no id. A group's member removed since: its songs can no longer play.
-        let q = queue_without(saved, |s| s.id.is_empty() || s.source.as_deref().is_some_and(|id| !self.still_has(id)));
+        let q = queue_without(saved, |song| !self.restores_song(song));
         self.session.register(q.songs.clone());
         // Set again, the queue follows its songs list as before it was saved.
         if let Some(list) = list.and_then(|l| l.of_queue(&q.songs)) {
