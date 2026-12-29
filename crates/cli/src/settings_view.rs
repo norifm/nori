@@ -205,7 +205,7 @@ pub enum Row {
     Prose { text: String, quiet: bool },
     /// A plugin repo; d removes one the user added.
     Repo { url: String, title: String, detail: String, removable: bool },
-    /// A saved profile or a group's folder, `fold` its place in one: enter switches to it, ← → shut or open
+    /// A saved profile or a group, `fold` its place in the list: Enter edits or opens the group, ← → shut or open
     /// a folder; K J move it a row up or down, e renames it from `name`, i picks among its `icons` and d
     /// removes it, where it may be changed (a jam guest's profiles stay as they are). `name`, `icons` and
     /// `scrobbling` are set when it may.
@@ -323,8 +323,8 @@ pub struct Facts {
     pub rules: nori_core::browse::ProfileRules,
     /// Those the profile in use's account may act as, its own first.
     pub identities: Vec<nori_core::providers::Identity>,
-    /// The groups whose folders the viewer shut on the profiles page, by id.
-    pub folded: Vec<String>,
+    /// Groups expanded with the right arrow for access to account shortcuts.
+    pub expanded: Vec<String>,
 }
 
 /// A page line: group heading, section title or row.
@@ -493,13 +493,13 @@ impl SettingsView {
         self.pages = None;
     }
 
-    /// The facts loaded, the folders shut as they were.
+    /// Keep expanded groups across settings refreshes.
     pub fn set_facts(&mut self, mut f: Facts) {
         if !f.asked {
             (f.folders, f.identities) = (std::mem::take(&mut self.facts.folders), std::mem::take(&mut self.facts.identities));
         }
-        // The folders shut, and the sync, are followed here.
-        self.facts = Facts { folded: std::mem::take(&mut self.facts.folded), syncing: self.facts.syncing, sync: self.facts.sync, ..f };
+        // The open groups and sync progress are local to this view.
+        self.facts = Facts { expanded: std::mem::take(&mut self.facts.expanded), syncing: self.facts.syncing, sync: self.facts.sync, ..f };
         self.invalidate();
     }
 
@@ -718,10 +718,10 @@ impl SettingsView {
     pub fn step(&mut self, up: bool) -> Vec<Cmd> {
         if let Some(Row::Server { id, fold: Fold::Open | Fold::Shut, .. }) = self.selected() {
             let id = id.clone();
-            let folded = &mut self.facts.folded;
-            match (folded.iter().position(|f| *f == id), up) {
-                (Some(at), true) => drop(folded.remove(at)),
-                (None, false) => folded.push(id),
+            let expanded = &mut self.facts.expanded;
+            match (expanded.iter().position(|f| *f == id), up) {
+                (Some(at), false) => drop(expanded.remove(at)),
+                (None, true) => expanded.push(id),
                 _ => {}
             }
             self.invalidate();
@@ -755,7 +755,8 @@ impl SettingsView {
     /// K or J on a profile: where it goes a row up or down (`profile_moved_by`), in a folder or the list.
     pub fn profile_step(&self, p: &StoredPrefs, up: bool) -> Option<(String, ProfilePlace)> {
         let Some(Row::Server { id, name: Some(_), .. }) = self.selected() else { return None };
-        nori_core::providers::profile_moved_by(&p.servers, &self.facts.folded, id, if up { -1 } else { 1 }).map(|to| (id.clone(), to))
+        let folded: Vec<_> = p.servers.iter().filter(|s| s.is_group() && !self.facts.expanded.contains(&s.id)).map(|s| s.id.clone()).collect();
+        nori_core::providers::profile_moved_by(&p.servers, &folded, id, if up { -1 } else { 1 }).map(|to| (id.clone(), to))
     }
 
     /// K or J on a plugin: one place up or down, where it can go.
@@ -822,21 +823,31 @@ impl SettingsView {
         Some(Overlay::Picker { title: label.clone(), options, sel: Sel::default(), target: Target::Scrobbling(id.clone()) })
     }
 
-    /// The selected group's menu. Show playback roles only for groups with a choice.
+    /// The group opens directly on its members, in the same sections as the graphical clients.
     pub fn group_menu(&self, prefs: &StoredPrefs) -> Option<Overlay> {
         let Some(Row::Server { id, label, sources: Some(on), .. }) = self.selected() else { return None };
-        let mut options = Vec::new();
         let group = prefs.servers.iter().find(|p| p.id == *id)?;
         let choices = nori_core::settings::group_playback_choices(self.own.kinds.profile_roles(prefs.servers.clone()), group.clone());
-        if !choices.is_empty() {
-            options.push((tr("Profile roles").into(), "playback".into()));
+        let mut options = Vec::new();
+        for (playback, heading) in [(false, tr("Library")), (true, tr("Playback only"))] {
+            let mut rows = choices.iter().filter(|c| c.on == playback).peekable();
+            if rows.peek().is_none() {
+                if !playback { options.push((tr("No library yet").into(), String::new())); }
+                continue;
+            }
+            options.push((heading.into(), String::new()));
+            for c in rows {
+                let name = if c.label.is_empty() { text::provider_of(&self.own.kinds, &c.kind).name } else { c.label.clone() };
+                options.push((format!("  {name}"), format!("member:{}", c.id)));
+            }
         }
         if self.add_member_menu(prefs, id.clone()).is_some() {
-            options.push((tr("Add profile").into(), "add".into()));
+            options.push((tr("Add profiles").into(), "add".into()));
         }
         options.push((tr("Name").into(), "rename".into()));
         options.push((text::sources_line(*on), if *on { "off" } else { "on" }.to_string()));
-        Some(Overlay::Picker { title: label.clone(), options, sel: Sel::default(), target: Target::Sources(id.clone()) })
+        let sel = Sel::on(options.iter().position(|(_, v)| !v.is_empty())?);
+        Some(Overlay::Picker { title: label.clone(), options, sel, target: Target::Sources(id.clone()) })
     }
 
     pub fn add_member_menu(&self, prefs: &StoredPrefs, id: String) -> Option<Overlay> {
@@ -845,19 +856,41 @@ impl SettingsView {
         (!options.is_empty()).then(|| Overlay::Picker { title: tr("Add profile").into(), options, sel: Sel::default(), target: Target::AddMember(id) })
     }
 
-    pub fn playback_menu(&self, prefs: &StoredPrefs, id: String) -> Option<Overlay> {
-        let group = prefs.servers.iter().find(|p| p.id == id)?;
-        let choices = nori_core::settings::group_playback_choices(self.own.kinds.profile_roles(prefs.servers.clone()), group.clone());
-        if choices.is_empty() { return None }
-        let mut choices = choices;
-        choices.sort_by_key(|c| c.on);
-        let options = choices.into_iter().map(|choice| {
-            let label = if choice.label.is_empty() { text::provider_of(&self.own.kinds, &choice.kind).name } else { choice.label };
-            let state = if choice.on { tr("Playback only") } else { tr("Library and playback") };
-            let value = if choice.enabled { format!("{}:{}", if choice.on { "off" } else { "on" }, choice.id) } else { String::new() };
-            (format!("{label} · {state}"), value)
-        }).collect();
-        Some(Overlay::Picker { title: tr("Profile roles").into(), options, sel: Sel::default(), target: Target::PlaybackOnly(id) })
+    pub fn member_menu(&self, prefs: &StoredPrefs, group: String, id: &str) -> Option<Overlay> {
+        let saved = prefs.servers.iter().find(|p| p.id == group)?;
+        let choices = nori_core::settings::group_playback_choices(self.own.kinds.profile_roles(prefs.servers.clone()), saved.clone());
+        let member = choices.iter().find(|c| c.id == id)?;
+        let title = if member.label.is_empty() { text::provider_of(&self.own.kinds, &member.kind).name } else { member.label.clone() };
+        let mut options = vec![(tr("Edit").into(), "edit".into())];
+        if member.enabled {
+            let role = if member.on { (tr("Show in library"), "show") } else { (tr("Use for playback only"), "hide") };
+            options.push((role.0.into(), role.1.into()));
+        }
+        let mut peers = choices.iter().filter(|c| c.on == member.on);
+        if peers.position(|c| c.id == id)? > 0 {
+            options.push((tr("Move up").into(), "up".into()));
+        }
+        if peers.next().is_some() {
+            options.push((tr("Move down").into(), "down".into()));
+        }
+        let places = nori_core::providers::profile_places(prefs.servers.clone(), id.into());
+        if places.iter().any(|to| matches!(to, ProfilePlace::Group { .. })) {
+            options.push((tr("Move to group").into(), "move".into()));
+        }
+        if places.iter().any(|to| matches!(to, ProfilePlace::Alone { .. })) {
+            options.push((tr("Move out of group").into(), "out".into()));
+        }
+        Some(Overlay::Picker { title, options, sel: Sel::default(), target: Target::GroupMember { group, member: id.into() } })
+    }
+
+    pub fn member_step(&self, prefs: &StoredPrefs, group: String, id: &str, up: bool) -> Option<ProfilePlace> {
+        let servers = self.own.kinds.profile_roles(prefs.servers.clone());
+        let saved = servers.iter().find(|s| s.id == group)?;
+        let choices = nori_core::settings::group_playback_choices(servers.clone(), saved.clone());
+        let playback = choices.iter().find(|c| c.id == id)?.on;
+        let index = choices.iter().filter(|c| c.on == playback).position(|c| c.id == id)?;
+        let next = if up { index.checked_sub(1)? } else { index + 1 };
+        nori_core::settings::group_member_place(servers, group, id.into(), next as u32)
     }
 
     pub fn plugin_menu(&self) -> Option<Overlay> {
@@ -971,7 +1004,12 @@ fn core_sections(page: SettingsPage, p: &StoredPrefs, s: &SettingsState, f: &Fac
             let identities = identity_row(&r, p, f, &own.kinds);
             let sync = sync_row(&r, p, f, own);
             let headphone = r.enabled && matches!(&r.item, RowItem::Setting { spec, .. } if spec.name == "headphoneSound");
-            rows.extend(flag_rows(&r, s).unwrap_or_else(|| row_of(r, p, s, f, own).into_iter().collect()));
+            let shown = flag_rows(&r, s).unwrap_or_else(|| row_of(r, p, s, f, own).into_iter().collect());
+            // A collapsed member takes its identity and sync controls with it.
+            if shown.is_empty() {
+                continue;
+            }
+            rows.extend(shown);
             if headphone {
                 use nori_core::settings::HeadphoneSound;
                 match p.headphone {
@@ -2023,11 +2061,11 @@ fn row_of(r: settings_pages::SettingsRow, p: &StoredPrefs, s: &SettingsState, f:
             let words = text::provider_of(kinds, &sv.kind);
             // A member, under its group, is called as its group calls it; a shut folder's isn't drawn.
             let group = p.servers.iter().find(|g| r.depth > 0 && g.is_group() && g.members.contains(&sv.id));
-            if group.is_some_and(|g| f.folded.contains(&g.id)) {
+            if group.is_some_and(|g| !f.expanded.contains(&g.id)) {
                 return None;
             }
             let members = group.map(|g| nori_core::settings::group_members(p.servers.clone(), g.clone()));
-            let fold = match (group, sv.is_group(), f.folded.contains(&sv.id)) {
+            let fold = match (group, sv.is_group(), !f.expanded.contains(&sv.id)) {
                 (Some(_), _, _) => Fold::Member,
                 (None, true, true) => Fold::Shut,
                 (None, true, false) => Fold::Open,

@@ -607,7 +607,6 @@ impl Session {
                 library_progress: None,
                 unsent: client.unsent().map_or((0, 0), |u| (u.waiting, u.dropped)),
                 rules: core.rules(),
-                folded: Vec::new(),
                 advanced_output_open: false,
                 current_output: String::new(),
                 sync: Default::default(),

@@ -56,8 +56,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.layout
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
@@ -65,7 +63,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.LifecycleStartEffect
 import dev.nori.music.app.vm.SettingsViewModel
-import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.nori.music.app.BuildConfig
 import dev.nori.music.app.R
 import dev.nori.music.app.vm.DownloadLocationChange
@@ -587,6 +584,13 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
     val res = androidx.compose.ui.platform.LocalResources.current
     val p by vm.prefs.collectAsStateWithLifecycle()
     var editing by androidx.compose.runtime.saveable.rememberSaveable(stateSaver = ProfileOpen) { mutableStateOf<SavedServer?>(null) }
+    fun edit(profile: SavedServer) { editing = profile.also(vm::openLogin) }
+    val profileOptions = section.id == SectionId.ACCOUNTS && dev.nori.music.ffi.settings.SettingsPart.SERVER_OPTIONS in LocalRules.current.settings
+    var group by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+    if (section.id == SectionId.ACCOUNTS) {
+        if (group != null && p.servers.none { it.id == group }) LaunchedEffect(group) { group = null }
+        GroupProfiles(vm, group, editing == null, { group = null }, if (profileOptions) ::edit else null)
+    }
     var asking by remember(p.activeServerId) { mutableStateOf<Pair<String, dev.nori.music.app.vm.ActionAsk>?>(null) }
     // Android tells an app of a Bluetooth device connecting only with this permission: asked as the switch turns on.
     val askBluetooth = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> if (granted) vm.set("playOnBluetooth", "true") }
@@ -656,15 +660,8 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
     val heights = remember { androidx.compose.runtime.mutableStateMapOf<String, Float>() }
     /** Where row [id] starts, in pixels from the first, with the rows in [list]'s order. */
     fun top(list: List<String>, id: String): Float { var y = 0f; for (o in list) { if (o == id) break; y += heights[o] ?: 0f }; return y }
-    // The rows on view: a shut folder's members are none of them.
-    val placed = section.rows.filter { it is SettingRow.Placed && (it as? SettingRow.Server)?.hidden != true }
-    val order = placed.map { (it as SettingRow.Placed).id }
-    // The order as it is now, for a gesture that outlives the composition it started in.
+    val order = section.rows.filterIsInstance<SettingRow.Placed>().map { it.id }
     val orderNow by androidx.compose.runtime.rememberUpdatedState(order)
-    // A group is held with its members on view, the rows right under it.
-    val blocks by androidx.compose.runtime.rememberUpdatedState(placed.mapIndexedNotNull { at, row ->
-        (row as? SettingRow.Server)?.takeIf { it.folded != null }?.let { g -> g.id to listOf(g.id) + placed.drop(at + 1).takeWhile { (it as? SettingRow.Server)?.inset == true }.map { (it as SettingRow.Placed).id } }
-    }.toMap())
     val shown = drag?.shown ?: order
     // Once the page shows the core's answer to the drop, the drag is over: the order shown, or another
     // the core placed it in (the rows then glide there).
@@ -676,8 +673,7 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
     // the neighbours make way as the held row passes them, and when it is let go it settles into its place
     // as the core's order catches up, with nothing jumping at either end. [content] puts the modifier that
     // picks the row up where a long press should, anywhere on it like the home page's rows (a plain drag
-    // scrolls the page, and never moves a row); it picks nothing up where the row is not [movable]. A
-    // folder's member folds away with it, over a moment.
+    // scrolls the page, and never moves a row); it picks nothing up where the row is not [movable].
     @Composable
     fun Placing(row: SettingRow.Placed, movable: Boolean, content: @Composable (Modifier) -> Unit) {
         val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
@@ -685,7 +681,7 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
         val plate = MaterialTheme.colorScheme.surfaceContainer
         val raised = MaterialTheme.colorScheme.surfaceContainerHighest
         val scope = rememberCoroutineScope()
-        val mine = drag?.block?.contains(row.id) == true
+        val mine = drag?.id == row.id
         val target = drag?.onto == row.id
         val following = mine && drag?.active == true
         // Where it is drawn, from the top of the list: it glides to its place in the order shown when a
@@ -706,16 +702,9 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
             if (following) 1f else 0f, AppMotion.fadeIn(), label = "lift",
         )
         val above by remember { androidx.compose.runtime.derivedStateOf { lift.value > 0f } }
-        val open = androidx.compose.animation.core.animateFloatAsState(if ((row as? SettingRow.Server)?.hidden == true) 0f else 1f, AppMotion.move(), label = "fold")
-        if (open.value == 0f) return
         Column(
             Modifier.fillMaxWidth()
                 .zIndex(if (mine || above) 1f else 0f)
-                .layout { measurable, constraints ->
-                    val whole = measurable.measure(constraints)
-                    layout(whole.width, (whole.height * open.value).toInt()) { whole.place(0, 0) }
-                }
-                .then(if (open.value < 1f) Modifier.clipToBounds().alpha(open.value) else Modifier)
                 .graphicsLayer {
                     val at = if (following) top(drag?.from ?: order, row.id) + fingerY else slot.value
                     translationY = at - top(order, row.id)
@@ -731,11 +720,10 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
         ) {
             val pickUp = if (!movable) Modifier else Modifier.pointerInput(row.id) {
                 /** The drag over, the rows back as they were. */
-                fun home(d: RankDrag) { drag = d.copy(to = d.home, onto = null, inset = null, active = false) }
+                fun home(d: RankDrag) { drag = d.copy(to = d.home, onto = null, active = false) }
                 detectDragGesturesAfterLongPress(
                     onDragStart = {
-                        val block = blocks[row.id] ?: listOf(row.id)
-                        drag = RankDrag(row.id, orderNow, block, orderNow.indexOf(row.id), active = true); fingerY = 0f
+                        drag = RankDrag(row.id, orderNow, orderNow.indexOf(row.id), active = true); fingerY = 0f
                         haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
                     },
                     onDragEnd = {
@@ -765,14 +753,14 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
                     fingerY += moved.y
                     val d = drag ?: return@detectDragGesturesAfterLongPress
                     val edge = top(d.from, row.id) + fingerY
-                    val foot = edge + d.block.sumOf { (heights[it] ?: 0f).toDouble() }.toFloat()
+                    val foot = edge + (heights[row.id] ?: 0f)
                     val middle = edge + (heights[row.id] ?: 0f) / 2f
                     // A profile's middle over the middle of another it can be dropped on: it goes there, and
                     // the rows stay where they are.
-                    val onto = if ((row as? SettingRow.Server)?.folded != null || row !is SettingRow.Server) null else d.shown.firstOrNull { o ->
+                    val onto = if (row !is SettingRow.Server || row.members != null) null else d.shown.firstOrNull { o ->
                         val y = top(d.shown, o)
                         val h = heights[o] ?: 0f
-                        o !in d.block && middle in (y + h * DROP_EDGE)..(y + h * (1 - DROP_EDGE)) && vm.profileDrop(row.id, o) != null
+                        o != d.id && middle in (y + h * DROP_EDGE)..(y + h * (1 - DROP_EDGE)) && vm.profileDrop(row.id, o) != null
                     }
                     if (onto != d.onto) {
                         drag = d.copy(onto = onto)
@@ -785,10 +773,10 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
                     // row's middle has gone beyond it.
                     var to = 0
                     d.from.forEachIndexed { at, o ->
-                        if (o in d.block) return@forEachIndexed
+                        if (o == d.id) return@forEachIndexed
                         val y = top(d.from, o)
                         val h = heights[o] ?: 0f
-                        val takes = row is SettingRow.Server && row.folded == null && vm.profileDrop(row.id, o) != null
+                        val takes = row is SettingRow.Server && row.members == null && vm.profileDrop(row.id, o) != null
                         val passed = when {
                             !takes -> if (at < d.home) edge > y + h / 2f else foot > y + h / 2f
                             at < d.home -> middle > y + h * DROP_EDGE
@@ -796,16 +784,9 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
                         }
                         if (passed) to++
                     }
-                    // Under the whole list by half its own height: out of the last folder.
-                    val end = d.from.sumOf { (heights[it] ?: 0f).toDouble() }.toFloat()
-                    val under = to == d.from.size - d.block.size && foot > end + (heights[row.id] ?: 0f) / 2f
-                    if (to == d.asked && under == d.under) return@detectDragGesturesAfterLongPress
-                    // A profile goes where the core lets it go at that place (`profile_slot`): in a folder, or the list.
-                    val slotAt = if (row is SettingRow.Server) vm.profileSlot(row.id, to, under) else null
-                    val next = d.copy(
-                        to = slotAt?.at?.toInt() ?: to, asked = to, under = under, onto = null, place = slotAt?.to,
-                        inset = slotAt?.to?.let { it is dev.nori.music.ffi.settings.ProfilePlace.Group },
-                    )
+                    if (to == d.asked) return@detectDragGesturesAfterLongPress
+                    val slotAt = if (row is SettingRow.Server) vm.profileSlot(row.id, to) else null
+                    val next = d.copy(to = slotAt?.at?.toInt() ?: to, asked = to, onto = null, place = slotAt?.to)
                     if (next.to != d.to || next.place != d.place) haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
                     drag = next
                 }
@@ -845,53 +826,31 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
                 is SettingRow.CompressionMeter -> CompressionMeter(row.enabled, divider)
                 is SettingRow.Seasons -> SeasonPicker(row) { v -> vm.set(row.name, v) }
                 is SettingRow.Server -> p.servers.firstOrNull { it.id == row.id }?.let { profile ->
-                    // A jam guest switches between the profiles; changing them is not its to do.
-                    val options = dev.nori.music.ffi.settings.SettingsPart.SERVER_OPTIONS in LocalRules.current.settings
-                    var removing by remember(row.id) { mutableStateOf(false) }
-                    val sync: dev.nori.music.app.vm.SyncViewModel = viewModel()
-                    val synced = row.id in sync.view.collectAsStateWithLifecycle().value.synced
                     var picking by remember(row.id) { mutableStateOf(false) }
                     ProfileIconPicker(vm, profile.takeIf { picking }) { picking = false }
-                    NoriDialog(removing, { removing = false }) {
-                        AlertCard(
-                            title = { Text(say.removeProfileTitle(row.label)) },
-                            // A profile that syncs goes from every paired device.
-                            text = {
-                                val group = profile.kind == dev.nori.music.ffi.settings.ServerKind.Group
-                                Text(listOfNotNull(say.syncRemoveEverywhere.takeIf { synced }, if (group) say.removeGroupText else say.removeProfileText.takeIf { !synced }).joinToString(" "))
-                            },
-                            confirmButton = { TextAction(say.remove, { removing = false; vm.removeServer(row.id) }, destructive = true) },
-                            dismissButton = { TextAction(say.cancel, { removing = false }) },
-                        )
-                    }
-                    // A folder's member stands one step in; held, as the place it would be let go at says.
-                    val inset by androidx.compose.animation.core.animateDpAsState(
-                        if (drag?.takeIf { it.id == row.id }?.inset ?: row.inset) FOLDER_INSET else 0.dp, AppMotion.move(), label = "inset",
-                    )
-                    Placing(row, movable = options) { pickUp ->
+                    Placing(row, movable = profileOptions) { pickUp ->
                         ProfileLine(
-                            vm, profile, row.active, divider = divider && row.libraries.isEmpty(), pickUp.padding(start = inset).testTag("profile-${row.id}"), called = row.label, detail = row.detail,
-                            onMark = if (options) ({ picking = true }) else null,
+                            vm, profile, active = false, divider = divider && row.libraries.isEmpty(), pickUp.testTag("profile-${row.id}"), called = row.label, detail = row.detail,
+                            onMark = if (profileOptions) ({ picking = true }) else null,
                             trailing = {
-                                row.folded?.let { folded ->
-                                    GlyphButton(
-                                        if (folded) Iconoir.NavArrowRight else Iconoir.NavArrowDown, if (folded) say.showProfiles else say.hideProfiles,
-                                        Modifier.testTag("fold-${row.id}"), quiet = true, iconSize = 20.dp,
-                                    ) { vm.foldGroup(row.id) }
-                                }
-                                if (options) GlyphButton(Iconoir.Trash, say.removeProfileTitle(row.label), Modifier.testTag("remove-${row.id}"), quiet = true, iconSize = 20.dp) { removing = true }
+                                if (row.members != null) GroupMarks(vm, row.members)
+                                if (profileOptions) ProfileActions(vm, profile, row.label, onEdit = { edit(profile) })
                             },
-                            onClick = if (options) ({ editing = profile.also(vm::openLogin) }) else null,
+                            onClick = when {
+                                row.members != null -> ({ group = profile.id })
+                                profileOptions -> ({ edit(profile) })
+                                else -> null
+                            },
                         )
                         // The server's own libraries, under it: which of them the app shows.
-                        if (row.libraries.isNotEmpty()) Column(Modifier.fillMaxWidth().padding(start = GROUP_INSET + inset, end = GROUP_INSET, bottom = 12.dp)) {
+                        if (row.libraries.isNotEmpty()) Column(Modifier.fillMaxWidth().padding(start = GROUP_INSET, end = GROUP_INSET, bottom = 12.dp)) {
                             Text(row.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             androidx.compose.foundation.layout.FlowRow(
                                 Modifier.padding(top = 8.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) { row.libraries.forEach { l -> Chip(l.label, l.on) { vm.set(l.name, l.tapped) } } }
                         }
-                        if (divider && row.libraries.isNotEmpty()) Hairline(startIndent = GROUP_INSET + inset)
+                        if (divider && row.libraries.isNotEmpty()) Hairline(startIndent = GROUP_INSET)
                     }
                 }
                 is SettingRow.Button -> GroupRow(row.title, { act(row.action) }, icon = Iconoir.Plus, divider = divider)
@@ -982,25 +941,14 @@ private fun AdvancedOutput(section: SettingsSection, content: @Composable Column
     }
 }
 
-/**
- * A ranked row held: [id], the order when it was picked up ([from]), the rows held with it ([block]: a group's
- * members under it), how many of the other rows are over it where it would go ([to]) and where the finger has it
- * ([asked], [under] the whole list), whether the finger is still on it, the profile it would be dropped on
- * ([onto]) instead, and for a profile the core's place for it there ([place]; [inset]: in a folder).
- */
+/** The held row moves to [to] unless it is over a drop target [onto]. */
 private data class RankDrag(
-    val id: String, val from: List<String>, val block: List<String>, val to: Int, val active: Boolean, val asked: Int = to, val under: Boolean = false,
-    val onto: String? = null, val place: dev.nori.music.ffi.settings.ProfilePlace? = null, val inset: Boolean? = null,
+    val id: String, val from: List<String>, val to: Int, val active: Boolean, val asked: Int = to,
+    val onto: String? = null, val place: dev.nori.music.ffi.settings.ProfilePlace? = null,
 ) {
-    /** Where it was picked up. */
-    val home: Int = from.indexOf(id)
-
-    /** The order drawn: [from] with the held rows moved to [to]. */
-    val shown: List<String> = (from - block.toSet()).toMutableList().apply { addAll(to, block) }
+    val home = from.indexOf(id)
+    val shown = (from - id).toMutableList().apply { add(to, id) }
 }
-
-/** How far a folder's member stands in from the profiles around the folder. */
-private val FOLDER_INSET = 28.dp
 
 /** How far into a row, as a share of its height from either edge, a profile held over it starts being dropped on it. */
 private const val DROP_EDGE = 0.25f

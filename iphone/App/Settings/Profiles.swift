@@ -65,10 +65,9 @@ struct Profile: Identifiable {
         return text("user").isEmpty || guest ? noUser : text("user")
     }
 
-    /// Under it on the profiles page: `who`, and what is special about it. An open group shows its members, not their names again.
-    @MainActor func detail(open: Bool) -> String {
+    /// Under it on the profiles page: `who`, and what is special about it.
+    @MainActor var detail: String {
         if wait != nil || !group.isEmpty { return who }
-        if isGroup, open, !(d["members"] as? [[Any]] ?? []).isEmpty { return "" }
         return [who, pairs ? L("Playback only") : "", d["wifiOnly"] as? Bool == true ? L("Wi-Fi only") : "", d["alt"] as? Bool == true ? L("second address") : ""].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
@@ -137,10 +136,11 @@ extension Nori {
     }
 }
 
-/// Every profile in the user's order, each group a folder over its members.
+/// Each group occupies one place in the saved order. Its members live in the sheet.
 struct ProfilesPage: View {
     @State private var rows: [Profile] = []
-    @State private var folded: Set<String> = []
+    @State private var managing: Profile?
+    @State private var afterSheet: (() -> Void)?
     @State private var picking: Profile?
     @Environment(\.push) private var push
     @Environment(\.look) private var look
@@ -155,7 +155,7 @@ struct ProfilesPage: View {
             PushedTitle(Say.servers)
             MergeOffers(profiles: rows)
             Group(title: Say.servers) {
-                ProfileRows(rows: rows.filter { $0.group.isEmpty || !folded.contains($0.group) }, folded: folded, movable: options, changed: read, row: line)
+                ProfileRows(rows: rows.filter { $0.group.isEmpty }, movable: options, changed: read, row: line)
                 if options { GroupRow(Say.addServer, glyph: Iconoir.plus) { push(.providers) } }
             }
             if options, !own.isEmpty { Group(title: SettingWords.section("ThisServer")) { ForEach(own.indices, id: \.self) { SettingRow(row: own[$0], changed: read) } } }
@@ -163,6 +163,17 @@ struct ProfilesPage: View {
         .onAppear(perform: read)
         .onChange(of: Nori.shared.changes, read)
         .sheet(item: $picking) { ProfileIcons(profile: $0.id) }
+        .sheet(item: $managing, onDismiss: {
+            let action = afterSheet
+            afterSheet = nil
+            action?()
+        }) { group in
+            GroupMembers(group: group, profiles: $rows, editable: options, edit: edit) { action in
+                // Push pages and present confirmation alerts only after the sheet has left.
+                afterSheet = action
+                managing = nil
+            }
+        }
     }
 
     private func read() {
@@ -171,31 +182,51 @@ struct ProfilesPage: View {
         own = (page.first { $0["id"] as? String == "ThisServer" }?["rows"] as? [[String: Any]] ?? []).filter { $0["shown"] as? Bool ?? true }
     }
 
-    /// `inset`, how far in it stands: a group's member one step.
-    private func line(_ p: Profile, _ inset: CGFloat) -> some View {
+    private func edit(_ p: Profile) { push(.editProfile(p.id, p.kind)) }
+
+    private func line(_ p: Profile) -> some View {
         HStack(spacing: 0) {
             Button { picking = p } label: { ProfileMark(profile: p, side: 40) }.buttonStyle(Pressed()).allowsHitTesting(options).accessibilityLabel(Say.profileIcon).padding(.trailing, 12)
             HStack(spacing: 0) {
                 VStack(alignment: .leading, spacing: 0) {
                     Text(p.called).type(16).foregroundStyle(look.text)
-                    let under = p.detail(open: !folded.contains(p.id))
+                    let under = p.detail
                     if !under.isEmpty { Text(under).type(13).foregroundStyle(look.soft) }
                 }
                 .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-                if p.active { Glyph(Iconoir.check, 20).foregroundStyle(look.lit).padding(.horizontal, 10) }
+                if p.isGroup {
+                    HStack(spacing: -8) {
+                        ForEach(rows.filter { $0.group == p.id }.prefix(3)) { member in
+                            ProfileMark(profile: member, side: 24)
+                                .background(look.raised, in: Circle())
+                                .overlay(Circle().stroke(look.raised, lineWidth: 2))
+                        }
+                    }
+                    .padding(.leading, 6)
+                    Glyph(Iconoir.navArrowRight, 18).foregroundStyle(look.soft).padding(.leading, 6)
+                }
             }
             .frame(maxHeight: .infinity)
             .contentShape(Rectangle())
             // No button: one would keep the finger from the hold that moves its row.
-            .onTapGesture { if options { push(.editProfile(p.id, p.kind)) } }
+            .onTapGesture { if p.isGroup { managing = p } else if options { edit(p) } }
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isButton)
-            if p.isGroup { GlyphButton(glyph: folded.contains(p.id) ? Iconoir.navArrowRight : Iconoir.navArrowDown, label: folded.contains(p.id) ? Say.showProfiles : Say.hideProfiles, size: 20, side: 40, quiet: true) { withAnimation(Theme.shared.motion) { if folded.remove(p.id) == nil { folded.insert(p.id) } } } }
-            if options { GlyphButton(glyph: Iconoir.trash, label: Say.remove, size: 20, side: 40, quiet: true) { ProfileMoves.forget(p) } }
+            if options {
+                Menu {
+                    Button(Say.edit) { edit(p) }
+                    if p.isGroup { Button(Say.showProfiles) { managing = p } }
+                    if p.pairs { Button(L("Use with a library")) { Nori.shared.pairing = p } }
+                    MoveToGroup(profile: p, profiles: rows) { ProfileMoves.move(p.id, into: $0) }
+                    Button(Say.remove, role: .destructive) { ProfileMoves.forget(p) }
+                } label: {
+                    Glyph(Iconoir.moreHoriz, 20).foregroundStyle(look.soft).frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .accessibilityLabel(Say.more)
+            }
         }
-        .padding(.leading, Space.groupInset + inset).padding(.trailing, 4).padding(.vertical, 8)
+        .padding(.leading, Space.groupInset).padding(.trailing, 4).padding(.vertical, 8)
         .opacity(p.waits ? 0.5 : 1)
-        .accessibilityAddTraits(p.active ? .isSelected : [])
     }
 }
 
@@ -204,21 +235,19 @@ struct ProfilesPage: View {
 /// members.
 private struct ProfileRows<Row: View>: View {
     let rows: [Profile]
-    let folded: Set<String>
     let movable: Bool
     let changed: () -> Void
-    @ViewBuilder let row: (Profile, CGFloat) -> Row
-    private static var step: CGFloat { 28 }
+    @ViewBuilder let row: (Profile) -> Row
     /// How much of a row at each end is between rows, not on it.
     private static var edge: CGFloat { 0.25 }
 
     private struct Drag {
-        let id: String, block: [String], from: [String], home: Int
-        var asked: Int, under = false
+        let id: String, from: [String], home: Int
+        var asked: Int
         /// The rows over it as shown, where it would go, and the row it is over.
         var to: Int, place: [String: Any]? = nil, onto: String? = nil
         var active = true
-        var shown: [String] { var left = from.filter { !block.contains($0) }; left.insert(contentsOf: block, at: min(to, left.count)); return left }
+        var shown: [String] { var left = from.filter { $0 != id }; left.insert(id, at: min(to, left.count)); return left }
     }
     @State private var drag: Drag?
     @State private var finger: CGFloat = 0
@@ -231,12 +260,11 @@ private struct ProfileRows<Row: View>: View {
         let order = rows.map(\.id), shown = drag?.shown ?? order
         VStack(spacing: 0) {
             ForEach(rows) { p in
-                let mine = drag?.block.contains(p.id) == true, follows = mine && drag?.active == true
-                let inset = p.id == drag?.id && drag?.place != nil ? (drag?.place?["group"] as? String ?? "").isEmpty ? 0 : Self.step : p.group.isEmpty ? 0 : Self.step
+                let mine = drag?.id == p.id, follows = mine && drag?.active == true
                 VStack(spacing: 0) {
-                    row(p, inset)
-                    if p.active, !p.isGroup { Libraries(inset: inset) }
-                    if p.id != order.last { Hairline().padding(.leading, Space.groupInset + 52 + inset).padding(.trailing, Space.groupInset).opacity(drag == nil ? 1 : 0) }
+                    row(p)
+                    if p.active, !p.isGroup { Libraries() }
+                    if p.id != order.last { Hairline().padding(.leading, Space.groupInset + 52).padding(.trailing, Space.groupInset).opacity(drag == nil ? 1 : 0) }
                 }
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { heights[p.id] = $0 }
                 .background { if mine { look[.container] } else if drag?.onto == p.id { look[.containerHigh] } }
@@ -244,7 +272,6 @@ private struct ProfileRows<Row: View>: View {
                 .shadow(color: .black.opacity(follows ? 0.14 : 0), radius: 8, y: 3)
                 .offset(y: (follows ? top(order, p.id) + finger : top(shown, p.id)) - top(order, p.id))
                 .animation(follows ? nil : Theme.shared.settle(), value: shown)
-                .animation(Theme.shared.settle(), value: inset)
                 .zIndex(mine ? 1 : 0)
                 .gesture(Holds(first: 0.35, began: { if movable { begin(p) } }, moved: move, ended: end))
                 .accessibilityAction(named: Say.moveUp) { step(p, -1) }
@@ -267,26 +294,25 @@ private struct ProfileRows<Row: View>: View {
 
     /// One place up or down among those beside it, without a finger.
     private func step(_ p: Profile, _ by: Int) {
-        let beside = rows.filter { $0.group == p.group }, at = beside.firstIndex { $0.id == p.id } ?? 0
-        guard beside.indices.contains(at + by) else { return }
-        ProfileMoves.place(p.id, ["group": p.group, "before": beside[safe: by < 0 ? at - 1 : at + 2]?.id ?? ""])
+        guard movable, let at = rows.firstIndex(where: { $0.id == p.id }), rows.indices.contains(at + by) else { return }
+        ProfileMoves.place(p.id, ["group": p.group, "before": rows[safe: by < 0 ? at - 1 : at + 2]?.id ?? ""])
     }
 
     private func begin(_ p: Profile) {
         let order = rows.map(\.id), home = order.firstIndex(of: p.id) ?? 0
         finger = 0
-        drag = Drag(id: p.id, block: [p.id] + (p.isGroup ? rows.filter { $0.group == p.id }.map(\.id) : []), from: order, home: home, asked: home, to: home)
+        drag = Drag(id: p.id, from: order, home: home, asked: home, to: home)
         Haptics.tap()
     }
 
     private func move(_ by: CGFloat) {
         guard var d = drag, d.active, let held = rows.first(where: { $0.id == d.id }) else { return }
         finger = by
-        let edge = top(d.from, d.id) + by, foot = edge + d.block.reduce(0) { $0 + height($1) }, middle = edge + height(d.id) / 2
+        let edge = top(d.from, d.id) + by, foot = edge + height(d.id), middle = edge + height(d.id) / 2
         let drops = held.isGroup ? [:] : held.drops
         // Its middle over the middle of another it can be dropped on: it goes there, and the rows stay where they are.
         let onto = d.shown.first { o in
-            guard drops[o] != nil, !d.block.contains(o) else { return false }
+            guard drops[o] != nil, o != d.id else { return false }
             let y = top(d.shown, o), h = height(o)
             return (y + h * Self.edge...y + h * (1 - Self.edge)).contains(middle)
         }
@@ -294,18 +320,17 @@ private struct ProfileRows<Row: View>: View {
         guard onto == nil else { return }
         // The rows over it. One it could be dropped on keeps its middle for that: it is passed once the held row's middle is beyond it.
         var to = 0
-        for (at, o) in d.from.enumerated() where !d.block.contains(o) {
+        for (at, o) in d.from.enumerated() where o != d.id {
             let y = top(d.from, o), h = height(o)
             let passed = drops[o] == nil ? (at < d.home ? edge : foot) > y + h / 2 : middle > y + h * (at < d.home ? Self.edge : 1 - Self.edge)
             if passed { to += 1 }
         }
-        // Under the whole list by half its own height: out of the last folder.
-        let whole = d.from.reduce(0) { $0 + height($1) }, under = to == d.from.count - d.block.count && foot > whole + height(d.id) / 2
-        guard to != d.asked || under != d.under else { return }
-        let was = d.to, group = d.place?["group"] as? String
-        d.place = takenJSON(nori_ios_profile_slot(dataDirectory.path, d.id, folded.joined(separator: "\n"), UInt32(to), under ? 1 : 0)) as? [String: Any]
-        (d.asked, d.under, d.to) = (to, under, d.place?["at"] as? Int ?? to)
-        if d.to != was || d.place?["group"] as? String != group { Haptics.tap() }
+        guard to != d.asked else { return }
+        let folded = rows.filter(\.isGroup).map(\.id).joined(separator: "\n")
+        d.place = takenJSON(nori_ios_profile_slot(dataDirectory.path, d.id, folded, UInt32(to), 0)) as? [String: Any]
+        d.asked = to
+        d.to = d.place?["at"] as? Int ?? to
+        Haptics.tap()
         drag = d
     }
 
@@ -342,7 +367,7 @@ private struct MergeOffers: View {
             let a = offers[i]["a"] ?? "", b = offers[i]["b"] ?? "", two = [a, b].compactMap { id in profiles.first { $0.id == id } }
             if two.count == 2 {
                 Group(title: Say.syncMergeTitle) {
-                    ForEach(two) { ProfileLine(profile: $0) }
+                    ForEach(two) { ProfileLine(profile: $0, checks: false) }
                     HStack(spacing: 0) {
                         Spacer(minLength: 0)
                         WordButton(title: Say.syncKeepBoth) { nori_ios_sync_keep_apart(a, b); Nori.shared.settingsChanged() }
@@ -362,6 +387,7 @@ struct ProfileLine<End: View>: View {
     var tap: (() -> Void)?
     /// Whether the one in use has its check: not where a tap does something other than switch.
     var checks = true
+    var actions: (() -> AnyView)?
     @ViewBuilder var end: End
     @Environment(\.look) private var look
 
@@ -380,6 +406,8 @@ struct ProfileLine<End: View>: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(Pressed()).allowsHitTesting(tap != nil)
+            // Keep the long press off the reorder grip beside the button.
+            .contextMenu { actions?() }
             end
         }
         .padding(.horizontal, Space.groupInset).padding(.vertical, 10)
@@ -473,7 +501,6 @@ struct UnopenedPage: View {
 
 /// The server in use's own libraries under it, each shown or not, when it has more than one.
 private struct Libraries: View {
-    let inset: CGFloat
     @State private var folders: [[String: Any]] = []
     @Environment(\.look) private var look
 
@@ -485,7 +512,7 @@ private struct Libraries: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.leading, Space.groupInset + inset).padding(.trailing, Space.groupInset).padding(.bottom, folders.isEmpty ? 0 : 12)
+        .padding(.leading, Space.groupInset).padding(.trailing, Space.groupInset).padding(.bottom, folders.isEmpty ? 0 : 12)
         .task(id: Nori.shared.changes.opened) { read() }
     }
 
@@ -535,69 +562,114 @@ extension ProfileMoves {
     }
 }
 
+private struct MoveToGroup: View {
+    let profile: Profile
+    let profiles: [Profile]
+    let move: (String) -> Void
+
+    var body: some View {
+        let groups = profiles.filter { profile.drops[$0.id] == "into" }
+        if !groups.isEmpty {
+            Menu(Say.moveToGroup) {
+                ForEach(groups) { group in Button(group.called) { move(group.id) } }
+            }
+        }
+    }
+}
+
 /// A group's profiles by what they are in it for: its library, or playback only; each with a menu changing that or
 /// taking it out, then a row adding saved ones. All of it applies at once.
-struct GroupMembers: View {
-    let group: String
-    @State private var members: [Profile] = []
-    @State private var roles: [Profile.PlaybackChoice] = []
-    @State private var others: [Profile] = []
+private struct GroupMembers: View {
+    let group: Profile
+    @Binding var profiles: [Profile]
+    let editable: Bool
+    let edit: (Profile) -> Void
+    let finish: (@escaping () -> Void) -> Void
+    @State private var candidates: Set<String> = []
+    private var others: [Profile] { profiles.filter { candidates.contains($0.id) } }
     @State private var busy = false
     @State private var adding = false
     /// Added once the sheet is gone: it may ask first.
     @State private var picked: String?
-    @Environment(\.push) private var push
+    @State private var picking: Profile?
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.look) private var look
 
     var body: some View {
+        let roles = profiles.first { $0.id == group.id }?.playback ?? []
         let library = roles.filter { !$0.on }, playback = roles.filter(\.on)
-        VStack(alignment: .leading, spacing: 0) {
-            Group(title: L("Library")) {
+        SheetPage {
+            HStack(spacing: 8) {
+                ProfileMark(profile: group, side: 36)
+                Text(group.called).type(19, .semibold).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading).accessibilityAddTraits(.isHeader)
+                if editable {
+                    GlyphButton(glyph: Iconoir.editPencil, label: Say.edit, size: 20, side: 40, quiet: true) { finish { edit(group) } }
+                }
+                GlyphButton(glyph: Iconoir.xmark, label: Say.close, size: 20, side: 40, quiet: true) { dismiss() }
+            }
+            .padding(.leading, Space.gutter).padding(.trailing, 8)
+            Group(title: Say.library) {
                 if library.isEmpty { GroupRow(roles.isEmpty ? Say.groupEmpty : L("No library yet")) }
-                ForEach(library, content: row)
+                else { section(library) }
             }
             if !playback.isEmpty {
-                Group(title: L("Playback only"), note: L("Plays matching songs without adding them to your library.")) { ForEach(playback, content: row) }
+                Group(title: L("Playback only")) { section(playback) }
             }
-            if !others.isEmpty { Group { GroupRow(L("Add existing profile"), glyph: Iconoir.plus) { adding = true } } }
+            if editable, !others.isEmpty { Group { GroupRow(L("Add existing profile"), glyph: Iconoir.plus) { adding = true } } }
         }
         .disabled(busy)
-        .onChange(of: Nori.shared.changes, initial: true) { read() }
-        .sheet(isPresented: $adding, onDismiss: { if let id = picked { picked = nil; ProfileMoves.move(id, into: group) } }) {
+        .onChange(of: Nori.shared.changes, initial: true) {
+            if editable { candidates = Set(takenJSON(nori_ios_group_candidates(dataDirectory.path, group.id)) as? [String] ?? []) }
+        }
+        .onChange(of: profiles.map(\.id)) { if !profiles.contains(where: { $0.id == group.id }) { dismiss() } }
+        .sheet(item: $picking) { ProfileIcons(profile: $0.id) }
+        .sheet(isPresented: $adding, onDismiss: { if let id = picked { picked = nil; ProfileMoves.move(id, into: group.id) } }) {
             SheetPage(title: L("Add existing profile")) {
                 Group { ForEach(others) { p in ProfileLine(profile: p, tap: { picked = p.id; adding = false }, checks: false) } }
             }
         }
     }
 
-    private func read() {
-        let all = Profile.all(), can = Set(takenJSON(nori_ios_group_candidates(dataDirectory.path, group)) as? [String] ?? [])
-        members = all.filter { $0.group == group }
-        roles = all.first { $0.id == group }?.playback ?? []
-        others = all.filter { can.contains($0.id) }
+    @ViewBuilder private func section(_ choices: [Profile.PlaybackChoice]) -> some View {
+        if editable, choices.count > 1 {
+            HoldToMove(ids: choices.map(\.id), gripped: true) { from, to in
+                let id = choices[from].id
+                guard let place = takenJSON(nori_ios_group_member_place(dataDirectory.path, group.id, id, UInt32(to))) as? [String: Any] else { return }
+                ProfileMoves.place(id, place)
+            } row: { i in row(choices[i]) }
+        } else {
+            ForEach(choices, content: row)
+        }
     }
 
     @ViewBuilder private func row(_ role: Profile.PlaybackChoice) -> some View {
-        if let p = members.first(where: { $0.id == role.id }) {
-            ProfileLine(profile: p, tap: { push(.editProfile(p.id, p.kind)) }) {
-                Menu { actions(role) } label: { Glyph(Iconoir.moreHoriz, 20).foregroundStyle(look.soft).frame(width: 40, height: 44).contentShape(Rectangle()) }.accessibilityLabel(Say.more)
-            }
-            .contextMenu { actions(role) }
+        if let p = profiles.first(where: { $0.id == role.id }) {
+            if editable {
+                ProfileLine(profile: p, tap: { finish { edit(p) } }, checks: false, actions: { AnyView(actions(role, p)) }) {
+                    RowGrip()
+                    Menu { actions(role, p) } label: { Glyph(Iconoir.moreHoriz, 20).foregroundStyle(look.soft).frame(width: 40, height: 44).contentShape(Rectangle()) }.accessibilityLabel(Say.more)
+                }
+            } else { ProfileLine(profile: p, checks: false) }
         }
     }
 
-    @ViewBuilder private func actions(_ role: Profile.PlaybackChoice) -> some View {
+    @ViewBuilder private func actions(_ role: Profile.PlaybackChoice, _ profile: Profile) -> some View {
         if role.enabled {
             Button(role.on ? L("Show in library") : L("Use for playback only")) { playbackOnly(!role.on, role.id) }
         } else if !role.on {
-            // A group always has a library. A provider that only plays has no other role to offer.
             Button {} label: { Text(L("Use for playback only")); Text(L("Keep at least one library")) }.disabled(true)
         }
-        Button(L("Move out of group")) { ProfileMoves.move(role.id, into: "") }
+        Button(Say.edit) { finish { edit(profile) } }
+        Button(Say.profileIcon) { picking = profile }
+        MoveToGroup(profile: profile, profiles: profiles) { id in finish { ProfileMoves.move(role.id, into: id) } }
+        if profile.moves {
+            Button(L("Move out of group")) { finish { ProfileMoves.move(role.id, into: "") } }
+        }
+        Button(Say.remove, role: .destructive) { finish { ProfileMoves.forget(profile) } }
     }
 
     private func playbackOnly(_ on: Bool, _ member: String) {
-        let (dir, group) = (dataDirectory.path, group)
+        let (dir, group) = (dataDirectory.path, group.id)
         busy = true
         off({ nori_ios_group_playback_only(dir, group, member, on) }) { result in
             busy = false

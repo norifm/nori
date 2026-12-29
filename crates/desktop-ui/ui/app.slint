@@ -39,8 +39,8 @@ export enum SongPlace { main, names, rest, title, note, glyphs }
 // The glyph a tile draws in place of an icon or letter: nori's own provider's server, or a profile's face.
 export enum MarkGlyph { none, server, jellyfin, files, group, plus, sing, surprise, talking, look-up, satisfied, think, computer, phone, terminal, guest, tv, browser, log-out }
 
-// A profile's place in its group, or the state of an expandable settings link.
-export enum Fold { loose, open, shut, member }
+// The state of an expandable settings link.
+export enum Fold { loose, open, shut }
 
 // A profile's circle: its plugin's icon in ink, else a letter, else a glyph.
 // The library's sections a profile has (its rules' sections), and the places it keeps (Downloads, History).
@@ -414,7 +414,9 @@ export struct SettingRow {
     picture: image,
     // A flags row's options that are on.
     lit: [bool],
-    // A profile row's place in its folder, or an expandable link's state.
+    // A group previews the first few member icons.
+    members: [Mark],
+    // An expandable link's state.
     fold: Fold,
 }
 
@@ -2461,6 +2463,7 @@ component Dialog inherits Rectangle {
     in property <bool> back;
     in property <bool> close-button;
     in property <length> sheet-width: 380px;
+    out property <length> inner-width: sheet.width - 2 * root.pad;
     // Where its middle stands in the window, over the page that opened it; negative: the window's middle.
     in property <length> middle: -1px;
     // How far it has come in, for a dialog that fades and rises in and out as it opens and closes.
@@ -9162,7 +9165,13 @@ component RowMenu inherits IconButton {
             option-rows := VerticalLayout {
                 padding: MenuShape.inset;
                 for o[i] in root.options: MenuRow {
-                    icon: i < root.icons.length ? root.icons[i] : o == "Remove" ? Icons.trash : o == "Edit" ? Icons.settings : Icons.edit-pencil;
+                    icon: i < root.icons.length ? root.icons[i]
+                        : o == L10n.t("Remove") ? Icons.trash
+                        : o == L10n.t("Edit") ? Icons.settings
+                        : o == L10n.t("Move out of group") ? Icons.log-out
+                        : o == L10n.t("Move to group") ? Icons.folder-plus
+                        : o == L10n.t("Use for playback only") || o == L10n.t("Show in library") ? Icons.music-note
+                        : Icons.edit-pencil;
                     text: o;
                     clicked => {
                         root.chosen(root.values[i]);
@@ -9228,8 +9237,7 @@ component RankPlate inherits Rectangle {
     callback placed(string, int);
     // A profile held let go on this row.
     callback dropped(/* held */ string, /* onto */ string);
-    // How far its contents stand in: a folder's member's.
-    in property <length> inset;
+    out property <bool> member: root.item.kind == 33 || root.item.kind == 34;
     property <bool> dragging: RankDrag.held != "" && RankDrag.kind == root.item.kind && (root.item.kind != 17 || root.movable);
     property <bool> held: root.dragging && RankDrag.held == root.item.name;
     // Its middle where it is laid out, and whether the one held has gone past it.
@@ -9245,8 +9253,8 @@ component RankPlate inherits Rectangle {
             RankDrag.onto = "";
         }
     }
-    // A plugin lands in the nearest slot. Profile folders keep the center of the row for grouping.
-    property <length> threshold: root.item.kind == 17 ? -RankDrag.tall / 2 : root.reach;
+    // Plugins and members move to the nearest slot. Profile rows keep the center for grouping.
+    property <length> threshold: root.item.kind == 17 || root.member ? -RankDrag.tall / 2 : root.reach;
     property <bool> passed-down: root.dragging && !root.held && RankDrag.from < root.item.chosen && RankDrag.mid + RankDrag.dy > root.mid + root.threshold;
     property <bool> passed-up: root.dragging && !root.held && RankDrag.from > root.item.chosen && RankDrag.mid + RankDrag.dy < root.mid - root.threshold;
     changed passed-down => { RankDrag.by += root.passed-down ? 1 : -1; }
@@ -9273,7 +9281,7 @@ component RankPlate inherits Rectangle {
         // A press clicks; moved a few points (when it may move), the row is dragged to another place.
         TouchArea {
             enabled: root.clickable || root.movable;
-            mouse-cursor: root.held ? MouseCursor.grabbing : root.movable && root.item.kind == 17 ? MouseCursor.grab : MouseCursor.default;
+            mouse-cursor: root.held ? MouseCursor.grabbing : root.movable && (root.item.kind == 17 || root.member) ? MouseCursor.grab : MouseCursor.default;
             property <length> start;
             property <bool> dragged;
             pointer-event(e) => {
@@ -9295,7 +9303,7 @@ component RankPlate inherits Rectangle {
                         root.dropped(root.item.name, RankDrag.onto);
                     } else if RankDrag.by != 0 {
                         root.placed(root.item.name, RankDrag.by);
-                    } else if RankDrag.dy > root.height {
+                    } else if !root.member && RankDrag.dy > root.height {
                         // Past the last row, which no row steps aside for: under the list.
                         root.placed(root.item.name, 1);
                     }
@@ -9330,7 +9338,7 @@ component RankPlate inherits Rectangle {
             }
         }
         line := HorizontalLayout {
-            padding-left: 16px + root.inset;
+            padding-left: 16px;
             padding-right: 14px;
             padding-top: 12px;
             padding-bottom: 12px;
@@ -9708,6 +9716,7 @@ component SettingLine inherits VerticalLayout {
     }
     in property <SettingRow> item;
     in property <bool> details;
+    in property <bool> in-group;
     callback show-details();
     // The row's width as the page gives it, where a few values' chips fall back to their value and chevron when
     // they don't fit on one line; 0: unknown, the chips as they are. A property of the page's, not the row's own
@@ -9780,13 +9789,12 @@ component SettingLine inherits VerticalLayout {
             toggled(v) => { root.toggled("homeRow:" + root.item.name, v); }
         }
     }
-    // The row edits even the active profile. Only the picker switches libraries.
-    if root.item.kind == 8: RankPlate {
+    // A profile opens its editor, a group its account sheet. Library and playback rows have separate ranks.
+    if root.item.kind == 8 || root.item.kind == 33 || root.item.kind == 34: RankPlate {
         item: root.item;
-        inset: root.item.fold == Fold.member ? 28px : 0;
-        movable: root.item.options.length > 0;
-        clickable: root.item.options.length > 0;
-        clicked => { root.action("edit:" + root.item.name); }
+        movable: root.item.options.length > 0 && (!self.member || !root.item.first || !root.item.last);
+        clickable: root.item.options.length > 0 || root.item.control != "";
+        clicked => { root.action(root.item.control != "" ? root.item.control : "edit:" + root.item.name); }
         placed(id, by) => { root.placed(id, by); }
         dropped(id, onto) => { root.dropped(id, onto); }
         ProfileCircle {
@@ -9809,36 +9817,61 @@ component SettingLine inherits VerticalLayout {
                 font-size: 12px;
             }
         }
-        // In words: a check would read as something the row picks.
-        if root.item.on: Text {
-            text: L10n.t("In use");
-            color: Theme.accent;
-            font-size: 12px;
-            vertical-alignment: center;
+        if root.item.control != "": HorizontalLayout {
+            horizontal-stretch: 0;
+            alignment: center;
+            spacing: 4px;
+            if root.item.members.length > 0 && root.room >= 360px: Rectangle {
+                width: 24px + (root.item.members.length - 1) * 17px;
+                height: 24px;
+                y: (parent.height - self.height) / 2;
+                for member-mark[i] in root.item.members: Rectangle {
+                    x: i * 17px;
+                    width: 24px;
+                    height: 24px;
+                    border-radius: 12px;
+                    background: Theme.panel;
+                    ProfileCircle {
+                        width: 21px;
+                        height: 21px;
+                        mark: member-mark;
+                    }
+                }
+            }
+            Icon {
+                y: (parent.height - self.height) / 2;
+                glyph: Icons.nav-arrow-right;
+                colour: Theme.dim;
+                width: 18px;
+                height: 18px;
+            }
         }
-        if root.item.fold == Fold.open || root.item.fold == Fold.shut: IconButton {
+        if root.item.kind != 8 && root.item.options.length > 0 && (!root.item.first || !root.item.last): Icon {
             y: (parent.height - self.height) / 2;
-            glyph: root.item.fold == Fold.shut ? Icons.nav-arrow-right : Icons.nav-arrow-down;
-            quiet: true;
-            accessible-role: button;
-            accessible-label: root.item.fold == Fold.shut ? L10n.t("Show profiles") : L10n.t("Hide profiles");
-            clicked => { root.action("fold:" + root.item.name); }
+            glyph: Icons.menu;
+            accessible-role: slider;
+            accessible-label: L10n.t("Reorder") + " " + root.item.title;
+            accessible-value: root.item.chosen + 1;
+            accessible-action-increment => { if !root.item.last { root.placed(root.item.name, 1); } }
+            accessible-action-decrement => { if !root.item.first { root.placed(root.item.name, -1); } }
+            colour: Theme.dim;
+            width: 18px;
+            height: 18px;
         }
-        if root.item.options.length > 0: IconButton {
+        if root.item.options.length > 0: RowMenu {
             y: (parent.height - self.height) / 2;
-            glyph: Icons.trash;
-            quiet: true;
-            accessible-label: L10n.t("Remove") + " " + root.item.title;
-            clicked => { root.action("remove:" + root.item.name); }
+            options: root.item.options;
+            values: root.item.values;
+            chosen(v) => { root.action(v); }
         }
     }
     // A group's heading: small capitals over its card (settings.rs gives the words in capitals).
     if root.item.kind == 0 && !root.flat: HorizontalLayout {
         padding-left: 16px;
         padding-right: root.item.button == "" ? 16px : 6px;
-        padding-top: 22px;
-        padding-bottom: 8px;
-        Text {
+        padding-top: root.in-group ? 10px : 22px;
+        padding-bottom: root.in-group && root.item.title == "" ? 0px : 8px;
+        if !root.in-group || root.item.title != "": Text {
             horizontal-stretch: 1;
             vertical-alignment: center;
             text: root.item.title;
@@ -10179,8 +10212,6 @@ component SettingLine inherits VerticalLayout {
                     y: (parent.height - self.height) / 2;
                     options: root.item.options;
                     values: root.item.values;
-                    // A group's member: its role where that can change, its Edit page, the way out.
-                    icons: root.item.kind != 4 || root.item.name == "" ? [] : root.item.options.length == 3 ? [Icons.music-note, Icons.settings, Icons.log-out] : [Icons.settings, Icons.log-out];
                     chosen(v) => { root.action(v); }
                 }
                 if root.item.kind == 2: Chooser {
@@ -13936,7 +13967,9 @@ export component AppWindow inherits Window {
     // A ranked row (of kind `int`: a lyrics service, a profile) dragged some places (down +), and the sheet
     // a lyrics service's key is typed in.
     callback row-placed(int, string, int);
-    // A profile held let go on another row (`onto`), or out of its group (`onto` empty).
+    // A member's new index within its role.
+    callback member-placed(string, int);
+    // A profile held and let go directly on another profile or group.
     callback profile-dropped(/* id */ string, /* onto */ string);
     in-out property <bool> key-open;
     in property <string> update-title;
@@ -14098,7 +14131,7 @@ export component AppWindow inherits Window {
     }
     // A dialog is over the page: the lyrics' focus blur is not drawn over it, and the page's keys wait. Every
     // `Dialog` below is named here.
-    out property <bool> dialog-open: root.sound-picker-open || root.eq-paste-open || root.eq-reset-open || root.update-open || root.ask-open || root.analysis-open || root.download-location-open || root.download-location-moving || root.key-open || root.lyrics-sheet-open || root.details-open || root.picker-open || root.rename-open || root.import-naming || root.scrobbler-step > 0 || root.share-open || root.licence-open || (root.support-monthly-open && root.support-monthly-value != "") || root.move-open || root.delete-open || root.station-open || root.import-open || root.link-import-open || root.import-lists.length > 0 || root.stand-in-open || root.join-open || root.jam-invite-open || root.jam-open || root.jam-start-open || root.signin-open || PairSheet.open || YourDevices.upgrade-open || root.device-open || root.login-proxy-open || root.login-cert-open || root.login-folders-open || root.meta-filter-open || root.shortcuts-open;
+    out property <bool> dialog-open: root.sound-picker-open || root.eq-paste-open || root.eq-reset-open || root.update-open || root.ask-open || root.analysis-open || root.download-location-open || root.download-location-moving || root.key-open || root.lyrics-sheet-open || root.details-open || root.picker-open || root.rename-open || root.import-naming || root.scrobbler-step > 0 || root.share-open || root.licence-open || (root.support-monthly-open && root.support-monthly-value != "") || root.group-id != "" || root.move-open || root.delete-open || root.station-open || root.import-open || root.link-import-open || root.import-lists.length > 0 || root.stand-in-open || root.join-open || root.jam-invite-open || root.jam-open || root.jam-start-open || root.signin-open || PairSheet.open || YourDevices.upgrade-open || root.device-open || root.login-proxy-open || root.login-cert-open || root.login-folders-open || root.meta-filter-open || root.shortcuts-open;
     // Closes every dialog but the two app.rs keeps state for (a device's, the sign-in), which it closes itself.
     public function close-dialogs() {
         root.eq-picker = EqPanel.bands;
@@ -14107,6 +14140,8 @@ export component AppWindow inherits Window {
         root.eq-reset-open = false;
         root.update-open = false;
         root.ask-open = false;
+        root.group-id = "";
+        root.move-open = false;
         root.analysis-open = false;
         root.download-location-open = false;
         root.key-open = false;
@@ -14253,7 +14288,12 @@ export component AppWindow inherits Window {
     callback scrobbler-add(int);
     callback scrobbler-help-opened();
     callback scrobbler-sign-in();
-    // Move to group: where profile `moving` can go (`place-…` names, sent back through `setting-action`).
+    // The group whose accounts are open in a sheet.
+    in-out property <string> group-id;
+    in property <string> group-title;
+    in property <Mark> group-mark;
+    in property <[SettingRow]> member-rows;
+    // Move to group: where a profile can go.
     in-out property <bool> move-open;
     in property <string> move-title;
     // Its button that changes nothing; empty: Cancel.
@@ -20740,6 +20780,60 @@ export component AppWindow inherits Window {
                 }
             }
         }
+        // A group remains one profile in Settings. Its roles can be edited without leaving the list.
+        if root.group-id != "" && !root.move-open && !root.ask-open: account-dialog := Dialog {
+            sheet-width: 460px;
+            dismissed => { root.group-id = ""; }
+            HorizontalLayout {
+                spacing: 10px;
+                ProfileCircle {
+                    profile: root.group-id;
+                    mark: root.group-mark;
+                    pickable: root.profiles-editable;
+                }
+                Text {
+                    text: root.group-title;
+                    color: Theme.text;
+                    font-size: 17px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                }
+                if root.profiles-editable: IconButton {
+                    glyph: Icons.edit-pencil;
+                    quiet: true;
+                    accessible-label: L10n.t("Edit profile");
+                    clicked => { root.setting-action("edit:" + root.group-id); }
+                }
+                IconButton {
+                    glyph: Icons.xmark;
+                    quiet: true;
+                    accessible-label: L10n.t("Close");
+                    clicked => { root.group-id = ""; }
+                }
+            }
+            accounts-scroll := Flickable {
+                width: account-dialog.inner-width;
+                content-width: self.width;
+                vertical-stretch: 1;
+                min-height: min(accounts.preferred-height, 96px);
+                preferred-height: accounts.preferred-height;
+                content-height: accounts.preferred-height;
+                accounts := VerticalLayout {
+                    width: accounts-scroll.width;
+                    for r in root.member-rows: SettingLine {
+                        width: account-dialog.inner-width;
+                        room: account-dialog.inner-width;
+                        item: r;
+                        in-group: true;
+                        action(name) => { root.setting-action(name); }
+                        placed(id, by) => { root.member-placed(id, r.chosen + by); }
+                    }
+                }
+            }
+        }
+
         if root.device-open: Dialog {
             title: root.device-name;
             back: root.device-back;
@@ -21759,13 +21853,19 @@ export component AppWindow inherits Window {
             }
         }
 
-        if root.move-open: Dialog {
+        if root.move-open: placement-dialog := Dialog {
             title: root.move-title;
             sheet-width: 460px;
             dismissed => { root.move-open = false; }
-            VerticalLayout {
-                spacing: 12px;
-                DialogGroup {
+            profile-places-scroll := Flickable {
+                width: placement-dialog.inner-width;
+                content-width: self.width;
+                content-height: profile-places.preferred-height;
+                preferred-height: profile-places.preferred-height;
+                min-height: min(profile-places.preferred-height, 64px);
+                vertical-stretch: 1;
+                profile-places := DialogGroup {
+                    width: profile-places-scroll.width;
                     for o in root.move-places: Rectangle {
                         height: 52px;
                         border-radius: MenuShape.inner;
@@ -21810,12 +21910,12 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
-                HorizontalLayout {
-                    alignment: end;
-                    SmallButton {
-                        text: root.move-dismiss == "" ? L10n.t("Cancel") : root.move-dismiss;
-                        clicked => { root.move-open = false; }
-                    }
+            }
+            HorizontalLayout {
+                alignment: end;
+                SmallButton {
+                    text: root.move-dismiss == "" ? L10n.t("Cancel") : root.move-dismiss;
+                    clicked => { root.move-open = false; }
                 }
             }
         }

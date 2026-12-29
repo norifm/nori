@@ -850,7 +850,7 @@ fn facts(core: &nori_core::Core, client: &nori_core::client::Client, store: Opti
         rules: core.rules(),
         identities: Vec::new(),
         // The view's own, kept as the facts come (`SettingsView::set_facts`).
-        folded: Vec::new(),
+        expanded: Vec::new(),
         syncing: false,
         sync: None,
     }

@@ -524,7 +524,14 @@ impl Nori {
                 row["candidates"] = json!(candidates.iter().filter(|s| !matches!(s.kind, nori_core::settings::ServerKind::Plugin { .. }))
                     .map(|s| profile_row(s, &p.active_server_id)).collect::<Vec<_>>());
                 let available = p.servers.iter().filter(|s| !matches!(s.kind, nori_core::settings::ServerKind::Plugin { .. })).cloned().collect();
-                nori_core::settings::group_playback_choices(available, profile)
+                // Keep synced plugin members visible for moving and editing. Only the
+                // profiles available here may change role or keep the library usable.
+                let local = nori_core::settings::group_playback_choices(available, profile.clone());
+                let mut all = nori_core::settings::group_playback_choices(p.servers.clone(), profile);
+                for choice in &mut all {
+                    choice.enabled &= local.iter().any(|m| m.id == choice.id && (choice.on || m.enabled));
+                }
+                all
             });
             row["playback"] = Value::Array(choices.into_iter().map(|m| json!({
                 "id": m.id, "label": m.label, "kind": m.kind.id(), "on": m.on, "enabled": m.enabled
@@ -672,6 +679,12 @@ impl Nori {
             })
             .collect();
         Value::from(places).to_string()
+    }
+
+    /// Reordering within a role uses its visible index, even when other roles are interleaved.
+    pub fn group_member_place(&self, group: String, member: String, index: u32) -> String {
+        let servers = self.app.settings.prefs(|p| p.servers.clone());
+        nori_core::settings::group_member_place(servers, group, member, index).as_ref().map(place_json).unwrap_or(Value::Null).to_string()
     }
 
     /// Where saved profile `id`, held on the profiles page whose folders `folded` are shut with `above` of

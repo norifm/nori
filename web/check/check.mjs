@@ -131,11 +131,11 @@ async function profilesListed(n, on) {
     on,
   );
   // Settled: on its Home, or still on Settings with the rows drawn anew.
-  const drawn = (n_, on_) => document.querySelectorAll("#profiles [data-profile]").length === n_ && !!document.querySelector(`#profiles [data-profile="${on_}"] .in-use`);
-  await page.waitForFunction((d, n_, on_) => window.nori.page === "home" || new Function("return " + d)()(n_, on_), { timeout: 30000, polling: 200 }, drawn.toString(), n, on);
+  const visible = (await profiles()).list.filter((p) => !p.group).map((p) => p.id);
+  await page.waitForFunction(() => window.nori.page === "home" || document.querySelector("#profiles"), { timeout: 30000 });
   const landed = await page.evaluate(() => window.nori.page);
   if (landed !== "settings") await hash("#/settings/Servers", "settings");
-  await page.waitForFunction(drawn, { timeout: 30000, polling: 200 }, n, on);
+  await page.waitForFunction((ids) => JSON.stringify([...document.querySelectorAll("#profiles [data-profile]")].map((r) => r.dataset.profile)) === JSON.stringify(ids), { timeout: 30000 }, visible);
   return landed;
 }
 
@@ -156,7 +156,8 @@ async function switchTo(to) {
 
 /** Removing a profile always asks for confirmation. */
 async function removeProfile(id) {
-  await page.click(`${profileRow(id)} .glyph:not(.fold)`);
+  await page.click(`${profileRow(id)} .glyph`);
+  await pickInMenu("Remove");
   await page.waitForSelector("#confirm-yes");
   await page.click("#confirm-yes");
 }
@@ -188,17 +189,17 @@ async function drag(from, to) {
   await page.mouse.up();
 }
 
-/** The members drawn under group `id`, in order. */
+/** Members in saved order, regardless of which role they have. */
 const membersOf = (id) => profiles().then((p) => p.list.filter((r) => r.group === id).map((r) => r.id).join());
 
-/** Until the members drawn under group `id` are `ids`; then they are. */
+/** Until the members of group `id` are `ids`; then they are. */
 async function membersAre(id, ids) {
   await page.waitForFunction(async (g, want) => JSON.parse(await window.ask("profiles")).list.filter((r) => r.group === g).map((r) => r.id).join() === want, { timeout: 10000, polling: 200 }, id, ids.join()).catch(() => {});
   return membersOf(id);
 }
 
 /** Makes group `name`, an empty folder, drags profiles `ids` onto its row in that order and opens it from
- * the picker: the group, its members as drawn under it and its name. */
+ * the picker: the group, its members and its name. */
 async function makeGroup(name, ids) {
   await page.click("#add-profile-row");
   await page.click('dialog [data-kind="group"]');
@@ -207,8 +208,11 @@ async function makeGroup(name, ids) {
   await page.keyboard.press("Enter");
   const made = await (await page.waitForFunction(async (n) => JSON.parse(await window.ask("profiles")).list.find((p) => p.kind === "group" && p.label === n), { timeout: 10000, polling: 200 }, name)).jsonValue();
   for (const [n, id] of ids.entries()) {
+    await page.waitForSelector(profileRow(id));
+    await page.waitForSelector(profileRow(made.id));
     await drag(`${profileRow(id)} .opens`, `${profileRow(made.id)} .opens`);
     await membersAre(made.id, ids.slice(0, n + 1));
+    await page.waitForSelector(profileRow(id), { hidden: true });
   }
   const members = (await membersOf(made.id)).split(",");
   const { list } = await profiles();
@@ -620,43 +624,75 @@ if (!only || only.includes("profile")) {
   // Saved, the profile in use stays in use.
   await profilesListed(2, first.id);
   expect((await profiles()).list.find((p) => p.id === second.id).label === "Second Door", "Save also renames the edited profile");
-  // A group made of both: named, an empty folder; each profile dragged onto its row joins it, in that
-  // order, drawn under it one step in. Inside it, a member dragged over another goes before it; dragged
-  // under the whole list it goes back on its own; let go where it was, nothing moves. The last member
-  // dragged out asks first to remove the group, and Cancel keeps it. The chevron shuts the folder and opens
-  // it again. Dragged back onto the group's row, the first joins it again; the group opened from the picker
-  // reads its members' library as one; removed, the second opens again.
+  // The list shows one profile for both libraries. Its sheet edits accounts without switching.
   const { group: both, members, named: membersNamed } = await makeGroup("Both Doors", [first.id, second.id]);
-  await hash("#/settings/Servers", "settings");
-  await page.waitForSelector(profileRow(second.id));
-  const box = async (id) => (await page.$(profileRow(id))).boundingBox();
-  const over = await box(first.id);
-  await drag(`${profileRow(second.id)} .opens`, { x: over.x + over.width / 2, y: over.y + 4 });
-  const movedUp = await membersAre(both.id, [second.id, first.id]);
-  const here = await box(second.id);
-  await drag(`${profileRow(second.id)} .opens`, { x: here.x + here.width / 2, y: here.y + here.height / 2 });
-  const droppedElsewhere = await membersOf(both.id);
-  const under = async () => {
-    const last = await box((await profiles()).list.at(-1).id);
-    return { x: last.x + last.width / 2, y: last.y + last.height * 1.75 };
+  const member = (id) => `[data-member="${id}"]`;
+  const raised = () => page.waitForFunction(() => {
+    const sheet = document.querySelector("#profile-group[open]");
+    return sheet && getComputedStyle(sheet).transform === "none";
+  });
+  const openGroup = async () => {
+    await page.click(`${profileRow(both.id)} .opens`);
+    await raised();
   };
-  await drag(`${profileRow(first.id)} .opens`, await under());
+  const closeGroup = async () => {
+    await page.keyboard.press("Escape");
+    await page.waitForSelector("#profile-group", { hidden: true });
+  };
+  const choose = async (id, label) => {
+    await raised();
+    await page.click(`${member(id)} [aria-haspopup=menu]:enabled`);
+    await pickInMenu(label);
+  };
+  expect(!(await page.$(profileRow(first.id))) && !(await page.$(profileRow(second.id))), "the profile list contains only the group");
+  await openGroup();
+  await page.click(`${member(second.id)} .words`);
+  await page.waitForSelector("#profile-form");
+  expect((await openProfile()).id === both.id, "editing a member keeps the group active");
+  await page.goBack();
+  await raised();
+  await choose(second.id, "Use for playback only");
+  await page.waitForSelector(`[data-role=playback] ${member(second.id)}`);
+  expect(!(await page.$("#profile-group [data-handle]")), "each role has one account and no reorder handles");
+  await raised();
+  await page.click(`${member(first.id)} [aria-haspopup=menu]`);
+  await page.waitForSelector(".popover .popover-item");
+  const canHide = await page.$$eval(".popover .popover-item", (items) => items.some((item) => item.textContent.trim() === "Use for playback only"));
+  expect(!canHide, "the last library cannot be hidden");
+  await page.keyboard.press("Escape");
+  await page.waitForSelector(".popover", { hidden: true });
+  await choose(second.id, "Show in library");
+  await page.waitForSelector(`[data-role=library] ${member(second.id)} [data-handle]:enabled`);
+  await raised();
+  await drag(`${member(second.id)} [data-handle]`, `${member(first.id)} [data-handle]`);
+  const movedUp = await membersAre(both.id, [second.id, first.id]);
+  await page.waitForSelector(`[data-at="0"]${member(second.id)} [data-handle]:enabled`);
+  await raised();
+  await drag(`${member(second.id)} [data-handle]`, `${member(second.id)} [data-handle]`);
+  const droppedElsewhere = await membersOf(both.id);
+  await choose(first.id, "Move out of group");
   const takenOut = await membersAre(both.id, [second.id]);
-  const draggedOut = takenOut;
-  await drag(`${profileRow(second.id)} .opens`, await under());
-  const lastAsked = await page.waitForSelector("#confirm", { timeout: 10000 }).then(() => true, () => false);
-  if (lastAsked) await page.click("#confirm .end .text-action:not(#confirm-yes)");
-  await page.waitForFunction(() => !document.querySelector("#confirm"), { timeout: 10000 });
+  await page.waitForSelector(profileRow(first.id));
+  await choose(second.id, "Move out of group");
+  await page.waitForSelector("#confirm");
+  await page.click("#confirm .end .text-action:not(#confirm-yes)");
+  await page.waitForSelector("#confirm", { hidden: true });
   const lastKept = await membersOf(both.id);
-  await page.click(`${profileRow(both.id)} .fold`);
-  const shut = await page.waitForFunction((r) => !document.querySelector(r), { timeout: 10000 }, profileRow(second.id)).then(() => true, () => false);
-  await page.click(`${profileRow(both.id)} .fold`);
-  const reopened = await page.waitForSelector(profileRow(second.id), { timeout: 10000 }).then(() => true, () => false);
+  await closeGroup();
+  await openGroup();
+  expect(!!(await page.$(member(second.id))) && !(await page.$(member(first.id))), "the reopened sheet reflects the saved membership");
+  await page.click("#group-add-profile");
+  await page.waitForSelector(".popover .popover-item.profile");
+  await page.click(".popover .popover-item.profile");
+  await page.waitForSelector(`[data-role=library] ${member(first.id)}`);
+  await choose(first.id, "Move out of group");
+  await page.waitForSelector(profileRow(first.id));
+  await closeGroup();
   await drag(`${profileRow(first.id)} .opens`, `${profileRow(both.id)} .opens`);
   const draggedIn = (await membersAre(both.id, [second.id, first.id])) === [second.id, first.id].join();
   const made = (await profiles()).list.find((p) => p.kind === "group");
   await switchTo(made.id);
-  // The group and its two members under it.
+  // Three saved profiles, one visible group.
   await profilesListed(3, made.id);
   const groupAlbums = (await read({ kind: "albums", sort: "alphabeticalByName", size: 5, offset: 0 })).albums?.length ?? 0;
   await removeProfile(made.id);
@@ -667,16 +703,15 @@ if (!only || only.includes("profile")) {
   await removeProfile(second.id);
   await profilesListed(1, first.id);
   const albumsAfter = (await read({ kind: "albums", sort: "alphabeticalByName", size: 5, offset: 0 })).albums?.length ?? 0;
-  report.profile = { had: first.icon, icons: drawn.length, picked: kept.icon, back: (await openProfile()).icon, form, services, albumsAfter, group: { members, movedUp, takenOut, droppedElsewhere, draggedOut, lastAsked, lastKept, shut, reopened, named: membersNamed, sub: made.members, albums: groupAlbums } };
+  report.profile = { had: first.icon, icons: drawn.length, picked: kept.icon, back: (await openProfile()).icon, form, services, albumsAfter, group: { members, movedUp, takenOut, droppedElsewhere, lastKept, named: membersNamed, sub: made.members, albums: groupAlbums } };
   expect(drawn.length === 8 && drawn.map((d) => d.icon).join() === icons.join(), "the icon picker draws every icon in the core's order");
   expect(drawn.filter((d) => d.on).map((d) => d.icon).join() === first.icon, "the icon picker checks the icon shown");
   expect(drawn.every((d) => d.icon === "Letter" || d.glyph), "every face and the server's mark has its glyph in the sprite");
   expect(kept.icon === other && report.profile.back === first.icon, "a picked icon is kept, and the one before comes back");
-  expect(members.join() === [first.id, second.id].join() && membersNamed === "Both Doors", "a new group's folder holds the profiles dragged onto it, in that order");
+  expect(members.join() === [first.id, second.id].join() && membersNamed === "Both Doors", "a new group holds the profiles dragged onto it, in that order");
   expect(movedUp === [second.id, first.id].join() && droppedElsewhere === movedUp, "a member dragged over another goes before it, and nothing moves when it's let go where it was");
-  expect(takenOut === second.id, "a member dragged under the list goes back on its own");
-  expect(lastAsked && lastKept === second.id, "the last member dragged out asks first to remove the group, and Cancel keeps it");
-  expect(shut && reopened, "the chevron shuts a folder and opens it again");
+  expect(takenOut === second.id, "a member moved out of a group goes back on its own");
+  expect(lastKept === second.id, "moving the last member out asks first to remove the group, and Cancel keeps it");
   expect(draggedIn, "a lone profile dragged from its label onto a group's row joins it");
   expect(made.members.length === 2, "the group's row names both members");
   expect(groupAlbums > 0, "an open group reads its members' library");
@@ -1221,7 +1256,7 @@ if (!only || only.includes("topmark")) {
   await page.waitForFunction(() => window.nori.page === "settings" && location.hash.includes("Servers"), { timeout: 10000 });
   report.topmark = { mark, lines };
   const { list } = JSON.parse(await ask("profiles"));
-  expect(!!mark && lines.filter((l) => l.mark).length === list.length, "the top bar's mark lists every profile");
+  expect(!!mark && lines.filter((l) => l.mark).length === list.filter((p) => p.listed && !p.unavailable).length, "the top bar lists available libraries");
   expect(lines.filter((l) => l.on).length === 1, "the profile in use is the one marked");
   expect(lines.at(-1).text === "Manage profiles", "the profiles end with Manage profiles");
 }

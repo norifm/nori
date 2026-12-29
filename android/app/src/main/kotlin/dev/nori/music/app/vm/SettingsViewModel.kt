@@ -10,6 +10,9 @@ import dev.nori.music.playback.Outputs
 import dev.nori.music.ffi.settings.StoredPrefs
 import dev.nori.music.ffi.settings.SavedServer
 import dev.nori.music.ffi.settings.ProfilePlace
+import dev.nori.music.ffi.settings.MemberUnder
+import dev.nori.music.ffi.settings.PlaybackChoice
+import dev.nori.music.ffi.settings.ServerKind
 import dev.nori.music.app.ui.say
 import dev.nori.music.ffi.cert.CertException
 import dev.nori.music.net.describeConnectionError
@@ -309,19 +312,13 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
 
     /** What a settings page depends on besides the settings, from this platform. */
     val settingsFacts: StateFlow<SettingsFacts> by lazy {
-        combine(combine(dac, _sync, _storage, _folders, librariesElsewhere, ::factsOf), update, nori.plugins.names, _backup, _folded) { f, u, names, b, folded -> f.copy(update = u, installsUpdates = nori.updates.installs, pluginNames = names, backup = b, folded = folded) }
+        combine(combine(dac, _sync, _storage, _folders, librariesElsewhere, ::factsOf), update, nori.plugins.names, _backup) { f, u, names, b -> f.copy(update = u, installsUpdates = nori.updates.installs, pluginNames = names, backup = b) }
             .combine(nori.onboard.view) { facts, v -> facts.copy(eqOn = v.name.takeIf { v.onDevice }) }
             .stateIn(
                 viewModelScope, SharingStarted.WhileSubscribed(5_000),
-                factsOf(dac.value, _sync.value, _storage.value, _folders.value, librariesElsewhere.value).copy(update = update.value, installsUpdates = nori.updates.installs, pluginNames = nori.plugins.names.value, backup = _backup.value, folded = _folded.value),
+                factsOf(dac.value, _sync.value, _storage.value, _folders.value, librariesElsewhere.value).copy(update = update.value, installsUpdates = nori.updates.installs, pluginNames = nori.plugins.names.value, backup = _backup.value),
             )
     }
-
-    /** The groups folded on the profiles page, by id: this viewer's, while the app lives. */
-    private val _folded = MutableStateFlow(emptySet<String>())
-
-    /** Folds group [id] on the profiles page, or opens it again. */
-    fun foldGroup(id: String) = _folded.update { if (id in it) it - id else it + id }
 
     private fun factsOf(d: DacState, s: SyncUi, st: StorageUi, folders: List<MusicFolder>, elsewhere: Set<String>) = SettingsFacts(
         dac = d,
@@ -886,9 +883,11 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     /** What dropping saved profile [id] on [onto] does (the core's `profile_drop`); null where it isn't offered. */
     fun profileDrop(id: String, onto: String): dev.nori.music.ffi.ProfileDrop? = dev.nori.music.ffi.profileDrop(prefs.value.servers, id, onto)
 
-    /** Where saved profile or group [id], held on the profiles page with [above] of its other rows over its middle, [under] the whole list, is let go (the core's `profile_slot`). */
-    fun profileSlot(id: String, above: Int, under: Boolean): dev.nori.music.ffi.ProfileSlot? =
-        dev.nori.music.ffi.profileSlot(prefs.value.servers, _folded.value.toList(), id, above.toUInt(), under)
+    /** Every group is closed on the page. Only dropping directly on a group joins it. */
+    fun profileSlot(id: String, above: Int): dev.nori.music.ffi.ProfileSlot? {
+        val servers = prefs.value.servers
+        return dev.nori.music.ffi.profileSlot(servers, servers.filter { it.kind == ServerKind.Group }.map { it.id }, id, above.toUInt(), false)
+    }
 
     /** Where saved profile [id]'s Move to group offers to put it (the core's `profile_places`). */
     fun profilePlaces(id: String): List<ProfilePlace> = dev.nori.music.ffi.profilePlaces(prefs.value.servers, id)
@@ -900,11 +899,6 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     fun placeProfile(id: String, to: ProfilePlace, agreed: List<String>, unmoved: () -> Unit = {}) = profilesChange {
         if (!nori.profilePlaced(id, to, agreed)) unmoved()
     }
-
-    /** The saved profiles that can join group [group] (the core's `group_candidates`). */
-    fun groupCandidates(group: String) = prefs.map { it.servers }.distinctUntilChanged().map {
-        dev.nori.music.ffi.groupCandidates(nori.plugins.kinds.profileRoles(it), group)
-    }.flowOn(Dispatchers.IO)
 
     /** Whether saved profile [id] only plays and is in no group: it can be paired with a library. */
     fun unpaired(id: String) = prefs.map { it.servers }.distinctUntilChanged().map { servers ->
@@ -1060,10 +1054,27 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
         dev.nori.music.ffi.settings.libraryProfiles(nori.plugins.kinds.profileRoles(it))
     }.flowOn(Dispatchers.IO)
 
-    fun playbackChoices(group: String) = prefs.map { it.servers }.distinctUntilChanged().map { servers ->
-        val saved = servers.firstOrNull { it.id == group }
-        if (saved == null) emptyList() else dev.nori.music.ffi.settings.groupPlaybackChoices(nori.plugins.kinds.profileRoles(servers), saved)
-    }.flowOn(Dispatchers.Default)
+    data class Member(val profile: SavedServer, val choice: PlaybackChoice, val detail: MemberUnder, val places: List<ProfilePlace>)
+    data class Group(val profile: SavedServer, val members: List<Member>, val candidates: List<SavedServer>)
+
+    /** Read the sheet in one pass so roles, names and available destinations agree. */
+    fun groupProfiles(id: String) = prefs.map { it.servers }.distinctUntilChanged().map { saved ->
+        val servers = nori.plugins.kinds.profileRoles(saved)
+        val group = servers.firstOrNull { it.id == id && it.kind == ServerKind.Group } ?: return@map null
+        val members = dev.nori.music.ffi.settings.groupMembers(servers, group)
+        val choices = dev.nori.music.ffi.settings.groupPlaybackChoices(servers, group)
+        Group(group, members.zip(choices) { member, choice ->
+            Member(member, choice, dev.nori.music.ffi.settings.memberUnder(members, member), dev.nori.music.ffi.profilePlaces(servers, member.id))
+        }, dev.nori.music.ffi.groupCandidates(servers, id))
+    }.flowOn(Dispatchers.IO)
+
+    /** The core maps this row's position among its peers back to the full group order. */
+    fun reorderMember(group: String, member: String, index: Int) = profilesChange {
+        val place = withContext(Dispatchers.IO) {
+            dev.nori.music.ffi.settings.groupMemberPlace(nori.plugins.kinds.profileRoles(prefs.value.servers), group, member, index.toUInt())
+        }
+        if (place != null) nori.profilePlaced(member, place, emptyList())
+    }
 
     fun playbackOnly(group: String, member: String, on: Boolean) = nori.sourcesChanged { list ->
         dev.nori.music.ffi.settings.serversPlaybackOnly(list, group, member, on) ?: list

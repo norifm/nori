@@ -571,6 +571,8 @@ export const W = localized({
   showSources: "Show source badges",
   badgesDetail: "Mark covers with the profile each song comes from.",
   playbackOnly: "Playback only",
+  addProfiles: "Add profiles",
+  noLibrary: "No library yet",
   showInLibrary: "Show in library",
   useForPlayback: "Use for playback only",
   editProfile: "Edit profile",

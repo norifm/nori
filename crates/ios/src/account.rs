@@ -239,6 +239,12 @@ pub(crate) fn places(dir: &Path, id: &str) -> Result<Vec<serde_json::Value>, Str
     Ok(nori_core::providers::profile_places(prefs.servers.clone(), id.to_string()).iter().map(|to| place_row(&prefs.servers, id, to)).collect())
 }
 
+fn member_place(dir: &Path, group: &str, member: &str, index: u32) -> Result<Option<serde_json::Value>, String> {
+    let servers = crate::kinds().profile_roles(prefs(dir)?.servers);
+    let to = nori_core::settings::group_member_place(servers.clone(), group.to_string(), member.to_string(), index);
+    Ok(to.map(|place| place_row(&servers, member, &place)))
+}
+
 /// Where saved profile `id`, held on the page with folders `folded` shut, is let go with `above` of the
 /// other rows over it, `under` once under the whole list (`profile_slot`), as a [`place_row`] with `at`, how
 /// many of the other rows are over it there; None where it stays.
@@ -1015,6 +1021,18 @@ pub unsafe extern "C" fn nori_ios_profile_places(data_dir: *const c_char, id: *c
     })
 }
 
+/// Placement for a zero-based index among members with the same role, as JSON to free.
+///
+/// # Safety
+/// The strings are NUL-terminated UTF-8, or NULL.
+#[no_mangle]
+pub unsafe extern "C" fn nori_ios_group_member_place(data_dir: *const c_char, group: *const c_char, member: *const c_char, index: u32) -> *mut c_char {
+    nori_core::door::door(|| match member_place(Path::new(&text(data_dir)), &text(group), &text(member), index) {
+        Ok(Some(row)) => owned(&row.to_string()).into_raw(),
+        _ => std::ptr::null_mut(),
+    })
+}
+
 /// Where saved profile `id`, held on the page with the folders `folded` shut (ids, one per line), is let
 /// go with `above` of the other rows over it, `under` (1) once under the whole list, as JSON to free:
 /// `{group, before, label, empties, emptied, at}` ([`slot`]). NULL where it stays, or for an unreadable path.
@@ -1484,6 +1502,28 @@ mod tests {
         let locked = made["playback"].as_array().unwrap().iter().find(|m| m["id"] == "p").unwrap().clone();
         assert_eq!((&locked["on"], &locked["enabled"]), (&true.into(), &false.into()));
         assert!(pair_targets(dir.path(), "p").unwrap().is_empty());
+    }
+
+    #[test]
+    fn member_order_uses_the_same_provider_roles_as_the_profiles_page() {
+        let _turn = no_session();
+        let dir = nori_testdir::TempDir::new("ios-member-order");
+        keep(dir.path(), profile("one", "ada")).unwrap();
+        keep(dir.path(), player("audio")).unwrap();
+        keep(dir.path(), profile("two", "bob")).unwrap();
+        let group = group_made(dir.path(), "Home").unwrap();
+        for id in ["one", "audio", "two"] {
+            place(dir.path(), id, &group, "", &[]).unwrap();
+        }
+        let to = member_place(dir.path(), &group, "one", 1).unwrap().unwrap();
+        assert_eq!(to["before"], "");
+        assert_eq!(to["group"], group);
+        place(dir.path(), "one", &group, to["before"].as_str().unwrap(), &[]).unwrap();
+        let page = servers(dir.path()).unwrap();
+        let roles = page.iter().find(|row| row["id"] == group).unwrap()["playback"].as_array().unwrap();
+        let library: Vec<_> = roles.iter().filter(|row| row["on"] == false).map(|row| row["id"].as_str().unwrap()).collect();
+        assert_eq!(library, ["two", "one"]);
+        assert!(member_place(dir.path(), &group, "audio", 1).unwrap().is_none());
     }
 
     #[test]

@@ -2729,7 +2729,7 @@ pub enum Target {
     Scrobbling(String),
     /// Whether group `0`'s items show the member each comes from: `on` or `off`.
     Sources(String),
-    PlaybackOnly(String),
+    GroupMember { group: String, member: String },
     /// Saved profile or group `0`'s icon, by its place in `ProfileIcon::ALL` then its picture
     /// ([`crate::settings_view::icon_picker`]).
     ProfileIcon(String),
@@ -2844,10 +2844,10 @@ impl Target {
                 Some(Cmd::ProfileIcon(id, icon))
             }
             Target::Sources(id) => Some(Cmd::SourcesShown(id, value == "on")),
-            Target::PlaybackOnly(group) => {
-                let (state, member) = value.split_once(':')?;
-                Some(Cmd::PlaybackOnly { group, member: member.into(), on: state == "on" })
-            }
+            Target::GroupMember { group, member } => match value.as_str() {
+                "show" | "hide" => Some(Cmd::PlaybackOnly { group, member, on: value == "hide" }),
+                _ => None,
+            },
             Target::PictureFile(id) => Some(value.trim().to_string()).filter(|path| !path.is_empty()).map(|path| Cmd::ProfilePicture(id, path)),
             Target::ProfilePlace(_) => None,
             Target::PairPlayback(id) => Some(Cmd::PairPlayback { id, target: value }),
@@ -6016,6 +6016,17 @@ impl App {
                 let visible = picker_visible_options(options, target);
                 let visible_len = visible.len();
                 match k.code {
+                    KeyCode::Down | KeyCode::Char('j') | KeyCode::Up | KeyCode::Char('k') if matches!(target, Target::Sources(_)) => {
+                        let step = if matches!(k.code, KeyCode::Down | KeyCode::Char('j')) { 1 } else { -1 };
+                        let mut next = sel.at;
+                        while let Some(at) = next.checked_add_signed(step).filter(|at| *at < visible_len) {
+                            next = at;
+                            if !visible[at].1.is_empty() {
+                                sel.at = at;
+                                break;
+                            }
+                        }
+                    }
                     KeyCode::Down | KeyCode::Char('j') => sel.by(1, visible_len),
                     KeyCode::Up | KeyCode::Char('k') => sel.by(-1, visible_len),
                     // A saved sound profile is deleted once the user says so.
@@ -6027,7 +6038,7 @@ impl App {
                         }
                     }
                     KeyCode::Enter | KeyCode::Char('l') | KeyCode::Char(' ') => {
-                        if matches!(target, Target::PlaybackOnly(_)) && visible.get(sel.at).is_some_and(|(_, v)| v.is_empty()) {
+                        if matches!(target, Target::Sources(_)) && visible.get(sel.at).is_some_and(|(_, v)| v.is_empty()) {
                             return;
                         }
                         // A playlist that has the songs already takes nothing.
@@ -6075,9 +6086,14 @@ impl App {
                                 }
                                 Target::Sources(_) if value == "rename" => self.settings.key(),
                                 Target::Sources(id) if value == "add" => self.settings.add_member_menu(&self.prefs, id),
-                                Target::Sources(id) if value == "playback" => self.settings.playback_menu(&self.prefs, id),
+                                Target::Sources(id) if value.starts_with("member:") => self.settings.member_menu(&self.prefs, id, &value["member:".len()..]),
+                                Target::GroupMember { member, .. } if value == "out" => self.profile_moving(member, ""),
+                                Target::GroupMember { member, .. } if value == "move" => crate::settings_view::place_menu(&self.prefs, &self.settings.own.kinds, &member),
+                                Target::GroupMember { group, member } if value == "up" || value == "down" => {
+                                    self.settings.member_step(&self.prefs, group, &member, value == "up").and_then(|to| self.profile_placing(member, to))
+                                }
                                 Target::Scrobbling(profile) if value == "add" => Some(crate::text::scrobbler_kinds(profile)),
-                                Target::Scrobbling(profile) if value == "edit" => {
+                                Target::Scrobbling(profile) | Target::GroupMember { member: profile, .. } if value == "edit" => {
                                     self.edit_profile(&profile);
                                     None
                                 }
@@ -6103,6 +6119,9 @@ impl App {
                                 }
                             };
                         }
+                    }
+                    KeyCode::Esc | KeyCode::Char('h') if matches!(target, Target::GroupMember { .. } | Target::AddMember(_)) => {
+                        self.overlay = self.settings.group_menu(&self.prefs);
                     }
                     KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('h') => self.overlay = None,
                     _ => {}
