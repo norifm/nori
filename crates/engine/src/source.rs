@@ -1155,6 +1155,12 @@ impl State {
         self.window.map_or(READY, |w| self.within_budget(w).high.clamp(1, READY))
     }
 
+    /// At low bitrates the decoder can stop for bytes before it reaches the low mark.
+    /// Once the connection closes, neither side would make progress in that gap.
+    fn needs_refill(&self, low: u64) -> bool {
+        self.ahead() < low.max(self.ready_bytes())
+    }
+
     fn in_window(&self, at: u64) -> bool {
         at >= self.base && at < self.end()
     }
@@ -2352,7 +2358,7 @@ impl Loaded {
             self.wake(s);
             return Next::Wait;
         }
-        if (run.open && s.ahead() < w.high) || (!run.open && (run.go_on || s.ahead() < w.low.max(1))) {
+        if (run.open && s.ahead() < w.high) || (!run.open && (run.go_on || s.needs_refill(w.low))) {
             // A whole-file request can still be catching up to a seek when
             // the budget shrinks. Only drop bytes that actually arrived.
             let keep_from = s.reader_at.min(s.end()).saturating_sub(FAR);
@@ -2713,8 +2719,8 @@ impl Read for LoadedReader {
                 if s.opening == 0 {
                     s.pieces.clear();
                 }
-                // Within the low mark: the next burst is due.
-                if !s.at_end() && (s.window.is_some_and(|w| s.ahead() < w.low) || (s.live && s.ahead() < LIVE_AHEAD)) {
+                // Wake the loader at the same threshold it uses to start the next burst.
+                if !s.at_end() && (s.window.is_some_and(|w| s.needs_refill(w.low)) || (s.live && s.ahead() < LIVE_AHEAD)) {
                     l.stir(&mut s);
                 }
                 return Ok(n);
@@ -3473,6 +3479,26 @@ mod tests {
         assert_eq!(s.opens.lock()[..2], [0, 150_000], "asked again from where it broke");
         assert_eq!(l.length(), Some(600_000), "ended where the bytes did, not where the network dropped");
         assert!(l.error().is_none());
+    }
+
+    #[test]
+    fn a_low_bitrate_song_resumes_when_the_decoder_needs_more_bytes() {
+        // Four minutes at 32 kbps: the low mark is 240,000 bytes, below the decoder's 256 KiB.
+        let s = Arc::new(estimating(960_000, 960_000, true));
+        *s.cut.lock() = Some(320_000);
+        let d = Driven::new();
+        let load = nori_player::transport::load_control(256);
+        let l = Loader::start_within(&d.fetching, s.clone(), "song".into(), load, Some(240_000), None, None, None, RETRYING, Patience::Full, false);
+        let ready = || l.ready_or_wake(&std::thread::current(), ReadAhead::Container);
+        assert!(ready());
+        assert_eq!(*s.opens.lock(), [0], "enough buffered after the connection dropped");
+
+        let mut r = l.reader();
+        read(&mut r, 70_000);
+        assert!(ready(), "the loader must refill before the decoder gets stuck at 250,000 bytes");
+        assert_eq!(*s.opens.lock(), [0, 320_000]);
+        let rest = read(&mut r, 890_000);
+        assert!(rest.iter().enumerate().all(|(i, &b)| b == (70_000 + i) as u8));
     }
 
     /// Answers only when let, so all readers are waiting.
