@@ -451,6 +451,12 @@ mod tests {
         let refreshed = block(c.mix_warm_all());
         assert_eq!((opened, refreshed, fake.asked().len()), (false, false, 0), "no hidden draw or random-song requests");
 
+        // An explicit request still uses the normal fallback even while Home hides the tile.
+        fake.answer(r#"{"subsonic-response":{"status":"ok","randomSongs":{"song":[{"id":"x","title":"x","isDir":false}]}}}"#);
+        assert!(block(c.mix_ensure("top".into(), false)));
+        assert_eq!(fake.asked().len(), 1);
+        assert!(fake.asked()[0].contains("getRandomSongs"));
+
         c.settings().edit_by_name("tasteModel", "true").unwrap();
         c.home_mixes_kept().unwrap();
         assert!(drawn());
