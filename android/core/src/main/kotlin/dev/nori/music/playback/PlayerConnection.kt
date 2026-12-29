@@ -85,6 +85,8 @@ data class PlayerState(
     val originThere: PageOrigin? = null,
     /** The device playing while it is not this phone: the page shows and controls that one. */
     val playingOn: String? = null,
+    /** Wakes visible lyrics once when a stationary mirror moves without starting its clock. */
+    val mirrorSeek: Int = 0,
     /** What [playingOn] is, for its icon. */
     val playingOnKind: dev.nori.music.ffi.remote.DeviceKind? = null,
     /** How [playingOn]'s queue plays on; null when it doesn't say, and in a jam. */
@@ -95,6 +97,16 @@ data class PlayerState(
     val jam: dev.nori.music.ffi.JamControls? = null,
 ) {
     val current: Song? get() = onAir ?: queue.getOrNull(index)
+
+    /**
+     * Lyrics follow the seek bar's clock. A mirrored device can report [playing] while buffering.
+     * Only the local engine needs a separate reading for the audible tail of a pause.
+     */
+    internal inline fun placeRuns(local: () -> Boolean?): Boolean =
+        if (playingOn != null) advancing else local() ?: playing
+
+    internal fun nextMirrorSeek(previousMs: Long?, positionMs: Long, advancing: Boolean): Int =
+        if (!advancing && previousMs != positionMs) mirrorSeek + 1 else mirrorSeek
 
     /** A live stream plays: it has no length, no lyrics and nothing to favorite. */
     val radio: Boolean get() = current?.isRadio == true
@@ -255,7 +267,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
         mirror = m
         jamGuest = guest
         when {
-            m != null -> showMirror(m, guest, jam)
+            m != null -> showMirror(m, guest, jam, was?.positionMs)
             // Back here: the page shows this phone's own player again.
             was != null -> {
                 _mixing.value = false
@@ -270,7 +282,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
      * The mirrored device's queue and playback as the page's state; its rows are in play order already. A
      * jam [guest]'s play button shows what [jam] says.
      */
-    private fun showMirror(m: Mirror, guest: Boolean, jam: dev.nori.music.ffi.JamControls? = null) {
+    private fun showMirror(m: Mirror, guest: Boolean, jam: dev.nori.music.ffi.JamControls?, previousMs: Long?) {
         _mixing.value = m.playing && m.mixing
         val old = _state.value
         val songs = m.rows.map { it.song }
@@ -283,11 +295,13 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
                 if (mirror === m) _state.value = _state.value.copy(advancing = false)
             }, (fadeUs + 999) / 1000)
         }
+        val advancing = (m.playing || fadeUs > 0 && appShown) && !m.buffering
         _state.value = old.copy(
             connected = true, queue = queue, index = at,
+            mirrorSeek = old.nextMirrorSeek(previousMs, m.positionMs, advancing),
             nextIndex = m.next?.toInt() ?: -1, previousIndex = m.previous?.toInt() ?: -1,
             order = if (old.order.size == queue.size && old.order.withIndex().all { (k, v) -> k == v }) old.order else queue.indices.toList(),
-            queued = emptySet(), onAir = null, playing = jam?.playing ?: m.playing, advancing = (m.playing || fadeUs > 0 && appShown) && !m.buffering, buffering = m.buffering && m.playing, shuffle = m.shuffle,
+            queued = emptySet(), onAir = null, playing = jam?.playing ?: m.playing, advancing = advancing, buffering = m.buffering && m.playing, shuffle = m.shuffle,
             repeat = when (m.repeat.toInt()) { Player.REPEAT_MODE_ALL -> Repeat.ALL; Player.REPEAT_MODE_ONE -> Repeat.ONE; else -> Repeat.OFF },
             durationMs = (queue.getOrNull(at)?.duration?.toLong() ?: 0L) * 1000, error = null, bridging = false, playingOn = m.name, playingOnKind = m.kind, modes = m.modes, originThere = m.page,
             jamGuest = guest, jam = jam, waiting = jam?.waiting == true,
@@ -418,8 +432,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
         return out
     }
 
-    /** The place shown still moves: this phone's while playing and heard or while a pause's fade is heard, another device's while it plays. */
-    val placeRuns: Boolean get() = engine()?.takeIf { mirror == null }?.placeRuns ?: _state.value.playing
+    val placeRuns: Boolean get() = _state.value.placeRuns { engine()?.placeRuns }
 
     /** The service's engine, on the main thread only (where it lives): null with no service. */
     private fun engine(): EnginePlayer? =
