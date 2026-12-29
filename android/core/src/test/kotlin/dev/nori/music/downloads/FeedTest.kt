@@ -44,6 +44,44 @@ class FeedTest {
         assertEquals("last earlier song removed, refill again", listOf("d", "e"), feed.next())
     }
 
+    @Test fun restoredSongsReserveSpaceBeforeMedia3ReportsTheirResume() {
+        val needs = NetworkNeed()
+        val active = mutableSetOf<String>()
+        val feed = Feed<Int>(needs) { active.asSequence() }
+        val restored = (1..100).map { "saved-$it" }
+        needs.claim(stopReasons(restored) { true })
+        feed.add((1..100).toList())
+        assertEquals(true, needs.busy(listOf(Download.STATE_STOPPED)))
+        assertEquals("all resumes pending", emptyList<Int>(), feed.next())
+
+        active.addAll(restored)
+        for (name in restored) feed.changed(name, false, Download.STOP_REASON_NONE) {}
+        val started = mutableListOf<Int>()
+        fun refill() { started += feed.next() }
+        for (name in restored) {
+            active.remove(name)
+            feed.changed(name, false, Downloads.STOP_PROFILE_AWAY, ::refill)
+        }
+        assertEquals("late stops from the previous opening", emptyList<Int>(), started)
+        active.addAll(restored)
+        for (name in restored.take(50)) {
+            active.remove(name)
+            feed.changed(name, true, Download.STOP_REASON_NONE, ::refill)
+        }
+        assertEquals("each active resume counts once", (1..50).toList(), started)
+    }
+
+    @Test fun aSwitchDropsClaimsButKeepsUnacknowledgedAdditions() {
+        val needs = NetworkNeed()
+        needs.claim(stopReasons(listOf("old", "shared")) { true })
+        needs.added("shared")
+        assertEquals(2, needs.held(sequenceOf("shared")))
+        needs.claim(stopReasons(listOf("old", "shared")) { false })
+        assertEquals(1, needs.held(emptySequence()))
+        needs.said("shared")
+        assertEquals(false, needs.busy(listOf(Download.STATE_STOPPED)))
+    }
+
     @Test fun aRetryAlreadyInMedia3TakesOneSlot() {
         val needs = NetworkNeed()
         val feed = Feed<Int>(needs, most = 4, low = 2) { sequenceOf("active") }

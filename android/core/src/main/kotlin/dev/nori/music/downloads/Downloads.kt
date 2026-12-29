@@ -38,6 +38,7 @@ import dev.nori.music.core.R
 import dev.nori.music.ffi.Client
 import dev.nori.music.ffi.Core
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -229,6 +230,7 @@ class Downloads(
 
     /** The songs still to be handed to media3, and the opening they belong to. Main thread. */
     private var waitingFor: DownloadOpening<Core>? = null
+    private var claimedFor: DownloadOpening<Core>? = null
     private val waiting = Feed<ItemKey>(needs, active = ::activeNames)
 
     private fun activeNames(): Sequence<String> =
@@ -237,10 +239,14 @@ class Downloads(
     // A stop can arrive between switching away and the next opening resetting the waiting songs.
     private fun currentFeed() = waitingFor?.takeIf { it === DownloadsJni.opening && it.core === coreNow() }
 
+    // Reconciliation can post lost songs before opened() claims an already initialized manager.
+    private fun nextBatch(): List<ItemKey> =
+        if (claimedFor === waitingFor && manager.isInitialized) waiting.next() else emptyList()
+
     /** Hands media3 the next of [waiting] once it runs low. Main thread. */
     private fun feed() {
         val h = currentFeed()?.handle ?: return
-        val next = waiting.next()
+        val next = nextBatch()
         if (next.isEmpty()) return
         io.execute {
             // Made here: their addresses are the client's, which the main thread does not ask.
@@ -320,6 +326,7 @@ class Downloads(
         return DefaultDownloaderFactory(upstream, Runnable::run)
     }
 
+    private val managerReady = CompletableDeferred<Unit>()
     private val lazyManager = lazy {
         // Each downloader is wrapped so its progress reaches [progress]. media3 itself only tells whoever asks
         // for the list of downloads, and asking would mean polling.
@@ -333,8 +340,8 @@ class Downloads(
                 override fun onInitialized(m: DownloadManager) {
                     claim(m)
                     for (d in m.currentDownloads) follow(d, d.request.key ?: continue)
-                    followWhileBusy(m)
                     feed()
+                    managerReady.complete(Unit)
                 }
 
                 override fun onDownloadChanged(m: DownloadManager, d: Download, e: Exception?) {
@@ -348,6 +355,7 @@ class Downloads(
 
                 override fun onDownloadRemoved(m: DownloadManager, d: Download) {
                     needs.said(d.request.id)
+                    needs.finished(d.request.id)
                     followWhileBusy(m)
                     feed()
                     val h = DownloadsJni.h
@@ -375,7 +383,15 @@ class Downloads(
      * connections ([dev.nori.music.net.Http.downloadCalls]).
      */
     fun switching() {
-        main.post { if (lazyManager.isInitialized()) manager.setStopReason(null, STOP_PROFILE_AWAY) }
+        main.post {
+            waitingFor = null
+            claimedFor = null
+            needs.claim(emptyList())
+            if (lazyManager.isInitialized()) {
+                manager.setStopReason(null, STOP_PROFILE_AWAY)
+                followWhileBusy(manager)
+            }
+        }
     }
 
     /**
@@ -383,9 +399,13 @@ class Downloads(
      * open ([stopReasons]). Main thread, where media3 reports; media3 applies them after a stop sent before.
      */
     private fun claim(m: DownloadManager) {
-        val h = DownloadsJni.h
-        val holds = if (h == 0L) null else { name: String -> DownloadsJni.named(h, name) != null }
-        for ((name, reason) in stopReasons(m.currentDownloads.map { it.request.id }, holds)) m.setStopReason(name, reason)
+        claimedFor = currentFeed()
+        val h = claimedFor?.handle
+        val holds = if (h == null) null else { name: String -> DownloadsJni.named(h, name) != null }
+        val reasons = stopReasons(m.currentDownloads.map { it.request.id }, holds)
+        needs.claim(reasons)
+        followWhileBusy(m)
+        for ((name, reason) in reasons) m.setStopReason(name, reason)
     }
 
     /** How many songs download at once (the core's `transfers::DOWNLOADS_AT_ONCE`). */
@@ -443,7 +463,12 @@ class Downloads(
         publish()
         resumed = false
         reconcile()
-        main.post { if (lazyManager.isInitialized()) claim(manager) }
+        main.post {
+            if (lazyManager.isInitialized() && manager.isInitialized) {
+                claim(manager)
+                feed()
+            }
+        }
         keepCovers()
     }
 
@@ -919,6 +944,9 @@ class Downloads(
         val again = q.again.associateWith(::name)
         val (taken, next) = withContext(Dispatchers.Main.immediate) {
             if (h != currentFeed()?.handle) return@withContext null
+            // Let the first submission see restored downloads and still start the service itself.
+            if (asked.isNotEmpty() && !manager.isInitialized) managerReady.await()
+            if (h != currentFeed()?.handle) return@withContext null
             // Asked for again, one that media3 still works on or that waits its turn is left as it is.
             val working = if (again.isEmpty()) emptySet() else manager.currentDownloads.mapTo(HashSet()) { it.request.id }
             val taken = asked.filter { id ->
@@ -926,7 +954,7 @@ class Downloads(
                 id.source !in gone && id !in waiting && (name == null || name !in working && name !in needs.adding)
             }
             waiting.add(taken)
-            taken to waiting.next()
+            taken to nextBatch()
         } ?: return DownloadSubmission(0)
         // Its requests first: the service stops by itself while nothing is asked of it.
         val made = runCatching { requests(next) }

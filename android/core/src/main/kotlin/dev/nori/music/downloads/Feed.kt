@@ -41,6 +41,7 @@ internal class Feed<K>(
     /** Stops and completions can free space even when the song belongs to the previous profile. */
     inline fun changed(name: String, terminal: Boolean, stopReason: Int, refill: () -> Unit) {
         needs.said(name)
+        if (terminal) needs.finished(name)
         if (terminal || stopReason != Download.STOP_REASON_NONE) refill()
     }
 
@@ -48,7 +49,7 @@ internal class Feed<K>(
         // A later batch built on another worker could reach media3 first.
         if (waiting.isEmpty() || making.isNotEmpty()) return emptyList()
         // A refill can run again before the first callback. A retry already in media3 still takes just one slot.
-        val held = needs.adding.size + active().count { it !in needs.adding }
+        val held = needs.held(active())
         if (held > low) return emptyList()
         val next = waiting.take(most - held)
         for (id in next) {
