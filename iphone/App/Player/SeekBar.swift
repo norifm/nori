@@ -59,7 +59,6 @@ final class SeekView: UIView {
     private var bar: CGFloat = 0
 
     private static let strip: CGFloat = 34, thick: CGFloat = 7.3, thickHeld: CGFloat = 11
-    private static let mixHeight: CGFloat = 2.5
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -68,7 +67,7 @@ final class SeekView: UIView {
             l.cornerCurve = .circular
             layer.addSublayer(l)
         }
-        for l in [mixIn, mixOut] { l.opacity = 0; l.cornerRadius = Self.mixHeight / 2 }
+        for l in [mixIn, mixOut] { l.opacity = 0 }
         for l in [left, right, leftWas, rightWas, middle] { addSubview(l) }
         (right.textAlignment, rightWas.textAlignment, middle.textAlignment) = (.right, .right, .center)
         let hold = UILongPressGestureRecognizer(target: self, action: #selector(touched))
@@ -151,8 +150,9 @@ final class SeekView: UIView {
         if animated { CATransaction.setAnimationDuration(0.18) } else { CATransaction.setDisableActions(true) }
         track.frame = CGRect(x: 0, y: y, width: w, height: thick)
         played.frame = CGRect(x: 0, y: y, width: w * at, height: thick)
+        for m in [mixIn, mixOut] { m.frame = CGRect(x: m.frame.minX, y: y, width: m.frame.width, height: thick) }
         head.frame = CGRect(x: w * at - r, y: Self.strip / 2 - r, width: 2 * r, height: 2 * r)
-        for l in [track, played] { l.cornerRadius = thick / 2 }
+        for l in [track, played, mixIn, mixOut] { l.cornerRadius = thick / 2 }
         head.cornerRadius = r
         CATransaction.commit()
     }
@@ -163,7 +163,7 @@ final class SeekView: UIView {
         CATransaction.begin()
         CATransaction.setAnimationDuration(Theme.shared.moves ? Stage.shared.moveMs / 1000 : 0)
         for (l, from, to) in [(mixIn, 0, into), (mixOut, out, 1)] {
-            let r = CGRect(x: w * from, y: Self.strip / 2 + 7, width: w * (to - from), height: Self.mixHeight)
+            let r = CGRect(x: w * from, y: track.frame.minY, width: w * (to - from), height: track.frame.height)
             if l.frame != r { l.frame = r }
             l.opacity = to > from ? 1 : 0
         }

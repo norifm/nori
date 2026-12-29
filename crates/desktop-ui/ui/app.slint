@@ -2181,7 +2181,6 @@ component MixMark inherits Rectangle {
     in property <length> track-width;
     x: outgoing ? track-width * reached : 0px;
     width: track-width * (outgoing ? 1 - reached : reached);
-    border-radius: self.height / 2;
 }
 
 // A thin bar that can be dragged: the seek bar and the volume. `value` is 0 to 1; `done` says where it was
@@ -2208,7 +2207,7 @@ component Bar inherits Rectangle {
     in property <length> thick: 5px;
     in property <color> fill: Theme.text;
     in property <color> track: Theme.chosen;
-    // The ranges below the track: the mixes into the song, until `mix-in`, and out of it, from
+    // The parts of the track drawn stronger: the mixes into the song, until `mix-in`, and out of it, from
     // `mix-out` (0 to 1).
     in property <float> mix-in;
     in property <float> mix-out: 1;
@@ -2241,30 +2240,23 @@ component Bar inherits Rectangle {
         border-radius: self.height / 2;
         background: root.track;
         clip: true;
+        if root.progress: MixMark {
+            track-width: parent.width;
+            edge: root.mix-in;
+            background: root.fill.with-alpha(0.45);
+        }
+        if root.progress: MixMark {
+            track-width: parent.width;
+            outgoing: true;
+            edge: root.mix-out;
+            background: root.fill.with-alpha(0.45);
+        }
         // Rounded as Android's: a plain rectangle is drawn without anti-aliasing, so its end would step whole pixels.
         Rectangle {
             x: 0;
             width: parent.width * root.shown;
             border-radius: parent.border-radius;
             background: root.fill;
-        }
-    }
-    // Outside the track's clip, so the fill never covers either range.
-    if root.progress: Rectangle {
-        x: root.inset;
-        y: root.height / 2 + root.thin * 0.7 + 1.5px;
-        height: 2px;
-        width: root.travel;
-        MixMark {
-            track-width: parent.width;
-            edge: root.mix-in;
-            background: root.fill.with-alpha(0.45);
-        }
-        MixMark {
-            track-width: parent.width;
-            outgoing: true;
-            edge: root.mix-out;
-            background: root.fill.with-alpha(0.45);
         }
     }
     if root.playhead: Rectangle {

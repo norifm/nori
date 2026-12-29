@@ -3236,19 +3236,8 @@ fn seek_bar_marks_the_mixes() {
     draw(&mut a, 160, 30);
     let buf = LAST.with(|l| l.borrow().clone()).unwrap();
     let fg: Vec<_> = (r.x..r.x + r.width).map(|x| buf[(x, r.y)].fg).collect();
-    assert!(fg[..quarter].iter().all(|&c| c == a.look.quiet), "the played mix stays visible");
     assert!(fg[quarter + 1..2 * quarter - 1].iter().all(|&c| c == a.look.quiet), "still coming in, in quiet ink: {fg:?}");
     assert!(fg[2 * quarter + 1..].iter().all(|&c| c == a.look.hair), "the rest on the hairline: {fg:?}");
-    a.now.mix_in_ms = Some(250);
-    a.now.mix_out = Some(nori_engine::MixSpan { start_ms: 39_750, length_ms: 250 });
-    a.now.position_ms = 39_950;
-    draw(&mut a, 96, 20);
-    let r = a.seek_rect;
-    let buf = LAST.with(|l| l.borrow().clone()).unwrap();
-    for x in [r.x, r.right() - 1] {
-        assert_eq!(buf[(x, r.y)].fg, a.look.quiet, "short mixes still get a cell");
-        assert_eq!(buf[(x, r.y)].symbol(), "━", "the mix was played");
-    }
 }
 
 #[test]

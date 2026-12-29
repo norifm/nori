@@ -105,8 +105,7 @@ surfaces form the season's “paper”. Derive grays from ink.
   names the output.
 - Use ink for playback controls and a muted shade for secondary labels and inactive controls.
 - Draw the seek bar track at 22% ink, the played portion in ink and the playhead in the accent.
-  Draw mix ranges below the track at 45% ink so the playhead leaves them visible. Keep the
-  incoming range for that play of the song. A seek or skip starts a new play.
+  Once a transition is planned, mark its range at 45% ink.
 - Keep the local device first in Devices. When it plays, show a chevron on that row and open
   the output picker from it. When another device plays, the same row brings playback back.
   Mark the playing device without reordering the list. On desktop, open the menu over the

@@ -3074,20 +3074,14 @@ fn clock_line(f: &mut Frame, app: &App, t: &Theme, [a, track, b]: [Rect; 3]) {
 fn track_bar(f: &mut Frame, r: Rect, share: f32, marks: nori_engine::MixMarks, t: &Theme) {
     let cell = |share: f32| ((share.clamp(0.0, 1.0) * r.width as f32).round() as usize).min(r.width as usize);
     let filled = cell(share);
-    // Keep at least one cell for short mixes. Weight shows progress, color shows the mix.
-    let width = r.width as usize;
-    let into = cell(marks.into).max(usize::from(marks.into > 0.0)).min(width);
-    let out = cell(marks.out).min(width.saturating_sub(usize::from(marks.out < 1.0))).max(into);
-    let mut line = Line::default();
-    for (start, end, mix) in [(0, into, true), (into, out, false), (out, width, true)] {
-        let at = filled.clamp(start, end);
-        if at > start {
-            line.push_span(Span::styled("━".repeat(at - start), if mix { t.dim() } else { Style::default().fg(t.ink) }));
-        }
-        if end > at {
-            line.push_span(Span::styled("─".repeat(end - at), if mix { t.dim() } else { Style::default().fg(t.hair) }));
-        }
-    }
+    let into = cell(marks.into).max(filled);
+    let out = cell(marks.out).max(into);
+    let line = Line::from(vec![
+        Span::styled("━".repeat(filled), Style::default().fg(t.ink)),
+        Span::styled("─".repeat(into - filled), t.dim()),
+        Span::styled("─".repeat(out - into), Style::default().fg(t.hair)),
+        Span::styled("─".repeat(r.width as usize - out), t.dim()),
+    ]);
     put(f, Paragraph::new(line), r);
 }
 
