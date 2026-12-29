@@ -956,15 +956,17 @@ fn cover_image(art: &RefCell<Art>, app: &AppHandle, id: SharedString, size: i32)
     }
     let k = CoverKey { id: id.to_string(), size: cover_size(size) };
     let mut a = art.borrow_mut();
-    if let Some((i, drawn)) = a.images.get_mut(&k) {
+    let image = if let Some((i, drawn)) = a.images.get_mut(&k) {
         *drawn = Instant::now();
         let i = i.clone();
-        // Still on screen: its own picture stays asked for.
-        if a.standing.contains(&k) {
-            a.missing.insert(k, Instant::now());
+        if !a.standing.contains(&k) {
+            return i;
         }
-        return i;
-    }
+        // Keep drawing the stand-in while the requested picture is retried on reconnect.
+        i
+    } else {
+        Image::default()
+    };
     a.missing.insert(k.clone(), Instant::now());
     if a.failed.get(&k).is_some_and(|at| at.elapsed() >= FAILED_REST) {
         a.failed.remove(&k);
@@ -978,7 +980,7 @@ fn cover_image(art: &RefCell<Art>, app: &AppHandle, id: SharedString, size: i32)
         }
         a.wanted.push(k);
     }
-    Image::default()
+    image
 }
 
 /// Drops the mosaics no tile in `tiles` shows; those still shown stay drawn.
@@ -15385,6 +15387,11 @@ pub(crate) mod tests {
         let a = art.borrow();
         assert!(a.colours.contains_key("al") && a.missing.contains_key(&head) && a.asked.contains(&head), "its own still asked for");
         drop(a);
+        art.borrow_mut().wanted.clear();
+        art.borrow_mut().failed(head.clone(), Instant::now());
+        assert!(art.borrow_mut().try_failed());
+        assert_eq!(cover_image(&art, &app, "al".into(), 2).size().width, SMALL_PX);
+        assert_eq!(art.borrow().wanted, [head.clone()], "asked again on reconnect");
         art.borrow_mut().insert(head.clone(), Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::new(HERO_PX, HERO_PX)), None, Instant::now());
         assert_eq!(cover_image(&art, &app, "al".into(), 2).size().width, HERO_PX);
         assert!(!art.borrow().missing.contains_key(&head) && art.borrow().standing.is_empty());

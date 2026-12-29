@@ -248,7 +248,8 @@ impl Paint for Rgba {
     }
 }
 
-type Done<P> = Box<dyn FnOnce(Result<P, Error>) + Send>;
+/// The answer for this exact cover and, on a network failure, an older download to stand in.
+type Done<P> = Box<dyn FnOnce(Result<P, Error>, Option<P>) + Send>;
 
 /// What a flight makes. Only requests of the same kind share a flight.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -313,15 +314,16 @@ enum FlightState {
     ToFetch { url: String },
     /// A fetch thread took it.
     Fetching,
-    /// Fetched, in the queue for a worker to decode (counted in [`Jobs::fetched`]).
-    Fetched { bytes: Vec<u8>, previous: bool },
+    /// Waiting for a worker to decode (counted in [`Jobs::fetched`]). With `failed`, the bytes are an
+    /// older download and the error explains why this version could not be fetched.
+    Fetched { bytes: Vec<u8>, failed: Option<Error> },
 }
 
 /// What a worker does with a flight it took.
 enum Work {
     /// Reads the kept file at `url`, or hands the flight to a fetch thread.
     Look(String),
-    Decode { bytes: Vec<u8>, previous: bool },
+    Decode { bytes: Vec<u8>, failed: Option<Error> },
 }
 
 /// Whether workers wait for more covers.
@@ -493,7 +495,7 @@ impl Ticket {
 /// What a view is given of its cover.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shown {
-    /// The same cover kept at another size or rendition, while its own comes.
+    /// Another size, rendition or previous download, while the requested picture is missing.
     StandIn,
     /// The picture asked for, or why there is none.
     Own,
@@ -543,25 +545,28 @@ impl<P: Paint> Loader<P> {
     }
 
     /// Requests `url` decoded for `width` x `height` (0 x 0: own size, capped at `decode::WHOLE_SIDE`).
+    /// This single answer can be an older download offline. Views caching the result should use
+    /// [`Loader::request_standing_in`] to distinguish temporary pictures.
     /// `done` runs on a worker thread, or synchronously on a memory hit or when no thread can take it
     /// ([`Error::NoThread`]); not after the ticket is dropped (see [`Ticket`]).
     pub fn request(&self, url: &str, width: u32, height: u32, done: impl FnOnce(Result<P::Picture, Error>) + Send + 'static) -> Ticket {
         let key = Sized { key: Key::of(&self.inner.net, url), width, height };
-        self.ask(Job::Picture(key), url, Box::new(done))
+        self.ask(Job::Picture(key), url, Box::new(move |r, previous| done(previous.map_or(r, Ok))))
     }
 
-    /// [`Loader::request`] from what this device keeps (memory, disk): a file that is not kept answers
-    /// [`Error::NotKept`] instead of being fetched, so the answer never waits on the network.
+    /// Only the exact picture kept on this device. A client warming its own cache must never put an
+    /// older download under this version's key. A miss answers [`Error::NotKept`] without fetching.
     pub fn request_kept(&self, url: &str, width: u32, height: u32, done: impl FnOnce(Result<P::Picture, Error>) + Send + 'static) -> Ticket {
         let key = Sized { key: Key::of(&self.inner.net, url), width, height };
-        self.ask(Job::Kept(key), url, Box::new(done))
+        self.ask(Job::Kept(key), url, Box::new(move |r, _| done(r)))
     }
 
     /// [`Loader::request`] of a cover whose other renditions are at `stand_ins`, best first: while its
     /// own picture comes, `done` is given the largest one of the cover kept in memory at any size, at
     /// once, else the first stand-in kept on disk ([`Shown::StandIn`]); then its own ([`Shown::Own`]). A
     /// stand-in may be smaller than the view. It never comes after the cover's own picture, nor when
-    /// that is in memory.
+    /// that is in memory. An older download can stand in offline, followed by the failure so that
+    /// the view can retry when the network returns.
     pub fn request_standing_in(&self, url: &str, stand_ins: &[String], width: u32, height: u32, done: impl FnMut(Result<P::Picture, Error>, Shown) + Send + 'static) -> Ticket {
         let own = Sized { key: self.key(url), width, height };
         let mut done = done;
@@ -569,12 +574,14 @@ impl<P: Paint> Loader<P> {
             done(Ok(picture), Shown::Own);
             return Ticket::answered(Job::Picture(own));
         }
-        // The callback, and whether the cover's own picture came.
+        // The callback, and whether any picture or the final answer has already arrived.
         let shared = Arc::new(Mutex::new((done, false)));
         let keys: Vec<Key> = std::iter::once(own.key).chain(stand_ins.iter().map(|u| self.key(u))).collect();
         let stand_in = match (self.inner.memory.largest(&keys), stand_ins.first()) {
             (Some(picture), _) => {
-                (shared.lock().0)(Ok(picture), Shown::StandIn);
+                let mut s = shared.lock();
+                s.1 = true;
+                (s.0)(Ok(picture), Shown::StandIn);
                 None
             }
             (None, Some(first)) => {
@@ -585,9 +592,10 @@ impl<P: Paint> Loader<P> {
                 } else {
                     Job::Kept(size)
                 };
-                let ready = move |r| {
+                let ready = move |r, _| {
                     let mut s = shown.lock();
                     if let (Ok(picture), false) = (r, s.1) {
+                        s.1 = true;
                         (s.0)(Ok(picture), Shown::StandIn);
                     }
                 };
@@ -595,11 +603,15 @@ impl<P: Paint> Loader<P> {
             }
             (None, None) => None,
         };
-        let mut ticket = self.request(url, width, height, move |r| {
+        let ready = move |r, previous| {
             let mut s = shared.lock();
+            if let (Some(picture), false) = (previous, s.1) {
+                (s.0)(Ok(picture), Shown::StandIn);
+            }
             s.1 = true;
             (s.0)(r, Shown::Own);
-        });
+        };
+        let mut ticket = self.ask(Job::Picture(own), url, Box::new(ready));
         ticket.stand_in = stand_in;
         ticket
     }
@@ -608,11 +620,11 @@ impl<P: Paint> Loader<P> {
         let (Job::Picture(key) | Job::Kept(key) | Job::StandIn(key)) = job else { unreachable!("a view asks for a picture") };
         let inner = &self.inner;
         if let Some(picture) = inner.memory.get(&key) {
-            done(Ok(picture));
+            done(Ok(picture), None);
             return Ticket::answered(job);
         }
         if let Some(e) = inner.failed(key.key) {
-            done(Err(e));
+            done(Err(e), None);
             return Ticket::answered(job);
         }
         let mut jobs = inner.jobs.lock();
@@ -624,13 +636,13 @@ impl<P: Paint> Loader<P> {
                 // A flight may have completed between the first lookup and taking the lock.
                 if let Some(picture) = inner.memory.get(&key) {
                     drop(jobs);
-                    done(Ok(picture));
+                    done(Ok(picture), None);
                     return Ticket::answered(job);
                 }
                 v.insert(Flight::queued(url, vec![(id, done)]));
                 if !inner.enqueue(&mut jobs, job, true) {
                     drop(jobs);
-                    inner.deliver(job, Err(Error::NoThread));
+                    inner.deliver(job, Err(Error::NoThread), None);
                     return Ticket::answered(job);
                 }
             }
@@ -821,7 +833,7 @@ impl<P: Paint> Drop for Loader<P> {
         self.inner.room.notify_all();
         for (_, f) in flights {
             for (_, done) in f.waiters {
-                done(Err(Error::Closed));
+                done(Err(Error::Closed), None);
             }
         }
     }
@@ -1092,10 +1104,10 @@ impl<P: Paint> Inner<P> {
                         if let Some(f) = jobs.flights.get_mut(&job) {
                             match std::mem::replace(&mut f.state, FlightState::Running) {
                                 FlightState::Queued { url } => break (job, Work::Look(url)),
-                                FlightState::Fetched { bytes, previous } => {
+                                FlightState::Fetched { bytes, failed } => {
                                     jobs.fetched -= 1;
                                     self.room.notify_one();
-                                    break (job, Work::Decode { bytes, previous });
+                                    break (job, Work::Decode { bytes, failed });
                                 }
                                 other => f.state = other,
                             }
@@ -1130,6 +1142,7 @@ impl<P: Paint> Inner<P> {
             };
             // A panic fails only this cover.
             let returning = &mut leaving.returning;
+            let mut previous = None;
             let made = panic::catch_unwind(AssertUnwindSafe(|| match (job, work) {
                 (Job::Disk(key), Work::Look(url)) => {
                     self.warm(key, url, returning);
@@ -1137,9 +1150,16 @@ impl<P: Paint> Inner<P> {
                 }
                 (Job::Disk(_), Work::Decode { .. }) => None,
                 (Job::Picture(sized) | Job::Kept(sized) | Job::StandIn(sized), Work::Look(url)) => self.look(job, &sized, url, &mut w, returning),
-                (Job::Picture(sized) | Job::Kept(sized) | Job::StandIn(sized), Work::Decode { bytes, previous }) => {
+                (Job::Picture(sized) | Job::Kept(sized) | Job::StandIn(sized), Work::Decode { bytes, failed }) => {
                     w.bytes = bytes;
-                    self.decode(job, &sized, &mut w, None, previous)
+                    let picture = self.decode(job, &sized, &mut w, None, failed.is_some())?;
+                    Some(match failed {
+                        Some(e) => {
+                            previous = picture.ok();
+                            Err(e)
+                        }
+                        None => picture,
+                    })
                 }
             }));
             let result = match made {
@@ -1158,7 +1178,7 @@ impl<P: Paint> Inner<P> {
             let copy = w.copy.take();
             self.jobs.lock().returning += 1;
             leaving.returning = true;
-            self.deliver(job, result);
+            self.deliver(job, result, previous);
             // After the picture is shown. One that can't be written is only drawn from its original again.
             if let Some((key, tile)) = copy {
                 if let (Some(copies), Some(file)) = (self.copies(), tile.file()) {
@@ -1170,15 +1190,15 @@ impl<P: Paint> Inner<P> {
 
     /// Ends flight `job` with `result`, called back to each of its waiters; a failure the server gave is
     /// remembered.
-    fn deliver(&self, job: Job, result: Result<P::Picture, Error>) {
-        if let Some(e) = result.as_ref().err().filter(|e| e.rests().is_some()) {
+    fn deliver(&self, job: Job, result: Result<P::Picture, Error>, previous: Option<P::Picture>) {
+        if let Some(e) = result.as_ref().err().filter(|e| previous.is_none() && e.rests().is_some()) {
             self.failures.lock().insert(job.key(), (self.now(), e.clone()));
         }
         let waiters = self.jobs.lock().flights.remove(&job).map(|f| f.waiters).unwrap_or_default();
         for (_, done) in waiters {
-            let r = result.clone();
+            let (r, previous) = (result.clone(), previous.clone());
             // A panicking callback loses its own cover, not the thread.
-            let _ = panic::catch_unwind(AssertUnwindSafe(move || done(r)));
+            let _ = panic::catch_unwind(AssertUnwindSafe(move || done(r, previous)));
         }
     }
 
@@ -1254,7 +1274,10 @@ impl<P: Paint> Inner<P> {
             };
             let fetched = panic::catch_unwind(AssertUnwindSafe(|| self.fetch(job.key(), &url, &waker))).unwrap_or_else(|p| Err(Error::Panicked(panic_message(&*p))));
             let mut fallback = Vec::new();
-            let previous = matches!(job, Job::Picture(_)) && fetched.as_ref().is_err_and(Error::unserved) && self.previous(&url, &mut fallback);
+            let (fetched, failed) = match fetched {
+                Err(e) if matches!(job, Job::Picture(_)) && e.unserved() && self.previous(&url, &mut fallback) => (Ok(Some(fallback)), Some(e)),
+                other => (other, None),
+            };
             let mut jobs = self.jobs.lock();
             let Some(f) = jobs.flights.get_mut(&job) else { continue };
             let fetched = match fetched {
@@ -1267,7 +1290,6 @@ impl<P: Paint> Inner<P> {
                     continue;
                 }
                 Ok(None) => Err(Error::NoThread),
-                Err(_) if previous => Ok(fallback),
                 Err(e) => Err(e),
             };
             let Some(f) = jobs.flights.get_mut(&job) else { continue };
@@ -1285,18 +1307,18 @@ impl<P: Paint> Inner<P> {
                     let queued = self.enqueue(&mut jobs, job, true);
                     if queued {
                         jobs.fetched += 1;
-                        jobs.flights.get_mut(&job).expect("held under the lock").state = FlightState::Fetched { bytes, previous };
+                        jobs.flights.get_mut(&job).expect("held under the lock").state = FlightState::Fetched { bytes, failed };
                     }
                     drop(jobs);
                     #[cfg(test)]
                     self.test.at(tests::Point::Fetched);
                     if !queued {
-                        self.deliver(job, Err(Error::NoThread));
+                        self.deliver(job, Err(Error::NoThread), None);
                     }
                 }
                 (_, Err(e)) => {
                     drop(jobs);
-                    self.deliver(job, Err(e));
+                    self.deliver(job, Err(e), None);
                 }
             }
         }
@@ -1344,7 +1366,7 @@ impl<P: Paint> Inner<P> {
         }
         drop(jobs);
         for (job, e) in failed {
-            self.deliver(job, Err(e));
+            self.deliver(job, Err(e), None);
         }
     }
 
@@ -1368,7 +1390,6 @@ impl<P: Paint> Inner<P> {
         match self.bytes(key.key, &url, &mut w.bytes, None) {
             Ok(()) => self.decode(job, key, w, copy, false),
             Err(Error::NotKept) if matches!(job, Job::Picture(_)) => self.to_fetch(job, url, returning).err().map(Err),
-            Err(Error::NotKept) if self.previous(&url, &mut w.bytes) => self.decode(job, key, w, None, true),
             Err(e) => Some(Err(e)),
         }
     }
