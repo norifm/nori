@@ -4,6 +4,22 @@ import CryptoKit
 import Foundation
 import WidgetKit
 
+struct WidgetHostRegistration {
+    private var pending = true
+
+    mutating func takeConfiguration() -> NSWorkspace.OpenConfiguration? {
+        guard pending else { return nil }
+        pending = false
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = false
+        config.addsToRecentItems = false
+        // Only a new instance receives arguments. Reopening a warm link handler opens nori.
+        config.createsNewApplicationInstance = true
+        config.arguments = ["--register"]
+        return config
+    }
+}
+
 // The Rust host loads this bridge when it first publishes the widget snapshot.
 private final class WidgetBridge: NSObject {
     static let shared = WidgetBridge()
@@ -11,6 +27,7 @@ private final class WidgetBridge: NSObject {
     private let hostAppURL: URL?
     private let hostExecutableURL: URL?
     private let commands = DispatchQueue(label: "dev.nori.widget-commands", qos: .userInitiated)
+    private var registration = WidgetHostRegistration() // Access only on reloads.
     private let reloads = DispatchQueue(label: "dev.nori.widget-reloads", qos: .utility)
 
     private override init() {
@@ -29,9 +46,7 @@ private final class WidgetBridge: NSObject {
             NSLog("nori: cannot prepare widget links")
         }
 
-        if let hostAppURL {
-            registerHostApp(hostAppURL)
-        } else {
+        if hostAppURL == nil {
             // Fallback for unpacked/legacy layouts where NoriWidgets.appex lives directly in nori.app.
             DispatchQueue.main.async {
                 NSAppleEventManager.shared().setEventHandler(
@@ -42,22 +57,8 @@ private final class WidgetBridge: NSObject {
         }
     }
 
-    private func registerHostApp(_ url: URL) {
-        // Ensure LaunchServices knows the embedded background widget host and clears
-        // launch-disabled so PlugInKit registers its nested NoriWidgets.appex.
-        _ = LSRegisterURL(url as CFURL, true)
-        let bundleID = Bundle(url: url)?.bundleIdentifier ?? "dev.nori.desktop.widget-host"
-        if NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty {
-            let config = NSWorkspace.OpenConfiguration()
-            config.activates = false
-            config.addsToRecentItems = false
-            config.arguments = ["--register"]
-            NSWorkspace.shared.openApplication(at: url, configuration: config, completionHandler: nil)
-        }
-    }
-
     func reload(kind: String?) {
-        guard let hostExecutableURL else {
+        guard let hostAppURL, let hostExecutableURL else {
             if let kind {
                 WidgetCenter.shared.reloadTimelines(ofKind: kind)
             } else {
@@ -66,6 +67,21 @@ private final class WidgetBridge: NSObject {
             return
         }
         reloads.sync {
+            if let config = registration.takeConfiguration() {
+                let status = LSRegisterURL(hostAppURL as CFURL, true)
+                if status != noErr {
+                    NSLog("nori: cannot register widget host: %d", status)
+                }
+                // The registration delegate reloads all timelines, including this first request.
+                NSWorkspace.shared.openApplication(at: hostAppURL, configuration: config) { _, error in
+                    if let error {
+                        NSLog("nori: cannot launch widget host: %@", error.localizedDescription)
+                        self.reload(kind: kind)
+                    }
+                }
+                return
+            }
+
             let proc = Process()
             proc.executableURL = hostExecutableURL
             proc.arguments = kind.map { ["--reload", $0] } ?? ["--reload"]
