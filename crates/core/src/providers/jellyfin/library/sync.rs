@@ -2,7 +2,7 @@
 //! pruning; a song never needs to be opened to index it.
 
 use std::collections::HashSet;
-use crate::providers::{LibraryState, local::{SyncProgress, SyncUnit}};
+use crate::providers::{LibraryState, SYNCED_AT, local::{SyncProgress, SyncUnit}};
 use crate::IngestStats;
 use super::{invalid, Client, Jellyfin, NetResult, query::Query, records};
 
@@ -30,6 +30,9 @@ impl Jellyfin {
         if folders.is_empty() && populated {
             return Err(invalid("missing music libraries"));
         }
+        // Pages commit separately. Keep the summary for the metered-network check,
+        // but only a complete walk can restore the timestamp used to skip a retry.
+        crate::db::kv_delete(&client.core.db.lock(), SYNCED_AT)?;
         let limit = crate::browse::library_sizes().sync_page;
         let mut kept = HashSet::new();
         let mut read = 0u32;

@@ -77,6 +77,41 @@ fn a_complete_walk_of_selected_music_prunes_only_after_the_last_page() {
 }
 
 #[test]
+fn an_interrupted_refresh_retries_even_if_the_newest_song_has_not_changed() {
+    let (c, wire) = logged_in();
+    c.profile.write().music_folder_ids = vec!["main".into()];
+    wire.route("/UserViews?", VIEWS);
+    wire.route("includeItemTypes=Playlist", EMPTY);
+    wire.route("/Artists?", EMPTY);
+    wire.route("includeItemTypes=MusicAlbum", EMPTY);
+    let newest = r#"{"Items":[{"Id":"a","Name":"Newest","Type":"Audio"}],"TotalRecordCount":2}"#;
+    wire.route("sortBy=DateCreated", newest);
+    wire.answer(newest);
+    wire.answer(r#"{"Items":[{"Id":"b","Name":"Old","Type":"Audio"}],"StartIndex":1,"TotalRecordCount":2}"#);
+    block(c.sync_library()).unwrap();
+    assert!(!block(c.sync_due()));
+
+    let replacement = r#"{"Items":[{"Id":"c","Name":"Another","Type":"Audio"}],"TotalRecordCount":2}"#;
+    wire.answer(replacement);
+    wire.answer(r#"{"Items":[],"StartIndex":1,"TotalRecordCount":2}"#);
+    assert!(block(c.sync_library()).is_err());
+    assert!(c.core.indexed_song("c").is_some());
+    assert!(c.core.indexed_song("b").is_some());
+
+    *wire.metered.lock() = true;
+    let asked = wire.asked().len();
+    assert!(!block(c.sync_due()));
+    assert_eq!(wire.asked().len(), asked);
+    *wire.metered.lock() = false;
+    assert!(block(c.sync_due()), "the same song count and newest song cannot rule out a partial index");
+    wire.answer(replacement);
+    wire.answer(r#"{"Items":[{"Id":"a","Name":"Newest","Type":"Audio"}],"StartIndex":1,"TotalRecordCount":2}"#);
+    assert_eq!(block(c.sync_automatic(false)).unwrap().songs, 2);
+    assert!(c.core.indexed_song("b").is_none());
+    assert!(!block(c.sync_due()));
+}
+
+#[test]
 fn malformed_views_and_inconsistent_empty_replies_preserve_the_old_index() {
     let (c, wire) = logged_in();
     c.profile.write().music_folder_ids = vec!["main".into()];
