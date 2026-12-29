@@ -10,8 +10,8 @@ common=$(git -C "$here" rev-parse --path-format=absolute --git-common-dir)
 sync_root="${NORI_SYNC_ROOT:-$(dirname "$(dirname "$common")")/nori-sync}"
 [ -f "$sync_root/PROTOCOL.md" ] || { echo "set NORI_SYNC_ROOT to a nori-sync checkout" >&2; exit 1; }
 target="${CARGO_TARGET_DIR:-$here/../target}"
-python3 "$here/with-resource.py" build cargo build -j4 -p nori-cli
-python3 "$here/with-resource.py" build bash -c "cd '$sync_root' && cargo build -j4 --release -p nori-sync-server"
+python3 "$here/with-resource.py" build cargo build -p nori-cli
+python3 "$here/with-resource.py" build bash -c "cd '$sync_root' && cargo build --release -p nori-sync-server"
 for ((i=1; i<=$#; i++)); do
     if [[ "${!i}" = --android ]]; then
         j=$((i+1))

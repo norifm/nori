@@ -154,9 +154,9 @@ local_server_up() {
   fi
   # Only the proxy answers /_hang. Another server on its port (a tunnel to another machine's) has other song
   # ids, which the app's stored pages and downloads would then mix with this one's.
-  curl -s -m 2 "$URL/_hang" | grep -q '"mode"' || { echo "port $proxy_port answers but is not tools/lying-proxy.py: free it or set NORI_E2E_PROXY_PORT" >&2; exit 1; }
+  curl -s -m 2 "$URL/_hang" | grep '"mode"' >/dev/null || { echo "port $proxy_port answers but is not tools/lying-proxy.py: free it or set NORI_E2E_PROXY_PORT" >&2; exit 1; }
   # One started from an older checkout has no /_slow. Its port is this device's, which the lease holds.
-  if ! curl -s -m 2 "$URL/_slow" | grep -q '"ids"'; then
+  if ! curl -s -m 2 "$URL/_slow" | grep '"ids"' >/dev/null; then
     proxy_gone() { ! curl -sf -m 1 "$URL/ping" >/dev/null; }
     pkill -f "lying-proxy.py $proxy_port " || true
     wait_until 10 proxy_gone
@@ -167,10 +167,62 @@ local_server_up() {
 # ---- the app ---------------------------------------------------------------------------------------------
 state() { "$app" state; }
 # `field <name>`: one field of one state reading. `fields <a> <b>...`: several of the same reading, one per line.
-field() { state | python3 -c "import sys,json;print(json.load(sys.stdin).get('$1',''))" 2>/dev/null; }
+field() { state | python3 -c 'import sys,json;print(json.load(sys.stdin)[sys.argv[1]])' "$1" 2>/dev/null; }
 fields() { state | python3 -c "
 import sys,json;d=json.load(sys.stdin)
 for k in sys.argv[1:]: print(d.get(k,''))" "$@" 2>/dev/null; }
+
+# The session publishes "seal" for an open seal and "sealed" for a filled one.
+notification_is() {
+  local buttons
+  buttons=$(field notification) || return 1
+  case "$1" in
+    True) [[ " $buttons " == *" sealed "* ]] ;;
+    False) [[ " $buttons " == *" seal "* ]] ;;
+    *) return 1 ;;
+  esac
+}
+
+# Send a read on stdin so IDs never reach the device shell. On production images without
+# sqlite3, read a private copy on the host. Committed rows may still be in the WAL.
+device_query() (
+  if adb shell 'command -v sqlite3' </dev/null >/dev/null; then
+    adb shell -T run-as "$pkg" sqlite3 files/nori.db <<< "$1;" | tr -d '\r'
+    return
+  fi
+  local dir
+  dir=$(mktemp -d) || return 1
+  trap 'rm -rf "$dir"' EXIT
+  adb shell -T run-as "$pkg" cat files/nori.db </dev/null > "$dir/nori.db" || return 1
+  adb shell -T run-as "$pkg" sh -c "'if [ -f files/nori.db-wal ]; then cat files/nori.db-wal; fi'" </dev/null > "$dir/nori.db-wal" || return 1
+  python3 - "$dir/nori.db" "$1" <<'PYTHON'
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as db:
+    for (value,) in db.execute(sys.argv[2]):
+        print("" if value is None else value)
+PYTHON
+)
+sql_text() {
+  local doubled="''"
+  printf "'%s'" "${1//\'/$doubled}"
+}
+
+# Single-profile checks read only that profile's downloads. A missing profile is not an empty list.
+download_rows() {
+  local profile="(select json_extract(value,'$.s') from settings where key='activeServerId')"
+  device_query "select $profile union all select $1 from downloads where server=$profile and $2" |
+    { read -r active && [ -n "$active" ] && cat; }
+}
+download_is() {
+  local saved
+  [ -n "$1" ] && saved=$(download_rows 'done' "id=$(sql_text "$1")") || return 1
+  case "$2" in
+    absent) [ -z "$saved" ] ;;
+    queued) [ "$saved" = 0 ] ;;
+    saved) [ "$saved" = 1 ] ;;
+    *) return 1 ;;
+  esac
+}
 
 # The bridge takes the login; "no ui" until the screen is up.
 logged_in_asked() { [ "$("$app" login "$APP_URL|$USER|$PASS")" = ok ]; }
@@ -181,8 +233,8 @@ WAITED=""
 wait_for() {
   local f="$1" want="$2" limit="$3" v="" end=$(( $(date +%s) + $3 ))
   while :; do
-    v=$(field "$f")
-    case "$want" in
+    # An empty value can be the expected answer (playingOn after a handoff). A missing field cannot.
+    v=$(field "$f") && case "$want" in
       !*) [ -n "$v" ] && [ "$v" != "${want#!}" ] && break ;;
       # A number only: `v == v + 0` is false for a word (null, true), which awk would read as 0.
       \>*) awk -v v="$v" -v w="${want#>}" 'BEGIN { exit !(v == v + 0 && v > w + 0) }' && break ;;
@@ -222,15 +274,16 @@ finish() {
 # the bytes this app hands to the track arrive in ten-second bursts, so neither can say it quickly.
 # Only this app's tracks: the list also holds other apps' and dead processes' tracks.
 track_state() {
-  local pid; pid=$(adb shell pidof "$pkg" | tr -d '\r')
-  [ -n "$pid" ] || return 0
-  local states; states=$(adb shell dumpsys audio | grep -oE "type:android.media.AudioTrack u/pid:[0-9]+/$pid state:[a-z]+" |
+  local pid audio states
+  pid=$(adb shell pidof "$pkg" | tr -d '\r') && [ -n "$pid" ] || return 1
+  audio=$(adb shell dumpsys audio) && [ -n "$audio" ] || return 1
+  states=$(grep -oE "type:android.media.AudioTrack u/pid:[0-9]+/$pid state:[a-z]+" <<< "$audio" |
     grep -oE "state:[a-z]+" | sed 's/state://')
   # Several of ours can be listed (a track rebuilt at a format change); playing means one is started.
-  if echo "$states" | grep -qx started; then echo started; else echo "$states" | head -1; fi
+  if grep -qx started <<< "$states"; then echo started; else head -1 <<< "$states"; fi
 }
 playing_audio() { [ "$(track_state)" = "started" ]; }
-stopped() { [ "$(track_state)" != "started" ]; }
+stopped() { local track; track=$(track_state) && [ "$track" != "started" ]; }
 # `sounds [timeout]`: the track is started within the timeout (default 10 s).
 sounds() { wait_until "${1:-10}" playing_audio; }
 silent() { wait_until "${1:-10}" stopped; }
@@ -238,8 +291,8 @@ silent() { wait_until "${1:-10}" stopped; }
 # holds ten seconds, so a top-up is due within about that).
 bursts_continue() {
   playing_audio || return 1
-  local a; a=$(field sinkBytes)
-  wait_for sinkBytes ">${a:-0}" 15 >/dev/null
+  local a; a=$(field sinkBytes) && [[ "$a" =~ ^[0-9]+$ ]] || return 1
+  wait_for sinkBytes ">$a" 15 >/dev/null
 }
 
 # The screen, and a headset's media key. With the screen on, the system hands the key to the focused
@@ -247,8 +300,8 @@ bursts_continue() {
 # session service, as `cmd media_session dispatch` does: an injected key is dropped then, since no window
 # has the focus. `screen_off` waits until the system says the screen is off; until then a key still
 # reaches the app's window.
-screen_awake() { adb shell dumpsys power | grep -q 'mWakefulness=Awake'; }
-screen_asleep() { ! screen_awake; }
+screen_awake() { adb shell dumpsys power | grep 'mWakefulness=Awake' >/dev/null; }
+screen_asleep() { adb shell dumpsys power | grep -E 'mWakefulness=(Asleep|Dozing)' >/dev/null; }
 screen_off() { adb shell input keyevent KEYCODE_SLEEP; wait_until 10 screen_asleep; }
 # `media_key <play|pause|next|...>`, a name `cmd media_session dispatch` takes.
 media_key() {
@@ -261,6 +314,21 @@ grant_prompts() {
   adb shell pm grant "$pkg" android.permission.POST_NOTIFICATIONS 2>/dev/null || true
   # Android 17 holds back the local server (10.0.2.2) without it.
   adb shell pm grant "$pkg" android.permission.ACCESS_LOCAL_NETWORK 2>/dev/null || true
+}
+
+# Repeat can survive a new queue. Wait for each press before asking for the next one.
+repeat_off() {
+  local was
+  for _ in 1 2; do
+    was=$(field repeat) || return 1
+    case "$was" in
+      OFF) return 0 ;;
+      ALL|ONE) "$app" do repeat >/dev/null || return 1 ;;
+      *) return 1 ;;
+    esac
+    wait_for repeat "!$was" 10 >/dev/null || return 1
+  done
+  wait_for repeat OFF 5
 }
 
 # The app in the foreground, answering, logged in to this run's server.
@@ -335,7 +403,11 @@ waitfor_log() { wait_until "$2" logged "$1"; }
 # The network back on, and the server reachable from the phone again: the emulator's Wi-Fi takes anywhere
 # from two seconds to twenty to come back, and a check made before it has is testing the Wi-Fi, not the app.
 network_off=0
-offline() { network_off=1; adb shell svc wifi disable; adb shell svc data disable; }
+no_network() { adb shell dumpsys connectivity | grep '^Active default network: none' >/dev/null; }
+offline() {
+  network_off=1; adb shell svc wifi disable; adb shell svc data disable
+  check "Android has no default network" wait_until 30 no_network
+}
 # The network Android routes the app through is $1 (WIFI or MOBILE).
 active_network() { local c n; c=$(adb shell dumpsys connectivity); n=$(sed -n 's/^Active default network: \([0-9]*\).*/\1/p' <<< "$c"); grep -q "network{$n} .*ni{$1" <<< "$c"; }
 # Back on Wi-Fi: mobile data answers a ping too, and would have downloads ask first.
@@ -350,14 +422,20 @@ online() {
 # Crashes and ANRs of this app since `since` (device time, "YYYY-MM-DD HH:MM:SS"), from the dropbox.
 device_now() { adb shell date '+%Y-%m-%d\ %H:%M:%S' | tr -d '\r'; }
 dropbox_since() { # dropbox_since <tag> <since>: how many entries of this app
-  adb shell dumpsys dropbox --print "$1" 2>/dev/null | tr -d '\r' | python3 -c "
+  local count
+  count=$(adb shell dumpsys dropbox --print "$1" | tr -d '\r' | python3 -c "
 import sys,re
-since=sys.argv[1]; pkg=sys.argv[2]; n=0; cur=None
+since=sys.argv[1]; pkg=sys.argv[2]; n=0; cur=None; report=False
+if not since: sys.exit(1)
 for line in sys.stdin:
+    if line.startswith('Drop box contents:'): report=True
     m=re.match(r'^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) ', line)
-    if m: cur=m.group(1); continue
-    if cur and cur>=since and ('Process: '+pkg) in line: n+=1; cur=None
-print(n)" "$2" "$pkg"
+    if m: cur=m.group(1); report=True; continue
+    if cur and cur>=since and re.search(r'\bProcess: '+re.escape(pkg)+r'(?=[:\s,]|$)', line):
+        n+=1; cur=None
+if not report: sys.exit(1)
+print(n)" "$2" "$pkg") || return 1
+  echo "$count"
 }
 
 # ---- peers on this computer ------------------------------------------------------------------------------
@@ -377,7 +455,7 @@ host_peer() { # host_peer <tmux session> <data dir> <client args...>
 }
 # nori-cli built for its --sync mode, a headless pairing peer that opens no sound card; prints its path.
 sync_cli() {
-  python3 "$here/with-resource.py" build cargo build -j4 -p nori-cli >/dev/null || return 1
+  python3 "$here/with-resource.py" build cargo build -p nori-cli >/dev/null || return 1
   printf '%s\n' "$here/../target/debug/nori-cli"
 }
 # The peer in <data dir> opened its session on the silent output, as its log says.
