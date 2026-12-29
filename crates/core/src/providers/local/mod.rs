@@ -468,6 +468,34 @@ mod tests {
     }
 
     #[test]
+    fn first_edit_of_a_scanned_playlist_keeps_songs_on_a_missing_drive() {
+        use crate::sources::PlaylistChange;
+        let dir = TempDir::new("local-playlist-drive");
+        let music = dir.join("music");
+        library(&music);
+        put(&music, "lists/mix.m3u", b"../Hits/02.flac\n../Ann/First/01.flac\n../Hits/02.flac\n");
+        put(&music, "lists/hits.m3u", b"../Hits/01.flac\n");
+        let c = opened(&music, Arc::new(nori_local::Disk::folders()));
+        block(c.sync_library()).unwrap();
+
+        let drive = music.join("Hits");
+        std::fs::rename(&drive, dir.join("away")).unwrap();
+        std::fs::create_dir(&drive).unwrap();
+        block(c.sync_library()).unwrap();
+        let Page::Playlists { v } = read(&c, Read::PlaylistList) else { panic!() };
+        assert_eq!(v.iter().map(|p| (p.name.as_str(), p.song_count)).collect::<Vec<_>>(), [("mix", Some(1))]);
+        let mix = v[0].clone();
+        block(c.clone().playlist_change(mix.clone(), PlaylistChange::Details { name: "Road".into(), cover: None })).unwrap();
+
+        std::fs::remove_dir(&drive).unwrap();
+        std::fs::rename(dir.join("away"), &drive).unwrap();
+        block(c.sync_library()).unwrap();
+        let Page::PlaylistPage { v } = read(&c, Read::PlaylistById { id: mix.id }) else { panic!() };
+        assert_eq!(v.playlist.name, "Road");
+        assert_eq!(titles(&v.songs), ["Down", "Opening", "Down"]);
+    }
+
+    #[test]
     fn editing_visible_rows_preserves_missing_files_and_rejects_an_older_order() {
         use crate::menus::PlaylistEdit;
         use crate::sources::PlaylistChange;
