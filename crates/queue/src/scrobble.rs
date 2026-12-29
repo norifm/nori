@@ -54,11 +54,18 @@ impl Current {
     }
 }
 
+/// At the end of the queue, Play can restart the last entry without a track change.
+/// Moving to an untracked song instead must forget the previous entry.
+enum Following {
+    Ended,
+    Untracked,
+    Song(Arc<Song>, Weak<Mutex<Connection>>),
+}
+
 impl Scrobbler {
     /// Finishes the previous listen, returning it and any first play here.
     fn switch(
-        &mut self, next: Option<(Song, Weak<Mutex<Connection>>)>, profile: Weak<Mutex<Connection>>,
-        why: TrackChange, playing: bool, now_ms: i64, wall_ms: i64,
+        &mut self, next: Following, profile: Weak<Mutex<Connection>>, playing: bool, now_ms: i64, wall_ms: i64,
     ) -> (Option<Current>, Option<Song>) {
         let mut done = self.current.take();
         if let Some(c) = &mut done {
@@ -67,22 +74,20 @@ impl Scrobbler {
         // Even a repeat of the same song starts a different listen.
         self.outgoing = None;
         let incoming = self.incoming.take();
-        if why == TrackChange::Ended {
-            // Play or seek can restart the last entry without a track change. The next playing
-            // edge starts a fresh listen in the same profile.
-            self.current = done.as_ref().map(|c| Current {
-                song: c.song.clone(), profile: c.profile.clone(), rows: c.rows.clone(), ..Default::default()
-            });
-            return (done, None);
-        }
-        self.current = next.map(|(song, rows)| {
-            let handed = incoming.and_then(|(key, listen)| song.is(&key).then_some(listen));
-            Current {
-                song, profile, rows,
-                started_at: handed.as_ref().map(|l| l.started_ms),
-                heard_ms: handed.map_or(0, |l| l.heard_ms.max(0)),
-                ..Default::default()
+        let Following::Song(song, rows) = next else {
+            if matches!(next, Following::Ended) {
+                self.current = done.as_ref().map(|c| Current {
+                    song: c.song.clone(), profile: c.profile.clone(), rows: c.rows.clone(), ..Default::default()
+                });
             }
+            return (done, None);
+        };
+        let handed = incoming.and_then(|(key, listen)| song.is(&key).then_some(listen));
+        self.current = Some(Current {
+            song: Arc::unwrap_or_clone(song), profile, rows,
+            started_at: handed.as_ref().map(|l| l.started_ms),
+            heard_ms: handed.map_or(0, |l| l.heard_ms.max(0)),
+            ..Default::default()
         });
         let started = self.current.as_mut().filter(|_| playing).and_then(|c| c.play(now_ms, wall_ms));
         (done, started)
@@ -225,13 +230,14 @@ impl Session {
     pub fn scrobble_track(&self, id: Option<ItemKey>, why: TrackChange, playing: bool, now_ms: i64, wall_ms: i64, tz_offset_ms: i32) -> ScrobbleSend {
         let taste_model = self.settings.in_effect(|p| p.taste_model);
         let next = followed(id, why);
-        let song = next.as_ref().and_then(|id| self.song(id));
+        let song = next.as_ref().and_then(|id| self.store(|s| s.song(id).cloned()));
         let open = self.db.weak();
-        let song = song.map(|s| {
+        let otherwise = if why == TrackChange::Ended { Following::Ended } else { Following::Untracked };
+        let song = song.map_or(otherwise, |s| {
             let rows = self.db.rows_weak(&s.source);
-            (s, rows)
+            Following::Song(s, rows)
         });
-        let (done, started) = self.scrobbler.lock().switch(song, open.clone(), why, playing, now_ms, wall_ms);
+        let (done, started) = self.scrobbler.lock().switch(song, open.clone(), playing, now_ms, wall_ms);
         // The profile the song started in, not one opened since or while the write waits.
         if taste_model {
             if let Some((c, at, db)) = done.as_ref().and_then(|c| Some((c, c.started_at?, c.rows.upgrade()?))) {
@@ -270,14 +276,17 @@ mod tests {
         // Heard time sums play edges only.
         let mut s = Scrobbler::default();
         let song = Song::only_id("a".into());
-        s.switch(Some((song.clone(), Weak::new())), Weak::new(), TrackChange::Moved, true, 1_000, 50);
+        s.switch(Following::Song(Arc::new(song.clone()), Weak::new()), Weak::new(), true, 1_000, 50);
         let c = s.current.as_mut().unwrap();
         assert_eq!(c.play(2_000, 51), None);
         c.pause(5_000);
         c.pause(9_000);
         assert_eq!(c.play(10_000, 59), None);
-        let done = s.switch(None, Weak::new(), TrackChange::Ended, false, 12_000, 60).0.unwrap();
+        let done = s.switch(Following::Ended, Weak::new(), false, 12_000, 60).0.unwrap();
         assert_eq!((done.song, done.heard_ms, done.started_at), (song, 6_000, Some(50)));
+        assert!(s.current.is_some(), "Play can restart the last song");
+        s.switch(Following::Untracked, Weak::new(), true, 13_000, 61);
+        assert!(s.current.is_none(), "a radio station must not count as another play of that song");
     }
 
     /// Notes what it is told: "now <id>" and "play <id> <at>".
