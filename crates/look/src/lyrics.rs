@@ -335,7 +335,7 @@ impl LyricTiming {
 
     /// Fill position in `line` at `ms`: linear within a word, resting between words; all or nothing
     /// without words. `f32` maths matches the former Kotlin exactly.
-    pub(crate) fn sung_offset(&self, line: usize, ms: i64) -> f32 {
+    pub fn sung_offset(&self, line: usize, ms: i64) -> f32 {
         let (Some(&span), Some(&len), Some(start)) = (self.spans.get(line), self.lens.get(line), self.starts.start_ms(line)) else {
             return 0.0;
         };
@@ -372,11 +372,23 @@ impl LyricTiming {
         at
     }
 
-    /// Whether a word of the sung line is being sung or still animating ([`MOTION_TAIL_MS`]).
+    /// Whether a word of the sung line is being sung or still animating ([`MOTION_TAIL_MS`]), or one of the
+    /// line before it is: a line is left as its last word ends, which then settles beside the next line.
     pub fn moving(&self, t: i64) -> bool {
-        let Some(line) = self.sung_line(t) else { return false };
-        let alive = |&(from, to): &(u32, u32)| self.words[from as usize..to as usize].iter().any(|w| t >= w.start_ms && t <= w.end_ms + MOTION_TAIL_MS);
-        self.spans.get(line).is_some_and(alive) || self.backing_spans.get(line).is_some_and(alive)
+        self.sung_line(t).is_some_and(|line| self.stirs(line, t) || line.checked_sub(1).is_some_and(|before| self.stirs(before, t)))
+    }
+
+    /// Whether every word of `line` and its backing vocals is sung and at rest at `t`.
+    pub fn settled(&self, line: usize, t: i64) -> bool {
+        self.words_of(line).all(|w| t > w.end_ms + MOTION_TAIL_MS)
+    }
+
+    fn words_of(&self, line: usize) -> impl Iterator<Item = &Word> {
+        [self.spans.get(line), self.backing_spans.get(line)].into_iter().flatten().flat_map(|&(from, to)| &self.words[from as usize..to as usize])
+    }
+
+    fn stirs(&self, line: usize, t: i64) -> bool {
+        self.words_of(line).any(|w| t >= w.start_ms && t <= w.end_ms + MOTION_TAIL_MS)
     }
 
     pub fn frame(&self, t: i64) -> Frame {
@@ -875,6 +887,23 @@ mod tests {
         let c = LyricClock::new(t, 0);
         c.advance(1800, true, true, false);
         assert_eq!((c.shown_ms(), c.backing_sung()), (1800, 2.0));
+    }
+
+    /// A line left as its last word ends has that word still raised: frames keep coming until it has settled,
+    /// though the next line's first word is not sung yet.
+    #[test]
+    fn a_line_left_settles_before_the_clock_sleeps() {
+        let words = |from, to| vec![w(from, to, 0, 10)];
+        let t = LyricTiming::new(true, true, vec![
+            Line { start_ms: 1000, len: 10, words: words(1000, 2000), ..Default::default() },
+            Line { start_ms: 2000, len: 10, words: words(4000, 5000), ..Default::default() },
+        ]);
+        assert_eq!(t.line_at(2010), 1);
+        assert!(t.moving(2010) && t.moved(2010, 2026, true, true));
+        assert_eq!(t.quiet_ms(2010, true), None);
+        assert!(!t.settled(0, 2000 + MOTION_TAIL_MS) && t.settled(0, 2001 + MOTION_TAIL_MS));
+        assert!(!t.moving(2001 + MOTION_TAIL_MS), "settled");
+        assert!(t.quiet_ms(2001 + MOTION_TAIL_MS, true).is_some());
     }
 
     #[test]

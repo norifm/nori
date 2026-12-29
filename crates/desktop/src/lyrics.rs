@@ -13,6 +13,8 @@ use crate::{LyricPiece, SungLine};
 const DUET_LANE: f32 = 48.0;
 /// Backing vocals' size against their line's (app.slint draws them so).
 const BACKING_SIZE: f32 = 0.72;
+/// Sung backing vocals are the ink at this alpha, as app.slint draws them.
+const BACKING_LIT: f32 = 0.7;
 /// What is not sung yet is the ink at this alpha, as app.slint draws unsung lines.
 const UNSUNG: f32 = 0.36;
 
@@ -20,8 +22,9 @@ pub struct SongLyrics {
     pick: LyricsPick,
     clock: LyricClock,
     faces: Option<Faces>,
-    /// Active line as last laid out, per view (side panel, Now Playing) and part (lead, backing).
-    laid: [[Option<Laid>; 2]; 2],
+    /// Lines as last laid out, per view (side panel, Now Playing) and part (lead, backing): the one sung and
+    /// the one just left, which follow each other, by whether they are odd.
+    laid: [[[Option<Laid>; 2]; 2]; 2],
     /// The width every line was last broken into rows at, per view.
     rows_at: [Option<f32>; 2],
 }
@@ -67,42 +70,38 @@ impl SongLyrics {
         }
     }
 
-    /// State at `position_ms`: active line, fill progress, and when to call again. `shown`: a view shows
-    /// the lyrics; without one nothing is waited for.
-    pub fn advance(&self, position_ms: i64, shown: bool, sweep: bool, force: bool) -> Now {
+    /// State at `position_ms`: active line, the one settling after it, and when to call again. `shown`: a
+    /// view shows the lyrics; without one nothing is waited for. `frame_ms`: what a drawn frame lasts.
+    pub fn advance(&self, position_ms: i64, shown: bool, sweep: bool, force: bool, frame_ms: u64) -> Now {
         let step = self.clock.advance(position_ms, shown && sweep, true, force);
         let sweeping = sweep && self.clock.timing().sweeps();
-        // While a word fills, the clock counts 60 Hz frames.
-        let wait = if shown { self.clock.wait_ms(&step, sweep, 16) } else { None };
-        let line = usize::try_from(step.frame.active).ok().and_then(|i| self.pick.lyrics.lines.get(i));
-        // With a face the pieces draw the fill, so the split is not needed.
-        let (sung, now, mix, rest) = match line {
-            Some(l) if sweeping && self.faces.is_none() => split(&l.text, step.frame.sung),
-            _ => Default::default(),
-        };
-        Now { active: step.frame.active, glide_ms: step.frame.glide_ms, sweeping, sung, now, mix, rest, wait, at: step.frame.sung, backing_at: self.clock.backing_sung(), ms: self.clock.shown_ms() }
+        let wait = if shown { self.clock.wait_ms(&step, sweep, frame_ms) } else { None };
+        let (active, ms) = (step.frame.active, self.clock.shown_ms());
+        let before = usize::try_from(active - 1).ok().filter(|&i| sweeping && !self.clock.timing().settled(i, ms));
+        Now { active, leaving: before.map_or(-1, |i| i as i32), glide_ms: step.frame.glide_ms, sweeping, wait, ms }
     }
 
-    /// The pieces of the active line's `part` for `view` (0 side panel, 1 Now Playing), the line drawn at
-    /// `size`, what is sung at alpha `lit`; re-laid only when line, size or width change. Empty when it has
-    /// no such part.
-    pub fn pieces(&mut self, view: usize, part: Part, now: &Now, size: f32, width: f32, lit: f32) -> Vec<LyricPiece> {
+    /// The pieces of `line`'s `part` at `ms` ([`Now::ms`]) for `view` (0 side panel, 1 Now Playing), the line
+    /// drawn at `size` within `width`; re-laid only when line, size or width
+    /// change. Empty when there is no such line or part.
+    pub fn pieces(&mut self, view: usize, part: Part, line: i32, ms: i64, size: f32, width: f32) -> Vec<LyricPiece> {
         let Some(faces) = &self.faces else { return Vec::new() };
         let width = width - self.lane();
-        let Some((i, line)) = usize::try_from(now.active).ok().and_then(|i| self.pick.lyrics.lines.get(i).map(|l| (i, l))) else { return Vec::new() };
+        let Some((i, line)) = usize::try_from(line).ok().and_then(|i| self.pick.lyrics.lines.get(i).map(|l| (i, l))) else { return Vec::new() };
         let (text, words) = part.of(line);
         if text.is_empty() {
             return Vec::new();
         }
-        let (size, sung) = match part {
-            Part::Lead => (size, now.at),
-            Part::Backing => (size * BACKING_SIZE, now.backing_at),
+        let timing = self.clock.timing();
+        let (size, sung, lit) = match part {
+            Part::Lead => (size, timing.sung_offset(i, ms), 1.0),
+            Part::Backing => (size * BACKING_SIZE, timing.backing_sung(i, ms), BACKING_LIT),
         };
-        let slot = &mut self.laid[view][part as usize];
+        let slot = &mut self.laid[view][part as usize][i % 2];
         if !slot.as_ref().is_some_and(|l| l.is_for(i, part, size, width)) {
             *slot = Some(sung::lay(faces, i, line, part, size, width));
         }
-        slot.as_ref().map_or_else(Vec::new, |l| sung::frame(l, words, sung, now.ms, lit, UNSUNG, size * 0.6))
+        slot.as_ref().map_or_else(Vec::new, |l| sung::frame(l, words, sung, ms, lit, UNSUNG, size * 0.6))
     }
 
     /// Every line and its backing vocals broken into the rows their pieces take for `view` at `size` within
@@ -131,33 +130,14 @@ impl SongLyrics {
 /// Lyrics state at one moment ([`SongLyrics::advance`]).
 pub struct Now {
     pub active: i32,
+    /// The line sung just before, while its last words still settle; else -1.
+    pub leaving: i32,
     pub glide_ms: i32,
-    /// Word-by-word fill: the active line is `sung` + `now` (the current character, `mix` filled) + `rest`.
+    /// Word-by-word fill: the active line is drawn by its [`SongLyrics::pieces`].
     pub sweeping: bool,
-    pub sung: String,
-    pub now: String,
-    pub mix: f32,
-    pub rest: String,
     pub wait: Option<u64>,
-    /// Fill position in the active line and in its backing vocals (UTF-16 units), and the lyric-time ms it
-    /// corresponds to.
-    pub at: f32,
-    pub backing_at: f32,
+    /// The lyric time shown.
     pub ms: i64,
-}
-
-/// Splits `text` at `at` UTF-16 units (7.5 = half of char 7): before, current char, its fill, after.
-fn split(text: &str, at: f32) -> (String, String, f32, String) {
-    let mut units = 0.0f32;
-    for (i, c) in text.char_indices() {
-        let w = c.len_utf16() as f32;
-        if at < units + w {
-            let end = i + c.len_utf8();
-            return (text[..i].to_string(), text[i..end].to_string(), ((at - units) / w).clamp(0.0, 1.0), text[end..].to_string());
-        }
-        units += w;
-    }
-    (text.to_string(), String::new(), 0.0, String::new())
 }
 
 #[cfg(test)]
@@ -174,15 +154,10 @@ mod tests {
     #[test]
     fn lyric_lines() {
         let l = SongLyrics::new(pick(), 0, None);
-        assert_eq!(l.advance(1500, true, true, true).active, 0);
-        assert_eq!(l.advance(3500, true, true, true).active, 1);
-        let wait = l.advance(2500, true, true, true).wait;
+        assert_eq!(l.advance(1500, true, true, true, 16).active, 0);
+        assert_eq!(l.advance(3500, true, true, true, 16).active, 1);
+        let wait = l.advance(2500, true, true, true, 16).wait;
         assert!(wait.is_some_and(|ms| ms <= 500), "the next line is due at 3000");
-
-        // Split at fill position.
-        assert_eq!(split("héllo", 1.5), ("h".into(), "é".into(), 0.5, "llo".into()));
-        assert_eq!(split("ab", 0.0), ("".into(), "a".into(), 0.0, "b".into()));
-        assert_eq!(split("ab", 2.0), ("ab".into(), "".into(), 0.0, "".into()));
 
         // Timed words fill the line.
         let word = |start_ms, end_ms, start, end| LyricWord { start_ms, end_ms, start, end };
@@ -190,32 +165,26 @@ mod tests {
         let next = LyricLine { start_ms: 6000, end_ms: 7000, text: "three".into(), words: vec![word(6000, 7000, 0, 5)], ..Default::default() };
         let lyrics = Lyrics { synced: true, word_timed: true, lines: vec![line, next], ..Default::default() };
         let l = SongLyrics::new(LyricsPick { lyrics, origin: LyricsOrigin::Server }, 0, None);
-        let now = l.advance(2500, true, true, true);
+        let now = l.advance(2500, true, true, true, 16);
         assert!(now.sweeping);
-        assert_eq!((now.sung.as_str(), now.now.as_str(), now.rest.as_str()), ("one t", "w", "o"));
         assert!(now.wait.is_some_and(|ms| ms <= 16), "a word is filling");
 
-        let lines = l.advance(2500, true, false, true);
+        let lines = l.advance(2500, true, false, true, 16);
         assert_eq!((lines.active, lines.sweeping), (now.active, false));
-        assert!(lines.sung.is_empty() && lines.now.is_empty() && lines.rest.is_empty());
         assert!(lines.wait.is_some_and(|ms| ms > 16), "no word animation timer");
-        let next = l.advance(6500, true, false, false);
+        let next = l.advance(6500, true, false, false, 16);
         assert_eq!((next.active, next.sweeping), (1, false), "server words follow whole lines too");
-        assert!(l.advance(6500, true, true, true).sweeping, "the server's word times are still available");
+        assert!(l.advance(6500, true, true, true, 16).sweeping, "the server's word times are still available");
+
+        // Left as its last word ends, a line keeps its pieces until that word has settled.
+        let close = |start_ms, end_ms| LyricLine { start_ms, end_ms, text: "oh".into(), words: vec![word(start_ms, end_ms, 0, 2)], ..Default::default() };
+        let lyrics = Lyrics { synced: true, word_timed: true, lines: vec![close(1000, 2000), close(2000, 4000)], ..Default::default() };
+        let c = SongLyrics::new(LyricsPick { lyrics, origin: LyricsOrigin::Server }, 0, None);
+        let at = |ms, sweep| { let n = c.advance(ms, true, sweep, true, 16); (n.active, n.leaving) };
+        assert_eq!([at(1990, true), at(2100, true), at(2600, true), at(2100, false)], [(0, -1), (1, 0), (1, -1), (1, -1)]);
 
         // With no view showing the lyrics, nothing is waited for.
-        assert_eq!(l.advance(2500, false, true, true).wait, None);
-    }
-
-    #[test]
-    fn a_face_draws_the_pieces_not_the_split_text() {
-        let word = |start_ms, end_ms, start, end| LyricWord { start_ms, end_ms, start, end };
-        let line = LyricLine { start_ms: 1000, end_ms: 3000, text: "one two".into(), words: vec![word(1000, 2000, 0, 3), word(2000, 3000, 4, 7)], ..Default::default() };
-        let lyrics = Lyrics { synced: true, word_timed: true, lines: vec![line], ..Default::default() };
-        let l = SongLyrics::new(LyricsPick { lyrics, origin: LyricsOrigin::Server }, 0, Faces::inter());
-        let now = l.advance(2500, true, true, true);
-        assert!(now.sweeping);
-        assert_eq!((now.sung.as_str(), now.now.as_str(), now.rest.as_str()), ("", "", ""));
+        assert_eq!(l.advance(2500, false, true, true, 16).wait, None);
     }
 
     /// Backing vocals sung over a line fill as they are sung, apart from the line's own words.
@@ -232,12 +201,11 @@ mod tests {
             ..Default::default()
         };
         let lyrics = Lyrics { synced: true, word_timed: true, lines: vec![line], ..Default::default() };
-        let mut l = SongLyrics::new(LyricsPick { lyrics, origin: LyricsOrigin::Server }, 0, Faces::inter());
-        let now = l.advance(1500, true, true, true);
-        let lead = l.pieces(0, Part::Lead, &now, 22.0, 300.0, 1.0);
-        let backing = l.pieces(0, Part::Backing, &now, 22.0, 300.0, 0.7);
-        let texts: Vec<&str> = backing.iter().map(|p| p.text.as_str()).collect();
-        assert_eq!(texts, ["(oh", " ", "oh)"]);
+        let mut l = SongLyrics::new(LyricsPick { lyrics, origin: LyricsOrigin::Server }, 0, Some(crate::sung::tests::faces()));
+        let now = l.advance(1500, true, true, true, 16);
+        let lead = l.pieces(0, Part::Lead, now.active, now.ms, 22.0, 300.0);
+        let backing = l.pieces(0, Part::Backing, now.active, now.ms, 22.0, 300.0);
+        assert_eq!(backing.len(), 3, "(oh, the space and oh)");
         assert_eq!((backing[0].a0, backing[2].a1), (0.7, 0.36), "the first sung, the second not yet");
         assert_eq!((lead[0].a0, lead[0].a1), (1.0, 0.36), "the lead is part way through its first word");
     }

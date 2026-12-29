@@ -132,6 +132,13 @@
 
 <svelte:document bind:visibilityState={visibility} />
 
+<!-- `text` as it is sung up to `cut` (below 0: not a line being sung). Lyrics that time their words keep every
+     line in words, lit or not: a line cut up only while sung moved as it lit, and dropped its last word as it
+     went. The sung edge glides through each word as the core's place moves, softly, as the other clients draw it. -->
+{#snippet words(text: string, cut: number)}
+  {#if shown?.lyrics.word_timed}{#each pieces(text) as w}{@const p = cut < 0 ? 0 : part(w.from, w.to, cut)}<span class="word" class:lift={p > 0 && p < 1} style:--p={p}>{w.word}</span>{w.space}{/each}{:else}{text}{/if}
+{/snippet}
+
 <div class="lyrics {look}" class:synced id="lyrics" bind:clientHeight={height}>
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
@@ -154,16 +161,14 @@
       <div class="lines" class:held={browsed !== null} bind:this={box} style:transform="translateY({-offset}px)">
         {#each shown.lyrics.lines as l, i (i)}
           {@const lit = i === player.line}
+          {@const swept = lit && player.sung >= 0}
           {#if synced}
-            <button class="line" class:on={lit} class:back={l.background} class:duet={l.voice === 1} disabled={!taps} data-i={i} style:filter={blur(i) ? `blur(${blur(i).toFixed(2)}px)` : null} onclick={() => { browsed = null; void player.tapLine(i); }}>
-              {#if lit && player.sung >= 0}
-                <!-- The sung edge glides through each word as the core's place moves, softly, as the other clients draw it. -->
-                {#each pieces(l.text) as w}{@const p = part(w.from, w.to, player.sung)}<span class="word" class:lift={p > 0 && p < 1} style:--p={p}>{w.word}</span>{w.space}{/each}
-              {:else}{l.text}{/if}
+            <button class="line" class:on={lit} class:swept class:back={l.background} class:duet={l.voice === 1} disabled={!taps} data-i={i} style:filter={blur(i) ? `blur(${blur(i).toFixed(2)}px)` : null} onclick={() => { browsed = null; void player.tapLine(i); }}>
+              {@render words(l.text, swept ? player.sung : -1)}
               {#if l.backing}
                 <!-- Backing vocals sung over the line: smaller, under it, lit as they are sung. -->
                 <span class="backing">
-                  {#if lit && player.sung >= 0}{#each pieces(l.backing) as w}{@const p = part(w.from, w.to, player.backingSung)}<span class="word" class:lift={p > 0 && p < 1} style:--p={p}>{w.word}</span>{w.space}{/each}{:else}{l.backing}{/if}
+                  {@render words(l.backing, swept ? player.backingSung : -1)}
                 </span>
               {/if}
               {#if l.translation}<span class="tr">{l.translation}</span>{/if}
@@ -253,13 +258,15 @@
      runs from before the word to past it, so a word not yet sung is all quiet and one sung all ink.
      The space after it stays outside, to hang past a row's end as it does in the unlit line. */
   .word {
-    --feather: 0.3em;
     display: inline-block;
+    transition: translate 420ms ease-out;
+  }
+  .swept .word {
+    --feather: 0.3em;
     color: transparent;
     background: linear-gradient(90deg, var(--ink) calc(var(--p) * (100% + 2 * var(--feather)) - 2 * var(--feather)), var(--quiet) calc(var(--p) * (100% + 2 * var(--feather))));
     background-clip: text;
     -webkit-background-clip: text;
-    transition: translate 420ms ease-out;
   }
   .word.lift {
     translate: 0 -2px;

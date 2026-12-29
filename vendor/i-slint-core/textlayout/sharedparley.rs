@@ -713,6 +713,50 @@ pub fn char_size(
     Some(LogicalSize::from_lengths(advance_width, LogicalLength::new(line_height)))
 }
 
+/// NORI: One shaped character (or cluster of them) of a text laid out on a single row, as [`place_text`]
+/// found it: where it starts in the text (bytes), and its left edge and width in logical pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlacedCluster {
+    pub start: usize,
+    pub x: f32,
+    pub width: f32,
+    pub rtl: bool,
+}
+
+/// NORI: Where a `Text` drawn in `font_request` puts each character of `text` on one row: shaped by what
+/// draws it, so kerning and fallback fonts are the drawn ones. In the text's order.
+pub fn place_text(
+    font_ctx: &mut FontContext,
+    font_request: FontRequest,
+    text: &str,
+) -> Vec<PlacedCluster> {
+    let builder = LayoutWithoutLineBreaksBuilder::new(
+        Some(font_request),
+        None,
+        TextWrap::NoWrap,
+        None,
+        ScaleFactor::new(1.0),
+    );
+    let mut layout = builder.build(font_ctx, text, None, None);
+    layout.break_all_lines(None);
+    let mut placed = Vec::with_capacity(text.len());
+    for line in layout.lines() {
+        let mut x = line.metrics().offset;
+        for cluster in line.runs().flat_map(|run| run.visual_clusters()) {
+            let width = cluster.advance();
+            placed.push(PlacedCluster {
+                start: cluster.text_range().start,
+                x,
+                width,
+                rtl: cluster.is_rtl(),
+            });
+            x += width;
+        }
+    }
+    placed.sort_by_key(|cluster| cluster.start);
+    placed
+}
+
 /// The height of one line of text: what a shaped single-line layout reports.
 pub fn text_line_height(
     font_ctx: &mut FontContext,
