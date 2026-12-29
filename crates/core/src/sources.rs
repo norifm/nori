@@ -362,12 +362,15 @@ fn merged_pages(read: &Read, pages: Vec<Sourced<Page>>) -> Option<Page> {
         Page::Playlists { .. } => Page::Playlists { v: pages.into_iter().flat_map(|p| if let Page::Playlists { v } = p.items { v } else { Vec::new() }).collect() },
         Page::Stations { .. } => Page::Stations { v: pages.into_iter().flat_map(|p| if let Page::Stations { v } = p.items { v } else { Vec::new() }).collect() },
         Page::StarredPage { .. } => {
-            let parts: Vec<Sourced<Starred>> = pages.into_iter().filter_map(|p| if let Page::StarredPage { v } = p.items { Some(Sourced { kind: p.kind, items: v }) } else { None }).collect();
-            let artists = merged(parts.iter().map(|p| Sourced { kind: p.kind, items: p.items.artists.clone() }).collect());
-            let albums = merged(parts.iter().map(|p| Sourced { kind: p.kind, items: p.items.albums.clone() }).collect());
-            let playlists = merged(parts.iter().map(|p| Sourced { kind: p.kind, items: p.items.playlists.clone() }).collect());
-            let songs = merged(parts.into_iter().map(|p| Sourced { kind: p.kind, items: p.items.songs }).collect());
-            Page::StarredPage { v: Starred::new(artists, albums, songs).with_playlists(playlists) }
+            let (mut artists, mut albums, mut songs, mut playlists) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+            for Sourced { kind, items } in pages {
+                let Page::StarredPage { v } = items else { continue };
+                artists.push(Sourced { kind, items: v.artists });
+                albums.push(Sourced { kind, items: v.albums });
+                songs.push(Sourced { kind, items: v.songs });
+                playlists.push(Sourced { kind, items: v.playlists });
+            }
+            Page::StarredPage { v: Starred::new(merged(artists), merged(albums), merged(songs)).with_playlists(merged(playlists)) }
         }
         Page::Genres { .. } => {
             let mut v: Vec<Genre> = Vec::new();
@@ -615,6 +618,12 @@ impl Client {
             kept.push((stored.digest, stored.fresh));
             latest.push(stored.page.map(|p| Sourced { kind: c.core.holds(), items: stamped(p, id) }));
         }
+        // Only a preview needs to keep the member pages for a later answer.
+        let finish = |latest: Vec<Option<Sourced<Page>>>| self.merged_page(&read, latest.into_iter().flatten().collect());
+        if kept.iter().all(|(_, fresh)| *fresh) {
+            finish(latest).into_iter().for_each(each);
+            return Ok(());
+        }
         let shown = |latest: &[Option<Sourced<Page>>]| self.merged_page(&read, latest.iter().flatten().map(|p| Sourced { kind: p.kind, items: p.items.clone() }).collect());
         let had = latest.iter().any(Option::is_some);
         if let Some(p) = shown(&latest) {
@@ -648,7 +657,7 @@ impl Client {
             }
         }
         match (changed, failed) {
-            (true, _) => shown(&latest).into_iter().for_each(each),
+            (true, _) => finish(latest).into_iter().for_each(each),
             (false, Some(e)) if latest.iter().all(Option::is_none) => return Err(e),
             _ => {}
         }
@@ -1748,6 +1757,36 @@ pub(crate) mod tests {
         wire.fail(crate::transport::FailureKind::Connect);
         let Page::Found { v } = block(c.read_now(Read::Search { query: "two".into(), songs: 10, albums: 10, artists: 10 })).unwrap() else { panic!("found") };
         assert_eq!(ids(&v.songs), [("f-2", Some("yt"))], "the server unreachable: what the service found");
+    }
+
+    #[test]
+    fn grouped_favorites_move_the_selected_members_metadata() {
+        let favorites = |source: &str| {
+            let artist = crate::Artist { source: Some(source.into()), id: "1".into(), name: "Björk".into(), ..Default::default() };
+            let album = crate::Album { source: Some(source.into()), id: "2".into(), artist: artist.name.clone(), name: "Debut".into(), ..Default::default() };
+            let playlist = crate::Playlist { source: Some(source.into()), id: "3".into(), name: "Road".into(), ..Default::default() };
+            Starred::new(vec![artist], vec![album], Vec::new()).with_playlists(vec![playlist])
+        };
+        let service = favorites("service");
+        let library = favorites("library");
+        // A deep copy would allocate new buffers while the originals are still live.
+        let buffers = [
+            library.artists[0].name.as_ptr(),
+            library.albums[0].name.as_ptr(),
+            service.playlists[0].name.as_ptr(),
+            library.playlists[0].name.as_ptr(),
+        ];
+        let pages = vec![
+            Sourced { kind: SourceKind::Service, items: Page::StarredPage { v: service } },
+            Sourced { kind: SourceKind::Library, items: Page::StarredPage { v: library } },
+        ];
+        let Some(Page::StarredPage { v }) = merged_pages(&Read::StarredItems, pages) else { panic!("favorites") };
+        assert_eq!((v.artists.len(), v.albums.len(), v.playlists.len()), (1, 1, 2));
+        assert_eq!(v.artists[0].source.as_deref(), Some("library"));
+        assert_eq!(v.albums[0].source.as_deref(), Some("library"));
+        assert_eq!(v.playlists.iter().map(|p| (p.source.as_deref(), p.id.as_str())).collect::<Vec<_>>(), [(Some("service"), "3"), (Some("library"), "3")]);
+        let selected = [v.artists[0].name.as_ptr(), v.albums[0].name.as_ptr(), v.playlists[0].name.as_ptr(), v.playlists[1].name.as_ptr()];
+        assert_eq!(selected, buffers);
     }
 
     /// An album list across sources comes a page at a time in its order, each source read on from where
