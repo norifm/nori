@@ -1045,7 +1045,6 @@
     "Files as they are on your server": "与服务器上的文件相同",
     "Fill in what's asked first": "请先填写必填项",
     "Fill in what's asked first.": "请先填写必填项。",
-    "Fill in words as they're sung": "随演唱逐字填色",
     "Filling the offline index…": "正在填充离线索引…",
     "Filter": "筛选",
     "Filter albums": "筛选专辑",
@@ -1088,7 +1087,6 @@
     "Follows the headphone's correction within %1$s dB. Parametric follows it more closely.": "在 %1$s dB 内贴合耳机校正曲线。参数均衡器更贴合。",
     "Follows the headphone's correction within %1$s dB. Parametric or 31 bands follow it more closely.": "在 %1$s dB 内贴合耳机校正曲线。参数或 31 段均衡器更贴合。",
     "Fonts and data": "字体和数据",
-    "For lyrics timed word by word": "用于逐字对时的歌词",
     "For you": "为你推荐",
     "For {output}": "用于 {output}",
     "Forget": "忘记",
@@ -1305,7 +1303,6 @@
     "Keep this version": "保留此版本",
     "Keep up to %1$@ of cache": "最多保留 %1$@ 缓存",
     "Keep up to %1$s of cache": "最多保留 %1$s 缓存",
-    "Keeps looking past lyrics timed line by line": "遇到逐行歌词时继续查找",
     "Keeps up to {value} MB of cache.": "最多保留 {value} MB 缓存。",
     "Key": "密钥",
     "Key confidence": "调性置信度",
@@ -1875,7 +1872,6 @@
     "Pre-amp": "前级增益",
     "Pre-amp %1$s": "前级增益 %1$s",
     "Preamp: -6.2 dB\nFilter 1: ON PK Fc 105 Hz Gain -3.5 dB Q 0.70": "Preamp: -6.2 dB\nFilter 1: ON PK Fc 105 Hz Gain -3.5 dB Q 0.70",
-    "Prefer word-by-word lyrics": "优先逐字歌词",
     "Prefer word-timed lyrics": "优先逐字歌词",
     "Preload, prefetch, buffer and cache upcoming songs and lyrics": "预加载、缓冲和缓存即将播放的歌曲和歌词",
     "Prepare ahead on mobile": "移动数据下预先准备",
@@ -3274,6 +3270,11 @@
     "Use with a library": "与音乐库搭配使用",
     "Use {name} with": "将 {name} 与以下音乐库搭配使用",
     "Using %1$@ with %2$@": "正在将 %1$@ 与 %2$@ 搭配使用",
-    "Why the original?": "为什么播放原曲？"
+    "Why the original?": "为什么播放原曲？",
+    "Lines": "逐行",
+    "Prefer highlighting": "高亮偏好",
+    "Sync lyrics automatically": "自动同步歌词",
+    "Use the vocals to add or correct timing on this device": "在此设备上根据人声添加或校正歌词时间",
+    "Words": "逐字"
   }
 }

@@ -152,7 +152,10 @@
     <string name="settings_season_winter">冬季</string>
     <string name="settings_section_display">顯示</string>
     <string name="settings_section_sources">線上歌詞</string>
-    <string name="settings_lyrics_sweep">隨演唱逐字填色</string>
+    <string name="settings_lyrics_auto_sync">自動同步歌詞</string>
+    <string name="settings_lyrics_sweep">醒目顯示偏好</string>
+    <string name="settings_lyrics_lines">逐行</string>
+    <string name="settings_lyrics_word_highlight">逐字</string>
     <string name="settings_lyrics_size">文字大小</string>
     <string name="settings_lyrics_size_small">小</string>
     <string name="settings_lyrics_size_medium">中</string>
@@ -160,7 +163,6 @@
     <string name="settings_lyrics_translation">顯示翻譯</string>
     <string name="settings_lyrics_screen_on">螢幕恆亮</string>
     <string name="settings_lyrics_online">線上尋找缺少的歌詞</string>
-    <string name="settings_lyrics_words">優先使用逐字歌詞</string>
     <string name="settings_lyrics_sources">歌詞來源</string>
     <string name="settings_lyrics_sources_none">皆未開啟</string>
     <plurals name="settings_lyrics_sources_on">
@@ -381,11 +383,10 @@
     <string name="settings_hint_dim_idle">底座、支架。閒置時調暗螢幕</string>
     <string name="settings_hint_controls_side">汽車。左駕或右駕、方向盤</string>
     <string name="settings_hint_hide_status_bar">全螢幕。隱藏頂部的時鐘和電量列</string>
-    <string name="settings_hint_lyrics_sweep">用於逐字對時的歌詞</string>
+    <string name="settings_hint_lyrics_auto_sync">在此裝置上根據人聲新增或校正歌詞時間</string>
     <string name="settings_hint_lyrics_translation">伺服器有提供時</string>
     <string name="settings_hint_lyrics_screen_on">顯示歌詞且播放音樂時</string>
     <string name="settings_hint_lyrics_online">查詢歌詞來源。會傳送藝人、歌名和專輯名</string>
-    <string name="settings_hint_lyrics_words">遇到逐行歌詞時繼續尋找</string>
     <string name="settings_hint_lyrics_sources">查詢哪些歌詞服務，依什麼順序</string>
     <string name="settings_hint_service_apple">歌詞服務。Apple Music 的逐音節歌詞</string>
     <string name="settings_hint_service_lyrics_plus">歌詞服務。YouLy+，逐音節</string>

@@ -1421,6 +1421,7 @@ pub struct App {
     sound_page: Option<nori_core::tuning::SoundPage>,
     lyrics: Option<crate::lyrics::SongLyrics>,
     lyrics_timer: Timer,
+    lyrics_sweep: bool,
     /// The side panel's width its lyrics were last broken into rows for: it covers a thin window and follows
     /// its width.
     lyrics_side_w: f32,
@@ -2220,6 +2221,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             sound_page: None,
             lyrics: None,
             lyrics_timer: Timer::default(),
+            lyrics_sweep: true,
             lyrics_side_w: 0.0,
             pieces: [Rc::new(VecModel::default()), Rc::new(VecModel::default())],
             backing_pieces: [Rc::new(VecModel::default()), Rc::new(VecModel::default())],
@@ -7341,6 +7343,7 @@ impl App {
         let ui = self.ui();
         match now {
             LyricsNow::Shown { song, pick } => {
+                self.lyrics_sweep = self.root.app.settings.in_effect(|p| p.lyrics_sweep);
                 ui.set_lyrics_song(song.text().as_ref().into());
                 let l = crate::lyrics::SongLyrics::new(pick, self.position_now(), self.lyric_faces.clone());
                 ui.set_lyrics_lines(l.lines());
@@ -10477,7 +10480,7 @@ impl App {
         let Some(l) = &mut self.lyrics else { return };
         let full = ui.get_full_player() && ui.get_full_panel() == Panel::Lyrics;
         let side = ui.get_inspector() == Panel::Lyrics;
-        let now = l.advance(at, full || side, force);
+        let now = l.advance(at, full || side, self.lyrics_sweep, force);
         ui.set_lyric_glide(now.glide_ms.into());
         ui.set_lyrics_active(now.active);
         ui.set_lyric_sweeping(now.sweeping);
@@ -10944,6 +10947,11 @@ impl App {
         self.title_bar();
         let ui = self.ui();
         let prefs = self.root.app.settings.current().unwrap_or_default();
+        let sweep = self.root.app.settings.in_effect(|p| p.lyrics_sweep);
+        if self.lyrics_sweep != sweep {
+            self.lyrics_sweep = sweep;
+            self.lyrics_step(true);
+        }
         ui.set_can_pair(prefs.sync);
         ui.set_offline_label(crate::i18n_gen::tr("Offline mode").into());
         ui.set_offline_off(crate::i18n_gen::tr("Turn off").into());
@@ -15536,17 +15544,17 @@ pub(crate) mod tests {
         for (kind, name) in [(1, "switch"), (3, "action"), (4, "info"), (12, "button"), (17, "plugin"), (RANKED, "ranked"), (SERVER, "profile")] {
             let row = crate::SettingRow { kind, name: "row".into(), title: "Row".into(), detail: long.into(), line: quiet.into(), button: "Get".into(), enabled: true, first: true, ..Default::default() };
             let next = crate::SettingRow { kind: 4, title: "Next".into(), enabled: true, last: true, ..Default::default() };
-            ui.set_settings(ModelRc::new(VecModel::from(vec![crate::SettingRow { kind: 0, title: "GROUP".into(), button: if kind == RANKED { "Details".into() } else { Default::default() }, ..Default::default() }, row, next])));
+            ui.set_settings(ModelRc::new(VecModel::from(vec![crate::SettingRow { kind: 0, title: "GROUP".into(), ..Default::default() }, row, next])));
             ui.window().take_snapshot().unwrap();
             if kind == RANKED {
                 assert!(ElementHandle::find_by_accessible_label(&ui, long).next().is_none());
-                click_middle(&ui, &ElementHandle::find_by_accessible_label(&ui, "Details").next().unwrap());
-                ui.window().take_snapshot().unwrap();
+                assert!(ElementHandle::find_by_accessible_label(&ui, "Details").next().is_none());
+                continue;
             }
             let (detail_y, detail_h) = one(long);
             let (_, line) = one("Row");
-            // Ranked and profile rows end at the description. The other rows also show the quiet line.
-            let (last_y, last_h) = if matches!(kind, RANKED | SERVER) { (detail_y, detail_h) } else { one(quiet) };
+            // Profile rows end at the description. The other rows also show the quiet line.
+            let (last_y, last_h) = if kind == SERVER { (detail_y, detail_h) } else { one(quiet) };
             let (next_y, _) = one("Next");
             assert!(detail_h > 1.5 * line, "{name}: the description is {detail_h} px tall, a line {line}");
             // Both rows' padding stands between them.
@@ -17806,7 +17814,11 @@ pub(crate) mod tests {
         let facts = crate::settings::Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() };
         let tab = crate::settings::tabs(&facts.rules.settings).iter().position(|t| *t == crate::settings::Tab::Page(nori_core::settings_pages::SettingsPage::Lyrics)).unwrap() as i32;
         ui.set_view(View::Settings);
-        ui.set_settings(crate::settings::rows(&nori_core::settings::StoredPrefs::default(), &facts, &nori_core::providers::Kinds::builtin(), &Default::default(), tab, crate::look::Today { month: 10, day: 19, southern: false }));
+        let rows = |online| crate::settings::rows(
+            &nori_core::settings::StoredPrefs { lyrics_online: online, ..Default::default() }, &facts,
+            &nori_core::providers::Kinds::builtin(), &Default::default(), tab, crate::look::Today { month: 10, day: 19, southern: false },
+        );
+        ui.set_settings(rows(true));
         let moved = Rc::new(RefCell::new(Vec::new()));
         let seen = moved.clone();
         ui.on_row_placed(move |kind, id, by| seen.borrow_mut().push((kind, id.to_string(), by)));
@@ -17817,6 +17829,22 @@ pub(crate) mod tests {
             ui.window().take_snapshot().unwrap()
         };
         pass(1000);
+        let changes = Rc::new(RefCell::new(Vec::new()));
+        let seen = changes.clone();
+        ui.on_setting_toggled(move |name, on| seen.borrow_mut().push((name.to_string(), on)));
+        let master = || i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, "Find missing lyrics online")
+            .find(|e| e.accessible_checked().is_some()).unwrap();
+        let sources = || ui.get_settings().iter().filter(|r| r.kind == crate::settings::RANKED).map(|r| (r.name, r.on)).collect::<Vec<_>>();
+        let before = sources();
+        for online in [false, true] {
+            click_middle(&ui, &master());
+            assert_eq!(changes.borrow_mut().pop(), Some(("lyricsOnline".into(), online)));
+            ui.set_settings(rows(online));
+            pass(300);
+            assert_eq!(master().accessible_checked(), Some(online));
+            assert_eq!(sources(), before);
+            assert!(ui.get_settings().iter().filter(|r| r.kind == crate::settings::RANKED).all(|r| r.enabled == online));
+        }
         use slint::platform::{PointerEventButton::Left, WindowEvent::*};
         let service = |n: usize| {
             let model = ui.get_settings();

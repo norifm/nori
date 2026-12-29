@@ -152,7 +152,10 @@
     <string name="settings_season_winter">Invierno</string>
     <string name="settings_section_display">Visualización</string>
     <string name="settings_section_sources">Letras en línea</string>
-    <string name="settings_lyrics_sweep">Resaltar las palabras al cantarse</string>
+    <string name="settings_lyrics_auto_sync">Sincronizar letras automáticamente</string>
+    <string name="settings_lyrics_sweep">Resaltado preferido</string>
+    <string name="settings_lyrics_lines">Líneas</string>
+    <string name="settings_lyrics_word_highlight">Palabras</string>
     <string name="settings_lyrics_size">Tamaño del texto</string>
     <string name="settings_lyrics_size_small">Pequeño</string>
     <string name="settings_lyrics_size_medium">Media</string>
@@ -160,7 +163,6 @@
     <string name="settings_lyrics_translation">Mostrar traducciones</string>
     <string name="settings_lyrics_screen_on">No apagar la pantalla</string>
     <string name="settings_lyrics_online">Buscar letras que faltan en línea</string>
-    <string name="settings_lyrics_words">Preferir letras palabra por palabra</string>
     <string name="settings_lyrics_sources">Fuentes de letras</string>
     <string name="settings_lyrics_sources_none">Ninguna</string>
     <plurals name="settings_lyrics_sources_on">
@@ -390,11 +392,10 @@
     <string name="settings_hint_dim_idle">Base, soporte. Oscurece la pantalla si no se toca</string>
     <string name="settings_hint_controls_side">Coche. Volante a la izquierda o a la derecha</string>
     <string name="settings_hint_hide_status_bar">Pantalla completa. Oculta el reloj y la batería de arriba</string>
-    <string name="settings_hint_lyrics_sweep">Para letras sincronizadas palabra por palabra</string>
+    <string name="settings_hint_lyrics_auto_sync">Usa la voz para añadir o corregir los tiempos en este dispositivo</string>
     <string name="settings_hint_lyrics_translation">Cuando tu servidor las tiene</string>
     <string name="settings_hint_lyrics_screen_on">Mientras se ve la letra y suena música</string>
     <string name="settings_hint_lyrics_online">Consulta las fuentes de letras. Envía artista, canción y álbum</string>
-    <string name="settings_hint_lyrics_words">Sigue buscando si la letra solo está por líneas</string>
     <string name="settings_hint_lyrics_sources">Qué servicios de letras se consultan y en qué orden</string>
     <string name="settings_hint_service_apple">Servicio de letras. Letras de Apple Music, sílaba a sílaba</string>
     <string name="settings_hint_service_lyrics_plus">Servicio de letras. YouLy+, sílaba a sílaba</string>

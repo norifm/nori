@@ -231,18 +231,23 @@ With it off, AutoMix can still recognize a continuous recording across two files
 It compares the level, frequency bands and notes in the last 200 ms of one file
 and the first 200 ms of the next.
 
-When the recording and its lyrics are both available, `nori-lyrics` checks the
-timing against the voice. A manual adjustment takes precedence. Changing or
-resetting the adjustment updates the planner too.
+With **Sync lyrics automatically** on, `nori-lyrics` checks the timing against
+the voice. A manual adjustment takes precedence. Changing or resetting the
+adjustment updates the planner too. **Prefer highlighting** controls the display and the
+lookup. **Words** keeps looking for word timestamps and falls back to lines.
+**Lines** uses the best timed source and highlights whole lines. Both can use
+automatic timing, and both work with only the source timestamps when it is off.
 
-Lyrics whose words have no times get them from the recording. While a lyrics view is
-open, `nori-core` (`words.rs`) lists the songs it waits for. The measurer hears each one once
-all of it is on the device, on a thread of the lowest priority, and stops when the view closes.
+While automatic timing is on and a lyrics view is open, `nori-core` (`words.rs`)
+lists the songs it waits for. Once a whole song is on the device, the measurer
+hears it on a thread of the lowest priority and stops when the view closes.
 [A small network](../../crates/beat-model/README.md#the-words-of-a-songs-lyrics) writes down
-the letters it hears, and `nori-lyrics` (`place.rs`) looks for the lyrics in them. The result
-is kept with the lookups' answers. Lyrics that aren't what is sung stay as they were. In the
-browser, the player's worker decodes the song from memory between the audio's turns and a
-second worker does the rest.
+the letters it hears, and `nori-lyrics` (`place.rs`) looks for the lyrics in them.
+It adds missing times or corrects an isolated start when nearby word times agree
+and a much stronger word boundary coincides with a syllable onset. The cache
+keeps both corrections and decisions to leave the source alone. In the browser,
+the player's worker decodes the song from memory between the audio's turns and
+a second worker does the rest.
 
 `nori-automix` keeps the lead phrases as pairs of times alongside the audio
 measurements. The planner can use the rests between words. For lyrics with

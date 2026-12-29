@@ -63,6 +63,17 @@ impl Handle {
         }
     }
 
+    /// A timing switch invalidates the displayed copy and any pending analysis, even
+    /// when the panel is closed. Reopening it may reuse the saved model result.
+    pub(crate) fn lyrics_timing_changed(&self) {
+        let open = self.lyrics.viewed.load(Ordering::Relaxed);
+        self.lyrics_view(false);
+        self.lyrics.heard.timing_changed();
+        if open {
+            self.lyrics_view(true);
+        }
+    }
+
     /// Looks the song heard's lyrics up again, even if they were found.
     pub fn lyrics_refresh(&self) {
         if let Some(song) = self.lyrics.heard.refresh() {
@@ -148,6 +159,11 @@ mod tests {
         let now = rx.recv_timeout(nori_testdir::STUCK).expect("the lookup ends");
         assert_eq!(now.song(), Some(&ItemKey::own("a")));
         assert!(!matches!(now, LyricsNow::Looking { .. }), "{now:?}");
+        for (name, value) in [("lyricsAutoSync", "false"), ("lyricsSweep", "false"), ("lyricsSweep", "true"), ("lyricsAutoSync", "true")] {
+            s.setting(name, value).unwrap();
+            let now = rx.recv_timeout(nori_testdir::STUCK).expect("reopens the current song");
+            assert_eq!(now.song(), Some(&ItemKey::own("a")));
+        }
         s.close();
     }
 }

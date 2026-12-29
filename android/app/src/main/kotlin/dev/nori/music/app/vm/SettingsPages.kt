@@ -247,12 +247,12 @@ private val SETTING_WORDS: Map<String, Pair<Int, Int>> = mapOf(
     "dimLevel" to (R.string.settings_dim_level to 0),
     "controlsSide" to (R.string.settings_controls_side to R.string.settings_hint_controls_side),
     "motion" to (R.string.settings_motion to R.string.settings_hint_motion),
-    "lyricsSweep" to (R.string.settings_lyrics_sweep to R.string.settings_hint_lyrics_sweep),
+    "lyricsAutoSync" to (R.string.settings_lyrics_auto_sync to R.string.settings_hint_lyrics_auto_sync),
+    "lyricsSweep" to (R.string.settings_lyrics_sweep to 0),
     "lyricsSize" to (R.string.settings_lyrics_size to 0),
     "lyricsTranslation" to (R.string.settings_lyrics_translation to R.string.settings_hint_lyrics_translation),
     "lyricsKeepScreenOn" to (R.string.settings_lyrics_screen_on to R.string.settings_hint_lyrics_screen_on),
     "lyricsOnline" to (R.string.settings_lyrics_online to R.string.settings_hint_lyrics_online),
-    "lyricsPreferWords" to (R.string.settings_lyrics_words to R.string.settings_hint_lyrics_words),
     "tapAction" to (R.string.settings_tap_action to R.string.settings_hint_tap_action),
     "swipeRight" to (R.string.settings_swipe_right to 0),
     "swipeLeft" to (R.string.settings_swipe_left to 0),
@@ -603,6 +603,7 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
         return when (name) {
             "crossfadeSec" -> offOr(v, ::seconds)
             "castVolumeStep" -> "$v%"
+            "lyricsSweep" -> str(if (v == "true") R.string.settings_lyrics_word_highlight else R.string.settings_lyrics_lines)
             "lyricsSize" -> when (v) {
                 "0" -> str(R.string.settings_lyrics_size_small)
                 "1" -> str(R.string.settings_lyrics_size_medium)

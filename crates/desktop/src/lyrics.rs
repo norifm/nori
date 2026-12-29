@@ -69,11 +69,11 @@ impl SongLyrics {
 
     /// State at `position_ms`: active line, fill progress, and when to call again. `shown`: a view shows
     /// the lyrics; without one nothing is waited for.
-    pub fn advance(&self, position_ms: i64, shown: bool, force: bool) -> Now {
-        let step = self.clock.advance(position_ms, shown, true, force);
-        let sweeping = self.clock.timing().sweeps();
+    pub fn advance(&self, position_ms: i64, shown: bool, sweep: bool, force: bool) -> Now {
+        let step = self.clock.advance(position_ms, shown && sweep, true, force);
+        let sweeping = sweep && self.clock.timing().sweeps();
         // While a word fills, the clock counts 60 Hz frames.
-        let wait = if shown { self.clock.wait_ms(&step, true, 16) } else { None };
+        let wait = if shown { self.clock.wait_ms(&step, sweep, 16) } else { None };
         let line = usize::try_from(step.frame.active).ok().and_then(|i| self.pick.lyrics.lines.get(i));
         // With a face the pieces draw the fill, so the split is not needed.
         let (sung, now, mix, rest) = match line {
@@ -174,9 +174,9 @@ mod tests {
     #[test]
     fn lyric_lines() {
         let l = SongLyrics::new(pick(), 0, None);
-        assert_eq!(l.advance(1500, true, true).active, 0);
-        assert_eq!(l.advance(3500, true, true).active, 1);
-        let wait = l.advance(2500, true, true).wait;
+        assert_eq!(l.advance(1500, true, true, true).active, 0);
+        assert_eq!(l.advance(3500, true, true, true).active, 1);
+        let wait = l.advance(2500, true, true, true).wait;
         assert!(wait.is_some_and(|ms| ms <= 500), "the next line is due at 3000");
 
         // Split at fill position.
@@ -190,13 +190,21 @@ mod tests {
         let next = LyricLine { start_ms: 6000, end_ms: 7000, text: "three".into(), words: vec![word(6000, 7000, 0, 5)], ..Default::default() };
         let lyrics = Lyrics { synced: true, word_timed: true, lines: vec![line, next], ..Default::default() };
         let l = SongLyrics::new(LyricsPick { lyrics, origin: LyricsOrigin::Server }, 0, None);
-        let now = l.advance(2500, true, true);
+        let now = l.advance(2500, true, true, true);
         assert!(now.sweeping);
         assert_eq!((now.sung.as_str(), now.now.as_str(), now.rest.as_str()), ("one t", "w", "o"));
         assert!(now.wait.is_some_and(|ms| ms <= 16), "a word is filling");
 
+        let lines = l.advance(2500, true, false, true);
+        assert_eq!((lines.active, lines.sweeping), (now.active, false));
+        assert!(lines.sung.is_empty() && lines.now.is_empty() && lines.rest.is_empty());
+        assert!(lines.wait.is_some_and(|ms| ms > 16), "no word animation timer");
+        let next = l.advance(6500, true, false, false);
+        assert_eq!((next.active, next.sweeping), (1, false), "server words follow whole lines too");
+        assert!(l.advance(6500, true, true, true).sweeping, "the server's word times are still available");
+
         // With no view showing the lyrics, nothing is waited for.
-        assert_eq!(l.advance(2500, false, true).wait, None);
+        assert_eq!(l.advance(2500, false, true, true).wait, None);
     }
 
     #[test]
@@ -205,7 +213,7 @@ mod tests {
         let line = LyricLine { start_ms: 1000, end_ms: 3000, text: "one two".into(), words: vec![word(1000, 2000, 0, 3), word(2000, 3000, 4, 7)], ..Default::default() };
         let lyrics = Lyrics { synced: true, word_timed: true, lines: vec![line], ..Default::default() };
         let l = SongLyrics::new(LyricsPick { lyrics, origin: LyricsOrigin::Server }, 0, Faces::inter());
-        let now = l.advance(2500, true, true);
+        let now = l.advance(2500, true, true, true);
         assert!(now.sweeping);
         assert_eq!((now.sung.as_str(), now.now.as_str(), now.rest.as_str()), ("", "", ""));
     }
@@ -225,7 +233,7 @@ mod tests {
         };
         let lyrics = Lyrics { synced: true, word_timed: true, lines: vec![line], ..Default::default() };
         let mut l = SongLyrics::new(LyricsPick { lyrics, origin: LyricsOrigin::Server }, 0, Faces::inter());
-        let now = l.advance(1500, true, true);
+        let now = l.advance(1500, true, true, true);
         let lead = l.pieces(0, Part::Lead, &now, 22.0, 300.0, 1.0);
         let backing = l.pieces(0, Part::Backing, &now, 22.0, 300.0, 0.7);
         let texts: Vec<&str> = backing.iter().map(|p| p.text.as_str()).collect();

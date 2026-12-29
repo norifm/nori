@@ -152,7 +152,10 @@
     <string name="settings_season_winter">Zima</string>
     <string name="settings_section_display">Wyświetlanie</string>
     <string name="settings_section_sources">Teksty online</string>
-    <string name="settings_lyrics_sweep">Podświetlaj słowa w rytm śpiewu</string>
+    <string name="settings_lyrics_auto_sync">Synchronizuj tekst automatycznie</string>
+    <string name="settings_lyrics_sweep">Preferowane podświetlanie</string>
+    <string name="settings_lyrics_lines">Wersy</string>
+    <string name="settings_lyrics_word_highlight">Słowa</string>
     <string name="settings_lyrics_size">Rozmiar tekstu</string>
     <string name="settings_lyrics_size_small">Mały</string>
     <string name="settings_lyrics_size_medium">Średnie</string>
@@ -160,7 +163,6 @@
     <string name="settings_lyrics_translation">Pokazuj tłumaczenia</string>
     <string name="settings_lyrics_screen_on">Nie wygaszaj ekranu</string>
     <string name="settings_lyrics_online">Szukaj brakujących tekstów online</string>
-    <string name="settings_lyrics_words">Preferuj synchronizację słów</string>
     <string name="settings_lyrics_sources">Źródła tekstów</string>
     <string name="settings_lyrics_sources_none">Żadne</string>
     <plurals name="settings_lyrics_sources_on">
@@ -408,11 +410,10 @@
     <string name="settings_hint_dim_idle">Stacja, stojak. Przyciemnia nieużywany ekran</string>
     <string name="settings_hint_controls_side">Auto. Ruch lewo- lub prawostronny, kierownica</string>
     <string name="settings_hint_hide_status_bar">Pełny ekran. Ukrywa zegar i baterię u góry</string>
-    <string name="settings_hint_lyrics_sweep">Do tekstów synchronizowanych słowo po słowie</string>
+    <string name="settings_hint_lyrics_auto_sync">Dopasuj tekst do wokalu na tym urządzeniu, nawet gdy brakuje znaczników czasu</string>
     <string name="settings_hint_lyrics_translation">Gdy serwer je ma</string>
     <string name="settings_hint_lyrics_screen_on">Gdy widać tekst i gra muzyka</string>
     <string name="settings_hint_lyrics_online">Wysyła nazwę wykonawcy, tytuł utworu i nazwę albumu do serwisów z tekstami</string>
-    <string name="settings_hint_lyrics_words">Szuka dalej, gdy tekst jest zsynchronizowany tylko z początkiem każdego wersu</string>
     <string name="settings_hint_lyrics_sources">Które serwisy z tekstami są pytane i w jakiej kolejności</string>
     <string name="settings_hint_service_apple">Serwis z tekstami. Teksty z Apple Music sylaba po sylabie</string>
     <string name="settings_hint_service_lyrics_plus">Serwis z tekstami. YouLy+, sylaba po sylabie</string>
