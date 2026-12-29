@@ -34,6 +34,12 @@ impl Client {
     }
 
     fn original_index(&self, id: &ItemKey) -> Option<u32> {
+        // A missing local file may be why we opened the alternate. Recheck
+        // when the action is pressed too, in case the drive was unplugged.
+        let source = self.core.source(id.source.as_ref()?)?;
+        if source.core.owns_local_files() && !self.source_file(id).is_some_and(|file| file.available()) {
+            return None;
+        }
         self.core.session.playlist(|p| {
             let at = p.current()?;
             (p.ids().get(at) == Some(id)).then_some(at as u32)
@@ -45,7 +51,8 @@ impl Client {
 impl Client {
     /// Only the currently playing item can offer this action.
     pub fn original_available(&self, id: ItemKey) -> bool {
-        self.original_index(&id).is_some() && self.recordings.lock().playing.contains(&id)
+        if !self.recordings.lock().playing.contains(&id) { return false }
+        self.original_index(&id).is_some()
     }
 
     /// Keep the original recording for this song in the current group session.
