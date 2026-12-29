@@ -1626,7 +1626,7 @@ mod tests {
             (Read::AlbumById { id: "x".into() }, r#""album":{"id":"al","name":"A","song":[ITEM]}"#, true),
             (Read::AlbumById { id: "y".into() }, r#""album":ITEM"#, false),
             (Read::ArtistById { id: "x".into() }, r#""artist":{"id":"ar","name":"A","album":[ITEM]}"#, false),
-            (Read::PlaylistById { id: "x".into() }, r#""playlist":{"id":"p","name":"P","entry":[ITEM]}"#, true),
+            (Read::PlaylistById { id: "p".into() }, r#""playlist":{"id":"p","name":"P","entry":[ITEM]}"#, true),
             (Read::TopSongs { name: "x".into(), id: None }, r#""topSongs":{"song":[ITEM]}"#, true),
             (Read::AlbumList { kind: crate::browse::AlbumSort::Newest, size: 5, offset: 0, genre: None }, r#""albumList2":{"album":[ITEM]}"#, false),
         ];

@@ -1746,6 +1746,9 @@ pub(crate) mod tests {
         wire.answer(r#"{"subsonic-response":{"status":"ok","playlist":{}}}"#);
         assert!(block(c.kept_playlist_written(written.clone())).is_err());
         assert_eq!(shown(), ["one"], "the empty answer is not kept");
+        wire.answer(r#"{"subsonic-response":{"status":"ok","playlist":{"id":"other","entry":[{"id":"wrong","title":"Wrong"}]}}}"#);
+        assert!(block(c.kept_playlist_written(written.clone())).is_err());
+        assert_eq!(shown(), ["one"], "another playlist must not replace the saved page");
         // A change still waiting to be sent: the answer does not have it, and is not the page's.
         holds(&["one", "two", "three"]);
         c.core.pending_add("updatePlaylist", &[("playlistId".into(), "p1".into()), ("songIdToAdd".into(), "four".into())]).unwrap();
