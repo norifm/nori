@@ -696,21 +696,23 @@ impl Playlist {
                 return;
             }
         }
-        let mut list: Vec<usize> = (0..n).collect();
-        move_within(&mut list, from, to, new_index);
         move_within(Arc::make_mut(&mut self.ids).as_mut_slice(), from, to, new_index);
         move_within(&mut self.hand, from, to, new_index);
         move_within(Arc::make_mut(&mut self.seqs).as_mut_slice(), from, to, new_index);
-        // Old index -> new index.
-        let mut map = vec![0; n];
-        for (new, &old) in list.iter().enumerate() {
-            map[old] = new;
-        }
+        // Outside the moved range, account for its removal, then its insertion.
+        let count = to - from;
+        let remap = |i: usize| {
+            if (from..to).contains(&i) {
+                return new_index + (i - from);
+            }
+            let remaining = if i >= to { i - count } else { i };
+            if remaining >= new_index { remaining + count } else { remaining }
+        };
         self.list_rev += 1;
-        self.cur = self.cur.map(|c| map[c]);
-        self.parked = self.parked.map(|h| map[h]);
+        self.cur = self.cur.map(remap);
+        self.parked = self.parked.map(remap);
         for o in self.order.iter_mut().flatten() {
-            *o = map[*o];
+            *o = remap(*o);
         }
         self.rev += 1;
     }
@@ -1398,6 +1400,16 @@ mod tests {
         assert_eq!((list(&p), p.current()), (vec!["c", "d", "b", "a"], Some(3)));
         p.move_range(2, 4, 0);
         assert_eq!((list(&p), p.current()), (vec!["b", "a", "c", "d"], Some(1)));
+
+        p.set_in_order(ids(&["a", "b", "a", "c", "d"]), 2, vec![2, 4, 0, 3, 1], 0);
+        let turns = |p: &Playlist| p.play_order().map(|i| p.seqs()[i]).collect::<Vec<_>>();
+        let before = turns(&p);
+        p.move_range(1, 3, 3);
+        assert_eq!(p.current(), Some(4));
+        assert_eq!(turns(&p), before);
+        p.move_range(2, 5, 0);
+        assert_eq!(p.current(), Some(2));
+        assert_eq!(turns(&p), before);
     }
 
     #[test]

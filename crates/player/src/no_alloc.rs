@@ -14,6 +14,17 @@ use crate::types::{AutoMixSettings, TransitionPlan};
 
 nori_testdir::count_allocations!();
 
+#[test]
+fn moving_one_song_in_an_unshared_queue_needs_no_scratch_space() {
+    let mut list = crate::playlist::Playlist::default();
+    list.set(vec![crate::key::ItemKey::own("repeat"); 4096], Some(3), false, 0);
+    let current = list.seqs()[3];
+    let count = allocations(|| list.move_range(2, 3, 10));
+    assert_eq!(list.current(), Some(2));
+    assert_eq!(list.seqs()[2], current);
+    assert_eq!(count, 0);
+}
+
 /// Allocations of `f` over `chunk`-sized pieces of `data`, after the first 16.
 fn steady<T>(data: &[T], chunk: usize, mut f: impl FnMut(&[T])) -> u64 {
     assert!(data.len() > chunk * 16, "no buffers after warm-up");
