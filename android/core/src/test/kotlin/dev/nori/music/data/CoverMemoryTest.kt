@@ -10,6 +10,20 @@ class CoverMemoryTest {
     }
     private val coverBytes = 512 * 512 * 2
 
+    @Test fun loaderCreatedBetweenActivityStartsStaysVisibleUntilBothStop() {
+        val visibility = CoverVisibility()
+        val shown = mutableListOf<Boolean>()
+        visibility.start()
+        visibility.attach { shown.add(it) }
+        assertEquals(listOf(true), shown)
+
+        visibility.start()
+        visibility.stop()
+        assertEquals(listOf(true), shown)
+        visibility.stop()
+        assertEquals(listOf(true, false), shown)
+    }
+
     @Test fun widgetCoversStayWithinTheHiddenBudgetUntilReopening() {
         for (id in 1L..12L) memory.put(id, coverBytes)
         memory.show(false)
@@ -25,16 +39,17 @@ class CoverMemoryTest {
     }
 
     @Test fun aLoaderStartedHiddenGetsItsFullBudgetBack() {
-        memory.show(false)
+        val visibility = CoverVisibility()
+        visibility.attach(memory::show)
         for (id in 1L..5L) memory.put(id, 2 * coverBytes)
         assertEquals(8 * coverBytes, memory.size())
 
-        memory.show(true)
+        visibility.start()
         for (id in 6L..45L) memory.put(id, coverBytes)
         assertEquals(38 * coverBytes, memory.size())
         memory.runningLow()
         assertEquals(19 * coverBytes, memory.size())
-        memory.show(false)
+        visibility.stop()
         assertEquals(9 * coverBytes, memory.size())
     }
 }
